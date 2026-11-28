@@ -53,12 +53,13 @@ It refuses, before changing anything, unless:
 
 It sets CI=true, so wrangler asks nothing, and runs `npm ci` in each app it deploys.
 
-It doesn't deploy the content Worker, apps/content, which only the owner deploys, with
+It doesn't deploy the content Worker, or know its packages: only the owner deploys it, with
 scripts/deploy-content --deploy. Before deploying, it says which commit that Worker was built from,
 as scripts/deploy-content recorded it on this machine in ~/.podster/content-worker-built-from, and
-lists the commits that changed apps/content or apps/outbound since then, with the commit to deploy
-and the owner's exact command. That is a warning only: it never refuses or stops a deploy, and it
-is repeated before the last line. With no record, it says so, and warns all the same.
+lists the commits that changed the content Worker's packages since then (scripts/lib/content-drift.sh
+names them, and only reads git), with the commit to deploy and the owner's exact command. That is
+a warning only: it never refuses or stops a deploy, and it is repeated before the last line. With
+no record, it says so, and warns all the same.
 
 Two refusals from Cloudflare that have gone away unchanged on a later try are retried inside the
 script, for the one step that was refused: code 7403 and code 10021 ("binding DB of type d1 failed

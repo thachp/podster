@@ -32,7 +32,7 @@ The free plan's figures are from Cloudflare's [rate limiting rules](https://deve
 
 The zone's own names are matched by `*.<content domain>/*`, a more specific host than `*/`, so on a default host the content Worker's `404` is what answers; the zone's own certificate covers those names and isn't validated on them over HTTP.
 
-`scripts/deploy-staging` doesn't know either package, and neither `apps/content/wrangler.jsonc` nor `apps/outbound/wrangler.jsonc` can deploy anything anywhere ([why](m6-plan.md#step-4b-the-content-worker-the-build-plan)).
+`scripts/deploy-staging` doesn't know either package (it only reports which commit the content Worker was built from, through `scripts/lib/content-drift.sh`, which reads git and the local record, [below](#which-commit-the-content-worker-was-built-from)), and neither `apps/content/wrangler.jsonc` nor `apps/outbound/wrangler.jsonc` can deploy anything anywhere ([why](m6-plan.md#step-4b-the-content-worker-the-build-plan)).
 
 ## What it defends against
 

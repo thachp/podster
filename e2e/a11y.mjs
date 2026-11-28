@@ -2312,6 +2312,13 @@ async function keyboardPaths(s) {
         }
       }
       const read = Date.now() - reading;
+      // DIAGNOSTIC (do not merge): every stall was the scroll from message 46 to 47, so that scroll is repeated, each from its own call.
+      if (label.startsWith("diag")) {
+        for (let again = 0; again < 100; again++) {
+          for (const at of [45, 46]) await mustFinish(`scroll ${again + 1} to message ${at + 1} on ${label}`, SCRIPT_IN_PAGE_MS, messages.nth(at).evaluate((article) => new Promise((done) => { article.scrollIntoView(); requestAnimationFrame(() => done()); })));
+        }
+        console.log(`     ${label}: 100 scrolls between messages 46 and 47 finished`);
+      }
       const blocked = await own.evaluate(() => Math.round(window.longestBlock));
       ok(blocked < longest, `${label} blocked the main thread for ${blocked}ms`);
       // What's really on the page, not what the seed's source says: every script in the messages' text, and whether this

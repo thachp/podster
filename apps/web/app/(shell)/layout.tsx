@@ -1,17 +1,28 @@
-import { headers } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { AppShell } from "@/components/shell/app-shell";
+import { roomPath } from "@/components/shell/nav";
 import { currentOrgCookie, getIdentity, getOrganizations, requireSession } from "@/lib/gateway/server";
+import { canManageWorkroom, peekWorkroom } from "@/lib/workroom";
+
+/** The shadcn Sidebar keeps its open or collapsed state in this cookie. */
+const SIDEBAR_COOKIE = "sidebar_state";
 
 export default async function ShellLayout({ children }: { children: React.ReactNode }) {
-  const session = await requireSession((await headers()).get("x-podster-path") ?? "/attention");
-  const [identity, organizations, currentOrg] = await Promise.all([getIdentity(), getOrganizations(), currentOrgCookie()]);
+  const path = (await headers()).get("x-podster-path") ?? "/attention";
+  const session = await requireSession(path);
+  // Inside a room, the Sidebar names it from the room read its own layout makes. That read is shared for the render, so
+  // this spends nothing more.
+  const inRoom = roomPath(path.split("?")[0]);
+  const [identity, organizations, currentOrg, room, jar] = await Promise.all([getIdentity(), getOrganizations(), currentOrgCookie(), inRoom ? peekWorkroom(inRoom.id) : null, cookies()]);
   const staleOrg = organizations.ok && currentOrg !== null && !organizations.data.organizations.some((org) => org.id === currentOrg);
   return (
     <AppShell
       staleOrg={staleOrg}
       // Unknown isn't zero, so a failed read shows no count rather than a false one.
       unread={identity.ok ? identity.data.inbox_unread : null}
-      profile={{
+      room={room ? { id: room.id, name: room.name, canManage: canManageWorkroom(room) } : null}
+      sidebarOpen={jar.get(SIDEBAR_COOKIE)?.value !== "false"}
+      account={{
         name: session.user.name,
         email: session.user.email,
         organizations: organizations.ok ? organizations.data.organizations.map(({ id, name }) => ({ id, name })) : [],

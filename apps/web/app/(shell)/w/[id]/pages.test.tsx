@@ -351,11 +351,11 @@ describe("who's offered creating a workroom", () => {
 describe("an archived room", () => {
   const Layout = import("./layout").then((module) => module.default);
 
-  it("says so on every page, and points those who manage it to Settings", async () => {
+  it("says so on every page, and points those who manage it to Rules", async () => {
     room.status = "archived";
     render(await (await Layout)({ params, children: null }));
-    expect(screen.getByText("Archived")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Bring it back in Settings" })).toHaveAttribute("href", "/w/ws_1/settings");
+    expect(screen.getByText(/This workroom is archived/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Bring it back in Rules" })).toHaveAttribute("href", "/w/ws_1/settings");
   });
 
   it("tells everyone else who can bring it back", async () => {
@@ -363,12 +363,12 @@ describe("an archived room", () => {
     room.policy_version = null;
     render(await (await Layout)({ params, children: null }));
     expect(screen.getByText(/Its owner or an admin can bring it back/)).toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: "Bring it back in Settings" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Bring it back in Rules" })).not.toBeInTheDocument();
   });
 
   it("says nothing on an active room", async () => {
     render(await (await Layout)({ params, children: null }));
-    expect(screen.queryByText("Archived")).not.toBeInTheDocument();
+    expect(screen.queryByText(/archived/i)).not.toBeInTheDocument();
   });
 
   it("marks it in My workrooms", async () => {

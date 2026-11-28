@@ -6,13 +6,16 @@ export type Workroom = { id: string; name: string; owner: string; status: string
 
 const VALID_ID = /^[\w-]{1,128}$/;
 
+/** The one read of a room per render, shared by everything that asks. */
+const readWorkroom = cache((id: string) => gatewayQuery<Workroom>(`/api/v1/workspaces/${id}`));
+
 /**
  * A room the viewer can't see and a room that doesn't exist must look the same, so anything short of success that names
  * this room becomes the one not-found page. Only an outage or the rate limit is different, and neither says anything about the room.
  */
 export const loadWorkroom = cache(async (id: string): Promise<Workroom> => {
   if (!VALID_ID.test(id)) notFound();
-  const result = await gatewayQuery<Workroom>(`/api/v1/workspaces/${id}`);
+  const result = await readWorkroom(id);
   if (result.ok) return result.data;
   if (result.status === 401) redirect(signInPath(`/w/${id}/overview`));
   // The rate limit says nothing about the room either, and has its own page with how long to wait.
@@ -20,6 +23,20 @@ export const loadWorkroom = cache(async (id: string): Promise<Workroom> => {
   if (result.status >= 500) throw new Error("gateway_unavailable");
   notFound();
 });
+
+/**
+ * The same read for the shell's Sidebar and breadcrumb, which only show the room's name. It never decides what the page
+ * shows: anything but success is null, and the room's own layout still renders not-found, sign-in or the wait page.
+ */
+export async function peekWorkroom(id: string): Promise<Workroom | null> {
+  if (!VALID_ID.test(id)) return null;
+  try {
+    const result = await readWorkroom(id);
+    return result.ok ? result.data : null;
+  } catch {
+    return null;
+  }
+}
 
 /** The API sends `policy_version` only to those who may manage access. This shows or hides a tab, and decides nothing. */
 export const canManageWorkroom = (room: Pick<Workroom, "policy_version">) => room.policy_version !== null && room.policy_version !== undefined;

@@ -45,9 +45,15 @@ vi.mock("@/lib/gateway/server", () => ({
 }));
 vi.mock("@/lib/workroom", () => ({
   loadWorkroom: async (id: string) => (once(`/api/v1/workspaces/${id}`), room),
+  // The Sidebar's room name comes from the same cached read as the room's layout, so it counts once with it.
+  peekWorkroom: async (id: string) => (once(`/api/v1/workspaces/${id}`), room),
   canManageWorkroom: (r: { policy_version: number | null }) => r.policy_version !== null,
   isArchived: (r: { status: string }) => r.status === "archived",
 }));
+
+// The path middleware sets, which the shell reads to know which room it's in.
+const path = vi.hoisted(() => ({ current: "/w/ws_1/tasks" }));
+vi.mock("next/headers", () => ({ headers: async () => new Headers({ "x-podster-path": path.current }), cookies: async () => ({ get: () => undefined, getAll: () => [] }) }));
 
 const { default: ShellLayout } = await import("./layout");
 const { default: WorkroomLayout } = await import("./w/[id]/layout");
@@ -63,6 +69,7 @@ const task = { id: "tsk_1", title: "Say hello", status: "submitted", requester: 
 
 beforeEach(() => {
   setUrl("/w/ws_1/tasks");
+  path.current = "/w/ws_1/tasks";
   calls.length = 0;
   cached.clear();
   replies.clear();
@@ -90,6 +97,29 @@ describe("gateway calls per page render", () => {
   it("the layouts alone: the shell's identity and organizations, and the room", async () => {
     await inRoom(async () => undefined);
     expect(calls.toSorted()).toEqual(["/api/orgs", "/api/v1/me", "/api/v1/workspaces/ws_1"]);
+  });
+
+  it("a page outside a room: only the shell's identity and organizations, and no room read for the Sidebar", async () => {
+    path.current = "/attention";
+    await ShellLayout({ children: null });
+    expect(calls.toSorted()).toEqual(["/api/orgs", "/api/v1/me"]);
+  });
+
+  it("the Sidebar's room card, room pages and breadcrumb, and ⌘K, add nothing: moving through three room pages costs the shell 3 each", async () => {
+    for (const page of ["/w/ws_1/tasks", "/w/ws_1/ship", "/w/ws_1/team"]) {
+      path.current = page;
+      setUrl(page);
+      calls.length = 0;
+      cached.clear();
+      await inRoom(async () => undefined);
+      expect(calls.toSorted(), page).toEqual(["/api/orgs", "/api/v1/me", "/api/v1/workspaces/ws_1"]);
+    }
+  });
+
+  it("an odd room ID in the path asks the gateway nothing for the Sidebar", async () => {
+    path.current = "/w/../../v1/me/tasks";
+    await ShellLayout({ children: null });
+    expect(calls.toSorted()).toEqual(["/api/orgs", "/api/v1/me"]);
   });
 
   it("Tasks: shell 2, room 1, one page of tasks, the plan, agent names and one organization's people", async () => {
@@ -121,6 +151,7 @@ describe("gateway calls per page render", () => {
         workspaces: ["ws_1", "ws_2", "ws_3"].map((id) => ({ workspace_id: id, workspace_name: id, role: "owner", status: "active" })),
       },
     });
+    path.current = "/attention";
     await withShell(() => Attention());
     expect(spent()).toBe(11);
   });

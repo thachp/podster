@@ -105,6 +105,10 @@ export default async function Overview({ params }: { params: Promise<{ id: strin
         <Link href={`/w/${id}/tasks`} prefetch={false} className="text-primary underline">
           See tasks
         </Link>
+        {/* Artifacts and expected outputs belong to the Brief (decision 272), so they're reached from here. */}
+        <Link href={`/w/${id}/artifacts`} prefetch={false} className="text-primary underline">
+          See artifacts
+        </Link>
         <Link href={`/w/${id}/team`} prefetch={false} className="text-primary underline">
           {canManage ? "Add agents or invite an organization" : "See who's here"}
         </Link>

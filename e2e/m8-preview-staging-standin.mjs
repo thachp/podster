@@ -12,7 +12,15 @@
 // - access-off: the room's preview answers, and /v1/preview-access is a missing route (no PREVIEW_TICKET_KEY).
 // - preview-tool: as previews-off, and capabilities discovery also lists deploy_preview.
 // - stall: the room's preview never answers, until the request is aborted: for a stop by a signal or the deadline.
-const MODES = ["edge-down", "off", "no-content", "not-available", "previews-off", "access-off", "preview-tool", "stall"];
+// - hang: the room's first preview read never answers, even when aborted, and holds no timer or socket: as a Playwright
+//   call with no timeout of its own does once its browser has gone. Later reads answer as in previews-off.
+//
+// It also answers host-request.mjs's requests, which go out through node:https rather than fetch: https.request is
+// replaced too, and answered by the fetch below.
+import https from "node:https";
+import { Readable, Writable } from "node:stream";
+
+const MODES = ["edge-down", "off", "no-content", "not-available", "previews-off", "access-off", "preview-tool", "stall", "hang"];
 const mode = process.env.M8_PREVIEW_STANDIN;
 if (!MODES.includes(mode)) throw new Error(`M8_PREVIEW_STANDIN must be one of ${MODES.join(", ")}, not ${mode}`);
 
@@ -54,6 +62,11 @@ globalThis.fetch = async (input, init = {}) => {
   if (path === "/api/v1/workspaces" && method === "POST") return json(200, { id: id("ws") });
   if (/^\/api\/v1\/workspaces\/[^/]+\/release-config$/.test(path)) return json(200, { enabled: false, approval_policy: "person", environments: ["production"], default_host: null, custom_host: null, version: 0, set_by: null, updated_at: null });
   if (/^\/api\/v1\/workspaces\/[^/]+\/releases$/.test(path) && method === "POST") return mode === "not-available" ? json(409, { error: { code: "release_not_available" } }) : json(409, { error: { code: "release_needs_public_room" } });
+  if (/^\/api\/v1\/workspaces\/[^/]+\/preview$/.test(path) && method === "GET" && mode === "hang" && !counts.hung) {
+    counts.hung = 1;
+    console.log("stand-in: hanging");
+    return new Promise(() => {});
+  }
   if (/^\/api\/v1\/workspaces\/[^/]+\/preview$/.test(path) && method === "GET" && mode === "stall") {
     counts.stalled = (counts.stalled ?? 0) + 1;
     console.log("stand-in: stalling");
@@ -71,6 +84,30 @@ globalThis.fetch = async (input, init = {}) => {
     return json(404, { error: { code: "not_found" } });
   }
   return json(404, { error: { code: "not_found" } });
+};
+
+https.request = (target, options = {}, callback) => {
+  const chunks = [];
+  const request = new Writable({
+    write(chunk, _encoding, done) {
+      chunks.push(Buffer.from(chunk));
+      done();
+    },
+    final(done) {
+      const body = chunks.length ? Buffer.concat(chunks).toString() : undefined;
+      globalThis.fetch(String(target), { method: options.method, headers: options.headers, body, signal: options.signal }).then(
+        async (answer) => {
+          const res = Readable.from([Buffer.from(await answer.arrayBuffer())]);
+          res.statusCode = answer.status;
+          res.rawHeaders = [...answer.headers].flat();
+          callback(res);
+        },
+        (error) => request.destroy(error),
+      );
+      done();
+    },
+  });
+  return request;
 };
 
 process.on("exit", () => {

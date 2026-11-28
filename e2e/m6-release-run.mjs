@@ -52,7 +52,7 @@ export const refusedCode = (result, code, label) => eq([result.ok, result.code ?
  * caller calls `cleaning()`, after which requests go out again for clean-up alone. `stop(why)` stops it the same way,
  * for a run's own deadline; `onStop(fn)` hears of a stop, to close what the caller holds open.
  */
-export function releaseRun({ signupSecret, options, runName, workPrefix, fastStop = false }) {
+export function releaseRun({ signupSecret, options, runName, workPrefix, fastStop = false, hostTransport = null }) {
   const requests = [];
   const secrets = [signupSecret];
   /** IDs printed as a label instead, in the order given. */
@@ -251,14 +251,15 @@ export function releaseRun({ signupSecret, options, runName, workPrefix, fastSto
 
   /**
    * One request to a host on the content domain, logged with the host masked (`quiet` records it without printing the
-   * line). `body`, a string, is sent as it is. Answers status, headers, the cookies set and the body text.
+   * line). `body`, a string, is sent as it is. Answers status, headers, the cookies set and the body text. Sent with
+   * fetch, or with `hostTransport` (host-request.mjs) where a header fetch rewrites, Sec-Fetch-Mode, must arrive as set.
    */
   async function hostAsk(url, { method = "GET", headers = {}, body, quiet = false } = {}) {
     refuseWhileStopping();
     const at = new Date().toISOString();
     const begun = performance.now();
     try {
-      const res = await fetch(url, { method, redirect: "manual", headers: { "cache-control": "no-cache", ...headers }, body, signal: requestSignal(30_000) });
+      const res = await (hostTransport ?? fetch)(url, { method, redirect: "manual", headers: { "cache-control": "no-cache", ...headers }, body, signal: requestSignal(30_000) });
       const text = method === "HEAD" ? "" : await res.text();
       logRequest({ url, method, at, ms: Math.round(performance.now() - begun), status: res.status, quiet });
       return { status: res.status, headers: [...res.headers], setCookies: res.headers.getSetCookie(), body: text, ms: Math.round(performance.now() - begun) };

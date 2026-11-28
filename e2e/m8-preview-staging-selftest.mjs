@@ -7,14 +7,17 @@
 //   npm ci          (once, in this directory: the script itself imports lib.mjs's packages)
 //   node m8-preview-staging-selftest.mjs
 import { spawn, spawnSync } from "node:child_process";
+import { createServer } from "node:http";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
+  bounded, FULL_ONLY, MODES, planFor, QUICK_DEADLINE_S, QUICK_IDS, SESSION_MARGIN_S, TEST_SESSION_S, Unfinished, untilStopped,
   ACCESS_PER_MINUTE, ACCESS_REFUSED_TITLE, accessRedirect, APP_HEADERS, appFiles, cleanUpRooms, STORE_LIST_SECRETS, base64url, cookieFrom, cookieHeader, ENGINES, ENTER_PATH, ENTER_TITLE, enterParts, EXIT, forged, fromApp, MANIFEST, moduleAnswer, moduleSource, pageOf, parseArgs, PLAN, PODSTER_METHODS, PODSTER_PATHS, podsterExpected, podsterProblem, previewCapabilities, previewCookieProblem, previewFixed,
   previewHeaderProblems, previewPolicy, previewProblem, PREVIEW_ROBOTS, PREVIEW_SANDBOX, productionHeaderProblems, productionPolicy, Results, runOutcome, SESSION_COOKIE, SESSION_COOKIE_MAX_AGE_S, SIGN_UPS, STAGING, STAGING_APP, STATE_COOKIE, STATE_COOKIE_MAX_AGE_S, stateHash, stateRandom, TICKET_TTL_MS, UPLOADS_PER_HOUR, urlCarriesToken,
 } from "./m8-preview-staging-lib.mjs";
+import { hostRequest } from "./host-request.mjs";
 
 if (process.argv.includes("--help") || process.argv.includes("-h")) {
   console.log(`Usage: node m8-preview-staging-selftest.mjs
@@ -133,12 +136,22 @@ const read = (path) => readFileSync(join(root, path), "utf8");
   const parsedArgs = parseArgs(["--base-url", STAGING], {});
   check(parsedArgs.options.uploadWait >= 3600 + parsedArgs.options.releaseWait, "the upload wait covers the rolling hour and a release's own wait");
   const workflow = read(".github/workflows/m8-preview-staging.yml");
-  const minutes = Number(/timeout-minutes: (\d+)/.exec(workflow)?.[1]);
+  const timeouts = /timeout-minutes: \$\{\{ inputs\.mode == 'full' && (\d+) \|\| (\d+) \}\}/.exec(workflow);
+  const minutes = Number(timeouts?.[1]);
+  const quickMinutes = Number(timeouts?.[2]);
   const o = parsedArgs.options;
   const waitsSeconds = 2 * o.setupWait + 4 * o.mergeWait + o.releaseWait * 3 + 2 * o.uploadWait - 3600 + 2 * o.takedownWait + o.revokeWait + 20 * 60;
   check(o.deadline >= waitsSeconds, `the run's deadline, ${o.deadline} s, outlasts its waits (${waitsSeconds} s, the two upload waits overlapping by an hour)`);
   check(minutes * 60 >= o.deadline + 15 * 60, `the workflow's ${minutes} minutes leave clean-up at least 15 minutes after the run's deadline`);
-  check(/workflow_dispatch:\n\npermissions:\n {2}contents: read\n/.test(workflow) && workflow.includes("environment: staging-e2e") && workflow.includes("exec node m8-preview-staging.mjs --base-url https://gateway-staging.podster.dev") && !/pull_request|push:|schedule:/.test(workflow), "the workflow is started by hand, reads contents only, uses staging-e2e and execs the run");
+  // A quick run: one repository, two merges, production A and preview B, then the access checks and Chromium's cases.
+  const q = parseArgs(["--base-url", STAGING, "--mode", "quick"], {}).options;
+  const quickWaits = q.setupWait + 2 * q.mergeWait + 2 * q.releaseWait + 3 * 61 + 10 * 60;
+  check(q.deadline === QUICK_DEADLINE_S && q.deadline >= quickWaits, `a quick run's deadline, ${q.deadline} s, outlasts its waits (${quickWaits} s)`);
+  check(quickMinutes * 60 >= q.deadline + 15 * 60 && quickMinutes < minutes, `the workflow's ${quickMinutes} minutes for a quick run leave clean-up at least 15 minutes after its deadline`);
+  check(q.deadline <= TEST_SESSION_S - SESSION_MARGIN_S, "a quick run's deadline ends before the test sessions do");
+  check(/inputs:\n {6}mode:\n[^]*?type: choice\n {8}options: \[quick, full\]\n {8}default: quick\n/.test(workflow) && workflow.includes(`M8_MODE: \${{ inputs.mode }}`) && workflow.includes('--mode "$M8_MODE"') && !/--mode \$\{\{/.test(workflow), "the workflow's mode is quick or full, quick by default, and reaches the command as an environment variable");
+  check((workflow.match(/- if: inputs\.mode == 'full'\n {8}run: node install-browser\.mjs --browser=(firefox|webkit)\n/g) ?? []).length === 2, "a quick run installs Chromium alone");
+  check(/workflow_dispatch:\n {4}inputs:\n[^]*?\n\npermissions:\n {2}contents: read\n/.test(workflow) && workflow.includes("environment: staging-e2e") && workflow.includes("exec node m8-preview-staging.mjs --base-url https://gateway-staging.podster.dev") && !/pull_request|push:|schedule:/.test(workflow), "the workflow is started by hand, reads contents only, uses staging-e2e and execs the run");
   check(ENGINES.every((engine) => workflow.includes(engine === "chromium" ? "node install-browser.mjs\n" : `node install-browser.mjs --browser=${engine}`)) && workflow.includes("node m8-preview-staging-selftest.mjs"), "the workflow installs each browser and runs this self-test first");
   check((workflow.match(/\$\{\{ secrets\.[A-Z0-9_]+ \}\}/g) ?? []).join() === ["PODSTER_E2E_SIGNUP_SECRET", ...STORE_LIST_SECRETS].map((name) => `\${{ secrets.${name} }}`).join(), "the workflow passes the sign-up secret and M8-P14S's two, and nothing else");
   const ci = read(".github/workflows/ci.yml");
@@ -270,9 +283,78 @@ try {
   check(p.options?.engines.join() === ENGINES.join() && p.options.uploadWait === 4200 && p.options.revokeWait === 180 && p.options.deadline === 9600, "by default every engine, an upload wait of 4200 s, a revocation wait of 180 s and a deadline of 9600 s");
   check(parseArgs(["--base-url", STAGING, "--deadline", "1"], {}).options?.deadline === 1 && parseArgs(["--base-url", STAGING, "--deadline", "0"], {}).error && parseArgs(["--base-url", STAGING, "--deadline", "10801"], {}).error, "the deadline takes 1 to 10800 seconds");
   check(parseArgs(["--base-url", STAGING, "--engines", "webkit,chromium"], {}).options.engines.join() === "chromium,webkit", "--engines picks engines, in the plan's order");
+  const quick = parseArgs(["--base-url", STAGING, "--mode", "quick"], {}).options;
+  check(p.options.mode === "full" && quick.mode === "quick" && quick.engines.join() === "chromium" && quick.deadline === QUICK_DEADLINE_S && Boolean(parseArgs(["--base-url", STAGING, "--mode", "fast"], {}).error), "the mode is full unless --mode quick, which means Chromium and a 2700 s deadline; no other mode");
+  const quickGiven = parseArgs(["--base-url", STAGING, "--mode", "quick", "--engines", "firefox", "--deadline", "1200"], {}).options;
+  check(quickGiven.engines.join() === "firefox" && quickGiven.deadline === 1200, "a quick run's engines and deadline can still be given");
   check(["--engines", "edge"].length && parseArgs(["--base-url", STAGING, "--engines", "edge"], {}).error && parseArgs(["--base-url", STAGING, "--engines", "webkit,webkit"], {}).error, "an unknown or repeated engine is refused");
   check(parseArgs(["--base-url", STAGING, "--upload-wait", "7200"], {}).options.uploadWait === 7200 && parseArgs(["--base-url", STAGING, "--upload-wait", "7201"], {}).error && parseArgs(["--base-url", STAGING, "--merge-wait", "1801"], {}).error, "each wait has its bound");
   check(Boolean(parseArgs(["--base-url", "https://example.com"], {}).error) && Boolean(parseArgs([], {}).error) && parseArgs([], { PODSTER_E2E_BASE_URL: STAGING }).options?.base === STAGING, "only staging, given or from the environment");
+}
+
+// ---- the quick plan ----
+
+{
+  const quick = planFor("quick");
+  check(planFor("full") === PLAN && MODES.join() === "full,quick", "a full run's plan is the plan itself");
+  check(quick.length === PLAN.length && quick.every((entry, at) => entry.id === PLAN[at].id), "a quick run prints every check of the plan, in its order");
+  const judged = quick.filter((entry) => !entry.notShown).map((entry) => entry.id);
+  check(judged.join() === QUICK_IDS.filter((id) => id !== "M8-P07N").join() && judged.join() === "M8-P01,M8-P02,M8-P03,M8-P04,M8-P04B,M8-P05,M8-P05B,M8-X01,M8-P06,M8-P06B,M8-P07,M8-P07b,M8-P15,M8-X02", "a quick run judges P01 to P07 (with the browser cases of P04 to P06), P07b, P15, X01 and X02");
+  check(quick.filter((entry) => !QUICK_IDS.includes(entry.id)).every((entry) => entry.notShown === FULL_ONLY && entry.needs === null), "every other check is NOT SHOWN, full run only, and needs nothing");
+  check(["M8-P07H", "M8-P07L", "M8-X03", "M8-P08", "M8-P08B", "M8-P09", "M8-P12", "M8-P10", "M8-P14", "M8-P14S"].every((id) => !judged.includes(id)), "a quick run skips the second room, the limit, the frames, the removal, the publish, the replacement and the deletion");
+  const results = new Results(quick, () => {});
+  let refused = false;
+  try {
+    results.add("M8-P07H", "pass");
+  } catch {
+    refused = true;
+  }
+  results.add("M8-P12", "notShown", FULL_ONLY);
+  check(refused && results.results.at(-1).status === "notShown", "in a quick run a full-only check can't be printed PASS, only NOT SHOWN");
+  const all = new Results(quick, () => {});
+  for (const entry of quick) all.add(entry.id, entry.notShown ? "notShown" : "pass");
+  check(runOutcome(all, quick).code === 0 && runOutcome(all, quick).notShown.includes("M8-P12"), "a quick run that passed its own checks exits 0, naming the full-only ones as not shown");
+}
+
+// ---- what may hang ----
+
+{
+  const slow = await bounded(new Promise(() => {}), { ms: 50, what: "a call" }).then(() => null, (error) => error);
+  check(slow instanceof Unfinished && slow.message === "a call didn't finish within 0 s", "a call that never settles is Unfinished once its bound has passed");
+  const stop = new AbortController();
+  const why = new Error("halted");
+  const raced = bounded(new Promise(() => {}), { ms: 60_000, what: "a call", signal: stop.signal }).then(() => null, (error) => error);
+  stop.abort(why);
+  check((await raced) === why, "a stop ends a bounded call at once, with the stop's reason");
+  check((await bounded(Promise.resolve(7), { ms: 1000, what: "a call" })) === 7, "a call that settles in time answers its value");
+  const later = new AbortController();
+  const begun = Date.now();
+  const main = untilStopped(new Promise(() => {}), { signal: later.signal, graceMs: 100 }).then(() => null, (error) => error);
+  later.abort(why);
+  check((await main) === why && Date.now() - begun < 1000, "a main that never settles gives way to clean-up the grace after a stop");
+  check((await untilStopped(Promise.resolve("done"), { signal: new AbortController().signal, graceMs: 100 })) === "done", "a main that settles answers as itself");
+}
+
+// ---- a navigation's headers reach the host as given ----
+
+{
+  const server = createServer((request, response) => {
+    response.setHeader("set-cookie", ["a=1", "b=2"]);
+    response.end(JSON.stringify(request.headers));
+  });
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  try {
+    const at = `http://127.0.0.1:${server.address().port}/`;
+    const navigation = { "sec-fetch-mode": "navigate", "sec-fetch-dest": "document", "sec-fetch-site": "none", accept: "text/html" };
+    const sent = await hostRequest(at, { headers: navigation, signal: AbortSignal.timeout(5000) });
+    const heard = JSON.parse(await sent.text());
+    check(heard["sec-fetch-mode"] === "navigate" && heard["sec-fetch-dest"] === "document" && heard.accept === "text/html" && sent.headers.getSetCookie().join() === "a=1,b=2", "host-request.mjs sends a navigation's Sec-Fetch-Mode as given, and answers each Set-Cookie");
+    // Why it exists: fetch sends its own mode, so a gate that redirects only navigations answers 401 (staging, 2026-11-28).
+    const fetched = JSON.parse(await (await fetch(at, { headers: navigation })).text());
+    check(fetched["sec-fetch-mode"] === "cors", "Node's fetch sends Sec-Fetch-Mode: cors whatever it's given, which is why host requests don't use it");
+  } finally {
+    server.close();
+  }
 }
 
 // ---- clean-up, whatever stopped the run ----
@@ -337,6 +419,14 @@ run.removeWork();
   check(script.includes("cleanUpRooms(rooms,") && script.includes("publisher.stop()") && script.includes("cleanUpShared()") && script.includes("run.cleaning();"), "clean-up puts every room back, makes them private and runs the shared clean-up, with requests let out again first");
   check(script.includes("fastStop: true") && script.includes("run.stop(`stopped by the run's deadline") && script.includes("openBrowsers") && /run\.onStop\(/.test(script), "the run stops fast on a signal or its own deadline, closing every browser");
   check(/for \(let n = 1; n <= ACCESS_PER_MINUTE \+ 5; n\+\+\)/.test(script), "the limit check is bounded and sent one at a time");
+  // M8-P14S's two are an if and its else: skipped without the store-list secrets, judged with them.
+  const once = script.replace(/if \(storeList\.needs\) results\.add\("M8-P14S", "skipped", storeList\.needs\);\n {2}else\n {4}await check\("M8-P14S"/, "");
+  const twice = PLAN.filter((entry) => (once.match(new RegExp(`(check\\(|results\\.add\\(|id: )"${entry.id}"`, "g")) ?? []).length > 1).map((entry) => entry.id);
+  check(twice.length === 0, `no check is given a result twice in the script${twice.length ? `: ${twice.join(", ")}` : ""}`);
+  check(script.includes("hostTransport: hostRequest") && !script.includes("deadline.unref()") && script.includes("untilStopped(main(),") && /bounded\(c\.run\(browser\)/.test(script) && /bounded\(browser\.close\(\)/.test(script), "host requests keep their headers; the deadline holds the event loop; every browser case and close is bounded; main gives way to clean-up after a stop");
+  const gateway = read("apps/gateway/src/test-people.ts");
+  check(gateway.includes(`export const TEST_SESSION_SECONDS = ${TEST_SESSION_S / 3600} * 60 * 60;`) && script.includes("(TEST_SESSION_S - SESSION_MARGIN_S) * 1000") && script.includes("clearTimeout(sessionsEnd)"), "the run stops before the gateway's test sessions end, so clean-up has the owner's session");
+  check(script.includes("The ${options.mode} run: ${results.summary()}"), "the summary line names the mode that ran");
   check(script.includes("retry: false") && !/askAccess[^\n]*idempotency/.test(script), "/v1/preview-access is asked without retrying a 429");
 }
 
@@ -357,9 +447,9 @@ function script(args, { mode, secret = SECRET } = {}) {
   return { code: done.status, out, requests: counted ? Number(counted[1]) : null, signUps: counted ? Number(counted[2]) : null, signOuts: counted ? Number(counted[3]) : null, access: counted ? Number(counted[4]) : null };
 }
 /** Runs the script against the stand-in's stall, and stops it by `signal` once the stall starts (or lets its deadline). */
-function stoppedRun(args, signal) {
+function stoppedRun(args, signal, mode = "stall") {
   return new Promise((resolve) => {
-    const env = { PATH: process.env.PATH, HOME: work, PODSTER_E2E_SIGNUP_SECRET: SECRET, M8_PREVIEW_STANDIN: "stall" };
+    const env = { PATH: process.env.PATH, HOME: work, PODSTER_E2E_SIGNUP_SECRET: SECRET, M8_PREVIEW_STANDIN: mode };
     const begun = Date.now();
     const child = spawn(process.execPath, ["--import", join(here, "m8-preview-staging-standin.mjs"), join(here, "m8-preview-staging.mjs"), ...args], { cwd: here, env, stdio: ["ignore", "pipe", "pipe"] });
     let out = "";
@@ -421,6 +511,16 @@ try {
       const stopped = await stoppedRun([...base, ...args], signal);
       check(stopped.code === 1 && stopped.seconds < 15 && stopped.out.includes(signal ? `stopped by a signal (${signal})` : "stopped by the run's deadline of 3 s") && stopped.out.includes("## clean-up") && stopped.signOuts === 1 && stopped.out.includes("FAIL M8-P02") && stopped.out.includes("not run: the run was stopped"), `stopped by ${how} while a request hangs: it ends at once, cleans up, signs out and exits 1 with what didn't run`);
     }
+    // Staging, 2026-11-28: a wait holding no timer or socket, once its browser had gone, left main unsettled at the
+    // deadline, and the run exited 13 without clean-up.
+    const hung = await stoppedRun([...base, "--deadline", "3"], null, "hang");
+    check(hung.code === 1 && hung.seconds < 30 && hung.out.includes("stand-in: hanging") && !hung.out.includes("unsettled top-level await") && hung.out.includes("## clean-up") && hung.signOuts === 1 && hung.out.includes("not run: the run was stopped"), "stopped by its deadline while a wait hangs that nothing can abort: it still cleans up, signs out and exits 1, never 13");
+    check(hung.out.includes("The full run: "), "a full run's summary says so");
+    const quick = await stoppedRun([...base, "--mode", "quick", "--deadline", "3"], null, "hang");
+    check(quick.code === 1 && quick.out.includes("## clean-up") && quick.signOuts === 1 && quick.out.includes("The quick run: ") && quick.out.includes("Only a full run counts for M8's gate"), "a quick run cleans up the same way, and its summary names the quick run");
+    check(["M8-P07H", "M8-P12", "M8-P14", "M8-X03"].every((id) => new RegExp(`NOT SHOWN ${id} [^\\n]*\\n {14}${FULL_ONLY}`).test(quick.out) && !quick.out.includes(`PASS ${id}`)) && quick.out.includes("FAIL M8-P02"), "a quick run prints each full-only check NOT SHOWN, full run only, never PASS, and still fails what it didn't run");
+    const quickDry = script([...base, "--mode", "quick", "--dry-run"], { mode: "edge-down" });
+    check(quickDry.code === 0 && quickDry.out.includes("quick: the access and gate checks alone") && quickDry.out.includes("Browsers: chromium.") && quickDry.out.includes(`M8-P07H  ${PLAN.find((e) => e.id === "M8-P07H").title} [NOT SHOWN: ${FULL_ONLY}]`) && quickDry.out.includes("The run's deadline: 2700 s."), "a quick dry run names its mode, Chromium, its deadline, and each full-only check NOT SHOWN");
     for (const run of [notAvailable, previewsOff, accessOff]) {
       check(!run.out.includes(SECRET) && !/podster_session=s{10}/.test(run.out) && !run.out.includes("per_e2e_standin") && run.out.includes("[owner]"), "neither the sign-up secret nor the session reaches the output, and the owner's ID is printed as [owner]");
     }

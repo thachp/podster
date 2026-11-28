@@ -2,8 +2,15 @@ name: M8 preview staging
 
 # M8's staging acceptance run for previews, e2e/m8-preview-staging.mjs (docs/m8-preview-plan.md, step 12; issue 635),
 # from GitHub's network. The owner's machine sits behind a web filter that blocks the content domain, podster.site, so
-# this runs here, as the M6 runs on the content domain do. Run by hand only: `gh workflow run m8-preview-staging.yml`,
-# then `gh run watch`.
+# this runs here, as the M6 runs on the content domain do. Run by hand only: `gh workflow run m8-preview-staging.yml`
+# (quick) or `gh workflow run m8-preview-staging.yml -f mode=full`, then `gh run watch`.
+#
+# Two modes. `full` is M8's acceptance gate: every check, two rooms, three browsers, about an hour and three quarters.
+# `quick`, the default, is for after each staging deploy that touches previews: one room and one repository, production
+# A and a preview of B (two merges), then the access and gate checks (M8-P01 to P07, P07b, P15, X01 and X02) in
+# Chromium alone, in about a quarter of an hour. It skips the second room (P07H), the frames and popups (X03), the limit
+# (P07L), the removal, the publish, the replacement and the deletion, and prints each NOT SHOWN, "full run only". A
+# quick run never counts for the gate.
 #
 # It runs against staging, the one host the script accepts, podster.site, the content domain committed in it, and
 # app-staging.podster.dev, the application host. Its sign-up secret, PODSTER_E2E_SIGNUP_SECRET, is held by the
@@ -21,6 +28,12 @@ name: M8 preview staging
 # `staging-dns` environment's DNS token, as m6-custom-domain-staging.yml does.
 on:
   workflow_dispatch:
+    inputs:
+      mode:
+        description: "quick (access and gate checks, about 15 minutes) or full (the acceptance gate, about 105 minutes)"
+        type: choice
+        options: [quick, full]
+        default: quick
 
 permissions:
   contents: read
@@ -39,8 +52,11 @@ jobs:
     # overlapping by the hour the room's upload attempts are counted over, the revocation 3, two takedowns 3 each and
     # the preview store's deletion 20 (M8-P14S); then the checks, two 61-second waits and the three browsers. The run's
     # own deadline (--deadline, 160 minutes by default) stops it first and cleans up, as a cancel's SIGINT or SIGTERM
-    # does, so a timeout here never skips clean-up. Most runs take about an hour and three quarters.
-    timeout-minutes: 180
+    # does, so a timeout here never skips clean-up. Most runs take about an hour and three quarters. A quick run's waits
+    # come to at most about 35 minutes (the repository 5, two merges 5 each, production A and preview B 5 each, and
+    # Chromium's cases), and its deadline is 45 minutes, so 60 leaves clean-up 15. Either way the run also stops 5
+    # minutes before the test sessions end, two hours after the sign-ups, as clean-up needs the owner's.
+    timeout-minutes: ${{ inputs.mode == 'full' && 180 || 60 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -54,16 +70,21 @@ jobs:
       # Why, in e2e/install-browser.mjs and docs/m0-gate.md.
       - run: node install-browser.mjs
         working-directory: e2e
-      - run: node install-browser.mjs --browser=firefox
+      # A quick run drives Chromium alone.
+      - if: inputs.mode == 'full'
+        run: node install-browser.mjs --browser=firefox
         working-directory: e2e
-      - run: node install-browser.mjs --browser=webkit
+      - if: inputs.mode == 'full'
+        run: node install-browser.mjs --browser=webkit
         working-directory: e2e
       # Checks itself before it sends anything: its plan, its judges and its refusals, against a stand-in.
       - run: node m8-preview-staging-selftest.mjs
         working-directory: e2e
-      - run: exec node m8-preview-staging.mjs --base-url https://gateway-staging.podster.dev
+      # The mode reaches the command as an environment variable, never written into it.
+      - run: exec node m8-preview-staging.mjs --base-url https://gateway-staging.podster.dev --mode "$M8_MODE"
         working-directory: e2e
         env:
+          M8_MODE: ${{ inputs.mode }}
           PODSTER_E2E_SIGNUP_SECRET: ${{ secrets.PODSTER_E2E_SIGNUP_SECRET }}
           PODSTER_E2E_STORE_LIST_TOKEN: ${{ secrets.PODSTER_E2E_STORE_LIST_TOKEN }}
           PODSTER_E2E_CONTENT_ACCOUNT_ID: ${{ secrets.PODSTER_E2E_CONTENT_ACCOUNT_ID }}

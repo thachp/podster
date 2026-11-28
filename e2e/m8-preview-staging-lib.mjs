@@ -405,6 +405,21 @@ export const PLAN = [
   ["M8-P14S", `From the operator's side: the preview's store, the one D1 database the preview of B made in the content account, is gone from that account's list within ${STORE_GONE_WAIT_MS / 60_000} minutes of the deletion (read as M6-CX1 reads, GETs of the list alone)`, { needs: STORE_LIST_SECRETS }],
 ].map(([id, title, flags = {}]) => ({ id, title, notShown: flags.notShown ?? null, needs: flags.needs ?? null }));
 
+/** The run's two modes: `full`, the acceptance gate, runs every check; `quick` runs the access and gate checks alone. */
+export const MODES = ["full", "quick"];
+/**
+ * The checks a quick run judges, in one room with Chromium alone: production A, the preview of B, and the preview
+ * host's access rules and gate. M8-P07N is NOT SHOWN by design in both modes. Every other check is the full run's.
+ */
+export const QUICK_IDS = ["M8-P01", "M8-P02", "M8-P03", "M8-P04", "M8-P04B", "M8-P05", "M8-P05B", "M8-X01", "M8-P06", "M8-P06B", "M8-P07", "M8-P07N", "M8-P07b", "M8-P15", "M8-X02"];
+/** Why a quick run doesn't show a check. */
+export const FULL_ONLY = "full run only";
+/** The plan a mode runs: in a quick run every check outside QUICK_IDS is NOT SHOWN, "full run only", and never judged. */
+export function planFor(mode) {
+  if (mode === "full") return PLAN;
+  return PLAN.map((entry) => (QUICK_IDS.includes(entry.id) ? entry : { ...entry, notShown: FULL_ONLY, needs: null }));
+}
+
 const LABELS = { pass: "PASS", fail: "FAIL", notShown: "NOT SHOWN", skipped: "SKIP" };
 
 /** Results by ID, printed as they come: PASS, FAIL, NOT SHOWN or SKIP (a check that needs secrets the run wasn't given). */
@@ -478,9 +493,19 @@ export const RUN_WAITS = {
 };
 /** The room's upload attempts in a rolling hour, over its releases and previews together (decision 257). */
 export const UPLOADS_PER_HOUR = 2;
+/** A quick run's deadline when none is given: its waits are a repository, two merges and two releases. */
+export const QUICK_DEADLINE_S = 2700;
+/**
+ * How long a test person's session lives (apps/gateway/src/test-people.ts, TEST_SESSION_SECONDS): fixed from the
+ * sign-up and never refreshed. Clean-up needs the owner's session, so the run stops `SESSION_MARGIN_S` before it ends,
+ * whatever its deadline.
+ */
+export const TEST_SESSION_S = 2 * 60 * 60;
+export const SESSION_MARGIN_S = 5 * 60;
 
 export function parseArgs(argv, env = {}) {
-  const options = { base: undefined, dryRun: false, help: false, contract: undefined, engines: [...ENGINES] };
+  const options = { base: undefined, dryRun: false, help: false, contract: undefined, engines: [...ENGINES], mode: "full" };
+  const given = new Set();
   const limits = {};
   for (const [flag, spec] of Object.entries(RUN_WAITS)) {
     options[spec[0]] = spec[1];
@@ -490,10 +515,15 @@ export function parseArgs(argv, env = {}) {
     const flag = argv[at];
     if (flag === "--dry-run") options.dryRun = true;
     else if (flag === "--help" || flag === "-h") options.help = true;
-    else if (flag === "--base-url" || flag === "--contract" || flag === "--engines" || RUN_WAITS[flag]) {
+    else if (flag === "--base-url" || flag === "--contract" || flag === "--engines" || flag === "--mode" || RUN_WAITS[flag]) {
       const value = argv[++at];
       if (value === undefined || value.startsWith("--")) return { error: `${flag} needs a value` };
+      given.add(flag);
       if (flag === "--base-url") options.base = value;
+      else if (flag === "--mode") {
+        if (!MODES.includes(value)) return { error: `--mode takes ${MODES.join(" or ")}` };
+        options.mode = value;
+      }
       else if (flag === "--contract") options.contract = value;
       else if (flag === "--engines") {
         const names = value.split(",");
@@ -505,6 +535,10 @@ export function parseArgs(argv, env = {}) {
       }
     } else return { error: `unknown argument ${flag}` };
   }
+  if (options.mode === "quick") {
+    if (!given.has("--engines")) options.engines = ["chromium"];
+    if (!given.has("--deadline")) options.deadline = QUICK_DEADLINE_S;
+  }
   if (options.help) return { options };
   options.base ??= env.PODSTER_E2E_BASE_URL;
   if (!options.base) return { error: "pass --base-url, or set PODSTER_E2E_BASE_URL" };
@@ -514,7 +548,7 @@ export function parseArgs(argv, env = {}) {
   return { options };
 }
 
-export const USAGE = `Usage: node m8-preview-staging.mjs --base-url ${STAGING} [--dry-run] [--contract FILE] [--engines chromium,firefox,webkit]
+export const USAGE = `Usage: node m8-preview-staging.mjs --base-url ${STAGING} [--mode full|quick] [--dry-run] [--contract FILE] [--engines chromium,firefox,webkit]
        [--setup-wait S] [--merge-wait S] [--release-wait S] [--takedown-wait S] [--upload-wait S] [--revoke-wait S] [--deadline S]
 
 M8's staging acceptance run for previews (docs/m8-preview-plan.md, section 11 and step 12; issue 635). With a
@@ -524,6 +558,10 @@ production keeps serving A; the preview host's access rules are checked from thi
 build; production then serves B; a failed replacement keeps B on the preview; the preview is deleted. Run from GitHub
 Actions (.github/workflows/m8-preview-staging.yml): the owner's machine can't reach ${CONTENT_DOMAIN}.
 
+  --mode            full (the default, and the acceptance gate) runs every check below. quick runs in about a quarter
+                    of an hour: one room, production A and a preview of B, then ${QUICK_IDS.filter((id) => id !== "M8-P07N").join(", ")}
+                    alone, in Chromium unless --engines says otherwise, with a deadline of ${QUICK_DEADLINE_S} s unless
+                    --deadline does. Every other check prints NOT SHOWN, "${FULL_ONLY}".
   --dry-run         check the configuration and the contract, and print the plan. Sends nothing anywhere.
   --contract        the OpenAPI contract read for the deploy grant's route. Defaults to packages/contracts/openapi.yaml.
   --engines         the browsers to drive, of ${ENGINES.join(", ")} (default all three). A browser case passes only when
@@ -536,7 +574,9 @@ Actions (.github/workflows/m8-preview-staging.yml): the owner's machine can't re
                     ${UPLOADS_PER_HOUR} upload attempts in the rolling hour (default ${RUN_WAITS["--upload-wait"][1]}, at most ${RUN_WAITS["--upload-wait"][2]}).
   --revoke-wait     seconds to wait for the removed member's session to be refused (default ${RUN_WAITS["--revoke-wait"][1]}).
   --deadline        seconds from the start after which the run stops and cleans up, as on SIGINT or SIGTERM
-                    (default ${RUN_WAITS["--deadline"][1]}). A signal or the deadline ends every wait and request at once.
+                    (default ${RUN_WAITS["--deadline"][1]}, quick ${QUICK_DEADLINE_S}). A signal or the deadline ends every wait and request at once.
+                    The run also stops ${SESSION_MARGIN_S / 60} minutes before the test sessions end, ${TEST_SESSION_S / 3600} hours after the sign-ups,
+                    so clean-up still has the owner's session.
 
   PODSTER_E2E_SIGNUP_SECRET     staging's test sign-up secret. Needed. Never printed.
   ${STORE_LIST_SECRETS[0]}  a read-only token on the content account (Account, D1, Read alone), for M8-P14S.
@@ -585,4 +625,56 @@ export async function cleanUpRooms(rooms, io) {
     }
   }
   return said;
+}
+
+// ---- bounds on what may hang ----
+
+/**
+ * `work`, or a rejection: `what` not finishing within `ms` (Unfinished), or `signal` aborting (its reason). A Playwright
+ * call with no timeout of its own can stay pending for ever, and once its browser is gone nothing is left to settle it:
+ * this race is what ends the wait. Its timer holds the event loop, so the race always settles; `work` is left running.
+ */
+/** What `bounded` rejects with when the work didn't finish in time. */
+export class Unfinished extends Error {}
+export function bounded(work, { ms, what, signal }) {
+  if (signal?.aborted) return Promise.reject(signal.reason);
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => finish(reject, new Unfinished(`${what} didn't finish within ${Math.round(ms / 1000)} s`)), ms);
+    const aborted = () => finish(reject, signal.reason);
+    signal?.addEventListener("abort", aborted, { once: true });
+    function finish(how, value) {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", aborted);
+      how(value);
+    }
+    Promise.resolve(work).then((value) => finish(resolve, value), (error) => finish(reject, error));
+  });
+}
+
+/**
+ * `work` (the run's main), or, `graceMs` after `signal` aborts, a rejection with its reason: a stop then reaches
+ * clean-up even when something main awaits never settles. Until the stop the race holds nothing, so it doesn't keep a
+ * finished run alive; from the stop on, its timer holds the event loop until it settles.
+ */
+export function untilStopped(work, { signal, graceMs }) {
+  return new Promise((resolve, reject) => {
+    let timer = null;
+    const stopped = () => {
+      timer = setTimeout(() => reject(signal.reason), graceMs);
+    };
+    if (signal.aborted) stopped();
+    else signal.addEventListener("abort", stopped, { once: true });
+    Promise.resolve(work).then(
+      (value) => {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", stopped);
+        resolve(value);
+      },
+      (error) => {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", stopped);
+        reject(error);
+      },
+    );
+  });
 }

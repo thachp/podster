@@ -2237,7 +2237,7 @@ async function keyboardPaths(s) {
     const own = await context.newPage();
     // DIAGNOSTIC (do not merge): a constructed sheet, which the CSP allows, puts the Sheet back at its width before slice 2.
     if (sheetWidth) await own.addInitScript((width) => {
-      const sheet = new CSSStyleSheet();
+      const sheet = new window.CSSStyleSheet();
       sheet.replaceSync(`[role="dialog"][data-slot="sheet-content"] { width: ${width} !important; }`);
       document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
     }, sheetWidth);
@@ -2351,7 +2351,7 @@ async function keyboardPaths(s) {
   await keyboardPath("unbroken scripts on oversight (50 messages)", () => openHeavy("oversight, unbroken scripts", contextFor(s.partner), `/oversight/${s.room}/${s.guest.id}?task=${s.scriptThread.id}`, "Thread", LONGEST_BLOCK_SCRIPTS_MS, undefined, MIN_STAYED_SCRIPTS.oversight));
   await keyboardPath("unbroken Arabic on oversight (50 messages)", () => openHeavy("oversight, unbroken Arabic", contextFor(s.partner), `/oversight/${s.room}/${s.guest.id}?task=${s.arabicThread.id}`, "Thread", LONGEST_BLOCK_SCRIPTS_MS, undefined, MIN_STAYED_SCRIPTS.oversight));
   // DIAGNOSTIC (do not merge): the two paths that stalled, again and again, at the Sheet's width and at its width before slice 2.
-  for (let round = 1; round <= 10; round++) {
+  for (let round = 1; round <= 30; round++) {
     const width = round % 2 === 0 ? "min(720px, 100%)" : null;
     const at = width ? "at 720" : "at 1080";
     await keyboardPath(`diagnostic ${round}: a heavy thread on oversight ${at}`, () => openHeavy(`diag ${round} oversight ${at}`, contextFor(s.partner), `/oversight/${s.room}/${s.guest.id}?task=${s.heavyThread.id}`, "Thread", LONGEST_BLOCK_MS, undefined, 0, width));

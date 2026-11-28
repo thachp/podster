@@ -2,9 +2,10 @@
 
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useEarlyInput } from "@/hooks/use-early-input";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type AnchorHTMLAttributes } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type AnchorHTMLAttributes } from "react";
 import { cn } from "cn";
 import { ReadFailure } from "@/components/shell/read-failure";
+import { taskTargets, useJumpTargets } from "@/components/shell/jump-targets";
 import { Button } from "@/components/ui/button";
 import { NewTask } from "./new-task";
 import { TaskBoard } from "./task-board";
@@ -132,6 +133,8 @@ export function TasksScreen({ room, tasks: firstPage, cursor, me, names: readNam
   // A created task goes on top until a read of the first page has it, which then puts it wherever it belongs.
   const createdNow = created.generation === generation ? created.tasks.filter((task) => !firstPage.some((row) => row.id === task.id)) : [];
   const tasks = current(mergeTasks(createdNow, firstPage, pushedOff, roomPages.tasks));
+  // ⌘K jumps to the tasks this page has already read, and reads none itself.
+  useJumpTargets(`tasks:${room.id}`, useMemo(() => taskTargets(room.id, tasks, me), [room.id, tasks, me]));
   const ganttRead = useGanttPlan(room.id, state.view === "gantt" && tasks.length > 0, firstPage);
   const filtered = askServer ? applyReviewFilter(current(mergeTasks(tasks, reviewPages.tasks)), state, me) : applyReviewFilter(tasks, state, me);
   const shown = state.view === "board" ? onBoard(filtered, state) : filtered;

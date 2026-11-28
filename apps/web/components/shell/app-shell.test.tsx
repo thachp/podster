@@ -1,78 +1,155 @@
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { routerCalls, setUrl } from "@/test/next-navigation";
-import { AppShell } from "./app-shell";
-import { visibleWorkroomTabs } from "./nav";
+import { AppShell, type ShellRoom } from "./app-shell";
+import { forgetRoomList } from "./command-palette";
+import { ReportRoom } from "./shell-room";
 
-const profile = { name: "Pat", email: "pat@example.test", organizations: [{ id: "org_1", name: "Acme" }, { id: "org_2", name: "Beta" }], currentOrg: "org_2" };
-const shell = (unread: number | null = 0) => render(<AppShell unread={unread} profile={profile}>content</AppShell>);
+const account = { name: "Pat Lee", email: "pat@example.test", organizations: [{ id: "org_1", name: "Acme" }, { id: "org_2", name: "Beta" }], currentOrg: "org_2" };
+const room: ShellRoom = { id: "ws_1", name: "Billing v2", canManage: true };
+const shell = ({ unread = 0, at = room as ShellRoom | null, open = true }: { unread?: number | null; at?: ShellRoom | null; open?: boolean } = {}) =>
+  render(
+    <AppShell unread={unread} account={account} room={at} sidebarOpen={open}>
+      content
+    </AppShell>,
+  );
+
+const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => new Response("null"));
 
 beforeEach(() => {
   setUrl("/attention");
-  vi.stubGlobal("fetch", vi.fn(async () => new Response("null")));
+  forgetRoomList();
+  fetchMock.mockClear();
+  vi.stubGlobal("fetch", fetchMock);
 });
 
-describe("AppShell", () => {
-  it("has the four primary items, in order", () => {
-    shell();
-    const names = within(screen.getByRole("list", { name: "Primary" })).getAllByRole("link").map((link) => link.textContent);
-    expect(names).toEqual(["Needs attention", "Workrooms", "Agents", "Settings"]);
+const names = (label: string) =>
+  within(screen.getByRole("navigation", { name: label }))
+    .getAllByRole("link")
+    .map((link) => link.textContent);
+
+describe("the Sidebar", () => {
+  it("has one set of global items for everyone, with Today first (decision 261)", () => {
+    shell({ at: null });
+    expect(names("Primary")).toEqual(["Today", "Your workrooms", "Your agents", "Explore"]);
+    expect(screen.getByRole("link", { name: "Today" })).toHaveAttribute("href", "/attention");
   });
 
-  it("marks where you are, including inside a workroom", () => {
+  it("outside a room shows no workroom card and no room pages", () => {
+    shell({ at: null });
+    expect(screen.queryByRole("navigation", { name: "Workroom" })).toBeNull();
+    expect(screen.queryByRole("link", { name: /Switch workroom/ })).toBeNull();
+  });
+
+  it("inside a room shows its card, linking to Your workrooms, and its pages on today's routes", () => {
     setUrl("/w/ws_1/tasks");
     shell();
-    expect(screen.getByRole("link", { name: "Workrooms" })).toHaveAttribute("aria-current", "page");
-    expect(screen.getByRole("link", { name: "Needs attention" })).not.toHaveAttribute("aria-current");
+    expect(screen.getByRole("link", { name: /^Billing v2,\s*Switch workroom$/ })).toHaveAttribute("href", "/workrooms");
+    expect(names("Workroom")).toEqual(["Brief", "Board", "Ship", "History", "Team", "Rules"]);
+    const hrefs = within(screen.getByRole("navigation", { name: "Workroom" }))
+      .getAllByRole("link")
+      .map((link) => link.getAttribute("href"));
+    expect(hrefs).toEqual(["/w/ws_1/overview", "/w/ws_1/tasks", "/w/ws_1/ship", "/w/ws_1/activity", "/w/ws_1/team", "/w/ws_1/settings"]);
   });
 
-  it("anchors the profile button in the footer, after the navigation", () => {
+  it("offers Rules only to those the server says may manage the room", () => {
+    setUrl("/w/ws_1/overview");
+    shell({ at: { ...room, canManage: false } });
+    expect(names("Workroom")).not.toContain("Rules");
+  });
+
+  it("never names another room, or offers its Rules, from a read for a different room", () => {
+    setUrl("/w/ws_2/team");
     shell();
-    const footer = screen.getByTestId("sidebar-footer");
-    const button = within(footer).getByRole("button", { name: /^Profile menu:/ });
-    expect(screen.getByRole("list", { name: "Primary" }).compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.queryByText("Billing v2")).toBeNull();
+    expect(screen.getByRole("link", { name: /^This workroom,\s*Switch workroom$/ })).toBeInTheDocument();
+    expect(names("Workroom")).not.toContain("Rules");
+    expect(screen.getByRole("link", { name: "Team" })).toHaveAttribute("href", "/w/ws_2/team");
   });
 
-  it("the profile menu has what the spec lists, and no billing", async () => {
+  it("follows the room the room's layout reports, because a client navigation keeps the shell's own render", () => {
+    setUrl("/w/ws_2/team");
+    render(
+      <AppShell unread={0} account={account} room={room}>
+        <ReportRoom id="ws_2" name="Launch" canManage />
+      </AppShell>,
+    );
+    expect(screen.getByRole("link", { name: /^Launch,\s*Switch workroom$/ })).toBeInTheDocument();
+    expect(names("Workroom")).toContain("Rules");
+    expect(within(screen.getByRole("navigation", { name: "Breadcrumb" })).getByText("Launch")).toBeInTheDocument();
+  });
+
+  it("forgets a reported room once its layout has gone", () => {
+    setUrl("/w/ws_2/team");
+    const { rerender } = render(
+      <AppShell unread={0} account={account}>
+        <ReportRoom id="ws_2" name="Launch" canManage />
+      </AppShell>,
+    );
+    rerender(
+      <AppShell unread={0} account={account}>
+        {null}
+      </AppShell>,
+    );
+    expect(screen.queryByText("Launch")).toBeNull();
+  });
+
+  it.each([
+    ["/w/ws_1/tasks", "Board"],
+    ["/w/ws_1/activity", "History"],
+    ["/w/ws_1/collaboration", "History"],
+    ["/w/ws_1/artifacts", "Brief"],
+    ["/w/ws_1/settings", "Rules"],
+  ])("at %s marks %s as the current page, and no global item", (path, current) => {
+    setUrl(path);
     shell();
-    await userEvent.click(screen.getByRole("button", { name: /^Profile menu:/ }));
-    const menu = await screen.findByRole("menu");
-    for (const item of ["Acme", "Beta", "Account", "Notifications", "Log out"]) expect(within(menu).getByText(item)).toBeInTheDocument();
-    expect(within(menu).queryByText("Billing")).toBeNull();
-    expect(within(menu).getByLabelText("Current organization").closest('[role="menuitem"]')).toHaveTextContent("Beta");
+    expect(within(screen.getByRole("navigation", { name: "Workroom" })).getByRole("link", { name: current })).toHaveAttribute("aria-current", "page");
+    for (const link of within(screen.getByRole("navigation", { name: "Primary" })).getAllByRole("link")) expect(link).not.toHaveAttribute("aria-current");
   });
 
-  it("drops a selected organization the person is no longer in, so room reads work again", () => {
-    document.cookie = "podster-org=org_gone; path=/";
-    const before = routerCalls.refresh;
-    render(<AppShell unread={0} profile={profile} staleOrg>content</AppShell>);
-    expect(document.cookie).not.toContain("podster-org=org_gone");
-    expect(routerCalls.refresh).toBe(before + 1);
+  it.each([
+    ["/attention", "Today"],
+    ["/workrooms", "Your workrooms"],
+    ["/workrooms/new", "Your workrooms"],
+    ["/workrooms/explore", "Explore"],
+    ["/agents/connect", "Your agents"],
+    ["/oversight/ws_1/agt_1", "Your agents"],
+  ])("at %s marks only %s as current", (path, current) => {
+    setUrl(path);
+    shell({ at: null });
+    const marked = within(screen.getByRole("navigation", { name: "Primary" }))
+      .getAllByRole("link")
+      .filter((link) => link.getAttribute("aria-current") === "page")
+      .map((link) => link.textContent);
+    expect(marked).toEqual([current]);
   });
 
-  it("logging out forgets an invitation kept in this tab", async () => {
-    sessionStorage.setItem("podster-org-invitation", "oin_1.secret");
-    shell();
-    await userEvent.click(screen.getByRole("button", { name: /^Profile menu:/ }));
-    await userEvent.click(await screen.findByText("Log out"));
-    expect(sessionStorage.getItem("podster-org-invitation")).toBeNull();
-  });
-
-  it("switching organization only sets a selector", async () => {
-    shell();
-    await userEvent.click(screen.getByRole("button", { name: /^Profile menu:/ }));
-    await userEvent.click(await screen.findByText("Acme"));
-    expect(document.cookie).toContain("podster-org=org_1");
-    document.cookie = "podster-org=; max-age=0; path=/";
-  });
-
-  it("shows an unread count only when it knows one", () => {
-    const { unmount } = shell(3);
-    expect(screen.getByRole("link", { name: /Needs attention/ }).closest("li")).toHaveTextContent("3 unread");
+  it("shows Today's count only when it knows one, and only when something is unread", () => {
+    const { unmount } = shell({ unread: 3, at: null });
+    expect(screen.getByRole("link", { name: /^Today/ })).toHaveTextContent("3 unread");
     unmount();
-    shell(null);
+    const second = shell({ unread: 0, at: null });
     expect(screen.queryByText(/unread/)).toBeNull();
+    second.unmount();
+    shell({ unread: null, at: null });
+    expect(screen.queryByText(/unread/)).toBeNull();
+  });
+
+  it("collapses with ⌘B and keeps the choice in the Sidebar's cookie", async () => {
+    shell({ at: null });
+    const toggle = screen.getByRole("button", { name: "Collapse sidebar" });
+    await userEvent.keyboard("{Meta>}b{/Meta}");
+    expect(document.cookie).toContain("sidebar_state=false");
+    expect(toggle).toHaveAccessibleName("Expand sidebar");
+    await userEvent.click(toggle);
+    expect(document.cookie).toContain("sidebar_state=true");
+    expect(toggle).toHaveAccessibleName("Collapse sidebar");
+  });
+
+  it("starts collapsed when that was the last choice", () => {
+    shell({ at: null, open: false });
+    expect(screen.getByRole("button", { name: "Expand sidebar" })).toBeInTheDocument();
   });
 
   it("offers a way past the navigation", () => {
@@ -82,9 +159,150 @@ describe("AppShell", () => {
   });
 });
 
-describe("workroom tabs", () => {
-  it("lists them in order, with Settings only for those who may manage", () => {
-    expect(visibleWorkroomTabs(true).map((tab) => tab.label)).toEqual(["Overview", "Tasks", "Team", "Collaboration", "Activity", "Artifacts", "Ship", "Settings"]);
-    expect(visibleWorkroomTabs(false).map((tab) => tab.label)).not.toContain("Settings");
+describe("the top bar", () => {
+  it("names the room and the page, the room's name as plain text", () => {
+    setUrl("/w/ws_1/tasks");
+    shell({ at: { ...room, name: "‮Billing v2" } });
+    const crumbs = within(screen.getByRole("navigation", { name: "Breadcrumb" })).getAllByRole("listitem");
+    expect(crumbs.map((crumb) => crumb.textContent?.replace("/", ""))).toEqual(["Billing v2", "Board"]);
+    expect(within(crumbs[1]).getByText("Board")).toHaveAttribute("aria-current", "page");
+  });
+
+  it("links back to the page a sub-page belongs to", () => {
+    setUrl("/w/ws_1/artifacts");
+    shell();
+    expect(within(screen.getByRole("navigation", { name: "Breadcrumb" })).getByRole("link", { name: "Brief" })).toHaveAttribute("href", "/w/ws_1/overview");
+  });
+
+  it("calls the inbox Today", () => {
+    shell({ at: null });
+    expect(within(screen.getByRole("navigation", { name: "Breadcrumb" })).getByText("Today")).toHaveAttribute("aria-current", "page");
+  });
+});
+
+describe("the account menu", () => {
+  const openMenu = async () => {
+    await userEvent.click(screen.getByRole("button", { name: /^Account menu:/ }));
+    return screen.findByRole("dialog", { name: "Account" });
+  };
+
+  it("sits at the bottom left, after the navigation", () => {
+    shell();
+    const button = within(screen.getByTestId("sidebar-footer")).getByRole("button", { name: /^Account menu:/ });
+    expect(button).toHaveAccessibleName(/Pat Lee/);
+    expect(screen.getByRole("navigation", { name: "Primary" }).compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("has what the spec lists, in order, and no billing", async () => {
+    shell();
+    const menu = await openMenu();
+    const items = [...menu.querySelectorAll("a, button")]
+      .map((item) => item.textContent?.trim())
+      .filter((text) => text !== "Acme" && text !== "BetaCurrent");
+    expect(items).toEqual(["Account", "Organization", "Notifications", "Connect your chat", "Keyboard shortcuts", "Sign out"]);
+    expect(within(menu).queryByText("Billing")).toBeNull();
+    expect(within(menu).getByRole("link", { name: "Connect your chat" })).toHaveAttribute("href", "/agents/connect");
+  });
+
+  it("marks the organization the person is working in", async () => {
+    shell();
+    const menu = await openMenu();
+    expect(within(menu).getByRole("button", { name: /Beta/ })).toHaveAttribute("aria-pressed", "true");
+    expect(within(menu).getByRole("button", { name: /Acme/ })).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("switching organization only sets a selector, and reads again", async () => {
+    shell();
+    const before = routerCalls.refresh;
+    const menu = await openMenu();
+    await userEvent.click(within(menu).getByRole("button", { name: /Acme/ }));
+    expect(document.cookie).toContain("podster-org=org_1");
+    expect(routerCalls.refresh).toBe(before + 1);
+    document.cookie = "podster-org=; max-age=0; path=/";
+  });
+
+  it("Esc closes it and gives focus back to its button", async () => {
+    shell();
+    await openMenu();
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "Account" })).toBeNull();
+    expect(screen.getByRole("button", { name: /^Account menu:/ })).toHaveFocus();
+  });
+
+  it("signing out forgets an invitation kept in this tab", async () => {
+    sessionStorage.setItem("podster-org-invitation", "oin_1.secret");
+    shell();
+    const menu = await openMenu();
+    await userEvent.click(within(menu).getByRole("button", { name: "Sign out" }));
+    expect(sessionStorage.getItem("podster-org-invitation")).toBeNull();
+    expect(fetchMock).toHaveBeenCalledWith("/api/auth/sign-out", expect.objectContaining({ method: "POST" }));
+  });
+
+  it("opens the shortcuts list", async () => {
+    shell();
+    const menu = await openMenu();
+    await userEvent.click(within(menu).getByRole("button", { name: "Keyboard shortcuts" }));
+    expect(await screen.findByRole("dialog", { name: "Keyboard shortcuts" })).toBeInTheDocument();
+    // Closed, so Radix's focus scope doesn't outlive the test.
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.getByRole("button", { name: /^Account menu:/ })).toHaveFocus());
+  });
+});
+
+describe("the footer and the ? list", () => {
+  it("has a small footer on every page", () => {
+    shell({ at: null });
+    expect(screen.getByRole("contentinfo")).toHaveTextContent("© 2026 Podster");
+  });
+
+  it("? opens the shortcuts list, Esc closes it, and focus comes back", async () => {
+    shell({ at: null });
+    const button = screen.getByRole("button", { name: "Jump to anything" });
+    button.focus();
+    await userEvent.keyboard("?");
+    const dialog = await screen.findByRole("dialog", { name: "Keyboard shortcuts" });
+    expect(within(dialog).getByText("Jump to anything")).toBeInTheDocument();
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "Keyboard shortcuts" })).toBeNull();
+    // Radix gives focus back on the next task.
+    await waitFor(() => expect(button).toHaveFocus());
+  });
+
+  it("? while typing is just a question mark", async () => {
+    render(
+      <AppShell unread={0} account={account}>
+        <input aria-label="Note" />
+      </AppShell>,
+    );
+    await userEvent.click(screen.getByRole("textbox", { name: "Note" }));
+    await userEvent.keyboard("?");
+    expect(screen.queryByRole("dialog", { name: "Keyboard shortcuts" })).toBeNull();
+    expect(screen.getByRole("textbox", { name: "Note" })).toHaveValue("?");
+  });
+
+  it("lists only keys that work today", () => {
+    shell({ at: null });
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "?" }));
+    });
+    const dialog = screen.getByRole("dialog", { name: "Keyboard shortcuts" });
+    expect(within(dialog).queryByText(/review panel|next thing/i)).toBeNull();
+    act(() => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    });
+  });
+});
+
+describe("the stale organization", () => {
+  it("drops a selected organization the person is no longer in, so room reads work again", () => {
+    document.cookie = "podster-org=org_gone; path=/";
+    const before = routerCalls.refresh;
+    render(
+      <AppShell unread={0} account={account} staleOrg>
+        content
+      </AppShell>,
+    );
+    expect(document.cookie).not.toContain("podster-org=org_gone");
+    expect(routerCalls.refresh).toBe(before + 1);
   });
 });

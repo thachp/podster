@@ -10,7 +10,7 @@ vi.mock("./gateway/server", async () => {
 // A new call each time here. React only dedupes within a server render.
 vi.mock("react", async (original) => ({ ...(await original<object>()), cache: <T,>(fn: T) => fn }));
 
-const { canManageWorkroom, loadWorkroom } = await import("./workroom");
+const { canManageWorkroom, loadWorkroom, peekWorkroom } = await import("./workroom");
 
 const refusal = (status: number, code: string): GatewayResult<unknown> => ({ ok: false, status, code });
 
@@ -55,6 +55,32 @@ describe("loadWorkroom", () => {
     gatewayQuery.mockResolvedValue({ ok: false, status: 429, code: "rate_limited", retryAfter: 20 } as GatewayResult<unknown>);
     await expect(loadWorkroom("ws_1")).rejects.toThrow("/too-many-requests?after=20");
     await expect(loadWorkroom("ws_1")).rejects.toBeInstanceOf(RedirectSignal);
+  });
+});
+
+describe("peekWorkroom, for the shell's Sidebar", () => {
+  beforeEach(() => gatewayQuery.mockReset());
+
+  it("is the room when the read succeeds, through the same read the room's layout makes", async () => {
+    const room = { id: "ws_1", name: "Room", owner: "per_1", status: "active", policy_version: 1 };
+    gatewayQuery.mockResolvedValue({ ok: true, data: room });
+    await expect(peekWorkroom("ws_1")).resolves.toBe(room);
+    expect(gatewayQuery).toHaveBeenCalledWith("/api/v1/workspaces/ws_1");
+  });
+
+  it.each([
+    [404, "workspace_not_found"],
+    [401, "sign_in_required"],
+    [429, "rate_limited"],
+    [503, "internal_error"],
+  ])("is null, and decides nothing, on %i", async (status, code) => {
+    gatewayQuery.mockResolvedValue(refusal(status, code));
+    await expect(peekWorkroom("ws_1")).resolves.toBeNull();
+  });
+
+  it.each(["../../v1/me", "ws 1", ""])("doesn't send %s to the gateway", async (id) => {
+    await expect(peekWorkroom(id)).resolves.toBeNull();
+    expect(gatewayQuery).not.toHaveBeenCalled();
   });
 });
 

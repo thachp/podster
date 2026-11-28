@@ -40,6 +40,12 @@ export default async function Activity({ params, searchParams }: { params: Promi
         Activity
       </h1>
       <p className="text-sm text-muted-foreground">What happened here, newest first, as far as you may see it. Reading this changes nothing in anyone's inbox.</p>
+      {/* Collaboration becomes History's second layout later. Until then it's reached from here. */}
+      <p className="text-sm">
+        <Link href={`/w/${id}/collaboration`} prefetch={false} className="text-primary underline">
+          Who has worked with whom
+        </Link>
+      </p>
       {/* Keyed on the filters, because a default value only applies on mount, and Clear, Back and Forward don't remount otherwise. */}
       <form key={filters.toString()} method="get" action={base} className="flex flex-wrap items-end gap-3 rounded-lg border p-3">
         <label className="min-w-0 flex-1 basis-44 space-y-1 text-sm">

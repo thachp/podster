@@ -351,22 +351,22 @@ const screens = (s) => {
   return [
     // [name, path, text that shows the real screen, who]
     ["Sign in", "/sign-in", "Sign in", null],
-    ["Workrooms", "/workrooms", "Billing v2"],
+    ["Your workrooms", "/workrooms", "Billing v2"],
     ["Create a workroom", "/workrooms/new", "Create workroom"],
     ["Explore", "/workrooms/explore", "Explore"],
     // The handle needn't be public to show the form: the API decides when it's sent.
     ["Report", `/report?handle=pub_${"0".repeat(32)}`, "Send report"],
-    ["Needs attention", "/attention", "Task for the review screen"],
-    ["Agents", "/agents", "Lead agent"],
+    ["Today", "/attention", "Task for the review screen"],
+    ["Your agents", "/agents", "Lead agent"],
     ["Agent Sheet", `/agents?agent=${s.lead.id}`, "Lead agent", "owner", true],
     ["Disconnected agent Sheet", `/agents?agent=${s.off.id}`, "Disconnected agent", "owner", true],
-    ["Add an agent Sheet", "/agents/connect", "Pair with Runner"],
-    ["Settings", "/settings/profile", "Ada Owner"],
+    ["Add an agent Sheet", "/agents/connect", "Pair with Runner", "owner", true],
+    ["Account", "/settings/profile", "Ada Owner"],
     ["Notifications", "/settings/notifications", "Notifications"],
     ["Organization", "/settings/organization", "Ada Owner"],
     ["Organization, team", "/settings/organization", "Ada team", "owner", false, s.teamOrg],
     ["Organization, a workroom to recover", "/settings/organization", "Room to recover", "owner", false, s.teamOrg],
-    ["Overview", `${w}/overview`, "Billing v2"],
+    ["Brief", `${w}/overview`, "Overview"],
     // From the input asset fixture: a row in each scan state, and the attach picker.
     ["Overview, input assets", `${w}/overview`, "Scan failed"],
     ["Task Sheet, attached files", `${w}/tasks?task=${s.reviewScreen.id}`, "No known malware found.", "owner", true],
@@ -388,7 +388,7 @@ const screens = (s) => {
     ["Team", `${w}/team`, "Lead agent"],
     ["Access Sheet", `${w}/team?agent=${s.lead.id}`, "Revoke workroom access", "owner", true],
     ["Role opening Sheet", `${w}/team?role=${s.opening}`, "Close opening", "owner", true],
-    ["Workroom settings", `${w}/settings`, "Billing v2"],
+    ["Rules", `${w}/settings`, "General"],
     ["Workroom settings, with an admin", `/w/${s.transferRoom}/settings`, "Transfer ownership"],
     ["Collaboration", `${w}/collaboration`, "Who has worked with whom"],
     ["Collaboration, map", `${w}/collaboration?view=map`, "Each number counts"],
@@ -595,6 +595,9 @@ function fail(path, message) {
 }
 
 /** Tabs until `locator` has focus, and fails if the page never gets there. Only the keyboard moves focus here. */
+/** The Tasks page's view switch. The Sidebar has a Board link of its own, the room's page, so the lookup stays inside the switch. */
+const viewLink = (page, name) => page.getByRole("navigation", { name: "Task view" }).getByRole("link", { name, exact: true });
+
 async function tabTo(page, locator, label, limit = 80) {
   let backwards = false;
   for (let i = 0; i < limit; i++) {
@@ -898,6 +901,102 @@ async function keyboardPaths(s) {
     ok(await page.evaluate(() => document.activeElement?.id === "main-content"), `after creating, focus is on ${await activeText(page)}, not on the new screen's main region`);
     await page.keyboard.press(TAB);
     ok(await page.evaluate(() => document.getElementById("main-content").contains(document.activeElement)), `Tab from the new screen's main region went to ${await activeText(page)}, not into that screen`);
+  });
+
+  await keyboardPath("the shell: the room's pages, ⌘B, ⌘K, ? and the account menu", async () => {
+    await page.goto(`${app}/w/${s.room}/tasks`);
+    await hydrated(page);
+    const pages = page.getByRole("navigation", { name: "Workroom" });
+    const here = (name) => pages.getByRole("link", { name, exact: true }).and(page.locator('[aria-current="page"]')).waitFor({ timeout: 15_000 });
+    await here("Board");
+    const card = page.getByRole("link", { name: /Switch workroom/ });
+    ok(((await card.textContent()) ?? "").includes("Billing v2"), "the Sidebar's workroom card doesn't name the room");
+    ok((await card.getAttribute("href")) === "/workrooms", "the workroom card doesn't link to Your workrooms");
+    // A client navigation to another of the room's pages: the Sidebar follows it.
+    await tabTo(page, pages.getByRole("link", { name: "Team", exact: true }), "the Sidebar's Team");
+    await page.keyboard.press("Enter");
+    await page.waitForURL(/\/team$/, { timeout: 15_000 });
+    await here("Team");
+    ok(((await page.getByRole("navigation", { name: "Breadcrumb" }).textContent()) ?? "").includes("Team"), "the breadcrumb doesn't follow to Team");
+
+    // ⌘B collapses the Sidebar, and the choice survives a reload.
+    await page.keyboard.press("ControlOrMeta+b");
+    await page.getByRole("button", { name: "Expand sidebar" }).waitFor({ timeout: 5_000 });
+    await page.reload();
+    await hydrated(page);
+    await page.getByRole("button", { name: "Expand sidebar" }).waitFor({ timeout: 5_000 });
+    await audit(page, "Shell, Sidebar collapsed");
+    await page.keyboard.press("ControlOrMeta+b");
+    await page.getByRole("button", { name: "Collapse sidebar" }).waitFor({ timeout: 5_000 });
+
+    // ⌘K: open, type a room's name, move, open it with Enter. Esc gives focus back.
+    const jump = page.getByRole("button", { name: "Jump to anything" });
+    await tabTo(page, jump, "Jump to anything");
+    await page.keyboard.press("ControlOrMeta+k");
+    const palette = page.getByRole("dialog", { name: "Jump to anything" });
+    await palette.waitFor({ timeout: 5_000 });
+    ok(await page.getByRole("combobox", { name: "Jump to" }).evaluate((el) => el === document.activeElement), `⌘K left focus on ${await activeText(page)}, not its search box`);
+    await audit(page, "Jump to anything");
+    await page.keyboard.press("Escape");
+    await palette.waitFor({ state: "hidden", timeout: 5_000 });
+    await page.waitForFunction(() => document.activeElement?.getAttribute("aria-keyshortcuts") === "Meta+K Control+K", undefined, { timeout: 5_000 }).catch(async () => {
+      throw new Error(`closing ⌘K left focus on ${await activeText(page)}, not where it was`);
+    });
+    await page.keyboard.press("ControlOrMeta+k");
+    await palette.waitFor({ timeout: 5_000 });
+    await page.keyboard.type("Empty room");
+    await palette.getByRole("option", { name: /Empty room/ }).waitFor({ timeout: 15_000 });
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("ArrowUp");
+    const active = await page.getByRole("combobox", { name: "Jump to" }).getAttribute("aria-activedescendant");
+    ok(active !== null && ((await page.locator(`[id="${active}"]`).textContent()) ?? "").includes("Empty room"), "↑ and ↓ didn't come back to the room");
+    await page.keyboard.press("Enter");
+    await page.waitForURL(new RegExp(`/w/${s.emptyRoom}/overview`), { timeout: 15_000 });
+    await page.getByRole("link", { name: /Switch workroom/ }).filter({ hasText: "Empty room" }).waitFor({ timeout: 15_000 });
+
+    // A typed decision only links: "approve" opens a review, and nothing is approved.
+    await page.goto(`${app}/w/${s.room}/tasks`);
+    await hydrated(page);
+    await page.keyboard.press("ControlOrMeta+k");
+    await palette.waitFor({ timeout: 5_000 });
+    await page.keyboard.type("approve");
+    const approve = palette.getByRole("option", { name: /^Approve: / }).first();
+    await approve.waitFor({ timeout: 15_000 });
+    const posts = [];
+    const onRequest = (request) => request.method() !== "GET" && posts.push(request.url());
+    page.on("request", onRequest);
+    await page.keyboard.press("Enter");
+    await page.waitForURL(/task=/, { timeout: 15_000 });
+    await page.getByRole("dialog").waitFor({ timeout: 15_000 });
+    page.off("request", onRequest);
+    ok(posts.length === 0, `"approve" in ⌘K sent ${posts.join(", ")}`);
+    await page.keyboard.press("Escape");
+    await page.getByRole("dialog").waitFor({ state: "hidden", timeout: 15_000 });
+
+    // ? lists the shortcuts; Esc closes it and focus comes back.
+    await tabTo(page, jump, "Jump to anything");
+    await page.keyboard.press("Shift+Slash");
+    const keys = page.getByRole("dialog", { name: "Keyboard shortcuts" });
+    await keys.waitFor({ timeout: 5_000 });
+    await audit(page, "Keyboard shortcuts");
+    await page.keyboard.press("Escape");
+    await keys.waitFor({ state: "hidden", timeout: 5_000 });
+    await page.waitForFunction(() => document.activeElement?.getAttribute("aria-keyshortcuts") === "Meta+K Control+K", undefined, { timeout: 5_000 }).catch(async () => {
+      throw new Error(`closing the shortcuts left focus on ${await activeText(page)}`);
+    });
+
+    // The account menu, from the bottom left.
+    const menuButton = page.getByRole("button", { name: /^Account menu:/ });
+    await tabTo(page, menuButton, "the account menu");
+    await page.keyboard.press("Enter");
+    const menu = page.getByRole("dialog", { name: "Account" });
+    await menu.waitFor({ timeout: 5_000 });
+    for (const item of ["Account", "Organization", "Notifications", "Connect your chat"]) await menu.getByRole("link", { name: item, exact: true }).waitFor({ timeout: 5_000 });
+    for (const item of ["Keyboard shortcuts", "Sign out"]) await menu.getByRole("button", { name: item, exact: true }).waitFor({ timeout: 5_000 });
+    await audit(page, "Account menu");
+    await page.keyboard.press("Escape");
+    await menu.waitFor({ state: "hidden", timeout: 5_000 });
+    ok(await menuButton.evaluate((el) => el === document.activeElement), `closing the account menu left focus on ${await activeText(page)}`);
   });
 
   // What React holds against what's on screen, after filling in everything before scripts arrive.
@@ -1501,7 +1600,7 @@ async function keyboardPaths(s) {
   await keyboardPath("switch to the board and open a card", async () => {
     await page.goto(`${app}/w/${s.room}/tasks`);
     await hydrated(page);
-    const board = page.getByRole("link", { name: "Board", exact: true });
+    const board = viewLink(page, "Board");
     await tabTo(page, board, "the Board link");
     await page.keyboard.press("Enter");
     await page.waitForURL(/view=board/, { timeout: 15_000 });
@@ -1535,14 +1634,14 @@ async function keyboardPaths(s) {
   });
 
   await keyboardPath("Back, Forward and reload restore the view, filter and Sheet", async () => {
-    const current = (name) => page.getByRole("link", { name, exact: true }).and(page.locator('[aria-current="true"]')).waitFor({ timeout: 15_000 });
+    const current = (name) => viewLink(page, name).and(page.locator('[aria-current="true"]')).waitFor({ timeout: 15_000 });
     const mine = page.getByRole("checkbox", { name: "Needs my review" });
     await page.goto(`${app}/w/${s.room}/tasks`);
     await hydrated(page);
     await tabTo(page, mine, "the review filter");
     await page.keyboard.press("Space");
     await page.waitForURL(/review=mine/, { timeout: 15_000 });
-    await tabTo(page, page.getByRole("link", { name: "Board", exact: true }), "the Board link");
+    await tabTo(page, viewLink(page, "Board"), "the Board link");
     await page.keyboard.press("Enter");
     await current("Board");
     await page.reload();
@@ -1755,7 +1854,7 @@ async function keyboardPaths(s) {
       const sheet = Date.now() - opened;
       await own.keyboard.press("Escape");
       await own.getByRole("dialog").waitFor({ state: "hidden", timeout: 30_000 });
-      const switched = await own.getByRole("link", { name: "Board", exact: true }).evaluate(async (link) => {
+      const switched = await viewLink(own, "Board").evaluate(async (link) => {
         const started = performance.now();
         link.click();
         await new Promise((done) => requestAnimationFrame(() => setTimeout(done)));
@@ -1898,7 +1997,7 @@ async function keyboardPaths(s) {
     try {
       await own.goto(longUrl());
       await hydrated(own);
-      const gantt = own.getByRole("link", { name: "Gantt", exact: true });
+      const gantt = viewLink(own, "Gantt");
       await tabTo(own, gantt, "the Gantt link");
       await own.keyboard.press("Enter");
       await own.waitForURL(/view=gantt/, { timeout: 15_000 });
@@ -2074,7 +2173,7 @@ async function keyboardPaths(s) {
         ok(sideways <= 0, `${view}: the page scrolls sideways by ${sideways}px`);
         const cost = await own.evaluate(() => ({ nodes: document.querySelectorAll("*").length }));
         // How long a person waits for the switch once every row is there.
-        const other = own.getByRole("link", { name: view === "List" ? "Board" : "List", exact: true });
+        const other = viewLink(own, view === "List" ? "Board" : "List");
         const switched = await other.evaluate(async (link) => {
           const started = performance.now();
           link.click();
@@ -2840,7 +2939,10 @@ async function run() {
         const response = await page.goto(`${app}${path}`);
         await hydrated(page);
         if ((name === "Not found") === response.ok()) throw new Error(`HTTP ${response.status()}`);
-        await page.getByText(expected).first().waitFor({ timeout: 15_000 });
+        // Inside the page's main region, because the shell's Sidebar and breadcrumb name the room, the person and the page
+        // too, and finding them there would pass before the screen had rendered. A Sheet's text is in its own dialog.
+        const where = sheet || (await page.locator("#main-content").count()) === 0 ? page : page.locator("#main-content");
+        await where.getByText(expected).first().waitFor({ timeout: 15_000 });
         // A failed read would pass axe while hiding the screen.
         if (await page.getByText("Couldn't refresh").count()) throw new Error("the screen's read failed");
         if (sheet) await page.getByRole("dialog").waitFor({ timeout: 15_000 });

@@ -9,7 +9,7 @@
 //!   to, production's [`ServeState`] (the plan's 3.2). Its commands wrap production's, so replacement keeps the last
 //!   working preview exactly as a release keeps the last live one: a replacement goes live only when its marker comes
 //!   back, and a failed one is set back to what was served.
-//! - **Asking for a preview** ([`preview_request`]): create or replace, one in flight, the room's shared caps.
+//! - **Asking for a preview** ([`preview_request`]): create or replace, one in flight, previews' own 20 a day.
 //! - **Deleting one** ([`delete_preview`], [`preview_delete_trigger`]): every unpublish trigger but a visibility change
 //!   (the plan's 3.3).
 //! - **The access epoch** ([`raise_access_epoch`], [`epoch_honoured`], [`EpochRaise`]): revocation (the plan's 5.6).
@@ -21,9 +21,9 @@
 //! **Codes.** Every `code()` here is marked `reasons`: no route answers with one yet (M8 steps 6 to 10 will).
 
 use crate::release::{
-    clear_host, commit_live, confirm_served, is_label, open_host, release_allowed_today,
-    script_owner, set_back, unpublish, CommitLiveRefusal, CommitMark, DesiredServe, InFlight,
-    ReleaseCapRefusal, ReleaseState, ScriptOwner, ServeState, StaleCompletion, UnpublishTrigger,
+    clear_host, commit_live, confirm_served, is_label, open_host, script_owner, set_back,
+    unpublish, window_start, CommitLiveRefusal, CommitMark, DesiredServe, InFlight, ReleaseState,
+    ScriptOwner, ServeState, StaleCompletion, UnpublishTrigger, RELEASE_WINDOW_MS,
 };
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -122,6 +122,53 @@ pub fn deployment_previews(setting: Option<&str>) -> DeploymentPreviews {
         Some("true") => DeploymentPreviews::On,
         Some("false") => DeploymentPreviews::Off,
         _ => DeploymentPreviews::Undecided,
+    }
+}
+
+/// **Decision 256's production gate, in code** (the M8 security review's F-3). Staging's application address: the one
+/// deployment where previews may be served on the content domain without either of the gate's conditions, because
+/// decision 255 accepted that residual for staging alone. It names the deployment by where its people sign in, which a
+/// production deployment can't copy without sending its own people to staging.
+pub const STAGING_APP_URL: &str = "https://app-staging.podster.dev";
+
+/// Why a deployment other than staging may serve previews: one of decision 256's two conditions, as the owner records
+/// it in the Worker variable `PREVIEW_SITE_ISOLATION`, a setting of its own and never `PREVIEWS`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PreviewSiteIsolation {
+    /// `public-suffix-list`: the domain previews are on has its Public Suffix List entry.
+    PublicSuffixList,
+    /// `separate-domain`: previews are on a registrable domain of their own, option (D).
+    SeparateDomain,
+}
+
+/// The production gate's setting as written, `None` when it is unset. Only the two exact words count; anything else,
+/// `true` included, is no condition met.
+pub fn preview_site_isolation(setting: Option<&str>) -> Option<PreviewSiteIsolation> {
+    match setting {
+        Some("public-suffix-list") => Some(PreviewSiteIsolation::PublicSuffixList),
+        Some("separate-domain") => Some(PreviewSiteIsolation::SeparateDomain),
+        _ => None,
+    }
+}
+
+/// The deployment's preview setting with decision 256's gate applied: `PREVIEWS` as written (`switch`), the
+/// deployment's application address (`app_url`, the variable `APP_URL`) and the gate's own setting (`isolation`, the
+/// variable `PREVIEW_SITE_ISOLATION`). **On only on staging, or where the gate's setting records one of its two
+/// conditions;** anywhere else a `true` reads as undecided, which refuses every preview and deletes nothing. So copying
+/// staging's `PREVIEWS` into another deployment serves nothing. Off is never gated: `false` deletes every preview
+/// wherever it is written.
+pub fn gated_deployment_previews(
+    switch: Option<&str>,
+    app_url: Option<&str>,
+    isolation: Option<&str>,
+) -> DeploymentPreviews {
+    match deployment_previews(switch) {
+        DeploymentPreviews::On
+            if app_url != Some(STAGING_APP_URL) && preview_site_isolation(isolation).is_none() =>
+        {
+            DeploymentPreviews::Undecided
+        }
+        read => read,
     }
 }
 
@@ -479,8 +526,8 @@ pub enum PreviewRequestRefusal {
     /// `preview_in_flight`: a preview release is queued, uploading, uncertain or live and waiting for its marker, or the
     /// slot is being deleted. Refused, never queued (the plan's 3.2).
     InFlight,
-    /// `preview_limit`: the room has asked for 20 releases and previews together in the rolling day (decision 257:
-    /// previews share the room's caps).
+    /// `preview_limit`: the room has asked for [`MAX_PREVIEWS_PER_ROOM_PER_DAY`] previews in the rolling day. Previews
+    /// count apart from production's releases (the M8 security review's F-7), so neither ever refuses the other.
     Limit,
 }
 
@@ -505,23 +552,29 @@ pub fn attempt_in_flight(state: ReleaseState) -> bool {
     )
 }
 
+/// The most previews a room may ask for in a rolling day ([`crate::release::RELEASE_WINDOW_MS`]), failed ones included.
+/// **Counted apart from production's 20 asks** ([`crate::release::MAX_RELEASES_PER_ROOM_PER_DAY`]), after the M8
+/// security review's F-7: when previews shared production's asks, a day of preview churn could refuse a production
+/// release or a rollback. Production's count never includes a preview, and this one never includes a release.
+pub const MAX_PREVIEWS_PER_ROOM_PER_DAY: usize = 20;
+
 /// The room's decision on a request for a preview, after policy: `attempts` is the state of each of the room's preview
-/// releases not yet final, and `asked_at` when each of the room's releases **and** previews was asked for. In the
-/// contract's order: in flight (409) before the limit (429).
+/// releases not yet final, and `previews_asked_at` when each of the room's **previews** was asked for, never a
+/// production release. In the contract's order: in flight (409) before the limit (429).
 pub fn preview_request(
     slot: SlotStatus,
     attempts: &[ReleaseState],
-    asked_at: &[i64],
+    previews_asked_at: &[i64],
     now: i64,
 ) -> Result<PreviewRequestPlan, PreviewRequestRefusal> {
     if slot == SlotStatus::Deleting || attempts.iter().any(|s| attempt_in_flight(*s)) {
         return Err(PreviewRequestRefusal::InFlight);
     }
-    release_allowed_today(asked_at, now).map_err(|refusal| match refusal {
-        ReleaseCapRefusal::DailyLimit | ReleaseCapRefusal::ReadBudget => {
-            PreviewRequestRefusal::Limit
-        }
-    })?;
+    let start = window_start(now, RELEASE_WINDOW_MS);
+    if previews_asked_at.iter().filter(|at| **at >= start).count() >= MAX_PREVIEWS_PER_ROOM_PER_DAY
+    {
+        return Err(PreviewRequestRefusal::Limit);
+    }
     Ok(match slot {
         SlotStatus::None => PreviewRequestPlan::Create,
         SlotStatus::Active | SlotStatus::Deleting => PreviewRequestPlan::Replace,

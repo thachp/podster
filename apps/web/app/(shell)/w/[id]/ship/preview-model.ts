@@ -198,7 +198,7 @@ export function explainPreviewRefusal(code: string, status = 400): string {
     case "preview_in_flight":
       return "A preview of another commit is still being made. Wait for it to finish or fail, then try again. Nothing changed.";
     case "preview_limit":
-      return "This workroom has used its 20 asks for a day, which previews and releases share. Try again later. Nothing changed.";
+      return "This workroom has used its 20 asks for a day for previews. Releases are counted apart, so they can still be asked for. Try again later. Nothing changed.";
     case "commit_not_releasable":
       return "That commit isn't one Podster's merge confirmed for a finished task, so it can't be previewed. Nothing changed.";
     case "reviewer_rule_changed":

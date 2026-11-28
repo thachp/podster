@@ -146,6 +146,69 @@ fn previews_are_on_only_for_exactly_true_and_deleted_only_for_exactly_false() {
     }
 }
 
+// --- decision 256's production gate (the M8 security review's F-3) -----------------------------------------------------
+
+#[test]
+fn previews_are_on_outside_staging_only_with_the_gate_recorded_on_its_own_setting() {
+    const PRODUCTION: Option<&str> = Some("https://app.podster.dev");
+    // Staging, by its application address: on as before, with no gate setting.
+    assert_eq!(
+        gated_deployment_previews(Some("true"), Some(STAGING_APP_URL), None),
+        DeploymentPreviews::On
+    );
+    // Anywhere else, staging's `PREVIEWS: "true"` copied across is not enough: undecided, which serves and deletes
+    // nothing.
+    for app_url in [
+        PRODUCTION,
+        None,
+        Some(""),
+        Some("https://app-staging.podster.dev/"),
+        Some("http://app-staging.podster.dev"),
+        Some("https://APP-STAGING.podster.dev"),
+        Some("https://app-staging.podster.dev.evil.example"),
+    ] {
+        for isolation in [
+            None,
+            Some(""),
+            Some("true"),
+            Some("on"),
+            Some("Public-Suffix-List"),
+            Some("public-suffix-list "),
+            Some("psl"),
+            Some("separate"),
+        ] {
+            let read = gated_deployment_previews(Some("true"), app_url, isolation);
+            assert_eq!(
+                read,
+                DeploymentPreviews::Undecided,
+                "{app_url:?} {isolation:?}"
+            );
+            assert!(!read.allows_previews() && !read.deletes_previews());
+        }
+        // Either of the gate's two conditions, recorded in exactly its own word, opens it.
+        for (word, condition) in [
+            ("public-suffix-list", PreviewSiteIsolation::PublicSuffixList),
+            ("separate-domain", PreviewSiteIsolation::SeparateDomain),
+        ] {
+            assert_eq!(preview_site_isolation(Some(word)), Some(condition));
+            assert_eq!(
+                gated_deployment_previews(Some("true"), app_url, Some(word)),
+                DeploymentPreviews::On,
+                "{app_url:?} {word}"
+            );
+        }
+        // The gate never holds back off: `false` deletes every preview wherever it is written.
+        assert_eq!(
+            gated_deployment_previews(Some("false"), app_url, None),
+            DeploymentPreviews::Off
+        );
+        assert_eq!(
+            gated_deployment_previews(None, app_url, Some("public-suffix-list")),
+            DeploymentPreviews::Undecided
+        );
+    }
+}
+
 // --- the preview slot's serve state ------------------------------------------------------------------------------------
 
 #[test]
@@ -460,8 +523,9 @@ fn a_request_while_any_preview_release_is_in_flight_or_the_slot_is_deleting_is_r
 }
 
 #[test]
-fn previews_share_the_rooms_twenty_asks_a_day_with_releases() {
+fn previews_have_twenty_asks_a_day_of_their_own() {
     let day = podster_core::release::RELEASE_WINDOW_MS;
+    assert_eq!(MAX_PREVIEWS_PER_ROOM_PER_DAY, 20);
     let nineteen: Vec<i64> = (0..19).map(|i| NOW - i).collect();
     assert_eq!(
         preview_request(SlotStatus::Active, &[], &nineteen, NOW),

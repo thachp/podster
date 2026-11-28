@@ -1505,6 +1505,10 @@ describe("what step 4(a) adds to the room and the Worker", () => {
       for (const [environment, settings] of Object.entries(config.env) as [string, any][]) if (environment !== "staging") expect(Object.keys(settings.vars ?? {}), `${environment}: ${name}`).not.toContain(name);
       expect(wrangler.match(new RegExp(`"${name}"\\s*:`, "g")), name).toHaveLength(1);
     }
+    // Decision 256's gate outside staging (review F-3) is the owner's yes that its condition holds: no environment
+    // records it, so another deployment that copies staging's PREVIEWS serves no preview (`previews.rs`).
+    expect(wrangler).not.toMatch(/"PREVIEW_SITE_ISOLATION"\s*:/);
+    expect(config.env.staging.vars.APP_URL).toBe("https://app-staging.podster.dev");
     expect(config.build.command).toBe("worker-build --release");
     // The two schedules, and nothing else, at the top and in every environment, since wrangler doesn't carry them in
     // (M6 step 6). The handler calls nothing while no provider is configured, which the reconciles' tests show.

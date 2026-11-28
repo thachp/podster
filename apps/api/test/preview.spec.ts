@@ -53,13 +53,19 @@ const moderation = () => BINDINGS.MODERATION.get(BINDINGS.MODERATION.idFromName(
 const inModeration = <T>(fn: (sql: any) => T) => runInDurableObject(moderation(), (_: any, state: any) => fn(state.storage.sql)) as Promise<T>;
 
 // --- the deployment's switches, made and dropped by each test that needs them ---------------------------------------
-async function switches(on: { releases?: boolean; previews?: boolean | string }) {
-  for (const table of ["test_releases_on", "test_previews_on", "test_previews_setting"]) await BINDINGS.DB.prepare(`DROP TABLE IF EXISTS ${table}`).run();
+// `deployment` stands in for a deployment other than staging: its `APP_URL` and `PREVIEW_SITE_ISOLATION`, each null for
+// unset (decision 256's gate, `previews.rs`). Without it a test build stands in for staging.
+async function switches(on: { releases?: boolean; previews?: boolean | string; deployment?: { appUrl: string | null; isolation: string | null } }) {
+  for (const table of ["test_releases_on", "test_previews_on", "test_previews_setting", "test_previews_deployment"]) await BINDINGS.DB.prepare(`DROP TABLE IF EXISTS ${table}`).run();
   if (on.releases) await BINDINGS.DB.prepare("CREATE TABLE test_releases_on (x INTEGER)").run();
   if (on.previews === true) await BINDINGS.DB.prepare("CREATE TABLE test_previews_on (x INTEGER)").run();
   if (typeof on.previews === "string") {
     await BINDINGS.DB.prepare("CREATE TABLE test_previews_setting (value TEXT)").run();
     await BINDINGS.DB.prepare("INSERT INTO test_previews_setting (value) VALUES (?)").bind(on.previews).run();
+  }
+  if (on.deployment) {
+    await BINDINGS.DB.prepare("CREATE TABLE test_previews_deployment (app_url TEXT, isolation TEXT)").run();
+    await BINDINGS.DB.prepare("INSERT INTO test_previews_deployment (app_url, isolation) VALUES (?, ?)").bind(on.deployment.appUrl, on.deployment.isolation).run();
   }
 }
 
@@ -232,6 +238,36 @@ describe("the preview routes (M8 step 6)", () => {
     }
   });
 
+  it("serve no preview outside staging on PREVIEWS alone: only PREVIEW_SITE_ISOLATION's own word opens decision 256's gate (review F-3)", async () => {
+    const r = await room();
+    const preview = await served(r);
+    const st = createHash("sha256").update(crypto.getRandomValues(new Uint8Array(32))).digest("base64url");
+    const access = () => api(MEMBER, "POST", "/v1/preview-access", { host: previewHost(preview.label), st, r: "/" });
+    expect((await access()).status).toBe(200);
+    // Staging's `PREVIEWS: "true"` copied into production, with or without a gate setting that isn't one of its words.
+    for (const isolation of [null, "true", "on", "PSL", "Public-Suffix-List"]) {
+      await switches({ releases: true, previews: true, deployment: { appUrl: "https://app.podster.dev", isolation } });
+      expect((await getPreview(r)).code, String(isolation)).toBe("previews_off");
+      expect((await request(r, OWNER, { task: TASK_B, commit: COMMIT_B })).code, String(isolation)).toBe("previews_off");
+      // The access route isn't there at all, and undecided deletes nothing.
+      expect((await access()).status, String(isolation)).toBe(404);
+      expect((await slot(r)).current, String(isolation)).toBe(1);
+    }
+    // An unset application address isn't staging either.
+    await switches({ releases: true, previews: true, deployment: { appUrl: null, isolation: null } });
+    expect((await getPreview(r)).code).toBe("previews_off");
+    // Either of the gate's two conditions, recorded in its exact word, opens it outside staging.
+    for (const isolation of ["public-suffix-list", "separate-domain"]) {
+      await switches({ releases: true, previews: true, deployment: { appUrl: "https://app.podster.dev", isolation } });
+      expect((await getPreview(r)).status, isolation).toBe(200);
+      expect((await access()).status, isolation).toBe(200);
+    }
+    // The gate never holds back off: `false` still deletes, wherever it is written.
+    await switches({ releases: true, previews: "false", deployment: { appUrl: "https://app.podster.dev", isolation: null } });
+    expect((await request(r)).code).toBe("previews_off");
+    expect((await slot(r)).current).toBeNull();
+  });
+
   it("answer previews_off after who is asking while release is on and previews aren't, and delete with nothing to delete", async () => {
     const r = await room();
     for (const setting of [false, "", "TRUE", "yes"] as const) {
@@ -305,20 +341,45 @@ describe("the preview routes (M8 step 6)", () => {
     expect(await production(r)).toEqual(before);
   });
 
-  it("refuse a second preview while one is in flight, never queued, and count previews in the room's 20 asks a day", async () => {
+  it("refuse a second preview while one is in flight, never queued, and count previews on their own 20 asks a day, apart from production's (review F-7)", async () => {
     const r = await room();
     expect((await request(r)).status).toBe(200);
     expect((await request(r, OWNER, { task: TASK_B, commit: COMMIT_B })).code).toBe("preview_in_flight");
     const id = (await inRoom(r.id, (sql) => sql.exec("SELECT id FROM release WHERE id IN (SELECT release_id FROM release_environment)").one())).id;
     await inRoom(r.id, (sql) => sql.exec("UPDATE release SET state = 'failed', failure_code = 'x', finished_at = ? WHERE id = ?", T, id));
-    // Releases and previews asked in the rolling day count together.
-    await inRoom(r.id, (sql) => {
-      for (let i = 0; i < 19; i++) {
+    const asked = (n: number, hex: string, preview: boolean) => inRoom(r.id, (sql) => {
+      for (let i = 0; i < n; i++) {
+        const rel = `rel_${i.toString(16).padStart(32, hex)}`;
         sql.exec(`INSERT INTO release (id, commit_sha, state, label, config_version, release_epoch, requested_by, requested_at, declined_by, declined_at, updated_at)
-          VALUES (?, ?, 'declined', ?, 3, 2, ?, ?, ?, ?, ?)`, `rel_${i.toString(16).padStart(32, "e")}`, COMMIT_A, r.prodLabel, OWNER.id, T - 1000, OWNER.id, T, T);
+          VALUES (?, ?, 'declined', ?, 3, 2, ?, ?, ?, ?, ?)`, rel, COMMIT_A, r.prodLabel, OWNER.id, T - 1000, OWNER.id, T, T);
+        if (preview) sql.exec("INSERT INTO release_environment (release_id, environment) VALUES (?, 'preview')", rel);
+      }
+    });
+    // Production's 20 asks of the rolling day, used up, don't hold back a preview.
+    await asked(20, "e", false);
+    const fits = await request(r, OWNER, { task: TASK_B, commit: COMMIT_B });
+    expect(fits.status, JSON.stringify(fits.body)).toBe(200);
+    await inRoom(r.id, (sql) => sql.exec("UPDATE release SET state = 'failed', failure_code = 'x', finished_at = ? WHERE id = ?", T, fits.body.id));
+    // Two previews asked, and eighteen more: the previews' own 20 are used, so a twenty-first is refused.
+    await asked(18, "c", true);
+    expect((await request(r, OWNER, { task: TASK_B, commit: COMMIT_B })).code).toBe("preview_limit");
+  });
+
+  it("never refuses a production release ask because of previews: the previews' 20 a day are their own (review F-7)", async () => {
+    const r = await room();
+    await grantDeploy(r);
+    await inRoom(r.id, (sql) => {
+      for (let i = 0; i < 20; i++) {
+        const rel = `rel_${i.toString(16).padStart(32, "d")}`;
+        sql.exec(`INSERT INTO release (id, commit_sha, state, label, config_version, release_epoch, requested_by, requested_at, failure_code, finished_at, updated_at)
+          VALUES (?, ?, 'failed', ?, 3, 2, ?, ?, 'x', ?, ?)`, rel, COMMIT_B, r.prodLabel, OWNER.id, T - 1000, T, T);
+        sql.exec("INSERT INTO release_environment (release_id, environment) VALUES (?, 'preview')", rel);
       }
     });
     expect((await request(r, OWNER, { task: TASK_B, commit: COMMIT_B })).code).toBe("preview_limit");
+    const release = await api(OWNER, "POST", `/v1/workspaces/${r.id}/releases`, { task_id: TASK_A, commit_sha: COMMIT_A });
+    expect(release.status, JSON.stringify(release.body)).toBe(200);
+    expect(await releaseOf(r, release.body.id)).toMatchObject({ state: "awaiting_approval" });
   });
 
   it("answer a retry with the same key as the first time, with no second release", async () => {

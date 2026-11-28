@@ -53,15 +53,28 @@ const refused = () => page(404, "You can't open this preview", "This preview doe
 const notFromPreview = () => page(400, "This link didn't come from a preview", "Open the preview from its own address, and it will bring you here.");
 
 /**
- * Whether the request is a top-level navigation, by Fetch Metadata: `Sec-Fetch-Dest: document` and `Sec-Fetch-Mode:
- * navigate` when the browser sends them (all three engines do). A frame, a `fetch` or a script can't load this page,
- * so code on a preview's origin can't drive the flow inside something it can read (M8 step 7's review). An old browser
- * that sends neither is let through; the content Worker's exchange page (M8 step 8) is the other lock.
+ * Whether the request is a top-level navigation that a preview host's own redirect can have sent, by Fetch Metadata
+ * (M8 step 7, and the M8 security review's F-6). **All three headers are required,** as every engine Podster supports
+ * sends them, and a request without one is refused, never let through:
+ *
+ * - `Sec-Fetch-Dest: document` and `Sec-Fetch-Mode: navigate`: a frame, a `fetch`, a script or an image can't load this
+ *   page, so nobody drives the flow inside something they can read, nor spends a person's allowance from a page's
+ *   resources.
+ * - `Sec-Fetch-Site` is `cross-site` or `none`. A preview host is never on this application's site: it is on the content
+ *   domain or a customer's own name, never under the application's domain, whose names the hostname rules reserve. So
+ *   the preview's `303` always arrives `cross-site`. `none` is a navigation the person made themselves, such as the
+ *   sign-in link in an email coming back here (`signInPath`). `same-origin` and `same-site` are refused: nothing on this
+ *   application or a sibling of it ever starts a flow (the plan's 5.3, "Every flow starts on the preview host").
+ *
+ * **What it can't tell apart** (the plan's notes on step 7, "Step 7 can't bind `st` to the real flow"): another site's
+ * top-level link to this page is `cross-site` too, and no header or value the browser presents here can prove the
+ * navigation came through the preview host, whose state cookie is host-only and which holds no key to vouch for it.
  */
 export function isTopLevelNavigation(headers: Headers) {
   const dest = headers.get("sec-fetch-dest");
   const mode = headers.get("sec-fetch-mode");
-  return (dest === null || dest === "document") && (mode === null || mode === "navigate");
+  const site = headers.get("sec-fetch-site");
+  return dest === "document" && mode === "navigate" && (site === "cross-site" || site === "none");
 }
 
 /** `GET /preview-access?host=&st=&r=`. `gateway` is the gateway's binding; `appUrl` this application's own origin. */
@@ -70,7 +83,8 @@ export async function previewAccess(request: Request, gateway: Pick<Fetcher, "fe
   const host = url.searchParams.get("host") ?? "";
   const st = url.searchParams.get("st") ?? "";
   const r = url.searchParams.get("r") ?? "/";
-  if (!isTopLevelNavigation(request.headers) || !HOST.test(host) || !STATE_HASH.test(st) || !returnPathOk(r)) return notFromPreview();
+  // Refused before anyone is asked: nothing is read, and no allowance of the person's or the room's is spent.
+  if (request.method !== "GET" || !isTopLevelNavigation(request.headers) || !HOST.test(host) || !STATE_HASH.test(st) || !returnPathOk(r)) return notFromPreview();
 
   const sent = forwardedHeaders(request.headers);
   for (const name of ["origin", "content-type", "sec-fetch-site", "idempotency-key"]) sent.delete(name);

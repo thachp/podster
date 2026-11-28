@@ -1,6 +1,7 @@
 import type { GatewayResult } from "@/lib/gateway/result";
 import { loadTasks } from "../w/[id]/tasks/load-tasks";
 import type { Task } from "../w/[id]/tasks/task-model";
+import { flaggedFor, liveCandidates, liveStandOf, MAX_LIVE_CHECKS, movingOf, type RoomTask } from "./today-model";
 import { asksForApprovals, parseApprovals, reviewsFor, type ApprovalItem, type Inbox, type ReviewItem, type RoomEntry } from "./attention-model";
 
 type Query = <T>(path: string) => Promise<GatewayResult<T>>;
@@ -18,6 +19,11 @@ type Query = <T>(path: string) => Promise<GatewayResult<T>>;
  * the first room the person owns or administers answers: it answers as a route that doesn't exist, and that says it for
  * every room. If that room can't be read (the person left it, say), the rest are asked too, so it is at most
  * `MAX_APPROVAL_ROOMS`, off or on: at most 45 a render at these limits.
+ *
+ * Today (DEMO-TO-WEB.md slice 4) adds, only while release answers for the deployment, 1 configuration read per room and 1
+ * release-status read per task for at most `MAX_LIVE_CHECKS` unread approvals, to say which are approved and not live
+ * yet: at most 6. Scoped to a room, it adds that room's read, which the shell's Sidebar shares, and 1 page of its newest
+ * tasks, for its flagged tasks and what's moving there: 2. At most 53 a render at these limits.
  */
 export const MAX_ROOMS = 20;
 
@@ -49,27 +55,50 @@ export type Attention = {
   roomNames: Record<string, string>;
   taskTitles: Record<string, string>;
   approvals: Approvals;
+  /** Each room's role for this person, from the listing. It shows or hides a card, and decides nothing. */
+  roomRoles: Record<string, string>;
+  /** Flagged tasks among those read, in rooms this person owns or administers. */
+  flagged: RoomTask[];
+  /** Offered or being built, among those read. */
+  moving: RoomTask[];
+  live: Live;
+  /** Whether the scoped room's page of newest tasks answered; null when Today isn't scoped to a room. */
+  roomTasksRead: boolean | null;
 };
+
+/**
+ * Which unread approvals are live. `skipped` while release approvals didn't answer for the deployment, when no release can
+ * be live and nothing is asked; `failed` counts the checks that didn't answer, and `unchecked` those past the limit.
+ */
+export type Live =
+  | { state: "skipped" }
+  | { state: "read"; notLive: LiveItem[]; goingLive: LiveItem[]; failed: number; unchecked: number };
+export type LiveItem = { workspace: string; workspaceName: string; task: string };
+
+export type AttentionOptions = { room?: string | null };
 
 /** Hidden or gone since the listing was written. Read models lag, and only the room itself decides. Not a failure. */
 const isGone = (result: { status: number }) => result.status === 403 || result.status === 404;
 
-export async function loadAttention(query: Query, me: string): Promise<Attention> {
+export async function loadAttention(query: Query, me: string, { room = null }: AttentionOptions = {}): Promise<Attention> {
   const [inboxResult, roomsResult] = await Promise.all([query<Inbox>("/api/v1/inbox?limit=50"), query<{ workspaces: RoomEntry[] }>("/api/v1/workspaces")]);
   const inbox = inboxResult.ok ? inboxResult.data : null;
   const roomNames: Record<string, string> = {};
+  const roomRoles: Record<string, string> = {};
   // Nothing can be decided in an archived room. The listing can lag, and the room would still refuse.
   const archived = new Set<string>();
   if (roomsResult.ok) {
-    for (const room of roomsResult.data.workspaces) {
-      roomNames[room.workspace_id] = room.workspace_name;
-      if (room.status === "archived") archived.add(room.workspace_id);
+    for (const listed of roomsResult.data.workspaces) {
+      roomNames[listed.workspace_id] = listed.workspace_name;
+      roomRoles[listed.workspace_id] = listed.role;
+      if (listed.status === "archived") archived.add(listed.workspace_id);
     }
   }
 
   // The listing can lag behind a room this person was just added to, and the inbox knows about those.
   const inboxRooms = new Set(inbox?.events.map((event) => event.workspace_id) ?? []);
-  const rooms = [...new Set([...Object.keys(roomNames), ...inboxRooms])];
+  // The room Today is scoped to is asked first, so the limit never leaves it out.
+  const rooms = [...new Set([...(room ? [room] : []), ...Object.keys(roomNames), ...inboxRooms])];
   const asked = rooms.slice(0, MAX_ROOMS);
   const titled = new Set([...inboxRooms].slice(0, MAX_TITLE_READS));
 
@@ -77,6 +106,21 @@ export async function loadAttention(query: Query, me: string): Promise<Attention
   let failedRooms = 0;
   let fullRooms = 0;
   const reviews: ReviewItem[] = [];
+  const seen: RoomTask[] = [];
+  const keep = (workspace: string, tasks: Task[]) => {
+    for (const task of tasks) seen.push({ workspace, workspaceName: roomNames[workspace] ?? workspace, task });
+  };
+  let roomTasksRead: boolean | null = null;
+  const roomPage = room
+    ? loadTasks(query, room, "&order=newest", 1).then((result) => {
+        roomTasksRead = result.ok;
+        if (result.ok) {
+          remember(taskTitles, result.data.tasks);
+          return result.data.tasks;
+        }
+        return [];
+      })
+    : Promise.resolve([] as Task[]);
   await Promise.all(
     asked.map(async (workspace) => {
       // Without the listing or the inbox event there's no name to show yet, and the room's own read has it.
@@ -92,15 +136,21 @@ export async function loadAttention(query: Query, me: string): Promise<Attention
       if (submitted.data.more && !archived.has(workspace)) fullRooms += 1;
       if (!archived.has(workspace)) for (const task of reviewsFor(submitted.data.tasks, me)) reviews.push({ workspace, workspaceName: roomNames[workspace] ?? workspace, task });
       remember(taskTitles, submitted.data.tasks);
+      keep(workspace, submitted.data.tasks);
       // Inbox events carry IDs only. A title makes a row readable, and it's worth one more read only where there's something unread.
       if (titled.has(workspace)) {
         const mine = await query<{ tasks: Task[] }>(`/api/v1/workspaces/${encodeURIComponent(workspace)}/tasks?mine=true`);
-        if (mine.ok) remember(taskTitles, mine.data.tasks);
+        if (mine.ok) {
+          remember(taskTitles, mine.data.tasks);
+          keep(workspace, mine.data.tasks);
+        }
       }
     }),
   );
 
+  if (room) keep(room, await roomPage);
   const approvals = roomsResult.ok ? await loadApprovals(query, roomsResult.data.workspaces, roomNames) : ({ state: "failed" } as const);
+  const live = inbox && approvals.state === "read" ? await loadLive(query, inbox, roomRoles, archived, approvals, roomNames) : ({ state: "skipped" } as const);
 
   return {
     inbox,
@@ -112,7 +162,49 @@ export async function loadAttention(query: Query, me: string): Promise<Attention
     roomNames,
     taskTitles,
     approvals,
+    roomRoles,
+    flagged: flaggedFor(seen, roomRoles, archived),
+    moving: movingOf(seen, archived),
+    live,
+    roomTasksRead,
   };
+}
+
+/**
+ * Whether each unread approval is live yet. A room's release configuration answers only its owner and admins, and says
+ * whether release is on for the room, which a task's own status can't: there `{ exists: false }` is both "off" and
+ * "nothing asked". A room that's off has nothing to release, so its tasks aren't cards.
+ */
+async function loadLive(query: Query, inbox: Inbox, roles: Record<string, string>, archived: Set<string>, approvals: Extract<Approvals, { state: "read" }>, roomNames: Record<string, string>): Promise<Live> {
+  const waiting = new Set(approvals.items.flatMap((item) => (item.release.task_id ? [item.release.task_id] : [])));
+  const candidates = liveCandidates(inbox.events, inbox.acked_seq, roles, archived, waiting);
+  const checked = candidates.slice(0, MAX_LIVE_CHECKS);
+  const base = (workspace: string) => `/api/v1/workspaces/${encodeURIComponent(workspace)}`;
+  const configs = new Map<string, Promise<boolean | null>>();
+  const enabled = (workspace: string) => {
+    if (!configs.has(workspace)) configs.set(workspace, query<{ enabled?: unknown }>(`${base(workspace)}/release-config`).then((result) => (result.ok && typeof result.data?.enabled === "boolean" ? result.data.enabled : null)));
+    return configs.get(workspace)!;
+  };
+  const notLive: LiveItem[] = [];
+  const goingLive: LiveItem[] = [];
+  let failed = 0;
+  const stands = await Promise.all(
+    checked.map(async ({ workspace, task }) => {
+      const on = await enabled(workspace);
+      if (on === null) return "failed" as const;
+      if (!on) return "other" as const;
+      const status = await query<unknown>(`${base(workspace)}/tasks/${encodeURIComponent(task)}/release-status`);
+      return status.ok ? liveStandOf(status.data) : ("failed" as const);
+    }),
+  );
+  stands.forEach((stand, index) => {
+    const { workspace, task } = checked[index];
+    const item = { workspace, workspaceName: roomNames[workspace] ?? workspace, task };
+    if (stand === "failed") failed += 1;
+    else if (stand === "not-live") notLive.push(item);
+    else if (stand === "going-live") goingLive.push(item);
+  });
+  return { state: "read", notLive, goingLive, failed, unchecked: candidates.length - checked.length };
 }
 
 /** The room listing's own answer for "release is off for the deployment": the route answers exactly as one that doesn't exist. */

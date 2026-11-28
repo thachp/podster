@@ -1,0 +1,90 @@
+import { parseTaskRelease } from "../w/[id]/tasks/release-stage";
+import type { TaskSummary } from "../w/[id]/tasks/task-model";
+import { asksForApprovals, type InboxEvent } from "./attention-model";
+
+/**
+ * Today's cards and quiet lines (DEMO-TO-WEB.md slice 4), from what the server answered. Nothing here decides anything:
+ * whether a card is the viewer's comes from the server's own answer for them (they're the named reviewer, the release list
+ * or the room's release configuration was answered to them, the listing says they own or administer the room), never
+ * from a state name alone. Rust decides every command again.
+ */
+
+export type RoomTask = { workspace: string; workspaceName: string; task: TaskSummary };
+
+/**
+ * A flagged task (`needs_attention`) needs a new reviewer or requester, and only the room's owner or an admin can name one
+ * for someone who left. So it is a card for them alone. In an archived room nothing can be decided.
+ */
+export function flaggedFor(seen: RoomTask[], roles: Record<string, string>, archived: Set<string>): RoomTask[] {
+  return unique(seen.filter(({ workspace, task }) => task.needs_attention && asksForApprovals(roles[workspace] ?? "") && !archived.has(workspace) && task.status !== "completed" && task.status !== "canceled"));
+}
+
+/** Work moving without the viewer: offered or being built, in a room that isn't archived. Quiet, never a card. */
+export function movingOf(seen: RoomTask[], archived: Set<string>): RoomTask[] {
+  return unique(seen.filter(({ workspace, task }) => (task.status === "offered" || task.status === "accepted") && !archived.has(workspace)));
+}
+
+function unique(items: RoomTask[]) {
+  const kept = new Map<string, RoomTask>();
+  for (const item of items) {
+    const key = `${item.workspace}:${item.task.id}`;
+    const held = kept.get(key);
+    if (!held || held.task.version < item.task.version) kept.set(key, item);
+  }
+  return [...kept.values()];
+}
+
+/** Past this many approved tasks, Today doesn't check whether they're live, and says so. */
+export const MAX_LIVE_CHECKS = 3;
+
+export type LiveCandidate = { workspace: string; task: string };
+
+/**
+ * Approved tasks whose release this page may ask about: unread approvals in the inbox, newest first, in rooms the viewer
+ * owns or administers (only they are answered a room's release configuration), never in an archived room, and never one
+ * already waiting for approval, which has its own card.
+ */
+export function liveCandidates(events: InboxEvent[], ackedSeq: number, roles: Record<string, string>, archived: Set<string>, waiting: Set<string>): LiveCandidate[] {
+  const seen = new Set<string>();
+  const out: LiveCandidate[] = [];
+  for (const event of events.toReversed()) {
+    if (event.seq <= ackedSeq || event.type !== "task.completed" || event.task_id === null) continue;
+    if (!asksForApprovals(roles[event.workspace_id] ?? "") || archived.has(event.workspace_id) || waiting.has(event.task_id)) continue;
+    const key = `${event.workspace_id}:${event.task_id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ workspace: event.workspace_id, task: event.task_id });
+  }
+  return out;
+}
+
+/** Where an approved task's release stands, as Today needs it. `other` is anything Today doesn't show: live, replaced, not merged. */
+export type LiveStand = "not-live" | "going-live" | "other" | "failed";
+
+const GOING = new Set(["queued", "uploading", "uncertain", "awaiting_confirmation"]);
+const ENDED = new Set(["declined", "failed", "unpublished"]);
+
+/**
+ * One task's release status, read for shape. Approved, not live yet is a merged task with nothing released, or whose latest
+ * attempt ended without serving it. A merge that hasn't succeeded isn't releasable yet, and isn't this card. An answer of
+ * any other shape is a failed check, never "not live".
+ */
+export function liveStandOf(body: unknown): LiveStand {
+  if (typeof body !== "object" || body === null) return "failed";
+  const merge = (body as { merge?: unknown }).merge;
+  if (typeof merge !== "object" || merge === null || typeof (merge as { state?: unknown }).state !== "string") return "failed";
+  const read = parseTaskRelease(body);
+  if (read.kind === "failed" || read.kind === "malformed") return "failed";
+  if ((merge as { state: string }).state !== "succeeded") return "other";
+  if (read.kind === "hidden") return "other";
+  if (read.kind === "none") return "not-live";
+  const { release } = read;
+  if (release.served) return "other";
+  if (GOING.has(release.state)) return "going-live";
+  if (ENDED.has(release.state)) return "not-live";
+  return "other";
+}
+
+/** The demo's heading: how many decisions wait, in words. */
+const WORDS = ["Nothing needs you", "One thing needs you", "Two things need you", "Three things need you", "Four things need you", "Five things need you", "Six things need you"];
+export const headingFor = (count: number) => (count < WORDS.length ? WORDS[count] : `${count} things need you`);

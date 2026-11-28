@@ -1,6 +1,6 @@
 import { cookies, headers } from "next/headers";
 import { AppShell } from "@/components/shell/app-shell";
-import { roomPath } from "@/components/shell/nav";
+import { roomPath, todayRoomOf } from "@/components/shell/nav";
 import { currentOrgCookie, getIdentity, getOrganizations, requireSession } from "@/lib/gateway/server";
 import { canManageWorkroom, peekWorkroom } from "@/lib/workroom";
 
@@ -12,7 +12,10 @@ export default async function ShellLayout({ children }: { children: React.ReactN
   const session = await requireSession(path);
   // Inside a room, the Sidebar names it from the room read its own layout makes. That read is shared for the render, so
   // this spends nothing more.
-  const inRoom = roomPath(path.split("?")[0]);
+  // Today scoped to a room reads that room the same way, so the Sidebar shows it on a full load too.
+  const [pathname, query = ""] = path.split("?");
+  const todayId = todayRoomOf(pathname, new URLSearchParams(query));
+  const inRoom = roomPath(pathname) ?? (todayId ? { id: todayId } : null);
   const [identity, organizations, currentOrg, room, jar] = await Promise.all([getIdentity(), getOrganizations(), currentOrgCookie(), inRoom ? peekWorkroom(inRoom.id) : null, cookies()]);
   const staleOrg = organizations.ok && currentOrg !== null && !organizations.data.organizations.some((org) => org.id === currentOrg);
   return (

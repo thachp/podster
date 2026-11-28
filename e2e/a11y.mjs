@@ -2219,6 +2219,13 @@ async function keyboardPaths(s) {
   // The longest the main thread was blocked, from opening a screen to reading it to the end. Each shape used to block 300 ms to 2 s per body.
   const LONGEST_BLOCK_MS = 700;
   const watchBlocks = (context) => context.addInitScript(() => {
+    // DIAGNOSTIC (do not merge): when each parse worker was stopped, since PR 666's stall came just after three were.
+    window.stoppedWorkers = [];
+    const stop = Worker.prototype.terminate;
+    Worker.prototype.terminate = function () {
+      window.stoppedWorkers.push(Math.round(performance.now()));
+      return stop.call(this);
+    };
     window.longestBlock = 0;
     new PerformanceObserver((list) => {
       for (const entry of list.getEntries()) window.longestBlock = Math.max(window.longestBlock, entry.duration);
@@ -2303,7 +2310,7 @@ async function keyboardPaths(s) {
         const step = Date.now();
         // DIAGNOSTIC (do not merge): near the end, where both stalls were, what each body is before its step.
         if (label.startsWith("diag") && index >= 43) {
-          console.log(`     ${label} before #${index + 1}: ${JSON.stringify(await own.getByRole("dialog").evaluate((sheet) => ({ top: Math.round(sheet.scrollTop), height: sheet.scrollHeight, client: sheet.clientHeight, bodies: [...sheet.querySelectorAll("article > div")].slice(43).map((body) => [body.style.contentVisibility || "-", body.querySelector("p.whitespace-pre-wrap") ? "plain" : "formatted", Math.round(body.getBoundingClientRect().height), body.childElementCount]) })))}`);
+          console.log(`     ${label} before #${index + 1}: ${JSON.stringify(await own.getByRole("dialog").evaluate((sheet) => ({ now: Math.round(performance.now()), stopped: window.stoppedWorkers.slice(-4), top: Math.round(sheet.scrollTop), height: sheet.scrollHeight, client: sheet.clientHeight, bodies: [...sheet.querySelectorAll("article > div")].slice(43).map((body) => [body.style.contentVisibility || "-", body.querySelector("p.whitespace-pre-wrap") ? "plain" : "formatted", Math.round(body.getBoundingClientRect().height), body.childElementCount]) })))}`);
         }
         try {
           await mustFinish(`message ${index + 1} of ${count} to be laid out on ${label}`, SCRIPT_IN_PAGE_MS, reached());
@@ -2312,13 +2319,6 @@ async function keyboardPaths(s) {
         }
       }
       const read = Date.now() - reading;
-      // DIAGNOSTIC (do not merge): every stall was the scroll from message 46 to 47, so that scroll is repeated, each from its own call.
-      if (label.startsWith("diag")) {
-        for (let again = 0; again < 100; again++) {
-          for (const at of [45, 46]) await mustFinish(`scroll ${again + 1} to message ${at + 1} on ${label}`, SCRIPT_IN_PAGE_MS, messages.nth(at).evaluate((article) => new Promise((done) => { article.scrollIntoView(); requestAnimationFrame(() => done()); })));
-        }
-        console.log(`     ${label}: 100 scrolls between messages 46 and 47 finished`);
-      }
       const blocked = await own.evaluate(() => Math.round(window.longestBlock));
       ok(blocked < longest, `${label} blocked the main thread for ${blocked}ms`);
       // What's really on the page, not what the seed's source says: every script in the messages' text, and whether this
@@ -2367,7 +2367,7 @@ async function keyboardPaths(s) {
   await keyboardPath("unbroken scripts on oversight (50 messages)", () => openHeavy("oversight, unbroken scripts", contextFor(s.partner), `/oversight/${s.room}/${s.guest.id}?task=${s.scriptThread.id}`, "Thread", LONGEST_BLOCK_SCRIPTS_MS, undefined, MIN_STAYED_SCRIPTS.oversight));
   await keyboardPath("unbroken Arabic on oversight (50 messages)", () => openHeavy("oversight, unbroken Arabic", contextFor(s.partner), `/oversight/${s.room}/${s.guest.id}?task=${s.arabicThread.id}`, "Thread", LONGEST_BLOCK_SCRIPTS_MS, undefined, MIN_STAYED_SCRIPTS.oversight));
   // DIAGNOSTIC (do not merge): the two paths that stalled, again and again, at the Sheet's width and at its width before slice 2.
-  for (let round = 1; round <= 30; round++) {
+  for (let round = 1; round <= 50; round++) {
     const width = round % 2 === 0 ? "min(720px, 100%)" : null;
     const at = width ? "at 720" : "at 1080";
     await keyboardPath(`diagnostic ${round}: a heavy thread on oversight ${at}`, () => openHeavy(`diag ${round} oversight ${at}`, contextFor(s.partner), `/oversight/${s.room}/${s.guest.id}?task=${s.heavyThread.id}`, "Thread", LONGEST_BLOCK_MS, undefined, 0, width));

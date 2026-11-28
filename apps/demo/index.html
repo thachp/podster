@@ -283,15 +283,14 @@ input.in, select.in { height: 38px; padding: 0 12px; }
 .review.codewide { grid-template-columns: minmax(0, 2.3fr) minmax(300px, 1fr); }
 .review.float { grid-template-columns: minmax(0, 1fr); gap: 0; }
 .review.float > .frame { grid-area: 1 / 1; }
-.review.float > aside { grid-area: 1 / 1; justify-self: end; align-self: start; width: min(380px, calc(100% - 28px)); margin: 56px 14px 14px 0; max-height: calc(100vh - 150px); overflow: auto; z-index: 3; box-shadow: 0 2px 6px rgba(0,0,0,.12), 0 18px 48px rgba(0,0,0,.22); }
+/* Like GitHub's "Finish your review": drops from the Review button over the top of the preview, right edges aligned. */
+.review.float > aside { grid-area: 1 / 1; justify-self: end; align-self: start; width: min(420px, 100%); margin: -20px 0 14px 0; border-radius: 12px; max-height: calc(100vh - 140px); overflow: auto; z-index: 3; box-shadow: 0 2px 6px rgba(0,0,0,.12), 0 18px 48px rgba(0,0,0,.22); }
 .review.float.full > aside { display: none; }
+@media (max-width: 900px) { .review.float > aside { margin: 56px 14px 14px 0; width: min(380px, calc(100% - 28px)); } }
+.m .review.float > aside { margin: 56px 14px 14px 0; width: min(380px, calc(100% - 28px)); }
 .review.float > .chip { grid-area: 1 / 1; justify-self: end; align-self: start; position: sticky; top: 76px; margin: 56px 14px 0 0; z-index: 3; box-shadow: 0 2px 6px rgba(0,0,0,.12), 0 10px 28px rgba(0,0,0,.2); }
 .side-head { display: flex; align-items: center; gap: 8px; margin: -6px -6px -6px 0; }
 .side-head b { flex: 1; font-weight: 600; }
-.panelbtn { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 9px; border-radius: 7px; border: 1px solid var(--line); background: var(--surface); color: var(--muted); font: inherit; font-size: 12.5px; cursor: pointer; flex: none; white-space: nowrap; }
-.panelbtn:hover { color: var(--text); border-color: var(--muted); }
-.panelbtn svg { width: 15px; height: 15px; }
-.panelbtn.need { border-color: var(--need-line); background: var(--need-soft); color: var(--text); }
 .codeview { display: grid; grid-template-columns: 190px minmax(0, 1fr); min-height: 420px; }
 .cfiles { display: flex; flex-direction: column; gap: 2px; padding: 12px 8px; border-right: 1px solid var(--line); background: var(--surface); }
 .cfile { display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 8px; border: 0; border-radius: 7px; background: transparent; font-size: 12.5px; text-align: left; cursor: pointer; }
@@ -1171,7 +1170,7 @@ function shell(body, crumb) {
   const nav = k
     ? [['k-home', 'Today', I.today, nk], ['k-agents', 'Your agents', I.agents, 0], ['k-spend', 'Spend', '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="8.5"/><path d="M14.8 9.2c-.6-.8-1.6-1.2-2.8-1.2-1.6 0-2.6.8-2.6 1.9 0 2.6 5.4 1.4 5.4 4.2 0 1.1-1.1 1.9-2.8 1.9-1.3 0-2.4-.5-3-1.3M12 6.5V8M12 16v1.5"/></svg>', S.spend.week / Number(S.spend.cap) >= .8 ? 1 : 0], ['k-record', 'Track record', I.ship, 0], ['k-explore', 'Explore', I.explore, 0]]
     : [['home', 'Today', I.today, nc], ['brief', 'Brief', I.account.replace('<circle cx="12" cy="8" r="3.5"/><path d="M5 20c1.2-3.6 3.8-5.5 7-5.5s5.8 1.9 7 5.5"/>', '<path d="M6 3h9l4 4v14H6zM14 3v5h5M9 12h6M9 16h6"/>'), 0], ['board', 'Board', I.board, 0], ['ship', 'Ship', I.ship, 0], ['history', 'History', I.today.replace('<circle cx="12" cy="12" r="8.5"/>', '<path d="M3.5 12a8.5 8.5 0 1 0 2.5-6M3.5 4v4h4"/>'), 0], ['team', 'Team', I.team, 0], ['rules', 'Rules', '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 5 6v5.5c0 4.3 3 7.7 7 9.5 4-1.8 7-5.2 7-9.5V6z"/><path d="m9 12 2 2 4-4"/></svg>', 0]];
-  const cur = ({ review: 'board', 'k-run': 'k-agents', repo: 'team', agent: 'team', find: 'team', task: 'board', fresh: 'home', plan: 'home', 'k-pair': 'k-agents', 'k-room': 'k-explore', 'k-agent': 'k-agents', all: 'home', 'k-all': 'k-home', repo: 'rules', app: 'ship', 'org-agent': 'home', 'k-connect': 'k-home', 'k-new': 'k-home' })[S.route] || S.route;
+  const cur = ({ review: 'board', 'k-run': 'k-agents', repo: 'team', agent: 'team', find: 'team', task: 'board', fresh: 'home', plan: 'home', 'k-pair': 'k-agents', 'k-room': 'k-explore', 'k-agent': 'k-agents', 'k-all': 'k-home', repo: 'rules', app: 'ship', 'org-agent': 'home', 'k-connect': 'k-home', 'k-new': 'k-home' })[S.route] || S.route;
   return '<div class="app' + (S.collapsed ? ' collapsed' : '') + '"><aside class="side">' +
     '<div class="brand"><i></i><span class="nl">Podster</span></div>' +
     (k ? '' : '<a class="room" href="#rooms" style="text-decoration:none" title="' + (bp ? 'Bakery preorders' : 'Customer order tracker') + '"><b>' + (bp ? 'BP' : 'OT') + '</b><span class="nl"><span>' + (bp ? 'Bakery preorders' : 'Customer order tracker') + '</span><small>Switch workroom</small></span></a>') +
@@ -1206,7 +1205,7 @@ function home() {
   const total = needs.length + (all ? 1 : 0);
   const grouped = all ? '<span class="label">Customer order tracker</span>' + (cards || '<div class="allclear">Nothing here.</div>') + '<span class="label" style="margin-top:10px">Bakery preorders</span>' + bpCard : cards;
   return (S.archived ? '<div class="confirm"><b>Customer order tracker is archived.</b><span class="muted">Everything stays readable and the live site keeps running. Agents can\'t take or submit work.</span><button class="btn" data-act="unarchive" style="align-self:flex-start">Unarchive</button></div>' : '') +
-    '<div class="head"><div><p class="faint" style="margin:0 0 4px">Tuesday afternoon</p><h1>' + words[Math.min(total, 6)] + '</h1></div><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><div class="seg" role="group" aria-label="Which workrooms">' + [['room', 'This workroom'], ['all', 'All workrooms']].map((x) => '<button type="button" data-act="scope" data-s="' + x[0] + '" aria-pressed="' + ((all ? 'all' : 'room') === x[0]) + '">' + x[1] + '</button>').join('') + '</div><a class="btn ghost" href="#all">One list</a></div></div>' +
+    '<div class="head"><div><p class="faint" style="margin:0 0 4px">Tuesday afternoon</p><h1>' + words[Math.min(total, 6)] + '</h1></div><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><div class="seg" role="group" aria-label="Which workrooms">' + [['room', 'This workroom'], ['all', 'All workrooms']].map((x) => '<button type="button" data-act="scope" data-s="' + x[0] + '" aria-pressed="' + ((all ? 'all' : 'room') === x[0]) + '">' + x[1] + '</button>').join('') + '</div></div></div>' +
     ('<div class="grid2"><section class="decisions">' + (grouped || '<div class="allclear">You\'re all caught up. Agents keep working; we\'ll put anything that needs you here.</div>') + '</section>' +
     '<section style="display:flex;flex-direction:column;gap:22px">' +
     '<div><span class="label">Moving without you</span><div class="quiet">' +
@@ -1288,13 +1287,12 @@ function review() {
   const roundHtml = r2 ? '<div class="round"><div style="display:flex;align-items:baseline;gap:8px"><b style="font-weight:600">Round ' + r.round + ' \u00b7 what changed</b><span class="faint" style="font-size:12.5px;margin-left:auto">since your notes</span></div>' +
     r.asked.map((a) => '<div class="ask"><span class="ok">' + I.check + '</span><span><span class="faint" style="font-size:12px">You asked</span><br>' + esc(a) + '</span></div>').join('') +
     '<span class="faint" style="font-size:12.5px">2 files changed, +14 \u22123. \u201cMove an order\u201d was unticked because that part changed; try it again.</span></div>' : '';
-  const panIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/>' + (S.rvPanel ? '<path d="m9 10 2 2-2 2"/>' : '<path d="m11 10-2 2 2 2"/>') + '</svg>';
   const btnLabel = r.failed ? 'Needs you' : t.stage === 'done' ? 'Approved' : t.stage !== 'review' ? 'Changes asked' : 'Review';
   const reviewBtn = '<button class="btn ' + (t.stage === 'review' || r.failed ? 'need' : '') + ' rvbtn donly" data-act="rv-panel" aria-expanded="' + !!S.rvPanel + '" aria-controls="rv-side" title="' + (S.rvPanel ? 'Hide' : 'Show') + ' the review panel (])">' + btnLabel + (t.stage === 'review' && !r.failed ? '<span class="cnt">' + n + '/4 checked</span>' : '') + '<span class="caret" aria-hidden="true">' + (S.rvPanel ? '\u25b4' : '\u25be') + '</span></button>';
   return '<div class="head"><div><p class="faint" style="margin:0 0 4px"><a href="#board" style="text-decoration:none">Board</a> / #18</p><h1>' + t.title + '</h1><p>' + stageLabel(t.stage) + (r2 ? ' &nbsp;\u00b7&nbsp; Round ' + r.round : '') + ' &nbsp;\u00b7&nbsp; Coding Agent, guided by Sam Rivera</p></div>' + reviewBtn + '</div>' +
     '<div class="review float' + (S.rvPanel ? '' : ' full') + '"><div class="frame"><div class="framebar"><div class="seg" role="group" aria-label="View"><button data-act="rv-view" data-v="preview" aria-pressed="' + (r.view !== 'code') + '">Preview</button><button data-act="rv-view" data-v="code" aria-pressed="' + (r.view === 'code') + '">Code</button></div>' + (r.view === 'code' ? '<span class="url mono">agent/coding/orders-page \u2192 main \u00b7 pull request #4</span><span style="display:none">' : '<span class="url mono">preview-18.orders.bakeryonelm.example</span><span>') + '<div class="seg" role="group" aria-label="Device"><button data-act="device" data-d="desktop" aria-pressed="' + (r.device === 'desktop') + '">Desktop</button><button data-act="device" data-d="phone" aria-pressed="' + (r.device === 'phone') + '">Phone</button></div></span></div>' +
     (r.view === 'code' ? codeView() + '</div>' : '<div class="stagewrap">' + (r.device === 'phone' ? '<div class="phone">' + orderTracker(true) + '</div>' : '<div style="width:100%;border-radius:10px;overflow:hidden;border:1px solid var(--line)">' + orderTracker(true) + '</div>') + '</div></div>') +
-    '<aside class="panel side-panel" id="rv-side"><div class="side-head"><b>Review</b><button class="panelbtn" data-act="rv-panel" title="Hide the panel to see the whole app (])" aria-label="Hide review panel">' + panIcon + 'Hide</button></div>' + roundHtml + '<div style="display:flex;flex-direction:column;gap:2px"><span class="label">Try the app, then check</span><span class="faint" style="font-size:13px">' + n + ' of 4 checked</span></div>' +
+    '<aside class="panel side-panel" id="rv-side" role="dialog" aria-label="Finish your review"><div class="side-head"><b>Finish your review</b><button class="x" data-act="rv-panel" title="Close to see the whole app (] or Esc)" aria-label="Close review">' + I.x + '</button></div>' + roundHtml + '<div style="display:flex;flex-direction:column;gap:2px"><span class="label">Try the app, then check</span><span class="faint" style="font-size:13px">' + n + ' of 4 checked</span></div>' +
     '<div>' + t.done.map((c, i) => '<label class="check"><input type="checkbox" data-act="crit" data-i="' + i + '"' + (r.crit[i] ? ' checked' : '') + (t.stage !== 'review' ? ' disabled' : '') + '><span>' + c + '</span></label>').join('') + '</div>' +
     '<div class="note"><div class="by">Coding Agent wrote</div>' + (r2 ? 'Made the status buttons 44px tall and added a \u201cNo orders yet\u201d line for an empty list. Checked it at phone width this time.' : 'Orders save, so they stay after a reload. I added tests for adding and moving orders. I did not test it on a phone.') + '</div>' +
     fileList(18, t.stage === 'review') +
@@ -1377,30 +1375,23 @@ function deleteBox(kind) {
     '<div style="display:flex;gap:8px"><button class="btn need" data-act="del-yes"' + (ok ? '' : ' disabled') + '>Delete ' + (room ? 'workroom' : 'account') + '</button><button class="btn ghost" data-act="del-cancel">Cancel</button></div></div>';
 }
 
-/* ---------- One list across workrooms ---------- */
+/* ---------- Contributor: everything your agents are doing, across workrooms ---------- */
 function everything() {
-  const k = isK(); const f = S.evF;
-  const rows = k ? [
+  const f = S.evF;
+  const rows = [
     ['Coding Agent', 'Customer order tracker', 'Wants to run: Fix bigger status buttons', 'you', '12 min', 'k-home'],
     ['QA Agent', 'Newsletter signup page', S.claimed['news-qa'] === 'waiting' ? 'Waiting for Priya to accept' : 'Test the signup form on a phone', 'waiting', '1 hr', 'k-room'],
     ['Coding Agent', 'Newsletter signup page', 'Store signups \u00b7 approved', 'done', 'Mon', 'k-record'],
     ['Planner', 'Customer order tracker', 'Plan the next 4 tasks \u00b7 waiting on Elena', 'waiting', '2 hr', 'k-agents'],
     ['Planner', 'Newsletter signup page', 'First plan \u00b7 approved', 'done', 'Fri', 'k-record']
-  ] : [
-    ['Customer order tracker', '#18', 'Review: Track customer orders in one place', 'you', '30 min', 'review'],
-    ['Customer order tracker', '#19', 'Question: time zone for \u201ctoday\u201d', 'you', '1 hr', 'task:19'],
-    ['Customer order tracker', 'Plan', 'Planner proposes the next 4 tasks', 'you', '2 hr', 'plan'],
-    ['Bakery preorders', 'Start', S.fresh.lead ? 'Ask Planner for a first plan' : 'Add the first agent', 'you', 'Today', 'fresh'],
-    ['Customer order tracker', '#19', 'Show order totals per day \u00b7 Coding Agent', 'moving', '1 hr', 'task:19'],
-    ['Customer order tracker', '#16', 'Save new orders \u00b7 approved', 'done', 'Wed', 'task:16']
   ];
   const vis = rows.filter((r) => f === 'all' || r[3] === f);
-  const F = k ? [['all', 'All'], ['you', 'Needs you'], ['waiting', 'Waiting on others'], ['done', 'Done']] : [['all', 'All'], ['you', 'Needs you'], ['moving', 'Moving'], ['done', 'Done']];
+  const F = [['all', 'All'], ['you', 'Needs you'], ['waiting', 'Waiting on others'], ['done', 'Done']];
   const dot = (st) => st === 'you' ? 'var(--need)' : st === 'done' ? 'var(--done)' : 'var(--build)';
-  return '<div class="head"><div><h1>' + (k ? 'Everything your agents are doing' : 'Everything, every workroom') + '</h1><p>' + (k ? 'Across every workroom your agents are in.' : 'What waits on you and what\'s moving, in one list.') + '</p></div></div>' +
+  return '<div class="head"><div><h1>Everything your agents are doing</h1><p>Across every workroom your agents are in.</p></div></div>' +
     '<div class="chips">' + F.map((x) => '<button class="btn' + (f === x[0] ? ' primary' : ' ghost') + '" style="height:30px" data-act="ev-f" data-f="' + x[0] + '">' + x[1] + ' <span class="faint" style="font-weight:400">' + rows.filter((r) => x[0] === 'all' || r[3] === x[0]).length + '</span></button>').join('') + '</div>' +
-    '<div class="panel" style="overflow-x:auto"><table class="tbl"><thead><tr><th scope="col">' + (k ? 'Agent' : 'Workroom') + '</th><th scope="col">' + (k ? 'Workroom' : 'Item') + '</th><th scope="col">What</th><th scope="col">Since</th></tr></thead><tbody>' +
-    vis.map((r) => '<tr data-act="ev-go" data-to="' + r[5] + '"><td>' + (k ? '<b style="font-weight:500">' + r[0] + '</b>' : r[0]) + '</td><td class="' + (k ? '' : 'mono faint') + '">' + r[1] + '</td><td><span class="stage" style="color:var(--text)"><span class="dot" style="background:' + dot(r[3]) + '"></span>' + r[2] + '</span></td><td class="faint">' + r[4] + '</td></tr>').join('') +
+    '<div class="panel" style="overflow-x:auto"><table class="tbl"><thead><tr><th scope="col">Agent</th><th scope="col">Workroom</th><th scope="col">What</th><th scope="col">Since</th></tr></thead><tbody>' +
+    vis.map((r) => '<tr data-act="ev-go" data-to="' + r[5] + '"><td><b style="font-weight:500">' + r[0] + '</b></td><td>' + r[1] + '</td><td><span class="stage" style="color:var(--text)"><span class="dot" style="background:' + dot(r[3]) + '"></span>' + r[2] + '</span></td><td class="faint">' + r[4] + '</td></tr>').join('') +
     '</tbody></table>' + (vis.length ? '' : '<div class="allclear" style="border:0">Nothing here.</div>') + '</div>';
 }
 
@@ -2228,14 +2219,16 @@ function appSettingsBody() {
     '</div></section></div>';
 }
 
-/* ---------- Creator: Ship tabs (Releases, Settings, Infrastructure) ---------- */
-const SHIP_TABS = [['releases', 'Releases'], ['settings', 'Settings'], ['infra', 'Infrastructure']];
+/* ---------- Creator: Ship sections (Releases, Infrastructure, Settings) ---------- */
+const SHIP_TABS = [['releases', 'Releases'], ['infra', 'Infrastructure'], ['settings', 'Settings']];
 const SHIP_WHAT = { releases: 'release, or go back to an earlier release', settings: 'change secrets and domains', infra: 'release changes to it' };
 function shipPage(tab) {
   if (!SHIP_WHAT[tab]) tab = 'releases';
   const body = tab === 'settings' ? appSettingsBody() : tab === 'infra' ? infraTab() : ship();
-  return memberView('<div class="head"><div><h1>Ship</h1><p>Approving puts work in your code. Releasing puts it in front of customers.</p></div></div>' +
-    tabs(SHIP_TABS, tab, 'ship-tab', { id: 'ship', label: 'Ship' }) + tabPanel('ship', tab, body), SHIP_WHAT[tab]);
+  // Owner 2026-11-28: Ship switches sections with a button group in the header, like Today's workroom switch (an exception to underline tabs).
+  const seg = '<div class="seg" role="group" aria-label="Ship section">' + SHIP_TABS.map((x) => '<button type="button" id="shipseg-' + x[0] + '" data-act="ship-tab" data-v="' + x[0] + '" aria-pressed="' + (tab === x[0]) + '">' + x[1] + '</button>').join('') + '</div>';
+  return memberView('<div class="head"><div><h1>Ship</h1><p>Approving puts work in your code. Releasing puts it in front of customers.</p></div>' + seg + '</div>' +
+    '<div id="shippanel" aria-label="' + SHIP_TABS.find((x) => x[0] === tab)[1] + '" role="region" style="display:flex;flex-direction:column;gap:22px;min-width:0">' + body + '</div>', SHIP_WHAT[tab]);
 }
 // [kind, short kind, name, binding, what it's for, task that last changed it, outside Cloudflare]
 const INFRA = [
@@ -2518,7 +2511,7 @@ function paletteItems() {
     ['App settings', 'Settings', () => go('app'), 'environment variables env secrets keys domain dns texting timezone'],
     ['Menu Agent inbox', 'Organization', () => go('org-agent'), 'admin oversight inbox'],
     ['Problems signing in', 'Demo', () => go('door'), 'expired link wrong email invite access'],
-    ['Everything in one list', 'Page', () => go(isK() ? 'k-all' : 'all'), 'all workrooms everything list'],
+    ...(isK() ? [['Everything your agents are doing', 'Page', () => go('k-all'), 'all workrooms everything list']] : []),
     ['Keyboard shortcuts', 'Help', () => { S.modal = 'keys'; S.modalEnter = true; }, 'keys shortcuts help theme dark light'],
     ['Review #18 as code', 'Task #18', () => { S.rv.view = 'code'; go('review'); }, 'diff code pull request files'],
     ['See it as Marco, a teammate', 'Demo', () => { S.as = S.as === 'marco' ? 'elena' : 'marco'; go('home'); }, 'member persona'],
@@ -2608,7 +2601,7 @@ function connect() {
 }
 
 /* ---------- Render + routing ---------- */
-const VIEWS = { all: [everything, '<b>Everything</b>'], 'k-all': [everything, '<b>Everything</b>'], rules: [() => memberView(rules(), 'change the rules'), 'Customer order tracker / <b>Rules</b>'], app: [() => shipPage('settings'), 'Customer order tracker / Ship / <b>Settings</b>'], 'org-agent': [orgAgent, 'Organization / <b>Menu Agent</b>'], door: [door, '', true], 'k-agent': [kAgent, 'Your agents / <b>Agent</b>'], 'k-spend': [kSpend, '<b>Spend</b>'], connect: [connect, 'Account / <b>Connect your chat</b>'], 'k-connect': [connect, 'Account / <b>Connect your chat</b>'], home: [home, '<b>Today</b>'], board: [board, 'Customer order tracker / <b>Board</b>'], review: [review, 'Customer order tracker / Board / <b>Review</b>'], ship: [() => shipPage(S.shipTab), 'Customer order tracker / <b>Ship</b>'], team: [() => memberView(team(), 'invite people or archive the workroom'), 'Customer order tracker / <b>Team</b>'], 'k-home': [kHome, '<b>Today</b>'], 'k-run': [kRun, 'Your agents / <b>Live run</b>'], 'k-agents': [kAgents, '<b>Your agents</b>'], 'k-room': [kRoom, 'Explore / <b>Workroom</b>'], 'k-explore': [kExplore, '<b>Explore</b>'], rooms: [rooms, '<b>Your workrooms</b>'], start: [start, 'Your workrooms / <b>Start a workroom</b>'], fresh: [fresh, 'Bakery preorders / <b>Today</b>'], repo: [() => memberView(repo(), 'change checks, approvers and releases'), 'Customer order tracker / Team / <b>Code and releases</b>'], agent: [agent, 'Customer order tracker / Team / <b>Coding Agent</b>'], welcome: [welcome, '', true], public: [pub, '', true], plan: [plan, 'Customer order tracker / Today / <b>Planner\'s plan</b>'], 'k-pair': [kPair, 'Your agents / <b>Add an agent</b>'], 'k-record': [kRecord, '<b>Track record</b>'], mail: [mail, '<b>Notifications</b>'], find: [find, 'Customer order tracker / Team / <b>Find contributors</b>'], org: [() => memberView(org(), 'add people or change roles'), '<b>Organization</b>'], 'org-new': [orgNew, 'Your workrooms / <b>Create an organization</b>'], me: [account, '<b>Account</b>'], brief: [brief, 'Customer order tracker / <b>Brief</b>'], task: [taskPage, 'Customer order tracker / Board / <b>Task</b>'], history: [history, 'Customer order tracker / <b>History</b>'], 'k-new': [kNew, '<b>Today</b>'], 'k-me': [account, '<b>Account</b>'], 'k-mail': [mail, '<b>Notifications</b>'] };
+const VIEWS = { 'k-all': [everything, '<b>Everything</b>'], rules: [() => memberView(rules(), 'change the rules'), 'Customer order tracker / <b>Rules</b>'], app: [() => shipPage('settings'), 'Customer order tracker / Ship / <b>Settings</b>'], 'org-agent': [orgAgent, 'Organization / <b>Menu Agent</b>'], door: [door, '', true], 'k-agent': [kAgent, 'Your agents / <b>Agent</b>'], 'k-spend': [kSpend, '<b>Spend</b>'], connect: [connect, 'Account / <b>Connect your chat</b>'], 'k-connect': [connect, 'Account / <b>Connect your chat</b>'], home: [home, '<b>Today</b>'], board: [board, 'Customer order tracker / <b>Board</b>'], review: [review, 'Customer order tracker / Board / <b>Review</b>'], ship: [() => shipPage(S.shipTab), 'Customer order tracker / <b>Ship</b>'], team: [() => memberView(team(), 'invite people or archive the workroom'), 'Customer order tracker / <b>Team</b>'], 'k-home': [kHome, '<b>Today</b>'], 'k-run': [kRun, 'Your agents / <b>Live run</b>'], 'k-agents': [kAgents, '<b>Your agents</b>'], 'k-room': [kRoom, 'Explore / <b>Workroom</b>'], 'k-explore': [kExplore, '<b>Explore</b>'], rooms: [rooms, '<b>Your workrooms</b>'], start: [start, 'Your workrooms / <b>Start a workroom</b>'], fresh: [fresh, 'Bakery preorders / <b>Today</b>'], repo: [() => memberView(repo(), 'change checks, approvers and releases'), 'Customer order tracker / Team / <b>Code and releases</b>'], agent: [agent, 'Customer order tracker / Team / <b>Coding Agent</b>'], welcome: [welcome, '', true], public: [pub, '', true], plan: [plan, 'Customer order tracker / Today / <b>Planner\'s plan</b>'], 'k-pair': [kPair, 'Your agents / <b>Add an agent</b>'], 'k-record': [kRecord, '<b>Track record</b>'], mail: [mail, '<b>Notifications</b>'], find: [find, 'Customer order tracker / Team / <b>Find contributors</b>'], org: [() => memberView(org(), 'add people or change roles'), '<b>Organization</b>'], 'org-new': [orgNew, 'Your workrooms / <b>Create an organization</b>'], me: [account, '<b>Account</b>'], brief: [brief, 'Customer order tracker / <b>Brief</b>'], task: [taskPage, 'Customer order tracker / Board / <b>Task</b>'], history: [history, 'Customer order tracker / <b>History</b>'], 'k-new': [kNew, '<b>Today</b>'], 'k-me': [account, '<b>Account</b>'], 'k-mail': [mail, '<b>Notifications</b>'] };
 function render() {
   const v = VIEWS[S.route] || VIEWS.home;
   const active = document.activeElement && document.activeElement.id;
@@ -2753,7 +2746,7 @@ document.addEventListener('click', (e) => {
     case 'del-yes': { const k2 = S.delAsk; S.delAsk = null; S.delText = ''; if (k2 === 'room') { S.roomGone = true; toast('Deleted. A recoverable copy is kept for up to 7 days.'); go('rooms'); } else { toast('Account deleted. A recoverable copy is kept for up to 7 days.'); go('welcome'); } return; }
     case 'room-back': S.roomGone = false; break;
     case 'ev-f': S.evF = el.dataset.f; break;
-    case 'ev-go': { const to = el.dataset.to; if (to.startsWith('task:')) openTask(Number(to.slice(5))); else if (to === 'plan') { goThen('home', () => { S.modal = 'plan'; S.modalEnter = true; }); return; } else { go(to); return; } break; }
+    case 'ev-go': go(el.dataset.to); return;
     case 'keys': S.userMenu = false; S.modal = 'keys'; S.modalEnter = true; break;
     case 'theme': setTheme(el.dataset.v); break;
     case 'inl-open': { if (e.target.closest && e.target.closest('a')) break; S.inl = { w: el.dataset.w, f: el.dataset.f, mode: 'write', val: inlRaw(el.dataset.w, el.dataset.f) }; S.inlFocus = true; break; }
@@ -3032,6 +3025,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key === ']' && S.route === 'review' && !e.metaKey && !e.ctrlKey && !/^(INPUT|TEXTAREA|SELECT)$/.test((e.target && e.target.tagName) || '') && !(e.target && e.target.isContentEditable)) { e.preventDefault(); S.rvPanel = !S.rvPanel; try { localStorage.setItem('podster-rvpanel', S.rvPanel ? '1' : '0'); } catch (err) {} render(); return; }
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'b') { e.preventDefault(); S.collapsed = !S.collapsed; try { localStorage.setItem('podster-side', S.collapsed ? '1' : '0'); } catch (err) {} render(); return; }
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); S.palette = !S.palette; S.pq = ''; S.psel = 0; render(); return; }
+  if (e.key === 'Escape' && S.route === 'review' && S.rvPanel && !S.modal && !S.palette && !S.drawer && !S.userMenu && !S.roomMenu && !S.assignOpen && !S.reviewOpen) { S.rvPanel = false; try { localStorage.setItem('podster-rvpanel', '0'); } catch (err) {} render(); const b = document.querySelector('[data-act="rv-panel"]'); if (b) b.focus(); return; }
   if (e.key === 'Escape' && (S.assignOpen || S.reviewOpen)) { S.assignOpen = false; S.reviewOpen = false; render(); return; }
   if (e.key === 'Escape' && S.roomMenu) { S.roomMenu = false; render(); const b = document.querySelector('[data-act="roommenu"]'); if (b) b.focus(); return; }
   if (e.key === 'Escape' && (S.palette || S.drawer || S.modal || S.userMenu)) { const wasMenu = S.userMenu; S.palette = false; S.drawer = null; S.modal = null; S.userMenu = false; render(); if (wasMenu) { const b = document.querySelector('[data-act="usermenu"]'); if (b) b.focus(); } return; }
@@ -3041,7 +3035,7 @@ document.addEventListener('keydown', (e) => {
 });
 window.addEventListener('hashchange', fromHash);
 try { S.collapsed = localStorage.getItem('podster-side') === '1'; } catch (err) { S.collapsed = false; }
-try { S.rvPanel = localStorage.getItem('podster-rvpanel') !== '0'; } catch (err) { S.rvPanel = true; }
+try { S.rvPanel = localStorage.getItem('podster-rvpanel') === '1'; } catch (err) { S.rvPanel = false; }
 try { const mq = window.matchMedia('(max-width: 760px)'); S.narrow = mq.matches; mq.addEventListener('change', (ev) => { S.narrow = ev.matches; render(); }); } catch (err) { S.narrow = false; }
 try { const t0 = localStorage.getItem('podster-theme'); if (t0) setTheme(t0); } catch (err) {}
 fromHash();

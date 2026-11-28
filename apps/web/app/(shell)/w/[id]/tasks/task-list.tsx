@@ -42,7 +42,7 @@ const TaskRow = memo(function TaskRow({ task, blocked, me, names }: { task: Task
         <SheetLink param="task" target={task.id} className="flex min-h-6 items-center font-medium break-words text-primary underline-offset-2 hover:underline">
           <span className="min-w-0">{plainName(task.title)}</span>
         </SheetLink>
-        {task.needs_attention ? <p className="text-xs text-status-amber">Needs a new reviewer or requester</p> : null}
+        {task.needs_attention ? <p className="text-xs text-foreground">Needs a new reviewer or requester</p> : null}
         <BlockedLine status={task.status} words={blocked} />
       </div>
       <TaskStatusBadge status={task.status} />

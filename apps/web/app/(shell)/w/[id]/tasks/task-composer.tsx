@@ -11,6 +11,7 @@ import { taskPath } from "./task-actions";
 import { FIELD_CLASS } from "./task-bits";
 import { changeProblem, LIMITS, messageStillUnknown, tooLong } from "./task-model";
 import type { LoadedTask } from "./task-sheet";
+import { Notice } from "@/components/design-system/layout";
 
 /**
  * Posts to the thread. Anyone who can read a task may post, even after it's finished, and the server checks again. A message
@@ -108,11 +109,11 @@ export function TaskComposer({ api }: { api: SheetApi<LoadedTask> }) {
       <p id="thread-message-hint" className="text-xs text-muted-foreground">
         Everyone who can see this task can read it. A message doesn't change what anyone is allowed to do.
       </p>
-      {oversized ? <p className="text-sm text-status-danger">That's too long. A message can be at most 16 KB.</p> : null}
+      {oversized ? <p className="text-sm text-foreground">That's too long. A message can be at most 16 KB.</p> : null}
       {problem ? (
-        <p role="alert" className="rounded-lg bg-status-danger-surface p-3 text-sm text-status-danger">
+        <Notice tone="error" role="alert" className="text-sm">
           {problem}
-        </p>
+        </Notice>
       ) : null}
       <p role="status" className="text-sm empty:hidden">
         {posted ? "Posted." : null}

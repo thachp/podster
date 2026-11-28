@@ -12,9 +12,9 @@ describe("FileStateBadge", () => {
     ["removed", "Removed"],
     [null, "Unavailable"],
     ["toString", "Unavailable"],
-  ])("labels %s as %s, with an icon that isn't read out", (state, label) => {
+  ])("labels %s as %s, with a dot that isn't read out", (state, label) => {
     const { container } = render(<FileStateBadge state={state} />);
     expect(screen.getByText(label)).toBeInTheDocument();
-    expect(container.querySelector("svg")).toHaveAttribute("aria-hidden");
+    expect(container.querySelector("[data-slot=status] > span")).toHaveAttribute("aria-hidden");
   });
 });

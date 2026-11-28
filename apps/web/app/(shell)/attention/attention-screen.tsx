@@ -13,6 +13,7 @@ import { TaskSheet } from "../w/[id]/tasks/task-sheet";
 import { acknowledgeUpTo, describeEvent, type InboxEvent } from "./attention-model";
 import type { Attention } from "./load-attention";
 import { ReleaseApprovals } from "./release-approvals";
+import { Notice } from "@/components/design-system/layout";
 
 export function AttentionScreen({ attention, me, names, orgNames }: { attention: Attention; me: string; names: Names; orgNames?: Names }) {
   return (
@@ -41,10 +42,10 @@ function Reviews({ attention }: { attention: Attention }) {
       </h2>
       {reviews === null ? <ReadFailure /> : null}
       {failedRooms > 0 ? (
-        <div className="rounded-lg bg-status-amber-surface p-3 text-sm text-status-amber">
+        <Notice as="div" tone="warning" className="text-sm">
           <p>Couldn't check {failedRooms === 1 ? "1 workroom" : `${failedRooms} workrooms`}, so there may be more reviews than this.</p>
           <ReadFailure />
-        </div>
+        </Notice>
       ) : null}
       {fullRooms > 0 ? <p className="text-sm text-muted-foreground">{fullRooms === 1 ? "1 workroom has" : `${fullRooms} workrooms have`} more submissions than this reads, so there may be more reviews. Use Needs my review on its Tasks tab.</p> : null}
       {uncheckedRooms > 0 ? <p className="text-sm text-muted-foreground">Checked your first workrooms only. {uncheckedRooms === 1 ? "1 more wasn't" : `${uncheckedRooms} more weren't`} checked, so open those from Workrooms.</p> : null}
@@ -160,7 +161,7 @@ function Acknowledge({ events }: { events: InboxEvent[] }) {
       </Button>
       <p className="text-xs text-muted-foreground">This clears them from your queue only, and changes nothing for anyone else. Reviews stay listed until you decide them.</p>
       {problem ? (
-        <p role="alert" className="text-sm text-status-danger">
+        <p role="alert" className="text-sm text-foreground">
           {problem}
         </p>
       ) : null}

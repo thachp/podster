@@ -14,6 +14,7 @@ import { ConnectionBadge } from "./connection-badge";
 import { InboxOversight, readInbox } from "./inbox-oversight";
 import { ParticipationPolicySection } from "./participation-policy";
 import { announceStatus, announceWithdrawn, oversightPath, wakeHost, wakeLabel, type AgentConnection, type AgentRoom, type InboxPage } from "./model";
+import { Notice } from "@/components/design-system/layout";
 
 /** The server keeps retrying unreachable rooms on its own, so this only notices when it's finished. */
 export const DISCONNECT_CHECK_MS = 15_000;
@@ -61,7 +62,7 @@ export function AgentSheet({ organizations, descriptions }: { organizations: Org
   return (
     <TargetSheet<AgentDetail>
       param="agent"
-      size="md"
+      size="default"
       noun="agent"
       load={(id, { signal }) => loadAgent(id, signal)}
       title={(agent) => plainName(agent.name)}
@@ -180,12 +181,12 @@ function AgentDetails({ api, organization, description }: { api: SheetApi<AgentD
     <>
       {notice ? <p role="status">{notice}</p> : null}
       {unconfirmed ? (
-        <p role="alert" className="rounded-lg bg-status-amber-surface p-3 text-sm text-status-amber">
+        <Notice tone="warning" role="alert" className="text-sm">
           We couldn't confirm that, so it may or may not have gone through. This shows the latest we could read.{" "}
-          <Button variant="link" className="h-auto p-0 text-status-amber underline" disabled={saving} onClick={refresh}>
+          <Button variant="link" className="h-auto p-0 text-foreground underline" disabled={saving} onClick={refresh}>
             Refresh
           </Button>
-        </p>
+        </Notice>
       ) : null}
 
       <section aria-labelledby="agent-connection" className="space-y-2">
@@ -212,12 +213,12 @@ function AgentDetails({ api, organization, description }: { api: SheetApi<AgentD
         </dl>
         {active ? <p className="text-sm text-muted-foreground">The agent sets its own wake. You can't change it from here yet.</p> : null}
         {agent.status === "disconnecting" ? (
-          <div className="space-y-2 rounded-lg bg-status-amber-surface p-3 text-sm text-status-amber">
+          <Notice as="div" tone="warning" className="space-y-2 text-sm">
             <p>Some workrooms haven't confirmed yet, so this agent isn't fully disconnected. Podster keeps trying, and this updates when every workroom has confirmed.</p>
             <Button variant="outline" size="sm" disabled={saving} onClick={() => void connection("disconnect")}>
               Try now
             </Button>
-          </div>
+          </Notice>
         ) : null}
         {active ? (
           <Button ref={disconnectButton} variant="destructive" className="min-h-11 sm:min-h-9" disabled={saving} onClick={() => setConfirming({ kind: "disconnect" })}>

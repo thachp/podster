@@ -11,6 +11,7 @@ import type { Workroom } from "@/lib/workroom";
 import { ConfirmAction } from "./confirm-action";
 import { FIELD, MOBILE_TARGET } from "./field";
 import { accessLabel, isExternal, matchingPreset, memberScopes, membersOf, PRESET_LABELS, PRESET_ROLES, PRESET_SCOPES, PRESET_SUMMARIES, presetOptions, roleLabel, SCOPE_CHOICES, widensAccess, type Member, type RoleRead, type Scopes, type Viewer } from "./model";
+import { Notice } from "@/components/design-system/layout";
 
 type Connection = { id: string; status: string; generation: number };
 type Ended = "revoked" | "withdrawn" | "disconnected";
@@ -44,7 +45,7 @@ export function AccessSheet({ roomId, roomName, viewer, names, orgNames }: Props
   return (
     <TargetSheet<Access>
       param="agent"
-      size="md"
+      size="permission"
       noun="workroom's access"
       load={async (target, { signal }) => {
         const [room, roles, connection] = await Promise.all([clientQuery<Workroom>(`/api/v1/workspaces/${encodeURIComponent(roomId)}`, { signal }), clientQuery<RoleRead>(`/api/v1/workspaces/${encodeURIComponent(roomId)}/roles`, { signal }).catch(() => null), clientQuery<Connection>(`/api/agents/${encodeURIComponent(target)}`, { signal })]);
@@ -197,19 +198,19 @@ function AccessBody({ api, roomId, roomName, viewer, label, orgName, onEnded }: 
                 ))}
               </div>
               {reviewsUnread ? (
-                <p role="alert" className="rounded-lg bg-status-danger-surface p-3 text-sm text-status-danger">
+                <Notice tone="error" role="alert" className="text-sm">
                   An agent that reads only what it submitted can't review work. Change Artifacts, or set Review to None.
-                </p>
+                </Notice>
               ) : null}
               {dirty && stopsReviewing && !reviewsUnread ? (
-                <p role="note" className="rounded-lg bg-status-amber-surface p-3 text-sm">
+                <Notice tone="warning" role="note" className="text-sm">
                   It can't review any more. Open tasks naming it as reviewer move to their requester if the requester can review, and otherwise are flagged for an owner or admin.
-                </p>
+                </Notice>
               ) : null}
               {dirty && widens ? (
-                <p role="note" className="rounded-lg bg-status-amber-surface p-3 text-sm">
+                <Notice tone="warning" role="note" className="text-sm">
                   This widens what the agent can do. It takes effect on its next request.
-                </p>
+                </Notice>
               ) : null}
               {(dirty || data.holdsOpening) && changesRole ? <p role="note" className="rounded-lg bg-muted p-3 text-sm">This also changes its role to {roleLabel(newRole)}.</p> : null}
               {data.holdsOpening ? (

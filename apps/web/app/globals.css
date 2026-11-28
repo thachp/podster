@@ -71,19 +71,6 @@
    * fill, a border or an error: test/style-lint.ts allows `text-destructive` only in the button, badge and menu item.
    */
   --destructive: var(--need);
-  /* For one slice, until each call site moves to the Status component, which takes a meaning rather than a colour. */
-  --status-neutral: var(--muted-foreground);
-  --status-neutral-surface: var(--sunk);
-  --status-amber: var(--foreground);
-  --status-amber-surface: var(--sunk);
-  --status-blue: var(--build);
-  --status-blue-surface: var(--sunk);
-  --status-violet: var(--build);
-  --status-violet-surface: var(--sunk);
-  --status-green: var(--done);
-  --status-green-surface: var(--sunk);
-  --status-danger: var(--foreground);
-  --status-danger-surface: var(--sunk);
   --radius: 0.5rem;
   --sidebar: var(--surface);
   --sidebar-foreground: var(--foreground);
@@ -179,18 +166,6 @@
   --color-input: var(--input);
   --color-ring: var(--ring);
   --color-destructive: var(--destructive);
-  --color-status-neutral: var(--status-neutral);
-  --color-status-neutral-surface: var(--status-neutral-surface);
-  --color-status-amber: var(--status-amber);
-  --color-status-amber-surface: var(--status-amber-surface);
-  --color-status-blue: var(--status-blue);
-  --color-status-blue-surface: var(--status-blue-surface);
-  --color-status-violet: var(--status-violet);
-  --color-status-violet-surface: var(--status-violet-surface);
-  --color-status-green: var(--status-green);
-  --color-status-green-surface: var(--status-green-surface);
-  --color-status-danger: var(--status-danger);
-  --color-status-danger-surface: var(--status-danger-surface);
   --radius-sm: 0.375rem;
   --radius-md: 0.5rem;
   --radius-lg: 0.75rem;

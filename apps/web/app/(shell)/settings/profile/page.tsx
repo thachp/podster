@@ -1,3 +1,4 @@
+import { SettingsList, SettingsRow } from "@/components/design-system/layout";
 import { requireSession } from "@/lib/gateway/server";
 
 export default async function Profile() {
@@ -5,13 +6,15 @@ export default async function Profile() {
   return (
     <section className="space-y-3">
       <h1 className="text-xl font-semibold">Profile</h1>
-      <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2">
-        <dt className="text-muted-foreground">Name</dt>
-        <dd className="break-words">{user.name}</dd>
-        <dt className="text-muted-foreground">Email</dt>
-        <dd className="break-words">{user.email}</dd>
-      </dl>
-      <p className="text-sm text-muted-foreground">These come from how you signed in, and you can't change them here. Log out from the profile menu.</p>
+      <SettingsList>
+        <SettingsRow label="Name" description="From how you signed in. You can't change it here.">
+          <p className="pt-1 break-words">{user.name}</p>
+        </SettingsRow>
+        <SettingsRow label="Email" description="Where sign-in links go. It also comes from how you signed in.">
+          <p className="pt-1 break-words">{user.email}</p>
+        </SettingsRow>
+      </SettingsList>
+      <p className="text-sm text-muted-foreground">Log out from the profile menu.</p>
     </section>
   );
 }

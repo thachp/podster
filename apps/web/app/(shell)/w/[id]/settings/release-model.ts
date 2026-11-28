@@ -2,6 +2,7 @@ import type { GatewayResult } from "@/lib/gateway/result";
 import { explainRefusal } from "../team/model";
 import type { Member } from "../team/model";
 import { availability, explainGrantRefusal, type Availability, type RepoGrant } from "./repository-model";
+import type { StatusMeaning } from "@/components/design-system/status";
 
 /**
  * M6 release (ADR 0010), as the room's reads give it. Every field is what the server said, and none of it decides
@@ -159,7 +160,6 @@ export function explainDeployGrantRefusal(code: string, status = 400) {
  */
 export const WHAT_AN_APP_IS = "A released app can run its own code on Podster's servers, and can keep data in a store that anyone who opens the app can write to.";
 
-export type Tone = "neutral" | "amber" | "blue" | "green" | "danger";
 
 /**
  * What else the page read, which switching release on needs. Null where the read failed or the feature is off.
@@ -170,9 +170,9 @@ export type Tone = "neutral" | "amber" | "blue" | "green" | "danger";
 export type Prerequisites = { isPublic: boolean | null; repositoryReady: boolean | null; delegated?: boolean | null };
 
 export type ReleaseView =
-  | { state: "unavailable"; label: "Unavailable"; tone: Tone; text: string }
+  | { state: "unavailable"; label: "Unavailable"; meaning: StatusMeaning; text: string }
   | { state: "failed" }
-  | { state: "not-configured" | "needs-approval" | "ready"; label: "Not configured" | "Needs approval" | "Ready"; tone: Tone; text: string; missing: string[]; config: ReleaseConfig };
+  | { state: "not-configured" | "needs-approval" | "ready"; label: "Not configured" | "Needs approval" | "Ready"; meaning: StatusMeaning; text: string; missing: string[]; config: ReleaseConfig };
 
 export const UNAVAILABLE = "Release isn't available on this Podster deployment, so this workroom can't publish an app. Nothing is published, and nothing here grants a deployment.";
 
@@ -199,21 +199,21 @@ export function missingFor({ isPublic, repositoryReady, delegated = null }: Prer
  * Never assumes success: a read that failed is a failure, not off.
  */
 export function releaseView(read: Availability<ReleaseConfig>, prerequisites: Prerequisites): ReleaseView {
-  if (read.kind === "off") return { state: "unavailable", label: "Unavailable", tone: "neutral", text: UNAVAILABLE };
+  if (read.kind === "off") return { state: "unavailable", label: "Unavailable", meaning: "neutral", text: UNAVAILABLE };
   if (read.kind === "failed") return { state: "failed" };
   const config = read.data;
   if (config.enabled)
     return {
       state: "ready",
       label: "Ready",
-      tone: "green",
+      meaning: "done",
       text: "Release is on. Switching it on published nothing: a release is made only from merged code when someone asks for one, and the owner or an admin approves each one before anything is uploaded.",
       missing: [],
       config,
     };
   const missing = missingFor(prerequisites);
-  if (missing.length > 0) return { state: "needs-approval", label: "Needs approval", tone: "amber", text: "Release is off, and publishes nothing. It can be switched on once the following are in place.", missing, config };
-  return { state: "not-configured", label: "Not configured", tone: "neutral", text: "Release is off, and publishes nothing.", missing, config };
+  if (missing.length > 0) return { state: "needs-approval", label: "Needs approval", meaning: "neutral", text: "Release is off, and publishes nothing. It can be switched on once the following are in place.", missing, config };
+  return { state: "not-configured", label: "Not configured", meaning: "neutral", text: "Release is off, and publishes nothing.", missing, config };
 }
 
 /**
@@ -221,22 +221,22 @@ export function releaseView(read: Availability<ReleaseConfig>, prerequisites: Pr
  * (`setup_status`), and even then it isn't "live": whether the app is served there is the content side's, and isn't
  * shown here.
  */
-export function describeHostname(request: HostnameRequest): { label: string; tone: Tone; text: string } {
+export function describeHostname(request: HostnameRequest): { label: string; meaning: StatusMeaning; text: string } {
   switch (request.state) {
     case "pending":
-      return { label: "Waiting for proof", tone: "blue", text: "Publish both records below at your DNS provider. Nothing is held until Podster reads the TXT record, and the request ends if it isn't read in time." };
+      return { label: "Waiting for proof", meaning: "building", text: "Publish both records below at your DNS provider. Nothing is held until Podster reads the TXT record, and the request ends if it isn't read in time." };
     case "claimed":
       return request.setup_status === "active"
-        ? { label: "Active", tone: "green", text: "This workroom holds the name, and Cloudflare reports it active. The app is served here while a release is served. Keep both records published: Podster checks the TXT record every day." }
-        : { label: "Waiting for DNS", tone: "blue", text: "Podster read your TXT record, and this workroom holds the name. Cloudflare turns it on once the CNAME record below points at Podster. Keep both records published: Podster checks the TXT record every day." };
+        ? { label: "Active", meaning: "done", text: "This workroom holds the name, and Cloudflare reports it active. The app is served here while a release is served. Keep both records published: Podster checks the TXT record every day." }
+        : { label: "Waiting for DNS", meaning: "building", text: "Podster read your TXT record, and this workroom holds the name. Cloudflare turns it on once the CNAME record below points at Podster. Keep both records published: Podster checks the TXT record every day." };
     case "ending":
-      return { label: "Being removed", tone: "amber", text: "This workroom has stopped using the name, and Podster is removing it. It still counts as this workroom's one name until that's done." };
+      return { label: "Being removed", meaning: "building", text: "This workroom has stopped using the name, and Podster is removing it. It still counts as this workroom's one name until that's done." };
     case "refused":
-      return { label: "Refused", tone: "danger", text: `The name couldn't be claimed. ${hostnameReason(request.end_reason)}` };
+      return { label: "Refused", meaning: "failed", text: `The name couldn't be claimed. ${hostnameReason(request.end_reason)}` };
     case "expired":
-      return { label: "Expired", tone: "neutral", text: "The record wasn't read in time, so the request ended. Ask again for a new record." };
+      return { label: "Expired", meaning: "neutral", text: "The record wasn't read in time, so the request ended. Ask again for a new record." };
     default:
-      return { label: "Ended", tone: "neutral", text: `This workroom no longer holds the name. ${hostnameReason(request.end_reason)}` };
+      return { label: "Ended", meaning: "neutral", text: `This workroom no longer holds the name. ${hostnameReason(request.end_reason)}` };
   }
 }
 

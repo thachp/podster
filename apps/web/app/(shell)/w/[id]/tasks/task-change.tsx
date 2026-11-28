@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { Timestamp } from "./task-bits";
 import { failureSentence } from "./task-merge";
+import { Notice } from "@/components/design-system/layout";
 
 /** A task's pull request as Podster last read it from GitHub (M5 step 7a). IDs, commit IDs, states and times only. */
 export type PullRequestChange = {
@@ -101,7 +102,7 @@ export function TaskChangePanel({ change, mergeControl, deployment }: { change: 
         <dt className="text-muted-foreground">Merge</dt>
         <dd>
           {mergeLabel(change)}
-          {change.merge_self_reviewed && change.merge_state !== "not_requested" ? <span className="block text-xs text-status-amber">Self-reviewed: nobody else reviewed it</span> : null}
+          {change.merge_self_reviewed && change.merge_state !== "not_requested" ? <span className="block text-xs text-foreground">Self-reviewed: nobody else reviewed it</span> : null}
           {change.merge_requested_at ? (
             <span className="block text-xs text-muted-foreground">
               Asked for <Timestamp at={change.merge_requested_at} />
@@ -126,20 +127,20 @@ export function TaskChangePanel({ change, mergeControl, deployment }: { change: 
       </dl>
       {deployment}
       {change.commit_changed ? (
-        <p role="note" className="rounded-lg bg-status-amber-surface p-3 text-sm text-status-amber">
+        <Notice tone="warning" role="note" className="text-sm">
           Commit changed: the pull request&apos;s head moved off the reviewed commit{change.commit_changed_at ? <> <Timestamp at={change.commit_changed_at} /></> : null}. The approval stands for the commit it named, and the way on is a follow-up task.
-        </p>
+        </Notice>
       ) : null}
       {change.merge_state === "requested" ? <p role="status" className="text-sm">Podster is checking the pull request against the reviewed commit and merging it. Reload to see the result.</p> : null}
       {change.merge_state === "outcome_unknown" ? (
-        <p role="note" className="rounded-lg bg-status-amber-surface p-3 text-sm text-status-amber">
+        <Notice tone="warning" role="note" className="text-sm">
           Podster sent the merge, but couldn&apos;t read GitHub to see what it did. It keeps reading until it knows. Nothing new can be asked for meanwhile.
-        </p>
+        </Notice>
       ) : null}
       {change.merge_state === "failed" || change.merge_reason === "unrequested_merge" || change.merge_reason === "unreviewed_merge" ? <p className="text-sm">{change.merge_state === "failed" ? "The merge didn't happen" : "Podster didn't merge this"}: {failureSentence(change.merge_reason)}.</p> : null}
       {mergeControl}
-      {change.head_in_repository === false ? <p className="text-sm text-status-amber">The head branch is no longer in this workroom&apos;s repository.</p> : null}
-      {change.base_is_default === false ? <p className="text-sm text-status-amber">The pull request no longer targets the repository&apos;s default branch.</p> : null}
+      {change.head_in_repository === false ? <p className="text-sm text-foreground">The head branch is no longer in this workroom&apos;s repository.</p> : null}
+      {change.base_is_default === false ? <p className="text-sm text-foreground">The pull request no longer targets the repository&apos;s default branch.</p> : null}
       {!change.watched ? <p className="text-sm text-muted-foreground">GitHub answered not found several times, so Podster stopped reading this pull request.</p> : null}
       <p className="text-xs text-muted-foreground">What GitHub showed when Podster last read it. GitHub is the source of truth.</p>
     </section>

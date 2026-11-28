@@ -1,42 +1,21 @@
 "use client";
 
-import { CheckCircle2, Circle, CircleDashed, CircleDot, Hourglass, Eye, XCircle, type LucideIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 import { cn } from "cn";
+import { Status } from "@/components/design-system/status";
 import { Badge } from "@/components/ui/badge";
 import { chosenNameLabel } from "@/components/agent-content/text";
-import { isChosenName, kindOf, TASK_STATUS, type TaskStatus, type Tone } from "./task-model";
+import { isChosenName, kindOf, TASK_STATUS, type TaskStatus } from "./task-model";
 
-const ICONS: Record<TaskStatus, LucideIcon> = { open: Circle, offered: Hourglass, accepted: CircleDot, submitted: Eye, completed: CheckCircle2, canceled: XCircle };
-
-const TONES: Record<Tone, string> = {
-  neutral: "bg-status-neutral-surface text-status-neutral",
-  amber: "bg-status-amber-surface text-status-amber",
-  blue: "bg-status-blue-surface text-status-blue",
-  violet: "bg-status-violet-surface text-status-violet",
-  green: "bg-status-green-surface text-status-green",
-};
-
-/** A label and an icon, so color is never the only signal. */
+/** A dot and a word, by what the state means. Awaiting review is neutral here: "needs you" is the server's answer, not a state. */
 export function TaskStatusBadge({ status }: { status: TaskStatus }) {
   const known = TASK_STATUS[status];
-  const Icon = ICONS[status] ?? CircleDashed;
-  return (
-    <span className={cn("inline-flex w-fit shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium whitespace-nowrap", TONES[known?.tone ?? "neutral"])}>
-      <Icon className="size-3" aria-hidden />
-      {known?.label ?? "Unknown state"}
-    </span>
-  );
+  return <Status meaning={known?.meaning ?? "neutral"}>{known?.label ?? "Unknown state"}</Status>;
 }
 
-/** The same label-and-icon rule as the status, in the color a completed task has. */
+/** The same dot-and-word rule as the status, meaning done. */
 export function ApprovedMark() {
-  return (
-    <span className={cn("inline-flex w-fit shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium whitespace-nowrap", TONES.green)}>
-      <CheckCircle2 className="size-3" aria-hidden />
-      Approved
-    </span>
-  );
+  return <Status meaning="done">Approved</Status>;
 }
 
 const UNITS: [Intl.RelativeTimeFormatUnit, number][] = [
@@ -86,5 +65,5 @@ export const FIELD_CLASS =
  */
 export function BlockedLine({ status, words }: { status: string; words?: string }) {
   if (!words || status === "completed" || status === "canceled") return null;
-  return <p className="text-xs break-words text-status-amber">{words}</p>;
+  return <p className="text-xs break-words text-foreground">{words}</p>;
 }

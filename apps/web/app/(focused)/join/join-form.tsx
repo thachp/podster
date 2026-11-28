@@ -6,6 +6,7 @@ import { plainName } from "@/components/agent-content/text";
 import { Button } from "@/components/ui/button";
 import { clientCommand, clientQuery } from "@/lib/gateway/client";
 import { signInHref, takeToken, forgetToken } from "@/lib/join-token";
+import { Notice } from "@/components/design-system/layout";
 
 const PRIMARY = "max-md:h-11 max-md:px-4";
 
@@ -131,9 +132,9 @@ export function JoinForm({ viewer }: { viewer: { name: string; email: string } |
           </p>
         ) : null}
         {problem ? (
-          <p role="alert" className="rounded-lg bg-status-danger-surface p-3 text-status-danger">
+          <Notice tone="error" role="alert">
             {problem}
-          </p>
+          </Notice>
         ) : null}
         <div className="flex flex-wrap gap-2">
           <Button type="button" className={PRIMARY} disabled={pending} onClick={accept}>
@@ -154,13 +155,13 @@ export function JoinForm({ viewer }: { viewer: { name: string; email: string } |
     const { preview } = state;
     const name = plainName(preview.org_name);
     return (
-      <div ref={resultRef} tabIndex={-1} role="status" className="space-y-2 rounded-lg bg-status-green-surface p-3 text-status-green outline-none">
+      <Notice as="div" tone="success" ref={resultRef} tabIndex={-1} role="status" className="space-y-2 outline-none">
         <p className="font-medium break-words">{state.step === "joined" ? `You joined ${name} as ${preview.role === "admin" ? "an admin" : "a member"}.` : `You're already in ${name}, so nothing changed. The link still works for someone else.`}</p>
         <p>Switch to it from the profile menu to work in it.</p>
         <Link href={`/settings/organization?org=${encodeURIComponent(preview.org_id)}`} prefetch={false} className="underline">
           See its people
         </Link>
-      </div>
+      </Notice>
     );
   }
 

@@ -10,6 +10,7 @@ import type { RepoGrant, RoomRepository } from "../settings/repository-model";
 import type { LoadedTask } from "./task-sheet";
 import type { PullRequestChange } from "./task-change";
 import { MERGE_RELEASES_NOTHING } from "./release-stage";
+import { Notice } from "@/components/design-system/layout";
 
 /** Every refusal `mergeTask` lists in the contract, and the ones its checks share with other commands, as sentences. */
 export function explainMergeRefusal(code: string, status = 400): string {
@@ -289,17 +290,17 @@ export function MergeControl({ api, me }: { api: SheetApi<LoadedTask>; me: strin
               Podster merges exactly commit <code className="font-mono">{commit}</code>, the one approved in submission {data.task.approved_submission_no}, into {target}, as a merge commit. If the pull request has changed since review, nothing is merged. The repository is public, so the merge is public as soon as it lands. {MERGE_RELEASES_NOTHING}
             </AlertDialogDescription>
             {needsAck ? (
-              <div role="note" className="space-y-2 rounded-lg bg-status-amber-surface p-3 text-sm text-status-amber">
+              <Notice as="div" tone="warning" role="note" className="space-y-2 text-sm">
                 <p>{PUBLIC_SELF_MERGE_WARNING}</p>
                 <label className="flex items-start gap-2">
                   <input type="checkbox" className="mt-0.5 size-4 shrink-0" checked={acknowledged} disabled={saving} onChange={(event) => setAcknowledged(event.target.checked)} />
                   <span>{PUBLIC_SELF_MERGE_ACKNOWLEDGE}</span>
                 </label>
-              </div>
+              </Notice>
             ) : change.self_review_for_viewer ? (
-              <p role="note" className="rounded-lg bg-status-amber-surface p-3 text-sm text-status-amber">
+              <Notice tone="warning" role="note" className="text-sm">
                 {SELF_REVIEWED_WARNING}
-              </p>
+              </Notice>
             ) : null}
           </AlertDialogHeader>
           <AlertDialogFooter>

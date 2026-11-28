@@ -9,6 +9,7 @@ import { CommandNotice, useCommands } from "../team/commands";
 import { ConfirmAction } from "../team/confirm-action";
 import { FIELD, MOBILE_TARGET } from "../team/field";
 import { explainVisibilityRefusal, openingSummary, publishBlock, STALE_PREVIEW, suspensionReason, topicLabel, TOPICS, workflowLabel, type PublicPreview, type RoomVisibility } from "./visibility-model";
+import { Notice } from "@/components/design-system/layout";
 
 const day = (at: number) => new Date(at).toISOString().slice(0, 10);
 
@@ -125,9 +126,9 @@ export function VisibilityControls({ roomId, state, isOwner, archived }: { roomI
         <CommandNotice commands={commands} />
       </div>
       {state.suspension ? (
-        <p role="note" className="rounded-lg bg-status-amber-surface p-3 text-sm text-status-amber">
+        <Notice tone="warning" role="note" className="text-sm">
           Suspended by Podster on {day(state.suspension.at)}, for {suspensionReason(state.suspension.reason)}. Its public page answers not found and it isn't listed in Explore. Nothing else in the workroom changed.
-        </p>
+        </Notice>
       ) : null}
       {isPublic ? (
         <div className="space-y-1">

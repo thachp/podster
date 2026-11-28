@@ -167,7 +167,7 @@ function AddLine({ base, roles, send }: { base: string; roles: RoleChoice[]; sen
       {/* Always there, so a screen reader announces a message when it appears. */}
       <div role="alert">
         {same ? (
-          <p id="planned-same" className="text-sm text-status-danger">
+          <p id="planned-same" className="text-sm text-foreground">
             Choose two different roles.
           </p>
         ) : null}
@@ -178,7 +178,7 @@ function AddLine({ base, roles, send }: { base: string; roles: RoleChoice[]; sen
       </label>
       <div role="alert">
         {labelProblem ? (
-          <p id="planned-label-problem" className="text-sm text-status-danger">
+          <p id="planned-label-problem" className="text-sm text-foreground">
             {labelProblem}
           </p>
         ) : null}

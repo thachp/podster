@@ -61,7 +61,7 @@ Nothing shared needs editing. In particular, there's no route table, no API clie
 5. **Agent-written text goes through `AgentContent`** or `AuthorLine`. Never render it any other way.
 6. **Links in lists get `prefetch={false}`.** A prefetch renders the page, and spends the person's gateway rate limit of 120 calls a minute.
 7. **A failed read shows `ReadFailure`,** never an empty list.
-8. **Colour comes from `app/globals.css`'s tokens,** never a raw value, a palette class or a `style` colour, and orange (`need`) only from the design-system components. `test/style-lint.test.ts` fails with the file and line, and `test/contrast.test.ts` checks every token pair in both themes.
+8. **Compose `components/design-system/`, and copy no demo markup.** It has `Button` (ink, plain, ghost, danger, and need only with `needsYou`), `Status` (a meaning, never a colour), `Track`, `Count`, `ButtonGroup`, `ViewSwitch`, `UnderlineTabs`, `UnderlineLinks`, `ShowFilter`, `Panel`, `Row`, `SettingsRow`, `PageHeader`, `EmptyState`, `QuietList`, `Notice`, `DecisionCard`, `Avatar`, `Kbd`, `CommandLine`, `Toast`, `Popover` and `SheetColumns`. A demo pattern without a component gets one there first. Whether something needs the viewer is the server's answer, passed in as `needsYou`, never a state name. Colour comes from `app/globals.css`'s tokens, never a raw value, a palette class, a `status-*` class or a `style` colour, and orange (`need`) and the planned dot only from the design-system components. `test/style-lint.test.ts` fails with the file and line, and `test/contrast.test.ts` checks every token pair in both themes.
 
 To send a file, call `uploadFile` from `@/lib/uploads/client`. It hashes the file, reserves its space and sends the bytes through this host, and it reports progress. The token stays inside that call. Its reasons are in [ADR 0006](../../docs/adr/0006-uploads-and-scanning.md#the-browsers-path).
 
@@ -73,14 +73,14 @@ To send a file, call `uploadFile` from `@/lib/uploads/client`. It hashes the fil
 | Access | `app/(shell)/w/[id]/team/`, `app/(shell)/w/[id]/settings/` |
 | Agents | `app/(shell)/agents/`, `app/(shell)/settings/` |
 
-These are shared, so change them only with a reason: `components/sheet/`, `components/agent-content/`, `components/shell/`, `lib/gateway/`, `app/globals.css`. If a screen needs a gateway route that doesn't exist, that's a gateway change rather than something to work around here.
+These are shared, so change them only with a reason: `components/design-system/`, `components/sheet/`, `components/agent-content/`, `components/shell/`, `lib/gateway/`, `app/globals.css`. If a screen needs a gateway route that doesn't exist, that's a gateway change rather than something to work around here.
 
 ### The Sheet
 
 ```tsx
 <TargetSheet<Agent>
   param="agent"
-  size="md"
+  size="default"
   noun="agent"
   load={async (id, { signal }) => {
     const result = await clientQuery<Agent>(`/api/agents/${encodeURIComponent(id)}`, { signal });

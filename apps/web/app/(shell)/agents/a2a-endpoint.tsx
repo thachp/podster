@@ -138,7 +138,7 @@ export function A2aEndpointSection({ name, endpoint, active, saving, run, onUnco
         {endpoint ? (
           <>
             <dt className="text-muted-foreground">Token</dt>
-            <dd className={endpoint.token_state === "unreadable" ? "text-status-amber" : undefined}>{TOKEN_LABEL[endpoint.token_state]}</dd>
+            <dd className={endpoint.token_state === "unreadable" ? "text-foreground" : undefined}>{TOKEN_LABEL[endpoint.token_state]}</dd>
             {endpoint.consecutive_failures > 0 ? (
               <>
                 <dt className="text-muted-foreground">Failed sends</dt>
@@ -149,7 +149,7 @@ export function A2aEndpointSection({ name, endpoint, active, saving, run, onUnco
         ) : null}
       </dl>
       <p className="text-xs text-muted-foreground">Podster sends task offers here, and reads back what the agent reports. It grants nothing in any workroom.</p>
-      {endpoint && !endpoint.enabled ? <p className="text-sm text-status-amber">Off, so nothing is sent. Setting it again turns it back on.</p> : null}
+      {endpoint && !endpoint.enabled ? <p className="text-sm text-foreground">Off, so nothing is sent. Setting it again turns it back on.</p> : null}
 
       {secret ? (
         <div role="status" ref={secretPanel} tabIndex={-1} aria-labelledby="agent-a2a-secret" className="space-y-1 rounded-lg border p-3 text-sm">
@@ -162,7 +162,7 @@ export function A2aEndpointSection({ name, endpoint, active, saving, run, onUnco
         </div>
       ) : null}
       {problem ? (
-        <p role="alert" id={ids.problem} className="text-sm text-status-danger">
+        <p role="alert" id={ids.problem} className="text-sm text-foreground">
           {problem}
         </p>
       ) : null}

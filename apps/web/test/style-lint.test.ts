@@ -49,6 +49,13 @@ describe("the style lint", () => {
     ['<button className="bg-need text-need-foreground">', '"needs you" orange outside components/design-system/, bg-need'],
     ['<div className="border-need-line bg-need-soft/50">', '"needs you" orange outside components/design-system/, border-need-line'],
     ['<p className="text-[var(--need)]">', '"needs you" orange outside components/design-system/, --need'],
+    ['<p className="text-status-amber">', "a retired status colour, text-status-amber"],
+    ['<p className="rounded-lg bg-status-danger-surface p-3">', "a retired status colour, bg-status-danger-surface"],
+    ['<path className="stroke-status-amber" />', "a retired status colour, stroke-status-amber"],
+    ['const TONES = { blue: "status-blue" };', "a retired status colour, status-blue"],
+    ['<span className="bg-planned" />', "the planned dot outside components/design-system/, bg-planned"],
+    ['<span className="text-planned">', "the planned dot outside components/design-system/, text-planned"],
+    ['<Button className="text-destructive">', "orange text outside a destructive action"],
   ])("catches %s", (source, finding) => {
     const found = lintSource("components/example.tsx", `// line one\n${source}\n`);
     expect(found.some((line) => line.startsWith("components/example.tsx:2: ") && line.includes(finding)), found.join("\n")).toBe(true);
@@ -56,7 +63,8 @@ describe("the style lint", () => {
 
   it.each([
     '<p className="bg-background text-muted-foreground ring-ring/50 ring-[3px] bg-transparent">',
-    '<p className="text-status-neutral bg-status-neutral-surface">',
+    '<p role="status">Saved</p>',
+    'const status = "status-bar";',
     '<a href="#main">Skip</a>',
     "const entity = '&#123;';",
     "<div style={{ width: `${percent}%` }} />",
@@ -72,8 +80,9 @@ describe("the style lint", () => {
     expect(lintSource("components/ui/input.tsx", '"text-destructive"')).not.toEqual([]);
   });
 
-  it("lets the design-system folder use orange, and the token files hold colours", () => {
-    expect(lintSource("components/design-system/button.tsx", '<b className="bg-need text-need-foreground" />')).toEqual([]);
+  it("lets the design-system folder use orange and the planned dot, and the token files hold colours", () => {
+    expect(lintSource("components/design-system/button.tsx", '<b className="bg-need text-need-foreground text-destructive" />')).toEqual([]);
+    expect(lintSource("components/design-system/status.tsx", '<i className="bg-planned" />')).toEqual([]);
     expect(lintSource("lib/public/render.ts", 'const STYLESHEET = ":root{--fg:#14161b}";')).toEqual([]);
   });
 });

@@ -16,7 +16,7 @@ export function LineSheet({ roomId, names }: { roomId: string; names: Record<str
   return (
     <TargetSheet<Loaded>
       param="line"
-      size="md"
+      size="default"
       noun="line"
       load={async (target, { signal }) => {
         const line = parseLineTarget(target);

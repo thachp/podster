@@ -2,6 +2,7 @@ import Link from "next/link";
 import { WorkroomTabs } from "@/components/shell/workroom-tabs";
 import { Badge } from "@/components/ui/badge";
 import { canManageWorkroom, isArchived, loadWorkroom } from "@/lib/workroom";
+import { Notice } from "@/components/design-system/layout";
 
 export default async function WorkroomLayout({ params, children }: { params: Promise<{ id: string }>; children: React.ReactNode }) {
   const { id } = await params;
@@ -16,7 +17,7 @@ export default async function WorkroomLayout({ params, children }: { params: Pro
           {isArchived(room) ? <Badge variant="secondary">Archived</Badge> : null}
         </div>
         {isArchived(room) ? (
-          <p className="rounded-lg bg-status-amber-surface p-3 text-status-amber">
+          <Notice tone="warning">
             This workroom is archived. You can read it, and people and links can still be taken out, but nothing new can happen here.{" "}
             {canManage ? (
               <Link href={`/w/${id}/settings`} prefetch={false} className="underline">
@@ -25,7 +26,7 @@ export default async function WorkroomLayout({ params, children }: { params: Pro
             ) : (
               "Its owner or an admin can bring it back."
             )}
-          </p>
+          </Notice>
         ) : null}
       </header>
       <WorkroomTabs id={id} canManage={canManage} />

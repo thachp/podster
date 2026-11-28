@@ -119,7 +119,7 @@ export function ReleaseSection({ roomId, view, hostname, mayConfigure, archived,
   if (view.state === "unavailable")
     return (
       <div className="flex flex-wrap items-center gap-2">
-        <StateBadge label={view.label} tone={view.tone} />
+        <StateBadge label={view.label} meaning={view.meaning} />
         <span className="text-sm text-muted-foreground">{view.text}</span>
       </div>
     );
@@ -140,7 +140,7 @@ export function ReleaseSection({ roomId, view, hostname, mayConfigure, archived,
         <CommandNotice commands={commands} />
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        <StateBadge label={view.label} tone={view.tone} />
+        <StateBadge label={view.label} meaning={view.meaning} />
         <span className="text-sm">{view.text}</span>
       </div>
       {view.missing.length > 0 ? (
@@ -206,7 +206,7 @@ export function ReleaseSection({ roomId, view, hostname, mayConfigure, archived,
       {hostname === "failed" ? <ReadFailure /> : null}
       {hostname === "unavailable" ? (
         <div className="flex flex-wrap items-center gap-2">
-          <StateBadge label="Not available yet" tone="neutral" />
+          <StateBadge label="Not available yet" meaning="neutral" />
           <span className="text-sm text-muted-foreground">{CUSTOM_DOMAIN_UNAVAILABLE}</span>
         </div>
       ) : null}
@@ -252,7 +252,7 @@ function CustomDomain({ roomId, request, controls, requestedByName }: { roomId: 
       {request && shown ? (
         <>
           <div className="flex flex-wrap items-center gap-2">
-            <StateBadge label={shown.label} tone={shown.tone} />
+            <StateBadge label={shown.label} meaning={shown.meaning} />
             <span className="text-sm">{shown.text}</span>
           </div>
           <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-sm">
@@ -321,7 +321,7 @@ function CustomDomain({ roomId, request, controls, requestedByName }: { roomId: 
               }}
               onBlur={() => setTouched(true)}
             />
-            <p id={ids.problem} aria-live="polite" className={cn("text-sm", touched && problem ? "text-status-danger" : "text-muted-foreground")}>
+            <p id={ids.problem} aria-live="polite" className={cn("text-sm", touched && problem ? "text-foreground" : "text-muted-foreground")}>
               {touched && problem ? problem : "One hostname you control, such as app.example.com. Podster's own domains can't be used."}
             </p>
           </div>

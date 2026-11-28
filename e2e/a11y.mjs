@@ -2616,8 +2616,8 @@ async function keyboardPaths(s) {
       await mark.scrollIntoViewIfNeeded();
       const box = await mark.boundingBox();
       ok(box && box.y >= 0 && box.y + box.height <= own.viewportSize().height, "the Approved mark isn't in view after scrolling to it");
-      // It says so in words, because a color and an icon alone wouldn't reach everyone.
-      ok((await mark.locator("svg").getAttribute("aria-hidden")) === "true", "the Approved mark's icon isn't hidden from the accessibility tree");
+      // It says so in words, because a colour and a dot alone wouldn't reach everyone.
+      ok((await mark.locator(":scope > span").getAttribute("aria-hidden")) === "true", "the Approved mark's dot isn't hidden from the accessibility tree");
       await audit(own, "Task Sheet, Approved mark in view");
     } finally {
       await own.close();

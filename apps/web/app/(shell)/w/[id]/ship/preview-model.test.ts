@@ -28,17 +28,17 @@ describe("the preview read", () => {
 
 describe("the state chip", () => {
   it("says None, Building, Ready, Replacing, Replacement failed, Failed and Deleting from the read alone", () => {
-    expect(previewState(null)).toMatchObject({ state: "none", label: "None", tone: "neutral" });
+    expect(previewState(null)).toMatchObject({ state: "none", label: "None", meaning: "neutral" });
     expect(previewState(preview({ serving: null, replacement: release({ state: "uploading", build_id: null }) }))).toMatchObject({ state: "building", label: "Building" });
-    expect(previewState(preview())).toMatchObject({ state: "ready", label: "Ready", tone: "green" });
+    expect(previewState(preview())).toMatchObject({ state: "ready", label: "Ready", meaning: "done" });
     for (const state of ["queued", "uploading", "uncertain", "live"] as const) expect(previewState(preview({ replacement: release({ state, commit_sha: SHA_B }) })).state).toBe("replacing");
-    expect(previewState(preview({ replacement: release({ state: "failed", commit_sha: SHA_B, failure_code: "release_marker_missing" }) }))).toMatchObject({ state: "replacement-failed", label: "Replacement failed", tone: "amber" });
-    expect(previewState(preview({ serving: null, replacement: release({ state: "failed" }) }))).toMatchObject({ state: "first-failed", label: "Failed", tone: "amber" });
+    expect(previewState(preview({ replacement: release({ state: "failed", commit_sha: SHA_B, failure_code: "release_marker_missing" }) }))).toMatchObject({ state: "replacement-failed", label: "Replacement failed", meaning: "failed" });
+    expect(previewState(preview({ serving: null, replacement: release({ state: "failed" }) }))).toMatchObject({ state: "first-failed", label: "Failed", meaning: "failed" });
     expect(previewState(preview({ state: "deleting" }))).toMatchObject({ state: "deleting", label: "Deleting" });
   });
 
   it("is amber only when something failed, the shell's one colour for needing someone", () => {
-    const tones = [null, preview(), preview({ replacement: release({ state: "queued" }) }), preview({ state: "deleting" })].map((p) => previewState(p).tone);
+    const tones = [null, preview(), preview({ replacement: release({ state: "queued" }) }), preview({ state: "deleting" })].map((p) => previewState(p).meaning);
     expect(tones).not.toContain("amber");
   });
 });

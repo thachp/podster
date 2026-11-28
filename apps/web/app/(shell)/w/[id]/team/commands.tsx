@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { clientCommand } from "@/lib/gateway/client";
 import { goToSignIn } from "../tasks/go-to-sign-in";
 import { explainRefusal } from "./model";
+import { Notice } from "@/components/design-system/layout";
 
 type Method = "POST" | "PUT" | "DELETE";
 
@@ -123,35 +124,35 @@ export function CommandNotice({ commands }: { commands: Pick<ReturnType<typeof u
   const { notice, noticeRef, tryAgain, retrying, review } = commands;
   return (
     <div ref={noticeRef} tabIndex={-1} role="status" className="rounded-lg outline-none">
-      {notice?.kind === "ok" ? <p className="rounded-lg bg-status-green-surface p-3 text-status-green">{notice.text}</p> : null}
+      {notice?.kind === "ok" ? <Notice tone="success">{notice.text}</Notice> : null}
       {notice?.kind === "refused" ? (
-        <p role="alert" className="rounded-lg bg-status-danger-surface p-3 text-status-danger">
+        <Notice tone="error" role="alert">
           {notice.text}
-        </p>
+        </Notice>
       ) : null}
       {notice?.kind === "signed-out" ? (
-        <p role="alert" className="rounded-lg bg-status-amber-surface p-3 text-status-amber">
+        <Notice tone="warning" role="alert">
           {notice.text}{" "}
-          <Button variant="link" className="h-auto p-0 text-status-amber underline" onClick={goToSignIn}>
+          <Button variant="link" className="h-auto p-0 text-foreground underline" onClick={goToSignIn}>
             Sign in
           </Button>
-        </p>
+        </Notice>
       ) : null}
       {notice?.kind === "conflict" ? (
-        <p role="alert" className="rounded-lg bg-status-amber-surface p-3 text-status-amber">
+        <Notice tone="warning" role="alert">
           {notice.text}{" "}
-          <Button variant="link" className="h-auto p-0 text-status-amber underline" onClick={review}>
+          <Button variant="link" className="h-auto p-0 text-foreground underline" onClick={review}>
             Review latest
           </Button>
-        </p>
+        </Notice>
       ) : null}
       {notice?.kind === "unknown" ? (
-        <p role="alert" className="rounded-lg bg-status-amber-surface p-3 text-status-amber">
+        <Notice tone="warning" role="alert">
           {notice.text}{" "}
-          <Button variant="link" className="h-auto p-0 text-status-amber underline" disabled={retrying} onClick={() => void tryAgain()}>
+          <Button variant="link" className="h-auto p-0 text-foreground underline" disabled={retrying} onClick={() => void tryAgain()}>
             {retrying ? "Trying…" : "Try again"}
           </Button>
-        </p>
+        </Notice>
       ) : null}
     </div>
   );

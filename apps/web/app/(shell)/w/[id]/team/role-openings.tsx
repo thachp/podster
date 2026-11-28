@@ -17,6 +17,7 @@ import { ConfirmAction } from "./confirm-action";
 import { FIELD, MOBILE_TARGET } from "./field";
 import { PublicClaimToggle } from "./public-claim-toggle";
 import { canBePublic, explainRefusal, membersOf, PRESET_LABELS, PRESET_SUMMARIES, presetOptions, roleFitsLimits, type Member, type RoleOpening, type RoleRead } from "./model";
+import { Notice } from "@/components/design-system/layout";
 
 const TEXTAREA = `${FIELD} h-auto py-2`;
 
@@ -168,7 +169,7 @@ function AddOpening({ base, room, hasLead, send }: { base: string; room: string;
       )}
       <p className="text-sm text-muted-foreground">{PRESET_SUMMARIES[isLead ? "coordinator" : preset]}</p>
       <PublicClaimToggle checked={claimable} preset={preset} isLead={isLead} onChange={setClaimable} />
-      {problem && (title || responsibilities) ? <p className="text-sm text-status-danger">{problem}</p> : null}
+      {problem && (title || responsibilities) ? <p className="text-sm text-foreground">{problem}</p> : null}
       <Button type="submit" size="sm" className={MOBILE_TARGET} disabled={pending || problem !== null}>
         {pending ? "Adding…" : "Add opening"}
       </Button>
@@ -187,7 +188,7 @@ export function RoleSheet({ roomId, roomName, label }: { roomId: string; roomNam
   return (
     <TargetSheet<Loaded>
       param="role"
-      size="md"
+      size="default"
       noun="role opening"
       load={async (target, { signal }) => {
         // In this order, on purpose. A draft answers to the room's version, so that must never be newer than the opening shown
@@ -411,13 +412,13 @@ function RoleBody({ api, base, label, setDone, statusRef }: { api: SheetApi<Load
               </div>
             )}
             <PublicClaimToggle checked={claimable} preset={preset} isLead={isLead} onChange={(next) => edit(() => setClaimable(next))} />
-            {Number(capacity) < holders.length ? <p role="note" className="rounded-lg bg-status-amber-surface p-3 text-sm">Lowering this removes nobody. It only stops further claims.</p> : null}
+            {Number(capacity) < holders.length ? <Notice tone="warning" role="note" className="text-sm">Lowering this removes nobody. It only stops further claims.</Notice> : null}
             {termsChanged ? (
-              <p role="note" className="rounded-lg bg-status-amber-surface p-3 text-sm">
+              <Notice tone="warning" role="note" className="text-sm">
                 Changing the preset or lead mark withdraws invites to this opening and takes it off pending invitation links. {holders.length > 0 ? "Holders keep the access they copied." : ""}
-              </p>
+              </Notice>
             ) : null}
-            {problem && edited ? <p className="text-sm text-status-danger">{problem}</p> : null}
+            {problem && edited ? <p className="text-sm text-foreground">{problem}</p> : null}
           </fieldset>
         </section>
       )}

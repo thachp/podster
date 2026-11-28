@@ -15,6 +15,7 @@ import { SubmitWork } from "./task-files";
 import { approvalBlocker, definiteRefusal, verifyProblem } from "./task-files-model";
 import { asConflict, changedSince, changeProblem, draftOf, flagged, isArchivedRoom, LIMITS, newRequesterChoices, newReviewerChoices, ownWords, rebaseDraft, reoffers, taskPatch, textNameOf, tooLong, viewerActions, type Names, type Task, type TaskDraft } from "./task-model";
 import type { LoadedTask } from "./task-sheet";
+import { Notice } from "@/components/design-system/layout";
 
 type Props = { api: SheetApi<LoadedTask>; me: string; names: Names; role: string | undefined; onNotice: (notice: string | null) => void };
 
@@ -104,7 +105,7 @@ function UnsavableEdit({ savedEdit }: { savedEdit: RefObject<SavedEdit | null> }
   if (words.length === 0) return null;
   return (
     <div className="space-y-2 rounded-lg border p-3 text-sm">
-      <p className="text-status-amber">This task can't be edited now, so your edit wasn't saved. Here's what you wrote, to copy.</p>
+      <p className="text-foreground">This task can't be edited now, so your edit wasn't saved. Here's what you wrote, to copy.</p>
       {words.map(({ label, text }) => (
         <div key={label} className="space-y-1">
           <p className="font-medium">{label}</p>
@@ -182,14 +183,14 @@ function EditTask({ api, me, names, savedEdit, onDone, onNotice }: Pick<Props, "
     <form onSubmit={save} aria-label="Edit task" className="space-y-3">
       <h3 className="font-medium">Edit task</h3>
       {movedOn.length > 0 ? (
-        <p className="rounded-lg bg-status-amber-surface p-3 text-sm text-status-amber">
+        <Notice tone="warning" className="text-sm">
           Your text is still here, on top of the latest version. Since you started, this changed: {movedOn.join(", ")}. Check it above before saving.
-        </p>
+        </Notice>
       ) : null}
       {task.status === "accepted" ? (
-        <p className="rounded-lg bg-status-amber-surface p-3 text-sm text-status-amber">
+        <Notice tone="warning" className="text-sm">
           {backToOffered ? `This edit sends the task back to Awaiting acceptance. ${assignee} has to accept it again before working on it.` : `Changing the instructions or criteria sends this task back to Awaiting acceptance, and ${assignee} has to accept it again. The title and due date don't.`}
-        </p>
+        </Notice>
       ) : null}
       <div className="space-y-1">
         <Label htmlFor="edit-title">Title</Label>
@@ -212,7 +213,7 @@ function EditTask({ api, me, names, savedEdit, onDone, onNotice }: Pick<Props, "
           </p>
         ) : null}
       </div>
-      {tooLong(draft.title, LIMITS.title) || tooLong(draft.instructions, LIMITS.instructions) || tooLong(draft.criteria, LIMITS.criteria) ? <p className="text-sm text-status-danger">That's too long. Titles can be 500 bytes, instructions 64 KB and criteria 16 KB.</p> : null}
+      {tooLong(draft.title, LIMITS.title) || tooLong(draft.instructions, LIMITS.instructions) || tooLong(draft.criteria, LIMITS.criteria) ? <p className="text-sm text-foreground">That's too long. Titles can be 500 bytes, instructions 64 KB and criteria 16 KB.</p> : null}
       <div className="flex flex-wrap gap-2">
         <Button type="submit" className={PRIMARY} disabled={saving || !changed || invalid}>
           {saving ? "Saving…" : backToOffered ? "Save and ask for acceptance again" : "Save edit"}
@@ -369,9 +370,9 @@ function ReviewActions({ api, onNotice }: Pick<Props, "api" | "onNotice">) {
         {files.length > 0 ? `, and approving it records the exact ${files.length === 1 ? "file" : `${files.length} files`} it was submitted with, by SHA-256. Check ${files.length === 1 ? "it" : "them"} in Details.` : "."}
       </p>
       {blocker ? (
-        <p id="approve-blocked" className="rounded-lg bg-status-amber-surface p-3 text-sm text-status-amber">
+        <Notice tone="warning" id="approve-blocked" className="text-sm">
           {blocker}
-        </p>
+        </Notice>
       ) : null}
       {asking ? (
         <div className="space-y-2">
@@ -483,7 +484,7 @@ function CancelTask({ api, onNotice }: Pick<Props, "api" | "onNotice">) {
 
   return (
     <div className="space-y-2">
-      <Button variant="ghost" className={`${PRIMARY} text-status-danger`} disabled={saving} onClick={() => setOpen(true)}>
+      <Button variant="destructive" className={PRIMARY} disabled={saving} onClick={() => setOpen(true)}>
         Cancel task
       </Button>
       <AlertDialog open={open} onOpenChange={setOpen}>

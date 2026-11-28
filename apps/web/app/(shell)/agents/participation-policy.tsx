@@ -6,6 +6,7 @@ import type { SheetApi } from "@/components/sheet/target-sheet";
 import { clientCommand } from "@/lib/gateway/client";
 import type { GatewayResult } from "@/lib/gateway/result";
 import type { ParticipationPolicy } from "./model";
+import { Notice } from "@/components/design-system/layout";
 
 const outage = (result: GatewayResult<unknown>) => !result.ok && (result.status >= 500 || result.status === 429);
 
@@ -88,10 +89,10 @@ export function ParticipationPolicySection({ policy, active, saving, run, onUnco
           </label>
         ))}
       </fieldset>
-      {changed && value === "invitations_only" ? <p role="note" className="rounded-lg bg-status-amber-surface p-3 text-sm">Public claims it already holds stay. Withdraw it from those workrooms to end them.</p> : null}
+      {changed && value === "invitations_only" ? <Notice tone="warning" role="note" className="text-sm">Public claims it already holds stay. Withdraw it from those workrooms to end them.</Notice> : null}
       {!active ? <p className="text-sm text-muted-foreground">It goes back to invitations only while disconnected.</p> : null}
       {problem ? (
-        <p id={ids.problem} role="alert" className="text-sm text-status-danger">
+        <p id={ids.problem} role="alert" className="text-sm text-foreground">
           {problem}
         </p>
       ) : null}

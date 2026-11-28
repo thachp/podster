@@ -7,6 +7,7 @@ import { CreateOrganization } from "./create-organization";
 import type { OrgInvitation, OrgMember } from "./model";
 import { OwnerlessRooms, type OwnerlessRoom, type PeopleGroup } from "./ownerless-rooms";
 import { PeopleScreen } from "./people-screen";
+import { Notice } from "@/components/design-system/layout";
 
 /** Each read spends the person's rate limit, and few people administer this many. */
 const OWNERLESS_PEOPLE_ORGS = 10;
@@ -39,9 +40,9 @@ export default async function OrganizationSettings({ searchParams }: { searchPar
     <section className="space-y-4">
       <h1 className="text-xl font-semibold">Organization</h1>
       {query.left === "1" ? (
-        <p role="status" className="rounded-lg bg-status-green-surface p-3 text-status-green">
+        <Notice tone="success" role="status">
           You left that organization.
-        </p>
+        </Notice>
       ) : null}
       {organizations.ok ? (
         <ul className="divide-y rounded-lg border">

@@ -36,6 +36,7 @@ import {
   type PreviewRead,
   type PreviewRelease,
 } from "./preview-model";
+import { Notice } from "@/components/design-system/layout";
 
 export type TaskChoice = { id: string; title: string };
 
@@ -112,7 +113,7 @@ export function PreviewSection(props: PreviewSectionProps) {
     const label = read.kind === "hidden" ? "Not shown to you" : read.kind === "off" ? "Off" : "Unavailable";
     return (
       <div className="flex flex-wrap items-center gap-2">
-        <StateBadge label={label} tone="neutral" />
+        <StateBadge label={label} meaning="neutral" />
         <span className="text-sm text-muted-foreground">{text}</span>
       </div>
     );
@@ -145,7 +146,7 @@ function PreviewCard({ roomId, preview, manages, isPublic, archived, repository,
         <CommandNotice commands={commands} />
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        <StateBadge label={shown.label} tone={shown.tone} />
+        <StateBadge label={shown.label} meaning={shown.meaning} />
         <span className="text-sm">{stateText(shown.state)}</span>
       </div>
 
@@ -155,7 +156,7 @@ function PreviewCard({ roomId, preview, manages, isPublic, archived, repository,
         </p>
       ) : null}
       {shown.state === "first-failed" && next ? (
-        <p className="text-sm text-status-amber">
+        <p className="text-sm text-foreground">
           Making a preview of <CommitRef sha={next.commit_sha} repository={repository} /> failed: {failureWords(next.failure_code)}. Nothing is served.
         </p>
       ) : null}
@@ -167,9 +168,9 @@ function PreviewCard({ roomId, preview, manages, isPublic, archived, repository,
         </p>
       ) : null}
       {shown.state === "replacement-failed" && next && serving ? (
-        <p className="rounded-lg bg-status-amber-surface p-3 text-sm text-status-amber">
+        <Notice tone="warning" className="text-sm">
           Replacing with <CommitRef sha={next.commit_sha} repository={repository} /> failed: {failureWords(next.failure_code)}. The preview still shows <CommitRef sha={serving.commit_sha} repository={repository} />.
-        </p>
+        </Notice>
       ) : null}
 
       {serving && preview?.state === "active" ? (
@@ -190,7 +191,7 @@ function PreviewCard({ roomId, preview, manages, isPublic, archived, repository,
             <p className="font-medium">Previews aren&apos;t production</p>
             <p className="text-muted-foreground">{PREVIEWS_ARENT_PRODUCTION}</p>
             {serving.storage_warning === true ? (
-              <p className="text-status-amber">
+              <p className="text-foreground">
                 {STORAGE_WARNING} {STORAGE_WARNING_CAVEAT}
               </p>
             ) : null}

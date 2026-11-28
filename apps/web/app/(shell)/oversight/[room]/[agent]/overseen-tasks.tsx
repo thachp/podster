@@ -95,7 +95,7 @@ export function OverseenTasks({ workspace, agent, workspaceLabel, initial, initi
       ) : null}
       <TargetSheet<Overseen>
         param="task"
-        size="lg"
+        size="task"
         noun="task"
         load={async (target, { signal }) => {
           const path = `${tasksPath(scope)}/${encodeURIComponent(target)}`;

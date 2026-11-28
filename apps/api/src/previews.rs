@@ -4,10 +4,11 @@
 //! every preview (the plan's 3.3, "Added for previews"); anything else, unset included, is undecided, which refuses new
 //! previews as off does and deletes nothing.
 //!
-//! **Set nowhere.** No environment sets `PREVIEWS`: `apps/api/wrangler.jsonc` carries it for staging commented out, as
-//! pending the owner's wizard for the preview dispatch namespace (decision 258). Every preview route also needs
-//! `RELEASES` on, since a preview is a release record (the plan's 2): while release is off the room answers each as a
-//! route nobody defined, and while release is on and previews aren't, `previews_off` (409), after who is asking.
+//! **Set for staging alone.** `apps/api/wrangler.jsonc` sets `PREVIEWS` to `true` under `env.staging` since the owner ran
+//! the wizard for the preview dispatch namespace on 2026-11-28 (decision 258); no other environment sets it. Every
+//! preview route also needs `RELEASES` on, since a preview is a release record (the plan's 2): while release is off the
+//! room answers each as a route nobody defined, and while release is on and previews aren't, `previews_off` (409),
+//! after who is asking.
 //!
 //! Test builds can also be switched on while D1 holds a table named `test_previews_on`, or given any setting as written
 //! while D1 holds `test_previews_setting` (`value`, null for unset), which a test makes and drops, as for `RELEASES`.
@@ -15,7 +16,7 @@
 use podster_core::preview::{deployment_previews, DeploymentPreviews};
 use worker::*;
 
-/// The Worker variable that switches previews on for a deployment. Set nowhere.
+/// The Worker variable that switches previews on for a deployment. Set for staging alone.
 const SWITCH_VAR: &str = "PREVIEWS";
 
 /// The deployment's preview setting, by core's rule.

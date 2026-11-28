@@ -16,7 +16,7 @@ import {
   bounded, CHECKS_S, FRAME_READ_MS, framedProblem, STORE_GONE_WAIT_MS, FULL_ONLY, MODES, planFor, QUICK_DEADLINE_S, QUICK_IDS, SESSION_MARGIN_S, TEST_SESSION_S, Unfinished, untilStopped,
   ACCESS_PER_MINUTE, ACCESS_REFUSED_TITLE, accessRedirect, APP_HEADERS, appFiles, cleanUpRooms, STORE_LIST_SECRETS, base64url, cookieFrom, cookieHeader, ENGINES, ENTER_PATH, ENTER_TITLE, enterParts, EXIT, forged, fromApp, MANIFEST, moduleAnswer, moduleSource, pageOf, parseArgs, PLAN, PODSTER_METHODS, PODSTER_PATHS, podsterExpected, podsterProblem, previewCapabilities, previewCookieProblem, previewFixed,
   previewHeaderProblems, previewPolicy, previewProblem, PREVIEW_ROBOTS, PREVIEW_SANDBOX, productionHeaderProblems, productionPolicy, Results, runOutcome, SESSION_COOKIE, SESSION_COOKIE_MAX_AGE_S, SIGN_UPS, STAGING, STAGING_APP, STATE_COOKIE, STATE_COOKIE_MAX_AGE_S, stateHash, stateRandom, TICKET_TTL_MS, UPLOADS_PER_HOUR, urlCarriesToken,
-  challengeName, cleanUpCustomPreview, CNAME_TARGET, fastCustomCleanUp, goneInARow, takedownLook, TAKEDOWN_CONFIRMATIONS, P11_CHECKS_S, P11_CLAIM_SETTLE_MS, p11ClashProblem, P11_DEADLINE_S, p11DnsAllow, p11DnsClient, P11_ELSEWHERE, P11_IDS, p11Name, p11NameProblem, P11_PLACEHOLDER_PAUSE_MS, P11_REFUSED_NAMES, p11WorstCase, TEST_DOMAIN,
+  challengeName, cleanUpCustomPreview, CNAME_TARGET, gateLine, requestLine, fastCustomCleanUp, goneInARow, takedownLook, TAKEDOWN_CONFIRMATIONS, P11_CHECKS_S, P11_CLAIM_SETTLE_MS, p11ClashProblem, P11_DEADLINE_S, p11DnsAllow, p11DnsClient, P11_ELSEWHERE, P11_IDS, p11Name, p11NameProblem, P11_PLACEHOLDER_PAUSE_MS, P11_REFUSED_NAMES, p11WorstCase, TEST_DOMAIN,
 } from "./m8-preview-staging-lib.mjs";
 import { hostRequest } from "./host-request.mjs";
 
@@ -567,6 +567,16 @@ try {
     return states.map((state) => judge(state));
   };
   check(TAKEDOWN_CONFIRMATIONS === 2 && JSON.stringify(seen(["gone", "unknown", "gone", "gone"])) === "[false,false,false,true]" && JSON.stringify(seen(["unknown", "unknown", "unknown"])) === "[false,false,false]" && JSON.stringify(seen(["gone", "serving", "gone"])) === "[false,false,false]", "a takedown passes only on two definite gone looks in a row: a blip, or serving again, starts the count over");
+}
+
+// ---- P11 prints each state it passes ----
+
+{
+  check(requestLine({ state: "pending", setup_status: "proof_pending" }) === "pending, setup proof_pending" && requestLine({ state: "refused", setup_status: "ended", end_reason: "hostname_claimed" }) === "refused, setup ended, ended hostname_claimed" && requestLine(null) === "no request", "a request's line names its state, setup status and end reason");
+  const notFound = { status: 404, body: "not_found\n", headers: [["content-security-policy", "sandbox allow-scripts; default-src 'none'"]] };
+  check(/content Worker's own not found/.test(gateLine({ answer: notFound })) && /the gate/.test(gateLine({ answer: { status: 303, body: "", headers: [["location", `${STAGING_APP}/preview-access?host=x&st=y&r=%2F`]] } })) && /^502, not the content Worker's own answer \(server cloudflare\)$/.test(gateLine({ answer: { status: 502, body: "x", headers: [["server", "cloudflare"]] } })) && gateLine({ error: "ECONNRESET" }) === "no answer (ECONNRESET)", "a custom host's answer while P11 waits for its gate is told apart: the gate, the content Worker's not found, another answer, or none");
+  const script = readFileSync(join(here, "m8-preview-staging.mjs"), "utf8");
+  check(['stated("the request", requestOf, requestLine), (r) => r?.state !== "pending"', 'stated("the request", requestOf, requestLine), (r) => r?.setup_status !== "provider_pending"', "stated(CUSTOM, () => gateAt(CUSTOM), (g) => g.line)"].every((part) => script.includes(part)) && script.includes("say(`     asked for ${CUSTOM}: ${requestLine(request)}`);"), "P11 prints the request as asked, each state of the claim and of Cloudflare's setup, and each answer the custom host gives while it waits for the gate");
 }
 
 // ---- what may hang ----

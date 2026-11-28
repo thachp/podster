@@ -655,6 +655,25 @@ export async function fastCustomCleanUp({ asked, removeRequest, dns, budgetMs = 
   return { order, held: dns?.made.size ?? 0 };
 }
 
+/** One line for a custom preview hostname request's state as P11 polls it: state, setup status and any end reason. */
+export function requestLine(request) {
+  if (!request) return "no request";
+  return `${request.state}, setup ${request.setup_status ?? "unknown"}${request.end_reason ? `, ended ${request.end_reason}` : ""}`;
+}
+/**
+ * One line for what a custom preview host answered a navigation with no session, as P11 waits for its gate: the gate's
+ * 303, the content Worker's own not found (it holds no entry it serves for this host: not yet written, or a content
+ * Worker that can't read a custom host's preview form), another answer, or none. Never the body.
+ */
+export function gateLine(look) {
+  if (look?.error) return `no answer (${look.error})`;
+  const a = look?.answer;
+  if (!a) return "no answer";
+  if (a.status === 303 && (new Headers(a.headers).get("location") ?? "").startsWith(`${STAGING_APP}/preview-access?`)) return "303 to /preview-access: the gate";
+  if (contentNotFoundProblem(a) === null) return "404, the content Worker's own not found: it serves no entry for this host";
+  return `${a.status}, not the content Worker's own answer${new Headers(a.headers).get("server") ? ` (server ${new Headers(a.headers).get("server")})` : ""}`;
+}
+
 /** How many definite "gone" looks in a row M8-P11 needs before it says a disconnected host stopped serving. */
 export const TAKEDOWN_CONFIRMATIONS = 2;
 /**

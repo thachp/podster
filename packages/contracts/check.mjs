@@ -328,8 +328,8 @@ for (const schema of ["ReleaseConfig", "SetReleaseConfig", "Release", "ReleaseAp
 }
 
 // Previews (M8 step 3: the preview plan's section 9, ADR 0010's revision on previews, decisions 250 to 259). The contract
-// only: every operation is a person's (decision 253), names only what its path may, and says it isn't built and what it
-// answers until it is, or, for the three M8 step 6 built, that it is built behind the switch and what it answers while off. No capability reaches one (the check on capabilities above refuses `preview`), and a preview's
+// only: every operation is a person's (decision 253), names only what its path may, and says it is built behind the switch
+// and what it answers while off. No capability reaches one (the check on capabilities above refuses `preview`), and a preview's
 // states are core's release states, never awaiting approval or declined, since a preview is queued when asked.
 const previewOperations = { getPreview: "ws", requestPreview: "ws,t", deletePreview: "ws", getPreviewHostname: "ws", requestPreviewHostname: "ws", removePreviewHostname: "ws", checkPreviewHostname: "ws", requestPreviewAccess: "" };
 for (const [id, params] of Object.entries(previewOperations)) {
@@ -338,8 +338,9 @@ for (const [id, params] of Object.entries(previewOperations)) {
   if ([...found.path.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).join() !== params) problems.push(`${id}: its path may name only ${params || "nothing"}`);
   if (!personOnly.includes(id)) problems.push(`${id}: must be person_only (decision 253)`);
   // M8 step 6 built the room's preview, read, asked for and deleted, which the room itself answers behind the switch; M8
-  // step 7 the access route, which answers behind the switch and the owner's key.
-  const previewBuilt = ["getPreview", "requestPreview", "deletePreview", "requestPreviewAccess"].includes(id);
+  // step 7 the access route, which answers behind the switch and the owner's key; M8 step 10 the custom preview
+  // hostname, read, asked for, removed and checked now, behind the switch.
+  const previewBuilt = ["getPreview", "requestPreview", "deletePreview", "requestPreviewAccess", "getPreviewHostname", "requestPreviewHostname", "removePreviewHostname", "checkPreviewHostname"].includes(id);
   if (previewBuilt ? found.op.summary?.includes("Not built") || !found.op.summary?.includes("Built behind the switch") || !found.op.summary?.includes("`not_found`") : !found.op.summary?.includes("**Not built (M8 step") || !found.op.summary?.includes("`not_found`")) problems.push(`${id}: its summary must say ${previewBuilt ? "it is built behind the switch, and not that it isn't, and what it answers while release is off (`not_found`)" : "it isn't built, and that it answers `not_found` until it is"}`);
   // While previews are off the room answers who first, as release switched off does; deleting and removing pass no gate,
   // and the access route asks no room.

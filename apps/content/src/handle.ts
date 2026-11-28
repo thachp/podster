@@ -65,7 +65,7 @@ import type { WriteGate } from "./counter";
 import { HOLD_MS, holdBody } from "./hold";
 import type { DispatchLimits } from "./limits";
 import { customEntryKind, defaultEntryKind, defaultHostLabel, isHost, isWrittenHost, onDomain, scriptLabel, scriptRelease, STOP_KEY } from "./names";
-import { cookiePairs, ENTER_PAGE, ENTER_PATH, ENTER_POLICY, gateCookies, isPodsterPath, MARKER_HEADER, nextRound, PREVIEW_MARK, PREVIEW_ROBOTS, previewEntry, type PreviewEntry, type PreviewKeys, previewSandboxPolicy, readState, refusalCode, returnPathOk, SESSION_COOKIE, SESSION_COOKIE_MAX_AGE_S, setCookie, STATE_COOKIE, STATE_COOKIE_MAX_AGE_S, stateHash, STOPPED_PAGE, base64url, checkClaims, type TokenRefusal, type TokenType, verifiedClaims, writeAllowed, writeState } from "./preview";
+import { cookiePairs, ENTER_PAGE, ENTER_PATH, ENTER_POLICY, gateCookies, isPodsterPath, MARKER_HEADER, nextRound, PREVIEW_MARK, PREVIEW_ROBOTS, previewCustomEntry, previewEntry, type PreviewEntry, type PreviewKeys, previewSandboxPolicy, readState, refusalCode, returnPathOk, SESSION_COOKIE, SESSION_COOKIE_MAX_AGE_S, setCookie, STATE_COOKIE, STATE_COOKIE_MAX_AGE_S, stateHash, STOPPED_PAGE, base64url, checkClaims, type TokenRefusal, type TokenType, verifiedClaims, writeAllowed, writeState } from "./preview";
 import { allowedMethods, bodyWithinCap, CODE_ALLOW_ORIGIN, checkPreflight, checkRequest, forwardedHeaders, type HostKind, isJsonContentType, READ_HEADERS, REFUSAL_STATUS, type RequestClass } from "./requests";
 
 /**
@@ -541,10 +541,21 @@ async function staticRead(request: Request, url: URL, site: Site, script: string
 /** A preview host's entry, confirmed: its own form, a script under this host's own label, and previews configured. */
 type PreviewHost = { entry: PreviewEntry; previews: Previews };
 
-/** The entry read as a preview host's, or null: not the preview form, a script under another label, or previews off. */
-function confirmedPreview(value: string, label: string, deps: Deps): PreviewHost | null {
-  const entry = previewEntry(value);
-  if (entry === null || scriptLabel(entry.script) !== label || deps.previews === null) return null;
+/**
+ * Which preview host a request is on: a default preview host by its label, or a custom preview hostname (M8 step 10),
+ * a host off the content domain, by its own name.
+ */
+type PreviewAt = { label: string } | { custom: string };
+
+/**
+ * The entry read as a preview host's, or null: not the preview form, previews off, or on a default host a script under
+ * another label, on a custom one an entry naming another host (`previewCustomEntry`). A custom hostname's script is the
+ * API's applier's to hold to the slot's own label, as production's custom hostname's is.
+ */
+function confirmedPreview(value: string, at: PreviewAt, deps: Deps): PreviewHost | null {
+  if (deps.previews === null) return null;
+  const entry = "label" in at ? previewEntry(value) : previewCustomEntry(at.custom, value);
+  if (entry === null || ("label" in at && scriptLabel(entry.script) !== at.label)) return null;
   return { entry, previews: deps.previews };
 }
 
@@ -698,7 +709,7 @@ async function bodyUpTo(request: Request, cap: number): Promise<Uint8Array | nul
  * host's entry is read only to tell a preview host from any other, so each answer carries its own kind's headers.
  */
 async function podsterPath(request: Request, url: URL, site: Site, label: string | null, deps: Deps): Promise<Response> {
-  if (label === null || url.protocol !== "https:" || (await stopped(deps))) return notFound(request, site);
+  if ((label === null && !site.custom) || url.protocol !== "https:" || (await stopped(deps))) return notFound(request, site);
   let value: string | null;
   try {
     value = await deps.entries.get(url.hostname, { cacheTtl: KV_CACHE_SECONDS });
@@ -707,7 +718,7 @@ async function podsterPath(request: Request, url: URL, site: Site, label: string
   }
   if (value === null || deps.previews === null || !value.startsWith(PREVIEW_MARK)) return notFound(request, site);
   const previewSite: Site = { ...site, preview: true };
-  const host = confirmedPreview(value, label, deps);
+  const host = confirmedPreview(value, label === null ? { custom: url.hostname } : { label }, deps);
   if (host === null || url.pathname !== ENTER_PATH) return notFound(request, previewSite);
   if (request.method === "POST") return await exchange(request, url, previewSite, host, deps);
   if (request.method !== "GET" && request.method !== "HEAD") return own(request, previewSite, 405, "method_not_allowed", { allow: "GET, HEAD, POST" });
@@ -725,8 +736,8 @@ async function podsterPath(request: Request, url: URL, site: Site, label: string
  * host of that kind has them, dispatched through the preview namespace's binding and never production's, with this
  * host's own headers.
  */
-async function previewHost(request: Request, url: URL, site: Site, label: string, value: string, deps: Deps, methodRefused: () => Response): Promise<Response> {
-  const host = confirmedPreview(value, label, deps);
+async function previewHost(request: Request, url: URL, site: Site, at: PreviewAt, value: string, deps: Deps, methodRefused: () => Response): Promise<Response> {
+  const host = confirmedPreview(value, at, deps);
   if (host === null) return isRead(request.method) ? notFound(request, site) : methodRefused();
   if (isRead(request.method) && url.pathname === "/robots.txt") {
     const headers = new Headers({ "content-type": "text/plain; charset=utf-8" });
@@ -792,9 +803,11 @@ export async function handle(request: Request, deps: Deps): Promise<Response> {
     // A default host's entry in the preview form is a preview host's, served only through the preview namespace and
     // behind the gate. The production readers below never read that form, nor the preview reader any other.
     // While previews are off, nothing here is read in the preview form, so every host answers exactly as before.
-    if (value !== null && !custom && label !== null && deps.previews !== null && value.startsWith(PREVIEW_MARK)) {
+    // A custom hostname's entry in the preview form is a custom preview hostname's (M8 step 10), behind the same gate,
+    // with its own name as the tokens' `aud`.
+    if (value !== null && deps.previews !== null && value.startsWith(PREVIEW_MARK) && (label !== null || custom)) {
       site.preview = true;
-      return await previewHost(request, url, site, label, value, deps, methodRefused);
+      return await previewHost(request, url, site, label !== null ? { label } : { custom: host }, value, deps, methodRefused);
     }
     const entry = value === null ? null : custom ? customEntryKind(host, value) : defaultEntryKind(value);
     if (entry === null || (!custom && scriptLabel(entry.script) !== label)) return unconfirmed();

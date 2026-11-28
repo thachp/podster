@@ -57,6 +57,11 @@ pub(crate) fn route(method: &Method, parts: &[&str]) -> Option<Audience> {
         // The room's preview, read, asked for and deleted (M8 step 6). A person's: no agent reaches one (decision 253).
         ["v1", "workspaces", _, "preview"] if get || delete => Some(Audience::Person),
         ["v1", "workspaces", _, "tasks", _, "preview"] if post => Some(Audience::Person),
+        // The room's custom preview hostname, read, asked for, removed and checked now (M8 step 10). A person's.
+        ["v1", "workspaces", _, "preview-hostname"] if get || put || delete => {
+            Some(Audience::Person)
+        }
+        ["v1", "workspaces", _, "preview-hostname", "check"] if post => Some(Audience::Person),
         ["v1", "app-reports"] if post => Some(Audience::Person),
         ["v1", "moderation", "apps", _, "suspend" | "lift" | "delete-data" | "retire"] if post => {
             Some(Audience::Operator)
@@ -79,7 +84,8 @@ pub(crate) fn route(method: &Method, parts: &[&str]) -> Option<Audience> {
 /// release configuration, read and set (step 6), its custom hostname, read, asked for, removed and checked now (step 8;
 /// 2026-11-27), and its
 /// releases awaiting approval, read (step 10(b)), and asking for a release, approving and declining one (step 6); and its
-/// preview, read, asked for and deleted (M8 step 6). The room answers each only while release is switched on.
+/// preview, read, asked for and deleted (M8 step 6), and its custom preview hostname (M8 step 10). The room answers each
+/// only while release is switched on.
 pub(crate) fn room_route(parts: &[&str]) -> bool {
     matches!(
         parts,
@@ -99,6 +105,8 @@ pub(crate) fn room_route(parts: &[&str]) -> bool {
             | ["v1", "workspaces", _, "app-hostname", "check"]
             | ["v1", "workspaces", _, "preview"]
             | ["v1", "workspaces", _, "tasks", _, "preview"]
+            | ["v1", "workspaces", _, "preview-hostname"]
+            | ["v1", "workspaces", _, "preview-hostname", "check"]
     )
 }
 

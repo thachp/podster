@@ -780,6 +780,38 @@ impl Provider {
         .is_some_and(|answer| answer.status == 200 && answer.json()["success"] == true)
     }
 
+    /// **Writes a custom preview hostname's serve entry** (M8 step 10; the preview plan's section 7), exactly `value`,
+    /// which must be a custom preview entry naming this very host
+    /// ([`podster_core::serve_entry::preview_custom_entry_script_kind`]) whose script is under `label`, the slot's own
+    /// preview label; and the host must be off the content domain, so this never writes a default host's entry, a
+    /// production form, or a script of another label. `true` only when the provider said it was written. **The room's
+    /// preview applier is its only caller**, after routing's checks, with the value core wrote for the room's own slot.
+    pub(crate) async fn write_preview_custom_entry(
+        &self,
+        host: &str,
+        label: &str,
+        value: &str,
+    ) -> bool {
+        if self.default_host_label(host).is_some() || on_domain(&self.domain, host) {
+            return false;
+        }
+        let own = podster_core::serve_entry::preview_custom_entry_script_kind(host, value)
+            .is_some_and(|entry| {
+                matches!(script_owner(entry.script), ScriptOwner::Podster { label: owner, .. } if owner == label)
+            });
+        let Some(url) = self.entry_url(host).filter(|_| own) else {
+            return false;
+        };
+        call(
+            Method::Put,
+            url,
+            &self.routing_token,
+            Some(value.to_owned()),
+        )
+        .await
+        .is_some_and(|answer| answer.status == 200 && answer.json()["success"] == true)
+    }
+
     /// Reads a host's serve entry back as written, for a preview host: [`Raw::Value`] with the text, which the caller
     /// compares whole with what it wants, [`Raw::Absent`] only on the provider's own word, and [`Raw::Unknown`]
     /// otherwise.

@@ -52,6 +52,8 @@ export const CONTENT_PARTITIONS = {
   // M8 step 6: the room's previews, with a preview dispatch namespace of its own beside its production one, so a test
   // can show a preview's script never reaches production's namespace, and production's never the preview's.
   preview: { namespace: "podster-test-apps-preview", previewNamespace: "podster-test-previews-preview", kvNamespace: "d5".repeat(16), control: "preview.content-fake.example.com" },
+  // M8 step 10: a preview's custom hostname, its entry in the preview form beside production's.
+  "preview-hostname": { namespace: "podster-test-apps-preview-hostname", previewNamespace: "podster-test-previews-preview-hostname", kvNamespace: "d6".repeat(16), control: "preview-hostname.content-fake.example.com" },
 } as const;
 export type ContentPartition = keyof typeof CONTENT_PARTITIONS;
 

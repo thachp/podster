@@ -497,3 +497,71 @@ fn access_while_previews_are_off_or_undecided_is_refused_before_anything_is_aske
     // While off the route is one nobody defined (the contract's `requestPreviewAccess`).
     assert_eq!(PreviewAccessRefusal::PreviewsOff.code(), "not_found");
 }
+
+// M8 step 10: the custom preview hostname's proof job and routing read the room's own facts as production's hostname
+// does, with the room's visibility left out (decision 251), so a private room's preview hostname is never ended for
+// being private, and every other fact ends or waits exactly as production's.
+#[test]
+fn a_preview_hostnames_room_facts_are_productions_but_a_public_room() {
+    use podster_core::hostnames::HostnameRole;
+    use podster_policy::release::{hostname_proof_room, HostnameProofRoom, HostnameProofStep};
+    let private = HostnameProofRoom {
+        public: false,
+        ..HostnameProofRoom::OPEN
+    };
+    assert_eq!(
+        hostname_proof_for_role(HostnameRole::Preview, &private),
+        HostnameProofStep::Go
+    );
+    assert_eq!(
+        hostname_proof_for_role(HostnameRole::Production, &private),
+        HostnameProofStep::End(ReleaseDenial::NeedsPublicRoom)
+    );
+    let rooms = [
+        HostnameProofRoom::OPEN,
+        HostnameProofRoom {
+            organization_exists: false,
+            ..private
+        },
+        HostnameProofRoom {
+            organization_may_release: None,
+            ..private
+        },
+        HostnameProofRoom {
+            organization_may_release: Some(false),
+            ..private
+        },
+        HostnameProofRoom {
+            deleted: true,
+            ..private
+        },
+        HostnameProofRoom {
+            archived: true,
+            ..private
+        },
+        HostnameProofRoom {
+            public_surface_suspended: true,
+            ..private
+        },
+        HostnameProofRoom {
+            app_suspended: true,
+            ..private
+        },
+    ];
+    for room in rooms {
+        let public = HostnameProofRoom {
+            public: true,
+            ..room
+        };
+        assert_eq!(
+            hostname_proof_for_role(HostnameRole::Preview, &room),
+            hostname_proof_room(&public),
+            "{room:?}"
+        );
+        assert_eq!(
+            hostname_proof_for_role(HostnameRole::Production, &room),
+            hostname_proof_room(&room),
+            "{room:?}"
+        );
+    }
+}

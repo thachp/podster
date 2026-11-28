@@ -49,6 +49,17 @@
 //! `hostname_recheck`'s (8d), and reads the resolver's answer as this job's look does
 //! (`podster_core::hostname_recheck::read_challenge`), acting here only on a match.
 //!
+//! **Roles (M8 step 10; the preview plan's section 7; decision 257).** A request maps a name to the room's production
+//! app or to its preview (`podster_core::hostnames::HostnameRole`), and a room holds at most one open request of each
+//! (Workspace step 67's `UNIQUE (role, open)`). The preview role's routes, `/preview-hostname`, are production's with
+//! three differences, each the preview plan's: **who and where** are `podster_policy::preview::authorize_preview_change`
+//! (owner or admin as a person, `previews_off` after who, everything release needs **but a public room**, decision 251);
+//! a preview hostname needs **the room's preview** (`preview_none`); and its events are `preview_hostname.*`. Everything
+//! else is production's own path: the same normalization and refusals, challenge, 72-hour pending, proof job, claim at
+//! the hostname's object, custom hostname at Cloudflare and long end. **One name, one claim, whatever its role:** the
+//! room refuses a name it holds or asks for in the other role (`role_request_allowed`), and the hostname's object, which
+//! holds no role, refuses a name another room holds in either.
+//!
 //! Logs carry IDs and codes only, never a hostname or a challenge's value.
 use super::*;
 use crate::hostname_proof::Resolver;
@@ -58,12 +69,13 @@ use podster_core::hostname_requests::{
 };
 use podster_core::hostnames::{
     challenge_record_name, challenge_value, cname_target, mappable_by, next_proof_check, normalize,
-    public_suffix_rules, request_expired, ClaimDecision, HostnameRefusal, PublicSuffixRules,
-    RecheckOutcome, PENDING_TTL_MS,
+    public_suffix_rules, request_expired, role_request_allowed, ClaimDecision, HostnameRefusal,
+    HostnameRole, PublicSuffixRules, RecheckOutcome, RoleRefusal, RoomHostname, PENDING_TTL_MS,
 };
+use podster_core::preview::DeploymentPreviews;
+use podster_policy::preview::{authorize_preview_change, hostname_proof_for_role, PreviewChange};
 use podster_policy::release::{
-    authorize_custom_hostname, hostname_proof_room, HostnameChange, HostnameProofRoom,
-    HostnameProofStep, ReleaseRoom,
+    authorize_custom_hostname, HostnameChange, HostnameProofRoom, HostnameProofStep, ReleaseRoom,
 };
 use release_config::ConfigReads;
 
@@ -104,9 +116,16 @@ pub(super) struct Asked {
     pub(super) name: String,
 }
 
-/// What `PUT app-hostname` reads outside the room before its transaction.
+/// Who and where, as read outside the room for one role's request: production's release configuration reads, or a
+/// preview's own reads (`preview_request`).
+pub(super) enum Standing {
+    Production(ConfigReads),
+    Preview(Rc<super::preview_request::PreviewReads>),
+}
+
+/// What `PUT app-hostname` and `PUT preview-hostname` read outside the room before their transaction.
 pub(super) struct RequestReads {
-    config: ConfigReads,
+    standing: Standing,
     /// The hostname's object's answer for the normalized name: whether it is suspended, and its generation. `None`
     /// when it couldn't be read.
     object: Option<(bool, u64)>,
@@ -123,6 +142,60 @@ pub(super) fn may_change(who: &Participant) -> R<()> {
         HostnameChange::Remove,
     )
     .map_err(release_config::denial)
+}
+
+/// Who may ask for, remove or check the room's custom hostname of `role`, by the room's rows alone: the room's owner or
+/// an admin, as a person, for both roles. Production's is [`may_change`]; a preview's is the preview policy's own.
+pub(super) fn may_change_role(who: &Participant, role: HostnameRole) -> R<()> {
+    match role {
+        HostnameRole::Production => may_change(who),
+        HostnameRole::Preview => authorize_preview_change(
+            &who.caller,
+            true,
+            DeploymentPreviews::On,
+            &ReleaseRoom::OPEN,
+            PreviewChange::HostnameRemove,
+        )
+        .map_err(super::preview::denied),
+    }
+}
+
+/// What a request's events and audit records are about: `app_hostname` for production's, `preview_hostname` for a
+/// preview's (the plan's 9.3).
+pub(super) fn subject(role: HostnameRole) -> &'static str {
+    match role {
+        HostnameRole::Production => "app_hostname",
+        HostnameRole::Preview => "preview_hostname",
+    }
+}
+
+/// An event's or an audit record's kind for a request of `role`: [`subject`], a dot, then `what`.
+pub(super) fn kind_for(role: HostnameRole, what: &str) -> String {
+    format!("{}.{what}", subject(role))
+}
+
+/// A request's role, as the room recorded it with the request (Workspace step 67, filled from step 63's record). A
+/// request the room doesn't have is production's, which only the late paths ever ask about.
+pub(super) fn role_of(sql: &SqlStorage, id: &str) -> R<HostnameRole> {
+    let found = rows(
+        sql,
+        "SELECT role FROM hostname_request WHERE id = ?",
+        vec![id.into()],
+    )?;
+    match found.first() {
+        None => Ok(HostnameRole::Production),
+        Some(row) => row["role"]
+            .as_str()
+            .and_then(HostnameRole::parse)
+            .ok_or_else(|| ApiError::internal("a request in no known role")),
+    }
+}
+
+/// A refusal of core's role rule, as the API answers it: each 409.
+fn role_refusal(refusal: RoleRefusal) -> ApiError {
+    let code = refusal.code();
+    // error-codes: preview_none, hostname_unavailable, hostname_limit
+    ApiError::api(409, code)
 }
 
 fn refusal(refusal: HostnameRefusal) -> ApiError {
@@ -273,45 +346,78 @@ fn provider_active(sql: &SqlStorage, id: &str) -> R<bool> {
     .is_empty())
 }
 
-const COLUMNS: &str = "id, hostname, state, challenge, generation, requested_by, requested_at, expires_at, claimed_at, proved_at, checked_at, definite_no_since, end_reason, updated_at";
+const COLUMNS: &str = "id, hostname, state, role, challenge, generation, requested_by, requested_at, expires_at, claimed_at, proved_at, checked_at, definite_no_since, end_reason, updated_at";
 
-/// The room's open request, if it has one: at most one, by the table's own constraint.
-fn open_request(sql: &SqlStorage) -> R<Option<Value>> {
+/// The room's open request of `role`, if it has one: at most one, by the table's own constraint (step 67).
+fn open_request(sql: &SqlStorage, role: HostnameRole) -> R<Option<Value>> {
     Ok(rows(
         sql,
-        &format!("SELECT {COLUMNS} FROM hostname_request WHERE open = 1"),
-        vec![],
+        &format!("SELECT {COLUMNS} FROM hostname_request WHERE open = 1 AND role = ?"),
+        vec![role.name().into()],
     )?
     .into_iter()
     .next())
 }
 
-/// `GET app-hostname`'s answer: the open request, or else the latest, or null.
-fn view(sql: &SqlStorage, now: i64, domain: Option<&str>) -> R<Value> {
-    let latest = match open_request(sql)? {
+/// The room's latest request of `role`: its open one, or else the one it made last, or none.
+pub(super) fn latest_request(sql: &SqlStorage, role: HostnameRole) -> R<Option<Value>> {
+    Ok(match open_request(sql, role)? {
         Some(row) => Some(row),
         None => rows(
             sql,
             &format!(
-                "SELECT {COLUMNS} FROM hostname_request ORDER BY requested_at DESC, id DESC LIMIT 1"
+                "SELECT {COLUMNS} FROM hostname_request WHERE role = ? ORDER BY requested_at DESC, id DESC LIMIT 1"
             ),
-            vec![],
+            vec![role.name().into()],
         )?
         .into_iter()
         .next(),
-    };
-    let request = latest
+    })
+}
+
+/// `GET app-hostname`'s and `GET preview-hostname`'s answer: the role's open request, or else its latest, or null.
+fn view(sql: &SqlStorage, role: HostnameRole, now: i64, domain: Option<&str>) -> R<Value> {
+    let request = latest_request(sql, role)?
         .map(|row| request_view(sql, &row, now, domain))
         .transpose()?;
     Ok(json!({ "request": request }))
 }
 
-/// A command's answer: the open request, ending or not, or null.
-fn open_view(sql: &SqlStorage, now: i64, domain: Option<&str>) -> R<Value> {
-    let request = open_request(sql)?
+/// What a viewer of the room's preview is shown of its custom hostname (`getPreview`'s `custom_host`, the contract's
+/// `PreviewHostnameView`): the latest preview request's name and setup status, and nothing else, or null. No challenge,
+/// asker or Cloudflare status: those are the owner's and admins' only, on `getPreviewHostname`.
+pub(super) fn preview_host_view(sql: &SqlStorage, now: i64) -> R<Value> {
+    let Some(row) = latest_request(sql, HostnameRole::Preview)? else {
+        return Ok(Value::Null);
+    };
+    let whole = request_view(sql, &row, now, None)?;
+    Ok(json!({ "hostname": whole["hostname"], "setup_status": whole["setup_status"] }))
+}
+
+/// A command's answer: the role's open request, ending or not, or null.
+fn open_view(sql: &SqlStorage, role: HostnameRole, now: i64, domain: Option<&str>) -> R<Value> {
+    let request = open_request(sql, role)?
         .map(|row| request_view(sql, &row, now, domain))
         .transpose()?;
     Ok(json!({ "request": request }))
+}
+
+/// The room's live requests, pending, claimed or ending, of either role: what `role_request_allowed` reads.
+fn held_requests(sql: &SqlStorage) -> R<Vec<(HostnameRole, String)>> {
+    rows(
+        sql,
+        "SELECT role, hostname FROM hostname_request WHERE open = 1",
+        vec![],
+    )?
+    .iter()
+    .map(|row| {
+        let role = row["role"]
+            .as_str()
+            .and_then(HostnameRole::parse)
+            .ok_or_else(|| ApiError::internal("a request in no known role"))?;
+        Ok((role, text(&row["hostname"]).unwrap_or_default()))
+    })
+    .collect()
 }
 
 /// `GET app-hostname`: for the room's owner or an admin, as a person, by the room's rows. A read grants nothing.
@@ -326,7 +432,28 @@ pub(super) fn read(
     if release_view(&who.caller, true, false, false) != ReleaseView::Full {
         return Err(ApiError::not_allowed());
     }
-    view(sql, now, domain)
+    view(sql, HostnameRole::Production, now, domain)
+}
+
+/// `GET preview-hostname` (M8 step 10): for the room's owner or an admin, as a person, by the room's rows, then while
+/// previews are on (`podster_policy::preview::authorize_preview_change`, `HostnameRead`, after who). A read grants
+/// nothing, so nobody's `Principal` is asked. Every other caller, a viewer of the preview included, is `not_allowed`.
+pub(super) fn read_preview(
+    sql: &SqlStorage,
+    who: &Participant,
+    previews: DeploymentPreviews,
+    now: i64,
+    domain: Option<&str>,
+) -> R<Value> {
+    authorize_preview_change(
+        &who.caller,
+        true,
+        previews,
+        &ReleaseRoom::OPEN,
+        PreviewChange::HostnameRead,
+    )
+    .map_err(super::preview::denied)?;
+    view(sql, HostnameRole::Preview, now, domain)
 }
 
 /// Ends every pending request whose 72 hours are over and whose proof was never taken to the object, in the caller's
@@ -359,7 +486,54 @@ pub(super) fn random_32() -> R<[u8; 32]> {
         .map_err(|_| ApiError::internal("getRandomValues gave the wrong length"))
 }
 
-/// `PUT app-hostname`, in the room's transaction, after [`Workspace::hostname_request_reads`].
+/// Who may change the room's custom hostname of the reads' role, and where, in the room's transaction: production's
+/// release configuration rule, or the preview policy's for `change` (`preview_request::standing_for`).
+fn standing_holds(
+    sql: &SqlStorage,
+    who: &Participant,
+    standing: &Standing,
+    production: HostnameChange,
+    preview: PreviewChange,
+) -> R<()> {
+    match standing {
+        Standing::Production(config) => {
+            let holds = release_config::caller_holds(sql, config, &who.caller.id)?;
+            let room = if production == HostnameChange::Remove {
+                ReleaseRoom::OPEN
+            } else {
+                release_config::on_room(sql, config)?
+            };
+            authorize_custom_hostname(&who.caller, holds, &room, production)
+                .map_err(release_config::denial)
+        }
+        Standing::Preview(reads) => super::preview_request::standing_for(sql, who, reads, preview),
+    }
+}
+
+/// The recheck a stored answer of a preview hostname command is given back under, on every attempt: who may, where,
+/// as [`standing_holds`] decides it for `change`.
+pub(super) fn preview_standing(
+    sql: &SqlStorage,
+    who: &Participant,
+    reads: &super::preview_request::PreviewReads,
+    change: PreviewChange,
+) -> R<()> {
+    super::preview_request::standing_for(sql, who, reads, change)
+}
+
+/// The recheck `PUT preview-hostname`'s stored answer is given back under, on every attempt: who may ask, and where.
+pub(super) fn request_standing(sql: &SqlStorage, who: &Participant, reads: &RequestReads) -> R<()> {
+    may_change_role(who, reads.role())?;
+    match &reads.standing {
+        Standing::Production(_) => Ok(()),
+        Standing::Preview(preview) => {
+            preview_standing(sql, who, preview, PreviewChange::HostnameRequest)
+        }
+    }
+}
+
+/// `PUT app-hostname` and `PUT preview-hostname`, in the room's transaction, after
+/// [`Workspace::hostname_request_reads`]. The role is the reads': production's, or the preview's.
 pub(super) fn handle_request(
     sql: &SqlStorage,
     who: &Participant,
@@ -367,17 +541,22 @@ pub(super) fn handle_request(
     reads: &RequestReads,
     now: i64,
 ) -> R<Value> {
-    may_change(who)?;
+    let role = reads.role();
+    may_change_role(who, role)?;
     let asked = asked(body)?;
-    let holds = release_config::caller_holds(sql, &reads.config, &who.caller.id)?;
-    let room = release_config::on_room(sql, &reads.config)?;
-    authorize_custom_hostname(&who.caller, holds, &room, HostnameChange::Request)
-        .map_err(release_config::denial)?;
+    standing_holds(
+        sql,
+        who,
+        &reads.standing,
+        HostnameChange::Request,
+        PreviewChange::HostnameRequest,
+    )?;
     sweep_expired(sql, now)?;
+    // One open request of each role (decision 257): `mappable_by`'s limit is this role's.
     let open = rows(
         sql,
-        "SELECT count(*) AS n FROM hostname_request WHERE open = 1",
-        vec![],
+        "SELECT count(*) AS n FROM hostname_request WHERE open = 1 AND role = ?",
+        vec![role.name().into()],
     )?
     .first()
     .map_or(0, |row| int(&row["n"]));
@@ -397,6 +576,18 @@ pub(super) fn handle_request(
     if name != asked.name {
         return Err(ApiError::internal("the name was read two ways"));
     }
+    // One name, one claim, whatever its role: a name the room holds or asks for in the other role is refused here, and
+    // a preview hostname needs the room's preview (the plan's section 7). Another room's claim is the object's to refuse.
+    let held = held_requests(sql)?;
+    let held: Vec<RoomHostname> = held
+        .iter()
+        .map(|(role, hostname)| RoomHostname {
+            role: *role,
+            hostname,
+        })
+        .collect();
+    let slot_exists = super::preview::current(sql)?.is_some();
+    role_request_allowed(&held, role, &name, slot_exists).map_err(role_refusal)?;
     // **Proposed:** at most five new requests a room in any hour, whatever became of them, so removing and asking
     // again can't churn challenges and lookups.
     let made = rows(
@@ -413,11 +604,12 @@ pub(super) fn handle_request(
     let challenge = challenge_value(random_32()?);
     exec(
         sql,
-        "INSERT INTO hostname_request (id, hostname, state, open, challenge, generation, requested_by, requested_at, expires_at, updated_at)
-           VALUES (?, ?, 'pending', 1, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO hostname_request (id, hostname, state, role, open, challenge, generation, requested_by, requested_at, expires_at, updated_at)
+           VALUES (?, ?, 'pending', ?, 1, ?, ?, ?, ?, ?, ?)",
         vec![
             id.as_str().into(),
             name.as_str().into(),
+            role.name().into(),
             challenge.into(),
             i64::try_from(generation).unwrap_or(i64::MAX).into(),
             who.caller.id.as_str().into(),
@@ -426,52 +618,69 @@ pub(super) fn handle_request(
             now.into(),
         ],
     )?;
+    // The role's record (step 63), which step 67's `role` is filled from on every rerun: a row for a preview request,
+    // none for production's.
+    if role == HostnameRole::Preview {
+        exec(
+            sql,
+            "INSERT INTO custom_hostname_role (request_id, role) VALUES (?, ?)",
+            vec![id.as_str().into(), role.name().into()],
+        )?;
+    }
     // The room's release epoch with it, so an unpublish after it ends any claim it gets (8b).
     super::custom_hostname::record_epoch(sql, &id)?;
+    let kind = kind_for(role, "requested");
     audit(
         sql,
         &who.caller,
-        "app_hostname.requested",
-        "app_hostname",
+        &kind,
+        subject(role),
         None,
         Some(json!({ "request_id": id, "state": "pending" }).to_string()),
         now,
     )?;
     record_event(
         sql,
-        "app_hostname.requested",
+        &kind,
         &who.caller.id,
         None,
         &Transition::NONE,
         roles::room_managers(sql, &who.caller.id)?,
         now,
     )?;
-    open_view(sql, now, reads.domain.as_deref())
+    open_view(sql, role, now, reads.domain.as_deref())
 }
 
 /// `DELETE app-hostname`, in the room's transaction (`podster_core::hostname_requests::unmap`). A pending request
 /// nobody was asked about is over at once. One whose proof was taken to the object goes `ending`, and the job
 /// withdraws it there before it is over. A committed claim goes `ending` and the room stops serving on the name in this
 /// same transaction; the job then ends it the long way (8b, `custom_hostname`). Asking again changes nothing.
+///
+/// `DELETE preview-hostname` (M8 step 10) is the same for the preview's request, `role` the preview's: who is the
+/// preview policy's (`HostnameRemove`), checked by the caller on every attempt, and nothing else, so it passes no gate,
+/// `previews_off` included. Production's request is untouched.
 pub(super) fn handle_remove(
     sql: &SqlStorage,
     who: &Participant,
-    reads: &ConfigReads,
+    reads: Option<&ConfigReads>,
+    role: HostnameRole,
     domain: Option<&str>,
     now: i64,
 ) -> R<Value> {
-    may_change(who)?;
-    let holds = release_config::caller_holds(sql, reads, &who.caller.id)?;
-    authorize_custom_hostname(
-        &who.caller,
-        holds,
-        &ReleaseRoom::OPEN,
-        HostnameChange::Remove,
-    )
-    .map_err(release_config::denial)?;
+    may_change_role(who, role)?;
+    if let Some(reads) = reads {
+        let holds = release_config::caller_holds(sql, reads, &who.caller.id)?;
+        authorize_custom_hostname(
+            &who.caller,
+            holds,
+            &ReleaseRoom::OPEN,
+            HostnameChange::Remove,
+        )
+        .map_err(release_config::denial)?;
+    }
     sweep_expired(sql, now)?;
-    let Some(row) = open_request(sql)? else {
-        return open_view(sql, now, domain);
+    let Some(row) = open_request(sql, role)? else {
+        return open_view(sql, role, now, domain);
     };
     let id = text(&row["id"]).unwrap_or_default();
     let state = row["state"]
@@ -484,7 +693,7 @@ pub(super) fn handle_remove(
         !row["claimed_at"].is_null(),
     );
     match plan {
-        Unmap::Nothing => return open_view(sql, now, domain),
+        Unmap::Nothing => return open_view(sql, role, now, domain),
         Unmap::Drop => exec(
             sql,
             "UPDATE hostname_request SET state = 'ended', open = NULL, end_reason = 'hostname_unmapped', ended_at = ?, updated_at = ? WHERE id = ?",
@@ -498,29 +707,48 @@ pub(super) fn handle_remove(
             )?;
             if plan == Unmap::EndClaim {
                 let hostname = text(&row["hostname"]).unwrap_or_default();
-                takedown::close_custom_host(sql, &hostname, now)?;
+                super::custom_hostname::close_host(sql, &hostname, now)?;
             }
         }
     }
+    let kind = kind_for(role, "removed");
     audit(
         sql,
         &who.caller,
-        "app_hostname.removed",
-        "app_hostname",
+        &kind,
+        subject(role),
         Some(json!({ "request_id": id, "state": state.name() }).to_string()),
         Some(json!({ "request_id": id, "state": if plan == Unmap::Drop { "ended" } else { "ending" } }).to_string()),
         now,
     )?;
     record_event(
         sql,
-        "app_hostname.removed",
+        &kind,
         &who.caller.id,
         None,
         &Transition::NONE,
         roles::room_managers(sql, &who.caller.id)?,
         now,
     )?;
-    open_view(sql, now, domain)
+    open_view(sql, role, now, domain)
+}
+
+/// Who may remove the room's custom preview hostname, on every attempt and before a stored answer is given back: the
+/// room's owner or an admin, as a person, still in the organization their place here is held in, and nothing else
+/// (it only takes down). A record that couldn't be read is `standing_unknown`.
+pub(super) fn preview_remove_standing(who: &Participant, holds: Option<bool>) -> R<()> {
+    authorize_preview_change(
+        &who.caller,
+        holds.unwrap_or(true),
+        DeploymentPreviews::Undecided,
+        &ReleaseRoom::OPEN,
+        PreviewChange::HostnameRemove,
+    )
+    .map_err(super::preview::denied)?;
+    if holds.is_none() {
+        return Err(super::release_recheck::standing_unknown());
+    }
+    Ok(())
 }
 
 /// `POST app-hostname/check`, "Check now" (2026-11-27), in the room's transaction: for whoever may ask for a hostname,
@@ -529,21 +757,28 @@ pub(super) fn handle_remove(
 /// (`podster_core::hostname_requests::check_now`). It records the look as made now, which holds the rate for any other
 /// "Check now" until this one is done, and names the request in `go`, so the route then makes the job's pass for it at
 /// once. Nothing else about the request changes here: the pass looks and asks exactly as the job does, by the same rule.
+///
+/// `POST preview-hostname/check` (M8 step 10) is the same for the preview's request, its standing the preview policy's
+/// (`HostnameCheck`).
 pub(super) fn handle_check(
     sql: &SqlStorage,
     who: &Participant,
-    reads: &ConfigReads,
+    standing: &Standing,
     domain: Option<&str>,
     now: i64,
     go: &RefCell<Option<String>>,
 ) -> R<Value> {
-    may_change(who)?;
-    let holds = release_config::caller_holds(sql, reads, &who.caller.id)?;
-    let room = release_config::on_room(sql, reads)?;
-    authorize_custom_hostname(&who.caller, holds, &room, HostnameChange::Check)
-        .map_err(release_config::denial)?;
+    let role = standing_role(standing);
+    may_change_role(who, role)?;
+    standing_holds(
+        sql,
+        who,
+        standing,
+        HostnameChange::Check,
+        PreviewChange::HostnameCheck,
+    )?;
     sweep_expired(sql, now)?;
-    let row = open_request(sql)?;
+    let row = open_request(sql, role)?;
     let state = row
         .as_ref()
         .and_then(|row| row["state"].as_str())
@@ -576,8 +811,8 @@ pub(super) fn handle_check(
     audit(
         sql,
         &who.caller,
-        "app_hostname.check_asked",
-        "app_hostname",
+        &kind_for(role, "check_asked"),
+        subject(role),
         None,
         Some(
             json!({ "request_id": id, "state": state.map(HostnameRequestState::name) }).to_string(),
@@ -585,12 +820,33 @@ pub(super) fn handle_check(
         now,
     )?;
     *go.borrow_mut() = Some(id);
-    open_view(sql, now, domain)
+    open_view(sql, role, now, domain)
 }
 
-/// The room's hostname as "Check now" answers it, after its pass: the open request, or the latest if the pass ended it.
-pub(super) fn after_check(sql: &SqlStorage, now: i64, domain: Option<&str>) -> R<Value> {
-    view(sql, now, domain)
+/// The role a command's standing is for.
+fn standing_role(standing: &Standing) -> HostnameRole {
+    match standing {
+        Standing::Production(_) => HostnameRole::Production,
+        Standing::Preview(_) => HostnameRole::Preview,
+    }
+}
+
+impl RequestReads {
+    /// The role these reads were made for.
+    pub(super) fn role(&self) -> HostnameRole {
+        standing_role(&self.standing)
+    }
+}
+
+/// The room's hostname of `role` as "Check now" answers it, after its pass: the open request, or the latest if the pass
+/// ended it.
+pub(super) fn after_check(
+    sql: &SqlStorage,
+    role: HostnameRole,
+    now: i64,
+    domain: Option<&str>,
+) -> R<Value> {
+    view(sql, role, now, domain)
 }
 
 /// The deployment's resolver, if one is configured. Only staging has one. Test builds can also take it away from one
@@ -615,8 +871,20 @@ pub(super) fn resolver(sql: &SqlStorage, env: &Env) -> Option<Resolver> {
 /// When the job is next due for the room's open request, if anything is owed: a pending request's expiry, its next
 /// look for the challenge while a resolver is configured, an ask or a withdrawal that got no answer, and a committed
 /// claim's next step at Cloudflare or of its long end (8b, `custom_hostname`), at the same doubling wait.
+/// Both roles' open requests are owed their turns: the sooner is when the job is next due.
 pub(super) fn next_due(sql: &SqlStorage, env: &Env) -> R<Option<i64>> {
-    let Some(row) = open_request(sql)? else {
+    let mut due = None;
+    for role in HostnameRole::ALL {
+        if let Some(at) = next_due_for(sql, env, role)? {
+            due = Some(due.map_or(at, |due: i64| due.min(at)));
+        }
+    }
+    Ok(due)
+}
+
+/// [`next_due`] for the room's open request of one role.
+fn next_due_for(sql: &SqlStorage, env: &Env, role: HostnameRole) -> R<Option<i64>> {
+    let Some(row) = open_request(sql, role)? else {
         return Ok(None);
     };
     let state = row["state"].as_str().and_then(HostnameRequestState::parse);
@@ -658,12 +926,19 @@ fn retry_due(sql: &SqlStorage, row: &Value, state: Option<HostnameRequestState>)
     // D5): routing gives the read its purpose, and once routed it only has to notice a change. A host the applier
     // refused isn't routed in that sense: it is read again at the shortest wait, so it opens again once the cause clears
     // (the review of PR #404, S3).
+    // A preview's custom host is routed while the slot holds it open (M8 step 10).
+    let routed_query = if row["role"].as_str() == Some(HostnameRole::Preview.name()) {
+        "SELECT 1 AS r FROM hostname_provider p JOIN preview_slot s ON s.custom_host = ? AND s.current = 1 AND s.custom_closed = 0
+           WHERE p.request_id = ? AND p.provider_status = 'active'"
+    } else {
+        "SELECT 1 AS r FROM hostname_provider p JOIN serve_state s ON s.host = ? AND s.kind = 'custom' AND s.closed = 0
+           WHERE p.request_id = ? AND p.provider_status = 'active'
+             AND NOT EXISTS (SELECT 1 FROM serve_apply a WHERE a.host = s.host AND a.refused_version = s.version)"
+    };
     let routed_active = state == Some(HostnameRequestState::Claimed)
         && !rows(
             sql,
-            "SELECT 1 AS r FROM hostname_provider p JOIN serve_state s ON s.host = ? AND s.kind = 'custom' AND s.closed = 0
-               WHERE p.request_id = ? AND p.provider_status = 'active'
-                 AND NOT EXISTS (SELECT 1 FROM serve_apply a WHERE a.host = s.host AND a.refused_version = s.version)",
+            routed_query,
             vec![
                 row["hostname"].as_str().unwrap_or_default().into(),
                 row["id"].as_str().unwrap_or_default().into(),
@@ -693,6 +968,7 @@ impl Workspace {
         &self,
         caller_id: &str,
         asked: &Asked,
+        role: HostnameRole,
     ) -> R<RequestReads> {
         if !self.hostname_claims_open() {
             let sql = self.state.storage().sql();
@@ -706,7 +982,14 @@ impl Workspace {
             );
             return Err(crate::releases::release_not_available());
         }
-        let config = self.config_reads(caller_id, true).await?;
+        let standing = match role {
+            HostnameRole::Production => {
+                Standing::Production(self.config_reads(caller_id, true).await?)
+            }
+            HostnameRole::Preview => {
+                Standing::Preview(Rc::new(self.preview_reads(caller_id).await?))
+            }
+        };
         let object = self
             .claim_object(&asked.name, Method::Get, "/internal/state", None)
             .await
@@ -728,7 +1011,7 @@ impl Workspace {
             .is_ok_and(|found| found.is_empty())
         });
         Ok(RequestReads {
-            config,
+            standing,
             object,
             domain: crate::content_provider::content_domain(&self.env),
         })
@@ -777,7 +1060,25 @@ impl Workspace {
         let now = job_now(&sql);
         let store = sql.clone();
         transaction_sync(&self.state, move || sweep_expired(&store, now))?;
-        let Some(row) = open_request(&sql)? else {
+        // Each role's open request takes its own turn, production's first; one failing holds up nothing of the other's.
+        let mut outcome = Ok(());
+        for role in HostnameRole::ALL {
+            if let Err(error) = self.hostname_pass_for(&sql, role, now_for, now).await {
+                outcome = Err(error);
+            }
+        }
+        outcome
+    }
+
+    async fn hostname_pass_for(
+        &self,
+        sql: &SqlStorage,
+        role: HostnameRole,
+        now_for: Option<&str>,
+        now: i64,
+    ) -> R<()> {
+        let sql = sql.clone();
+        let Some(row) = open_request(&sql, role)? else {
             return Ok(());
         };
         let id = text(&row["id"]).unwrap_or_default();
@@ -787,7 +1088,7 @@ impl Workspace {
         if now_for.is_some() && !checking_now {
             return Ok(());
         }
-        if !checking_now && next_due(&sql, &self.env)?.is_none_or(|due| due > now) {
+        if !checking_now && next_due_for(&sql, &self.env, role)?.is_none_or(|due| due > now) {
             return Ok(());
         }
         let hostname = text(&row["hostname"]).unwrap_or_default();
@@ -839,7 +1140,7 @@ impl Workspace {
             let store = sql.clone();
             return transaction_sync(&self.state, move || checked(&store, &id, now));
         }
-        match hostname_proof_room(&proof_room(&sql)?) {
+        match hostname_proof_for_role(role, &proof_room(&sql)?) {
             HostnameProofStep::Go => {}
             HostnameProofStep::Wait => {
                 console_error!(
@@ -864,7 +1165,11 @@ impl Workspace {
             let room_on = rows(&sql, "SELECT enabled FROM release_config", vec![])?
                 .first()
                 .is_some_and(|row| int(&row["enabled"]) == 1);
-            if !room_on || !crate::releases::switched_on(&self.env).await {
+            // A preview's proof is looked for only while previews are on too, and the room has its preview.
+            let previews_on = role == HostnameRole::Production
+                || (crate::previews::setting(&self.env).await.allows_previews()
+                    && super::preview::current(&sql)?.is_some());
+            if !room_on || !previews_on || !crate::releases::switched_on(&self.env).await {
                 let store = sql.clone();
                 return transaction_sync(&self.state, move || checked(&store, &id, now));
             }
@@ -1001,19 +1306,21 @@ fn room_refused(sql: &SqlStorage, id: &str, code: &'static str, now: i64) -> R<(
         )?;
         HostnameRequestState::Ending
     };
+    let role = role_of(sql, id)?;
+    let kind = kind_for(role, "refused");
     audit_as(
         sql,
         moderation::PODSTER,
         moderation::PODSTER_KIND,
-        "app_hostname.refused",
-        "app_hostname",
+        &kind,
+        subject(role),
         None,
         Some(json!({ "request_id": id, "state": state.name(), "reason": code }).to_string()),
         now,
     )?;
     record_event(
         sql,
-        "app_hostname.refused",
+        &kind,
         moderation::PODSTER,
         None,
         &Transition::NONE,
@@ -1077,24 +1384,21 @@ fn answered(sql: &SqlStorage, id: &str, decision: ClaimDecision, now: i64) -> R<
             id.into(),
         ],
     )?;
-    let kind = if claimed {
-        "app_hostname.claimed"
-    } else {
-        "app_hostname.refused"
-    };
+    let role = role_of(sql, id)?;
+    let kind = kind_for(role, if claimed { "claimed" } else { "refused" });
     audit_as(
         sql,
         moderation::PODSTER,
         moderation::PODSTER_KIND,
-        kind,
-        "app_hostname",
+        &kind,
+        subject(role),
         None,
         Some(json!({ "request_id": id, "state": outcome.state.name(), "reason": outcome.end_reason }).to_string()),
         now,
     )?;
     record_event(
         sql,
-        kind,
+        &kind,
         moderation::PODSTER,
         None,
         &Transition::NONE,

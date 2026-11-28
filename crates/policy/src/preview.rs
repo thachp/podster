@@ -14,9 +14,13 @@
 //! The access route (`/v1/preview-access`) answers every refusal with one code, `preview_access_refused`, so it never
 //! tells anyone which hosts exist ([`decide_access`]).
 
+use podster_core::hostnames::HostnameRole;
 use podster_core::preview::DeploymentPreviews;
 
-use crate::release::{release_room_allows, ReleaseDenial, ReleaseRoom};
+use crate::release::{
+    hostname_proof_room, release_room_allows, HostnameProofRoom, HostnameProofStep, ReleaseDenial,
+    ReleaseRoom,
+};
 use crate::{Caller, PrincipalKind, Role};
 
 /// Why a preview action was refused on who was asking or where.
@@ -156,6 +160,21 @@ pub fn authorize_preview_change(
         return Err(PreviewDenial::NotAllowed);
     }
     Ok(())
+}
+
+/// **The room's own facts for a custom hostname of `role`** (M8 step 10; the preview plan's section 7), as its proof job
+/// and its routing read them before each look, ask and write: production's own
+/// ([`crate::release::hostname_proof_room`]), and for a preview hostname the same **with the room's visibility left
+/// out**, as for every preview action (decision 251): a private room's preview hostname is never ended for being
+/// private, and every other fact ends it, or makes it wait, exactly as production's.
+pub fn hostname_proof_for_role(role: HostnameRole, room: &HostnameProofRoom) -> HostnameProofStep {
+    match role {
+        HostnameRole::Production => hostname_proof_room(room),
+        HostnameRole::Preview => hostname_proof_room(&HostnameProofRoom {
+            public: true,
+            ..*room
+        }),
+    }
 }
 
 /// What the room reads, from its own state alone, about the host a person asks to open (the plan's 5.3, step 3).

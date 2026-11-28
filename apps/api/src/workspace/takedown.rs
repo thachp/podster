@@ -662,23 +662,26 @@ pub(super) fn hostname_suspended(sql: &SqlStorage, body: &Value, now: i64) -> R<
         )?;
         acted = true;
     }
-    if close_custom_host(sql, hostname, now)? {
+    // Production's custom host, or the preview's (M8 step 10): a name is at most one of them.
+    if super::custom_hostname::close_host(sql, hostname, now)? {
         acted = true;
     }
     if acted {
+        let role = super::hostname::role_of(sql, request)?;
+        let kind = super::hostname::kind_for(role, "suspended");
         audit_as(
             sql,
             moderation::PODSTER,
             moderation::PODSTER_KIND,
-            "app_hostname.suspended",
-            "app_hostname",
+            &kind,
+            super::hostname::subject(role),
             None,
             Some(json!({ "suspended": true }).to_string()),
             now,
         )?;
         record_event(
             sql,
-            "app_hostname.suspended",
+            &kind,
             moderation::PODSTER,
             None,
             &Transition::NONE,

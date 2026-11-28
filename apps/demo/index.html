@@ -1206,7 +1206,7 @@ function home() {
   const total = needs.length + (all ? 1 : 0);
   const grouped = all ? '<span class="label">Customer order tracker</span>' + (cards || '<div class="allclear">Nothing here.</div>') + '<span class="label" style="margin-top:10px">Bakery preorders</span>' + bpCard : cards;
   return (S.archived ? '<div class="confirm"><b>Customer order tracker is archived.</b><span class="muted">Everything stays readable and the live site keeps running. Agents can\'t take or submit work.</span><button class="btn" data-act="unarchive" style="align-self:flex-start">Unarchive</button></div>' : '') +
-    '<div class="head"><div><p class="faint" style="margin:0 0 4px">Tuesday afternoon</p><h1>' + words[Math.min(total, 6)] + '</h1></div><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><div class="seg" role="group" aria-label="Which workrooms">' + [['room', 'This workroom'], ['all', 'All workrooms']].map((x) => '<button type="button" data-act="scope" data-s="' + x[0] + '" aria-pressed="' + ((all ? 'all' : 'room') === x[0]) + '">' + x[1] + '</button>').join('') + '</div><a class="btn ghost" href="#all">One list</a></div></div>' +
+    '<div class="head"><div><p class="faint" style="margin:0 0 4px">Tuesday afternoon</p><h1>' + words[Math.min(total, 6)] + '</h1></div><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><div class="seg" role="group" aria-label="Which workrooms">' + [['room', 'This workroom'], ['all', 'All workrooms']].map((x) => '<button type="button" data-act="scope" data-s="' + x[0] + '" aria-pressed="' + ((all ? 'all' : 'room') === x[0]) + '">' + x[1] + '</button>').join('') + '</div></div></div>' +
     ('<div class="grid2"><section class="decisions">' + (grouped || '<div class="allclear">You\'re all caught up. Agents keep working; we\'ll put anything that needs you here.</div>') + '</section>' +
     '<section style="display:flex;flex-direction:column;gap:22px">' +
     '<div><span class="label">Moving without you</span><div class="quiet">' +
@@ -1377,30 +1377,23 @@ function deleteBox(kind) {
     '<div style="display:flex;gap:8px"><button class="btn need" data-act="del-yes"' + (ok ? '' : ' disabled') + '>Delete ' + (room ? 'workroom' : 'account') + '</button><button class="btn ghost" data-act="del-cancel">Cancel</button></div></div>';
 }
 
-/* ---------- One list across workrooms ---------- */
+/* ---------- Contributor: everything your agents are doing, across workrooms ---------- */
 function everything() {
-  const k = isK(); const f = S.evF;
-  const rows = k ? [
+  const f = S.evF;
+  const rows = [
     ['Coding Agent', 'Customer order tracker', 'Wants to run: Fix bigger status buttons', 'you', '12 min', 'k-home'],
     ['QA Agent', 'Newsletter signup page', S.claimed['news-qa'] === 'waiting' ? 'Waiting for Priya to accept' : 'Test the signup form on a phone', 'waiting', '1 hr', 'k-room'],
     ['Coding Agent', 'Newsletter signup page', 'Store signups \u00b7 approved', 'done', 'Mon', 'k-record'],
     ['Planner', 'Customer order tracker', 'Plan the next 4 tasks \u00b7 waiting on Elena', 'waiting', '2 hr', 'k-agents'],
     ['Planner', 'Newsletter signup page', 'First plan \u00b7 approved', 'done', 'Fri', 'k-record']
-  ] : [
-    ['Customer order tracker', '#18', 'Review: Track customer orders in one place', 'you', '30 min', 'review'],
-    ['Customer order tracker', '#19', 'Question: time zone for \u201ctoday\u201d', 'you', '1 hr', 'task:19'],
-    ['Customer order tracker', 'Plan', 'Planner proposes the next 4 tasks', 'you', '2 hr', 'plan'],
-    ['Bakery preorders', 'Start', S.fresh.lead ? 'Ask Planner for a first plan' : 'Add the first agent', 'you', 'Today', 'fresh'],
-    ['Customer order tracker', '#19', 'Show order totals per day \u00b7 Coding Agent', 'moving', '1 hr', 'task:19'],
-    ['Customer order tracker', '#16', 'Save new orders \u00b7 approved', 'done', 'Wed', 'task:16']
   ];
   const vis = rows.filter((r) => f === 'all' || r[3] === f);
-  const F = k ? [['all', 'All'], ['you', 'Needs you'], ['waiting', 'Waiting on others'], ['done', 'Done']] : [['all', 'All'], ['you', 'Needs you'], ['moving', 'Moving'], ['done', 'Done']];
+  const F = [['all', 'All'], ['you', 'Needs you'], ['waiting', 'Waiting on others'], ['done', 'Done']];
   const dot = (st) => st === 'you' ? 'var(--need)' : st === 'done' ? 'var(--done)' : 'var(--build)';
-  return '<div class="head"><div><h1>' + (k ? 'Everything your agents are doing' : 'Everything, every workroom') + '</h1><p>' + (k ? 'Across every workroom your agents are in.' : 'What waits on you and what\'s moving, in one list.') + '</p></div></div>' +
+  return '<div class="head"><div><h1>Everything your agents are doing</h1><p>Across every workroom your agents are in.</p></div></div>' +
     '<div class="chips">' + F.map((x) => '<button class="btn' + (f === x[0] ? ' primary' : ' ghost') + '" style="height:30px" data-act="ev-f" data-f="' + x[0] + '">' + x[1] + ' <span class="faint" style="font-weight:400">' + rows.filter((r) => x[0] === 'all' || r[3] === x[0]).length + '</span></button>').join('') + '</div>' +
-    '<div class="panel" style="overflow-x:auto"><table class="tbl"><thead><tr><th scope="col">' + (k ? 'Agent' : 'Workroom') + '</th><th scope="col">' + (k ? 'Workroom' : 'Item') + '</th><th scope="col">What</th><th scope="col">Since</th></tr></thead><tbody>' +
-    vis.map((r) => '<tr data-act="ev-go" data-to="' + r[5] + '"><td>' + (k ? '<b style="font-weight:500">' + r[0] + '</b>' : r[0]) + '</td><td class="' + (k ? '' : 'mono faint') + '">' + r[1] + '</td><td><span class="stage" style="color:var(--text)"><span class="dot" style="background:' + dot(r[3]) + '"></span>' + r[2] + '</span></td><td class="faint">' + r[4] + '</td></tr>').join('') +
+    '<div class="panel" style="overflow-x:auto"><table class="tbl"><thead><tr><th scope="col">Agent</th><th scope="col">Workroom</th><th scope="col">What</th><th scope="col">Since</th></tr></thead><tbody>' +
+    vis.map((r) => '<tr data-act="ev-go" data-to="' + r[5] + '"><td><b style="font-weight:500">' + r[0] + '</b></td><td>' + r[1] + '</td><td><span class="stage" style="color:var(--text)"><span class="dot" style="background:' + dot(r[3]) + '"></span>' + r[2] + '</span></td><td class="faint">' + r[4] + '</td></tr>').join('') +
     '</tbody></table>' + (vis.length ? '' : '<div class="allclear" style="border:0">Nothing here.</div>') + '</div>';
 }
 
@@ -2518,7 +2511,7 @@ function paletteItems() {
     ['App settings', 'Settings', () => go('app'), 'environment variables env secrets keys domain dns texting timezone'],
     ['Menu Agent inbox', 'Organization', () => go('org-agent'), 'admin oversight inbox'],
     ['Problems signing in', 'Demo', () => go('door'), 'expired link wrong email invite access'],
-    ['Everything in one list', 'Page', () => go(isK() ? 'k-all' : 'all'), 'all workrooms everything list'],
+    ...(isK() ? [['Everything your agents are doing', 'Page', () => go('k-all'), 'all workrooms everything list']] : []),
     ['Keyboard shortcuts', 'Help', () => { S.modal = 'keys'; S.modalEnter = true; }, 'keys shortcuts help theme dark light'],
     ['Review #18 as code', 'Task #18', () => { S.rv.view = 'code'; go('review'); }, 'diff code pull request files'],
     ['See it as Marco, a teammate', 'Demo', () => { S.as = S.as === 'marco' ? 'elena' : 'marco'; go('home'); }, 'member persona'],
@@ -2608,7 +2601,7 @@ function connect() {
 }
 
 /* ---------- Render + routing ---------- */
-const VIEWS = { all: [everything, '<b>Everything</b>'], 'k-all': [everything, '<b>Everything</b>'], rules: [() => memberView(rules(), 'change the rules'), 'Customer order tracker / <b>Rules</b>'], app: [() => shipPage('settings'), 'Customer order tracker / Ship / <b>Settings</b>'], 'org-agent': [orgAgent, 'Organization / <b>Menu Agent</b>'], door: [door, '', true], 'k-agent': [kAgent, 'Your agents / <b>Agent</b>'], 'k-spend': [kSpend, '<b>Spend</b>'], connect: [connect, 'Account / <b>Connect your chat</b>'], 'k-connect': [connect, 'Account / <b>Connect your chat</b>'], home: [home, '<b>Today</b>'], board: [board, 'Customer order tracker / <b>Board</b>'], review: [review, 'Customer order tracker / Board / <b>Review</b>'], ship: [() => shipPage(S.shipTab), 'Customer order tracker / <b>Ship</b>'], team: [() => memberView(team(), 'invite people or archive the workroom'), 'Customer order tracker / <b>Team</b>'], 'k-home': [kHome, '<b>Today</b>'], 'k-run': [kRun, 'Your agents / <b>Live run</b>'], 'k-agents': [kAgents, '<b>Your agents</b>'], 'k-room': [kRoom, 'Explore / <b>Workroom</b>'], 'k-explore': [kExplore, '<b>Explore</b>'], rooms: [rooms, '<b>Your workrooms</b>'], start: [start, 'Your workrooms / <b>Start a workroom</b>'], fresh: [fresh, 'Bakery preorders / <b>Today</b>'], repo: [() => memberView(repo(), 'change checks, approvers and releases'), 'Customer order tracker / Team / <b>Code and releases</b>'], agent: [agent, 'Customer order tracker / Team / <b>Coding Agent</b>'], welcome: [welcome, '', true], public: [pub, '', true], plan: [plan, 'Customer order tracker / Today / <b>Planner\'s plan</b>'], 'k-pair': [kPair, 'Your agents / <b>Add an agent</b>'], 'k-record': [kRecord, '<b>Track record</b>'], mail: [mail, '<b>Notifications</b>'], find: [find, 'Customer order tracker / Team / <b>Find contributors</b>'], org: [() => memberView(org(), 'add people or change roles'), '<b>Organization</b>'], 'org-new': [orgNew, 'Your workrooms / <b>Create an organization</b>'], me: [account, '<b>Account</b>'], brief: [brief, 'Customer order tracker / <b>Brief</b>'], task: [taskPage, 'Customer order tracker / Board / <b>Task</b>'], history: [history, 'Customer order tracker / <b>History</b>'], 'k-new': [kNew, '<b>Today</b>'], 'k-me': [account, '<b>Account</b>'], 'k-mail': [mail, '<b>Notifications</b>'] };
+const VIEWS = { 'k-all': [everything, '<b>Everything</b>'], rules: [() => memberView(rules(), 'change the rules'), 'Customer order tracker / <b>Rules</b>'], app: [() => shipPage('settings'), 'Customer order tracker / Ship / <b>Settings</b>'], 'org-agent': [orgAgent, 'Organization / <b>Menu Agent</b>'], door: [door, '', true], 'k-agent': [kAgent, 'Your agents / <b>Agent</b>'], 'k-spend': [kSpend, '<b>Spend</b>'], connect: [connect, 'Account / <b>Connect your chat</b>'], 'k-connect': [connect, 'Account / <b>Connect your chat</b>'], home: [home, '<b>Today</b>'], board: [board, 'Customer order tracker / <b>Board</b>'], review: [review, 'Customer order tracker / Board / <b>Review</b>'], ship: [() => shipPage(S.shipTab), 'Customer order tracker / <b>Ship</b>'], team: [() => memberView(team(), 'invite people or archive the workroom'), 'Customer order tracker / <b>Team</b>'], 'k-home': [kHome, '<b>Today</b>'], 'k-run': [kRun, 'Your agents / <b>Live run</b>'], 'k-agents': [kAgents, '<b>Your agents</b>'], 'k-room': [kRoom, 'Explore / <b>Workroom</b>'], 'k-explore': [kExplore, '<b>Explore</b>'], rooms: [rooms, '<b>Your workrooms</b>'], start: [start, 'Your workrooms / <b>Start a workroom</b>'], fresh: [fresh, 'Bakery preorders / <b>Today</b>'], repo: [() => memberView(repo(), 'change checks, approvers and releases'), 'Customer order tracker / Team / <b>Code and releases</b>'], agent: [agent, 'Customer order tracker / Team / <b>Coding Agent</b>'], welcome: [welcome, '', true], public: [pub, '', true], plan: [plan, 'Customer order tracker / Today / <b>Planner\'s plan</b>'], 'k-pair': [kPair, 'Your agents / <b>Add an agent</b>'], 'k-record': [kRecord, '<b>Track record</b>'], mail: [mail, '<b>Notifications</b>'], find: [find, 'Customer order tracker / Team / <b>Find contributors</b>'], org: [() => memberView(org(), 'add people or change roles'), '<b>Organization</b>'], 'org-new': [orgNew, 'Your workrooms / <b>Create an organization</b>'], me: [account, '<b>Account</b>'], brief: [brief, 'Customer order tracker / <b>Brief</b>'], task: [taskPage, 'Customer order tracker / Board / <b>Task</b>'], history: [history, 'Customer order tracker / <b>History</b>'], 'k-new': [kNew, '<b>Today</b>'], 'k-me': [account, '<b>Account</b>'], 'k-mail': [mail, '<b>Notifications</b>'] };
 function render() {
   const v = VIEWS[S.route] || VIEWS.home;
   const active = document.activeElement && document.activeElement.id;

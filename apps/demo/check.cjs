@@ -128,8 +128,8 @@ __t.S.delAsk = 'room'; location.hash = '#team'; __t.fromHash(); if (html.indexOf
 __t.S.delText = 'Customer order tracker'; __t.render(); if (html.indexOf('data-act="del-yes" disabled') >= 0) throw new Error('delete enable');
 __t.S.delAsk = 'account'; __t.S.delText = ''; location.hash = '#me'; __t.fromHash(); if (html.indexOf('delete my account') < 0 || html.indexOf('Appearance') < 0) throw new Error('account delete');
 __t.S.delAsk = null; __t.S.roomGone = true; location.hash = '#rooms'; __t.fromHash(); if (html.indexOf('was deleted') < 0 || html.indexOf('href="#home"') >= 0 && html.indexOf('roomrow" href="#home"') >= 0) throw new Error('room gone'); __t.S.roomGone = false;
-for (const r of ['all', 'k-all']) { location.hash = '#' + r; __t.fromHash(); if (html.indexOf('data-act="ev-go"') < 0) throw new Error(r); }
-location.hash = '#home'; __t.fromHash(); if (html.indexOf('href="#all"') < 0) throw new Error('one list link');
+for (const r of ['k-all']) { location.hash = '#' + r; __t.fromHash(); if (html.indexOf('data-act="ev-go"') < 0) throw new Error(r); }
+location.hash = '#home'; __t.fromHash(); if (html.indexOf('href="#all"') >= 0 || html.indexOf('>One list<') >= 0 || html.indexOf('data-s="all"') < 0) throw new Error('one list removed, scope switch kept'); location.hash = '#all'; __t.fromHash(); if (__t.S.route !== 'home') throw new Error('old #all link lands on Today');
 __t.S.view = 'board'; location.hash = '#board'; __t.fromHash(); if (html.indexOf('draggable="true"') < 0 || html.indexOf('data-col="planned"') < 0) throw new Error('drag markup');
 __t.S.modal = 'keys'; __t.render(); if (html.indexOf('Keyboard shortcuts') < 0 || html.indexOf('class="kb"') < 0) throw new Error('keys'); __t.S.modal = null;
 console.log('SIX-OK');

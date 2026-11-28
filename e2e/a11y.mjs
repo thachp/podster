@@ -2221,8 +2221,8 @@ async function keyboardPaths(s) {
   const watchBlocks = (context) => context.addInitScript(() => {
     // DIAGNOSTIC (do not merge): when each parse worker was stopped, since PR 666's stall came just after three were.
     window.stoppedWorkers = [];
-    const stop = Worker.prototype.terminate;
-    Worker.prototype.terminate = function () {
+    const stop = window.Worker.prototype.terminate;
+    window.Worker.prototype.terminate = function () {
       window.stoppedWorkers.push(Math.round(performance.now()));
       return stop.call(this);
     };

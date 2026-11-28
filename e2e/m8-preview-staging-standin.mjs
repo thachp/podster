@@ -17,6 +17,10 @@
 // - hang-late: as hang, but the stuck read answers (a new room's empty preview) as soon as another request comes, which
 //   is clean-up's, and that one is held half a second: the stuck check then goes on while clean-up runs.
 //
+// M8_PREVIEW_STANDIN_DNS picks what Cloudflare's DNS API does, for a p11 run: unset, it answers 599 like any host
+// outside the stand-in; `ok`, the token verifies active and every listing is empty; `clash`, as ok, but a listing finds
+// a record at the name. Every create or delete is counted as a DNS write, and answered 599.
+//
 // It also answers host-request.mjs's requests, which go out through node:https rather than fetch: https.request is
 // replaced too, and answered by the fetch below.
 import https from "node:https";
@@ -26,7 +30,9 @@ const MODES = ["edge-down", "off", "no-content", "not-available", "previews-off"
 const mode = process.env.M8_PREVIEW_STANDIN;
 if (!MODES.includes(mode)) throw new Error(`M8_PREVIEW_STANDIN must be one of ${MODES.join(", ")}, not ${mode}`);
 
-const counts = { requests: 0, signUps: 0, signOuts: 0, access: 0 };
+const counts = { requests: 0, signUps: 0, signOuts: 0, access: 0, dnsWrites: 0 };
+const dnsMode = process.env.M8_PREVIEW_STANDIN_DNS;
+if (dnsMode !== undefined && !["ok", "clash"].includes(dnsMode)) throw new Error(`M8_PREVIEW_STANDIN_DNS must be ok or clash, not ${dnsMode}`);
 const json = (status, body, headers = {}) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
 const SANDBOX = "sandbox allow-scripts; default-src https://x.podster.site";
 let next = 1;
@@ -46,6 +52,15 @@ globalThis.fetch = async (input, init = {}) => {
   if (url.hostname.endsWith(".podster.site")) {
     if (mode === "no-content") return new Response("hello", { status: 200, headers: { "content-type": "text/plain" } });
     return new Response("not_found\n", { status: 404, headers: { "content-type": "text/plain; charset=utf-8", "content-security-policy": SANDBOX } });
+  }
+  if (url.origin === "https://api.cloudflare.com" && dnsMode) {
+    if (method !== "GET") {
+      counts.dnsWrites++;
+      return new Response("not here", { status: 599 });
+    }
+    if (url.pathname === "/client/v4/user/tokens/verify") return json(200, { success: true, result: { status: "active" } });
+    const name = url.searchParams.get("name");
+    return json(200, { success: true, result: dnsMode === "clash" ? [{ id: "f".repeat(32), type: "CNAME", name, content: "elsewhere.example" }] : [] });
   }
   if (url.origin !== "https://gateway-staging.podster.dev") return new Response("not here", { status: 599 });
   const path = url.pathname;
@@ -125,5 +140,5 @@ https.request = (target, options = {}, callback) => {
 };
 
 process.on("exit", () => {
-  console.log(`stand-in: ${counts.requests} requests, ${counts.signUps} sign-ups, ${counts.signOuts} sign-outs, ${counts.access} preview-access asks`);
+  console.log(`stand-in: ${counts.requests} requests, ${counts.signUps} sign-ups, ${counts.signOuts} sign-outs, ${counts.access} preview-access asks, ${counts.dnsWrites} DNS writes`);
 });

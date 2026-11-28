@@ -189,6 +189,15 @@ scripts/deploy-content --token-file ~/.config/podster/content-token --config-fil
 
 **What the report reads, besides what it read before** (added 2026-11-24): the account's list of Worker scripts, so it says whether `podster-outbound` exists yet, and the routes on the content domain's zone. **A route on that zone that runs `podster-outbound` is refused:** a deploy with no route leaves a script's existing routes alone, so one made by hand would outlive every deploy. The content domain's zone must come with its ID, which the routes are read by. **It also reads the account's custom domains, and a custom domain that runs `podster-outbound` is refused** for the same reason: a deploy with none leaves an existing one alone. If they can't be read, the report says NOT SHOWN (above).
 
+### Which commit the content Worker was built from
+
+Added 2026-11-28, after a staging check (M8-P11) ran against a content Worker built from `c1b81f15`, older than PR 650, which `apps/content` needed, and nothing said so.
+
+- **The deployment records it.** Each Worker deploys with wrangler's `--message "scripts/deploy-content from main at <full sha>"` and `--tag main-<first 12 of the sha>`, which Cloudflare keeps as the version's annotations `workers/message` and `workers/tag`. No variable, route or answer of the Worker changes: nothing new is public, and the content domain answers exactly as before.
+- **The report reads it back.** It reads `podster-content`'s latest deployment (`GET /accounts/<account>/workers/scripts/podster-content/deployments`), which must be one version at 100%, and that version (`.../versions/<version>`), and takes the commit from its message alone. Then, under `== the live content Worker, against main`, it says which commit that was and lists the commits that changed `apps/content` or `apps/outbound` since, leaving out their `test/` folders, with main's tip as the commit to deploy and this script's exact `--deploy` command. A version deployed before this, such as the one built from `c1b81f15`, names no commit, and the report says so. **It only warns:** an answer that can't be read is said, and never refuses or counts as NOT SHOWN. The same token permission that lists the account's scripts reads both.
+- **A deploy checks it.** After the probes it reads the live version again and says `PASS` when its message names the commit deployed, or a `WARN` line when it doesn't. That line isn't a probe and doesn't change the exit code.
+- **The local record.** `scripts/deploy-staging` has no token for this account, so this script keeps what it read, or deployed, in `~/.podster/content-worker-built-from`: one line, the commit (or `unknown`) and the version ID, mode 0600, in a folder of mode 0700 if it makes one. Nothing in it is secret. A report rewrites it whenever it read a live version; a deploy writes it right after the content Worker's deploy. `scripts/deploy-staging` reads it and warns the same way. Run on another machine, or by hand, it can be stale: the report run again refreshes it.
+
 ### The routes on the content zone
 
 Added 2026-11-25, with `*/*`. Before anything changes, the report reads the zone's routes and refuses:

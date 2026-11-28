@@ -63,6 +63,8 @@ TOKEN_ID=abcdefabcdefabcdefabcdefabcdef12
 TOKEN=selftestFAKEtoken_0123456789abcdefghijklmnopqrstuv
 DOMAIN=content-selftest.example
 ZONE=99887766554433221100ffeeddccbbaa
+LIVE_VERSION=aaaaaaaa-1111-2222-3333-444444444444
+OLD_VERSION=bbbbbbbb-1111-2222-3333-444444444444
 # podster-content's deployed settings as Cloudflare answers them: APPS naming podster-outbound as outbound.
 # The content zone's routes when all is well: the content Worker's two, the two that run no Worker on a certificate
 # authority's validation paths, and one more that runs no Worker, which is left alone.
@@ -134,8 +136,10 @@ if [ "$1" = --version ]; then
   if [ -f "$fix/wrangler-version-$app" ]; then cat "$fix/wrangler-version-$app"; else cat "$fix/wrangler-version"; fi
   exit
 fi
-if [ "$1" = deploy ] && [ "$2" = --config ] && [ "$4" = --env-file ]; then
+if [ "$1" = deploy ] && [ "$2" = --config ] && [ "$4" = --env-file ] && [ "$6" = --tag ] && [ "$8" = --message ] && [ $# -eq 9 ]; then
   name=$(jq -r .name "$3")
+  echo "wrangler tag $name $7" >> "$fix/calls"
+  printf '%s' "$9" > "$fix/deployed-message-$name"
   auth=missing; [ "${CLOUDFLARE_API_TOKEN:-}" = "$expected" ] && auth=ok
   canary=absent; [ -n "${SELFTEST_CANARY:-}" ] && canary=present
   account=absent; [ -n "${CLOUDFLARE_ACCOUNT_ID:-}" ] && account=present
@@ -220,6 +224,8 @@ case "$url" in
       /accounts/*/workers/domains) key=domains ;;
       /accounts/*/workers/scripts/podster-outbound/subdomain) key=outbound-subdomain ;;
       /accounts/*/workers/scripts/podster-content/settings) key=content-settings ;;
+      /accounts/*/workers/scripts/podster-content/deployments) key=content-deployments ;;
+      /accounts/*/workers/scripts/podster-content/versions/*) key=content-version ;;
       /zones/*/workers/routes) key=routes ;;
       /zones/*/rulesets/phases/http_ratelimit/entrypoint) key=ratelimit ;;
       /zones/*/rulesets/*/rules/*) key=ratelimit-update ;;
@@ -236,6 +242,20 @@ case "$url" in
     if [ "$key" = routes ] && [ -f "$fix/deployed-podster-content.json" ] && [ -f "$fix/api-routes-after.status" ]; then key=routes-after; fi
     # The same for the zone's rate limiting rules: api-ratelimit-after.
     if [ "$key" = ratelimit ] && [ -f "$fix/deployed-podster-content.json" ] && [ -f "$fix/api-ratelimit-after.status" ]; then key=ratelimit-after; fi
+    # The content Worker's live version once a deploy here made it: its ID as wrangler printed it, and the message the
+    # deploy gave wrangler, unless a case gives the answers apart (api-content-version-after).
+    if [ "$key" = content-deployments ] && [ -f "$fix/deployed-podster-content.json" ]; then
+      echo 200 > "$fix/api-content-deployments-after.status"
+      printf '%s' '{"success":true,"result":{"deployments":[{"id":"d2","versions":[{"version_id":"11111111-2222-3333-4444-555555555555","percentage":100}]}]}}' > "$fix/api-content-deployments-after.body"
+      key=content-deployments-after
+    fi
+    if [ "$key" = content-version ] && [ -f "$fix/deployed-podster-content.json" ]; then
+      if [ ! -f "$fix/api-content-version-after.status" ]; then
+        echo 200 > "$fix/api-content-version-after.status"
+        jq -c -n --arg m "$(cat "$fix/deployed-message-podster-content")" '{success: true, result: {id: "11111111-2222-3333-4444-555555555555", number: 2, annotations: {"workers/message": $m, "workers/triggered_by": "upload"}}}' > "$fix/api-content-version-after.body"
+      fi
+      key=content-version-after
+    fi
     status=$(cat "$fix/api-$key.status")
     if [ "$status" = unreachable ]; then echo "curl: (7) could not connect" >&2; printf 000; exit 7; fi
     if [ "$(cat "$fix/api-$key.body")" = LEAK ]; then printf '{"success":true,"echo":"%s"}' "$expected" > "$out"
@@ -335,6 +355,10 @@ healthy() {
   api domains 200 '{"success":true,"result":[{"id":"d1","hostname":"other.content-selftest.example","service":"podster-content","zone_id":"99887766554433221100ffeeddccbbaa","zone_name":"content-selftest.example","environment":"production"}]}'
   api outbound-subdomain 200 '{"success":true,"result":{"enabled":false,"previews_enabled":false}}'
   api content-settings 200 "$CONTENT_SETTINGS_OK"
+  # The live content Worker as the first deploys left it: one version, no message naming a commit.
+  api content-deployments 200 "{\"success\":true,\"result\":{\"deployments\":[{\"id\":\"d1\",\"versions\":[{\"version_id\":\"$LIVE_VERSION\",\"percentage\":100}]},{\"id\":\"d0\",\"versions\":[{\"version_id\":\"$OLD_VERSION\",\"percentage\":100}]}]}}"
+  api content-version 200 "{\"success\":true,\"result\":{\"id\":\"$LIVE_VERSION\",\"number\":1,\"annotations\":{\"workers/triggered_by\":\"upload\"}}}"
+  rm -f "$fix"/api-content-*-after.* "$fix"/deployed-message-*
   api namespace 200 '{"success":true,"result":{"namespace_name":"podster-apps"}}'
   api namespace-preview 200 '{"success":true,"result":{"namespace_name":"podster-previews"}}'
   api kv 200 "{\"success\":true,\"result\":{\"id\":\"$KV\"}}"
@@ -360,6 +384,7 @@ fresh() {
   healthy
   mkdir -p "$tmp/seed/scripts" "$tmp/seed/e2e" "$tmp/seed/apps/content/src" "$tmp/seed/apps/outbound/src" "$tmp/seed/apps/api"
   cp "$scripts/deploy-content" "$tmp/seed/scripts/"
+  mkdir -p "$tmp/seed/scripts/lib" && cp "$scripts/lib/content-drift.sh" "$tmp/seed/scripts/lib/"
   # A case may commit a stand-in for scripts/content-probes: PROBES_SEED is the file to commit in its place.
   cp "${PROBES_SEED:-$scripts/content-probes}" "$tmp/seed/scripts/content-probes"
   chmod +x "$tmp/seed/scripts/content-probes"
@@ -792,7 +817,7 @@ fresh; dc 0 "${files[@]}" || true
 check "without --deploy: exit 0, every check passed, nothing deployed" bash -c "[ $LAST -eq 0 ] && grep -q 'Nothing was deployed: this run had no --deploy' '$tmp/out'"
 check "  it says what it would deploy, and where" bash -c "grep -q -E \"would deploy podster-content at [0-9a-f]{40}, origin/main's tip with ci.yml green\" '$tmp/out' && grep -q -F 'on the routes *.content-selftest.example/* and */*, both on the content domain' '$tmp/out' && grep -q -F 'zone only, with the content domain content-selftest.example' '$tmp/out'"
 check "  every API call was a GET, -q first, the token on stdin, nothing of the caller's environment" bash -c "[ -z \"\$(grep '^curl ' '$fix/calls' | grep -v -E '^curl GET /[^ ]* auth=ok q_first=yes env=none$')\" ]"
-check "  it read all eleven things it checks" bash -c "[ \$(grep -c -E '^curl GET /' '$fix/calls') -eq 11 ]"
+check "  it read all thirteen things it checks, the live content Worker's deployments and version among them" bash -c "[ \$(grep -c -E '^curl GET /' '$fix/calls') -eq 13 ] && grep -q '^curl GET /accounts/$ACCOUNT/workers/scripts/podster-content/deployments auth=ok' '$fix/calls' && grep -q '^curl GET /accounts/$ACCOUNT/workers/scripts/podster-content/versions/$LIVE_VERSION auth=ok' '$fix/calls'"
 check "  it read the account's custom domains, and says none runs podster-outbound" bash -c "grep -q '^curl GET /accounts/$ACCOUNT/workers/domains auth=ok' '$fix/calls' && grep -q '^ok   no custom domain on the account runs podster-outbound$' '$tmp/out' && grep -q 'deploy-content: every check passed. Nothing was deployed' '$tmp/out'"
 check "  it listed the account's scripts and the content zone's routes, by the zone's ID" bash -c "grep -q '^curl GET /accounts/$ACCOUNT/workers/scripts auth=ok' '$fix/calls' && grep -q '^curl GET /zones/$ZONE/workers/routes auth=ok' '$fix/calls'"
 check "  it says podster-outbound exists, and the deploy replaces it" said "^ok   the account's scripts can be listed: podster-outbound exists, and the deploy replaces it$"
@@ -902,6 +927,76 @@ fresh; api scripts 200 '{"success":true,"result":[{"id":"podster-content"}]}'; d
 check "a first report, with no outbound Worker yet: exit 0, saying the deploy makes it" bash -c "[ $LAST -eq 0 ] && grep -q \"^ok   the account's scripts can be listed: podster-outbound doesn't exist yet, and the deploy makes it$\" '$tmp/out'"
 check "  no deploy, no probe, the token nowhere" unchanged
 
+# --- which commit the live content Worker was built from: only ever a warning ---
+record="$home/.podster/content-worker-built-from"
+# advance FILE SUBJECT: main's tip gains a commit changing FILE, and the checkout is detached at it.
+advance() {
+  mkdir -p "$(dirname "$tmp/seed/$1")"
+  echo "$2" >> "$tmp/seed/$1"
+  git -C "$tmp/seed" add -A
+  git -C "$tmp/seed" -c user.name=selftest -c user.email=selftest@example.invalid commit --quiet -m "$2"
+  quiet git -C "$tmp/seed" push "$origin" main
+  quiet git -C "$work" fetch origin && quiet git -C "$work" checkout --detach origin/main
+}
+live_message() { # live_message MESSAGE: the live version's message, as Cloudflare answers it
+  api content-version 200 "$(jq -c -n --arg m "$1" --arg v "$LIVE_VERSION" '{success: true, result: {id: $v, number: 3, annotations: {"workers/message": $m, "workers/tag": "main-0123456789ab"}}}')"
+}
+command_said() { said "^          scripts/deploy-content --token-file $secrets/content-token --config-file $secrets/content-deploy.json --deploy$"; }
+fresh; dc 0 "${files[@]}" || true
+check "a live version that names no commit: exit 0, every check passed" bash -c "[ $LAST -eq 0 ] && grep -q 'deploy-content: every check passed. Nothing was deployed' '$tmp/out'"
+check "  it warns that the live version records no source commit, by its ID" said "^WARN    the content Worker's live version \\($LIVE_VERSION\\) records no source commit"
+check "  it names the commit to deploy, main's tip" said "^        Deploy $(git -C "$work" rev-parse HEAD), origin/main's tip"
+check "  and the owner's exact command, with the two files" command_said
+check "  it records what it read for deploy-staging: no commit, and the version" bash -c "[ \"\$(cat '$record')\" = 'unknown $LIVE_VERSION' ] && [ -n \"\$(find '$record' -perm 0600)\" ] && [ -n \"\$(find '$home/.podster' -maxdepth 0 -perm 0700)\" ]"
+check "  it read only the latest deployment's version" never_called "versions/$OLD_VERSION"
+check "  nothing deployed, nothing probed, the token nowhere" unchanged
+
+fresh; built=$(git -C "$work" rev-parse HEAD); live_message "scripts/deploy-content from main at $built"
+advance apps/content/src/handle.ts "feat: content needs this"; advance docs/notes.md "docs: unrelated"; advance apps/content/test/x.test.ts "test: only a test"
+dc 0 "${files[@]}" || true
+check "a live version built from an older commit: exit 0" bash -c "[ $LAST -eq 0 ] && grep -q 'deploy-content: every check passed' '$tmp/out'"
+check "  it says which commit, from where, and that apps/content changed since, in one commit" said "^WARN    content Worker built from $built \\(the live version's message, from Cloudflare\\); apps/content changed since then in 1 commit:$"
+check "  it lists that commit, and not the documentation or the test" bash -c "grep -q -E '^          [0-9a-f]+ feat: content needs this$' '$tmp/out' && ! grep -q -E 'docs: unrelated|test: only a test' '$tmp/out'"
+check "  it names the tip to deploy and the command" bash -c "grep -q \"^        Deploy $(git -C "$work" rev-parse HEAD), origin/main's tip\" '$tmp/out'" 
+check "  and the command" command_said
+check "  it records the commit and the version" bash -c "[ \"\$(cat '$record')\" = '$built $LIVE_VERSION' ]"
+
+fresh; advance apps/outbound/src/index.ts "fix: outbound change"; built=$(git -C "$work" rev-parse HEAD); live_message "scripts/deploy-content from main at $built"
+advance apps/content/test/y.test.ts "test: later test"; dc 0 "${files[@]}" || true
+check "a live version built from a commit with nothing deployed changed since: exit 0, ok, and no command" bash -c "[ $LAST -eq 0 ] && grep -q '^ok      content Worker built from $built (the live version.s message, from Cloudflare); apps/content and apps/outbound haven.t changed since then.$' '$tmp/out' && ! grep -q -- '--deploy$' '$tmp/out'"
+
+fresh; built=$(git -C "$work" rev-parse HEAD); advance apps/outbound/src/index.ts "fix: outbound only"; live_message "scripts/deploy-content from main at $built"; dc 0 "${files[@]}" || true
+check "a change to apps/outbound alone is named as that" said "^WARN    content Worker built from $built .*; apps/outbound changed since then in 1 commit:$"
+
+fresh; live_message "scripts/deploy-content from main at 0123456789abcdef0123456789abcdef01234567"; dc 0 "${files[@]}" || true
+check "a live version naming a commit the checkout doesn't have: exit 0, a warning and the command" bash -c "[ $LAST -eq 0 ] && grep -q '^WARN    content Worker built from 0123456789abcdef0123456789abcdef01234567 .*, a commit this checkout doesn.t have.$' '$tmp/out'" 
+check "  and the command" command_said
+
+for message in "scripts/deploy-content from main at 0123" "deployed by hand" "scripts/deploy-content from main at $(printf 'A%.0s' $(seq 40))"; do
+  fresh; live_message "$message"; dc 0 "${files[@]}" || true
+  check "a live version whose message is '$message' reads as no commit: exit 0, and a warning" bash -c "[ $LAST -eq 0 ] && grep -q '^WARN    the content Worker.s live version ($LIVE_VERSION) records no source commit' '$tmp/out'"
+done
+
+fresh; echo "0123456789abcdef0123456789abcdef01234567 $OLD_VERSION" > "$tmp/record-before"
+mkdir -p "$home/.podster" && cp "$tmp/record-before" "$record"
+api content-deployments 500 '{"success":false}'; dc 0 "${files[@]}" || true
+check "deployments that can't be read: exit 0, every check passed, and a warning saying why" bash -c "[ $LAST -eq 0 ] && grep -q 'deploy-content: every check passed' '$tmp/out' && grep -q '^WARN    which commit the content Worker was built from couldn.t be read (its deployments couldn.t be read in the shape expected, HTTP 500).$' '$tmp/out'"
+check "  and the command all the same" command_said
+check "  the record is left as it was" cmp -s "$tmp/record-before" "$record"
+check "  and the version wasn't asked for" never_called "podster-content/versions/"
+
+fresh; api content-deployments 200 "{\"success\":true,\"result\":{\"deployments\":[{\"id\":\"d1\",\"versions\":[{\"version_id\":\"$LIVE_VERSION\",\"percentage\":50},{\"version_id\":\"$OLD_VERSION\",\"percentage\":50}]}]}}"; dc 0 "${files[@]}" || true
+check "a deployment split across two versions: exit 0, and it says the commit can't be told" bash -c "[ $LAST -eq 0 ] && grep -q '^WARN    which commit the content Worker was built from couldn.t be read (its latest deployment isn.t one version at 100%).$' '$tmp/out' && ! grep -q 'podster-content/versions/' '$fix/calls'"
+
+fresh; api content-version 404 '{"success":false}'; dc 0 "${files[@]}" || true
+check "a version that can't be read: exit 0, and a warning" bash -c "[ $LAST -eq 0 ] && grep -q '^WARN    which commit the content Worker was built from couldn.t be read (its live version $LIVE_VERSION couldn.t be read in the shape expected, HTTP 404).$' '$tmp/out' && [ ! -e '$record' ]"
+
+fresh; api scripts 200 '{"success":true,"result":[{"id":"podster-outbound"}]}'; dc 0 "${files[@]}" || true
+check "no content Worker on the account yet: exit 0, it says so, asks no deployment, and records nothing" bash -c "[ $LAST -eq 0 ] && grep -q '^WARN    there is no content Worker on the account yet.$' '$tmp/out' && ! grep -q 'podster-content/deployments' '$fix/calls' && [ ! -e '$record' ]"
+
+fresh; chmod 500 "$home"; dc 0 "${files[@]}" || true; chmod 700 "$home"
+check "a record that can't be written: exit 0, and a warning" bash -c "[ $LAST -eq 0 ] && grep -q '^WARN    couldn.t write ~/.podster/content-worker-built-from' '$tmp/out' && grep -q 'deploy-content: every check passed' '$tmp/out'"
+
 # --- --deploy needs a person ---
 fresh; dc 1 "${files[@]}" --deploy < /dev/null || true
 check "--deploy without a terminal is refused, after every check, with nothing deployed" refused "--deploy needs a person at a terminal"
@@ -920,6 +1015,11 @@ check "  exactly two deploys: the outbound Worker first, from its own package, t
 check "  the outbound Worker's configuration: the owner's account, both public addresses off, and nothing else: no route, no binding" \
   quiet jq -e --arg a "$ACCOUNT" '(keys == ["account_id", "compatibility_date", "main", "name", "preview_urls", "workers_dev"]) and .name == "podster-outbound" and .account_id == $a and .workers_dev == false and .preview_urls == false and .compatibility_date == "2026-08-01" and (.main | endswith("/apps/outbound/src/index.ts"))' "$fix/deployed-podster-outbound.json"
 check "  between the two, it saw podster-outbound on the account" said "^ok      podster-outbound is on the account"
+deployed_sha=$(git -C "$work" rev-parse HEAD)
+check "  each Worker deployed with the tag main-<12 hex> of the commit" bash -c "[ \"\$(grep '^wrangler tag ' '$fix/calls' | tr '\n' ' ')\" = 'wrangler tag podster-outbound main-${deployed_sha:0:12} wrangler tag podster-content main-${deployed_sha:0:12} ' ]"
+check "  and the message naming the full commit" bash -c "[ \"\$(cat '$fix/deployed-message-podster-content')\" = 'scripts/deploy-content from main at $deployed_sha' ] && [ \"\$(cat '$fix/deployed-message-podster-outbound')\" = 'scripts/deploy-content from main at $deployed_sha' ]"
+check "  it records the commit and the version wrangler printed, for deploy-staging" bash -c "[ \"\$(cat '$home/.podster/content-worker-built-from')\" = '$deployed_sha 11111111-2222-3333-4444-555555555555' ]"
+check "  and read the live version back: it records the commit" said "^PASS    podster-content's live version 11111111-2222-3333-4444-555555555555 records the commit it was built from, $deployed_sha"
 check "  after the probes, it checked by the API: the outbound Worker exists, no workers.dev or preview address, no route, and the deployed binding" bash -c "grep -q '^PASS    podster-outbound exists on the account' '$tmp/out' && grep -q '^PASS    podster-outbound has no workers.dev address' '$tmp/out' && grep -q '^PASS    podster-outbound has no preview address' '$tmp/out' && grep -q '^PASS    no route on the content domain.s zone runs podster-outbound' '$tmp/out' && grep -q '^PASS    podster-content.s deployed binding APPS names podster-outbound as the namespace.s outbound Worker' '$tmp/out' && grep -q '^PASS    podster-content.s deployed limits for each dispatch to an app with code are 50 CPU ms and 50 subrequests' '$tmp/out' && grep -q '^PASS    no custom domain on the account runs podster-outbound' '$tmp/out' && ! grep -q '^NOT SHOWN whether' '$tmp/out'"
 check "  it checked the no-Worker routes by the API, and added none, since the zone held both" bash -c "grep -q '^PASS    the zone holds \\*/.well-known/acme-challenge/\\*, running no Worker' '$tmp/out' && grep -q '^PASS    the zone holds \\*/.well-known/pki-validation/\\*, running no Worker' '$tmp/out' && ! grep -q '^curl POST ' '$fix/calls'"
 check "  it checked the content Worker's routes by the API: exactly the two, and no other Worker's" bash -c "grep -q '^PASS    podster-content.s routes on the content domain.s zone are exactly \\*.content-selftest.example/\\* and \\*/\\*' '$tmp/out' && grep -q '^PASS    no route on the content domain.s zone runs a Worker other than podster-content' '$tmp/out'"
@@ -937,6 +1037,9 @@ check "  the hostile .curlrc was never read" bash -c "[ ! -e '$tmp/curl-trace' ]
 check "  the script's own temporary folder, where wrangler's home and logs were, is gone" bash -c "[ -s '$fix/work-dir' ] && [ ! -e \"\$(cat '$fix/work-dir')\" ]"
 check "  with no preview configuration, no PREVIEW_APPS deployed, and it checked there is none" said "^PASS    podster-content has no deployed binding PREVIEW_APPS: previews are off"
 check "  nor either preview variable" said "^PASS    podster-content has no deployed PREVIEW_PUBLIC_KEYS or PREVIEW_ACCESS_ORIGIN: previews are off"
+fresh; echo 200 > "$fix/api-content-version-after.status"; printf '%s' '{"success":true,"result":{"id":"11111111-2222-3333-4444-555555555555","annotations":{}}}' > "$fix/api-content-version-after.body"
+at_terminal 0 "$DOMAIN" -- "${files[@]}" --deploy || true
+check "--deploy whose live version doesn't name the commit after: still exit 0, with a warning, not a failure" bash -c "[ $LAST -eq 0 ] && grep -q '^WARN    podster-content.s live version doesn.t record $(git -C "$work" rev-parse HEAD) as its commit (read: unknown' '$tmp/out' && grep -q 'and every probe passed' '$tmp/out'"
 
 # --- a deploy with previews (M8 step 8) ---
 PREVIEW_SETTINGS=$(jq -c --arg k "$PREVIEW_KEYS" --arg o "$PREVIEW_ORIGIN" '.result.bindings += [{"type":"dispatch_namespace","name":"PREVIEW_APPS","namespace":"podster-previews","outbound":{"worker":{"service":"podster-outbound","environment":"production"},"params":[]}},{"type":"plain_text","name":"PREVIEW_PUBLIC_KEYS","text":$k},{"type":"plain_text","name":"PREVIEW_ACCESS_ORIGIN","text":$o}]' <<< "$CONTENT_SETTINGS_OK")

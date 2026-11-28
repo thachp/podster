@@ -59,6 +59,7 @@ export const NOT_ENTRY = {
   "e2e/m7-staging-standin.mjs": "a preload m7-staging-selftest.mjs loads with --import, never run by itself",
   "scripts/requesters-rule.mjs": "a module merge-gate's rule is read from, not executable",
   "scripts/setting-names.mjs": "a module deploy-staging's secret-name check is read from, not executable",
+  "scripts/lib/content-drift.sh": "sourced by deploy-staging and deploy-content, not executable",
   "scripts/lib/rust-toolchain.sh": "sourced by deploy-staging and with-pinned-rust, not executable",
   "scripts/test/lib.sh": "sourced by the self-tests, not executable",
   "scripts/test/fixtures/": "captured JSON the merge-gate self-test reads",

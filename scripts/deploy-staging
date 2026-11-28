@@ -53,6 +53,13 @@ It refuses, before changing anything, unless:
 
 It sets CI=true, so wrangler asks nothing, and runs `npm ci` in each app it deploys.
 
+It doesn't deploy the content Worker, apps/content, which only the owner deploys, with
+scripts/deploy-content --deploy. Before deploying, it says which commit that Worker was built from,
+as scripts/deploy-content recorded it on this machine in ~/.podster/content-worker-built-from, and
+lists the commits that changed apps/content or apps/outbound since then, with the commit to deploy
+and the owner's exact command. That is a warning only: it never refuses or stops a deploy, and it
+is repeated before the last line. With no record, it says so, and warns all the same.
+
 Two refusals from Cloudflare that have gone away unchanged on a later try are retried inside the
 script, for the one step that was refused: code 7403 and code 10021 ("binding DB of type d1 failed
 to generate"), only when the step's output carries exactly one Cloudflare error code and it is one
@@ -199,6 +206,22 @@ IFS=$'\t' read -r ci_status ci_conclusion <<< "$ci"
 if [ "$ci_status" != completed ]; then refuse "ci.yml's run on main for $here is still $ci_status"; fi
 if [ "$ci_conclusion" != success ]; then refuse "ci.yml's run on main for $here ended as $ci_conclusion, not success"; fi
 echo "deploying $here, origin/main's tip, with ci.yml green on main, to staging"
+
+# --- the content Worker, against main ---
+# It isn't deployed here: only the owner deploys it, with scripts/deploy-content --deploy. This says which commit it was
+# built from, as deploy-content recorded on this machine, and what changed in its packages since, so a staging check
+# that needs newer content Worker code isn't run against an old one. It only warns, and never stops this deploy.
+. "$root/scripts/lib/content-drift.sh"
+step "the content Worker"
+content_record_read "${HOME:-}/$CONTENT_RECORD_NAME"
+content_behind=true
+content_drift "$content_built" "$content_version" "$here" "recorded on this machine by scripts/deploy-content" \
+  "scripts/deploy-content --token-file ~/.config/podster/content-token --config-file ~/.config/podster/content-deploy.json --deploy" || true
+content_reminder() {
+  if [ "$content_behind" = true ]; then
+    echo "WARN    the content Worker may be behind main: see \"== the content Worker\" above for the owner's command."
+  fi
+}
 
 export CLOUDFLARE_ACCOUNT_ID
 export CI=true
@@ -396,7 +419,10 @@ show_versions
 step "signed-out probes"
 probes=("$root/scripts/staging-probes")
 if [ "$webhook_secret_set" = true ]; then probes+=(--webhook-secret-set); fi
-if ! "${probes[@]}"; then
+probes_ok=true
+"${probes[@]}" || probes_ok=false
+content_reminder
+if [ "$probes_ok" != true ]; then
   echo "deploy-staging: deployed, but a probe FAILED$(retried)"
   exit 4
 fi

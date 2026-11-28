@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { GatewayResult } from "@/lib/gateway/result";
+import { Notice } from "@/components/design-system/layout";
 
 /** What a pending request is bound to. A command gets this, so it can't address whatever is selected by the time it runs. */
 export type SheetBinding = { target: string; version: number | null };
@@ -47,8 +48,8 @@ export type SheetApi<T> = {
 export type TargetSheetProps<T> = {
   /** The query parameter that holds the target's ID, such as `task` for `?task=:taskId`. */
   param: string;
-  /** `md` for access and agent details, `lg` for tasks. */
-  size?: "md" | "lg";
+  /** The demo's widths: `task` about 1,080 px, `plan` 860, `permission` 620, and `default` 520 for the rest. All are full width below 640 px. */
+  size?: SheetSize;
   /** Resolve `null` when the target is missing or hidden. The viewer gets one message for both, and nothing about it. */
   load: (target: string, init: { signal: AbortSignal }) => Promise<T | null>;
   /** Names the object. Agent-written text shows as text only. */
@@ -61,7 +62,15 @@ export type TargetSheetProps<T> = {
   children: (api: SheetApi<T>) => ReactNode;
 };
 
-const SIZES = { md: "sm:max-w-[480px]", lg: "sm:max-w-[720px]" };
+export type SheetSize = "task" | "plan" | "permission" | "default";
+
+// The wide ones keep a 48 px margin on the left, as the demo's `.sheet-wide` does.
+export const SHEET_WIDTHS: Record<SheetSize, string> = {
+  task: "sm:w-[min(1080px,calc(100%-48px))] sm:max-w-none",
+  plan: "sm:w-[min(860px,calc(100%-48px))] sm:max-w-none",
+  permission: "sm:w-[min(620px,calc(100%-48px))] sm:max-w-none",
+  default: "sm:w-[min(520px,100%)] sm:max-w-none",
+};
 
 const InsideSheet = createContext(false);
 
@@ -292,7 +301,7 @@ type BoundProps<T> = TargetSheetProps<T> & {
 
 type Loaded<T> = { phase: "loading" } | { phase: "ready"; data: T; refreshFailed: boolean } | { phase: "failed" };
 
-function BoundSheet<T>({ param, size = "md", load, title, description, version, noun = "item", children, target, selected, onBusyChange, onGone, onClose, onStay, onRefreshList }: BoundProps<T>) {
+function BoundSheet<T>({ param, size = "default", load, title, description, version, noun = "item", children, target, selected, onBusyChange, onGone, onClose, onStay, onRefreshList }: BoundProps<T>) {
   const [loaded, setLoaded] = useState<Loaded<T>>({ phase: "loading" });
   const [reloads, setReloads] = useState(0);
   const [dirty, setDirtyState] = useState(false);
@@ -526,11 +535,11 @@ function BoundSheet<T>({ param, size = "md", load, title, description, version, 
     conflict || failedText || failedCode ? (
       <>
         {conflict ? (
-          <p role="alert" className="rounded-lg bg-status-amber-surface p-3 text-status-amber">
+          <Notice tone="warning" role="alert">
             This {noun} changed while you were editing. Your changes aren't saved.{" "}
             <Button
               variant="link"
-              className="h-auto p-0 text-status-amber underline"
+              className="h-auto p-0 text-foreground underline"
               onClick={() => {
                 setConflict(false);
                 setDirty(false);
@@ -542,17 +551,17 @@ function BoundSheet<T>({ param, size = "md", load, title, description, version, 
             >
               Review latest
             </Button>
-          </p>
+          </Notice>
         ) : null}
         {failedText ? (
-          <p role="alert" className="rounded-lg bg-status-danger-surface p-3 text-status-danger">
+          <Notice tone="error" role="alert">
             {failedText}
-          </p>
+          </Notice>
         ) : null}
         {failedCode && !failedText ? (
-          <p role="alert" className="rounded-lg bg-status-danger-surface p-3 text-status-danger">
+          <Notice tone="error" role="alert">
             {failedCode === "refused" && failedServerCode ? refusedWith(failedServerCode) : (FAILURE_COPY[failedCode] ?? FAILURE_COPY.refused)}
-          </p>
+          </Notice>
         ) : null}
       </>
     ) : null;
@@ -564,7 +573,7 @@ function BoundSheet<T>({ param, size = "md", load, title, description, version, 
       <Sheet open={!closing} onOpenChange={(open) => !open && requestClose()}>
         <SheetContent
           side="right"
-          className={cn("w-full overflow-y-auto", SIZES[size])}
+          className={cn("w-full overflow-y-auto", SHEET_WIDTHS[size])}
           onOpenAutoFocus={(event) => {
             event.preventDefault();
             titleRef.current?.focus();

@@ -19,6 +19,7 @@ import { LeaveWorkroom } from "./leave-workroom";
 import { accessLabel, isExternal, isOutsidePerson, PRESET_LABELS, PRESET_SUMMARIES, roleLabel, type Member, type PendingInvitation, type RoleRead, type Viewer } from "./model";
 import { PersonInvitation } from "./person-invitation";
 import { RoleOpenings, RoleSheet } from "./role-openings";
+import { Notice } from "@/components/design-system/layout";
 
 export type AgentOption = { id: string; name: string; org_id: string };
 export type OrgOption = { id: string; name: string };
@@ -348,7 +349,7 @@ function Invitations({ openings, base, room, archived, invitations, orgLabel, la
       </div>
       {archived ? null : <PersonInvitation base={base} send={send} focusAfter={focusAfter} />}
       {link ? (
-        <div className="space-y-2 rounded-lg border bg-status-amber-surface p-3 text-status-amber">
+        <Notice as="div" tone="warning" className="space-y-2 border">
           <label className="block space-y-1 text-sm">
             <span className="font-medium">Invitation link. It's shown only once, so copy it now.</span>
             <Input ref={linkRef} readOnly value={link} onFocus={(event) => event.target.select()} className="bg-background text-foreground" />
@@ -364,12 +365,12 @@ function Invitations({ openings, base, room, archived, invitations, orgLabel, la
               {copied ? "Copied." : ""}
             </span>
           </div>
-        </div>
+        </Notice>
       ) : null}
       {lostLink ? (
-        <p ref={lostLinkRef} tabIndex={-1} role="alert" className="rounded-lg bg-status-amber-surface p-3 break-words text-status-amber outline-none">
+        <Notice tone="warning" ref={lostLinkRef} tabIndex={-1} role="alert" className="break-words outline-none">
           The invitation was created, but its link is shown only once and that answer was lost. Withdraw {lostLink} below and create another.
-        </p>
+        </Notice>
       ) : null}
       {archived ? (
         <p className="text-sm text-muted-foreground">New invitations wait until this workroom is brought back. Links below can't be used until then, but you can still withdraw them.</p>
@@ -410,7 +411,7 @@ function Invitations({ openings, base, room, archived, invitations, orgLabel, la
           </label>
         ) : null}
         {named ? (
-          <p role="note" className={`rounded-lg p-3 text-sm ${invitedOrg.trim() ? "bg-muted" : "bg-status-amber-surface"}`}>
+          <p role="note" className="rounded-lg bg-sunk p-3 text-sm">
             A claim copies the {PRESET_LABELS[named.preset] ?? named.preset} preset. {PRESET_SUMMARIES[named.preset]}{" "}
             {invitedOrg.trim() ? "" : "This link names no organization, so an admin of any organization holding it can bring in an agent that can claim this."}
           </p>

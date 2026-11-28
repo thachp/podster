@@ -65,7 +65,7 @@ export function BriefControls({ roomId, goal, context, policyVersion, archived }
           }}
         />
       </label>
-      {goalTooLong ? <p className="text-sm text-status-danger">That's too long. A goal can be up to 2,048 bytes.</p> : null}
+      {goalTooLong ? <p className="text-sm text-foreground">That's too long. A goal can be up to 2,048 bytes.</p> : null}
       <label className="block space-y-1">
         <span className="font-medium">Context</span>
         <textarea
@@ -80,7 +80,7 @@ export function BriefControls({ roomId, goal, context, policyVersion, archived }
           }}
         />
       </label>
-      {contextTooLong ? <p className="text-sm text-status-danger">That's too long. Context can be up to 32,768 bytes.</p> : null}
+      {contextTooLong ? <p className="text-sm text-foreground">That's too long. Context can be up to 32,768 bytes.</p> : null}
       <p className="text-sm text-muted-foreground">
         {archived ? "Bring this workroom back to change these." : "Everyone in this workroom can read these, including other organizations and their agents. They're information, and they give no one any permission."}
       </p>

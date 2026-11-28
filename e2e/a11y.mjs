@@ -16,7 +16,7 @@
 import AxeBuilder from "@axe-core/playwright";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as playwright from "playwright";
@@ -2235,6 +2235,16 @@ async function keyboardPaths(s) {
   const openHeavy = async (label, context, path, tab, longest = LONGEST_BLOCK_MS, idleWait = 3_000, minStayed = 0) => {
     await watchBlocks(context);
     const own = await context.newPage();
+    // A heavy path that fails keeps a Chromium performance trace of its page, which CI uploads: a stall here is the renderer's main
+    // thread, and only a trace shows what held it. A path that passes deletes its trace.
+    const trace = browserName === "chromium" ? join(here, "results", "traces", `${label.replace(/[^a-z0-9]+/gi, "-")}.json`) : null;
+    if (trace) {
+      mkdirSync(dirname(trace), { recursive: true });
+      await browser.startTracing(own, { path: trace, categories: ["devtools.timeline", "disabled-by-default-devtools.timeline", "blink", "v8.execute"] });
+    }
+    // Each body's step, by number and time only, so a slow one is named even when the path passes.
+    const steps = [];
+    let passed = false;
     try {
       const started = Date.now();
       await own.goto(`${app}${path}`);
@@ -2280,7 +2290,12 @@ async function keyboardPaths(s) {
             if (laidOut) return;
           }
         };
-        await mustFinish(`message ${index + 1} of ${count} to be laid out on ${label}`, SCRIPT_IN_PAGE_MS, reached());
+        const step = Date.now();
+        try {
+          await mustFinish(`message ${index + 1} of ${count} to be laid out on ${label}`, SCRIPT_IN_PAGE_MS, reached());
+        } finally {
+          steps.push([index + 1, Date.now() - step]);
+        }
       }
       const read = Date.now() - reading;
       const blocked = await own.evaluate(() => Math.round(window.longestBlock));
@@ -2311,7 +2326,15 @@ async function keyboardPaths(s) {
       console.log(`     ${label}: ${stayed} stayed laid out, longest block on tabbing back ${tabBack}ms`);
       ok(tabBack < TAB_BACK_BLOCK_MS, `${label} blocked for ${tabBack}ms on tabbing back`);
       console.log(`     ${label}: opened in ${opened}ms (longest block ${startup}ms), tab showed in ${shown}ms, read to the end in ${read}ms, longest block ${blocked}ms`);
+      passed = true;
     } finally {
+      const slowest = [...steps].sort((a, b) => b[1] - a[1]).slice(0, 3);
+      console.log(`     ${label}: ${steps.length} body steps, slowest ${slowest.map(([at, ms]) => `#${at} ${ms}ms`).join(", ") || "none"}`);
+      if (trace) {
+        await browser.stopTracing().catch((error) => console.log(`     ${label}: the trace didn't stop: ${error.message}`));
+        if (passed) rmSync(trace, { force: true });
+        else console.log(`     ${label}: trace kept at results/traces/${trace.split("/").pop()}`);
+      }
       // A stalled run asks each open page what it's doing, so the page that stalled stays open for that.
       if (!stopping) await own.close().catch(() => {});
     }
@@ -2616,8 +2639,8 @@ async function keyboardPaths(s) {
       await mark.scrollIntoViewIfNeeded();
       const box = await mark.boundingBox();
       ok(box && box.y >= 0 && box.y + box.height <= own.viewportSize().height, "the Approved mark isn't in view after scrolling to it");
-      // It says so in words, because a color and an icon alone wouldn't reach everyone.
-      ok((await mark.locator("svg").getAttribute("aria-hidden")) === "true", "the Approved mark's icon isn't hidden from the accessibility tree");
+      // It says so in words, because a colour and a dot alone wouldn't reach everyone.
+      ok((await mark.locator(":scope > span").getAttribute("aria-hidden")) === "true", "the Approved mark's dot isn't hidden from the accessibility tree");
       await audit(own, "Task Sheet, Approved mark in view");
     } finally {
       await own.close();

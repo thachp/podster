@@ -1,4 +1,4 @@
-import type { Tone } from "../tasks/task-model";
+import type { StatusMeaning } from "@/components/design-system/status";
 
 export type OutputStatus = "not_started" | "in_review" | "ready";
 
@@ -34,14 +34,14 @@ export const currentVersion = (output: Output, history: VersionsRead | undefined
 };
 
 /** DESIGN.md's three states, each with an icon beside it so color is never the only signal. */
-export const OUTPUT_STATUS: Record<OutputStatus, { label: string; tone: Tone }> = {
-  not_started: { label: "Not started", tone: "neutral" },
-  in_review: { label: "In review", tone: "violet" },
-  ready: { label: "Ready", tone: "green" },
+export const OUTPUT_STATUS: Record<OutputStatus, { label: string; meaning: StatusMeaning }> = {
+  not_started: { label: "Not started", meaning: "neutral" },
+  in_review: { label: "In review", meaning: "neutral" },
+  ready: { label: "Ready", meaning: "done" },
 };
 
 /** A state this screen doesn't know is never presented as Ready. */
-export const outputStatus = (status: string) => (Object.hasOwn(OUTPUT_STATUS, status) ? OUTPUT_STATUS[status as OutputStatus] : { label: "Unknown state", tone: "neutral" as Tone });
+export const outputStatus = (status: string) => (Object.hasOwn(OUTPUT_STATUS, status) ? OUTPUT_STATUS[status as OutputStatus] : { label: "Unknown state", meaning: "neutral" as StatusMeaning });
 
 /** Decision 140. Checked here only to say so early: the API decides. */
 export const OUTPUT_LIMITS = { outputs: 50, everDefined: 500, title: 200, description: 4096 };

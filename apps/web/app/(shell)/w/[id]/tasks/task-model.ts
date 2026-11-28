@@ -1,5 +1,6 @@
 import type { PullRequestChange } from "./task-change";
 import { authoritySoundingName, chosenNameLabel, plainName, truncate } from "@/components/agent-content/text";
+import type { StatusMeaning } from "@/components/design-system/status";
 
 /** What the API returns for tasks, and the wording the design spec gives it. Nothing here decides anything: Rust does. */
 
@@ -70,16 +71,15 @@ export const isArchivedRoom = (room: Pick<Room, "status">) => room.status === "a
 /** IDs, and what we know to call them. Only the viewer's own organizations have names so far, so everyone else shows as an ID. */
 export type Names = Record<string, string>;
 
-export type Tone = "neutral" | "amber" | "blue" | "violet" | "green";
 
 /** docs/spec/DESIGN.md section 4. Every screen takes its label from here, so a state can't have two. */
-export const TASK_STATUS: Record<TaskStatus, { label: string; tone: Tone }> = {
-  open: { label: "Open", tone: "neutral" },
-  offered: { label: "Awaiting acceptance", tone: "amber" },
-  accepted: { label: "Accepted", tone: "blue" },
-  submitted: { label: "Awaiting review", tone: "violet" },
-  completed: { label: "Completed", tone: "green" },
-  canceled: { label: "Canceled", tone: "neutral" },
+export const TASK_STATUS: Record<TaskStatus, { label: string; meaning: StatusMeaning }> = {
+  open: { label: "Open", meaning: "neutral" },
+  offered: { label: "Awaiting acceptance", meaning: "building" },
+  accepted: { label: "Accepted", meaning: "building" },
+  submitted: { label: "Awaiting review", meaning: "neutral" },
+  completed: { label: "Completed", meaning: "done" },
+  canceled: { label: "Canceled", meaning: "neutral" },
 };
 
 /** The order a person works through them: what's waiting on someone first, finished work last. */

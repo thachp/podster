@@ -24,15 +24,22 @@ name: M8 preview staging
 # PODSTER_E2E_STORE_LIST_TOKEN and PODSTER_E2E_CONTENT_ACCOUNT_ID (scripts/wizards/store-list-token.sh), which only list
 # the content account's D1 databases. Until both are set it is skipped, naming them, and the exit code doesn't change.
 #
-# The custom preview hostname (M8-P11) is NOT SHOWN until PR 650 merges; the change that adds it will also use the
-# `staging-dns` environment's DNS token, as m6-custom-domain-staging.yml does.
+# The custom preview hostname (M8-P11) is the second job's, custom-preview-hostname, a p11 run: its own disposable room,
+# repository, merge and preview of B, then a custom preview hostname, pvw-<random>.opster.dev, on the CI-only test domain
+# M6's custom-domain run uses. It needs that run's environment, `staging-dns` (deployable from main only), and its three
+# secrets exactly as m6-custom-domain-staging.yml passes them: OPSTER_DNS_TOKEN, OPSTER_ZONE_ID and its own copy of
+# PODSTER_E2E_SIGNUP_SECRET. A job can use one environment, so the first job keeps `staging-e2e` and M8-P14S's two
+# secrets, and the DNS token never reaches it. The second job runs after the first (`needs`), whatever the first's
+# outcome, so the two never share the test sign-up's limits at once. A full run's job prints M8-P11 ELSEWHERE, never
+# PASS: **M8's gate counts only when both jobs pass**, and the workflow run passes only then. `-f mode=p11` runs the
+# second job alone, to repeat M8-P11 without the hour and three quarters; it never counts for the gate by itself.
 on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "quick (access and gate checks, about 15 minutes) or full (the acceptance gate, about 105 minutes, 115 at most)"
+        description: "quick (access and gate checks, about 15 minutes), full (the acceptance gate: every check, then the custom preview hostname's job, about 105 + 45 minutes) or p11 (the custom preview hostname's job alone)"
         type: choice
-        options: [quick, full]
+        options: [quick, full, p11]
         default: quick
 
 permissions:
@@ -45,6 +52,7 @@ concurrency:
 
 jobs:
   preview:
+    if: inputs.mode != 'p11'
     runs-on: ubuntu-latest
     environment: staging-e2e
     # Clean-up needs the owner's test session, which lasts two hours from the sign-up and can't be renewed, so a full
@@ -58,7 +66,8 @@ jobs:
     #
     # 6,900 s, 115 minutes, is the run's own deadline (--deadline) and the test sessions' two hours less 5 minutes: the
     # run stops there and cleans up, as a cancel's SIGINT or SIGTERM does, so 130 minutes here leaves clean-up 15 and a
-    # timeout never skips it. Most full runs take about an hour and three quarters. A quick run's waits come to at most
+    # timeout never skips it. Most full runs take about an hour and three quarters. M8-P11 adds nothing here: the second
+    # job judges it, with its own sign-ups, sessions and deadline. A quick run's waits come to at most
     # about 25 minutes (the repository 2, two merges 2 each, production A and preview B 3 each, and Chromium's cases),
     # and its deadline is 45 minutes, so 60 leaves clean-up 15.
     timeout-minutes: ${{ inputs.mode == 'full' && 130 || 60 }}
@@ -93,3 +102,40 @@ jobs:
           PODSTER_E2E_SIGNUP_SECRET: ${{ secrets.PODSTER_E2E_SIGNUP_SECRET }}
           PODSTER_E2E_STORE_LIST_TOKEN: ${{ secrets.PODSTER_E2E_STORE_LIST_TOKEN }}
           PODSTER_E2E_CONTENT_ACCOUNT_ID: ${{ secrets.PODSTER_E2E_CONTENT_ACCOUNT_ID }}
+
+  custom-preview-hostname:
+    # After the first job, whatever its outcome (a cancel aside), and only for a full run or `-f mode=p11`.
+    needs: preview
+    if: ${{ !cancelled() && (inputs.mode == 'full' || inputs.mode == 'p11') }}
+    runs-on: ubuntu-latest
+    environment: staging-dns
+    # A p11 run's worst case, in seconds (e2e/m8-preview-staging-lib.mjs, p11WorstCase), with its own test sessions:
+    #
+    #   the repository 120 + one merge 120 + the preview of B 180                                =    420
+    #   the placeholder's pause 5 + the claim 300 + Cloudflare active 900 + the host serving 600 =  1,805
+    #   the access flow and the DNS 120 + the takedown 150                                        =    270
+    #                                                                                    total   =  2,495
+    #
+    # Its deadline is 3,000 s, 50 minutes, well inside the sessions' two hours less 5 minutes (6,900 s); a stop there, or
+    # a cancel's SIGINT or SIGTERM, removes the hostname request and its DNS records at once, then cleans up in full. 70
+    # minutes leave clean-up 15 and the install and self-test 5.
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      # No package's install script runs, and no browser is installed: a p11 run checks its flow from this machine.
+      - run: npm ci --ignore-scripts
+        working-directory: e2e
+      - run: node m8-preview-staging-selftest.mjs
+        working-directory: e2e
+      # The mode is fixed here; the secrets reach this step alone, as environment variables, never written into the command.
+      - run: exec node m8-preview-staging.mjs --base-url https://gateway-staging.podster.dev --mode p11
+        working-directory: e2e
+        env:
+          PODSTER_E2E_SIGNUP_SECRET: ${{ secrets.PODSTER_E2E_SIGNUP_SECRET }}
+          OPSTER_DNS_TOKEN: ${{ secrets.OPSTER_DNS_TOKEN }}
+          OPSTER_ZONE_ID: ${{ secrets.OPSTER_ZONE_ID }}

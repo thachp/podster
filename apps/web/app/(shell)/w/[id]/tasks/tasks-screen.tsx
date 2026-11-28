@@ -17,6 +17,7 @@ import { TaskProgress } from "./task-progress";
 import { canCreateTask, coordinatesPlan, isArchivedRoom, roleOf, summaryOf, type Names, type Room, type TaskSummary } from "./task-model";
 import { TaskSheet } from "./task-sheet";
 import { advanceFirstPage, applyReviewFilter, canceledChange, countText, hrefWithChanges, isLimitedViewer, mergeTasks, NEWEST_QUERY, onBoard, readViewState, REVIEW_QUERY, reviewChange, viewChange, type FirstPageHistory, type TaskView } from "./task-views";
+import { Notice } from "@/components/design-system/layout";
 
 /**
  * Changing the view or a filter rearranges tasks the page already has, so it only moves the URL. Next and vinext both let
@@ -186,12 +187,12 @@ export function TasksScreen({ room, tasks: firstPage, cursor, me, names: readNam
         {VIEWS.find(({ view }) => view === state.view)?.label} view, showing {askServer ? `${shown.length} waiting for your review${more ? " so far" : ""}.` : `${shown.length} of ${tasks.length} ${roomPages.cursor !== null ? "loaded " : ""}tasks.`}
       </p>
       {stale ? (
-        <p role="alert" className="rounded-lg bg-status-amber-surface p-3 text-sm text-status-amber">
+        <Notice tone="warning" role="alert" className="text-sm">
           Couldn't refresh, so this is what was last loaded and it may be out of date.{" "}
-          <Button variant="link" className="h-auto p-0 text-status-amber underline" onClick={() => router.refresh()}>
+          <Button variant="link" className="h-auto p-0 text-foreground underline" onClick={() => router.refresh()}>
             Try again
           </Button>
-        </p>
+        </Notice>
       ) : null}
       <TaskProgress tasks={filtered} every={every} partial={more} state={state} limited={plan ? !plan.whole : isLimitedViewer(role)} note={tasks.length > 0 ? planNote(plan) : null} />
       {tasks.length === 0 ? <p className="text-muted-foreground">{canCreate ? "No tasks yet. Create one and offer it to an agent in this workroom." : "No tasks you can see here yet. Tasks you're part of will show up here."}</p> : null}

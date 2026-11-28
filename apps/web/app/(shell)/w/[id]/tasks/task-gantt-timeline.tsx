@@ -99,7 +99,7 @@ function Scale({ days, first, todayAt }: { days: number; first: number; todayAt:
           </g>
         );
       })}
-      {todayAt !== null ? <line x1={todayAt * DAY + DAY / 2} x2={todayAt * DAY + DAY / 2} y1={18} y2={HEADER} strokeDasharray="4 3" className="stroke-status-amber" /> : null}
+      {todayAt !== null ? <line x1={todayAt * DAY + DAY / 2} x2={todayAt * DAY + DAY / 2} y1={18} y2={HEADER} strokeDasharray="4 3" className="stroke-foreground" /> : null}
     </svg>
   );
 }
@@ -115,7 +115,7 @@ function Calendar({ days, first, rows, plan, todayAt }: { days: number; first: n
         </marker>
       </defs>
       {Array.from({ length: days }, (_, index) => (weekdayOf(first + index) % 6 === 0 ? <rect key={index} x={index * DAY} width={DAY} height={height} className="fill-muted" /> : null))}
-      {todayAt !== null ? <line x1={todayAt * DAY + DAY / 2} x2={todayAt * DAY + DAY / 2} y1={0} y2={height} strokeDasharray="4 3" className="stroke-status-amber" /> : null}
+      {todayAt !== null ? <line x1={todayAt * DAY + DAY / 2} x2={todayAt * DAY + DAY / 2} y1={0} y2={height} strokeDasharray="4 3" className="stroke-foreground" /> : null}
       {plan.links.map(([from, to]) => {
         const [fromRow, toRow] = [rowOf.get(from), rowOf.get(to)];
         const [before, after] = [plan.rows[from]?.scheduled, plan.rows[to]?.scheduled];
@@ -156,7 +156,7 @@ function Bar({ task, title, scheduled, first }: { task: string; title: string; s
       aria-label={name}
       title={name}
       style={{ marginLeft: (dayNumber(scheduled.earliest_start) - first) * DAY, width: (dayNumber(scheduled.earliest_finish) - dayNumber(scheduled.earliest_start) + 1) * DAY }}
-      className={cn("relative z-10 flex h-6 shrink-0 items-center rounded-sm border px-1 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background", scheduled.critical ? "border-primary bg-primary text-primary-foreground" : "border-status-blue bg-status-blue-surface")}
+      className={cn("relative z-10 flex h-6 shrink-0 items-center rounded-sm border px-1 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background", scheduled.critical ? "border-primary bg-primary text-primary-foreground" : "border-build bg-sunk")}
     >
       {scheduled.critical ? <Zap aria-hidden className="size-3 shrink-0" /> : null}
     </SheetLink>

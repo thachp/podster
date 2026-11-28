@@ -292,7 +292,7 @@ export function SubmitWork({ api, onNotice, taskPath, savedNote }: { api: SheetA
           }}
         />
         {noteTooLong ? (
-          <p id="submit-note-error" className="text-sm text-status-danger">
+          <p id="submit-note-error" className="text-sm text-foreground">
             That&apos;s too long. A note can be at most 16 KB.
           </p>
         ) : null}
@@ -318,7 +318,7 @@ export function SubmitWork({ api, onNotice, taskPath, savedNote }: { api: SheetA
           {used} of {MAX_SUBMISSION_ITEMS} used for this task. Files no submission names count until they&apos;re submitted or cleared, and an upload stopped or failed partway counts for up to an hour and a half.
         </p>
       </div>
-      <LateAlert text={problem} className="text-sm text-status-danger" />
+      <LateAlert text={problem} className="text-sm text-foreground" />
       {chosen.length > 0 ? (
         <ul aria-label="Your files for this task" className="space-y-2">
           {chosen.map((file) => {
@@ -328,7 +328,7 @@ export function SubmitWork({ api, onNotice, taskPath, savedNote }: { api: SheetA
                 <div className="min-w-0 flex-1 basis-48 space-y-1">
                   <p className="break-words font-medium">{name}</p>
                   <p className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                    {file.phase === "refused" ? <span className="font-medium text-status-danger">Didn&apos;t upload</span> : settled(file.phase) ? <FileStateBadge state={file.phase} /> : null}
+                    {file.phase === "refused" ? <span className="font-medium text-foreground">Didn&apos;t upload</span> : settled(file.phase) ? <FileStateBadge state={file.phase} /> : null}
                     <span>{settled(file.phase) ? (file.phase === "refused" ? "" : fileState(file.phase).detail) : phaseText(file)}</span>
                     <span>{fileSize(file.size)}</span>
                   </p>
@@ -336,7 +336,7 @@ export function SubmitWork({ api, onNotice, taskPath, savedNote }: { api: SheetA
                   <span role="status" className="sr-only">
                     {settled(file.phase) ? `${name}: ${file.phase === "refused" ? "didn't upload" : fileState(file.phase).label}` : ""}
                   </span>
-                  <LateAlert text={file.problem} className="text-xs text-status-danger" />
+                  <LateAlert text={file.problem} className="text-xs text-foreground" />
                   {file.id && (file.phase === "blocked" || file.phase === "failed") ? (
                     <p className="text-xs text-muted-foreground">It can&apos;t be submitted, and it doesn&apos;t count toward your {MAX_SUBMISSION_ITEMS} files for this task.</p>
                   ) : file.leftOut ? (

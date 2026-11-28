@@ -2,11 +2,10 @@ import { describe, expect, it } from "vitest";
 import { block, contrast, DARK_SAVED, DARK_SYSTEM, GLOBALS, LIGHT, themes } from "./tokens";
 
 // Every colour token in app/globals.css is in exactly one of these, so a new one can't skip the check.
-const TONES = ["neutral", "amber", "blue", "violet", "green", "danger"];
 /** What text sits on. */
-const SURFACES = ["background", "surface", "sunk", "need-soft", "card", "popover", "sidebar", "muted", "secondary", "accent", "sidebar-accent", ...TONES.map((t) => `status-${t}-surface`)];
+const SURFACES = ["background", "surface", "sunk", "need-soft", "card", "popover", "sidebar", "muted", "secondary", "accent", "sidebar-accent"];
 /** Text, which needs 4.5:1 on every surface. */
-const TEXT = ["foreground", "muted-foreground", "faint", "primary", "build", "done", "need", "destructive", "card-foreground", "popover-foreground", "secondary-foreground", "accent-foreground", "sidebar-foreground", "sidebar-accent-foreground", ...TONES.map((t) => `status-${t}`)];
+const TEXT = ["foreground", "muted-foreground", "faint", "primary", "build", "done", "need", "destructive", "card-foreground", "popover-foreground", "secondary-foreground", "accent-foreground", "sidebar-foreground", "sidebar-accent-foreground"];
 /** Text on its own fill: a primary button, a "needs you" button, a done mark. */
 const FILLS: [string, string][] = [["primary-foreground", "primary"], ["need-foreground", "need"], ["done-foreground", "done"], ["sidebar-primary-foreground", "sidebar-primary"]];
 /** A control's boundary, a focus ring or a status dot, which needs 3:1 on every surface (WCAG 1.4.11). */
@@ -19,7 +18,7 @@ const NOT_COLOUR = ["radius"];
  * The pairs under the minimum, kept exact so this list can't go stale: a token change that fixes one fails here too. `planned`
  * is a dot on cards and the page, never on a well or a selected row, and never text.
  */
-const KNOWN_LOW = ["light: planned on sunk", "light: planned on muted", "light: planned on secondary", "light: planned on accent", "light: planned on sidebar-accent", ...TONES.map((t) => `light: planned on status-${t}-surface`)];
+const KNOWN_LOW = ["light: planned on sunk", "light: planned on muted", "light: planned on secondary", "light: planned on accent", "light: planned on sidebar-accent"];
 
 const pairs = () => [
   ...TEXT.flatMap((fore) => SURFACES.map((back) => ({ fore, back, minimum: 4.5 }))),

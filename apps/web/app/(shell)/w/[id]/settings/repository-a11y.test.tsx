@@ -116,11 +116,11 @@ describe("the colours these screens use, in both themes", () => {
     for (const fixture of fixtures) {
       const { container, unmount } = render(fixture);
       for (const element of container.querySelectorAll("[class*='text-']")) {
-        const text = /(?:^|\s)text-(status-[a-z]+|muted-foreground|primary|foreground)(?=\s|$)/.exec(element.getAttribute("class") ?? "")?.[1];
+        const text = /(?:^|\s)text-(done|build|muted-foreground|primary|foreground)(?=\s|$)/.exec(element.getAttribute("class") ?? "")?.[1];
         if (!text) continue;
         let background = "background";
         for (let at: Element | null = element; at && at !== container; at = at.parentElement) {
-          const bg = /(?:^|\s)bg-(status-[a-z]+-surface|background|card|muted)(?=\s|$)/.exec(at.getAttribute("class") ?? "")?.[1];
+          const bg = /(?:^|\s)bg-(sunk|surface|background|card|muted)(?=\s|$)/.exec(at.getAttribute("class") ?? "")?.[1];
           if (bg) {
             background = bg;
             break;
@@ -133,9 +133,9 @@ describe("the colours these screens use, in both themes", () => {
     return [...found].map((pair) => pair.split("|") as [string, string]);
   };
 
-  it("finds the coloured text it checks, amber on the page and on its own surface among it", () => {
+  it("finds the coloured text it checks, a warning on the page and in its well among it", () => {
     const seen = pairs().map(([text, background]) => `${text} on ${background}`);
-    expect(seen).toEqual(expect.arrayContaining(["status-amber on background", "status-amber on status-amber-surface", "muted-foreground on background"]));
+    expect(seen).toEqual(expect.arrayContaining(["foreground on background", "foreground on sunk", "muted-foreground on background"]));
   });
 
   for (const label of ["light", "dark"] as const) {

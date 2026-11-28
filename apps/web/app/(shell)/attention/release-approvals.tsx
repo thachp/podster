@@ -14,6 +14,7 @@ import { crossRoomTarget, textNameOf, type Names } from "../w/[id]/tasks/task-mo
 import { PREVIEW_DIFFERENCES, STORAGE_WARNING } from "../w/[id]/ship/preview-model";
 import { approvalBuild, type ApprovalItem } from "./attention-model";
 import type { Approvals } from "./load-attention";
+import { Notice } from "@/components/design-system/layout";
 
 export const APPROVALS_UNAVAILABLE = "Release isn't available on this Podster deployment, so no release waits for approval. Nothing is published.";
 
@@ -70,10 +71,10 @@ function Listed({ approvals, me, names, taskTitles }: { approvals: Extract<Appro
   return (
     <>
       {failedRooms > 0 ? (
-        <div className="rounded-lg bg-status-amber-surface p-3 text-sm text-status-amber">
+        <Notice as="div" tone="warning" className="text-sm">
           <p>Couldn't check {failedRooms === 1 ? "1 workroom" : `${failedRooms} workrooms`}, so more releases may be waiting.</p>
           <ReadFailure />
-        </div>
+        </Notice>
       ) : null}
       {fullRooms > 0 ? <p className="text-sm text-muted-foreground">{fullRooms === 1 ? "1 workroom has" : `${fullRooms} workrooms have`} more releases waiting than this shows. Decide these to see the rest.</p> : null}
       {uncheckedRooms > 0 ? <p className="text-sm text-muted-foreground">Checked your first workrooms only. {uncheckedRooms === 1 ? "1 more wasn't" : `${uncheckedRooms} more weren't`} checked.</p> : null}
@@ -189,7 +190,7 @@ function ApprovalRow({ item, me, names, taskTitle }: { item: ApprovalItem; me: s
         </div>
       </div>
       {problem ? (
-        <p role="alert" className="text-sm text-status-danger">
+        <p role="alert" className="text-sm text-foreground">
           {problem}
         </p>
       ) : null}
@@ -211,10 +212,10 @@ function FromPreview({ release, build, commit, room, who }: { release: ItemRelea
   return (
     <span className="block space-y-2">
       {release.preview_replaced ? (
-        <span role="note" className="block rounded-md bg-status-amber-surface p-2 text-status-amber">
+        <Notice as="span" tone="warning" compact role="note">
           The preview now shows a different build. You are approving <code className="font-mono break-all">{build}</code>
           {tested !== null ? <>, which was tested on {dateOf(tested)}</> : null}.
-        </span>
+        </Notice>
       ) : null}
       <span className="block">
         Podster puts exactly build <code className="font-mono break-all">{build}</code> live as {room}&apos;s app, once it has checked again that release is allowed and that the build it fetches is this one.
@@ -228,7 +229,7 @@ function FromPreview({ release, build, commit, room, who }: { release: ItemRelea
         <span className="break-words">{who}</span>
       </span>
       <span className="block">{PREVIEW_DIFFERENCES}</span>
-      {release.storage_warning === true ? <span className="block text-status-amber">{STORAGE_WARNING}</span> : null}
+      {release.storage_warning === true ? <span className="block text-foreground">{STORAGE_WARNING}</span> : null}
       <span className="block">{WHAT_AN_APP_IS}</span>
     </span>
   );

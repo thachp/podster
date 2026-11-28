@@ -21,6 +21,7 @@ import { deployGrants, hostnameAvailability, releaseAvailability, releaseView, s
 import { plainName } from "@/components/agent-content/text";
 import type { GatewayResult } from "@/lib/gateway/result";
 import type { RoomVisibility } from "./visibility-model";
+import { Notice } from "@/components/design-system/layout";
 
 /** A read that threw, such as a lost connection, is a failed read: its section says so, and the page still renders. */
 const settled = <T,>(read: Promise<GatewayResult<T>>) => read.catch((): GatewayResult<T> => ({ ok: false, status: 0, code: "read_failed" }));
@@ -138,9 +139,9 @@ export default async function Settings({ params, searchParams }: { params: Promi
           <dd className="break-all">{isOwner ? "You" : room.owner}</dd>
         </dl>
         {typeof room.owner_left_at === "number" ? (
-          <p className="rounded-lg bg-status-amber-surface p-3 text-status-amber">
+          <Notice tone="warning">
             The owner left this workroom's organization on {new Date(room.owner_left_at).toISOString().slice(0, 10)}. An admin of that organization can name a new owner from its settings, whether or not they're in this workroom.
-          </p>
+          </Notice>
         ) : null}
         <TransferOwnership roomId={id} name={room.name} policyVersion={room.policy_version} archived={isArchived(room)} isOwner={isOwner} candidates={candidates} />
       </Section>

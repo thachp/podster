@@ -6,6 +6,7 @@ import { plainName } from "@/components/agent-content/text";
 import { Button } from "@/components/ui/button";
 import { clientQuery } from "@/lib/gateway/client";
 import type { InboxEvent, InboxPage } from "./model";
+import { Notice } from "@/components/design-system/layout";
 
 /** The newest ten first, then ten older at a time (issue 547). */
 export const ACTIVITY_PAGE = 10;
@@ -204,9 +205,9 @@ export function InboxOversight({ agent, name, openable, roomNames }: { agent: { 
       ) : (
         <>
           {page.dropped > 0 ? (
-            <p role="alert" className="rounded-lg bg-status-amber-surface p-2 text-sm text-status-amber">
+            <Notice tone="warning" compact role="alert" className="text-sm">
               {page.dropped === 1 ? "1 unread event was" : `${page.dropped} unread events were`} dropped before this agent read {page.dropped === 1 ? "it" : "them"}.
-            </p>
+            </Notice>
           ) : null}
           {events.length > 0 ? (
             <ul aria-label="Recent activity, newest first" className="divide-y rounded-lg border bg-background">

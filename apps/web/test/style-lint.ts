@@ -25,10 +25,21 @@ const RULES: [string, RegExp][] = [
   ["an arbitrary colour value", new RegExp(`(?<![\\w-])${UTILITY}-\\[(?:color:|#|rgba?\\(|hsla?\\(|oklch\\(|oklab\\(|${NAMED}\\])`, "g")],
 ];
 
+/**
+ * The colour tones the shell used before the demo's tokens. They're gone: a status takes a meaning through the design
+ * system's `Status`, and a message in a well is a `Notice`. Any `status-` name fails, as a utility (`text-status-…`,
+ * `hover:bg-status-…`) or bare (`"status-…"`), and so does one built at run time (`status-${tone}`, `"status-" + tone`), whatever its tone. A
+ * path such as `/release-status` isn't one: what comes before `status-` must be a utility or nothing.
+ */
+const STATUS_TONE = /(?<![\w-])(?:(?:bg|text|border(?:-[trblxyse])?|ring|ring-offset|outline|fill|stroke|from|via|to|divide|decoration|shadow|caret|accent|placeholder)-)?status-(?:[a-z0-9][\w-]*|\$\{[^}]*\}[\w-]*|(?=["'`]))/g;
+
+/** `planned` is a dot inside `Status`, never text and never on a well (2.96:1 on `sunk`), so only the design system draws it. */
+const PLANNED = /(?<![\w-])(?:bg|text|border(?:-[trblxyse])?|ring|outline|fill|stroke|divide|decoration|from|via|to)-planned(?![\w-])/g;
+
 const NEED = [/(?<![\w-])(?:bg|text|border(?:-[trblxyse])?|ring|outline|fill|stroke|divide|decoration|shadow|from|via|to|caret|accent|placeholder)-need(?:-soft|-line|-foreground)?(?![\w-])/g, /--(?:color-)?need(?![\w])/g];
 
-/** The only files that may colour text `destructive`: the outlined button, badge and menu item, as the demo's `.btn.danger`. */
-export const DESTRUCTIVE_TEXT_FILES = ["components/ui/button.tsx", "components/ui/badge.tsx", "components/ui/dropdown-menu.tsx"];
+/** The only files that may colour text `destructive`: the outlined buttons, badge and menu item, as the demo's `.btn.danger`. */
+export const DESTRUCTIVE_TEXT_FILES = ["components/ui/button.tsx", "components/ui/badge.tsx", "components/ui/dropdown-menu.tsx", "components/design-system/button.tsx"];
 
 const DESTRUCTIVE: [string, RegExp, (file: string) => boolean][] = [
   ["an orange fill, border or ring, which reads as \"needs you\"", /(?<![\w-])(?:bg|border(?:-[trblxyse])?|ring|ring-offset|outline|fill|stroke|divide|decoration|shadow|from|via|to|caret|accent|placeholder)-destructive(?![\w-])/g, () => true],
@@ -86,6 +97,10 @@ export function lintSource(file: string, text: string): string[] {
   found.push(...styleFindings(text));
   if (!file.startsWith(NEED_FOLDER)) {
     for (const rule of NEED) for (const match of text.matchAll(rule)) found.push({ line: lineOf(text, match.index), message: `"needs you" orange outside ${NEED_FOLDER}, ${match[0]}` });
+    for (const match of text.matchAll(PLANNED)) found.push({ line: lineOf(text, match.index), message: `the planned dot outside ${NEED_FOLDER}, ${match[0]}` });
+  }
+  if (!COLOUR_FILES.includes(file)) {
+    for (const match of text.matchAll(STATUS_TONE)) found.push({ line: lineOf(text, match.index), message: `a retired status colour, ${match[0]}: use Status with a meaning, or Notice` });
   }
   for (const [name, rule, applies] of DESTRUCTIVE) {
     if (applies(file)) for (const match of text.matchAll(rule)) found.push({ line: lineOf(text, match.index), message: `${name}, ${match[0]}` });

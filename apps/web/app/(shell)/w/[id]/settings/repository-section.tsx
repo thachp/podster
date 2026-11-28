@@ -8,6 +8,7 @@ import { ConfirmAction } from "../team/confirm-action";
 import { FIELD } from "../team/field";
 import { StateBadge } from "./state-badge";
 import { dayOf, describe, explainRepositoryRefusal, nameProblem, publicWarning, repositoryUrl, REQUESTS_CLOSED, retryOffered, type RoomRepository } from "./repository-model";
+import { Notice } from "@/components/design-system/layout";
 
 function Warning({ name, organization }: { name?: string; organization: string | null | undefined }) {
   return (
@@ -60,7 +61,7 @@ export function RepositorySection({ roomId, state, runsRepository, archived }: {
         <CommandNotice commands={commands} />
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        <StateBadge label={shown.label} tone={shown.tone} />
+        <StateBadge label={shown.label} meaning={shown.meaning} />
         <span className="text-sm">{shown.text}</span>
       </div>
 
@@ -107,9 +108,9 @@ export function RepositorySection({ roomId, state, runsRepository, archived }: {
       ) : null}
 
       {closed && !archived && !repository && (!request || retryOffered(state)) ? (
-        <p role="note" className="rounded-lg bg-status-amber-surface p-3 text-sm text-status-amber">
+        <Notice tone="warning" role="note" className="text-sm">
           {REQUESTS_CLOSED}
-        </p>
+        </Notice>
       ) : null}
       {runsRepository && !closed && retryOffered(state) && !archived ? (
         <div className="space-y-1">
@@ -124,9 +125,9 @@ export function RepositorySection({ roomId, state, runsRepository, archived }: {
       ) : null}
 
       {mayAsk && delegated === false ? (
-        <p role="note" className="rounded-lg bg-status-amber-surface p-3 text-sm text-status-amber">
+        <Notice tone="warning" role="note" className="text-sm">
           A Podster operator has taken managed repositories away from this workroom&apos;s organization, so a repository can&apos;t be created here. Only an operator can restore it.
-        </p>
+        </Notice>
       ) : null}
       {mayAsk && delegated !== false ? (
         <div className="space-y-2">
@@ -151,7 +152,7 @@ export function RepositorySection({ roomId, state, runsRepository, archived }: {
               }}
               onBlur={() => setTouched(true)}
             />
-            <p id={ids.problem} aria-live="polite" className={cn("text-sm", touched && problem ? "text-status-danger" : "text-muted-foreground")}>
+            <p id={ids.problem} aria-live="polite" className={cn("text-sm", touched && problem ? "text-foreground" : "text-muted-foreground")}>
               {touched && problem ? problem : "Lower-case letters, digits and hyphens, at most 64 characters. Some names are reserved."}
             </p>
           </div>

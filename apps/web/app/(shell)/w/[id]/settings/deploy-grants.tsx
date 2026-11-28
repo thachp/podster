@@ -66,13 +66,13 @@ export function DeployGrants({ roomId, read, policyVersion, viewerId, members, n
       </h3>
       {read.kind === "off" ? (
         <div className="flex flex-wrap items-center gap-2">
-          <StateBadge label="Off" tone="neutral" />
+          <StateBadge label="Off" meaning="neutral" />
           <span className="text-sm text-muted-foreground">Release is off in this workroom, so nobody can be given a deployment grant. Switch release on first.</span>
         </div>
       ) : null}
       {read.kind === "unavailable" ? (
         <div className="flex flex-wrap items-center gap-2">
-          <StateBadge label="Unavailable" tone="neutral" />
+          <StateBadge label="Unavailable" meaning="neutral" />
           <span className="text-sm text-muted-foreground">Podster doesn&apos;t offer deployment grants in this workroom: it needs a linked repository, and repositories have to be on for this deployment.</span>
         </div>
       ) : null}
@@ -150,7 +150,7 @@ export function DeployGrants({ roomId, read, policyVersion, viewerId, members, n
                   Expires (optional)
                 </label>
                 <input id={ids.expiry} type="date" className={`${FIELD} w-auto`} value={day} disabled={pending} aria-invalid={expiry.problem !== null} aria-describedby={ids.expiryHint} onChange={(event) => setDay(event.target.value)} />
-                <p id={ids.expiryHint} aria-live="polite" className={expiry.problem ? "text-sm text-status-danger" : "text-sm text-muted-foreground"}>
+                <p id={ids.expiryHint} aria-live="polite" className={expiry.problem ? "text-sm text-foreground" : "text-sm text-muted-foreground"}>
                   {expiry.problem ?? "At most a year from now. It ends at the end of that day, UTC. Leave empty for no expiry."}
                 </p>
               </div>

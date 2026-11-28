@@ -14,8 +14,8 @@ export const FILE_STATE: Record<string, { label: string; meaning: StatusMeaning;
   uploading: { label: "Uploading", meaning: "building", detail: "It can't be downloaded until it has arrived and been scanned." },
   scanning: { label: "Scanning", meaning: "building", detail: "It can be downloaded once its scan finishes." },
   ready: { label: "Ready", meaning: "done", detail: "No known malware found." },
-  blocked: { label: "Blocked", meaning: "neutral", detail: "Its scan refused it, so it can't be downloaded." },
-  failed: { label: "Scan failed", meaning: "neutral", detail: "It couldn't be scanned, so it can't be downloaded." },
+  blocked: { label: "Blocked", meaning: "failed", detail: "Its scan refused it, so it can't be downloaded." },
+  failed: { label: "Scan failed", meaning: "failed", detail: "It couldn't be scanned, so it can't be downloaded." },
   removed: { label: "Removed", meaning: "neutral", detail: "Its bytes are gone. Its record and SHA-256 stay." },
 };
 

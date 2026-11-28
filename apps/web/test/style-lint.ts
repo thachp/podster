@@ -26,10 +26,12 @@ const RULES: [string, RegExp][] = [
 ];
 
 /**
- * The six colour tones the shell used before the demo's tokens. They're gone: a status takes a meaning through the design
- * system's `Status`, and a message in a well is a `Notice`.
+ * The colour tones the shell used before the demo's tokens. They're gone: a status takes a meaning through the design
+ * system's `Status`, and a message in a well is a `Notice`. Any `status-` name fails, as a utility (`text-status-…`,
+ * `hover:bg-status-…`) or bare (`"status-…"`), and so does one built at run time (`status-${tone}`, `"status-" + tone`), whatever its tone. A
+ * path such as `/release-status` isn't one: what comes before `status-` must be a utility or nothing.
  */
-const STATUS_TONE = /(?<![\w-])(?:[a-z-]+-)?status-(?:neutral|amber|blue|violet|green|danger)(?:-surface)?(?![\w-])/g;
+const STATUS_TONE = /(?<![\w-])(?:(?:bg|text|border(?:-[trblxyse])?|ring|ring-offset|outline|fill|stroke|from|via|to|divide|decoration|shadow|caret|accent|placeholder)-)?status-(?:[a-z0-9][\w-]*|\$\{[^}]*\}[\w-]*|(?=["'`]))/g;
 
 /** `planned` is a dot inside `Status`, never text and never on a well (2.96:1 on `sunk`), so only the design system draws it. */
 const PLANNED = /(?<![\w-])(?:bg|text|border(?:-[trblxyse])?|ring|outline|fill|stroke|divide|decoration|from|via|to)-planned(?![\w-])/g;

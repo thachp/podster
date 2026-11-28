@@ -12,7 +12,6 @@ describe("Status", () => {
     ["planned", "bg-planned"],
     ["building", "bg-build"],
     ["done", "bg-done"],
-    ["failed", "bg-foreground"],
     ["neutral", "bg-muted-foreground"],
   ] as const)("says %s in words, with a dot that isn't read out", (meaning, dot) => {
     render(<Status meaning={meaning}>Word for {meaning}</Status>);
@@ -20,6 +19,25 @@ describe("Status", () => {
     expect(dotOf(`Word for ${meaning}`)).toHaveAttribute("aria-hidden", "true");
     expect(classes(dotOf(`Word for ${meaning}`))).toContain(dot);
     expect(classes(screen.getByText(`Word for ${meaning}`)).filter((name) => name.includes("need"))).toEqual([]);
+  });
+
+  it("sets a failure apart from neutral without orange: text colour, medium weight and a hidden cross", () => {
+    render(
+      <>
+        <Status meaning="failed">Deployment failed</Status>
+        <Status meaning="neutral">Declined</Status>
+      </>,
+    );
+    const failed = screen.getByText("Deployment failed");
+    const neutral = screen.getByText("Declined");
+    expect(classes(failed)).toEqual(expect.arrayContaining(["text-foreground", "font-medium"]));
+    expect(classes(neutral)).toContain("text-muted-foreground");
+    expect(classes(neutral)).not.toContain("text-foreground");
+    const cross = failed.querySelector("svg");
+    expect(cross).toHaveAttribute("aria-hidden", "true");
+    expect(cross).toHaveAttribute("data-mark", "failed");
+    expect(neutral.querySelector("svg")).toBeNull();
+    expect([...classes(failed), ...classes(cross)].filter((name) => name.includes("need") || name.includes("destructive"))).toEqual([]);
   });
 
   it("is orange only when the caller passes the server's answer that it needs this viewer", () => {

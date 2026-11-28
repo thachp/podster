@@ -1,3 +1,4 @@
+import { X } from "lucide-react";
 import { cn } from "cn";
 
 /**
@@ -16,20 +17,23 @@ const DOTS: Record<Exclude<Meaning, "needs-you">, string> = {
   planned: "bg-planned",
   building: "bg-build",
   done: "bg-done",
-  // A failure is said in words, so its dot stays the text colour rather than borrowing "needs you" orange.
+  // Unused: a failure draws a cross, not a dot (below).
   failed: "bg-foreground",
   neutral: "bg-muted-foreground",
 };
 
 export type StatusProps = { children: React.ReactNode; className?: string } & ({ meaning: Exclude<Meaning, "needs-you">; needsYou?: never } | { meaning: "needs-you"; needsYou: boolean });
 
-/** A dot and a word. The word carries the meaning, so the dot is hidden from assistive technology. */
+/**
+ * A dot and a word. The word carries the meaning, so the dot is hidden from assistive technology. A failure stands apart from
+ * neutral without orange: its word is in the text colour and medium weight, and a cross takes the dot's place.
+ */
 export function Status({ meaning, needsYou, children, className }: StatusProps) {
   const orange = meaning === "needs-you" && needsYou === true;
   const dot = meaning === "needs-you" ? (orange ? "bg-need" : DOTS.neutral) : DOTS[meaning];
   return (
-    <span data-slot="status" data-meaning={orange ? "needs-you" : meaning === "needs-you" ? "neutral" : meaning} className={cn("inline-flex w-fit shrink-0 items-center gap-[7px] text-[13px] whitespace-nowrap", orange ? "text-need" : "text-muted-foreground", className)}>
-      <span aria-hidden className={cn("inline-block size-2 flex-none rounded-full", dot)} />
+    <span data-slot="status" data-meaning={orange ? "needs-you" : meaning === "needs-you" ? "neutral" : meaning} className={cn("inline-flex w-fit shrink-0 items-center gap-[7px] text-[13px] whitespace-nowrap", orange ? "text-need" : meaning === "failed" ? "font-medium text-foreground" : "text-muted-foreground", className)}>
+      {meaning === "failed" ? <X aria-hidden data-mark="failed" strokeWidth={3} className="size-3 flex-none" /> : <span aria-hidden className={cn("inline-block size-2 flex-none rounded-full", dot)} />}
       {children}
     </span>
   );

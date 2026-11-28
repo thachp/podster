@@ -1,10 +1,9 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import axe from "axe-core";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { setUrl } from "@/test/next-navigation";
+import { themes } from "@/test/tokens";
 import { RepositoryGrants } from "../team/repository-grants";
 import { TaskChangePanel, type PullRequestChange } from "../tasks/task-change";
 import { RepositorySection } from "./repository-section";
@@ -95,14 +94,12 @@ const ratio = (a: string, b: string) => {
 };
 
 describe("the colours these screens use, in both themes", () => {
-  const css = readFileSync(join(process.cwd(), "app/globals.css"), "utf8");
-  const theme = (selector: string) => {
-    const block = css.slice(css.indexOf(`${selector} {`), css.indexOf("}", css.indexOf(`${selector} {`)));
-    return (name: string) => {
-      const found = new RegExp(`--${name}:\\s*(#[0-9a-fA-F]{6})`).exec(block);
-      if (!found) throw new Error(`${selector} has no --${name}`);
-      return found[1]!;
-    };
+  // Both themes' values, every alias followed, as test/contrast.test.ts reads them.
+  const all = themes();
+  const theme = (label: "light" | "dark") => (name: string) => {
+    const found = all[label][name];
+    if (!found) throw new Error(`${label} has no --${name}`);
+    return found;
   };
 
   /** Every coloured text these screens render, with the background it sits on: its own `bg-` class or the nearest ancestor's. */
@@ -141,9 +138,9 @@ describe("the colours these screens use, in both themes", () => {
     expect(seen).toEqual(expect.arrayContaining(["status-amber on background", "status-amber on status-amber-surface", "muted-foreground on background"]));
   });
 
-  for (const [label, selector] of [["light", ":root"], ["dark", ".dark"]] as const) {
+  for (const label of ["light", "dark"] as const) {
     it(`meets AA for normal text in ${label}, for every pair the screens render`, () => {
-      const token = theme(selector);
+      const token = theme(label);
       for (const [text, background] of pairs()) expect(ratio(token(text), token(background)), `${text} on ${background}`).toBeGreaterThanOrEqual(4.5);
     });
   }

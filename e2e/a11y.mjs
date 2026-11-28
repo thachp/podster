@@ -36,6 +36,8 @@ const part = process.env.PODSTER_A11Y_PART ?? "all";
 ok(["all", "screens", "keyboard"].includes(part), `PODSTER_A11Y_PART is "${part}", not screens or keyboard`);
 const runs = (name) => part === "all" || part === name;
 const ORG_COOKIE = "podster-org";
+// apps/web/lib/theme.ts: a saved Light or Dark, which the root layout renders as `data-theme`.
+const THEME_COOKIE = "podster-theme";
 const TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
 
 const target = new Target(gatewayBase, { pollMs: 150 });
@@ -433,39 +435,25 @@ async function hydrated(page) {
   });
 }
 
-/** The theme's text and control colors, by contrast ratio. It covers states axe never sees, and the ones it couldn't decide. */
-function checkTokens() {
-  const css = readFileSync(join(here, "../apps/web/app/globals.css"), "utf8");
-  const block = (selector) => Object.fromEntries([...css.slice(css.indexOf(`${selector} {`), css.indexOf("}", css.indexOf(`${selector} {`))).matchAll(/--([\w-]+):\s*(#[0-9a-f]{6});/g)].map((m) => [m[1], m[2]]));
-  const light = block(":root");
-  const themes = { light, dark: { ...light, ...block(".dark") } };
-  const luminance = (hex) => {
-    const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
-    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-  };
-  const ratio = (a, b) => {
-    const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
-    return (hi + 0.05) / (lo + 0.05);
-  };
-  const text = [["foreground", "background"], ["muted-foreground", "background"], ["muted-foreground", "muted"], ["primary", "background"], ["primary-foreground", "primary"], ["secondary-foreground", "secondary"], ["accent-foreground", "accent"], ["card-foreground", "card"], ["popover-foreground", "popover"], ["destructive-foreground", "destructive"], ["sidebar-foreground", "sidebar"], ["sidebar-primary-foreground", "sidebar-primary"], ["sidebar-accent-foreground", "sidebar-accent"], ...["neutral", "amber", "blue", "violet", "green", "danger"].flatMap((tone) => [[`status-${tone}`, `status-${tone}-surface`], [`status-${tone}`, "background"]])];
-  const control = [["input", "background"], ["ring", "background"], ["sidebar-ring", "sidebar"]];
-  const problems = [];
-  for (const [theme, tokens] of Object.entries(themes)) {
-    for (const [pairs, minimum] of [[text, 4.5], [control, 3]]) {
-      for (const [fore, back] of pairs) {
-        const value = ratio(tokens[fore], tokens[back]);
-        if (value < minimum) problems.push({ theme, fore, back, ratio: Number(value.toFixed(2)), minimum });
-      }
-    }
-  }
-  console.log(`${problems.length ? "FAIL" : "ok  "} theme colors, ${(text.length + control.length) * 2} pairs${problems.length ? `: ${JSON.stringify(problems)}` : ""}`);
-  results.push({ tokens: problems });
-  for (const problem of problems) failures.push(`theme colors: ${problem.fore} on ${problem.back} in ${problem.theme} is ${problem.ratio}:1, under ${problem.minimum}:1`);
-}
+// The theme's token pairs are checked by contrast ratio in apps/web's own suite (test/contrast.test.ts), before a browser starts.
+
+/**
+ * Puts the page in a theme the way the root layout does, as `data-theme` on `<html>`, and gives back what was there. "light"
+ * is explicit too, so the run doesn't depend on the browser's own color scheme.
+ */
+const setTheme = (page, theme) => page.evaluate((value) => {
+  const html = document.documentElement;
+  const before = html.getAttribute("data-theme");
+  if (value === null) html.removeAttribute("data-theme");
+  else html.setAttribute("data-theme", value);
+  return before;
+}, theme);
 
 async function audit(page, screen) {
+  let saved;
   for (const theme of ["light", "dark"]) {
-    await page.evaluate((dark) => document.documentElement.classList.toggle("dark", dark), theme === "dark");
+    const before = await setTheme(page, theme);
+    if (theme === "light") saved = before;
     await settle(page);
     const { violations, incomplete } = await new AxeBuilder({ page }).withTags(TAGS).analyze();
     const nodes = violations.flatMap((v) => v.nodes.map((n) => ({ rule: v.id, impact: v.impact, target: n.target.join(" "), summary: n.failureSummary?.split("\n").slice(1, 2).join(" ").trim() })));
@@ -475,7 +463,7 @@ async function audit(page, screen) {
     console.log(`${nodes.length ? "FAIL" : "ok  "} axe ${screen} (${theme})${nodes.length ? `: ${nodes.length}` : ""}`);
     for (const node of nodes) console.log(`       ${node.rule} ${node.target}\n         ${node.summary ?? ""}`);
   }
-  await page.evaluate(() => document.documentElement.classList.remove("dark"));
+  await setTheme(page, saved);
 }
 
 const browserName = process.env.PODSTER_A11Y_BROWSER ?? "chromium";
@@ -785,15 +773,46 @@ async function controls() {
   });
   const { violations } = await new AxeBuilder({ page }).include("#a11y-control").withTags(TAGS).analyze();
   ok(violations.some((v) => v.id === "color-contrast"), "axe didn't flag low contrast, so its passes mean nothing");
-  const body = (dark) => page.evaluate((on) => {
-    document.documentElement.classList.toggle("dark", on);
-    return getComputedStyle(document.body).backgroundColor;
-  }, dark);
-  const [light, dark] = [await body(false), await body(true)];
+  const body = async (theme) => {
+    await setTheme(page, theme);
+    return page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+  };
+  const [light, dark] = [await body("light"), await body("dark")];
   ok(light !== dark, `the dark theme didn't change the page's background (${light})`);
   await page.close();
   console.log(`ok   controls: axe flags low contrast, and dark changes the background from ${light} to ${dark}`);
+  await themeControl({ light, dark });
   await glyphControl();
+}
+
+/**
+ * Shows the theme is right in the first HTML, before any script: the system's dark with nothing saved, and a saved choice over
+ * the system's, from the cookie. `light` and `dark` are the backgrounds `controls` measured.
+ */
+async function themeControl({ light, dark }) {
+  const cases = [
+    ["dark", null, null, dark],
+    ["dark", "light", "light", light],
+    ["light", "dark", "dark", dark],
+    ["dark", "system", null, dark],
+  ];
+  for (const [colorScheme, cookie, attribute, background] of cases) {
+    const context = await browser.newContext({ reducedMotion: "reduce", colorScheme, javaScriptEnabled: false });
+    if (cookie) await context.addCookies([{ name: THEME_COOKIE, value: cookie, domain: new URL(app).hostname, path: "/" }]);
+    const page = await context.newPage();
+    try {
+      // With scripts off, what paints is what the server sent.
+      const response = await page.goto(`${app}/sign-in`);
+      ok(response.ok(), `sign-in answered ${response.status()}`);
+      const html = (await response.text()).match(/<html[^>]*>/)?.[0] ?? "";
+      ok(attribute === null ? !html.includes("data-theme") : html.includes(`data-theme="${attribute}"`), `with a ${colorScheme} system and cookie ${cookie}, the server sent ${html}`);
+      const painted = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+      ok(painted === background, `with a ${colorScheme} system and cookie ${cookie}, the page painted ${painted}, not ${background}`);
+    } finally {
+      await context.close();
+    }
+  }
+  console.log(`ok   controls: the server renders the theme, ${cases.length} cases with scripts off`);
 }
 
 /**
@@ -2785,7 +2804,6 @@ async function keyboardPaths(s) {
 
 async function run() {
   const seeded = await mustFinish("seeding the rooms, tasks and threads", SEED_MS, seed());
-  if (runs("screens")) checkTokens();
   // Both parts run axe, so both show it can fail.
   await mustFinish("the controls that show axe can fail", SCREEN_MS, controls());
   for (const [name, path, expected, who = "owner", sheet = false, org] of runs("screens") ? screens(seeded) : []) {

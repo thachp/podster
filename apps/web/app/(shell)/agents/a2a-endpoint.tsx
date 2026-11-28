@@ -162,7 +162,7 @@ export function A2aEndpointSection({ name, endpoint, active, saving, run, onUnco
         </div>
       ) : null}
       {problem ? (
-        <p role="alert" id={ids.problem} className="text-sm text-destructive">
+        <p role="alert" id={ids.problem} className="text-sm text-status-danger">
           {problem}
         </p>
       ) : null}

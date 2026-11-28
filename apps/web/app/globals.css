@@ -1,93 +1,166 @@
 @import "tailwindcss";
 
-@custom-variant dark (&:is(.dark *));
-
-/* The single source of color, from docs/spec/DESIGN.md section 10. Components use these names, never raw values. */
-:root {
-  --background: #ffffff;
-  --foreground: #111827;
-  --muted: #f3f4f6;
-  --muted-foreground: #4b5563;
-  --primary: #4338ca;
-  --primary-foreground: #ffffff;
-  --secondary: #f3f4f6;
-  --secondary-foreground: #111827;
-  --accent: #f3f4f6;
-  --accent-foreground: #111827;
-  --card: #ffffff;
-  --card-foreground: #111827;
-  --popover: #ffffff;
-  --popover-foreground: #111827;
-  --border: #e5e7eb;
-  --input: #6b7280;
-  --ring: #4338ca;
-  --destructive: #b91c1c;
-  --destructive-foreground: #ffffff;
-  --status-neutral: #374151;
-  --status-neutral-surface: #f3f4f6;
-  --status-amber: #92400e;
-  --status-amber-surface: #fef3c7;
-  --status-blue: #1e40af;
-  --status-blue-surface: #dbeafe;
-  --status-violet: #5b21b6;
-  --status-violet-surface: #ede9fe;
-  --status-green: #166534;
-  --status-green-surface: #dcfce7;
-  --status-danger: #991b1b;
-  --status-danger-surface: #fee2e2;
-  --radius: 0.5rem;
-  --sidebar: #f9fafb;
-  --sidebar-foreground: #111827;
-  --sidebar-primary: #4338ca;
-  --sidebar-primary-foreground: #ffffff;
-  --sidebar-accent: #e5e7eb;
-  --sidebar-accent-foreground: #111827;
-  --sidebar-border: #e5e7eb;
-  --sidebar-ring: #4338ca;
+/* Dark is a choice saved on this browser, rendered by the root layout as `data-theme`, or the system's when there's none. */
+@custom-variant dark {
+  &:where([data-theme="dark"], [data-theme="dark"] *) {
+    @slot;
+  }
+  @media (prefers-color-scheme: dark) {
+    &:where(:root:not([data-theme="light"]), :root:not([data-theme="light"]) *) {
+      @slot;
+    }
+  }
 }
 
-/* Ready but not switched on: the spec ships light first unless QA covers both. */
-.dark {
-  --background: #111318;
-  --foreground: #f3f4f6;
-  --muted: #2a2e37;
-  --muted-foreground: #a1a7b3;
-  --primary: #a5b4fc;
-  --primary-foreground: #111318;
-  --secondary: #2a2e37;
-  --secondary-foreground: #f3f4f6;
-  --accent: #2a2e37;
-  --accent-foreground: #f3f4f6;
-  --card: #111318;
-  --card-foreground: #f3f4f6;
-  --popover: #111318;
-  --popover-foreground: #f3f4f6;
-  --border: #2a2e37;
-  --input: #7a8291;
-  --ring: #a5b4fc;
-  --status-neutral: #d1d5db;
-  --status-neutral-surface: #2a2e37;
-  --status-amber: #fcd34d;
-  --status-amber-surface: #3b2a0a;
-  --status-blue: #93c5fd;
-  --status-blue-surface: #14264d;
-  --status-violet: #c4b5fd;
-  --status-violet-surface: #2a1b57;
-  --status-green: #86efac;
-  --status-green-surface: #10321f;
-  --status-danger: #fca5a5;
-  --status-danger-surface: #451414;
-  --sidebar: #111318;
-  --sidebar-foreground: #f3f4f6;
-  --sidebar-primary: #a5b4fc;
-  --sidebar-primary-foreground: #111318;
-  --sidebar-accent: #2a2e37;
-  --sidebar-accent-foreground: #f3f4f6;
-  --sidebar-border: #2a2e37;
-  --sidebar-ring: #a5b4fc;
+/* Self-hosted, so no font origin joins the CSP: geist@1.9.2 from npm, under the SIL Open Font License in fonts/OFL.txt. */
+@font-face {
+  font-family: "Geist";
+  src: url("./fonts/Geist-Variable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Geist Mono";
+  src: url("./fonts/GeistMono-Variable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+/*
+ * The single source of color: apps/demo's tokens under shadcn's names, from docs/spec/DEMO-TO-WEB.md and DESIGN.md section 10.
+ * Components use these names, never raw values. The first group is the demo's own set, and is all the dark blocks redefine;
+ * everything after it is an alias, so it follows the theme. `need` is "needs you" only.
+ */
+:root {
+  --background: #f5f6f8;
+  --surface: #ffffff;
+  --sunk: #eef0f3;
+  --border: #e3e6eb;
+  --foreground: #14161b;
+  --muted-foreground: #535967;
+  --faint: #666c77;
+  --control: #7e848f;
+  --primary: #14161b;
+  --primary-foreground: #ffffff;
+  --need: #c2410c;
+  --need-foreground: #ffffff;
+  --need-soft: #fff0e6;
+  --need-line: #ffd2b8;
+  --build: #2963cc;
+  --done: #187a43;
+  --done-foreground: #ffffff;
+  --planned: #868c97;
+  --shadow: 0 1px 2px rgba(20, 22, 27, 0.06), 0 8px 24px rgba(20, 22, 27, 0.06);
+  --scrim: rgba(10, 12, 16, 0.38);
+
+  --muted: var(--sunk);
+  --secondary: var(--sunk);
+  --secondary-foreground: var(--foreground);
+  --accent: var(--sunk);
+  --accent-foreground: var(--foreground);
+  --card: var(--surface);
+  --card-foreground: var(--foreground);
+  --popover: var(--surface);
+  --popover-foreground: var(--foreground);
+  --input: var(--control);
+  --ring: var(--build);
+  /*
+   * The demo has no red. A destructive action is orange *text* on an outlined button, as its `.btn.danger` is, and never a
+   * fill, a border or an error: test/style-lint.ts allows `text-destructive` only in the button, badge and menu item.
+   */
+  --destructive: var(--need);
+  /* For one slice, until each call site moves to the Status component, which takes a meaning rather than a colour. */
+  --status-neutral: var(--muted-foreground);
+  --status-neutral-surface: var(--sunk);
+  --status-amber: var(--foreground);
+  --status-amber-surface: var(--sunk);
+  --status-blue: var(--build);
+  --status-blue-surface: var(--sunk);
+  --status-violet: var(--build);
+  --status-violet-surface: var(--sunk);
+  --status-green: var(--done);
+  --status-green-surface: var(--sunk);
+  --status-danger: var(--foreground);
+  --status-danger-surface: var(--sunk);
+  --radius: 0.5rem;
+  --sidebar: var(--surface);
+  --sidebar-foreground: var(--foreground);
+  --sidebar-primary: var(--primary);
+  --sidebar-primary-foreground: var(--primary-foreground);
+  --sidebar-accent: var(--sunk);
+  --sidebar-accent-foreground: var(--foreground);
+  --sidebar-border: var(--border);
+  --sidebar-ring: var(--build);
+}
+
+/* The two dark blocks are the same, and a test keeps them so: one for the system's setting, one for a saved choice. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --background: #0e1014;
+    --surface: #16191f;
+    --sunk: #1c2028;
+    --border: #262b34;
+    --foreground: #e9ebef;
+    --muted-foreground: #a3a9b5;
+    --faint: #878d98;
+    --control: #666d79;
+    --primary: #e9ebef;
+    --primary-foreground: #0e1014;
+    --need: #ff7b3d;
+    --need-foreground: #0e1014;
+    --need-soft: #2a1a11;
+    --need-line: #5a2f17;
+    --build: #6b9cff;
+    --done: #3fbf78;
+    --done-foreground: #0e1014;
+    --planned: #6f7580;
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 8px 24px rgba(0, 0, 0, 0.35);
+    color-scheme: dark;
+  }
+}
+
+:root[data-theme="dark"] {
+  --background: #0e1014;
+  --surface: #16191f;
+  --sunk: #1c2028;
+  --border: #262b34;
+  --foreground: #e9ebef;
+  --muted-foreground: #a3a9b5;
+  --faint: #878d98;
+  --control: #666d79;
+  --primary: #e9ebef;
+  --primary-foreground: #0e1014;
+  --need: #ff7b3d;
+  --need-foreground: #0e1014;
+  --need-soft: #2a1a11;
+  --need-line: #5a2f17;
+  --build: #6b9cff;
+  --done: #3fbf78;
+  --done-foreground: #0e1014;
+  --planned: #6f7580;
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 8px 24px rgba(0, 0, 0, 0.35);
+  color-scheme: dark;
 }
 
 @theme inline {
+  --font-sans: "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  --shadow-raised: var(--shadow);
+  --color-surface: var(--surface);
+  --color-sunk: var(--sunk);
+  --color-faint: var(--faint);
+  --color-control: var(--control);
+  --color-need: var(--need);
+  --color-need-foreground: var(--need-foreground);
+  --color-need-soft: var(--need-soft);
+  --color-need-line: var(--need-line);
+  --color-build: var(--build);
+  --color-done: var(--done);
+  --color-done-foreground: var(--done-foreground);
+  --color-planned: var(--planned);
+  --color-scrim: var(--scrim);
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-muted: var(--muted);
@@ -106,7 +179,6 @@
   --color-input: var(--input);
   --color-ring: var(--ring);
   --color-destructive: var(--destructive);
-  --color-destructive-foreground: var(--destructive-foreground);
   --color-status-neutral: var(--status-neutral);
   --color-status-neutral-surface: var(--status-neutral-surface);
   --color-status-amber: var(--status-amber);
@@ -140,6 +212,7 @@
     background: var(--background);
     color: var(--foreground);
     font-size: 14px;
+    line-height: 1.5;
   }
   /* Every action needs a visible ring of at least 3:1. */
   :focus-visible {

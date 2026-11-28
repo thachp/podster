@@ -174,8 +174,9 @@ export function limitedPage(): string {
   return shell("Too many requests · Podster", `<article><h1>Too many requests</h1><p class="muted">Wait a minute, then try again.</p></article>`);
 }
 
-export const STYLESHEET = `:root{color-scheme:light dark;--fg:#1a1a1a;--muted:#5f5f5f;--bg:#fff;--line:#e3e3e3;--accent:#2f5bd3}
-@media (prefers-color-scheme:dark){:root{--fg:#ececec;--muted:#a3a3a3;--bg:#141414;--line:#2c2c2c;--accent:#8aa8ff}}
+/** The dashboard's token values, copied because this page loads nothing of the app's; lib/public/tokens.test.ts keeps them equal. */
+export const STYLESHEET = `:root{color-scheme:light dark;--fg:#14161b;--muted:#535967;--bg:#f5f6f8;--line:#e3e6eb;--accent:#2963cc}
+@media (prefers-color-scheme:dark){:root{--fg:#e9ebef;--muted:#a3a9b5;--bg:#0e1014;--line:#262b34;--accent:#6b9cff}}
 *{box-sizing:border-box}body{margin:0;font:16px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--fg);background:var(--bg)}
 .bar{border-bottom:1px solid var(--line);padding:12px 16px}.brand{font-weight:600;color:var(--fg);text-decoration:none}
 main{max-width:760px;margin:0 auto;padding:24px 16px 48px}h1{font-size:1.75rem;line-height:1.25;margin:4px 0 8px;overflow-wrap:anywhere}

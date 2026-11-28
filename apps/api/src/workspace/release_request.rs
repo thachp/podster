@@ -536,14 +536,9 @@ pub(super) fn record(
     .filter_map(|row| row["state"].as_str())
     .filter_map(|name| ReleaseState::ALL.into_iter().find(|s| s.name() == name))
     .any(pending_for_commit);
-    // Production's own asks: a preview never counts here, so no preview can refuse a release or a rollback (the M8
-    // security review's F-7). Previews count apart (`podster_core::preview::MAX_PREVIEWS_PER_ROOM_PER_DAY`).
     let asked_at: Vec<i64> = rows(
         sql,
-        &format!(
-            "SELECT requested_at FROM release WHERE requested_at >= ? AND {}",
-            super::preview::NOT_PREVIEW
-        ),
+        "SELECT requested_at FROM release WHERE requested_at >= ?",
         vec![
             podster_core::release::window_start(now, podster_core::release::RELEASE_WINDOW_MS)
                 .into(),

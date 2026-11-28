@@ -11,35 +11,49 @@
 //! after who is asking.
 //!
 //! **Decision 256's production gate is enforced here** (the M8 security review's F-3), by core's
-//! `gated_deployment_previews`: `PREVIEWS` exactly `true` turns previews on only on staging, named by its application
-//! address (`APP_URL`, `podster_core::preview::STAGING_APP_URL`), or where `PREVIEW_SITE_ISOLATION`, a setting of its
-//! own, records one of the gate's two conditions in its exact word: `public-suffix-list` (the domain previews are on has
-//! its Public Suffix List entry) or `separate-domain` (previews are on a registrable domain of their own). Anywhere else
-//! `true` reads as undecided, so copying staging's `PREVIEWS` into another deployment serves nothing. No environment
-//! sets `PREVIEW_SITE_ISOLATION`: setting it is the owner's yes that the condition holds, and a test holds that it is
-//! set nowhere in `wrangler.jsonc`.
+//! `gated_deployment_previews`, keyed on the **content domain**, the domain previews are actually served on (the
+//! provider's `CONTENT_DOMAIN`, as `content_provider::content_domain` reads it). `PREVIEWS` exactly `true` is on only:
+//! - where the content domain is exactly staging's (`podster_core::preview::STAGING_CONTENT_DOMAIN`); or
+//! - where `PREVIEW_SITE_ISOLATION`, a setting of its own, is exactly `public-suffix-list` **and** the content domain is
+//!   an entry of the Public Suffix List the API is built with (`workspace::hostname::suffix_rules`); or
+//! - where it is exactly `separate-domain` **and** the content domain shares no registrable domain with the hosts of
+//!   `APP_URL` and `GATEWAY_URL`, both set.
+//!
+//! Anywhere else `true` reads as undecided, so a production environment copied from staging's block, on its own content
+//! domain, serves nothing. No environment sets `PREVIEW_SITE_ISOLATION`, and a test holds that it is set nowhere in
+//! `wrangler.jsonc`.
 //!
 //! Test builds can also be switched on while D1 holds a table named `test_previews_on`, or given any setting as written
 //! while D1 holds `test_previews_setting` (`value`, null for unset), which a test makes and drops, as for `RELEASES`.
-//! Either stands in for staging, unless D1 also holds `test_previews_deployment` (`app_url`, `isolation`, each null for
-//! unset), which stands in for another deployment's two settings. Nothing here reads or writes a room, and nothing is
-//! logged.
-use podster_core::preview::{gated_deployment_previews, DeploymentPreviews};
+//! Either stands in for staging's content domain, unless D1 also holds `test_previews_deployment` (`content_domain`,
+//! `isolation`, `app_url`, `gateway_url`, each null for unset), which stands in for another deployment's. Nothing here
+//! reads or writes a room, and nothing is logged.
+use podster_core::preview::{gated_deployment_previews, DeploymentPreviews, PreviewGate};
 use worker::*;
 
 /// The Worker variable that switches previews on for a deployment. Set for staging alone.
 const SWITCH_VAR: &str = "PREVIEWS";
-/// The deployment's application address, which names staging.
-const APP_URL_VAR: &str = "APP_URL";
 /// Decision 256's gate outside staging: `public-suffix-list` or `separate-domain`. Set in no environment.
 const GATE_VAR: &str = "PREVIEW_SITE_ISOLATION";
 
+/// A text setting, `None` when it is unset or not text.
+fn text(env: &Env, name: &str) -> Option<String> {
+    match crate::setting(env, name) {
+        crate::Setting::Text(value) => Some(value),
+        crate::Setting::Absent | crate::Setting::Unreadable => None,
+    }
+}
+
 /// The deployment's preview setting, by core's rule, with decision 256's gate.
 pub(crate) async fn setting(env: &Env) -> DeploymentPreviews {
-    let read = |name: &str| env.var(name).ok().map(|value| value.to_string());
     #[allow(unused_mut)]
-    let (mut switch, mut app_url, mut isolation) =
-        (read(SWITCH_VAR), read(APP_URL_VAR), read(GATE_VAR));
+    let (mut switch, mut content_domain, mut isolation, mut app_url, mut gateway_url) = (
+        text(env, SWITCH_VAR),
+        crate::content_provider::content_domain(env),
+        text(env, GATE_VAR),
+        text(env, "APP_URL"),
+        text(env, "GATEWAY_URL"),
+    );
     #[cfg(feature = "failpoints")]
     if let Ok(db) = env.d1("DB") {
         let on = test_table(&db, "test_previews_on").await;
@@ -54,18 +68,26 @@ pub(crate) async fn setting(env: &Env) -> DeploymentPreviews {
                 )
                 .await
             };
-            (app_url, isolation) = (
-                Some(podster_core::preview::STAGING_APP_URL.to_owned()),
+            (content_domain, isolation) = (
+                Some(podster_core::preview::STAGING_CONTENT_DOMAIN.to_owned()),
                 None,
             );
             if test_table(&db, "test_previews_deployment").await {
-                let query = "SELECT app_url, isolation FROM test_previews_deployment LIMIT 1";
-                app_url = test_value(&db, query, "app_url").await;
+                let query = "SELECT content_domain, isolation, app_url, gateway_url FROM test_previews_deployment LIMIT 1";
+                content_domain = test_value(&db, query, "content_domain").await;
                 isolation = test_value(&db, query, "isolation").await;
+                app_url = test_value(&db, query, "app_url").await;
+                gateway_url = test_value(&db, query, "gateway_url").await;
             }
         }
     }
-    gated_deployment_previews(switch.as_deref(), app_url.as_deref(), isolation.as_deref())
+    let gate = PreviewGate {
+        content_domain: content_domain.as_deref(),
+        isolation: isolation.as_deref(),
+        own_addresses: [app_url.as_deref(), gateway_url.as_deref()],
+        rules: crate::workspace::suffix_rules(),
+    };
+    gated_deployment_previews(switch.as_deref(), &gate)
 }
 
 /// Test builds only: one text column of a test table's first row, `None` when it is null or absent.

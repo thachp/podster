@@ -17,8 +17,7 @@
 //! asker still in the organization their place here is held in. **What** is production's commit rule exactly
 //! (`podster_core::release::releasable_commit`: decision 250 changes nothing about what is releasable), the room's
 //! reviewer rule as it is now, then core's `preview_request`: no replacement in flight (`preview_in_flight`) and one of
-//! the room's 20 preview asks a rolling day, counted apart from production's releases (`preview_limit`; the M8 security
-//! review's F-7).
+//! the room's 20 asks a rolling day, shared with releases (`preview_limit`).
 //!
 //! **What is read outside the room, and when,** before the transaction, as every release command reads it: the release
 //! path's gate, the deployment's two settings, the organization's delegation and release switch (`on_reads`), and the
@@ -272,14 +271,10 @@ pub(super) fn handle(
     .filter_map(|name| ReleaseState::ALL.into_iter().find(|s| s.name() == name))
     .filter(|state| !state.is_final())
     .collect();
-    // Every preview the room asked for in the rolling day, and no production release: previews have their own 20, so
-    // preview churn never spends production's asks, a rollback's included (the M8 security review's F-7).
+    // Every release and preview the room asked for in the rolling day: previews share the room's 20 (decision 257).
     let asked_at: Vec<i64> = rows(
         sql,
-        &format!(
-            "SELECT requested_at FROM release WHERE requested_at >= ? AND {}",
-            super::preview::IS_PREVIEW
-        ),
+        "SELECT requested_at FROM release WHERE requested_at >= ?",
         vec![podster_core::release::window_start(now, RELEASE_WINDOW_MS).into()],
     )?
     .iter()

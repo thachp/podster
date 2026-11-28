@@ -128,7 +128,7 @@ mod takedown;
 mod test_alarms;
 mod visibility;
 
-pub(crate) use hostname::HOSTNAME_REQUEST_PREFIX;
+pub(crate) use hostname::{suffix_rules, HOSTNAME_REQUEST_PREFIX};
 pub(crate) use label_retire::INTERNAL_LABEL_RETIRE;
 pub(crate) use merges::INTERNAL_REPOSITORY_RECHECK;
 pub(crate) use moderation::INTERNAL_SUSPENSION;

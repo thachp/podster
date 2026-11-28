@@ -60,11 +60,12 @@ const notFromPreview = () => page(400, "This link didn't come from a preview", "
  * - `Sec-Fetch-Dest: document` and `Sec-Fetch-Mode: navigate`: a frame, a `fetch`, a script or an image can't load this
  *   page, so nobody drives the flow inside something they can read, nor spends a person's allowance from a page's
  *   resources.
- * - `Sec-Fetch-Site` is `cross-site` or `none`. A preview host is never on this application's site: it is on the content
- *   domain or a customer's own name, never under the application's domain, whose names the hostname rules reserve. So
- *   the preview's `303` always arrives `cross-site`. `none` is a navigation the person made themselves, such as the
- *   sign-in link in an email coming back here (`signInPath`). `same-origin` and `same-site` are refused: nothing on this
- *   application or a sibling of it ever starts a flow (the plan's 5.3, "Every flow starts on the preview host").
+ * - `Sec-Fetch-Site` is `cross-site`, `same-origin` or `none`. A preview host is never on this application's site: it is
+ *   on the content domain or a customer's own name, never under the application's domain, whose names the hostname
+ *   rules reserve, so the preview's `303` always arrives `cross-site`. A signed-out person comes back here from sign-in
+ *   (`signInPath`): the email sign-in's "Continue" form returns `same-origin`, through this application's own
+ *   redirect, or `none` when opened from a mail app, and GitHub's returns `cross-site`. Only `same-site`, a sibling host of this
+ *   application, is refused: nothing there starts a flow.
  *
  * **What it can't tell apart** (the plan's notes on step 7, "Step 7 can't bind `st` to the real flow"): another site's
  * top-level link to this page is `cross-site` too, and no header or value the browser presents here can prove the
@@ -74,7 +75,7 @@ export function isTopLevelNavigation(headers: Headers) {
   const dest = headers.get("sec-fetch-dest");
   const mode = headers.get("sec-fetch-mode");
   const site = headers.get("sec-fetch-site");
-  return dest === "document" && mode === "navigate" && (site === "cross-site" || site === "none");
+  return dest === "document" && mode === "navigate" && (site === "cross-site" || site === "same-origin" || site === "none");
 }
 
 /** `GET /preview-access?host=&st=&r=`. `gateway` is the gateway's binding; `appUrl` this application's own origin. */

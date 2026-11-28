@@ -22,8 +22,8 @@ use super::release_commit::{fail, queue_script};
 use super::release_recheck::release_now;
 use super::*;
 use podster_core::preview::{
-    delete_preview, recorded_environment, DeploymentPreviews, Environment, PreviewDeleteTrigger,
-    PreviewServe, PreviewSlot, SlotStatus,
+    delete_preview, preview_clear_host, preview_open_host, recorded_environment,
+    DeploymentPreviews, Environment, PreviewDeleteTrigger, PreviewServe, PreviewSlot, SlotStatus,
 };
 use podster_core::release::{
     next_state, script_owner, CommitMark, DesiredServe, InFlight, ReleaseEvent, ReleaseState,
@@ -74,8 +74,11 @@ pub(super) fn label_kind(sql: &SqlStorage, label: &str) -> R<Option<Environment>
 /// flight's time.
 pub(super) struct Stored {
     pub(super) slot: PreviewSlot,
-    /// The default preview host, from the slot's applier row; `None` before one was written.
+    /// The default preview host, from the slot's applier row; `None` before one was written. A custom preview hostname's
+    /// applier row is never it: every custom one is a hostname request's name, which a default host never is.
     pub(super) host: Option<String>,
+    /// The custom preview hostname the slot holds as its second host, open or closed, if any (M8 step 10).
+    pub(super) custom_host: Option<String>,
     pub(super) deleted_at: Option<i64>,
 }
 
@@ -121,7 +124,8 @@ fn slot_where(sql: &SqlStorage, condition: &str) -> R<Option<Stored>> {
             "SELECT id, label, access_epoch, serve_epoch, default_release_id, default_version, default_flight_version,
                default_flight_before, custom_host, custom_release_id, custom_version, custom_closed, custom_flight_version,
                custom_flight_before, in_flight_release, in_flight_epoch, deleted_at,
-               (SELECT host FROM preview_apply a WHERE a.slot_id = preview_slot.id ORDER BY host LIMIT 1) AS host
+               (SELECT host FROM preview_apply a WHERE a.slot_id = preview_slot.id
+                  AND a.host NOT IN (SELECT hostname FROM hostname_request) ORDER BY host LIMIT 1) AS host
              FROM preview_slot WHERE {condition}"
         ),
         vec![],
@@ -180,6 +184,7 @@ fn slot_where(sql: &SqlStorage, condition: &str) -> R<Option<Stored>> {
     Ok(Some(Stored {
         slot,
         host: text(&row["host"]),
+        custom_host: text(&row["custom_host"]),
         deleted_at: row["deleted_at"].as_i64(),
     }))
 }
@@ -379,8 +384,8 @@ pub(super) fn view(sql: &SqlStorage, domain: Option<&str>) -> R<Value> {
         "serving": serving.as_deref().map(|id| release_view(sql, id)).transpose()?,
         "replacement": replacement.as_deref().map(|id| release_view(sql, id)).transpose()?,
         "default_host": domain.map(|domain| format!("{}.{domain}", slot.label())),
-        // M8 step 10's: no custom preview hostname is built yet.
-        "custom_host": Value::Null,
+        // The name and setup status only (M8 step 10): every viewer reads this.
+        "custom_host": super::hostname::preview_host_view(sql, release_now(sql))?,
     }}))
 }
 
@@ -472,9 +477,13 @@ pub(super) fn delete_for(
     actor_kind: &str,
     now: i64,
 ) -> R<bool> {
-    let Some(stored) = current(sql)? else {
+    if current(sql)?.is_none() {
         return Ok(false);
-    };
+    }
+    // The preview's custom hostname ends with it (the plan's section 7, "Removal"), the long way when it was claimed,
+    // and its host is closed first, so the deletion below leaves it closed.
+    end_hostname(sql, now)?;
+    let stored = current(sql)?.ok_or_else(|| ApiError::internal("the slot went"))?;
     let deletion = delete_preview(&stored.slot);
     let after = stored
         .slot
@@ -633,6 +642,152 @@ pub(super) fn delete_standing(sql: &SqlStorage, who: &Participant, holds: Option
     .map_err(denied)?;
     if holds.is_none() {
         return Err(super::release_recheck::standing_unknown());
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The preview's custom hostname's host (M8 step 10; the plan's section 7)
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// Whether the room's current slot holds `hostname` as its custom host, and whether it is open: `None` when it doesn't
+/// hold it.
+pub(super) fn custom_host_open(sql: &SqlStorage, hostname: &str) -> R<Option<bool>> {
+    Ok(rows(
+        sql,
+        "SELECT custom_closed FROM preview_slot WHERE current = 1 AND custom_host = ?",
+        vec![hostname.into()],
+    )?
+    .first()
+    .map(|row| int(&row["custom_closed"]) == 0))
+}
+
+/// **Routing starts** for a preview's custom hostname, in the caller's transaction: the slot takes the name as its
+/// custom host, closed, if it has none or only a closed one of another name, then opens it through core's
+/// `preview_open_host`, on the preview last confirmed served, or on nothing. Its applier row is made, or taken over from
+/// an earlier slot only once that one's entry was confirmed gone. Answers whether it opened. A room with no preview has
+/// nothing to route.
+pub(super) fn open_custom_host(sql: &SqlStorage, hostname: &str, now: i64) -> R<bool> {
+    let Some(stored) = current(sql)? else {
+        return Ok(false);
+    };
+    let id = stored.slot.id().to_owned();
+    // The name: set on a slot with none, or in place of a closed one serving nothing.
+    exec(
+        sql,
+        "UPDATE preview_slot SET custom_host = ?, custom_version = coalesce(custom_version, 0), custom_closed = 1, custom_release_id = NULL,
+           custom_flight_version = NULL, custom_flight_before = NULL, updated_at = ?
+         WHERE id = ? AND (custom_host IS NULL OR (custom_host != ? AND custom_closed = 1 AND custom_release_id IS NULL))",
+        vec![hostname.into(), now.into(), id.as_str().into(), hostname.into()],
+    )?;
+    if custom_host_open(sql, hostname)?.is_none() {
+        return Ok(false);
+    }
+    exec(
+        sql,
+        "INSERT INTO preview_apply (host, slot_id, updated_at) VALUES (?, ?, ?)
+           ON CONFLICT (host) DO UPDATE SET slot_id = excluded.slot_id, attempts = 0, next_attempt_at = NULL, updated_at = excluded.updated_at
+           WHERE preview_apply.slot_id = excluded.slot_id OR (preview_apply.confirmed = 1 AND preview_apply.applied_value IS NULL)",
+        vec![hostname.into(), id.as_str().into(), now.into()],
+    )?;
+    let own_row = !rows(
+        sql,
+        "SELECT 1 AS own FROM preview_apply WHERE host = ? AND slot_id = ?",
+        vec![hostname.into(), id.as_str().into()],
+    )?
+    .is_empty();
+    if !own_row {
+        return Ok(false);
+    }
+    let stored = current(sql)?.ok_or_else(|| ApiError::internal("the slot went"))?;
+    let Some(opened) = preview_open_host(stored.slot.serve(), 1) else {
+        return Ok(false);
+    };
+    write(sql, &stored.slot.with_serve(opened), now)?;
+    Ok(true)
+}
+
+/// Clears and closes the slot's custom host for `hostname`, in the caller's transaction, through core's
+/// `preview_clear_host`: the preview stops serving on the name, and its applier then removes the entry. Its default
+/// host and its scripts are untouched. Answers whether there was an open host to close. A slot that doesn't hold the
+/// name, current or deleted, has nothing to close.
+pub(super) fn close_custom_host(sql: &SqlStorage, hostname: &str, now: i64) -> R<bool> {
+    if custom_host_open(sql, hostname)? != Some(true) {
+        return Ok(false);
+    }
+    let stored = current(sql)?.ok_or_else(|| ApiError::internal("the slot went"))?;
+    let cleared = preview_clear_host(stored.slot.serve(), 1)
+        .ok_or_else(|| ApiError::internal("the custom host can't be cleared"))?;
+    write(sql, &stored.slot.with_serve(cleared), now)?;
+    exec(
+        sql,
+        "UPDATE preview_apply SET attempts = 0, next_attempt_at = NULL, updated_at = ? WHERE host = ?",
+        vec![now.into(), hostname.into()],
+    )?;
+    Ok(true)
+}
+
+/// Ends the room's preview hostname request, in the caller's transaction, as the preview goes: one whose proof was
+/// never taken to the hostname's object is over at once; one whose proof was is set `ending`, and the job withdraws it
+/// there or, claimed, ends it the long way. `hostname_unpublished`, as an unpublish ends production's.
+fn end_hostname(sql: &SqlStorage, now: i64) -> R<()> {
+    let code = podster_core::hostnames::ClaimEnd::Unpublished.code();
+    let Some(row) = rows(
+        sql,
+        "SELECT id, hostname, state, proved_at FROM hostname_request WHERE open = 1 AND role = 'preview'",
+        vec![],
+    )?
+    .into_iter()
+    .next() else {
+        return Ok(());
+    };
+    let id = text(&row["id"]).unwrap_or_default();
+    let hostname = text(&row["hostname"]).unwrap_or_default();
+    match row["state"].as_str() {
+        Some("claimed") => {
+            // Ending a committed claim closes its host (`custom_hostname::close_host`).
+            super::custom_hostname::end_committed(sql, &id, &hostname, code, now)?;
+        }
+        Some("pending") => {
+            let state = if row["proved_at"].is_null() {
+                exec(
+                    sql,
+                    "UPDATE hostname_request SET state = 'ended', open = NULL, end_reason = ?, ended_at = ?, updated_at = ? WHERE id = ?",
+                    vec![code.into(), now.into(), now.into(), id.as_str().into()],
+                )?;
+                "ended"
+            } else {
+                exec(
+                    sql,
+                    "UPDATE hostname_request SET state = 'ending', end_reason = ?, updated_at = ? WHERE id = ?",
+                    vec![code.into(), now.into(), id.as_str().into()],
+                )?;
+                "ending"
+            };
+            // Recorded as every other ending of a pending request is (`hostname::room_refused`): IDs and codes only.
+            let role = podster_core::hostnames::HostnameRole::Preview;
+            let kind = super::hostname::kind_for(role, super::hostname::HostnameEvent::Refused);
+            audit_as(
+                sql,
+                moderation::PODSTER,
+                moderation::PODSTER_KIND,
+                kind,
+                super::hostname::subject(role),
+                None,
+                Some(json!({ "request_id": id, "state": state, "reason": code }).to_string()),
+                now,
+            )?;
+            record_event(
+                sql,
+                kind,
+                moderation::PODSTER,
+                None,
+                &Transition::NONE,
+                roles::room_managers(sql, moderation::PODSTER)?,
+                now,
+            )?;
+        }
+        _ => {}
     }
     Ok(())
 }

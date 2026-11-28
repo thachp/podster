@@ -284,6 +284,12 @@ pub(super) fn serve(sql: &SqlStorage, release_id: &str, now: i64) -> R<bool> {
     let served = next_state(ReleaseState::Live, ReleaseEvent::MarkerSeen)
         .map_err(|_| ApiError::internal("a live release that can't be served"))?;
     write(sql, &stored.slot.with_serve(confirmed.serve), now)?;
+    // A custom preview host waits for this (M8 step 10): its entry is written only for a release recorded served.
+    exec(
+        sql,
+        "UPDATE preview_apply SET attempts = 0, next_attempt_at = NULL, last_code = NULL, updated_at = ? WHERE last_code = ?",
+        vec![now.into(), release_commit::NOT_CONFIRMED.into()],
+    )?;
     exec(
         sql,
         "UPDATE release SET state = ?, served_at = ?, updated_at = ? WHERE id = ?",

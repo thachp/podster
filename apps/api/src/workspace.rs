@@ -13,6 +13,7 @@ use crate::{
     INTERNAL_PREVIEW_PATH,
 };
 use podster_assertion::TargetMember;
+use podster_core::hostnames::HostnameRole;
 use podster_core::{
     apply_departure, apply_review_ended, decide, decide_claim, decide_create, validate_brief,
     validate_planned_relationship, validate_role, Artifact, ClaimOutcome, ClaimRefusal, ClaimState,
@@ -4386,8 +4387,10 @@ impl Workspace {
                 .map(str::to_owned)
                 .ok_or_else(ApiError::invalid_argument)
         };
+        // A default host's label, or a custom preview hostname (M8 step 10), never both.
         let ask = preview_access::Ask {
-            label: text_of("label")?,
+            label: body["label"].as_str().map(str::to_owned),
+            host: body["host"].as_str().map(str::to_owned),
             state_hash: text_of("st")?,
             r: text_of("r")?,
         };
@@ -4691,6 +4694,8 @@ impl Workspace {
                 | ["apps", _, "delete-data"]
                 | ["preview"]
                 | ["tasks", _, "preview"]
+                | ["preview-hostname"]
+                | ["preview-hostname", "check"]
         ) && crate::releases::switched_on(&self.env).await;
         // The `deploy` action of the grant route (M6 step 6) is there only while release is switched on, as every M6
         // route. The route itself is M5's, and is there while managed repositories are.
@@ -4721,8 +4726,10 @@ impl Workspace {
                 | (Method::Post, ["releases", _, "approve" | "decline"])
                 // Deleting the app's data only takes away (S4 of the store plan).
                 | (Method::Post, ["apps", _, "delete-data"])
-                // Deleting the preview only takes down (M8 step 6), in an archived room too.
+                // Deleting the preview only takes down (M8 step 6), in an archived room too, and so does removing its
+                // custom hostname (M8 step 10).
                 | (Method::Delete, ["preview"])
+                | (Method::Delete, ["preview-hostname"])
                 // Leaving only takes away, as a removal does.
                 | (Method::Post, ["leave"])
                 | (
@@ -4809,6 +4816,14 @@ impl Workspace {
                 ["app-hostname"] if release_route_on => hostname::read(
                     &sql,
                     &who,
+                    now_ms(),
+                    crate::content_provider::content_domain(&self.env).as_deref(),
+                ),
+                // The room's custom preview hostname, whole (M8 step 10): its owner's and admins', then previews on.
+                ["preview-hostname"] if release_route_on => hostname::read_preview(
+                    &sql,
+                    &who,
+                    crate::previews::setting(&self.env).await,
                     now_ms(),
                     crate::content_provider::content_domain(&self.env).as_deref(),
                 ),
@@ -5607,7 +5622,9 @@ impl Workspace {
             (Method::Put, ["app-hostname"]) if release_route_on => {
                 hostname::may_change(&who)?;
                 let asked = hostname::asked(&body)?;
-                let reads = self.hostname_request_reads(&identity.id, &asked).await?;
+                let reads = self
+                    .hostname_request_reads(&identity.id, &asked, HostnameRole::Production)
+                    .await?;
                 self.command_checked(
                     &identity,
                     key,
@@ -5616,6 +5633,96 @@ impl Workspace {
                     test_fail,
                     |_: &SqlStorage, who: &Participant| hostname::may_change(who),
                     move |sql, who, now| hostname::handle_request(sql, who, &body, &reads, now),
+                )
+            }
+            // The room's custom preview hostname (M8 step 10): who first, by the room's rows, then the name, then the
+            // preview's reads from outside; the transaction decides again, and a stored answer goes only to someone
+            // who may still ask, where they still may.
+            (Method::Put, ["preview-hostname"]) if release_route_on => {
+                hostname::may_change_role(&who, HostnameRole::Preview)?;
+                let asked = hostname::asked(&body)?;
+                let reads = Rc::new(
+                    self.hostname_request_reads(&identity.id, &asked, HostnameRole::Preview)
+                        .await?,
+                );
+                let again = reads.clone();
+                self.command_checked(
+                    &identity,
+                    key,
+                    hash,
+                    stops_when_archived,
+                    test_fail,
+                    move |sql: &SqlStorage, who: &Participant| {
+                        hostname::request_standing(sql, who, &again)
+                    },
+                    move |sql, who, now| hostname::handle_request(sql, who, &body, &reads, now),
+                )
+            }
+            (Method::Post, ["preview-hostname", "check"]) if release_route_on => {
+                hostname::may_change_role(&who, HostnameRole::Preview)?;
+                let reads = Rc::new(self.preview_reads(&identity.id).await?);
+                let again = reads.clone();
+                let domain = crate::content_provider::content_domain(&self.env);
+                let go = Rc::new(RefCell::new(None));
+                let slot = go.clone();
+                let answer = self.command_checked(
+                    &identity,
+                    key,
+                    hash,
+                    stops_when_archived,
+                    test_fail,
+                    move |sql: &SqlStorage, who: &Participant| {
+                        hostname::preview_standing(
+                            sql,
+                            who,
+                            &again,
+                            podster_policy::preview::PreviewChange::HostnameCheck,
+                        )
+                    },
+                    move |sql, who, now| {
+                        let standing = hostname::Standing::Preview(reads);
+                        hostname::handle_check(sql, who, &standing, domain.as_deref(), now, &slot)
+                    },
+                )?;
+                let Some(id) = go.borrow_mut().take() else {
+                    return Ok(answer);
+                };
+                if let Err(error) = self.hostname_check_now(&id).await {
+                    console_error!("hostname check failed: {:?}", error.code());
+                }
+                hostname::after_check(
+                    &sql,
+                    HostnameRole::Preview,
+                    now_ms(),
+                    crate::content_provider::content_domain(&self.env).as_deref(),
+                )
+            }
+            // Removing it only takes down: who first, then the caller's own record, and no gate, `previews_off` included.
+            (Method::Delete, ["preview-hostname"]) if release_route_on => {
+                hostname::preview_remove_standing(&who, Some(true))?;
+                let asked = self.still_holds(Some(&identity.id), true).await?;
+                let id = identity.id.clone();
+                let domain = crate::content_provider::content_domain(&self.env);
+                self.command_checked(
+                    &identity,
+                    key,
+                    hash,
+                    stops_when_archived,
+                    test_fail,
+                    move |sql: &SqlStorage, who: &Participant| {
+                        let holds = release_recheck::settled(sql, &asked, Some(&id), true)?;
+                        hostname::preview_remove_standing(who, holds)
+                    },
+                    move |sql, who, now| {
+                        hostname::handle_remove(
+                            sql,
+                            who,
+                            None,
+                            HostnameRole::Preview,
+                            domain.as_deref(),
+                            now,
+                        )
+                    },
                 )
             }
             // Deleting the app's data, the room's owner's (S4 of the store plan): who first, by the room's rows, then the
@@ -5662,7 +5769,8 @@ impl Workspace {
                     test_fail,
                     |_: &SqlStorage, who: &Participant| hostname::may_change(who),
                     move |sql, who, now| {
-                        hostname::handle_check(sql, who, &reads, domain.as_deref(), now, &slot)
+                        let standing = hostname::Standing::Production(reads);
+                        hostname::handle_check(sql, who, &standing, domain.as_deref(), now, &slot)
                     },
                 )?;
                 let Some(id) = go.borrow_mut().take() else {
@@ -5673,6 +5781,7 @@ impl Workspace {
                 }
                 hostname::after_check(
                     &sql,
+                    HostnameRole::Production,
                     now_ms(),
                     crate::content_provider::content_domain(&self.env).as_deref(),
                 )
@@ -5689,7 +5798,14 @@ impl Workspace {
                     test_fail,
                     |_: &SqlStorage, who: &Participant| hostname::may_change(who),
                     move |sql, who, now| {
-                        hostname::handle_remove(sql, who, &reads, domain.as_deref(), now)
+                        hostname::handle_remove(
+                            sql,
+                            who,
+                            Some(&reads),
+                            HostnameRole::Production,
+                            domain.as_deref(),
+                            now,
+                        )
                     },
                 )
             }

@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import fixture from "../../../packages/contracts/serve-entry.fixture.json";
 import { sandboxPolicy } from "../src/handle";
 import * as preview from "../src/preview";
-import { accessOriginFromSetting, base64url, checkClaims, constantTimeEqual, type Claims, type Presented, cookiePairs, fromBase64url, gateCookies, isPodsterPath, isStateHash, nextRound, payloadJson, PREVIEW_SANDBOX, previewEntry, previewSandboxPolicy, publicKeysFromSetting, readPayload, readState, refusalCode, returnPathOk, stateHash, verifiedClaims, webCryptoKeys, writeAllowed, writeState } from "../src/preview";
+import { accessOriginFromSetting, base64url, checkClaims, constantTimeEqual, type Claims, type Presented, cookiePairs, fromBase64url, gateCookies, isPodsterPath, isStateHash, nextRound, payloadJson, PREVIEW_SANDBOX, previewCustomEntry, previewEntry, previewSandboxPolicy, publicKeysFromSetting, readPayload, readState, refusalCode, returnPathOk, stateHash, verifiedClaims, webCryptoKeys, writeAllowed, writeState } from "../src/preview";
 
 // `src/preview.ts` is a mirror of `podster_core::preview_access` and of `serve_entry`'s preview form (M8 step 8). The
 // first block binds it to the Rust source, constant by constant, so neither can change alone; the rest runs core's own
@@ -142,6 +142,24 @@ describe("the serve entry's preview form, by the fixture's vectors", () => {
     }
     for (const value of [...fixture.invalid_preview_entries, ...fixture.valid_script_names, ...fixture.valid_code_entries, ...fixture.valid_custom_entries, ...fixture.valid_preview_custom_entries]) {
       expect(previewEntry(value), JSON.stringify(value)).toBeNull();
+    }
+  });
+});
+
+describe("the serve entry's custom preview form, by the fixture's vectors (M8 step 10)", () => {
+  it("reads every valid custom preview entry for its own host alone, and refuses every invalid one and every other form", () => {
+    const host = fixture.custom_entry_host;
+    expect(fixture.valid_preview_custom_entries.length).toBeGreaterThanOrEqual(3);
+    for (const value of fixture.valid_preview_custom_entries) {
+      const [, slot, epoch, ...rest] = value.split(":");
+      const form = rest.join(":").replace(new RegExp(`@${host.replaceAll(".", "\\.")}$`), "");
+      expect(previewCustomEntry(host, value), value).toEqual({ slot, epoch: Number(epoch), kind: form.startsWith("code:") ? "code" : "static", script: form.replace(/^code:/, "") });
+      // Never for another host, a case twin of this one included.
+      expect(previewCustomEntry(`other.${host}`, value), value).toBeNull();
+      expect(previewCustomEntry(host.toUpperCase(), value), value).toBeNull();
+    }
+    for (const value of [...fixture.invalid_preview_custom_entries, ...fixture.valid_preview_entries, ...fixture.valid_custom_entries, ...fixture.valid_code_custom_entries, ...fixture.valid_script_names]) {
+      expect(previewCustomEntry(host, value), JSON.stringify(value)).toBeNull();
     }
   });
 });

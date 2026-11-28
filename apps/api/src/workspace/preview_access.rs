@@ -2,7 +2,9 @@
 //! decisions 252, 255 and 258), and the access epoch's raises (the plan's 5.6).
 //!
 //! **Who gets a ticket is decided here, from the room's own state alone** (`podster_policy::preview::decide_access`):
-//! the label the Worker routed by must be the room's current preview label, the preview must exist and not be
+//! the label the Worker routed by must be the room's current preview label, or the custom host it routed by must be the
+//! slot's custom preview hostname, open, under the room's claimed preview request for that name (M8 step 10, with
+//! the ticket's and the session's `aud` that custom host), the preview must exist and not be
 //! suspended or held, and the caller must pass `may_view` now, as they were resolved against the gateway's assertion.
 //! Every refusal is one answer, `preview_access_refused` (404), so nothing tells which hosts exist or who may see them.
 //!
@@ -41,9 +43,11 @@ pub(crate) fn refused() -> ApiError {
     ApiError::api(404, "preview_access_refused")
 }
 
-/// What the room was asked, as the Worker checked its forms.
+/// What the room was asked, as the Worker checked its forms: a default preview host's label, or a custom host.
 pub(super) struct Ask {
-    pub(super) label: String,
+    pub(super) label: Option<String>,
+    /// A custom preview hostname, in its normalized form (M8 step 10).
+    pub(super) host: Option<String>,
     pub(super) state_hash: String,
     pub(super) r: String,
 }
@@ -78,17 +82,39 @@ pub(super) fn grant(
     let who = resolve_caller(sql, identity).map_err(|_| refused())?;
     let stored = preview::current(sql)?;
     let slot = stored.as_ref().map(|stored| &stored.slot);
+    // The label the host names: a default host's own, or for a custom one the slot's, which must hold the name.
+    let label = match (&ask.label, &ask.host) {
+        (Some(label), None) => label.clone(),
+        (None, Some(_)) => slot.map(|slot| slot.label().to_owned()).unwrap_or_default(),
+        _ => return Err(refused()),
+    };
     let label_row = rows(
         sql,
         "SELECT kind, retired_at, suspended_at FROM app_label WHERE label = ?",
-        vec![ask.label.as_str().into()],
+        vec![label.as_str().into()],
     )?;
     let label_live_preview = label_row
         .first()
         .is_some_and(|row| row["kind"].as_str() == Some("preview") && row["retired_at"].is_null());
+    let custom_is_rooms = match &ask.host {
+        None => true,
+        Some(host) => {
+            stored
+                .as_ref()
+                .is_some_and(|stored| stored.custom_host.as_deref() == Some(host.as_str()))
+                && preview::custom_host_open(sql, host)? == Some(true)
+                && !rows(
+                    sql,
+                    "SELECT 1 AS c FROM hostname_request WHERE hostname = ? AND role = 'preview' AND open = 1 AND state = 'claimed'",
+                    vec![host.as_str().into()],
+                )?
+                .is_empty()
+        }
+    };
     let facts = AccessFacts {
         host_is_rooms_preview_host: label_live_preview
-            && slot.is_some_and(|slot| slot.label() == ask.label),
+            && custom_is_rooms
+            && slot.is_some_and(|slot| slot.label() == label),
         preview_exists: slot.is_some(),
         preview_suspended: label_row
             .first()
@@ -147,7 +173,10 @@ pub(super) fn grant(
             .retry_after(wait_ms.saturating_add(999) / 1000));
     }
 
-    let host = format!("{}.{domain}", slot.label());
+    let host = ask
+        .host
+        .clone()
+        .unwrap_or_else(|| format!("{}.{domain}", slot.label()));
     let session = new_session_id();
     let token_ask = TokenAsk {
         kid: key.kid(),

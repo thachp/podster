@@ -21,7 +21,7 @@
 // Nothing here reads, returns or logs a token's or a cookie's value anywhere but in the comparison it makes.
 
 import type { HostKind } from "./requests";
-import { isScriptName, isWrittenHost } from "./names";
+import { customEntryKind, isScriptName, isWrittenHost } from "./names";
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Constants, each `podster_core::preview_access`'s, `podster_core::preview`'s or `podster_core::serve_entry`'s
@@ -117,8 +117,8 @@ export function isPodsterPath(pathname: string): boolean {
 /** One preview entry, read back. */
 export type PreviewEntry = { slot: string; epoch: number; kind: HostKind; script: string };
 
-/** A default preview host's entry: `preview:<slot>:<epoch>:` and a default host's production form. Null otherwise. */
-export function previewEntry(value: string): PreviewEntry | null {
+/** The slot, the epoch and the production form left once the mark, the slot and the epoch are taken off, or null. */
+function splitPreview(value: string): { slot: string; epoch: number; form: string } | null {
   if (!value.startsWith(PREVIEW_MARK)) return null;
   const rest = value.slice(PREVIEW_MARK.length);
   const first = rest.indexOf(":");
@@ -130,9 +130,28 @@ export function previewEntry(value: string): PreviewEntry | null {
   if (!isSlotId(slot) || !/^(0|[1-9][0-9]{0,14})$/.test(epochText)) return null;
   const epoch = Number(epochText);
   if (epoch > MAX_ACCESS_EPOCH) return null;
+  return { slot, epoch, form: rest.slice(second + 1) };
+}
+
+/**
+ * A custom preview hostname's entry, read for exactly `host` (M8 step 10), as
+ * `podster_core::serve_entry::preview_custom_entry_script_kind` reads it: `preview:<slot>:<epoch>:` and a custom
+ * hostname's production form, which names this very host (`customEntryKind`). Null for anything else.
+ */
+export function previewCustomEntry(host: string, value: string): PreviewEntry | null {
+  const split = splitPreview(value);
+  if (split === null) return null;
+  const entry = customEntryKind(host, split.form);
+  return entry === null ? null : { slot: split.slot, epoch: split.epoch, kind: entry.kind, script: entry.script };
+}
+
+/** A default preview host's entry: `preview:<slot>:<epoch>:` and a default host's production form. Null otherwise. */
+export function previewEntry(value: string): PreviewEntry | null {
+  const split = splitPreview(value);
+  if (split === null) return null;
+  const { slot, epoch, form } = split;
   // What is left is a default host's production form, read exactly as `names.ts` reads one: the code mark once, from
   // the start only, then a script's name. (`CODE_MARK` is `names.ts`'s; spelled here so this file imports no marker.)
-  const form = rest.slice(second + 1);
   const coded = form.startsWith("code:");
   const script = coded ? form.slice("code:".length) : form;
   return isScriptName(script) ? { slot, epoch, kind: coded ? "code" : "static", script } : null;

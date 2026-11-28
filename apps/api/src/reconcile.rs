@@ -571,11 +571,12 @@ async fn entry(
     };
     let raw = provider.read_raw_entry(host).await;
     // **A preview host's entry** (M8 step 6): a default host whose entry is in the preview form is asked of its room as
-    // one, with the value as written, and the room's preview applier's record answers it. Production's forms are read
-    // exactly as before, and so is a preview-form value the room doesn't know as a preview host's.
+    // one, with the value as written, and the room's preview applier's record answers it. So is a custom hostname's
+    // (M8 step 10), asked of the room its object names. Production's forms are read exactly as before, and so is a
+    // preview-form value the room doesn't know as a preview host's.
     if let Raw::Value(value) = &raw {
         if value.starts_with(podster_core::serve_entry::PREVIEW_MARK)
-            && provider.default_host_label(host).is_some()
+            && (provider.default_host_label(host).is_some() || claim.is_some())
         {
             let Some(answer) = ask_room(
                 env,

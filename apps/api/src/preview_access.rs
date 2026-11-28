@@ -13,8 +13,10 @@
 //! 4. **The person's 30 a minute**, counted in their own `Principal`: `preview_access_limit` (429) with `Retry-After`.
 //!    Every ask that gets this far counts, granted or not.
 //! 5. **The host to a room**: `<label>.<content domain>` exactly, and the label to its room by the label index, a read
-//!    model that only routes. A custom preview hostname isn't built yet (M8 step 10), so any other host, like an
-//!    unknown label, is `preview_access_refused` (404).
+//!    model that only routes; or **a custom preview hostname** (M8 step 10), in its exact normalized form and off the
+//!    content domain, to the room whose claim its own object holds, live, on a name that isn't suspended (decision 201).
+//!    Which role the claim maps to is the room's to say: the object holds none. Any other host, an unknown label, and
+//!    a name no room holds are all `preview_access_refused` (404).
 //! 6. **The room decides and signs** (`crate::workspace::INTERNAL_PREVIEW_ACCESS`), from its own state alone.
 //!
 //! **Nothing here is logged.** The answer holds a ticket and a session token, so it goes back to the gateway and no
@@ -101,12 +103,20 @@ pub(crate) async fn request(env: &Env, caller: &Caller, body: Option<&str>) -> R
     }
     let refused = crate::workspace::preview_access_refused;
     let domain = crate::content_provider::content_domain(env).ok_or_else(refused)?;
-    let label = crate::content_provider::default_host_label_on(&domain, &host)
-        .ok_or_else(refused)?
-        .to_owned();
-    let room = crate::releases::room_for_label(env, &label)
-        .await?
-        .ok_or_else(refused)?;
+    let (room, asked) = match crate::content_provider::default_host_label_on(&domain, &host) {
+        Some(label) => {
+            let room = crate::releases::room_for_label(env, label)
+                .await?
+                .ok_or_else(refused)?;
+            (room, json!({ "label": label, "st": st, "r": r }))
+        }
+        None => {
+            let room = custom_host_room(env, &domain, &host)
+                .await
+                .ok_or_else(refused)?;
+            (room, json!({ "host": host, "st": st, "r": r }))
+        }
+    };
     let mut forwarded = caller.clone();
     forwarded.workspace_id = room.clone();
     let headers = Headers::new();
@@ -114,11 +124,7 @@ pub(crate) async fn request(env: &Env, caller: &Caller, body: Option<&str>) -> R
     let mut init = RequestInit::new();
     init.with_method(Method::Post)
         .with_headers(headers)
-        .with_body(Some(
-            json!({ "label": label, "st": st, "r": r })
-                .to_string()
-                .into(),
-        ));
+        .with_body(Some(asked.to_string().into()));
     let stub = env
         .durable_object("WORKSPACE")?
         .id_from_name(&room)?
@@ -132,4 +138,33 @@ pub(crate) async fn request(env: &Env, caller: &Caller, body: Option<&str>) -> R
             &init,
         )?)
         .await?)
+}
+
+/// The room a custom preview hostname routes to (M8 step 10), or `None`: the host in its exact normalized form
+/// (`podster_core::hostnames::normalize`), off the content domain, and its own object holding a claim, live, on a name
+/// that isn't suspended. Only routes: the room decides from its own state whether the name is its preview's host.
+async fn custom_host_room(env: &Env, domain: &str, host: &str) -> Option<String> {
+    let normalized = podster_core::hostnames::normalize(host).ok()?;
+    if normalized != host || crate::content_provider::on_domain(domain, host) {
+        return None;
+    }
+    let stub = env
+        .durable_object("HOSTNAME_CLAIM")
+        .ok()?
+        .id_from_name(host)
+        .ok()?
+        .get_stub()
+        .ok()?;
+    let mut response = stub
+        .fetch_with_request(Request::new("https://do/internal/state", Method::Get).ok()?)
+        .await
+        .ok()?;
+    if response.status_code() != 200 {
+        return None;
+    }
+    let held: Value = response.json().await.ok()?;
+    let claim = &held["claim"];
+    (held["suspended"].as_bool() == Some(false) && claim["state"].as_str() == Some("live"))
+        .then(|| claim["workspace_id"].as_str().map(str::to_owned))
+        .flatten()
 }

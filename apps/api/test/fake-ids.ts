@@ -20,6 +20,7 @@ export const FAKE_ID_BLOCKS = {
   "app-store": { block: 13, tag: "as" },
   "merge-task": { block: 1, tag: "mt" },
   "preview": { block: 14, tag: "pw" },
+  "preview-hostname": { block: 15, tag: "ph" },
   "provisioning": { block: 2, tag: "pv" },
   "release-driver": { block: 3, tag: "rd" },
   "release-marker": { block: 9, tag: "rm" },

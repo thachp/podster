@@ -64,7 +64,7 @@ pub(super) fn view(sql: &SqlStorage, domain: Option<&str>) -> R<Value> {
     };
     let custom_host = rows(
         sql,
-        "SELECT hostname FROM hostname_request WHERE state = 'claimed'",
+        "SELECT hostname FROM hostname_request WHERE state = 'claimed' AND role = 'production'",
         vec![],
     )?
     .first()

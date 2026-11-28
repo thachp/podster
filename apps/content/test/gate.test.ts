@@ -589,10 +589,78 @@ describe("previews off, and production unchanged", () => {
       const response = await req(v, "/", nav(cookie(await token({ typ: "session" }))));
       expect([response.status, v.sent.length], value).toEqual([404, 0]);
     }
-    // A custom hostname's entry in the preview form isn't routed yet (step 10): not-found, as before.
+    // A custom hostname's entry in the preview form is a custom preview hostname's (step 10): behind the gate, and a
+    // navigation with no session goes round the flow, never to either namespace.
     const c = world();
     c.kv.set("app.customer.example", `preview:${SLOT}:${EPOCH}:code:${SCRIPT}@app.customer.example`);
     const custom = await req(c, "/", nav(), "app.customer.example");
-    expect([custom.status, c.sent.length, custom.headers.has("x-robots-tag")]).toEqual([404, 0, false]);
+    expect([custom.status, c.sent.length, custom.headers.has("x-robots-tag")]).toEqual([303, 0, true]);
+  });
+});
+
+describe("a custom preview hostname (M8 step 10; the preview plan's 5.9 and section 7)", () => {
+  const CUSTOM = "preview.customer.example.com";
+  const CUSTOM_ORIGIN = `https://${CUSTOM}`;
+  const customWorld = (previews = true, value = `preview:${SLOT}:${EPOCH}:code:${SCRIPT}@${CUSTOM}`) => {
+    const w = world(previews);
+    w.kv.set(CUSTOM, value);
+    return w;
+  };
+  const onCustom = (w: World, path: string, init: RequestInit = {}) => req(w, path, init, CUSTOM);
+  /** A custom hostname is a customer's name: no `includeSubDomains` (M6 step 8c). */
+  const CUSTOM_FIXED = { ...PREVIEW_FIXED, "content-security-policy": `${PREVIEW_SANDBOX}; ${sandboxPolicy(CUSTOM_ORIGIN).split("; ").slice(1).join("; ")}`, "strict-transport-security": "max-age=31536000" };
+
+  it("serves the preview through the preview namespace for a session whose aud is the custom host, and only that one", async () => {
+    const w = customWorld();
+    const response = await onCustom(w, "/page", nav(cookie(await token({ typ: "session", aud: CUSTOM }))));
+    expect(await served(w, response)).toEqual([200, `APP BODY ${SCRIPT}`, ["PREVIEW_APPS"]]);
+    expect(headersOf(response)).toEqual({ ...CUSTOM_FIXED, "content-type": "text/html", "content-length": String(`APP BODY ${SCRIPT}`.length) });
+    // The default preview host's session doesn't open the custom host, nor the custom host's the default host.
+    const other = customWorld();
+    expect((await onCustom(other, "/", fetchy(cookie(await token({ typ: "session" }))))).status).toBe(401);
+    expect((await req(other, "/", fetchy(cookie(await token({ typ: "session", aud: CUSTOM })))))).toHaveProperty("status", 401);
+    expect(other.sent).toEqual([]);
+  });
+
+  it("sends a navigation with no session round the flow with the custom host, and exchanges a ticket bound to it", async () => {
+    const w = customWorld();
+    const round = await onCustom(w, "/back", nav());
+    expect(round.status).toBe(303);
+    const location = new URL(round.headers.get("location")!);
+    expect([location.origin, location.pathname, location.searchParams.get("host"), location.searchParams.get("r")]).toEqual([ACCESS, "/preview-access", CUSTOM, "/back"]);
+    expect(w.sent).toEqual([]);
+    const page = await onCustom(w, "/__podster/enter", nav());
+    expect([page.status, await page.text()]).toEqual([200, ENTER_PAGE]);
+    const t = await token({ typ: "ticket", aud: CUSTOM });
+    const s = await token({ typ: "session", aud: CUSTOM });
+    const init = (body: unknown) => ({ method: "POST", headers: { "sec-fetch-site": "same-origin", origin: CUSTOM_ORIGIN, "content-type": "application/json", cookie: cookie(null) }, body: JSON.stringify(body) });
+    const exchanged = await onCustom(w, "/__podster/enter", init({ t, s, r: "/back" }));
+    expect([exchanged.status, await exchanged.json()]).toEqual([200, { r: "/back" }]);
+    expect(setCookies(exchanged)[0]).toContain(`${SESSION_COOKIE}=${s};`);
+    // A ticket for the default preview host isn't exchanged on the custom host.
+    const wrong = await onCustom(customWorld(), "/__podster/enter", init({ t: await token({ typ: "ticket" }), s: await token({ typ: "session" }), r: "/" }));
+    expect([wrong.status, setCookies(wrong)]).toEqual([401, []]);
+  });
+
+  it("serves nothing for an entry naming another host, a default host's preview form, or while previews are off", async () => {
+    for (const [title, w] of [
+      ["another host's", customWorld(true, `preview:${SLOT}:${EPOCH}:code:${SCRIPT}@other.example.com`)],
+      ["a default host's form", customWorld(true, `preview:${SLOT}:${EPOCH}:code:${SCRIPT}`)],
+      ["previews off", customWorld(false)],
+    ] as const) {
+      const session = cookie(await token({ typ: "session", aud: CUSTOM }));
+      const response = await onCustom(w, "/", nav(session));
+      expect([response.status, w.sent.length], title).toEqual([404, 0]);
+      expect((await onCustom(w, "/__podster/enter", nav())).status, title).toBe(404);
+    }
+  });
+
+  it("leaves a production custom hostname exactly as it was", async () => {
+    const w = world();
+    w.kv.set(CUSTOM, `code:${PROD_SCRIPT}@${CUSTOM}`);
+    const response = await onCustom(w, "/", nav());
+    expect(await served(w, response)).toEqual([200, `APP BODY ${PROD_SCRIPT}`, ["APPS"]]);
+    expect(setCookies(response)).toEqual([]);
+    expect((await onCustom(w, "/__podster/enter", nav())).status).toBe(404);
   });
 });

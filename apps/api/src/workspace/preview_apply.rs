@@ -16,6 +16,13 @@
 //!   if the room still wants the same; a script is deleted only once no slot names it and every preview host's entry is
 //!   confirmed; a wait after a failure grows, to five minutes, and never gives up.
 //!
+//! **A custom preview hostname's host (M8 step 10)** is the slot's second host, routed by `custom_hostname`. Its entry
+//! is only `preview:<slot>:<epoch>:...@<host>` (`podster_core::serve_entry::preview_custom_entry_value`), so the content
+//! Worker's gate covers it with the ticket's `aud` the custom host. As for production's custom host (step 8c), **it is
+//! written only for a release recorded `served`**, never one whose default host's marker isn't back, and only while
+//! routing's local checks hold and the hostname's object holds the room's claim, live, asked again before every write.
+//! A row for a name the slot no longer holds wants no entry, so its applier takes the entry down.
+//!
 //! **With no preview provider configured, which is every deployment** (the preview namespace is the owner's to make,
 //! decision 258), nothing here asks the provider anything, and the work stays owed.
 //!
@@ -24,10 +31,11 @@ use super::preview::{by_id, Stored};
 use super::*;
 use crate::content_provider::{Provider, Raw};
 use crate::content_stop::{self, Stop};
+use podster_core::hostname_requests::CustomRoute;
 use podster_core::release::{
     reconcile_script, script_owner, RoomClaim, ScriptOwner, ScriptReconcile,
 };
-use podster_core::serve_entry::preview_entry_value;
+use podster_core::serve_entry::{preview_custom_entry_value, preview_entry_value};
 
 /// Hosts and scripts handled in one alarm.
 const BATCH: usize = 8;
@@ -70,14 +78,21 @@ struct Wanted {
     unconfirmed: bool,
     /// The slot's label, which is the only label a script on this host may be under.
     label: String,
+    /// Whether the host is the slot's custom preview hostname, not its default host.
+    custom: bool,
 }
 
-/// Whether a preview release with this script is recorded live or served.
-fn release_confirmed(sql: &SqlStorage, script: &str) -> R<bool> {
+/// Whether a preview release with this script is recorded live or served, or, for a custom host (`served_only`), served.
+fn release_confirmed(sql: &SqlStorage, script: &str, served_only: bool) -> R<bool> {
+    let states = if served_only {
+        "('served')"
+    } else {
+        "('live', 'served')"
+    };
     Ok(!rows(
         sql,
         &format!(
-            "SELECT 1 AS confirmed FROM release WHERE script_name = ? AND state IN ('live', 'served') AND {} LIMIT 1",
+            "SELECT 1 AS confirmed FROM release WHERE script_name = ? AND state IN {states} AND {} LIMIT 1",
             super::preview::IS_PREVIEW
         ),
         vec![script.into()],
@@ -97,14 +112,33 @@ fn wanted(sql: &SqlStorage, host: &str) -> R<Option<Wanted>> {
         return Ok(None);
     };
     let Some(Stored {
-        slot, deleted_at, ..
+        slot,
+        deleted_at,
+        custom_host,
+        ..
     }) = by_id(sql, &slot_id)?
     else {
         return Ok(None);
     };
     let label = slot.label().to_owned();
-    // The default host is the slot's first; only it has an applier row in this step.
-    let script = slot.serve().hosts().first().and_then(|h| h.script.clone());
+    // The slot's custom preview hostname is its second host (M8 step 10); any other row of the slot's is its default
+    // host's, unless it names a hostname request: a name the slot no longer holds wants no entry.
+    let custom = custom_host.as_deref() == Some(host);
+    let stale_custom = !custom
+        && !rows(
+            sql,
+            "SELECT 1 AS n FROM hostname_request WHERE hostname = ? LIMIT 1",
+            vec![host.into()],
+        )?
+        .is_empty();
+    let script = if stale_custom {
+        None
+    } else {
+        slot.serve()
+            .hosts()
+            .get(usize::from(custom))
+            .and_then(|h| h.script.clone())
+    };
     let down = deleted_at.is_some()
         || takedown::app_suspended(sql)?
         || super::releasers::hold_state(sql)?.0;
@@ -113,22 +147,29 @@ fn wanted(sql: &SqlStorage, host: &str) -> R<Option<Wanted>> {
             value: None,
             unconfirmed: false,
             label,
+            custom,
         }));
     };
-    if !release_confirmed(sql, &script)? {
+    if !release_confirmed(sql, &script, custom)? {
         return Ok(Some(Wanted {
             value: None,
             unconfirmed: true,
             label,
+            custom,
         }));
     }
     let kind = release_commit::script_kind(sql, &script)?;
-    let value = preview_entry_value(slot.id(), slot.access_epoch(), kind, &script)
-        .ok_or_else(|| ApiError::internal("a preview entry core wouldn't write"))?;
+    let value = if custom {
+        preview_custom_entry_value(slot.id(), slot.access_epoch(), kind, host, &script)
+    } else {
+        preview_entry_value(slot.id(), slot.access_epoch(), kind, &script)
+    }
+    .ok_or_else(|| ApiError::internal("a preview entry core wouldn't write"))?;
     Ok(Some(Wanted {
         value: Some(value),
         unconfirmed: false,
         label,
+        custom,
     }))
 }
 
@@ -273,12 +314,26 @@ async fn apply_host(sql: &SqlStorage, env: &Env, provider: &Provider, host: &str
     let Some(want) = wanted(sql, host)? else {
         return Ok(());
     };
-    // A preview host is its own preview label's default host on the content domain, and nothing else.
-    let own = provider.default_host_label(host) == Some(want.label.as_str())
-        && super::preview::label_kind(sql, &want.label)?
-            == Some(podster_core::preview::Environment::Preview);
+    // A preview host is its own preview label's default host on the content domain, or the slot's custom preview
+    // hostname off it, and nothing else.
+    let preview_label = super::preview::label_kind(sql, &want.label)?
+        == Some(podster_core::preview::Environment::Preview);
+    let own = preview_label
+        && if want.custom {
+            provider.default_host_label(host).is_none()
+        } else {
+            provider.default_host_label(host) == Some(want.label.as_str())
+        };
+    // A custom host's entry is written only while routing's checks hold, the hostname's object last (step 8c's rule).
+    let routed = if want.custom && want.value.is_some() && own {
+        custom_routed(sql, env, host).await?
+    } else {
+        Ok(())
+    };
     let outcome: Result<(), &'static str> = if !own {
         Err("host_not_a_preview_host")
+    } else if let Err(code) = routed {
+        Err(code)
     } else if want.unconfirmed {
         // A staged release: nothing is asked, what the host has is left, and the confirm makes it due again.
         Err(release_commit::NOT_CONFIRMED)
@@ -288,7 +343,13 @@ async fn apply_host(sql: &SqlStorage, env: &Env, provider: &Provider, host: &str
                 Stop::Stopped => Err("content_domain_stopped"),
                 Stop::Unreadable => Err("stop_unreadable"),
                 Stop::Clear => {
-                    let written = provider.write_preview_entry(host, value).await;
+                    let written = if want.custom {
+                        provider
+                            .write_preview_custom_entry(host, &want.label, value)
+                            .await
+                    } else {
+                        provider.write_preview_entry(host, value).await
+                    };
                     let found = provider.read_raw_entry(host).await;
                     match (written, found) {
                         (true, Raw::Value(found)) if &found == value => Ok(()),
@@ -311,6 +372,39 @@ async fn apply_host(sql: &SqlStorage, env: &Env, provider: &Provider, host: &str
         Ok(()) => not_applied(sql, host, "wanted_moved", now),
         Err(code) => not_applied(sql, host, code, now),
     }
+}
+
+/// Routing's checks for a custom preview host, asked again before its entry is written: the room's own
+/// (`custom_hostname::route_local_for`), then the hostname's object. `Err` with the code of the first that doesn't hold.
+async fn custom_routed(sql: &SqlStorage, env: &Env, host: &str) -> R<Result<(), &'static str>> {
+    let claims_open = super::hostname::claims_open(sql);
+    let (local, request) = super::custom_hostname::route_local_for(sql, host, claims_open)?;
+    let room = super::release_driver::room_id(sql);
+    let route = match (local, request) {
+        (CustomRoute::Serve, Some(request)) => {
+            super::custom_hostname::route_at_object(env, sql, host, &room, &request).await
+        }
+        (CustomRoute::Serve, None) => CustomRoute::Refuse("hostname_not_claimed"),
+        (other, _) => other,
+    };
+    Ok(match route {
+        CustomRoute::Serve => Ok(()),
+        CustomRoute::Wait(code) | CustomRoute::Refuse(code) => Err(code),
+    })
+}
+
+/// Whether the applier has confirmed `host` has no preview entry: no row for it, which no preview ever wrote, or one
+/// confirmed with nothing written. Before a custom preview hostname's claim is freed, so no other room can be served the
+/// entry (the review of PR #404, S1, for previews).
+pub(super) fn entry_confirmed_absent(sql: &SqlStorage, host: &str) -> R<bool> {
+    let found = rows(
+        sql,
+        "SELECT confirmed, applied_value FROM preview_apply WHERE host = ?",
+        vec![host.into()],
+    )?;
+    Ok(found
+        .first()
+        .is_none_or(|row| int(&row["confirmed"]) == 1 && row["applied_value"].is_null()))
 }
 
 /// The preview applier, then the preview delete job, from the room's alarm. Each host and each script is its own small

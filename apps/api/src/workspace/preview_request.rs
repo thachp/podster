@@ -77,6 +77,17 @@ pub(super) fn may_ask(who: &Participant) -> R<()> {
 /// refuses with its own code; only when nothing read fails does an unread one answer `standing_unknown`. Nothing here
 /// names a task, so who is asking is settled before anything is said about one. Run on every attempt, a replay too.
 pub(super) fn standing(sql: &SqlStorage, who: &Participant, reads: &PreviewReads) -> R<()> {
+    standing_for(sql, who, reads, PreviewChange::Request)
+}
+
+/// [`standing`] for any change the preview policy decides with these reads: asking for a preview, and asking for or
+/// checking its custom hostname (M8 step 10), each in the contract's order.
+pub(super) fn standing_for(
+    sql: &SqlStorage,
+    who: &Participant,
+    reads: &PreviewReads,
+    change: PreviewChange,
+) -> R<()> {
     let (room, room_unknown) = room_assuming(sql, &reads.room)?;
     let holds = settled(sql, &reads.asker, Some(&who.caller.id), true)?;
     authorize_preview_change(
@@ -84,7 +95,7 @@ pub(super) fn standing(sql: &SqlStorage, who: &Participant, reads: &PreviewReads
         holds.unwrap_or(true),
         reads.previews,
         &room,
-        PreviewChange::Request,
+        change,
     )
     .map_err(super::preview::denied)?;
     if room_unknown || holds.is_none() {

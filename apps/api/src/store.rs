@@ -729,6 +729,39 @@ CREATE TABLE IF NOT EXISTS preview_apply (host TEXT PRIMARY KEY CHECK (length(ho
 "
 CREATE TABLE IF NOT EXISTS release_build_storage (release_id TEXT PRIMARY KEY REFERENCES release (id),
   names_storage INTEGER NOT NULL CHECK (names_storage IN (0, 1))) WITHOUT ROWID;
+",
+// Step 67 (M8 step 10; the preview plan's section 7, decision 257): a room may hold one open custom hostname request of
+// each role, production's and its preview's, where `open`'s own `UNIQUE` held one a room. The table is rebuilt with the
+// request's role beside it, `role`, and `UNIQUE (role, open)` in place of the column's own, so each role still holds at
+// most one open request by the table's own constraint. **The role's record stays step 63's** `custom_hostname_role`,
+// which the room writes in the same transaction as every request it makes: `role` is filled from it here, no row being
+// `production` (`podster_core::hostnames::recorded_role`), so a rerun gives every row the same role again. SQLite can't
+// change a constraint in place, so the table is rebuilt as step 64 rebuilt `app_label`: forward-only, every row and every
+// other check kept, the references to it deferred to the end of the migration and checked there. Every existing
+// request is production's.
+"
+PRAGMA defer_foreign_keys = ON;
+CREATE TABLE hostname_request_copy (id TEXT PRIMARY KEY, hostname TEXT, state TEXT, open INTEGER, challenge TEXT, generation INTEGER, requested_by TEXT,
+  requested_at INTEGER, expires_at INTEGER, claimed_at INTEGER, proved_at INTEGER, checked_at INTEGER, definite_no_since INTEGER, ended_at INTEGER,
+  end_reason TEXT, updated_at INTEGER);
+INSERT INTO hostname_request_copy (id, hostname, state, open, challenge, generation, requested_by, requested_at, expires_at, claimed_at, proved_at,
+    checked_at, definite_no_since, ended_at, end_reason, updated_at)
+  SELECT id, hostname, state, open, challenge, generation, requested_by, requested_at, expires_at, claimed_at, proved_at,
+    checked_at, definite_no_since, ended_at, end_reason, updated_at FROM hostname_request;
+DROP TABLE hostname_request;
+CREATE TABLE hostname_request (id TEXT PRIMARY KEY, hostname TEXT NOT NULL, state TEXT NOT NULL CHECK (state IN ('pending', 'claimed', 'ending', 'refused', 'expired', 'ended')),
+  role TEXT NOT NULL DEFAULT 'production' CHECK (role IN ('production', 'preview')),
+  open INTEGER CHECK (open = 1), challenge TEXT NOT NULL CHECK (length(challenge) = 64 AND challenge NOT GLOB '*[^0-9a-f]*'), generation INTEGER NOT NULL CHECK (typeof(generation) = 'integer' AND generation >= 0),
+  requested_by TEXT NOT NULL CHECK (length(requested_by) BETWEEN 1 AND 128), requested_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, claimed_at INTEGER, proved_at INTEGER, checked_at INTEGER, definite_no_since INTEGER,
+  ended_at INTEGER, end_reason TEXT, updated_at INTEGER NOT NULL,
+  CHECK (length(hostname) BETWEEN 4 AND 253 AND hostname NOT GLOB '*[^a-z0-9.-]*' AND hostname GLOB '*?.?*' AND hostname NOT GLOB '.*' AND hostname NOT GLOB '*.' AND hostname NOT GLOB '*..*'),
+  CHECK ((open IS NOT NULL) = (state IN ('pending', 'claimed', 'ending'))), UNIQUE (role, open));
+INSERT INTO hostname_request (id, hostname, state, role, open, challenge, generation, requested_by, requested_at, expires_at, claimed_at, proved_at,
+    checked_at, definite_no_since, ended_at, end_reason, updated_at)
+  SELECT c.id, c.hostname, c.state, coalesce((SELECT r.role FROM custom_hostname_role r WHERE r.request_id = c.id), 'production'), c.open, c.challenge,
+    c.generation, c.requested_by, c.requested_at, c.expires_at, c.claimed_at, c.proved_at, c.checked_at, c.definite_no_since, c.ended_at, c.end_reason,
+    c.updated_at FROM hostname_request_copy c;
+DROP TABLE hostname_request_copy;
 "];
 
 /// An alarm time as the moment itself, for the objects outside the room. A wait would be counted from a clock the

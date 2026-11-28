@@ -1055,8 +1055,8 @@ pub fn recorded_role(row: Option<&str>) -> Option<HostnameRole> {
 }
 
 /// Custom hostnames a room may have of each role, pending or claimed (the plan's section 7: "a room may hold at most one
-/// of each"; decision 257). [`MAX_HOSTNAMES_PER_ROOM`] stays the production route's figure until M8 step 10 moves the
-/// route onto roles.
+/// of each"; decision 257). Since M8 step 10 the room counts [`MAX_HOSTNAMES_PER_ROOM`] against its open requests of the
+/// asked role alone, so the two figures are the same rule.
 pub const MAX_HOSTNAMES_PER_ROLE: usize = 1;
 
 /// One of the room's own live custom hostname requests, pending or claimed, as the room reads it: its role and its

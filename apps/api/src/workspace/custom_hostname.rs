@@ -40,8 +40,18 @@
 //! **Room deletion and organization deletion have no source:** nothing deletes either. The room's facts are read before
 //! each provider call, so a room marked deleted, or an organization read gone, ends the claim the day either has one.
 //!
+//! **A preview's custom hostname (M8 step 10; the preview plan's section 7)** goes exactly this way, with three
+//! differences. Its room facts leave the room's visibility out (`podster_policy::preview::hostname_proof_for_role`,
+//! decision 251). What ends it as an unpublish ends production's is **the room's preview going** (every trigger of the
+//! plan's 3.3 deletes the preview, `preview::delete_for`, which ends the claim in its own transaction; the job checks
+//! again), not the release epoch, which a private room's surviving preview doesn't follow. And its host is **the
+//! preview slot's custom host** (`preview::open_custom_host`, `close_custom_host`), never a `serve_state` row: routing
+//! opens it on the preview last confirmed served, the preview applier (`preview_apply`) writes its entry only in the
+//! preview form, with the access epoch, so the content Worker's gate covers it, and the long end frees the claim only
+//! once that applier has confirmed the entry gone.
+//!
 //! Logs carry the room's and the request's IDs and codes, never a hostname, an ID of Cloudflare's or a token.
-use super::hostname::{checked, proof_room};
+use super::hostname::{checked, kind_for, proof_room, role_of, subject, HostnameEvent};
 use super::*;
 use crate::custom_hostnames::HostnameProvider;
 use podster_core::hostname_requests::{
@@ -49,8 +59,9 @@ use podster_core::hostname_requests::{
     route_local, unpublished_since, AfterClaimedRead, AfterEndRead, ClaimedStep, CustomRoute,
     EndStep, GoneCount, ProviderRead, RoomRead, RouteLocal,
 };
-use podster_core::hostnames::{may_free_claim, Claim, ClaimEnd, HostnameRecord};
-use podster_policy::release::{hostname_proof_room, HostnameProofStep};
+use podster_core::hostnames::{may_free_claim, Claim, ClaimEnd, HostnameRecord, HostnameRole};
+use podster_policy::preview::hostname_proof_for_role;
+use podster_policy::release::HostnameProofStep;
 
 /// What the room keeps of a request's custom hostname.
 struct Phase {
@@ -141,6 +152,15 @@ fn provider(env: &Env, sql: &SqlStorage) -> Option<HostnameProvider> {
     HostnameProvider::from_env(env)
 }
 
+/// Clears and closes the room's host for `hostname`, whichever it is, in the caller's transaction: production's custom
+/// host (`takedown::close_custom_host`) or the preview slot's (`preview::close_custom_host`). A name is at most one of
+/// them, so the other is a no-op. Answers whether a host was open to close.
+pub(super) fn close_host(sql: &SqlStorage, hostname: &str, now: i64) -> R<bool> {
+    let production = takedown::close_custom_host(sql, hostname, now)?;
+    let preview = super::preview::close_custom_host(sql, hostname, now)?;
+    Ok(production || preview)
+}
+
 /// Sets a committed claim's request `ending`, by `code`, and clears and closes its host, in the caller's transaction.
 /// Only a request still `claimed`; for any other, nothing.
 pub(super) fn end_committed(
@@ -164,20 +184,22 @@ pub(super) fn end_committed(
         "UPDATE hostname_request SET state = 'ending', end_reason = ?, updated_at = ? WHERE id = ?",
         vec![code.into(), now.into(), id.into()],
     )?;
-    takedown::close_custom_host(sql, hostname, now)?;
+    close_host(sql, hostname, now)?;
+    let role = role_of(sql, id)?;
+    let kind = kind_for(role, HostnameEvent::Ending);
     audit_as(
         sql,
         moderation::PODSTER,
         moderation::PODSTER_KIND,
-        "app_hostname.ending",
-        "app_hostname",
+        kind,
+        subject(role),
         Some(json!({ "request_id": id, "state": "claimed" }).to_string()),
         Some(json!({ "request_id": id, "state": "ending", "reason": code }).to_string()),
         now,
     )?;
     record_event(
         sql,
-        "app_hostname.ending",
+        kind,
         moderation::PODSTER,
         None,
         &Transition::NONE,
@@ -222,13 +244,14 @@ impl Workspace {
                 end_committed(&store, &id, &hostname, code, now)
             })
         };
-        // The room unpublished since the request was made: every unpublish trigger moves the epoch.
-        let epoch = takedown::release_epoch(sql).map(takedown::from_stored);
-        if unpublished_since(phase.epoch, epoch) {
+        // The room unpublished since the request was made: every unpublish trigger moves the epoch. A preview's: the
+        // room's preview went, which every trigger of the plan's 3.3 does.
+        let role = role_of(sql, &id)?;
+        if unpublished_for(sql, role, phase.epoch)? {
             return end(ClaimEnd::Unpublished.code());
         }
         // The room's own facts, read again before any call.
-        match hostname_proof_room(&proof_room(sql)?) {
+        match hostname_proof_for_role(role, &proof_room(sql)?) {
             HostnameProofStep::Go => {}
             HostnameProofStep::Wait => {
                 console_error!("hostname: the custom hostname waits on what it couldn't read: room={} request={} code=standing_unknown", room, id);
@@ -323,6 +346,9 @@ impl Workspace {
         hostname: &str,
         now: i64,
     ) -> R<()> {
+        if role_of(sql, id)? == HostnameRole::Preview {
+            return self.route_preview(sql, room, id, hostname, now).await;
+        }
         let open = custom_host_open(sql, hostname)?;
         let refused = custom_host_refused(sql, hostname)?;
         let local = route_local_for(sql, hostname, self.hostname_claims_open())?.0;
@@ -381,6 +407,70 @@ impl Workspace {
         if cause_changed(id, cause) {
             console_log!(
                 "hostname: a custom host's routing: room={} request={} code={}",
+                room,
+                id,
+                cause
+            );
+        }
+        Ok(())
+    }
+
+    /// **Routing a preview's custom hostname** (M8 step 10): [`Self::route`]'s rule for the preview slot's custom host.
+    /// Every local check holding (the preview's own, `route_local_for`) and the hostname's object holding exactly this
+    /// request's claim, live, it opens on the preview last confirmed served (`preview::open_custom_host`), and the
+    /// preview applier writes its entry in the preview form. A check read and failing closes it, so the applier takes
+    /// the entry down. A check that couldn't be read changes nothing, and with no preview provider nothing is opened.
+    async fn route_preview(
+        &self,
+        sql: &SqlStorage,
+        room: &str,
+        id: &str,
+        hostname: &str,
+        now: i64,
+    ) -> R<()> {
+        let open = super::preview::custom_host_open(sql, hostname)?;
+        let local = route_local_for(sql, hostname, self.hostname_claims_open())?.0;
+        let route = match local {
+            CustomRoute::Serve => route_at_object(&self.env, sql, hostname, room, id).await,
+            other => other,
+        };
+        let provider = super::preview_apply::provider(&self.env, sql).is_some();
+        let cause: &'static str = match route {
+            CustomRoute::Serve if open != Some(true) && !provider => "preview_provider_missing",
+            CustomRoute::Serve if open != Some(true) => {
+                let claims_open = self.hostname_claims_open();
+                let (store, host, request) = (sql.clone(), hostname.to_owned(), id.to_owned());
+                let opened = Rc::new(RefCell::new(false));
+                let slot = opened.clone();
+                transaction_sync(&self.state, move || {
+                    let (again, held) = route_local_for(&store, &host, claims_open)?;
+                    if again != CustomRoute::Serve || held.as_deref() != Some(request.as_str()) {
+                        return Ok(());
+                    }
+                    *slot.borrow_mut() = super::preview::open_custom_host(&store, &host, now)?;
+                    Ok(())
+                })?;
+                if *opened.borrow() {
+                    "custom_host_routed"
+                } else {
+                    "custom_host_not_routed"
+                }
+            }
+            CustomRoute::Serve => "custom_host_routed",
+            CustomRoute::Wait(code) => code,
+            CustomRoute::Refuse(code) => {
+                if open == Some(true) {
+                    let (store, host) = (sql.clone(), hostname.to_owned());
+                    transaction_sync(&self.state, move || {
+                        super::preview::close_custom_host(&store, &host, now).map(|_| ())
+                    })?;
+                }
+                code
+            }
+        };
+        if cause_changed(id, cause) {
+            console_log!(
+                "hostname: a custom preview host's routing: room={} request={} code={}",
                 room,
                 id,
                 cause
@@ -622,14 +712,15 @@ impl Workspace {
                 // own transaction; if it ever weren't, it is cleared now and the free waits its turn.
                 let serving = !rows(
                     sql,
-                    "SELECT 1 AS s FROM serve_state WHERE host = ? AND (script_name IS NOT NULL OR (kind = 'custom' AND closed = 0))",
-                    vec![hostname.as_str().into()],
+                    "SELECT 1 AS s FROM serve_state WHERE host = ? AND (script_name IS NOT NULL OR (kind = 'custom' AND closed = 0))
+                     UNION ALL SELECT 1 FROM preview_slot WHERE custom_host = ? AND (custom_release_id IS NOT NULL OR custom_closed = 0)",
+                    vec![hostname.as_str().into(), hostname.as_str().into()],
                 )?
                 .is_empty();
                 if !may_free_claim(!serving, !phase.create_sent || phase.gone) {
                     let (store, host) = (sql.clone(), hostname.clone());
                     return transaction_sync(&self.state, move || {
-                        takedown::close_custom_host(&store, &host, now)?;
+                        close_host(&store, &host, now)?;
                         checked(&store, &id, now)
                     });
                 }
@@ -638,7 +729,9 @@ impl Workspace {
                 // same host, is still there to serve on it. Until then the applier keeps trying, from the room's
                 // alarm, and the free waits its turn. A room with no row for the host never wrote an entry for it,
                 // which is every room with no content provider, since routing makes no row without one.
-                if !takedown::entry_confirmed_absent(sql, &hostname)? {
+                if !takedown::entry_confirmed_absent(sql, &hostname)?
+                    || !super::preview_apply::entry_confirmed_absent(sql, &hostname)?
+                {
                     console_error!("hostname: the claim waits for its entry to be removed: room={} request={} code=entry_not_confirmed_gone", room, id);
                     return self.tried(sql, &id, now);
                 }
@@ -690,7 +783,7 @@ pub(super) fn route_local_for(
 ) -> R<(CustomRoute, Option<String>)> {
     let found = rows(
         sql,
-        "SELECT q.id, q.state, p.release_epoch, p.provider_status FROM hostname_request q
+        "SELECT q.id, q.state, q.role, p.release_epoch, p.provider_status FROM hostname_request q
            LEFT JOIN hostname_provider p ON p.request_id = q.id WHERE q.hostname = ? AND q.open = 1",
         vec![hostname.into()],
     )?;
@@ -700,7 +793,12 @@ pub(super) fn route_local_for(
         .filter(|row| !row["release_epoch"].is_null())
         .map(|row| takedown::from_stored(int(&row["release_epoch"])));
     let status = row.and_then(|row| text(&row["provider_status"]));
-    let room = match hostname_proof_room(&proof_room(sql)?) {
+    // A request of no role the room knows serves nothing: read as production's here, its applier then finds no host.
+    let role = row
+        .and_then(|row| row["role"].as_str())
+        .and_then(HostnameRole::parse)
+        .unwrap_or(HostnameRole::Production);
+    let room = match hostname_proof_for_role(role, &proof_room(sql)?) {
         HostnameProofStep::Go => RoomRead::Holds,
         HostnameProofStep::Wait => RoomRead::Unread,
         HostnameProofStep::End(denial) => RoomRead::Fails(denial.code()),
@@ -708,10 +806,7 @@ pub(super) fn route_local_for(
     let route = route_local(&RouteLocal {
         claims_open,
         request_claimed: row.is_some_and(|row| row["state"].as_str() == Some("claimed")),
-        unpublished: unpublished_since(
-            request_epoch,
-            takedown::release_epoch(sql).map(takedown::from_stored),
-        ),
+        unpublished: unpublished_for(sql, role, request_epoch)?,
         room,
         cloudflare_status: status.as_deref(),
     });
@@ -893,23 +988,39 @@ fn ended(sql: &SqlStorage, id: &str, now: i64) -> R<()> {
         "UPDATE hostname_request SET state = 'ended', open = NULL, end_reason = coalesce(end_reason, 'hostname_unmapped'), ended_at = ?, updated_at = ?, checked_at = ? WHERE id = ?",
         vec![now.into(), now.into(), now.into(), id.into()],
     )?;
+    let role = role_of(sql, id)?;
+    let kind = kind_for(role, HostnameEvent::Ended);
     audit_as(
         sql,
         moderation::PODSTER,
         moderation::PODSTER_KIND,
-        "app_hostname.ended",
-        "app_hostname",
+        kind,
+        subject(role),
         Some(json!({ "request_id": id, "state": "ending" }).to_string()),
         Some(json!({ "request_id": id, "state": "ended" }).to_string()),
         now,
     )?;
     record_event(
         sql,
-        "app_hostname.ended",
+        kind,
         moderation::PODSTER,
         None,
         &Transition::NONE,
         roles::room_managers(sql, moderation::PODSTER)?,
         now,
     )
+}
+
+/// Whether a committed claim of `role` lost what it maps to since its request was made: for production's, the room
+/// unpublished since (`unpublished_since`, by the release epoch, which every unpublish trigger moves); for a preview's,
+/// the room has no preview now (every trigger of the plan's 3.3 deletes it, and a private room's preview survives the
+/// unpublish its room's privacy causes, decision 251).
+fn unpublished_for(sql: &SqlStorage, role: HostnameRole, request_epoch: Option<u64>) -> R<bool> {
+    Ok(match role {
+        HostnameRole::Production => unpublished_since(
+            request_epoch,
+            takedown::release_epoch(sql).map(takedown::from_stored),
+        ),
+        HostnameRole::Preview => super::preview::current(sql)?.is_none(),
+    })
 }

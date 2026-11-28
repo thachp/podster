@@ -135,7 +135,7 @@ fn same_switch(row: &Value) -> bool {
 fn request_of(sql: &SqlStorage, host: &str) -> String {
     rows(
         sql,
-        "SELECT id FROM hostname_request WHERE hostname = ? AND open = 1",
+        "SELECT id FROM hostname_request WHERE hostname = ? AND open = 1 AND role = 'production'",
         vec![host.into()],
     )
     .ok()

@@ -123,9 +123,17 @@ Worker, it makes sure the zone's one WAF rate limiting rule, ref podster_content
 requests per 10 s per IP (cf.colo.id and ip.src), action block for 10 s, on every path but those
 two validation folders: the request-rate abuse control for every app and custom hostname. It reads
 the zone's http_ratelimit entry point and says whether that rule is missing, matching or different,
-and a deploy creates or updates that rule alone, never another's. The outbound Worker
+and a deploy creates or updates that rule alone, never another's. Each Worker deploys with
+wrangler's version message "scripts/deploy-content from main at <full sha>" and the tag
+"main-<first 12 of the sha>", so the deployment itself records its source commit. The report reads
+the live content Worker's version message back, by Cloudflare's deployments and versions API, and
+says which commit it was built from and which commits changed apps/content or apps/outbound since,
+with this script's exact --deploy command. It only warns: it never refuses. What it read, and what
+a deploy deployed, is kept in ~/.podster/content-worker-built-from, a commit and a version ID, for
+scripts/deploy-staging, which has no token for this account. The outbound Worker
 always deploys: no flag or key leaves it out. Without --deploy it only reports: it runs every check below, reads Cloudflare's
-API, and prints what it would deploy, both Workers, changing nothing. With --deploy it also deploys
+API, and prints what it would deploy, both Workers, changing nothing on Cloudflare (it only writes that
+local record). With --deploy it also deploys
 both, checks the outbound Worker by Cloudflare's API, and probes the content domain signed out.
 
 AGENTS run it only without --deploy, and only when the owner asks. --deploy needs a person at a
@@ -424,6 +432,8 @@ if [ -z "$ci" ]; then refuse "ci.yml has no run on main for $here"; fi
 IFS=$'\t' read -r ci_status ci_conclusion <<< "$ci"
 if [ "$ci_status" != completed ]; then refuse "ci.yml's run on main for $here is still $ci_status"; fi
 if [ "$ci_conclusion" != success ]; then refuse "ci.yml's run on main for $here ended as $ci_conclusion, not success"; fi
+# Which commit the live content Worker was built from, and what changed since: read from the checkout just checked.
+. "$root/scripts/lib/content-drift.sh"
 if [ -e apps/content/.wrangler/deploy/config.json ] || [ -L apps/content/.wrangler/deploy/config.json ]; then
   refuse "apps/content/.wrangler/deploy/config.json exists: it would point wrangler at another configuration. Remove it."
 fi
@@ -605,6 +615,8 @@ fi
 cf "/accounts/$account/workers/scripts"
 [ "$status" = 200 ] || refuse "listing the account's Worker scripts failed (HTTP $status)"
 shaped "$SCRIPTS_SHAPE" || refuse "the list of the account's Worker scripts isn't in the shape expected"
+content_exists=false
+if jq -e 'any(.result[]; .id == "podster-content")' "$work/body" > /dev/null; then content_exists=true; fi
 if jq -e --arg o "$OUTBOUND" 'any(.result[]; .id == $o)' "$work/body" > /dev/null; then
   echo "ok   the account's scripts can be listed: $OUTBOUND exists, and the deploy replaces it"
 else
@@ -815,6 +827,53 @@ jq -n --argjson c "$outbound_committed" --arg main "$root/apps/outbound/$(jq -r 
     workers_dev: false, preview_urls: false
   }' > "$work/wrangler-outbound.json"
 
+# --- which commit the live content Worker was built from ---
+# Each deploy from here gives both Workers wrangler's version message `scripts/deploy-content from main at <sha>` and
+# the tag `main-<12 hex>` (scripts/lib/content-drift.sh). This reads the message of podster-content's live version back:
+# its latest deployment, by Cloudflare's deployments API, and that version's annotations. Only the message is taken from
+# the version. Any answer that can't be read only says so: this never refuses, and never counts as NOT SHOWN.
+DEPLOYMENTS_SHAPE='(.result | type) == "object" and (.result.deployments | type) == "array" and (.result.deployments | length) >= 1
+  and all(.result.deployments[]; type == "object" and (.versions | type) == "array"
+    and all(.versions[]; type == "object" and (.version_id | type) == "string" and (.percentage | type) == "number"))'
+# content_live: sets content_built (a full sha, or unknown when the live version names none, or unread), content_version
+# and content_source. Called directly, never in a subshell, as cf must be.
+content_live() {
+  local message
+  content_built=unread content_version=unknown
+  cf "/accounts/$account/workers/scripts/$CONTENT/deployments"
+  if [ "$status" != 200 ] || ! shaped "$DEPLOYMENTS_SHAPE"; then
+    content_source="its deployments couldn't be read in the shape expected, HTTP $status"
+    return 0
+  fi
+  # The first deployment is the latest, as wrangler takes it, and it must be one version at 100%.
+  content_version=$(jq -r '[.result.deployments[0].versions[] | select(.percentage == 100) | .version_id] | if length == 1 then .[0] else "" end' "$work/body")
+  if ! [[ "$content_version" =~ ^[0-9a-f-]{36}$ ]]; then
+    content_version=unknown
+    content_source="its latest deployment isn't one version at 100%"
+    return 0
+  fi
+  cf "/accounts/$account/workers/scripts/$CONTENT/versions/$content_version"
+  if [ "$status" != 200 ] || ! shaped '(.result | type) == "object" and .result.id == $v and ((.result.annotations // {}) | type) == "object"' --arg v "$content_version"; then
+    content_source="its live version $content_version couldn't be read in the shape expected, HTTP $status"
+    return 0
+  fi
+  message=$(jq -r '(.result.annotations // {})["workers/message"] | if type == "string" then . else "" end' "$work/body")
+  content_source="the live version's message, from Cloudflare"
+  content_built=$(content_sha_from_message "$message") || content_built=unknown
+}
+content_command="scripts/deploy-content --token-file $token_file --config-file $config_file --deploy"
+step "the live content Worker, against main"
+if [ "$content_exists" = true ]; then
+  content_live
+else
+  content_built=none content_version=unknown content_source="no $CONTENT on the account"
+fi
+content_drift "$content_built" "$content_version" "$here" "$content_source" "$content_command" || true
+# What it read, for scripts/deploy-staging, which has no token for this account. Only a reading of a live version.
+if [ "$content_built" != unread ] && [ "$content_built" != none ]; then
+  content_record_write "$HOME/$CONTENT_RECORD_NAME" "$content_built" "$content_version" || true
+fi
+
 echo
 echo "would deploy, first, $OUTBOUND at $here to the configuration's account, with no route, no workers.dev"
 echo "address, no preview address and no binding: the dispatch namespace's outbound Worker, which refuses every request."
@@ -854,7 +913,8 @@ IFS= read -r typed || typed=""
 # --- the deploy ---
 mkdir -m 700 "$work/home" "$work/cache" "$work/xdg"
 : > "$work/empty.env"
-# wrangler_deploy WHICH APP CONFIG: runs APP's own pinned wrangler on CONFIG, leaving its output in $work/deploy-WHICH.out
+# wrangler_deploy WHICH APP CONFIG: runs APP's own pinned wrangler on CONFIG, with the version tag and message that name
+# the commit deployed (scripts/lib/content-drift.sh), leaving its output in $work/deploy-WHICH.out
 # and its log in $work/logs-WHICH, and sets deploy_status. env -i with an allow-list: nothing of the caller's
 # environment, exported functions included, reaches wrangler. The small shell reads the token on its stdin, from the
 # file, so it is in no command's arguments, and exports it to wrangler alone. It runs from $work/run-WHICH, an empty
@@ -865,8 +925,8 @@ wrangler_deploy() {
   deploy_status=0
   /usr/bin/env -i PATH="$PATH" HOME="$work/home" XDG_CONFIG_HOME="$work/xdg" WRANGLER_CACHE_DIR="$work/cache" \
     WRANGLER_LOG_PATH="$work/logs-$which" WRANGLER_SEND_METRICS=false CI=true \
-    /bin/bash --noprofile --norc -c 'set -eu; IFS= read -r CLOUDFLARE_API_TOKEN; export CLOUDFLARE_API_TOKEN; cd "$1"; exec "$2" deploy --config "$3" --env-file "$4" < /dev/null' \
-    deploy-content "$work/run-$which" "$root/apps/$app/node_modules/.bin/wrangler" "$config" "$work/empty.env" \
+    /bin/bash --noprofile --norc -c 'set -eu; IFS= read -r CLOUDFLARE_API_TOKEN; export CLOUDFLARE_API_TOKEN; cd "$1"; exec "$2" deploy --config "$3" --env-file "$4" --tag "$5" --message "$6" < /dev/null' \
+    deploy-content "$work/run-$which" "$root/apps/$app/node_modules/.bin/wrangler" "$config" "$work/empty.env" "$(content_tag "$here")" "$(content_message "$here")" \
     < "$token_file" > "$work/deploy-$which.out" 2>&1 || deploy_status=$?
 }
 # deployed_output WHICH WHAT-ELSE: prints wrangler's output, redacted, and stops with exit 3 if it or the log held the
@@ -967,6 +1027,7 @@ wrangler_deploy content content "$work/wrangler.json"
 deployed_output content "$OUTBOUND is deployed. The content Worker deployed before, if there is one, keeps serving as it was deployed: every deploy by this script names $OUTBOUND as its dispatch's outbound Worker, and one deployed without it had the code-apps switch off, so no app's code runs past it. Fix the cause and run this again."
 version=$(grep -o -E 'Current Version ID: [0-9a-f-]{36}' "$work/deploy-content.out" | head -n 1 | sed 's/.*: //' || true)
 echo "version podster-content ${version:-not printed by wrangler}"
+content_record_write "$HOME/$CONTENT_RECORD_NAME" "$here" "${version:-unknown}" || true
 
 # --- signed-out probes of the content domain ---
 # scripts/content-probes holds them, so CI can run the same probes on their own. It waits for the route first, and
@@ -1105,6 +1166,14 @@ if [ "$status" = 200 ] && shaped "$RL_ENTRY_SHAPE"; then
   fi
 else
   fail "the zone's rate limiting rules couldn't be read (HTTP $status): not verified"
+fi
+# The live version's message must name the commit deployed. If it doesn't, the record and the drift report are wrong,
+# which is said; it isn't a probe, so it neither fails the run nor counts as NOT SHOWN.
+content_live
+if [ "$content_built" = "$here" ]; then
+  pass "podster-content's live version $content_version records the commit it was built from, $here"
+else
+  echo "WARN    podster-content's live version doesn't record $here as its commit (read: $content_built, $content_source). scripts/deploy-staging will say the record may be wrong."
 fi
 echo "NOT SHOWN an app's fetch refused by $OUTBOUND: that needs an app with code, and none exists yet"
 echo "NOT SHOWN a request flood blocked by the rate limiting rule: no probe sends $RL_REQUESTS requests in $RL_PERIOD s"

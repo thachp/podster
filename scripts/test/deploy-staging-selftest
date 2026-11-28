@@ -20,6 +20,8 @@ stub_curl
 export HOME="$tmp/home"
 mkdir -p "$HOME/.podster"
 account_file="$HOME/.podster/cloudflare-account-id.staging"
+# What scripts/deploy-content recorded on this machine about the content Worker it deployed or read.
+content_record="$HOME/.podster/content-worker-built-from"
 
 # $fix/main-ci holds what `gh run list ... --jq` would print. $fix/main-ci.json holds gh's JSON instead, and the
 # --jq expression the script passed is run over it.
@@ -214,7 +216,9 @@ fresh() {
   printf 'const KEY: &str = "A2A_TOKEN_KEY";\nfn key(env: &Env) -> Option<String> { env.secret(KEY).ok().map(|s| s.to_string()) }\n' > "$tmp/seed/apps/api/src/sealed.rs"
   # And one that reads release settings with the API's own secret reader, beside a plain setting in the same file.
   printf 'const TOKEN: &str = "CONTENT_SCRIPTS_TOKEN";\nconst ZONE: &str = "CUSTOM_HOSTNAME_ZONE_ID";\nfn read(env: &Env) { well_formed(secret(env, TOKEN)); crate::secret(&self.env, ZONE); crate::setting(env, "PUBLIC_ROOMS"); }\n' > "$tmp/seed/apps/api/src/content_provider.rs"
-  mkdir -p "$tmp/seed/scripts/lib" && cp "$scripts/lib/rust-toolchain.sh" "$tmp/seed/scripts/lib/"
+  mkdir -p "$tmp/seed/scripts/lib" && cp "$scripts/lib/rust-toolchain.sh" "$scripts/lib/content-drift.sh" "$tmp/seed/scripts/lib/"
+  mkdir -p "$tmp/seed/apps/content/src" && echo 'export default {};' > "$tmp/seed/apps/content/src/index.ts"
+  rm -f "$content_record"
   # The API's configuration as staging has it: the switch on, and the list of who may ask beside it.
   api_config '"MANAGED_REPOSITORIES": "true", "REPOSITORY_REQUESTERS": "operators,test-people"' > "$tmp/seed/apps/api/wrangler.jsonc"
   echo "-- seven" > "$tmp/seed/apps/api/migrations/0007_repo_room_index.sql"
@@ -298,6 +302,74 @@ check "  before anything was applied or deployed" before 'secret list' 'wrangler
 check "  and it says which names it checked, from the code" said '^no secret holds any of: GITHUB_AGENT_APP_READS_CHECKS PUBLIC_ROOMS PUBLIC_SUFFIX_RULES RELEASES$'
 check "  main's CI was asked about, for the commit being deployed" called "^gh run list --workflow ci.yml --branch main --event push --commit $(git -C "$work" rev-parse HEAD) "
 check "  before anything else ran" test "$(order '^gh run list')" -eq 1
+fresh
+
+# --- the content Worker: only ever a warning ---
+# advance FILE SUBJECT: main's tip gains a commit changing FILE, and the checkout is detached at it.
+advance() {
+  mkdir -p "$(dirname "$tmp/seed/$1")"
+  echo "$2" >> "$tmp/seed/$1"
+  git -C "$tmp/seed" add -A
+  commit "$tmp/seed" "$2"
+  quiet git -C "$tmp/seed" push "$origin" main
+  quiet git -C "$work" fetch origin && quiet git -C "$work" checkout --detach origin/main
+}
+owner_command='^          scripts/deploy-content --token-file ~/.config/podster/content-token --config-file ~/.config/podster/content-deploy.json --deploy$'
+content_version=aaaaaaaa-1111-2222-3333-444444444444
+fresh
+check "with no record of the content Worker, it deploys all the same: exit 0" deploy 0
+check "  it warns that the commit isn't recorded on this machine" said "^WARN    which commit the content Worker was built from isn't recorded on this machine \(~/.podster/content-worker-built-from\)\.$"
+check "  it names the commit to deploy, main's tip" said "^        Deploy $(git -C "$work" rev-parse HEAD), origin/main's tip"
+check "  and the owner's exact command" said "$owner_command"
+check "  it says so before deploying anything" bash -c "[ \$(grep -n '^== the content Worker$' '$tmp/out' | cut -d: -f1) -lt \$(grep -n '^== deploying the api$' '$tmp/out' | cut -d: -f1) ]"
+check "  and again before the last line" bash -c "[ \"\$(tail -n 2 '$tmp/out' | head -n 1)\" = 'WARN    the content Worker may be behind main: see \"== the content Worker\" above for the owner'\''s command.' ]"
+check "  and the last line is still the clean one" bash -c "tail -n 1 '$tmp/out' | grep -q -E '^deploy-staging: deployed [0-9a-f]{40}, and every probe passed$'"
+fresh
+
+built=$(git -C "$work" rev-parse HEAD)
+advance apps/content/src/handle.ts "feat: the content Worker needs this"
+advance apps/api/src/lib.rs "feat: an API change"
+advance apps/content/test/handle.test.ts "test: a content test"
+printf '%s %s\n' "$built" "$content_version" > "$content_record"
+check "with a record of an older commit, it deploys all the same: exit 0" deploy 0
+check "  it says which commit, and that apps/content changed since, in one commit" said "^WARN    content Worker built from $built \(recorded on this machine by scripts/deploy-content\); apps/content changed since then in 1 commit:$"
+check "  it lists that commit, and not the API's or the test's" bash -c "grep -q -E '^          [0-9a-f]+ feat: the content Worker needs this$' '$tmp/out' && ! grep -q -E 'feat: an API change|test: a content test' '$tmp/out'"
+check "  it names the commit to deploy and the owner's command" bash -c "grep -q \"^        Deploy $(git -C "$work" rev-parse HEAD), origin/main's tip\" '$tmp/out' && grep -q -E '$owner_command' '$tmp/out'"
+check "  and repeats the warning before the last line" said '^WARN    the content Worker may be behind main'
+check "  and deploys both Workers" test "$(grep -c '^npx wrangler deploy --env staging' "$fix/calls")" -eq 2
+fresh
+
+printf '%s %s\n' "$(git -C "$work" rev-parse HEAD)" "$content_version" > "$content_record"
+check "with a record of main's tip: exit 0" deploy 0
+check "  it says the content Worker is up to date with main" said "^ok      content Worker built from $(git -C "$work" rev-parse HEAD) \(recorded on this machine by scripts/deploy-content\); apps/content and apps/outbound haven't changed since then\.$"
+check "  with no command and no reminder" bash -c "! grep -q -E -- '--deploy$|may be behind main' '$tmp/out'"
+fresh
+
+printf 'unknown %s\n' "$content_version" > "$content_record"
+check "with a record of a live version that names no commit: exit 0" deploy 0
+check "  it warns, by the version ID, and gives the command" bash -c "grep -q '^WARN    the content Worker.s live version ($content_version) records no source commit' '$tmp/out' && grep -q -E '$owner_command' '$tmp/out'"
+fresh
+
+printf '0123456789abcdef0123456789abcdef01234567 %s\n' "$content_version" > "$content_record"
+check "with a record of a commit this checkout doesn't have: exit 0, and a warning" deploy 0
+check "  saying so" said "^WARN    content Worker built from 0123456789abcdef0123456789abcdef01234567 .*, a commit this checkout doesn't have\.$"
+fresh
+
+for bad in "not a record" "$(git -C "$work" rev-parse HEAD)" "$(git -C "$work" rev-parse HEAD) $content_version extra" "$(git -C "$work" rev-parse HEAD | tr a-f A-F) $content_version"; do
+  printf '%s\n' "$bad" > "$content_record"
+  check "a malformed record ('${bad:0:24}...') reads as none: exit 0" deploy 0
+  check "  and warns it isn't recorded" said "^WARN    which commit the content Worker was built from isn't recorded"
+  fresh
+done
+printf '%s %s\n' "$(git -C "$work" rev-parse HEAD)" "$content_version" > "$tmp/elsewhere"
+ln -s "$tmp/elsewhere" "$content_record"
+check "a record that is a link reads as none: exit 0" deploy 0
+check "  and warns it isn't recorded" said "^WARN    which commit the content Worker was built from isn't recorded"
+fresh
+
+echo 200 > "$fix/me.status"
+check "a failed probe with no record still exits 4, and not because of the content Worker" deploy 4
+check "  with the reminder before the last line" bash -c "[ \"\$(tail -n 2 '$tmp/out' | head -n 1)\" = 'WARN    the content Worker may be behind main: see \"== the content Worker\" above for the owner'\''s command.' ] && tail -n 1 '$tmp/out' | grep -q 'deploy-staging: deployed, but a probe FAILED'"
 fresh
 
 # --- the checkout ---

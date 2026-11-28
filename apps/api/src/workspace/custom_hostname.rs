@@ -51,7 +51,7 @@
 //! once that applier has confirmed the entry gone.
 //!
 //! Logs carry the room's and the request's IDs and codes, never a hostname, an ID of Cloudflare's or a token.
-use super::hostname::{checked, kind_for, proof_room, role_of, subject};
+use super::hostname::{checked, kind_for, proof_room, role_of, subject, HostnameEvent};
 use super::*;
 use crate::custom_hostnames::HostnameProvider;
 use podster_core::hostname_requests::{
@@ -186,12 +186,12 @@ pub(super) fn end_committed(
     )?;
     close_host(sql, hostname, now)?;
     let role = role_of(sql, id)?;
-    let kind = kind_for(role, "ending");
+    let kind = kind_for(role, HostnameEvent::Ending);
     audit_as(
         sql,
         moderation::PODSTER,
         moderation::PODSTER_KIND,
-        &kind,
+        kind,
         subject(role),
         Some(json!({ "request_id": id, "state": "claimed" }).to_string()),
         Some(json!({ "request_id": id, "state": "ending", "reason": code }).to_string()),
@@ -199,7 +199,7 @@ pub(super) fn end_committed(
     )?;
     record_event(
         sql,
-        &kind,
+        kind,
         moderation::PODSTER,
         None,
         &Transition::NONE,
@@ -989,12 +989,12 @@ fn ended(sql: &SqlStorage, id: &str, now: i64) -> R<()> {
         vec![now.into(), now.into(), now.into(), id.into()],
     )?;
     let role = role_of(sql, id)?;
-    let kind = kind_for(role, "ended");
+    let kind = kind_for(role, HostnameEvent::Ended);
     audit_as(
         sql,
         moderation::PODSTER,
         moderation::PODSTER_KIND,
-        &kind,
+        kind,
         subject(role),
         Some(json!({ "request_id": id, "state": "ending" }).to_string()),
         Some(json!({ "request_id": id, "state": "ended" }).to_string()),
@@ -1002,7 +1002,7 @@ fn ended(sql: &SqlStorage, id: &str, now: i64) -> R<()> {
     )?;
     record_event(
         sql,
-        &kind,
+        kind,
         moderation::PODSTER,
         None,
         &Transition::NONE,

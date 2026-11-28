@@ -169,9 +169,42 @@ pub(super) fn subject(role: HostnameRole) -> &'static str {
     }
 }
 
-/// An event's or an audit record's kind for a request of `role`: [`subject`], a dot, then `what`.
-pub(super) fn kind_for(role: HostnameRole, what: &str) -> String {
-    format!("{}.{what}", subject(role))
+/// What happened to a custom hostname request, for its event and audit record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum HostnameEvent {
+    Requested,
+    Removed,
+    CheckAsked,
+    Refused,
+    Claimed,
+    Ending,
+    Suspended,
+    Ended,
+}
+
+/// An event's or an audit record's kind for a request of `role`: [`subject`], a dot, then what happened. **Each name is
+/// written out here whole,** so every event name the API writes stays a literal its source can be read for
+/// (`e2e/m6-staging-selftest.mjs` reads them): production's are M6's `app_hostname.*`, a preview's M8's
+/// `preview_hostname.*`.
+pub(super) fn kind_for(role: HostnameRole, what: HostnameEvent) -> &'static str {
+    match (role, what) {
+        (HostnameRole::Production, HostnameEvent::Requested) => "app_hostname.requested",
+        (HostnameRole::Preview, HostnameEvent::Requested) => "preview_hostname.requested",
+        (HostnameRole::Production, HostnameEvent::Removed) => "app_hostname.removed",
+        (HostnameRole::Preview, HostnameEvent::Removed) => "preview_hostname.removed",
+        (HostnameRole::Production, HostnameEvent::CheckAsked) => "app_hostname.check_asked",
+        (HostnameRole::Preview, HostnameEvent::CheckAsked) => "preview_hostname.check_asked",
+        (HostnameRole::Production, HostnameEvent::Refused) => "app_hostname.refused",
+        (HostnameRole::Preview, HostnameEvent::Refused) => "preview_hostname.refused",
+        (HostnameRole::Production, HostnameEvent::Claimed) => "app_hostname.claimed",
+        (HostnameRole::Preview, HostnameEvent::Claimed) => "preview_hostname.claimed",
+        (HostnameRole::Production, HostnameEvent::Ending) => "app_hostname.ending",
+        (HostnameRole::Preview, HostnameEvent::Ending) => "preview_hostname.ending",
+        (HostnameRole::Production, HostnameEvent::Suspended) => "app_hostname.suspended",
+        (HostnameRole::Preview, HostnameEvent::Suspended) => "preview_hostname.suspended",
+        (HostnameRole::Production, HostnameEvent::Ended) => "app_hostname.ended",
+        (HostnameRole::Preview, HostnameEvent::Ended) => "preview_hostname.ended",
+    }
 }
 
 /// A request's role, as the room recorded it with the request (Workspace step 67, filled from step 63's record). A
@@ -191,13 +224,6 @@ pub(super) fn role_of(sql: &SqlStorage, id: &str) -> R<HostnameRole> {
     }
 }
 
-/// A refusal of core's role rule, as the API answers it: each 409.
-fn role_refusal(refusal: RoleRefusal) -> ApiError {
-    let code = refusal.code();
-    // error-codes: preview_none, hostname_unavailable, hostname_limit
-    ApiError::api(409, code)
-}
-
 fn refusal(refusal: HostnameRefusal) -> ApiError {
     let status = match refusal {
         HostnameRefusal::Invalid
@@ -210,6 +236,13 @@ fn refusal(refusal: HostnameRefusal) -> ApiError {
     let code = refusal.code();
     // error-codes: hostname_invalid, hostname_wildcard, hostname_ip_address, hostname_single_label, hostname_reserved, hostname_public_suffix, hostname_suspended, hostname_limit, hostname_unavailable
     ApiError::api(status, code)
+}
+
+/// A refusal of core's role rule, as the API answers it: each 409.
+fn role_refusal(refusal: RoleRefusal) -> ApiError {
+    let code = refusal.code();
+    // error-codes: preview_none, hostname_unavailable, hostname_limit
+    ApiError::api(409, code)
 }
 
 /// The body: `{ hostname }`, and nothing else. The name is normalized here, so a name that can't be one is refused
@@ -629,11 +662,11 @@ pub(super) fn handle_request(
     }
     // The room's release epoch with it, so an unpublish after it ends any claim it gets (8b).
     super::custom_hostname::record_epoch(sql, &id)?;
-    let kind = kind_for(role, "requested");
+    let kind = kind_for(role, HostnameEvent::Requested);
     audit(
         sql,
         &who.caller,
-        &kind,
+        kind,
         subject(role),
         None,
         Some(json!({ "request_id": id, "state": "pending" }).to_string()),
@@ -641,7 +674,7 @@ pub(super) fn handle_request(
     )?;
     record_event(
         sql,
-        &kind,
+        kind,
         &who.caller.id,
         None,
         &Transition::NONE,
@@ -711,11 +744,11 @@ pub(super) fn handle_remove(
             }
         }
     }
-    let kind = kind_for(role, "removed");
+    let kind = kind_for(role, HostnameEvent::Removed);
     audit(
         sql,
         &who.caller,
-        &kind,
+        kind,
         subject(role),
         Some(json!({ "request_id": id, "state": state.name() }).to_string()),
         Some(json!({ "request_id": id, "state": if plan == Unmap::Drop { "ended" } else { "ending" } }).to_string()),
@@ -723,7 +756,7 @@ pub(super) fn handle_remove(
     )?;
     record_event(
         sql,
-        &kind,
+        kind,
         &who.caller.id,
         None,
         &Transition::NONE,
@@ -811,7 +844,7 @@ pub(super) fn handle_check(
     audit(
         sql,
         &who.caller,
-        &kind_for(role, "check_asked"),
+        kind_for(role, HostnameEvent::CheckAsked),
         subject(role),
         None,
         Some(
@@ -1307,12 +1340,12 @@ fn room_refused(sql: &SqlStorage, id: &str, code: &'static str, now: i64) -> R<(
         HostnameRequestState::Ending
     };
     let role = role_of(sql, id)?;
-    let kind = kind_for(role, "refused");
+    let kind = kind_for(role, HostnameEvent::Refused);
     audit_as(
         sql,
         moderation::PODSTER,
         moderation::PODSTER_KIND,
-        &kind,
+        kind,
         subject(role),
         None,
         Some(json!({ "request_id": id, "state": state.name(), "reason": code }).to_string()),
@@ -1320,7 +1353,7 @@ fn room_refused(sql: &SqlStorage, id: &str, code: &'static str, now: i64) -> R<(
     )?;
     record_event(
         sql,
-        &kind,
+        kind,
         moderation::PODSTER,
         None,
         &Transition::NONE,
@@ -1385,12 +1418,19 @@ fn answered(sql: &SqlStorage, id: &str, decision: ClaimDecision, now: i64) -> R<
         ],
     )?;
     let role = role_of(sql, id)?;
-    let kind = kind_for(role, if claimed { "claimed" } else { "refused" });
+    let kind = kind_for(
+        role,
+        if claimed {
+            HostnameEvent::Claimed
+        } else {
+            HostnameEvent::Refused
+        },
+    );
     audit_as(
         sql,
         moderation::PODSTER,
         moderation::PODSTER_KIND,
-        &kind,
+        kind,
         subject(role),
         None,
         Some(json!({ "request_id": id, "state": outcome.state.name(), "reason": outcome.end_reason }).to_string()),
@@ -1398,7 +1438,7 @@ fn answered(sql: &SqlStorage, id: &str, decision: ClaimDecision, now: i64) -> R<
     )?;
     record_event(
         sql,
-        &kind,
+        kind,
         moderation::PODSTER,
         None,
         &Transition::NONE,

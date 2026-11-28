@@ -766,12 +766,12 @@ fn end_hostname(sql: &SqlStorage, now: i64) -> R<()> {
             };
             // Recorded as every other ending of a pending request is (`hostname::room_refused`): IDs and codes only.
             let role = podster_core::hostnames::HostnameRole::Preview;
-            let kind = super::hostname::kind_for(role, "refused");
+            let kind = super::hostname::kind_for(role, super::hostname::HostnameEvent::Refused);
             audit_as(
                 sql,
                 moderation::PODSTER,
                 moderation::PODSTER_KIND,
-                &kind,
+                kind,
                 super::hostname::subject(role),
                 None,
                 Some(json!({ "request_id": id, "state": state, "reason": code }).to_string()),
@@ -779,7 +779,7 @@ fn end_hostname(sql: &SqlStorage, now: i64) -> R<()> {
             )?;
             record_event(
                 sql,
-                &kind,
+                kind,
                 moderation::PODSTER,
                 None,
                 &Transition::NONE,

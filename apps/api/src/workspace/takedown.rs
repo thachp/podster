@@ -668,12 +668,12 @@ pub(super) fn hostname_suspended(sql: &SqlStorage, body: &Value, now: i64) -> R<
     }
     if acted {
         let role = super::hostname::role_of(sql, request)?;
-        let kind = super::hostname::kind_for(role, "suspended");
+        let kind = super::hostname::kind_for(role, super::hostname::HostnameEvent::Suspended);
         audit_as(
             sql,
             moderation::PODSTER,
             moderation::PODSTER_KIND,
-            &kind,
+            kind,
             super::hostname::subject(role),
             None,
             Some(json!({ "suspended": true }).to_string()),
@@ -681,7 +681,7 @@ pub(super) fn hostname_suspended(sql: &SqlStorage, body: &Value, now: i64) -> R<
         )?;
         record_event(
             sql,
-            &kind,
+            kind,
             moderation::PODSTER,
             None,
             &Transition::NONE,

@@ -2232,15 +2232,21 @@ async function keyboardPaths(s) {
   // and one that doesn't fails the run.
   const MIN_STAYED_SCRIPTS = { sheet: 5, oversight: 6 };
   const ALL_STAY = "all";
-  const openHeavy = async (label, context, path, tab, longest = LONGEST_BLOCK_MS, idleWait = 3_000, minStayed = 0) => {
+  const openHeavy = async (label, context, path, tab, longest = LONGEST_BLOCK_MS, idleWait = 3_000, minStayed = 0, sheetWidth = null) => {
     await watchBlocks(context);
     const own = await context.newPage();
+    // DIAGNOSTIC (do not merge): a constructed sheet, which the CSP allows, puts the Sheet back at its width before slice 2.
+    if (sheetWidth) await own.addInitScript((width) => {
+      const sheet = new CSSStyleSheet();
+      sheet.replaceSync(`[role="dialog"][data-slot="sheet-content"] { width: ${width} !important; }`);
+      document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+    }, sheetWidth);
     // A heavy path that fails keeps a Chromium performance trace of its page, which CI uploads: a stall here is the renderer's main
     // thread, and only a trace shows what held it. A path that passes deletes its trace.
     const trace = browserName === "chromium" ? join(here, "results", "traces", `${label.replace(/[^a-z0-9]+/gi, "-")}.json`) : null;
     if (trace) {
       mkdirSync(dirname(trace), { recursive: true });
-      await browser.startTracing(own, { path: trace, categories: ["devtools.timeline", "disabled-by-default-devtools.timeline", "blink", "v8.execute"] });
+      await browser.startTracing(own, { path: trace, categories: ["devtools.timeline", "disabled-by-default-devtools.timeline", "blink", "v8.execute", "toplevel", "disabled-by-default-devtools.timeline.stack", "disabled-by-default-v8.cpu_profiler", "accessibility", "disabled-by-default-blink.debug.display_lock", "renderer.scheduler", "cc", "v8"] });
     }
     // Each body's step, by number and time only, so a slow one is named even when the path passes.
     const steps = [];
@@ -2344,6 +2350,13 @@ async function keyboardPaths(s) {
   await keyboardPath("unbroken scripts on the Task Sheet (the latest 20 messages)", () => openHeavy("the Task Sheet, unbroken scripts", contextFor(s.owner), `/w/${s.room}/tasks?task=${s.scriptThread.id}`, /^Discussion/, LONGEST_BLOCK_SCRIPTS_MS, undefined, MIN_STAYED_SCRIPTS.sheet));
   await keyboardPath("unbroken scripts on oversight (50 messages)", () => openHeavy("oversight, unbroken scripts", contextFor(s.partner), `/oversight/${s.room}/${s.guest.id}?task=${s.scriptThread.id}`, "Thread", LONGEST_BLOCK_SCRIPTS_MS, undefined, MIN_STAYED_SCRIPTS.oversight));
   await keyboardPath("unbroken Arabic on oversight (50 messages)", () => openHeavy("oversight, unbroken Arabic", contextFor(s.partner), `/oversight/${s.room}/${s.guest.id}?task=${s.arabicThread.id}`, "Thread", LONGEST_BLOCK_SCRIPTS_MS, undefined, MIN_STAYED_SCRIPTS.oversight));
+  // DIAGNOSTIC (do not merge): the two paths that stalled, again and again, at the Sheet's width and at its width before slice 2.
+  for (let round = 1; round <= 10; round++) {
+    const width = round % 2 === 0 ? "min(720px, 100%)" : null;
+    const at = width ? "at 720" : "at 1080";
+    await keyboardPath(`diagnostic ${round}: a heavy thread on oversight ${at}`, () => openHeavy(`diag ${round} oversight ${at}`, contextFor(s.partner), `/oversight/${s.room}/${s.guest.id}?task=${s.heavyThread.id}`, "Thread", LONGEST_BLOCK_MS, undefined, 0, width));
+    await keyboardPath(`diagnostic ${round}: unbroken Arabic on oversight ${at}`, () => openHeavy(`diag ${round} oversight Arabic ${at}`, contextFor(s.partner), `/oversight/${s.room}/${s.guest.id}?task=${s.arabicThread.id}`, "Thread", LONGEST_BLOCK_SCRIPTS_MS, undefined, MIN_STAYED_SCRIPTS.oversight, width));
+  }
   await keyboardPath("alternating directions on oversight (50 messages)", () => openHeavy("oversight, alternating directions", contextFor(s.partner), `/oversight/${s.room}/${s.guest.id}?task=${s.hebrewLatinThread.id}`, "Thread", LONGEST_BLOCK_SCRIPTS_MS, undefined, MIN_STAYED_SCRIPTS.oversight));
   await keyboardPath("scripts that stay laid out on the Task Sheet (the latest 20 messages)", () => openHeavy("the Task Sheet, scripts that stay laid out", contextFor(s.owner), `/w/${s.room}/tasks?task=${s.keptThread.id}`, /^Discussion/, LONGEST_BLOCK_SCRIPTS_MS, undefined, ALL_STAY));
   await keyboardPath("scripts that stay laid out on oversight (50 messages)", () => openHeavy("oversight, scripts that stay laid out", contextFor(s.partner), `/oversight/${s.room}/${s.guest.id}?task=${s.keptThread.id}`, "Thread", LONGEST_BLOCK_SCRIPTS_MS, undefined, ALL_STAY));

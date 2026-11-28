@@ -493,6 +493,7 @@ const SEED_MS = 300_000;
 const RUNNER_MS = 200_000;
 const BROWSER_CLOSE_MS = 30_000;
 let stopping = false;
+let diagnosticTracing = false;
 
 /** Where a page is, as its path and the names of its query parameters. Their values aren't printed. */
 function whereIs(page) {
@@ -529,6 +530,8 @@ async function stall(error) {
       console.log(`  ${whereIs(page)}: ${state}`);
     }
   }
+  // DIAGNOSTIC (do not merge): a heavy path's trace is written only once tracing stops, and the run ends below.
+  if (diagnosticTracing) console.log(`     the trace ${await within(60_000, browser.stopTracing().then(() => "was written"), "didn't stop in 60 seconds")}`);
   try {
     mkdirSync(join(here, "results"), { recursive: true });
     const file = join(here, "results", `a11y-${browserName === "chromium" ? "" : `${browserName}-`}${part === "all" ? "" : `${part}-`}${new Date().toISOString().replaceAll(":", "-").slice(0, 19)}-stalled.json`);
@@ -2246,6 +2249,7 @@ async function keyboardPaths(s) {
     const trace = browserName === "chromium" ? join(here, "results", "traces", `${label.replace(/[^a-z0-9]+/gi, "-")}.json`) : null;
     if (trace) {
       mkdirSync(dirname(trace), { recursive: true });
+      diagnosticTracing = true;
       await browser.startTracing(own, { path: trace, categories: ["devtools.timeline", "disabled-by-default-devtools.timeline", "blink", "v8.execute", "toplevel", "disabled-by-default-devtools.timeline.stack", "accessibility", "disabled-by-default-blink.debug.display_lock", "renderer.scheduler", "cc"] });
     }
     // Each body's step, by number and time only, so a slow one is named even when the path passes.
@@ -2341,7 +2345,8 @@ async function keyboardPaths(s) {
       const slowest = [...steps].sort((a, b) => b[1] - a[1]).slice(0, 3);
       console.log(`     ${label}: ${steps.length} body steps, slowest ${slowest.map(([at, ms]) => `#${at} ${ms}ms`).join(", ") || "none"}`);
       if (trace) {
-        await browser.stopTracing().catch((error) => console.log(`     ${label}: the trace didn't stop: ${error.message}`));
+        if (!stopping) diagnosticTracing = false;
+        if (!stopping) await browser.stopTracing().catch((error) => console.log(`     ${label}: the trace didn't stop: ${error.message}`));
         if (passed) rmSync(trace, { force: true });
         else console.log(`     ${label}: trace kept at results/traces/${trace.split("/").pop()}`);
       }

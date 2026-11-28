@@ -16,7 +16,7 @@ import {
   bounded, CHECKS_S, STORE_GONE_WAIT_MS, FULL_ONLY, MODES, planFor, QUICK_DEADLINE_S, QUICK_IDS, SESSION_MARGIN_S, TEST_SESSION_S, Unfinished, untilStopped,
   ACCESS_PER_MINUTE, ACCESS_REFUSED_TITLE, accessRedirect, APP_HEADERS, appFiles, cleanUpRooms, STORE_LIST_SECRETS, base64url, cookieFrom, cookieHeader, ENGINES, ENTER_PATH, ENTER_TITLE, enterParts, EXIT, forged, fromApp, MANIFEST, moduleAnswer, moduleSource, pageOf, parseArgs, PLAN, PODSTER_METHODS, PODSTER_PATHS, podsterExpected, podsterProblem, previewCapabilities, previewCookieProblem, previewFixed,
   previewHeaderProblems, previewPolicy, previewProblem, PREVIEW_ROBOTS, PREVIEW_SANDBOX, productionHeaderProblems, productionPolicy, Results, runOutcome, SESSION_COOKIE, SESSION_COOKIE_MAX_AGE_S, SIGN_UPS, STAGING, STAGING_APP, STATE_COOKIE, STATE_COOKIE_MAX_AGE_S, stateHash, stateRandom, TICKET_TTL_MS, UPLOADS_PER_HOUR, urlCarriesToken,
-  challengeName, cleanUpCustomPreview, CNAME_TARGET, P11_CHECKS_S, P11_CLAIM_SETTLE_MS, p11ClashProblem, P11_DEADLINE_S, p11DnsAllow, p11DnsClient, P11_ELSEWHERE, P11_IDS, p11Name, p11NameProblem, P11_PLACEHOLDER_PAUSE_MS, P11_REFUSED_NAMES, p11WorstCase, TEST_DOMAIN,
+  challengeName, cleanUpCustomPreview, CNAME_TARGET, fastCustomCleanUp, goneInARow, takedownLook, TAKEDOWN_CONFIRMATIONS, P11_CHECKS_S, P11_CLAIM_SETTLE_MS, p11ClashProblem, P11_DEADLINE_S, p11DnsAllow, p11DnsClient, P11_ELSEWHERE, P11_IDS, p11Name, p11NameProblem, P11_PLACEHOLDER_PAUSE_MS, P11_REFUSED_NAMES, p11WorstCase, TEST_DOMAIN,
 } from "./m8-preview-staging-lib.mjs";
 import { hostRequest } from "./host-request.mjs";
 
@@ -526,6 +526,49 @@ try {
   }
 }
 
+// ---- the p11 run's stop: disconnect first, then DNS; and a takedown judged by definite answers only ----
+
+{
+  const order = [];
+  const fakeDns = (ms = 0) => ({
+    made: new Map([["a".repeat(32), {}], ["b".repeat(32), {}]]),
+    async removeMade() {
+      order.push("dns starts");
+      await new Promise((done) => setTimeout(done, ms));
+      this.made.clear();
+      order.push("dns done");
+      return 0;
+    },
+  });
+  const dnsA = fakeDns();
+  const first = await fastCustomCleanUp({ asked: true, removeRequest: async () => (order.push("disconnect starts"), await new Promise((done) => setTimeout(done, 50)), order.push("disconnect done")), dns: dnsA, budgetMs: 2000 });
+  check(order.join() === "disconnect starts,disconnect done,dns starts,dns done" && first.order.join() === "disconnect,dns" && first.held === 0, "a stop's fast clean-up disconnects the hostname first, and only then deletes the DNS records");
+  order.length = 0;
+  const begun = Date.now();
+  const dnsB = fakeDns();
+  const hung = await fastCustomCleanUp({ asked: true, removeRequest: () => new Promise(() => {}), dns: dnsB, budgetMs: 400 });
+  check(hung.held === 0 && order.includes("dns done") && Date.now() - begun < 1000, "a disconnect that hangs gives up its half of the budget, and the DNS records still go within it");
+  order.length = 0;
+  const failing = await fastCustomCleanUp({ asked: true, removeRequest: async () => {
+    throw new Error("down");
+  }, dns: fakeDns(), budgetMs: 400 });
+  check(failing.held === 0 && failing.order.join() === "disconnect,dns", "a disconnect that fails still lets the DNS records go");
+  const never = await fastCustomCleanUp({ asked: false, removeRequest: async () => order.push("SHOULD NOT"), dns: fakeDns(), budgetMs: 400 });
+  check(never.order.join() === "dns" && !order.includes("SHOULD NOT"), "a run that never asked deletes its records alone");
+
+  const tags = ["e2e-b-1"];
+  const notFound = { status: 404, body: "not_found\n", headers: [["content-security-policy", "sandbox allow-scripts; default-src 'none'"]] };
+  check(takedownLook({ answer: notFound }, tags) === "gone" && takedownLook({ error: new Error("ENOTFOUND"), nxdomain: true }, tags) === "gone", "the content Worker's own not found, or NXDOMAIN, is a definite gone");
+  check(takedownLook({ error: new Error("a request to the app's host failed in transport (TypeError)"), nxdomain: false }, tags) === "unknown" && takedownLook({ error: new Error("reset") }, tags) === "unknown", "a request that failed in transport, with the name still resolving, is a retry, never gone");
+  check(takedownLook({ answer: { status: 502, body: "bad gateway", headers: [] } }, tags) === "unknown" && takedownLook({ answer: { status: 404, body: "not_found\n", headers: [] } }, tags) === "unknown", "an edge error, or a not found that isn't the content Worker's, is a retry");
+  check(takedownLook({ answer: { status: 200, body: pageOf("e2e-b-1"), headers: [] } }, tags) === "serving" && takedownLook({ answer: { status: 303, body: "", headers: [["location", `${STAGING_APP}/preview-access?host=x&st=y&r=%2F`]] } }, tags) === "serving", "B's page, or the gate's 303, is still serving");
+  const seen = (states) => {
+    const judge = goneInARow(TAKEDOWN_CONFIRMATIONS);
+    return states.map((state) => judge(state));
+  };
+  check(TAKEDOWN_CONFIRMATIONS === 2 && JSON.stringify(seen(["gone", "unknown", "gone", "gone"])) === "[false,false,false,true]" && JSON.stringify(seen(["unknown", "unknown", "unknown"])) === "[false,false,false]" && JSON.stringify(seen(["gone", "serving", "gone"])) === "[false,false,false]", "a takedown passes only on two definite gone looks in a row: a blip, or serving again, starts the count over");
+}
+
 // ---- what may hang ----
 
 {
@@ -639,10 +682,10 @@ run.removeWork();
   check(script.includes("The ${options.mode} run: ${results.summary()}"), "the summary line names the mode that ran");
   check(script.includes("retry: false") && !/askAccess[^\n]*idempotency/.test(script), "/v1/preview-access is asked without retrying a 429");
   check(script.includes("delete process.env.OPSTER_DNS_TOKEN;") && script.includes("delete process.env.OPSTER_ZONE_ID;") && script.includes("secret(dnsToken);") && script.includes("secret(zoneId);") && !/OPSTER_[A-Z_]+\s*[,}]/.test(script.replace(/process\.env\.OPSTER_[A-Z_]+/g, "")), "the DNS pair is read once, taken out of the environment and scrubbed from the output");
-  check(script.includes("await untilStopped(P11 ? p11Main() : main(),") && /run\.onStop\([^]*?dns\.removeMade\(\)/.test(script) && script.indexOf("cleanUpCustomPreview(custom,") < script.indexOf("await cleanUpRooms(rooms,"), "a p11 run's stop removes its request and DNS records at once, and its clean-up does both before the rooms");
+  check(script.includes("await untilStopped(P11 ? p11Main() : main(),") && /run\.onStop\([^]*?fastCustomCleanUp\(\{ asked: custom\.asked/.test(script) && script.indexOf("cleanUpCustomPreview(custom,") < script.indexOf("await cleanUpRooms(rooms,"), "a p11 run's stop removes its request and DNS records at once, and its clean-up does both before the rooms");
   check(/p11ClashProblem\(CUSTOM, await dns\.list\(CUSTOM\), await dns\.list\(challengeName\(CUSTOM\)\)\)/.test(script) && script.indexOf("p11ClashProblem(CUSTOM") < script.indexOf("await untilStopped("), "a p11 run reads both of its names before any sign-up, and refuses a clash");
   check(/await dns\.cname\(\);\n {4}await dns\.txt\(randomBytes\(32\)\.toString\("hex"\)\);\n {4}await run\.pause\(P11_PLACEHOLDER_PAUSE_MS\);\n {4}custom\.asked = true;\n {4}const askedName = await owner\.dash\("PUT", customPath\(\)/.test(script), "the CNAME and a placeholder challenge go up before the room asks, against a cached miss");
-  check(script.indexOf("servingAt(CUSTOM, jar)") < script.indexOf("const dnsGone = await dns.removeAll();") && script.indexOf('owner.dash("DELETE", customPath(), {});') < script.indexOf("servingAt(CUSTOM, jar)"), "the disconnect comes first, then the host is shown not serving with its DNS still in place, then the records go");
+  check(script.indexOf("takedownLookAt(CUSTOM, jar)") < script.indexOf("const dnsGone = await dns.removeAll();") && script.indexOf('owner.dash("DELETE", customPath(), {});') < script.indexOf("takedownLookAt(CUSTOM, jar)") && script.includes("(look) => gone(look.state)"), "the disconnect comes first, then the host is shown not serving with its DNS still in place, then the records go");
 }
 
 // ---- the script itself ----

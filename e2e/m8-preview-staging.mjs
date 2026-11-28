@@ -51,6 +51,7 @@
 // and the repository, which this script can't delete: it prints its name, and every other e2e repository still in
 // podsterdev, for the owner to archive or delete on GitHub.
 import { randomBytes } from "node:crypto";
+import { promises as resolver } from "node:dns";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -60,7 +61,7 @@ import {
   ACCESS_PER_MINUTE, ACCESS_REFUSED_TITLE, accessRedirect, appFiles, appStoreOf, cleanUpRooms, listStores, storeGone, storeListConfig, STORE_GONE_WAIT_MS, STORE_POLL_MS, base64url, contentNotFoundProblem, CONTENT_DOMAIN, cookieFrom, cookieHeader, defaultHostProblem, DEPLOY_GRANT, deployGrantProblem, ENTER_PATH, ENTER_TITLE, enterParts, EXIT, forged, fromApp, markerBody, MARKER_PATH, moduleAnswer, pageOf, parseArgs, PLAN, PODSTER_METHODS, PODSTER_PATHS, podsterProblem,
   previewCapabilities, previewCookieProblem, previewHeaderProblems, previewProblem, PREVIEW_ROBOTS, PREVIEW_SETTLED, productionHeaderProblems, REFUSED_SITE, Results, runOutcome, secretProblem, SESSION_COOKIE, SESSION_COOKIE_MAX_AGE_S, SIGN_UPS, slowestLine, STAGING, STAGING_APP, STAGING_ORG, STATE_COOKIE, STATE_COOKIE_MAX_AGE_S, stateHash, stateRandom, TICKET_TTL_MS, unknownLabel, UPLOADS_PER_HOUR, urlCarriesToken, USAGE,
   bounded, FULL_ONLY, planFor, SESSION_MARGIN_S, TEST_SESSION_S, Unfinished, untilStopped,
-  challengeName, cleanUpCustomPreview, CNAME_TARGET, dnsEnvProblem, P11_CLAIM_SETTLE_MS, p11ClashProblem, p11DnsClient, p11Name, p11WorstCase, P11_PLACEHOLDER_PAUSE_MS, requestProblem, TEST_DOMAIN,
+  challengeName, cleanUpCustomPreview, CNAME_TARGET, fastCustomCleanUp, goneInARow, takedownLook, TAKEDOWN_CONFIRMATIONS, dnsEnvProblem, P11_CLAIM_SETTLE_MS, p11ClashProblem, p11DnsClient, p11Name, p11WorstCase, P11_PLACEHOLDER_PAUSE_MS, requestProblem, TEST_DOMAIN,
 } from "./m8-preview-staging-lib.mjs";
 import { RoomPublisher } from "./room-publisher.mjs";
 
@@ -185,9 +186,11 @@ run.onStop((why) => {
   console.log(`     ${why}: every wait and request ends now; clean-up follows`);
   // A p11 run's records at once, side by side with the request's removal, bounded at 2 s: a cancel's SIGKILL follows
   // its SIGINT by about ten seconds, and the full clean-up after this lists the names and deletes again.
+  // The hostname is disconnected first, then the records go, all within 2 s (fastCustomCleanUp).
   if (P11 && (custom.asked || dns.made.size)) {
-    const fast = run.asCleanUp(() => Promise.all([custom.asked && owner ? owner.dash("DELETE", customPath(), {}, { timeoutMs: 2000 }).catch(() => null) : null, dns.removeMade().catch(() => null)]));
-    Promise.race([fast, new Promise((done) => setTimeout(done, 2000))]).then(() => console.log(run.out(`     ${why}: the fast clean-up asked for the custom preview hostname's removal; ${dns.made.size} DNS record(s) still held`)));
+    run
+      .asCleanUp(() => fastCustomCleanUp({ asked: custom.asked && Boolean(owner), removeRequest: () => owner.dash("DELETE", customPath(), {}, { timeoutMs: 1000 }), dns, budgetMs: 2000 }))
+      .then(({ order, held }) => console.log(run.out(`     ${why}: the fast clean-up ran ${order.join(", then ") || "nothing"}; ${held} DNS record(s) still held`)));
   }
 });
 // The run's own deadline, inside the workflow's timeout, so clean-up always has time to run. It holds the event loop
@@ -1084,15 +1087,18 @@ async function gateAt(host) {
     return { gated: false, error: cause(error) };
   }
 }
-/** Whether `host` still serves the preview to `jar`'s session: B's page, or the gate. A failed request serves nothing. */
-async function servingAt(host, jar) {
+/**
+ * One look at `host`, with `jar`'s session, once it is disconnected: `gone`, `serving` or `unknown` (takedownLook). A
+ * request that fails in transport is `gone` only when the name itself answers NXDOMAIN; otherwise it is looked at again.
+ */
+async function takedownLookAt(host, jar) {
   try {
-    const nav = await hostAsk(url(host, "/"), { headers: { ...NAV, cookie: jarCookie(jar) } });
-    const gate = nav.status === 303 && String(header(nav, "location") ?? "").startsWith(`${STAGING_APP}/preview-access?`);
-    return { serving: (nav.status === 200 && fromApp(nav.body, TAGS)) || gate, status: nav.status };
+    const answer = await hostAsk(url(host, "/"), { headers: { ...NAV, cookie: jarCookie(jar) } });
+    return { state: takedownLook({ answer }, TAGS), status: answer.status };
   } catch (error) {
     if (error instanceof Halt) throw error;
-    return { serving: false, error: cause(error) };
+    const nxdomain = await resolver.resolve(host).then(() => false, (e) => e?.code === "ENOTFOUND");
+    return { state: takedownLook({ error, nxdomain }, TAGS), error: nxdomain ? "NXDOMAIN" : cause(error) };
   }
 }
 
@@ -1194,12 +1200,14 @@ async function p11Main() {
     ok(removed.ok, `disconnecting ${CUSTOM}: HTTP ${removed.status} ${removed.code ?? ""}`);
     const ended = removed.body?.request?.state ?? null;
     ok(ended === null || ["ending", "ended"].includes(ended), `the disconnect answered ${ended}, not ending`);
-    const down = await within(options.takedownWait, `${CUSTOM} no longer serving the preview`, () => servingAt(CUSTOM, jar), (s) => !s.serving, 5000);
+    // A definite answer, twice in a row: the content Worker's own not found, or NXDOMAIN. A blip is looked at again.
+    const gone = goneInARow(TAKEDOWN_CONFIRMATIONS);
+    const down = await within(options.takedownWait, `${CUSTOM} answering not found ${TAKEDOWN_CONFIRMATIONS} times in a row`, () => takedownLookAt(CUSTOM, jar), (look) => gone(look.state), 5000);
     const still = await gateAt(previewHost);
     ok(still.gated, `the default preview host no longer gates after the disconnect (${still.status ?? still.error})`);
     const dnsGone = await dns.removeAll();
     ok(!dnsGone.left.length && !dnsGone.unread.length && !dnsGone.held.length, `the run's DNS records: still listed ${dnsGone.left.join(", ") || "none"}; unread ${dnsGone.unread.join(", ") || "none"}; not deleted ${dnsGone.held.join(", ") || "none"}`);
-    return `claimed ${claim.seconds} s after its challenge, active ${active.seconds} s later; on ${CUSTOM} anonymous 303 to /preview-access with a __Host- state cookie and a fetch 401, the member exchanged in and read B's page and module with the custom host's headers (HSTS without includeSubDomains), that session refused on the default preview host, the outsider refused 404; disconnected (${ended ?? "no request"}), it stopped serving within ${down.seconds} s (${down.status ?? down.error}), the default preview host still gates, and its ${dns.asked.length} DNS records are deleted`;
+    return `claimed ${claim.seconds} s after its challenge, active ${active.seconds} s later; on ${CUSTOM} anonymous 303 to /preview-access with a __Host- state cookie and a fetch 401, the member exchanged in and read B's page and module with the custom host's headers (HSTS without includeSubDomains), that session refused on the default preview host, the outsider refused 404; disconnected (${ended ?? "no request"}), it answered ${down.value.status ?? down.value.error} ${TAKEDOWN_CONFIRMATIONS} times in a row within ${down.seconds} s, the default preview host still gates, and its ${dns.asked.length} DNS records are deleted`;
   });
 }
 

@@ -10,7 +10,7 @@ import { createHash } from "node:crypto";
 import { CONTENT_DOMAIN, STAGING, STAGING_APP, stagingOnly } from "./m6-release-staging-lib.mjs";
 export { CONTENT_DOMAIN, contentNotFoundProblem, defaultHostProblem, DEPLOY_GRANT, deployGrantProblem, markerBody, markerProblem, MARKER_PATH, RELEASE_DIRECTORY, REFUSED_SITE, secretProblem, slowestLine, STAGING, STAGING_APP, STAGING_ORG, unknownLabel } from "./m6-release-staging-lib.mjs";
 export { appStoreOf, codeHeaderProblems, listStores, storeGone, storeListConfig, STORE_LIST_SECRETS, STORE_POLL_MS } from "./m6-code-app-staging-lib.mjs";
-import { RELEASE_DIRECTORY } from "./m6-release-staging-lib.mjs";
+import { contentNotFoundProblem, RELEASE_DIRECTORY } from "./m6-release-staging-lib.mjs";
 import { codeHeaderProblems, STORE_LIST_SECRETS } from "./m6-code-app-staging-lib.mjs";
 import { CF_API, challengeName, CNAME_TARGET, DNS_TTL, dnsEnvProblem, PROOF_LOOK_MS, requestProblem, TEST_DOMAIN, txtContent } from "./m6-custom-domain-staging-lib.mjs";
 export { challengeName, CNAME_TARGET, dnsEnvProblem, requestProblem, TEST_DOMAIN } from "./m6-custom-domain-staging-lib.mjs";
@@ -629,6 +629,57 @@ export async function cleanUpCustomPreview(state, io) {
     if (foreign.length) said.push(`records the run didn't make are at its names, untouched: ${foreign.join(", ")}`);
   }
   return said;
+}
+
+/**
+ * A stop's fast clean-up for a p11 run, within `budgetMs`: the custom preview hostname disconnected first, so the room
+ * stops serving on it and its claim is ended through the API, and only then every DNS record the run holds deleted, side
+ * by side, in what is left of the budget (at least half of it). A request that hangs or fails doesn't keep the records:
+ * its share of the budget ends, and the deletes go out. Answers the order things ran in and how many records are held.
+ */
+export async function fastCustomCleanUp({ asked, removeRequest, dns, budgetMs = 2000 }) {
+  const begun = Date.now();
+  const order = [];
+  const within = (work, ms) => new Promise((done) => {
+    const timer = setTimeout(done, Math.max(0, ms));
+    Promise.resolve(work).then(() => (clearTimeout(timer), done()), () => (clearTimeout(timer), done()));
+  });
+  if (asked) {
+    order.push("disconnect");
+    await within(Promise.resolve().then(removeRequest), budgetMs / 2);
+  }
+  if (dns?.made.size) {
+    order.push("dns");
+    await within(dns.removeMade(), Math.max(budgetMs / 2, budgetMs - (Date.now() - begun)));
+  }
+  return { order, held: dns?.made.size ?? 0 };
+}
+
+/** How many definite "gone" looks in a row M8-P11 needs before it says a disconnected host stopped serving. */
+export const TAKEDOWN_CONFIRMATIONS = 2;
+/**
+ * One look at a custom preview host after its disconnect: `gone` only for a definite answer, the content Worker's own
+ * not found, or an NXDOMAIN for the name; `serving` for the app's content or the gate's 303 to /preview-access; and
+ * `unknown` for anything else, a request that failed in transport among them, which is looked at again, never a pass.
+ * `look` is `{ answer }` or `{ error, nxdomain }`.
+ */
+export function takedownLook(look, tags) {
+  if (look?.answer) {
+    const a = look.answer;
+    if (contentNotFoundProblem(a) === null) return "gone";
+    const location = new Headers(a.headers).get("location") ?? "";
+    if ((a.status === 200 && fromApp(a.body, tags)) || (a.status === 303 && location.startsWith(`${STAGING_APP}/preview-access?`))) return "serving";
+    return "unknown";
+  }
+  return look?.nxdomain === true ? "gone" : "unknown";
+}
+/** A judge for `within`: true once `n` looks in a row were `gone`; any other look starts the count again. */
+export function goneInARow(n = TAKEDOWN_CONFIRMATIONS) {
+  let streak = 0;
+  return (state) => {
+    streak = state === "gone" ? streak + 1 : 0;
+    return streak >= n;
+  };
 }
 
 // ---- the plan ----

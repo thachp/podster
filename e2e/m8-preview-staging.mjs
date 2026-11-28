@@ -61,7 +61,7 @@ import {
   ACCESS_PER_MINUTE, ACCESS_REFUSED_TITLE, accessRedirect, appFiles, appStoreOf, cleanUpRooms, listStores, storeGone, storeListConfig, STORE_GONE_WAIT_MS, STORE_POLL_MS, base64url, contentNotFoundProblem, CONTENT_DOMAIN, cookieFrom, cookieHeader, defaultHostProblem, DEPLOY_GRANT, deployGrantProblem, ENTER_PATH, ENTER_TITLE, enterParts, EXIT, forged, fromApp, markerBody, MARKER_PATH, moduleAnswer, pageOf, parseArgs, PLAN, PODSTER_METHODS, PODSTER_PATHS, podsterProblem,
   previewCapabilities, previewCookieProblem, previewHeaderProblems, previewProblem, PREVIEW_ROBOTS, PREVIEW_SETTLED, productionHeaderProblems, REFUSED_SITE, Results, runOutcome, secretProblem, SESSION_COOKIE, SESSION_COOKIE_MAX_AGE_S, SIGN_UPS, slowestLine, STAGING, STAGING_APP, STAGING_ORG, STATE_COOKIE, STATE_COOKIE_MAX_AGE_S, stateHash, stateRandom, TICKET_TTL_MS, unknownLabel, UPLOADS_PER_HOUR, urlCarriesToken, USAGE,
   bounded, framedProblem, FULL_ONLY, planFor, SESSION_MARGIN_S, TEST_SESSION_S, Unfinished, untilStopped,
-  challengeName, cleanUpCustomPreview, CNAME_TARGET, fastCustomCleanUp, goneInARow, takedownLook, TAKEDOWN_CONFIRMATIONS, dnsEnvProblem, P11_CLAIM_SETTLE_MS, p11ClashProblem, p11DnsClient, p11Name, p11WorstCase, P11_PLACEHOLDER_PAUSE_MS, requestProblem, TEST_DOMAIN,
+  challengeName, cleanUpCustomPreview, CNAME_TARGET, gateLine, requestLine, fastCustomCleanUp, goneInARow, takedownLook, TAKEDOWN_CONFIRMATIONS, dnsEnvProblem, P11_CLAIM_SETTLE_MS, p11ClashProblem, p11DnsClient, p11Name, p11WorstCase, P11_PLACEHOLDER_PAUSE_MS, requestProblem, TEST_DOMAIN,
 } from "./m8-preview-staging-lib.mjs";
 import { RoomPublisher } from "./room-publisher.mjs";
 
@@ -1082,11 +1082,26 @@ const requestOf = async () => (await owner.must("GET", customPath())).request;
 async function gateAt(host) {
   try {
     const nav = await hostAsk(url(host, "/"), { headers: NAV });
-    return { gated: nav.status === 303 && accessRedirect(header(nav, "location"), host, "/").problem === null, status: nav.status };
+    return { gated: nav.status === 303 && accessRedirect(header(nav, "location"), host, "/").problem === null, status: nav.status, line: gateLine({ answer: nav }) };
   } catch (error) {
     if (error instanceof Halt) throw error;
-    return { gated: false, error: cause(error) };
+    return { gated: false, error: cause(error), line: gateLine({ error: cause(error) }) };
   }
+}
+/**
+ * `read`, printing `what` and a line for each answer that differs from the one before, with the seconds since the wait
+ * began: so a wait that runs out shows every state it passed, and where it stuck.
+ */
+function stated(what, read, line) {
+  const begun = Date.now();
+  let last = null;
+  return async () => {
+    const value = await read();
+    const now = line(value);
+    if (now !== last) say(`     ${what}, ${Math.round((Date.now() - begun) / 1000)} s in: ${now}`);
+    last = now;
+    return value;
+  };
 }
 /**
  * One look at `host`, with `jar`'s session, once it is disconnected: `gone`, `serving` or `unknown` (takedownLook). A
@@ -1150,18 +1165,20 @@ async function p11Main() {
     ok(askedName.ok, `asking for ${CUSTOM}: HTTP ${askedName.status} ${askedName.code ?? ""}`);
     const request = askedName.body?.request;
     eq(requestProblem(request, { hostname: CUSTOM, state: "pending", setup: "proof_pending" }), null, `the request for ${CUSTOM}`);
+    say(`     asked for ${CUSTOM}: ${requestLine(request)}`);
     await dns.txt(request.challenge_value);
     const claimS = Math.max(options.claimWait, P11_CLAIM_SETTLE_MS / 1000);
-    const claim = await within(claimS, `the claim of ${CUSTOM}`, requestOf, (r) => r?.state !== "pending", 5000);
+    const claim = await within(claimS, `the claim of ${CUSTOM}`, stated("the request", requestOf, requestLine), (r) => r?.state !== "pending", 5000);
     // Another room's claim holds the name: a clash the run's listings couldn't see. It takes nothing further.
     if (claim.value?.state === "refused" && claim.value?.end_reason === "hostname_claimed") throw new Error(`${CUSTOM} is held by another room's claim (hostname_claimed): a clash, so the run takes it no further`);
     eq(requestProblem(claim.value, { hostname: CUSTOM, state: "claimed" }), null, `the request${claim.value?.end_reason ? ` (${claim.value.end_reason})` : ""}`);
-    const active = await within(options.activeWait, "Cloudflare reading the custom hostname active", requestOf, (r) => r?.setup_status !== "provider_pending", 5000);
+    const active = await within(options.activeWait, "Cloudflare reading the custom hostname active", stated("the request", requestOf, requestLine), (r) => r?.setup_status !== "provider_pending", 5000);
     eq(requestProblem(active.value, { hostname: CUSTOM, state: "claimed", setup: "active" }), null, "the request once Cloudflare answered");
+    say(`     claimed ${claim.seconds} s after the challenge was published; active ${active.seconds} s later`);
     const shown = (await previewOf()).custom_host;
     eq([shown?.hostname ?? null, shown?.setup_status ?? null], [CUSTOM, "active"], "the preview's custom host, as a viewer reads it");
-    const serving = await within(options.serveWait, `${CUSTOM} serving the preview's gate`, () => gateAt(CUSTOM), (g) => g.gated, 5000);
-    say(`     claimed ${claim.seconds} s after the challenge was published; active ${active.seconds} s later; the gate on ${CUSTOM} ${serving.seconds} s after that`);
+    const serving = await within(options.serveWait, `${CUSTOM} serving the preview's gate`, stated(CUSTOM, () => gateAt(CUSTOM), (g) => g.line), (g) => g.gated, 5000);
+    say(`     the gate on ${CUSTOM} ${serving.seconds} s after active`);
 
     // The flow on the custom host, from this machine.
     const problems = [];

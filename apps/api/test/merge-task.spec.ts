@@ -771,8 +771,11 @@ describe("a public room's owner merging their own agent's work (decision 186 as 
 });
 
 describe("the job checks everything again", () => {
-  it("ends the merge when the requester's authority is gone by the time it runs, and marks nothing", async () => {
-    for (const [what, lose, reason] of [
+  // Each way is its own test, with its own room from `beforeEach`: thirteen whole rooms, repositories, tasks and merge
+  // passes in one test spent 22 s of its 30 s bound on CI (run 46191505313), with no assertion failed. The same holds for
+  // the read-back's and the pull request's cases below.
+  describe("ends the merge when the requester's authority is gone by the time it runs, and marks nothing", () => {
+    const ways = [
       ["grant revoked", async (r: any) => void (await must(OWNER, "DELETE", `/v1/workspaces/${r.id}/repository/grants/${r.grant}`, { policy_version: await version(r.id) })), "grant_required"],
       ["grant expired", (r: any) => inRoom(r.id, (sql) => void sql.exec("UPDATE provider_grant SET expires_at = ? WHERE id = ?", Date.now() - 1, r.grant)), "grant_expired"],
       ["requester removed", async (r: any) => void (await must(OWNER, "DELETE", `/v1/workspaces/${r.id}/members/${MERGER.id}`, { policy_version: await version(r.id) })), "access_revoked"],
@@ -793,10 +796,8 @@ describe("the job checks everything again", () => {
         await must(OWNER, "POST", "/v1/org-departures", {}, { claims: { departure: { person: OWNER.id, org: ORG, left_at: Date.now() } } });
         await inRoom(r.id, (sql) => void sql.exec("UPDATE workspace SET owner_left_at = NULL"));
       }, "grant_stale"],
-    ] as const) {
-      REPO_ID = IDS.next();
-      await fake({});
-      await ready();
+    ] as const;
+    it.each(ways)("%s", async (what, lose, reason) => {
       const r = await requested();
       await lose(r);
       await pass(r.id);
@@ -804,7 +805,7 @@ describe("the job checks everything again", () => {
       expect((await github()).calls, what).toEqual([]);
       expect((await events(r.id)).at(-1), what).toEqual({ type: "merge.failed", actor_id: "system", subject_id: MERGER.id, task_id: r.task, reason });
       expect((await taskRow(r.id, r.task)).status, what).toBe("completed");
-    }
+    });
   });
 
   it("ends the merge when an agent requester's linking person has left since asking, as token issue refuses (review A3)", async () => {
@@ -824,11 +825,8 @@ describe("the job checks everything again", () => {
     expect([again.status, again.code]).toEqual([403, "controller_departed"]);
   });
 
-  it("reads the repository's protections back first, and degrades the link instead of merging when they aren't what was set", async () => {
-    for (const [patch, reason] of [[{ actionsEnabled: true }, "actions_enabled"], [{ rulesets: "no_update" }, "ruleset_missing"], [{ rulesets: "extra_bypass" }, "bypass_differs"], [{ rulesets: "inactive" }, "ruleset_inactive"], [{ rulesets: "extra" }, "unexpected_ruleset"], [{ archived: true }, "archived"]] as const) {
-      REPO_ID = IDS.next();
-      await fake({});
-      await ready();
+  describe("reads the repository's protections back first, and degrades the link instead of merging when they aren't what was set", () => {
+    it.each([["actions_enabled", { actionsEnabled: true }], ["ruleset_missing", { rulesets: "no_update" }], ["bypass_differs", { rulesets: "extra_bypass" }], ["ruleset_inactive", { rulesets: "inactive" }], ["unexpected_ruleset", { rulesets: "extra" }], ["archived", { archived: true }]] as const)("%s", async (reason, patch) => {
       const r = await requested();
       await ready(patch);
       await pass(r.id);
@@ -839,7 +837,7 @@ describe("the job checks everything again", () => {
       // Coding work in the room stops with it, and a merge can't be asked for again until someone has looked.
       const again = await merge(MERGER, r.id, r.task);
       expect([again.status, again.code], reason).toEqual([409, "repo_not_ready"]);
-    }
+    });
   });
 
   it("waits, counted, when the read-back can't be made, and goes on once it can", async () => {
@@ -859,19 +857,16 @@ describe("the job checks everything again", () => {
     expect((await github()).calls).toEqual([]);
   });
 
-  it("ends the merge, marking nothing, when the pull request isn't what was reviewed any more", async () => {
-    for (const [patch, reason, sticky] of [
-      [{ head_sha: HEAD2 }, "commit_changed", true],
-      [{ base_ref: "release" }, "base_changed", false],
-      [{ head_repo: 1 }, "head_repo_changed", false],
-      [{ head_repo: null }, "head_repo_changed", false],
-      [{ state: "closed" }, "pull_request_closed", false],
-      [{ draft: true }, "pull_request_draft", false],
-      [{ merged: true, merge_commit_sha: "8d".repeat(20), merged_by: 31337 }, "merged_elsewhere", false],
-    ] as const) {
-      REPO_ID = IDS.next();
-      await fake({});
-      await ready();
+  describe("ends the merge, marking nothing, when the pull request isn't what was reviewed any more", () => {
+    it.each([
+      ["commit_changed", { head_sha: HEAD2 }, true],
+      ["base_changed", { base_ref: "release" }, false],
+      ["head_repo_changed", { head_repo: 1 }, false],
+      ["head_repo_changed", { head_repo: null }, false],
+      ["pull_request_closed", { state: "closed" }, false],
+      ["pull_request_draft", { draft: true }, false],
+      ["merged_elsewhere", { merged: true, merge_commit_sha: "8d".repeat(20), merged_by: 31337 }, false],
+    ] as const)("%s, as %j", async (reason, patch, sticky) => {
       const r = await requested();
       await pull(7, patch as Partial<Pull>);
       await pass(r.id);
@@ -886,11 +881,10 @@ describe("the job checks everything again", () => {
       await pull(7);
       const again = await merge(MERGER, r.id, r.task);
       expect(again.code ?? "ok", reason).toBe(sticky ? "commit_changed" : "ok");
-    }
-    // A base that moved under the same branch still merges, and the base seen at the merge is kept.
-    REPO_ID = IDS.next();
-    await fake({});
-    await ready();
+    });
+  });
+
+  it("still merges when the base moved under the same branch, and keeps the base seen at the merge", async () => {
     const r = await requested();
     await pull(7, { base_sha: BASE2 });
     await pass(r.id);

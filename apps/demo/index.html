@@ -2227,8 +2227,10 @@ const SHIP_WHAT = { releases: 'release, or go back to an earlier release', setti
 function shipPage(tab) {
   if (!SHIP_WHAT[tab]) tab = 'releases';
   const body = tab === 'settings' ? appSettingsBody() : tab === 'infra' ? infraTab() : ship();
-  return memberView('<div class="head"><div><h1>Ship</h1><p>Approving puts work in your code. Releasing puts it in front of customers.</p></div></div>' +
-    tabs(SHIP_TABS, tab, 'ship-tab', { id: 'ship', label: 'Ship' }) + tabPanel('ship', tab, body), SHIP_WHAT[tab]);
+  // Owner 2026-11-28: Ship switches sections with a button group in the header, like Today's workroom switch (an exception to underline tabs).
+  const seg = '<div class="seg" role="group" aria-label="Ship section">' + SHIP_TABS.map((x) => '<button type="button" id="shipseg-' + x[0] + '" data-act="ship-tab" data-v="' + x[0] + '" aria-pressed="' + (tab === x[0]) + '">' + x[1] + '</button>').join('') + '</div>';
+  return memberView('<div class="head"><div><h1>Ship</h1><p>Approving puts work in your code. Releasing puts it in front of customers.</p></div>' + seg + '</div>' +
+    '<div id="shippanel" aria-label="' + SHIP_TABS.find((x) => x[0] === tab)[1] + '" role="region" style="display:flex;flex-direction:column;gap:22px;min-width:0">' + body + '</div>', SHIP_WHAT[tab]);
 }
 // [kind, short kind, name, binding, what it's for, task that last changed it, outside Cloudflare]
 const INFRA = [

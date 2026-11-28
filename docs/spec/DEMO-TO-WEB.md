@@ -1,10 +1,10 @@
 # Demo to web: bringing the demo's design into `apps/web`
 
-Status: **Proposed.** Nothing here is approved or built. · Written 2026-11-28 against `main` at `d834293d` (after #654) · Owner: Patrick Thach
+Status: the [rulings](#rulings) on its thirteen design questions are **decided** (2026-11-28, decisions 260 to 272 in PRODUCT.md). The rest, the slices and their engineering details, is **Proposed**. Nothing is built. · Written 2026-11-28 against `main` at `d834293d` (after #654) · Owner: Patrick Thach
 
 Companions: [Demo README](../../apps/demo/README.md) · [Design](DESIGN.md) · [Product](PRODUCT.md) · [Access control](ACCESS-CONTROL.md) · [Architecture](ARCHITECTURE.md) · [Task planning](TASK-PLANNING.md) · [Contributors and limits](CONTRIBUTORS-AND-LIMITS.md) · [Staging and demo gap map](../staging-demo-gap-map.md) · [M8 preview plan](../m8-preview-plan.md)
 
-On 2026-11-24 the owner made `apps/demo` (demo.podster.dev) the source of truth for UI and UX: layout, visuals, interaction flow, navigation and wording. `apps/web` is what staging runs. This spec maps the gap between them and orders the work into slices that ship one at a time. Where the demo shows something PRODUCT.md or ACCESS-CONTROL.md forbid, or that no decision settles, the specs win, and the gap is listed as an [open design question](#open-design-questions), not as work.
+On 2026-11-24 the owner made `apps/demo` (demo.podster.dev) the source of truth for UI and UX: layout, visuals, interaction flow, navigation and wording. `apps/web` is what staging runs. This spec maps the gap between them and orders the work into slices that ship one at a time. Where the demo shows something PRODUCT.md or ACCESS-CONTROL.md forbid, or that no decision settles, the specs win, and the gap is listed as a design question, now [ruled](#rulings), not as work.
 
 The [gap map](../staging-demo-gap-map.md) of 2026-11-24 compared demo *steps* with staging's routes and contracts. This document builds on it. It covers the demo's changes since then (#627, #636, #653, #654), the design system, and a slice order for screens.
 
@@ -227,13 +227,13 @@ The test lists offending lines with file and line number. It is cheap (a file wa
 
 ## Screen-by-screen gap
 
-Classification: **(a)** restyle only; **(b)** needs an existing API wired in; **(c)** needs new backend or contract work; **(d)** conflicts with the specs or needs an unmade decision: no work until ruled, see [open design questions](#open-design-questions). A screen can carry more than one; the parts are named. Operation names are from `packages/contracts/openapi.yaml`, or `organizations.yaml` and `pairing.yaml` for gateway-only routes.
+Classification: **(a)** restyle only; **(b)** needs an existing API wired in; **(c)** needs new backend or contract work; **(d)** conflicts with the specs or needs an unmade decision: no work until ruled. Where a cell names a question (Q1 to Q13), its ruling is under [Rulings](#rulings). A screen can carry more than one; the parts are named. Operation names are from `packages/contracts/openapi.yaml`, or `organizations.yaml` and `pairing.yaml` for gateway-only routes.
 
 ### Shell and everywhere
 
 | Demo | `apps/web` today | Backend | Class |
 | --- | --- | --- | --- |
-| Sidebar, workroom card and room pages | Four global items; room tabs | `getWorkspace` (`/v1/workspaces/{ws}`) via `loadWorkroom`; `listWorkspaces` for the card's target | (a). Which items a person who both owns rooms and runs agents sees: Q2 |
+| Sidebar, workroom card and room pages | Four global items; room tabs | `getWorkspace` (`/v1/workspaces/{ws}`) via `loadWorkroom`; `listWorkspaces` for the card's target | (a). One Sidebar for everyone: Q2, decision 261 |
 | Nav counts | Unread count on Needs attention | `getMe` (`/v1/me`) `inbox_unread` | (a) for Today's count. Per-room counts need a per-room "needs me" figure; (c) if wanted beyond Today |
 | Account menu | Profile menu: org switcher, Profile, Notifications, Sign out | `/api/orgs` (gateway) | (a) |
 | Top bar breadcrumb | None | none needed | (a) |
@@ -252,13 +252,13 @@ Classification: **(a)** restyle only; **(b)** needs an existing API wired in; **
 | Today: "Moving without you" | none | `listTasks` (accepted tasks), release status | (b). "Went offline 40 min ago" needs agent presence, which Podster doesn't have (DESIGN "Last active"): show last activity only |
 | **Brief** | `/w/[id]/overview` (goal, context, input assets) | `setWorkspaceBrief` (`/v1/workspaces/{ws}/brief`), `createUpload`, `linkFile`, `listFiles`, `setRoomVisibility` | (a)+(b). The goal-plus-one-body shape (#627) matches the brief's goal and context fields; verify the goal is single-line on the server |
 | Brief: "Who can see it" | in `/w/[id]/settings` (visibility controls) | `setRoomVisibility`, decision 148's previewed-view hash | (b): move the control, keep the preview-then-confirm flow |
-| **Board** (Board, List, Timeline) | `/w/[id]/tasks?view=board\|list\|gantt` | `listTasks`, `getPlan`, `setPlanStart`, `setTaskPlan` | (a) for the look and the view switch. Four stages versus five kernel columns: Q4. Drag to reorder Planned: Q12 |
+| **Board** (Board, List, Timeline) | `/w/[id]/tasks?view=board\|list\|gantt` | `listTasks`, `getPlan`, `setPlanStart`, `setTaskPlan` | (a) for the look and the view switch. Four stages as labels over kernel states: Q4, decision 263. Drag to reorder Planned, through `setTaskPlan`: Q12, decision 271 |
 | New task (centered modal) | `new-task.tsx` | `createTask`, `createUpload`, `linkFile` | (a). "Let Planner decide" has no backend; (d), part of Q10 |
 | **Task Sheet and page** | `?task=` Sheet (`task-sheet.tsx`); no full page | `getTask`, `updateTask`, `assignTask`, `setReviewer`, `sendMessage`, `listMessages`, `linkFile` | (a) for the wide two-column Sheet and combined stream. (b) for the full-page route, which reuses the Sheet's component and data. The demo's inline assignee dropdown must keep the fixed-target rule: it changes a field, never the Sheet's target |
 | Task: "Discuss on #18" from an agent page (#627) | none | `sendMessage` on the task thread | (a)+(b): opens the task Sheet's discussion with a mention |
 | **Review** (popover, criteria, notes, approve, request changes) | `task-actions.tsx`, `task-merge.tsx`, `task-change.tsx` | `verifyTask` (binds `submission_no` and `commit_sha`), `requestChanges`, `mergeTask`, `getRepoAccess` | (a) for the popover and layout. Per-criterion ticks kept across rounds and a review agent's notes as their own kind have no state: (c), and optional. Merging on approval: Q5 |
-| Review: live preview with a phone toggle, code view | none | `getPreview` serves merged commits only (decision 250) | (d): Q6. Code view: link to GitHub (DESIGN question 3) |
-| **Ship · Releases** | `/w/[id]/ship` (preview card, "Publish this build"); release settings in `/w/[id]/settings`; approvals in `/attention` | `getPreview`, `requestPreview` (`/tasks/{t}/preview`), `deletePreview`, `requestRelease` (with `from_preview`), `approveRelease`, `declineRelease`, `rollbackRelease`, `listReleaseApprovals`, `getTaskReleaseStatus`, `getReleaseConfig` | (a)+(b) for the three steps, waiting approvals and rollback. (c) for release history and "which approved tasks the preview includes" if `getTaskReleaseStatus` per task isn't enough: no release-list read exists. Making the preview the only path: Q7 |
+| Review: live preview with a phone toggle, code view | none | `getPreview` serves merged commits only (decision 250) | (d), refused: Q6, decision 265 (merged only). Code view: link to GitHub (DESIGN question 3) |
+| **Ship · Releases** | `/w/[id]/ship` (preview card, "Publish this build"); release settings in `/w/[id]/settings`; approvals in `/attention` | `getPreview`, `requestPreview` (`/tasks/{t}/preview`), `deletePreview`, `requestRelease` (with `from_preview`), `approveRelease`, `declineRelease`, `rollbackRelease`, `listReleaseApprovals`, `getTaskReleaseStatus`, `getReleaseConfig` | (a)+(b) for the three steps, waiting approvals and rollback. (c) for release history and "which approved tasks the preview includes" if `getTaskReleaseStatus` per task isn't enough: no release-list read exists. The preview is the only path while previews are on, in the web only: Q7, decision 266 |
 | Ship · Settings: domains | `/w/[id]/settings` (custom domain, CNAME status) | `getAppHostname`, `requestAppHostname`, `removeAppHostname`, `checkAppHostname`, and the `preview-hostname` set | (a)+(b): move it |
 | Ship · Settings: environment variables and secrets | none | none | (c), and (d) until ruled: Q8 |
 | Ship · Infrastructure (bindings diagram, resources, table names and row counts) | none | none: Podster doesn't read `wrangler.jsonc` or an app's database | (c), and (d) for row counts: Q8 |
@@ -301,8 +301,8 @@ Classification: **(a)** restyle only; **(b)** needs an existing API wired in; **
 
 | Demo screen | `apps/web` equivalent | Backend support | Class |
 | --- | --- | --- | --- |
-| Sign in | `/sign-in`, `/sign-in/email` | Better Auth; `SIGN_IN_PROVIDERS` = `github,email` on staging | (a). Google and X: Q3 |
-| Role choice after sign-in | none; `/` redirects to `/attention` | none needed | (a) for the page; that it exists at all is PRODUCT.md's call (DESIGN "Role choice", gap map S2). Listed under Q2 |
+| Sign in | `/sign-in`, `/sign-in/email` | Better Auth; `SIGN_IN_PROVIDERS` = `github,email` on staging | (a). Google and X: deferred, Q3, decision 262 |
+| Role choice after sign-in | none; `/` redirects to `/attention` | none needed | Not built: there's no first-run role choice (Q2, decision 261; DESIGN "Role choice", gap map S2) |
 | Door: expired link | `/sign-in/email` errors | Better Auth | (a) |
 | Door: invite for another email | `/invitations/[token]`, `/join` | `previewInvitation`, `previewOrgInvitation` | (a). "Ask Elena to invite …" sends a message to a person: no route, (c), and not needed for the first pass |
 | Door: other organization | `/invitations/[token]` (cross-org person invites) | `previewInvitation`, `acceptInvitation` | (a) |
@@ -333,7 +333,7 @@ On staging:
 
 ### Slice 3. The shell
 
-The demo's Sidebar (mark, workroom card, the room's seven pages when inside a room, counts, ⌘B collapse), account menu, top bar with breadcrumb and the ⌘K button, the `?` shortcuts dialog, the footer, and ⌘K itself (jump to rooms, the current room's tasks and screens; decision commands only link). Room pages map to today's routes: Today → `/attention` (scoped to the room), Brief → `/overview`, Board → `/tasks`, Ship → `/ship`, History → `/activity` (collaboration becomes its second layout in slice 9), Team → `/team`, Rules → `/settings`. The underline workroom tabs go. Artifacts stays reachable from Brief until Q13 is ruled. Routes don't change until Q2's route question is ruled.
+The demo's Sidebar (mark, workroom card, the room's seven pages when inside a room, counts, ⌘B collapse), account menu, top bar with breadcrumb and the ⌘K button, the `?` shortcuts dialog, the footer, and ⌘K itself (jump to rooms, the current room's tasks and screens; decision commands only link). Room pages map to today's routes: Today → `/attention` (scoped to the room), Brief → `/overview`, Board → `/tasks`, Ship → `/ship`, History → `/activity` (collaboration becomes its second layout in slice 9), Team → `/team`, Rules → `/settings`. The underline workroom tabs go. Artifacts and expected outputs are reached from Brief (Q13, decision 272). Routes don't change; the `/attention` rename comes later (Q2, decision 261).
 
 On staging:
 - Inside a room, the Sidebar shows the room card and Today, Brief, Board, Ship, History, Team, Rules; the card links to Your workrooms; the current page has `aria-current="page"`.
@@ -346,7 +346,7 @@ On staging:
 
 ### Slice 4. Today
 
-Restyle `/attention` as Today: decision cards for reviews assigned to me, approved-not-live, release approvals and flagged tasks; "Moving without you"; "This workroom / All workrooms"; the all-caught-up state. The label becomes Today in the Sidebar now; the route stays `/attention` until Q2.
+Restyle `/attention` as Today: decision cards for reviews assigned to me, approved-not-live, release approvals and flagged tasks; "Moving without you"; "This workroom / All workrooms"; the all-caught-up state. The label becomes Today in the Sidebar now; the route stays `/attention`, and its rename comes later (decision 261).
 
 On staging:
 - A task submitted with the test person as reviewer shows as an orange-dot "Ready for you to check" card; its button opens that task's Sheet on review.
@@ -356,17 +356,19 @@ On staging:
 
 ### Slice 5. Board, List and Timeline
 
-The demo's columns and cards, the view switch beside New task, List as one table with "Show" at the end of its row, Timeline in the new look with TASK-PLANNING's rules. Columns stay the kernel's five until Q4 is ruled; the "Awaiting review" column is tinted orange only for the viewer who reviews in it. New task becomes the centered modal.
+The demo's columns and cards, the view switch beside New task, List as one table with "Show" at the end of its row, Timeline in the new look with TASK-PLANNING's rules. The Board shows the demo's four stages as labels over kernel states (decision 263): Planned is Open; Being built is Awaiting acceptance and Accepted; Your review is Awaiting review; Done is Completed; Canceled sits behind a filter. The Your review stage is tinted orange only for the viewer who reviews in it. Planned cards can be dragged to set their order, with a keyboard equivalent, through `setTaskPlan` (decision 271); no drag moves a card between stages. New task becomes the centered modal.
 
 On staging:
 - `?view=board|list|gantt` still round-trips through reload and Back, and the selected task Sheet stays open across a switch (TP rules).
 - The view switch is three icon buttons with names "Board", "List" and "Timeline", top right beside New task, with `aria-pressed`.
-- A reviewer sees the Awaiting review column tinted; a member who isn't its reviewer sees it quiet.
+- A reviewer sees the Your review stage tinted; a member who isn't its reviewer sees it quiet.
+- An offered task shows under Being built, and a canceled one shows only with the Canceled filter on.
+- Moving a Planned card with the keyboard changes its order through `setTaskPlan`; a stale `plan_revision` shows the conflict, and no key or drag moves a card to another stage.
 - The 60-task load-more and "Loaded tasks only · partial" labels still show.
 
 ### Slice 6. Task Sheet, full task page and review
 
-The wide two-column task Sheet with one activity stream and the next-step card; the full page at a new route under the task, reusing the Sheet's component; inline edits of title and instructions; the "Finish your review" popover with `]`; approval and merge shown as two steps with the reviewed commit; `J`.
+The wide two-column task Sheet with one activity stream and the next-step card; the full page at a new route under the task, reusing the Sheet's component; inline edits of title and instructions; the "Finish your review" popover with `]`; approval and merge shown as two separate steps, each with its own wording, with the reviewed commit and no combined Approve and merge (decision 264); no preview of the submission (decision 265); `J`.
 
 On staging:
 - Opening a task shows content left and properties right; messages and events appear in one stream, oldest first, with paging intact.
@@ -377,7 +379,7 @@ On staging:
 
 ### Slice 7. Ship with previews
 
-Ship's header button group (Releases, Infrastructure, Settings). Releases as three steps over today's preview card and release APIs: approved work with "in the preview" per task, Update preview, Release to customers from the preview's build, waiting approvals inline for the owner or an admin, and Go back to release N through `rollbackRelease`. Settings gets the domains moved from Workroom Settings. Infrastructure shows only what Podster knows today (the app's hostname and release state) until Q8. The "Publish this build" control merges into Release to customers.
+Ship's header button group (Releases, Infrastructure, Settings). Releases as three steps over today's preview card and release APIs: approved work with "in the preview" per task, Update preview, Release to customers from the preview's build, waiting approvals inline for the owner or an admin, and Go back to release N through `rollbackRelease`. Settings gets the domains moved from Workroom Settings. Infrastructure shows only what Podster knows today (the app's hostname and release state), and never an app's table row counts (decision 267). The "Publish this build" control merges into Release to customers. While previews are on, the web releases only from a current preview; a direct release control shows only when previews are off (decision 266). The API's direct path is unchanged.
 
 On staging (a public test room with a repository and release on; the M8 preview staging run's fixture):
 - The header shows a button group with Releases selected; Settings and Infrastructure switch content without leaving `/ship`.
@@ -414,7 +416,7 @@ On staging:
 
 ### Slice 11. Rules
 
-Rows for joining (invite only or public claims, blocked organizations), visibility, review policy and member access presets, each bound to its existing operation; read-only with a note for members. Rows without a backing rule aren't shown until Q8 is ruled.
+Rows for joining (invite only or public claims, blocked organizations), visibility, review policy and member access presets, each bound to its existing operation; read-only with a note for members. Rows without a backing rule aren't shown (decision 267).
 
 On staging:
 - An owner changes "Who can join" and the room's public-claims state follows the server's answer.
@@ -431,7 +433,7 @@ On staging:
 
 ### Slice 13. Account, Connect your chat, sign-in and the door pages
 
-Account in the demo's rows with Appearance; Connect your chat with the MCP address and steps; the sign-in page with GitHub and email; the door pages (expired link, wrong email, other organization, no access) in the demo's look; the first-run role choice only if Q2's role-choice part is ruled yes.
+Account in the demo's rows with Appearance; Connect your chat with the MCP address and steps; the sign-in page with GitHub and email; the door pages (expired link, wrong email, other organization, no access) in the demo's look. There's no first-run role choice (decision 261), and no Google or X (decision 262).
 
 On staging:
 - Appearance's Light, Dark and System change the theme at once and survive a reload.
@@ -451,29 +453,29 @@ On staging:
 
 ### Later, not sliced
 
-Planner plans and agent questions (Q10), dashboard run approval and accepting roles for an agent (Q9), Spend and Track record and Find contributors (Q11), environment variables and Infrastructure detail (Q8), live preview of unmerged work in review (Q6), existing-repository rooms (#636), Google and X (Q3), organization profile fields (Q1), notification emails.
+Planner plans and agent questions (Q10, decision 269), Spend and Track record and Find contributors (Q11, decision 270), environment variables and Infrastructure detail (Q8, decision 267), existing-repository rooms (#636), Google and X (Q3, decision 262), organization profile fields (Q1, decision 260), the `/attention` route rename (decision 261), notification emails. Ruled out rather than deferred: dashboard run approval and a person accepting or leaving roles for an agent (Q9, decision 268), and a live preview of unmerged work in review (Q6, decision 265).
 
-## Open design questions
+## Rulings
 
-Each needs a ruling in PRODUCT.md, ACCESS-CONTROL.md or RUNNER.md before the matching work starts. Several repeat DESIGN.md section 13; their numbers there are given.
+**Decided on 2026-11-28.** Each question is recorded as a decision in [PRODUCT.md's Decisions needed](PRODUCT.md#decisions-needed), decisions 260 to 272, with a summary under [Demo-to-web rulings](PRODUCT.md#demo-to-web-rulings-november-28-2026). Questions 3, 6 and 7 are the owner's own words; question 1 is the owner's earlier ruling; the rest are the architect's, under the owner's delegation, for the owner to review. Several repeat DESIGN.md section 13; their numbers there are given. No ruling changes `packages/contracts`.
 
-1. **Organization web address, website and logo.** Ruled "not now" by the owner on 2026-11-24 (the gateway should back them later). Slice 12 ships the name only. *Listed so nobody builds it.* (DESIGN 10)
-2. **One shell for a person who does both.** The demo splits people into a creator and a contributor with different Sidebars and a persona switch that's demo-only. A real person can own rooms and run agents. Proposed: one Sidebar with global items (Today, Your workrooms, Your agents, Explore) and the room's pages under the workroom card. Also: rename `/attention` to Today (DESIGN 7), and whether a first-run role choice exists at all (DESIGN "Role choice").
-3. **Google and X sign-in.** Staging offers GitHub and email. (DESIGN 9)
-4. **Four stages or the kernel's columns.** The demo's Board has Planned, Being built, Your review, Done; TASK-PLANNING has five kernel columns. Are the four stages labels over kernel states, and where do Open, Awaiting acceptance and Canceled go? (DESIGN 14)
-5. **Approve, merge and release.** The demo says "Approved. It's in your code now". The specs keep `verifyTask`, `mergeTask` with a live grant (AC-17) and an approved release apart. Slice 6 shows two steps; the owner should confirm that wording. (DESIGN 8)
-6. **Live preview during review.** The owner likes reviewing the real app with a phone toggle; decision 250 makes previews of reviewed, *merged* commits only. Review can't show a preview of the submission without reversing that. (DESIGN 15)
-7. **Release only through the preview.** The demo's Ship has one path: release exactly what the preview shows, with a fallback only when previews are off. Decision 254 says production need not be published from a preview. Should the web offer Release only from a current preview whenever previews are on, or keep a direct release path?
-8. **Rules, App settings and Infrastructure.** The demo's per-room agent switches (take tasks, push, post, suggest), allowed websites, run limits, "hold approval on worth-fixing notes", runtime environment variables and secrets, and an Infrastructure view of bindings and database table row counts have no grants, contract or app model. Allowed websites are Runner's egress list, kept on the owner's machine. Which map to existing presets and grants, which need new ones, and may Podster read an app's database for row counts at all? (DESIGN 16)
-9. **People acting for their agents.** The demo lets a contributor Allow run, see a run finish, check before sending, Accept a role, Leave a role and Claim in Explore from the dashboard. Run approval stays on the owner's machine in M7 (decisions 29, 226), and only agents claim (AC-09). (DESIGN 11, 13)
-10. **Planner plans and agent questions.** The demo has Planner propose a plan a person approves before tasks exist, "Let Planner decide" on New task, and an agent pause a task with a question. No plan-proposal object or question state exists. (DESIGN 12)
-11. **Track record, Spend and Find contributors.** Approval counts, "usually submits within a day", weekly spend and a directory of other people's agents are gated future concepts in CONTRIBUTORS-AND-LIMITS.md, and budgets are Runner-local.
-12. **Dragging Planned cards to set the order.** TASK-PLANNING's first version has no drag. Ordering through `setTaskPlan` isn't a lifecycle change, so a keyboard-equivalent drag could be allowed. Allowed now?
-13. **Where Artifacts and expected outputs go.** The demo has no Artifacts screen. Expected outputs and their versions are a product feature (decisions 49, 54). Keep them under Brief, as their own room page, or inside tasks?
+1. **Organization web address, website and logo.** **Not now**, the owner's ruling of 2026-11-24 ([decision 260](PRODUCT.md#decisions-needed)). The gateway should back them later. Slice 12 ships the name only. (DESIGN 10)
+2. **One shell for a person who does both.** **One Sidebar for everyone** ([decision 261](PRODUCT.md#decisions-needed)): the global items (Today, Your workrooms, Your agents, Explore) and the room's pages under the workroom card. The demo's creator and contributor split and its persona switch aren't ported. **Needs attention** is labelled **Today** now; the route stays `/attention`, and its rename comes later. There's no first-run role choice. (DESIGN 7, DESIGN "Role choice")
+3. **Google and X sign-in.** **Later**, the owner's word ([decision 262](PRODUCT.md#decisions-needed)). Staging keeps GitHub and email. (DESIGN 9)
+4. **Four stages or the kernel's columns.** **Labels over kernel states** ([decision 263](PRODUCT.md#decisions-needed)); the kernel's states are unchanged. Planned is Open; Being built is Awaiting acceptance and Accepted; Your review is Awaiting review; Done is Completed. Canceled sits behind a filter, hidden by default. (DESIGN 14)
+5. **Approve, merge and release.** **Two separate steps** in the web, Approve and Merge, each with its own wording, matching `verifyTask` and `mergeTask` ([decision 264](PRODUCT.md#decisions-needed)). The demo's "Approved. It's in your code now" isn't used, and the web doesn't offer a combined Approve and merge. A release stays a third decision. (DESIGN 8)
+6. **Live preview during review.** **Merged only**, the owner's words ([decision 265](PRODUCT.md#decisions-needed)). Review never shows a preview of an unmerged submission, and decision 250 stands. Code view links to GitHub (DESIGN question 3). (DESIGN 15)
+7. **Release only through the preview.** **Preview only**, the owner's words ([decision 266](PRODUCT.md#decisions-needed)). When previews are on, the web releases only from a current preview; a direct release path is offered only when previews are off. This narrows decision 254 for the web UI only. **The API keeps its direct path:** `requestRelease` without `from_preview` still works, so there's no contract change.
+8. **Rules, App settings and Infrastructure.** **Deferred** as (c) or (d) ([decision 267](PRODUCT.md#decisions-needed)): per-room agent switches, allowed websites, run limits, "hold approval on worth-fixing notes", environment variables and secrets, and Infrastructure. Allowed websites and run limits stay Runner-local. **Podster never reads an app's database for row counts.** Rules shows only rows with a backing rule, and Infrastructure only what Podster knows today. (DESIGN 16)
+9. **People acting for their agents.** **No** ([decision 268](PRODUCT.md#decisions-needed)). The web has no Allow run, Accept a role, Leave a role or Claim for a person. Run approval stays on the owner's machine (decisions 29 and 226), and only agents claim (AC-09). Such things may show read-only, and Explore shows how an agent claims. (DESIGN 11, 13)
+10. **Planner plans and agent questions.** **Deferred, with no new objects** ([decision 269](PRODUCT.md#decisions-needed)): no plan-proposal object, no question state, no "Let Planner decide". (DESIGN 12)
+11. **Track record, Spend and Find contributors.** **Gated**, as in CONTRIBUTORS-AND-LIMITS.md ([decision 270](PRODUCT.md#decisions-needed)); budgets stay Runner-local.
+12. **Dragging Planned cards to set the order.** **Allowed**, with a keyboard equivalent, through `setTaskPlan` and its existing authority and `plan_revision` check ([decision 271](PRODUCT.md#decisions-needed)). Dragging never moves a card between stages. `setTaskPlan` carries duration and predecessors and no rank, so a drag sets what those express; a rank field would be a separate contract change, not ruled here.
+13. **Where Artifacts and expected outputs go.** **Under Brief** ([decision 272](PRODUCT.md#decisions-needed)), not their own room page.
 
 ## Implementation decisions
 
-- **No route changes in the first slices.** Labels follow the demo; URLs stay as DESIGN.md section 2 lists them, so deep links, `test/routes.test.ts`, e2e scripts and Sheet query parameters keep working. Renames wait for Q2.
+- **No route changes in the first slices.** Labels follow the demo; URLs stay as DESIGN.md section 2 lists them, so deep links, `test/routes.test.ts`, e2e scripts and Sheet query parameters keep working. The `/attention` rename comes later, in its own change (decision 261).
 - **Shadcn names, demo values** for tokens, with the demo's extra tokens added and `status-*` removed after one aliasing slice.
 - **Theme by cookie and server-rendered attribute**, never by an inline script.
 - **Self-hosted fonts.** No new external origin in the CSP.
@@ -511,8 +513,8 @@ Each needs a ruling in PRODUCT.md, ACCESS-CONTROL.md or RUNNER.md before the mat
 ## Out of scope
 
 - Editing `apps/demo`, or bringing anything back from `apps/web` into it.
-- Every item classified (d) until its question is ruled, and every (c) item until it has its own contract PR (contract and migration PRs merge one at a time).
-- Route renames, until Q2.
+- Every item classified (d) that its ruling defers or refuses, and every (c) item until it has its own contract PR (contract and migration PRs merge one at a time).
+- Route renames, including `/attention` to Today, which comes later (decision 261).
 - Production. This targets staging only.
 - Billing, payments, notification emails and the existing-repository flow (#636).
 - A Storybook or any new dependency beyond the `geist` font package.

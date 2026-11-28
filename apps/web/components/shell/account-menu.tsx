@@ -10,6 +10,7 @@ import { plainName } from "@/components/agent-content/text";
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar";
 import { ORG_COOKIE } from "@/lib/gateway/forward";
 import { forgetToken } from "@/lib/join-token";
+import { forgetRoomList } from "./command-palette";
 
 export type AccountMenuProps = {
   name: string;
@@ -45,6 +46,8 @@ export function AccountMenu({ name, email, organizations, currentOrg, onShortcut
     const secure = location.protocol === "https:" ? "; secure" : "";
     document.cookie = `${ORG_COOKIE}=${encodeURIComponent(id)}; path=/; max-age=${YEAR_SECONDS}; samesite=lax${secure}`;
     setOpen(false);
+    // Another organization has other rooms, so ⌘K asks again.
+    forgetRoomList();
     router.refresh();
   }
 

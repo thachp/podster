@@ -147,6 +147,22 @@ describe("the Sidebar", () => {
     expect(toggle).toHaveAccessibleName("Collapse sidebar");
   });
 
+  it("leaves ⌘B to a field the person is typing in", async () => {
+    render(
+      <AppShell unread={0} account={account}>
+        <input aria-label="Note" />
+        <div aria-label="Editor" role="textbox" contentEditable suppressContentEditableWarning />
+      </AppShell>,
+    );
+    const toggle = screen.getByRole("button", { name: "Collapse sidebar" });
+    await userEvent.click(screen.getByRole("textbox", { name: "Note" }));
+    await userEvent.keyboard("{Meta>}b{/Meta}");
+    expect(toggle).toHaveAccessibleName("Collapse sidebar");
+    await userEvent.click(screen.getByRole("textbox", { name: "Editor" }));
+    await userEvent.keyboard("{Control>}b{/Control}");
+    expect(toggle).toHaveAccessibleName("Collapse sidebar");
+  });
+
   it("starts collapsed when that was the last choice", () => {
     shell({ at: null, open: false });
     expect(screen.getByRole("button", { name: "Expand sidebar" })).toBeInTheDocument();

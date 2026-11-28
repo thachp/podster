@@ -20,6 +20,12 @@ describe("the room's pages", () => {
     expect(roomPath("/workrooms")).toBeNull();
     expect(roomPath("/attention")).toBeNull();
   });
+
+  it("reads no room from an ID with anything else in it", () => {
+    expect(roomPath("/w/ws_1.x/tasks")).toBeNull();
+    expect(roomPath("/w/ws_1%2e/tasks")).toBeNull();
+    expect(roomPath("/w/ws_1/tasks.x")).toEqual({ id: "ws_1", segment: null });
+  });
 });
 
 describe("crumbsFor", () => {

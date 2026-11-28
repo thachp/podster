@@ -41,7 +41,8 @@ export const ROOM_PAGES: RoomPage[] = [
 /** Rules shows only to those the server says may manage this room, as Settings did. */
 export const visibleRoomPages = (canManage: boolean) => ROOM_PAGES.filter((page) => !page.manageOnly || canManage);
 
-const ROOM_PATH = /^\/w\/([\w-]{1,128})(?:\/([\w-]+))?/;
+/** The room ID ends at a slash or the end, so `/w/ws_1.x/tasks` isn't read as room `ws_1`. */
+const ROOM_PATH = /^\/w\/([\w-]{1,128})(?=\/|$)(?:\/([\w-]+)(?=\/|$))?/;
 
 /** The room a path is inside, and the page segment, or null outside a room. */
 export function roomPath(pathname: string): { id: string; segment: string | null } | null {

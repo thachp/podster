@@ -113,6 +113,40 @@ describe("⌘K", () => {
     expect(clientQuery).toHaveBeenCalledWith("/api/v1/workspaces");
   });
 
+  it("asks for the room list again after a minute, so a room the person left doesn't stay listed", async () => {
+    const now = vi.spyOn(Date, "now");
+    now.mockReturnValue(1_000_000);
+    shell();
+    await openPalette();
+    await userEvent.keyboard("{Escape}");
+    now.mockReturnValue(1_000_000 + 59_000);
+    await openPalette();
+    await userEvent.keyboard("{Escape}");
+    expect(clientQuery).toHaveBeenCalledTimes(1);
+    clientQuery.mockResolvedValue({ ok: true, data: { workspaces: [rooms.workspaces[1]] } });
+    now.mockReturnValue(1_000_000 + 61_000);
+    const dialog = await openPalette();
+    await waitFor(() => expect(clientQuery).toHaveBeenCalledTimes(2));
+    await userEvent.keyboard("billing");
+    await waitFor(() => expect(within(dialog).queryAllByRole("option").some((option) => option.textContent?.includes("Billing v2Workroom"))).toBe(false));
+    now.mockRestore();
+  });
+
+  it("forgets the room list when the person switches organization", async () => {
+    render(
+      <AppShell unread={0} account={{ ...account, organizations: [{ id: "org_1", name: "Acme" }, { id: "org_2", name: "Beta" }], currentOrg: "org_1" }}>
+        <Board />
+      </AppShell>,
+    );
+    await openPalette();
+    await userEvent.keyboard("{Escape}");
+    await userEvent.click(screen.getByRole("button", { name: /^Account menu:/ }));
+    await userEvent.click(within(await screen.findByRole("dialog", { name: "Account" })).getByRole("button", { name: /Beta/ }));
+    await openPalette();
+    await waitFor(() => expect(clientQuery).toHaveBeenCalledTimes(2));
+    document.cookie = "podster-org=; max-age=0; path=/";
+  });
+
   it("asks again next time if the room list couldn't be read, and says so", async () => {
     clientQuery.mockResolvedValueOnce({ ok: false, status: 503, code: "unavailable" });
     shell();

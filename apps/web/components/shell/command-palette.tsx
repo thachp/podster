@@ -18,17 +18,20 @@ type Listed = { workspace_id: string; workspace_name?: string; status?: string }
 type RoomList = { ok: true; rooms: JumpTarget[] } | { ok: false };
 
 /**
- * The room list, read once when ⌘K first opens and kept for the tab's session. It's the palette's only read, and it never
- * happens on a page render, so moving around spends nothing more of the person's gateway rate limit.
+ * The room list, read when ⌘K opens and kept for a minute, so opening it again and again doesn't spend the person's gateway
+ * rate limit. It's the palette's only read, and it never happens on a page render. Switching organization forgets it, and so
+ * does a minute passing, so a room the person left or was taken out of doesn't stay listed.
  */
-let roomList: Promise<RoomList> | null = null;
-/** For tests, and for a list that failed: the next open asks again. */
+const ROOM_LIST_MS = 60_000;
+let roomList: { at: number; list: Promise<RoomList> } | null = null;
+/** For an organization switch, for tests, and for a list that failed: the next open asks again. */
 export const forgetRoomList = () => {
   roomList = null;
 };
 
-function readRooms(): Promise<RoomList> {
-  roomList ??= clientQuery<{ workspaces: Listed[] }>("/api/v1/workspaces")
+function readRooms(now = Date.now()): Promise<RoomList> {
+  if (roomList && now - roomList.at < ROOM_LIST_MS) return roomList.list;
+  const list = clientQuery<{ workspaces: Listed[] }>("/api/v1/workspaces")
     .then((result): RoomList => {
       if (!result.ok) return { ok: false };
       return {
@@ -43,10 +46,12 @@ function readRooms(): Promise<RoomList> {
       };
     })
     .catch((): RoomList => ({ ok: false }));
-  void roomList.then((list) => {
-    if (!list.ok) roomList = null;
+  const held = { at: now, list };
+  roomList = held;
+  void list.then((read) => {
+    if (!read.ok && roomList === held) roomList = null;
   });
-  return roomList;
+  return list;
 }
 
 const page = (href: string, label: string, keywords = ""): JumpTarget & { keywords: string } => ({ id: `page:${href}:${label}`, label, kind: "Page", href, keywords });

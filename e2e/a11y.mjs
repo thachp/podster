@@ -996,7 +996,10 @@ async function keyboardPaths(s) {
     await audit(page, "Account menu");
     await page.keyboard.press("Escape");
     await menu.waitFor({ state: "hidden", timeout: 5_000 });
-    ok(await menuButton.evaluate((el) => el === document.activeElement), `closing the account menu left focus on ${await activeText(page)}`);
+    // Radix gives focus back on the next task, so this waits for it rather than reading it at once.
+    await page.waitForFunction((el) => el === document.activeElement, await menuButton.elementHandle(), { timeout: 5_000 }).catch(async () => {
+      throw new Error(`closing the account menu left focus on ${await activeText(page)}`);
+    });
   });
 
   // What React holds against what's on screen, after filling in everything before scripts arrive.

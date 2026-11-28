@@ -11,7 +11,7 @@ import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupConte
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ORG_COOKIE } from "@/lib/gateway/forward";
 import { AccountMenu, initialsOf, type AccountMenuProps } from "./account-menu";
-import { CommandPalette } from "./command-palette";
+import { CommandPalette, forgetRoomList } from "./command-palette";
 import { JumpTargetsProvider } from "./jump-targets";
 import { crumbsFor, currentItem, GLOBAL_NAV, roomPageOf, roomPath, visibleRoomPages } from "./nav";
 import { RoomReport, type ShellRoom } from "./shell-room";
@@ -19,7 +19,7 @@ import { ShortcutsDialog } from "./shortcuts-dialog";
 
 export type { ShellRoom };
 
-const typing = (target: EventTarget | null) => target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
+const typing = (target: EventTarget | null) => target instanceof HTMLElement && (target.isContentEditable || target.closest('[contenteditable]:not([contenteditable="false"])') !== null || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
 
 export function AppShell({
   unread,
@@ -53,6 +53,7 @@ export function AppShell({
   useEffect(() => {
     if (!staleOrg) return;
     document.cookie = `${ORG_COOKIE}=; path=/; max-age=0`;
+    forgetRoomList();
     router.refresh();
   }, [staleOrg, router]);
 

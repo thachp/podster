@@ -291,10 +291,6 @@ input.in, select.in { height: 38px; padding: 0 12px; }
 .review.float > .chip { grid-area: 1 / 1; justify-self: end; align-self: start; position: sticky; top: 76px; margin: 56px 14px 0 0; z-index: 3; box-shadow: 0 2px 6px rgba(0,0,0,.12), 0 10px 28px rgba(0,0,0,.2); }
 .side-head { display: flex; align-items: center; gap: 8px; margin: -6px -6px -6px 0; }
 .side-head b { flex: 1; font-weight: 600; }
-.panelbtn { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 9px; border-radius: 7px; border: 1px solid var(--line); background: var(--surface); color: var(--muted); font: inherit; font-size: 12.5px; cursor: pointer; flex: none; white-space: nowrap; }
-.panelbtn:hover { color: var(--text); border-color: var(--muted); }
-.panelbtn svg { width: 15px; height: 15px; }
-.panelbtn.need { border-color: var(--need-line); background: var(--need-soft); color: var(--text); }
 .codeview { display: grid; grid-template-columns: 190px minmax(0, 1fr); min-height: 420px; }
 .cfiles { display: flex; flex-direction: column; gap: 2px; padding: 12px 8px; border-right: 1px solid var(--line); background: var(--surface); }
 .cfile { display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 8px; border: 0; border-radius: 7px; background: transparent; font-size: 12.5px; text-align: left; cursor: pointer; }
@@ -3029,7 +3025,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key === ']' && S.route === 'review' && !e.metaKey && !e.ctrlKey && !/^(INPUT|TEXTAREA|SELECT)$/.test((e.target && e.target.tagName) || '') && !(e.target && e.target.isContentEditable)) { e.preventDefault(); S.rvPanel = !S.rvPanel; try { localStorage.setItem('podster-rvpanel', S.rvPanel ? '1' : '0'); } catch (err) {} render(); return; }
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'b') { e.preventDefault(); S.collapsed = !S.collapsed; try { localStorage.setItem('podster-side', S.collapsed ? '1' : '0'); } catch (err) {} render(); return; }
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); S.palette = !S.palette; S.pq = ''; S.psel = 0; render(); return; }
-  if (e.key === 'Escape' && S.route === 'review' && S.rvPanel && !S.modal && !S.palette && !S.drawer) { S.rvPanel = false; try { localStorage.setItem('podster-rvpanel', '0'); } catch (err) {} render(); const b = document.querySelector('[data-act="rv-panel"]'); if (b) b.focus(); return; }
+  if (e.key === 'Escape' && S.route === 'review' && S.rvPanel && !S.modal && !S.palette && !S.drawer && !S.userMenu && !S.roomMenu && !S.assignOpen && !S.reviewOpen) { S.rvPanel = false; try { localStorage.setItem('podster-rvpanel', '0'); } catch (err) {} render(); const b = document.querySelector('[data-act="rv-panel"]'); if (b) b.focus(); return; }
   if (e.key === 'Escape' && (S.assignOpen || S.reviewOpen)) { S.assignOpen = false; S.reviewOpen = false; render(); return; }
   if (e.key === 'Escape' && S.roomMenu) { S.roomMenu = false; render(); const b = document.querySelector('[data-act="roommenu"]'); if (b) b.focus(); return; }
   if (e.key === 'Escape' && (S.palette || S.drawer || S.modal || S.userMenu)) { const wasMenu = S.userMenu; S.palette = false; S.drawer = null; S.modal = null; S.userMenu = false; render(); if (wasMenu) { const b = document.querySelector('[data-act="usermenu"]'); if (b) b.focus(); } return; }

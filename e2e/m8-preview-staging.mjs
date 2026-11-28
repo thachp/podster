@@ -44,7 +44,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { childEnv } from "./child-env.mjs";
 import {
-  ACCESS_PER_MINUTE, ACCESS_REFUSED_TITLE, accessRedirect, appFiles, base64url, contentNotFoundProblem, CONTENT_DOMAIN, cookieFrom, cookieHeader, defaultHostProblem, DEPLOY_GRANT, deployGrantProblem, ENTER_PATH, ENTER_TITLE, enterParts, EXIT, forged, fromApp, markerBody, MARKER_PATH, moduleAnswer, pageOf, parseArgs, PLAN, PODSTER_METHODS, PODSTER_PATHS, podsterProblem,
+  ACCESS_PER_MINUTE, ACCESS_REFUSED_TITLE, accessRedirect, appFiles, appStoreOf, cleanUpRooms, listStores, storeGone, storeListConfig, STORE_GONE_WAIT_MS, STORE_POLL_MS, base64url, contentNotFoundProblem, CONTENT_DOMAIN, cookieFrom, cookieHeader, defaultHostProblem, DEPLOY_GRANT, deployGrantProblem, ENTER_PATH, ENTER_TITLE, enterParts, EXIT, forged, fromApp, markerBody, MARKER_PATH, moduleAnswer, pageOf, parseArgs, PLAN, PODSTER_METHODS, PODSTER_PATHS, podsterProblem,
   previewCapabilities, previewCookieProblem, previewHeaderProblems, previewProblem, PREVIEW_ROBOTS, PREVIEW_SETTLED, productionHeaderProblems, REFUSED_SITE, Results, runOutcome, secretProblem, SESSION_COOKIE, SESSION_COOKIE_MAX_AGE_S, SIGN_UPS, slowestLine, STAGING, STAGING_APP, STAGING_ORG, STATE_COOKIE, STATE_COOKIE_MAX_AGE_S, stateHash, stateRandom, TICKET_TTL_MS, unknownLabel, UPLOADS_PER_HOUR, urlCarriesToken, USAGE,
 } from "./m8-preview-staging-lib.mjs";
 import { RoomPublisher } from "./room-publisher.mjs";
@@ -61,6 +61,8 @@ if (options.help) {
   process.exit(0);
 }
 const signupSecret = process.env.PODSTER_E2E_SIGNUP_SECRET;
+/** M8-P14S's read of the content account: `{ config }`, `{ needs }` (skipped) or `{ problem }` (fails). */
+const storeList = storeListConfig(process.env);
 
 // ---- the contract and the configuration, before anything is sent ----
 
@@ -77,10 +79,11 @@ const grantProblem = deployGrantProblem(contractText);
   console.log(`\nSign-ups this run takes: ${SIGN_UPS.length}, of the test sign-up's 6 a minute and 40 a day.`);
   for (const { who, why } of SIGN_UPS) console.log(`  - ${who}: ${why}`);
   console.log(`\nContent domain: ${CONTENT_DOMAIN}. Application host: ${STAGING_APP}. GitHub organization: ${STAGING_ORG}. Browsers: ${options.engines.join(", ")}.`);
-  console.log(`Waits, in seconds: repository ${options.setupWait}, merge ${options.mergeWait}, release ${options.releaseWait}, takedown ${options.takedownWait}, upload ${options.uploadWait} (the room's ${UPLOADS_PER_HOUR} upload attempts an hour), revocation ${options.revokeWait}.`);
+  console.log(`Waits, in seconds: repository ${options.setupWait}, merge ${options.mergeWait}, release ${options.releaseWait}, takedown ${options.takedownWait}, upload ${options.uploadWait} (the room's ${UPLOADS_PER_HOUR} upload attempts an hour), revocation ${options.revokeWait}. The run's deadline: ${options.deadline} s.`);
+  console.log(`The preview store's deletion (M8-P14S): ${storeList.config ? "checked from the content account's D1 list, read-only" : storeList.needs ? `skipped, ${storeList.needs}` : `fails: ${storeList.problem}`}.`);
   if (options.dryRun) {
     console.log(`\nThe ${PLAN.length} checks, in order:`);
-    for (const entry of PLAN) console.log(`  ${entry.id.padEnd(8)} ${entry.title}${entry.notShown ? ` [NOT SHOWN: ${entry.notShown}]` : ""}`);
+    for (const entry of PLAN) console.log(`  ${entry.id.padEnd(8)} ${entry.title}${entry.notShown ? ` [NOT SHOWN: ${entry.notShown}]` : ""}${entry.needs ? ` [needs: ${entry.needs.join(" and ")}]` : ""}`);
   }
   const problem = secretProblem(signupSecret);
   if (grantProblem) {
@@ -106,20 +109,36 @@ const RUN_TAG = randomBytes(4).toString("hex");
 /** The builds' tags, written into each build's page and module, so an answer says which build gave it. */
 const TAG_A = `e2e-a-${RUN_TAG}`;
 const TAG_B = `e2e-b-${RUN_TAG}`;
-const TAGS = [TAG_A, TAG_B];
-const run = releaseRun({ signupSecret, options, runName: RUN, workPrefix: "podster-m8-preview-" });
+/** The second room's build, for M8-P07H. */
+const TAG_O = `e2e-o-${RUN_TAG}`;
+const TAGS = [TAG_A, TAG_B, TAG_O];
+const run = releaseRun({ signupSecret, options, runName: RUN, workPrefix: "podster-m8-preview-", fastStop: true });
 const { say, hostAsk, marker, secret } = run;
+if (storeList.config) {
+  secret(storeList.config.token);
+  secret(storeList.config.accountId);
+}
 const results = new Results(PLAN, say);
+/** Browsers open now: a stop closes them, so every Playwright wait ends at once. */
+const openBrowsers = new Set();
+run.onStop((why) => {
+  for (const browser of openBrowsers) browser.close().catch(() => {});
+  console.log(`     ${why}: every wait and request ends now; clean-up follows`);
+});
+// The run's own deadline, inside the workflow's timeout, so clean-up always has time to run.
+const deadline = setTimeout(() => run.stop(`stopped by the run's deadline of ${options.deadline} s`), options.deadline * 1000);
+deadline.unref();
 
 // ---- checks ----
 
 async function check(id, body) {
-  if (run.stopping) throw new Halt("stopped by a signal");
+  if (run.stopping) throw new Halt(run.why);
   try {
     results.add(id, "pass", (await body()) ?? "");
     return true;
   } catch (error) {
     if (error instanceof Halt || error instanceof NotOn) throw error;
+    if (run.stopping) throw new Halt(run.why);
     results.add(id, "fail", cause(error).slice(0, 600));
     return false;
   }
@@ -132,15 +151,27 @@ const after = (...ids) => {
 
 // ---- the run's state ----
 
-let owner, admin, member, outsider, coder, team, room, prodHost, previewHost;
+let owner, admin, member, outsider, coder, team, room, prodHost, previewHost, otherHost;
 let taskA, taskB, taskC;
 let releaseA = null;
 let previewB = null;
 let published = null;
 const publisher = new RoomPublisher({ putTimeoutMs: 30_000, stopWaitMs: 60_000, sleep });
-/** Whether release may be on in the room, and whether a preview may exist: clean-up ends both. */
-let releaseOn = false;
-let previewMade = false;
+/** The run's rooms, each with whether release may be on and whether a preview may exist: clean-up ends both. */
+const rooms = [];
+let r1 = null;
+/** The content account's Podster stores just before the preview of B was asked for, and once it was served (M8-P14S). */
+let storesBefore = null;
+let storesAfter = null;
+let deletedAt = null;
+const readStores = async () => {
+  try {
+    return await listStores(storeList.config);
+  } catch (error) {
+    if (error instanceof Halt) throw error;
+    return { problem: `the account's D1 list couldn't be read (${error?.name ?? "Error"})` };
+  }
+};
 /** The owner's and the member's preview sessions from this machine: `{ state, session }`, never printed. */
 let ownerJar = null;
 let memberJar = null;
@@ -158,7 +189,7 @@ function where(at) {
   if (at.hostname === prodHost) return `[production host]${at.pathname}`;
   return at.origin === STAGING_APP ? `${STAGING_APP}${at.pathname}` : at.protocol;
 }
-const previewOf = async () => (await owner.must("GET", `/v1/workspaces/${room}/preview`)).preview;
+const previewOf = async (at = room) => (await owner.must("GET", `/v1/workspaces/${at}/preview`)).preview;
 
 /** A person's `/v1/preview-access`, sent as the application host's page sends it: no idempotency key, no retry on 429. */
 async function askAccess(person, body) {
@@ -235,9 +266,9 @@ const previewRead = (path, jar, extra = {}) => hostAsk(url(previewHost, path), {
 /** Polls `read` until `done`, at most `seconds`. */
 const within = (seconds, what, read, done, stepMs) => run.within(seconds, what, read, done, stepMs);
 
-/** Deletes the room's preview: the route takes no body. */
-async function deletePreview() {
-  const res = await run.target.http(`/api/v1/workspaces/${room}/preview`, { method: "DELETE", headers: { cookie: owner.cookie, origin: run.target.base, "idempotency-key": `e2e-${randomBytes(12).toString("hex")}`, ...(owner.actingOrg ? { "x-podster-org": owner.actingOrg } : {}) } });
+/** Deletes a room's preview: the route takes no body. */
+async function deletePreview(at = room) {
+  const res = await run.target.http(`/api/v1/workspaces/${at}/preview`, { method: "DELETE", headers: { cookie: owner.cookie, origin: run.target.base, "idempotency-key": `e2e-${randomBytes(12).toString("hex")}`, ...(owner.actingOrg ? { "x-podster-org": owner.actingOrg } : {}) } });
   const text = await res.text();
   let json = null;
   try {
@@ -328,10 +359,11 @@ async function inBrowsers(cases) {
   const playwright = await import("playwright");
   const outcomes = new Map(cases.map((c) => [c.id, []]));
   for (const engine of options.engines) {
-    if (run.stopping) throw new Halt("stopped by a signal");
+    if (run.stopping) throw new Halt(run.why);
     let browser = null;
     try {
       browser = await playwright[engine].launch({ env: childEnv() });
+      openBrowsers.add(browser);
     } catch (error) {
       for (const c of cases) outcomes.get(c.id).push({ engine, ok: false, detail: `the browser didn't start (${error?.name ?? "Error"})` });
       continue;
@@ -339,14 +371,16 @@ async function inBrowsers(cases) {
     try {
       say(`     ${engine} ${browser.version()}`);
       for (const c of cases) {
+        if (run.stopping) throw new Halt(run.why);
         try {
           outcomes.get(c.id).push({ engine, ok: true, detail: (await c.run(browser)) ?? "" });
         } catch (error) {
-          if (error instanceof Halt) throw error;
+          if (error instanceof Halt || run.stopping) throw new Halt(run.why);
           outcomes.get(c.id).push({ engine, ok: false, detail: cause(error).split("\n")[0].slice(0, 300) });
         }
       }
     } finally {
+      openBrowsers.delete(browser);
       await browser.close().catch(() => {});
     }
   }
@@ -370,6 +404,8 @@ async function main() {
   team = owner.org;
   run.leftBehind.push(`the run's organization ${team}`);
   room = await owner.createRoom(`${RUN} app`);
+  r1 = { id: room, previewMade: false, releaseOn: false };
+  rooms.push(r1);
   run.leftBehind.push(`room ${room}`);
   say(`     organization ${team}; room ${room}`);
   {
@@ -419,7 +455,7 @@ async function main() {
     await owner.must("PUT", `/v1/workspaces/${room}/review-policy`, { require_person: true, policy_version: await owner.policyVersion(room) });
     const madePublic = await publisher.publish(owner, room);
     ok(madePublic.ok, `making the room public: HTTP ${madePublic.status} ${madePublic.code ?? ""}`);
-    releaseOn = true;
+    r1.releaseOn = true;
     const on = await owner.must("PUT", `/v1/workspaces/${room}/release-config`, { enabled: true, expected_version: 0 });
     eq(on.enabled, true, "the configuration the owner set");
     await run.give(owner, admin, DEPLOY_GRANT.action, room);
@@ -444,8 +480,9 @@ async function main() {
   const prodStillA = async (what) => eq((await marker(prodHost)).body, markerBody(releaseA, taskA.mergeSha), `production's marker ${what}`);
   await check("M8-P03", async () => {
     after("M8-P02");
+    if (storeList.config) storesBefore = await readStores();
     const asked = await owner.must("POST", `/v1/workspaces/${room}/tasks/${taskB.id}/preview`, { commit_sha: taskB.mergeSha });
-    previewMade = true;
+    r1.previewMade = true;
     ok(asked.state === "queued" || asked.state === "uploading", `the preview release was ${asked.state} ${asked.failure_code ?? ""}, not queued`);
     eq([asked.commit_sha, asked.task_id, asked.requested_by], [taskB.mergeSha, taskB.id, owner.id], "the preview release as asked for");
     const states = new Set([asked.state]);
@@ -471,6 +508,7 @@ async function main() {
     secret(at.label);
     ok(previewHost !== prodHost, "the preview host is production's");
     await prodStillA("once the preview was served");
+    if (storeList.config) storesAfter = await readStores();
     const prodPage = await hostAsk(url(prodHost, "/"));
     eq([prodPage.status, prodPage.body], [200, pageOf(TAG_A)], "production's page once the preview was served");
     return `preview release ${previewB.id} served after ${seconds} s with build ${previewB.build_id} (states seen: ${[...states].join(", ")}); production's marker named A's release throughout`;
@@ -567,8 +605,10 @@ async function main() {
     const other = await anonymousState(previewHost);
     refused(await exchangeAt(previewHost, one.parts, other.value), 401, "a ticket with another state cookie");
     refused(await exchangeAt(previewHost, one.parts, null), 401, "a ticket with no state cookie");
-    refused(await exchangeAt(prodHost, one.parts, one.stateValue), 404, "a ticket taken to the production host");
-    refused(await exchangeAt(`${unknownLabel(randomBytes(26))}.${CONTENT_DOMAIN}`, one.parts, one.stateValue), 404, "a ticket taken to an unknown host");
+    // These two hosts have no exchange at all (every /__podster/ path there is not-found): M8-P07H shows a ticket refused
+    // by its aud on another preview host, which has one.
+    refused(await exchangeAt(prodHost, one.parts, one.stateValue), 404, "a ticket at the production host, which has no exchange");
+    refused(await exchangeAt(`${unknownLabel(randomBytes(26))}.${CONTENT_DOMAIN}`, one.parts, one.stateValue), 404, "a ticket at an unknown host, which has no exchange");
     refused(await exchangeAt(previewHost, { ...one.parts, t: forged(one.parts.t) }, one.stateValue), 401, "a ticket with a forged signature");
     refused(await exchangeAt(previewHost, { ...one.parts, s: forged(one.parts.s) }, one.stateValue), 401, "a session with a forged signature");
     refused(await exchangeAt(previewHost, one.parts, one.stateValue, { "sec-fetch-site": "same-site", origin: `https://${unknownLabel(randomBytes(26))}.${CONTENT_DOMAIN}` }), 403, "an exchange from a sibling's origin");
@@ -591,6 +631,24 @@ async function main() {
     refused(await exchangeAt(previewHost, late.parts, late.stateValue), 401, `a ticket ${(TICKET_TTL_MS + 5_000) / 1000} s old`);
     return lines.join("; ");
   });
+  await check("M8-P07H", async () => {
+    after("M8-P05");
+    otherHost = await otherRoomPreview();
+    const one = await grant(owner);
+    // The browser's own state cookie, the one the ticket is bound to, so only the host differs: its aud.
+    const atOther = await exchangeAt(otherHost, one.parts, one.stateValue);
+    ok(atOther.status === 401 && atOther.setCookies.length === 0 && !fromApp(atOther.body, TAGS), `room 1's ticket at room 2's preview host answered ${atOther.status} ${atOther.body.trim().slice(0, 40)}, not 401 with no cookie set`);
+    const sessionThere = await hostAsk(url(otherHost, "/api/whoami"), { headers: { ...FETCH, cookie: jarCookie(ownerJar) } });
+    ok(sessionThere.status === 401 && !fromApp(sessionThere.body, TAGS), `room 1's session at room 2's preview host answered ${sessionThere.status}, not 401`);
+    // The same exchange, at its own host, still works: the refusal above was the host's.
+    const atHome = await exchangeAt(previewHost, one.parts, one.stateValue);
+    ok(atHome.status === 200, `the same ticket at its own host answered ${atHome.status}, not 200`);
+    const own = await grant(owner, otherHost);
+    const ownThere = await exchangeAt(otherHost, own.parts, own.stateValue);
+    ok(ownThere.status === 200 && cookieFrom(ownThere.setCookies, SESSION_COOKIE)?.value, `room 2's own ticket at its host answered ${ownThere.status}, not 200 with a session`);
+    secret(cookieFrom(ownThere.setCookies, SESSION_COOKIE).value);
+    return `room 1's ticket at room 2's preview host: 401 ${atOther.body.trim()}; room 1's session there: 401; the same ticket at its own host: 200; room 2's own ticket there: 200`;
+  });
   results.add("M8-P07N", "notShown", PLAN.find((e) => e.id === "M8-P07N").notShown);
 
   await check("M8-P07b", async () => {
@@ -599,6 +657,22 @@ async function main() {
     const wrote = await hostAsk(url(previewHost, "/api/echo"), { method: "POST", headers: { ...FETCH, "sec-fetch-site": "same-site", origin: sibling, "content-type": "application/json", cookie: jarCookie(ownerJar) }, body: JSON.stringify({ from: "sibling" }) });
     eq([wrote.status, wrote.body, fromApp(wrote.body, TAGS)], [403, "preview_write_not_same_origin\n", false], "a sibling's write with a valid session");
     return "403 preview_write_not_same_origin; the app never saw it";
+  });
+
+  await check("M8-P09", async () => {
+    after("M8-P05", "M8-P02");
+    const nonce = randomBytes(6).toString("hex");
+    const [kp, vp, kq, vq] = [`pv-${nonce}`, `from-preview-${nonce}`, `pd-${nonce}`, `from-production-${nonce}`];
+    const noteOf = (answer, tag) => moduleAnswer(answer.body, tag);
+    const previewWrite = await hostAsk(url(previewHost, "/api/note"), { method: "POST", headers: { ...FETCH, "content-type": "application/json", origin: `https://${previewHost}`, cookie: jarCookie(ownerJar) }, body: JSON.stringify({ k: kp, v: vp }) });
+    eq([previewWrite.status, noteOf(previewWrite, TAG_B)?.wrote ?? noteOf(previewWrite, TAG_B)?.error ?? null], [200, kp], "the preview app's write to its store");
+    eq(noteOf(await previewRead(`/api/note?k=${kp}`, ownerJar), TAG_B)?.v, vp, "the preview's row, read on the preview");
+    eq(noteOf(await hostAsk(url(prodHost, `/api/note?k=${kp}`)), TAG_A)?.v, null, "the preview's row, read on production");
+    const productionWrite = await hostAsk(url(prodHost, "/api/note"), { method: "POST", headers: { "content-type": "application/json", origin: "null" }, body: JSON.stringify({ k: kq, v: vq }) });
+    eq([productionWrite.status, noteOf(productionWrite, TAG_A)?.wrote ?? noteOf(productionWrite, TAG_A)?.error ?? null], [200, kq], "production's app's write to its store");
+    eq(noteOf(await hostAsk(url(prodHost, `/api/note?k=${kq}`)), TAG_A)?.v, vq, "production's row, read on production");
+    eq(noteOf(await previewRead(`/api/note?k=${kq}`, ownerJar), TAG_B)?.v, null, "production's row, read on the preview");
+    return "each app read back its own row, and neither saw the other's: two stores";
   });
 
   await check("M8-P15", async () => {
@@ -749,6 +823,8 @@ async function main() {
   await check("M8-P07L", async () => {
     after("M8-P03");
     const st = stateHash(base64url(randomBytes(32)));
+    // A minute with no ask of the outsider's in it, so the count starts from nothing.
+    await run.pause(61_000);
     let limited = null;
     let refusedBefore = 0;
     // One at a time, bounded: a limit that isn't enforced is shown by a few asks past it, never more.
@@ -763,8 +839,9 @@ async function main() {
     }
     ok(limited, `${refusedBefore} asks in a row were answered and none limited`);
     eq([limited.code, /^[1-9][0-9]*$/.test(limited.retryAfter ?? "")], ["preview_access_limit", true], "the ask past the limit");
-    ok(refusedBefore <= ACCESS_PER_MINUTE, `${refusedBefore} asks were answered before the limit, more than ${ACCESS_PER_MINUTE}`);
-    return `${refusedBefore} asks answered preview_access_refused (the outsider's earlier asks count too), then 429 preview_access_limit with Retry-After ${limited.retryAfter} s`;
+    eq(refusedBefore, ACCESS_PER_MINUTE, "asks answered preview_access_refused before the limit");
+    ok(Number(limited.retryAfter) >= 1 && Number(limited.retryAfter) <= 60, `the Retry-After is ${limited.retryAfter} s, not 1 to 60`);
+    return `exactly ${refusedBefore} asks answered 404 preview_access_refused, then 429 preview_access_limit with Retry-After ${limited.retryAfter} s`;
   });
 
   say("\n## a member removed");
@@ -811,6 +888,15 @@ async function main() {
     const listed = (await owner.must("GET", `/v1/workspaces/${room}/release-approvals`)).releases.find((r) => r.id === asked.id);
     ok(listed, "the publish isn't in the approval list");
     eq([listed.from_preview, listed.build_id, listed.commit_sha], [previewB.id, previewB.build_id, taskB.mergeSha], "the approval list's view of the publish");
+    // The release record carries no build; its audit record does (release_request.rs: `from_preview` and `build`).
+    const requested = (await owner.audit(room)).find((e) => e.action === "release.requested" && e.target_id === asked.id);
+    let trail = null;
+    try {
+      trail = typeof requested?.new_json === "string" ? JSON.parse(requested.new_json) : requested?.new_json ?? null;
+    } catch {
+      // Not JSON: the comparison below fails.
+    }
+    eq([trail?.from_preview ?? null, trail?.build ?? null, trail?.commit_sha ?? null], [previewB.id, previewB.build_id, taskB.mergeSha], "the publish's audit record");
     const otherBuild = `bld_${previewB.build_id.slice(4, 35)}${previewB.build_id.endsWith("0") ? "1" : "0"}`;
     refusedAs(await owner.dash("POST", `/v1/workspaces/${room}/releases/${asked.id}/approve`, { build: otherBuild }), 409, "release_build_changed", "approving with another build");
     refusedAs(await owner.dash("POST", `/v1/workspaces/${room}/releases/${asked.id}/approve`, {}), 400, "invalid_argument", "approving with no build");
@@ -829,7 +915,7 @@ async function main() {
     const problems = productionHeaderProblems(read.headers, prodHost);
     ok(problems.length === 0, `production after the publish: ${problems.join("; ")}`);
     eq((await owner.must("GET", `/v1/workspaces/${room}/release-config`)).default_host, prodHost, "production's host after the publish");
-    return `publish ${asked.id} from preview release ${previewB.id}, approved with build ${previewB.build_id} (another build 409, none 400), served ${seconds} s after the approval; production's marker names it at B's commit, and its page and module are B's (the job fails build_mismatch on any other build)`;
+    return `publish ${asked.id} from preview release ${previewB.id}, build ${previewB.build_id} in the approval list and the audit record; approved with it (another build 409, none 400), served ${seconds} s after; production's marker names it at B's commit, and its page and module are B's. The production job's recomputed build isn't exposed by any read: served means it matched, since it fails build_mismatch otherwise`;
   });
 
   say("\n## a failed replacement");
@@ -855,16 +941,71 @@ async function main() {
   say("\n## the preview deleted");
   await check("M8-P14", async () => {
     after("M8-P03");
+    deletedAt = Date.now();
     const gone = await deletePreview();
     ok(gone.ok, `deleting the preview: HTTP ${gone.status} ${gone.code ?? ""}`);
     const { seconds } = await within(options.takedownWait, "the preview host answering not found", () => hostAsk(url(previewHost, "/"), { headers: NAV }), (answer) => contentNotFoundProblem(answer) === null);
     const preview = await previewOf();
     ok(preview === null || preview.state !== "active", "the room still reports an active preview");
-    previewMade = preview !== null;
+    r1.previewMade = preview !== null;
     const mark = await marker(prodHost);
     ok(mark.status === 200 && (!published || !results.passed("M8-P12") || mark.body === markerBody(published, taskB.mergeSha)), `production's marker after the deletion answered ${mark.status}, not its last release`);
     return `the preview host answered not found ${seconds} s after the deletion; the room reports ${preview === null ? "no preview" : `a preview ${preview.state}`}; production still serves its last release`;
   });
+
+  if (storeList.needs) results.add("M8-P14S", "skipped", storeList.needs);
+  else
+    await check("M8-P14S", async () => {
+      ok(!storeList.problem, storeList.problem);
+      after("M8-P03", "M8-P14");
+      ok(!storesBefore?.problem, `before the preview: ${storesBefore?.problem}`);
+      ok(!storesAfter?.problem, `after the preview: ${storesAfter?.problem}`);
+      const found = appStoreOf(storesBefore.stores, storesAfter.stores);
+      ok(!found.problem, found.problem);
+      say(`     the preview's store was listed in the content account after it was served; waiting up to ${STORE_GONE_WAIT_MS / 60_000} minutes for it to go`);
+      let last = null;
+      for (;;) {
+        last = await readStores();
+        if (!last.problem && storeGone(last.stores, found.store)) return `the preview's store, listed after the preview of B, was gone from the content account's D1 list ${Math.round((Date.now() - deletedAt) / 1000)} s after the deletion`;
+        if (Date.now() - deletedAt >= STORE_GONE_WAIT_MS) break;
+        await run.pause(STORE_POLL_MS);
+      }
+      throw new Error(last.problem ? `the last read failed: ${last.problem}` : `the preview's store was still listed ${Math.round((Date.now() - deletedAt) / 1000)} s after the deletion`);
+    });
+}
+
+/**
+ * A second disposable room with its own repository, merged task and preview, for M8-P07H: a preview host other than
+ * the first room's, which has an exchange of its own. Its preview is its room's one upload this hour. Answers its host.
+ */
+async function otherRoomPreview() {
+  const other = await owner.createRoom(`${RUN} other`);
+  const r2 = { id: other, previewMade: false, releaseOn: false };
+  rooms.push(r2);
+  run.leftBehind.push(`room ${other}`);
+  say(`     second room ${other}`);
+  await run.addPerson(owner, team, admin, "admin", other);
+  await owner.addAgent(other, coder);
+  await run.setUpRepository(owner, other, "m8-other");
+  await run.give(owner, coder, "push", other);
+  await run.give(owner, admin, "merge", other);
+  const task = await run.newTask({ owner, coder, reviewer: admin }, "other-room", other);
+  await run.changeAndMerge({ owner, coder, merger: admin }, task, appFiles(TAG_O));
+  await owner.must("PUT", `/v1/workspaces/${other}/review-policy`, { require_person: true, policy_version: await owner.policyVersion(other) });
+  const madePublic = await publisher.publish(owner, other);
+  ok(madePublic.ok, `making the second room public: HTTP ${madePublic.status} ${madePublic.code ?? ""}`);
+  r2.releaseOn = true;
+  await owner.must("PUT", `/v1/workspaces/${other}/release-config`, { enabled: true, expected_version: 0 });
+  const asked = await owner.must("POST", `/v1/workspaces/${other}/tasks/${task.id}/preview`, { commit_sha: task.mergeSha });
+  r2.previewMade = true;
+  const { value } = await within(options.releaseWait, `the second room's preview ${asked.id} settling`, () => previewOf(other), (p) => PREVIEW_SETTLED.includes((p?.serving?.id === asked.id ? p.serving : p?.replacement)?.state));
+  const problem = previewProblem(value, { releaseId: asked.id, commit: task.mergeSha, replacement: null });
+  ok(!problem, `the second room's preview: ${problem}`);
+  const at = defaultHostProblem(value.default_host);
+  ok(!at.problem, `the second room's preview host: ${at.problem}`);
+  secret(at.label);
+  ok(value.default_host !== previewHost && value.default_host !== prodHost, "the second room's preview host is the first room's");
+  return value.default_host;
 }
 
 // ---- clean-up ----
@@ -882,23 +1023,19 @@ async function leftoverRepositories() {
 }
 
 async function cleanUp() {
-  const said = [];
-  if (previewMade && room && owner) {
-    const read = await owner.dash("GET", `/v1/workspaces/${room}/preview`).catch(() => null);
-    const active = read?.ok && read.body?.preview?.state === "active";
-    const gone = active ? await deletePreview().catch(() => null) : null;
-    if (!read?.ok) said.push(`room ${room}'s preview couldn't be read: its owner checks it and deletes it`);
-    else if (!active) said.push(`room ${room} has no active preview`);
-    else said.push(gone?.ok ? `room ${room}'s preview is being deleted` : `room ${room}'s preview could NOT be deleted: its owner deletes it`);
-  }
-  if (releaseOn && room) {
-    const config = await owner.dash("GET", `/v1/workspaces/${room}/release-config`).catch(() => null);
-    const off = config?.ok && config.body?.enabled ? await owner.dash("PUT", `/v1/workspaces/${room}/release-config`, { enabled: false, expected_version: config.body.version }).catch(() => null) : config;
-    if (off?.ok && off.body?.enabled === false) releaseOn = false;
-    said.push(!releaseOn ? `release is off in room ${room}, so its app is unpublished` : `release could NOT be switched off in room ${room}: its owner switches it off`);
-  }
+  // Requests go out again from here, after a signal or the deadline too: clean-up alone sends them.
+  run.cleaning();
+  clearTimeout(deadline);
+  const said = owner
+    ? await cleanUpRooms(rooms, {
+        readPreview: (id) => owner.dash("GET", `/v1/workspaces/${id}/preview`),
+        deletePreview: (id) => deletePreview(id),
+        readConfig: (id) => owner.dash("GET", `/v1/workspaces/${id}/release-config`),
+        putConfig: (id, body) => owner.dash("PUT", `/v1/workspaces/${id}/release-config`, body),
+      })
+    : [];
   const { left } = await publisher.stop();
-  if (left) said.push(`room ${room} could NOT be made private again`);
+  if (left) said.push(`${left} room(s) could NOT be made private again: ${[...publisher.published.keys()].join(", ")}`);
   said.push(...(await run.cleanUpShared()));
   return said;
 }
@@ -952,13 +1089,14 @@ try {
   await main();
 } catch (error) {
   if (error instanceof NotOn) notOn = cause(error);
-  halted = error instanceof Halt;
+  halted = error instanceof Halt || run.stopping;
   say(`\nThe run stopped: ${cause(error)}`);
 } finally {
-  const notRun = run.stopping || halted ? "not run: the run was stopped by a signal" : "not run: the run stopped before it";
+  const notRun = run.stopping || halted ? `not run: the run was ${run.why}` : "not run: the run stopped before it";
   for (const entry of PLAN) {
     if (results.has(entry.id)) continue;
     if (entry.notShown) results.add(entry.id, "notShown", entry.notShown);
+    else if (entry.needs && storeList.needs) results.add(entry.id, "skipped", storeList.needs);
     else results.add(entry.id, "fail", notRun);
   }
   cleanupLines = await cleanUp();
@@ -981,6 +1119,7 @@ const outcome = runOutcome(results, PLAN);
 say(`\n${results.summary()}, in ${Math.round((Date.now() - started) / 1000)} s. Sign-ups asked for: ${run.signUpsAsked}.`);
 if (run.signUpUnknown) say("A sign-up's answer was lost in transport: whether staging took it is unknown, and it wasn't asked again.");
 if (outcome.unshown.length) say(`Not shown, so the run doesn't count as passed: ${outcome.unshown.join(", ")}.`);
+if (outcome.skipped.length) say(`Skipped, for want of the secrets they need: ${outcome.skipped.join(", ")}. The exit code doesn't count them.`);
 say(`NOT SHOWN by design, and named in the plan with why: ${outcome.notShown.join(", ")}.`);
 say(`Left behind on staging: ${run.leftBehind.join("; ") || "nothing"}. Every test session was signed out.`);
 say(slowestLine(run.requests));

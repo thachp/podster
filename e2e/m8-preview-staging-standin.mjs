@@ -11,7 +11,8 @@
 // - previews-off: release is on, and the room's preview answers previews_off.
 // - access-off: the room's preview answers, and /v1/preview-access is a missing route (no PREVIEW_TICKET_KEY).
 // - preview-tool: as previews-off, and capabilities discovery also lists deploy_preview.
-const MODES = ["edge-down", "off", "no-content", "not-available", "previews-off", "access-off", "preview-tool"];
+// - stall: the room's preview never answers, until the request is aborted: for a stop by a signal or the deadline.
+const MODES = ["edge-down", "off", "no-content", "not-available", "previews-off", "access-off", "preview-tool", "stall"];
 const mode = process.env.M8_PREVIEW_STANDIN;
 if (!MODES.includes(mode)) throw new Error(`M8_PREVIEW_STANDIN must be one of ${MODES.join(", ")}, not ${mode}`);
 
@@ -53,6 +54,17 @@ globalThis.fetch = async (input, init = {}) => {
   if (path === "/api/v1/workspaces" && method === "POST") return json(200, { id: id("ws") });
   if (/^\/api\/v1\/workspaces\/[^/]+\/release-config$/.test(path)) return json(200, { enabled: false, approval_policy: "person", environments: ["production"], default_host: null, custom_host: null, version: 0, set_by: null, updated_at: null });
   if (/^\/api\/v1\/workspaces\/[^/]+\/releases$/.test(path) && method === "POST") return mode === "not-available" ? json(409, { error: { code: "release_not_available" } }) : json(409, { error: { code: "release_needs_public_room" } });
+  if (/^\/api\/v1\/workspaces\/[^/]+\/preview$/.test(path) && method === "GET" && mode === "stall") {
+    counts.stalled = (counts.stalled ?? 0) + 1;
+    console.log("stand-in: stalling");
+    return new Promise((_, fail) => {
+      const timer = setTimeout(() => fail(new Error("the stand-in's stall ran out")), 50_000);
+      init.signal?.addEventListener("abort", () => {
+        clearTimeout(timer);
+        fail(init.signal.reason);
+      }, { once: true });
+    });
+  }
   if (/^\/api\/v1\/workspaces\/[^/]+\/preview$/.test(path) && method === "GET") return mode === "access-off" ? json(200, { preview: null }) : json(409, { error: { code: "previews_off" } });
   if (path === "/api/v1/preview-access" && method === "POST") {
     counts.access++;

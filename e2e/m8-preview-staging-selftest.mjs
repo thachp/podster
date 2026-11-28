@@ -6,13 +6,13 @@
 //
 //   npm ci          (once, in this directory: the script itself imports lib.mjs's packages)
 //   node m8-preview-staging-selftest.mjs
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
-  ACCESS_PER_MINUTE, ACCESS_REFUSED_TITLE, accessRedirect, APP_HEADERS, appFiles, base64url, cookieFrom, cookieHeader, ENGINES, ENTER_PATH, ENTER_TITLE, enterParts, EXIT, forged, fromApp, MANIFEST, moduleAnswer, moduleSource, pageOf, parseArgs, PLAN, PODSTER_METHODS, PODSTER_PATHS, podsterExpected, podsterProblem, previewCapabilities, previewCookieProblem, previewFixed,
+  ACCESS_PER_MINUTE, ACCESS_REFUSED_TITLE, accessRedirect, APP_HEADERS, appFiles, cleanUpRooms, STORE_LIST_SECRETS, base64url, cookieFrom, cookieHeader, ENGINES, ENTER_PATH, ENTER_TITLE, enterParts, EXIT, forged, fromApp, MANIFEST, moduleAnswer, moduleSource, pageOf, parseArgs, PLAN, PODSTER_METHODS, PODSTER_PATHS, podsterExpected, podsterProblem, previewCapabilities, previewCookieProblem, previewFixed,
   previewHeaderProblems, previewPolicy, previewProblem, PREVIEW_ROBOTS, PREVIEW_SANDBOX, productionHeaderProblems, productionPolicy, Results, runOutcome, SESSION_COOKIE, SESSION_COOKIE_MAX_AGE_S, SIGN_UPS, STAGING, STAGING_APP, STATE_COOKIE, STATE_COOKIE_MAX_AGE_S, stateHash, stateRandom, TICKET_TTL_MS, UPLOADS_PER_HOUR, urlCarriesToken,
 } from "./m8-preview-staging-lib.mjs";
 
@@ -53,12 +53,14 @@ const read = (path) => readFileSync(join(root, path), "utf8");
 {
   const ids = PLAN.map((entry) => entry.id);
   check(new Set(ids).size === ids.length, "every check's ID is its own");
-  check(JSON.stringify(PLAN.filter((e) => e.notShown).map((e) => e.id)) === '["M8-P07N","M8-P09","M8-P11","M8-P13"]', "only the nameless cookie, the data split, the custom preview hostname and the replace-before-approval case are NOT SHOWN, each with why");
+  check(JSON.stringify(PLAN.filter((e) => e.notShown).map((e) => e.id)) === '["M8-P07N","M8-P11","M8-P13"]', "only the nameless cookie, the custom preview hostname and the replace-before-approval case are NOT SHOWN, each with why");
+  check(JSON.stringify(PLAN.filter((e) => e.needs).map((e) => [e.id, e.needs])) === JSON.stringify([["M8-P14S", STORE_LIST_SECRETS]]) && STORE_LIST_SECRETS.join() === "PODSTER_E2E_STORE_LIST_TOKEN,PODSTER_E2E_CONTENT_ACCOUNT_ID", "only the preview store's deletion needs secrets: M6-CX1's two");
   check(PLAN.find((e) => e.id === "M8-P11").notShown.includes("PR 650"), "the custom preview hostname names PR 650 as why it isn't shown");
   const owed = [
     ["M8-P02", "production"], ["M8-P03", "preview of build B"], ["M8-P04", "Anonymous"], ["M8-P04B", "Anonymous"], ["M8-P06", "another organization"], ["M8-P06B", "another organization"],
     ["M8-P08", "removed"], ["M8-P08B", "removed"], ["M8-P05B", "fragment-ticket"], ["M8-P05", "noindex"], ["M8-X01", "Production's answers are unchanged"], ["M8-P15", "/__podster/"], ["M8-X02", "Service-Worker"],
-    ["M8-X03", "Popups and frames"], ["M8-P12", "Publish B"], ["M8-P10", "failed replacement"], ["M8-P14", "Delete the preview"],
+    ["M8-X03", "Popups and frames"], ["M8-P12", "audit record"], ["M8-P10", "failed replacement"], ["M8-P14", "Delete the preview"],
+    ["M8-P07H", "another room's preview host"], ["M8-P09", "isn't there on production"], ["M8-P14S", "preview's store"], ["M8-P07L", `exactly ${ACCESS_PER_MINUTE} asks`],
   ];
   check(owed.every(([id, word]) => PLAN.find((e) => e.id === id)?.title.includes(word)), "every item the brief and the plan owe step 12 has a check");
   check(["M8-P04B", "M8-P05B", "M8-P06B", "M8-P08B", "M8-X03"].every((id) => PLAN.find((e) => e.id === id).title.includes("Chromium, Firefox and WebKit")) && ENGINES.join() === "chromium,firefox,webkit", "every browser case runs in each engine");
@@ -89,7 +91,14 @@ const read = (path) => readFileSync(join(root, path), "utf8");
       return true;
     }
   };
-  check(throws(() => printed.add("M8-P01", "pass")) && throws(() => printed.add("M8-P99", "pass")) && throws(() => printed.add("M8-P03", "notShown")) && throws(() => printed.add("M8-P09", "pass")), "a second result, an unplanned ID, a judged check NOT SHOWN, and a NOT SHOWN one judged are each refused");
+  check(throws(() => printed.add("M8-P01", "pass")) && throws(() => printed.add("M8-P99", "pass")) && throws(() => printed.add("M8-P03", "notShown")) && throws(() => printed.add("M8-P13", "pass")), "a second result, an unplanned ID, a judged check NOT SHOWN, and a NOT SHOWN one judged are each refused");
+  const skippedRun = (() => {
+    const results = new Results(PLAN, () => {});
+    for (const entry of PLAN) results.add(entry.id, entry.notShown ? "notShown" : entry.needs ? "skipped" : "pass", "");
+    return runOutcome(results, PLAN);
+  })();
+  check(skippedRun.code === 0 && skippedRun.skipped.join() === "M8-P14S", "a check skipped for want of its secrets doesn't change the exit code, and is named");
+  check(throws(() => new Results(PLAN, () => {}).add("M8-P14", "skipped")), "a check that needs nothing can't be skipped");
   check(SIGN_UPS.length === 4, "four test sign-ups: the owner, the admin, a member and a person in another organization");
 }
 
@@ -126,11 +135,12 @@ const read = (path) => readFileSync(join(root, path), "utf8");
   const workflow = read(".github/workflows/m8-preview-staging.yml");
   const minutes = Number(/timeout-minutes: (\d+)/.exec(workflow)?.[1]);
   const o = parsedArgs.options;
-  const waitsMinutes = (o.setupWait + 3 * o.mergeWait + o.releaseWait * 2 + 2 * o.uploadWait - 3600 + 2 * o.takedownWait + o.revokeWait) / 60;
-  check(minutes >= waitsMinutes, `the workflow's ${minutes} minutes outlast the run's waits (${Math.ceil(waitsMinutes)} minutes, the two upload waits overlapping by an hour)`);
+  const waitsSeconds = 2 * o.setupWait + 4 * o.mergeWait + o.releaseWait * 3 + 2 * o.uploadWait - 3600 + 2 * o.takedownWait + o.revokeWait + 20 * 60;
+  check(o.deadline >= waitsSeconds, `the run's deadline, ${o.deadline} s, outlasts its waits (${waitsSeconds} s, the two upload waits overlapping by an hour)`);
+  check(minutes * 60 >= o.deadline + 15 * 60, `the workflow's ${minutes} minutes leave clean-up at least 15 minutes after the run's deadline`);
   check(/workflow_dispatch:\n\npermissions:\n {2}contents: read\n/.test(workflow) && workflow.includes("environment: staging-e2e") && workflow.includes("exec node m8-preview-staging.mjs --base-url https://gateway-staging.podster.dev") && !/pull_request|push:|schedule:/.test(workflow), "the workflow is started by hand, reads contents only, uses staging-e2e and execs the run");
   check(ENGINES.every((engine) => workflow.includes(engine === "chromium" ? "node install-browser.mjs\n" : `node install-browser.mjs --browser=${engine}`)) && workflow.includes("node m8-preview-staging-selftest.mjs"), "the workflow installs each browser and runs this self-test first");
-  check((workflow.match(/\$\{\{ secrets\.[A-Z0-9_]+ \}\}/g) ?? []).join() === "${{ secrets.PODSTER_E2E_SIGNUP_SECRET }}", "the workflow passes the sign-up secret and nothing else");
+  check((workflow.match(/\$\{\{ secrets\.[A-Z0-9_]+ \}\}/g) ?? []).join() === ["PODSTER_E2E_SIGNUP_SECRET", ...STORE_LIST_SECRETS].map((name) => `\${{ secrets.${name} }}`).join(), "the workflow passes the sign-up secret and M8-P14S's two, and nothing else");
   const ci = read(".github/workflows/ci.yml");
   check(ci.includes("      - run: node m8-preview-staging-selftest.mjs\n        working-directory: e2e"), "CI's selftests job runs this self-test");
   const helpCheck = read("e2e/help-check.mjs");
@@ -237,6 +247,14 @@ try {
     }
   }
   check(all, "the module answers every path and method with its own JSON, so a content Worker answer is told from the app's by its body");
+  const rows = new Map();
+  const store = { prepare: (sqlText) => ({ bind: (...args) => ({ run: async () => (sqlText.startsWith("insert") ? rows.set(args[0], args[1]) : null), first: async () => (rows.has(args[0]) ? { v: rows.get(args[0]) } : null) }), run: async () => null }) };
+  const withStore = async (path, init = {}) => {
+    const res = await worker.fetch(new Request(`https://app.podster.site${path}`, init), { STORE: store });
+    return moduleAnswer(await res.text(), TAG);
+  };
+  const wrote = await withStore("/api/note", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ k: "k1", v: "v1" }) });
+  check(wrote?.wrote === "k1" && (await withStore("/api/note?k=k1"))?.v === "v1" && (await withStore("/api/note?k=k2"))?.v === null, "the module writes a row to its store and reads it back, and a row it never wrote reads as null");
   const echoed = await ask("/api/echo", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ nonce: "n1" }) });
   check(moduleAnswer(echoed.body, TAG)?.received?.nonce === "n1", "a write's body comes back as the module received it");
   check(["set-cookie", "access-control-allow-origin", "access-control-allow-credentials", "x-app-probe"].every((name) => echoed.headers.has(name)), "every module answer carries headers the content Worker must drop");
@@ -249,11 +267,61 @@ try {
 
 {
   const p = parseArgs(["--base-url", STAGING], {});
-  check(p.options?.engines.join() === ENGINES.join() && p.options.uploadWait === 4200 && p.options.revokeWait === 180, "by default every engine, an upload wait of 4200 s and a revocation wait of 180 s");
+  check(p.options?.engines.join() === ENGINES.join() && p.options.uploadWait === 4200 && p.options.revokeWait === 180 && p.options.deadline === 9600, "by default every engine, an upload wait of 4200 s, a revocation wait of 180 s and a deadline of 9600 s");
+  check(parseArgs(["--base-url", STAGING, "--deadline", "1"], {}).options?.deadline === 1 && parseArgs(["--base-url", STAGING, "--deadline", "0"], {}).error && parseArgs(["--base-url", STAGING, "--deadline", "10801"], {}).error, "the deadline takes 1 to 10800 seconds");
   check(parseArgs(["--base-url", STAGING, "--engines", "webkit,chromium"], {}).options.engines.join() === "chromium,webkit", "--engines picks engines, in the plan's order");
   check(["--engines", "edge"].length && parseArgs(["--base-url", STAGING, "--engines", "edge"], {}).error && parseArgs(["--base-url", STAGING, "--engines", "webkit,webkit"], {}).error, "an unknown or repeated engine is refused");
   check(parseArgs(["--base-url", STAGING, "--upload-wait", "7200"], {}).options.uploadWait === 7200 && parseArgs(["--base-url", STAGING, "--upload-wait", "7201"], {}).error && parseArgs(["--base-url", STAGING, "--merge-wait", "1801"], {}).error, "each wait has its bound");
   check(Boolean(parseArgs(["--base-url", "https://example.com"], {}).error) && Boolean(parseArgs([], {}).error) && parseArgs([], { PODSTER_E2E_BASE_URL: STAGING }).options?.base === STAGING, "only staging, given or from the environment");
+}
+
+// ---- clean-up, whatever stopped the run ----
+
+{
+  const calls = [];
+  const io = (preview) => ({
+    readPreview: async (id) => (calls.push(`read preview ${id}`), { ok: true, body: { preview } }),
+    deletePreview: async (id) => (calls.push(`delete preview ${id}`), { ok: true }),
+    readConfig: async (id) => (calls.push(`read config ${id}`), { ok: true, body: { enabled: true, version: 4 } }),
+    putConfig: async (id, body) => (calls.push(`put config ${id} ${JSON.stringify(body)}`), { ok: true, body: { enabled: false } }),
+  });
+  const rooms = [{ id: "ws_1", previewMade: true, releaseOn: true }, { id: "ws_2", previewMade: true, releaseOn: true }, { id: "ws_3", previewMade: false, releaseOn: false }];
+  const said = await cleanUpRooms(rooms, io({ state: "active" }));
+  check(calls.join("; ") === 'read preview ws_1; delete preview ws_1; read config ws_1; put config ws_1 {"enabled":false,"expected_version":4}; read preview ws_2; delete preview ws_2; read config ws_2; put config ws_2 {"enabled":false,"expected_version":4}', "clean-up deletes each room's active preview, then switches its release off, and touches a room that has neither not at all");
+  check(rooms.every((r) => r.releaseOn === false) && said.length === 4 && said.every((line) => !line.includes("NOT")), "each room ends with release off, one line each");
+  calls.length = 0;
+  const failing = { readPreview: async () => { throw new Error("down"); }, deletePreview: async () => ({ ok: false }), readConfig: async () => { throw new Error("down"); }, putConfig: async () => ({ ok: false }) };
+  const lines = await cleanUpRooms([{ id: "ws_9", previewMade: true, releaseOn: true }], failing);
+  check(lines.length === 2 && lines[0].includes("couldn't be read") && lines[1].includes("could NOT be switched off"), "a clean-up whose reads fail says so for each room, and never throws");
+}
+
+// ---- a fast stop: SIGTERM ends a pause at once ----
+
+{
+  const probe = join(mkdtempSync(join(tmpdir(), "m8-stop-")), "probe.mjs");
+  writeFileSync(probe, `import { releaseRun, Halt } from ${JSON.stringify(pathToFileURL(join(here, "m6-release-run.mjs")).href)};
+const run = releaseRun({ signupSecret: "x".repeat(40), options: {}, runName: "probe", workPrefix: "m8-stop-probe-", fastStop: true });
+const begun = Date.now();
+setTimeout(() => process.kill(process.pid, "SIGTERM"), 200);
+try {
+  await run.pause(60_000);
+  console.log("PAUSE ENDED NORMALLY");
+} catch (error) {
+  console.log(error instanceof Halt ? \`halted after \${Date.now() - begun} ms: \${error.message}\` : "OTHER ERROR");
+}
+let refused = false;
+try {
+  await run.hostAsk("https://x.podster.site/");
+} catch (error) {
+  refused = error instanceof Halt;
+}
+console.log(refused ? "a request after the stop is refused" : "A REQUEST WENT OUT");
+run.removeWork();
+`);
+  const done = spawnSync(process.execPath, [probe], { cwd: here, encoding: "utf8", timeout: 20_000, env: { PATH: process.env.PATH, HOME: tmpdir() } });
+  const halted = /halted after (\d+) ms: stopped by a signal \(SIGTERM\)/.exec(done.stdout);
+  check(done.status === 0 && halted && Number(halted[1]) < 2000 && done.stdout.includes("a request after the stop is refused"), "with a fast stop, SIGTERM ends a 60-second pause at once with Halt, and the next request is refused");
+  rmSync(dirname(probe), { recursive: true, force: true });
 }
 
 // ---- the script's own shape ----
@@ -265,8 +333,9 @@ try {
   check(script.includes(`playwright[engine]${launch}{ env: childEnv() })`) && script.split(launch).length === 2, "the one browser launch gets child-env.mjs's environment and nothing else");
   check(!/spawn\(/.test(script) && !/gh run|npx |api\.cloudflare\.com/.test(script), "the script starts no process of its own, and names no gh run, npx tool or Cloudflare API");
   check(["owner", "admin", "member", "outsider"].every((who) => script.includes(`run.mask(${who}.id, "[${who}]")`)), "every person's ID is printed as their role");
-  check(script.includes("secret(at.label)") && (script.match(/secret\(at\.label\)/g) ?? []).length === 2 && /secret\(parts\.t\)/.test(script) && /secret\(parts\.s\)/.test(script) && /secret\(session\.value\)/.test(script) && /secret\(state\.value\)/.test(script), "both hosts' labels, the tickets, the sessions and the state cookies are scrubbed from the output");
-  check(script.includes("await deletePreview()") && script.includes("publisher.stop()") && script.includes("cleanUpShared()") && /enabled: false/.test(script), "clean-up deletes the preview, switches release off, makes the room private and runs the shared clean-up");
+  check(script.includes("secret(at.label)") && (script.match(/secret\(at\.label\)/g) ?? []).length === 3 && /secret\(parts\.t\)/.test(script) && /secret\(parts\.s\)/.test(script) && /secret\(session\.value\)/.test(script) && /secret\(state\.value\)/.test(script), "every host's label, the tickets, the sessions and the state cookies are scrubbed from the output");
+  check(script.includes("cleanUpRooms(rooms,") && script.includes("publisher.stop()") && script.includes("cleanUpShared()") && script.includes("run.cleaning();"), "clean-up puts every room back, makes them private and runs the shared clean-up, with requests let out again first");
+  check(script.includes("fastStop: true") && script.includes("run.stop(`stopped by the run's deadline") && script.includes("openBrowsers") && /run\.onStop\(/.test(script), "the run stops fast on a signal or its own deadline, closing every browser");
   check(/for \(let n = 1; n <= ACCESS_PER_MINUTE \+ 5; n\+\+\)/.test(script), "the limit check is bounded and sent one at a time");
   check(script.includes("retry: false") && !/askAccess[^\n]*idempotency/.test(script), "/v1/preview-access is asked without retrying a 429");
 }
@@ -287,6 +356,31 @@ function script(args, { mode, secret = SECRET } = {}) {
   const counted = out.match(/stand-in: (\d+) requests, (\d+) sign-ups, (\d+) sign-outs, (\d+) preview-access asks/);
   return { code: done.status, out, requests: counted ? Number(counted[1]) : null, signUps: counted ? Number(counted[2]) : null, signOuts: counted ? Number(counted[3]) : null, access: counted ? Number(counted[4]) : null };
 }
+/** Runs the script against the stand-in's stall, and stops it by `signal` once the stall starts (or lets its deadline). */
+function stoppedRun(args, signal) {
+  return new Promise((resolve) => {
+    const env = { PATH: process.env.PATH, HOME: work, PODSTER_E2E_SIGNUP_SECRET: SECRET, M8_PREVIEW_STANDIN: "stall" };
+    const begun = Date.now();
+    const child = spawn(process.execPath, ["--import", join(here, "m8-preview-staging-standin.mjs"), join(here, "m8-preview-staging.mjs"), ...args], { cwd: here, env, stdio: ["ignore", "pipe", "pipe"] });
+    let out = "";
+    let sent = false;
+    const heard = (chunk) => {
+      out += chunk;
+      if (signal && !sent && out.includes("stand-in: stalling")) {
+        sent = true;
+        setTimeout(() => child.kill(signal), 200);
+      }
+    };
+    child.stdout.on("data", heard);
+    child.stderr.on("data", heard);
+    const timer = setTimeout(() => child.kill("SIGKILL"), 40_000);
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      const counted = out.match(/stand-in: (\d+) requests, (\d+) sign-ups, (\d+) sign-outs/);
+      resolve({ code, out, seconds: (Date.now() - begun) / 1000, signOuts: counted ? Number(counted[3]) : null });
+    });
+  });
+}
 const base = ["--base-url", STAGING];
 try {
   {
@@ -298,7 +392,8 @@ try {
   {
     const dry = script([...base, "--dry-run"], { mode: "edge-down" });
     check(dry.code === 0 && dry.out.includes("Nothing was sent") && dry.requests === 0, "a dry run on this checkout's contract exits 0 and sends nothing");
-    check(PLAN.every((entry) => dry.out.includes(entry.id)) && (dry.out.match(/\[NOT SHOWN: /g) ?? []).length === 4, "the dry run prints every check, marking the four NOT SHOWN");
+    check(PLAN.every((entry) => dry.out.includes(entry.id)) && (dry.out.match(/\[NOT SHOWN: /g) ?? []).length === 3 && dry.out.includes("[needs: PODSTER_E2E_STORE_LIST_TOKEN and PODSTER_E2E_CONTENT_ACCOUNT_ID]"), "the dry run prints every check, marking the three NOT SHOWN and the one that needs secrets");
+    check(dry.out.includes("The preview store's deletion (M8-P14S): skipped, needs PODSTER_E2E_STORE_LIST_TOKEN and PODSTER_E2E_CONTENT_ACCOUNT_ID"), "without the store-list secrets, the dry run says M8-P14S is skipped");
     const missingGrant = script([...base, "--dry-run", "--contract", noGrant], { mode: "edge-down" });
     check(missingGrant.code === EXIT.notOn && missingGrant.out.includes("no route gives a deploy grant") && missingGrant.requests === 0, "a contract without the deploy grant exits 3, naming it, and sends nothing");
     const noSecret = script([...base, "--dry-run"], { mode: "edge-down", secret: null });
@@ -322,6 +417,10 @@ try {
     check(accessOff.code === EXIT.notOn && accessOff.signUps === 1 && accessOff.access === 1 && accessOff.out.includes("PREVIEW_TICKET_KEY"), "/v1/preview-access missing: exit 3 after the owner's sign-up and one ask, naming PREVIEW_TICKET_KEY");
     const tool = script([...base], { mode: "preview-tool" });
     check(tool.out.includes("FAIL M8-P01") && tool.out.includes("deploy_preview") && tool.code === EXIT.notOn, "a preview tool in capabilities discovery fails M8-P01, naming it");
+    for (const [how, args, signal] of [["SIGTERM", [], "SIGTERM"], ["SIGINT", [], "SIGINT"], ["its deadline", ["--deadline", "3"], null]]) {
+      const stopped = await stoppedRun([...base, ...args], signal);
+      check(stopped.code === 1 && stopped.seconds < 15 && stopped.out.includes(signal ? `stopped by a signal (${signal})` : "stopped by the run's deadline of 3 s") && stopped.out.includes("## clean-up") && stopped.signOuts === 1 && stopped.out.includes("FAIL M8-P02") && stopped.out.includes("not run: the run was stopped"), `stopped by ${how} while a request hangs: it ends at once, cleans up, signs out and exits 1 with what didn't run`);
+    }
     for (const run of [notAvailable, previewsOff, accessOff]) {
       check(!run.out.includes(SECRET) && !/podster_session=s{10}/.test(run.out) && !run.out.includes("per_e2e_standin") && run.out.includes("[owner]"), "neither the sign-up secret nor the session reaches the output, and the owner's ID is printed as [owner]");
     }

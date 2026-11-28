@@ -9,9 +9,9 @@
 import { createHash } from "node:crypto";
 import { CONTENT_DOMAIN, STAGING, STAGING_APP, stagingOnly, WAITS } from "./m6-release-staging-lib.mjs";
 export { CONTENT_DOMAIN, contentNotFoundProblem, defaultHostProblem, DEPLOY_GRANT, deployGrantProblem, markerBody, markerProblem, MARKER_PATH, RELEASE_DIRECTORY, REFUSED_SITE, secretProblem, slowestLine, STAGING, STAGING_APP, STAGING_ORG, unknownLabel } from "./m6-release-staging-lib.mjs";
-export { codeHeaderProblems } from "./m6-code-app-staging-lib.mjs";
+export { appStoreOf, codeHeaderProblems, listStores, storeGone, storeListConfig, STORE_GONE_WAIT_MS, STORE_LIST_SECRETS, STORE_POLL_MS } from "./m6-code-app-staging-lib.mjs";
 import { RELEASE_DIRECTORY } from "./m6-release-staging-lib.mjs";
-import { codeHeaderProblems } from "./m6-code-app-staging-lib.mjs";
+import { codeHeaderProblems, STORE_GONE_WAIT_MS, STORE_LIST_SECRETS } from "./m6-code-app-staging-lib.mjs";
 
 // ---- the content Worker's preview figures (apps/content/src/preview.ts and handle.ts; the self-test reads them there) ----
 
@@ -259,8 +259,9 @@ const TAG = /^[a-z0-9-]{1,40}$/;
 /**
  * The app's one module, as committed: plain JavaScript, nothing of Podster's in it, since the repository is public. It
  * answers **every** path it is asked for with JSON naming itself, the run's tag, the method and the path: so any answer
- * from the content Worker that is the app's is told by its body (P15). Every answer carries headers the content
- * Worker must drop. It reports its bindings' names, never their values.
+ * from the content Worker that is the app's is told by its body (P15). `/api/note` writes and reads one row of its
+ * store, for P09. Every answer carries headers the content Worker must drop. It reports its bindings' names, never
+ * their values.
  */
 export function moduleSource(tag) {
   if (!TAG.test(tag)) throw new Error("not a tag");
@@ -271,6 +272,22 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     const base = { from: "module", tag: TAG, method: request.method, path: url.pathname, env: Object.keys(env || {}).sort() };
+    if (url.pathname === "/api/note") {
+      if (!env || !env.STORE) return json({ ...base, note: "no store" });
+      try {
+        await env.STORE.prepare("create table if not exists notes (k text primary key, v text not null)").run();
+        if (request.method === "POST") {
+          const asked = await request.json();
+          await env.STORE.prepare("insert or replace into notes (k, v) values (?, ?)").bind(String(asked.k), String(asked.v)).run();
+          return json({ ...base, wrote: String(asked.k) });
+        }
+        const k = url.searchParams.get("k") || "";
+        const row = await env.STORE.prepare("select v from notes where k = ?").bind(k).first();
+        return json({ ...base, k, v: row ? row.v : null });
+      } catch (e) {
+        return json({ ...base, note: "error", error: String(e && e.name) });
+      }
+    }
     if (url.pathname === "/api/echo" && request.method === "POST") {
       let received = null;
       try {
@@ -370,25 +387,27 @@ export const PLAN = [
   ["M8-P06", "A person in another organization: /v1/preview-access answers preview_access_refused (404), the same as for an unknown host and for the production host"],
   ["M8-P06B", `A person in another organization, ${each}: opening the preview host ends on the application host's one refusal page, never B's content`],
   ["M8-P07", "Refused: a ticket exchanged with another state cookie, an expired ticket, a ticket taken to another host, a forged signature; the session cookie with another state cookie or with none; hand-set cookies without the prefix and with a __host- spelling; a duplicate session cookie; an exchange not from the same origin; /v1/preview-access without st"],
+  ["M8-P07H", "A ticket and a session for one room's preview, taken to another room's preview host (a second disposable room, with its own repository, merge and preview), are refused there by their aud, with the browser's own state cookie; that room's own ticket works on it"],
   ["M8-P07N", "A nameless cookie whose value reads __Host-podster_preview=…", { notShown: "on the wire it is the same Cookie header as the real cookie, so no request from outside a browser can show anything (spike P1, item 2): the browsers' refusal to store one from a sibling is the protection, and spike P1 saw all three refuse" }],
-  ["M8-P07L", `/v1/preview-access past ${ACCESS_PER_MINUTE} asks a minute from one person answers 429 preview_access_limit with Retry-After, and preview_access_refused before it`],
+  ["M8-P07L", `/v1/preview-access from one person, in a minute with no earlier ask: exactly ${ACCESS_PER_MINUTE} asks answer 404 preview_access_refused, and the next 429 preview_access_limit with a Retry-After of 1 to 60 seconds`],
   ["M8-P07b", "A write to the preview with a valid session, from a sibling's origin (Sec-Fetch-Site: same-site), is refused 403 preview_write_not_same_origin and never reaches the app"],
   ["M8-P15", `Every method (${PODSTER_METHODS.join(", ")}) to ${PODSTER_PATHS.join(", ")}, on the preview host with a valid session and on the production host, gets the content Worker's own answer, never the app's body, though the app answers every path`],
   ["M8-X02", "A request carrying Service-Worker: script is refused 403 no_service_workers on the preview host, with a valid session, and on the production host"],
   ["M8-X03", `Popups and frames, ${each}, from a page on no origin of Podster's: the preview host and the application host's /preview-access framed show nothing of B and make no exchange; a popup's opener handle to the preview is closed by COOP; a popup sent through /preview-access with a forced state hash is exchanged for nothing (401), and its handle is closed too`],
   ["M8-P08", "The member is removed from the room: within the wait their session is refused, and they get no new ticket (preview_access_refused)"],
   ["M8-P08B", `The removed member, ${each}: opening the preview host ends on the application host's one refusal page, never B's content`],
-  ["M8-P09", "Data: a write on the preview isn't visible on production, and the reverse", { notShown: "not in step 12's brief: the preview's store is a different D1 database by construction (the plan's section 8), and showing it needs a store write and read path in the app this run doesn't carry" }],
+  ["M8-P09", "Data: a row the preview app writes to its store reads back on the preview and isn't there on production, and a row production's app writes reads back there and isn't on the preview"],
   ["M8-P11", "A custom preview hostname, on the CI-only test domain: proof, active, the flow on that host, then disconnect", { notShown: "PR 650 (M8 step 10, the custom preview hostname) hadn't merged when this run was written; the change that follows it adds this check with the staging-dns environment's DNS token, as m6-custom-domain-staging.mjs does" }],
-  ["M8-P12", "Publish B: a person's request names the preview release; the approval list shows B's build; approving with another build is 409 release_build_changed, and with none 400 invalid_argument; approving with B's build is served; production's marker then names the new release and B's commit, and its page and module are B's"],
+  ["M8-P12", "Publish B: a person's request names the preview release; the approval list and the release's audit record both name B's build; approving with another build is 409 release_build_changed, and with none 400 invalid_argument; approving with B's build is served; production's marker then names the new release and B's commit, and its page and module are B's. No read exposes the build the production job recomputed; it fails the release build_mismatch on any other, so served is that check's outcome"],
   ["M8-P13", "Replace the preview after a publish request and before its approval: the approval still binds to the old build", { notShown: "not in step 12's brief, and the room's 2 upload attempts an hour would add another hour to the run; the binding is the API's specs' (release-approval)" }],
   ["M8-P10", "A failed replacement (a commit whose site holds _headers, which the release job refuses by name): the preview's replacement fails with a reason code, the preview goes on serving B, and production goes on serving the published B"],
   ["M8-P14", "Delete the preview: the preview host answers the content Worker's not found within the wait, the room reports no active preview, and production still serves the published B"],
-].map(([id, title, flags = {}]) => ({ id, title, notShown: flags.notShown ?? null }));
+  ["M8-P14S", `From the operator's side: the preview's store, the one D1 database the preview of B made in the content account, is gone from that account's list within ${STORE_GONE_WAIT_MS / 60_000} minutes of the deletion (read as M6-CX1 reads, GETs of the list alone)`, { needs: STORE_LIST_SECRETS }],
+].map(([id, title, flags = {}]) => ({ id, title, notShown: flags.notShown ?? null, needs: flags.needs ?? null }));
 
-const LABELS = { pass: "PASS", fail: "FAIL", notShown: "NOT SHOWN" };
+const LABELS = { pass: "PASS", fail: "FAIL", notShown: "NOT SHOWN", skipped: "SKIP" };
 
-/** Results by ID, printed as they come: PASS, FAIL or NOT SHOWN. */
+/** Results by ID, printed as they come: PASS, FAIL, NOT SHOWN or SKIP (a check that needs secrets the run wasn't given). */
 export class Results {
   results = [];
   #say;
@@ -399,13 +418,14 @@ export class Results {
     this.#say = say;
   }
 
-  /** `status` is `pass`, `fail` or `notShown`. Each planned ID gets one result, and no other ID gets any. */
+  /** `status` is `pass`, `fail`, `notShown` or `skipped`. Each planned ID gets one result, and no other ID gets any. */
   add(id, status, detail = "") {
     const entry = this.#known.get(id);
     if (!entry) throw new Error(`${id} isn't in the plan`);
     if (this.has(id)) throw new Error(`${id} already has a result`);
     if (!LABELS[status]) throw new Error(`${status} isn't a result`);
     if ((status === "notShown") !== Boolean(entry.notShown)) throw new Error(`${id} ${entry.notShown ? "is never shown" : "is judged"}`);
+    if (status === "skipped" && !entry.needs) throw new Error(`${id} needs nothing, so it can't be skipped`);
     this.results.push({ id, status, detail });
     this.#say(`${LABELS[status]} ${id.padEnd(8)} ${entry.title}${detail ? `\n              ${detail}` : ""}`);
   }
@@ -420,17 +440,21 @@ export class Results {
 
   summary() {
     const count = (status) => this.results.filter((r) => r.status === status).length;
-    return `${count("pass")} passed, ${count("fail")} failed, ${count("notShown")} not shown`;
+    return `${count("pass")} passed, ${count("fail")} failed, ${count("notShown")} not shown${count("skipped") ? `, ${count("skipped")} skipped` : ""}`;
   }
 }
 
-/** The run's exit code, and what it didn't show. 0 only when every judged check passed; NOT SHOWN never changes it. */
+/**
+ * The run's exit code, and what it didn't show. 0 only when every judged check passed; NOT SHOWN never changes it, and
+ * nor does a check skipped for want of the secrets it needs, which is named in `skipped`.
+ */
 export function runOutcome(results, plan = PLAN) {
   const status = new Map(results.results.map((r) => [r.id, r.status]));
-  const judged = plan.filter((entry) => !entry.notShown);
+  const skipped = plan.filter((entry) => entry.needs && status.get(entry.id) === "skipped").map((entry) => entry.id);
+  const judged = plan.filter((entry) => !entry.notShown && !skipped.includes(entry.id));
   const failed = judged.filter((entry) => status.get(entry.id) === "fail").map((entry) => entry.id);
   const unshown = judged.filter((entry) => status.get(entry.id) !== "pass").map((entry) => entry.id);
-  return { code: failed.length || unshown.length || judged.length === 0 ? 1 : 0, failed, unshown, notShown: plan.filter((entry) => entry.notShown).map((entry) => entry.id) };
+  return { code: failed.length || unshown.length || judged.length === 0 ? 1 : 0, failed, unshown, skipped, notShown: plan.filter((entry) => entry.notShown).map((entry) => entry.id) };
 }
 
 /** Exit codes, named once: the same as the M6 staging runs'. 3 here also means previews aren't on. */
@@ -448,6 +472,9 @@ export const RUN_WAITS = {
   ...WAITS,
   "--upload-wait": ["uploadWait", 4200, 7200],
   "--revoke-wait": ["revokeWait", 180, 600],
+  // The run's own deadline, from its start: past it the run stops as on a signal and cleans up. The workflow's timeout
+  // must leave clean-up room after it (the self-test holds 15 minutes).
+  "--deadline": ["deadline", 9600, 10_800, 1],
 };
 /** The room's upload attempts in a rolling hour, over its releases and previews together (decision 257). */
 export const UPLOADS_PER_HOUR = 2;
@@ -457,7 +484,7 @@ export function parseArgs(argv, env = {}) {
   const limits = {};
   for (const [flag, spec] of Object.entries(RUN_WAITS)) {
     options[spec[0]] = spec[1];
-    limits[flag] = spec[2] ?? 1800;
+    limits[flag] = { max: spec[2] ?? 1800, min: spec[3] ?? 10 };
   }
   for (let at = 0; at < argv.length; at++) {
     const flag = argv[at];
@@ -473,7 +500,7 @@ export function parseArgs(argv, env = {}) {
         if (!names.length || names.some((name) => !ENGINES.includes(name)) || new Set(names).size !== names.length) return { error: `--engines takes a comma-separated list of ${ENGINES.join(", ")}` };
         options.engines = ENGINES.filter((name) => names.includes(name));
       } else {
-        if (!/^\d+$/.test(value) || Number(value) < 10 || Number(value) > limits[flag]) return { error: `${flag} takes whole seconds from 10 to ${limits[flag]}` };
+        if (!/^\d+$/.test(value) || Number(value) < limits[flag].min || Number(value) > limits[flag].max) return { error: `${flag} takes whole seconds from ${limits[flag].min} to ${limits[flag].max}` };
         options[RUN_WAITS[flag][0]] = Number(value);
       }
     } else return { error: `unknown argument ${flag}` };
@@ -488,7 +515,7 @@ export function parseArgs(argv, env = {}) {
 }
 
 export const USAGE = `Usage: node m8-preview-staging.mjs --base-url ${STAGING} [--dry-run] [--contract FILE] [--engines chromium,firefox,webkit]
-       [--setup-wait S] [--merge-wait S] [--release-wait S] [--takedown-wait S] [--upload-wait S] [--revoke-wait S]
+       [--setup-wait S] [--merge-wait S] [--release-wait S] [--takedown-wait S] [--upload-wait S] [--revoke-wait S] [--deadline S]
 
 M8's staging acceptance run for previews (docs/m8-preview-plan.md, section 11 and step 12; issue 635). With a
 disposable workroom: build A is released to production through the real path; a preview of build B is served while
@@ -508,20 +535,54 @@ Actions (.github/workflows/m8-preview-staging.yml): the owner's machine can't re
   --upload-wait     seconds to wait for the publish and the failed replacement, each of which waits for the room's
                     ${UPLOADS_PER_HOUR} upload attempts in the rolling hour (default ${RUN_WAITS["--upload-wait"][1]}, at most ${RUN_WAITS["--upload-wait"][2]}).
   --revoke-wait     seconds to wait for the removed member's session to be refused (default ${RUN_WAITS["--revoke-wait"][1]}).
+  --deadline        seconds from the start after which the run stops and cleans up, as on SIGINT or SIGTERM
+                    (default ${RUN_WAITS["--deadline"][1]}). A signal or the deadline ends every wait and request at once.
 
   PODSTER_E2E_SIGNUP_SECRET     staging's test sign-up secret. Needed. Never printed.
+  ${STORE_LIST_SECRETS[0]}  a read-only token on the content account (Account, D1, Read alone), for M8-P14S.
+  ${STORE_LIST_SECRETS[1]}  that account's ID, for M8-P14S. Without both, M8-P14S is skipped, naming them, and
+                                the exit code doesn't change.
 
   Refuses to start, exit 3, unless the contract's grant route gives a deploy grant; signed out, staging lists
   deploy_release; and ${CONTENT_DOMAIN} answers an unknown host with the content Worker's own not found. Then, after the
   owner's sign-up only: the room answers its release configuration and its preview (not previews_off), a request isn't
   refused release_not_available, and /v1/preview-access is a route (PREVIEW_TICKET_KEY set).
 
-  It takes ${SIGN_UPS.length} test sign-ups, makes one public repository in podsterdev, merges three tasks, and uploads
-  four times: production A, preview B, the publish of B and the failed replacement, so it waits up to an hour for the
-  room's upload attempts. It cleans up: the preview deleted, release off (which unpublishes the app), the room private,
+  It takes ${SIGN_UPS.length} test sign-ups, makes two disposable rooms and a public repository for each in podsterdev,
+  merges four tasks, and uploads five times: production A, preview B, the publish of B and the failed replacement in
+  the first room, so it waits up to an hour for that room's upload attempts, and the second room's preview. It cleans up: the preview deleted, release off (which unpublishes the app), the room private,
   grants taken back, the agent disconnected, sessions signed out. It can't delete the repository: it prints its name for
   the owner to archive or delete. Output carries IDs, statuses and reason codes only: person IDs print as their role,
   hosts as [app host], and no label, ticket, session or cookie is printed.
 
   Exit 0 only when every judged check passed (NOT SHOWN aside); 1 otherwise; 2 for a refused configuration or a failed
   preflight, with no sign-up taken; 3 when release or previews aren't on, with at most the owner's sign-up.`;
+
+// ---- clean-up ----
+
+/**
+ * The run's rooms put back, on every way out: each room's preview deleted while it is active, then release switched off,
+ * which unpublishes its app. Each room is `{ id, previewMade, releaseOn }`; `io` reads and writes as the owner, and any
+ * of its calls may throw or answer anything. Answers what it says, a line a room, and sets `releaseOn` false where it
+ * was switched off. Making the rooms private follows it (RoomPublisher's stop), and then the shared clean-up.
+ */
+export async function cleanUpRooms(rooms, io) {
+  const said = [];
+  for (const room of rooms) {
+    if (room.previewMade) {
+      const read = await io.readPreview(room.id).catch(() => null);
+      const active = read?.ok && read.body?.preview?.state === "active";
+      const gone = active ? await io.deletePreview(room.id).catch(() => null) : null;
+      if (!read?.ok) said.push(`room ${room.id}'s preview couldn't be read: its owner checks it and deletes it`);
+      else if (!active) said.push(`room ${room.id} has no active preview`);
+      else said.push(gone?.ok ? `room ${room.id}'s preview is being deleted` : `room ${room.id}'s preview could NOT be deleted: its owner deletes it`);
+    }
+    if (room.releaseOn) {
+      const config = await io.readConfig(room.id).catch(() => null);
+      const off = config?.ok && config.body?.enabled ? await io.putConfig(room.id, { enabled: false, expected_version: config.body.version }).catch(() => null) : config;
+      if (off?.ok && off.body?.enabled === false) room.releaseOn = false;
+      said.push(!room.releaseOn ? `release is off in room ${room.id}, so its app is unpublished` : `release could NOT be switched off in room ${room.id}: its owner switches it off`);
+    }
+  }
+  return said;
+}

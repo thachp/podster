@@ -8,7 +8,7 @@ const SURFACES = ["background", "surface", "sunk", "need-soft", "card", "popover
 /** Text, which needs 4.5:1 on every surface. */
 const TEXT = ["foreground", "muted-foreground", "faint", "primary", "build", "done", "need", "destructive", "card-foreground", "popover-foreground", "secondary-foreground", "accent-foreground", "sidebar-foreground", "sidebar-accent-foreground", ...TONES.map((t) => `status-${t}`)];
 /** Text on its own fill: a primary button, a "needs you" button, a done mark. */
-const FILLS: [string, string][] = [["primary-foreground", "primary"], ["need-foreground", "need"], ["destructive-foreground", "destructive"], ["done-foreground", "done"], ["sidebar-primary-foreground", "sidebar-primary"]];
+const FILLS: [string, string][] = [["primary-foreground", "primary"], ["need-foreground", "need"], ["done-foreground", "done"], ["sidebar-primary-foreground", "sidebar-primary"]];
 /** A control's boundary, a focus ring or a status dot, which needs 3:1 on every surface (WCAG 1.4.11). */
 const NON_TEXT = ["input", "control", "ring", "sidebar-ring", "build", "done", "need", "planned", "primary"];
 /** Dividers, tints and shadows, which carry no meaning on their own: the demo never uses `--border` for a control. */

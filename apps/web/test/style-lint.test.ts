@@ -5,17 +5,17 @@ import { lintSource } from "./style-lint";
 
 const root = process.cwd();
 const files = (dir: string): string[] => readdirSync(dir).flatMap((name) => (statSync(join(dir, name)).isDirectory() ? files(join(dir, name)) : [join(dir, name)]));
-const SOURCES = ["app", "components", "lib"].flatMap((dir) => files(join(root, dir))).filter((file) => /\.tsx?$/.test(file) && !/\.test\.tsx?$/.test(file));
+const SOURCES = [...["app", "components", "lib", "hooks"].flatMap((dir) => files(join(root, dir))), join(root, "middleware.ts")].filter((file) => /\.tsx?$/.test(file) && !/\.test\.tsx?$/.test(file));
 
 describe("the style lint", () => {
-  it("finds no raw colour, palette class, colour style or stray orange in app/, components/ or lib/", () => {
+  it("finds no raw colour, palette class, colour style or stray orange in app/, components/, lib/, hooks/ or middleware.ts", () => {
     const found = SOURCES.flatMap((file) => lintSource(relative(root, file).split(sep).join("/"), readFileSync(file, "utf8")));
     expect(found).toEqual([]);
   });
 
   it("scans the app's source", () => {
     expect(SOURCES.length).toBeGreaterThan(100);
-    expect(SOURCES.some((file) => file.endsWith(join("components", "ui", "button.tsx")))).toBe(true);
+    for (const file of [join("components", "ui", "button.tsx"), join("hooks", "use-mobile.ts"), "middleware.ts"]) expect(SOURCES.some((source) => source.endsWith(file)), file).toBe(true);
   });
 
   // Each of these is what the lint exists to stop, so each has to be caught, with its file and line.
@@ -33,6 +33,17 @@ describe("the style lint", () => {
     ['<path fill="red" />', 'a named colour, fill="red"'],
     ["<p style={{ color: tone }}>", "style sets color, which isn't geometry"],
     ["<p style={{ width: 10, background: tone }}>", "style sets background, which isn't geometry"],
+    ["<p style={{ width: 1, color }}>", "style sets color, which isn't geometry"],
+    ["<p style={{ color, width: 1 }}>", "style sets color, which isn't geometry"],
+    ['<p style={{ ["color"]: tone }}>', "style has a computed key"],
+    ["<p style={{ [key]: tone, width: 1 }}>", "style has a computed key"],
+    ['<p style={{ "background-color": tone }}>', "style sets background-color, which isn't geometry"],
+    ['<p style={{ gridTemplateColumns: "1fr, 2fr", color: tone }}>', "style sets color, which isn't geometry"],
+    ['<Button className="bg-destructive">', "an orange fill, border or ring"],
+    ['<input className="aria-invalid:border-destructive" />', "an orange fill, border or ring"],
+    ['<input className="ring-destructive/20" />', "an orange fill, border or ring"],
+    ['<b className="text-destructive-foreground" />', "a token that's gone"],
+    ['<p role="alert" className="text-sm text-destructive">', "orange text outside a destructive action"],
     ["<p style={looks}>", "style takes an object literal"],
     ["<p style={{ ...looks }}>", "style spreads looks"],
     ['<button className="bg-need text-need-foreground">', '"needs you" orange outside components/design-system/, bg-need'],
@@ -55,6 +66,11 @@ describe("the style lint", () => {
     '<path fill="none" stroke="transparent" />',
     'const joined = "/join#" + token;',
   ])("leaves %s alone", (source) => expect(lintSource("components/example.tsx", source)).toEqual([]));
+
+  it("lets only the destructive button, badge and menu item colour text orange", () => {
+    for (const file of ["components/ui/button.tsx", "components/ui/badge.tsx", "components/ui/dropdown-menu.tsx"]) expect(lintSource(file, '"text-destructive"'), file).toEqual([]);
+    expect(lintSource("components/ui/input.tsx", '"text-destructive"')).not.toEqual([]);
+  });
 
   it("lets the design-system folder use orange, and the token files hold colours", () => {
     expect(lintSource("components/design-system/button.tsx", '<b className="bg-need text-need-foreground" />')).toEqual([]);

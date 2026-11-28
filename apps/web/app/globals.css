@@ -66,9 +66,11 @@
   --popover-foreground: var(--foreground);
   --input: var(--control);
   --ring: var(--build);
-  /* The demo has no red: a destructive action is the "needs you" colour, as its `.btn.danger` is. */
+  /*
+   * The demo has no red. A destructive action is orange *text* on an outlined button, as its `.btn.danger` is, and never a
+   * fill, a border or an error: test/style-lint.ts allows `text-destructive` only in the button, badge and menu item.
+   */
   --destructive: var(--need);
-  --destructive-foreground: var(--need-foreground);
   /* For one slice, until each call site moves to the Status component, which takes a meaning rather than a colour. */
   --status-neutral: var(--muted-foreground);
   --status-neutral-surface: var(--sunk);
@@ -177,7 +179,6 @@
   --color-input: var(--input);
   --color-ring: var(--ring);
   --color-destructive: var(--destructive);
-  --color-destructive-foreground: var(--destructive-foreground);
   --color-status-neutral: var(--status-neutral);
   --color-status-neutral-surface: var(--status-neutral-surface);
   --color-status-amber: var(--status-amber);

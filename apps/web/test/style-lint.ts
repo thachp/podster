@@ -27,6 +27,15 @@ const RULES: [string, RegExp][] = [
 
 const NEED = [/(?<![\w-])(?:bg|text|border(?:-[trblxyse])?|ring|outline|fill|stroke|divide|decoration|shadow|from|via|to|caret|accent|placeholder)-need(?:-soft|-line|-foreground)?(?![\w-])/g, /--(?:color-)?need(?![\w])/g];
 
+/** The only files that may colour text `destructive`: the outlined button, badge and menu item, as the demo's `.btn.danger`. */
+export const DESTRUCTIVE_TEXT_FILES = ["components/ui/button.tsx", "components/ui/badge.tsx", "components/ui/dropdown-menu.tsx"];
+
+const DESTRUCTIVE: [string, RegExp, (file: string) => boolean][] = [
+  ["an orange fill, border or ring, which reads as \"needs you\"", /(?<![\w-])(?:bg|border(?:-[trblxyse])?|ring|ring-offset|outline|fill|stroke|divide|decoration|shadow|from|via|to|caret|accent|placeholder)-destructive(?![\w-])/g, () => true],
+  ["a token that's gone: destructive actions have no fill", /destructive-foreground/g, () => true],
+  ["orange text outside a destructive action: an error is foreground", /(?<![\w-])text-destructive(?![\w-])/g, (file) => !DESTRUCTIVE_TEXT_FILES.includes(file)],
+];
+
 const lineOf = (text: string, index: number) => text.slice(0, index).split("\n").length;
 
 /** The `{…}` that starts at `open`, braces balanced, or null if it never closes. */
@@ -51,13 +60,19 @@ function styleFindings(text: string): { line: number; message: string }[] {
     }
     const body = braced(rest, open);
     if (body === null) continue;
-    // Only the object's own keys: what's inside a nested `${…}` or call isn't one.
-    let flat = body;
+    // Only the object's own entries: what's inside a nested `${…}`, call or object isn't one. A quoted key reads as a bare one,
+    // and other strings go, so a comma inside one doesn't split an entry.
+    let flat = body.replace(/(["'])([-\w]+)\1(\s*:)/g, "$2$3");
     for (let previous = ""; previous !== flat; ) [previous, flat] = [flat, flat.replace(/\{[^{}]*\}|\([^()]*\)/g, "")];
-    for (const key of flat.matchAll(/(?:^|[,{])\s*(["']?)([-\w]+)\1\s*:/g)) {
-      if (!STYLE_PROPERTIES.has(key[2])) found.push({ line, message: `style sets ${key[2]}, which isn't geometry` });
+    flat = flat.replace(/(["'`])(?:\\.|(?!\1)[^\\])*\1/g, '""');
+    for (const entry of flat.split(",").map((part) => part.trim()).filter(Boolean)) {
+      const key = entry.match(/^([-\w]+)\s*:/)?.[1] ?? entry.match(/^([A-Za-z_$][\w$]*)$/)?.[1];
+      if (entry.startsWith("[")) found.push({ line, message: "style has a computed key, which can't be checked" });
+      else if (entry.startsWith("...")) {
+        if (entry !== "...style") found.push({ line, message: `style spreads ${entry.slice(3).trim()}` });
+      } else if (key === undefined) found.push({ line, message: `style has an entry this can't read: ${entry.slice(0, 40)}` });
+      else if (!STYLE_PROPERTIES.has(key)) found.push({ line, message: `style sets ${key}, which isn't geometry` });
     }
-    for (const spread of flat.matchAll(/\.\.\.\s*([\w.]+)/g)) if (spread[1] !== "style") found.push({ line, message: `style spreads ${spread[1]}` });
   }
   return found;
 }
@@ -71,6 +86,9 @@ export function lintSource(file: string, text: string): string[] {
   found.push(...styleFindings(text));
   if (!file.startsWith(NEED_FOLDER)) {
     for (const rule of NEED) for (const match of text.matchAll(rule)) found.push({ line: lineOf(text, match.index), message: `"needs you" orange outside ${NEED_FOLDER}, ${match[0]}` });
+  }
+  for (const [name, rule, applies] of DESTRUCTIVE) {
+    if (applies(file)) for (const match of text.matchAll(rule)) found.push({ line: lineOf(text, match.index), message: `${name}, ${match[0]}` });
   }
   return found.sort((a, b) => a.line - b.line).map(({ line, message }) => `${file}:${line}: ${message}`);
 }

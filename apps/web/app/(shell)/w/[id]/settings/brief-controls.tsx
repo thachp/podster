@@ -9,7 +9,7 @@ import { MOBILE_TARGET } from "../team/field";
 const MAX_GOAL_BYTES = 2048;
 const MAX_CONTEXT_BYTES = 32768;
 
-export const TEXTAREA = "w-full min-w-0 rounded-md border border-input bg-transparent px-3 py-2 text-base outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:opacity-50 aria-invalid:border-destructive";
+export const TEXTAREA = "w-full min-w-0 rounded-md border border-input bg-transparent px-3 py-2 text-base outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:opacity-50 aria-invalid:border-foreground";
 
 const byteLength = (text: string) => new TextEncoder().encode(text).length;
 

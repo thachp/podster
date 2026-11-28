@@ -12,6 +12,7 @@
 // to `mask` is printed as its label instead. Request lines name an app's host as `[app host]`.
 //
 // It imports lib.mjs's packages, so a script imports it only once it is past its dry run.
+import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -49,10 +50,11 @@ export const refusedCode = (result, code, label) => eq([result.ok, result.code ?
  * SIGINT and SIGTERM both stop the run, with clean-up after (a GitHub Actions cancel or timeout sends them). With
  * `fastStop` (m8-preview-staging.mjs), a stop is at once: every pause ends, every request in flight to staging, GitHub
  * or a content host is aborted, any git child is killed, and every further one is refused with `Halt`, until the
- * caller calls `cleaning()`, after which requests go out again for clean-up alone. `stop(why)` stops it the same way,
+ * caller runs its clean-up through `asCleanUp(fn)`: requests made inside `fn`, and only those, go out again, so a
+ * check still running after the stop (a call that settled late) is refused at every request it makes. `stop(why)` stops it the same way,
  * for a run's own deadline; `onStop(fn)` hears of a stop, to close what the caller holds open.
  */
-export function releaseRun({ signupSecret, options, runName, workPrefix, fastStop = false }) {
+export function releaseRun({ signupSecret, options, runName, workPrefix, fastStop = false, hostTransport = null }) {
   const requests = [];
   const secrets = [signupSecret];
   /** IDs printed as a label instead, in the order given. */
@@ -81,7 +83,11 @@ export function releaseRun({ signupSecret, options, runName, workPrefix, fastSto
   }
   const target = new Target(STAGING, { pollMs: POLL_MS, onRequest: logRequest });
 
-  const state = { stopping: false, cleaning: false, why: "stopped by a signal" };
+  const state = { stopping: false, why: "stopped by a signal" };
+  /** Holds `CLEAN_UP` inside `asCleanUp`'s function, and in everything it awaits: clean-up's requests alone. */
+  const context = new AsyncLocalStorage();
+  const CLEAN_UP = Symbol("clean-up");
+  const inCleanUp = () => context.getStore() === CLEAN_UP;
   const abort = new AbortController();
   const stopListeners = [];
   const children = new Set();
@@ -115,10 +121,10 @@ export function releaseRun({ signupSecret, options, runName, workPrefix, fastSto
   /** A signal for one request: aborted by a fast stop, unless clean-up is running, and by `ms` either way. */
   const requestSignal = (ms, given) => {
     const bound = given ?? AbortSignal.timeout(ms);
-    return fastStop && !state.cleaning ? AbortSignal.any([abort.signal, bound]) : bound;
+    return fastStop && !inCleanUp() ? AbortSignal.any([abort.signal, bound]) : bound;
   };
   const refuseWhileStopping = () => {
-    if (fastStop && state.stopping && !state.cleaning) throw new Halt(state.why);
+    if (fastStop && state.stopping && !inCleanUp()) throw new Halt(state.why);
   };
   if (fastStop) {
     const send = target.fetch.bind(target);
@@ -251,20 +257,21 @@ export function releaseRun({ signupSecret, options, runName, workPrefix, fastSto
 
   /**
    * One request to a host on the content domain, logged with the host masked (`quiet` records it without printing the
-   * line). `body`, a string, is sent as it is. Answers status, headers, the cookies set and the body text.
+   * line). `body`, a string, is sent as it is. Answers status, headers, the cookies set and the body text. Sent with
+   * fetch, or with `hostTransport` (host-request.mjs) where a header fetch rewrites, Sec-Fetch-Mode, must arrive as set.
    */
   async function hostAsk(url, { method = "GET", headers = {}, body, quiet = false } = {}) {
     refuseWhileStopping();
     const at = new Date().toISOString();
     const begun = performance.now();
     try {
-      const res = await fetch(url, { method, redirect: "manual", headers: { "cache-control": "no-cache", ...headers }, body, signal: requestSignal(30_000) });
+      const res = await (hostTransport ?? fetch)(url, { method, redirect: "manual", headers: { "cache-control": "no-cache", ...headers }, body, signal: requestSignal(30_000) });
       const text = method === "HEAD" ? "" : await res.text();
       logRequest({ url, method, at, ms: Math.round(performance.now() - begun), status: res.status, quiet });
       return { status: res.status, headers: [...res.headers], setCookies: res.headers.getSetCookie(), body: text, ms: Math.round(performance.now() - begun) };
     } catch (error) {
       logRequest({ url, method, at, ms: Math.round(performance.now() - begun), error: error?.name ?? "Error" });
-      if (fastStop && state.stopping && !state.cleaning) throw new Halt(state.why);
+      if (fastStop && state.stopping && !inCleanUp()) throw new Halt(state.why);
       throw new Error(`a request to the app's host failed in transport (${error?.name ?? "Error"})`);
     }
   }
@@ -467,10 +474,8 @@ export function releaseRun({ signupSecret, options, runName, workPrefix, fastSto
     },
     stop,
     onStop: (heard) => stopListeners.push(heard),
-    /** From here on requests go out again, for clean-up alone, even after a fast stop. */
-    cleaning: () => {
-      state.cleaning = true;
-    },
+    /** Runs `fn` as clean-up: its requests go out even after a fast stop, and no other request does. */
+    asCleanUp: (fn) => context.run(CLEAN_UP, fn),
     sessions, leftBehind,
     get signUpsAsked() {
       return counts.signUpsAsked;

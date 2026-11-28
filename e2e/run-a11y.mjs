@@ -15,7 +15,7 @@ if (process.argv.includes("--help") || process.argv.includes("-h")) {
 
 Builds the API and the dashboard, starts the gateway, the API and the dashboard's production build locally, then
 runs a11y.mjs against them. --skip-build reuses the last API build, and --skip-web-build the last dashboard build.
---part runs one part: screens is the theme's colors and axe on each screen, and keyboard is the keyboard paths.
+--part runs one part: screens is axe on each screen in both themes, and keyboard is the keyboard paths.
 Without it, both run. CI runs each part in its own job.`);
   process.exit(0);
 }

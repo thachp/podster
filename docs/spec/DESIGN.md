@@ -421,56 +421,47 @@ On 2026-11-22 the owner rejected five looks: sparse and warm ("too simple"), cri
 | Fewer nouns | Say "Send to Coding Agent", not "Offer to Frontend engineer". PR and merge details sit under **Details** | Owner, 2026-11-23 |
 | Calm through hierarchy | Calm a busy screen by reducing visual weight and vocabulary, never by removing structure. A stripped one-column "calm" pass was judged "even worse" | Owner, 2026-11-23 |
 
-The demo's tokens, from the top of `apps/demo/index.html`:
+The demo's tokens, from the top of `apps/demo/index.html` at `efda2c06`, and what `apps/web/app/globals.css` calls them. The web keeps shadcn's names and gives them the demo's values ([Demo to web](DEMO-TO-WEB.md#how-apps-web-adopts-it)); a name in brackets is an alias of the one before it.
 
-| Token | Light | Dark | Use |
-| --- | --- | --- | --- |
-| `--bg` | `#f5f6f8` | `#0e1014` | Page |
-| `--surface` | `#ffffff` | `#16191f` | Panels, Sidebar, Sheets |
-| `--sunk` | `#eef0f3` | `#1c2028` | Hover, selected nav, wells |
-| `--line` | `#e3e6eb` | `#262b34` | Borders and dividers |
-| `--text` | `#14161b` | `#e9ebef` | Body text |
-| `--muted` | `#5c6270` | `#a3a9b5` | Secondary text |
-| `--faint` | `#8b909b` | `#6f7580` | Metadata |
-| `--ink` / `--ink-text` | `#14161b` / `#ffffff` | `#e9ebef` / `#0e1014` | Primary buttons |
-| `--need`, `--need-soft`, `--need-line` | `#d9480f`, `#fff0e6`, `#ffd2b8` | `#ff7b3d`, `#2a1a11`, `#5a2f17` | "Needs you" only |
-| `--build` | `#2f6bd8` | `#6b9cff` | Being built; focus ring |
-| `--done` | `#1d8a4e` | `#3fbf78` | Done |
-| `--planned` | `#9aa0ab` | `#6f7580` | Planned |
+| Demo | `apps/web` | Light | Dark | Use |
+| --- | --- | --- | --- | --- |
+| `--bg` | `background` | `#f5f6f8` | `#0e1014` | Page |
+| `--surface` | `surface` (`card`, `popover`, `sidebar`) | `#ffffff` | `#16191f` | Panels, Sidebar, Sheets, inputs |
+| `--sunk` | `sunk` (`muted`, `secondary`, `accent`, `sidebar-accent`) | `#eef0f3` | `#1c2028` | Hover, selected nav, wells, selected segment |
+| `--line` | `border` (`sidebar-border`) | `#e3e6eb` | `#262b34` | Dividers and panel borders, never a control's boundary |
+| `--text` | `foreground` (every `*-foreground` on a surface) | `#14161b` | `#e9ebef` | Body text |
+| `--muted` | `muted-foreground` | `#535967` | `#a3a9b5` | Secondary text |
+| `--faint` | `faint` | `#666c77` | `#878d98` | Metadata, placeholders |
+| `--control` | `control` (`input`) | `#7e848f` | `#666d79` | Input borders, selected-segment ring |
+| `--ink` / `--ink-text` | `primary` / `primary-foreground` (`sidebar-primary`) | `#14161b` / `#ffffff` | `#e9ebef` / `#0e1014` | Primary buttons, toasts |
+| `--need`, `--need-text`, `--need-soft`, `--need-line` | `need`, `need-foreground`, `need-soft`, `need-line` (`destructive`) | `#c2410c`, `#ffffff`, `#fff0e6`, `#ffd2b8` | `#ff7b3d`, `#0e1014`, `#2a1a11`, `#5a2f17` | "Needs you" only |
+| `--build` | `build` (`ring`, `sidebar-ring`) | `#2963cc` | `#6b9cff` | Being built; focus ring |
+| `--done` / `--done-text` | `done` / `done-foreground` | `#187a43` / `#ffffff` | `#3fbf78` / `#0e1014` | Done |
+| `--planned` | `planned` | `#868c97` | `#6f7580` | Planned (a dot, never text) |
+| `--shadow` | `shadow` (`shadow-raised`) | two soft layers | two darker layers | Raised cards, menus |
+| `.scrim` | `scrim` | `rgba(10,12,16,.38)` | same | Behind a Sheet or dialog |
+| `--font`, `--mono` | `font-sans`, `font-mono` | Geist, Geist Mono | same | Text; IDs, commits, URLs, code |
 
-**Contrast, measured 2026-11-24** with the WCAG relative-luminance formula. These pass 4.5:1 for normal text: `--text` and `--muted` on `--bg` and `--surface` in both themes, `--build` on `--surface` in both, and `--need` and `--done` on `--surface` in dark. These don't, so the tokens need adjusting before UI-11 can pass:
+The six `status-*` tones are aliases for one slice, until each call site moves to a `Status` component that takes a meaning rather than a colour: blue and violet are `build`, green is `done`, neutral is `muted-foreground`, and amber and danger are `foreground`, each on `sunk`. There's no red and no amber: a destructive action is orange text, as the demo's `.btn.danger` is, and a failure is a dot and a word.
+
+**Contrast, measured 2026-11-28** with the WCAG formula by `apps/web/test/contrast.test.ts`, which runs in `npm test`. It checks every text token on every surface token for 4.5:1, each fill's own text for 4.5:1, and every control boundary, focus ring and status dot on every surface for 3:1, in both themes. Every pair passes except `planned` on `sunk` and its aliases in light, which is why a planned dot never sits on a well or a selected row. The closest pairs:
 
 | Pair | Light | Dark | Needs |
 | --- | --- | --- | --- |
-| `--faint` on `--bg` / `--surface` | 2.96 / 3.20 | 4.11 / 3.80 | 4.5 for metadata text |
-| `--need` on `--surface` | 4.30 | 6.83 | 4.5 when orange is text |
-| White text on `--need` (Approve button, nav counts) | 4.30 | 2.58 | 4.5 |
-| `--done` on `--surface` | 4.38 | 7.49 | 4.5 when green is text |
-| `--line` on `--surface` | 1.25 | 1.24 | 3 for input and control borders |
+| `faint` on `sunk`, the lowest text pair | 4.63 | 4.89 | 4.5 |
+| `need` on `sunk` | 4.54 | 6.34 | 4.5 when orange is text |
+| `need-foreground` on `need` (Approve, nav counts) | 5.18 | 7.39 | 4.5 |
+| `done-foreground` on `done` | 5.38 | 8.10 | 4.5 |
+| `control` on `surface` / `sunk` | 3.76 / 3.29 | 3.38 / 3.13 | 3 for input and control borders |
+| `planned` on `surface` / `sunk` | 3.38 / 2.96 | 3.80 / 3.52 | 3 for a dot |
 
-The rest of this section is the 2026-11-04 foundation. Its components, icons, spacing and "no raw colors" rules still hold. Its indigo palette and token table are superseded by the tokens above as of 2026-11-24, and its contrast figures describe that old palette.
+The browser run in `e2e/a11y.mjs` runs axe on every screen in both themes, on top of this.
 
-Use shadcn/ui components and Lucide icons with semantic CSS variables. Mockups suggest an indigo, quiet, light interface, but they vary, so these tokens are the proposed single source. Do not use raw color values in components.
+**Themes.** System by default. A saved Light or Dark is the `podster-theme` cookie on this browser, and the root layout renders it as `data-theme` on `<html>` on the server, so the first paint is right with no inline script. The dark tokens apply under `@media (prefers-color-scheme: dark)` on `:root:not([data-theme="light"])`, and under `:root[data-theme="dark"]`, as the demo's do. Choosing one in Account comes with that screen.
 
-Measured with the WCAG relative-luminance formula. Every text pair below is above the 4.5:1 AA threshold, and `border-input` is above the 3:1 threshold for control boundaries.
+Use shadcn/ui components and Lucide icons with these semantic tokens. Components never use a raw colour, a Tailwind palette class, an arbitrary colour value or an inline colour style, and only the design-system components use the `need` tokens; `apps/web/test/style-lint.test.ts` fails on each, with its file and line.
 
-| Token | Light | Contrast | Dark | Contrast |
-| --- | --- | --- | --- | --- |
-| `background` / `foreground` | `#FFFFFF` / `#111827` | 17.74 | `#111318` / `#F3F4F6` | 16.88 |
-| `muted-foreground` on background | `#4B5563` | 7.56 | `#A1A7B3` | 7.69 |
-| `primary` / `primary-foreground` | `#4338CA` / `#FFFFFF` | 7.90 | `#A5B4FC` / `#111318` | 9.32 |
-| `border-input` on background | `#6B7280` | 4.83 | `#7A8291` | 4.80 |
-| `destructive` / `destructive-foreground` | `#B91C1C` / `#FFFFFF` | 6.47 | `#B91C1C` / `#FFFFFF` | 6.47 |
-| `status-neutral` text / surface | `#374151` / `#F3F4F6` | 9.37 | `#D1D5DB` / `#2A2E37` | 9.23 |
-| `status-amber` text / surface | `#92400E` / `#FEF3C7` | 6.37 | `#FCD34D` / `#3B2A0A` | 9.57 |
-| `status-blue` text / surface | `#1E40AF` / `#DBEAFE` | 7.15 | `#93C5FD` / `#14264D` | 8.23 |
-| `status-violet` text / surface | `#5B21B6` / `#EDE9FE` | 7.57 | `#C4B5FD` / `#2A1B57` | 8.17 |
-| `status-green` text / surface | `#166534` / `#DCFCE7` | 6.49 | `#86EFAC` / `#10321F` | 9.98 |
-| `status-danger` text / surface | `#991B1B` / `#FEE2E2` | 6.80 | `#FCA5A5` / `#451414` | 8.12 |
-
-Typography uses the system UI stack or a single licensed variable sans, plus a monospace face for commits, URLs and IDs. Sizes: 12 (metadata), 14 (body and controls), 16 (long text), 20, 24 and 30 for headings. Spacing is a 4 px scale. Radius is 8 px for controls and 12 px for cards. Use one border or one shadow per surface, not both.
-
-Warnings, including merge consequences, use amber. Reserve red for failure and destructive actions.
+Type is Geist for text and Geist Mono for IDs, commits, URLs and code, self-hosted from the `geist` npm package (1.9.2, SIL Open Font License), so no font origin joins the CSP. Body 14 px with line-height 1.5; page titles 26 px. Spacing is Tailwind's 4 px scale, within 1–2 px of the demo's. Radius is 8 px for controls, 10–11 px for cards and 14 px for panels. Use one border or one shadow per surface, not both.
 
 **Brand mark:** the mockups show several marks and accent values. Choose one mark after brand clearance; until then, use the wordmark without treating any image as final.
 

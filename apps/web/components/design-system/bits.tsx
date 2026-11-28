@@ -78,3 +78,15 @@ export function Toast({ message, onDone, ms = 4000 }: { message: string | null; 
     </div>
   );
 }
+
+/**
+ * Podster's mark, from the demo: an ink square with an orange dot. It's the brand, decorative beside the word "Podster",
+ * and the one orange that doesn't mean "needs you".
+ */
+export function BrandMark() {
+  return (
+    <span aria-hidden data-slot="brand-mark" className="grid size-[22px] flex-none place-items-center rounded-[6px] bg-primary">
+      <span className="size-2 rounded-full bg-need" />
+    </span>
+  );
+}

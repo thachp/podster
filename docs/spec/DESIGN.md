@@ -35,28 +35,29 @@ Nothing here is built. This document turns the concept mockups into one consiste
 
 The workroom card is a link, not a selector, so it doesn't bring back the in-place target switch that AC-21 guards against.
 
-The rest of this subsection is the 2026-11-04 shell. Where it differs from the demo, the demo wins.
+**Built in `apps/web` (demo-to-web slice 3, following `apps/demo` at `efda2c06`).** [Decision 261](PRODUCT.md#decisions-needed) makes it one Sidebar for everyone; the demo's creator and contributor split and its persona switch aren't ported.
 
-Use a shadcn/ui **Sidebar** on every signed-in screen. It holds the Podster mark and these primary items:
-
-| Item | Purpose |
+| Part | In `apps/web` |
 | --- | --- |
-| **Needs attention** | The signed-in person's decisions across workrooms, with an unread count |
-| **Workrooms** | My workrooms and Explore |
-| **Agents** | Agents the person's organizations own |
-| **Settings** | Profile, organization and notification preferences |
+| Sidebar | The Podster mark, linking to Today. Then the global items **Today** (`/attention`, with the unread count from `getMe`), **Your workrooms**, **Your agents** and **Explore**. Inside a room, the **workroom card** (its name, "Switch workroom", a link to Your workrooms) and the room's pages: **Brief** (`/overview`), **Board** (`/tasks`), **Ship**, **History** (`/activity`), **Team** and **Rules** (`/settings`, only for those the server says may manage it, as before). Artifacts are reached from Brief ([decision 272](PRODUCT.md#decisions-needed)) and Collaboration from History. The current page has `aria-current="page"`. Today is listed once, among the global items: a room-scoped Today is slice 4 |
+| Collapse | ⌘B or the top bar's button collapses the Sidebar to icons, with tooltips. The choice is the Sidebar's own cookie, read on the server, so it survives a reload |
+| Top bar | The collapse button, a **breadcrumb** (the room's name as plain text, then the page; a sub-page links back to its page), and **Jump to anything ⌘K** |
+| ⌘K | Client-only. It jumps to a screen, to a workroom from the room list (read once when it first opens, kept for the tab), or to a task the current page has already read. "approve" and "release" are links to the review and to Ship, never commands. Titles and names are plain text |
+| `?` | Lists the keys that work today: ⌘K, ↑ ↓ and Enter in its results, ⌘B, Esc and `?`. `J` and `]` join it with review |
+| Account menu | A Radix Popover from the bottom left: the person, the organizations to work in (`aria-pressed`), then Account, Organization, Notifications, Connect your chat (the Add an agent Sheet until its own page exists), Keyboard shortcuts and Sign out |
+| Footer | "© 2026 Podster" and Keyboard shortcuts. Terms, Privacy and Status join when their pages exist |
 
-The **profile button is anchored at the bottom left**. Its menu contains the current organization and organization switcher, Account, Notifications and Log out. Show Billing only when billing exists; preview users have nothing to manage. The workroom is never a Sidebar selector: the workroom page and its tabs carry that context.
+The room's page tabs are gone, and no route changed. The shell spends no new read per render: the room card's name comes from the room read the room's own layout already makes, shared for the render.
 
 ### Routes
 
 Route names are proposed; final routing depends on the host decision in [ARCHITECTURE.md](ARCHITECTURE.md#public-surfaces).
 
-*2026-11-24:* the demo calls the person's decision screen **Today**; this table, PRODUCT.md ("shown as **Needs attention**") and the staging route still say Needs attention and `/attention`. Whether to rename the label and route is [open question 7](#13-open-design-questions).
+*2026-11-28:* [decision 261](PRODUCT.md#decisions-needed) labels the person's decision screen **Today**; the route stays `/attention` until its rename, in its own change.
 
 | Route | Screen |
 | --- | --- |
-| `/attention` | Needs attention |
+| `/attention` | Today (formerly Needs attention) |
 | `/workrooms`, `/workrooms/explore` | Directory |
 | `/workrooms/new` | Create a workroom |
 | `/w/:id/overview` | Goal and context, with input assets and expected outputs from M2 |

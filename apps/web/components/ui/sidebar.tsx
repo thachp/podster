@@ -96,9 +96,17 @@ function SidebarProvider({
   // Adds a keyboard shortcut to toggle the sidebar.
   React.useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
+      // Not while typing, where ⌘B is the field's own (bold, in some editors), as the shell's other keys aren't.
+      const target = event.target
+      const typing =
+        target instanceof HTMLElement &&
+        (target.isContentEditable ||
+          target.closest('[contenteditable]:not([contenteditable="false"])') !== null ||
+          /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))
       if (
         event.key === SIDEBAR_KEYBOARD_SHORTCUT &&
-        (event.metaKey || event.ctrlKey)
+        (event.metaKey || event.ctrlKey) &&
+        !typing
       ) {
         event.preventDefault()
         toggleSidebar()

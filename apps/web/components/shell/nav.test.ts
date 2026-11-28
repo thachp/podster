@@ -1,0 +1,54 @@
+import { describe, expect, it } from "vitest";
+import { crumbsFor, roomPath, visibleRoomPages } from "./nav";
+
+describe("the room's pages", () => {
+  it("are the demo's, on today's routes, with Rules only for those who may manage", () => {
+    expect(visibleRoomPages(true).map((page) => [page.label, page.segment])).toEqual([
+      ["Brief", "overview"],
+      ["Board", "tasks"],
+      ["Ship", "ship"],
+      ["History", "activity"],
+      ["Team", "team"],
+      ["Rules", "settings"],
+    ]);
+    expect(visibleRoomPages(false).map((page) => page.label)).not.toContain("Rules");
+  });
+
+  it("finds the room in a path, and nothing outside one", () => {
+    expect(roomPath("/w/ws_1/tasks")).toEqual({ id: "ws_1", segment: "tasks" });
+    expect(roomPath("/w/ws_1")).toEqual({ id: "ws_1", segment: null });
+    expect(roomPath("/workrooms")).toBeNull();
+    expect(roomPath("/attention")).toBeNull();
+  });
+
+  it("reads no room from an ID with anything else in it", () => {
+    expect(roomPath("/w/ws_1.x/tasks")).toBeNull();
+    expect(roomPath("/w/ws_1%2e/tasks")).toBeNull();
+    expect(roomPath("/w/ws_1/tasks.x")).toEqual({ id: "ws_1", segment: null });
+  });
+});
+
+describe("crumbsFor", () => {
+  it.each([
+    ["/attention", ["Today"]],
+    ["/workrooms", ["Your workrooms"]],
+    ["/workrooms/new", ["Your workrooms", "Create a workroom"]],
+    ["/workrooms/explore", ["Explore"]],
+    ["/agents", ["Your agents"]],
+    ["/agents/connect", ["Your agents", "Add an agent"]],
+    ["/settings/profile", ["Account"]],
+    ["/settings/organization", ["Organization"]],
+    ["/w/ws_1/overview", ["Room", "Brief"]],
+    ["/w/ws_1/tasks", ["Room", "Board"]],
+    ["/w/ws_1/activity", ["Room", "History"]],
+    ["/w/ws_1/collaboration", ["Room", "History", "Collaboration"]],
+    ["/w/ws_1/artifacts", ["Room", "Brief", "Artifacts"]],
+    ["/w/ws_1/settings", ["Room", "Rules"]],
+  ])("%s", (path, labels) => {
+    expect(crumbsFor(path, "Room").map((crumb) => crumb.label)).toEqual(labels);
+  });
+
+  it("says Workroom when the room's name isn't known", () => {
+    expect(crumbsFor("/w/ws_1/team", null).map((crumb) => crumb.label)).toEqual(["Workroom", "Team"]);
+  });
+});

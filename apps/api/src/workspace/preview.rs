@@ -748,16 +748,45 @@ fn end_hostname(sql: &SqlStorage, now: i64) -> R<()> {
             // Ending a committed claim closes its host (`custom_hostname::close_host`).
             super::custom_hostname::end_committed(sql, &id, &hostname, code, now)?;
         }
-        Some("pending") if row["proved_at"].is_null() => exec(
-            sql,
-            "UPDATE hostname_request SET state = 'ended', open = NULL, end_reason = ?, ended_at = ?, updated_at = ? WHERE id = ?",
-            vec![code.into(), now.into(), now.into(), id.as_str().into()],
-        )?,
-        Some("pending") => exec(
-            sql,
-            "UPDATE hostname_request SET state = 'ending', end_reason = ?, updated_at = ? WHERE id = ?",
-            vec![code.into(), now.into(), id.as_str().into()],
-        )?,
+        Some("pending") => {
+            let state = if row["proved_at"].is_null() {
+                exec(
+                    sql,
+                    "UPDATE hostname_request SET state = 'ended', open = NULL, end_reason = ?, ended_at = ?, updated_at = ? WHERE id = ?",
+                    vec![code.into(), now.into(), now.into(), id.as_str().into()],
+                )?;
+                "ended"
+            } else {
+                exec(
+                    sql,
+                    "UPDATE hostname_request SET state = 'ending', end_reason = ?, updated_at = ? WHERE id = ?",
+                    vec![code.into(), now.into(), id.as_str().into()],
+                )?;
+                "ending"
+            };
+            // Recorded as every other ending of a pending request is (`hostname::room_refused`): IDs and codes only.
+            let role = podster_core::hostnames::HostnameRole::Preview;
+            let kind = super::hostname::kind_for(role, "refused");
+            audit_as(
+                sql,
+                moderation::PODSTER,
+                moderation::PODSTER_KIND,
+                &kind,
+                super::hostname::subject(role),
+                None,
+                Some(json!({ "request_id": id, "state": state, "reason": code }).to_string()),
+                now,
+            )?;
+            record_event(
+                sql,
+                &kind,
+                moderation::PODSTER,
+                None,
+                &Transition::NONE,
+                roles::room_managers(sql, moderation::PODSTER)?,
+                now,
+            )?;
+        }
         _ => {}
     }
     Ok(())

@@ -469,6 +469,20 @@ describe("a custom preview hostname, claimed, routed and removed (M8 step 10)", 
     expect((await api(MEMBER, "POST", "/v1/preview-access", { host: preview.name, st: await stateHash(), r: "/" })).code).toBe("preview_access_refused");
   });
 
+  it("ends a pending request when the preview is deleted, recorded by its IDs and code alone", async () => {
+    const r = await room();
+    await served(r);
+    const name = newName();
+    expect((await ask(r, name)).status).toBe(200);
+    expect((await api(OWNER, "DELETE", `/v1/workspaces/${r.id}/preview`)).status).toBe(200);
+    const request = await requestRow(r);
+    expect(request).toMatchObject({ state: "ended", open: null, end_reason: "hostname_unpublished" });
+    expect(await events(r)).toEqual(["preview_hostname.requested", "preview_hostname.refused"]);
+    const audit = await all(r.id, "SELECT action, target_id, new_json FROM audit_event WHERE action = 'preview_hostname.refused'");
+    expect(audit.map((row: any) => ({ ...row, new_json: JSON.parse(row.new_json) }))).toEqual([{ action: "preview_hostname.refused", target_id: "preview_hostname", new_json: { request_id: request.id, state: "ended", reason: "hostname_unpublished" } }]);
+    expect(JSON.stringify(audit)).not.toContain(name);
+  });
+
   it("takes the host down when Cloudflare stops reporting it active, and Check now reads it at once", async () => {
     const r = await room();
     const preview = await routed(r);
@@ -487,6 +501,52 @@ describe("a custom preview hostname, claimed, routed and removed (M8 step 10)", 
 });
 
 describe("Workspace step 67 (M8 step 10)", () => {
+  it("reaches a room made before it, keeping every request, a live claimed production hostname's with its child rows, all production's", async () => {
+    const r = await room();
+    const CLAIMED = "hnr_" + "1".repeat(32);
+    const ENDED = "hnr_" + "2".repeat(32);
+    const challenge = "c".repeat(64);
+    const requests = [
+      { id: CLAIMED, hostname: "live.example.dev", state: "claimed", open: 1, challenge, generation: 3, requested_by: OWNER.id, requested_at: 10, expires_at: 20, claimed_at: 12, proved_at: 11, checked_at: 13, definite_no_since: null, ended_at: null, end_reason: null, updated_at: 14 },
+      { id: ENDED, hostname: "gone.example.dev", state: "ended", open: null, challenge, generation: 1, requested_by: ADMIN.id, requested_at: 1, expires_at: 2, claimed_at: null, proved_at: null, checked_at: 1, definite_no_since: null, ended_at: 2, end_reason: "hostname_unmapped", updated_at: 2 },
+    ];
+    // The room as it stood before step 67: `hostname_request` in its earlier shape, `open` unique a room.
+    await inRoom(r.id, (sql) => {
+      sql.exec("DROP TABLE hostname_request");
+      sql.exec(`CREATE TABLE hostname_request (id TEXT PRIMARY KEY, hostname TEXT NOT NULL, state TEXT NOT NULL CHECK (state IN ('pending', 'claimed', 'ending', 'refused', 'expired', 'ended')),
+        open INTEGER UNIQUE CHECK (open = 1), challenge TEXT NOT NULL, generation INTEGER NOT NULL, requested_by TEXT NOT NULL, requested_at INTEGER NOT NULL, expires_at INTEGER NOT NULL,
+        claimed_at INTEGER, proved_at INTEGER, checked_at INTEGER, definite_no_since INTEGER, ended_at INTEGER, end_reason TEXT, updated_at INTEGER NOT NULL,
+        CHECK ((open IS NOT NULL) = (state IN ('pending', 'claimed', 'ending'))))`);
+      for (const row of requests) sql.exec(`INSERT INTO hostname_request (${Object.keys(row).join(", ")}) VALUES (${Object.keys(row).map(() => "?").join(", ")})`, ...Object.values(row));
+      sql.exec("INSERT INTO hostname_provider (request_id, release_epoch, create_sent_at, provider_id, provider_status) VALUES (?, 2, 12, ?, 'active')", CLAIMED, "0123abcd-0123-4567-89ab-0123456789ab");
+      sql.exec("INSERT INTO hostname_recheck (request_id, rechecked_at) VALUES (?, 13)", CLAIMED);
+      sql.exec("INSERT INTO hostname_provider (request_id, release_epoch) VALUES (?, 1)", ENDED);
+      sql.exec("UPDATE schema_version SET version = version - 1");
+    });
+    const children = (sql: any) => ({ provider: sql.exec("SELECT * FROM hostname_provider ORDER BY request_id").toArray(), recheck: sql.exec("SELECT * FROM hostname_recheck ORDER BY request_id").toArray() });
+    const before = await inRoom(r.id, children);
+    const check = async () => {
+      expect((await api(OWNER, "GET", `/v1/workspaces/${r.id}/app-hostname`)).status).toBe(200);
+      const after = await inRoom(r.id, (sql) => ({
+        rows: sql.exec("SELECT * FROM hostname_request ORDER BY id").toArray(),
+        ...children(sql),
+        references: sql.exec("PRAGMA foreign_key_check").toArray(),
+        unique: sql.exec("SELECT sql FROM sqlite_master WHERE name = 'hostname_request'").one().sql as string,
+      }));
+      expect(after.rows).toEqual(requests.map((row) => ({ ...row, role: "production" })));
+      expect({ provider: after.provider, recheck: after.recheck }).toEqual(before);
+      expect(after.references).toEqual([]);
+      expect(after.unique).toContain("UNIQUE (role, open)");
+      return after;
+    };
+    const first = await check();
+    // Run again, it changes nothing.
+    await inRoom(r.id, (sql) => sql.exec("UPDATE schema_version SET version = version - 1"));
+    expect(await check()).toEqual(first);
+    // The live production claim still reads claimed and routed facts as before.
+    expect((await api(OWNER, "GET", `/v1/workspaces/${r.id}/app-hostname`)).body.request).toMatchObject({ id: CLAIMED, state: "claimed", provider_status: "active" });
+  });
+
   it("holds one open request of each role, and runs again keeping each request's role", async () => {
     const r = await room();
     await served(r);

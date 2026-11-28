@@ -60,8 +60,8 @@ import { hostRequest } from "./host-request.mjs";
 import {
   ACCESS_PER_MINUTE, ACCESS_REFUSED_TITLE, accessRedirect, appFiles, appStoreOf, cleanUpRooms, listStores, storeGone, storeListConfig, STORE_GONE_WAIT_MS, STORE_POLL_MS, base64url, contentNotFoundProblem, CONTENT_DOMAIN, cookieFrom, cookieHeader, defaultHostProblem, DEPLOY_GRANT, deployGrantProblem, ENTER_PATH, ENTER_TITLE, enterParts, EXIT, forged, fromApp, markerBody, MARKER_PATH, moduleAnswer, pageOf, parseArgs, PLAN, PODSTER_METHODS, PODSTER_PATHS, podsterProblem,
   previewCapabilities, previewCookieProblem, previewHeaderProblems, previewProblem, PREVIEW_ROBOTS, PREVIEW_SETTLED, productionHeaderProblems, REFUSED_SITE, Results, runOutcome, secretProblem, SESSION_COOKIE, SESSION_COOKIE_MAX_AGE_S, SIGN_UPS, slowestLine, STAGING, STAGING_APP, STAGING_ORG, STATE_COOKIE, STATE_COOKIE_MAX_AGE_S, stateHash, stateRandom, TICKET_TTL_MS, unknownLabel, UPLOADS_PER_HOUR, urlCarriesToken, USAGE,
-  bounded, FULL_ONLY, planFor, SESSION_MARGIN_S, TEST_SESSION_S, Unfinished, untilStopped,
-  challengeName, cleanUpCustomPreview, CNAME_TARGET, fastCustomCleanUp, goneInARow, takedownLook, TAKEDOWN_CONFIRMATIONS, dnsEnvProblem, P11_CLAIM_SETTLE_MS, p11ClashProblem, p11DnsClient, p11Name, p11WorstCase, P11_PLACEHOLDER_PAUSE_MS, requestProblem, TEST_DOMAIN,
+  bounded, framedProblem, FULL_ONLY, planFor, SESSION_MARGIN_S, TEST_SESSION_S, Unfinished, untilStopped,
+  challengeName, cleanUpCustomPreview, CNAME_TARGET, gateLine, requestLine, fastCustomCleanUp, goneInARow, takedownLook, TAKEDOWN_CONFIRMATIONS, dnsEnvProblem, P11_CLAIM_SETTLE_MS, p11ClashProblem, p11DnsClient, p11Name, p11WorstCase, P11_PLACEHOLDER_PAUSE_MS, requestProblem, TEST_DOMAIN,
 } from "./m8-preview-staging-lib.mjs";
 import { RoomPublisher } from "./room-publisher.mjs";
 
@@ -876,44 +876,45 @@ async function main() {
     {
       id: "M8-X03",
       run: async (browser) => {
-        const context = await personContext(browser, member, team);
+        // Each wait is bounded on its own, so a hang fails naming its step, not just the case after CASE_MS.
+        const step = (what, work, ms = 60_000) => bounded(work, { ms, what: `M8-X03's ${what}`, signal: stopped.signal });
+        const context = await step("context", personContext(browser, member, team));
         try {
           const seen = watch(context);
           // A session first, so a framed preview would have one to send if the browser sent it.
-          await enterInBrowser(context);
+          await step("way in", enterInBrowser(context), 3 * 60_000);
           const forcedSt = base64url(randomBytes(32));
           const access = `${STAGING_APP}/preview-access?host=${encodeURIComponent(previewHost)}&st=${forcedSt}&r=%2F`;
-          const opener = await context.newPage();
+          const opener = await step("opener page", context.newPage());
           const exchangesBefore = seen.exchanges.length;
           await opener.setContent(`<!doctype html><html><body><button id="a" onclick="window.__a=window.open('${url(previewHost, "/")}','_blank')">a</button><button id="b" onclick="window.__b=window.open('${access}','_blank')">b</button><iframe id="f1" src="${url(previewHost, "/")}"></iframe><iframe id="f2" src="${access}"></iframe></body></html>`, { waitUntil: "load", timeout: 60_000 });
           await run.pause(3_000);
           const frames = opener.frames().filter((frame) => frame !== opener.mainFrame());
+          eq(frames.length, 2, "frames on the opener page");
+          const framesSeen = [];
           for (const frame of frames) {
-            let html = "";
-            try {
-              html = await frame.content();
-            } catch {
-              // A frame the browser refused to show may have no document to read: nothing of the app's either way.
-            }
-            ok(!fromApp(html, TAGS), "a frame shows the app's content");
+            // Firefox gives a refused frame no document to read, and the read never settles: framedProblem bounds it.
+            const { problem, how } = await framedProblem(frame, { hosts: [previewHost, appHostName, prodHost], tags: TAGS, signal: stopped.signal });
+            ok(problem === null, problem);
+            framesSeen.push(how);
           }
           eq(seen.exchanges.length, exchangesBefore, "exchanges made by the frames");
-          const [popupA] = await Promise.all([context.waitForEvent("page", { timeout: 30_000 }), opener.click("#a")]);
+          const [popupA] = await Promise.all([context.waitForEvent("page", { timeout: 30_000 }), opener.click("#a", { timeout: 30_000 })]);
           await popupA.waitForURL((at) => at.hostname === previewHost && at.pathname === "/", { timeout: 60_000, waitUntil: "load" });
-          const closedA = await opener.evaluate(() => (window.__a ? window.__a.closed : "no handle"));
+          const closedA = await step("read of the first popup's handle", opener.evaluate(() => (window.__a ? window.__a.closed : "no handle")), 30_000);
           eq(closedA, true, "the opener's handle to the preview popup is closed");
           const before = seen.exchanges.length;
-          const [popupB] = await Promise.all([context.waitForEvent("page", { timeout: 30_000 }), opener.click("#b")]);
+          const [popupB] = await Promise.all([context.waitForEvent("page", { timeout: 30_000 }), opener.click("#b", { timeout: 30_000 })]);
           await waitFor("the forced popup's exchange", () => seen.exchanges.length > before);
           eq(seen.exchanges.slice(before), [401], "the forced popup's exchange");
-          const closedB = await opener.evaluate(() => (window.__b ? window.__b.closed : "no handle"));
+          const closedB = await step("read of the forced popup's handle", opener.evaluate(() => (window.__b ? window.__b.closed : "no handle")), 30_000);
           eq(closedB, true, "the opener's handle to the forced popup is closed");
           await run.pause(1_000);
-          ok(!fromApp(await pageText(popupB), TAGS), "the forced popup shows the app's content");
+          ok(!fromApp(await step("read of the forced popup's page", pageText(popupB), 30_000), TAGS), "the forced popup shows the app's content");
           noToken(seen);
-          return "both frames showed nothing of B and made no exchange; the popup's handle was closed; the forced popup's exchange was 401 and its handle closed";
+          return `both frames showed nothing of B (${framesSeen.join(", ")}) and made no exchange; the popup's handle was closed; the forced popup's exchange was 401 and its handle closed`;
         } finally {
-          await context.close().catch(() => {});
+          await bounded(context.close(), { ms: CLOSE_MS, what: "M8-X03's context close" }).catch(() => {});
         }
       },
     },
@@ -1081,11 +1082,26 @@ const requestOf = async () => (await owner.must("GET", customPath())).request;
 async function gateAt(host) {
   try {
     const nav = await hostAsk(url(host, "/"), { headers: NAV });
-    return { gated: nav.status === 303 && accessRedirect(header(nav, "location"), host, "/").problem === null, status: nav.status };
+    return { gated: nav.status === 303 && accessRedirect(header(nav, "location"), host, "/").problem === null, status: nav.status, line: gateLine({ answer: nav }) };
   } catch (error) {
     if (error instanceof Halt) throw error;
-    return { gated: false, error: cause(error) };
+    return { gated: false, error: cause(error), line: gateLine({ error: cause(error) }) };
   }
+}
+/**
+ * `read`, printing `what` and a line for each answer that differs from the one before, with the seconds since the wait
+ * began: so a wait that runs out shows every state it passed, and where it stuck.
+ */
+function stated(what, read, line) {
+  const begun = Date.now();
+  let last = null;
+  return async () => {
+    const value = await read();
+    const now = line(value);
+    if (now !== last) say(`     ${what}, ${Math.round((Date.now() - begun) / 1000)} s in: ${now}`);
+    last = now;
+    return value;
+  };
 }
 /**
  * One look at `host`, with `jar`'s session, once it is disconnected: `gone`, `serving` or `unknown` (takedownLook). A
@@ -1149,18 +1165,20 @@ async function p11Main() {
     ok(askedName.ok, `asking for ${CUSTOM}: HTTP ${askedName.status} ${askedName.code ?? ""}`);
     const request = askedName.body?.request;
     eq(requestProblem(request, { hostname: CUSTOM, state: "pending", setup: "proof_pending" }), null, `the request for ${CUSTOM}`);
+    say(`     asked for ${CUSTOM}: ${requestLine(request)}`);
     await dns.txt(request.challenge_value);
     const claimS = Math.max(options.claimWait, P11_CLAIM_SETTLE_MS / 1000);
-    const claim = await within(claimS, `the claim of ${CUSTOM}`, requestOf, (r) => r?.state !== "pending", 5000);
+    const claim = await within(claimS, `the claim of ${CUSTOM}`, stated("the request", requestOf, requestLine), (r) => r?.state !== "pending", 5000);
     // Another room's claim holds the name: a clash the run's listings couldn't see. It takes nothing further.
     if (claim.value?.state === "refused" && claim.value?.end_reason === "hostname_claimed") throw new Error(`${CUSTOM} is held by another room's claim (hostname_claimed): a clash, so the run takes it no further`);
     eq(requestProblem(claim.value, { hostname: CUSTOM, state: "claimed" }), null, `the request${claim.value?.end_reason ? ` (${claim.value.end_reason})` : ""}`);
-    const active = await within(options.activeWait, "Cloudflare reading the custom hostname active", requestOf, (r) => r?.setup_status !== "provider_pending", 5000);
+    const active = await within(options.activeWait, "Cloudflare reading the custom hostname active", stated("the request", requestOf, requestLine), (r) => r?.setup_status !== "provider_pending", 5000);
     eq(requestProblem(active.value, { hostname: CUSTOM, state: "claimed", setup: "active" }), null, "the request once Cloudflare answered");
+    say(`     claimed ${claim.seconds} s after the challenge was published; active ${active.seconds} s later`);
     const shown = (await previewOf()).custom_host;
     eq([shown?.hostname ?? null, shown?.setup_status ?? null], [CUSTOM, "active"], "the preview's custom host, as a viewer reads it");
-    const serving = await within(options.serveWait, `${CUSTOM} serving the preview's gate`, () => gateAt(CUSTOM), (g) => g.gated, 5000);
-    say(`     claimed ${claim.seconds} s after the challenge was published; active ${active.seconds} s later; the gate on ${CUSTOM} ${serving.seconds} s after that`);
+    const serving = await within(options.serveWait, `${CUSTOM} serving the preview's gate`, stated(CUSTOM, () => gateAt(CUSTOM), (g) => g.line), (g) => g.gated, 5000);
+    say(`     the gate on ${CUSTOM} ${serving.seconds} s after active`);
 
     // The flow on the custom host, from this machine.
     const problems = [];

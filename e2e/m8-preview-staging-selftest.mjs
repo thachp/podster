@@ -13,10 +13,10 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
-  bounded, CHECKS_S, STORE_GONE_WAIT_MS, FULL_ONLY, MODES, planFor, QUICK_DEADLINE_S, QUICK_IDS, SESSION_MARGIN_S, TEST_SESSION_S, Unfinished, untilStopped,
+  bounded, CHECKS_S, FRAME_READ_MS, framedProblem, STORE_GONE_WAIT_MS, FULL_ONLY, MODES, planFor, QUICK_DEADLINE_S, QUICK_IDS, SESSION_MARGIN_S, TEST_SESSION_S, Unfinished, untilStopped,
   ACCESS_PER_MINUTE, ACCESS_REFUSED_TITLE, accessRedirect, APP_HEADERS, appFiles, cleanUpRooms, STORE_LIST_SECRETS, base64url, cookieFrom, cookieHeader, ENGINES, ENTER_PATH, ENTER_TITLE, enterParts, EXIT, forged, fromApp, MANIFEST, moduleAnswer, moduleSource, pageOf, parseArgs, PLAN, PODSTER_METHODS, PODSTER_PATHS, podsterExpected, podsterProblem, previewCapabilities, previewCookieProblem, previewFixed,
   previewHeaderProblems, previewPolicy, previewProblem, PREVIEW_ROBOTS, PREVIEW_SANDBOX, productionHeaderProblems, productionPolicy, Results, runOutcome, SESSION_COOKIE, SESSION_COOKIE_MAX_AGE_S, SIGN_UPS, STAGING, STAGING_APP, STATE_COOKIE, STATE_COOKIE_MAX_AGE_S, stateHash, stateRandom, TICKET_TTL_MS, UPLOADS_PER_HOUR, urlCarriesToken,
-  challengeName, cleanUpCustomPreview, CNAME_TARGET, fastCustomCleanUp, goneInARow, takedownLook, TAKEDOWN_CONFIRMATIONS, P11_CHECKS_S, P11_CLAIM_SETTLE_MS, p11ClashProblem, P11_DEADLINE_S, p11DnsAllow, p11DnsClient, P11_ELSEWHERE, P11_IDS, p11Name, p11NameProblem, P11_PLACEHOLDER_PAUSE_MS, P11_REFUSED_NAMES, p11WorstCase, TEST_DOMAIN,
+  challengeName, cleanUpCustomPreview, CNAME_TARGET, gateLine, requestLine, fastCustomCleanUp, goneInARow, takedownLook, TAKEDOWN_CONFIRMATIONS, P11_CHECKS_S, P11_CLAIM_SETTLE_MS, p11ClashProblem, P11_DEADLINE_S, p11DnsAllow, p11DnsClient, P11_ELSEWHERE, P11_IDS, p11Name, p11NameProblem, P11_PLACEHOLDER_PAUSE_MS, P11_REFUSED_NAMES, p11WorstCase, TEST_DOMAIN,
 } from "./m8-preview-staging-lib.mjs";
 import { hostRequest } from "./host-request.mjs";
 
@@ -569,6 +569,16 @@ try {
   check(TAKEDOWN_CONFIRMATIONS === 2 && JSON.stringify(seen(["gone", "unknown", "gone", "gone"])) === "[false,false,false,true]" && JSON.stringify(seen(["unknown", "unknown", "unknown"])) === "[false,false,false]" && JSON.stringify(seen(["gone", "serving", "gone"])) === "[false,false,false]", "a takedown passes only on two definite gone looks in a row: a blip, or serving again, starts the count over");
 }
 
+// ---- P11 prints each state it passes ----
+
+{
+  check(requestLine({ state: "pending", setup_status: "proof_pending" }) === "pending, setup proof_pending" && requestLine({ state: "refused", setup_status: "ended", end_reason: "hostname_claimed" }) === "refused, setup ended, ended hostname_claimed" && requestLine(null) === "no request", "a request's line names its state, setup status and end reason");
+  const notFound = { status: 404, body: "not_found\n", headers: [["content-security-policy", "sandbox allow-scripts; default-src 'none'"]] };
+  check(/content Worker's own not found/.test(gateLine({ answer: notFound })) && /the gate/.test(gateLine({ answer: { status: 303, body: "", headers: [["location", `${STAGING_APP}/preview-access?host=x&st=y&r=%2F`]] } })) && /^502, not the content Worker's own answer \(server cloudflare\)$/.test(gateLine({ answer: { status: 502, body: "x", headers: [["server", "cloudflare"]] } })) && gateLine({ error: "ECONNRESET" }) === "no answer (ECONNRESET)", "a custom host's answer while P11 waits for its gate is told apart: the gate, the content Worker's not found, another answer, or none");
+  const script = readFileSync(join(here, "m8-preview-staging.mjs"), "utf8");
+  check(['stated("the request", requestOf, requestLine), (r) => r?.state !== "pending"', 'stated("the request", requestOf, requestLine), (r) => r?.setup_status !== "provider_pending"', "stated(CUSTOM, () => gateAt(CUSTOM), (g) => g.line)"].every((part) => script.includes(part)) && script.includes("say(`     asked for ${CUSTOM}: ${requestLine(request)}`);"), "P11 prints the request as asked, each state of the claim and of Cloudflare's setup, and each answer the custom host gives while it waits for the gate");
+}
+
 // ---- what may hang ----
 
 {
@@ -586,6 +596,33 @@ try {
   later.abort(why);
   check((await main) === why && Date.now() - begun < 1000, "a main that never settles gives way to clean-up the grace after a stop");
   check((await untilStopped(Promise.resolve("done"), { signal: new AbortController().signal, graceMs: 100 })) === "done", "a main that settles answers as itself");
+}
+
+// ---- what a frame shows (M8-X03) ----
+
+{
+  // Full run 46172020866, 2026-11-28: X03 hung in Firefox only, on frame.content() of a frame Firefox refused, which
+  // never settles and whose URL stays empty (reproduced locally against a stand-in with the same headers).
+  const hosts = ["pv.example", "app.example"];
+  const tags = ["e2e-b-x"];
+  const frame = (content, at) => ({ content, url: () => at });
+  const never = () => new Promise(() => {});
+  const refused = await framedProblem(frame(never, ""), { hosts, tags, ms: 50 });
+  check(refused.problem === null && refused.how === "no document of the hosts", "a refused frame whose read never settles and whose URL is empty, as Firefox's, shows nothing, within the bound");
+  const stuck = await framedProblem(frame(never, "https://pv.example/"), { hosts, tags, ms: 50 });
+  check(stuck.problem?.includes("couldn't be read") && stuck.how === "unreadable", "a frame on a run's host whose read never settles fails, naming it");
+  const threw = await framedProblem(frame(async () => { throw new Error("detached"); }, "https://app.example/preview-access"), { hosts, tags, ms: 50 });
+  check(threw.problem !== null, "a frame on a run's host whose read throws fails");
+  const errorPage = await framedProblem(frame(async () => "<html><head></head><body></body></html>", "chrome-error://chromewebdata/"), { hosts, tags, ms: 50 });
+  check(errorPage.problem === null && errorPage.how === "read", "a readable error page, as Chromium's, shows nothing");
+  const shown = await framedProblem(frame(async () => pageOf("e2e-b-x"), "https://pv.example/"), { hosts, tags, ms: 50 });
+  check(shown.problem === "a frame shows the app's content", "a readable frame holding the app's page fails");
+  const halted = new AbortController();
+  const why = new Error("halted");
+  const racing = framedProblem(frame(never, ""), { hosts, tags, ms: 60_000, signal: halted.signal }).then(() => null, (error) => error);
+  halted.abort(why);
+  check((await racing) === why, "a stop ends a frame's read at once, with the stop's reason");
+  check(FRAME_READ_MS > 0 && FRAME_READ_MS <= 30_000, "a frame's read is bounded well inside a case's bound");
 }
 
 // ---- a navigation's headers reach the host as given ----
@@ -676,6 +713,10 @@ run.removeWork();
   const once = script.replace(/if \(storeList\.needs\) results\.add\("M8-P14S", "skipped", storeList\.needs\);\n {2}else\n {4}await check\("M8-P14S"/, "");
   const twice = PLAN.filter((entry) => (once.match(new RegExp(`(check\\(|results\\.add\\(|id: )"${entry.id}"`, "g")) ?? []).length > 1).map((entry) => entry.id);
   check(twice.length === 0, `no check is given a result twice in the script${twice.length ? `: ${twice.join(", ")}` : ""}`);
+  {
+    const x03 = script.slice(script.indexOf('id: "M8-X03"'), script.indexOf("// A quick run ends here"));
+    check(x03.includes("framedProblem(frame,") && !/frame\.content\(\)/.test(x03) && !/await opener\.evaluate\(/.test(x03) && !/await pageText\(/.test(x03) && /bounded\(context\.close\(\)/.test(x03), "M8-X03 reads each frame through framedProblem, and bounds each handle read, the popup's page and its context's close");
+  }
   check(script.includes("hostTransport: hostRequest") && !script.includes("deadline.unref()") && script.includes("untilStopped(P11 ? p11Main() : main(),") && /bounded\(c\.run\(browser\)/.test(script) && /bounded\(browser\.close\(\)/.test(script), "host requests keep their headers; the deadline holds the event loop; every browser case and close is bounded; main gives way to clean-up after a stop");
   const gateway = read("apps/gateway/src/test-people.ts");
   check(gateway.includes(`export const TEST_SESSION_SECONDS = ${TEST_SESSION_S / 3600} * 60 * 60;`) && script.includes("(TEST_SESSION_S - SESSION_MARGIN_S) * 1000") && script.includes("clearTimeout(sessionsEnd)"), "the run stops before the gateway's test sessions end, so clean-up has the owner's session");

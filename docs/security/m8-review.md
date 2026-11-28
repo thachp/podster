@@ -133,3 +133,17 @@ None is made here.
 - **The 5-minute reconcile's handling of preview-form entries,** read only through its callers.
 - **Decision 266 in the web, and the Ship panel.**
 - **Cost and abuse across rooms.** These stay M6's F-1 and F-2, which apply to preview stores and the preview namespace's binding too (the plan's section 8).
+
+## 2026-11-28: fixes in PR 663
+
+Everything above is the review as written, unchanged. This section records where each finding stands after PR 663.
+
+| ID | Status | What PR 663 did |
+| --- | --- | --- |
+| F-1 | Unchanged | Evidence. It needs a full staging run at the gate's commit. |
+| F-2 | Unchanged | Evidence. It needs P11 on the CI-only test domain. |
+| F-3 | Fixed | Decision 256's gate is in code (`podster_core::preview::gated_deployment_previews`, read by `apps/api/src/previews.rs`). It keys on the configured content domain, the domain previews are served on, never on `APP_URL`. `PREVIEWS` exactly `true` is on only in three cases. **One:** the content domain is exactly staging's (`podster.site`). **Two:** `PREVIEW_SITE_ISOLATION` is exactly `public-suffix-list`, and the content domain is an entry of its own in the Public Suffix List the API is built with. **Three:** `PREVIEW_SITE_ISOLATION` is exactly `separate-domain`, and the content domain shares no registrable domain with the hosts of `APP_URL` and `GATEWAY_URL`, both set. Anything else reads as undecided, which serves and deletes nothing. `false` still deletes everywhere. No environment sets `PREVIEW_SITE_ISOLATION`. Tests cover a staging block copied into a production environment, a Public Suffix List entry claimed but absent, and near matches of staging's domain. **Still a condition:** a production deployment must not use staging's own content domain. |
+| F-4 | Fixed | While a replacement waits for its marker, the custom preview host keeps its confirmed previous script, at the slot's current access epoch. An epoch raise therefore reaches both hosts at once. |
+| F-5 | Unchanged | By design. The session rides in the fragment beside the ticket, and the state binding is the control. |
+| F-6 | Fixed, with two residuals accepted | `/preview-access` requires all three Fetch Metadata headers, `Sec-Fetch-Dest: document`, `Sec-Fetch-Mode: navigate`, and `Sec-Fetch-Site` of `cross-site` (a preview's `303`), `same-origin` (email sign-in's return) or `none`. Only `same-site` is refused. Any method but `GET` is refused. A refusal asks nobody, so no allowance is spent. **Residuals, accepted for staging:** (a) another site's top-level link is also `cross-site`, so a cross-site page can still spend a member's share, one navigation at a time; (b) `st` isn't a secret, so a viewer who learns another browser's `st` can still fix that browser's session on that one preview. **Owed before production:** a "Continue" click on the application host before a ticket is minted, which a cross-site page can't make for the person. It isn't built. |
+| F-7 | Open, for the owner | Not changed. Previews still share the room's 20 asks a day with releases and rollbacks, as decision 257 decided, and separate preview caps are that decision's "Not taken". **The question for the owner:** keep the shared 20, so preview churn can refuse a production rollback for up to a day, or reopen decision 257 for a production reserve or separate caps. |

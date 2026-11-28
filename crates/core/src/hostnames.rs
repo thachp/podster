@@ -332,6 +332,23 @@ fn public_suffix_len(name: &[&str], rules: &[SuffixRule]) -> Option<usize> {
     best
 }
 
+/// Whether `domain`, normalized, is itself a public suffix under these rules: the list holds an entry that names it, so
+/// browsers keep every name under it apart for cookies (decision 256's first condition). A name only covered by a
+/// shorter rule, such as `podster.site` under `site`, isn't one.
+pub fn is_public_suffix(domain: &str, rules: &PublicSuffixRules) -> bool {
+    let labels: Vec<&str> = domain.split('.').collect();
+    !rules.is_empty() && public_suffix_len(&labels, &rules.0) == Some(labels.len())
+}
+
+/// The registrable domain of `host`, normalized, under these rules: its public suffix and the one label before it.
+/// `None` when no rule covers it or it is itself a public suffix, which a caller reads as not known.
+pub fn registrable_domain(host: &str, rules: &PublicSuffixRules) -> Option<String> {
+    let labels: Vec<&str> = host.split('.').collect();
+    let suffix = public_suffix_len(&labels, &rules.0)?;
+    let start = labels.len().checked_sub(suffix + 1)?;
+    labels.get(start..).map(|kept| kept.join("."))
+}
+
 /// Whether `name` is `domain` or under it.
 fn is_or_under(name: &str, domain: &str) -> bool {
     name == domain || name.ends_with(&format!(".{domain}"))

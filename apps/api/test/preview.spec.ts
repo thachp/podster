@@ -53,13 +53,23 @@ const moderation = () => BINDINGS.MODERATION.get(BINDINGS.MODERATION.idFromName(
 const inModeration = <T>(fn: (sql: any) => T) => runInDurableObject(moderation(), (_: any, state: any) => fn(state.storage.sql)) as Promise<T>;
 
 // --- the deployment's switches, made and dropped by each test that needs them ---------------------------------------
-async function switches(on: { releases?: boolean; previews?: boolean | string }) {
-  for (const table of ["test_releases_on", "test_previews_on", "test_previews_setting"]) await BINDINGS.DB.prepare(`DROP TABLE IF EXISTS ${table}`).run();
+// `deployment` stands in for a deployment other than staging, for decision 256's gate (`previews.rs`): its content
+// domain, `PREVIEW_SITE_ISOLATION`, `APP_URL` and `GATEWAY_URL`, each null for unset. Without it a test build stands in
+// for staging's content domain.
+type Deployment = { contentDomain: string | null; isolation: string | null; appUrl?: string | null; gatewayUrl?: string | null };
+async function switches(on: { releases?: boolean; previews?: boolean | string; deployment?: Deployment }) {
+  for (const table of ["test_releases_on", "test_previews_on", "test_previews_setting", "test_previews_deployment"]) await BINDINGS.DB.prepare(`DROP TABLE IF EXISTS ${table}`).run();
   if (on.releases) await BINDINGS.DB.prepare("CREATE TABLE test_releases_on (x INTEGER)").run();
   if (on.previews === true) await BINDINGS.DB.prepare("CREATE TABLE test_previews_on (x INTEGER)").run();
   if (typeof on.previews === "string") {
     await BINDINGS.DB.prepare("CREATE TABLE test_previews_setting (value TEXT)").run();
     await BINDINGS.DB.prepare("INSERT INTO test_previews_setting (value) VALUES (?)").bind(on.previews).run();
+  }
+  if (on.deployment) {
+    const d = on.deployment;
+    await BINDINGS.DB.prepare("CREATE TABLE test_previews_deployment (content_domain TEXT, isolation TEXT, app_url TEXT, gateway_url TEXT)").run();
+    await BINDINGS.DB.prepare("INSERT INTO test_previews_deployment (content_domain, isolation, app_url, gateway_url) VALUES (?, ?, ?, ?)")
+      .bind(d.contentDomain, d.isolation, d.appUrl === undefined ? "https://app.podster.dev" : d.appUrl, d.gatewayUrl === undefined ? "https://gateway.podster.dev" : d.gatewayUrl).run();
   }
 }
 
@@ -230,6 +240,51 @@ describe("the preview routes (M8 step 6)", () => {
       expect((await api(OWNER, method, `/v1/workspaces/${r.id}/${path}`, { commit_sha: COMMIT_A })).code, `${method} ${path}`).toBe("not_found");
       expect((await api(OUTSIDER, method, `/v1/workspaces/${r.id}/${path}`, { commit_sha: COMMIT_A })).code, `${method} ${path}`).toBe("workspace_not_found");
     }
+  });
+
+  it("serve no preview outside staging's content domain unless decision 256's condition holds there, not just its word (review F-3)", async () => {
+    const r = await room();
+    const preview = await served(r);
+    const st = createHash("sha256").update(crypto.getRandomValues(new Uint8Array(32))).digest("base64url");
+    const access = () => api(MEMBER, "POST", "/v1/preview-access", { host: previewHost(preview.label), st, r: "/" });
+    expect((await access()).status).toBe(200);
+    const shut: [string, Deployment][] = [
+      // Staging's block copied into a production environment, staging's APP_URL and GATEWAY_URL included, on
+      // production's own content domain.
+      ["a copied staging block", { contentDomain: "podster-apps.net", isolation: null, appUrl: "https://app-staging.podster.dev", gatewayUrl: "https://gateway-staging.podster.dev" }],
+      // A Public Suffix List entry claimed that the compiled list doesn't hold.
+      ["a claimed but absent PSL entry", { contentDomain: "podster-apps.net", isolation: "public-suffix-list" }],
+      // Names near staging's content domain aren't it.
+      ["a longer name", { contentDomain: "podster.site.evil.example", isolation: null }],
+      ["a prefixed name", { contentDomain: "xpodster.site", isolation: null }],
+      ["a name under it", { contentDomain: "previews.podster.site", isolation: null }],
+      // A separate domain that isn't: it shares the gateway's registrable domain, or the gateway isn't known.
+      ["a shared registrable domain", { contentDomain: "podster-previews.net", isolation: "separate-domain", gatewayUrl: "https://gw.podster-previews.net" }],
+      ["an unknown gateway", { contentDomain: "podster-previews.net", isolation: "separate-domain", gatewayUrl: null }],
+      ["no content domain", { contentDomain: null, isolation: "separate-domain" }],
+      ["a word that isn't the setting", { contentDomain: "github.io", isolation: "true" }],
+    ];
+    for (const [name, deployment] of shut) {
+      await switches({ releases: true, previews: true, deployment });
+      expect((await getPreview(r)).code, name).toBe("previews_off");
+      expect((await request(r, OWNER, { task: TASK_B, commit: COMMIT_B })).code, name).toBe("previews_off");
+      // The access route isn't there at all, and undecided deletes nothing.
+      expect((await access()).status, name).toBe(404);
+      expect((await slot(r)).current, name).toBe(1);
+    }
+    const open: [string, Deployment][] = [
+      ["an entry the compiled list holds", { contentDomain: "github.io", isolation: "public-suffix-list" }],
+      ["a registrable domain of its own", { contentDomain: "podster-previews.net", isolation: "separate-domain" }],
+    ];
+    for (const [name, deployment] of open) {
+      await switches({ releases: true, previews: true, deployment });
+      expect((await getPreview(r)).status, name).toBe(200);
+      expect((await access()).status, name).toBe(200);
+    }
+    // The gate never holds back off: `false` still deletes, wherever it is written.
+    await switches({ releases: true, previews: "false", deployment: { contentDomain: "podster-apps.net", isolation: null } });
+    expect((await request(r)).code).toBe("previews_off");
+    expect((await slot(r)).current).toBeNull();
   });
 
   it("answer previews_off after who is asking while release is on and previews aren't, and delete with nothing to delete", async () => {

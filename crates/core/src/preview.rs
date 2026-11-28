@@ -126,6 +126,90 @@ pub fn deployment_previews(setting: Option<&str>) -> DeploymentPreviews {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// Decision 256's production gate (the M8 security review's F-3)
+// ---------------------------------------------------------------------------------------------------------------------
+
+/// Staging's content domain: the one content domain previews may be served on with neither of decision 256's two
+/// conditions, because decision 255 accepted that residual for staging alone. The gate keys on the content domain, the
+/// domain previews are actually served on, and never on a setting that only names links.
+pub const STAGING_CONTENT_DOMAIN: &str = "podster.site";
+
+/// One of decision 256's two conditions, as the owner records it in the Worker variable `PREVIEW_SITE_ISOLATION`, a
+/// setting of its own and never `PREVIEWS`. Recording it isn't enough: each is checked against the deployment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PreviewSiteIsolation {
+    /// `public-suffix-list`: the content domain has its Public Suffix List entry, in the list the API is built with.
+    PublicSuffixList,
+    /// `separate-domain`: the content domain shares no registrable domain with the application's or gateway's host,
+    /// option (D).
+    SeparateDomain,
+}
+
+/// The gate's setting as written, `None` when it is unset. Only the two exact words count.
+pub fn preview_site_isolation(setting: Option<&str>) -> Option<PreviewSiteIsolation> {
+    match setting {
+        Some("public-suffix-list") => Some(PreviewSiteIsolation::PublicSuffixList),
+        Some("separate-domain") => Some(PreviewSiteIsolation::SeparateDomain),
+        _ => None,
+    }
+}
+
+/// What decision 256's gate is checked against, all from the deployment's own configuration.
+pub struct PreviewGate<'a> {
+    /// The content domain the deployment is configured with, normalized, or `None`.
+    pub content_domain: Option<&'a str>,
+    /// `PREVIEW_SITE_ISOLATION` as written, or `None`.
+    pub isolation: Option<&'a str>,
+    /// The application's and the gateway's addresses (`APP_URL`, `GATEWAY_URL`), each `None` when unset.
+    pub own_addresses: [Option<&'a str>; 2],
+    /// The Public Suffix List the API is built with, or `None` when it couldn't be read.
+    pub rules: Option<&'a crate::hostnames::PublicSuffixRules>,
+}
+
+/// Whether decision 256's gate is open, by exact matches only, and shut whenever a fact is missing:
+/// - the content domain is exactly staging's ([`STAGING_CONTENT_DOMAIN`]); or
+/// - the setting is `public-suffix-list` and the content domain is itself an entry of the compiled list; or
+/// - the setting is `separate-domain` and the content domain's registrable domain is known and is neither the
+///   application's host's nor the gateway's, both known.
+pub fn preview_gate_open(gate: &PreviewGate) -> bool {
+    use crate::hostnames::{is_public_suffix, registrable_domain, reported_host};
+    let Some(domain) = gate.content_domain else {
+        return false;
+    };
+    if domain == STAGING_CONTENT_DOMAIN {
+        return true;
+    }
+    let Some(rules) = gate.rules else {
+        return false;
+    };
+    match preview_site_isolation(gate.isolation) {
+        Some(PreviewSiteIsolation::PublicSuffixList) => is_public_suffix(domain, rules),
+        Some(PreviewSiteIsolation::SeparateDomain) => {
+            let Some(own) = registrable_domain(domain, rules) else {
+                return false;
+            };
+            gate.own_addresses.iter().all(|address| {
+                address
+                    .and_then(reported_host)
+                    .and_then(|host| registrable_domain(&host, rules))
+                    .is_some_and(|theirs| theirs != own)
+            })
+        }
+        None => false,
+    }
+}
+
+/// The deployment's preview setting with decision 256's gate: `PREVIEWS` exactly `true` is on only while
+/// [`preview_gate_open`]; otherwise it reads as undecided, which refuses every preview and deletes nothing. `false` is
+/// never gated: it deletes every preview wherever it is written.
+pub fn gated_deployment_previews(switch: Option<&str>, gate: &PreviewGate) -> DeploymentPreviews {
+    match deployment_previews(switch) {
+        DeploymentPreviews::On if !preview_gate_open(gate) => DeploymentPreviews::Undecided,
+        read => read,
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
 // The preview slot and its serve state (the plan's 3.1 and 3.2)
 // ---------------------------------------------------------------------------------------------------------------------
 

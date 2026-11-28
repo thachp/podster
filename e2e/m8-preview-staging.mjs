@@ -14,7 +14,8 @@
 //    session works; replayed, expired, forged and misplaced tickets and cookies are refused; `/__podster/` answers itself
 //    for every method; service workers are refused; framing and popups give nothing; the preview's headers are its own
 //    and production's are unchanged.
-// 4. The custom preview hostname: NOT SHOWN until PR 650 (M8 step 10) merges.
+// 4. The custom preview hostname (M8-P11): judged only by `--mode p11`, the workflow's second job, in a room of its own
+//    with the `staging-dns` environment's DNS token for the CI-only test domain; a full run prints it ELSEWHERE.
 // 5. B approved for publishing with its exact build; production then serves B.
 // 6. A failed replacement (C) leaves B on the preview.
 // 7. The preview deleted.
@@ -24,11 +25,17 @@
 // **Full** (the default here) is M8's acceptance gate: all of the above. **Quick** (the workflow's default, after each
 // staging deploy that touches previews) does 1 and 2 in one room, then 3's access and gate checks in Chromium alone,
 // and prints every other check NOT SHOWN, "full run only": about a quarter of an hour, against full's hour and three
-// quarters. Only a full run counts for the gate.
+// quarters. **p11** (the workflow's second job, after a full run) makes its own room, merges B, previews it, and then
+// asks for a custom preview hostname, `pvw-<random>.opster.dev`: a placeholder challenge and the DNS-only CNAME go up
+// before the ask, against a resolver caching the challenge's name missing, then the room's own challenge; once claimed
+// and active, the flow on that host from this machine (anonymous 303, a member in, a person outside refused); then the
+// disconnect, the host no longer serving, and every DNS record it made deleted. Only a full run and a p11 run, both
+// passed, count for the gate.
 //
 // **It runs from GitHub Actions,** `.github/workflows/m8-preview-staging.yml`, started by hand: the owner's machine sits
-// behind a web filter that blocks the content domain. The workflow's environment, `staging-e2e`, holds the one secret it
-// needs, PODSTER_E2E_SIGNUP_SECRET, set by the owner.
+// behind a web filter that blocks the content domain. The first job's environment, `staging-e2e`, holds the sign-up
+// secret, PODSTER_E2E_SIGNUP_SECRET, set by the owner; the second job, a p11 run, uses `staging-dns`, as M6's
+// custom-domain run does, for its own copy of that secret and the test domain's OPSTER_DNS_TOKEN and OPSTER_ZONE_ID.
 //
 // The room's upload attempts are 2 in a rolling hour, over its releases and previews together (decision 257), and the
 // run uploads four times, so the publish and the failed replacement each wait for the first two to leave the hour: the
@@ -53,6 +60,7 @@ import {
   ACCESS_PER_MINUTE, ACCESS_REFUSED_TITLE, accessRedirect, appFiles, appStoreOf, cleanUpRooms, listStores, storeGone, storeListConfig, STORE_GONE_WAIT_MS, STORE_POLL_MS, base64url, contentNotFoundProblem, CONTENT_DOMAIN, cookieFrom, cookieHeader, defaultHostProblem, DEPLOY_GRANT, deployGrantProblem, ENTER_PATH, ENTER_TITLE, enterParts, EXIT, forged, fromApp, markerBody, MARKER_PATH, moduleAnswer, pageOf, parseArgs, PLAN, PODSTER_METHODS, PODSTER_PATHS, podsterProblem,
   previewCapabilities, previewCookieProblem, previewHeaderProblems, previewProblem, PREVIEW_ROBOTS, PREVIEW_SETTLED, productionHeaderProblems, REFUSED_SITE, Results, runOutcome, secretProblem, SESSION_COOKIE, SESSION_COOKIE_MAX_AGE_S, SIGN_UPS, slowestLine, STAGING, STAGING_APP, STAGING_ORG, STATE_COOKIE, STATE_COOKIE_MAX_AGE_S, stateHash, stateRandom, TICKET_TTL_MS, unknownLabel, UPLOADS_PER_HOUR, urlCarriesToken, USAGE,
   bounded, FULL_ONLY, planFor, SESSION_MARGIN_S, TEST_SESSION_S, Unfinished, untilStopped,
+  challengeName, cleanUpCustomPreview, CNAME_TARGET, dnsEnvProblem, P11_CLAIM_SETTLE_MS, p11ClashProblem, p11DnsClient, p11Name, p11WorstCase, P11_PLACEHOLDER_PAUSE_MS, requestProblem, TEST_DOMAIN,
 } from "./m8-preview-staging-lib.mjs";
 import { RoomPublisher } from "./room-publisher.mjs";
 
@@ -69,10 +77,21 @@ if (options.help) {
 }
 /** A full run is the acceptance gate; a quick run judges only the plan's QUICK_IDS, and shows the rest NOT SHOWN. */
 const FULL = options.mode === "full";
+/** A p11 run judges M8-P11 alone, in a room of its own, with the test domain's DNS token. */
+const P11 = options.mode === "p11";
 const plan = planFor(options.mode);
 const signupSecret = process.env.PODSTER_E2E_SIGNUP_SECRET;
-/** M8-P14S's read of the content account: `{ config }`, `{ needs }` (skipped) or `{ problem }` (fails). */
-const storeList = storeListConfig(process.env);
+/** M8-P14S's read of the content account: `{ config }`, `{ needs }` (skipped) or `{ problem }` (fails). Not a p11 run's. */
+const storeList = P11 ? { needs: null, problem: null, config: null } : storeListConfig(process.env);
+// The DNS pair, a p11 run's alone: read once and taken out of the environment, so nothing this process starts can
+// inherit them. Any other run never reads them.
+const dnsProblem = P11 ? dnsEnvProblem(process.env) : null;
+const dnsToken = P11 ? process.env.OPSTER_DNS_TOKEN : undefined;
+const zoneId = P11 ? process.env.OPSTER_ZONE_ID : undefined;
+delete process.env.OPSTER_DNS_TOKEN;
+delete process.env.OPSTER_ZONE_ID;
+/** A p11 run's custom preview hostname, fresh for the run. */
+const CUSTOM = P11 ? p11Name(randomBytes(10)) : null;
 
 // ---- the contract and the configuration, before anything is sent ----
 
@@ -85,17 +104,23 @@ const contractText = (() => {
 })();
 const grantProblem = deployGrantProblem(contractText);
 {
-  console.log(`M8's staging run for previews, ${FULL ? "full: the acceptance gate" : `quick: the access and gate checks alone, every other check ${FULL_ONLY}`}, against ${STAGING}${options.dryRun ? " (dry run: nothing is sent)" : ""}`);
+  const what = FULL ? "full: the acceptance gate, with the p11 job, which judges M8-P11" : P11 ? "p11: the custom preview hostname alone (M8-P11), in a room of its own; the gate also needs a full run" : `quick: the access and gate checks alone, every other check ${FULL_ONLY}`;
+  console.log(`M8's staging run for previews, ${what}, against ${STAGING}${options.dryRun ? " (dry run: nothing is sent)" : ""}`);
   console.log(`\nSign-ups this run takes: ${SIGN_UPS.length}, of the test sign-up's 6 a minute and 40 a day.`);
   for (const { who, why } of SIGN_UPS) console.log(`  - ${who}: ${why}`);
-  console.log(`\nContent domain: ${CONTENT_DOMAIN}. Application host: ${STAGING_APP}. GitHub organization: ${STAGING_ORG}. Browsers: ${options.engines.join(", ")}.`);
-  console.log(`Waits, in seconds: repository ${options.setupWait}, merge ${options.mergeWait}, release ${options.releaseWait}, takedown ${options.takedownWait}, upload ${options.uploadWait} (the room's ${UPLOADS_PER_HOUR} upload attempts an hour), revocation ${options.revokeWait}. The run's deadline: ${options.deadline} s.`);
-  console.log(`The preview store's deletion (M8-P14S): ${storeList.config ? "checked from the content account's D1 list, read-only" : storeList.needs ? `skipped, ${storeList.needs}` : `fails: ${storeList.problem}`}.`);
+  console.log(`\nContent domain: ${CONTENT_DOMAIN}. Application host: ${STAGING_APP}. GitHub organization: ${STAGING_ORG}. Browsers: ${options.engines.join(", ") || "none, the flow is checked from this machine"}.`);
+  if (P11) {
+    console.log(`Test domain: ${TEST_DOMAIN}. This run's custom preview hostname: ${CUSTOM}, its challenge at ${challengeName(CUSTOM)}, its CNAME to ${CNAME_TARGET}, DNS-only.`);
+    console.log(`Waits, in seconds: repository ${options.setupWait}, merge ${options.mergeWait}, preview ${options.releaseWait}, claim ${Math.max(options.claimWait, P11_CLAIM_SETTLE_MS / 1000)}, active ${options.activeWait}, serve ${options.serveWait}, takedown ${options.takedownWait}: at worst ${p11WorstCase(options)} s with the checks. The run's deadline: ${options.deadline} s.`);
+  } else {
+    console.log(`Waits, in seconds: repository ${options.setupWait}, merge ${options.mergeWait}, release ${options.releaseWait}, takedown ${options.takedownWait}, upload ${options.uploadWait} (the room's ${UPLOADS_PER_HOUR} upload attempts an hour), revocation ${options.revokeWait}. The run's deadline: ${options.deadline} s.`);
+    console.log(`The preview store's deletion (M8-P14S): ${storeList.config ? "checked from the content account's D1 list, read-only" : storeList.needs ? `skipped, ${storeList.needs}` : `fails: ${storeList.problem}`}.`);
+  }
   if (options.dryRun) {
     console.log(`\nThe ${plan.length} checks, in order:`);
-    for (const entry of plan) console.log(`  ${entry.id.padEnd(8)} ${entry.title}${entry.notShown ? ` [NOT SHOWN: ${entry.notShown}]` : ""}${entry.needs ? ` [needs: ${entry.needs.join(" and ")}]` : ""}`);
+    for (const entry of plan) console.log(`  ${entry.id.padEnd(8)} ${entry.title}${entry.notShown ? ` [NOT SHOWN: ${entry.notShown}]` : ""}${entry.elsewhere ? ` [ELSEWHERE: ${entry.elsewhere}]` : ""}${entry.needs ? ` [needs: ${entry.needs.join(" and ")}]` : ""}`);
   }
-  const problem = secretProblem(signupSecret);
+  const problem = [secretProblem(signupSecret), dnsProblem].filter(Boolean).join("; ") || null;
   if (grantProblem) {
     console.error(`\nRefused: ${grantProblem}. The run can't ask for a release without one. Nothing was sent.`);
     process.exit(EXIT.notOn);
@@ -105,7 +130,7 @@ const grantProblem = deployGrantProblem(contractText);
     process.exit(EXIT.refused);
   }
   if (options.dryRun) {
-    console.log(`\nThe configuration is complete${problem ? `, but for the sign-up secret: ${problem}` : ""}. Nothing was sent to staging, GitHub or ${CONTENT_DOMAIN}.`);
+    console.log(`\nThe configuration is complete${problem ? `, but for: ${problem}` : ""}. Nothing was sent to staging, GitHub, Cloudflare or ${CONTENT_DOMAIN}.`);
     process.exit(problem ? EXIT.refused : 0);
   }
 }
@@ -129,6 +154,26 @@ if (storeList.config) {
   secret(storeList.config.token);
   secret(storeList.config.accountId);
 }
+if (P11) {
+  secret(dnsToken);
+  secret(zoneId);
+}
+/** A p11 run's DNS client: a stopped run makes no new record, and clean-up's listings and deletes always go out. */
+const dns = P11
+  ? p11DnsClient({
+      token: dnsToken,
+      zoneId,
+      host: CUSTOM,
+      fetch: (...args) => fetch(...args),
+      log: (line) => say(`     ${line}`),
+      gate: () => {
+        if (run.stopping) throw new Halt(run.why);
+      },
+    })
+  : null;
+/** The p11 run's room and whether it asked for the custom preview hostname: clean-up removes the request first. */
+const custom = { room: null, asked: false };
+const customPath = () => `/v1/workspaces/${custom.room}/preview-hostname`;
 const results = new Results(plan, say);
 /** Browsers open now: a stop closes them, so every Playwright wait ends at once. */
 const openBrowsers = new Set();
@@ -138,6 +183,12 @@ run.onStop((why) => {
   stopped.abort(new Halt(why));
   for (const browser of openBrowsers) browser.close().catch(() => {});
   console.log(`     ${why}: every wait and request ends now; clean-up follows`);
+  // A p11 run's records at once, side by side with the request's removal, bounded at 2 s: a cancel's SIGKILL follows
+  // its SIGINT by about ten seconds, and the full clean-up after this lists the names and deletes again.
+  if (P11 && (custom.asked || dns.made.size)) {
+    const fast = run.asCleanUp(() => Promise.all([custom.asked && owner ? owner.dash("DELETE", customPath(), {}, { timeoutMs: 2000 }).catch(() => null) : null, dns.removeMade().catch(() => null)]));
+    Promise.race([fast, new Promise((done) => setTimeout(done, 2000))]).then(() => console.log(run.out(`     ${why}: the fast clean-up asked for the custom preview hostname's removal; ${dns.made.size} DNS record(s) still held`)));
+  }
 });
 // The run's own deadline, inside the workflow's timeout, so clean-up always has time to run. It holds the event loop
 // (cleanUp clears it), so a wait that holds nothing of its own still ends at the deadline rather than at exit 13.
@@ -429,7 +480,8 @@ async function inBrowsers(all) {
 
 // ---- the run ----
 
-async function main() {
+/** The owner, the run's first room, and whether release and previews answer: both modes' start. */
+async function ownerAndRoom() {
   say("\n## the owner, the room, and whether release and previews answer");
   owner = await run.person("the room's owner");
   run.mask(owner.id, "[owner]");
@@ -456,7 +508,10 @@ async function main() {
     if (access.status === 404 && access.code === "not_found") throw new NotOn("/v1/preview-access answers as a missing route: PREVIEW_TICKET_KEY isn't set on staging, or previews are off");
     refusedAs(access, 404, "preview_access_refused", "the owner's /v1/preview-access for an unknown host");
   }
+}
 
+/** The admin, a member and an outsider, the coding agent, and the room's repository with push and merge granted. */
+async function peopleAndRepository(name) {
   say("\n## the other people, the agent and the repository");
   admin = await run.person("the room's admin");
   run.mask(admin.id, "[admin]");
@@ -474,9 +529,14 @@ async function main() {
   run.leftBehind.push(`agent ${coder.id}`);
   await owner.addAgent(room, coder);
   say(`     coder ${coder.id}`);
-  await run.setUpRepository(owner, room, "m8-preview");
+  await run.setUpRepository(owner, room, name);
   await run.give(owner, coder, "push", room);
   await run.give(owner, admin, "merge", room);
+}
+
+async function main() {
+  await ownerAndRoom();
+  await peopleAndRepository("m8-preview");
   taskA = await run.newTask({ owner, coder, reviewer: admin }, "build-a", room);
   await run.changeAndMerge({ owner, coder, merger: admin }, taskA, appFiles(TAG_A));
   taskB = await run.newTask({ owner, coder, reviewer: admin }, "build-b", room);
@@ -916,8 +976,6 @@ async function main() {
     },
   ]);
 
-  results.add("M8-P11", "notShown", PLAN.find((e) => e.id === "M8-P11").notShown);
-
   say("\n## B approved for publishing, with its exact build");
   await check("M8-P12", async () => {
     after("M8-P03");
@@ -1012,6 +1070,139 @@ async function main() {
     });
 }
 
+// ---- M8-P11: the custom preview hostname, a p11 run's alone ----
+
+/** The p11 room's preview hostname request, or null. */
+const requestOf = async () => (await owner.must("GET", customPath())).request;
+/** Whether `host` answers a navigation with no session with the gate's 303 to /preview-access for it. Never throws. */
+async function gateAt(host) {
+  try {
+    const nav = await hostAsk(url(host, "/"), { headers: NAV });
+    return { gated: nav.status === 303 && accessRedirect(header(nav, "location"), host, "/").problem === null, status: nav.status };
+  } catch (error) {
+    if (error instanceof Halt) throw error;
+    return { gated: false, error: cause(error) };
+  }
+}
+/** Whether `host` still serves the preview to `jar`'s session: B's page, or the gate. A failed request serves nothing. */
+async function servingAt(host, jar) {
+  try {
+    const nav = await hostAsk(url(host, "/"), { headers: { ...NAV, cookie: jarCookie(jar) } });
+    const gate = nav.status === 303 && String(header(nav, "location") ?? "").startsWith(`${STAGING_APP}/preview-access?`);
+    return { serving: (nav.status === 200 && fromApp(nav.body, TAGS)) || gate, status: nav.status };
+  } catch (error) {
+    if (error instanceof Halt) throw error;
+    return { serving: false, error: cause(error) };
+  }
+}
+
+/**
+ * A p11 run (the workflow's second job): its own room, one merge of B and a preview of it, then M8-P11. The custom
+ * preview hostname's CNAME and a placeholder challenge go up before the ask, so the room's first look at the challenge's
+ * name never caches it missing (a resolver keeps a miss for the zone's negative TTL, far past the wait; M6's run
+ * 45796822191 saw that); the placeholder is no room's value, so it proves nothing. Then the room's own challenge, the
+ * claim, Cloudflare active, the flow on that host from this machine, and the disconnect: the request ends, the host
+ * stops serving while its DNS is still in place, the default preview host still gates, and then the DNS records go.
+ */
+async function p11Main() {
+  await ownerAndRoom();
+  custom.room = room;
+  await peopleAndRepository("m8-p11");
+  taskB = await run.newTask({ owner, coder, reviewer: admin }, "build-b", room);
+  await run.changeAndMerge({ owner, coder, merger: admin }, taskB, appFiles(TAG_B));
+
+  say(`\n## a preview of build B, then ${CUSTOM}`);
+  await check("M8-P11", async () => {
+    // The preview, as M8-P03 makes it. Release needs a public room, and a public room person review (decision 159).
+    await owner.must("PUT", `/v1/workspaces/${room}/review-policy`, { require_person: true, policy_version: await owner.policyVersion(room) });
+    const madePublic = await publisher.publish(owner, room);
+    ok(madePublic.ok, `making the room public: HTTP ${madePublic.status} ${madePublic.code ?? ""}`);
+    r1.releaseOn = true;
+    await owner.must("PUT", `/v1/workspaces/${room}/release-config`, { enabled: true, expected_version: 0 });
+    const askedPreview = await owner.must("POST", `/v1/workspaces/${room}/tasks/${taskB.id}/preview`, { commit_sha: taskB.mergeSha });
+    r1.previewMade = true;
+    const settled = await within(options.releaseWait, `preview release ${askedPreview.id} settling`, () => previewOf(), (p) => PREVIEW_SETTLED.includes((p?.serving?.id === askedPreview.id ? p.serving : p?.replacement)?.state));
+    const problem = previewProblem(settled.value, { releaseId: askedPreview.id, commit: taskB.mergeSha, replacement: null });
+    ok(!problem, `the preview of B: ${problem}`);
+    previewB = settled.value.serving;
+    const at = defaultHostProblem(settled.value.default_host);
+    ok(!at.problem, `the preview host: ${at.problem}`);
+    previewHost = settled.value.default_host;
+    secret(at.label);
+    eq(settled.value.custom_host, null, "the preview's custom host before the ask");
+    say(`     preview release ${previewB.id} served after ${settled.seconds} s`);
+
+    // The CNAME and the placeholder, then the ask, then the room's own challenge.
+    await dns.cname();
+    await dns.txt(randomBytes(32).toString("hex"));
+    await run.pause(P11_PLACEHOLDER_PAUSE_MS);
+    custom.asked = true;
+    const askedName = await owner.dash("PUT", customPath(), { hostname: CUSTOM });
+    if (askedName.status === 404 && askedName.code === "not_found") throw new NotOn("the room's preview hostname answers as a missing route: the API on staging doesn't have PR 650 (M8 step 10)");
+    if (askedName.status === 409 && askedName.code === "hostname_unavailable") throw new NotOn("the name was refused hostname_unavailable: the deployment can't classify names (no content domain, or no Public Suffix List)");
+    ok(askedName.ok, `asking for ${CUSTOM}: HTTP ${askedName.status} ${askedName.code ?? ""}`);
+    const request = askedName.body?.request;
+    eq(requestProblem(request, { hostname: CUSTOM, state: "pending", setup: "proof_pending" }), null, `the request for ${CUSTOM}`);
+    await dns.txt(request.challenge_value);
+    const claimS = Math.max(options.claimWait, P11_CLAIM_SETTLE_MS / 1000);
+    const claim = await within(claimS, `the claim of ${CUSTOM}`, requestOf, (r) => r?.state !== "pending", 5000);
+    // Another room's claim holds the name: a clash the run's listings couldn't see. It takes nothing further.
+    if (claim.value?.state === "refused" && claim.value?.end_reason === "hostname_claimed") throw new Error(`${CUSTOM} is held by another room's claim (hostname_claimed): a clash, so the run takes it no further`);
+    eq(requestProblem(claim.value, { hostname: CUSTOM, state: "claimed" }), null, `the request${claim.value?.end_reason ? ` (${claim.value.end_reason})` : ""}`);
+    const active = await within(options.activeWait, "Cloudflare reading the custom hostname active", requestOf, (r) => r?.setup_status !== "provider_pending", 5000);
+    eq(requestProblem(active.value, { hostname: CUSTOM, state: "claimed", setup: "active" }), null, "the request once Cloudflare answered");
+    const shown = (await previewOf()).custom_host;
+    eq([shown?.hostname ?? null, shown?.setup_status ?? null], [CUSTOM, "active"], "the preview's custom host, as a viewer reads it");
+    const serving = await within(options.serveWait, `${CUSTOM} serving the preview's gate`, () => gateAt(CUSTOM), (g) => g.gated, 5000);
+    say(`     claimed ${claim.seconds} s after the challenge was published; active ${active.seconds} s later; the gate on ${CUSTOM} ${serving.seconds} s after that`);
+
+    // The flow on the custom host, from this machine.
+    const problems = [];
+    const anon = await anonymousState(CUSTOM);
+    problems.push(...previewHeaderProblems(anon.nav.headers, CUSTOM, { cookies: true, custom: true }).map((p) => `the 303: ${p}`));
+    const stateProblem = previewCookieProblem(anon.state, STATE_COOKIE_MAX_AGE_S);
+    if (stateProblem) problems.push(`the state cookie: ${stateProblem}`);
+    if (fromApp(anon.nav.body, TAGS)) problems.push("the 303 carries the app's content");
+    const fetched = await hostAsk(url(CUSTOM, "/api/whoami"), { headers: FETCH });
+    if (fetched.status !== 401 || fetched.body !== "preview_access_required\n") problems.push(`a fetch-style request with no session answered ${fetched.status}, not 401 preview_access_required`);
+    const got = await grant(member, CUSTOM);
+    const exchanged = await exchangeAt(CUSTOM, got.parts, got.stateValue);
+    ok(exchanged.status === 200, `the member's exchange on ${CUSTOM} answered ${exchanged.status} ${exchanged.body.trim().slice(0, 40)}`);
+    const session = cookieFrom(exchanged.setCookies, SESSION_COOKIE);
+    ok(session?.value, "the exchange set no session cookie");
+    secret(session.value);
+    const refreshed = cookieFrom(exchanged.setCookies, STATE_COOKIE);
+    if (refreshed?.value) secret(refreshed.value);
+    const sessionProblem = previewCookieProblem(session, SESSION_COOKIE_MAX_AGE_S);
+    if (sessionProblem) problems.push(`the session cookie: ${sessionProblem}`);
+    problems.push(...previewHeaderProblems(exchanged.headers, CUSTOM, { cookies: true, custom: true }).map((p) => `the exchange: ${p}`));
+    const jar = { state: refreshed?.value ?? got.stateValue, session: session.value };
+    const index = await hostAsk(url(CUSTOM, "/"), { headers: { ...NAV, cookie: jarCookie(jar) } });
+    if (index.status !== 200 || index.body !== pageOf(TAG_B)) problems.push(`B's page on ${CUSTOM} answered ${index.status}, not B's page`);
+    problems.push(...previewHeaderProblems(index.headers, CUSTOM, { custom: true }).map((p) => `the page: ${p}`));
+    const read = await hostAsk(url(CUSTOM, "/api/whoami"), { headers: { ...FETCH, cookie: jarCookie(jar) } });
+    if (read.status !== 200 || moduleAnswer(read.body, TAG_B)?.path !== "/api/whoami") problems.push(`the member's read answered ${read.status}, not B's module`);
+    // The custom host's session is for that host alone, by its aud: the default preview host refuses it.
+    const elsewhere = await previewRead("/api/whoami", jar);
+    if (elsewhere.status !== 401 || fromApp(elsewhere.body, TAGS)) problems.push(`the custom host's session at the default preview host answered ${elsewhere.status}, not 401`);
+    const outside = await askAccess(outsider, { host: CUSTOM, st: anon.st, r: "/" });
+    if (outside.status !== 404 || outside.code !== "preview_access_refused") problems.push(`the outsider's ask for ${CUSTOM} answered ${outside.status} ${outside.code ?? ""}, not 404 preview_access_refused`);
+    ok(problems.length === 0, problems.join("; "));
+
+    // The disconnect: the request ends, and the host stops serving while its DNS is still in place.
+    const removed = await owner.dash("DELETE", customPath(), {});
+    ok(removed.ok, `disconnecting ${CUSTOM}: HTTP ${removed.status} ${removed.code ?? ""}`);
+    const ended = removed.body?.request?.state ?? null;
+    ok(ended === null || ["ending", "ended"].includes(ended), `the disconnect answered ${ended}, not ending`);
+    const down = await within(options.takedownWait, `${CUSTOM} no longer serving the preview`, () => servingAt(CUSTOM, jar), (s) => !s.serving, 5000);
+    const still = await gateAt(previewHost);
+    ok(still.gated, `the default preview host no longer gates after the disconnect (${still.status ?? still.error})`);
+    const dnsGone = await dns.removeAll();
+    ok(!dnsGone.left.length && !dnsGone.unread.length && !dnsGone.held.length, `the run's DNS records: still listed ${dnsGone.left.join(", ") || "none"}; unread ${dnsGone.unread.join(", ") || "none"}; not deleted ${dnsGone.held.join(", ") || "none"}`);
+    return `claimed ${claim.seconds} s after its challenge, active ${active.seconds} s later; on ${CUSTOM} anonymous 303 to /preview-access with a __Host- state cookie and a fetch 401, the member exchanged in and read B's page and module with the custom host's headers (HSTS without includeSubDomains), that session refused on the default preview host, the outsider refused 404; disconnected (${ended ?? "no request"}), it stopped serving within ${down.seconds} s (${down.status ?? down.error}), the default preview host still gates, and its ${dns.asked.length} DNS records are deleted`;
+  });
+}
+
 /**
  * A second disposable room with its own repository, merged task and preview, for M8-P07H: a preview host other than
  * the first room's, which has an exchange of its own. Its preview is its room's one upload this hour. Answers its host.
@@ -1067,14 +1258,16 @@ async function leftoverRepositories() {
 async function cleanUp() {
   clearTimeout(deadline);
   clearTimeout(sessionsEnd);
-  const said = owner
+  // A p11 run's custom preview hostname first, its request and then its DNS records, before anything else can run out.
+  const said = P11 && owner ? await cleanUpCustomPreview(custom, { readRequest: () => owner.dash("GET", customPath()), removeRequest: () => owner.dash("DELETE", customPath(), {}), dns }) : [];
+  said.push(...(owner
     ? await cleanUpRooms(rooms, {
         readPreview: (id) => owner.dash("GET", `/v1/workspaces/${id}/preview`),
         deletePreview: (id) => deletePreview(id),
         readConfig: (id) => owner.dash("GET", `/v1/workspaces/${id}/release-config`),
         putConfig: (id, body) => owner.dash("PUT", `/v1/workspaces/${id}/release-config`, body),
       })
-    : [];
+    : []));
   const { left } = await publisher.stop();
   if (left) said.push(`${left} room(s) could NOT be made private again: ${[...publisher.published.keys()].join(", ")}`);
   said.push(...(await run.cleanUpShared()));
@@ -1123,12 +1316,29 @@ try {
   const listed = previewCapabilities(names);
   results.add("M8-P01", listed.length ? "fail" : "pass", listed.length ? `capabilities discovery lists ${listed.join(", ")}` : `${names.length} capabilities, none reaching a preview; an unknown host is the content Worker's not found`);
 }
+// A p11 run's DNS, before any sign-up: the token is active, and neither the run's name nor its challenge's holds a
+// record, since a claim on the name, the owner's or another room's, needs its challenge at exactly that name.
+if (P11) {
+  let refusal = null;
+  try {
+    if (!(await dns.verify())) refusal = "the DNS token isn't active";
+    else refusal = p11ClashProblem(CUSTOM, await dns.list(CUSTOM), await dns.list(challengeName(CUSTOM)));
+  } catch (error) {
+    refusal = `the DNS token couldn't be checked: ${cause(error)}`;
+  }
+  if (refusal) {
+    console.error(run.out(`\nRefused: ${refusal}.\nNo sign-up was taken, and nothing was written.`));
+    run.removeWork();
+    process.exit(EXIT.refused);
+  }
+  say(`     the DNS token is active and lists ${TEST_DOMAIN}'s zone; neither ${CUSTOM} nor its challenge's name holds a record`);
+}
 let notOn = null;
 let halted = false;
 let cleanupLines = [];
 try {
   // Raced with the stop: if something main awaits never settles, clean-up still goes ahead UNWIND_MS after a stop.
-  await untilStopped(main(), { signal: stopped.signal, graceMs: UNWIND_MS });
+  await untilStopped(P11 ? p11Main() : main(), { signal: stopped.signal, graceMs: UNWIND_MS });
 } catch (error) {
   if (error instanceof NotOn) notOn = cause(error);
   halted = error instanceof Halt || run.stopping;
@@ -1138,6 +1348,7 @@ try {
   for (const entry of plan) {
     if (results.has(entry.id)) continue;
     if (entry.notShown) results.add(entry.id, "notShown", entry.notShown);
+    else if (entry.elsewhere) results.add(entry.id, "elsewhere", entry.elsewhere);
     else if (entry.needs && storeList.needs) results.add(entry.id, "skipped", storeList.needs);
     else results.add(entry.id, "fail", notRun);
   }
@@ -1161,9 +1372,11 @@ const outcome = runOutcome(results, plan);
 say(`\nThe ${options.mode} run: ${results.summary()}, in ${Math.round((Date.now() - started) / 1000)} s. Sign-ups asked for: ${run.signUpsAsked}.`);
 if (run.signUpUnknown) say("A sign-up's answer was lost in transport: whether staging took it is unknown, and it wasn't asked again.");
 if (outcome.unshown.length) say(`Not shown, so the run doesn't count as passed: ${outcome.unshown.join(", ")}.`);
-if (!FULL) say(`A quick run judges ${plan.filter((e) => !e.notShown).length} of the ${plan.length} checks; the rest are NOT SHOWN, "${FULL_ONLY}". Only a full run counts for M8's gate.`);
+if (options.mode === "quick") say(`A quick run judges ${plan.filter((e) => !e.notShown).length} of the ${plan.length} checks; the rest are NOT SHOWN, "${FULL_ONLY}". Only a full run and a p11 run, both passed, count for M8's gate.`);
+if (P11) say(`A p11 run judges ${plan.map((e) => e.id).join(" and ")} alone. M8's gate counts it only beside a full run that passed: the workflow's first job.`);
+if (outcome.elsewhere.length) say(`Judged by the workflow's second job (--mode p11), never by this run, and needed passed there for M8's gate: ${outcome.elsewhere.join(", ")}. This run's exit code says nothing of it.`);
 if (outcome.skipped.length) say(`Skipped, for want of the secrets they need: ${outcome.skipped.join(", ")}. The exit code doesn't count them.`);
-say(`NOT SHOWN${FULL ? " by design" : `, by design or ${FULL_ONLY}`}, and named in the plan with why: ${outcome.notShown.join(", ")}.`);
+if (outcome.notShown.length) say(`NOT SHOWN${FULL ? " by design" : `, by design or ${FULL_ONLY}`}, and named in the plan with why: ${outcome.notShown.join(", ")}.`);
 say(`Left behind on staging: ${run.leftBehind.join("; ") || "nothing"}. Every test session was signed out.`);
 say(slowestLine(run.requests));
 process.exit(outcome.code);

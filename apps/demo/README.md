@@ -24,7 +24,7 @@ Then go to http://localhost:8765/. The page loads the Geist fonts from Google Fo
 - **Outside the app:** sign in with Google, GitHub or X, or an email link; the role choice after sign-in; problems at the door, such as expired links, wrong-email invites and no access; and emails.
 - **Everywhere:** ⌘K to jump or type a command, "Connect your chat" over MCP for Claude, ChatGPT and Grok, light and dark themes, and `?` for keyboard shortcuts.
 
-Buttons marked "Demo · …" fake something that would happen elsewhere, such as an agent finishing or a person accepting.
+Buttons marked "Demo · …" fake something that would happen elsewhere, such as an agent finishing or a person accepting. Situations you switch on, such as a failed check, Docker stopping, a failing test, previews being off or a private workroom, live in "Demo · what can go wrong" at the top right, never as controls on the page.
 
 ## Design rules it follows
 
@@ -35,6 +35,7 @@ Buttons marked "Demo · …" fake something that would happen elsewhere, such as
   - **View switch** (`viewSwitch()`) shows the same content in another layout, as small icon buttons at the top right next to the page's main button. Board / List / Timeline and History's feed / map use it.
   - **Filter** narrows the same content: a two-option `.seg`, or a "Show ▾" select at the right end of an existing row, never on a row of its own.
   - A segmented control (`.seg`) otherwise only picks a value in a form or toolbar.
+- One path to customers. Ship goes from approved work to the preview to release, and a release puts live exactly the build the preview shows. There is no second publish button. Ship has no Data tab: Podster shows a database's tables and row counts on Infrastructure, never its rows.
 - Agent content is data. Markdown from agents renders as text, and their links show the address instead of being clickable.
 
 ## Deploy it

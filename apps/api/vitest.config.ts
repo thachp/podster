@@ -23,6 +23,13 @@ assertApiBuild(new URL("./build/", import.meta.url), ["failpoints"], "npm run pr
 const { publicKey, privateKey } = generateKeyPairSync("ed25519");
 const pub = publicKey.export({ format: "jwk" });
 
+// The preview ticket key (M8 step 7), a throwaway per run as the assertion key is: `<kid>:<64 hex seed>`, the form
+// `podster_egress::preview_key` reads. Tests check what the API signed with the public half. No environment binds the
+// name; the real key is the owner's to make through the wizard (decision 258).
+const previewTicket = generateKeyPairSync("ed25519");
+const previewSeed = Buffer.from(previewTicket.privateKey.export({ format: "jwk" }).d ?? "", "base64url").toString("hex");
+const previewPublic = previewTicket.publicKey.export({ format: "jwk" }).x;
+
 // Wake's outbound requests land here, so tests can see them and choose how the far end answers.
 const hookRequests: { host: string; path: string; signature: string | null; agent: string | null; authorization: string | null; a2aVersion: string | null; body: string }[] = [];
 
@@ -207,6 +214,8 @@ const pool = (partition: ContentPartition) =>
         ],
         bindings: {
           ASSERTION_KEYS: JSON.stringify({ test: pub.x }),
+          PREVIEW_TICKET_KEY: `test-run:${previewSeed}`,
+          TEST_PREVIEW_TICKET_PUBLIC: previewPublic,
           SCANNER_SECRET: "test-scanner-secret",
           // Test operators only (M4 step 10). Naming real ones is the owner's call.
           OPERATORS: "per_operator_one, per_operator_two",
@@ -250,6 +259,9 @@ const pool = (partition: ContentPartition) =>
           // binds any of these names, and the real ones are the owner's to set.
           CONTENT_ACCOUNT_ID: FAKE_CONTENT.account,
           CONTENT_DISPATCH_NAMESPACE: CONTENT_PARTITIONS[partition].namespace,
+          // The preview dispatch namespace (M8 step 6), apart from production's in every partition. A test value: no
+          // environment binds this name; the real namespace is the owner's to make (decision 258).
+          CONTENT_PREVIEW_NAMESPACE: CONTENT_PARTITIONS[partition].previewNamespace,
           CONTENT_KV_NAMESPACE_ID: CONTENT_PARTITIONS[partition].kvNamespace,
           CONTENT_DOMAIN: FAKE_CONTENT.domain,
           CONTENT_SCRIPTS_TOKEN: FAKE_CONTENT.scriptsToken,
@@ -293,7 +305,7 @@ const pool = (partition: ContentPartition) =>
             withoutList: stagingRequestersProblem(readFileSync(new URL("./wrangler.jsonc", import.meta.url), "utf8").replace(/^\s*"REPOSITORY_REQUESTERS":.*\n/m, "")),
             valid: Object.fromEntries(["operators,test-people", "test-people", "per_owner1", "", "operators,", "everyone"].map((value) => [value, validRequesters(value)])),
           }),
-          TEST_D1_SCHEMA: ["0001_membership_index.sql", "0002_room_status.sql", "0003_membership_by_org.sql", "0004_ownerless_rooms.sql", "0005_public_workroom_index.sql", "0006_public_explore_order.sql", "0007_repo_room_index.sql", "0008_app_label_index.sql", "0009_app_label_approved.sql"].map((name) => readFileSync(new URL(`./migrations/${name}`, import.meta.url), "utf8")).join("\n").replace(/--.*$/gm, ""),
+          TEST_D1_SCHEMA: ["0001_membership_index.sql", "0002_room_status.sql", "0003_membership_by_org.sql", "0004_ownerless_rooms.sql", "0005_public_workroom_index.sql", "0006_public_explore_order.sql", "0007_repo_room_index.sql", "0008_app_label_index.sql", "0009_app_label_approved.sql", "0010_app_label_kind.sql"].map((name) => readFileSync(new URL(`./migrations/${name}`, import.meta.url), "utf8")).join("\n").replace(/--.*$/gm, ""),
           TEST_SIGNING_JWK: JSON.stringify(privateKey.export({ format: "jwk" })),
           // Every route the contract lists, for the route-list test (M4 step 7), and the public view's schema.
           TEST_API_ROUTES: JSON.stringify(contractRoutes()),
@@ -315,6 +327,7 @@ const OWN_PARTITION: Record<Exclude<ContentPartition, "default">, string> = {
   "serve-entry": "test/serve-entry.spec.ts",
   "custom-routing": "test/custom-routing.spec.ts",
   "custom-marker": "test/custom-marker.spec.ts",
+  preview: "test/preview.spec.ts",
 };
 // bound-meta.ts records each test's time bound for the duration report (e2e/test-durations.mjs).
 const shared = { testTimeout: 30000, setupFiles: ["./test/bound-meta.ts"] };

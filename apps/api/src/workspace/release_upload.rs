@@ -17,6 +17,11 @@
 //! path could open for static sites alone (`code_releases_open`). *Open since 2026-11-25,* on spike H's evidence; only
 //! a test build closes it again, for a room a test names.
 //!
+//! *Since M8 step 9:* **every release's build is recorded** once the first pass has fetched and checked every file, and
+//! before its store or anything else is asked for (`release_build::record`): its build ID, from what was fetched, and its
+//! storage warning. A release made from a preview whose build isn't the one tested fails `build_mismatch` there, and
+//! nothing is sent.
+//!
 //! One room command, `{ release_id }`, for a release that is `uploading`. The job's driver (`release_driver`) calls
 //! it, after it has started the upload and before it commits the release live. In order:
 //!
@@ -76,6 +81,7 @@ use podster_core::app_code::{
 };
 use podster_core::app_requests::HostKind;
 use podster_core::app_store::Binding;
+use podster_core::preview_build::{build_id_of, names_browser_storage, FetchedFile};
 use podster_core::release::{
     fetch_batches, file_reads, upload_requests, ReleaseState, FETCH_PASSES, TREE_READS,
 };
@@ -87,6 +93,14 @@ use podster_core::release_uncertain::{script_write_outcome, WriteOutcome};
 /// The room's path for uploading a release's files. Nothing outside the Worker reaches it; the job's driver asks the
 /// same command directly.
 pub(crate) const INTERNAL_RELEASE_UPLOAD: &str = "/internal/release-upload";
+/// Whether a release may bind the store of `label`: only when the label's kind is the release's own environment
+/// (`podster_core::preview::store_belongs`). A label the room doesn't have, or a release in no environment, may not.
+fn store_environment_matches(sql: &SqlStorage, release_id: &str, label: &str) -> R<bool> {
+    let release = super::preview::environment_of(sql, release_id)?;
+    Ok(super::preview::label_kind(sql, label)?
+        .is_some_and(|store| podster_core::preview::store_belongs(release, store).is_ok()))
+}
+
 /// `waiting`, when the deployment has no provider to upload to; and the driver's code while it idles for that.
 pub(super) const NO_PROVIDER: &str = podster_core::release_driver::NO_CONTENT_PROVIDER;
 /// `waiting`, when the provider gave no answer to go on, at the session, a bucket or the script.
@@ -161,11 +175,14 @@ async fn fetch_each(
     Ok(())
 }
 
-/// The first pass's yield: the plan, every file's hash, and the app's manifest's bytes if the release has one.
+/// The first pass's yield: the plan, every file's hash, and the app's manifest's bytes if the release has one. And, for
+/// the build (M8 step 9), every file's SHA-256 and whether any of its text names browser storage.
 struct FirstPass {
     plan: ReadPlan,
     hashes: Vec<String>,
     manifest: Option<Vec<u8>>,
+    sha256s: Vec<String>,
+    names_storage: bool,
 }
 
 impl FirstPass {
@@ -188,6 +205,30 @@ impl FirstPass {
         };
         upload_form(&plan, self.manifest.as_deref())
     }
+
+    /// The build ID of what this pass fetched and checked, as `form` will upload it
+    /// (`podster_core::preview_build::build_id_of`), or the code to fail the release by.
+    fn build(&self, form: &UploadForm, commit_sha: &str) -> Result<String, &'static str> {
+        let fetched: Vec<FetchedFile> = self
+            .plan
+            .files
+            .iter()
+            .zip(&self.hashes)
+            .zip(&self.sha256s)
+            .map(|((file, hash), sha256)| FetchedFile {
+                path: &file.path,
+                manifest_hash: hash,
+                sha256,
+            })
+            .collect();
+        build_id_of(form, commit_sha, &self.plan.tree, &fetched).map_err(|refusal| refusal.code())
+    }
+}
+
+/// The SHA-256 of `bytes`, as 64 lower-case hexadecimal characters.
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(bytes))
 }
 
 /// Whether a release's script carries code, and whether it asks for its store.
@@ -227,8 +268,14 @@ async fn read_files(
     // manifest's, which say whether the app asks for its store.
     let all: Vec<&ReadFile> = plan.files.iter().collect();
     let mut hashes: Vec<String> = Vec::with_capacity(all.len());
+    let mut sha256s: Vec<String> = Vec::with_capacity(all.len());
+    let mut names_storage = false;
     let mut manifest = None;
     fetch_each(reader, &all, |place, hash, bytes| {
+        // The build's own record (M8 step 9): each file's SHA-256, and the storage warning, a string search of its
+        // text that never blocks.
+        sha256s.push(sha256_hex(&bytes));
+        names_storage = names_storage || names_browser_storage(&bytes);
         let is_manifest = all
             .get(place)
             .is_some_and(|file| file.path == MANIFEST_PATH);
@@ -243,6 +290,8 @@ async fn read_files(
         plan,
         hashes,
         manifest,
+        sha256s,
+        names_storage,
     })
 }
 
@@ -475,6 +524,29 @@ impl Workspace {
         takedown::provider(&self.env, &sql)
     }
 
+    /// The provider a release's script goes to: **a preview release's only to the preview namespace**
+    /// (`Provider::for_previews`; M8 step 6, the preview plan's 3.1), production's only to production's
+    /// ([`Workspace::upload_provider`]). A release whose environment can't be read goes nowhere. Test builds only: a room
+    /// a test gave `test_release_upload_provider` uploads a preview to the test Worker's preview provider, as it does a
+    /// release to its production one.
+    pub(super) fn upload_provider_for(&self, release_id: &str) -> R<Option<Provider>> {
+        let sql = self.state.storage().sql();
+        if !super::preview::is_preview(&sql, release_id)? {
+            return Ok(self.upload_provider());
+        }
+        #[cfg(feature = "failpoints")]
+        if rows(
+            &sql,
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'test_release_upload_provider'",
+            vec![],
+        )
+        .is_ok_and(|found| !found.is_empty())
+        {
+            return Ok(Provider::for_previews(&self.env));
+        }
+        Ok(super::preview_apply::provider(&self.env, &sql))
+    }
+
     /// **The gate for apps with code** (`podster_core::app_code::CODE_RELEASES_COMPLETE`), alone: open everywhere while
     /// it is true, as it is since 2026-11-25; closed while it is false, whatever the providers, `RELEASES` and the
     /// release path's own gate say, so a release that carries code fails `release_code_not_available` before any store
@@ -554,6 +626,16 @@ impl Workspace {
             let now = release_now(sql);
             let ready = match upload_ready(sql, &id, &reads, true, now)? {
                 UploadReady::Answer(answer) => WriteReady::Answer(answer),
+                // A script binds only its own environment's store (M8 step 6; the preview plan's 3.1, "Store", and
+                // section 8): the store is its label's, and a label's kind is its environment.
+                UploadReady::Go { .. } if !store_environment_matches(sql, &id, &label)? => {
+                    WriteReady::Answer(upload_failed(
+                        sql,
+                        &id,
+                        podster_core::preview::StoreEnvironmentMismatch.code(),
+                        now,
+                    )?)
+                }
                 UploadReady::Go { .. } => {
                     match release_store::script_binding_for(sql, &id, &label, wants_store)? {
                         Err(why) => WriteReady::Answer(upload_failed(sql, &id, why.code(), now)?),
@@ -570,6 +652,36 @@ impl Workspace {
         .await?;
         let ready = found.borrow_mut().take();
         ready.ok_or_else(|| ApiError::internal("a write check that answered nothing"))
+    }
+
+    /// **The build the first pass fetched, recorded in the room's transaction** (`release_build::record`), or why the
+    /// release stops: a build core can't name, or, for a release made from a preview, one that isn't the build tested.
+    async fn build_recorded(
+        &self,
+        release_id: &str,
+        first: &FirstPass,
+        form: &UploadForm,
+        commit_sha: &str,
+    ) -> std::result::Result<(), Stop> {
+        let build = first.build(form, commit_sha).map_err(Stop::Code)?;
+        let refused: Rc<RefCell<Option<&'static str>>> = Rc::new(RefCell::new(None));
+        let slot = refused.clone();
+        let (id, tree, names_storage) = (
+            release_id.to_owned(),
+            first.plan.tree.clone(),
+            first.names_storage,
+        );
+        self.release_transaction(move |sql| {
+            if let Err(code) = super::release_build::record(sql, &id, &build, &tree, names_storage)?
+            {
+                *slot.borrow_mut() = Some(code);
+            }
+            Ok(Value::Null)
+        })
+        .await
+        .map_err(Stop::Room)?;
+        let code = refused.borrow_mut().take();
+        code.map_or(Ok(()), |code| Err(Stop::Code(code)))
     }
 
     /// Whether the step may go on after the reservation: its lease still holds. Test builds only: a test changes the
@@ -671,7 +783,7 @@ impl Workspace {
         if let Some(outcome) = self.store_settle_first(&release_id, &label, lease).await? {
             return self.store_answer(&release_id, outcome).await;
         }
-        let Some(provider) = self.upload_provider() else {
+        let Some(provider) = self.upload_provider_for(&release_id)? else {
             return self.upload_waiting(&release_id, NO_PROVIDER, None);
         };
         let Some(app) = ReleaseApp::from_env(&self.env) else {
@@ -711,28 +823,41 @@ impl Workspace {
                         // sent and no store is made.
                         Ok(first) => match admit(first.form(), self.code_releases_open()) {
                             Err(problem) => Err(Stop::Code(problem.code())),
-                            // The app's store, for a release that asks for one, before anything is sent to the
-                            // provider.
+                            // The build, recorded before anything is made or sent (M8 step 9): a release made from a
+                            // preview whose build isn't the one tested fails `build_mismatch` here.
                             Ok(form) => match self
-                                .store_before_upload(&release_id, &label, kind_of(&form).1, lease)
+                                .build_recorded(&release_id, &first, &form, &commit_sha)
                                 .await
                             {
-                                Err(error) => Err(Stop::Room(error)),
-                                Ok(StoreOutcome::Go) => {
-                                    send_files(
-                                        &provider,
-                                        &reader,
-                                        &attempt,
+                                Err(stop) => Err(stop),
+                                // The app's store, for a release that asks for one, before anything is sent to the
+                                // provider.
+                                Ok(()) => match self
+                                    .store_before_upload(
                                         &release_id,
-                                        &script,
-                                        &commit_sha,
-                                        first,
-                                        &form,
-                                        &go_on,
+                                        &label,
+                                        kind_of(&form).1,
+                                        lease,
                                     )
                                     .await
-                                }
-                                Ok(outcome) => Err(Stop::Store(outcome)),
+                                {
+                                    Err(error) => Err(Stop::Room(error)),
+                                    Ok(StoreOutcome::Go) => {
+                                        send_files(
+                                            &provider,
+                                            &reader,
+                                            &attempt,
+                                            &release_id,
+                                            &script,
+                                            &commit_sha,
+                                            first,
+                                            &form,
+                                            &go_on,
+                                        )
+                                        .await
+                                    }
+                                    Ok(outcome) => Err(Stop::Store(outcome)),
+                                },
                             },
                         },
                     };

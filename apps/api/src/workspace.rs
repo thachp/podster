@@ -89,6 +89,11 @@ mod outputs;
 mod person_invitations;
 mod plan;
 mod planned;
+mod preview;
+mod preview_access;
+mod preview_apply;
+mod preview_commit;
+mod preview_request;
 mod provenance;
 mod provisioning;
 mod public;
@@ -96,6 +101,7 @@ mod public_claims;
 mod readiness_upkeep;
 mod release_approval;
 mod release_approvals;
+mod release_build;
 mod release_commit;
 mod release_config;
 mod release_driver;
@@ -125,6 +131,9 @@ pub(crate) use hostname::HOSTNAME_REQUEST_PREFIX;
 pub(crate) use label_retire::INTERNAL_LABEL_RETIRE;
 pub(crate) use merges::INTERNAL_REPOSITORY_RECHECK;
 pub(crate) use moderation::INTERNAL_SUSPENSION;
+pub(crate) use preview_access::{
+    refused as preview_access_refused, INTERNAL_PREVIEW_ACCESS as INTERNAL_PREVIEW_ACCESS_PATH,
+};
 pub(crate) use public::{INTERNAL_EXPLORE_ENTRY, INTERNAL_PUBLIC_PAGE};
 pub(crate) use public_claims::{INTERNAL_PUBLIC_CLAIM, INTERNAL_PUBLIC_CLAIM_STATUS};
 pub(crate) use release_switch::INTERNAL_RELEASE_SWITCH_NOTICE;
@@ -1360,6 +1369,20 @@ fn handle_change_role(
             principal.into(),
         ],
     )?;
+    // A person's role lowered may have taken the preview from them: its access epoch goes up (M8 step 7).
+    if podster_policy::preview::role_change_raises_epoch(
+        parse_role(member["role"].as_str().unwrap_or_default()),
+        parse_role(&role),
+    ) {
+        preview_access::raise_for(
+            sql,
+            member["kind"].as_str(),
+            podster_core::preview::EpochRaise::RoleLowered,
+            &caller.id,
+            "person",
+            now,
+        )?;
+    }
     // Someone who is no longer an admin gave grants that no longer count.
     repositories::end_grants_of_former_givers(sql, &caller.id, "person", now)?;
     objects::drop_uploads_no_longer_allowed(sql, &caller.id, "person", principal, now)?;
@@ -1817,9 +1840,10 @@ fn remove_member(
 ) -> R<()> {
     let prior = rows(
         sql,
-        "SELECT role, org_id FROM member WHERE principal_id = ?",
+        "SELECT role, org_id, kind FROM member WHERE principal_id = ?",
         vec![principal.into()],
     )?;
+    let prior_kind = prior.first().and_then(|m| text(&m["kind"]));
     let prior_role = prior
         .first()
         .map(|m| m["role"].clone())
@@ -1834,6 +1858,19 @@ fn remove_member(
     )?;
     roles::withdraw_role_invites(sql, principal)?;
     exec(sql, "UPDATE member SET revoked_at = ?, revocation_reason = ?, owner_consented_at = NULL WHERE principal_id = ?", vec![now.into(), reason.into(), principal.into()])?;
+    // A person removed can no longer view the preview: its access epoch goes up in this transaction (M8 step 7).
+    preview_access::raise_for(
+        sql,
+        prior_kind.as_deref(),
+        if reason == "org_departure" {
+            podster_core::preview::EpochRaise::OrganizationDeparture
+        } else {
+            podster_core::preview::EpochRaise::ParticipantRemoved
+        },
+        &actor.id,
+        actor_kind,
+        now,
+    )?;
     repositories::end_grants_of_removed(sql, &actor.id, actor_kind, principal, now)?;
     // And what they gave, if they were an admin, no longer counts.
     repositories::end_grants_of_former_givers(sql, &actor.id, actor_kind, now)?;
@@ -2240,6 +2277,14 @@ fn handle_transfer_owner(
         ],
     )?;
     store::write_grant(sql, &caller.id, Scopes::MEMBER, &caller.id, now)?;
+    // The former owner is an admin now: who may view changed, so the preview's access epoch goes up (M8 step 7).
+    preview_access::raise_epoch(
+        sql,
+        podster_core::preview::EpochRaise::OwnerChanged,
+        &caller.id,
+        kind_name(caller),
+        now,
+    )?;
     queue_index(sql, &to, &org, Some("owner"), now)?;
     queue_index(sql, &caller.id, &org, Some("admin"), now)?;
     audit(
@@ -2297,6 +2342,14 @@ fn apply_recovery(
     // A former owner recovery displaces is told only that, as a removed participant is.
     let displaced = (to != former).then_some(former.as_str());
     repositories::end_grants_after_owner_change(sql, actor, "person", None, displaced, now)?;
+    // A new owner named: the preview's access epoch goes up (M8 step 7).
+    preview_access::raise_epoch(
+        sql,
+        podster_core::preview::EpochRaise::OwnerChanged,
+        actor,
+        "person",
+        now,
+    )?;
     if to != former {
         queue_index(sql, &former, &org, None, now)?;
     }
@@ -3996,6 +4049,15 @@ impl Workspace {
         {
             due = Some(due.map_or(next, |d| d.min(next)));
         }
+        // A preview host's entry to write or remove, or a preview script to delete (M8 step 6). Nothing while no preview
+        // provider is configured.
+        if let Some(next) = migrated
+            .then(|| preview_apply::next_due(&sql, &self.env, now))
+            .transpose()?
+            .flatten()
+        {
+            due = Some(due.map_or(next, |d| d.min(next)));
+        }
         // An app's data owed a deletion (S4 of the store plan). Nothing while no store provider is configured.
         if let Some(next) = migrated
             .then(|| store_delete::next_due(&sql, &self.env))
@@ -4296,7 +4358,62 @@ impl Workspace {
         answer.ok_or_else(|| ApiError::internal("suspension answered nothing"))
     }
 
+    /// `/v1/preview-access`'s question to the room (M8 step 7, `preview_access`): the caller as the Worker verified them,
+    /// and `{ label, st, r }` in the forms the Worker checked. A room that doesn't exist, like every other refusal,
+    /// answers `preview_access_refused`. Previews off, or the owner's key not set, answers as a route nobody defined.
+    async fn preview_access(&self, mut req: Request) -> R<Value> {
+        let sql = self.state.storage().sql();
+        if !store::is_initialized(&sql)? {
+            return Err(preview_access::refused());
+        }
+        self.migrate_if_needed()?;
+        let previews = crate::previews::setting(&self.env).await;
+        let Some(key) = crate::preview_access::signing_key(&self.env).await else {
+            return Err(ApiError::not_found());
+        };
+        let domain = crate::content_provider::content_domain(&self.env)
+            .ok_or_else(preview_access::refused)?;
+        let identity: Identity = serde_json::from_str(
+            &req.headers()
+                .get(CALLER_HEADER)?
+                .ok_or_else(|| ApiError::internal("missing caller"))?,
+        )?;
+        let body: Value =
+            serde_json::from_str(&req.text().await?).map_err(|_| ApiError::invalid_argument())?;
+        let text_of = |name: &str| {
+            body[name]
+                .as_str()
+                .map(str::to_owned)
+                .ok_or_else(ApiError::invalid_argument)
+        };
+        let ask = preview_access::Ask {
+            label: text_of("label")?,
+            state_hash: text_of("st")?,
+            r: text_of("r")?,
+        };
+        let out: Rc<RefCell<Option<Value>>> = Rc::new(RefCell::new(None));
+        let slot = out.clone();
+        let store = sql.clone();
+        transaction_sync(&self.state, move || {
+            *slot.borrow_mut() = Some(preview_access::grant(
+                &store,
+                &identity,
+                previews,
+                &key,
+                &domain,
+                &ask,
+                now_ms(),
+            )?);
+            Ok(())
+        })?;
+        let answer = out.borrow_mut().take();
+        answer.ok_or_else(|| ApiError::internal("preview access answered nothing"))
+    }
+
     async fn dispatch(&self, mut req: Request) -> R<Value> {
+        if req.path() == preview_access::INTERNAL_PREVIEW_ACCESS {
+            return self.preview_access(req).await;
+        }
         if req.path() == moderation::INTERNAL_SUSPENSION {
             return self.operator_suspension(req).await;
         }
@@ -4572,6 +4689,8 @@ impl Workspace {
                 | ["releases"]
                 | ["releases", _, "approve" | "decline" | "rollback"]
                 | ["apps", _, "delete-data"]
+                | ["preview"]
+                | ["tasks", _, "preview"]
         ) && crate::releases::switched_on(&self.env).await;
         // The `deploy` action of the grant route (M6 step 6) is there only while release is switched on, as every M6
         // route. The route itself is M5's, and is there while managed repositories are.
@@ -4602,6 +4721,8 @@ impl Workspace {
                 | (Method::Post, ["releases", _, "approve" | "decline"])
                 // Deleting the app's data only takes away (S4 of the store plan).
                 | (Method::Post, ["apps", _, "delete-data"])
+                // Deleting the preview only takes down (M8 step 6), in an archived room too.
+                | (Method::Delete, ["preview"])
                 // Leaving only takes away, as a removal does.
                 | (Method::Post, ["leave"])
                 | (
@@ -4692,6 +4813,29 @@ impl Workspace {
                     crate::content_provider::content_domain(&self.env).as_deref(),
                 ),
                 ["release-approvals"] if release_route_on => release_approvals::read(&sql, &who),
+                // The room's preview (M8 step 6): whoever may view it, then whether previews are on, after who.
+                ["preview"] if release_route_on => {
+                    let previews = crate::previews::setting(&self.env).await;
+                    // The caller's place was held against the gateway's assertion as they were resolved: their
+                    // organization, or their accepted invitation's (decision 30). Only a public claim is left to ask.
+                    let standing = podster_policy::preview::ViewStanding {
+                        through_public_claim: public_claims::is_public_participant(
+                            &sql,
+                            &who.caller.id,
+                        )?,
+                        place_holds: true,
+                    };
+                    podster_policy::preview::authorize_preview_read(
+                        &who.caller,
+                        standing,
+                        previews,
+                    )
+                    .map_err(preview::denied)?;
+                    preview::view(
+                        &sql,
+                        crate::content_provider::content_domain(&self.env).as_deref(),
+                    )
+                }
                 _ => Err(ApiError::not_found()),
             };
         }
@@ -4769,6 +4913,45 @@ impl Workspace {
                     stops_when_archived,
                     test_fail,
                     move |sql, who, now| merges::request(sql, who, &target, &body, &asked, now),
+                )
+            }
+            // Asking for a preview of a task's merged commit (M8 step 6): who first, by the room's rows, then the release
+            // path's gate and what it needs from outside, and the transaction decides again, on every attempt.
+            (Method::Post, ["tasks", task, "preview"]) if release_route_on => {
+                preview_request::may_ask(&who)?;
+                let reads = Rc::new(self.preview_reads(&identity.id).await?);
+                let again = reads.clone();
+                let task = (*task).to_owned();
+                self.command_checked(
+                    &identity,
+                    key,
+                    hash,
+                    stops_when_archived,
+                    test_fail,
+                    move |sql: &SqlStorage, who: &Participant| {
+                        preview_request::standing(sql, who, &again)
+                    },
+                    move |sql, who, _| preview_request::handle(sql, who, &task, &body, &reads),
+                )
+            }
+            // Deleting the room's preview (M8 step 6): who first, by the room's rows, then the caller's own record; no
+            // gate, since it only takes down. A stored answer goes only to someone who may still delete.
+            (Method::Delete, ["preview"]) if release_route_on => {
+                preview::delete_standing(&sql, &who, Some(true))?;
+                let asked = self.still_holds(Some(&identity.id), true).await?;
+                let id = identity.id.clone();
+                let domain = crate::content_provider::content_domain(&self.env);
+                self.command_checked(
+                    &identity,
+                    key,
+                    hash,
+                    stops_when_archived,
+                    test_fail,
+                    move |sql: &SqlStorage, who: &Participant| {
+                        let holds = release_recheck::settled(sql, &asked, Some(&id), true)?;
+                        preview::delete_standing(sql, who, holds)
+                    },
+                    move |sql, who, _| preview::handle_delete(sql, who, domain.as_deref()),
                 )
             }
             (Method::Post, ["tasks", _, _]) => {
@@ -5579,7 +5762,14 @@ impl Workspace {
                             release_approval::approve_standing(sql, who, &again)
                         },
                         move |sql, who, _| {
-                            release_approval::approve(sql, who, &release, &reads, domain.as_deref())
+                            release_approval::approve(
+                                sql,
+                                who,
+                                &release,
+                                &body,
+                                &reads,
+                                domain.as_deref(),
+                            )
                         },
                     )
                 } else {
@@ -5712,6 +5902,11 @@ impl DurableObject for Workspace {
         // A takedown's serve entries first, before anything slower: the applier never waits behind a job (ADR 0010).
         if let Err(error) = takedown::upkeep(&self.state, &self.env).await {
             console_error!("takedown upkeep failed: {:?}", error.code());
+        }
+        // The preview hosts' entries and the preview namespace's scripts (M8 step 6), right after production's, each
+        // through its own provider: neither ever touches the other's.
+        if let Err(error) = preview_apply::upkeep(&self.state, &self.env).await {
+            console_error!("preview upkeep failed: {:?}", error.code());
         }
         // A custom host's marker (M6 step 8e), right after the applier has written what it wants.
         if let Err(error) = self.custom_marker_upkeep().await {
@@ -5977,6 +6172,14 @@ fn departure_effect_in_room(sql: &SqlStorage, body: &Value, now: i64) -> R<()> {
             )?;
             // Every grant rested on the owner's delegation, so tokens minted under one lose their authority.
             store::mark_stale_repo_tokens(sql, now)?;
+            // The owner can no longer view the preview (M8 step 7).
+            preview_access::raise_epoch(
+                sql,
+                podster_core::preview::EpochRaise::OrganizationDeparture,
+                &actor.id,
+                "person",
+                now,
+            )?;
             apply_departure_rules(sql, &actor, &person, now)?;
             objects::drop_uploads_of(sql, &actor.id, "person", &person, now)?;
             queue_index(sql, &person, &org, Some("owner"), now)?;

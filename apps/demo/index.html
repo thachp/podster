@@ -806,7 +806,7 @@ const S = {
   newOrder: '',
   ship: { live: 3, top: 3, liveDay: 'Tue', phase: null, step: 0, confirm: false, back: false, rbAsk: null, rolledFrom: null },
   /* M8 preview slot (docs/m8-preview-plan.md, section 10). One preview a room: what it serves, the replacement in flight or failed, its custom hostname. */
-  prev: { serving: { task: 15, commit: '4f2a9c1e7b3d5a6f8e0c2b4d6f8a1c3e5b7d9f0a', build: 'bld_7c1e94a03f5b2d8e6a9c0f1b3d5e7a92', at: 'Tuesday 5:20 PM', storage: true, by: 'You' }, next: null, failed: null, deleting: false, pick: '16', ask: null, pub: null, priv: false, avail: 'on', host: { name: 'preview.bakeryonelm.example', proof: 'ok', tls: 'ok' }, hostDraft: '', label: 'p-7f3k2q9m.podster.site' },
+  prev: { serving: { task: 15, commit: '4f2a9c1e7b3d5a6f8e0c2b4d6f8a1c3e5b7d9f0a', build: 'bld_7c1e94a03f5b2d8e6a9c0f1b3d5e7a92', at: 'Tuesday 5:20 PM', storage: true, by: 'You' }, next: null, failed: null, deleting: false, ask: null, pub: null, priv: false, avail: 'on', host: { name: 'preview.bakeryonelm.example', proof: 'ok', tls: 'ok' }, hostDraft: '', label: 'p-7f3k2q9m.podster.site' },
   shipTab: 'releases',
   permReq: { state: 'open', scope: 'task', denyOpen: false, note: '' },
   invite: 'none',
@@ -1490,6 +1490,8 @@ function previewCard() {
   const pub = P.pub ? '<div class="row" style="border:1px solid var(--need-line);border-radius:10px"><span class="dot" style="background:var(--need)"></span><span style="flex:1;min-width:0"><b style="font-weight:600">Release of build ' + esc(shortBld(P.pub.build)) + ' waits for approval</b><br><span class="faint">Asked by ' + esc(P.pub.by) + ' just now' + (sv && sv.build !== P.pub.build ? ' \u00b7 the preview now shows another build' : '') + '</span></span><button class="btn need" data-act="pub-open">Review and approve</button></div>' : '';
   return '<section class="panel" aria-label="Preview" style="padding:18px 20px;display:flex;flex-direction:column;gap:12px">' + stepHead(2, 'Preview', prevChip(label, st === 'failed' || st === 'first-failed')) + body + host + ask + acts + pub + '</section>';
 }
+// Release is offered only when there is new approved work in a public room and the preview is ready and current (or previews are off).
+function canRelease() { return S.tasks.some((t) => t.ship === 'ready') && !S.prev.priv && (!previewsOn() || (previewState() === 'ready' && !previewBehind())); }
 function releaseStep() {
   const P = S.prev; const sh = S.ship; const sv = P.serving;
   const ready = S.tasks.filter((t) => t.ship === 'ready');
@@ -2474,7 +2476,7 @@ function overlays() {
       ['nodocker', 'Docker stops on Sam\'s machine', 'Runner can\'t start runs without it. Sam sees how to fix it, and tasks wait.', 'k-home', 'Try it as Sam'],
       ['update', 'Runner needs an update', 'Sam\'s Runner is too old for this Podster. Runs keep working until Sam updates.', 'k-home', 'Try it as Sam'],
       ['testfail', 'A test fails in a run', 'Coding Agent\'s run ends with a failing test, so it isn\'t sent to Elena. Sam can run it again with a note.', 'k-run', 'Try it as Sam'],
-      ['prevOff', 'Previews are off on this deployment', 'Ship has no preview step, and a release goes live from the approved code without one.', 'ship', 'See it in Ship'],
+      ['prevOff', 'Previews are off on this deployment', 'Ship says previews are off, and a release goes live from the approved code without one.', 'ship', 'See it in Ship'],
       ['prevPriv', 'The workroom is private', 'Only a public workroom can release. Ship says so and where to change it.', 'ship', 'See it in Ship']
     ];
     h += '<div class="scrim" data-act="close"></div><div class="modal" role="dialog" aria-label="What can go wrong"><div style="display:flex;align-items:center"><h2 style="flex:1;font-size:18px">What can go wrong</h2><button class="x" data-act="close" aria-label="Close">' + I.x + '</button></div><p class="muted">Demo switches. Turn one on, then try the flow to see how Podster handles it.</p><div class="kvlist">' +
@@ -2568,7 +2570,7 @@ function commandItems(q) {
     const a = m[1]; const pick = /utc/.test(a) ? [1] : /shop|east|local/.test(a) ? [0] : [0, 1];
     pick.forEach((i) => C('Answer Coding Agent: ' + Q_OPTS[i], 'Command \u00b7 sends your answer', () => { S.q.state = 'answered'; S.q.answer = Q_OPTS[i]; T(19).when = 'carrying on with your answer'; toast('Answered. Coding Agent carries on.'); }));
   }
-  if (/^rel\w*/.test(q) && S.tasks.some((t) => t.ship === 'ready')) C('Release to customers', 'Command \u00b7 confirm in Ship', () => goThen('ship', () => { S.ship.confirm = true; }));
+  if (/^rel\w*/.test(q) && S.tasks.some((t) => t.ship === 'ready')) C('Release to customers', 'Command \u00b7 confirm in Ship', () => goThen('ship', () => { S.ship.confirm = canRelease(); if (!S.ship.confirm) toast('Not yet. Ship shows what has to happen first.'); }));
   if (/^allow/.test(q) && S.permReq.state === 'open') C('Allow registry.npmjs.org for Coding Agent\u2026', 'Command \u00b7 review the request', () => goThen('home', () => { S.modal = 'perm'; S.modalEnter = true; }));
   if ((m = q.match(/^(?:message|tell|msg)\s*#?(\d+)\s*:?\s*(.*)/))) { const t = T(Number(m[1])); if (t) C('Message #' + t.id + (m[2] ? ': \u201c' + esc(m[2]) + '\u201d' : ' ' + t.title), 'Command \u00b7 review, then Post', () => { openTask(t.id); S.draft = m[2]; }); }
   if (/^(what|needs?|waiting|todo)/.test(q)) {
@@ -2695,7 +2697,7 @@ document.addEventListener('click', (e) => {
       const tick = setInterval(() => { sh.step += 1; if (sh.step >= 2) { clearInterval(tick); sh.phase = null; sh.live = target; sh.liveDay = 'now'; sh.rolledFrom = redo ? null : from; toast(redo ? 'Release ' + target + ' is live again.' : 'Customers are back on release ' + target + '.'); } render(); }, 900);
       return;
     }
-    case 'prev-ask': S.prev.ask = el.dataset.v; break;
+    case 'prev-ask': S.prev.ask = el.dataset.v; S.ship.confirm = false; break;
     case 'prev-cancel': S.prev.ask = null; break;
     case 'prev-host-rm': S.prev.host = null; toast('The preview stops answering on that name. Podster removes it.'); break;
     case 'prev-go': {
@@ -2717,7 +2719,7 @@ document.addEventListener('click', (e) => {
       S.ship.live = S.ship.top + 1; S.ship.top = S.ship.live; S.ship.liveDay = 'now'; S.ship.rolledFrom = null;
       toast('Approved. Podster checked the build matches ' + shortBld(b) + ' and put it live as release ' + S.ship.live + '.'); break;
     }
-    case 'release-ask': S.ship.confirm = true; break;
+    case 'release-ask': S.ship.confirm = canRelease(); break;
     case 'release-cancel': S.ship.confirm = false; break;
     case 'release-go': {
       S.ship.confirm = false; S.ship.phase = 'running'; S.ship.step = 0; render();
@@ -2911,7 +2913,7 @@ document.addEventListener('click', (e) => {
     }
     case 'take-back': { const t = T(id); delete t.blocked; S.trouble.paused = false; t.stage = 'planned'; t.who = 'Nobody yet'; t.av = '?'; t.when = 'taken back from Coding Agent'; S.drawer = null; toast('Taken back. It\'s on the board as Planned.'); break; }
     case 'fail-send': S.rv.failed = false; T(18).stage = 'building'; T(18).when = 'fixing a failed test'; toast('Sent back with the failed test attached.'); break;
-    case 'release-retry': S.ship.phase = null; S.ship.confirm = true; break;
+    case 'release-retry': S.ship.phase = null; S.ship.confirm = canRelease(); break;
     case 'run-again': startRun(); break;
     case 'wl-path': S.wl.path = el.dataset.p; break;
     case 'brief-edit': S.brief.editing = true; break;

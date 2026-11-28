@@ -146,6 +146,190 @@ fn previews_are_on_only_for_exactly_true_and_deleted_only_for_exactly_false() {
     }
 }
 
+// --- decision 256's production gate (the M8 security review's F-3) -----------------------------------------------------
+
+const SUFFIX_LIST: &str =
+    include_str!("../../../third_party/public-suffix-list/public_suffix_list.dat");
+const APP: Option<&str> = Some("https://app.podster.dev");
+const GATEWAY: Option<&str> = Some("https://gateway.podster.dev");
+
+fn gate_rules() -> podster_core::hostnames::PublicSuffixRules {
+    podster_core::hostnames::PublicSuffixRules::parse(
+        &podster_core::hostnames::public_suffix_rules(SUFFIX_LIST),
+    )
+    .unwrap()
+}
+
+fn gated(domain: Option<&str>, isolation: Option<&str>) -> DeploymentPreviews {
+    gated_with(domain, isolation, [APP, GATEWAY])
+}
+
+fn gated_with(
+    domain: Option<&str>,
+    isolation: Option<&str>,
+    own_addresses: [Option<&str>; 2],
+) -> DeploymentPreviews {
+    let rules = gate_rules();
+    gated_deployment_previews(
+        Some("true"),
+        &PreviewGate {
+            content_domain: domain,
+            isolation,
+            own_addresses,
+            rules: Some(&rules),
+        },
+    )
+}
+
+#[test]
+fn previews_are_on_where_the_content_domain_is_stagings_own() {
+    assert_eq!(STAGING_CONTENT_DOMAIN, "podster.site");
+    assert_eq!(gated(Some("podster.site"), None), DeploymentPreviews::On);
+    // Staging's own domain needs no rules and no addresses.
+    let open = gated_deployment_previews(
+        Some("true"),
+        &PreviewGate {
+            content_domain: Some("podster.site"),
+            isolation: None,
+            own_addresses: [None, None],
+            rules: None,
+        },
+    );
+    assert_eq!(open, DeploymentPreviews::On);
+}
+
+#[test]
+fn a_production_env_copied_from_stagings_block_serves_no_preview() {
+    // Staging's `PREVIEWS: "true"` and namespace copied across, staging's APP_URL included, on production's own content
+    // domain: undecided, which serves and deletes nothing.
+    for app in [APP, Some("https://app-staging.podster.dev")] {
+        let read = gated_with(Some("podster-apps.net"), None, [app, GATEWAY]);
+        assert_eq!(read, DeploymentPreviews::Undecided, "{app:?}");
+        assert!(!read.allows_previews() && !read.deletes_previews());
+    }
+    // No content domain at all is no gate either.
+    assert_eq!(gated(None, None), DeploymentPreviews::Undecided);
+    assert_eq!(
+        gated(None, Some("separate-domain")),
+        DeploymentPreviews::Undecided
+    );
+}
+
+#[test]
+fn a_near_match_of_stagings_content_domain_is_not_staging() {
+    for domain in [
+        "podster.site.evil.example",
+        "xpodster.site",
+        "podster.sites",
+        "previews.podster.site",
+        "PODSTER.SITE",
+        "podster.site.",
+        " podster.site",
+    ] {
+        assert_eq!(
+            gated(Some(domain), None),
+            DeploymentPreviews::Undecided,
+            "{domain}"
+        );
+    }
+}
+
+#[test]
+fn a_claimed_public_suffix_list_entry_counts_only_when_the_compiled_list_has_it() {
+    // Claimed and absent: `podster-apps.net` is covered by `net` alone, so it has no entry of its own.
+    assert_eq!(
+        gated(Some("podster-apps.net"), Some("public-suffix-list")),
+        DeploymentPreviews::Undecided
+    );
+    // A name the list does hold as an entry of its own opens the gate.
+    assert_eq!(
+        gated(Some("github.io"), Some("public-suffix-list")),
+        DeploymentPreviews::On
+    );
+    // Only the exact word is the setting.
+    for word in ["true", "psl", "Public-Suffix-List", "public-suffix-list "] {
+        assert_eq!(
+            gated(Some("github.io"), Some(word)),
+            DeploymentPreviews::Undecided,
+            "{word}"
+        );
+    }
+    // No list read is no gate.
+    let shut = gated_deployment_previews(
+        Some("true"),
+        &PreviewGate {
+            content_domain: Some("github.io"),
+            isolation: Some("public-suffix-list"),
+            own_addresses: [APP, GATEWAY],
+            rules: None,
+        },
+    );
+    assert_eq!(shut, DeploymentPreviews::Undecided);
+}
+
+#[test]
+fn a_separate_domain_counts_only_when_it_shares_no_registrable_domain_with_podsters_hosts() {
+    assert_eq!(
+        gated(Some("podster-previews.net"), Some("separate-domain")),
+        DeploymentPreviews::On
+    );
+    // Sharing the application's or the gateway's registrable domain, or not knowing one of them, shuts it.
+    assert_eq!(
+        gated_with(
+            Some("podster-previews.net"),
+            Some("separate-domain"),
+            [APP, Some("https://gw.podster-previews.net")]
+        ),
+        DeploymentPreviews::Undecided
+    );
+    assert_eq!(
+        gated_with(
+            Some("podster-previews.net"),
+            Some("separate-domain"),
+            [APP, None]
+        ),
+        DeploymentPreviews::Undecided
+    );
+    assert_eq!(
+        gated_with(
+            Some("podster-previews.net"),
+            Some("separate-domain"),
+            [Some("not a url"), GATEWAY]
+        ),
+        DeploymentPreviews::Undecided
+    );
+    // A content domain that is itself a public suffix has no registrable domain of its own to be separate.
+    assert_eq!(
+        gated(Some("net"), Some("separate-domain")),
+        DeploymentPreviews::Undecided
+    );
+    assert_eq!(
+        gated(Some("podster-previews.net"), Some("separate")),
+        DeploymentPreviews::Undecided
+    );
+}
+
+#[test]
+fn the_gate_never_holds_back_off() {
+    let rules = gate_rules();
+    for domain in [None, Some("podster-apps.net"), Some("podster.site")] {
+        let gate = PreviewGate {
+            content_domain: domain,
+            isolation: None,
+            own_addresses: [APP, GATEWAY],
+            rules: Some(&rules),
+        };
+        assert_eq!(
+            gated_deployment_previews(Some("false"), &gate),
+            DeploymentPreviews::Off
+        );
+        assert_eq!(
+            gated_deployment_previews(Some("maybe"), &gate),
+            DeploymentPreviews::Undecided
+        );
+    }
+}
+
 // --- the preview slot's serve state ------------------------------------------------------------------------------------
 
 #[test]

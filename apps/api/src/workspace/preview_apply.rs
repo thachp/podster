@@ -21,7 +21,9 @@
 //! Worker's gate covers it with the ticket's `aud` the custom host. As for production's custom host (step 8c), **it is
 //! written only for a release recorded `served`**, never one whose default host's marker isn't back, and only while
 //! routing's local checks hold and the hostname's object holds the room's claim, live, asked again before every write.
-//! A row for a name the slot no longer holds wants no entry, so its applier takes the entry down.
+//! A row for a name the slot no longer holds wants no entry, so its applier takes the entry down. While a replacement
+//! is in flight the custom host keeps the confirmed script it had before, **at the slot's current access epoch**, so a
+//! removal's epoch raise reaches it as soon as it reaches the default host (the M8 security review's F-4).
 //!
 //! **With no preview provider configured, which is every deployment** (the preview namespace is the owner's to make,
 //! decision 258), nothing here asks the provider anything, and the work stays owed.
@@ -142,7 +144,7 @@ fn wanted(sql: &SqlStorage, host: &str) -> R<Option<Wanted>> {
     let down = deleted_at.is_some()
         || takedown::app_suspended(sql)?
         || super::releasers::hold_state(sql)?.0;
-    let Some(script) = script.filter(|_| !down) else {
+    let Some(mut script) = script.filter(|_| !down) else {
         return Ok(Some(Wanted {
             value: None,
             unconfirmed: false,
@@ -150,6 +152,22 @@ fn wanted(sql: &SqlStorage, host: &str) -> R<Option<Wanted>> {
             custom,
         }));
     };
+    // **A custom host during a replacement in flight** (the M8 security review's F-4). Commit live moved the host to the
+    // flight's script, which it may not serve until it is recorded served; until then it keeps the script it had before
+    // the commit, the one the flight's mark recorded. That script is wanted **at the slot's current access epoch**, so an
+    // epoch raise reaches this host at once, as it reaches the default host, and never waits out the flight.
+    if custom && !release_confirmed(sql, &script, true)? {
+        if let Some(before) = slot
+            .serve()
+            .in_flight()
+            .filter(|flight| flight.script == script)
+            .and_then(|flight| flight.mark.before.get(1).cloned().flatten())
+        {
+            if release_confirmed(sql, &before, true)? {
+                script = before;
+            }
+        }
+    }
     if !release_confirmed(sql, &script, custom)? {
         return Ok(Some(Wanted {
             value: None,

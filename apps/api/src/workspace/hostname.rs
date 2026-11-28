@@ -92,7 +92,7 @@ const PUBLIC_SUFFIX_LIST: &str =
 
 /// The list's rules, read once per isolate on the first ask. `None` if any rule couldn't be read, which refuses every
 /// name `hostname_unavailable`.
-fn suffix_rules() -> Option<&'static PublicSuffixRules> {
+pub(crate) fn suffix_rules() -> Option<&'static PublicSuffixRules> {
     static RULES: std::sync::OnceLock<Option<PublicSuffixRules>> = std::sync::OnceLock::new();
     RULES
         .get_or_init(|| PublicSuffixRules::parse(&public_suffix_rules(PUBLIC_SUFFIX_LIST)))

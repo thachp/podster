@@ -428,6 +428,35 @@ describe("a custom preview hostname, claimed, routed and removed (M8 step 10)", 
     expect((await entries())[first.name]).toContain(`${next}@${first.name}`);
   });
 
+  it("raises the access epoch on the name at once while a replacement is in flight, not when the flight ends (review F-4)", async () => {
+    const r = await room();
+    const first = await routed(r);
+    const asked = await api(OWNER, "POST", `/v1/workspaces/${r.id}/tasks/${TASK_B}/preview`, { commit_sha: COMMIT_B });
+    expect(asked.status).toBe(200);
+    await alarmPass(stub(r.id));
+    await pass(r);
+    await pass(r);
+    expect((await pass(r)).state).toBe("live");
+    await applied(r);
+    const next = `${first.label}.${asked.body.id}`;
+    const epoch = (await slot(r)).access_epoch as number;
+    expect((await entries())[first.name]).toBe(`preview:${first.slot}:${epoch}:${first.script}@${first.name}`);
+    // A member is removed while the replacement's marker is still owed.
+    const version = (await all(r.id, "SELECT policy_version FROM workspace"))[0].policy_version;
+    const removed = await api(OWNER, "DELETE", `/v1/workspaces/${r.id}/members/${MEMBER.id}`, { policy_version: version });
+    expect(removed.status, JSON.stringify(removed.body)).toBe(200);
+    expect((await slot(r)).access_epoch).toBe(epoch + 1);
+    await applied(r);
+    // Both hosts carry the new epoch now: the default host on the flight's script, the name still on the confirmed one.
+    expect((await entries())[previewHost(first.label)]).toBe(`preview:${first.slot}:${epoch + 1}:${next}`);
+    expect((await entries())[first.name]).toBe(`preview:${first.slot}:${epoch + 1}:${first.script}@${first.name}`);
+    // And the name moves to the replacement once it is served, at the same epoch.
+    await serveMarker(previewHost(first.label), next);
+    expect((await pass(r)).outcome).toBe("served");
+    await applied(r);
+    expect((await entries())[first.name]).toBe(`preview:${first.slot}:${epoch + 1}:${next}@${first.name}`);
+  });
+
   it("stops serving on removal, takes the route down, deletes the name at Cloudflare and frees the claim only once it reads gone", async () => {
     const r = await room();
     const before = await production(r);

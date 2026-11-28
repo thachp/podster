@@ -25,8 +25,11 @@ function gateway(answers: { session?: Response; access?: Response } = {}) {
   return { fetch: fetch as unknown as Fetcher["fetch"], calls };
 }
 const query = (params: Record<string, string>) => `${APP}/preview-access?${new URLSearchParams(params)}`;
-const visit = (g: ReturnType<typeof gateway>, params: Record<string, string> = { host: HOST, st: ST, r: "/a?b=1" }, headers: Record<string, string> = { cookie: "session=abc; podster-org=org_1", "sec-fetch-site": "cross-site" }) =>
-  previewAccess(new Request(query(params), { headers }), g, APP);
+// A preview host's `303` as a browser follows it: a top-level navigation, cross-site, since a preview host is never on
+// this application's site.
+const FROM_PREVIEW = { "sec-fetch-dest": "document", "sec-fetch-mode": "navigate", "sec-fetch-site": "cross-site" };
+const visit = (g: ReturnType<typeof gateway>, params: Record<string, string> = { host: HOST, st: ST, r: "/a?b=1" }, headers: Record<string, string> = { cookie: "session=abc; podster-org=org_1", ...FROM_PREVIEW }, method = "GET") =>
+  previewAccess(new Request(query(params), { headers, method }), g, APP);
 
 function expectOwnHeaders(response: Response) {
   expect(response.headers.get("cache-control")).toBe("no-store");
@@ -88,12 +91,56 @@ describe("GET /preview-access", () => {
   it("serves only a top-level navigation: a frame, a fetch or a script loading it is refused before anyone is asked", async () => {
     for (const [dest, mode] of [["iframe", "navigate"], ["empty", "cors"], ["empty", "no-cors"], ["script", "no-cors"], ["document", "cors"], ["frame", "navigate"]]) {
       const g = gateway();
-      const response = await visit(g, undefined, { cookie: "session=abc", "sec-fetch-dest": dest, "sec-fetch-mode": mode });
+      const response = await visit(g, undefined, { cookie: "session=abc", "sec-fetch-dest": dest, "sec-fetch-mode": mode, "sec-fetch-site": "cross-site" });
       expect(response.status, `${dest} ${mode}`).toBe(400);
       expect(g.calls, `${dest} ${mode}`).toHaveLength(0);
     }
     const g = gateway();
     expect((await visit(g, undefined, { cookie: "session=abc", "sec-fetch-dest": "document", "sec-fetch-mode": "navigate", "sec-fetch-site": "cross-site" })).status).toBe(303);
+  });
+
+  it("refuses what a preview host's redirect can't have sent, by Fetch Metadata, before asking anyone and spending nothing (review F-6)", async () => {
+    const cases: [string, Record<string, string>, string?][] = [
+      // A navigation from a sibling host of this application: nothing there starts a flow.
+      ["same-site", { ...FROM_PREVIEW, "sec-fetch-site": "same-site" }],
+      // Same-origin, but not a top-level navigation.
+      ["a same-origin fetch", { "sec-fetch-dest": "empty", "sec-fetch-mode": "cors", "sec-fetch-site": "same-origin" }],
+      ["a same-origin frame", { "sec-fetch-dest": "iframe", "sec-fetch-mode": "navigate", "sec-fetch-site": "same-origin" }],
+      ["an unknown site value", { ...FROM_PREVIEW, "sec-fetch-site": "cross-site, none" }],
+      // Any of the three headers missing is refused, never let through.
+      ["no Sec-Fetch-Site", { "sec-fetch-dest": "document", "sec-fetch-mode": "navigate" }],
+      ["no Sec-Fetch-Mode", { "sec-fetch-dest": "document", "sec-fetch-site": "cross-site" }],
+      ["no Sec-Fetch-Dest", { "sec-fetch-mode": "navigate", "sec-fetch-site": "cross-site" }],
+      ["no Fetch Metadata at all", {}],
+      // A cross-site form's post, or any method but GET.
+      ["a cross-site POST", FROM_PREVIEW, "POST"],
+    ];
+    for (const [name, headers, method] of cases) {
+      const g = gateway();
+      const response = await visit(g, undefined, { cookie: "session=abc", ...headers }, method);
+      expect(response.status, name).toBe(400);
+      // Nobody was asked: not the session, not the API, so neither the person's nor the room's allowance moved.
+      expect(g.calls, name).toHaveLength(0);
+      expectOwnHeaders(response);
+    }
+    // A navigation the person made themselves, such as an email's sign-in link opened from a mail app, is let through.
+    const own = gateway();
+    expect((await visit(own, undefined, { cookie: "session=abc", ...FROM_PREVIEW, "sec-fetch-site": "none" })).status).toBe(303);
+    expect(own.calls.filter((c) => c.method === "POST")).toHaveLength(1);
+  });
+
+  it("lets a signed-out person back in from email sign-in, whose return to this page is a same-origin navigation", async () => {
+    // First visit, from the preview host: signed out, so sent to sign in with this page as where to come back to.
+    const out = gateway({ session: json(200, null) });
+    const first = await visit(out);
+    expect(first.status).toBe(303);
+    const next = decodeURIComponent((first.headers.get("location") ?? "").slice("/sign-in?next=".length));
+    // The email link's verify redirects here on this application's own origin: a top-level, same-origin navigation.
+    const back = gateway();
+    const returned = await previewAccess(new Request(`${APP}${next}`, { headers: { cookie: "session=abc", "sec-fetch-dest": "document", "sec-fetch-mode": "navigate", "sec-fetch-site": "same-origin" } }), back, APP);
+    expect(returned.status).toBe(303);
+    expect(returned.headers.get("location")).toBe(ENTER);
+    expect(JSON.parse(back.calls.find((c) => c.method === "POST")?.body ?? "")).toEqual({ host: HOST, st: ST, r: "/a?b=1" });
   });
 
   it("shows one page for every refusal the API gives, previews off included", async () => {

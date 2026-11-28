@@ -90,6 +90,10 @@
         // "true" is on; exactly "false" deletes every preview; anything else, or unset, is undecided and deletes nothing.
         // `/v1/preview-access` also needs the secret PREVIEW_TICKET_KEY (`<kid>:<64 hex seed>`, M8 step 7), set by the
         // owner through the same wizard; without it the route answers as a path nobody defined. It is a secret, never here.
+        // Decision 256's production gate is in code (previews.rs, review F-3): "true" turns previews on only where the
+        // content domain is staging's own, or where PREVIEW_SITE_ISOLATION is exactly "public-suffix-list" and the
+        // compiled list holds the content domain, or exactly "separate-domain" and the content domain shares no
+        // registrable domain with APP_URL's or GATEWAY_URL's host. No environment sets it, and a test fails if one does.
         "PREVIEWS": "true",
         "CONTENT_PREVIEW_NAMESPACE": "podster-previews",
         // The DNS-over-HTTPS resolver a custom hostname's proof and recheck ask (M6 step 8), staging only: a test fails

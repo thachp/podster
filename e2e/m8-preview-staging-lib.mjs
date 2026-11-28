@@ -670,7 +670,14 @@ export function gateLine(look) {
   const a = look?.answer;
   if (!a) return "no answer";
   if (a.status === 303 && (new Headers(a.headers).get("location") ?? "").startsWith(`${STAGING_APP}/preview-access?`)) return "303 to /preview-access: the gate";
-  if (contentNotFoundProblem(a) === null) return "404, the content Worker's own not found: it serves no entry for this host";
+  // Which not found, by its headers: the content Worker answers with a preview's own (X-Robots-Tag among them) only
+  // once it has read an entry in the preview form for this host that it couldn't confirm; with production's when it
+  // found no entry, or when it is a build that can't read a custom host's preview form (before PR 650) at all.
+  if (contentNotFoundProblem(a) === null) {
+    return new Headers(a.headers).has("x-robots-tag")
+      ? "404, the content Worker's own not found with a preview's headers: it read a preview entry for this host and couldn't confirm it"
+      : "404, the content Worker's own not found with production's headers: no entry for this host, or a content Worker that can't read a custom host's preview form";
+  }
   return `${a.status}, not the content Worker's own answer${new Headers(a.headers).get("server") ? ` (server ${new Headers(a.headers).get("server")})` : ""}`;
 }
 

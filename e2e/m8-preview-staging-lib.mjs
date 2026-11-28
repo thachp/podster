@@ -7,11 +7,16 @@
 // a disposable workroom, preview build B while production still serves build A, check both preview hostname paths and
 // the access rules, then approve B and check production serves exactly that build.
 import { createHash } from "node:crypto";
-import { CONTENT_DOMAIN, STAGING, STAGING_APP, stagingOnly, WAITS } from "./m6-release-staging-lib.mjs";
+import { CONTENT_DOMAIN, STAGING, STAGING_APP, stagingOnly } from "./m6-release-staging-lib.mjs";
 export { CONTENT_DOMAIN, contentNotFoundProblem, defaultHostProblem, DEPLOY_GRANT, deployGrantProblem, markerBody, markerProblem, MARKER_PATH, RELEASE_DIRECTORY, REFUSED_SITE, secretProblem, slowestLine, STAGING, STAGING_APP, STAGING_ORG, unknownLabel } from "./m6-release-staging-lib.mjs";
-export { appStoreOf, codeHeaderProblems, listStores, storeGone, storeListConfig, STORE_GONE_WAIT_MS, STORE_LIST_SECRETS, STORE_POLL_MS } from "./m6-code-app-staging-lib.mjs";
+export { appStoreOf, codeHeaderProblems, listStores, storeGone, storeListConfig, STORE_LIST_SECRETS, STORE_POLL_MS } from "./m6-code-app-staging-lib.mjs";
 import { RELEASE_DIRECTORY } from "./m6-release-staging-lib.mjs";
-import { codeHeaderProblems, STORE_GONE_WAIT_MS, STORE_LIST_SECRETS } from "./m6-code-app-staging-lib.mjs";
+import { codeHeaderProblems, STORE_LIST_SECRETS } from "./m6-code-app-staging-lib.mjs";
+/**
+ * How long M8-P14S waits for the preview's store to leave the content account's list: 10 minutes, half M6-CX1's 20,
+ * so a full run's waits fit inside the test sessions' two hours (RUN_WAITS has the sum).
+ */
+export const STORE_GONE_WAIT_MS = 10 * 60_000;
 
 // ---- the content Worker's preview figures (apps/content/src/preview.ts and handle.ts; the self-test reads them there) ----
 
@@ -483,22 +488,42 @@ export const EXIT = { passed: 0, failed: 1, refused: 2, notOn: 3 };
  * production A and preview B take both, so the publish and the failed replacement each wait for the first two to
  * leave the hour.
  */
+/**
+ * The defaults are cut to fit a full run inside the test sessions, which clean-up needs: they last two hours from the
+ * sign-up and can't be renewed (see TEST_SESSION_S). The worst case, in seconds:
+ *
+ *   2 repositories x 120 + 4 merges x 120 + 3 releases (A, B, the second room's) x 180      =  1,260
+ *   the publish and the replacement, 3,780 each, overlapping by the hour: 2 x 3,780 - 3,600  =  3,960
+ *   2 takedowns x 150 + the revocation 180 + the store's deletion 600 (M8-P14S)              =  1,080
+ *   the checks: two 61-second waits, a ticket's 65, three browsers' cases                    =    600
+ *                                                                                    total   =  6,900
+ *
+ * which is the deadline, TEST_SESSION_S less SESSION_MARGIN_S. Staging's own times on 2026-11-28 were well inside:
+ * the repository 10 s, merges 10 to 14 s, releases 87 s.
+ */
 export const RUN_WAITS = {
-  ...WAITS,
-  "--upload-wait": ["uploadWait", 4200, 7200],
+  "--setup-wait": ["setupWait", 120],
+  "--merge-wait": ["mergeWait", 120],
+  "--release-wait": ["releaseWait", 180],
+  "--takedown-wait": ["takedownWait", 150],
+  "--upload-wait": ["uploadWait", 3780, 7200],
   "--revoke-wait": ["revokeWait", 180, 600],
   // The run's own deadline, from its start: past it the run stops as on a signal and cleans up. The workflow's timeout
-  // must leave clean-up room after it (the self-test holds 15 minutes).
-  "--deadline": ["deadline", 9600, 10_800, 1],
+  // must leave clean-up room after it (the self-test holds 15 minutes). No later than the test sessions allow.
+  "--deadline": ["deadline", 6900, 6900, 1],
 };
+/** What a full run's checks take beside its waits: two 61-second waits, a ticket's life and three browsers' cases. */
+export const CHECKS_S = 600;
 /** The room's upload attempts in a rolling hour, over its releases and previews together (decision 257). */
 export const UPLOADS_PER_HOUR = 2;
 /** A quick run's deadline when none is given: its waits are a repository, two merges and two releases. */
 export const QUICK_DEADLINE_S = 2700;
 /**
  * How long a test person's session lives (apps/gateway/src/test-people.ts, TEST_SESSION_SECONDS): fixed from the
- * sign-up and never refreshed. Clean-up needs the owner's session, so the run stops `SESSION_MARGIN_S` before it ends,
- * whatever its deadline.
+ * sign-up and never refreshed, since Better Auth renews a session only once it is older than its update age, a day by
+ * default. Nor can a test person sign in again: the test sign-up makes each one with a random password it never
+ * returns or keeps (only the fixed test operator's is derived from the secret). Clean-up needs the owner's session, so
+ * the run stops `SESSION_MARGIN_S` before it ends, whatever its deadline.
  */
 export const TEST_SESSION_S = 2 * 60 * 60;
 export const SESSION_MARGIN_S = 5 * 60;

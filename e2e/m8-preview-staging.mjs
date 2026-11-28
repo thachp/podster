@@ -1060,9 +1060,11 @@ async function leftoverRepositories() {
   return { names };
 }
 
+/**
+ * Run through `run.asCleanUp`: its requests, and only those, go out after a signal or the deadline. A check still
+ * running then, its call having settled late, is refused at each request it makes.
+ */
 async function cleanUp() {
-  // Requests go out again from here, after a signal or the deadline too: clean-up alone sends them.
-  run.cleaning();
   clearTimeout(deadline);
   clearTimeout(sessionsEnd);
   const said = owner
@@ -1139,13 +1141,13 @@ try {
     else if (entry.needs && storeList.needs) results.add(entry.id, "skipped", storeList.needs);
     else results.add(entry.id, "fail", notRun);
   }
-  cleanupLines = await cleanUp();
+  cleanupLines = await run.asCleanUp(cleanUp);
 }
 say("\n## clean-up");
 for (const line of cleanupLines) say(`  - ${line}`);
 for (const { full } of run.repos.values()) say(`  - the repository ${full} stays on GitHub: the owner archives or deletes it`);
 {
-  const leftover = await leftoverRepositories().catch(() => ({ problem: "GitHub's list couldn't be read" }));
+  const leftover = await run.asCleanUp(leftoverRepositories).catch(() => ({ problem: "GitHub's list couldn't be read" }));
   if (leftover.problem) say(`  - the e2e repositories left in ${STAGING_ORG} couldn't be listed: ${leftover.problem}`);
   else say(`  - e2e repositories in ${STAGING_ORG}, not archived: ${leftover.names.length}${leftover.names.length ? ` (${leftover.names.join(", ")})` : ""}`);
 }

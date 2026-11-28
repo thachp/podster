@@ -30,7 +30,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "quick (access and gate checks, about 15 minutes) or full (the acceptance gate, about 105 minutes)"
+        description: "quick (access and gate checks, about 15 minutes) or full (the acceptance gate, about 105 minutes, 115 at most)"
         type: choice
         options: [quick, full]
         default: quick
@@ -47,16 +47,21 @@ jobs:
   preview:
     runs-on: ubuntu-latest
     environment: staging-e2e
-    # The run's own waits come to at most about 155 minutes: two repositories 5 each, four merges 5 each, production A,
-    # preview B and the second room's preview 5 each, the publish and the failed replacement up to 70 each but
-    # overlapping by the hour the room's upload attempts are counted over, the revocation 3, two takedowns 3 each and
-    # the preview store's deletion 20 (M8-P14S); then the checks, two 61-second waits and the three browsers. The run's
-    # own deadline (--deadline, 160 minutes by default) stops it first and cleans up, as a cancel's SIGINT or SIGTERM
-    # does, so a timeout here never skips clean-up. Most runs take about an hour and three quarters. A quick run's waits
-    # come to at most about 35 minutes (the repository 5, two merges 5 each, production A and preview B 5 each, and
-    # Chromium's cases), and its deadline is 45 minutes, so 60 leaves clean-up 15. Either way the run also stops 5
-    # minutes before the test sessions end, two hours after the sign-ups, as clean-up needs the owner's.
-    timeout-minutes: ${{ inputs.mode == 'full' && 180 || 60 }}
+    # Clean-up needs the owner's test session, which lasts two hours from the sign-up and can't be renewed, so a full
+    # run's waits are cut to fit before it ends (e2e/m8-preview-staging-lib.mjs, RUN_WAITS). The worst case, in seconds:
+    #
+    #   2 repositories x 120 + 4 merges x 120 + 3 releases (A, B, the second room's) x 180      =  1,260
+    #   the publish and the replacement, 3,780 each, overlapping by the hour: 2 x 3,780 - 3,600  =  3,960
+    #   2 takedowns x 150 + the revocation 180 + the store's deletion 600 (M8-P14S)              =  1,080
+    #   the checks: two 61-second waits, a ticket's 65, three browsers' cases                    =    600
+    #                                                                                    total   =  6,900
+    #
+    # 6,900 s, 115 minutes, is the run's own deadline (--deadline) and the test sessions' two hours less 5 minutes: the
+    # run stops there and cleans up, as a cancel's SIGINT or SIGTERM does, so 130 minutes here leaves clean-up 15 and a
+    # timeout never skips it. Most full runs take about an hour and three quarters. A quick run's waits come to at most
+    # about 25 minutes (the repository 2, two merges 2 each, production A and preview B 3 each, and Chromium's cases),
+    # and its deadline is 45 minutes, so 60 leaves clean-up 15.
+    timeout-minutes: ${{ inputs.mode == 'full' && 130 || 60 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:

@@ -65,8 +65,8 @@ const DOMAIN: &str = "CONTENT_DOMAIN";
 const SCRIPTS_TOKEN: &str = "CONTENT_SCRIPTS_TOKEN";
 const ROUTING_TOKEN: &str = "CONTENT_ROUTING_TOKEN";
 /// The preview dispatch namespace's name (M8 step 6; the preview plan's 3.1 and section 8; decision 258): a plain
-/// setting, not a secret, since a name grants nothing. **Set nowhere:** the namespace is the owner's to make through a
-/// wizard, and staging's `wrangler.jsonc` names this setting only in a comment until then. With it unset, or not a
+/// setting, not a secret, since a name grants nothing. **Set for staging alone,** in `wrangler.jsonc`, since the owner
+/// made the namespace through the wizard on 2026-11-28. With it unset, or not a
 /// namespace's name, or the same name as production's, there is no preview provider ([`Provider::for_previews`]), and
 /// nothing is uploaded to, deleted from or listed in any namespace for a preview.
 pub(crate) const PREVIEW_NAMESPACE: &str = "CONTENT_PREVIEW_NAMESPACE";

@@ -54,6 +54,8 @@ export const NOT_ENTRY = {
   "e2e/m6-code-app-staging-lib.mjs": "a library m6-code-app-staging.mjs and its self-test import",
   "e2e/m6-custom-domain-staging-lib.mjs": "a library m6-custom-domain-staging.mjs and its self-test import",
   "e2e/m7-staging-lib.mjs": "a library m7-staging.mjs and its self-test import",
+  "e2e/m8-preview-staging-lib.mjs": "a library m8-preview-staging.mjs and its self-test import",
+  "e2e/m8-preview-staging-standin.mjs": "a preload m8-preview-staging-selftest.mjs loads with --import, never run by itself",
   "e2e/m7-staging-standin.mjs": "a preload m7-staging-selftest.mjs loads with --import, never run by itself",
   "scripts/requesters-rule.mjs": "a module merge-gate's rule is read from, not executable",
   "scripts/setting-names.mjs": "a module deploy-staging's secret-name check is read from, not executable",

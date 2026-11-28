@@ -755,6 +755,11 @@ jobs:
       # before it takes a sign-up or writes DNS.
       - run: node m6-custom-domain-staging-selftest.mjs
         working-directory: e2e
+      # M8's staging run for previews, without a network: its plan and exit code, the figures it reads from the content
+      # Worker, the application host and core, how it judges a preview host's and a production host's answers, the app's
+      # module run here, and its refusals before it takes a sign-up.
+      - run: node m8-preview-staging-selftest.mjs
+        working-directory: e2e
       # M7's two-person staging conductor, without a network or a person: its judges, its refusals (no second person's
       # session, no test sign-up, no gate from a pipe or with the stand-in), and whole rehearsals against its stand-in.
       - run: node m7-staging-selftest.mjs

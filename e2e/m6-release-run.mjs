@@ -45,8 +45,14 @@ export const refusedCode = (result, code, label) => eq([result.ok, result.code ?
 /**
  * One run's state and the steps both runs take. `options` holds the waits, in seconds: setupWait, mergeWait,
  * releaseWait and takedownWait. `runName` begins every title the run gives. `workPrefix` names its scratch folder.
+ *
+ * SIGINT and SIGTERM both stop the run, with clean-up after (a GitHub Actions cancel or timeout sends them). With
+ * `fastStop` (m8-preview-staging.mjs), a stop is at once: every pause ends, every request in flight to staging, GitHub
+ * or a content host is aborted, any git child is killed, and every further one is refused with `Halt`, until the
+ * caller calls `cleaning()`, after which requests go out again for clean-up alone. `stop(why)` stops it the same way,
+ * for a run's own deadline; `onStop(fn)` hears of a stop, to close what the caller holds open.
  */
-export function releaseRun({ signupSecret, options, runName, workPrefix }) {
+export function releaseRun({ signupSecret, options, runName, workPrefix, fastStop = false }) {
   const requests = [];
   const secrets = [signupSecret];
   /** IDs printed as a label instead, in the order given. */
@@ -75,15 +81,62 @@ export function releaseRun({ signupSecret, options, runName, workPrefix }) {
   }
   const target = new Target(STAGING, { pollMs: POLL_MS, onRequest: logRequest });
 
-  const state = { stopping: false };
+  const state = { stopping: false, cleaning: false, why: "stopped by a signal" };
+  const abort = new AbortController();
+  const stopListeners = [];
+  const children = new Set();
+  /** Stops the run: answers whether this call stopped it (false if it was already stopping). */
+  function stop(why) {
+    if (state.stopping) return false;
+    state.stopping = true;
+    state.why = why;
+    if (fastStop) {
+      abort.abort(new Halt(why));
+      for (const child of children) child.kill("SIGKILL");
+    }
+    for (const heard of stopListeners) {
+      try {
+        heard(why);
+      } catch {
+        // A listener that fails changes nothing about the stop.
+      }
+    }
+    return true;
+  }
   process.on("SIGINT", () => {
     if (state.stopping) process.exit(130);
-    state.stopping = true;
-    console.log("\nStopping at the next request; clean-up follows. Press Ctrl-C again to quit at once, without it.");
+    stop("stopped by a signal (SIGINT)");
+    console.log(`\nStopping ${fastStop ? "now" : "at the next request"}; clean-up follows. Press Ctrl-C again to quit at once, without it.`);
   });
+  // A second SIGTERM is ignored: GitHub Actions sends SIGINT and then SIGTERM on a cancel, and clean-up must go on.
+  process.on("SIGTERM", () => {
+    if (stop("stopped by a signal (SIGTERM)")) console.log(`\nStopping ${fastStop ? "now" : "at the next request"} (SIGTERM); clean-up follows.`);
+  });
+  /** A signal for one request: aborted by a fast stop, unless clean-up is running, and by `ms` either way. */
+  const requestSignal = (ms, given) => {
+    const bound = given ?? AbortSignal.timeout(ms);
+    return fastStop && !state.cleaning ? AbortSignal.any([abort.signal, bound]) : bound;
+  };
+  const refuseWhileStopping = () => {
+    if (fastStop && state.stopping && !state.cleaning) throw new Halt(state.why);
+  };
+  if (fastStop) {
+    const send = target.fetch.bind(target);
+    target.fetch = async (url, init = {}) => {
+      refuseWhileStopping();
+      return send(url, { ...init, signal: requestSignal(30_000, init.signal) });
+    };
+  }
   const pause = async (ms) => {
-    if (state.stopping) throw new Halt("stopped by a signal");
-    await sleep(ms);
+    if (state.stopping) throw new Halt(state.why);
+    if (!fastStop) return sleep(ms);
+    await new Promise((done, fail) => {
+      const timer = setTimeout(done, ms);
+      abort.signal.addEventListener("abort", () => {
+        clearTimeout(timer);
+        fail(new Halt(state.why));
+      }, { once: true });
+    });
   };
   /** Polls `read` until `done` accepts its answer, for at most `seconds`. Answers the value and how long it took. */
   async function within(seconds, what, read, done, stepMs = POLL_MS) {
@@ -146,12 +199,13 @@ export function releaseRun({ signupSecret, options, runName, workPrefix }) {
   // ---- GitHub and git ----
 
   async function github(path, { token, method = "GET", body } = {}) {
+    refuseWhileStopping();
     const res = await fetch(`https://api.github.com${path}`, {
       method,
       redirect: "manual",
       headers: { accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28", "user-agent": "e2e-check", ...(token ? { authorization: `Bearer ${token}` } : {}), ...(body ? { "content-type": "application/json" } : {}) },
       body: body ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(30_000),
+      signal: requestSignal(30_000),
     });
     const text = await res.text();
     let json = null;
@@ -168,7 +222,9 @@ export function releaseRun({ signupSecret, options, runName, workPrefix }) {
   chmodSync(askpass, 0o700);
   function git(args, { cwd = work, credential } = {}) {
     return new Promise((resolve) => {
+      if (fastStop && state.stopping) return resolve({ code: -1, stdout: "", stderr: "stopped" });
       const child = spawn("git", ["-c", "credential.helper=", "-c", "http.followRedirects=false", ...args], { cwd, env: gitEnv({ home: work, askpass, credential }), stdio: ["ignore", "pipe", "pipe"] });
+      children.add(child);
       const got = { stdout: "", stderr: "" };
       child.stdout.on("data", (chunk) => (got.stdout += chunk));
       child.stderr.on("data", (chunk) => (got.stderr += chunk));
@@ -178,6 +234,7 @@ export function releaseRun({ signupSecret, options, runName, workPrefix }) {
         resolve({ code: -1, stdout: "", stderr: error.code ?? "spawn_failed" });
       });
       child.on("close", (code) => {
+        children.delete(child);
         clearTimeout(timer);
         resolve({ code: code ?? -1, stdout: scrub(got.stdout, secrets), stderr: scrub(got.stderr, secrets) });
       });
@@ -197,15 +254,17 @@ export function releaseRun({ signupSecret, options, runName, workPrefix }) {
    * line). `body`, a string, is sent as it is. Answers status, headers, the cookies set and the body text.
    */
   async function hostAsk(url, { method = "GET", headers = {}, body, quiet = false } = {}) {
+    refuseWhileStopping();
     const at = new Date().toISOString();
     const begun = performance.now();
     try {
-      const res = await fetch(url, { method, redirect: "manual", headers: { "cache-control": "no-cache", ...headers }, body, signal: AbortSignal.timeout(30_000) });
+      const res = await fetch(url, { method, redirect: "manual", headers: { "cache-control": "no-cache", ...headers }, body, signal: requestSignal(30_000) });
       const text = method === "HEAD" ? "" : await res.text();
       logRequest({ url, method, at, ms: Math.round(performance.now() - begun), status: res.status, quiet });
       return { status: res.status, headers: [...res.headers], setCookies: res.headers.getSetCookie(), body: text, ms: Math.round(performance.now() - begun) };
     } catch (error) {
       logRequest({ url, method, at, ms: Math.round(performance.now() - begun), error: error?.name ?? "Error" });
+      if (fastStop && state.stopping && !state.cleaning) throw new Halt(state.why);
       throw new Error(`a request to the app's host failed in transport (${error?.name ?? "Error"})`);
     }
   }
@@ -402,6 +461,15 @@ export function releaseRun({ signupSecret, options, runName, workPrefix }) {
     target, requests, out, say, secret, mask, logRequest, pause, within,
     get stopping() {
       return state.stopping;
+    },
+    get why() {
+      return state.why;
+    },
+    stop,
+    onStop: (heard) => stopListeners.push(heard),
+    /** From here on requests go out again, for clean-up alone, even after a fast stop. */
+    cleaning: () => {
+      state.cleaning = true;
     },
     sessions, leftBehind,
     get signUpsAsked() {

@@ -1,0 +1,69 @@
+name: M8 preview staging
+
+# M8's staging acceptance run for previews, e2e/m8-preview-staging.mjs (docs/m8-preview-plan.md, step 12; issue 635),
+# from GitHub's network. The owner's machine sits behind a web filter that blocks the content domain, podster.site, so
+# this runs here, as the M6 runs on the content domain do. Run by hand only: `gh workflow run m8-preview-staging.yml`,
+# then `gh run watch`.
+#
+# It runs against staging, the one host the script accepts, podster.site, the content domain committed in it, and
+# app-staging.podster.dev, the application host. Its sign-up secret, PODSTER_E2E_SIGNUP_SECRET, is held by the
+# `staging-e2e` environment and set by the owner; it reaches the test step alone, as an environment variable, and is
+# never written into a command. The job's GITHUB_TOKEN can read this repository and nothing else, and checkout doesn't
+# keep it. The test pushes to the repository it has Podster make in podsterdev with the coding agent's own short-lived
+# token, and leaves that repository for the owner to delete. The three browsers are Playwright's, started with
+# e2e/child-env.mjs's allow-listed environment, so none of them sees the secret.
+#
+# M8-P14S, the preview's store deleted with it, is read from the operator's side with the two secrets M6-CX1 uses,
+# PODSTER_E2E_STORE_LIST_TOKEN and PODSTER_E2E_CONTENT_ACCOUNT_ID (scripts/wizards/store-list-token.sh), which only list
+# the content account's D1 databases. Until both are set it is skipped, naming them, and the exit code doesn't change.
+#
+# The custom preview hostname (M8-P11) is NOT SHOWN until PR 650 merges; the change that adds it will also use the
+# `staging-dns` environment's DNS token, as m6-custom-domain-staging.yml does.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One run at a time: two would share the test sign-up's limits and the same content domain.
+concurrency:
+  group: m8-preview-staging
+  cancel-in-progress: false
+
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    environment: staging-e2e
+    # The run's own waits come to at most about 155 minutes: two repositories 5 each, four merges 5 each, production A,
+    # preview B and the second room's preview 5 each, the publish and the failed replacement up to 70 each but
+    # overlapping by the hour the room's upload attempts are counted over, the revocation 3, two takedowns 3 each and
+    # the preview store's deletion 20 (M8-P14S); then the checks, two 61-second waits and the three browsers. The run's
+    # own deadline (--deadline, 160 minutes by default) stops it first and cleans up, as a cancel's SIGINT or SIGTERM
+    # does, so a timeout here never skips clean-up. Most runs take about an hour and three quarters.
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      # No package's install script runs: the browsers are installed below, by install-browser.mjs.
+      - run: npm ci --ignore-scripts
+        working-directory: e2e
+      # Why, in e2e/install-browser.mjs and docs/m0-gate.md.
+      - run: node install-browser.mjs
+        working-directory: e2e
+      - run: node install-browser.mjs --browser=firefox
+        working-directory: e2e
+      - run: node install-browser.mjs --browser=webkit
+        working-directory: e2e
+      # Checks itself before it sends anything: its plan, its judges and its refusals, against a stand-in.
+      - run: node m8-preview-staging-selftest.mjs
+        working-directory: e2e
+      - run: exec node m8-preview-staging.mjs --base-url https://gateway-staging.podster.dev
+        working-directory: e2e
+        env:
+          PODSTER_E2E_SIGNUP_SECRET: ${{ secrets.PODSTER_E2E_SIGNUP_SECRET }}
+          PODSTER_E2E_STORE_LIST_TOKEN: ${{ secrets.PODSTER_E2E_STORE_LIST_TOKEN }}
+          PODSTER_E2E_CONTENT_ACCOUNT_ID: ${{ secrets.PODSTER_E2E_CONTENT_ACCOUNT_ID }}

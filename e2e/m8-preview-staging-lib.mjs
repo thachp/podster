@@ -1084,3 +1084,32 @@ export function untilStopped(work, { signal, graceMs }) {
     );
   });
 }
+
+/** How long X03 waits to read a framed document: a frame Firefox refused never answers a read at all. */
+export const FRAME_READ_MS = 10_000;
+
+/**
+ * What a frame from X03 shows: a problem, or null when it shows nothing of the app's, with how that was seen. A frame
+ * whose document can be read must hold nothing from `tags`. Firefox gives a frame it refused (by `frame-ancestors` or
+ * `X-Frame-Options`) no document Playwright can reach: `frame.content()` never settles, and its URL stays empty
+ * (seen locally, Playwright 1.64.1's Firefox 157.0, 2026-11-28). So a read that throws or doesn't settle within `ms`
+ * passes only when the frame's URL isn't on any of `hosts`: the browser committed no document of theirs to show.
+ */
+export async function framedProblem(frame, { hosts, tags, ms = FRAME_READ_MS, signal }) {
+  let html = null;
+  try {
+    html = await bounded(frame.content(), { ms, what: "a frame's document", signal });
+  } catch (error) {
+    if (signal?.aborted) throw error;
+  }
+  if (html !== null) return { problem: fromApp(html, tags) ? "a frame shows the app's content" : null, how: "read" };
+  let host = null;
+  try {
+    host = new URL(frame.url()).hostname;
+  } catch {
+    // An empty or opaque URL: no host of ours.
+  }
+  return hosts.includes(host)
+    ? { problem: `a frame on one of the run's hosts has a document that couldn't be read within ${Math.round(ms / 1000)} s`, how: "unreadable" }
+    : { problem: null, how: "no document of the hosts" };
+}

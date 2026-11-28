@@ -71,7 +71,7 @@ export function DownloadFile({ workspace, file, onUnavailable, className }: Down
         </Button>
       ) : null}
       {problem ? (
-        <span role="alert" className="text-sm text-status-danger">
+        <span role="alert" className="text-sm text-foreground">
           {problem}
         </span>
       ) : null}

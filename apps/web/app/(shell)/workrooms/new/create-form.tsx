@@ -13,6 +13,7 @@ import { canBePublic, PRESET_LABELS, presetOptions, roleFitsLimits } from "../..
 import { PublicClaimToggle } from "../../w/[id]/team/public-claim-toggle";
 import { StateBadge } from "../../w/[id]/settings/state-badge";
 import type { SetupRelease } from "../../w/[id]/settings/release-model";
+import { Notice } from "@/components/design-system/layout";
 
 const MAX_NAME_BYTES = 200;
 const MAX_GOAL_BYTES = 2048;
@@ -75,8 +76,8 @@ async function addOpening(base: string, role: RoleDraft, key: string): Promise<A
  * the deployment it says only that release is unavailable.
  */
 function SetupReleaseState({ release }: { release: SetupRelease }) {
-  const badge = { unavailable: ["Unavailable", "neutral"], "needs-approval": ["Needs approval", "amber"], "not-configured": ["Not configured", "neutral"], unknown: ["Couldn't check", "neutral"] } as const;
-  const [label, tone] = badge[release];
+  const badge = { unavailable: ["Unavailable", "neutral"], "needs-approval": ["Needs approval", "neutral"], "not-configured": ["Not configured", "neutral"], unknown: ["Couldn't check", "neutral"] } as const;
+  const [label, meaning] = badge[release];
   const text = {
     unavailable: "Release isn't available on this Podster deployment, so a workroom can't publish an app. Nothing is published.",
     "needs-approval": "A Podster operator has taken release away from this organization, so its workrooms can't switch release on until an operator gives it back. A new workroom starts with release off, which publishes nothing.",
@@ -86,7 +87,7 @@ function SetupReleaseState({ release }: { release: SetupRelease }) {
   return (
     <>
       <div className="flex flex-wrap items-center gap-2">
-        <StateBadge label={label} tone={tone} />
+        <StateBadge label={label} meaning={meaning} />
         <span className="text-sm">{text}</span>
       </div>
       {release === "not-configured" ? <p className="text-sm text-muted-foreground">The owner or an admin can switch it on in the workroom&apos;s Settings once it&apos;s public and its repository is ready. Each release still needs their approval.</p> : null}
@@ -275,7 +276,7 @@ export function CreateWorkroomForm({ organization, personal = false, release = "
                 </div>
               )}
               <PublicClaimToggle checked={role.claimable} preset={role.isLead ? "coordinator" : role.preset} isLead={role.isLead} disabled={locked} onChange={(claimable) => editRole(role.key, { claimable })} />
-              {roleProblems[index] ? <p className="text-sm text-status-danger">{roleProblems[index]}</p> : null}
+              {roleProblems[index] ? <p className="text-sm text-foreground">{roleProblems[index]}</p> : null}
               <Button type="button" size="sm" variant="ghost" className={MOBILE_TARGET} aria-label={`Remove opening ${number}`} aria-disabled={locked || undefined} onClick={() => removeOpening(role.key)}>
                 Remove
               </Button>
@@ -307,9 +308,9 @@ export function CreateWorkroomForm({ organization, personal = false, release = "
           </span>
         </label>
         {visibility === "public" ? (
-          <p role="note" className="rounded-lg bg-status-amber-surface p-3 text-sm">
+          <Notice tone="warning" role="note" className="text-sm">
             This creates the workroom private. Settings then shows exactly what would be public, and nothing is public until you confirm it there. A public workroom needs a person to review, which you turn on there too.
-          </p>
+          </Notice>
         ) : null}
       </fieldset>
       <section aria-labelledby="create-release" className="space-y-1">
@@ -322,7 +323,7 @@ export function CreateWorkroomForm({ organization, personal = false, release = "
       {personal ? <p className="text-sm text-muted-foreground">This is your personal organization, so nobody can take this workroom over if you can't get back into your account. Use a team organization if it may need a successor.</p> : null}
       <div ref={noticeRef} tabIndex={-1} className="space-y-2 outline-none">
         {madeRoom ? (
-          <div role="alert" className="space-y-2 rounded-lg bg-status-amber-surface p-3 text-status-amber">
+          <Notice as="div" tone="warning" role="alert" className="space-y-2">
             <p>
               Your workroom was created, and {roles.length - unfinished.length} of {roles.length} openings are confirmed. Don't create it again.
             </p>
@@ -345,14 +346,14 @@ export function CreateWorkroomForm({ organization, personal = false, release = "
                 </a>
               ) : null}
             </div>
-          </div>
+          </Notice>
         ) : null}
         {progress ? <p role="status" className="text-sm text-muted-foreground">{progress}</p> : null}
       </div>
       {problem ? (
-        <p role="alert" className="rounded-lg bg-status-danger-surface p-3 text-status-danger">
+        <Notice tone="error" role="alert">
           {problem}
-        </p>
+        </Notice>
       ) : null}
       {/* While sending this is only marked disabled: really disabling it would drop focus to the body, and a refusal needs focus to still be here. `sending` stops a second request. */}
       <Button type="submit" className={`${MOBILE_TARGET} aria-disabled:pointer-events-none aria-disabled:opacity-50`} disabled={blocked || madeRoom !== null} aria-disabled={pending || undefined}>

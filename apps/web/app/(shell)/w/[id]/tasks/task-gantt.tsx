@@ -15,6 +15,7 @@ import { GanttTimeline } from "./task-gantt-timeline";
 import { nameOf, type Names, type TaskSummary } from "./task-model";
 import type { PlanRead } from "./task-plan-model";
 import { groupTasks } from "./task-views";
+import { Notice } from "@/components/design-system/layout";
 
 export type GanttRead = { plan: GanttPlan | null; status: "loading" | "ready" | "failed" | "refused"; reload: () => void };
 
@@ -80,18 +81,18 @@ export function TaskGantt({ blocked = {}, tasks, read, selected, me, names, role
         {reading ? (plan ? "Checking for changes. This is what was last loaded." : "Loading estimates, predecessors and the forecast.") : ""}
       </p>
       {status === "failed" ? (
-        <p role="alert" className="rounded-lg bg-status-amber-surface p-3 text-sm text-status-amber">
+        <Notice tone="warning" role="alert" className="text-sm">
           {plan ? "Couldn't refresh estimates and predecessors, so this is what was last loaded." : "Couldn't load estimates and predecessors."}{" "}
-          <Button variant="link" className="h-auto p-0 text-status-amber underline" onClick={reload}>
+          <Button variant="link" className="h-auto p-0 text-foreground underline" onClick={reload}>
             Try again
           </Button>
-        </p>
+        </Notice>
       ) : null}
       {/* Trying again can't help, and the words don't say whether it's the room or the viewer's access that changed. */}
       {status === "refused" ? (
-        <p role="alert" className="rounded-lg bg-status-amber-surface p-3 text-sm text-status-amber">
+        <Notice tone="warning" role="alert" className="text-sm">
           Couldn't load estimates and predecessors.
-        </p>
+        </Notice>
       ) : null}
       {note ? <p className="text-sm text-muted-foreground">{note}</p> : null}
       {plan?.forecast && rows.length > 0 ? <GanttTimeline plan={plan} forecast={plan.forecast} rows={rows} tableRef={table} /> : null}
@@ -127,8 +128,9 @@ export function TaskGantt({ blocked = {}, tasks, read, selected, me, names, role
 const GanttRow = memo(function GanttRow({ task, blocked, planRow, waiting, complete, planned, selected, me, names }: { task: TaskSummary; blocked?: string; planRow?: GanttPlanRow; waiting: string; complete: boolean; planned: boolean; selected: boolean; me: string; names: Names }) {
   const cell = "border-b p-3 align-top";
   return (
-    <tr aria-current={selected ? "true" : undefined} className={cn(selected && "bg-muted")}>
-      <th scope="row" className={cn(cell, "sticky left-0 z-10 font-normal", selected ? "bg-muted" : "bg-background")}>
+    // The selected row is marked by a line, not a tint: a planned Status in it would sit on `sunk` at 2.96:1.
+    <tr aria-current={selected ? "true" : undefined}>
+      <th scope="row" className={cn(cell, "sticky left-0 z-10 bg-background font-normal", selected && "shadow-[inset_3px_0_0] shadow-build")}>
         {/* Set on the content, because a long unbroken ID would widen the cell, and this column stays on screen as the table scrolls. */}
         <div className="w-32 sm:w-64">
           <p className="truncate text-xs text-muted-foreground" title={task.id}>
@@ -138,7 +140,7 @@ const GanttRow = memo(function GanttRow({ task, blocked, planRow, waiting, compl
           <SheetLink param="task" target={task.id} className={cn("block min-h-6 rounded-sm font-medium break-words text-primary underline-offset-2 hover:underline", FOCUS)}>
             {plainName(task.title)}
           </SheetLink>
-          {task.needs_attention ? <p className="text-xs text-status-amber">Needs a new reviewer or requester</p> : null}
+          {task.needs_attention ? <p className="text-xs text-foreground">Needs a new reviewer or requester</p> : null}
           <BlockedLine status={task.status} words={blocked} />
         </div>
       </th>

@@ -130,7 +130,7 @@ export function ActivityList({ roomId, filters, first, nextBefore, newest, fromO
                 ) : null}
               </p>
               {/* Podster's own code, not anyone's words: decision 186 as amended 2026-11-20. */}
-              {isSelfReviewedMerge(event) ? <p className="text-status-amber">Self-reviewed: nobody else reviewed it.</p> : event.reason ? <AgentContent author={author} external={event.external} body={event.reason} /> : null}
+              {isSelfReviewedMerge(event) ? <p className="text-foreground">Self-reviewed: nobody else reviewed it.</p> : event.reason ? <AgentContent author={author} external={event.external} body={event.reason} /> : null}
               <p className="text-muted-foreground">
                 <Time at={event.created_at} now={now} />
               </p>

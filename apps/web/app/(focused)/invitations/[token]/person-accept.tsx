@@ -10,6 +10,7 @@ import { clientCommand } from "@/lib/gateway/client";
 import { goToSignIn } from "../../../(shell)/w/[id]/tasks/go-to-sign-in";
 import { FIELD, MOBILE_TARGET } from "../../../(shell)/w/[id]/team/field";
 import { roleLabel } from "../../../(shell)/w/[id]/team/model";
+import { Notice } from "@/components/design-system/layout";
 
 /** What a person invitation offers its addressee (decision 239). Only they get it: anyone else is told the link isn't valid. */
 /** `invited_by_name` is what the inviter calls themselves, from the gateway's own rows: shown as untrusted text, never an email. */
@@ -102,12 +103,12 @@ export function PersonInvitationAccept({ token, preview, orgNames, personalOrg, 
     return (
       <div className="space-y-4">
         {details}
-        <div ref={resultRef} tabIndex={-1} role="status" className="space-y-2 rounded-lg bg-status-green-surface p-3 text-status-green outline-none">
+        <Notice as="div" tone="success" ref={resultRef} tabIndex={-1} role="status" className="space-y-2 outline-none">
           <p className="font-medium">You joined the workroom.</p>
           <Link href={`/w/${encodeURIComponent(preview.workspace_id)}`} prefetch={false} className="underline">
             Open the workroom
           </Link>
-        </div>
+        </Notice>
       </div>
     );
   }
@@ -135,14 +136,14 @@ export function PersonInvitationAccept({ token, preview, orgNames, personalOrg, 
             <p className="text-sm text-muted-foreground">This only says where you're from. That organization gets nothing in the workroom, and its admins don't see it. Leaving that organization ends your place here.</p>
           </fieldset>
           {preview.ends_oversight ? (
-            <p role="note" className="rounded-lg bg-status-amber-surface p-3 text-sm text-status-amber">
+            <Notice tone="warning" role="note" className="text-sm">
               You oversee your organization's agents in this workroom. Once you join it yourself, you see it only through your own place in it, and that oversight doesn't come back, even if you leave.
-            </p>
+            </Notice>
           ) : null}
           {problem ? (
-            <p role="alert" className="rounded-lg bg-status-danger-surface p-3 text-status-danger">
+            <Notice tone="error" role="alert">
               {problem}
-            </p>
+            </Notice>
           ) : null}
           <div className="flex flex-wrap gap-2">
             <Button type="submit" className={MOBILE_TARGET} disabled={pending || !org}>

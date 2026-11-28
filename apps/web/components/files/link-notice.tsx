@@ -3,6 +3,7 @@
 import type { RefObject } from "react";
 import { Button } from "@/components/ui/button";
 import type { LinkNotice } from "./use-files";
+import { Notice } from "@/components/design-system/layout";
 
 type Props = { notice: LinkNotice; noticeRef: RefObject<HTMLDivElement | null>; busy: boolean; tryAgain: () => Promise<void> | undefined };
 
@@ -14,19 +15,19 @@ type Props = { notice: LinkNotice; noticeRef: RefObject<HTMLDivElement | null>; 
 export function LinkNoticeView({ notice, noticeRef, busy, tryAgain }: Props) {
   return (
     <div ref={noticeRef} tabIndex={-1} className="rounded-lg text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring">
-      <div role="status">{notice?.kind === "ok" ? <p className="rounded-lg bg-status-green-surface p-3 text-status-green">{notice.text}</p> : null}</div>
+      <div role="status">{notice?.kind === "ok" ? <Notice tone="success">{notice.text}</Notice> : null}</div>
       {notice?.kind === "refused" ? (
-        <p role="alert" className="rounded-lg bg-status-danger-surface p-3 text-status-danger">
+        <Notice tone="error" role="alert">
           {notice.text}
-        </p>
+        </Notice>
       ) : null}
       {notice?.kind === "unknown" ? (
-        <p role="alert" className="rounded-lg bg-status-amber-surface p-3 text-status-amber">
+        <Notice tone="warning" role="alert">
           {notice.text}{" "}
-          <Button variant="link" className="h-auto p-0 text-status-amber underline" disabled={busy} onClick={() => void tryAgain()}>
+          <Button variant="link" className="h-auto p-0 text-foreground underline" disabled={busy} onClick={() => void tryAgain()}>
             {busy ? "Trying…" : "Try again"}
           </Button>
-        </p>
+        </Notice>
       ) : null}
     </div>
   );

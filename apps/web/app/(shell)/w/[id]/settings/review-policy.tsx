@@ -5,6 +5,7 @@ import { useEarlyInput } from "@/hooks/use-early-input";
 import { Button } from "@/components/ui/button";
 import { CommandNotice, useCommands } from "../team/commands";
 import { MOBILE_TARGET } from "../team/field";
+import { Notice } from "@/components/design-system/layout";
 
 /** Whether a person must review here. Shown to those the server says may manage this room, and Rust decides each request. */
 export function ReviewPolicy({ roomId, requirePerson, policyVersion, archived }: { roomId: string; requirePerson: boolean; policyVersion: number; archived: boolean }) {
@@ -48,11 +49,11 @@ export function ReviewPolicy({ roomId, requirePerson, policyVersion, archived }:
         </span>
       </label>
       {changed && value ? (
-        <p role="note" className="rounded-lg bg-status-amber-surface p-3 text-sm">
+        <Notice tone="warning" role="note" className="text-sm">
           Saving moves open tasks off agent reviewers. Each goes to its requester if that's a person who can review. Otherwise it's flagged for an owner or admin to choose someone. No task completes because of this.
-        </p>
+        </Notice>
       ) : null}
-      {changed && !value ? <p role="note" className="rounded-lg bg-status-amber-surface p-3 text-sm">Saving doesn't move any task back to an agent.</p> : null}
+      {changed && !value ? <Notice tone="warning" role="note" className="text-sm">Saving doesn't move any task back to an agent.</Notice> : null}
       {archived ? <p className="text-sm text-muted-foreground">Bring this workroom back to change this.</p> : null}
       <Button type="button" size="sm" className={MOBILE_TARGET} disabled={archived || pending || retrying || !changed} onClick={() => void save()}>
         {pending ? "Saving…" : "Save review setting"}

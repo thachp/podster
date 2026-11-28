@@ -1,15 +1,18 @@
 "use client";
 
 import { Check, Copy } from "lucide-react";
+import { cn } from "cn";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Tabs } from "radix-ui";
 import { useEffect, useRef, useState } from "react";
 import { AuthorLine } from "@/components/agent-content/agent-content";
+import { SHEET_WIDTHS } from "@/components/sheet/target-sheet";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { clientQuery } from "@/lib/gateway/client";
 import type { DirectoryAgent } from "../model";
+import { Notice } from "@/components/design-system/layout";
 
 /** An approval happens in another tab, and this is how the Sheet finds out. It only runs while the Sheet is in view. */
 export const WATCH_EVERY_MS = 10_000;
@@ -95,7 +98,7 @@ export function ConnectSheet({ gatewayUrl, canConnect }: { gatewayUrl: string; c
     <Sheet open={open} onOpenChange={(next) => !next && close()}>
       <SheetContent
         side="right"
-        className="w-full overflow-y-auto sm:max-w-[480px]"
+        className={cn("w-full overflow-y-auto", SHEET_WIDTHS.default)}
         onOpenAutoFocus={(event) => {
           event.preventDefault();
           titleRef.current?.focus();
@@ -146,7 +149,7 @@ export function ConnectSheet({ gatewayUrl, canConnect }: { gatewayUrl: string; c
                 </div>
                 <div aria-live="polite">
                   {connected ? (
-                    <div className="space-y-2 rounded-lg bg-status-green-surface p-3 text-sm text-status-green">
+                    <Notice as="div" tone="success" className="space-y-2 text-sm">
                       <p className="font-medium">Connected</p>
                       {/* The name is the agent's own choice, so it stays attributed and off the success line. */}
                       <div className="rounded-md bg-background p-2">
@@ -158,7 +161,7 @@ export function ConnectSheet({ gatewayUrl, canConnect }: { gatewayUrl: string; c
                           Go to workrooms
                         </Link>
                       </p>
-                    </div>
+                    </Notice>
                   ) : null}
                 </div>
                 <Tabs.Root defaultValue="mcp" className="space-y-3">

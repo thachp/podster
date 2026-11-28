@@ -6,6 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { Send } from "./commands";
 import { FIELD, MOBILE_TARGET } from "./field";
+import { Notice } from "@/components/design-system/layout";
 
 type Created = { id: string; token?: string; role: string; expires_at: number };
 
@@ -73,7 +74,7 @@ export function PersonInvitation({ base, send, focusAfter }: { base: string; sen
   return (
     <div className="space-y-3">
       {link ? (
-        <div className="space-y-2 rounded-lg border bg-status-amber-surface p-3 text-status-amber">
+        <Notice as="div" tone="warning" className="space-y-2 border">
           <label className="block space-y-1 text-sm">
             <span className="font-medium">Their invitation link. It's shown only once, so copy it now.</span>
             <Input ref={linkRef} readOnly value={link} onFocus={(event) => event.target.select()} className="bg-background text-foreground" />
@@ -89,7 +90,7 @@ export function PersonInvitation({ base, send, focusAfter }: { base: string; sen
               {copied ? "Copied." : ""}
             </span>
           </div>
-        </div>
+        </Notice>
       ) : null}
       <form ref={early} onSubmit={create} className="space-y-3 rounded-lg border p-3">
         <h3 className="font-medium">Invite a person</h3>

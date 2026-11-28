@@ -19,7 +19,7 @@ export function TaskBoard({ blocked = {}, tasks, partial, showCanceled, selected
     <div className="@container">
       <div className={cn("grid items-start gap-3 @xl:grid-cols-2", columns.length > 5 ? "@4xl:grid-cols-3" : "@4xl:grid-cols-5")}>
         {columns.map((column) => (
-          <section key={column.key} className="min-w-0 space-y-2 rounded-lg bg-muted/50 p-2">
+          <section key={column.key} className="min-w-0 space-y-2 rounded-lg border bg-surface p-2">
             <h2 className="flex flex-wrap items-center gap-x-2 gap-y-1 p-1 text-sm font-medium">
               <TaskStatusBadge status={column.key as TaskStatus} />{" "}
               <span>({countText(column.tasks.length, partial)})</span>
@@ -55,7 +55,7 @@ const TaskCard = memo(function TaskCard({ task, blocked, selected, me, names }: 
       <SheetLink param="task" target={task.id} className="block font-medium break-words text-primary outline-none rounded-sm after:absolute after:inset-0 after:rounded-lg focus-visible:ring-2 focus-visible:ring-ring">
         {plainName(task.title)}
       </SheetLink>
-      {task.needs_attention ? <p className="text-xs text-status-amber">Needs a new reviewer or requester</p> : null}
+      {task.needs_attention ? <p className="text-xs text-foreground">Needs a new reviewer or requester</p> : null}
       <BlockedLine status={task.status} words={blocked} />
       <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-0.5 text-xs">
         <dt className="text-muted-foreground">Assignee</dt>

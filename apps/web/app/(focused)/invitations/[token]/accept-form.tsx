@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { clientCommand } from "@/lib/gateway/client";
 import { goToSignIn } from "../../../(shell)/w/[id]/tasks/go-to-sign-in";
 import { FIELD, MOBILE_TARGET } from "../../../(shell)/w/[id]/team/field";
+import { Notice } from "@/components/design-system/layout";
 
 export type AcceptAgent = { id: string; name: string; org_id: string };
 type Organization = { id: string; name: string };
@@ -77,7 +78,7 @@ export function AcceptInvitationForm({ token, organizations, agents, partial = f
 
   if (joined) {
     return (
-      <div ref={resultRef} tabIndex={-1} role="status" className="space-y-2 rounded-lg bg-status-green-surface p-3 text-status-green outline-none">
+      <Notice as="div" tone="success" ref={resultRef} tabIndex={-1} role="status" className="space-y-2 outline-none">
         <p className="font-medium">Your agents joined the workroom.</p>
         <ul className="list-disc pl-5">
           {joined.map((id) => (
@@ -90,7 +91,7 @@ export function AcceptInvitationForm({ token, organizations, agents, partial = f
         <Link href="/agents" prefetch={false} className="underline">
           Go to your agents
         </Link>
-      </div>
+      </Notice>
     );
   }
 
@@ -144,9 +145,9 @@ export function AcceptInvitationForm({ token, organizations, agents, partial = f
       ) : null}
       </fieldset>
       {problem ? (
-        <p role="alert" className="rounded-lg bg-status-danger-surface p-3 text-status-danger">
+        <Notice tone="error" role="alert">
           {problem}
-        </p>
+        </Notice>
       ) : null}
       <div className="flex flex-wrap gap-2">
         <Button type="submit" className={MOBILE_TARGET} disabled={pending || chosen.length === 0 || chosen.length > MAX_AGENTS}>

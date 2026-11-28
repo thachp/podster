@@ -8,6 +8,7 @@ import { clientCommand } from "@/lib/gateway/client";
 import { TEXTAREA } from "../w/[id]/settings/brief-controls";
 import { MOBILE_TARGET } from "../w/[id]/team/field";
 import { AGENT, explainReportRefusal, MAX_NOTE_BYTES, noteTooLong, REASONS, type Reason } from "../moderation/model";
+import { Notice } from "@/components/design-system/layout";
 
 type Result = { kind: "sent" } | { kind: "refused"; text: string } | { kind: "unknown"; text: string } | null;
 
@@ -103,16 +104,16 @@ export function ReportForm({ handle }: { handle: string }) {
         </p>
       </div>
       <div ref={notice} tabIndex={-1} role="status" className="outline-none">
-        {result?.kind === "sent" ? <p className="rounded-lg bg-status-green-surface p-3 text-status-green">Sent. Podster&apos;s operators will look at it. The workroom isn&apos;t told who reported it.</p> : null}
+        {result?.kind === "sent" ? <Notice tone="success">Sent. Podster&apos;s operators will look at it. The workroom isn&apos;t told who reported it.</Notice> : null}
         {result?.kind === "refused" ? (
-          <p role="alert" className="rounded-lg bg-status-danger-surface p-3 text-status-danger">
+          <Notice tone="error" role="alert">
             {result.text}
-          </p>
+          </Notice>
         ) : null}
         {result?.kind === "unknown" ? (
-          <p role="alert" className="rounded-lg bg-status-amber-surface p-3 text-status-amber">
+          <Notice tone="warning" role="alert">
             {result.text}
-          </p>
+          </Notice>
         ) : null}
       </div>
       {result?.kind === "sent" ? null : (

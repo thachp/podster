@@ -1,10 +1,11 @@
 "use client";
 
-import { CheckCircle2, Circle, CircleDashed, Eye, type LucideIcon } from "lucide-react";
+import { Eye } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { cn } from "cn";
 import { plainName } from "@/components/agent-content/text";
+import { Notice } from "@/components/design-system/layout";
+import { Status } from "@/components/design-system/status";
 import { SheetLink } from "@/components/sheet/target-sheet";
 import { Button } from "@/components/ui/button";
 import { useEarlyInput } from "@/hooks/use-early-input";
@@ -18,26 +19,12 @@ import { ConfirmAction } from "../team/confirm-action";
 import { MOBILE_TARGET } from "../team/field";
 import { currentFilesText, currentVersion, OUTPUT_LIMITS, outputProblem, outputStatus, outputTextProblem, readyText, type Output, type OutputsRead, type VersionsRead } from "./artifacts-model";
 
-const ICONS: Record<string, LucideIcon> = { not_started: Circle, in_review: Eye, ready: CheckCircle2 };
-
-const TONES: Record<string, string> = {
-  neutral: "bg-status-neutral-surface text-status-neutral",
-  violet: "bg-status-violet-surface text-status-violet",
-  green: "bg-status-green-surface text-status-green",
-};
-
 const TEXTAREA = "w-full min-w-0 rounded-md border border-input bg-transparent px-3 py-2 text-base shadow-xs outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 md:text-sm dark:bg-input/30";
 
-/** A label and an icon, so color is never the only signal. */
+/** An output's state as a dot and a word, by what it means. */
 export function OutputStatusBadge({ status }: { status: string }) {
   const known = outputStatus(status);
-  const Icon = (Object.hasOwn(ICONS, status) && ICONS[status]) || CircleDashed;
-  return (
-    <span className={cn("inline-flex w-fit shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium whitespace-nowrap", TONES[known.tone] ?? TONES.neutral)}>
-      <Icon className="size-3" aria-hidden />
-      {known.label}
-    </span>
-  );
+  return <Status meaning={known.meaning}>{known.label}</Status>;
 }
 
 type Props = { room: Room; read: OutputsRead; me: string; names: Names; orgNames: Names; taskTitles: Record<string, string>; canManage: boolean; archived: boolean };
@@ -163,7 +150,7 @@ function OutputRow({ output, base, taskTitles, me, names, manage, send, noticeRe
         <p className="text-sm text-muted-foreground">Its approved version is from a task your access doesn&apos;t show.</p>
       ) : null}
       {output.status === "ready" ? <VersionHistory key={versionKey(output)} path={path} taskTitles={taskTitles} me={me} names={names} onLoaded={(read) => setLoaded({ key: versionKey(output), read })} /> : null}
-      {filesText ? <p className={cn("text-sm", output.current?.files_available === false ? "rounded-lg bg-status-amber-surface p-3 text-status-amber" : "text-muted-foreground")}>{filesText}</p> : null}
+      {filesText ? output.current?.files_available === false ? <Notice className="text-sm" tone="warning">{filesText}</Notice> : <p className="text-sm text-muted-foreground">{filesText}</p> : null}
       {manage && editing ? <EditOutput output={output} path={path} send={send} onDone={done} /> : null}
       {manage && !editing ? (
         <div className="flex flex-wrap gap-2">
@@ -223,9 +210,9 @@ function VersionHistory({ path, taskTitles, me, names, onLoaded }: { path: strin
       <div className="mt-2 space-y-2">
         {state.phase === "loading" || state.phase === "idle" ? <p role="status" className="text-muted-foreground">Loading version history</p> : null}
         {state.phase === "failed" ? (
-          <p role="alert" className="text-status-danger">
+          <p role="alert" className="text-foreground">
             {state.limited ? "Too many requests just now, so the version history didn't load. Wait a minute, then try again." : "Couldn't load the version history."}{" "}
-            <Button variant="link" className="h-auto p-0 text-status-danger underline" onClick={() => void load()}>
+            <Button variant="link" className="h-auto p-0 text-foreground underline" onClick={() => void load()}>
               Try again
             </Button>
           </p>
@@ -306,7 +293,7 @@ function EditOutput({ output, path, send, onDone }: { output: Output; path: stri
       <OutputFields idPrefix={`edit-${output.id}`} title={title} description={description} setTitle={setTitle} setDescription={setDescription} titleRef={titleRef} />
       <p className="text-sm text-muted-foreground">Renaming doesn&apos;t change its status: what was approved is the submission, not its wording.</p>
       {problem ? (
-        <p id={problemId} className="text-sm text-status-danger">
+        <p id={problemId} className="text-sm text-foreground">
           {problem}
         </p>
       ) : null}
@@ -354,7 +341,7 @@ function DefineOutput({ base, send, full }: { base: string; send: Send; full: bo
       {full ? <p className="text-sm text-muted-foreground">This workroom has {OUTPUT_LIMITS.outputs} expected outputs, the most it can have. Remove one that isn&apos;t needed to define another.</p> : null}
       <OutputFields idPrefix="define-output" title={title} description={description} setTitle={setTitle} setDescription={setDescription} />
       {problem && (title !== "" || description !== "") ? (
-        <p id="define-output-problem" className="text-sm text-status-danger">
+        <p id="define-output-problem" className="text-sm text-foreground">
           {problem}
         </p>
       ) : null}

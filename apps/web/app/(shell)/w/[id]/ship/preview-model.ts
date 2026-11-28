@@ -1,6 +1,7 @@
 import type { GatewayResult } from "@/lib/gateway/result";
 import { repositoryUrl } from "../settings/repository-model";
-import { explainReleaseRefusal, type Tone } from "../settings/release-model";
+import { explainReleaseRefusal } from "../settings/release-model";
+import type { StatusMeaning } from "@/components/design-system/status";
 
 /**
  * The room's preview (M8, docs/m8-preview-plan.md sections 3, 9.1 and 10), as `getPreview` gives it. Every field is what
@@ -128,20 +129,20 @@ export type PreviewState = "none" | "building" | "first-failed" | "ready" | "rep
  * them Replacing while a replacement is in flight and Failed when the first preview never served. Amber, the shell's "needs
  * you", only for a failure, which someone has to look at. Only what the read says: a replacement is in flight by its state.
  */
-export function previewState(preview: Preview | null): { state: PreviewState; label: string; tone: Tone } {
-  if (preview === null) return { state: "none", label: "None", tone: "neutral" };
-  if (preview.state === "deleting") return { state: "deleting", label: "Deleting", tone: "neutral" };
+export function previewState(preview: Preview | null): { state: PreviewState; label: string; meaning: StatusMeaning } {
+  if (preview === null) return { state: "none", label: "None", meaning: "neutral" };
+  if (preview.state === "deleting") return { state: "deleting", label: "Deleting", meaning: "neutral" };
   const next = preview.replacement;
   const inFlight = next !== null && IN_FLIGHT.includes(next.state);
   const failed = next !== null && next.state === "failed";
   if (preview.serving === null) {
-    if (inFlight) return { state: "building", label: "Building", tone: "blue" };
-    if (failed) return { state: "first-failed", label: "Failed", tone: "amber" };
-    return { state: "none", label: "None", tone: "neutral" };
+    if (inFlight) return { state: "building", label: "Building", meaning: "building" };
+    if (failed) return { state: "first-failed", label: "Failed", meaning: "failed" };
+    return { state: "none", label: "None", meaning: "neutral" };
   }
-  if (inFlight) return { state: "replacing", label: "Replacing", tone: "blue" };
-  if (failed) return { state: "replacement-failed", label: "Replacement failed", tone: "amber" };
-  return { state: "ready", label: "Ready", tone: "green" };
+  if (inFlight) return { state: "replacing", label: "Replacing", meaning: "building" };
+  if (failed) return { state: "replacement-failed", label: "Replacement failed", meaning: "failed" };
+  return { state: "ready", label: "Ready", meaning: "done" };
 }
 
 /** `bld_` and the first 8 hexadecimal characters, as the card shows it; the full ID is on hover and copied whole. */

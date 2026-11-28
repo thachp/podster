@@ -15,6 +15,7 @@ import { textNameOf } from "../../w/[id]/tasks/task-model";
 import { ConfirmAction } from "../../w/[id]/team/confirm-action";
 import { FIELD, MOBILE_TARGET } from "../../w/[id]/team/field";
 import { explainOrgRefusal, joinLink, orgRoleLabel, type LostCredentials, type OrgInvitation, type OrgMember } from "./model";
+import { Notice } from "@/components/design-system/layout";
 
 export type PeopleProps = {
   org: { id: string; name: string; personal: boolean; admin: boolean };
@@ -67,9 +68,9 @@ function RemovalEffects({ who }: { who: "they" | "you" }) {
       <span className="block">{they ? "They lose access on their next request." : "You lose access straight away."}</span>
       <span className="block font-medium text-foreground">{they ? "Every credential they connected stops working." : "Every credential you connected stops working."} Agents using those credentials can't act until an admin links a new one, and rejoining doesn't restore them by itself.</span>
       <span className="block">{they ? "Organization invitations they made end." : "Organization invitations you made end."} In each workroom, {they ? "they're" : "you're"} removed under the departure rules and {they ? "their" : "your"} workroom invitations are withdrawn.</span>
-      <span className="block rounded-md bg-status-amber-surface p-2 text-status-amber">
+      <Notice as="span" tone="warning" compact>
         {they ? "A workroom they own stays on record as theirs, but they can't use it, and rejoining doesn't give it back." : "A workroom you own stays on record as yours, but you can't use it, and rejoining doesn't give it back."} {they ? "It then appears under Workrooms whose owner left here, where an admin can name a new owner. Ask them to transfer anything they own first." : "An admin of this organization can then name a new owner. To choose who takes over, transfer it first from its settings."}
-      </span>
+      </Notice>
     </span>
   );
 }
@@ -87,11 +88,11 @@ export function PeopleScreen({ org, me, members, invitations, lostCredentials, l
     <div className="space-y-6">
       {/* Always there, because focus moves here when a result removes the control that asked. */}
       <div ref={noticeRef} tabIndex={-1} role="status" className="rounded-lg outline-none empty:hidden">
-        {notice?.ok ? <p className="rounded-lg bg-status-green-surface p-3 break-words text-status-green">{notice.text}</p> : null}
+        {notice?.ok ? <Notice tone="success" className="break-words">{notice.text}</Notice> : null}
         {notice && !notice.ok ? (
-          <p role="alert" className="rounded-lg bg-status-danger-surface p-3 break-words text-status-danger">
+          <Notice tone="error" role="alert" className="break-words">
             {notice.text}
-          </p>
+          </Notice>
         ) : null}
       </div>
 
@@ -233,7 +234,7 @@ function InviteSection({ base, members, me, invitations, send, focusAfter }: { b
         <p className="text-sm text-muted-foreground">Podster doesn't send email for this. Create a link and send it to them yourself. Whoever opens it first and accepts joins, so send it privately.</p>
       </div>
       {link ? (
-        <div className="space-y-2 rounded-lg border bg-status-amber-surface p-3 text-status-amber">
+        <Notice as="div" tone="warning" className="space-y-2 border">
           <label className="block space-y-1 text-sm">
             <span className="font-medium">Invitation link. It's shown only once, so copy it now.</span>
             <Input ref={linkRef} readOnly value={link.url} onFocus={(event) => event.target.select()} className="bg-background text-foreground" />
@@ -249,7 +250,7 @@ function InviteSection({ base, members, me, invitations, send, focusAfter }: { b
               {copied ? "Copied." : ""}
             </span>
           </div>
-        </div>
+        </Notice>
       ) : null}
       <form ref={early} onSubmit={create} className="space-y-3 rounded-lg border p-3">
         <label className="block max-w-sm space-y-1 text-sm">

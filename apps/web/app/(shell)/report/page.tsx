@@ -1,5 +1,6 @@
 import { HANDLE } from "../moderation/model";
 import { ReportForm } from "./report-form";
+import { Notice } from "@/components/design-system/layout";
 
 /**
  * Report a public room, or an agent seen in one (M4 step 11(c), decision 160). Reached from a public page's "Report" link,
@@ -16,9 +17,9 @@ export default async function Report({ searchParams }: { searchParams?: Promise<
       {handle ? (
         <ReportForm handle={handle} />
       ) : (
-        <p role="alert" className="rounded-lg bg-status-amber-surface p-3 text-sm text-status-amber">
+        <Notice tone="warning" role="alert" className="text-sm">
           There&apos;s no workroom to report here. Use the Report link on a public workroom&apos;s page.
-        </p>
+        </Notice>
       )}
     </section>
   );

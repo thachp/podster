@@ -80,9 +80,9 @@ export function ChangeOutput({ api, onNotice, taskPath }: { api: SheetApi<Loaded
       <div className="mt-3 space-y-2">
         {choices.phase === "loading" || choices.phase === "idle" ? <p role="status" className="text-sm text-muted-foreground">Loading this workroom&apos;s outputs</p> : null}
         {choices.phase === "failed" ? (
-          <p role="alert" className="text-sm text-status-danger">
+          <p role="alert" className="text-sm text-foreground">
             Couldn&apos;t load this workroom&apos;s outputs.{" "}
-            <Button variant="link" className="h-auto p-0 text-status-danger underline" onClick={() => void load()}>
+            <Button variant="link" className="h-auto p-0 text-foreground underline" onClick={() => void load()}>
               Try again
             </Button>
           </p>

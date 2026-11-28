@@ -1,3 +1,4 @@
+import type { StatusMeaning } from "@/components/design-system/status";
 import type { GatewayResult } from "@/lib/gateway/result";
 import { explainRefusal } from "../team/model";
 
@@ -109,24 +110,24 @@ const REASONS: Record<string, string> = {
 export const reasonSentence = (code: string | null) => (code && REASONS[code]) ?? (code ? `Setup stopped (${code}).` : "Setup stopped.");
 
 /** The room's repository state in plain words: a short label for the badge, and what it means. */
-export function describe(state: RoomRepository): { label: string; tone: "neutral" | "amber" | "blue" | "green" | "danger"; text: string } {
+export function describe(state: RoomRepository): { label: string; meaning: StatusMeaning; text: string } {
   const { request, repository } = state;
   if (repository) {
-    if (repository.status === "ready") return { label: "Ready", tone: "green", text: "Agents with a push grant can work on tasks in this repository." };
+    if (repository.status === "ready") return { label: "Ready", meaning: "done", text: "Agents with a push grant can work on tasks in this repository." };
     if (repository.status === "degraded")
-      return { label: "Degraded", tone: "amber", text: "Podster found the repository's rules or settings differ from what it needs, so coding tasks are blocked until that's fixed." };
-    return { label: "Suspended", tone: "danger", text: "This repository is marked suspended, so coding tasks are blocked. Nothing in it was deleted." };
+      return { label: "Degraded", meaning: "failed", text: "Podster found the repository's rules or settings differ from what it needs, so coding tasks are blocked until that's fixed." };
+    return { label: "Suspended", meaning: "failed", text: "This repository is marked suspended, so coding tasks are blocked. Nothing in it was deleted." };
   }
-  if (!request) return { label: "None", tone: "neutral", text: "This workroom has no repository." };
-  if (request.state === "pending") return { label: "Setting up", tone: "blue", text: "Podster is creating the repository and setting its rules. This page shows the result when you reload it." };
+  if (!request) return { label: "None", meaning: "neutral", text: "This workroom has no repository." };
+  if (request.state === "pending") return { label: "Setting up", meaning: "building", text: "Podster is creating the repository and setting its rules. This page shows the result when you reload it." };
   if (request.state === "uncertain")
     return {
       label: "Outcome unknown",
-      tone: "amber",
+      meaning: "failed",
       text: "GitHub's answer was lost, so a repository may or may not have been created. Podster won't adopt one by its name, and a retry uses a new name. Coding tasks are blocked meanwhile.",
     };
-  if (request.state === "failed") return { label: "Setup failed", tone: "danger", text: `${reasonSentence(request.reason)} Coding tasks are blocked until setup succeeds.` };
-  return { label: "Ready", tone: "green", text: "The repository is set up." };
+  if (request.state === "failed") return { label: "Setup failed", meaning: "failed", text: `${reasonSentence(request.reason)} Coding tasks are blocked until setup succeeds.` };
+  return { label: "Ready", meaning: "done", text: "The repository is set up." };
 }
 
 /** Whether a retry can be asked for at all, from what the read says. The API decides, and may still say it's too soon. */

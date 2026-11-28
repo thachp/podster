@@ -1,5 +1,6 @@
 import type { GatewayResult } from "@/lib/gateway/result";
 import type { PullRequestChange } from "./task-change";
+import type { StatusMeaning } from "@/components/design-system/status";
 
 /**
  * The deployment stage of a task's Release panel (M6 step 10(b); DESIGN.md "Release stages"; UI-02), from
@@ -76,11 +77,10 @@ export function releaseSwitchedOn(result: GatewayResult<unknown>): boolean | nul
   return null;
 }
 
-export type Tone = "neutral" | "amber" | "blue" | "green" | "danger";
 
 export type DeploymentStage = {
   label: "Unavailable" | "Off" | "Waiting for merge" | "Waiting for approval" | "Deploying" | "Live" | "Deployment failed" | "Declined" | "Replaced" | "Unpublished" | "Not live" | "Not shown to you" | "Couldn't check";
-  tone: Tone;
+  meaning: StatusMeaning;
   text: string;
   /** The app's address, only while served and for this task's merged commit. */
   link: string | null;
@@ -123,43 +123,43 @@ export type StageInput = {
 
 export function deploymentStage({ switchedOn, read, merge_state, merge_sha }: StageInput): DeploymentStage {
   const none = { link: null, commit: null, observedAt: null };
-  if (switchedOn === false) return { label: "Unavailable", tone: "neutral", text: RELEASE_UNAVAILABLE, ...none };
-  if (merge_state !== "succeeded") return { label: "Waiting for merge", tone: "neutral", text: "A release is made only from merged code, and merging releases nothing by itself.", ...none };
-  if (switchedOn === null || read === null || read.kind === "failed" || read.kind === "malformed") return { label: "Couldn't check", tone: "amber", text: "Podster couldn't read this task's release just now. Reload to try again.", ...none };
-  if (read.kind === "hidden") return { label: "Not shown to you", tone: "neutral", text: "Your access to this task shows its merge, not its release.", ...none };
-  if (read.kind === "none") return { label: "Off", tone: "neutral", text: "Nothing has been released from this task's merged commit. Merging releases nothing.", ...none };
+  if (switchedOn === false) return { label: "Unavailable", meaning: "neutral", text: RELEASE_UNAVAILABLE, ...none };
+  if (merge_state !== "succeeded") return { label: "Waiting for merge", meaning: "neutral", text: "A release is made only from merged code, and merging releases nothing by itself.", ...none };
+  if (switchedOn === null || read === null || read.kind === "failed" || read.kind === "malformed") return { label: "Couldn't check", meaning: "failed", text: "Podster couldn't read this task's release just now. Reload to try again.", ...none };
+  if (read.kind === "hidden") return { label: "Not shown to you", meaning: "neutral", text: "Your access to this task shows its merge, not its release.", ...none };
+  if (read.kind === "none") return { label: "Off", meaning: "neutral", text: "Nothing has been released from this task's merged commit. Merging releases nothing.", ...none };
   const { release } = read;
   const at = { commit: release.commit_sha, observedAt: release.observed_at };
   if (release.served) {
     // A served release that isn't of this task's merged commit, or with no merged commit to compare, is a read that
     // doesn't agree with itself: couldn't check, never Live (review standard 3).
-    if (merge_sha === null || release.commit_sha !== merge_sha) return { label: "Couldn't check", tone: "amber", text: "Podster's answer about this task's release didn't match its merged commit. Reload to try again.", ...none };
+    if (merge_sha === null || release.commit_sha !== merge_sha) return { label: "Couldn't check", meaning: "failed", text: "Podster's answer about this task's release didn't match its merged commit. Reload to try again.", ...none };
     // Live only here, and a link only to an https address the server gave.
     const link = httpsOnly(release.result_url);
     const text = release.state === "failed" ? `The latest attempt failed, and the earlier release of this commit is still served.${reason(release.failure_code)}` : "Podster confirmed this commit is what the app serves.";
-    return { label: "Live", tone: "green", text, link, ...at };
+    return { label: "Live", meaning: "done", text, link, ...at };
   }
   switch (release.state) {
     case "awaiting_approval":
-      return { label: "Waiting for approval", tone: "blue", text: "The workroom's owner or an admin has to approve this release before anything is uploaded.", link: null, ...at };
+      return { label: "Waiting for approval", meaning: "building", text: "The workroom's owner or an admin has to approve this release before anything is uploaded.", link: null, ...at };
     case "queued":
     case "uploading":
     case "uncertain":
-      return { label: "Deploying", tone: "blue", text: `Podster is uploading this release. It isn't served yet.${waitingText(release.waiting)}`, link: null, ...at };
+      return { label: "Deploying", meaning: "building", text: `Podster is uploading this release. It isn't served yet.${waitingText(release.waiting)}`, link: null, ...at };
     case "awaiting_confirmation":
-      return { label: "Deploying", tone: "blue", text: "Podster switched the app to this release and is waiting to confirm it's served. It isn't live until then.", link: null, ...at };
+      return { label: "Deploying", meaning: "building", text: "Podster switched the app to this release and is waiting to confirm it's served. It isn't live until then.", link: null, ...at };
     case "failed":
-      return { label: "Deployment failed", tone: "danger", text: `This release wasn't served. Whatever the app served before, it still serves.${reason(release.failure_code)}`, link: null, ...at };
+      return { label: "Deployment failed", meaning: "failed", text: `This release wasn't served. Whatever the app served before, it still serves.${reason(release.failure_code)}`, link: null, ...at };
     case "declined":
-      return { label: "Declined", tone: "neutral", text: "The workroom's owner or an admin declined this release, so nothing was uploaded.", link: null, ...at };
+      return { label: "Declined", meaning: "neutral", text: "The workroom's owner or an admin declined this release, so nothing was uploaded.", link: null, ...at };
     case "replaced":
-      return { label: "Replaced", tone: "neutral", text: "A later release is served in its place.", link: null, ...at };
+      return { label: "Replaced", meaning: "neutral", text: "A later release is served in its place.", link: null, ...at };
     case "unpublished":
-      return { label: "Unpublished", tone: "neutral", text: "The app was taken down, so this release isn't served.", link: null, ...at };
+      return { label: "Unpublished", meaning: "neutral", text: "The app was taken down, so this release isn't served.", link: null, ...at };
     default:
       // `served` by its record, but not served now: the host moved on, the app is held or suspended, the workroom isn't
       // public, or the content domain is stopped.
-      return { label: "Not live", tone: "amber", text: "Podster once confirmed this release served, but it isn't served now.", link: null, ...at };
+      return { label: "Not live", meaning: "failed", text: "Podster once confirmed this release served, but it isn't served now.", link: null, ...at };
   }
 }
 

@@ -19,6 +19,7 @@ import { DeploymentStageRow } from "./task-release-stage";
 import { mayManageAssets } from "@/components/files/model";
 import { ApprovedMark, PrincipalName, TaskStatusBadge, Timestamp } from "./task-bits";
 import { briefAuthor, flagText, isArchivedRoom, isSelfReviewedMerge, kindOf, nameOf, roleOf, verbFor, viaA2a, type Artifact, type From, type Names, type Room, type Submission, type TaskDetail, type TaskSummary } from "./task-model";
+import { Notice } from "@/components/design-system/layout";
 
 export type LoadedTask = TaskDetail & { workspace: string; room: Room };
 
@@ -53,7 +54,7 @@ export function TaskSheet({ me, names, orgNames = {}, resolve, room, outsideFilt
   return (
     <TargetSheet<LoadedTask>
       param="task"
-      size="lg"
+      size="task"
       noun="task"
       load={async (target, { signal }) => {
         const where = resolve(target);
@@ -137,7 +138,7 @@ function TaskBody({ api, me, names, orgNames, outside, onTaskRead }: { api: Shee
           </>
         ) : null}
       </dl>
-      {task.needs_attention ? <p className="rounded-lg bg-status-amber-surface p-3 text-sm text-status-amber">{flagText(task, data.room, me, roleOf(data.room, me))}</p> : null}
+      {task.needs_attention ? <Notice tone="warning" className="text-sm">{flagText(task, data.room, me, roleOf(data.room, me))}</Notice> : null}
       <p ref={noticeRef} tabIndex={-1} role="status" className="rounded-sm text-sm outline-none empty:hidden focus-visible:ring-2 focus-visible:ring-ring">
         {notice}
       </p>
@@ -337,7 +338,7 @@ export function Activity({ data, me, names, orgNames }: SectionProps) {
             </span>
           </p>
           {event.type === "task.a2a_response_held" ? (
-            <p className="rounded-lg bg-status-amber-surface p-2 text-xs text-status-amber">A held response isn't a submission and needs no review. The agent can accept and submit it.</p>
+            <Notice tone="warning" compact className="text-xs">A held response isn't a submission and needs no review. The agent can accept and submit it.</Notice>
           ) : null}
           {event.reason && !isSelfReviewedMerge(event) ? <AgentContent author={author(event.from, me, names, orgNames)} external={event.external} body={event.reason} /> : null}
         </li>

@@ -6,8 +6,6 @@ import { deploymentStage, parseTaskRelease, releaseHeadline, releaseSwitchedOn, 
 import { Timestamp } from "./task-bits";
 import { mergeLabel, type PullRequestChange } from "./task-change";
 
-const TONES = { neutral: "", amber: "text-status-amber", blue: "", green: "", danger: "text-status-danger" } as const;
-
 /**
  * The Release panel's deployment stage (M6 step 10(b)). It asks the room's release configuration first, only to tell
  * whether release is switched on for the deployment, which it isn't anywhere yet: off, nothing more is read and the
@@ -55,7 +53,7 @@ export function DeploymentStageRow({ workspace, taskId, change }: { workspace: s
       {merged ? <p className="font-medium">{releaseHeadline(mergeLabel(change), stage)}</p> : null}
       <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1">
         <dt className="text-muted-foreground">Deployment</dt>
-        <dd className={TONES[stage.tone]}>
+        <dd>
           {stage.label}
           {stage.commit ? (
             <span className="block text-xs text-muted-foreground">

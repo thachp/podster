@@ -8,6 +8,7 @@ import { clientCommand } from "@/lib/gateway/client";
 import { goToSignIn } from "./go-to-sign-in";
 import { FIELD_CLASS } from "./task-bits";
 import { beginShiftText, changedAtText, dateText, offersStart, startNeedsLatest, startProblem, timezoneChoices, workingDays, type GanttForecast, type GanttPlan } from "./task-gantt-model";
+import { Notice } from "@/components/design-system/layout";
 
 const OPEN_LIST_UP_TO = 5;
 
@@ -66,7 +67,7 @@ function AvailableDetails({ forecast }: { forecast: GanttForecast }) {
         <dt className="text-muted-foreground">Estimates, dependencies or start last changed</dt>
         <dd>{changedAtText(forecast.plan_changed_at, forecast.timezone)}</dd>
       </dl>
-      {shift ? <p className="rounded-lg bg-status-amber-surface p-2 text-status-amber">{shift}</p> : null}
+      {shift ? <Notice tone="warning" compact>{shift}</Notice> : null}
       <ul className="list-disc space-y-0.5 pl-5 text-muted-foreground">
         {forecast.assumptions.map((assumption, index) => (
           <li key={index}>{assumption}</li>
@@ -186,10 +187,10 @@ function GanttStartForm({ plan, workspace, reload }: { plan: GanttPlan; workspac
           </div>
           <p className="text-muted-foreground">This is a local calendar date for the whole room. A start on a weekend begins on the next working day.</p>
           {problem ? (
-            <p role="alert" className="text-status-amber">
+            <p role="alert" className="text-foreground">
               {startProblem(problem.code, problem.status)}{" "}
               {startNeedsLatest(problem.code, problem.status) ? (
-                <Button type="button" variant="link" className="h-auto p-0 text-status-amber underline" onClick={reload}>
+                <Button type="button" variant="link" className="h-auto p-0 text-foreground underline" onClick={reload}>
                   Load the latest plan
                 </Button>
               ) : null}

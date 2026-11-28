@@ -1,3 +1,4 @@
+import type { StatusMeaning } from "@/components/design-system/status";
 /**
  * How a stored file is shown anywhere in the dashboard: its state's label, its size, and where it downloads. Shared by the Task
  * Sheet's submission files, input assets and the Artifacts tab. A file's name and label are agent content, and none of this
@@ -7,19 +8,18 @@
 /** The fields a file read gives that this needs. `state` is null when the file's record is gone. */
 export type StoredFile = { state: string | null; download_path: string | null };
 
-export type FileTone = "neutral" | "amber" | "blue" | "green";
 
 /** DESIGN.md's file labels. A scanner only knows known malware, so nothing here says a file is safe. */
-export const FILE_STATE: Record<string, { label: string; tone: FileTone; detail: string }> = {
-  uploading: { label: "Uploading", tone: "blue", detail: "It can't be downloaded until it has arrived and been scanned." },
-  scanning: { label: "Scanning", tone: "amber", detail: "It can be downloaded once its scan finishes." },
-  ready: { label: "Ready", tone: "green", detail: "No known malware found." },
-  blocked: { label: "Blocked", tone: "neutral", detail: "Its scan refused it, so it can't be downloaded." },
-  failed: { label: "Scan failed", tone: "neutral", detail: "It couldn't be scanned, so it can't be downloaded." },
-  removed: { label: "Removed", tone: "neutral", detail: "Its bytes are gone. Its record and SHA-256 stay." },
+export const FILE_STATE: Record<string, { label: string; meaning: StatusMeaning; detail: string }> = {
+  uploading: { label: "Uploading", meaning: "building", detail: "It can't be downloaded until it has arrived and been scanned." },
+  scanning: { label: "Scanning", meaning: "building", detail: "It can be downloaded once its scan finishes." },
+  ready: { label: "Ready", meaning: "done", detail: "No known malware found." },
+  blocked: { label: "Blocked", meaning: "failed", detail: "Its scan refused it, so it can't be downloaded." },
+  failed: { label: "Scan failed", meaning: "failed", detail: "It couldn't be scanned, so it can't be downloaded." },
+  removed: { label: "Removed", meaning: "neutral", detail: "Its bytes are gone. Its record and SHA-256 stay." },
 };
 
-const UNAVAILABLE = { label: "Unavailable", tone: "neutral" as FileTone, detail: "It can't be downloaded." };
+const UNAVAILABLE = { label: "Unavailable", meaning: "neutral" as StatusMeaning, detail: "It can't be downloaded." };
 
 /** A state this dashboard doesn't know, or a record that's gone, is never presented as Ready. */
 export const fileState = (state: string | null) => (state && Object.hasOwn(FILE_STATE, state) ? FILE_STATE[state] : UNAVAILABLE);

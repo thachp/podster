@@ -12,6 +12,7 @@ import { useFileList, useLinkCommands, useScanWatch } from "@/components/files/u
 import { Button } from "@/components/ui/button";
 import { uploadFile, type UploadProgress, type UploadResult } from "@/lib/uploads/client";
 import { FIELD, MOBILE_TARGET } from "../team/field";
+import { Notice } from "@/components/design-system/layout";
 
 export type TaskChoice = { id: string; title: string; status: string };
 
@@ -318,7 +319,7 @@ function Uploader({ workspace, onUploaded }: { workspace: string; onUploaded: ()
           {plainName(chosen.name)}, {fileSize(chosen.size)}
         </p>
       ) : null}
-      {tooLarge ? <p className="text-sm text-status-danger">{explainUpload("file_too_large", 413)}</p> : null}
+      {tooLarge ? <p className="text-sm text-foreground">{explainUpload("file_too_large", 413)}</p> : null}
       <div className="flex flex-wrap items-center gap-2">
         <Button type="submit" className={MOBILE_TARGET} disabled={!chosen || busy || tooLarge}>
           Upload
@@ -351,19 +352,19 @@ function Uploader({ workspace, onUploaded }: { workspace: string; onUploaded: ()
       ) : null}
       <div ref={resultRef} tabIndex={-1} className="rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring">
         {done ? (
-          <p role="status" className="rounded-lg bg-status-green-surface p-3 text-sm text-status-green">
+          <Notice tone="success" role="status" className="text-sm">
             {done}
-          </p>
+          </Notice>
         ) : null}
         {failure ? (
-          <p role="alert" className="rounded-lg bg-status-danger-surface p-3 text-sm text-status-danger">
+          <Notice tone="error" role="alert" className="text-sm">
             {failure.text}{" "}
             {failure.retry || failure.again ? (
-              <Button type="button" variant="link" className="h-auto p-0 text-status-danger underline" disabled={held} onClick={retry}>
+              <Button type="button" variant="link" className="h-auto p-0 text-foreground underline" disabled={held} onClick={retry}>
                 {held ? `Try again in ${failureHold} ${failureHold === 1 ? "second" : "seconds"}` : "Try again"}
               </Button>
             ) : null}
-          </p>
+          </Notice>
         ) : null}
       </div>
     </form>

@@ -10,6 +10,7 @@ import { Label } from "@/components/ui/label";
 import { clientCommand } from "@/lib/gateway/client";
 import { FIELD_CLASS } from "./task-bits";
 import { createProblem, textNameOf, UNKNOWN_CREATE, reviewerChoices, type Names, type Room, type Task, type TaskSummary } from "./task-model";
+import { Notice } from "@/components/design-system/layout";
 
 const PRIMARY = "min-h-11 sm:min-h-9";
 
@@ -159,9 +160,9 @@ function NewTaskForm({ room, me, names, onCancel, onTask, onCreated }: { room: R
         </div>
       </div>
       {failure ? (
-        <p role="alert" className="rounded-lg bg-status-danger-surface p-3 text-sm text-status-danger">
+        <Notice tone="error" role="alert" className="text-sm">
           {failure}
-        </p>
+        </Notice>
       ) : null}
       <div className="flex flex-wrap gap-2">
         <Button type="submit" className={PRIMARY} disabled={saving || !ready}>

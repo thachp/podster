@@ -371,7 +371,7 @@ const screens = (s) => {
     ["Overview, input assets", `${w}/overview`, "Scan failed"],
     ["Task Sheet, attached files", `${w}/tasks?task=${s.reviewScreen.id}`, "No known malware found.", "owner", true],
     ["Tasks", `${w}/tasks`, "An open task"],
-    ["Tasks, empty", `/w/${s.emptyRoom}/tasks`, "Tasks"],
+    ["Tasks, empty", `/w/${s.emptyRoom}/tasks`, "No tasks yet"],
     ["Task Sheet, review", `${w}/tasks?task=${s.reviewScreen.id}`, "Approve submission", "owner", true],
     ["Tasks, board", `${w}/tasks?view=board`, "An open task"],
     ["Tasks, board with canceled shown", `${w}/tasks?view=board&canceled=show`, "A canceled task"],
@@ -595,8 +595,10 @@ function fail(path, message) {
 }
 
 /** Tabs until `locator` has focus, and fails if the page never gets there. Only the keyboard moves focus here. */
-/** The Tasks page's view switch. The Sidebar has a Board link of its own, the room's page, so the lookup stays inside the switch. */
-const viewLink = (page, name) => page.getByRole("navigation", { name: "Task view" }).getByRole("link", { name, exact: true });
+/** The Board page's layout switch: icon buttons named Board, List and Timeline. The Sidebar has a Board link of its own, the room's page, so the lookup stays inside the switch. */
+const viewLink = (page, name) => page.getByRole("group", { name: "Board layout" }).getByRole("button", { name, exact: true });
+/** The page's one filter, a native select named Show. */
+const showFilter = (page) => page.getByRole("combobox", { name: "Show" });
 
 async function tabTo(page, locator, label, limit = 80) {
   let backwards = false;
@@ -1097,17 +1099,17 @@ async function keyboardPaths(s) {
     });
     try {
       await own.goto(`${app}/w/${s.room}/tasks`, { waitUntil: "commit" });
-      const filter = own.getByRole("checkbox", { name: "Needs my review" });
+      const filter = showFilter(own);
       await filter.waitFor();
       const entries = await own.evaluate(() => history.length);
-      await filter.evaluate((el) => (el.checked = true));
+      await filter.evaluate((el) => (el.value = "review"));
       release();
       await own.waitForURL(/[?&]/, { timeout: 15_000 });
       await hydrated(own);
       await own.waitForTimeout(500);
       const after = await own.evaluate(() => history.length);
       ok(after === entries + 1, `a filter ticked early moved history by ${after - entries}`);
-      ok(await filter.isChecked(), "the filter ticked early came back unticked");
+      ok((await filter.inputValue()) === "review", "the filter chosen early came back unchosen");
     } finally {
       await own.close();
     }
@@ -1155,7 +1157,7 @@ async function keyboardPaths(s) {
     try {
       await own.goto(`${app}/w/${s.room}/tasks`);
       await hydrated(own);
-      await own.getByRole("checkbox", { name: "Needs my review" }).click();
+      await showFilter(own).selectOption("review");
       await own.waitForURL(/[?&]/, { timeout: 15_000 });
       const [entries, url] = await own.evaluate(() => [history.length, location.href]);
       await own.evaluate(() => {
@@ -1604,10 +1606,10 @@ async function keyboardPaths(s) {
     await page.goto(`${app}/w/${s.room}/tasks`);
     await hydrated(page);
     const board = viewLink(page, "Board");
-    await tabTo(page, board, "the Board link");
+    await tabTo(page, board, "the Board button");
     await page.keyboard.press("Enter");
     await page.waitForURL(/view=board/, { timeout: 15_000 });
-    ok(await board.evaluate((el) => el === document.activeElement && el.getAttribute("aria-current") === "true"), `switching views left focus on ${await activeText(page)}, or Board isn't marked current`);
+    ok(await board.evaluate((el) => el === document.activeElement && el.getAttribute("aria-pressed") === "true"), `switching views left focus on ${await activeText(page)}, or Board isn't pressed`);
     const live = await page.getByText(/Board view, showing \d+ of \d+ tasks/).evaluate((el) => el.getAttribute("aria-live"));
     ok(live === "polite", "switching views isn't announced");
     const card = page.getByRole("link", { name: "An open task", exact: true });
@@ -1619,7 +1621,8 @@ async function keyboardPaths(s) {
         return document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
       };
       const item = link.closest("li");
-      return { id: top(item.querySelector("p[title]")).hasAttribute("title"), estimate: top(item.querySelector("dl dd:last-child")) === link };
+      const estimate = [...item.querySelectorAll("span")].find((el) => el.textContent === "Not estimated");
+      return { id: top(item.querySelector(".font-mono[title]")).hasAttribute("title"), estimate: top(estimate) === link };
     });
     ok(hits.id, "the card's link covers the task ID, so its tooltip can't show");
     ok(hits.estimate, "the rest of the card doesn't open the Sheet");
@@ -1637,26 +1640,26 @@ async function keyboardPaths(s) {
   });
 
   await keyboardPath("Back, Forward and reload restore the view, filter and Sheet", async () => {
-    const current = (name) => viewLink(page, name).and(page.locator('[aria-current="true"]')).waitFor({ timeout: 15_000 });
-    const mine = page.getByRole("checkbox", { name: "Needs my review" });
+    const current = (name) => viewLink(page, name).and(page.locator('[aria-pressed="true"]')).waitFor({ timeout: 15_000 });
+    const mine = showFilter(page);
     await page.goto(`${app}/w/${s.room}/tasks`);
     await hydrated(page);
-    await tabTo(page, mine, "the review filter");
-    await page.keyboard.press("Space");
+    await tabTo(page, mine, "the Show filter");
+    await mine.selectOption("review");
     await page.waitForURL(/review=mine/, { timeout: 15_000 });
-    await tabTo(page, viewLink(page, "Board"), "the Board link");
+    await tabTo(page, viewLink(page, "Board"), "the Board button");
     await page.keyboard.press("Enter");
     await current("Board");
     await page.reload();
     await hydrated(page);
     await current("Board");
-    ok(await mine.isChecked(), "reloading lost the filter");
+    ok((await mine.inputValue()) === "review", "reloading lost the filter");
     await page.goBack();
     await current("List");
-    ok(await mine.isChecked(), "Back lost the filter");
+    ok((await mine.inputValue()) === "review", "Back lost the filter");
     await page.goBack();
     await page.waitForFunction(() => !location.search.includes("review=mine"), undefined, { timeout: 15_000 });
-    await page.waitForFunction(() => !document.querySelector('input[type="checkbox"]')?.checked, undefined, { timeout: 5000 });
+    await page.waitForFunction(() => document.querySelector('[data-slot="show-filter"] select')?.value === "all", undefined, { timeout: 5000 });
     await page.goForward();
     await page.goForward();
     await current("Board");
@@ -1757,9 +1760,9 @@ async function keyboardPaths(s) {
     try {
       await own.goto(longUrl());
       await hydrated(own);
-      const mine = own.getByRole("checkbox", { name: "Needs my review" });
-      await tabTo(own, mine, "the review filter");
-      await own.keyboard.press("Space");
+      const mine = showFilter(own);
+      await tabTo(own, mine, "the Show filter");
+      await mine.selectOption("review");
       await own.getByRole("link", { name: "The review past every loaded page" }).waitFor({ timeout: 15_000 });
       ok(await mine.evaluate((el) => el === document.activeElement), `the filter's answer moved focus to ${await activeText(own)}`);
       ok((await rows(own)) === 1, `the filter shows ${await rows(own)} rows`);
@@ -2000,8 +2003,8 @@ async function keyboardPaths(s) {
     try {
       await own.goto(longUrl());
       await hydrated(own);
-      const gantt = viewLink(own, "Gantt");
-      await tabTo(own, gantt, "the Gantt link");
+      const gantt = viewLink(own, "Timeline");
+      await tabTo(own, gantt, "the Timeline button");
       await own.keyboard.press("Enter");
       await own.waitForURL(/view=gantt/, { timeout: 15_000 });
       const row = own.getByRole("row").filter({ has: own.getByRole("link", { name: "Long task 319", exact: true }) });

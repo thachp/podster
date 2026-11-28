@@ -14,7 +14,7 @@ import { estimateText, ganttPlan, ganttPlanNote, slackText, spanText, type Gantt
 import { GanttTimeline } from "./task-gantt-timeline";
 import { nameOf, type Names, type TaskSummary } from "./task-model";
 import type { PlanRead } from "./task-plan-model";
-import { groupTasks } from "./task-views";
+import { sortTasks } from "./task-views";
 import { Notice } from "@/components/design-system/layout";
 
 export type GanttRead = { plan: GanttPlan | null; status: "loading" | "ready" | "failed" | "refused"; reload: () => void };
@@ -62,7 +62,7 @@ export function useGanttPlan(workspace: string, on: boolean, firstRead: unknown)
 const FOCUS = "outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
 /**
- * The same tasks in the same order as the list, as a table, with the Sheet as the only way to act on a task. The table is the
+ * The same tasks in the same order as the list sorted by stage, as a table, with the Sheet as the only way to act on a task. The table is the
  * accessible source, and the timeline draws what it says. Every date comes from the server. The table scrolls inside its own
  * region, so the page never scrolls sideways.
  */
@@ -71,7 +71,7 @@ export function TaskGantt({ blocked = {}, tasks, read, selected, me, names, role
   const table = useRef<HTMLDivElement>(null);
   const waiting = status === "loading" && !plan ? "Loading" : "Unavailable";
   const note = ganttPlanNote(plan);
-  const rows = groupTasks(tasks).flatMap((group) => group.tasks);
+  const rows = sortTasks(tasks, "stage", (id) => id);
   const reading = status === "loading";
   return (
     <div className="space-y-3">
@@ -97,16 +97,16 @@ export function TaskGantt({ blocked = {}, tasks, read, selected, me, names, role
       {note ? <p className="text-sm text-muted-foreground">{note}</p> : null}
       {plan?.forecast && rows.length > 0 ? <GanttTimeline plan={plan} forecast={plan.forecast} rows={rows} tableRef={table} /> : null}
       {rows.length > 0 ? (
-        <div ref={table} role="region" aria-label="Task plan table" tabIndex={0} className={cn("overflow-x-auto rounded-lg border focus-visible:ring-offset-2 focus-visible:ring-offset-background", FOCUS)}>
+        <div ref={table} role="region" aria-label="Task plan table" tabIndex={0} className={cn("overflow-x-auto rounded-[14px] border border-border bg-surface focus-visible:ring-offset-2 focus-visible:ring-offset-background", FOCUS)}>
           <table className="w-full min-w-[48rem] border-separate border-spacing-0 text-left text-sm">
             <caption className="sr-only">Each task with its state, assignee, estimate, predecessors and planned dates</caption>
-            <thead className="text-xs text-muted-foreground">
+            <thead className="text-xs text-faint">
               <tr>
-                <th scope="col" className="sticky left-0 z-10 border-b bg-background p-3 font-medium">
+                <th scope="col" className="sticky left-0 z-10 border-b border-border bg-surface px-4 py-2.5 font-semibold">
                   Task
                 </th>
                 {["State", "Assignee", "Estimate", "Predecessors", "Planned dates"].map((label) => (
-                  <th key={label} scope="col" className="border-b p-3 font-medium">
+                  <th key={label} scope="col" className="border-b border-border px-4 py-2.5 font-semibold">
                     {label}
                   </th>
                 ))}
@@ -126,18 +126,18 @@ export function TaskGantt({ blocked = {}, tasks, read, selected, me, names, role
 
 /** Memoized because a long room renders thousands of these, and most changes touch one. */
 const GanttRow = memo(function GanttRow({ task, blocked, planRow, waiting, complete, planned, selected, me, names }: { task: TaskSummary; blocked?: string; planRow?: GanttPlanRow; waiting: string; complete: boolean; planned: boolean; selected: boolean; me: string; names: Names }) {
-  const cell = "border-b p-3 align-top";
+  const cell = "border-b border-border px-4 py-3 align-top";
   return (
     // The selected row is marked by a line, not a tint: a planned Status in it would sit on `sunk` at 2.96:1.
     <tr aria-current={selected ? "true" : undefined}>
-      <th scope="row" className={cn(cell, "sticky left-0 z-10 bg-background font-normal", selected && "shadow-[inset_3px_0_0] shadow-build")}>
+      <th scope="row" className={cn(cell, "sticky left-0 z-10 bg-surface font-normal", selected && "shadow-[inset_3px_0_0] shadow-build")}>
         {/* Set on the content, because a long unbroken ID would widen the cell, and this column stays on screen as the table scrolls. */}
         <div className="w-32 sm:w-64">
-          <p className="truncate text-xs text-muted-foreground" title={task.id}>
+          <p className="truncate font-mono text-xs text-faint" title={task.id}>
             {task.id}
           </p>
           {/* A title is whatever its author wrote, so it's plain text and wraps. */}
-          <SheetLink param="task" target={task.id} className={cn("block min-h-6 rounded-sm font-medium break-words text-primary underline-offset-2 hover:underline", FOCUS)}>
+          <SheetLink param="task" target={task.id} className={cn("block min-h-6 rounded-sm font-medium break-words text-foreground underline-offset-2 hover:underline", FOCUS)}>
             {plainName(task.title)}
           </SheetLink>
           {task.needs_attention ? <p className="text-xs text-foreground">Needs a new reviewer or requester</p> : null}

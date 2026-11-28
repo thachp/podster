@@ -1,3 +1,4 @@
+import type { StatusMeaning } from "@/components/design-system/status";
 import { GROUP_ORDER, TASK_STATUS, TASK_STATUSES, type TaskStatus, type TaskSummary } from "./task-model";
 
 /** What the Tasks page shows, all of it held in the URL (docs/spec/TASK-PLANNING.md). Nothing here decides anything: it arranges what the server already allowed. */
@@ -27,8 +28,27 @@ export const viewChange = (view: TaskView): Changes => ({ view: view === "list" 
 export const reviewChange = (reviewMine: boolean): Changes => ({ review: reviewMine ? "mine" : null });
 export const canceledChange = (showCanceled: boolean): Changes => ({ canceled: showCanceled ? "show" : null });
 
-/** The task filter both views share. Hiding canceled tasks is how the Board is arranged, so `onBoard` adds that. */
-export const applyReviewFilter = (tasks: TaskSummary[], state: Pick<TaskViewState, "reviewMine">, me: string) => (state.reviewMine ? tasks.filter((task) => task.status === "submitted" && task.reviewer === me) : tasks);
+/**
+ * The page's one "Show" filter, over the same two URL parameters as before. Needs my review only ever holds submitted work, so
+ * it leaves canceled out by itself, and one choice covers both.
+ */
+export type ShowValue = "all" | "review" | "canceled";
+export const SHOW_CHOICES: { value: ShowValue; label: string }[] = [
+  { value: "all", label: "All but canceled" },
+  { value: "review", label: "Needs my review" },
+  { value: "canceled", label: "Including canceled" },
+];
+export const showValueOf = (state: Pick<TaskViewState, "reviewMine" | "showCanceled">): ShowValue => (state.reviewMine ? "review" : state.showCanceled ? "canceled" : "all");
+export const showChange = (value: ShowValue): Changes => ({ ...reviewChange(value === "review"), ...canceledChange(value === "canceled") });
+
+/**
+ * Whether a task waits on this viewer's review: it's submitted and the server names them its reviewer. It's the only thing that
+ * makes the Board orange, and it's an answer the server gave, never a state name alone.
+ */
+export const reviewsForMe = (task: Pick<TaskSummary, "status" | "reviewer">, me: string) => task.status === "submitted" && task.reviewer === me;
+
+/** The task filter every view shares. Hiding canceled tasks is how the Board and the List are arranged, so `onBoard` adds that. */
+export const applyReviewFilter = (tasks: TaskSummary[], state: Pick<TaskViewState, "reviewMine">, me: string) => (state.reviewMine ? tasks.filter((task) => reviewsForMe(task, me)) : tasks);
 /** What the server can narrow "Needs my review" to, so it finds reviews past the loaded pages. `applyReviewFilter` narrows the rest. */
 export const NEWEST_QUERY = "&order=newest";
 export const REVIEW_QUERY = `&status=submitted&mine=true${NEWEST_QUERY}`;
@@ -67,8 +87,45 @@ export function mergeTasks(...lists: TaskSummary[][]) {
 
 export const onBoard = (tasks: TaskSummary[], state: Pick<TaskViewState, "showCanceled">) => (state.showCanceled ? tasks : tasks.filter((task) => task.status !== "canceled"));
 
-/** The Board's five columns, in the spec's order. Canceled is the optional sixth. */
-export const BOARD_COLUMNS: TaskStatus[] = ["open", "offered", "accepted", "submitted", "completed"];
+/**
+ * The Board's four stages, labels over the kernel's states (decision 263): nothing here is a state of its own, and a task's
+ * own state still shows on it. Canceled is the optional fifth, behind the Show filter.
+ */
+export type Stage = "planned" | "building" | "review" | "done" | "canceled";
+export const STAGES: { key: Stage; label: string; statuses: TaskStatus[]; meaning: StatusMeaning }[] = [
+  { key: "planned", label: "Planned", statuses: ["open"], meaning: "planned" },
+  { key: "building", label: "Being built", statuses: ["offered", "accepted"], meaning: "building" },
+  { key: "review", label: "Your review", statuses: ["submitted"], meaning: "neutral" },
+  { key: "done", label: "Done", statuses: ["completed"], meaning: "done" },
+  { key: "canceled", label: "Canceled", statuses: ["canceled"], meaning: "neutral" },
+];
+export const stageOf = (status: string) => STAGES.find((stage) => (stage.statuses as string[]).includes(status));
+
+export type ListSort = "stage" | "newest" | "assignee";
+
+/** What waits on someone comes first, finished work last: the demo's order. A state this code doesn't know goes at the end. */
+const STAGE_RANK: Record<string, number> = { review: 0, building: 1, planned: 2, done: 3, canceled: 4 };
+const rankOf = (status: string) => STAGE_RANK[stageOf(status)?.key ?? ""] ?? 5;
+
+/**
+ * The List's sorts, and the Timeline's order, which is the List's first. Sorting keeps the read's order, newest first, wherever it ties, so a new page lands below what's there. It only rearranges
+ * what the page already holds.
+ */
+export function sortTasks(tasks: TaskSummary[], sort: ListSort, nameFor: (id: string) => string) {
+  if (sort === "newest") return tasks;
+  const at = new Map(tasks.map((task, index) => [task.id, index]));
+  const key = (task: TaskSummary) => (task.assignee ? nameFor(task.assignee) : "￿");
+  return [...tasks].sort((a, b) => (sort === "stage" ? rankOf(a.status) - rankOf(b.status) : key(a).localeCompare(key(b))) || at.get(a.id)! - at.get(b.id)!);
+}
+
+export type StageGroup = { key: Stage | "unknown"; label: string; meaning: StatusMeaning; tasks: TaskSummary[] };
+
+/** Every stage, empty ones too, keeping the order it's given within each. A state the API added before this code gets its own group. */
+export function groupStages(tasks: TaskSummary[], showCanceled: boolean): StageGroup[] {
+  const groups: StageGroup[] = STAGES.filter((stage) => showCanceled || stage.key !== "canceled").map((stage) => ({ key: stage.key, label: stage.label, meaning: stage.meaning, tasks: tasks.filter((task) => (stage.statuses as string[]).includes(task.status)) }));
+  const unknown = tasks.filter((task) => !stageOf(task.status));
+  return unknown.length > 0 ? [...groups, { key: "unknown", label: "Unknown state", meaning: "neutral", tasks: unknown }] : groups;
+}
 
 export type TaskGroup = { key: string; label: string; tasks: TaskSummary[] };
 

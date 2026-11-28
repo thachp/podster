@@ -18,128 +18,155 @@ beforeEach(() => {
   vi.stubGlobal("fetch", async (url: string) => new Response(JSON.stringify(url.endsWith("/ws_1") ? room() : { task: task(url.split("/").at(-1)!, "open"), submissions: [], artifacts: [], messages: [], history: [] }), { status: 200 }));
 });
 
+const layout = (name: string) => within(screen.getByRole("group", { name: "Board layout" })).getByRole("button", { name });
+const showFilter = () => screen.getByRole("combobox", { name: "Show" });
+
 describe("switching views", () => {
-  it("opens on the list, says which view is current, and offers Gantt", () => {
+  it("opens on the list, and the switch is three named icon buttons with aria-pressed, beside New task", () => {
     show(everyState);
-    expect(screen.getByRole("link", { name: "List" })).toHaveAttribute("aria-current", "true");
-    expect(screen.getByRole("link", { name: "Board" })).not.toHaveAttribute("aria-current");
-    expect(screen.getByRole("link", { name: "Gantt" })).toHaveAttribute("href", "/w/ws_1/tasks?view=gantt");
+    expect(within(screen.getByRole("group", { name: "Board layout" })).getAllByRole("button").map((button) => button.getAttribute("aria-label"))).toEqual(["Board", "List", "Timeline"]);
+    expect(layout("List")).toHaveAttribute("aria-pressed", "true");
+    expect(layout("Board")).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByRole("heading", { level: 1, name: "Board" })).toBeInTheDocument();
+    const header = screen.getByRole("heading", { level: 1 }).closest("header")!;
+    expect(within(header).getByRole("button", { name: "New task" })).toBeInTheDocument();
+    expect(within(header).getByRole("group", { name: "Board layout" })).toBeInTheDocument();
   });
 
   it("an unknown view is the list", () => {
     setUrl("/w/ws_1/tasks?view=chart");
     show(everyState);
-    expect(screen.getByRole("link", { name: "List" })).toHaveAttribute("aria-current", "true");
+    expect(layout("List")).toHaveAttribute("aria-pressed", "true");
   });
 
-  it("moves by keyboard, stays on the link, keeps the query and announces it, and Back restores it", async () => {
+  it("Timeline keeps the URL's old word, so a Gantt link still opens it", async () => {
+    const user = userEvent.setup();
+    show([]);
+    await user.click(layout("Timeline"));
+    expect(currentUrl()).toBe("/w/ws_1/tasks?view=gantt");
+    expect(layout("Timeline")).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("moves by keyboard, stays on the button, keeps the query and announces it, and Back restores it", async () => {
     setUrl("/w/ws_1/tasks?utm=x&review=mine");
     const user = userEvent.setup();
     show(everyState);
     await user.tab();
-    while (document.activeElement !== screen.getByRole("link", { name: "Board" })) await user.tab();
+    while (document.activeElement !== layout("Board")) await user.tab();
     await user.keyboard("{Enter}");
     expect(currentUrl()).toBe("/w/ws_1/tasks?utm=x&review=mine&view=board");
-    expect(screen.getByRole("link", { name: "Board" })).toHaveFocus();
-    expect(screen.getByRole("link", { name: "Board" })).toHaveAttribute("aria-current", "true");
+    expect(layout("Board")).toHaveFocus();
+    expect(layout("Board")).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByText(/Board view, showing 1 of 6 tasks/)).toHaveAttribute("aria-live", "polite");
-    expect(screen.getByRole("checkbox", { name: "Needs my review" })).toBeChecked();
+    expect(showFilter()).toHaveValue("review");
     act(() => back());
-    expect(screen.getByRole("link", { name: "List" })).toHaveAttribute("aria-current", "true");
-  });
-
-  it("the links are real ones, so a new tab gets the same view, and a modified click is left to the browser", async () => {
-    setUrl("/w/ws_1/tasks?utm=x");
-    const user = userEvent.setup();
-    show([]);
-    const board = screen.getByRole("link", { name: "Board" });
-    expect(board).toHaveAttribute("href", "/w/ws_1/tasks?utm=x&view=board");
-    await user.keyboard("{Meta>}");
-    board.addEventListener("click", (event) => event.preventDefault());
-    await user.click(board);
-    await user.keyboard("{/Meta}");
-    expect(currentUrl()).toBe("/w/ws_1/tasks?utm=x");
+    expect(layout("List")).toHaveAttribute("aria-pressed", "true");
   });
 
   it("the filter lives in the URL, and survives a reload there", async () => {
     const user = userEvent.setup();
     const { unmount } = show([task("a", "submitted"), task("b", "accepted")]);
-    await user.click(screen.getByRole("checkbox", { name: "Needs my review" }));
+    await user.selectOptions(showFilter(), "Needs my review");
     expect(currentUrl()).toBe("/w/ws_1/tasks?review=mine");
     expect(screen.queryByText("Title b")).toBeNull();
     unmount();
     show([task("a", "submitted"), task("b", "accepted")]);
-    expect(screen.getByRole("checkbox", { name: "Needs my review" })).toBeChecked();
+    expect(showFilter()).toHaveValue("review");
     expect(screen.queryByText("Title b")).toBeNull();
-    await user.click(screen.getByRole("checkbox", { name: "Needs my review" }));
+    await user.selectOptions(showFilter(), "All but canceled");
     expect(currentUrl()).toBe("/w/ws_1/tasks");
+  });
+
+  it("the Show filter sits in the header's row, never on a row of its own", () => {
+    show([task("a", "open")]);
+    expect(screen.getByRole("heading", { level: 1 }).closest("header")).toContainElement(showFilter());
   });
 });
 
 describe("the board", () => {
   beforeEach(() => setUrl("/w/ws_1/tasks?view=board"));
 
-  it("has the five columns in order, empty ones too, and hides canceled by default", () => {
-    show([task("a", "submitted"), task("c", "canceled")]);
-    expect(screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent)).toEqual(["Open (0)", "Awaiting acceptance (0)", "Accepted (0)", "Awaiting review (1)", "Completed (0)"]);
-    expect(within(column(/^Open/)).getByText("No tasks")).toBeInTheDocument();
+  it("has the four stages in order, empty ones too, over the kernel's states, and hides canceled by default", () => {
+    show([task("o", "offered"), task("a", "accepted"), task("s", "submitted", { reviewer: "per_x" }), task("c", "canceled")]);
+    expect(screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent)).toEqual(["Planned 0", "Being built 2", "Your review 1", "Done 0"]);
+    expect(within(column(/^Planned/)).getByText("No tasks")).toBeInTheDocument();
+    const building = within(column(/^Being built/));
+    expect(building.getByText("Title o")).toBeInTheDocument();
+    expect(building.getByText("Awaiting acceptance")).toBeInTheDocument();
+    expect(building.getByText("Accepted")).toBeInTheDocument();
     expect(screen.queryByText("Title c")).toBeNull();
     expect(screen.getByText(/Canceled tasks hidden \(1\)/)).toBeInTheDocument();
   });
 
-  it("shows canceled when asked, from the URL, and can hide it again", async () => {
+  it("shows canceled only with the Canceled filter, from the URL", async () => {
     const user = userEvent.setup();
     show([task("c", "canceled")]);
-    await user.click(screen.getByRole("link", { name: "Show canceled" }));
+    await user.selectOptions(showFilter(), "Including canceled");
     expect(currentUrl()).toBe("/w/ws_1/tasks?view=board&canceled=show");
-    expect(within(column(/^Canceled \(1\)/)).getByText("Title c")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Hide canceled" })).toHaveFocus();
-    await user.click(screen.getByRole("link", { name: "Hide canceled" }));
+    expect(within(column(/^Canceled/)).getByText("Title c")).toBeInTheDocument();
+    expect(showFilter()).toHaveFocus();
+    await user.selectOptions(showFilter(), "All but canceled");
     expect(screen.queryByText("Title c")).toBeNull();
   });
 
-  it("hiding canceled when none are in scope removes the link, and focus moves to the main content", async () => {
-    setUrl("/w/ws_1/tasks?view=board&canceled=show&review=mine");
-    const user = userEvent.setup();
-    show([task("a", "submitted"), task("c", "canceled")]);
-    const hide = screen.getByRole("link", { name: "Hide canceled" });
-    hide.focus();
-    await user.keyboard("{Enter}");
-    expect(currentUrl()).toBe("/w/ws_1/tasks?view=board&review=mine");
-    expect(screen.queryByRole("link", { name: /canceled/i })).toBeNull();
-    expect(document.getElementById("main-content")).toHaveFocus();
-  });
-
-  it("offers no canceled control when there's nothing to show", () => {
+  it("says nothing about canceled tasks when there are none", () => {
     show([task("a", "open")]);
-    expect(screen.queryByRole("link", { name: "Show canceled" })).toBeNull();
     expect(screen.queryByText(/Canceled tasks hidden/)).toBeNull();
   });
 
-  it("a card has the canonical ID, title, assignee and honest estimate, and the reviewer only where it matters", () => {
-    show([task("tsk_1", "accepted", { assignee: null }), task("tsk_2", "submitted")]);
-    const accepted = within(column(/^Accepted/));
-    expect(accepted.getByText("tsk_1")).toBeInTheDocument();
-    expect(accepted.getByText("Unassigned")).toBeInTheDocument();
-    expect(accepted.getByText("Not estimated")).toBeInTheDocument();
-    expect(accepted.queryByText("Reviewer")).toBeNull();
-    const review = within(column(/^Awaiting review/));
-    expect(review.getByText("Architect")).toBeInTheDocument();
-    expect(review.getByText("Reviewer").nextElementSibling).toHaveTextContent("You");
+  it("tints Your review only for the viewer who reviews in it, and says so in words", () => {
+    show([task("s", "submitted"), task("t", "submitted", { reviewer: "per_x" })]);
+    const review = column(/^Your review/);
+    expect(review).toHaveAttribute("data-needs-you", "true");
+    expect(review.querySelector("h2")).toHaveTextContent(/waiting on you/);
+    const [mine, theirs] = within(review).getAllByRole("listitem");
+    expect(mine).toHaveAttribute("data-needs-you", "true");
+    expect(within(mine).getByText("Waiting on your review")).toBeInTheDocument();
+    expect(theirs).not.toHaveAttribute("data-needs-you");
+    expect(within(theirs).getByText("Reviewer")).toBeInTheDocument();
   });
 
-  it("nothing can be dragged, and every column holds only links to the Sheet, with no control of its own", () => {
+  it("leaves Your review quiet for a member who isn't its reviewer, and nothing else is ever orange", () => {
+    show(everyState.map((t) => ({ ...t, reviewer: "per_x" })));
+    expect(document.querySelector("[data-needs-you]")).toBeNull();
+    expect(document.querySelector("[data-meaning='needs-you']")).toBeNull();
+    expect(screen.queryByText(/waiting on you/)).toBeNull();
+  });
+
+  it("a card has the title, assignee, honest estimate and canonical ID, and the reviewer only where it matters", () => {
+    show([task("tsk_1", "accepted", { assignee: null }), task("tsk_2", "submitted", { reviewer: "per_x" })]);
+    const building = within(column(/^Being built/));
+    expect(building.getByText("tsk_1")).toBeInTheDocument();
+    expect(building.getByText("Unassigned")).toBeInTheDocument();
+    expect(building.getByText("Not estimated")).toBeInTheDocument();
+    expect(building.queryByText("Reviewer")).toBeNull();
+    const review = within(column(/^Your review/));
+    expect(review.getByText("Architect")).toBeInTheDocument();
+    expect(review.getByText("Reviewer")).toBeInTheDocument();
+  });
+
+  it("nothing can be dragged or reordered, and every column holds only links to the Sheet, with no control of its own", () => {
     setUrl("/w/ws_1/tasks?view=board&canceled=show");
     const { container } = show(everyState);
     expect(container.querySelector("[draggable='true']")).toBeNull();
     const columns = screen.getAllByRole("heading", { level: 2 }).map((heading) => heading.parentElement!);
-    expect(columns).toHaveLength(TASK_STATUSES.length);
+    expect(columns).toHaveLength(5);
     for (const [index, section] of columns.entries()) {
       for (const role of ["button", "checkbox", "combobox", "menuitem", "textbox"]) expect(within(section).queryAllByRole(role)).toEqual([]);
-      const links = within(section).getAllByRole("link");
-      expect(links, `column ${index}`).toHaveLength(1);
-      expect(links[0].getAttribute("href")).toMatch(/[?&]task=t_/);
+      for (const link of within(section).queryAllByRole("link")) expect(link.getAttribute("href"), `column ${index}`).toMatch(/[?&]task=t_/);
     }
+    expect(within(column(/^Being built/)).getAllByRole("link")).toHaveLength(2);
+  });
+
+  it("a Planned card keeps the order the reads give, and no key moves it", async () => {
+    const user = userEvent.setup();
+    show([task("new", "open"), task("old", "open")]);
+    const planned = within(column(/^Planned/));
+    expect(planned.getAllByRole("link").map((link) => link.textContent)).toEqual(["Title new", "Title old"]);
+    planned.getByRole("link", { name: "Title old" }).focus();
+    await user.keyboard("{Alt>}{ArrowUp}{/Alt}{Control>}{ArrowUp}{/Control}");
+    expect(planned.getAllByRole("link").map((link) => link.textContent)).toEqual(["Title new", "Title old"]);
+    expect(currentUrl()).toBe("/w/ws_1/tasks?view=board");
   });
 
   it("a truncated ID stays above the card's link, for its tooltip, without becoming a tab stop", async () => {
@@ -147,7 +174,6 @@ describe("the board", () => {
     show([task("tsk_1", "submitted")]);
     const id = screen.getByTitle("tsk_1");
     expect(id).toHaveClass("relative", "z-10");
-    expect(screen.getByTitle("agt_a").closest("dd")).toHaveClass("relative", "z-10");
     const stops: (Element | null)[] = [];
     for (let i = 0; i < 12; i += 1) {
       await user.tab();
@@ -165,19 +191,19 @@ describe("the board", () => {
 
   it("flags a task needing attention, in words", () => {
     show([task("a", "open", { needs_attention: true })]);
-    expect(within(column(/^Open/)).getByText("Needs a new reviewer or requester")).toBeInTheDocument();
+    expect(within(column(/^Planned/)).getByText("Needs a new reviewer or requester")).toBeInTheDocument();
   });
 
   it("a state this code doesn't know still shows, labeled as unknown", () => {
     show([task("a", "paused" as Task["status"])]);
-    expect(within(column(/^Unknown state \(1\)/)).getByText("Title a")).toBeInTheDocument();
+    expect(within(column(/^Unknown state/)).getByText("Title a")).toBeInTheDocument();
   });
 
-  it("filters to what needs my review, leaving the columns up", () => {
+  it("filters to what needs my review, leaving the stages up", () => {
     setUrl("/w/ws_1/tasks?view=board&review=mine");
     show([task("a", "submitted", { reviewer: "per_x" }), task("b", "accepted")]);
     expect(screen.getByText("No submissions are waiting for your review in this workroom.")).toBeInTheDocument();
-    expect(screen.getAllByRole("heading", { level: 2 })).toHaveLength(5);
+    expect(screen.getAllByRole("heading", { level: 2 })).toHaveLength(4);
   });
 
   it("an empty room says so, and doesn't call it complete", () => {
@@ -185,7 +211,7 @@ describe("the board", () => {
     expect(screen.getByText(/No tasks yet/)).toBeInTheDocument();
     expect(screen.getByText(/No tasks in scope · 0 of 0 completed/)).toBeInTheDocument();
     expect(screen.queryByRole("progressbar")).toBeNull();
-    expect(screen.getAllByRole("heading", { level: 2 })).toHaveLength(5);
+    expect(screen.getAllByRole("heading", { level: 2 })).toHaveLength(4);
   });
 
   it("on a partial read, finding nothing to review only speaks for what loaded", () => {
@@ -197,8 +223,8 @@ describe("the board", () => {
 
   it("labels partial counts on a partial read", () => {
     show([task("a", "open")], { cursor: "tsk_c50" });
-    expect(screen.getByRole("heading", { name: "Open (1 loaded)" })).toBeInTheDocument();
-    expect(within(column(/^Accepted/)).getByText("None loaded")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Planned 1 loaded" })).toBeInTheDocument();
+    expect(within(column(/^Being built/)).getByText("None loaded")).toBeInTheDocument();
   });
 });
 

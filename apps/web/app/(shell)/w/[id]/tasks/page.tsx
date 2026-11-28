@@ -14,10 +14,10 @@ export default async function Tasks({ params }: { params: Promise<{ id: string }
 
 function TasksLoading() {
   return (
-    <section className="max-w-5xl space-y-4">
-      <h1 className="text-2xl font-semibold">Tasks</h1>
+    <section className="max-w-6xl space-y-4">
+      <h1 className="text-[26px] leading-tight font-semibold tracking-[-0.02em]">Board</h1>
       <p role="status" className="text-muted-foreground">
-        Loading tasks
+        Loading the board
       </p>
       <div aria-hidden className="space-y-3">
         <Skeleton className="h-8 w-40" />

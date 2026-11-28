@@ -1,10 +1,12 @@
 "use client";
 
 import { useRouter } from "next/navigation";
+import { XIcon } from "lucide-react";
+import { Dialog } from "radix-ui";
 import { useEffect, useRef, useState } from "react";
 import { plainName } from "@/components/agent-content/text";
 import { SheetLink } from "@/components/sheet/target-sheet";
-import { Button } from "@/components/ui/button";
+import { Button } from "@/components/design-system/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { clientCommand } from "@/lib/gateway/client";
@@ -14,62 +16,75 @@ import { Notice } from "@/components/design-system/layout";
 
 const PRIMARY = "min-h-11 sm:min-h-9";
 
-/** On the page rather than in a Dialog, which the design keeps for confirmations. Cancel saves nothing. */
-export function NewTask({ room, me, names, onTask }: { room: Room; me: string; names: Names; onTask?: (task: TaskSummary) => void }) {
+export type Created = { id: string; message: string };
+
+/**
+ * The demo's centred modal, opened from the page's main button. Cancel and Esc save nothing, and focus goes back to the
+ * button. What the server did is said on the page, by `onCreated`, after the modal has closed.
+ */
+export function NewTask({ room, me, names, onTask, onCreated }: { room: Room; me: string; names: Names; onTask?: (task: TaskSummary) => void; onCreated?: (created: Created | null) => void }) {
   const [open, setOpen] = useState(false);
-  const [created, setCreated] = useState<{ id: string; message: string } | null>(null);
-  const launcher = useRef<HTMLButtonElement>(null);
-  const returnFocus = useRef(false);
-  const close = () => {
-    returnFocus.current = true;
-    setOpen(false);
-  };
-  // The form has gone, and focus shouldn't go with it. The launcher only exists again after this render.
-  useEffect(() => {
-    if (!open && returnFocus.current) launcher.current?.focus();
-    returnFocus.current = false;
-  }, [open]);
   return (
-    <div className="space-y-3">
-      {open ? (
-        <NewTaskForm
-          room={room}
-          me={me}
-          names={names}
-          onCancel={close}
-          onTask={onTask}
-          onCreated={(result) => {
-            setCreated(result);
-            close();
-          }}
-        />
-      ) : (
-        <Button
-          ref={launcher}
-          className={PRIMARY}
-          onClick={() => {
-            setCreated(null);
-            setOpen(true);
-          }}
+    <Dialog.Root
+      open={open}
+      onOpenChange={(next) => {
+        if (next) onCreated?.(null);
+        setOpen(next);
+      }}
+    >
+      <Dialog.Trigger asChild>
+        <Button className={PRIMARY}>New task</Button>
+      </Dialog.Trigger>
+      <Dialog.Portal>
+        <Dialog.Overlay className="fixed inset-0 z-50 bg-scrim" />
+        <Dialog.Content
+          aria-describedby={undefined}
+          // The title field takes focus itself, once the form is there.
+          onOpenAutoFocus={(event) => event.preventDefault()}
+          // A stray click outside shouldn't throw away what was typed. Esc, Close and Cancel still do, and save nothing.
+          onInteractOutside={(event) => event.preventDefault()}
+          className="fixed top-1/2 left-1/2 z-50 max-h-[calc(100vh-64px)] w-[min(640px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-[14px] border border-border bg-popover p-6 text-popover-foreground shadow-raised outline-none"
         >
-          New task
-        </Button>
-      )}
-      <p role="status" className="text-sm empty:hidden">
-        {created ? (
-          <>
-            {created.message}{" "}
-            <SheetLink param="task" target={created.id} className="text-primary underline">
-              Open task
-            </SheetLink>
-          </>
-        ) : null}
-      </p>
-    </div>
+          <div className="mb-4 flex items-center justify-between gap-4">
+            <Dialog.Title className="text-[15px] font-semibold">New task</Dialog.Title>
+            <Dialog.Close aria-label="Close" className="grid size-8 place-items-center rounded-md text-muted-foreground outline-none hover:bg-sunk hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50">
+              <XIcon className="size-4" aria-hidden />
+            </Dialog.Close>
+          </div>
+          <NewTaskForm
+            room={room}
+            me={me}
+            names={names}
+            onCancel={() => setOpen(false)}
+            onTask={onTask}
+            onCreated={(result) => {
+              onCreated?.(result);
+              setOpen(false);
+            }}
+          />
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   );
 }
 
-function NewTaskForm({ room, me, names, onCancel, onTask, onCreated }: { room: Room; me: string; names: Names; onCancel: () => void; onTask?: (task: TaskSummary) => void; onCreated: (result: { id: string; message: string }) => void }) {
+/** What a created task's line says, under the page's heading. It's a status, so it's announced. */
+export function CreatedNote({ created }: { created: Created | null }) {
+  return (
+    <p role="status" className="text-sm empty:hidden">
+      {created ? (
+        <>
+          {created.message}{" "}
+          <SheetLink param="task" target={created.id} className="text-foreground underline">
+            Open task
+          </SheetLink>
+        </>
+      ) : null}
+    </p>
+  );
+}
+
+function NewTaskForm({ room, me, names, onCancel, onTask, onCreated }: { room: Room; me: string; names: Names; onCancel: () => void; onTask?: (task: TaskSummary) => void; onCreated: (result: Created) => void }) {
   const router = useRouter();
   const [title, setTitle] = useState("");
   const [instructions, setInstructions] = useState("");
@@ -120,8 +135,7 @@ function NewTaskForm({ room, me, names, onCancel, onTask, onCreated }: { room: R
   };
 
   return (
-    <form onSubmit={submit} aria-label="New task" className="max-w-2xl space-y-3 rounded-lg border p-4">
-      <h2 className="font-medium">New task</h2>
+    <form onSubmit={submit} aria-label="New task" className="space-y-3">
       <div className="space-y-1">
         <Label htmlFor="task-title">Title</Label>
         <Input ref={titleRef} id="task-title" required maxLength={500} value={title} onChange={(event) => setTitle(event.target.value)} />
@@ -168,7 +182,7 @@ function NewTaskForm({ room, me, names, onCancel, onTask, onCreated }: { room: R
         <Button type="submit" className={PRIMARY} disabled={saving || !ready}>
           {saving ? "Creating…" : assignee ? "Create and offer" : "Create task"}
         </Button>
-        <Button type="button" variant="outline" className={PRIMARY} disabled={saving} onClick={onCancel}>
+        <Button type="button" kind="plain" className={PRIMARY} disabled={saving} onClick={onCancel}>
           Cancel
         </Button>
       </div>

@@ -12,7 +12,7 @@ const room: Room = { id: "ws_1", name: "Billing", owner: "per_o", members: [{ pr
 const seen = vi.hoisted(() => ({ rows: [] as unknown[], onTaskRead: undefined as undefined | ((task: unknown) => void), onTask: undefined as undefined | ((task: unknown) => void) }));
 vi.mock("./task-list", () => ({ TaskList: ({ tasks }: { tasks: TaskSummary[] }) => ((seen.rows = tasks), null) }));
 vi.mock("./task-sheet", () => ({ TaskSheet: ({ onTaskRead }: { onTaskRead: (task: unknown) => void }) => ((seen.onTaskRead = onTaskRead), null) }));
-vi.mock("./new-task", () => ({ NewTask: ({ onTask }: { onTask: (task: unknown) => void }) => ((seen.onTask = onTask), null) }));
+vi.mock("./new-task", () => ({ NewTask: ({ onTask }: { onTask: (task: unknown) => void }) => ((seen.onTask = onTask), null), CreatedNote: () => null }));
 vi.mock("@/lib/gateway/server", () => ({
   gatewayQuery: async (path: string) => (path.includes("/tasks") ? { ok: true, data: { tasks: [full("a")], next_cursor: null } } : { ok: false, status: 404, code: "x" }),
   getIdentity: async () => ({ ok: true, data: { id: "per_me" } }),

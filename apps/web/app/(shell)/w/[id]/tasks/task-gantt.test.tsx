@@ -116,10 +116,10 @@ describe("reading the plan", () => {
     const user = userEvent.setup();
     show(threeTasks);
     expect(planReads).toBe(0);
-    await user.click(screen.getByRole("link", { name: "Gantt" }));
+    await user.click(screen.getByRole("button", { name: "Timeline" }));
     await waitFor(() => expect(planReads).toBe(1));
-    await user.click(screen.getByRole("link", { name: "List" }));
-    await user.click(screen.getByRole("link", { name: "Gantt" }));
+    await user.click(screen.getByRole("button", { name: "List" }));
+    await user.click(screen.getByRole("button", { name: "Timeline" }));
     expect(planReads).toBe(1);
   });
 

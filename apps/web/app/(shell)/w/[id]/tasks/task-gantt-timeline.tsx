@@ -53,7 +53,7 @@ export function GanttTimeline({ plan, forecast, rows, tableRef }: { plan: GanttP
   if (days > MAX_TIMELINE_DAYS) return <p className="text-sm text-muted-foreground">This plan runs too long to draw as a timeline. The table has every date.</p>;
   const width = days * DAY;
   return (
-    <details open={open} onToggle={(event) => setOpen(event.currentTarget.open)} className="rounded-lg border">
+    <details open={open} onToggle={(event) => setOpen(event.currentTarget.open)} className="rounded-[14px] border border-border bg-surface">
       <summary className="w-fit rounded-sm p-3 text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset">Timeline</summary>
       <div className="space-y-2 px-3 pb-3 text-xs text-muted-foreground">
         <p>
@@ -65,8 +65,8 @@ export function GanttTimeline({ plan, forecast, rows, tableRef }: { plan: GanttP
         </Button>
         <div role="region" aria-label="Timeline" tabIndex={0} className="max-h-[28rem] overflow-auto rounded-lg border outline-none focus-visible:ring-2 focus-visible:ring-ring">
           <div style={{ width: LABEL + width }}>
-            <div className="sticky top-0 z-30 grid bg-background" aria-hidden style={{ gridTemplateColumns: `${LABEL}px ${width}px`, height: HEADER }}>
-              <div className="sticky left-0 z-10 flex items-end border-r border-b bg-background p-2 font-medium">Task</div>
+            <div className="sticky top-0 z-30 grid bg-surface" aria-hidden style={{ gridTemplateColumns: `${LABEL}px ${width}px`, height: HEADER }}>
+              <div className="sticky left-0 z-10 flex items-end border-r border-b bg-surface p-2 font-medium">Task</div>
               <Scale days={days} first={first} todayAt={todayShown ? todayAt : null} />
             </div>
             <div className="relative">
@@ -133,7 +133,7 @@ const TimelineRow = memo(function TimelineRow({ task, scheduled, first, width }:
   const title = plainName(task.title);
   return (
     <li className="grid" style={{ gridTemplateColumns: `${LABEL}px ${width}px`, height: ROW }}>
-      <div className="sticky left-0 z-20 flex items-center border-r border-b bg-background px-2">
+      <div className="sticky left-0 z-20 flex items-center border-r border-b bg-surface px-2">
         <span className="truncate text-foreground" title={title}>
           {title}
         </span>

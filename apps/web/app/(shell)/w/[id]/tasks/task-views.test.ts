@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Task } from "./task-model";
-import { applyReviewFilter, canceledChange, countText, groupTasks, hrefWithChanges, isLimitedViewer, onBoard, progressOf, progressScope, readViewState, reviewChange, viewChange, BOARD_COLUMNS } from "./task-views";
+import { applyReviewFilter, canceledChange, countText, groupStages, groupTasks, hrefWithChanges, isLimitedViewer, onBoard, progressOf, progressScope, readViewState, reviewChange, reviewsForMe, showChange, showValueOf, viewChange } from "./task-views";
 
 const task = (id: string, status: string, reviewer = "per_me") => ({ id, status, reviewer }) as Task;
 const statuses = (counts: Record<string, number>) => Object.entries(counts).flatMap(([status, count]) => Array.from({ length: count }, () => ({ status }) as Task));
@@ -23,6 +23,16 @@ describe("the URL's view state", () => {
     expect(hrefWithChanges("/w/1/tasks", new URLSearchParams("view=board"), viewChange("list"))).toBe("/w/1/tasks");
     expect(hrefWithChanges("/w/1/tasks", new URLSearchParams(), canceledChange(true))).toBe("/w/1/tasks?canceled=show");
   });
+
+  it("the Show filter is one choice over the same two parameters, so old links keep working", () => {
+    expect(showValueOf({ reviewMine: false, showCanceled: false })).toBe("all");
+    expect(showValueOf({ reviewMine: true, showCanceled: true })).toBe("review");
+    expect(showValueOf({ reviewMine: false, showCanceled: true })).toBe("canceled");
+    const search = new URLSearchParams("task=t1&review=mine");
+    expect(hrefWithChanges("/w/1/tasks", search, showChange("canceled"))).toBe("/w/1/tasks?task=t1&canceled=show");
+    expect(hrefWithChanges("/w/1/tasks", new URLSearchParams("canceled=show"), showChange("review"))).toBe("/w/1/tasks?review=mine");
+    expect(hrefWithChanges("/w/1/tasks", new URLSearchParams("canceled=show&view=board"), showChange("all"))).toBe("/w/1/tasks?view=board");
+  });
 });
 
 describe("filters and groups", () => {
@@ -38,16 +48,27 @@ describe("filters and groups", () => {
     expect(onBoard(tasks, { showCanceled: true })).toBe(tasks);
   });
 
-  it("keeps every column in the spec's order, empty ones too, and tasks in the order they were read", () => {
-    const groups = groupTasks([task("new", "open"), task("old", "open")], BOARD_COLUMNS);
-    expect(groups.map((g) => g.label)).toEqual(["Open", "Awaiting acceptance", "Accepted", "Awaiting review", "Completed"]);
-    expect(groups[0].tasks.map((t) => t.id)).toEqual(["new", "old"]);
-    expect(groups[1].tasks).toEqual([]);
+  it("the board's four stages are labels over the kernel's states, in order, empty ones too, and tasks in the order they were read", () => {
+    const groups = groupStages([task("new", "open"), task("old", "open"), task("o", "offered"), task("a", "accepted"), task("s", "submitted"), task("c", "completed"), task("x", "canceled")], false);
+    expect(groups.map((g) => g.label)).toEqual(["Planned", "Being built", "Your review", "Done"]);
+    expect(groups.map((g) => g.tasks.map((t) => t.id))).toEqual([["new", "old"], ["o", "a"], ["s"], ["c"]]);
+    expect(groupStages([], false).every((g) => g.tasks.length === 0)).toBe(true);
+  });
+
+  it("canceled is a fifth stage only when asked", () => {
+    expect(groupStages([task("x", "canceled")], true).at(-1)).toMatchObject({ label: "Canceled", tasks: [{ id: "x" }] });
   });
 
   it("a state this code doesn't know yet gets its own group, rather than vanishing", () => {
-    expect(groupTasks([task("a", "paused")], BOARD_COLUMNS).at(-1)).toMatchObject({ label: "Unknown state", tasks: [{ id: "a" }] });
-    expect(groupTasks([task("a", "open")], BOARD_COLUMNS)).toHaveLength(5);
+    expect(groupStages([task("a", "paused")], false).at(-1)).toMatchObject({ label: "Unknown state", tasks: [{ id: "a" }] });
+    expect(groupStages([task("a", "open")], false)).toHaveLength(4);
+    expect(groupTasks([task("a", "paused")]).at(-1)).toMatchObject({ label: "Unknown state", tasks: [{ id: "a" }] });
+  });
+
+  it("only a submission the server names me reviewer of waits on me, never the state alone", () => {
+    expect(reviewsForMe(task("a", "submitted"), "per_me")).toBe(true);
+    expect(reviewsForMe(task("a", "submitted", "per_x"), "per_me")).toBe(false);
+    expect(reviewsForMe(task("a", "accepted"), "per_me")).toBe(false);
   });
 
   it("a partial count says so", () => {

@@ -331,7 +331,7 @@ describe("focus when the list ends", () => {
 
   it("leaves focus alone when it's somewhere else", () => {
     const { rerender } = show([task("a")], null);
-    const filter = screen.getByRole("checkbox", { name: "Needs my review" });
+    const filter = screen.getByRole("combobox", { name: "Show" });
     filter.focus();
     rerender(screenWith([task("a", { status: "completed", version: 2 })], null));
     expect(filter).toHaveFocus();
@@ -603,11 +603,11 @@ describe("Needs my review in a room past one page", () => {
     replies["cursor=tsk_c50&order=newest"] = { tasks: [task("b")], next_cursor: null };
     show();
     await screen.findByRole("link", { name: "Title mine" });
-    const filter = screen.getByRole("checkbox", { name: "Needs my review" });
-    await user.click(filter);
+    const filter = screen.getByRole("combobox", { name: "Show" });
+    await user.selectOptions(filter, "All but canceled");
     await user.click(button());
     expect(await screen.findByRole("link", { name: "Title b" })).toBeInTheDocument();
-    await user.click(filter);
+    await user.selectOptions(filter, "Needs my review");
     await waitFor(() => expect(reads).toEqual([QUERY, "cursor=tsk_c50&order=newest", QUERY]));
   });
 
@@ -639,7 +639,7 @@ describe("announcing", () => {
     show();
     await user.click(button());
     const live = await screen.findByText(/1 more task loaded/);
-    await user.click(screen.getByRole("link", { name: "Board" }));
+    await user.click(screen.getByRole("button", { name: "Board" }));
     await waitFor(() => expect(live).not.toHaveTextContent("more task loaded"));
     expect(live).toHaveTextContent("Board view, showing 2 of 2 loaded tasks.");
   });
@@ -674,6 +674,8 @@ describe("keeping the reader's place", () => {
 });
 
 describe("a task past the first page", () => {
+  // The Sheet is open over the table, so the row's cells are looked up among hidden elements too.
+  const stageOfRow = (title: string) => screen.getAllByRole("link", { name: title, hidden: true }).find((link) => link.closest("tr"))!.closest("tr")!.querySelectorAll("td")[0];
   const detail = (over: Partial<Task>) => ({ task: task("b", over), submissions: [{ submission_no: 1, task_version: 2, note: "N", commit_sha: null, from: { id: "agt_a", org: "org_b" }, external: true, created_at: 1 }], artifacts: [], messages: [], history: [], visible: { submissions: "all", conversation: "all" } });
 
   it("shows what the Sheet just read, because later pages aren't read again", async () => {
@@ -682,10 +684,10 @@ describe("a task past the first page", () => {
     show();
     await user.click(button());
     await screen.findByRole("link", { name: "Title b" });
-    expect(screen.getByRole("heading", { name: /^Open/ })).toBeInTheDocument();
+    expect(stageOfRow("Title b")).toHaveTextContent("Planned");
     vi.stubGlobal("fetch", async (url: string) => new Response(JSON.stringify(detail({ status: "completed", version: 5 })), { status: url.includes("/tasks/b") ? 200 : 503 }));
     await user.click(row("Title b"));
-    await waitFor(() => expect(screen.getByRole("heading", { name: /^Completed/, hidden: true })).toBeInTheDocument());
+    await waitFor(() => expect(stageOfRow("Title b")).toHaveTextContent("Done"));
   });
 
   it("takes a command's own answer, so closing before the read after it can't leave the old status", async () => {
@@ -704,7 +706,7 @@ describe("a task past the first page", () => {
     });
     await user.click(row("Title b"));
     await user.click(await screen.findByRole("button", { name: /Approve submission 1/, hidden: true }));
-    await waitFor(() => expect(screen.getByRole("heading", { name: /^Completed/, hidden: true })).toBeInTheDocument());
+    await waitFor(() => expect(stageOfRow("Title b")).toHaveTextContent("Done"));
   });
 });
 
@@ -761,7 +763,7 @@ describe("progress and Blocked from the plan", () => {
     render(withPlan(summary({ blocked })));
     expect(screen.getByText("Blocked: waiting on “Title a”")).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: /^Blocked/ })).toBeNull();
-    expect(screen.getAllByRole("heading", { level: 2 })).toHaveLength(5);
+    expect(screen.getAllByRole("heading", { level: 2 })).toHaveLength(4);
   });
 
   it("finds Blocked for a row from a later page, or one pushed off the first page, by its ID wherever it sits", async () => {

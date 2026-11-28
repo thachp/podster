@@ -1491,12 +1491,20 @@ describe("what step 4(a) adds to the room and the Worker", () => {
     expect(names).toEqual(["CONTENT_ACCOUNT_ID", "CONTENT_DISPATCH_NAMESPACE", "CONTENT_DOMAIN", "CONTENT_KV_NAMESPACE_ID", "CONTENT_PREVIEW_NAMESPACE", "CONTENT_ROUTING_TOKEN", "CONTENT_SCRIPTS_TOKEN"]);
     const wrangler: string = BINDINGS.TEST_WRANGLER;
     // Not as a variable, not in a comment, not under another spelling: the file doesn't hold the word. One exception (M8
-    // step 6): the preview namespace's name, a plain setting, named only in staging's comment as pending the owner's
-    // wizard (decision 258), and never bound.
+    // step 6): the preview namespace's name, a plain setting, named once in staging's comment and set once, as a staging
+    // variable alone, since the owner ran the wizard on 2026-11-28 (decision 258). It is never bound.
     expect([...wrangler.matchAll(/CONTENT_[A-Z_]*/g)].map((match) => match[0])).toEqual(["CONTENT_PREVIEW_NAMESPACE", "CONTENT_PREVIEW_NAMESPACE"]);
-    expect(wrangler.replace(/^\s*\/\/.*$/gm, "")).not.toMatch(/CONTENT_/);
+    expect([...wrangler.replace(/^\s*\/\/.*$/gm, "").matchAll(/CONTENT_[A-Z_]*/g)].map((match) => match[0])).toEqual(["CONTENT_PREVIEW_NAMESPACE"]);
     for (const name of ["dispatch_namespaces", "kv_namespaces"]) expect(wrangler, name).not.toContain(`"${name}"`);
     const config = JSON.parse(wrangler.replace(/^\s*\/\/.*$/gm, ""));
+    // Previews are on for staging alone, to exactly "true", with the wizard's namespace, which isn't production's.
+    expect(config.env.staging.vars.PREVIEWS).toBe("true");
+    expect(config.env.staging.vars.CONTENT_PREVIEW_NAMESPACE).toBe("podster-previews");
+    for (const name of ["PREVIEWS", "CONTENT_PREVIEW_NAMESPACE"]) {
+      expect(Object.keys(config.vars ?? {}), name).not.toContain(name);
+      for (const [environment, settings] of Object.entries(config.env) as [string, any][]) if (environment !== "staging") expect(Object.keys(settings.vars ?? {}), `${environment}: ${name}`).not.toContain(name);
+      expect(wrangler.match(new RegExp(`"${name}"\\s*:`, "g")), name).toHaveLength(1);
+    }
     expect(config.build.command).toBe("worker-build --release");
     // The two schedules, and nothing else, at the top and in every environment, since wrangler doesn't carry them in
     // (M6 step 6). The handler calls nothing while no provider is configured, which the reconciles' tests show.

@@ -19,7 +19,12 @@
 // 6. A failed replacement (C) leaves B on the preview.
 // 7. The preview deleted.
 //
-//   node m8-preview-staging.mjs --base-url https://gateway-staging.podster.dev [--dry-run]
+//   node m8-preview-staging.mjs --base-url https://gateway-staging.podster.dev [--mode full|quick] [--dry-run]
+//
+// **Full** (the default here) is M8's acceptance gate: all of the above. **Quick** (the workflow's default, after each
+// staging deploy that touches previews) does 1 and 2 in one room, then 3's access and gate checks in Chromium alone,
+// and prints every other check NOT SHOWN, "full run only": about a quarter of an hour, against full's hour and three
+// quarters. Only a full run counts for the gate.
 //
 // **It runs from GitHub Actions,** `.github/workflows/m8-preview-staging.yml`, started by hand: the owner's machine sits
 // behind a web filter that blocks the content domain. The workflow's environment, `staging-e2e`, holds the one secret it
@@ -43,9 +48,11 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { childEnv } from "./child-env.mjs";
+import { hostRequest } from "./host-request.mjs";
 import {
   ACCESS_PER_MINUTE, ACCESS_REFUSED_TITLE, accessRedirect, appFiles, appStoreOf, cleanUpRooms, listStores, storeGone, storeListConfig, STORE_GONE_WAIT_MS, STORE_POLL_MS, base64url, contentNotFoundProblem, CONTENT_DOMAIN, cookieFrom, cookieHeader, defaultHostProblem, DEPLOY_GRANT, deployGrantProblem, ENTER_PATH, ENTER_TITLE, enterParts, EXIT, forged, fromApp, markerBody, MARKER_PATH, moduleAnswer, pageOf, parseArgs, PLAN, PODSTER_METHODS, PODSTER_PATHS, podsterProblem,
   previewCapabilities, previewCookieProblem, previewHeaderProblems, previewProblem, PREVIEW_ROBOTS, PREVIEW_SETTLED, productionHeaderProblems, REFUSED_SITE, Results, runOutcome, secretProblem, SESSION_COOKIE, SESSION_COOKIE_MAX_AGE_S, SIGN_UPS, slowestLine, STAGING, STAGING_APP, STAGING_ORG, STATE_COOKIE, STATE_COOKIE_MAX_AGE_S, stateHash, stateRandom, TICKET_TTL_MS, unknownLabel, UPLOADS_PER_HOUR, urlCarriesToken, USAGE,
+  bounded, FULL_ONLY, planFor, SESSION_MARGIN_S, TEST_SESSION_S, Unfinished, untilStopped,
 } from "./m8-preview-staging-lib.mjs";
 import { RoomPublisher } from "./room-publisher.mjs";
 
@@ -60,6 +67,9 @@ if (options.help) {
   console.log(USAGE);
   process.exit(0);
 }
+/** A full run is the acceptance gate; a quick run judges only the plan's QUICK_IDS, and shows the rest NOT SHOWN. */
+const FULL = options.mode === "full";
+const plan = planFor(options.mode);
 const signupSecret = process.env.PODSTER_E2E_SIGNUP_SECRET;
 /** M8-P14S's read of the content account: `{ config }`, `{ needs }` (skipped) or `{ problem }` (fails). */
 const storeList = storeListConfig(process.env);
@@ -75,15 +85,15 @@ const contractText = (() => {
 })();
 const grantProblem = deployGrantProblem(contractText);
 {
-  console.log(`M8's staging run for previews, against ${STAGING}${options.dryRun ? " (dry run: nothing is sent)" : ""}`);
+  console.log(`M8's staging run for previews, ${FULL ? "full: the acceptance gate" : `quick: the access and gate checks alone, every other check ${FULL_ONLY}`}, against ${STAGING}${options.dryRun ? " (dry run: nothing is sent)" : ""}`);
   console.log(`\nSign-ups this run takes: ${SIGN_UPS.length}, of the test sign-up's 6 a minute and 40 a day.`);
   for (const { who, why } of SIGN_UPS) console.log(`  - ${who}: ${why}`);
   console.log(`\nContent domain: ${CONTENT_DOMAIN}. Application host: ${STAGING_APP}. GitHub organization: ${STAGING_ORG}. Browsers: ${options.engines.join(", ")}.`);
   console.log(`Waits, in seconds: repository ${options.setupWait}, merge ${options.mergeWait}, release ${options.releaseWait}, takedown ${options.takedownWait}, upload ${options.uploadWait} (the room's ${UPLOADS_PER_HOUR} upload attempts an hour), revocation ${options.revokeWait}. The run's deadline: ${options.deadline} s.`);
   console.log(`The preview store's deletion (M8-P14S): ${storeList.config ? "checked from the content account's D1 list, read-only" : storeList.needs ? `skipped, ${storeList.needs}` : `fails: ${storeList.problem}`}.`);
   if (options.dryRun) {
-    console.log(`\nThe ${PLAN.length} checks, in order:`);
-    for (const entry of PLAN) console.log(`  ${entry.id.padEnd(8)} ${entry.title}${entry.notShown ? ` [NOT SHOWN: ${entry.notShown}]` : ""}${entry.needs ? ` [needs: ${entry.needs.join(" and ")}]` : ""}`);
+    console.log(`\nThe ${plan.length} checks, in order:`);
+    for (const entry of plan) console.log(`  ${entry.id.padEnd(8)} ${entry.title}${entry.notShown ? ` [NOT SHOWN: ${entry.notShown}]` : ""}${entry.needs ? ` [needs: ${entry.needs.join(" and ")}]` : ""}`);
   }
   const problem = secretProblem(signupSecret);
   if (grantProblem) {
@@ -112,22 +122,33 @@ const TAG_B = `e2e-b-${RUN_TAG}`;
 /** The second room's build, for M8-P07H. */
 const TAG_O = `e2e-o-${RUN_TAG}`;
 const TAGS = [TAG_A, TAG_B, TAG_O];
-const run = releaseRun({ signupSecret, options, runName: RUN, workPrefix: "podster-m8-preview-", fastStop: true });
+// Host requests go out through host-request.mjs: fetch would send a navigation's Sec-Fetch-Mode as "cors".
+const run = releaseRun({ signupSecret, options, runName: RUN, workPrefix: "podster-m8-preview-", fastStop: true, hostTransport: hostRequest });
 const { say, hostAsk, marker, secret } = run;
 if (storeList.config) {
   secret(storeList.config.token);
   secret(storeList.config.accountId);
 }
-const results = new Results(PLAN, say);
+const results = new Results(plan, say);
 /** Browsers open now: a stop closes them, so every Playwright wait ends at once. */
 const openBrowsers = new Set();
+/** Aborted by a stop, with its Halt: what `bounded` and `untilStopped` race against. */
+const stopped = new AbortController();
 run.onStop((why) => {
+  stopped.abort(new Halt(why));
   for (const browser of openBrowsers) browser.close().catch(() => {});
   console.log(`     ${why}: every wait and request ends now; clean-up follows`);
 });
-// The run's own deadline, inside the workflow's timeout, so clean-up always has time to run.
+// The run's own deadline, inside the workflow's timeout, so clean-up always has time to run. It holds the event loop
+// (cleanUp clears it), so a wait that holds nothing of its own still ends at the deadline rather than at exit 13.
 const deadline = setTimeout(() => run.stop(`stopped by the run's deadline of ${options.deadline} s`), options.deadline * 1000);
-deadline.unref();
+// Clean-up needs the owner's session, which ends TEST_SESSION_S after the sign-up, so the run stops before then too.
+const sessionsEnd = setTimeout(() => run.stop(`stopped ${SESSION_MARGIN_S / 60} minutes before the test sessions end`), (TEST_SESSION_S - SESSION_MARGIN_S) * 1000);
+/** How long a stopped main has to unwind before clean-up goes ahead without it. */
+const UNWIND_MS = 15_000;
+/** How long one browser case may take, in one engine, and how long a browser has to close. */
+const CASE_MS = 10 * 60_000;
+const CLOSE_MS = 30_000;
 
 // ---- checks ----
 
@@ -350,7 +371,10 @@ async function refusedInBrowser(context, path, title) {
 }
 
 /** The browser cases for each engine, each with its own contexts. Records each case's result once every engine ran. */
-async function inBrowsers(cases) {
+async function inBrowsers(all) {
+  // A quick run's full-only cases, X03's frames and popups, aren't run: the finally marks them NOT SHOWN.
+  const cases = all.filter((c) => !plan.find((e) => e.id === c.id).notShown);
+  if (!cases.length) return;
   const needs = cases[0].needs ?? [];
   if (needs.some((id) => !results.passed(id))) {
     for (const c of cases) await check(c.id, async () => after(...needs));
@@ -362,26 +386,35 @@ async function inBrowsers(cases) {
     if (run.stopping) throw new Halt(run.why);
     let browser = null;
     try {
-      browser = await playwright[engine].launch({ env: childEnv() });
+      browser = await bounded(playwright[engine].launch({ env: childEnv() }), { ms: CASE_MS, what: `${engine}'s launch`, signal: stopped.signal });
       openBrowsers.add(browser);
     } catch (error) {
+      if (error instanceof Halt || run.stopping) throw new Halt(run.why);
       for (const c of cases) outcomes.get(c.id).push({ engine, ok: false, detail: `the browser didn't start (${error?.name ?? "Error"})` });
       continue;
     }
     try {
       say(`     ${engine} ${browser.version()}`);
+      // A case that hangs, in a Playwright call with no timeout of its own, fails after CASE_MS; the engine's later
+      // cases aren't run in a browser that may be wedged, and fail naming it.
+      let hung = null;
       for (const c of cases) {
         if (run.stopping) throw new Halt(run.why);
+        if (hung) {
+          outcomes.get(c.id).push({ engine, ok: false, detail: `not run: ${hung} didn't finish in this browser` });
+          continue;
+        }
         try {
-          outcomes.get(c.id).push({ engine, ok: true, detail: (await c.run(browser)) ?? "" });
+          outcomes.get(c.id).push({ engine, ok: true, detail: (await bounded(c.run(browser), { ms: CASE_MS, what: c.id, signal: stopped.signal })) ?? "" });
         } catch (error) {
           if (error instanceof Halt || run.stopping) throw new Halt(run.why);
+          if (error instanceof Unfinished) hung = c.id;
           outcomes.get(c.id).push({ engine, ok: false, detail: cause(error).split("\n")[0].slice(0, 300) });
         }
       }
     } finally {
       openBrowsers.delete(browser);
-      await browser.close().catch(() => {});
+      await bounded(browser.close(), { ms: CLOSE_MS, what: `${engine}'s close` }).catch(() => {});
     }
   }
   for (const c of cases) {
@@ -480,7 +513,7 @@ async function main() {
   const prodStillA = async (what) => eq((await marker(prodHost)).body, markerBody(releaseA, taskA.mergeSha), `production's marker ${what}`);
   await check("M8-P03", async () => {
     after("M8-P02");
-    if (storeList.config) storesBefore = await readStores();
+    if (storeList.config && FULL) storesBefore = await readStores();
     const asked = await owner.must("POST", `/v1/workspaces/${room}/tasks/${taskB.id}/preview`, { commit_sha: taskB.mergeSha });
     r1.previewMade = true;
     ok(asked.state === "queued" || asked.state === "uploading", `the preview release was ${asked.state} ${asked.failure_code ?? ""}, not queued`);
@@ -508,7 +541,7 @@ async function main() {
     secret(at.label);
     ok(previewHost !== prodHost, "the preview host is production's");
     await prodStillA("once the preview was served");
-    if (storeList.config) storesAfter = await readStores();
+    if (storeList.config && FULL) storesAfter = await readStores();
     const prodPage = await hostAsk(url(prodHost, "/"));
     eq([prodPage.status, prodPage.body], [200, pageOf(TAG_A)], "production's page once the preview was served");
     return `preview release ${previewB.id} served after ${seconds} s with build ${previewB.build_id} (states seen: ${[...states].join(", ")}); production's marker named A's release throughout`;
@@ -631,24 +664,26 @@ async function main() {
     refused(await exchangeAt(previewHost, late.parts, late.stateValue), 401, `a ticket ${(TICKET_TTL_MS + 5_000) / 1000} s old`);
     return lines.join("; ");
   });
-  await check("M8-P07H", async () => {
-    after("M8-P05");
-    otherHost = await otherRoomPreview();
-    const one = await grant(owner);
-    // The browser's own state cookie, the one the ticket is bound to, so only the host differs: its aud.
-    const atOther = await exchangeAt(otherHost, one.parts, one.stateValue);
-    ok(atOther.status === 401 && atOther.setCookies.length === 0 && !fromApp(atOther.body, TAGS), `room 1's ticket at room 2's preview host answered ${atOther.status} ${atOther.body.trim().slice(0, 40)}, not 401 with no cookie set`);
-    const sessionThere = await hostAsk(url(otherHost, "/api/whoami"), { headers: { ...FETCH, cookie: jarCookie(ownerJar) } });
-    ok(sessionThere.status === 401 && !fromApp(sessionThere.body, TAGS), `room 1's session at room 2's preview host answered ${sessionThere.status}, not 401`);
-    // The same exchange, at its own host, still works: the refusal above was the host's.
-    const atHome = await exchangeAt(previewHost, one.parts, one.stateValue);
-    ok(atHome.status === 200, `the same ticket at its own host answered ${atHome.status}, not 200`);
-    const own = await grant(owner, otherHost);
-    const ownThere = await exchangeAt(otherHost, own.parts, own.stateValue);
-    ok(ownThere.status === 200 && cookieFrom(ownThere.setCookies, SESSION_COOKIE)?.value, `room 2's own ticket at its host answered ${ownThere.status}, not 200 with a session`);
-    secret(cookieFrom(ownThere.setCookies, SESSION_COOKIE).value);
-    return `room 1's ticket at room 2's preview host: 401 ${atOther.body.trim()}; room 1's session there: 401; the same ticket at its own host: 200; room 2's own ticket there: 200`;
-  });
+  // A quick run makes no second room.
+  if (FULL)
+    await check("M8-P07H", async () => {
+      after("M8-P05");
+      otherHost = await otherRoomPreview();
+      const one = await grant(owner);
+      // The browser's own state cookie, the one the ticket is bound to, so only the host differs: its aud.
+      const atOther = await exchangeAt(otherHost, one.parts, one.stateValue);
+      ok(atOther.status === 401 && atOther.setCookies.length === 0 && !fromApp(atOther.body, TAGS), `room 1's ticket at room 2's preview host answered ${atOther.status} ${atOther.body.trim().slice(0, 40)}, not 401 with no cookie set`);
+      const sessionThere = await hostAsk(url(otherHost, "/api/whoami"), { headers: { ...FETCH, cookie: jarCookie(ownerJar) } });
+      ok(sessionThere.status === 401 && !fromApp(sessionThere.body, TAGS), `room 1's session at room 2's preview host answered ${sessionThere.status}, not 401`);
+      // The same exchange, at its own host, still works: the refusal above was the host's.
+      const atHome = await exchangeAt(previewHost, one.parts, one.stateValue);
+      ok(atHome.status === 200, `the same ticket at its own host answered ${atHome.status}, not 200`);
+      const own = await grant(owner, otherHost);
+      const ownThere = await exchangeAt(otherHost, own.parts, own.stateValue);
+      ok(ownThere.status === 200 && cookieFrom(ownThere.setCookies, SESSION_COOKIE)?.value, `room 2's own ticket at its host answered ${ownThere.status}, not 200 with a session`);
+      secret(cookieFrom(ownThere.setCookies, SESSION_COOKIE).value);
+      return `room 1's ticket at room 2's preview host: 401 ${atOther.body.trim()}; room 1's session there: 401; the same ticket at its own host: 200; room 2's own ticket there: 200`;
+    });
   results.add("M8-P07N", "notShown", PLAN.find((e) => e.id === "M8-P07N").notShown);
 
   await check("M8-P07b", async () => {
@@ -659,21 +694,22 @@ async function main() {
     return "403 preview_write_not_same_origin; the app never saw it";
   });
 
-  await check("M8-P09", async () => {
-    after("M8-P05", "M8-P02");
-    const nonce = randomBytes(6).toString("hex");
-    const [kp, vp, kq, vq] = [`pv-${nonce}`, `from-preview-${nonce}`, `pd-${nonce}`, `from-production-${nonce}`];
-    const noteOf = (answer, tag) => moduleAnswer(answer.body, tag);
-    const previewWrite = await hostAsk(url(previewHost, "/api/note"), { method: "POST", headers: { ...FETCH, "content-type": "application/json", origin: `https://${previewHost}`, cookie: jarCookie(ownerJar) }, body: JSON.stringify({ k: kp, v: vp }) });
-    eq([previewWrite.status, noteOf(previewWrite, TAG_B)?.wrote ?? noteOf(previewWrite, TAG_B)?.error ?? null], [200, kp], "the preview app's write to its store");
-    eq(noteOf(await previewRead(`/api/note?k=${kp}`, ownerJar), TAG_B)?.v, vp, "the preview's row, read on the preview");
-    eq(noteOf(await hostAsk(url(prodHost, `/api/note?k=${kp}`)), TAG_A)?.v, null, "the preview's row, read on production");
-    const productionWrite = await hostAsk(url(prodHost, "/api/note"), { method: "POST", headers: { "content-type": "application/json", origin: "null" }, body: JSON.stringify({ k: kq, v: vq }) });
-    eq([productionWrite.status, noteOf(productionWrite, TAG_A)?.wrote ?? noteOf(productionWrite, TAG_A)?.error ?? null], [200, kq], "production's app's write to its store");
-    eq(noteOf(await hostAsk(url(prodHost, `/api/note?k=${kq}`)), TAG_A)?.v, vq, "production's row, read on production");
-    eq(noteOf(await previewRead(`/api/note?k=${kq}`, ownerJar), TAG_B)?.v, null, "production's row, read on the preview");
-    return "each app read back its own row, and neither saw the other's: two stores";
-  });
+  if (FULL)
+    await check("M8-P09", async () => {
+      after("M8-P05", "M8-P02");
+      const nonce = randomBytes(6).toString("hex");
+      const [kp, vp, kq, vq] = [`pv-${nonce}`, `from-preview-${nonce}`, `pd-${nonce}`, `from-production-${nonce}`];
+      const noteOf = (answer, tag) => moduleAnswer(answer.body, tag);
+      const previewWrite = await hostAsk(url(previewHost, "/api/note"), { method: "POST", headers: { ...FETCH, "content-type": "application/json", origin: `https://${previewHost}`, cookie: jarCookie(ownerJar) }, body: JSON.stringify({ k: kp, v: vp }) });
+      eq([previewWrite.status, noteOf(previewWrite, TAG_B)?.wrote ?? noteOf(previewWrite, TAG_B)?.error ?? null], [200, kp], "the preview app's write to its store");
+      eq(noteOf(await previewRead(`/api/note?k=${kp}`, ownerJar), TAG_B)?.v, vp, "the preview's row, read on the preview");
+      eq(noteOf(await hostAsk(url(prodHost, `/api/note?k=${kp}`)), TAG_A)?.v, null, "the preview's row, read on production");
+      const productionWrite = await hostAsk(url(prodHost, "/api/note"), { method: "POST", headers: { "content-type": "application/json", origin: "null" }, body: JSON.stringify({ k: kq, v: vq }) });
+      eq([productionWrite.status, noteOf(productionWrite, TAG_A)?.wrote ?? noteOf(productionWrite, TAG_A)?.error ?? null], [200, kq], "production's app's write to its store");
+      eq(noteOf(await hostAsk(url(prodHost, `/api/note?k=${kq}`)), TAG_A)?.v, vq, "production's row, read on production");
+      eq(noteOf(await previewRead(`/api/note?k=${kq}`, ownerJar), TAG_B)?.v, null, "production's row, read on the preview");
+      return "each app read back its own row, and neither saw the other's: two stores";
+    });
 
   await check("M8-P15", async () => {
     after("M8-P05", "M8-P02");
@@ -820,6 +856,9 @@ async function main() {
     },
   ]);
 
+  // A quick run ends here: the limit, the removal, the publish, the replacement and the deletion are the full run's.
+  if (!FULL) return;
+
   await check("M8-P07L", async () => {
     after("M8-P03");
     const st = stateHash(base64url(randomBytes(32)));
@@ -877,7 +916,6 @@ async function main() {
     },
   ]);
 
-  results.add("M8-P09", "notShown", PLAN.find((e) => e.id === "M8-P09").notShown);
   results.add("M8-P11", "notShown", PLAN.find((e) => e.id === "M8-P11").notShown);
 
   say("\n## B approved for publishing, with its exact build");
@@ -1022,10 +1060,13 @@ async function leftoverRepositories() {
   return { names };
 }
 
+/**
+ * Run through `run.asCleanUp`: its requests, and only those, go out after a signal or the deadline. A check still
+ * running then, its call having settled late, is refused at each request it makes.
+ */
 async function cleanUp() {
-  // Requests go out again from here, after a signal or the deadline too: clean-up alone sends them.
-  run.cleaning();
   clearTimeout(deadline);
+  clearTimeout(sessionsEnd);
   const said = owner
     ? await cleanUpRooms(rooms, {
         readPreview: (id) => owner.dash("GET", `/v1/workspaces/${id}/preview`),
@@ -1086,26 +1127,27 @@ let notOn = null;
 let halted = false;
 let cleanupLines = [];
 try {
-  await main();
+  // Raced with the stop: if something main awaits never settles, clean-up still goes ahead UNWIND_MS after a stop.
+  await untilStopped(main(), { signal: stopped.signal, graceMs: UNWIND_MS });
 } catch (error) {
   if (error instanceof NotOn) notOn = cause(error);
   halted = error instanceof Halt || run.stopping;
   say(`\nThe run stopped: ${cause(error)}`);
 } finally {
   const notRun = run.stopping || halted ? `not run: the run was ${run.why}` : "not run: the run stopped before it";
-  for (const entry of PLAN) {
+  for (const entry of plan) {
     if (results.has(entry.id)) continue;
     if (entry.notShown) results.add(entry.id, "notShown", entry.notShown);
     else if (entry.needs && storeList.needs) results.add(entry.id, "skipped", storeList.needs);
     else results.add(entry.id, "fail", notRun);
   }
-  cleanupLines = await cleanUp();
+  cleanupLines = await run.asCleanUp(cleanUp);
 }
 say("\n## clean-up");
 for (const line of cleanupLines) say(`  - ${line}`);
 for (const { full } of run.repos.values()) say(`  - the repository ${full} stays on GitHub: the owner archives or deletes it`);
 {
-  const leftover = await leftoverRepositories().catch(() => ({ problem: "GitHub's list couldn't be read" }));
+  const leftover = await run.asCleanUp(leftoverRepositories).catch(() => ({ problem: "GitHub's list couldn't be read" }));
   if (leftover.problem) say(`  - the e2e repositories left in ${STAGING_ORG} couldn't be listed: ${leftover.problem}`);
   else say(`  - e2e repositories in ${STAGING_ORG}, not archived: ${leftover.names.length}${leftover.names.length ? ` (${leftover.names.join(", ")})` : ""}`);
 }
@@ -1115,12 +1157,13 @@ if (notOn) {
   say(slowestLine(run.requests));
   process.exit(EXIT.notOn);
 }
-const outcome = runOutcome(results, PLAN);
-say(`\n${results.summary()}, in ${Math.round((Date.now() - started) / 1000)} s. Sign-ups asked for: ${run.signUpsAsked}.`);
+const outcome = runOutcome(results, plan);
+say(`\nThe ${options.mode} run: ${results.summary()}, in ${Math.round((Date.now() - started) / 1000)} s. Sign-ups asked for: ${run.signUpsAsked}.`);
 if (run.signUpUnknown) say("A sign-up's answer was lost in transport: whether staging took it is unknown, and it wasn't asked again.");
 if (outcome.unshown.length) say(`Not shown, so the run doesn't count as passed: ${outcome.unshown.join(", ")}.`);
+if (!FULL) say(`A quick run judges ${plan.filter((e) => !e.notShown).length} of the ${plan.length} checks; the rest are NOT SHOWN, "${FULL_ONLY}". Only a full run counts for M8's gate.`);
 if (outcome.skipped.length) say(`Skipped, for want of the secrets they need: ${outcome.skipped.join(", ")}. The exit code doesn't count them.`);
-say(`NOT SHOWN by design, and named in the plan with why: ${outcome.notShown.join(", ")}.`);
+say(`NOT SHOWN${FULL ? " by design" : `, by design or ${FULL_ONLY}`}, and named in the plan with why: ${outcome.notShown.join(", ")}.`);
 say(`Left behind on staging: ${run.leftBehind.join("; ") || "nothing"}. Every test session was signed out.`);
 say(slowestLine(run.requests));
 process.exit(outcome.code);

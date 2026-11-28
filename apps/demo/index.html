@@ -2219,8 +2219,8 @@ function appSettingsBody() {
     '</div></section></div>';
 }
 
-/* ---------- Creator: Ship tabs (Releases, Settings, Infrastructure) ---------- */
-const SHIP_TABS = [['releases', 'Releases'], ['settings', 'Settings'], ['infra', 'Infrastructure']];
+/* ---------- Creator: Ship sections (Releases, Infrastructure, Settings) ---------- */
+const SHIP_TABS = [['releases', 'Releases'], ['infra', 'Infrastructure'], ['settings', 'Settings']];
 const SHIP_WHAT = { releases: 'release, or go back to an earlier release', settings: 'change secrets and domains', infra: 'release changes to it' };
 function shipPage(tab) {
   if (!SHIP_WHAT[tab]) tab = 'releases';

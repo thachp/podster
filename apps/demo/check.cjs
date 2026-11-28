@@ -194,6 +194,7 @@ __t.S.shipTab = 'infra'; location.hash = '#ship'; __t.fromHash(); { const i0 = h
 __t.S.as = 'marco'; for (const tb of ['releases', 'settings', 'infra']) { __t.S.shipTab = tb; location.hash = '#ship'; __t.fromHash(); if (html.indexOf('You\'re a member here') < 0) throw new Error('marco tab ' + tb); if (/<button[^>]*data-act="(release-ask|rb-ask|env-add|env-edit|env-rm|dom-rm)"/.test(html.replace(/disabled aria-disabled="true" title="Only Elena can do this" data-act=/g, 'x='))) throw new Error('marco unlocked ' + tb); }
 __t.S.as = 'elena'; __t.S.shipTab = 'releases';
 __t.S.as = 'elena'; __t.S.shipTab = 'infra'; location.hash = '#ship'; __t.fromHash(); if (html.indexOf('orders-db</span> has 3 tables') < 0 || html.indexOf('customers</span> \u00b7 87 rows') < 0 || html.indexOf('Rosa Quill') >= 0 || html.indexOf('shipseg-data') >= 0 || html.indexOf('>Data<') >= 0) throw new Error('no data tab');
+if (html.indexOf('id="shipseg-releases"') > html.indexOf('id="shipseg-infra"') || html.indexOf('id="shipseg-infra"') > html.indexOf('id="shipseg-settings"')) throw new Error('ship order: Releases, Infrastructure, Settings');
 console.log('SHIP-TABS-OK');
 __t.S.shipTab = 'infra'; location.hash = '#ship'; __t.fromHash(); if (html.indexOf('not built yet') < 0) throw new Error('infra planned'); __t.S.shipTab = 'releases';
 location.hash = '#home'; __t.fromHash(); if (html.indexOf('2026 OM.Network, LLC') < 0 || html.indexOf('2026 Podster<') >= 0) throw new Error('footer owner');

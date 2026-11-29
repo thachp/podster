@@ -8,6 +8,7 @@ import type { OrgInvitation, OrgMember } from "./model";
 import { OrgAgents, OrgHistory, OrgProfile, OrgWorkrooms, type OrgAgentRow } from "./org-sections";
 import { OwnerlessRooms, type OwnerlessRoom, type PeopleGroup } from "./ownerless-rooms";
 import { PeopleScreen } from "./people-screen";
+import { DeleteOrganization, ORG_DELETED_NOTICE } from "./delete-organization";
 import { Notice, PageHeader } from "@/components/design-system/layout";
 import { UnderlineLinks } from "@/components/design-system/controls";
 
@@ -50,10 +51,17 @@ export default async function OrganizationSettings({ searchParams }: { searchPar
   const groups: PeopleGroup[] | null = peopleReads.every((read) => read.ok)
     ? peopleReads.map((read, index) => ({ orgId: teams[index].id, org: teams[index].name, people: read.ok ? read.data.members.map((member) => ({ id: member.person_id, name: member.name })) : [] }))
     : null;
+  // Only what to offer: the gateway's mirror of the rule (decision 278), its original creator or its only admin. The delete decides.
+  const deletable = Boolean(selected && !selected.personal && admin && selected.can_delete);
   const title = selected ? (selected.personal ? "Personal" : plainLine(selected.name) || "Unnamed") : "Organization";
   return (
     <section className="flex flex-col gap-7">
       <PageHeader title={title} description="Your organization. People here can own workrooms; admins manage who's in it." />
+      {query.deleted === "1" ? (
+        <Notice tone="success" role="status">
+          {ORG_DELETED_NOTICE}
+        </Notice>
+      ) : null}
       {query.left === "1" ? (
         <Notice tone="success" role="status">
           You left that organization.
@@ -89,6 +97,16 @@ export default async function OrganizationSettings({ searchParams }: { searchPar
       {selected && rooms ? <OrgWorkrooms org={selected.id} rooms={rooms} more={rooms.ok && Boolean(rooms.data.next_offset)} /> : null}
       {selected && admin && agents ? <OrgAgents org={selected.id} agents={agents.ok ? agents.data.agents : null} truncated={agents.ok && agents.data.truncated === true} /> : null}
       {selected && admin && audit ? <OrgHistory entries={audit.ok ? audit.data.entries : null} members={members?.ok ? members.data.members : []} /> : null}
+      {selected && deletable ? (
+        <DeleteOrganization
+          key={`delete-${selected.id}`}
+          org={{ id: selected.id, name: selected.name }}
+          personalOrg={orgs.find((org) => org.personal && org.role === "admin")?.id ?? null}
+          people={members?.ok && identity.ok ? members.data.members.filter((member) => member.person_id !== identity.data.id).map((member) => member.name ?? member.person_id) : []}
+          agents={agents?.ok ? agents.data.agents.filter((agent) => agent.org_id === selected.id).map((agent) => agent.name) : null}
+          roomNames={rooms?.ok ? Object.fromEntries(rooms.data.workspaces.filter((room) => room.org_id === selected.id).map((room) => [room.workspace_id, room.workspace_name])) : {}}
+        />
+      ) : null}
       {ownerless && identity.ok ? <OwnerlessRooms rooms={ownerless.ok ? ownerless.data.rooms : null} truncated={ownerless.ok && ownerless.data.truncated} groups={groups} partial={teams.length > OWNERLESS_PEOPLE_ORGS} me={identity.data.id} /> : null}
       <p className="text-sm text-faint">
         Need a separate space for a team or a client?{" "}

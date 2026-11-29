@@ -151,3 +151,43 @@ describe("the organization's own sections", () => {
     expect(screen.getByRole("link", { name: "Create an organization" })).toHaveAttribute("href", "/organizations/new");
   });
 });
+
+describe("deleting the organization, on its page (decision 278)", () => {
+  const SECTION = "Delete organization";
+  beforeEach(() => {
+    setUrl("/settings/organization");
+    state.asked.length = 0;
+    state.ownerless = { ok: true, data: { rooms: [], truncated: false } };
+    state.agents = [];
+    state.cards = [];
+    state.audit = { ok: true, data: { entries: [] } };
+  });
+
+  it("is offered to the person the gateway says the rule allows", async () => {
+    state.orgs = [personal, { id: "org_a", name: "Acme", personal: 0, role: "admin", can_delete: 1 }];
+    await show({ org: "org_a" });
+    expect(screen.getByRole("heading", { name: SECTION })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Delete organization…" })).toBeInTheDocument();
+  });
+
+  it("isn't offered to another admin, a member, or anyone in their personal organization", async () => {
+    for (const org of [
+      { id: "org_a", name: "Acme", personal: 0, role: "admin", can_delete: 0 },
+      { id: "org_a", name: "Acme", personal: 0, role: "member", can_delete: 0 },
+    ]) {
+      state.orgs = [personal, org];
+      const { unmount } = await show({ org: "org_a" });
+      expect(screen.queryByRole("heading", { name: SECTION })).toBeNull();
+      unmount();
+    }
+    state.orgs = [{ ...personal, can_delete: 1 }];
+    await show();
+    expect(screen.queryByRole("heading", { name: SECTION })).toBeNull();
+  });
+
+  it("says the owner's words once it's deleted", async () => {
+    state.orgs = [personal];
+    await show({ deleted: "1" });
+    expect(screen.getAllByRole("status").some((node) => node.textContent?.startsWith("Your organization is deleted now, and nothing can act for it."))).toBe(true);
+  });
+});

@@ -15,6 +15,7 @@ mod hostname_claim;
 mod hostname_proof;
 mod moderation;
 mod objects;
+mod org_delete;
 mod preview_access;
 mod previews;
 mod principal;
@@ -456,6 +457,7 @@ async fn route(
     let is_agent = identity.kind == Kind::Agent;
     let verified_email = identity.verified_email.clone().filter(|_| !is_agent);
     let departure = identity.departure.clone();
+    let org_deletion = identity.org_deletion.clone();
     let identity_replay = identity.agent_jti.clone();
     let identity_replay_exp = identity.agent_jti_exp.unwrap_or(identity.exp);
     let mut caller = Caller {
@@ -570,6 +572,17 @@ async fn route(
                 body.as_deref(),
             )
             .await;
+        }
+        // Deleting an organization (decision 278): only from the gateway's own delete, which states the facts.
+        ["v1", "orgs", org, "delete"] if method == Method::Post => {
+            let key = req.headers().get("idempotency-key")?;
+            return org_delete::delete(&env, &caller, org_deletion, org, key, body.as_deref())
+                .await;
+        }
+        // Restoring a deleted organization within its 7 days (decision 278): operators only.
+        ["v1", "moderation", "organizations", org, "restore"] if method == Method::Post => {
+            let key = req.headers().get("idempotency-key")?;
+            return org_delete::restore(&env, &caller, org, key).await;
         }
         // Restoring a deleted room within its 7 days (decision 276): operators only.
         ["v1", "moderation", "workspaces", workspace, "restore"] if method == Method::Post => {

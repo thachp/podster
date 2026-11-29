@@ -39,6 +39,7 @@
 import { calculateJwkThumbprint, decodeJwt, decodeProtectedHeader, importJWK, jwtVerify } from "jose";
 import { mintPairingRedeem, mintPairingSweep, type Identity } from "./assertion";
 import { capabilitiesFor } from "./capabilities";
+import { deletingNow } from "./organizations";
 import { callApi, clientKey, createAgent, createAuth, denied, json, linkOnce, personIdentity, rateLimited, withinLimit, type Env } from "./index";
 
 /**
@@ -178,6 +179,20 @@ export async function settleSession(env: Env, view: Record<string, unknown> | nu
   await retireHost(env, hostId);
   // Ended for good: the sweep needn't ask about it again.
   await env.DB.prepare(`DELETE FROM pairing_host WHERE host_id = ? AND linked_agent_id IS NULL`).bind(hostId).run();
+}
+
+/**
+ * Ends every Runner pairing an agent came from (decision 278, an organization's delete): each plugin host a pairing made
+ * for it is revoked with its unlinked agents, retired if it was still waiting, and its row goes, so the host can't act or
+ * be swept again. The agent's own linked key ends with its credentials, before this. Safe to run again.
+ */
+export async function endPairingsOf(env: Env, agent: string) {
+  const { results } = await env.DB.prepare(`SELECT p.host_id, h.kid FROM pairing_host p LEFT JOIN agentHost h ON h.id = p.host_id WHERE p.agent_id = ?`).bind(agent).all<{ host_id: string; kid: string | null }>();
+  for (const row of results) {
+    if (row.kid) await revokeHost(env, row.host_id, row.kid);
+    await retireHost(env, row.host_id);
+    await env.DB.prepare(`DELETE FROM pairing_host WHERE host_id = ?`).bind(row.host_id).run();
+  }
 }
 
 /** Whether a plugin agent is on a host a pairing made: such a host's agents are linked only by its starter's confirmation. */
@@ -383,6 +398,8 @@ export async function handlePairing(request: Request, url: URL, env: Env, identi
   const read = await session.json<Record<string, unknown>>().catch(() => null);
   if (!read) return denied("upstream_unavailable", 502);
   if (session.status !== 200 || typeof read.plugin_host_id !== "string") return noStore(json(read, session.status));
+  // No agent joins an organization a delete holds (decision 278).
+  if (typeof read.org_id === "string" && (await deletingNow(env, read.org_id))) return denied("organization_deleting", 409);
   const plugin = await pluginFacts(env, read.plugin_host_id);
   const activated = await callApi(env, identity, { method: "POST", path: `/v1/pairing/${agent}/activate`, body: JSON.stringify({ key_thumbprint: thumbprint, plugin }) });
   // A session that can't be activated any more is read again, so its host ends with it (M1).
@@ -584,6 +601,7 @@ async function start(request: Request, env: Env, identity: Identity & { kind: "p
   if (name === null || (name !== undefined && (name.length === 0 || new TextEncoder().encode(name).length > MAX_NAME_BYTES))) return denied("invalid_argument", 400);
   const limited = await strictLimit(env.STRICT_COUNTER as unknown as Counter, `pairing-start:${identity.id}`, START_PER_MINUTE, START_PER_DAY);
   if (limited) return limited;
+  if (await deletingNow(env, identity.org)) return denied("organization_deleting", 409);
 
   const listed = new Set(capabilitiesFor(env).map((c) => c.name));
   const allowlist = RUNNER_CAPABILITIES.filter((c) => listed.has(c));

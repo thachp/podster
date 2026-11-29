@@ -7,7 +7,8 @@ import { betterAuth } from "better-auth";
 import { magicLink } from "better-auth/plugins/magic-link";
 import { APIError } from "better-auth/api";
 import { calculateJwkThumbprint, decodeJwt, type JWK } from "jose";
-import { handleOrgPeople, retryDepartures } from "./organizations";
+import { deletingNow, handleOrgPeople, retryDepartures } from "./organizations";
+import { handleOrgDelete, handleOrgRestore, sweepOrgDeletions } from "./org-delete";
 import { mintAssertion, type Identity } from "./assertion";
 import { CAPABILITIES, capabilitiesFor, InvalidArguments, jsonSchema, releaseRoutesAnswered, toApiCall, zodShape, type ApiCall, type Capability, type ListingOptions } from "./capabilities";
 import { EMAIL_LINK_ROUTE, EMAIL_LINK_SECONDS, EMAIL_VERIFY_ROUTE, emailSignInEnabled, handleEmailLink, handleEmailVerify, linkMustNotReach, linkTokenHash, sendSignInLink, type EmailBinding } from "./email-sign-in";
@@ -514,7 +515,7 @@ export function allowedPassthrough(path: string) {
   // Something between here and the API may collapse a double slash, which would slip past the prefix checks below.
   if (!path.startsWith("/v1/") || path.includes("//")) return false;
   // An upload's bytes have their own path, and this one would read them all into memory.
-  return !path.startsWith("/v1/agents") && !path.startsWith("/v1/inbox") && !path.startsWith("/v1/org-departures") && !path.startsWith("/v1/uploads") && !path.startsWith("/v1/files") && !path.startsWith("/v1/pairing");
+  return !path.startsWith("/v1/agents") && !path.startsWith("/v1/inbox") && !path.startsWith("/v1/org-departures") && !path.startsWith("/v1/uploads") && !path.startsWith("/v1/files") && !path.startsWith("/v1/pairing") && !/^\/v1\/orgs\/[^/]+\/delete$/.test(path) && !path.startsWith("/v1/moderation/organizations/");
 }
 
 /**
@@ -620,15 +621,19 @@ async function registerWithApi(env: Env, identity: Identity, agentId: string, or
 
 type LinkProvider = "agent_auth" | "mcp_oauth";
 
+// Only to an agent in the directory whose organization no delete holds (decision 278), so a link can't outlive its agent.
 const linkStatement = (env: Env, provider: LinkProvider, externalId: string, agentId: string, person: string, now: number) =>
-  env.DB.prepare(`INSERT INTO identity_link (provider, external_id, agent_id, person_id, created_at) VALUES (?, ?, ?, ?, ?)`).bind(provider, externalId, agentId, person, now);
+  env.DB.prepare(`INSERT INTO identity_link (provider, external_id, agent_id, person_id, created_at) SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM podster_agent a WHERE a.id = ? AND NOT EXISTS (SELECT 1 FROM org_deletion d WHERE d.org_id = a.org_id))`).bind(provider, externalId, agentId, person, now, agentId);
 
+/** Writes the agent and its link. Answers whether the link was written: not under an organization delete's lock. */
 export async function createAgent(env: Env, org: string, name: string, provider: LinkProvider, externalId: string, agentId: string, person: string) {
   const now = Date.now();
-  await env.DB.batch([
-    env.DB.prepare(`INSERT OR IGNORE INTO podster_agent (id, org_id, name, created_at) VALUES (?, ?, ?, ?)`).bind(agentId, org, name, now),
+  const [, link] = await env.DB.batch([
+    // Not into an organization a delete holds (decision 278): its agents were listed when the lock was taken.
+    env.DB.prepare(`INSERT OR IGNORE INTO podster_agent (id, org_id, name, created_at) SELECT ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM org_deletion WHERE org_id = ?)`).bind(agentId, org, name, now, org),
     linkStatement(env, provider, externalId, agentId, person, now),
   ]);
+  return (link?.meta.changes ?? 0) > 0;
 }
 
 /**
@@ -946,18 +951,21 @@ async function approveConsent(request: Request, env: Env, gatewayUrl: string, us
 
   const identity = await personIdentity(env, new Request(request.url, { headers: { "x-podster-org": org } }), userId);
   if (!identity) return denied("not_allowed", 403);
+  // No agent joins, and no credential is linked or renewed, while a delete holds the organization (decision 278).
+  if (await deletingNow(env, org)) return denied("organization_deleting", 409);
   // One person, client and organization is one credential, so a repeat consent or double submit keeps the same agent.
   const externalId = `grant_${await sha256Hex(`${person}|${parsed.clientId}|${org}`)}`;
   const existing = await env.DB.prepare(`SELECT agent_id FROM identity_link WHERE provider = 'mcp_oauth' AND external_id = ?`).bind(externalId).first<{ agent_id: string }>();
   if (!existing) {
     if (linkAgent) {
       if (!(await linkableAgent(env, identity, linkAgent, org))) return denied("not_allowed", 403);
-      await linkStatement(env, "mcp_oauth", externalId, linkAgent, person, Date.now()).run();
+      // Written only where no organization delete holds the agent's organization, so no grant is made for a link that isn't.
+      if (!(await linkStatement(env, "mcp_oauth", externalId, linkAgent, person, Date.now()).run()).meta.changes) return denied("organization_deleting", 409);
     } else {
       const agentId = newId("agt");
       const status = await registerWithApi(env, identity, agentId, org, name);
       if (status !== 200) return registrationRefused(status);
-      await createAgent(env, org, name, "mcp_oauth", externalId, agentId, person);
+      if (!(await createAgent(env, org, name, "mcp_oauth", externalId, agentId, person))) return denied("organization_deleting", 409);
     }
   } else if (linkAgent && linkAgent !== existing.agent_id) {
     return denied("already_linked", 409);
@@ -1166,6 +1174,8 @@ async function claim(request: Request, env: Env, userId: string, body: ClaimBody
     // If two people raced with the right code, only the one the plugin recorded goes on.
     if (result?.status !== "approved" || !(await claimedByThisPerson(env, pluginAgent, userId))) return denied("not_allowed", 403);
   }
+  // No agent joins, and no credential is linked, while a delete holds the organization (decision 278).
+  if (await deletingNow(env, org)) return denied("organization_deleting", 409);
   const registered = await env.DB.prepare(`SELECT name FROM agent WHERE id = ?`).bind(pluginAgent).first<{ name: string | null }>();
   const name = suppliedName || fitName(registered?.name ?? "") || "agent";
   if (linked) {
@@ -1183,8 +1193,9 @@ async function claim(request: Request, env: Env, userId: string, body: ClaimBody
  * Ends every credential for an agent, so reconnecting can't bring back a leaked one. Links go last, so a failure partway
  * can be run again. An Agent Auth key ends in the plugin too, or its owner could claim it again without a code.
  */
-async function revokeCredentials(env: Env, agentId: string) {
-  const { results } = await env.DB.prepare(`SELECT provider, external_id, person_id FROM identity_link WHERE agent_id = ?`).bind(agentId).all<{ provider: string; external_id: string; person_id: string }>();
+export async function revokeCredentials(env: Env, agentId: string, linkedBy = Number.MAX_SAFE_INTEGER) {
+  // `linkedBy`: only links made by then end, for an organization's delete swept after a restore (decision 278).
+  const { results } = await env.DB.prepare(`SELECT provider, external_id, person_id FROM identity_link WHERE agent_id = ? AND created_at <= ?`).bind(agentId, linkedBy).all<{ provider: string; external_id: string; person_id: string }>();
   for (const link of results) {
     if (link.provider === "mcp_oauth") {
       for (const id of await grantIds(env, link.person_id, link.external_id)) await env.OAUTH_PROVIDER.revokeGrant(id, link.person_id);
@@ -1196,7 +1207,7 @@ async function revokeCredentials(env: Env, agentId: string) {
       ]);
     }
   }
-  await env.DB.prepare(`DELETE FROM identity_link WHERE agent_id = ?`).bind(agentId).run();
+  await env.DB.prepare(`DELETE FROM identity_link WHERE agent_id = ? AND created_at <= ?`).bind(agentId, linkedBy).run();
 }
 
 /** Disconnect and reconnect. The API decides; the directory follows so new assertions carry the right generation. */
@@ -1220,7 +1231,8 @@ export async function handleConnection(env: Env, identity: Identity, agentId: st
 
 async function handleOrganizations(request: Request, env: Env, person: string): Promise<Response> {
   if (request.method === "GET") {
-    const { results } = await env.DB.prepare(`SELECT o.id, o.name, o.personal, m.role FROM org_member m JOIN organization o ON o.id = m.org_id WHERE m.person_id = ? ORDER BY o.created_at`).bind(person).all();
+    // `can_delete` mirrors the delete's rule (decision 278) so the web offers it only where it would pass. The delete decides.
+    const { results } = await env.DB.prepare(`SELECT o.id, o.name, o.personal, m.role, (o.personal = 0 AND m.role = 'admin' AND ((o.created_by = m.person_id AND m.created_at = o.created_at) OR (SELECT COUNT(*) FROM org_member a WHERE a.org_id = o.id AND a.role = 'admin') = 1)) AS can_delete FROM org_member m JOIN organization o ON o.id = m.org_id WHERE m.person_id = ? ORDER BY o.created_at`).bind(person).all();
     return json({ organizations: results });
   }
   if (request.method !== "POST" || !sameOrigin(request, env)) return denied("not_allowed", 403);
@@ -1326,6 +1338,9 @@ const appHandler = {
     if (onApplicationHost && url.pathname === "/api/consent") return handleConsentApi(request, env, publicEnv.BASE_URL, session.user.id);
     if (onApplicationHost && url.pathname === "/api/claim") return handleClaimApi(request, env, session.user.id);
     if (request.method !== "GET" && request.method !== "HEAD" && url.pathname.startsWith("/api/org") && !sameOrigin(request, env)) return denied("not_allowed", 403);
+    // Deleting an organization (decision 278): the gateway takes its directory's lock, and Rust decides.
+    const orgDelete = url.pathname.match(/^\/api\/orgs\/(org_[\w-]+)\/delete$/);
+    if (orgDelete) return handleOrgDelete(request, env, person, orgDelete[1]);
     const orgPeople = await handleOrgPeople(request, env, person, url.pathname);
     if (orgPeople) return orgPeople;
     if (url.pathname === "/api/orgs") {
@@ -1340,6 +1355,9 @@ const appHandler = {
     const pairing = await handlePairing(request, url, env, identity);
     if (pairing) return pairing;
 
+    // An operator's restore of a deleted organization (decision 278): the API decides, and the directory follows its answer.
+    const orgRestore = url.pathname.match(/^\/api\/v1\/moderation\/organizations\/(org_[\w-]+)\/restore$/);
+    if (orgRestore && request.method === "POST") return handleOrgRestore(request, env, identity, orgRestore[1]);
     const connection = url.pathname.match(/^\/api\/agents\/([\w-]+)\/(disconnect|reconnect)$/);
     if (connection && request.method === "POST") return handleConnection(env, identity, connection[1], connection[2] as "disconnect" | "reconnect");
     if (url.pathname === "/api/agents" && request.method === "GET") return listAgents(env, (await memberships(env, person)).orgs);
@@ -1694,7 +1712,7 @@ function insecureRequest(request: Request, env: Env): Response | null {
 export default {
   // The resource URL comes from the environment, so the provider is built per deployment rather than at import.
   async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext) {
-    ctx.waitUntil(Promise.all([cleanUp(env), retryDepartures(env), sweepPairings(env)]));
+    ctx.waitUntil(Promise.all([cleanUp(env), retryDepartures(env), sweepPairings(env), sweepOrgDeletions(env)]));
   },
   async fetch(request: Request, env: Env, ctx: ExecutionContext) {
     // Before anything else, so `/a2a/` gets exactly `/a2a`'s limits, checks and answers (decision 190).

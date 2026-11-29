@@ -303,8 +303,9 @@ describe("an agent's link ends only by a disconnect, which moves its generation 
     expect(source).toMatch(/WHERE hostId = \? AND id NOT IN \(SELECT external_id FROM identity_link WHERE provider = 'agent_auth'\)/);
     expect(source).toMatch(/SELECT id FROM agent WHERE status = 'pending' AND userId IS NULL/);
     // The cleanup is called only by `handleConnection`: after the API's disconnect moved the generation, and before a
-    // reconnect of an agent the API already shows disconnected.
-    expect(sites(source, /(?<!function\s)\brevokeCredentials\(/g)).toEqual(["handleConnection", "handleConnection"]);
+    // reconnect of an agent the API already shows disconnected; and by an organization's delete sweep (decision 278),
+    // only for an agent its organization's object reports disconnected.
+    expect(sites(source, /(?<!function\s)\brevokeCredentials\(/g)).toEqual(["handleConnection", "handleConnection", "sweepOne"]);
     // The plugin's own routes that would revoke an agent, a host or a key aren't reachable.
     for (const route of ["/agent/revoke", "/host/revoke", "/agent/rotate-key", "/host/rotate-key", "/agent/reactivate"]) expect(isPublicAuthRoute(route), route).toBe(false);
   });

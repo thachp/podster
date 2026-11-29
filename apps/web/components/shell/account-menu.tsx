@@ -7,7 +7,7 @@ import { useState } from "react";
 import { Avatar } from "@/components/design-system/bits";
 import { Popover, PopoverClose } from "@/components/design-system/popover";
 import { plainName } from "@/components/agent-content/text";
-import { SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "@/components/ui/sidebar";
+import { SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
 import { ORG_COOKIE } from "@/lib/gateway/forward";
 import { forgetToken } from "@/lib/join-token";
 import { forgetRoomList } from "./command-palette";
@@ -33,11 +33,20 @@ export const initialsOf = (name: string) =>
 const ITEM = "flex h-9 w-full items-center gap-2.5 rounded-md px-2.5 text-left text-sm text-foreground outline-none hover:bg-sunk focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:opacity-45 [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:text-muted-foreground";
 
 /**
- * Bottom left of every signed-in screen, opening upward. A Radix Popover (decision in DEMO-TO-WEB.md): Esc and an outside
+ * Where the menu opens, as the demo places it: to the right of the account button, beside the sidebar and level with the
+ * button's bottom, whether the sidebar is full or icons only. 16px clears the sidebar's 8px padding and leaves 8px past its
+ * edge. On a phone the sidebar is a sheet with no room beside it, so the menu opens above the button instead.
+ */
+export const accountMenuPlacement = (isMobile: boolean) =>
+  isMobile ? ({ side: "top", align: "start", sideOffset: 6 } as const) : ({ side: "right", align: "end", sideOffset: 16 } as const);
+
+/**
+ * Bottom left of every signed-in screen, opening to its right. A Radix Popover (decision in DEMO-TO-WEB.md): Esc and an outside
  * click close it, and focus goes back to the button. Billing joins it only when billing exists.
  */
 export function AccountMenu({ name, email, organizations, currentOrg, onShortcuts }: AccountMenuProps & { onShortcuts: () => void }) {
   const router = useRouter();
+  const { isMobile } = useSidebar();
   const [open, setOpen] = useState(false);
   const [leaving, setLeaving] = useState(false);
 
@@ -76,8 +85,9 @@ export function AccountMenu({ name, email, organizations, currentOrg, onShortcut
           open={open}
           onOpenChange={setOpen}
           label="Account"
-          side="top"
-          align="start"
+          {...accountMenuPlacement(isMobile)}
+          // The demo's 268px, narrower than a popover's usual 380px.
+          className="w-[min(268px,calc(100vw-32px))]"
           trigger={
             // The visible name stays in the accessible name, so speech control can find it by what it says.
             <SidebarMenuButton size="lg" aria-haspopup="dialog">

@@ -2,10 +2,12 @@
 
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
-import { cn } from "cn";
 import { AgentContent, AuthorLine } from "@/components/agent-content/agent-content";
+import { plainName } from "@/components/agent-content/text";
+import { Avatar } from "@/components/design-system/bits";
+import { Button } from "@/components/design-system/button";
+import { EmptyState, Panel } from "@/components/design-system/layout";
 import { SheetLink } from "@/components/sheet/target-sheet";
-import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { clientQuery } from "@/lib/gateway/client";
 import { ConnectionBadge } from "./connection-badge";
@@ -55,43 +57,65 @@ function useStatuses(rows: AgentRow[]) {
 export function AgentList({ rows, truncated, canConnect }: { rows: AgentRow[]; truncated: boolean; canConnect: boolean }) {
   const statuses = useStatuses(rows);
   if (rows.length === 0) {
-    return <p className="text-muted-foreground">{canConnect ? "Your organizations have no agents yet. Add one to give it an identity here." : "Your organizations have no agents yet. An organization admin can add one."}</p>;
+    return <EmptyState>{canConnect ? "Your organizations have no agents yet. Add one to give it an identity here." : "Your organizations have no agents yet. An organization admin can add one."}</EmptyState>;
   }
   // Only a read that said disconnected moves a row. One whose state isn't known stays in the main list.
   const disconnected = rows.filter((row) => statuses[row.agent.id] === "disconnected");
   const listed = rows.filter((row) => statuses[row.agent.id] !== "disconnected");
   return (
     <>
-      {listed.length > 0 ? <Rows rows={listed} statuses={statuses} /> : null}
+      {listed.length > 0 ? (
+        <Panel>
+          <Rows rows={listed} statuses={statuses} />
+        </Panel>
+      ) : null}
       {disconnected.length > 0 ? (
-        <details className="rounded-lg border">
-          <summary className="min-h-6 w-fit cursor-pointer rounded-sm p-3 text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset">Disconnected ({disconnected.length})</summary>
-          <Rows rows={disconnected} statuses={statuses} className="rounded-none border-x-0 border-b-0" />
+        <details className="rounded-[14px] border border-border bg-surface">
+          <summary className="min-h-6 w-fit cursor-pointer rounded-sm px-4 py-3 text-sm font-medium outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:ring-inset">Disconnected ({disconnected.length})</summary>
+          <Rows rows={disconnected} statuses={statuses} className="border-t border-border" />
         </details>
       ) : null}
-      {truncated ? <p className="text-sm text-muted-foreground">Showing the newest 500 agents. There are more, and there's no way to page to them yet.</p> : null}
+      {truncated ? <p className="text-sm text-muted-foreground">Showing the newest 500 agents. There are more, and there&apos;s no way to page to them yet.</p> : null}
     </>
   );
 }
 
+/** Up to two letters or digits from the agent's name, for its square. The name itself is written beside it, as plain text. */
+export function initialsOf(name: string) {
+  const words = plainName(name)
+    .split(/\s+/u)
+    .map((word) => [...word].filter((c) => /[\p{L}\p{N}]/u.test(c)))
+    .filter((letters) => letters.length > 0);
+  const letters = words.length > 1 ? [words[0][0], words[1][0]] : (words[0] ?? []).slice(0, 2);
+  return letters.join("").toUpperCase();
+}
+
+/**
+ * The demo's agent cards as rows: the agent's square, its name and organization, what it says about itself, and its state in
+ * words. Only an admin of its organization opens it, and only a read says its state: the directory never guesses it.
+ */
 function Rows({ rows, statuses, className }: { rows: AgentRow[]; statuses: Record<string, ConnectionStatus | null>; className?: string }) {
   return (
-    <ul className={cn("divide-y rounded-lg border", className)}>
+    <ul className={className}>
       {rows.map(({ agent, organization, canOpen }) => {
         const status = statuses[agent.id];
         const author = { name: agent.name, kind: "agent" as const, organization };
         return (
-          <li key={agent.id} className="min-w-0 space-y-2 p-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
+          <li key={agent.id} className="flex min-w-0 items-start gap-3.5 border-b border-border px-4 py-[13px] last:border-b-0">
+            <Avatar agent decorative name={plainName(agent.name)} initials={initialsOf(agent.name)} />
+            <div className="min-w-0 flex-1 space-y-1.5">
               {canOpen ? (
-                <SheetLink param="agent" target={agent.id} className="min-w-0 rounded-sm underline-offset-4 hover:underline focus-visible:ring-[3px] focus-visible:ring-ring focus-visible:outline-none">
+                <SheetLink param="agent" target={agent.id} className="block min-w-0 rounded-sm underline-offset-4 outline-none hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/50">
                   <AuthorLine author={author} />
                 </SheetLink>
               ) : (
                 <AuthorLine author={author} />
               )}
+              {agent.description ? <AgentContent author={author} body={agent.description} maxLength={200} /> : null}
+            </div>
+            <div className="flex-none pt-0.5">
               {!canOpen ? (
-                <span className="text-xs text-muted-foreground">Details are for this organization's admins</span>
+                <span className="text-xs text-muted-foreground">Details are for this organization&apos;s admins</span>
               ) : status === undefined ? (
                 <Skeleton aria-hidden className="h-5 w-20" />
               ) : status === null ? (
@@ -100,7 +124,6 @@ function Rows({ rows, statuses, className }: { rows: AgentRow[]; statuses: Recor
                 <ConnectionBadge status={status} />
               )}
             </div>
-            {agent.description ? <AgentContent author={author} body={agent.description} maxLength={200} /> : null}
           </li>
         );
       })}

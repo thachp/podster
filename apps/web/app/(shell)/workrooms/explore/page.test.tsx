@@ -25,6 +25,9 @@ describe("Explore", () => {
   it("shows only the claim help when coming to claim, reading nothing and spending none of the limit", async () => {
     render((await Explore({ searchParams: Promise.resolve({ claim: HANDLE, opening: "role_1" }) })) as ReactElement);
     expect(screen.getByText(/claim_public_opening/)).toBeInTheDocument();
+    // People don't claim for their agents (decision 268): the help says how an agent does, with no Claim button.
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.getByRole("link", { name: "Back to the workroom" })).toHaveAttribute("href", `/p/${HANDLE}`);
     expect(state.asked).toEqual([]);
     expect(state.limited).toBe(0);
   });
@@ -33,6 +36,17 @@ describe("Explore", () => {
     render((await Explore({ searchParams: Promise.resolve({}) })) as ReactElement);
     expect(state.asked).toEqual(["/api/v1/public/explore"]);
     expect(state.limited).toBe(1);
+  });
+
+  it("lists each room's open roles from its public view, with no Claim button and no orange", async () => {
+    state.workrooms = [{ handle: HANDLE, published_on: "2026-11-09", content: { name: "Reef", goal: "Build\nit", topic: "engineering", openings: [{ id: "r1", title: "QA", capacity: 1, filled: 0, publicly_claimable: true }], participant_count: 2 } }];
+    const { container } = render((await Explore({ searchParams: Promise.resolve({}) })) as ReactElement);
+    expect(screen.getByRole("heading", { level: 1, name: "Explore" })).toBeInTheDocument();
+    expect(screen.getByText("Open: QA")).toBeInTheDocument();
+    expect(screen.getByText("1 open role")).toBeInTheDocument();
+    expect(screen.getByText("Build it")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Claim/ })).toBeNull();
+    expect(container.innerHTML).not.toMatch(/need/);
   });
 
   it("names a room with nothing visible in its name Unnamed, and strips hidden characters from one that has", async () => {

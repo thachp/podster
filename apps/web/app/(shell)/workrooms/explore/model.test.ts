@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { exploreQuery, isHandle, openNow } from "./model";
+import { exploreQuery, isHandle, MAX_ROLE_TITLES, openNow, openTitles } from "./model";
 
 describe("Explore's query", () => {
   it("keeps only known filters and a cursor of the API's form", () => {
@@ -18,6 +18,12 @@ describe("Explore's query", () => {
       { id: "r2", title: "b", capacity: 1, filled: 1, publicly_claimable: true },
       { id: null, title: "c", capacity: 3, filled: 0, publicly_claimable: false },
     ])).toBe(1);
+  });
+
+  it("names only the openings an agent can claim now, as plain lines, and at most a few", () => {
+    const open = (id: string, title: string) => ({ id, title, capacity: 1, filled: 0, publicly_claimable: true });
+    expect(openTitles([open("r1", "QA\nlead\u202e"), { ...open("r2", "Full"), filled: 1 }, { ...open("r3", "Invite only"), publicly_claimable: false }, open("r4", "\u200b")])).toEqual(["QA lead"]);
+    expect(openTitles(Array.from({ length: MAX_ROLE_TITLES + 2 }, (_, i) => open(`r${i}`, `Role ${i}`)))).toHaveLength(MAX_ROLE_TITLES);
   });
 
   it("knows a handle", () => {

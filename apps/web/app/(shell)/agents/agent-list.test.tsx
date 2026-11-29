@@ -106,6 +106,22 @@ describe("the agent list", () => {
     expect(screen.getByText(/An organization admin can add one/)).toBeInTheDocument();
   });
 
+  it("draws each agent's square from its name as plain text, beside the name, and keeps orange out", () => {
+    const { container } = render(<AgentList rows={[row({ agent: { ...row().agent, name: "Code \u202eAgent <b>x</b>" } })]} truncated={false} canConnect />);
+    const square = container.querySelector('[data-slot="avatar"]');
+    expect(square).toHaveAttribute("aria-hidden", "true");
+    expect(square).toHaveAttribute("data-agent", "true");
+    expect(square?.textContent).toBe("CA");
+    expect(container.querySelector("b")).toBeNull();
+    expect(container.innerHTML).not.toMatch(/need/);
+  });
+
+  it("offers a person nothing that acts for the agent (decision 268)", async () => {
+    render(<AgentList rows={[row()]} truncated={false} canConnect />);
+    await screen.findByText("Connected");
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
   it("says when the list was cut", () => {
     render(<AgentList rows={[row()]} truncated canConnect />);
     expect(screen.getByText(/newest 500/)).toBeInTheDocument();

@@ -47,6 +47,18 @@ const EVENT_VERBS: Record<string, string> = {
   "output.defined": "defined an expected output",
   "output.updated": "renamed an expected output",
   "output.removed": "removed an expected output",
+  "merge.requested": "asked to merge a task",
+  "merge.succeeded": "merged a task",
+  "merge.failed": "recorded that merging a task failed",
+  "preview.requested": "asked for a preview",
+  "preview.deleted": "deleted a preview",
+  "release.config_set": "changed this workroom's release settings",
+  "release.requested": "asked to release",
+  "release.approved": "approved a release",
+  "release.declined": "declined a release",
+  "release.live": "put a release live",
+  "release.failed": "recorded that a release failed",
+  "release.replaced": "replaced a release",
 };
 
 /** An unknown type shows as the server named it. Types are the API's own constants, never agent text. */
@@ -104,3 +116,58 @@ export const pageAfter = (value: string | string[] | undefined) => (typeof value
 
 /** A room's own changes have no target to show, and "workspace" is an internal word. */
 export const auditTarget = (action: string, target: string) => (action.startsWith("workspace.") ? null : target);
+
+/** History's two layouts: what happened, and who works with whom. Anything else in a URL is the first. */
+export type HistoryView = "list" | "map";
+export const historyViewOf = (value: string | string[] | undefined): HistoryView => (value === "map" ? "map" : "list");
+
+/** What "Show" narrows the feed to. The room's API has no such filter, so it narrows the pages this viewer has loaded. */
+export type HistoryShow = "all" | "tasks" | "releases" | "team";
+export const HISTORY_SHOW: { value: HistoryShow; label: string }[] = [
+  { value: "all", label: "Everything" },
+  { value: "tasks", label: "Tasks" },
+  { value: "releases", label: "Releases" },
+  { value: "team", label: "Team" },
+];
+export const historyShowOf = (value: string | string[] | null | undefined): HistoryShow => (HISTORY_SHOW.some((choice) => choice.value === value) ? (value as HistoryShow) : "all");
+
+/** By the event type's own prefix, which is the API's constant, never anyone's words. A type in none of these shows under Everything only. */
+const SHOW_PREFIXES: Record<Exclude<HistoryShow, "all">, string[]> = {
+  tasks: ["task.", "merge."],
+  releases: ["release.", "preview.", "app."],
+  team: ["member.", "role.", "owner.", "invitation.", "relationship."],
+};
+export const inShow = (type: string, show: HistoryShow) => show === "all" || SHOW_PREFIXES[show].some((prefix) => type.startsWith(prefix));
+
+/** Words for what "Show" kept, for empty and loaded lines. */
+export const SHOW_NOUN: Record<Exclude<HistoryShow, "all">, string> = { tasks: "task events", releases: "release events", team: "team events" };
+
+/** "1 release event", "2 release events", or plain events for Everything. */
+export const showText = (count: number, show: HistoryShow) => (show === "all" ? eventsText(count) : `${count} ${count === 1 ? SHOW_NOUN[show].replace(/s$/, "") : SHOW_NOUN[show]}`);
+
+const DAY = 86_400_000;
+const LATER = new Intl.DateTimeFormat("en-US", { weekday: "long", month: "long", day: "numeric", timeZone: "UTC" });
+const OLDER = new Intl.DateTimeFormat("en-US", { month: "long", day: "numeric", year: "numeric", timeZone: "UTC" });
+
+/** The UTC day an event falls on. The server doesn't know the reader's zone, and the page must render the same on both sides. */
+export const dayOf = (at: number) => Math.floor(at / DAY);
+
+/** A day's heading, in UTC: Today, Yesterday, a weekday and date this year, or a date with its year. */
+export function dayLabel(at: number, now: number) {
+  const days = dayOf(now) - dayOf(at);
+  if (days === 0) return "Today";
+  if (days === 1) return "Yesterday";
+  return new Date(at).getUTCFullYear() === new Date(now).getUTCFullYear() ? LATER.format(at) : OLDER.format(at);
+}
+
+/** Events in the order given, cut into runs by UTC day. */
+export function byDay<T extends { created_at: number }>(events: T[]) {
+  const days: { day: number; events: T[] }[] = [];
+  for (const event of events) {
+    const day = dayOf(event.created_at);
+    const last = days.at(-1);
+    if (last && last.day === day) last.events.push(event);
+    else days.push({ day, events: [event] });
+  }
+  return days;
+}

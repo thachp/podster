@@ -305,7 +305,7 @@ async function seed() {
     await Promise.all(Array.from({ length: 20 }, (_, i) => lead.must("create_task", { workspace_id: shortListRoom, title: `Short list ${String(start + i).padStart(2, "0")}`, instructions: "A row.", idempotency_key: crypto.randomUUID() })));
   }
 
-  // Two openings and a planned line between them, so the Collaboration screens have a plan to show.
+  // Two openings and a planned line between them, so History's map has a plan to show.
   const plannedTo = (await owner.must("POST", `/v1/workspaces/${room}/roles`, { title: "Delivery engineer with a long title that has to wrap", responsibilities: "Builds what's planned.", capacity: 1, preset: "member", policy_version: (await owner.must("GET", `/v1/workspaces/${room}`)).policy_version })).id;
   await owner.must("POST", `/v1/workspaces/${room}/collaboration/planned`, { from_role_id: opening, to_role_id: plannedTo, label: "Hands the plan to, with a label long enough that the map cuts it short", policy_version: (await owner.must("GET", `/v1/workspaces/${room}`)).policy_version });
   // A task waiting on another, both on the first page.
@@ -383,9 +383,11 @@ const screens = (s) => {
     ["Tasks, Gantt, long", `/w/${s.longRoom}/tasks?view=gantt`, "Load more"],
     ["Task Sheet over the Gantt", `${w}/tasks?view=gantt&task=${s.reviewScreen.id}`, "Review submission", "owner", true],
     ["Tasks, long list", `/w/${s.longRoom}/tasks`, "Load more"],
-    ["Activity, long", `/w/${s.longRoom}/activity`, "Load more"],
+    ["History, long", `/w/${s.longRoom}/activity`, "Load more"],
     ["Task Sheet over the board", `${w}/tasks?view=board&task=${s.reviewScreen.id}`, "Review submission", "owner", true],
-    ["Activity", `${w}/activity`, "Activity"],
+    // History (DEMO-TO-WEB.md slice 9): the feed, narrowed by Show, and who works with whom as its second layout.
+    ["History", `${w}/activity`, "Everything that happened here"],
+    ["History, Show: Team", `${w}/activity?show=team`, "Everything that happened here"],
     ["Team", `${w}/team`, "Lead agent"],
     ["Access Sheet", `${w}/team?agent=${s.lead.id}`, "Revoke workroom access", "owner", true],
     ["Role opening Sheet", `${w}/team?role=${s.opening}`, "Close opening", "owner", true],
@@ -395,8 +397,8 @@ const screens = (s) => {
     ["Ship", `${w}/ship`, "Release to customers"],
     ["Ship, infrastructure", `${w}/ship?section=infrastructure`, "What Podster runs for this workroom"],
     ["Ship, settings", `${w}/ship?section=settings`, "Preview's custom hostname"],
-    ["Collaboration", `${w}/collaboration`, "Who has worked with whom"],
-    ["Collaboration, map", `${w}/collaboration?view=map`, "Each number counts"],
+    ["History, who works with whom", `${w}/activity?view=map`, "Each number counts"],
+    ["Collaboration's old link, at History's map", `${w}/collaboration`, "Who has worked with whom"],
     ["Artifacts", `${w}/artifacts`, "Artifacts"],
     ["Artifacts, outputs in each state", `/w/${s.outputs.room}/artifacts`, "has since been blocked or removed"],
     ["Task Sheet over Artifacts", `/w/${s.outputs.room}/artifacts?task=${s.outputs.readyTask}`, "Expected output", "owner", true],
@@ -1052,7 +1054,7 @@ async function keyboardPaths(s) {
     const screensToFill = [
       [`/w/${s.room}/tasks`],
       [`/w/${s.room}/team`],
-      [`/w/${s.room}/collaboration`],
+      [`/w/${s.room}/activity?view=map`],
       [`/w/${s.room}/settings`],
       [`/w/${s.transferRoom}/settings`],
       ["/settings/organization"],
@@ -1318,7 +1320,7 @@ async function keyboardPaths(s) {
     await phone.close();
   });
 
-  await keyboardPath("filter the room's activity, also at phone width", async () => {
+  await keyboardPath("filter the room's history, narrow it with Show and switch its layout, also at phone width", async () => {
     await page.goto(`${app}/w/${s.room}/activity`);
     await hydrated(page);
     const participant = page.getByLabel("Participant");
@@ -1337,28 +1339,45 @@ async function keyboardPaths(s) {
     await page.getByRole("link", { name: "Clear" }).click();
     await page.waitForURL((url) => !url.search.includes("actor="), { timeout: 15_000 });
     await page.waitForFunction(() => document.querySelector('select[name="actor"]')?.value === "", null, { timeout: 15_000 });
-    await page.waitForFunction(() => document.activeElement?.id === "activity-heading", null, { timeout: 15_000 });
+    await page.waitForFunction(() => document.activeElement?.matches('[data-slot="page-header"] h1') === true, null, { timeout: 15_000 });
     await page.goBack();
     await page.waitForURL(/actor=/, { timeout: 15_000 });
     await page.waitForFunction((value) => document.querySelector('select[name="actor"]')?.value === value, chosen, { timeout: 15_000 });
+    // Show narrows what's loaded, in the URL alone: no server render, so the page stays the same document and keeps the
+    // Participant filter. Typing chooses, for the same reason as above.
+    await hydrated(page);
+    await page.evaluate(() => { window.__samePage = true; });
+    await tabTo(page, showFilter(page), "the Show filter");
+    await page.keyboard.type("Team");
+    await page.waitForURL(/show=team/, { timeout: 15_000 });
+    ok((await page.locator('form input[type="hidden"][name="show"]').inputValue()) === "team", "the filter form wouldn't keep Show");
+    ok(await page.evaluate(() => window.__samePage === true), "Show reloaded the page");
+    // The other layout is pressed by name, and the feed's own controls go with it.
+    const mapView = page.getByRole("button", { name: "Who works with whom" });
+    await tabTo(page, mapView, "the map layout");
+    await page.keyboard.press("Enter");
+    await page.waitForURL(/view=map/, { timeout: 15_000 });
+    await page.getByText("Lines describe work").first().waitFor({ timeout: 15_000 });
+    ok((await page.getByRole("button", { name: "Who works with whom" }).getAttribute("aria-pressed")) === "true", "the map layout isn't pressed");
+    ok((await showFilter(page).count()) === 0, "Show stays on the map");
     const phone = await browser.newContext({ reducedMotion: "reduce", viewport: { width: 375, height: 800 }, storageState: await contextFor(s.owner).storageState() });
     const small = await phone.newPage();
     await small.goto(`${app}/w/${s.room}/activity`);
     await small.getByRole("button", { name: "Filter" }).waitFor({ timeout: 15_000 });
     const overflow = await small.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-    ok(overflow <= 0, `activity scrolls sideways by ${overflow}px at 375px`);
+    ok(overflow <= 0, `history scrolls sideways by ${overflow}px at 375px`);
     await phone.close();
   });
 
-  await keyboardPath("collaboration list, map and a line's handoffs, also at phone width", async () => {
-    await page.goto(`${app}/w/${s.room}/collaboration`);
+  await keyboardPath("history's map, its list and a line's handoffs, also at phone width", async () => {
+    await page.goto(`${app}/w/${s.room}/activity?view=map`);
     await hydrated(page);
     const line = page.locator('a[href*="line="]').first();
     await tabTo(page, line, "a line");
     await page.keyboard.press("Enter");
     await page.getByRole("dialog").getByRole("link").first().waitFor({ timeout: 15_000 });
     ok(await insideDialog(page), `opening the Sheet left focus on ${await activeText(page)}`);
-    await page.goto(`${app}/w/${s.room}/collaboration?view=map`);
+    await page.goto(`${app}/w/${s.room}/activity?view=map`);
     await hydrated(page);
     const mapLine = page.locator("svg a").first();
     await mapLine.waitFor({ timeout: 15_000 });
@@ -1374,7 +1393,7 @@ async function keyboardPaths(s) {
     ok((await page.getByRole("region", { name: /scrolls sideways/ }).count()) === 0, "the map's box is a tab stop though it doesn't scroll");
     // Straight back in, before closing has reached the URL: it opens, instead of leaving a line that won't.
     await page.waitForURL((url) => !url.search.includes("line="), { timeout: 15_000 });
-    const collaborationPage = (url) => url.pathname.endsWith("/collaboration");
+    const collaborationPage = (url) => url.pathname.endsWith("/activity");
     await page.keyboard.press("Enter");
     await page.getByRole("dialog").getByRole("link").first().waitFor({ timeout: 15_000 });
     // The late close can land before or after the reopen, depending on timing, so this tries a few gaps.
@@ -1405,7 +1424,7 @@ async function keyboardPaths(s) {
     await page.waitForFunction(() => document.activeElement?.tagName === "A" && document.activeElement.closest("svg") === null, null, { timeout: 15_000 });
     const phone = await browser.newContext({ reducedMotion: "reduce", viewport: { width: 375, height: 800 }, storageState: await contextFor(s.owner).storageState() });
     const small = await phone.newPage();
-    for (const path of [`/w/${s.room}/collaboration`, `/w/${s.room}/collaboration?view=map`]) {
+    for (const path of [`/w/${s.room}/activity?view=map`]) {
       await small.goto(`${app}${path}`);
       await small.getByText("Lines describe work").first().waitFor({ timeout: 15_000 });
       const overflow = await small.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
@@ -1424,7 +1443,7 @@ async function keyboardPaths(s) {
   });
 
   await keyboardPath("plan a line, reach it from the map, and remove it, also at phone width", async () => {
-    await page.goto(`${app}/w/${s.room}/collaboration?view=map`);
+    await page.goto(`${app}/w/${s.room}/activity?view=map`);
     await hydrated(page);
     const form = page.locator("form", { hasText: "Plan a line" });
     // By keyboard alone: Tab to each field, and typing a role's first letters chooses it.
@@ -1469,7 +1488,7 @@ async function keyboardPaths(s) {
     await page.waitForFunction(() => document.activeElement?.getAttribute("role") === "status", null, { timeout: 15_000 });
     const phone = await browser.newContext({ reducedMotion: "reduce", viewport: { width: 375, height: 800 }, storageState: await contextFor(s.owner).storageState() });
     const small = await phone.newPage();
-    for (const path of [`/w/${s.room}/collaboration`, `/w/${s.room}/collaboration?view=map`]) {
+    for (const path of [`/w/${s.room}/activity?view=map`]) {
       await small.goto(`${app}${path}`);
       await small.getByRole("heading", { name: "Planned relationships" }).waitFor({ timeout: 15_000 });
       const overflow = await small.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
@@ -2758,12 +2777,12 @@ async function keyboardPaths(s) {
       await own.goto(`${app}${w}/activity`);
       await hydrated(own);
       await own.locator("main ol > li").filter({ visible: true }).first().waitFor({ timeout: 15_000 });
-      await hidesAll("a guest's Activity");
-      for (const [label, path] of [["Collaboration list", `${w}/collaboration`], ["Collaboration map", `${w}/collaboration?view=map`]]) {
+      await hidesAll("a guest's History");
+      for (const [label, path] of [["History map", `${w}/activity?view=map`], ["History map, by Collaboration's old link", `${w}/collaboration`]]) {
         await own.goto(`${app}${path}`);
         await hydrated(own);
         // Someone the guest has worked with, so what's absent below is absent from a screen that has its data. Another organization's agent shows by its ID.
-        await own.getByRole("heading", { name: "Collaboration" }).filter({ visible: true }).waitFor({ timeout: 15_000 });
+        await own.getByRole("heading", { level: 1, name: "History" }).filter({ visible: true }).waitFor({ timeout: 15_000 });
         await own.getByText(s.narrowed.id).filter({ visible: true }).first().waitFor({ timeout: 15_000 });
         await hidesAll(`a guest's ${label}`);
       }

@@ -138,8 +138,22 @@ describe("gateway calls per page render", () => {
     expect(spent()).toBe(8);
   });
 
-  it("Activity: the events, one page of tasks for the filter, and names", async () => {
+  it("History: the events, one page of tasks for the filter, and names", async () => {
     await inRoom(() => Activity({ params, searchParams: Promise.resolve({}) }));
+    expect(spent()).toBe(7);
+  });
+
+  it("History with Show: the same reads, since Show narrows the loaded pages and the server has no such filter", async () => {
+    await inRoom(() => Activity({ params, searchParams: Promise.resolve({ show: "releases" }) }));
+    expect(spent()).toBe(7);
+    expect(calls.filter((call) => call.includes("/activity"))).toEqual(["/api/v1/workspaces/ws_1/activity?order=newest"]);
+  });
+
+  it("History, who works with whom: the lines, the openings a manager plans with, and names, and no events or tasks", async () => {
+    replies.set("/api/v1/workspaces/ws_1/collaboration", { ok: true, data: { edges: [], nodes: [{ id: "agt_1" }] } });
+    replies.set("/api/v1/workspaces/ws_1/roles", { ok: true, data: { roles: [] } });
+    await inRoom(() => Activity({ params, searchParams: Promise.resolve({ view: "map" }) }));
+    expect(calls.toSorted()).toEqual(["/api/agents", "/api/orgs", "/api/orgs/org_a/members", "/api/v1/me", "/api/v1/workspaces/ws_1", "/api/v1/workspaces/ws_1/collaboration", "/api/v1/workspaces/ws_1/roles"].toSorted());
     expect(spent()).toBe(7);
   });
 

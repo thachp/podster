@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setUrl } from "@/test/next-navigation";
 import { ActivityList, type RoomEvent } from "./activity-list";
 
 const signIn = vi.hoisted(() => vi.fn());
@@ -22,6 +23,7 @@ const scrolledDown = (y: number) => Object.defineProperty(window, "scrollY", { v
 const settled = () => act(() => new Promise((resolve) => setTimeout(resolve, 10)));
 
 beforeEach(() => {
+  setUrl("/w/ws_1/activity");
   reads = [];
   replies = {};
   signals = [];
@@ -289,5 +291,81 @@ describe("Activity's Load more", () => {
     await screen.findByRole("link", { name: "<img src=x onerror=alert(1)>" });
     expect(container.querySelector("script")).toBeNull();
     expect(container.querySelector("img")).toBeNull();
+  });
+});
+
+describe("History's feed", () => {
+  const DAY = 86_400_000;
+  const now = Date.UTC(2026, 10, 28, 15);
+  const at = (days: number, hours = 0) => now - days * DAY - hours * 3_600_000;
+  const feed = (first: RoomEvent[], nextBefore: string | null = null) => <ActivityList roomId="ws_1" filters="" first={first} nextBefore={nextBefore} newest="/w/ws_1/activity" fromOlder={false} me="per_me" names={{ agt_1: "Builder" }} orgNames={{}} now={now} />;
+  const days = () => screen.getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent);
+  const rowsUnder = (day: string) => within(screen.getByRole("heading", { name: day }).closest("section") as HTMLElement).getAllByRole("listitem").length;
+
+  it("groups events by UTC day, newest first, under Today, Yesterday and a date", () => {
+    render(feed([event("a", { created_at: at(0, 1) }), event("b", { created_at: at(0, 2) }), event("c", { created_at: at(1) }), event("d", { created_at: at(3) }), event("e", { created_at: Date.UTC(2025, 0, 2) })]));
+    expect(days()).toEqual(["Today", "Yesterday", "Wednesday, November 25", "January 2, 2025"]);
+    expect(rowsUnder("Today")).toBe(2);
+    expect(rowsUnder("Yesterday")).toBe(1);
+  });
+
+  it("shows who acted as a decorative avatar beside the name, which says person or agent in words", () => {
+    render(feed([event("a", { created_at: at(0) })]));
+    const row = screen.getByRole("listitem");
+    expect(row.querySelector('[data-slot="avatar"]')).toHaveAttribute("data-agent", "true");
+    expect(row.querySelector('[data-slot="avatar"]')).toHaveAttribute("aria-hidden", "true");
+    expect(within(row).getByTitle("agt_1")).toHaveTextContent("Agent");
+  });
+
+  it("adds a later page's rows to the day they belong to, below what's there", async () => {
+    const user = userEvent.setup();
+    replies.evt_a = { events: [event("b", { created_at: at(0, 3) }), event("c", { created_at: at(2) })], next_before: null };
+    render(feed([event("a", { created_at: at(0, 1) })], "evt_a"));
+    await user.click(button());
+    await screen.findByRole("link", { name: "Task c" });
+    expect(days()).toEqual(["Today", "Thursday, November 26"]);
+    expect(rowsUnder("Today")).toBe(2);
+  });
+
+  it("narrows to Releases from the URL, reading nothing, and says what's loaded", async () => {
+    const events = [event("a", { type: "task.created", created_at: at(0) }), event("b", { type: "release.live", task_id: null, task_title: null, created_at: at(0) }), event("c", { type: "member.added", task_id: null, task_title: null, created_at: at(1) })];
+    render(feed(events, "evt_c"));
+    expect(screen.getAllByRole("listitem")).toHaveLength(3);
+    act(() => window.history.pushState(null, "", "/w/ws_1/activity?show=releases"));
+    expect(screen.getAllByRole("listitem")).toHaveLength(1);
+    expect(screen.getByRole("listitem")).toHaveTextContent("put a release live");
+    expect(screen.getByText("1 release event in 3 events loaded so far. There are more.")).toBeInTheDocument();
+    expect(reads).toEqual([]);
+    act(() => window.history.pushState(null, "", "/w/ws_1/activity?show=team"));
+    expect(days()).toEqual(["Yesterday"]);
+  });
+
+  it("says when nothing loaded matches, and that Load more looks further back", () => {
+    setUrl("/w/ws_1/activity?show=releases");
+    render(feed([event("a", { created_at: at(0) })], "evt_a"));
+    expect(screen.queryByRole("listitem")).toBeNull();
+    expect(screen.getByText("No release events in what's loaded so far. Load more to look further back.")).toBeInTheDocument();
+    expect(button()).toBeInTheDocument();
+  });
+
+  it("says plainly when the whole history has none, and treats an unknown Show as Everything", () => {
+    setUrl("/w/ws_1/activity?show=team");
+    const { unmount } = render(feed([event("a", { created_at: at(0) })]));
+    expect(screen.getByText("No team events here that you can see.")).toBeInTheDocument();
+    unmount();
+    setUrl("/w/ws_1/activity?show=admin");
+    render(feed([event("a", { created_at: at(0) })]));
+    expect(screen.getAllByRole("listitem")).toHaveLength(1);
+  });
+
+  it("counts what Show keeps when a page lands", async () => {
+    const user = userEvent.setup();
+    setUrl("/w/ws_1/activity?show=tasks");
+    replies.evt_a = { events: [event("b", { type: "merge.succeeded" }), event("c", { type: "role.created", task_id: null })], next_before: "evt_c" };
+    render(feed([event("a")], "evt_a"));
+    await user.click(button());
+    await screen.findByRole("link", { name: "Task b" });
+    expect(live()).toBe("2 more events loaded. 2 task events showing.");
+    expect(screen.getByText("2 task events in 3 events loaded so far. There are more.")).toBeInTheDocument();
   });
 });

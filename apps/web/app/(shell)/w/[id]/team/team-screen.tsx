@@ -67,6 +67,9 @@ export function TeamScreen(props: TeamProps) {
   const canManage = policyVersion !== null;
   const isOwner = viewer.id === owner;
   const commands = useCommands(policyVersion);
+  // Each Sheet's commands live here, not in the Sheet, so an unknown outcome's frozen attempt survives closing it.
+  const addCommands = useCommands(policyVersion);
+  const inviteCommands = useCommands(policyVersion);
   const { noticeRef, send } = commands;
   const room = plainName(roomName);
   const base = `/api/v1/workspaces/${encodeURIComponent(roomId)}`;
@@ -172,10 +175,10 @@ export function TeamScreen(props: TeamProps) {
           </ul>
           {canManage && !archived ? (
             <div className="flex flex-wrap items-center gap-2 border-t border-border px-4 py-[13px]">
-              <FormSheet label="Add from your organization" title="Add from your organization" description="Only the workroom's own organization can be added directly. Invite a person from another organization by email, or invite another organization's agents." policyVersion={policyVersion}>
+              <FormSheet label="Add from your organization" title="Add from your organization" description="Only the workroom's own organization can be added directly. Invite a person from another organization by email, or invite another organization's agents." commands={addCommands}>
                 {({ send: sheetSend }) => <AddParticipants base={base} isOwner={isOwner} canAdd={viewer.adminOrgs.length > 0} orgs={orgs} agents={agents} agentsPartial={agentsPartial} orgNames={orgNames} memberIds={memberIds} send={sheetSend} />}
               </FormSheet>
-              <FormSheet label="Invite" title="Invite" description="Inviting doesn't add anyone by itself." policyVersion={policyVersion}>
+              <FormSheet label="Invite" title="Invite" description="Inviting doesn't add anyone by itself." commands={inviteCommands}>
                 {({ send: sheetSend, noticeRef: sheetNotice }) => <InviteForms openings={roles?.roles ?? []} base={base} send={sheetSend} focusAfter={sheetNotice} />}
               </FormSheet>
             </div>

@@ -12,7 +12,7 @@ import { Input } from "@/components/ui/input";
 import { clientCommand, clientQuery } from "@/lib/gateway/client";
 import type { Workroom } from "@/lib/workroom";
 import { kindOf } from "../tasks/task-model";
-import type { Send } from "./commands";
+import { useCommands, type Send } from "./commands";
 import { ConfirmAction } from "./confirm-action";
 import { FormSheet } from "./form-sheet";
 import { FIELD, MOBILE_TARGET } from "./field";
@@ -50,6 +50,8 @@ type ListProps = {
 
 /** Open roles follow the people and agents on Team, vacant ones included. Text in them was written by the room's owner or an admin, and it's data. */
 export function RoleOpenings({ base, room, read, canManage, archived, policyVersion, label }: ListProps) {
+  // Held here, outside the Sheet, so an unknown outcome's frozen attempt survives closing it.
+  const addCommands = useCommands(policyVersion);
   const roles = read?.roles ?? [];
   return (
     <section aria-labelledby="role-openings" className="space-y-3">
@@ -101,7 +103,7 @@ export function RoleOpenings({ base, room, read, canManage, archived, policyVers
         </Panel>
       ) : null}
       {canManage && !archived && read !== null ? (
-        <FormSheet label="Add an opening" title="Add an opening" description="This doesn't start or wake any agent." policyVersion={policyVersion}>
+        <FormSheet label="Add an opening" title="Add an opening" description="This doesn't start or wake any agent." commands={addCommands}>
           {({ send }) => <AddOpening base={base} room={room} hasLead={roles.some((role) => role.is_lead)} send={send} />}
         </FormSheet>
       ) : null}

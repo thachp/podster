@@ -274,6 +274,24 @@ describe("Team, when a response is lost", () => {
     expect(sent[1]).toEqual(sent[0]);
   });
 
+  it("keeps an unknown outcome through closing the Sheet, so sending again after reopening reuses its key", async () => {
+    reply = { status: 200, body: { id: "ivt_2", token: "inv_ws_1.ivt_2.secret", role: "guest", expires_at: 1 } };
+    render(<TeamScreen {...props} />);
+    await openSheet("Invite");
+    await userEvent.click(screen.getByRole("button", { name: "Create invitation" }));
+    await screen.findByRole("button", { name: "Try again" });
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Invite" })).toBeNull());
+    expect(routerCalls.refresh).toBe(1);
+    const sheet = await openSheet("Invite");
+    expect(sheet.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+    await userEvent.click(sheet.getByRole("button", { name: "Create invitation" }));
+    await screen.findByLabelText(/shown only once/);
+    expect(keys).toHaveLength(2);
+    expect(keys[1]).toBe(keys[0]);
+    expect(sent[1]).toEqual(sent[0]);
+  });
+
   it("a new command gets a new key", async () => {
     render(<TeamScreen {...props} />);
     await userEvent.click(within(row("ivt_1")).getByRole("button", { name: "Withdraw" }));

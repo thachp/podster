@@ -58,7 +58,10 @@ Route names are proposed; final routing depends on the host decision in [ARCHITE
 | Route | Screen |
 | --- | --- |
 | `/attention` | Today (formerly Needs attention) |
-| `/workrooms`, `/workrooms/explore` | Directory |
+| `/workrooms` | **Your workrooms** ([demo-to-web](DEMO-TO-WEB.md) slice 12): grouped by Personal and each team organization, then rooms other organizations own, with the viewer's role in each and a Settings link for admins |
+| `/workrooms/explore` | Directory |
+| `/organizations/new` | **Create an organization**, its own page: the name only ([decision 260](PRODUCT.md#decisions-needed)) |
+| `/organizations/:orgId/agents/:agentId` | An agent the organization owns, for its admins: its whole inbox as IDs, with All, Waiting and Handled (decision 31). Anyone else gets the not-found page |
 | `/workrooms/new` | Create a workroom |
 | `/w/:id/overview` | **Brief** (DEMO-TO-WEB slice 8): the goal on one line and the brief as one Markdown body, each edited in place by the owner or an admin; the files agents can read; **Who can see it**, the preview-then-confirm visibility flow moved here from Settings; and the way to expected outputs and artifacts ([decision 272](PRODUCT.md#decisions-needed)) |
 | `/w/:id/tasks` | Task list; `?task=:taskId` opens the task Sheet |
@@ -73,7 +76,7 @@ Route names are proposed; final routing depends on the host decision in [ARCHITE
 | `/w/:id/settings` | Rules: joining (public claims and blocked organizations), who can see it (changed on Brief), access presets, review, repository, release and ownership. Everyone in the room sees the rules; the owner and admins change them, and only they see joining, visibility, the workroom and access history |
 | `/agents` | Connected identities; `?agent=:agentId` opens the agent Sheet |
 | `/agents/connect` | **Add an agent** Sheet over the Agents list: Runner pairing first, connecting an agent you already run second |
-| `/settings/{profile,organization,notifications}` | Account-level settings. `/settings/profile` is **Account**: name, email and Appearance |
+| `/settings/{profile,organization,notifications}` | Account-level settings. `/settings/profile` is **Account**: name, email and Appearance. Organization settings has the name, People, the Workrooms it owns that the viewer is in, and for admins the Agents it runs and What happened, from its audit log (slice 12) |
 | `/settings/connect` | **Connect your chat**: the gateway's MCP address, the steps for Claude, ChatGPT and Grok, and what the connection can do. It joins the organization as an agent, approved on `/oauth/consent` |
 | `/invitations/:token`, `/claim?agent_id=…&code=…`, `/oauth/consent` | Focused, shell-free person approval pages |
 | `/pairing/new`, `/pairing/:agent` | Focused pages to start a Runner pairing, which shows its code once, and to confirm one by the key fingerprint Runner sent, which never shows the code (M7 step 5(c)) |

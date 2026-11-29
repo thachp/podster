@@ -1,0 +1,90 @@
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import type { ReactElement } from "react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { GatewayResult } from "@/lib/gateway/result";
+import { NotFoundSignal, setUrl } from "@/test/next-navigation";
+import { onTab } from "./inbox-model";
+
+const replies = new Map<string, GatewayResult<unknown>>();
+const queries = vi.hoisted(() => [] as string[]);
+
+vi.mock("@/lib/gateway/server", () => ({
+  gatewayQuery: async (path: string) => {
+    queries.push(path);
+    return replies.get(path.split("?")[0]) ?? { ok: false, status: 404, code: "not_found" };
+  },
+  getOrganizations: async () => ({ ok: true, data: { organizations: [{ id: "org_a", name: "Bakery", personal: 0, role: "admin" }] } }),
+}));
+
+const { default: OrganizationAgent } = await import("./page");
+
+const AGENT = "agt_menu";
+const event = (seq: number, extra: object = {}) => ({ seq, event_id: `evt_${seq}`, workspace_id: "ws_bp", type: "task.offered", task_id: `tsk_${seq}`, actor_id: "per_owner", created_at: Date.UTC(2026, 10, 28, 15, 12), ...extra });
+const show = async (org = "org_a", agent = AGENT) => render((await OrganizationAgent({ params: Promise.resolve({ org, agent }) })) as ReactElement);
+
+beforeEach(() => {
+  setUrl(`/organizations/org_a/agents/${AGENT}`);
+  replies.clear();
+  queries.length = 0;
+  replies.set(`/api/agents/${AGENT}`, { ok: true, data: { id: AGENT, org_id: "org_a", name: "Menu ‮Agent", generation: 1, status: "active", inbox_unread: 1, wake: null } });
+  replies.set(`/api/v1/agents/${AGENT}/inbox`, { ok: true, data: { events: [event(3), event(2, { type: "task.changes_requested" }), event(1, { task_id: null, type: "member.added" })], acked_seq: 2, unread: 1, dropped: 0, next_before: null } });
+  replies.set(`/api/v1/agents/${AGENT}/rooms`, { ok: true, data: { rooms: [{ workspace_id: "ws_bp", workspace_name: "Bakery preorders", role: "member", status: "active", left: false }], truncated: false } });
+});
+
+describe("an agent the organization owns, for its admins", () => {
+  it("shows its whole inbox as IDs, type and time, never a message", async () => {
+    await show();
+    expect(screen.getByRole("heading", { level: 1, name: "Menu Agent" })).toBeInTheDocument();
+    const table = screen.getByRole("table");
+    const rows = within(table).getAllByRole("row").slice(1);
+    expect(rows).toHaveLength(3);
+    expect(within(rows[0]).getByText("tsk_3")).toBeInTheDocument();
+    expect(within(rows[0]).getByText("evt_3")).toBeInTheDocument();
+    expect(within(rows[0]).getByText("ws_bp")).toBeInTheDocument();
+    expect(within(rows[0]).getByText("per_owner")).toBeInTheDocument();
+    expect(within(rows[0]).getByText("Offered")).toBeInTheDocument();
+    expect(within(rows[0]).getByText("Waiting")).toBeInTheDocument();
+    expect(within(rows[1]).getByText("Handled")).toBeInTheDocument();
+    expect(within(rows[0]).getByText("Nov 28, 3:12 PM UTC")).toBeInTheDocument();
+    // Never orange: nothing here is the viewer's decision.
+    expect(document.querySelector('[data-meaning="needs-you"]')).toBeNull();
+    expect(screen.getByText("Bakery preorders")).toBeInTheDocument();
+    expect(queries.filter((path) => path.includes("/inbox"))).toEqual([`/api/v1/agents/${AGENT}/inbox?order=newest&limit=20`]);
+    expect(queries.some((path) => path.includes("ack"))).toBe(false);
+  });
+
+  it("narrows to Waiting and Handled by the agent's own cursor, with real tabs", async () => {
+    await show();
+    await userEvent.click(screen.getByRole("tab", { name: "Waiting" }));
+    expect(screen.getByRole("tab", { name: "Waiting" })).toHaveAttribute("aria-selected", "true");
+    expect(within(screen.getByRole("table")).getAllByRole("row").slice(1).map((row) => row.textContent)).toEqual([expect.stringContaining("evt_3")]);
+    await userEvent.keyboard("{ArrowRight}");
+    expect(screen.getByRole("tab", { name: "Handled" })).toHaveFocus();
+    expect(within(screen.getByRole("table")).getAllByRole("row")).toHaveLength(3);
+    expect(onTab([event(5), event(4)], 4, "handled").map((e) => e.seq)).toEqual([4]);
+  });
+
+  it("is the same not-found page for a refused agent, another organization's agent and a bad ID (decision 31)", async () => {
+    replies.set(`/api/agents/${AGENT}`, { ok: false, status: 403, code: "not_allowed" });
+    await expect(show()).rejects.toBeInstanceOf(NotFoundSignal);
+    replies.set(`/api/agents/${AGENT}`, { ok: true, data: { id: AGENT, org_id: "org_other", name: "X", generation: 1, status: "active", inbox_unread: 0, wake: null } });
+    await expect(show()).rejects.toBeInstanceOf(NotFoundSignal);
+    await expect(show("org_a", "../me")).rejects.toBeInstanceOf(NotFoundSignal);
+    await expect(show("nope", AGENT)).rejects.toBeInstanceOf(NotFoundSignal);
+    // A refused agent's inbox is never asked for.
+    expect(queries.some((path) => path.includes("/inbox"))).toBe(false);
+  });
+
+  it("shows an outage as a failure, not as not-found", async () => {
+    replies.set(`/api/agents/${AGENT}`, { ok: false, status: 503, code: "unavailable" });
+    await show();
+    expect(screen.getByRole("alert")).toHaveTextContent("Couldn't refresh.");
+  });
+
+  it("offers no way to act for the agent: no pause, answer or acknowledge", async () => {
+    await show();
+    expect(screen.queryByRole("button", { name: /pause|answer|mark|acknowledge/i })).toBeNull();
+    expect(screen.getByRole("link", { name: "Manage connection" })).toHaveAttribute("href", `/agents?agent=${AGENT}`);
+  });
+});

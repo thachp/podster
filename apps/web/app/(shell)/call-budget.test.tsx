@@ -65,6 +65,10 @@ const { default: Attention } = await import("./attention/page");
 const { default: Team } = await import("./w/[id]/team/page");
 const { default: AgentInRoom } = await import("./w/[id]/team/agents/[agent]/page");
 const { default: CodeAndReleases } = await import("./w/[id]/team/code/page");
+const { default: YourWorkrooms } = await import("./workrooms/page");
+const { default: OrganizationSettings } = await import("./settings/organization/page");
+const { default: NewOrganization } = await import("./organizations/new/page");
+const { default: OrganizationAgent } = await import("./organizations/[org]/agents/[agent]/page");
 
 const params = Promise.resolve({ id: "ws_1" });
 
@@ -240,6 +244,40 @@ describe("gateway calls per page render", () => {
     room = { ...room, policy_version: null };
     await inRoom(() => CodeAndReleases({ params }));
     expect(calls.toSorted()).toEqual(["/api/orgs", "/api/v1/me", "/api/v1/workspaces/ws_1", "/api/v1/workspaces/ws_1/repository"].toSorted());
+  });
+
+  it("Your workrooms: one page of cards, grouped by the shell's own organizations read, and nothing per group", async () => {
+    replies.set("/api/v1/workspaces/cards", { ok: true, data: { workspaces: [{ workspace_id: "ws_1", workspace_name: "Hello World", role: "owner", org_id: "org_p", card: null }] } });
+    path.current = "/workrooms";
+    await withShell(() => YourWorkrooms());
+    expect(calls.toSorted()).toEqual(["/api/orgs", "/api/v1/me", "/api/v1/workspaces/cards"]);
+  });
+
+  it("Create an organization: only the shell's reads", async () => {
+    path.current = "/organizations/new";
+    await withShell(async () => NewOrganization());
+    expect(calls.toSorted()).toEqual(["/api/orgs", "/api/v1/me"]);
+  });
+
+  it("Organization settings, for an admin: members, agents, one page of cards and the audit log", async () => {
+    path.current = "/settings/organization";
+    await withShell(() => OrganizationSettings({ searchParams: Promise.resolve({}) }));
+    expect(calls.toSorted()).toEqual(["/api/agents", "/api/orgs", "/api/orgs/org_p/audit", "/api/orgs/org_p/members", "/api/v1/me", "/api/v1/workspaces/cards"]);
+  });
+
+  it("Organization settings, for a member: members and cards, and no agents or audit log, which answer only admins", async () => {
+    path.current = "/settings/organization";
+    await withShell(() => OrganizationSettings({ searchParams: Promise.resolve({ org: "org_a" }) }));
+    expect(calls.toSorted()).toEqual(["/api/orgs", "/api/orgs/org_a/members", "/api/v1/me", "/api/v1/workspaces/cards"]);
+  });
+
+  it("An organization's agent: the agent, one page of its inbox and its workrooms", async () => {
+    replies.set("/api/agents/agt_1", { ok: true, data: { id: "agt_1", org_id: "org_p", name: "Runner", generation: 1, status: "active", inbox_unread: 0, wake: null } });
+    replies.set("/api/v1/agents/agt_1/inbox", { ok: true, data: { events: [], acked_seq: 0, unread: 0, dropped: 0, next_before: null } });
+    replies.set("/api/v1/agents/agt_1/rooms", { ok: true, data: { rooms: [], truncated: false } });
+    path.current = "/organizations/org_p/agents/agt_1";
+    await withShell(() => OrganizationAgent({ params: Promise.resolve({ org: "org_p", agent: "agt_1" }) }));
+    expect(calls.toSorted()).toEqual(["/api/agents/agt_1", "/api/orgs", "/api/v1/agents/agt_1/inbox?order=newest&limit=20", "/api/v1/agents/agt_1/rooms", "/api/v1/me"]);
   });
 
   it("names ask one read per shared organization, never one per row", async () => {

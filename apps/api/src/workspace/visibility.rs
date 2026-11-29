@@ -148,7 +148,8 @@ pub(super) fn room_state(sql: &SqlStorage) -> R<RoomState> {
 }
 
 /// The owner's and admins' view of the room's visibility: where it stands, and the exact content that would be public,
-/// with the hash a publish names. Anyone else in the room gets `not_allowed`.
+/// with the hash a publish names. A person who is a member gets the value alone, `{ visibility }`, and nothing else
+/// (decision 275). A guest or an agent gets `not_allowed`.
 pub(super) fn read(sql: &SqlStorage, who: &Participant, public_rooms_enabled: bool) -> R<Value> {
     let level = match authorize_read_visibility(&who.caller) {
         Ok(level) => level,

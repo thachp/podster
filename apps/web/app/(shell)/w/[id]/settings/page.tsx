@@ -40,7 +40,7 @@ const Group = ({ id, label, children, foot }: { id: string; label: string; child
 
 const ONLY_MANAGERS = "Only the workroom's owner and admins can see this.";
 // Who can see it: since 2026-11-29 a person who is a member reads whether the room is public or private (decision 275).
-const ONLY_MEMBERS = "Only the workroom's owner, admins and members can see this.";
+const ONLY_MEMBERS = "Only the workroom's owner, admins and people who are members can see this.";
 
 /**
  * Rules (DEMO-TO-WEB slice 11): the room's enforceable rules as rows, each bound to its existing operation. Only rules with

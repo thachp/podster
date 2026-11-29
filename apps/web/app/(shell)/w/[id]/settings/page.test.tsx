@@ -401,12 +401,12 @@ describe("Rules' rows", () => {
     }
   });
 
-  it("tells a guest the visibility read refused that only the owner, admins and members see it, and a failed read that it failed", async () => {
+  it("tells a guest the visibility read refused that only the owner, admins and people who are members see it, and a failed read that it failed", async () => {
     state.me = "per_guest";
     state.room = { id: "ws_1", name: "Launch room", owner: "per_owner", status: "active", policy_version: null, require_person_review: true, members: [member("per_guest", "person", "guest")] };
     state.visibility = { ok: false, status: 403, code: "not_allowed" };
     const { unmount } = await show();
-    expect(screen.getByRole("region", { name: "Who can see it" })).toHaveTextContent("Only the workroom's owner, admins and members can see this.");
+    expect(screen.getByRole("region", { name: "Who can see it" })).toHaveTextContent("Only the workroom's owner, admins and people who are members can see this.");
     unmount();
     state.visibility = { ok: false, status: 500, code: "internal_error" };
     await show();

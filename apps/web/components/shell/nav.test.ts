@@ -44,6 +44,10 @@ describe("crumbsFor", () => {
     ["/w/ws_1/collaboration", ["Room", "History", "Collaboration"]],
     ["/w/ws_1/artifacts", ["Room", "Brief", "Artifacts"]],
     ["/w/ws_1/settings", ["Room", "Rules"]],
+    ["/w/ws_1/team/code", ["Room", "Team", "Code and releases"]],
+    ["/w/ws_1/team/agents/agt_1", ["Room", "Team", "Agent"]],
+    ["/w/ws_1/team/agents/agt_1/more", ["Room", "Team"]],
+    ["/w/ws_1/tasks/tsk_1", ["Room", "Board"]],
   ])("%s", (path, labels) => {
     expect(crumbsFor(path, "Room").map((crumb) => crumb.label)).toEqual(labels);
   });
@@ -51,6 +55,10 @@ describe("crumbsFor", () => {
   it("names the room first for Today scoped to it", () => {
     expect(crumbsFor("/attention", "Room", true).map((crumb) => crumb.label)).toEqual(["Room", "Today"]);
     expect(crumbsFor("/attention", null, true).map((crumb) => crumb.label)).toEqual(["Workroom", "Today"]);
+  });
+
+  it("links a page below Team back to Team", () => {
+    expect(crumbsFor("/w/ws_1/team/code", "Room")[1]).toEqual({ label: "Team", href: "/w/ws_1/team" });
   });
 
   it("says Workroom when the room's name isn't known", () => {

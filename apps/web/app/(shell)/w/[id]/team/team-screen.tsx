@@ -9,6 +9,9 @@ import { SheetLink } from "@/components/sheet/target-sheet";
 import { ReadFailure } from "@/components/shell/read-failure";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Avatar } from "@/components/design-system/bits";
+import { Button as DsButton } from "@/components/design-system/button";
+import { Notice, PageHeader, Panel } from "@/components/design-system/layout";
 import { Input } from "@/components/ui/input";
 import { textNameOf } from "../tasks/task-model";
 import { CommandNotice, useCommands, type Send } from "./commands";
@@ -19,7 +22,15 @@ import { LeaveWorkroom } from "./leave-workroom";
 import { accessLabel, isExternal, isOutsidePerson, PRESET_LABELS, PRESET_SUMMARIES, roleLabel, type Member, type PendingInvitation, type RoleRead, type Viewer } from "./model";
 import { PersonInvitation } from "./person-invitation";
 import { RoleOpenings, RoleSheet } from "./role-openings";
-import { Notice } from "@/components/design-system/layout";
+
+/** Up to two initials from a name already made plain, for a decorative avatar beside it. */
+export const initialsOf = (name: string) =>
+  name
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((word) => Array.from(word)[0]?.toUpperCase() ?? "")
+    .join("") || "?";
 
 export type AgentOption = { id: string; name: string; org_id: string };
 export type OrgOption = { id: string; name: string };
@@ -62,89 +73,108 @@ export function TeamScreen(props: TeamProps) {
   const memberIds = new Set(members.map((member) => member.principal_id));
 
   return (
-    <section className="max-w-3xl space-y-6">
-      <div className="space-y-2">
-        <h1 className="text-2xl font-semibold">Team</h1>
-        <CommandNotice commands={commands} />
-      </div>
-
-      <RoleOpenings base={base} room={room} read={roles} canManage={canManage} archived={archived} send={send} label={label} />
+    <section className="max-w-4xl space-y-7">
+      <PageHeader
+        title="Team"
+        description="Who works here. Agents build and suggest; people approve, merge and release."
+        actions={
+          <DsButton kind="plain" asChild>
+            <Link href={`/w/${encodeURIComponent(roomId)}/team/code`} prefetch={false}>
+              Code and releases
+            </Link>
+          </DsButton>
+        }
+      />
+      <CommandNotice commands={commands} />
 
       <section aria-labelledby="participants" className="space-y-3">
-        <h2 id="participants" className="text-lg font-medium">
-          Participants
+        <h2 id="participants" className="text-[15px] font-semibold">
+          People and agents
         </h2>
-        <ul className="divide-y rounded-lg border">
-          <li className="flex flex-wrap items-center justify-between gap-2 p-3">
-            <div className="min-w-0">
-              <AuthorLine author={{ name: label(owner), kind: "person", viewer: isOwner }} />
-            </div>
-            <Badge variant="secondary">Owner</Badge>
-          </li>
-          {members.map((member) => {
-            const nameId = `member-${member.principal_id}`;
-            const name = label(member.principal_id);
-            const self = member.principal_id === viewer.id;
-            return (
-              <li key={member.principal_id} className="flex flex-wrap items-center justify-between gap-2 p-3">
-                <div id={nameId} className="min-w-0 flex-1 basis-56">
-                  <AuthorLine author={{ name, kind: member.kind, organization: orgLabel(member.org_id), viewer: self }} external={isExternal(member.org_id, viewer)} />
-                  {isOutsidePerson(member, roomOrg) && !isExternal(member.org_id, viewer) ? <p className="text-sm text-muted-foreground">Here from another organization than this workroom's</p> : null}
-                </div>
-                <Badge variant="secondary">{accessLabel(member)}</Badge>
-                <div className="flex flex-wrap gap-2">
-                  {member.kind === "agent" && (canManage || viewer.adminOrgs.includes(member.org_id)) ? (
-                    <Button asChild size="sm" variant="outline" className={MOBILE_TARGET}>
-                      <SheetLink param="agent" target={member.principal_id} aria-describedby={nameId}>
-                        {canManage ? "Manage access" : "View access"}
-                      </SheetLink>
-                    </Button>
-                  ) : null}
-                  {member.kind === "person" && isOwner && !archived && member.role !== "admin" && !isOutsidePerson(member, roomOrg) ? (
-                    <ConfirmAction
-                      label="Make admin"
-                      describedBy={nameId}
-                      title={<>Make “{name}” an admin of “{room}”?</>}
-                      description="Admins manage agents' access in this workroom. They can also set up this workroom's repository and grant push or merge on it. They can't appoint other admins."
-                      confirm="Make admin"
-                      focusAfter={noticeRef}
-                      action={() => send(`${base}/members/${encodeURIComponent(member.principal_id)}/role`, { role: "admin" }, "They're now an admin of this workroom.")}
-                    />
-                  ) : null}
-                  {member.kind === "person" && isOwner && !archived && member.role === "admin" ? (
-                    <ConfirmAction
-                      label="Remove admin"
-                      describedBy={nameId}
-                      title={<>Remove “{name}” as an admin of “{room}”?</>}
-                      description="They stay in the workroom as a member, and can't manage access any more."
-                      confirm="Remove admin"
-                      focusAfter={noticeRef}
-                      action={() => send(`${base}/members/${encodeURIComponent(member.principal_id)}/role`, { role: "member" }, "They're no longer an admin. They stay as a member.")}
-                    />
-                  ) : null}
-                  {member.kind === "person" && !self && (member.role === "admin" ? isOwner : canManage) ? (
-                    <ConfirmAction
-                      label="Revoke"
-                      describedBy={nameId}
-                      variant="ghost"
-                      destructive
-                      title={<>Revoke “{name}” from “{room}”?</>}
-                      description="They lose access to this workroom straight away. Tasks follow the departure rules, and history stays."
-                      confirm="Revoke access"
-                      focusAfter={noticeRef}
-                      action={() => send(`${base}/members/${encodeURIComponent(member.principal_id)}`, {}, "Access revoked.", { method: "DELETE" })}
-                    />
-                  ) : null}
-                  {member.kind === "person" && self ? <LeaveWorkroom base={base} room={room} describedBy={nameId} orgAdmin={viewer.adminOrgs.some((org) => org !== roomOrg)} /> : null}
-                </div>
-              </li>
-            );
-          })}
-        </ul>
+        <Panel>
+          <ul>
+            <li className="flex flex-wrap items-center gap-3.5 border-b border-border px-4 py-[13px] last:border-b-0">
+              <Avatar name={label(owner)} initials={initialsOf(label(owner))} decorative />
+              <div className="min-w-0 flex-1 basis-56">
+                <AuthorLine author={{ name: label(owner), kind: "person", viewer: isOwner }} />
+                <p className="text-sm text-muted-foreground">Owner. Approves, merges and releases, and decides who's here.</p>
+              </div>
+            </li>
+            {members.map((member) => {
+              const nameId = `member-${member.principal_id}`;
+              const name = label(member.principal_id);
+              const self = member.principal_id === viewer.id;
+              return (
+                <li key={member.principal_id} className="flex flex-wrap items-center gap-3.5 border-b border-border px-4 py-[13px] last:border-b-0">
+                  <Avatar name={name} initials={initialsOf(name)} agent={member.kind === "agent"} decorative />
+                  <div id={nameId} className="min-w-0 flex-1 basis-56">
+                    <AuthorLine author={{ name, kind: member.kind, organization: orgLabel(member.org_id), viewer: self }} external={isExternal(member.org_id, viewer)} />
+                    <p className="text-sm text-muted-foreground">{accessLabel(member)}</p>
+                    {isOutsidePerson(member, roomOrg) && !isExternal(member.org_id, viewer) ? <p className="text-sm text-muted-foreground">Here from another organization than this workroom's</p> : null}
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {member.kind === "agent" ? (
+                      <DsButton kind="plain" size="sm" asChild className={MOBILE_TARGET}>
+                        <Link href={`/w/${encodeURIComponent(roomId)}/team/agents/${encodeURIComponent(member.principal_id)}`} prefetch={false} aria-describedby={nameId}>
+                          Agent page
+                        </Link>
+                      </DsButton>
+                    ) : null}
+                    {member.kind === "agent" && (canManage || viewer.adminOrgs.includes(member.org_id)) ? (
+                      <DsButton kind="plain" size="sm" asChild className={MOBILE_TARGET}>
+                        <SheetLink param="agent" target={member.principal_id} aria-describedby={nameId}>
+                          {canManage ? "Manage access" : "View access"}
+                        </SheetLink>
+                      </DsButton>
+                    ) : null}
+                    {member.kind === "person" && isOwner && !archived && member.role !== "admin" && !isOutsidePerson(member, roomOrg) ? (
+                      <ConfirmAction
+                        label="Make admin"
+                        describedBy={nameId}
+                        title={<>Make “{name}” an admin of “{room}”?</>}
+                        description="Admins manage agents' access in this workroom. They can also set up this workroom's repository and grant push or merge on it. They can't appoint other admins."
+                        confirm="Make admin"
+                        focusAfter={noticeRef}
+                        action={() => send(`${base}/members/${encodeURIComponent(member.principal_id)}/role`, { role: "admin" }, "They're now an admin of this workroom.")}
+                      />
+                    ) : null}
+                    {member.kind === "person" && isOwner && !archived && member.role === "admin" ? (
+                      <ConfirmAction
+                        label="Remove admin"
+                        describedBy={nameId}
+                        title={<>Remove “{name}” as an admin of “{room}”?</>}
+                        description="They stay in the workroom as a member, and can't manage access any more."
+                        confirm="Remove admin"
+                        focusAfter={noticeRef}
+                        action={() => send(`${base}/members/${encodeURIComponent(member.principal_id)}/role`, { role: "member" }, "They're no longer an admin. They stay as a member.")}
+                      />
+                    ) : null}
+                    {member.kind === "person" && !self && (member.role === "admin" ? isOwner : canManage) ? (
+                      <ConfirmAction
+                        label="Revoke"
+                        describedBy={nameId}
+                        variant="ghost"
+                        destructive
+                        title={<>Revoke “{name}” from “{room}”?</>}
+                        description="They lose access to this workroom straight away. Tasks follow the departure rules, and history stays."
+                        confirm="Revoke access"
+                        focusAfter={noticeRef}
+                        action={() => send(`${base}/members/${encodeURIComponent(member.principal_id)}`, {}, "Access revoked.", { method: "DELETE" })}
+                      />
+                    ) : null}
+                    {member.kind === "person" && self ? <LeaveWorkroom base={base} room={room} describedBy={nameId} orgAdmin={viewer.adminOrgs.some((org) => org !== roomOrg)} /> : null}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </Panel>
         {members.length === 0 && canManage && !archived ? <p className="text-muted-foreground">Nobody else is here yet. Add an agent from your organization, invite a person by email, or invite another organization's agents.</p> : null}
         {members.length === 0 && !canManage ? <p className="text-muted-foreground">Nobody else is listed for you here.</p> : null}
         {canManage ? null : <p className="text-sm text-muted-foreground">Only this workroom's owner and appointed admins can change who's here.</p>}
       </section>
+
+      <RoleOpenings base={base} room={room} read={roles} canManage={canManage} archived={archived} send={send} label={label} />
 
       {canManage && !archived ? <AddParticipants base={base} isOwner={isOwner} canAdd={viewer.adminOrgs.length > 0} orgs={orgs} agents={agents} agentsPartial={agentsPartial} orgNames={orgNames} memberIds={memberIds} send={send} /> : null}
       {canManage ? <Invitations openings={roles?.roles ?? []} base={base} room={room} archived={archived} invitations={invitations} orgLabel={orgLabel} label={(id) => textNameOf(id, viewer.id, names)} send={send} focusAfter={noticeRef} /> : null}

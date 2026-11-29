@@ -2421,7 +2421,7 @@ async function keyboardPaths(s) {
     // Someone who isn't an admin of the agent's organization gets the same not-found page as for an agent that doesn't exist.
     const other = await contextFor(s.partner).newPage();
     await other.goto(`${app}/organizations/${s.owner.org}/agents/${s.lead.id}`);
-    await other.getByText("find that page").first().waitFor({ timeout: 15_000 });
+    await other.getByText("can't open this page").first().waitFor({ timeout: 15_000 });
     ok((await other.getByText("You can see everything this agent receives").count()) === 0, "a partner sees the owner's agent's inbox");
     await other.close();
 

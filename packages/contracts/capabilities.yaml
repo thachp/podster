@@ -205,6 +205,10 @@ person_only:
   - renameWorkspace
   - archiveWorkspace
   - unarchiveWorkspace
+  # Decision 276 (2026-11-29): deleting a room is its owner's, as a person. No capability reaches it.
+  - deleteWorkspace
+  # Decision 276: a Podster operator restores a deleted room within its 7 days.
+  - restoreWorkspace
   - listInvitations
   - previewInvitation
   - listAgentRooms

@@ -780,6 +780,29 @@ CREATE TABLE IF NOT EXISTS preview_merge_check (release_id TEXT NOT NULL REFEREN
   contains INTEGER NOT NULL CHECK (contains IN (0, 1)),
   checked_at INTEGER NOT NULL CHECK (typeof(checked_at) = 'integer'),
   PRIMARY KEY (release_id, task_id)) WITHOUT ROWID;
+",
+// Step 69 (decision 276, the owner's ruling of 2026-11-29): a room its owner deleted. `room_deletion` is one row, written in
+// `deleteWorkspace`'s own transaction beside the room's `deleted` status: when and by whom, when the organization's room
+// slot was given back (`slot_released_at`, by the alarm, which calls the organization's object), and when the room's data
+// was erased (`erased_at`, by the alarm, `podster_core::room_delete::erase_due`, 7 days on). `room_track_record` keeps,
+// from the same transaction, one line for each approved task: its ID, who did it and when it was approved, IDs and a time
+// only, so a contributor's approved work outlives the room's erasure. `room_slot_owed` is one row while a restored room is
+// owed its organization's room slot back, because the slot was given up around the restore: the alarm takes it again and
+// deletes the row, and while the organization has none free the row stays, with its attempts and last refusal, for an
+// operator to see and the alarm to retry. New tables, so the step runs again safely; no room before it was deleted.
+"
+CREATE TABLE IF NOT EXISTS room_deletion (id INTEGER PRIMARY KEY CHECK (id = 1),
+  deleted_at INTEGER NOT NULL CHECK (typeof(deleted_at) = 'integer'),
+  deleted_by TEXT NOT NULL CHECK (length(deleted_by) BETWEEN 1 AND 128),
+  slot_released_at INTEGER CHECK (slot_released_at IS NULL OR typeof(slot_released_at) = 'integer'),
+  erased_at INTEGER CHECK (erased_at IS NULL OR typeof(erased_at) = 'integer'));
+CREATE TABLE IF NOT EXISTS room_track_record (task_id TEXT PRIMARY KEY CHECK (length(task_id) BETWEEN 1 AND 128),
+  contributor_id TEXT NOT NULL CHECK (length(contributor_id) BETWEEN 1 AND 128),
+  approved_at INTEGER NOT NULL CHECK (typeof(approved_at) = 'integer')) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS room_slot_owed (id INTEGER PRIMARY KEY CHECK (id = 1),
+  since INTEGER NOT NULL CHECK (typeof(since) = 'integer'),
+  attempts INTEGER NOT NULL DEFAULT 0 CHECK (typeof(attempts) = 'integer' AND attempts >= 0),
+  last_code TEXT CHECK (last_code IS NULL OR length(last_code) BETWEEN 1 AND 64));
 "];
 
 /// An alarm time as the moment itself, for the objects outside the room. A wait would be counted from a clock the
@@ -1393,7 +1416,7 @@ pub fn mark_stale_repo_tokens(sql: &SqlStorage, now: i64) -> R<()> {
            OR NOT EXISTS (SELECT 1 FROM provider_grant g WHERE g.id = repo_token.grant_id AND g.principal_id = repo_token.agent_id
              AND g.action = 'push' AND g.revoked_at IS NULL AND (g.expires_at IS NULL OR g.expires_at > ?1)
              AND g.provider_repo_id = repo_token.provider_repo_id
-             AND EXISTS (SELECT 1 FROM workspace WHERE status != 'archived')
+             AND EXISTS (SELECT 1 FROM workspace WHERE status = 'active')
              AND (g.delegated_by = (SELECT owner_person_id FROM workspace WHERE owner_left_at IS NULL)
                OR EXISTS (SELECT 1 FROM member a WHERE a.principal_id = g.delegated_by AND a.kind = 'person'
                  AND a.role IN ('owner', 'admin') AND a.revoked_at IS NULL)))

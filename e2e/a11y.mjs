@@ -1301,7 +1301,15 @@ async function keyboardPaths(s) {
     await page.keyboard.press("Enter");
     const invite = page.getByRole("menuitem", { name: "Invite", exact: true });
     await invite.waitFor({ timeout: 15_000 });
-    for (let presses = 0; presses < 5 && !(await invite.evaluate((el) => el === document.activeElement)); presses++) await page.keyboard.press("ArrowDown");
+    // The items show before Radix moves focus into the open menu, and an arrow key sent before then lands on the button and
+    // does nothing. So wait for a menu item to hold focus, and after each press for focus to move, before the next.
+    const focusedItem = () => page.evaluate(() => (document.activeElement?.getAttribute("role") === "menuitem" ? document.activeElement.textContent?.trim() : null));
+    await page.waitForFunction(() => document.activeElement?.getAttribute("role") === "menuitem", null, { timeout: 15_000 });
+    for (let presses = 0; presses < 5 && (await focusedItem()) !== "Invite"; presses++) {
+      const before = await focusedItem();
+      await page.keyboard.press("ArrowDown");
+      await page.waitForFunction((was) => document.activeElement?.getAttribute("role") === "menuitem" && document.activeElement.textContent?.trim() !== was, before, { timeout: 5_000 });
+    }
     ok(await invite.evaluate((el) => el === document.activeElement), `the arrow keys didn't reach Invite: ${await activeText(page)}`);
     await page.keyboard.press("Enter");
     await page.getByRole("dialog", { name: "Invite" }).getByRole("button", { name: "Create invitation" }).waitFor({ timeout: 15_000 });

@@ -2973,7 +2973,7 @@ async function keyboardPaths(s) {
     const body = page.getByRole("textbox", { name: "Brief" });
     await body.waitFor({ timeout: 15_000 });
     ok(await body.evaluate((el) => el === document.activeElement), `opening the brief left focus on ${await activeText(page)}`);
-    ok(await page.getByRole("button", { name: "Write" }).getAttribute("aria-pressed") === "true", "Write isn't the pressed choice when the brief opens");
+    ok(await page.getByRole("group", { name: "Write or preview" }).getByRole("button", { name: "Write", exact: true }).getAttribute("aria-pressed") === "true", "Write isn't the pressed choice when the brief opens");
     await audit(page, "Brief, editing the brief");
     await page.keyboard.press("Escape");
     await brief.waitFor({ timeout: 15_000 });

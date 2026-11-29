@@ -17,6 +17,8 @@
 //!
 //! Anything else is **not known**, and is never guessed in either direction. Pure: the room reads the rows and asks here.
 
+use crate::release::{ATTEMPT_DEADLINE_MS, FETCH_PASSES, TREE_READS};
+use crate::release_driver::MAX_ATTEMPT_READS;
 use crate::repositories::valid_commit_sha;
 
 /// At most this many recorded merges are compared for one preview release, the newest first. The rest stay not known.
@@ -24,6 +26,32 @@ pub const MAX_MERGE_CHECKS: usize = 8;
 /// At most this many of the room's recorded merges are placed in one read, the newest first. The rest are left out,
 /// which the reader takes as not known.
 pub const MAX_MERGES_PLACED: usize = 50;
+
+/// The longest one compare may take. Shorter than a tree or file read's own limit: a compare is never worth holding the
+/// release for. **Proposed.**
+pub const COMPARE_CALL_MS: u64 = 5_000;
+
+/// What an upload attempt keeps for sending its files, its script's write and the room's checks after the compares:
+/// three of its five minutes. No compare starts unless this and a compare's own time are still left, so a slow GitHub
+/// can't take the time the release needs. **Proposed.**
+pub const MERGE_CHECK_KEEPS_MS: i64 = 3 * 60 * 1000;
+
+const _: () = assert!(MERGE_CHECK_KEEPS_MS + (COMPARE_CALL_MS as i64) < ATTEMPT_DEADLINE_MS);
+
+/// Whether one more compare may start with `left_ms` of the attempt's time left.
+pub fn may_compare(left_ms: i64) -> bool {
+    left_ms >= MERGE_CHECK_KEEPS_MS.saturating_add(COMPARE_CALL_MS as i64)
+}
+
+/// **How many compares an attempt of a release of `files` files may reserve:** at most [`MAX_MERGE_CHECKS`], and only
+/// what its two tree reads and two passes over its files leave of `MAX_ATTEMPT_READS`, so the attempt's documented
+/// maximum, and every share figure built on it, stays true. A full-size release compares nothing, and its merges stay
+/// not known.
+pub fn merge_check_reads(files: u32) -> usize {
+    let used = TREE_READS.saturating_add(files.saturating_mul(FETCH_PASSES));
+    let left = usize::try_from(MAX_ATTEMPT_READS.saturating_sub(used)).unwrap_or(usize::MAX);
+    left.min(MAX_MERGE_CHECKS)
+}
 
 /// What GitHub's compare of the preview's commit (base) with a merge's commit (head) said.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

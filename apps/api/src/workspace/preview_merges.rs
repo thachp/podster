@@ -178,7 +178,8 @@ pub(super) fn to_compare(sql: &SqlStorage, release_id: &str, repo_id: i64) -> R<
     Ok(Some((preview.commit.clone(), picked)))
 }
 
-/// Records what the job's compares answered, in the caller's transaction. A row is written once and never rewritten.
+/// Records what the job's compares answered, in the caller's transaction. A row is written once and never rewritten. A
+/// task's recorded merge commit doesn't change once it succeeded, and a row for another commit is never read (`part`).
 pub(super) fn record(
     sql: &SqlStorage,
     release_id: &str,

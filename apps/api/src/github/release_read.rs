@@ -116,6 +116,11 @@ impl Attempt {
         }
     }
 
+    /// What is left of the attempt's time now, in milliseconds.
+    pub(crate) fn left_ms(&self) -> i64 {
+        attempt_left_ms(self.started, (self.now)())
+    }
+
     /// An attempt by the Worker's own clock.
     pub(crate) fn by_the_clock() -> Attempt {
         Attempt::starting(Box::new(|| Date::now().as_millis() as i64))
@@ -333,7 +338,18 @@ impl<'a> ReleaseReader<'a> {
     /// there was no answer: unreachable, timed out, or the deadline already passed. `Some((status, None))` for an
     /// answer longer than the cap. A redirect is never followed.
     async fn get(&self, path: &str, accept: &str, cap: usize) -> Option<(u16, Option<Vec<u8>>)> {
-        let wait_ms = self.attempt.call_ms(CALL_TIMEOUT_MS)?;
+        self.get_within(path, accept, cap, CALL_TIMEOUT_MS).await
+    }
+
+    /// [`ReleaseReader::get`] with its own call limit, still under the attempt's deadline.
+    async fn get_within(
+        &self,
+        path: &str,
+        accept: &str,
+        cap: usize,
+        limit_ms: u64,
+    ) -> Option<(u16, Option<Vec<u8>>)> {
+        let wait_ms = self.attempt.call_ms(limit_ms)?;
         let url = format!("{API}{path}");
         let controller = AbortController::default();
         let signal = controller.signal();
@@ -488,10 +504,11 @@ impl<'a> ReleaseReader<'a> {
             self.repo_id
         );
         match self
-            .get(
+            .get_within(
                 &path,
                 "application/vnd.github+json",
                 MAX_COMPARE_ANSWER_BYTES,
+                podster_core::preview_merges::COMPARE_CALL_MS,
             )
             .await
         {

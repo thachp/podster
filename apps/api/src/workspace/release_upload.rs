@@ -82,6 +82,7 @@ use podster_core::app_code::{
 use podster_core::app_requests::HostKind;
 use podster_core::app_store::Binding;
 use podster_core::preview_build::{build_id_of, names_browser_storage, FetchedFile};
+use podster_core::preview_merges::{may_compare, merge_check_reads};
 use podster_core::release::{
     fetch_batches, file_reads, upload_requests, ReleaseState, FETCH_PASSES, TREE_READS,
 };
@@ -840,6 +841,7 @@ impl Workspace {
                                         &release_id,
                                         &owner,
                                         repo_id,
+                                        first.plan.count(),
                                         &label,
                                         kind_of(&form).1,
                                         lease,
@@ -989,93 +991,118 @@ impl Workspace {
         release_id: &str,
         owner: &str,
         repo_id: i64,
+        files: u32,
         label: &str,
         wants_store: bool,
         lease: Option<&release_driver::StepLease>,
         go_on: &dyn Fn() -> bool,
     ) -> R<StoreOutcome> {
-        self.preview_merge_checks(reader, attempt, release_id, owner, repo_id, go_on)
-            .await;
+        let checks = MergeChecks {
+            reader,
+            attempt,
+            release_id,
+            owner,
+            repo_id,
+            files,
+            go_on,
+        };
+        self.preview_merge_checks(&checks).await;
         self.store_before_upload(release_id, label, wants_store, lease)
             .await
     }
 
     /// **The job's merge checks for a preview release** (`preview_merges`), after its tree was read and its build recorded,
-    /// with the read's own token and reserved from the same budget. Never fails or holds the release: a fault is logged by
-    /// its code and the merges stay not known.
-    async fn preview_merge_checks(
-        &self,
-        reader: &ReleaseReader<'_>,
-        attempt: &Attempt,
-        release_id: &str,
-        owner: &str,
-        repo_id: i64,
-        go_on: &dyn Fn() -> bool,
-    ) {
-        let code = match self
-            .merge_checks(reader, attempt, release_id, owner, repo_id, go_on)
-            .await
-        {
+    /// with the read's own token and reserved from the same budget, inside the attempt's own maximum. Never fails or holds
+    /// the release: a fault is logged by its code and the merges stay not known.
+    async fn preview_merge_checks(&self, checks: &MergeChecks<'_, '_>) {
+        let code = match self.merge_checks(checks).await {
             Ok(code) => code,
             Err(_) => Some("merge_checks_failed"),
         };
         if let Some(code) = code {
             console_log!(
                 "preview: merge checks left merges not known: release={} code={}",
-                release_id,
+                checks.release_id,
                 code
             );
         }
     }
 
-    /// The checks themselves: `Some(code)` when some were left undone.
-    async fn merge_checks(
-        &self,
-        reader: &ReleaseReader<'_>,
-        attempt: &Attempt,
-        release_id: &str,
-        owner: &str,
-        repo_id: i64,
-        go_on: &dyn Fn() -> bool,
-    ) -> R<Option<&'static str>> {
+    /// The checks themselves: `Some(code)` when some were left undone. **Each compare starts only while the attempt keeps
+    /// what sending its files needs** (`may_compare`), and nothing is recorded once the step's lease has run out.
+    async fn merge_checks(&self, checks: &MergeChecks<'_, '_>) -> R<Option<&'static str>> {
         let sql = self.state.storage().sql();
-        let Some((commit, picked)) = super::preview_merges::to_compare(&sql, release_id, repo_id)?
+        let Some((commit, mut picked)) =
+            super::preview_merges::to_compare(&sql, checks.release_id, checks.repo_id)?
         else {
             return Ok(None);
         };
+        let room = merge_check_reads(checks.files);
+        let short = picked.len() > room;
+        picked.truncate(room);
         if picked.is_empty() {
-            return Ok(None);
+            return Ok(short.then_some("merge_checks_no_reads"));
         }
-        if !go_on() {
+        if !(checks.go_on)() {
             return Ok(Some(release_driver::LEASE_LOST));
         }
+        if !may_compare(checks.attempt.left_ms()) {
+            return Ok(Some("merge_checks_no_time"));
+        }
         let reads = u32::try_from(picked.len()).unwrap_or(u32::MAX);
-        if reserve(&self.env, release_id, owner, reads, attempt)
-            .await
-            .is_err()
+        if reserve(
+            &self.env,
+            checks.release_id,
+            checks.owner,
+            reads,
+            checks.attempt,
+        )
+        .await
+        .is_err()
         {
             return Ok(Some("merge_checks_unreserved"));
         }
         let mut found = Vec::with_capacity(picked.len());
-        let mut unclear = false;
+        let mut left_out = short.then_some("merge_checks_no_reads");
         for (task_id, sha) in picked {
-            if !go_on() {
-                unclear = true;
+            if !(checks.go_on)() {
+                left_out = Some(release_driver::LEASE_LOST);
                 break;
             }
-            match reader.compare(&commit, &sha).await {
+            if !may_compare(checks.attempt.left_ms()) {
+                left_out = Some("merge_checks_no_time");
+                break;
+            }
+            match checks.reader.compare(&commit, &sha).await {
                 Some(compared) => found.push((task_id, sha, compared)),
-                None => unclear = true,
+                None => left_out = left_out.or(Some("merge_checks_unclear")),
             }
         }
-        if !found.is_empty() {
-            let id = release_id.to_owned();
-            self.release_transaction(move |sql| {
-                super::preview_merges::record(sql, &id, &found, release_now(sql))?;
-                Ok(Value::Null)
-            })
-            .await?;
+        if found.is_empty() {
+            return Ok(left_out);
         }
-        Ok(unclear.then_some("merge_checks_unclear"))
+        // Nothing is written once the step's lease has run out: the answers are dropped, and asked again next attempt.
+        if !(checks.go_on)() {
+            return Ok(Some(release_driver::LEASE_LOST));
+        }
+        let id = checks.release_id.to_owned();
+        self.release_transaction(move |sql| {
+            super::preview_merges::record(sql, &id, &found, release_now(sql))?;
+            Ok(Value::Null)
+        })
+        .await?;
+        Ok(left_out)
     }
+}
+
+/// What one attempt's merge checks need: its reader and clock, the release and who its reads are charged to, its
+/// repository, how many files its tree holds, and its lease.
+struct MergeChecks<'r, 'a> {
+    reader: &'r ReleaseReader<'a>,
+    attempt: &'r Attempt,
+    release_id: &'r str,
+    owner: &'r str,
+    repo_id: i64,
+    files: u32,
+    go_on: &'r dyn Fn() -> bool,
 }

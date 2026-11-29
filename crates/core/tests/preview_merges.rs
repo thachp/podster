@@ -143,3 +143,23 @@ fn the_job_compares_only_what_isnt_settled_newest_first_capped_before_retries() 
         (4..2 + MAX_MERGE_CHECKS).collect::<Vec<_>>()
     );
 }
+
+#[test]
+fn compares_fit_inside_an_attempts_reads_and_leave_it_its_time() {
+    use podster_core::release::{ATTEMPT_DEADLINE_MS, FETCH_PASSES, TREE_READS};
+    use podster_core::release_driver::MAX_ATTEMPT_READS;
+    use podster_core::release_tree::MAX_FILES;
+    assert_eq!(merge_check_reads(1), MAX_MERGE_CHECKS);
+    assert_eq!(merge_check_reads(MAX_FILES as u32), 0);
+    assert_eq!(merge_check_reads(MAX_FILES as u32 - 2), 4);
+    for files in 0..=MAX_FILES as u32 {
+        let total = TREE_READS + files * FETCH_PASSES + merge_check_reads(files) as u32;
+        assert!(total <= MAX_ATTEMPT_READS, "{files} files");
+    }
+    assert!(may_compare(ATTEMPT_DEADLINE_MS));
+    assert!(may_compare(MERGE_CHECK_KEEPS_MS + COMPARE_CALL_MS as i64));
+    assert!(!may_compare(
+        MERGE_CHECK_KEEPS_MS + COMPARE_CALL_MS as i64 - 1
+    ));
+    assert!(!may_compare(0));
+}

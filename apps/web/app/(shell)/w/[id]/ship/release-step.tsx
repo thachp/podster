@@ -10,7 +10,7 @@ import { ShipConfirm } from "./ship-confirm";
 import { Status } from "@/components/design-system/status";
 import { ReadFailure } from "@/components/shell/read-failure";
 import { CommitRef } from "./preview-section";
-import { canGoBack, HISTORY_WORDS, historyTime, type HistoryRow } from "./release-history";
+import { canGoBack, HISTORY_WORDS, historyAt, historyTime, releaseName, type HistoryRead } from "./release-history";
 
 export const RELEASE_UNAVAILABLE_HERE = "Release isn't available on this Podster deployment, so nothing goes to customers from here.";
 export const PRIVATE_CANT_RELEASE = "Only a public workroom can release. This workroom is private, so nothing in it goes live, and Ship offers no release. Its owner can make it public on Brief.";
@@ -215,16 +215,20 @@ export function ReleaseStep({ roomId, plan, mayRelease, managesPreview }: { room
 }
 
 /**
- * Releases' History (owner, 2026-11-29; the demo's History under the release step): each checked task's latest release
- * that went live, left, failed or was declined, by `releaseHistory`. No read lists a room's releases, so this is what Ship
- * read, and it says so. Going back is offered on a release that was live and has been replaced or taken off, only to someone with their
- * own live deployment grant where release controls show at all; it's a new release that needs approval, as any release
- * does, and the dialog says so first. Rust decides it again. Task titles are agent content, shown as plain text.
+ * Releases' History (owner, 2026-11-29; the demo's History under the release step): the room's releases that went live,
+ * left, failed or were declined, from `listReleases`, by `releaseHistory`. The server lists each release only to whoever is
+ * shown its task's change and numbers them only for whoever sees the whole room, so a row is named r1, r2… only when the
+ * server said so. Going back is offered on a release that was live and has been replaced or taken off, only to someone with
+ * their own live deployment grant where release controls show at all; it's a new release that needs approval, as any
+ * release does, and the dialog says so first. Rust decides it again. Task titles are agent content, shown as plain text.
  */
-export function ReleaseHistory({ roomId, rows, mayGoBack, repository, checked, failed = false }: { roomId: string; rows: HistoryRow[]; mayGoBack: boolean; repository: string | null; checked: number; failed?: boolean }) {
+export function ReleaseHistory({ roomId, history, titles, mayGoBack, repository }: { roomId: string; history: HistoryRead; titles: Record<string, string>; mayGoBack: boolean; repository: string | null }) {
   const commands = useCommands(null);
   const { send, retrying } = commands;
   const after = useRef<HTMLDivElement>(null);
+  if (history.kind === "not-shown") return null;
+  const rows = history.kind === "rows" ? history.rows : [];
+  const names = Object.fromEntries(rows.map((row) => [row.release.id, releaseName(row.release)]));
   return (
     <section aria-labelledby="ship-history" className="flex flex-col gap-2.5">
       <h2 id="ship-history" className="text-xs font-semibold tracking-wide text-faint uppercase">
@@ -234,24 +238,31 @@ export function ReleaseHistory({ roomId, rows, mayGoBack, repository, checked, f
         <CommandNotice commands={commands} />
       </div>
       <div data-slot="panel" className="rounded-[14px] border border-border bg-surface">
-        {failed ? (
+        {history.kind === "failed" ? (
           <div className="px-4 py-[13px] text-sm">
             <ReadFailure />
           </div>
         ) : rows.length === 0 ? (
-          <p className="px-4 py-[13px] text-sm text-muted-foreground">Nothing to show from the tasks Ship read.</p>
+          <p className="px-4 py-[13px] text-sm text-muted-foreground">No release has gone live, left or ended yet.</p>
         ) : (
           <ul aria-label="Release history" className="flex flex-col">
             {rows.map((row) => {
-              const commit = shortCommit(row.release.commit_sha);
+              const commit = shortCommit(row.release.commitSha);
               const words = HISTORY_WORDS[row.kind];
+              const name = names[row.release.id];
+              const at = historyAt(row.release);
+              const title = row.release.taskId ? titles[row.release.taskId] : undefined;
+              const back = row.release.rollbackTo ? names[row.release.rollbackTo] : null;
               return (
-                <li key={row.release.release_id} className="flex flex-wrap items-center gap-x-3.5 gap-y-1 border-b border-border px-4 py-[13px] text-sm last:border-b-0">
+                <li key={row.release.id} className="flex flex-wrap items-center gap-x-3.5 gap-y-1 border-b border-border px-4 py-[13px] text-sm last:border-b-0">
+                  {name ? <span className="w-[4ch] shrink-0 font-mono font-medium">{name}</span> : null}
                   <span className="w-[7ch] shrink-0">
-                    <CommitRef sha={row.release.commit_sha} repository={repository} />
+                    <CommitRef sha={row.release.commitSha} repository={repository} />
                   </span>
                   <span className="min-w-40 flex-1 break-words">
-                    <time dateTime={new Date(row.release.observed_at).toISOString()}>{historyTime(row.release.observed_at)}</time> <span className="text-muted-foreground">· {plainName(row.task.title)}</span>
+                    <time dateTime={new Date(at).toISOString()}>{historyTime(at)}</time>
+                    {title ? <span className="text-muted-foreground"> · {plainName(title)}</span> : null}
+                    {row.release.rollbackTo ? <span className="text-muted-foreground"> · went back to {back ?? "an earlier release"}</span> : null}
                   </span>
                   <Status meaning={words.meaning}>{words.word}</Status>
                   {mayGoBack && canGoBack(row) ? (
@@ -272,7 +283,7 @@ export function ReleaseHistory({ roomId, rows, mayGoBack, repository, checked, f
                       }
                       confirm="Ask to go back"
                       action={() =>
-                        send(`/api/v1/workspaces/${encodeURIComponent(roomId)}/releases/${encodeURIComponent(row.release.release_id)}/rollback`, {}, `Asked. Going back to commit ${commit} waits for the owner or an admin to approve it.`, {
+                        send(`/api/v1/workspaces/${encodeURIComponent(roomId)}/releases/${encodeURIComponent(row.release.id)}/rollback`, {}, `Asked. Going back to commit ${commit} waits for the owner or an admin to approve it.`, {
                           explain: (code, status) => explainRollbackRefusal(code, explainPublishRefusal, status),
                         })
                       }
@@ -285,7 +296,8 @@ export function ReleaseHistory({ roomId, rows, mayGoBack, repository, checked, f
           </ul>
         )}
       </div>
-      {!failed && checked > 0 ? <p className="text-[13px] text-muted-foreground">Each finished task&apos;s latest release, for the {checked === 1 ? "1 task" : `${checked} tasks`} Ship read. Podster has no list of every release yet.</p> : null}
+      {history.kind === "rows" && history.more ? <p className="text-[13px] text-muted-foreground">Showing the newest 50 releases.</p> : null}
+      {history.kind === "rows" && !history.numbered && rows.length > 0 ? <p className="text-[13px] text-muted-foreground">Only releases of tasks you can see are listed.</p> : null}
     </section>
   );
 }

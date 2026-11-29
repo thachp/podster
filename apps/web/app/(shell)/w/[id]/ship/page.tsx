@@ -17,7 +17,7 @@ import { previewRead, previewState } from "./preview-model";
 import { PreviewSection } from "./preview-section";
 import { AppDomain, PreviewHostname } from "./custom-domain";
 import { ReleaseHistory, ReleaseStep } from "./release-step";
-import { releaseHistory } from "./release-history";
+import { historyRead } from "./release-history";
 import { ApprovedWork, Infrastructure, Step } from "./ship-steps";
 import { ShipSections } from "./ship-sections";
 import { ShareRepository } from "./share-repository";
@@ -38,8 +38,8 @@ const TASK_PAGES = 2;
  * is. Rust decides every command again.
  *
  * Reads, at most: the room, the preview, the release configuration, visibility, the repository, two task pages, the
- * grants, the approvals, the custom domain, what the app is bound to, and the release status of the 8 newest finished tasks
- * and the preview's own: 20, plus names and the agents list only where an approval or a domain request names someone.
+ * grants, the approvals, the custom domain, what the app is bound to, the room's releases, and the release status of the 8
+ * newest finished tasks and the preview's own: 21, plus names and the agents list only where an approval or a domain request names someone.
  */
 export default async function Ship({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -54,7 +54,7 @@ export default async function Ship({ params }: { params: Promise<{ id: string }>
   // Release off for the deployment: its routes answer as missing to everyone, and there is nothing further to read.
   const releaseExists = !(releaseAnswer.kind === "off" && read.kind === "unavailable");
 
-  const [visibility, repository, taskList, grantsRead, approvalsRead, hostnameRead, appRead] = releaseExists
+  const [visibility, repository, taskList, grantsRead, approvalsRead, hostnameRead, appRead, releasesRead] = releaseExists
     ? await Promise.all([
         // The owner and admins read all of it, a person who is a member only the value (decision 275), and a guest nothing.
         settled(gatewayQuery<RoomVisibilityValue>(`/api/v1/workspaces/${ws}/visibility`)),
@@ -65,8 +65,10 @@ export default async function Ship({ params }: { params: Promise<{ id: string }>
         manages && releaseAnswer.kind === "on" ? settled(gatewayQuery<AppHostname>(`/api/v1/workspaces/${ws}/app-hostname`)) : null,
         // What Podster bound to the live release (2026-11-29): the owner's and admins', as the configuration is.
         manages && releaseAnswer.kind === "on" ? settled(gatewayQuery<unknown>(`/api/v1/workspaces/${ws}/app`)) : null,
+        // The room's release history (2026-11-29): each release the server lets this viewer see; a guest is refused.
+        settled(gatewayQuery<unknown>(`/api/v1/workspaces/${ws}/releases`)),
       ])
-    : [null, null, null, null, null, null, null];
+    : [null, null, null, null, null, null, null, null];
 
   const isPublic = visibility?.ok ? visibility.data.visibility === "public" : null;
   const fullName = repository?.ok ? (repository.data.repository?.full_name ?? null) : null;
@@ -129,7 +131,7 @@ export default async function Ship({ params }: { params: Promise<{ id: string }>
         ) : null}
         <ReleaseStep roomId={id} plan={plan} mayRelease={mayRelease} managesPreview={manages} />
       </Step>
-      <ReleaseHistory roomId={id} rows={releaseHistory(shipTasks)} mayGoBack={mayRelease && isPublic !== false && !archived} repository={fullName} checked={shipTasks.length} failed={taskList?.ok === false} />
+      {releasesRead ? <ReleaseHistory roomId={id} history={historyRead(releasesRead) ?? { kind: "failed" }} titles={titles} mayGoBack={mayRelease && isPublic !== false && !archived} repository={fullName} /> : null}
     </>
   );
 

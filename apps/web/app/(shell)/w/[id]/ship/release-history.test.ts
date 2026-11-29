@@ -1,41 +1,56 @@
 import { describe, expect, it } from "vitest";
-import { canGoBack, historyTime, releaseHistory } from "./release-history";
-import { shipTaskOf, type ShipTask } from "./ship-model";
+import { canGoBack, historyAt, historyRead, historyTime, parseReleaseList, releaseHistory, type ReleaseRecord } from "./release-history";
+
+// `listReleases` (2026-11-29), read for shape, and History's rows from it.
 
 const SHA = (c: string) => c.repeat(40);
-const task = (id: string, release: unknown): ShipTask =>
-  shipTaskOf({ id, title: id }, { ok: true, data: { merge: { state: "succeeded", reason: null, observed_at: 1, sha: SHA("a"), requested_by: null }, release } }) as ShipTask;
-const rel = (state: string, served: boolean, observed_at: number) => ({ exists: true, release_id: `rel_${state}`, commit_sha: SHA("b"), state, observed_at, failure_code: null, served, result_url: null, waiting: null });
+const ID = (n: number) => `rel_${n.toString(16).padStart(32, "0")}`;
+const wire = (n: number, state: string, served = false, extra: Record<string, unknown> = {}) => ({ id: ID(n), number: n, task_id: "tsk_a", commit_sha: SHA("b"), state, served, requested_at: n, approved_at: null, finished_at: null, rollback_to: null, failure_code: null, ...extra });
+const records = (...rows: ReturnType<typeof wire>[]) => parseReleaseList({ releases: rows, next_cursor: null })!.releases;
+
+describe("listReleases, read", () => {
+  it("takes each record as the server gave it", () => {
+    expect(parseReleaseList({ releases: [wire(2, "served", true, { approved_at: 5, rollback_to: ID(1) })], next_cursor: ID(2) })).toEqual({
+      releases: [{ id: ID(2), number: 2, taskId: "tsk_a", commitSha: SHA("b"), state: "served", served: true, requestedAt: 2, approvedAt: 5, finishedAt: null, rollbackTo: ID(1) }],
+      more: true,
+    });
+    expect(parseReleaseList({ releases: [wire(1, "failed", false, { number: null, task_id: null })], next_cursor: null })?.releases[0]).toMatchObject({ number: null, taskId: null });
+  });
+
+  it("makes a page with any odd record a failed read, never a shorter history", () => {
+    for (const odd of [{ state: "live" }, { number: 0 }, { number: "1" }, { id: "rel_x" }, { commit_sha: "abc" }, { served: "yes" }, { rollback_to: "r1" }, { approved_at: "now" }]) {
+      expect(parseReleaseList({ releases: [wire(1, "served"), { ...wire(2, "replaced"), ...odd }], next_cursor: null }), JSON.stringify(odd)).toBeNull();
+    }
+    expect(parseReleaseList({ releases: "none", next_cursor: null })).toBeNull();
+    expect(parseReleaseList({ releases: [] })).toBeNull();
+    expect(historyRead({ ok: true, data: { releases: [{}], next_cursor: null } })).toEqual({ kind: "failed" });
+    expect(historyRead({ ok: false, status: 403, code: "not_allowed" })).toEqual({ kind: "not-shown" });
+    expect(historyRead({ ok: false, status: 500, code: "internal_error" })).toEqual({ kind: "failed" });
+    expect(historyRead(null)).toBeNull();
+  });
+});
 
 describe("releaseHistory", () => {
-  it("keeps what went live, left, failed or was declined, live first then newest; nothing waiting or under way, and nothing unread", () => {
-    const rows = releaseHistory([
-      task("old", rel("replaced", false, 10)),
-      task("waiting", rel("awaiting_approval", false, 50)),
-      task("going", rel("uploading", false, 60)),
-      task("confirming", rel("awaiting_confirmation", false, 70)),
-      task("failed", rel("failed", false, 40)),
-      task("live", rel("served", true, 20)),
-      task("off", rel("unpublished", false, 30)),
-      task("declined", rel("declined", false, 5)),
-      task("none", { exists: false }),
-      task("hidden", null),
+  it("keeps what went live, left, failed or was declined, live first then the server's order; nothing waiting or under way", () => {
+    const rows = releaseHistory(records(wire(8, "declined"), wire(7, "awaiting_approval"), wire(6, "uploading"), wire(5, "awaiting_confirmation"), wire(4, "failed"), wire(3, "unpublished"), wire(2, "served", true), wire(1, "replaced")));
+    expect(rows.map((row) => [row.release.number, row.kind])).toEqual([
+      [2, "live"],
+      [8, "declined"],
+      [4, "failed"],
+      [3, "unpublished"],
+      [1, "replaced"],
     ]);
-    expect(rows.map((row) => [row.task.id, row.kind])).toEqual([
-      ["live", "live"],
-      ["failed", "failed"],
-      ["off", "unpublished"],
-      ["old", "replaced"],
-      ["declined", "declined"],
-    ]);
-    expect(rows.filter(canGoBack).map((row) => row.task.id)).toEqual(["off", "old"]);
+    expect(rows.filter(canGoBack).map((row) => row.release.number)).toEqual([3, 1]);
   });
 
   it("says Live only by served, whatever the state is called", () => {
-    expect(releaseHistory([task("x", rel("replaced", true, 1))])[0].kind).toBe("live");
+    expect(releaseHistory(records(wire(1, "replaced", true)))[0].kind).toBe("live");
+    expect(releaseHistory(records(wire(1, "served", false)))).toEqual([]);
   });
 
-  it("formats the server's time in UTC", () => {
+  it("times a row by its end, then its approval, then its request, in UTC", () => {
+    const at = (extra: Record<string, unknown>) => historyAt(records(wire(1, "failed", false, extra))[0] as ReleaseRecord);
+    expect([at({ finished_at: 30, approved_at: 20 }), at({ approved_at: 20 }), at({})]).toEqual([30, 20, 1]);
     expect(historyTime(Date.UTC(2026, 0, 3, 9, 5))).toBe("Jan 3, 9:05 AM UTC");
   });
 });

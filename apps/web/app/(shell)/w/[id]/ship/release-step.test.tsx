@@ -4,7 +4,8 @@ import axe from "axe-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setUrl } from "@/test/next-navigation";
 import { PREVIEW_DIFFERENCES, STORAGE_WARNING, type PreviewRelease } from "./preview-model";
-import { GoBack, PRIVATE_CANT_RELEASE, RELEASE_NEEDS_GRANT, ReleaseStep } from "./release-step";
+import { PRIVATE_CANT_RELEASE, RELEASE_NEEDS_GRANT, ReleaseHistory, ReleaseStep } from "./release-step";
+import { releaseHistory } from "./release-history";
 import { shipTaskOf, type ReleasePlan, type ShipTask } from "./ship-model";
 
 // Step 3, Release to customers (DEMO-TO-WEB.md slice 7; decisions 259 and 266): controls only where a read says this viewer
@@ -131,12 +132,23 @@ describe("what the server says, said", () => {
   });
 });
 
-describe("going back", () => {
-  const target = { task: shipTask("tsk_a", SHA_A, HOSTILE), release: { exists: true as const, release_id: REL_A, commit_sha: SHA_A, state: "replaced" as const, observed_at: 1, failure_code: null, served: false, result_url: null, waiting: null } };
+describe("history and going back", () => {
+  const rel = (id: string, sha: string, state: string, served: boolean, observed_at: number) => ({ exists: true, release_id: id, commit_sha: sha, state, observed_at, failure_code: null, served, result_url: null, waiting: null });
+  const REL_B = `rel_${"0b".repeat(16)}`;
+  const tasks = [shipTask("tsk_a", SHA_A, HOSTILE, rel(REL_A, SHA_A, "replaced", false, Date.UTC(2026, 10, 28, 17, 45))), shipTask("tsk_b", SHA_B, "Task b", rel(REL_B, SHA_B, "served", true, Date.UTC(2026, 10, 28, 17, 45)))];
+  const history = (mayGoBack = true) => render(<ReleaseHistory roomId="ws_1" rows={releaseHistory(tasks)} mayGoBack={mayGoBack} repository={null} checked={2} />);
+
+  it("lists live first, then earlier releases with the server's time in UTC, and says it's only what Ship read", () => {
+    history();
+    const rows = within(screen.getByRole("list", { name: "Release history" })).getAllByRole("listitem");
+    expect(rows.map((row) => row.textContent)).toEqual([expect.stringMatching(/^bbbbbbb.*Nov 28, 5:45 PM UTC.*Live$/), expect.stringContaining("Replaced by a later release · changes kept")]);
+    expect(within(rows[0]).queryByRole("button")).toBeNull();
+    expect(screen.getByRole("region", { name: "History" })).toHaveTextContent("for the 2 tasks Ship read. Podster has no list of every release yet.");
+  });
 
   it("asks first, says it needs approval, then sends the rollback with no body and shows the server's answer", async () => {
     replies[`POST /api/v1/workspaces/ws_1/releases/${REL_A}/rollback`] = { status: 200, body: { id: `rel_${"0d".repeat(16)}`, state: "awaiting_approval", rollback_to: REL_A } };
-    render(<GoBack roomId="ws_1" targets={[target]} mayRelease />);
+    history();
     const dialog = await open("Go back to the release of commit aaaaaaa");
     expect(dialog).toHaveTextContent("It needs approval by the owner or an admin");
     expect(sent).toHaveLength(0);
@@ -147,16 +159,28 @@ describe("going back", () => {
 
   it("says a refusal beside it", async () => {
     replies[`POST /api/v1/workspaces/ws_1/releases/${REL_A}/rollback`] = { status: 409, body: { error: { code: "rollback_target_invalid" } } };
-    render(<GoBack roomId="ws_1" targets={[target]} mayRelease />);
+    history();
     await userEvent.click(within(await open("Go back to the release of commit aaaaaaa")).getByRole("button", { name: "Ask to go back" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("can't be gone back to");
   });
 
-  it("isn't offered without a deployment grant, and keeps a task's title as text, out of every control", () => {
-    const { container } = render(<GoBack roomId="ws_1" targets={[target]} mayRelease={false} />);
+  it("offers no going back without a deployment grant, and keeps a task's title as text, out of every control", () => {
+    const { container } = history(false);
     expect(screen.queryByRole("button")).toBeNull();
     expect(container.querySelector("img")).toBeNull();
     expect(container).toHaveTextContent(HOSTILE);
+  });
+
+  it("says when nothing has gone live", () => {
+    const { container } = render(<ReleaseHistory roomId="ws_1" rows={[]} mayGoBack repository={null} checked={1} />);
+    expect(container).toHaveTextContent("No release of the finished tasks Ship read has gone live yet.");
+    expect(container).toHaveTextContent("for the 1 task Ship read.");
+  });
+
+  it("has no accessibility violations", async () => {
+    const { container } = history();
+    const results = await axe.run(container, { rules: { "color-contrast": { enabled: false } } });
+    expect(results.violations).toEqual([]);
   });
 });
 

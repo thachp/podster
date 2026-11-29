@@ -10,7 +10,7 @@ import { loadAttention } from "./load-attention";
 type Search = Record<string, string | string[] | undefined>;
 
 /**
- * Today, still at `/attention` (decision 261). `?room=` scopes it to a room, as the room's Sidebar links it. The room's
+ * Today, still at `/attention` (decision 261). `?room=` scopes it to a room, as ⌘K's "Today in this workroom" links it; the Sidebar's Today opens it unscoped. The room's
  * read is the one the shell's Sidebar makes, shared for the render; anything but success leaves Today unscoped, so a link
  * naming a room the person can't see shows nothing about it.
  */

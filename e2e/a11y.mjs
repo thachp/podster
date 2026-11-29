@@ -351,6 +351,10 @@ const screens = (s) => {
   return [
     // [name, path, text that shows the real screen, who]
     ["Sign in", "/sign-in", "Sign in", null],
+    // A failed sign-in's door (DEMO-TO-WEB slice 13). The expired-link door needs email sign-in, which the local Workers don't
+    // offer, so its unit test covers it and the agent's check on staging sees it.
+    ["Sign in, a failed sign-in", "/sign-in?error=1", "That sign-in didn't finish", null],
+    ["Emailed link landing", "/sign-in/email?token=not-a-real-token", "Continue to Podster", null],
     ["Your workrooms", "/workrooms", "Billing v2"],
     ["Create a workroom", "/workrooms/new", "Create workroom"],
     ["Explore", "/workrooms/explore", "Explore"],
@@ -363,6 +367,7 @@ const screens = (s) => {
     ["Add an agent Sheet", "/agents/connect", "Pair with Runner", "owner", true],
     ["Account", "/settings/profile", "Ada Owner"],
     ["Notifications", "/settings/notifications", "Notifications"],
+    ["Connect your chat", "/settings/connect", "Copy Podster's address"],
     ["Organization", "/settings/organization", "Ada Owner"],
     ["Organization, team", "/settings/organization", "Ada team", "owner", false, s.teamOrg],
     ["Organization, a workroom to recover", "/settings/organization", "Room to recover", "owner", false, s.teamOrg],
@@ -417,7 +422,7 @@ const screens = (s) => {
     ["Confirm Runner, key sent", `/pairing/${s.pairingKeySent}`, "Key fingerprint Runner sent"],
     ["Room invitation", `/invitations/${s.roomInvite.token}`, "Workroom invitation", "partner"],
     ["Organization invitation", `/join#${s.orgInvite.token}`, "Ada team", "partner"],
-    ["Not found", `/w/ws_${"0".repeat(32)}/overview`, "find that page"],
+    ["Not found", `/w/ws_${"0".repeat(32)}/overview`, "can't open this page"],
     ["Too many requests", "/too-many-requests?after=30&next=/attention", "Too many requests just now", null],
   ];
 };
@@ -1058,6 +1063,34 @@ async function keyboardPaths(s) {
     if (org) await context.clearCookies({ name: ORG_COOKIE });
     return { own, lost };
   };
+
+  // Account's Appearance (DEMO-TO-WEB slice 13): the theme changes at once, and the server renders it after a reload.
+  await keyboardPath("Appearance by keyboard changes the theme at once and keeps it through a reload", async () => {
+    const own = await contextFor(s.owner).newPage();
+    const theme = () => own.evaluate(() => document.documentElement.getAttribute("data-theme"));
+    try {
+      await own.goto(`${app}/settings/profile`);
+      const group = own.getByRole("group", { name: "Appearance" });
+      await group.waitFor();
+      await hydrated(own);
+      await tabTo(own, group.getByRole("button", { name: "Dark", exact: true }), "Appearance's Dark");
+      await own.keyboard.press("Enter");
+      await own.waitForFunction(() => document.documentElement.getAttribute("data-theme") === "dark", undefined, { timeout: 5_000 });
+      const response = await own.reload();
+      ok((await response.text()).match(/<html[^>]*>/)?.[0]?.includes('data-theme="dark"'), "after a reload, the server didn't render the saved Dark");
+      await own.getByRole("group", { name: "Appearance" }).getByRole("button", { name: "Dark", exact: true }).waitFor();
+      ok((await own.getByRole("button", { name: "Dark", exact: true }).getAttribute("aria-pressed")) === "true", "after a reload, Dark wasn't the pressed choice");
+      await hydrated(own);
+      await tabTo(own, own.getByRole("button", { name: "System", exact: true }), "Appearance's System");
+      await own.keyboard.press("Enter");
+      await own.waitForFunction(() => !document.documentElement.hasAttribute("data-theme"), undefined, { timeout: 5_000 });
+      ok((await theme()) === null, "System left a data-theme attribute");
+    } finally {
+      // Other paths set their own theme, so this context keeps no saved choice.
+      await contextFor(s.owner).clearCookies({ name: THEME_COOKIE });
+      await own.close();
+    }
+  });
 
   await keyboardPath("forms filled in before the page is ready keep what they show", async () => {
     const screensToFill = [

@@ -5,7 +5,7 @@ import { usePathname } from "next/navigation";
 import { cn } from "cn";
 
 const SECTIONS = [
-  { href: "/settings/profile", label: "Profile" },
+  { href: "/settings/profile", label: "Account" },
   { href: "/settings/organization", label: "Organization" },
   { href: "/settings/notifications", label: "Notifications" },
 ];

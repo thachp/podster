@@ -65,7 +65,7 @@ export function screensFor(room: PaletteRoom): (JumpTarget & { keywords: string 
     page("/settings/profile", "Account", "profile settings appearance theme"),
     page("/settings/organization", "Organization", "people members"),
     page("/settings/notifications", "Notifications"),
-    page("/agents/connect", "Connect your chat", "mcp claude chatgpt grok"),
+    page("/settings/connect", "Connect your chat", "mcp claude chatgpt grok"),
   ];
   if (!room) return global;
   const base = `/w/${encodeURIComponent(room.id)}`;

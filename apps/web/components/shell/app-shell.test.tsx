@@ -247,7 +247,7 @@ describe("the account menu", () => {
       .filter((text) => text !== "Acme" && text !== "BetaCurrent");
     expect(items).toEqual(["Account", "Organization", "Notifications", "Connect your chat", "Keyboard shortcuts", "Sign out"]);
     expect(within(menu).queryByText("Billing")).toBeNull();
-    expect(within(menu).getByRole("link", { name: "Connect your chat" })).toHaveAttribute("href", "/agents/connect");
+    expect(within(menu).getByRole("link", { name: "Connect your chat" })).toHaveAttribute("href", "/settings/connect");
   });
 
   it("marks the organization the person is working in", async () => {

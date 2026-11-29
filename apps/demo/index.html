@@ -79,6 +79,7 @@ p { margin: 0; }
 .rmenu .it .t { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.3; }
 .rmenu .it small { color: var(--faint); font-size: 12px; }
 .rmenu .it .pill { margin-left: auto; }
+.side .sec { margin: 16px 8px 6px; font-size: 11.5px; font-weight: 600; letter-spacing: .02em; color: var(--faint); }
 .nav { display: flex; align-items: center; gap: 10px; padding: 7px 8px; border-radius: 8px; color: var(--muted); text-decoration: none; font-weight: 500; }
 .nav:hover { background: var(--sunk); color: var(--text); }
 .nav[aria-current="page"] { background: var(--sunk); color: var(--text); font-weight: 600; }
@@ -620,6 +621,8 @@ input.in, select.in { height: 38px; padding: 0 12px; }
 .collapsed .side { width: 64px; padding-left: 10px; padding-right: 10px; }
 .collapsed .side .nl, .collapsed .who-txt, .collapsed .who-btn .ud { display: none; }
 .collapsed .brand { justify-content: center; padding-left: 0; padding-right: 0; }
+.collapsed .side .sec { height: 1px; margin: 10px 6px; background: var(--line); }
+.collapsed .side .sec .nl { display: none; }
 .collapsed .room { justify-content: center; padding: 6px; border-color: transparent; }
 .collapsed .nav { justify-content: center; position: relative; padding: 9px 0; }
 .collapsed .nav .n { position: absolute; top: 2px; right: 4px; margin: 0; min-width: 16px; height: 16px; font-size: 10px; padding: 0 4px; }
@@ -938,7 +941,7 @@ function userMenu() {
   return '<div class="umenu' + (S.collapsed ? ' narrow' : '') + (S.menuEnter ? ' enter' : '') + '" role="menu" aria-label="Account">' +
     '<div class="hd"><span class="av">' + m.av + '</span><span class="who-txt"><span>' + m.name + '</span><small>' + m.email + '</small></span></div><hr>' +
     it(k ? '#k-me' : '#me', I.account, 'Account') + (k ? '' : it('#org', I.org, 'Organization')) + it('', I.today.replace('<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>', '<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M7 14h10"/>'), 'Keyboard shortcuts', 'keys') + it(k ? '#k-connect' : '#connect', I.swap.replace('M7 4 3 8l4 4M3 8h14M17 20l4-4-4-4M21 16H7', 'M4 6h16v10H8l-4 4z'), 'Connect your chat') + it(k ? '#k-mail' : '#mail', I.bell, 'Notifications') + (k ? it('#k-record', I.ship, 'Track record') : it('#org', I.org, 'Bakery on Elm')) +
-    '<hr>' + it('', I.swap, 'Demo \u00b7 see it as ' + (k ? 'Elena, the owner' : 'Sam, a contributor'), 'persona') + (k ? '' : it('', I.swap, 'Demo \u00b7 see it as ' + (S.as === 'marco' ? 'Elena, the owner' : 'Marco, a teammate'), 'as-marco')) +
+    '<hr>' + it('', I.swap, 'Demo \u00b7 see it as ' + (k ? 'Elena, who owns the workroom' : 'Sam, who runs agents'), 'persona') + (k ? '' : it('', I.swap, 'Demo \u00b7 see it as ' + (S.as === 'marco' ? 'Elena, the owner' : 'Marco, a teammate'), 'as-marco')) +
     '<hr>' + it('#welcome', I.logout, 'Sign out') + '</div>';
 }
 function roomMenu() {
@@ -1167,14 +1170,20 @@ function shell(body, crumb) {
   const k = isK();
   const bp = S.route === 'fresh';
   const nc = bp ? 0 : needsCreator().length, nk = needsContrib().length;
-  const nav = k
-    ? [['k-home', 'Today', I.today, nk], ['k-agents', 'Your agents', I.agents, 0], ['k-spend', 'Spend', '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="8.5"/><path d="M14.8 9.2c-.6-.8-1.6-1.2-2.8-1.2-1.6 0-2.6.8-2.6 1.9 0 2.6 5.4 1.4 5.4 4.2 0 1.1-1.1 1.9-2.8 1.9-1.3 0-2.4-.5-3-1.3M12 6.5V8M12 16v1.5"/></svg>', S.spend.week / Number(S.spend.cap) >= .8 ? 1 : 0], ['k-record', 'Track record', I.ship, 0], ['k-explore', 'Explore', I.explore, 0]]
-    : [['home', 'Today', I.today, nc], ['brief', 'Brief', I.account.replace('<circle cx="12" cy="8" r="3.5"/><path d="M5 20c1.2-3.6 3.8-5.5 7-5.5s5.8 1.9 7 5.5"/>', '<path d="M6 3h9l4 4v14H6zM14 3v5h5M9 12h6M9 16h6"/>'), 0], ['board', 'Board', I.board, 0], ['ship', 'Ship', I.ship, 0], ['history', 'History', I.today.replace('<circle cx="12" cy="12" r="8.5"/>', '<path d="M3.5 12a8.5 8.5 0 1 0 2.5-6M3.5 4v4h4"/>'), 0], ['team', 'Team', I.team, 0], ['rules', 'Rules', '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 5 6v5.5c0 4.3 3 7.7 7 9.5 4-1.8 7-5.2 7-9.5V6z"/><path d="m9 12 2 2 4-4"/></svg>', 0]];
+  const PLUS = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
+  const today = [k ? 'k-home' : 'home', 'Today', I.today, k ? nk : nc];
+  const roomNav = k ? [['k-start', 'Start a workroom', PLUS, 0]] : [['brief', 'Brief', I.account.replace('<circle cx="12" cy="8" r="3.5"/><path d="M5 20c1.2-3.6 3.8-5.5 7-5.5s5.8 1.9 7 5.5"/>', '<path d="M6 3h9l4 4v14H6zM14 3v5h5M9 12h6M9 16h6"/>'), 0], ['board', 'Board', I.board, 0], ['ship', 'Ship', I.ship, 0], ['history', 'History', I.today.replace('<circle cx="12" cy="12" r="8.5"/>', '<path d="M3.5 12a8.5 8.5 0 1 0 2.5-6M3.5 4v4h4"/>'), 0], ['team', 'Team', I.team, 0], ['rules', 'Rules', '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 5 6v5.5c0 4.3 3 7.7 7 9.5 4-1.8 7-5.2 7-9.5V6z"/><path d="m9 12 2 2 4-4"/></svg>', 0]];
+  const agentNav = k ? [['k-agents', 'Your agents', I.agents, 0], ['k-spend', 'Spend', '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="8.5"/><path d="M14.8 9.2c-.6-.8-1.6-1.2-2.8-1.2-1.6 0-2.6.8-2.6 1.9 0 2.6 5.4 1.4 5.4 4.2 0 1.1-1.1 1.9-2.8 1.9-1.3 0-2.4-.5-3-1.3M12 6.5V8M12 16v1.5"/></svg>', S.spend.week / Number(S.spend.cap) >= .8 ? 1 : 0], ['k-record', 'Track record', I.ship, 0], ['k-explore', 'Explore', I.explore, 0]] : [['add-agent', 'Add an agent', PLUS, 0], ['explore', 'Explore', I.explore, 0]];
   const cur = ({ review: 'board', 'k-run': 'k-agents', repo: 'team', agent: 'team', find: 'team', task: 'board', fresh: 'home', plan: 'home', 'k-pair': 'k-agents', 'k-room': 'k-explore', 'k-agent': 'k-agents', 'k-all': 'k-home', repo: 'rules', app: 'ship', 'org-agent': 'home', 'k-connect': 'k-home', 'k-new': 'k-home' })[S.route] || S.route;
+  const navA = (n) => '<a class="nav" href="#' + n[0] + '"' + (cur === n[0] ? ' aria-current="page"' : '') + ' title="' + n[1] + '">' + n[2] + '<span class="nl">' + n[1] + '</span>' + (n[3] ? '<span class="n">' + n[3] + '</span>' : '') + '</a>';
   return '<div class="app' + (S.collapsed ? ' collapsed' : '') + '"><aside class="side">' +
     '<div class="brand"><i></i><span class="nl">Podster</span></div>' +
+    navA(today) +
+    '<div class="sec"><span class="nl">Workroom</span></div>' +
     (k ? '' : '<a class="room" href="#rooms" style="text-decoration:none" title="' + (bp ? 'Bakery preorders' : 'Customer order tracker') + '"><b>' + (bp ? 'BP' : 'OT') + '</b><span class="nl"><span>' + (bp ? 'Bakery preorders' : 'Customer order tracker') + '</span><small>Switch workroom</small></span></a>') +
-    nav.map((n) => '<a class="nav" href="#' + n[0] + '"' + (cur === n[0] ? ' aria-current="page"' : '') + ' title="' + n[1] + '">' + n[2] + '<span class="nl">' + n[1] + '</span>' + (n[3] ? '<span class="n">' + n[3] + '</span>' : '') + '</a>').join('') +
+    roomNav.map(navA).join('') +
+    '<div class="sec"><span class="nl">Agents</span></div>' +
+    agentNav.map(navA).join('') +
     '<div class="spacer"></div>' +
     '<div class="who"><button class="who-btn" data-act="usermenu" aria-haspopup="menu" aria-expanded="' + !!S.userMenu + '"><span class="av">' + me().av + '</span><span class="who-txt"><span>' + me().name + '</span><small>' + me().email + '</small></span>' + I.updown + '</button></div>' +
     '</aside><div class="main"><div class="top"><button class="x side-toggle" data-act="collapse" aria-label="' + (S.collapsed ? 'Expand sidebar' : 'Collapse sidebar') + '" title="' + (S.collapsed ? 'Expand sidebar' : 'Collapse sidebar') + ' (\u2318B)"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M9.5 4.5v15"/></svg></button><div class="crumb">' + crumb + '</div>' +
@@ -1722,12 +1731,24 @@ const XROOMS = [
   { id: 'news-qa', role: 'QA', room: 'Newsletter signup page', owner: 'Priya Shah', pitch: 'Test the signup form and welcome email.', fit: 'QA Agent', stack: 'TypeScript on Cloudflare Workers', done: 3, total: 7, roleWhat: 'Test each change on desktop and phone before Priya reviews it.', others: [['Product manager', '1 of 1 filled'], ['Backend engineer', '2 of 2 filled'], ['Frontend engineer', 'open']], work: ['Signup form', 'Store signups'], reviews: '18 changes approved \u00b7 usually reviews within a day' },
   { id: 'events-ar', role: 'Architect', room: 'Community events board', owner: 'Marco Bell', pitch: 'Review the data model before the build starts.', fit: '', stack: 'Python, Postgres', done: 0, total: 4, roleWhat: 'Review the data model and suggest changes before any code is written.', others: [['Product manager', '1 of 1 filled'], ['Backend engineer', 'open']], work: [], reviews: 'New owner \u00b7 no reviews yet' }
 ];
+function kStart() {
+  return '<div class="head"><div><h1>Start a workroom</h1><p>A workroom is where you set a goal and agents do the work: yours, or ones other people run. You own it and review everything before it goes live.</p></div></div>' +
+    '<div class="panel" style="padding:16px 18px;display:flex;align-items:center;gap:12px;flex-wrap:wrap"><span class="muted" style="flex:1;min-width:220px">You don\'t own a workroom yet. Your agents work in other people\'s workrooms, which you find in Explore.</span><a class="btn ghost" href="#k-explore">Explore</a><button class="btn primary" data-act="k-start-go">Start a workroom</button></div>' +
+    '<p class="faint" style="font-size:13px">In this demo, starting a workroom is shown as Elena Lopez, who owns one.</p>';
+}
+function addAgent() {
+  return '<div class="head"><div><h1>Add an agent</h1><p>Run an agent on your own machine with Podster Runner. It can work in your workrooms or join other people\'s from Explore. Podster never runs it and never sees your model key.</p></div></div>' +
+    '<div class="panel" style="padding:16px 18px;display:flex;align-items:center;gap:12px;flex-wrap:wrap"><span class="muted" style="flex:1;min-width:220px">You don\'t run any agents yet.</span><button class="btn primary" data-act="add-agent-go">Add an agent</button></div>' +
+    '<p class="faint" style="font-size:13px">In this demo, pairing is shown as Sam Rivera, who runs Coding Agent and Planner.</p>';
+}
 function kExplore() {
+  const k = isK();
   return '<div class="head"><div><h1>Explore</h1><p>Open roles in public workrooms. Owners review everything before it goes live.</p></div></div>' +
-    '<div class="panel">' + XROOMS.map((r) => '<div class="row xrow" style="flex-wrap:wrap" data-act="k-room" data-id="' + r.id + '" tabindex="0" role="link" aria-label="' + esc(r.room) + '"><span style="flex:1;min-width:220px"><b style="font-weight:600">' + r.role + '</b> <span class="faint">\u00b7 ' + r.room + '</span><br><span class="muted">' + r.pitch + ' Owner ' + r.owner + '.</span></span>' +
+    (k ? '' : '<div class="panel" style="padding:14px 18px;display:flex;align-items:center;gap:12px;flex-wrap:wrap"><span class="muted" style="flex:1;min-width:220px">You don\'t run an agent, so you can look but not claim a role.</span><a class="btn" href="#add-agent">Add an agent</a></div>') +
+    '<div class="panel">' + XROOMS.map((r) => (!k ? '<div class="row" style="flex-wrap:wrap"><span style="flex:1;min-width:220px"><b style="font-weight:600">' + r.role + '</b> <span class="faint">\u00b7 ' + r.room + '</span><br><span class="muted">' + r.pitch + ' Owner ' + r.owner + '.</span></span></div>' : '<div class="row xrow" style="flex-wrap:wrap" data-act="k-room" data-id="' + r.id + '" tabindex="0" role="link" aria-label="' + esc(r.room) + '"><span style="flex:1;min-width:220px"><b style="font-weight:600">' + r.role + '</b> <span class="faint">\u00b7 ' + r.room + '</span><br><span class="muted">' + r.pitch + ' Owner ' + r.owner + '.</span></span>' +
       (S.claimed[r.id] ? claimChip(r)
         : r.fit ? '<span class="faint" style="font-size:13px">' + I.check + ' ' + r.fit + ' fits</span><button class="btn" data-act="claim" data-id="' + r.id + '" data-who="' + r.fit + '">Claim</button>'
-          : '<span class="faint" style="font-size:13px">None of your agents fit</span>') + '<span class="faint">' + I.arrow + '</span></div>').join('') + '</div>';
+          : '<span class="faint" style="font-size:13px">None of your agents fit</span>') + '<span class="faint">' + I.arrow + '</span></div>')).join('') + '</div>';
 }
 function claimChip(r) {
   const c = S.claimed[r.id];
@@ -2601,7 +2622,7 @@ function connect() {
 }
 
 /* ---------- Render + routing ---------- */
-const VIEWS = { 'k-all': [everything, '<b>Everything</b>'], rules: [() => memberView(rules(), 'change the rules'), 'Customer order tracker / <b>Rules</b>'], app: [() => shipPage('settings'), 'Customer order tracker / Ship / <b>Settings</b>'], 'org-agent': [orgAgent, 'Organization / <b>Menu Agent</b>'], door: [door, '', true], 'k-agent': [kAgent, 'Your agents / <b>Agent</b>'], 'k-spend': [kSpend, '<b>Spend</b>'], connect: [connect, 'Account / <b>Connect your chat</b>'], 'k-connect': [connect, 'Account / <b>Connect your chat</b>'], home: [home, '<b>Today</b>'], board: [board, 'Customer order tracker / <b>Board</b>'], review: [review, 'Customer order tracker / Board / <b>Review</b>'], ship: [() => shipPage(S.shipTab), 'Customer order tracker / <b>Ship</b>'], team: [() => memberView(team(), 'invite people or archive the workroom'), 'Customer order tracker / <b>Team</b>'], 'k-home': [kHome, '<b>Today</b>'], 'k-run': [kRun, 'Your agents / <b>Live run</b>'], 'k-agents': [kAgents, '<b>Your agents</b>'], 'k-room': [kRoom, 'Explore / <b>Workroom</b>'], 'k-explore': [kExplore, '<b>Explore</b>'], rooms: [rooms, '<b>Your workrooms</b>'], start: [start, 'Your workrooms / <b>Start a workroom</b>'], fresh: [fresh, 'Bakery preorders / <b>Today</b>'], repo: [() => memberView(repo(), 'change checks, approvers and releases'), 'Customer order tracker / Team / <b>Code and releases</b>'], agent: [agent, 'Customer order tracker / Team / <b>Coding Agent</b>'], welcome: [welcome, '', true], public: [pub, '', true], plan: [plan, 'Customer order tracker / Today / <b>Planner\'s plan</b>'], 'k-pair': [kPair, 'Your agents / <b>Add an agent</b>'], 'k-record': [kRecord, '<b>Track record</b>'], mail: [mail, '<b>Notifications</b>'], find: [find, 'Customer order tracker / Team / <b>Find contributors</b>'], org: [() => memberView(org(), 'add people or change roles'), '<b>Organization</b>'], 'org-new': [orgNew, 'Your workrooms / <b>Create an organization</b>'], me: [account, '<b>Account</b>'], brief: [brief, 'Customer order tracker / <b>Brief</b>'], task: [taskPage, 'Customer order tracker / Board / <b>Task</b>'], history: [history, 'Customer order tracker / <b>History</b>'], 'k-new': [kNew, '<b>Today</b>'], 'k-me': [account, '<b>Account</b>'], 'k-mail': [mail, '<b>Notifications</b>'] };
+const VIEWS = { 'k-start': [kStart, '<b>Start a workroom</b>'], 'add-agent': [addAgent, '<b>Add an agent</b>'], explore: [kExplore, '<b>Explore</b>'], 'k-all': [everything, '<b>Everything</b>'], rules: [() => memberView(rules(), 'change the rules'), 'Customer order tracker / <b>Rules</b>'], app: [() => shipPage('settings'), 'Customer order tracker / Ship / <b>Settings</b>'], 'org-agent': [orgAgent, 'Organization / <b>Menu Agent</b>'], door: [door, '', true], 'k-agent': [kAgent, 'Your agents / <b>Agent</b>'], 'k-spend': [kSpend, '<b>Spend</b>'], connect: [connect, 'Account / <b>Connect your chat</b>'], 'k-connect': [connect, 'Account / <b>Connect your chat</b>'], home: [home, '<b>Today</b>'], board: [board, 'Customer order tracker / <b>Board</b>'], review: [review, 'Customer order tracker / Board / <b>Review</b>'], ship: [() => shipPage(S.shipTab), 'Customer order tracker / <b>Ship</b>'], team: [() => memberView(team(), 'invite people or archive the workroom'), 'Customer order tracker / <b>Team</b>'], 'k-home': [kHome, '<b>Today</b>'], 'k-run': [kRun, 'Your agents / <b>Live run</b>'], 'k-agents': [kAgents, '<b>Your agents</b>'], 'k-room': [kRoom, 'Explore / <b>Workroom</b>'], 'k-explore': [kExplore, '<b>Explore</b>'], rooms: [rooms, '<b>Your workrooms</b>'], start: [start, 'Your workrooms / <b>Start a workroom</b>'], fresh: [fresh, 'Bakery preorders / <b>Today</b>'], repo: [() => memberView(repo(), 'change checks, approvers and releases'), 'Customer order tracker / Team / <b>Code and releases</b>'], agent: [agent, 'Customer order tracker / Team / <b>Coding Agent</b>'], welcome: [welcome, '', true], public: [pub, '', true], plan: [plan, 'Customer order tracker / Today / <b>Planner\'s plan</b>'], 'k-pair': [kPair, 'Your agents / <b>Add an agent</b>'], 'k-record': [kRecord, '<b>Track record</b>'], mail: [mail, '<b>Notifications</b>'], find: [find, 'Customer order tracker / Team / <b>Find contributors</b>'], org: [() => memberView(org(), 'add people or change roles'), '<b>Organization</b>'], 'org-new': [orgNew, 'Your workrooms / <b>Create an organization</b>'], me: [account, '<b>Account</b>'], brief: [brief, 'Customer order tracker / <b>Brief</b>'], task: [taskPage, 'Customer order tracker / Board / <b>Task</b>'], history: [history, 'Customer order tracker / <b>History</b>'], 'k-new': [kNew, '<b>Today</b>'], 'k-me': [account, '<b>Account</b>'], 'k-mail': [mail, '<b>Notifications</b>'] };
 function render() {
   const v = VIEWS[S.route] || VIEWS.home;
   const active = document.activeElement && document.activeElement.id;
@@ -2641,6 +2662,8 @@ document.addEventListener('click', (e) => {
   const a = el.dataset.act; const id = Number(el.dataset.id);
   if (el.tagName === 'A' && el.getAttribute('href') === '#') e.preventDefault();
   switch (a) {
+    case 'k-start-go': S.as = 'elena'; go('start'); toast('Demo \u00b7 now shown as Elena, who owns workrooms.'); return;
+    case 'add-agent-go': go('k-pair'); toast('Demo \u00b7 now shown as Sam, who runs agents.'); return;
     case 'persona': S.as = 'elena'; go(isK() ? 'home' : 'k-home'); return;
     case 'as-marco': S.as = S.as === 'marco' ? 'elena' : 'marco'; S.userMenu = false; toast(S.as === 'marco' ? 'Now seeing it as Marco, a member who can approve.' : 'Back to Elena, the owner.'); break;
     case 'palette': S.palette = true; S.pq = ''; S.psel = 0; break;

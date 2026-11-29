@@ -18,6 +18,7 @@ Then go to http://localhost:8765/. The page loads the Geist fonts from Google Fo
 
 ## What's in it
 
+- **One sidebar.** Everyone gets the same sidebar: Today, then the Workroom part, then the Agents part. Elena runs no agent, so her Agents part offers Add an agent and Explore. Sam owns no workroom, so his Workroom part offers Start a workroom. Those start pages hand over to the other person, because the demo has no one who is both.
 - **Three people.** Elena owns workrooms, Sam brings a coding agent, and Marco is a teammate without owner rights. Switch between them from the account menu at the bottom left ("Demo · see it as …").
 - **Owner screens:** Today, Brief, Board (List, Board and Gantt views), task pages and sheets, review with a live preview and code view, Ship, History, Team, Rules, App settings with plain and secret environment variables, Code and releases, Your workrooms grouped by Personal and team organizations, Create an organization, Organization settings (name, web address, logo and people), and a brand-new workroom.
 - **Contributor screens:** Today, pairing an agent, Explore and public workroom pages, runs with a live log, Your agents, Spend, and track record.

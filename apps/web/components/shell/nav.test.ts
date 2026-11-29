@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { crumbsFor, roomPath, visibleRoomPages } from "./nav";
+import { crumbsFor, roomPath, todayHref, todayRoomOf, visibleRoomPages } from "./nav";
 
 describe("the room's pages", () => {
   it("are the demo's, on today's routes, with Rules only for those who may manage", () => {
@@ -48,7 +48,26 @@ describe("crumbsFor", () => {
     expect(crumbsFor(path, "Room").map((crumb) => crumb.label)).toEqual(labels);
   });
 
+  it("names the room first for Today scoped to it", () => {
+    expect(crumbsFor("/attention", "Room", true).map((crumb) => crumb.label)).toEqual(["Room", "Today"]);
+    expect(crumbsFor("/attention", null, true).map((crumb) => crumb.label)).toEqual(["Workroom", "Today"]);
+  });
+
   it("says Workroom when the room's name isn't known", () => {
     expect(crumbsFor("/w/ws_1/team", null).map((crumb) => crumb.label)).toEqual(["Workroom", "Team"]);
+  });
+});
+
+describe("Today in a room", () => {
+  it("is /attention with the room as a parameter, since the route stays (decision 261)", () => {
+    expect(todayHref("ws_1")).toBe("/attention?room=ws_1");
+    expect(todayRoomOf("/attention", new URLSearchParams("room=ws_1"))).toBe("ws_1");
+  });
+
+  it("reads no room elsewhere, or from an ID with anything else in it", () => {
+    expect(todayRoomOf("/workrooms", new URLSearchParams("room=ws_1"))).toBeNull();
+    expect(todayRoomOf("/attention", new URLSearchParams(""))).toBeNull();
+    expect(todayRoomOf("/attention", new URLSearchParams("room=ws_1.x"))).toBeNull();
+    expect(todayRoomOf("/attention", new URLSearchParams("room=../v1"))).toBeNull();
   });
 });

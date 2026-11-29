@@ -8,9 +8,9 @@ import type { ApprovalItem } from "./attention-model";
 import type { Approvals } from "./load-attention";
 import { PREVIEW_DIFFERENCES, STORAGE_WARNING } from "../w/[id]/ship/preview-model";
 import { parseApprovals } from "./attention-model";
-import { APPROVAL_ENDED, APPROVALS_UNAVAILABLE, explainApprovalRefusal, ReleaseApprovals } from "./release-approvals";
+import { APPROVAL_ENDED, ApprovalCard, ApprovalNotes, approvalsComplete, explainApprovalRefusal } from "./release-approvals";
 
-// M6 step 10(b): release approvals in Needs attention, wired to approveRelease and declineRelease.
+// M6 step 10(b): release approvals on Today, wired to approveRelease and declineRelease, as Today cards (DEMO-TO-WEB.md slice 4).
 
 const SHA = "a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0";
 const REL = `rel_${"a1".repeat(16)}`;
@@ -30,23 +30,33 @@ beforeEach(() => {
   });
 });
 
-const show = (approvals: Approvals) => render(<ReleaseApprovals approvals={approvals} me="per_me" names={{ per_r: "Rae" }} taskTitles={{ tsk_1: "Ship the todo app" }} />);
+/** What Today renders for approvals: its notes, then a card per release. */
+const show = (approvals: Approvals) =>
+  render(
+    <section aria-label="Release approvals">
+      <ApprovalNotes approvals={approvals} />
+      {approvals.state === "read" ? approvals.items.map((item) => <ApprovalCard key={item.release.id} item={item} me="per_me" names={{ per_r: "Rae" }} taskTitle={item.release.task_id ? "Ship the todo app" : undefined} />) : null}
+    </section>,
+  );
 
-describe("release approvals in Needs attention", () => {
-  it("says Unavailable while release is off, with nothing to decide and nothing implying serving", () => {
+describe("release approvals on Today", () => {
+  it("has no card and nothing to decide while release is off, and the list counts as whole", () => {
     show({ state: "unavailable" });
     const section = screen.getByRole("region", { name: /Release approvals/ });
-    expect(section).toHaveTextContent("Unavailable.");
-    expect(section).toHaveTextContent(APPROVALS_UNAVAILABLE);
     expect(within(section).queryByRole("button")).toBeNull();
     expect(within(section).queryByRole("link")).toBeNull();
-    expect(section.textContent).not.toMatch(/\blive\b/i);
+    expect(section.textContent).toBe("");
+    expect(approvalsComplete({ state: "unavailable" })).toBe(true);
   });
 
-  it("lists a release by its commit, room, task and who asked, with Approve and Decline", () => {
+  it("is a card by its commit, room, task and who asked, orange because the list was answered to this approver", () => {
     show(read([item()]));
     const section = screen.getByRole("region", { name: /Release approvals/ });
-    expect(section).toHaveTextContent("Release approvals (1)");
+    const card = within(section).getByRole("article", { name: "Release of commit a1b2c3d4e5f6" });
+    expect(card).toHaveAttribute("data-needs-you", "true");
+    expect(card).toHaveAccessibleDescription("Release waiting for your approval");
+    expect(within(card).getByRole("button", { name: "Approve release of commit a1b2c3d4e5f6" })).toHaveAttribute("data-kind", "need");
+    expect(within(card).getByRole("button", { name: "Decline release of commit a1b2c3d4e5f6" })).toHaveAttribute("data-kind", "plain");
     expect(section).toHaveTextContent("Release of commit a1b2c3d4e5f6");
     expect(section).toHaveTextContent("Ship the todo app · Billing · Asked for by Rae");
     expect(within(section).getByRole("button", { name: "Approve release of commit a1b2c3d4e5f6" })).toBeInTheDocument();
@@ -114,15 +124,18 @@ describe("release approvals in Needs attention", () => {
     const section = screen.getByRole("region", { name: /Release approvals/ });
     expect(section).toHaveTextContent("Couldn't check 1 workroom");
     expect(section).toHaveTextContent("2 more weren't checked");
-    expect(section).not.toHaveTextContent("No release is waiting");
+    expect(approvalsComplete(read([], { failedRooms: 1 }))).toBe(false);
   });
 
-  it("names each other state plainly", () => {
-    const { unmount } = show({ state: "none" });
-    expect(screen.getByText(/You don't own or administer a workroom/)).toBeInTheDocument();
+  it("a failed read says so, and nothing else stands in for it", () => {
+    const { unmount } = show({ state: "failed" });
+    expect(screen.getByText(/Couldn't check which releases wait for your approval/)).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent(/Try again/);
+    expect(approvalsComplete({ state: "failed" })).toBe(false);
     unmount();
-    show(read([]));
-    expect(screen.getByText("No release is waiting for your approval.")).toBeInTheDocument();
+    show({ state: "none" });
+    expect(screen.getByRole("region", { name: /Release approvals/ }).textContent).toBe("");
+    expect(approvalsComplete(read([]))).toBe(true);
     expect(explainApprovalRefusal("standing_unknown", 503)).toMatch(/Nothing changed/);
     expect(explainApprovalRefusal("not_allowed", 403)).toMatch(/owner and admins/);
   });

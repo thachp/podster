@@ -46,11 +46,42 @@ describe("the Sidebar", () => {
     setUrl("/w/ws_1/tasks");
     shell();
     expect(screen.getByRole("link", { name: /^Billing v2,\s*Switch workroom$/ })).toHaveAttribute("href", "/workrooms");
-    expect(names("Workroom")).toEqual(["Brief", "Board", "Ship", "History", "Team", "Rules"]);
+    expect(names("Workroom")).toEqual(["Today", "Brief", "Board", "Ship", "History", "Team", "Rules"]);
     const hrefs = within(screen.getByRole("navigation", { name: "Workroom" }))
       .getAllByRole("link")
       .map((link) => link.getAttribute("href"));
-    expect(hrefs).toEqual(["/w/ws_1/overview", "/w/ws_1/tasks", "/w/ws_1/ship", "/w/ws_1/activity", "/w/ws_1/team", "/w/ws_1/settings"]);
+    expect(hrefs).toEqual(["/attention?room=ws_1", "/w/ws_1/overview", "/w/ws_1/tasks", "/w/ws_1/ship", "/w/ws_1/activity", "/w/ws_1/team", "/w/ws_1/settings"]);
+  });
+
+  it("Today scoped to a room is inside it: its card, its Today current, and the global Today not (slice 4)", () => {
+    setUrl("/attention?room=ws_1");
+    shell();
+    expect(screen.getByRole("link", { name: /^Billing v2,\s*Switch workroom$/ })).toBeInTheDocument();
+    const roomToday = within(screen.getByRole("navigation", { name: "Workroom" })).getByRole("link", { name: "Today" });
+    expect(roomToday).toHaveAttribute("aria-current", "page");
+    expect(within(screen.getByRole("navigation", { name: "Primary" })).getByRole("link", { name: "Today" })).not.toHaveAttribute("aria-current");
+    expect(within(screen.getByRole("navigation", { name: "Workroom" })).getByRole("link", { name: "Board" })).not.toHaveAttribute("aria-current");
+    const crumbs = within(screen.getByRole("navigation", { name: "Breadcrumb" }));
+    expect(crumbs.getByText("Billing v2")).toBeInTheDocument();
+    expect(crumbs.getByText("Today")).toHaveAttribute("aria-current", "page");
+  });
+
+  it("Today naming a room no read answered for stays outside any room, so the link shows nothing about it", () => {
+    setUrl("/attention?room=ws_9");
+    shell();
+    expect(screen.queryByRole("navigation", { name: "Workroom" })).toBeNull();
+    expect(within(screen.getByRole("navigation", { name: "Primary" })).getByRole("link", { name: "Today" })).toHaveAttribute("aria-current", "page");
+  });
+
+  it("Today follows the room the Today page reports after a client navigation", () => {
+    setUrl("/attention?room=ws_2");
+    render(
+      <AppShell unread={0} account={account} room={null}>
+        <ReportRoom id="ws_2" name="Launch" canManage={false} />
+      </AppShell>,
+    );
+    expect(screen.getByRole("link", { name: /^Launch,\s*Switch workroom$/ })).toBeInTheDocument();
+    expect(names("Workroom")).not.toContain("Rules");
   });
 
   it("offers Rules only to those the server says may manage the room", () => {

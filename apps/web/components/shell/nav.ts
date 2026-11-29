@@ -13,6 +13,22 @@ export const GLOBAL_NAV: NavItem[] = [
   { href: "/workrooms/explore", label: "Explore", icon: Compass, match: ["/workrooms/explore"] },
 ];
 
+/**
+ * Today inside a room: the same page, `/attention`, scoped by `?room=` (the spec's slice 4; decision 261 keeps the route).
+ * Today stays first among the room's pages, as in the demo.
+ */
+export const ROOM_TODAY = { label: "Today", icon: CalendarCheck } as const;
+export const TODAY_ROOM_PARAM = "room";
+const ROOM_ID = /^[\w-]{1,128}$/;
+export const todayHref = (roomId: string) => `/attention?${TODAY_ROOM_PARAM}=${encodeURIComponent(roomId)}`;
+
+/** The room Today is scoped to, from its path and query, or null. An ID of any other shape is no room at all. */
+export function todayRoomOf(pathname: string, search: Pick<URLSearchParams, "get">): string | null {
+  if (pathname !== "/attention") return null;
+  const id = search.get(TODAY_ROOM_PARAM);
+  return id !== null && ROOM_ID.test(id) ? id : null;
+}
+
 /** Exact, or a page below it. A prefix ending in `/` matches anything under it. */
 const under = (prefix: string, pathname: string) => (prefix.endsWith("/") ? pathname.startsWith(prefix) : pathname === prefix || pathname.startsWith(`${prefix}/`));
 
@@ -75,9 +91,11 @@ const PAGES: { path: string; crumbs: Crumb[] }[] = [
 
 /**
  * Where the person is, for the top bar. Inside a room the first crumb is the room's name, which is data and shown as plain
- * text; `roomName` is null when the shell doesn't know it, and then the crumb says "Workroom".
+ * text; `roomName` is null when the shell doesn't know it, and then the crumb says "Workroom". `todayInRoom` is Today scoped
+ * to the room, which has no room path of its own.
  */
-export function crumbsFor(pathname: string, roomName: string | null): Crumb[] {
+export function crumbsFor(pathname: string, roomName: string | null, todayInRoom = false): Crumb[] {
+  if (todayInRoom) return [{ label: roomName ?? "Workroom" }, { label: ROOM_TODAY.label }];
   const room = roomPath(pathname);
   if (room) {
     const page = roomPageOf(room.segment);

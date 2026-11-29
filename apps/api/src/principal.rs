@@ -2846,6 +2846,10 @@ impl Principal {
                 }
                 return Ok(connection_json(&existing));
             }
+            // A new agent is never registered for an organization that is deleted, so none can exist unlisted (decision 278).
+            if crate::org_delete::is_deleted(&self.env, &org).await? {
+                return Err(ApiError::api(409, "organization_deleted"));
+            }
             let (store, id, created) = (sql.clone(), agent_id.clone(), now_ms());
             // Together, because a schema with no connection row could never be registered again.
             return self.in_transaction(move || {

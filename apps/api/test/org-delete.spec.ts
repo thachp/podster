@@ -186,6 +186,22 @@ describe("what a delete commits", () => {
     expect([delegation.status, delegation.code]).toEqual([409, "organization_deleted"]);
   });
 
+  it("registers no new agent for it, by an admin's register or a Runner pairing, and keeps one already there", async () => {
+    const { org, creator, facts } = team();
+    const kept = `agt_odk_${org.slice(-8)}`;
+    await registerAgent(org, kept);
+    expect((await del(org, creator, facts({ agents: [kept] }))).status).toBe(200);
+    const fresh = `agt_odn_${org.slice(-8)}`;
+    const registered = await api(creator, "PUT", `/v1/agents/${fresh}`, { org_id: org, name: "late" });
+    expect([registered.status, registered.code]).toEqual([409, "organization_deleted"]);
+    expect(await allIn(fresh, "SELECT name FROM sqlite_master WHERE name = 'connection'")).toEqual([]);
+    // One registered before keeps answering its register with what it holds.
+    expect((await api(creator, "PUT", `/v1/agents/${kept}`, { org_id: org, name: kept })).status).toBe(200);
+    const code = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    const started = await api(creator, "POST", "/v1/pairing", { org_id: org, plugin_host_id: `host_${org.slice(-8)}`, code });
+    expect([started.status, started.code]).toEqual([409, "organization_deleted"]);
+  });
+
   it("disconnects its agents from the organization's alarm, once each, and the agent's own requests stop", async () => {
     const { org, creator, facts } = team();
     const agent = `agt_od_${org.slice(-8)}`;

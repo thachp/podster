@@ -76,14 +76,14 @@ async function askState(env: Env, org: string, actor: string, key: string): Prom
 }
 
 /**
- * Whether this lock's delete committed: true only for a deletion under this very key, false when the organization isn't
- * deleted, and null for anything else, a deletion this key didn't make included, which leaves the lock as it is.
+ * Whether the organization this lock holds is deleted in Rust: true or false from its own object, null when it gave no
+ * answer. Rust's state is what the directory follows, so a deletion under some other key still finishes the cut: the
+ * organization's object lists every agent to disconnect, whichever key it came from. Kept answers last one deletion
+ * only, so an old key can't make a deleted organization look active, or an active one deleted.
  */
 async function askDeleted(env: Env, org: string, actor: string, key: string) {
   const state = await askState(env, org, actor, key);
-  if (!state) return null;
-  if (state.deleted && state.byThisKey) return true;
-  return state.deleted ? null : false;
+  return state ? state.deleted : null;
 }
 
 /** Step 3, in one batch, only while this lock is `pending`. Answers whether it cut. */
@@ -123,14 +123,15 @@ async function sweepOne(env: Env, lock: Lock, now = Date.now()) {
   if (!restored) await env.DB.prepare(`UPDATE podster_agent SET revoked_at = COALESCE(revoked_at, ?) WHERE org_id = ?`).bind(now, org).run();
   if (results.length) {
     const asked = await askState(env, org, lock.actor_id, lock.idempotency_key);
-    // Only this deletion's answer counts while it stands; after a restore, the organization's own list as it is now.
-    const state = asked && (restored ? !asked.deleted : asked.deleted && asked.byThisKey) ? asked : null;
+    // The organization's own list of agents still to disconnect, read while the delete stands, or after a restore.
+    const state = asked && (restored ? !asked.deleted : asked.deleted) ? asked : null;
     for (const agent of results) {
       if (!state || state.undisconnected.includes(agent.id)) {
         agentsLeft = true;
         continue;
       }
-      await revokeCredentials(env, agent.id, lock.created_at);
+      // While the delete stands no link can be made under its lock, so every one ends; after a restore, only those from before.
+      await revokeCredentials(env, agent.id, ...(restored ? [lock.created_at] : []));
       await endPairingsOf(env, agent.id);
     }
   }

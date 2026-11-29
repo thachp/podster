@@ -625,13 +625,15 @@ type LinkProvider = "agent_auth" | "mcp_oauth";
 const linkStatement = (env: Env, provider: LinkProvider, externalId: string, agentId: string, person: string, now: number) =>
   env.DB.prepare(`INSERT INTO identity_link (provider, external_id, agent_id, person_id, created_at) SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM podster_agent a WHERE a.id = ? AND NOT EXISTS (SELECT 1 FROM org_deletion d WHERE d.org_id = a.org_id))`).bind(provider, externalId, agentId, person, now, agentId);
 
+/** Writes the agent and its link. Answers whether the link was written: not under an organization delete's lock. */
 export async function createAgent(env: Env, org: string, name: string, provider: LinkProvider, externalId: string, agentId: string, person: string) {
   const now = Date.now();
-  await env.DB.batch([
+  const [, link] = await env.DB.batch([
     // Not into an organization a delete holds (decision 278): its agents were listed when the lock was taken.
     env.DB.prepare(`INSERT OR IGNORE INTO podster_agent (id, org_id, name, created_at) SELECT ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM org_deletion WHERE org_id = ?)`).bind(agentId, org, name, now, org),
     linkStatement(env, provider, externalId, agentId, person, now),
   ]);
+  return (link?.meta.changes ?? 0) > 0;
 }
 
 /**
@@ -957,12 +959,13 @@ async function approveConsent(request: Request, env: Env, gatewayUrl: string, us
   if (!existing) {
     if (linkAgent) {
       if (!(await linkableAgent(env, identity, linkAgent, org))) return denied("not_allowed", 403);
-      await linkStatement(env, "mcp_oauth", externalId, linkAgent, person, Date.now()).run();
+      // Written only where no organization delete holds the agent's organization, so no grant is made for a link that isn't.
+      if (!(await linkStatement(env, "mcp_oauth", externalId, linkAgent, person, Date.now()).run()).meta.changes) return denied("organization_deleting", 409);
     } else {
       const agentId = newId("agt");
       const status = await registerWithApi(env, identity, agentId, org, name);
       if (status !== 200) return registrationRefused(status);
-      await createAgent(env, org, name, "mcp_oauth", externalId, agentId, person);
+      if (!(await createAgent(env, org, name, "mcp_oauth", externalId, agentId, person))) return denied("organization_deleting", 409);
     }
   } else if (linkAgent && linkAgent !== existing.agent_id) {
     return denied("already_linked", 409);

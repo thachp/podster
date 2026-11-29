@@ -38,10 +38,14 @@ export interface Env {
   GITHUB_CLIENT_SECRET?: string;
   GOOGLE_CLIENT_ID?: string;
   GOOGLE_CLIENT_SECRET?: string;
-  /** Limits per minute, set in wrangler.jsonc: anything per IP, per credential or person, and sensitive actions. */
+  /**
+   * Limits per minute, set in wrangler.jsonc: anything per IP, per credential (agents, MCP clients, uploads and downloads),
+   * sensitive actions, and a signed-in person's /api/ calls, which have their own higher limit.
+   */
   RL_GENERAL: RateLimit;
   RL_ACCOUNT: RateLimit;
   RL_SENSITIVE: RateLimit;
+  RL_PERSON: RateLimit;
   /** One object per route and client, for an exact count on routes that store what anonymous callers send. */
   STRICT_COUNTER: DurableObjectNamespace<StrictCounter>;
   /** Overrides the counter's limits. Tests only. */
@@ -1317,7 +1321,8 @@ const appHandler = {
     if (!session) return denied("sign_in_required", 401);
     const person = personId(session.user.id);
 
-    if (!(await withinLimit(env.RL_ACCOUNT, `person:${session.user.id}`))) return rateLimited();
+    // Its own limit, not the agents' RL_ACCOUNT: one page of the web makes several of these reads.
+    if (!(await withinLimit(env.RL_PERSON, `person:${session.user.id}`))) return rateLimited();
     if (onApplicationHost && url.pathname === "/api/consent") return handleConsentApi(request, env, publicEnv.BASE_URL, session.user.id);
     if (onApplicationHost && url.pathname === "/api/claim") return handleClaimApi(request, env, session.user.id);
     if (request.method !== "GET" && request.method !== "HEAD" && url.pathname.startsWith("/api/org") && !sameOrigin(request, env)) return denied("not_allowed", 403);

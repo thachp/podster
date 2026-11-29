@@ -45,7 +45,7 @@ export const sendsClaimable = (role: Pick<RoleDraft, "claimable" | "preset" | "i
  */
 export const landingFor = (room: string, visibility: "private" | "public") => (visibility === "public" ? `/w/${room}/overview#brief-visibility` : `/w/${room}/overview`);
 
-/** Each opening costs two requests, and a person has 120 a minute across everything. More than this can wait for Team. */
+/** Each opening costs two requests, and a person has 600 a minute across everything. More than this can wait for Team. */
 const MAX_OPENINGS = 20;
 
 type Added = "added" | "refused" | "unknown";

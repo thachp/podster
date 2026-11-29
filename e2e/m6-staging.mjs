@@ -186,7 +186,7 @@ if (phase) {
 const { eq, key, McpAgent, ok, Person, sleep, Target } = await import("./lib.mjs");
 
 const POLL_MS = 2000;
-/** Between two requests of one caller's: the gateway allows a person 120 a minute, and this keeps well under it. */
+/** Between two requests of one caller's: the gateway allows a person 600 a minute and an agent 120, and this keeps under both. */
 const PACE_MS = 600;
 const target = new Target(STAGING, { pollMs: POLL_MS, onRequest: (request) => logRequest(request, secrets) });
 const RUN = `M6 staging ${new Date().toISOString().slice(0, 16)}`;

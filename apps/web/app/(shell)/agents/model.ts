@@ -98,20 +98,6 @@ const STATUS_EVENT = "podster:agent-status";
 /** The Sheet just read this from the server, so the row behind it can show the same thing without asking again. */
 export const announceStatus = (id: string, status: ConnectionStatus) => window.dispatchEvent(new CustomEvent(STATUS_EVENT, { detail: { id, status } }));
 
-const WITHDRAWN_EVENT = "podster:agent-withdrawn";
-
-/** The listing catches up a moment later, so a confirmed withdrawal tells the rows behind the Sheet now. */
-export const announceWithdrawn = (agent: string, workspace: string) => window.dispatchEvent(new CustomEvent(WITHDRAWN_EVENT, { detail: { agent, workspace } }));
-
-export function onWithdrawn(listener: (agent: string, workspace: string) => void) {
-  const handle = (event: Event) => {
-    const { agent, workspace } = (event as CustomEvent<{ agent: string; workspace: string }>).detail;
-    listener(agent, workspace);
-  };
-  window.addEventListener(WITHDRAWN_EVENT, handle);
-  return () => window.removeEventListener(WITHDRAWN_EVENT, handle);
-}
-
 export function onStatusAnnounced(listener: (id: string, status: ConnectionStatus) => void) {
   const handle = (event: Event) => {
     const { id, status } = (event as CustomEvent<{ id: string; status: ConnectionStatus }>).detail;

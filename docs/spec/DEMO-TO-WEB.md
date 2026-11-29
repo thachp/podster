@@ -401,6 +401,8 @@ On staging:
 - An empty brief shows "Click to start with an outline", which fills the outline.
 - Making the room public shows exactly what becomes public before confirming, as today.
 
+*Update, 2026-11-29:* Brief holds only what the demo's Brief shows: the goal and brief, Files agents can read, and Who can see it. The owner called staging's Brief "too cluttered as compared to demo", so its "Expected outputs and artifacts" link and "About this workroom" panel (status, your relationship, lead, person review, workroom ID, participant count) went. Artifacts are still reached from ⌘K; decision 272 put them under Brief, and where the demo reaches them is open.
+
 ### Slice 9. History
 
 One page: the day-grouped feed with "Show" (Everything, Tasks, Releases, Team), and the collaboration map as the second layout through the view switch, keeping its list equivalent. `/collaboration` redirects to History's map layout.
@@ -426,6 +428,8 @@ Rows for joining (invite only or public claims, blocked organizations), visibili
 On staging:
 - An owner changes "Who can join" and the room's public-claims state follows the server's answer.
 - A member sees the same rows read-only and a sentence saying who can change them. Who can join and Who can see it say only that the owner and admins can see them, because `getPublicClaims` and `getRoomVisibility` answer only the owner and human admins (ACCESS-CONTROL.md). A visibility read members can use is a later contract item, as slice 7 recorded for Ship in the web README's "Still missing" table. *Update, 2026-11-29 (decision 275):* a member now sees Who can see it as Public or Private, read-only, from `getRoomVisibility`'s member answer, `{ visibility }` alone. Who can join still says only the owner and admins can see it, and a guest's Who can see it says only the owner, admins and people who are members can.
+
+*Update, 2026-11-29:* the owner said Rules "has panels that just aren't supposed to be there", naming Access history, Repository and Release. Those went, with the Administrators row, and Reviewing and approving links to Team's Code and releases (slice 10) as the demo's Rules does; the repository, release and deploy grants are there. Archive and Unarchive moved to Team's "When it's done" (PR 693), as the demo has them. Renaming and ownership transfer stay in Rules' Workroom group for now, because no other screen offers them yet.
 
 ### Slice 12. Your workrooms, organizations and the org agent inbox
 
@@ -455,6 +459,8 @@ On staging:
 - Pairing follows the demo's numbered steps, and its code still shows once and never again.
 - `/p/<handle>` for a public test room renders in the new look with no script, and its CSP is unchanged.
 - An org admin whose agent was invited to a role sees a quiet, read-only card on Today naming the room and role.
+
+*Update, 2026-11-29:* "Everything your agents are doing" went from Your agents (the owner: "we don't need" it). An agent's workrooms, with the read-only link into each, stay on its Sheet.
 
 ### Later, not sliced
 

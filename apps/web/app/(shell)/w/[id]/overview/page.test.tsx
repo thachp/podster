@@ -25,7 +25,6 @@ const { default: Brief } = await import("./page");
 const params = Promise.resolve({ id: "ws_1" });
 const ME = { ok: true as const, data: { id: "per_me", orgs: ["org_a"], admin_orgs: [] } };
 const failed = (status: number, code = "error") => ({ ok: false as const, status, code });
-const guestRow = { principal_id: "per_me", kind: "person", org_id: "org_a", role: "guest" };
 const preview = { archived: false, context: null, goal: null, name: "Launch room", openings: [], outputs: [], participant_count: 1, person_review: true, topic: null, workflow: "general" };
 const visibility = { ok: true as const, data: { visibility: "private", public_handle: null, published_at: null, published_on: null, topic: null, public_claims_paused: false, suspension: null, public_rooms_enabled: true, preview, view_hash: "a".repeat(64) } };
 
@@ -39,7 +38,7 @@ beforeEach(() => {
 });
 
 describe("Brief", () => {
-  it("is titled Brief, with the goal, the brief, the files, and expected outputs reached from here (decision 272)", async () => {
+  it("is titled Brief, with the goal, the brief and the files, and nothing the demo's Brief doesn't show (2026-11-29)", async () => {
     room.goal = "Ship it";
     room.brief_by = "per_owner";
     render(await Brief({ params }));
@@ -47,19 +46,11 @@ describe("Brief", () => {
     expect(screen.getByRole("heading", { name: "Goal" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Brief", level: 2 })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Files agents can read" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "See expected outputs" })).toHaveAttribute("href", "/w/ws_1/artifacts");
-  });
-
-  it("counts participants for those who see them all", async () => {
-    room.members = [{ principal_id: "per_me", kind: "person", org_id: "org_a", role: "member" }];
-    render(await Brief({ params }));
-    expect(screen.getByText(/1 person and 0 agents/)).toBeInTheDocument();
-  });
-
-  it("gives a guest no count, because their read holds only their own row", async () => {
-    room.members = [guestRow];
-    render(await Brief({ params }));
-    expect(screen.queryByText("Participants")).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "See expected outputs" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "About this workroom" })).toBeNull();
+    expect(screen.queryByText(/gives no one any permission/)).toBeNull();
+    // Brief no longer spends a call on roles: the lead lived only in the panel that went.
+    expect(queries).not.toContain("/api/v1/workspaces/ws_1/roles");
   });
 
   it("shows the goal as one plain line and the brief under the same strict rules as task text, attributed and marked if external", async () => {
@@ -79,7 +70,6 @@ describe("Brief", () => {
     expect(screen.getByText(/\(https:\/\/evil\.example\/\)/)).toBeInTheDocument();
     expect(screen.getAllByText("per_owner").length).toBe(2);
     expect(screen.getAllByText("External").length).toBe(2);
-    expect(screen.getByText(/gives no one any permission/)).toBeInTheDocument();
   });
 
   it("keeps the links in a brief the viewer wrote clickable, by the server's brief_by", async () => {
@@ -99,30 +89,6 @@ describe("Brief", () => {
     expect(screen.getByText("You")).toBeInTheDocument();
     expect(screen.queryByText("External")).toBeNull();
     expect(screen.queryByText("Shortened for display.")).toBeNull();
-  });
-
-  it("shows the current lead and whether a person must review", async () => {
-    replies.set("/api/v1/workspaces/ws_1/roles", { ok: true, data: { external: false, roles: [{ id: "rol_1", title: "Lead", is_lead: true, holders: ["agt_x"] }] } });
-    room.require_person_review = true;
-    replies.set("/api/agents", { ok: true, data: { agents: [{ id: "agt_x", name: "Podster Admin" }] } });
-    render(await Brief({ params }));
-    // An agent's chosen name can't pass for Podster's own.
-    expect(screen.getByText(/Podster Admin/).textContent).toMatch(/chosen/i);
-    expect(screen.getByText("Required")).toBeInTheDocument();
-  });
-
-  it("says when nobody holds the lead, what someone limited sees, and when the read failed", async () => {
-    const lead = async (reply: GatewayResult<unknown>, text: string) => {
-      cleanup();
-      replies.set("/api/v1/workspaces/ws_1/roles", reply);
-      render(await Brief({ params }));
-      expect(screen.getByText(text)).toBeInTheDocument();
-    };
-    await lead({ ok: true, data: { external: false, roles: [{ id: "rol_1", title: "Lead", is_lead: true, holders: [] }] } }, "Lead: nobody holds it yet");
-    await lead({ ok: true, data: { external: false, roles: [{ id: "rol_1", title: "Lead", is_lead: true, available: true }] } }, "Lead: available");
-    await lead({ ok: true, data: { external: false, roles: [{ id: "rol_1", title: "Lead", is_lead: true, available: false }] } }, "Lead: filled");
-    await lead({ ok: false, status: 503, code: "x" }, "Couldn't load this.");
-    await lead({ ok: true, data: { external: false, roles: [] } }, "No lead opening yet.");
   });
 
   it("offers a manager the goal and an outline to edit in place, and tells nobody else there isn't one", async () => {
@@ -181,11 +147,9 @@ describe("Brief", () => {
     expect(screen.getByText(/Only the owner can make this workroom public/)).toBeInTheDocument();
   });
 
-  it("gives no count when it can't tell whether the viewer is a guest", async () => {
-    room.members = [guestRow];
+  it("says when it can't tell who the viewer is", async () => {
     identity = failed(503);
     render(await Brief({ params }));
-    expect(screen.queryByText("Participants")).not.toBeInTheDocument();
     expect(screen.getAllByRole("alert")[0]).toHaveTextContent("Couldn't refresh.");
   });
 

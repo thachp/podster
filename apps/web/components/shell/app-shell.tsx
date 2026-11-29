@@ -1,19 +1,19 @@
 "use client";
 
-import { PanelLeft, Search } from "lucide-react";
+import { PanelLeft, Search, type LucideIcon } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { BrandMark, Kbd } from "@/components/design-system/bits";
 import { Count } from "@/components/design-system/status";
 import { plainName } from "@/components/agent-content/text";
-import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarProvider, useSidebar } from "@/components/ui/sidebar";
+import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarProvider, SidebarSeparator, useSidebar } from "@/components/ui/sidebar";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ORG_COOKIE } from "@/lib/gateway/forward";
 import { AccountMenu, initialsOf, type AccountMenuProps } from "./account-menu";
 import { CommandPalette, forgetRoomList } from "./command-palette";
 import { JumpTargetsProvider } from "./jump-targets";
-import { crumbsFor, currentItem, GLOBAL_NAV, ROOM_TODAY, roomPageOf, roomPath, todayHref, todayRoomOf, visibleRoomPages } from "./nav";
+import { crumbsFor, currentItem, GLOBAL_NAV, roomPageOf, roomPath, SIDEBAR, todayRoomOf, visibleRoomPages } from "./nav";
 import { RoomReport, type ShellRoom } from "./shell-room";
 import { ShortcutsDialog } from "./shortcuts-dialog";
 
@@ -92,6 +92,7 @@ export function AppShell({
   const inRoom = pathRoom ?? (todayInRoom ? { id: todayRoom, segment: null } : null);
   const paletteRoom = inRoom ? { id: inRoom.id, name: known?.name ?? "This workroom", canManage: known?.canManage ?? false } : null;
   const openShortcuts = useCallback(() => setShortcuts(true), []);
+  const globalItem = currentItem(GLOBAL_NAV, pathname);
 
   return (
     <TooltipProvider>
@@ -109,65 +110,52 @@ export function AppShell({
                   <span className="group-data-[collapsible=icon]:sr-only">Podster</span>
                 </Link>
               </SidebarHeader>
-              <SidebarContent>
+              <SidebarContent className="gap-0">
+                {/* Today first: one item for everything waiting on the person, so it always opens every room's Today and its
+                    count, the person's whole inbox from getMe, matches what it opens (story 8). Inside a room, the Today page's
+                    own switch narrows it to that room. */}
                 <SidebarGroup>
                   <SidebarGroupContent>
-                    <nav aria-label="Primary">
+                    <nav aria-label="Today">
                       <SidebarMenu>
-                        {GLOBAL_NAV.map((item) => {
-                          const current = currentItem(GLOBAL_NAV, pathname) === item && !inRoom;
-                          return (
-                            <SidebarMenuItem key={item.href}>
-                              <SidebarMenuButton asChild isActive={current} tooltip={item.label}>
-                                <Link href={item.href} prefetch={false} aria-current={current ? "page" : undefined}>
-                                  <item.icon aria-hidden />
-                                  <span>{item.label}</span>
-                                  {item.href === "/attention" && unread !== null ? (
-                                    <span className="ml-auto group-data-[collapsible=icon]:hidden">
-                                      <Count value={unread} label={`${unread} unread`} needsYou />
-                                    </span>
-                                  ) : null}
-                                </Link>
-                              </SidebarMenuButton>
-                            </SidebarMenuItem>
-                          );
-                        })}
+                        <NavLink item={SIDEBAR.today} href={SIDEBAR.today.href} current={pathname === SIDEBAR.today.href}>
+                          {unread !== null ? (
+                            <span className="ml-auto group-data-[collapsible=icon]:hidden">
+                              <Count value={unread} label={`${unread} unread`} needsYou />
+                            </span>
+                          ) : null}
+                        </NavLink>
                       </SidebarMenu>
                     </nav>
                   </SidebarGroupContent>
                 </SidebarGroup>
-                {inRoom ? (
-                  <SidebarGroup>
-                    <SidebarGroupContent className="flex flex-col gap-1">
-                      <RoomCard name={known?.name ?? null} />
-                      <nav aria-label="Workroom">
-                        <SidebarMenu>
-                          <SidebarMenuItem>
-                            <SidebarMenuButton asChild isActive={todayInRoom} tooltip={ROOM_TODAY.label}>
-                              <Link href={todayHref(inRoom.id)} prefetch={false} aria-current={todayInRoom ? "page" : undefined}>
-                                <ROOM_TODAY.icon aria-hidden />
-                                <span>{ROOM_TODAY.label}</span>
-                              </Link>
-                            </SidebarMenuButton>
-                          </SidebarMenuItem>
-                          {visibleRoomPages(known?.canManage ?? false).map((page) => {
-                            const current = !todayInRoom && roomPageOf(inRoom.segment) === page;
-                            return (
-                              <SidebarMenuItem key={page.segment}>
-                                <SidebarMenuButton asChild isActive={current} tooltip={page.label}>
-                                  <Link href={`/w/${inRoom.id}/${page.segment}`} prefetch={false} aria-current={current ? "page" : undefined}>
-                                    <page.icon aria-hidden />
-                                    <span>{page.label}</span>
-                                  </Link>
-                                </SidebarMenuButton>
-                              </SidebarMenuItem>
-                            );
-                          })}
-                        </SidebarMenu>
-                      </nav>
-                    </SidebarGroupContent>
-                  </SidebarGroup>
-                ) : null}
+                <SidebarGroup>
+                  <PartLabel id="sidebar-part-workroom">{SIDEBAR.workroom.label}</PartLabel>
+                  <SidebarGroupContent className="flex flex-col gap-1">
+                    {inRoom ? <RoomCard name={known?.name ?? null} /> : null}
+                    <nav aria-labelledby="sidebar-part-workroom">
+                      <SidebarMenu>
+                        {inRoom
+                          ? visibleRoomPages(known?.canManage ?? false).map((page) => (
+                              <NavLink key={page.segment} item={page} href={`/w/${inRoom.id}/${page.segment}`} current={!todayInRoom && roomPageOf(inRoom.segment) === page} />
+                            ))
+                          : SIDEBAR.workroom.outsideRoom.map((item) => <NavLink key={item.href} item={item} href={item.href} current={globalItem === item} />)}
+                      </SidebarMenu>
+                    </nav>
+                  </SidebarGroupContent>
+                </SidebarGroup>
+                <SidebarGroup>
+                  <PartLabel id="sidebar-part-agents">{SIDEBAR.agents.label}</PartLabel>
+                  <SidebarGroupContent>
+                    <nav aria-labelledby="sidebar-part-agents">
+                      <SidebarMenu>
+                        {SIDEBAR.agents.items.map((item) => (
+                          <NavLink key={item.href} item={item} href={item.href} current={globalItem === item} />
+                        ))}
+                      </SidebarMenu>
+                    </nav>
+                  </SidebarGroupContent>
+                </SidebarGroup>
               </SidebarContent>
               <SidebarFooter data-testid="sidebar-footer">
                 <AccountMenu {...account} onShortcuts={openShortcuts} />
@@ -188,6 +176,36 @@ export function AppShell({
         </RoomReport>
       </JumpTargetsProvider>
     </TooltipProvider>
+  );
+}
+
+/** One item in the Sidebar. A count, when there is one, comes in as `children`, from the server's answer. */
+function NavLink({ item, href, current, children }: { item: { label: string; icon: LucideIcon }; href: string; current: boolean; children?: React.ReactNode }) {
+  return (
+    <SidebarMenuItem>
+      <SidebarMenuButton asChild isActive={current} tooltip={item.label}>
+        <Link href={href} prefetch={false} aria-current={current ? "page" : undefined}>
+          <item.icon aria-hidden />
+          <span>{item.label}</span>
+          {children}
+        </Link>
+      </SidebarMenuButton>
+    </SidebarMenuItem>
+  );
+}
+
+/**
+ * A part's name, which also names its navigation. Collapsed to icons, the demo draws a thin line in its place; the name stays
+ * for assistive technology.
+ */
+function PartLabel({ id, children }: { id: string; children: React.ReactNode }) {
+  return (
+    <>
+      <SidebarGroupLabel id={id} className="h-auto px-2 pt-2 pb-1.5 text-[11.5px] font-semibold tracking-[0.02em] text-faint">
+        {children}
+      </SidebarGroupLabel>
+      <SidebarSeparator className="mx-1.5 mb-1 hidden group-data-[collapsible=icon]:block" />
+    </>
   );
 }
 

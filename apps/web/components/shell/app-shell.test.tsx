@@ -61,10 +61,10 @@ describe("the Sidebar", () => {
       .getAllByRole("link")
       .map((link) => link.getAttribute("href"));
     expect(hrefs).toEqual(["/w/ws_1/overview", "/w/ws_1/tasks", "/w/ws_1/ship", "/w/ws_1/activity", "/w/ws_1/team", "/w/ws_1/settings"]);
-    // The card stands in for Your workrooms, and Today, still first, opens this room's Today.
+    // The card stands in for Your workrooms, and Today, still first, opens every room's Today, as its count counts.
     expect(screen.queryByRole("link", { name: "Your workrooms" })).toBeNull();
-    expect(names("Primary")).toEqual(["Today"]);
-    expect(screen.getByRole("link", { name: "Today" })).toHaveAttribute("href", "/attention?room=ws_1");
+    expect(names("Today")).toEqual(["Today"]);
+    expect(screen.getByRole("link", { name: "Today" })).toHaveAttribute("href", "/attention");
     expect(names("Agents")).toEqual(["Your agents", "Explore"]);
   });
 
@@ -73,7 +73,8 @@ describe("the Sidebar", () => {
     shell();
     expect(screen.getByRole("link", { name: /^Billing v2,\s*Switch workroom$/ })).toBeInTheDocument();
     expect(screen.getAllByRole("link", { name: "Today" })).toHaveLength(1);
-    expect(within(screen.getByRole("navigation", { name: "Primary" })).getByRole("link", { name: "Today" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("link", { name: "Today" })).toHaveAttribute("href", "/attention");
+    expect(within(screen.getByRole("navigation", { name: "Today" })).getByRole("link", { name: "Today" })).toHaveAttribute("aria-current", "page");
     for (const link of within(screen.getByRole("navigation", { name: "Workroom" })).getAllByRole("link")) expect(link).not.toHaveAttribute("aria-current");
     const crumbs = within(screen.getByRole("navigation", { name: "Breadcrumb" }));
     expect(crumbs.getByText("Billing v2")).toBeInTheDocument();
@@ -86,7 +87,7 @@ describe("the Sidebar", () => {
     expect(screen.queryByRole("link", { name: /Switch workroom/ })).toBeNull();
     expect(names("Workroom")).toEqual(["Your workrooms"]);
     expect(screen.getByRole("link", { name: "Today" })).toHaveAttribute("href", "/attention");
-    expect(within(screen.getByRole("navigation", { name: "Primary" })).getByRole("link", { name: "Today" })).toHaveAttribute("aria-current", "page");
+    expect(within(screen.getByRole("navigation", { name: "Today" })).getByRole("link", { name: "Today" })).toHaveAttribute("aria-current", "page");
   });
 
   it("Today follows the room the Today page reports after a client navigation", () => {
@@ -255,7 +256,7 @@ describe("the account menu", () => {
     shell();
     const button = within(screen.getByTestId("sidebar-footer")).getByRole("button", { name: /^Account menu:/ });
     expect(button).toHaveAccessibleName(/Pat Lee/);
-    expect(screen.getByRole("navigation", { name: "Primary" }).compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByRole("navigation", { name: "Today" }).compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it("has what the spec lists, in order, and no billing", async () => {

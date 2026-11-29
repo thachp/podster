@@ -27,7 +27,7 @@ export const SIDEBAR = {
 
 /**
  * Today inside a room: the same page, `/attention`, scoped by `?room=` (the spec's slice 4; decision 261 keeps the route).
- * The Sidebar's one Today item leads there while the person is in a room, and the page's own switch widens it to every room.
+ * The Sidebar's one Today item always opens `/attention`, every room's, so its count matches; the page's own switch scopes it.
  */
 export const ROOM_TODAY = { label: "Today", icon: CalendarCheck } as const;
 export const TODAY_ROOM_PARAM = "room";

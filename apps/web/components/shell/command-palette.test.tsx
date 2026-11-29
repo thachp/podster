@@ -190,6 +190,15 @@ describe("⌘K", () => {
     await waitFor(() => expect(options(dialog)[0]).toBe("Launch siteWorkroom, archived"));
   });
 
+  it("opens this room's Today, which the Sidebar's Today, opening every room's, doesn't (slice 4)", async () => {
+    shell();
+    const dialog = await openPalette();
+    await userEvent.keyboard("today in");
+    expect(options(dialog)).toEqual(["Today in this workroomPage"]);
+    await userEvent.keyboard("{Enter}");
+    expect(currentUrl()).toBe("/attention?room=ws_1");
+  });
+
   it("offers Rules to everyone in the room, and finds visibility on Brief, where it's changed", async () => {
     render(
       <AppShell unread={0} account={account} room={{ id: "ws_1", name: "Billing v2", canManage: false }}>

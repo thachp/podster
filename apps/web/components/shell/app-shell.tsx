@@ -13,7 +13,7 @@ import { ORG_COOKIE } from "@/lib/gateway/forward";
 import { AccountMenu, initialsOf, type AccountMenuProps } from "./account-menu";
 import { CommandPalette, forgetRoomList } from "./command-palette";
 import { JumpTargetsProvider } from "./jump-targets";
-import { crumbsFor, currentItem, GLOBAL_NAV, roomPageOf, roomPath, SIDEBAR, todayHref, todayRoomOf, visibleRoomPages } from "./nav";
+import { crumbsFor, currentItem, GLOBAL_NAV, roomPageOf, roomPath, SIDEBAR, todayRoomOf, visibleRoomPages } from "./nav";
 import { RoomReport, type ShellRoom } from "./shell-room";
 import { ShortcutsDialog } from "./shortcuts-dialog";
 
@@ -111,13 +111,14 @@ export function AppShell({
                 </Link>
               </SidebarHeader>
               <SidebarContent className="gap-0">
-                {/* Today first: one item for everything waiting on the person. Inside a room it opens that room's Today, whose
-                    own switch widens it to every room; the count is the person's whole inbox either way. */}
+                {/* Today first: one item for everything waiting on the person, so it always opens every room's Today and its
+                    count, the person's whole inbox from getMe, matches what it opens (story 8). Inside a room, the Today page's
+                    own switch narrows it to that room. */}
                 <SidebarGroup>
                   <SidebarGroupContent>
-                    <nav aria-label="Primary">
+                    <nav aria-label="Today">
                       <SidebarMenu>
-                        <NavLink item={SIDEBAR.today} href={inRoom ? todayHref(inRoom.id) : SIDEBAR.today.href} current={pathname === SIDEBAR.today.href}>
+                        <NavLink item={SIDEBAR.today} href={SIDEBAR.today.href} current={pathname === SIDEBAR.today.href}>
                           {unread !== null ? (
                             <span className="ml-auto group-data-[collapsible=icon]:hidden">
                               <Count value={unread} label={`${unread} unread`} needsYou />

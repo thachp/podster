@@ -24,6 +24,15 @@ describe("the preview read", () => {
     expect(parsePreview({ preview: preview({ serving: release({ commit_sha: "abc" }) }) })).toEqual({ kind: "failed" });
     expect(parsePreview({ preview: preview({ custom_host: { hostname: "x.example.com", setup_status: "live" as never } }) })).toEqual({ kind: "failed" });
   });
+
+  it("takes the server's merges when present and well formed, and a server without them still reads", () => {
+    const merges = { included: [{ task_id: "tsk_a", merge_sha: SHA_A }], excluded: [{ task_id: "tsk_b", merge_sha: SHA_B }] };
+    expect(parsePreview({ preview: preview({ serving: release({ merges }) }) })).toEqual({ kind: "read", preview: preview({ serving: release({ merges }) }) });
+    expect(parsePreview({ preview: preview() })).toMatchObject({ kind: "read" });
+    for (const odd of [null, {}, { included: [], excluded: null }, { included: [{ task_id: "tsk_a", merge_sha: "abc" }], excluded: [] }, { included: [{ merge_sha: SHA_A }], excluded: [] }]) {
+      expect(parsePreview({ preview: preview({ serving: release({ merges: odd as never }) }) })).toEqual({ kind: "failed" });
+    }
+  });
 });
 
 describe("the state chip", () => {

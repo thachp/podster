@@ -25,9 +25,10 @@ export function Step({ n, id, title, chip, children }: { n: number; id: string; 
   );
 }
 
-const PLACE: Record<PreviewPlace, { word: string; meaning: "done" | "planned" }> = {
+const PLACE: Record<PreviewPlace, { word: string; meaning: "done" | "planned" | "neutral" }> = {
   "in-preview": { word: "In the preview", meaning: "done" },
-  "not-yet": { word: "Not in the preview yet", meaning: "planned" },
+  "not-in": { word: "Not in the preview yet", meaning: "planned" },
+  "not-known": { word: "Not known to be in the preview", meaning: "neutral" },
 };
 
 const STAND: Partial<Record<ReleaseStand, { word: string; meaning: "building" | "neutral" }>> = {

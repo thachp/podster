@@ -36,26 +36,56 @@ describe("a finished task's release status", () => {
 });
 
 describe("whether the preview includes a task", () => {
+  const said = (included: [string, string][], excluded: [string, string][] = []) => serving({ merges: { included: included.map(([task_id, c]) => ({ task_id, merge_sha: sha(c) })), excluded: excluded.map(([task_id, c]) => ({ task_id, merge_sha: sha(c) })) } });
+
+  it("takes the server's word: included is in it, excluded isn't, and anything else is not known", () => {
+    const s = said([["a", "a"], ["z", "e"]], [["b", "b"]]);
+    expect(previewPlace(task("a", "a", 100), s, null)).toBe("in-preview");
+    expect(previewPlace(task("z", "e", 90), s, null)).toBe("in-preview");
+    expect(previewPlace(task("b", "b", 200), s, null)).toBe("not-in");
+    // Recorded before the build was asked for, which the old rule would have counted as in it: the server didn't say.
+    expect(previewPlace(task("y", "f", 10), s, 100)).toBe("not-known");
+  });
+
+  it("places a task only by its own merge commit, and its own commit is in it whatever the lists say", () => {
+    const s = said([["z", "e"]], [["b", "b"]]);
+    expect(previewPlace(task("z", "c", 90), s, null)).toBe("not-known");
+    expect(previewPlace(task("b", "f", 200), s, null)).toBe("not-known");
+    expect(previewPlace(task("a", "a", 100), s, null)).toBe("in-preview");
+  });
+
+  it("nothing is in no preview, and a task without a merge commit is not known", () => {
+    expect(previewPlace(task("b", "b", 120), null, null)).toBe("not-in");
+    expect(previewPlace({ ...task("t", "c", 90), mergeSha: null }, said([]), null)).toBe("not-known");
+  });
+
+  it("anything not known to be in it keeps Update preview offered rather than Release to customers", () => {
+    const read = (s: PreviewRelease) => ({ kind: "read" as const, preview: preview({ serving: s }) });
+    expect(plan({ read: read(said([["a", "a"]])), tasks: [task("a", "a", 100), task("late", "c", 140)] })).toMatchObject({ kind: "update-preview", task: { id: "late" } });
+    // A newer merge the server says the preview holds doesn't need an update.
+    expect(plan({ read: read(said([["a", "a"], ["late", "c"]])), tasks: [task("a", "a", 100), task("late", "c", 140)] })).toMatchObject({ kind: "from-preview", included: 2 });
+    expect(plan({ read: read(said([["a", "a"], ["z", "e"]])), tasks: [task("a", "a", 100), task("z", "e", 90)] })).toMatchObject({ kind: "from-preview", included: 2 });
+  });
+});
+
+describe("whether the preview includes a task, from a server before `merges` (the old strict rule)", () => {
   // The preview's build was asked for at 150 (`requested_at`), and its own task's merge was recorded at 100.
   it("its own commit is in it, and a merge recorded strictly before both the build and the preview's merge is in it", () => {
     expect(previewPlace(task("a", "a", 100), serving(), 100)).toBe("in-preview");
     expect(previewPlace(task("z", "e", 90), serving(), 100)).toBe("in-preview");
-    expect(previewPlace(task("b", "b", 120), serving(), 100)).toBe("not-yet");
-    expect(previewPlace(task("b", "b", 120), null, null)).toBe("not-yet");
+    expect(previewPlace(task("b", "b", 120), serving(), 100)).toBe("not-known");
   });
 
   it("a late-recorded merge is never in it: recorded after the preview's merge, though before its build was asked for", () => {
-    // Merged before the build was asked for, but recorded after the preview's own merge: it may not be in the build.
-    expect(previewPlace(task("late", "c", 140), serving(), 100)).toBe("not-yet");
-    // Recorded at or after the build was asked for, even with the preview's own merge recorded later still.
-    expect(previewPlace(task("after", "d", 160), serving(), 200)).toBe("not-yet");
+    expect(previewPlace(task("late", "c", 140), serving(), 100)).toBe("not-known");
+    expect(previewPlace(task("after", "d", 160), serving(), 200)).toBe("not-known");
   });
 
-  it("equal times count as not yet in the preview, and so does a missing time", () => {
-    expect(previewPlace(task("same", "c", 100), serving(), 100)).toBe("not-yet");
-    expect(previewPlace(task("same", "c", 150), serving(), 300)).toBe("not-yet");
-    expect(previewPlace(task("z", "e", 90), serving(), null)).toBe("not-yet");
-    expect(previewPlace({ ...task("t", "c", 90), mergedAt: null }, serving(), 100)).toBe("not-yet");
+  it("equal times count as not known, and so does a missing time", () => {
+    expect(previewPlace(task("same", "c", 100), serving(), 100)).toBe("not-known");
+    expect(previewPlace(task("same", "c", 150), serving(), 300)).toBe("not-known");
+    expect(previewPlace(task("z", "e", 90), serving(), null)).toBe("not-known");
+    expect(previewPlace({ ...task("t", "c", 90), mergedAt: null }, serving(), 100)).toBe("not-known");
   });
 
   it("a late-recorded newest merge keeps Update preview offered rather than Release to customers", () => {

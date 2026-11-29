@@ -63,22 +63,29 @@ export function approvedWork(tasks: ShipTask[]): ShipTask[] {
 const byNewestMerge = (a: ShipTask, b: ShipTask) => (b.mergedAt ?? -1) - (a.mergedAt ?? -1);
 
 /**
- * Whether the preview includes a merged task. Only the preview's own commit is known to be in it: no read says which
- * commits a preview contains (a later contract item). Any other merge counts as in it only when Podster recorded it
- * strictly before the preview's build was asked for (`requested_at`, the server's time for when that build's commit was
- * fixed) and strictly before the preview's own commit was recorded merged. Anything recorded at or after either, or with
- * no time, is "not yet in the preview", so a late-recorded merge can only make Ship ask for an update, never claim it's in.
+ * Whether the preview includes a merged task, as the server says (`PreviewRelease.merges`, 2026-11-29): in it when its
+ * task and merge commit are listed as included, not in it when listed as excluded, and not known otherwise, which is never
+ * taken as in it. The preview's own commit is always in it, and with no preview nothing is.
+ *
+ * Only a server from before the field leaves Ship to its old strict rule: a merge other than the preview's own counts as in
+ * it only when Podster recorded it strictly before the preview's build was asked for (`requested_at`) and strictly before
+ * the preview's own commit was recorded merged. Anything else is not known, so a late-recorded merge can only make Ship ask
+ * for an update, never claim it's in.
  */
-export type PreviewPlace = "in-preview" | "not-yet";
+export type PreviewPlace = "in-preview" | "not-in" | "not-known";
+
+const listed = (task: ShipTask, merges: { task_id: string; merge_sha: string }[]) => merges.some((merge) => merge.task_id === task.id && merge.merge_sha === task.mergeSha);
 
 export function previewPlace(task: ShipTask, serving: PreviewRelease | null, servingMergedAt: number | null): PreviewPlace {
-  if (serving === null || task.mergeSha === null) return "not-yet";
+  if (task.mergeSha === null) return "not-known";
+  if (serving === null) return "not-in";
   if (task.mergeSha === serving.commit_sha) return "in-preview";
-  if (task.mergedAt === null || servingMergedAt === null) return "not-yet";
-  return task.mergedAt < serving.requested_at && task.mergedAt < servingMergedAt ? "in-preview" : "not-yet";
+  if (serving.merges) return listed(task, serving.merges.included) ? "in-preview" : listed(task, serving.merges.excluded) ? "not-in" : "not-known";
+  if (task.mergedAt === null || servingMergedAt === null) return "not-known";
+  return task.mergedAt < serving.requested_at && task.mergedAt < servingMergedAt ? "in-preview" : "not-known";
 }
 
-/** The merge time of the task the preview serves, when Ship read it and it's the same commit. */
+/** The merge time of the task the preview serves, when Ship read it and it's the same commit. Only the old rule uses it. */
 export function servingMergedAt(tasks: ShipTask[], serving: PreviewRelease | null): number | null {
   if (serving === null) return null;
   const task = tasks.find((candidate) => candidate.id === serving.task_id && candidate.mergeSha === serving.commit_sha);
@@ -154,7 +161,8 @@ function fromPreview(preview: Preview | null, tasks: ShipTask[], failedChecks: n
   const own = tasks.find((task) => task.id === serving.task_id && task.mergeSha === serving.commit_sha) ?? null;
   if (own === null || failedChecks > 0) return { kind: "unchecked" };
   const servedAt = servingMergedAt(tasks, serving);
-  const behind = newest !== null && previewPlace(newest, serving, servedAt) === "not-yet" ? newest : null;
+  // Anything not known to be in the preview keeps Update preview offered, never Release to customers.
+  const behind = newest !== null && previewPlace(newest, serving, servedAt) !== "in-preview" ? newest : null;
   if (behind) return { kind: "update-preview", task: behind };
   if (serving.build_id === null) return { kind: "unchecked" };
   const stand = standOf(own);

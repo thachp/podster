@@ -94,6 +94,7 @@ mod preview;
 mod preview_access;
 mod preview_apply;
 mod preview_commit;
+mod preview_merges;
 mod preview_request;
 mod provenance;
 mod provisioning;
@@ -4849,6 +4850,7 @@ impl Workspace {
                     preview::view(
                         &sql,
                         crate::content_provider::content_domain(&self.env).as_deref(),
+                        &who.caller,
                     )
                 }
                 _ => Err(ApiError::not_found()),

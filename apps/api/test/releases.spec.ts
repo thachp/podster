@@ -88,7 +88,7 @@ async function switchedOn<T>(run: () => Promise<T>): Promise<T> {
 const REL = `rel_${"a1".repeat(16)}`;
 /** Every M6 operation the contract lists, with whose it is. */
 const M6: Record<string, "person" | "operator"> = {
-  getReleaseConfig: "person", setReleaseConfig: "person", listReleaseApprovals: "person", approveRelease: "person", declineRelease: "person", getAppHostname: "person", requestAppHostname: "person", removeAppHostname: "person", checkAppHostname: "person",
+  getReleaseConfig: "person", setReleaseConfig: "person", listReleaseApprovals: "person", listReleases: "person", getRoomApp: "person", approveRelease: "person", declineRelease: "person", getAppHostname: "person", requestAppHostname: "person", removeAppHostname: "person", checkAppHostname: "person",
   createAppReport: "person", suspendApp: "operator", liftAppSuspension: "operator", suspendAppHost: "operator", liftAppHostSuspension: "operator",
   stopContentDomain: "operator", resumeContentDomain: "operator", listTakedownFindings: "operator",
   // Step 6's 6f: an operator retires a room's label another room's lookup row holds.
@@ -177,6 +177,8 @@ describe("M6's routes, none of them built", () => {
           // Step 10(b) built the room's list of releases awaiting approval, which the room answers the same way: the
           // owner reads an empty one.
           listReleaseApprovals: [404, "workspace_not_found"],
+          // 2026-11-29 built the room's release history and what its live release is bound to, answered the same way.
+          listReleases: [404, "workspace_not_found"], getRoomApp: [404, "workspace_not_found"],
           // Step 6's 6f built approving and declining a release, which the room answers the same way.
           approveRelease: [404, "workspace_not_found"], declineRelease: [404, "workspace_not_found"],
           // Step 6's 6f built an operator's retirement of a label, which needs the room named: this body names none.
@@ -187,7 +189,7 @@ describe("M6's routes, none of them built", () => {
           getAppHostname: [200, undefined], requestAppHostname: [400, "invalid_argument"], removeAppHostname: [200, undefined],
           // Checking now reads what asking reads, so this room's provider meets the gate on the release path.
           checkAppHostname: [409, "release_not_available"],
-          listReleaseApprovals: [200, undefined],
+          listReleaseApprovals: [200, undefined], listReleases: [200, undefined], getRoomApp: [200, undefined],
           // The owner may decide. This room has a provider, so approving meets the gate on the release path; declining
           // passes no gate, and finds no such release.
           approveRelease: [409, "release_not_available"], declineRelease: [404, "not_found"],
@@ -197,7 +199,7 @@ describe("M6's routes, none of them built", () => {
         expect(await as(OWNER), `${route.operation} as the owner`).toEqual(M6[route.operation] === "operator" ? [403, "not_allowed"] : ownerWant[route.operation] ?? [409, "release_not_available"]);
       }
       // A neighbouring path the contract doesn't list is no M6 route: the room answers it as it always did.
-      expect((await api(OWNER, "GET", `/v1/workspaces/${room}/releases`)).code).toBe("not_found");
+      expect((await api(OWNER, "GET", `/v1/workspaces/${room}/apps`)).code).toBe("not_found");
       expect((await api(OPERATOR, "POST", "/v1/moderation/apps/k3v9q2/delete", { reason: "abuse" })).code).toBe("not_found");
     });
     // Off again once the test's table is gone.

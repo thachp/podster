@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setUrl } from "@/test/next-navigation";
 import { PREVIEW_DIFFERENCES, STORAGE_WARNING, type PreviewRelease } from "./preview-model";
 import { PRIVATE_CANT_RELEASE, RELEASE_NEEDS_GRANT, ReleaseHistory, ReleaseStep } from "./release-step";
-import { releaseHistory } from "./release-history";
+import { historyRead } from "./release-history";
 import { shipTaskOf, type ReleasePlan, type ShipTask } from "./ship-model";
 
 // Step 3, Release to customers (DEMO-TO-WEB.md slice 7; decisions 259 and 266): controls only where a read says this viewer
@@ -133,17 +133,29 @@ describe("what the server says, said", () => {
 });
 
 describe("history and going back", () => {
-  const rel = (id: string, sha: string, state: string, served: boolean, observed_at: number) => ({ exists: true, release_id: id, commit_sha: sha, state, observed_at, failure_code: null, served, result_url: null, waiting: null });
   const REL_B = `rel_${"0b".repeat(16)}`;
-  const tasks = [shipTask("tsk_a", SHA_A, HOSTILE, rel(REL_A, SHA_A, "replaced", false, Date.UTC(2026, 10, 28, 17, 45))), shipTask("tsk_b", SHA_B, "Task b", rel(REL_B, SHA_B, "served", true, Date.UTC(2026, 10, 28, 17, 45)))];
-  const history = (mayGoBack = true) => render(<ReleaseHistory roomId="ws_1" rows={releaseHistory(tasks)} mayGoBack={mayGoBack} repository={null} checked={2} />);
+  const REL_C = `rel_${"0c".repeat(16)}`;
+  const AT = Date.UTC(2026, 10, 28, 17, 45);
+  const record = (id: string, sha: string, state: string, served: boolean, number: number | null, extra: Record<string, unknown> = {}) => ({ id, number, task_id: "tsk_a", commit_sha: sha, state, served, requested_at: AT - 60_000, approved_at: AT - 30_000, finished_at: AT, rollback_to: null, failure_code: null, ...extra });
+  const page = (numbered = true) => ({ ok: true as const, data: { releases: [record(REL_C, SHA_B, "awaiting_approval", false, numbered ? 3 : null, { approved_at: null, finished_at: null }), record(REL_B, SHA_B, "served", true, numbered ? 2 : null, { task_id: "tsk_b", finished_at: null, rollback_to: REL_A }), record(REL_A, SHA_A, "replaced", false, numbered ? 1 : null)], next_cursor: null } });
+  const titles = { tsk_a: HOSTILE, tsk_b: "Task b" };
+  const history = (mayGoBack = true, numbered = true) => render(<ReleaseHistory roomId="ws_1" history={historyRead(page(numbered))!} titles={titles} mayGoBack={mayGoBack} repository={null} />);
 
-  it("lists live first, then earlier releases with the server's time in UTC, and says it's only what Ship read", () => {
+  it("lists live first, then earlier releases by their number in the room, with the server's time in UTC", () => {
     history();
     const rows = within(screen.getByRole("list", { name: "Release history" })).getAllByRole("listitem");
-    expect(rows.map((row) => row.textContent)).toEqual([expect.stringMatching(/^bbbbbbb.*Nov 28, 5:45 PM UTC.*Live$/), expect.stringContaining("Replaced by a later release · changes kept")]);
+    // The release still awaiting approval is step 3's, and isn't repeated here.
+    expect(rows.map((row) => row.textContent)).toEqual([expect.stringMatching(/^r2bbbbbbb.*Nov 28, 5:44 PM UTC.*went back to r1.*Live$/), expect.stringMatching(/^r1aaaaaaa.*Nov 28, 5:45 PM UTC.*Replaced by a later release · changes kept/)]);
     expect(within(rows[0]).queryByRole("button")).toBeNull();
-    expect(screen.getByRole("region", { name: "History" })).toHaveTextContent("for the 2 tasks Ship read. Podster has no list of every release yet.");
+    expect(screen.getByRole("region", { name: "History" })).not.toHaveTextContent("Only releases of tasks you can see");
+  });
+
+  it("names no release by number when the server gave none, and says the list is only what the viewer may see", () => {
+    history(true, false);
+    const rows = within(screen.getByRole("list", { name: "Release history" })).getAllByRole("listitem");
+    expect(rows[0].textContent).toMatch(/^bbbbbbb/);
+    expect(rows[0]).toHaveTextContent("went back to an earlier release");
+    expect(screen.getByRole("region", { name: "History" })).toHaveTextContent("Only releases of tasks you can see are listed.");
   });
 
   it("asks first, says it needs approval, then sends the rollback with no body and shows the server's answer", async () => {
@@ -171,16 +183,34 @@ describe("history and going back", () => {
     expect(container).toHaveTextContent(HOSTILE);
   });
 
-  it("says plainly when there's nothing to show", () => {
-    const { container } = render(<ReleaseHistory roomId="ws_1" rows={[]} mayGoBack repository={null} checked={1} />);
-    expect(container).toHaveTextContent("Nothing to show from the tasks Ship read.");
-    expect(container).toHaveTextContent("for the 1 task Ship read.");
+  it("says plainly when there's nothing to show, and that a long history is cut at 50", () => {
+    const { container } = render(<ReleaseHistory roomId="ws_1" history={{ kind: "rows", rows: [], more: true, numbered: true }} titles={{}} mayGoBack repository={null} />);
+    expect(container).toHaveTextContent("No release has gone live, left or ended yet.");
+    expect(container).toHaveTextContent("Showing the newest 50 releases.");
   });
 
-  it("says a failed task read as a failure, with no count beside it", () => {
-    const { container } = render(<ReleaseHistory roomId="ws_1" rows={[]} mayGoBack repository={null} checked={0} failed />);
+  it("says a failed read as a failure", () => {
+    const { container } = render(<ReleaseHistory roomId="ws_1" history={{ kind: "failed" }} titles={{}} mayGoBack repository={null} />);
     expect(screen.getByRole("alert")).toHaveTextContent("Couldn't refresh.");
-    expect(container).not.toHaveTextContent("Nothing to show");
+    expect(container).not.toHaveTextContent("No release");
+  });
+
+  it("where the list is refused, shows each checked task's latest release, with Go back, as before", async () => {
+    const status = (id: string, sha: string, state: string, served: boolean) => ({ exists: true, release_id: id, commit_sha: sha, state, observed_at: AT, failure_code: null, served, result_url: null, waiting: null });
+    const tasks = [shipTask("tsk_a", SHA_A, "Task a", status(REL_A, SHA_A, "replaced", false)), shipTask("tsk_b", SHA_B, "Task b", status(REL_B, SHA_B, "served", true))];
+    const read = historyRead({ ok: false, status: 403, code: "not_allowed" }, tasks)!;
+    render(<ReleaseHistory roomId="ws_1" history={read} titles={titles} mayGoBack repository={null} />);
+    const rows = within(screen.getByRole("list", { name: "Release history" })).getAllByRole("listitem");
+    expect(rows.map((row) => row.textContent)).toEqual([expect.stringMatching(/^bbbbbbb.*Live$/), expect.stringContaining("Replaced by a later release")]);
+    expect(screen.getByRole("region", { name: "History" })).toHaveTextContent("Each finished task's latest release, for the 2 tasks Ship read.");
+    replies[`POST /api/v1/workspaces/ws_1/releases/${REL_A}/rollback`] = { status: 200, body: {} };
+    await userEvent.click(within(await open("Go back to the release of commit aaaaaaa")).getByRole("button", { name: "Ask to go back" }));
+    expect(sent).toEqual([{ method: "POST", url: `/api/v1/workspaces/ws_1/releases/${REL_A}/rollback`, body: {}, key: expect.any(String) }]);
+  });
+
+  it("where the list is refused and the task read failed, says the failure, with no count", () => {
+    const { container } = render(<ReleaseHistory roomId="ws_1" history={historyRead({ ok: false, status: 403, code: "not_allowed" }, [], true)!} titles={{}} mayGoBack repository={null} />);
+    expect(screen.getByRole("alert")).toHaveTextContent("Couldn't refresh.");
     expect(container).not.toHaveTextContent("tasks Ship read");
   });
 

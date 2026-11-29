@@ -800,6 +800,12 @@ paths:
       responses: { "200": { description: "The room's releases awaiting approval", content: { application/json: { schema: { $ref: "#/components/schemas/ReleaseApprovalList" } } } }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}/releases:
     parameters: [{ $ref: "#/components/parameters/ws" }]
+    get:
+      operationId: listReleases
+      tags: [queries]
+      summary: "The room's own release records, newest first, 50 a page, as `{ releases, next_cursor }` (the architect's ruling of 2026-11-29, for Ship's History). Production's releases only: a preview release is never listed, and the room's preview is `getPreview`'s. Each is IDs, a commit, codes and times, and nothing anyone wrote: `state` as a task's release status says it (the room's `live` is `awaiting_confirmation`), `served` by that status's own rule for one release, and `failure_code` only while `failed`. **Who:** a person in the room who isn't a guest; a guest gets `not_allowed`, and so does every agent, refused by its kind. **Which:** each release only if the caller is shown its task's change, exactly as `getTaskReleaseStatus` decides it, so whoever is narrowed to their own tasks is listed only those tasks' releases. **`number`** is the release's place in the room's own order of production releases, 1 for the first (r1, r2…), given only to whoever sees the whole room and so is listed every release; anyone else gets null, since a gap would count releases hidden from them. `next_cursor` is the last listed release's ID, null on the last page; a cursor that isn't a release this list would show the caller is `invalid_argument`. A read: it grants nothing, asks nobody's organization, and a rollback is still `rollbackRelease`'s. **Built 2026-11-29, behind the switch.** While release is switched off, which is every deployment, this can't be told from a path nobody defined: the room answers it as an unknown route (`not_found`, or to that caller `workspace_not_found` or `access_revoked`)"
+      parameters: [{ name: cursor, in: query, required: false, schema: { type: string } }]
+      responses: { "200": { description: "A page of the room's releases", content: { application/json: { schema: { $ref: "#/components/schemas/ReleaseList" } } } }, default: { $ref: "#/components/responses/Error" } }
     post:
       operationId: requestRelease
       tags: [commands]
@@ -832,6 +838,13 @@ paths:
       summary: "Ask to roll back the room's app to an earlier release (M6, ADR 0010's rollback, decision 203). A rollback is its own release record, `awaiting_approval`, naming the release it rolls back to (`rollback_to`) and releasing that release's commit; nothing is rewritten, and nothing starts until a person who may approve approves it (`approveRelease`), exactly as any release. No body is taken. **Refusals come in this order, the first that applies being the answer.** (1) Who is asking, on the room's rows: someone outside the room or removed from it gets the room's own answer (`workspace_not_found`, `access_revoked`); an agent gets `not_allowed` (403). Then a release ID of the wrong form is `not_found` (404). (2) **Until the release path is complete** (`RELEASE_PATH_COMPLETE`, false), a deployment with release switched on and a content provider configured answers `release_not_available` (409) before reading anything outside the room or writing anything. (3) Who is asking, and where, exactly as for `requestRelease`, on every attempt, a retry with the same key included, on facts read again for that attempt: a person in the room with their own live `deploy` grant on the room's repository from someone who still holds release authority, still in their organization, where release may happen at all, each refused by its own code. Only when nothing read fails, a fact that couldn't be read is `standing_unknown` (503), which writes nothing. (4) The release named, which the room must have (`not_found`, 404), and which it served once and has since left, `replaced` or `unpublished` (`rollback_target_invalid`, 409); its task, which the caller must be able to see (`task_not_found`, 404). (5) As for `requestRelease`: that release's commit must still be releasable (`commit_not_releasable`), the room's reviewer rule as it is now (`reviewer_rule_changed`), no hold because nobody who may release remains (`no_releaser`), no release of the same commit awaiting approval or on its way (`release_pending`), each 409; and it is one of the room's at most 20 asks in a rolling day (`release_limit`, 429). **Once approved,** the release job switches the room's hosts back to the kept script, with nothing read from the repository or uploaded, only when that release's script is the one the room keeps, under the room's current label, with nothing suspended, nothing queued to delete it and no takedown finding open against it, and Cloudflare's own read of it, made at the switch, says it exists; the release's epoch, its commit and the reviewer rule are rechecked there as for any release. Otherwise it is a new release of that commit, uploaded again, which takes an upload attempt and the deployment's read budget. A read at the switch that gives no answer decides nothing, and the switch is asked again. It is audited by the caller and told, as `release.requested`, to the room's owner and to its admins who are people. **Built in M6 step 6, behind the switch.** While release is switched off, which is every deployment, this can't be told from a path nobody defined: the room answers it as an unknown route (`not_found`, or to that caller `workspace_not_found`, `access_revoked` or `invalid_argument`)"
       parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
       responses: { "200": { description: "The rollback's own release, awaiting approval", content: { application/json: { schema: { $ref: "#/components/schemas/Release" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/app:
+    parameters: [{ $ref: "#/components/parameters/ws" }]
+    get:
+      operationId: getRoomApp
+      tags: [queries]
+      summary: "What Podster itself bound to the room's live release (the architect's ruling of 2026-11-29, for Ship's Infrastructure), by the room's own rows. `live` is whether the room's default host is set to serve a release now, and `release_id` that release: the newest recorded live or served on the script the host is set to, which for a rollback onto a kept script is the rollback's own record. `kind` is whether that script was recorded static or with code, and a script with no record reads as code. `store` says whether Podster bound that script to the app's store, and where the store stands: `ready`, `deleting` while its deletion is owed, `deleted` once counted done, or null if the room's record can't name it. `hosts` are the app's hosts exactly as `getReleaseConfig` names them to the same people: the default host while a content domain is configured, and the claimed custom hostname, whether or not anything is live. With no live release, `live` is false, `release_id` and `kind` null and `store` `{ exists: false, state: null }`. Live is what the room set, not a check that the host answers: whether a release is served is `listReleases`' and `getTaskReleaseStatus`'s. **Never** the repository's own Worker configuration (decision 220), and never a store's name or ID, a provider's name, a row count or any binding's internals (decision 267): Podster never reads the app's database. **Who:** a person who is the room's owner or one of its admins, by the room's rows, as for `getReleaseConfig`; anyone else in the room gets `not_allowed`, and so does every agent, refused by its kind. A read: it grants nothing, and asks nobody's organization. **Built 2026-11-29, behind the switch.** While release is switched off, which is every deployment, this can't be told from a path nobody defined: the room answers it as an unknown route (`not_found`, or to that caller `workspace_not_found` or `access_revoked`)"
+      responses: { "200": { description: "What the room's app is bound to", content: { application/json: { schema: { $ref: "#/components/schemas/RoomApp" } } } }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}/app-hostname:
     parameters: [{ $ref: "#/components/parameters/ws" }]
     get:
@@ -1637,6 +1650,56 @@ components:
         preview_replaced: { type: [boolean, "null"], description: "M8 step 9 (decision 259). For a release made from a preview, whether the room's preview now shows another build, or none (a newer preview release of the identical build isn't another build): the approval still binds to this release's own build, and the dialog says the preview now shows a different build and when this one was tested." }
         preview_notice: { type: [string, "null"], description: "M8 step 9 (the preview plan's section 10; decision 255). For a release made from a preview, Podster's fixed words for how the preview differed from production, exactly `podster_core::preview_build::PREVIEW_DIFFERENCES_NOTICE`: This build ran in the preview with browser storage and its own origin. In production it runs sandboxed, with neither, so anything that worked only because of them will break." }
         storage_notice: { type: [string, "null"], description: "M8 step 9. When `storage_warning` is true, Podster's fixed words for it, exactly `podster_core::preview_build::STORAGE_WARNING_NOTICE`: This build may use browser storage, which production apps don't have. Null otherwise." }
+    ReleaseList:
+      type: object
+      additionalProperties: false
+      required: [releases, next_cursor]
+      properties:
+        releases: { type: array, maxItems: 50, items: { $ref: "#/components/schemas/ReleaseRecord" } }
+        next_cursor: { type: [string, "null"], description: "The last listed release's ID, null on the last page." }
+    ReleaseRecord:
+      type: object
+      description: "One of the room's production releases as `listReleases` lists it: IDs, a commit, codes and times, and nothing anyone wrote."
+      additionalProperties: false
+      required: [id, number, task_id, commit_sha, state, served, requested_at, approved_at, finished_at, rollback_to, failure_code]
+      properties:
+        id: { type: string, pattern: "^rel_[0-9a-f]{32}$" }
+        number: { type: [integer, "null"], minimum: 1, description: "Its place in the room's own order of production releases, 1 for the first; null unless the caller sees the whole room." }
+        task_id: { type: [string, "null"] }
+        commit_sha: { type: string, pattern: "^[0-9a-f]{40}$" }
+        state: { type: string, enum: [awaiting_approval, queued, uploading, uncertain, awaiting_confirmation, served, replaced, unpublished, declined, failed], description: "As a task's release status says it: the room's `live` is `awaiting_confirmation`." }
+        served: { type: boolean, description: "Whether it is what the room's default host serves now, by `getTaskReleaseStatus`'s rule for one release." }
+        requested_at: { type: integer }
+        approved_at: { type: [integer, "null"] }
+        finished_at: { type: [integer, "null"] }
+        rollback_to: { type: [string, "null"], pattern: "^rel_[0-9a-f]{32}$", description: "For a rollback, the earlier release it rolls back to; null for any other release." }
+        failure_code: { type: [string, "null"], description: "A reason code while `failed`, and null in every other state. Never a provider's message text." }
+    RoomApp:
+      type: object
+      description: "What Podster bound to the room's live release (`getRoomApp`). Never the repository's Worker configuration (decision 220), a store's name or ID, a provider, a row count or a binding's internals (decision 267)."
+      additionalProperties: false
+      required: [live, release_id, kind, store, hosts]
+      properties:
+        live: { type: boolean, description: "Whether the room's default host is set to serve a release now." }
+        release_id: { type: [string, "null"], pattern: "^rel_[0-9a-f]{32}$" }
+        kind: { type: [string, "null"], enum: [static, code, null], description: "Whether the live release's script was recorded static or with code; null with nothing live." }
+        store:
+          type: object
+          additionalProperties: false
+          required: [exists, state]
+          properties:
+            exists: { type: boolean, description: "Whether Podster bound the live release's script to the app's store." }
+            state: { type: [string, "null"], enum: [ready, deleting, deleted, null] }
+        hosts:
+          type: array
+          maxItems: 2
+          items:
+            type: object
+            additionalProperties: false
+            required: [host, kind]
+            properties:
+              host: { type: string }
+              kind: { type: string, enum: [default, custom] }
     ReleaseApprovalList:
       type: object
       additionalProperties: false

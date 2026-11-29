@@ -39,6 +39,9 @@ const config = { enabled: true, approval_policy: "person", environments: ["produ
 const served = { id: REL_A, task_id: "tsk_a", commit_sha: SHA_A, state: "served", build_id: BUILD, storage_warning: false, requested_by: "per_owner", requested_at: 150, served_at: 160, failure_code: null, finished_at: 160, merges: { included: [{ task_id: "tsk_a", merge_sha: SHA_A }], excluded: [{ task_id: "tsk_b", merge_sha: SHA_B }] } };
 const task = (id: string, title: string) => ({ id, title, requester: "per_owner", assignee: null, reviewer: "per_owner", status: "completed", version: 1, due_at: null, follow_up_of: null, submission_no: 1, needs_attention: false });
 const status = (sha: string, at: number, release: unknown = { exists: false }) => ({ ok: true, data: { task_id: "t", linked: true, pull_request: null, checks: null, merge: { state: "succeeded", reason: null, observed_at: at, sha, requested_by: null }, release, preview: { exists: false } } });
+const REL_Z = `rel_${"0e".repeat(16)}`;
+/** tsk_z's release, r1, live once and since replaced: one Go back may offer. */
+const replacedZ = { id: REL_Z, number: 1, task_id: "tsk_z", commit_sha: "c".repeat(40), state: "replaced", served: false, requested_at: 1, approved_at: 2, finished_at: 3, rollback_to: null, failure_code: null };
 const grant = { id: "pg_1", principal_id: "per_owner", action: "deploy", delegated_by: "per_owner", created_at: 1, expires_at: null, revoked_at: null, state: "live" };
 
 function owner({ visibility = "public", tasks = [task("tsk_a", "Ship the todo app")], statuses = { tsk_a: status(SHA_A, 100) } as Record<string, unknown> } = {}) {
@@ -51,6 +54,7 @@ function owner({ visibility = "public", tasks = [task("tsk_a", "Ship the todo ap
   state.replies.set("/api/v1/workspaces/ws_1/repository/grants", { ok: true, data: { grants: [grant] } });
   state.replies.set("/api/v1/workspaces/ws_1/release-approvals", { ok: true, data: { releases: [], more: false } });
   state.replies.set("/api/v1/workspaces/ws_1/app-hostname", { ok: true, data: { request: null } });
+  state.replies.set("/api/v1/workspaces/ws_1/releases", { ok: true, data: { releases: [replacedZ], next_cursor: null } });
   for (const [id, reply] of Object.entries(statuses)) state.replies.set(`/api/v1/workspaces/ws_1/tasks/${id}/release-status`, reply);
 }
 
@@ -137,16 +141,22 @@ describe("Releases, as three steps", () => {
     state.replies.set("/api/v1/workspaces/ws_1/release-config", { ok: false, status: 403, code: "not_allowed" });
     state.replies.set("/api/v1/workspaces/ws_1/repository/grants", { ok: true, data: { grants: [] } });
     await show();
-    for (const path of ["/api/v1/workspaces/ws_1/release-approvals", "/api/v1/workspaces/ws_1/app-hostname"]) expect(state.asked).not.toContain(path);
+    for (const path of ["/api/v1/workspaces/ws_1/release-approvals", "/api/v1/workspaces/ws_1/app-hostname", "/api/v1/workspaces/ws_1/app"]) expect(state.asked).not.toContain(path);
     expect(screen.queryByRole("button", { name: /Delete preview|Update preview|Release to customers/ })).toBeNull();
   });
 
-  it("a guest with a deployment grant, whom the visibility read refuses, sees Release and Go back, and a private room's refusal beside the control", async () => {
-    owner({ statuses: { tsk_a: status(SHA_A, 100), tsk_z: status("c".repeat(40), 90, { exists: true, release_id: `rel_${"0e".repeat(16)}`, commit_sha: "c".repeat(40), state: "replaced", observed_at: 1, failure_code: null, served: false, result_url: null, waiting: null }) }, tasks: [task("tsk_a", "Ship the todo app"), task("tsk_z", "Old work")] });
+  it("a guest with a deployment grant, whom the visibility and release history reads refuse, keeps History and Go back from the task statuses, and a private room's refusal beside the control", async () => {
+    owner({ statuses: { tsk_a: status(SHA_A, 100), tsk_z: status("c".repeat(40), 90, { exists: true, release_id: REL_Z, commit_sha: "c".repeat(40), state: "replaced", observed_at: 1, failure_code: null, served: false, result_url: null, waiting: null }) }, tasks: [task("tsk_a", "Ship the todo app"), task("tsk_z", "Old work")] });
     state.replies.set("/api/v1/workspaces/ws_1/release-config", { ok: false, status: 403, code: "not_allowed" });
     state.replies.set("/api/v1/workspaces/ws_1/visibility", { ok: false, status: 403, code: "not_allowed" });
+    state.replies.set("/api/v1/workspaces/ws_1/releases", { ok: false, status: 403, code: "not_allowed" });
     await show();
     expect(state.asked).toContain("/api/v1/workspaces/ws_1/visibility");
+    expect(state.asked).toContain("/api/v1/workspaces/ws_1/releases");
+    // listReleases refuses a guest (2026-11-29), so History is each checked task's latest release, as before, unnumbered.
+    const row = within(screen.getByRole("list", { name: "Release history" })).getByRole("listitem");
+    expect(row.textContent).toMatch(/^ccccccc.*Old work.*Replaced by a later release/);
+    expect(screen.getByRole("region", { name: "History" })).toHaveTextContent("for the 2 tasks Ship read.");
     expect(screen.getByRole("button", { name: "Go back to the release of commit ccccccc" })).toBeInTheDocument();
     vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ error: { code: "release_needs_public_room" } }), { status: 409 }));
     await userEvent.click(screen.getByRole("button", { name: "Release to customers" }));
@@ -154,6 +164,14 @@ describe("Releases, as three steps", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Only a public workroom can publish");
     expect(screen.getByRole("button", { name: "Release to customers" })).toBeInTheDocument();
     vi.unstubAllGlobals();
+  });
+
+  it("lists History from the room's releases, by number, with Go back for whoever holds a deployment grant", async () => {
+    owner({ statuses: { tsk_a: status(SHA_A, 100), tsk_z: status("c".repeat(40), 90, { exists: true, release_id: REL_Z, commit_sha: "c".repeat(40), state: "replaced", observed_at: 1, failure_code: null, served: false, result_url: null, waiting: null }) }, tasks: [task("tsk_a", "Ship the todo app"), task("tsk_z", "Old work")] });
+    await show();
+    const row = within(screen.getByRole("list", { name: "Release history" })).getByRole("listitem");
+    expect(row.textContent).toMatch(/^r1ccccccc.*Old work.*Replaced by a later release/);
+    expect(within(row).getByRole("button", { name: "Go back to the release of commit ccccccc" })).toBeInTheDocument();
   });
 
   it("a member with a deployment grant in a private room reads the value, says it can't release and shows no release control (decision 275)", async () => {
@@ -166,20 +184,20 @@ describe("Releases, as three steps", () => {
   });
 
   it("in an archived room, still lists History, with no Go back", async () => {
-    owner({ statuses: { tsk_a: status(SHA_A, 100), tsk_z: status("c".repeat(40), 90, { exists: true, release_id: `rel_${"0e".repeat(16)}`, commit_sha: "c".repeat(40), state: "replaced", observed_at: 1, failure_code: null, served: false, result_url: null, waiting: null }) }, tasks: [task("tsk_a", "Ship the todo app"), task("tsk_z", "Old work")] });
+    owner({ statuses: { tsk_a: status(SHA_A, 100), tsk_z: status("c".repeat(40), 90, { exists: true, release_id: REL_Z, commit_sha: "c".repeat(40), state: "replaced", observed_at: 1, failure_code: null, served: false, result_url: null, waiting: null }) }, tasks: [task("tsk_a", "Ship the todo app"), task("tsk_z", "Old work")] });
     state.replies.set("/api/v1/workspaces/ws_1", { ok: true, data: { ...room, status: "archived" } });
     await show();
     expect(within(screen.getByRole("list", { name: "Release history" })).getByText(/Old work/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Go back/ })).toBeNull();
   });
 
-  it("says a failed task list in History as a failure, with no count of tasks read", async () => {
+  it("says a failed release history read as a failure", async () => {
     owner();
-    state.replies.set("/api/v1/workspaces/ws_1/tasks?*", { ok: false, status: 500, code: "internal_error" });
+    state.replies.set("/api/v1/workspaces/ws_1/releases", { ok: false, status: 500, code: "internal_error" });
     await show();
     const history = screen.getByRole("region", { name: "History" });
     expect(within(history).getByRole("alert")).toHaveTextContent("Couldn't refresh.");
-    expect(history).not.toHaveTextContent("tasks Ship read");
+    expect(history).not.toHaveTextContent("No release");
   });
 
   it("a member with a deployment grant in a public room, from the value alone, is offered Release to customers (decision 275)", async () => {
@@ -187,7 +205,7 @@ describe("Releases, as three steps", () => {
     state.replies.set("/api/v1/workspaces/ws_1/release-config", { ok: false, status: 403, code: "not_allowed" });
     await show();
     expect(screen.getByRole("button", { name: "Release to customers" })).toBeInTheDocument();
-    for (const path of ["/api/v1/workspaces/ws_1/release-approvals", "/api/v1/workspaces/ws_1/app-hostname"]) expect(state.asked).not.toContain(path);
+    for (const path of ["/api/v1/workspaces/ws_1/release-approvals", "/api/v1/workspaces/ws_1/app-hostname", "/api/v1/workspaces/ws_1/app"]) expect(state.asked).not.toContain(path);
   });
 
   it("a public room's owner whose visibility read fails is offered release, for the server to decide", async () => {
@@ -216,5 +234,39 @@ describe("Infrastructure", () => {
     expect(panel).toHaveTextContent("k3v9q2.apps.example");
     expect(within(panel).getByRole("link", { name: "Open live app" })).toHaveAttribute("href", "https://k3v9q2.apps.example/");
     expect(panel).not.toHaveTextContent(/\brows?\b/);
+  });
+
+  it("draws the owner what Podster bound to the live release, and nothing it didn't (2026-11-29)", async () => {
+    owner();
+    state.replies.set("/api/v1/workspaces/ws_1/app", { ok: true, data: { live: true, release_id: REL_A, kind: "code", store: { exists: true, state: "ready" }, hosts: [{ host: "k3v9q2.apps.example", kind: "default" }, { host: "shop.example.com", kind: "custom" }] } });
+    await show("infrastructure");
+    expect(state.asked).toContain("/api/v1/workspaces/ws_1/app");
+    const panel = screen.getByRole("region", { name: "What Podster runs for this workroom" });
+    const picture = within(panel).getByRole("img", { name: "The live app, a worker with code, reached at podster address k3v9q2.apps.example, custom domain shop.example.com, bound to its store (bound)." });
+    for (const text of ["Worker with code", "shop.example.com", "Custom domain", "Store", "Bound"]) expect(picture).toHaveTextContent(text);
+    expect(panel).not.toHaveTextContent(/\b(KV|R2|Queue|D1|wrangler)\b/);
+  });
+
+  it("says nothing is live when nothing is", async () => {
+    owner();
+    state.replies.set("/api/v1/workspaces/ws_1/app", { ok: true, data: { live: false, release_id: null, kind: null, store: { exists: false, state: null }, hosts: [{ host: "k3v9q2.apps.example", kind: "default" }] } });
+    await show("infrastructure");
+    expect(screen.getByRole("img", { name: "Nothing is live, reached at podster address k3v9q2.apps.example." })).toHaveTextContent("Nothing live");
+  });
+
+  it("says an odd answer as a failed read, never as nothing live", async () => {
+    owner();
+    state.replies.set("/api/v1/workspaces/ws_1/app", { ok: true, data: { live: true, release_id: null, kind: "static", store: { exists: false, state: null }, hosts: [] } });
+    await show("infrastructure");
+    expect(screen.queryByRole("img")).toBeNull();
+    expect(screen.getByRole("region", { name: "What Podster runs for this workroom" })).toHaveTextContent(/couldn.t/i);
+  });
+
+  it("isn't read for someone the release configuration doesn't answer", async () => {
+    owner();
+    state.replies.set("/api/v1/workspaces/ws_1/release-config", { ok: false, status: 403, code: "not_allowed" });
+    await show("infrastructure");
+    expect(state.asked).not.toContain("/api/v1/workspaces/ws_1/app");
+    expect(screen.queryByRole("img")).toBeNull();
   });
 });

@@ -484,6 +484,10 @@ describe("the follow-up to decision 218's PR C", () => {
     expect(replaced.tries).toBeGreaterThanOrEqual(11);
     for (let i = 0; i < 5 && (await tries()) < 12; i += 1) await notify(org);
     expect(await tries()).toBeGreaterThanOrEqual(12);
+    // The set arms the organization's own alarm at once, and that run may be the one that makes the twelfth try. It
+    // writes the count before it tells operators, so a count read during its call to them is ahead of the finding: the
+    // run under way is waited out before the finding is read.
+    await alarmQuiet(principal(org));
     expect((await finding("release_switch_notice_unanswered", org)).map((f: any) => [f.code, f.subject, f.detail])).toEqual([["release_switch_notice_unanswered", org, null]]);
     await answer(r);
     await notify(org);

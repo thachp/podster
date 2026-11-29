@@ -584,13 +584,38 @@ describe("offering and canceling", () => {
     ]);
   });
 
-  it("says when no agent can take it, and adds where to find one for an owner", async () => {
-    const user = userEvent.setup();
+  it("with nobody to offer it to and nobody on it, is plain text saying so and where to find one, not an empty menu", async () => {
     answer = () => json(200, detail({ status: "open", assignee: null, requester: "per_me", reviewer: "per_me" }));
     await open({ room: { ...owner, members: owner.members!.slice(0, 1) } });
+    expect(screen.queryByRole("button", { name: /^Assignee: / })).toBeNull();
+    const properties = screen.getByRole("complementary", { name: "Task properties" });
+    expect(within(properties).getByText("Nobody yet")).toBeInTheDocument();
+    expect(within(properties).getByText("No agent in this workroom can take this yet. Add one on the Team tab.")).toBeInTheDocument();
+    // The others are still menus: each has someone on it to show.
+    expect(screen.getByRole("button", { name: "Reviewer: You" })).toBeInTheDocument();
+  });
+
+  it("is still a menu when someone has it and nobody else can, showing them and why", async () => {
+    const user = userEvent.setup();
+    answer = () => json(200, detail({ status: "offered", assignee: "agt_a", requester: "per_me", reviewer: "per_me" }));
+    await open({ room: { ...owner, members: owner.members!.slice(0, 2) } });
     const menu = await peopleMenu(user, "Assignee");
-    expect(choicesIn(menu)).toEqual([]);
-    expect(within(menu).getByText("No agent in this workroom can take this yet. Add one on the Team tab.")).toBeInTheDocument();
+    expect(choicesIn(menu)).toEqual([{ name: "Architect", checked: true, disabled: true }]);
+    expect(within(menu).getByText("No other agent in this workroom can take this.")).toBeInTheDocument();
+  });
+
+  it("can't be opened again while a choice is out", async () => {
+    const user = userEvent.setup();
+    let release = () => undefined as void;
+    answer = (_, method) => (method === "POST" ? new Promise<Response>((resolve) => (release = () => resolve(json(200, task())))) : json(200, detail({ status: "open", assignee: null, requester: "per_me", reviewer: "per_me" })));
+    await open({ room: owner });
+    await choose(user, "Assignee", "Architect");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Assignee: Nobody yet" })).toBeDisabled());
+    expect(screen.getByRole("button", { name: "Reviewer: You" })).toBeDisabled();
+    release();
+    expect(await screen.findByText(/Offered to Architect/)).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Assignee: Nobody yet" })).toBeEnabled());
+    expect(commands()).toHaveLength(1);
   });
 
   it("shows a refused offer beside the properties, and nothing changes", async () => {

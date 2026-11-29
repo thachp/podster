@@ -32,7 +32,7 @@ type Props = {
  * The parent keys this by task version, so a key from before a change can't go out against what's on screen now.
  */
 export function PeopleRows({ api, me, names, role, live, onNotice }: Props) {
-  const { data, run } = api;
+  const { data, run, saving } = api;
   const { task, room } = data;
   const can = viewerActions(task, me, role);
   const need = flagged(task, room, role);
@@ -73,7 +73,7 @@ export function PeopleRows({ api, me, names, role, live, onNotice }: Props) {
       <dt className="text-muted-foreground">Requester</dt>
       <dd className="min-w-0">
         {requesterMenu ? (
-          <PersonMenu row="Requester" current={task.requester} me={me} names={names} heading={need.requester ? "New requester" : "Change requester"} choices={newRequesterChoices(room, task, role)} none="Nobody else in this workroom can be the requester." onPick={(id) => setPerson("requester", id)} />
+          <PersonMenu row="Requester" current={task.requester} me={me} names={names} saving={saving} heading={need.requester ? "New requester" : "Change requester"} choices={newRequesterChoices(room, task, role)} none="Nobody else in this workroom can be the requester." onPick={(id) => setPerson("requester", id)} />
         ) : (
           <PrincipalName id={task.requester} label={nameOf(task.requester, me, names)} me={me} />
         )}
@@ -86,6 +86,7 @@ export function PeopleRows({ api, me, names, role, live, onNotice }: Props) {
             current={task.assignee}
             me={me}
             names={names}
+            saving={saving}
             heading={task.assignee ? "Offer to someone else" : "Offer to"}
             choices={agents}
             none={task.assignee ? "No other agent in this workroom can take this." : `No agent in this workroom can take this yet.${manager ? " Add one on the Team tab." : ""}`}
@@ -105,6 +106,7 @@ export function PeopleRows({ api, me, names, role, live, onNotice }: Props) {
             current={task.reviewer}
             me={me}
             names={names}
+            saving={saving}
             heading={need.reviewer ? "New reviewer" : "Change reviewer"}
             choices={newReviewerChoices(room, task, role)}
             none={`Nobody else in this workroom can be the reviewer.${room.require_person_review ? " It requires a person to review, so add one on Team." : ""}`}
@@ -123,29 +125,38 @@ export function PeopleRows({ api, me, names, role, live, onNotice }: Props) {
  * can become, with the current one ticked. The current one is listed but can't be chosen unless choosing it again is what
  * fixes a flag, as the forms these replace allowed.
  */
-function PersonMenu({ row, current, me, names, heading, choices, none, onPick }: { row: string; current: string | null; me: string; names: Names; heading: string; choices: string[]; none: string; onPick: (id: string) => void }) {
+function PersonMenu({ row, current, me, names, saving, heading, choices, none, onPick }: { row: string; current: string | null; me: string; names: Names; saving: boolean; heading: string; choices: string[]; none: string; onPick: (id: string) => void }) {
   const shown = current ? textNameOf(current, me, names) : "Nobody yet";
   const listed = current && !choices.includes(current) ? [current, ...choices] : choices;
+  // Nothing to list at all, so no menu: a menu holding no items is a dead end for focus. The row says why instead.
+  if (listed.length === 0) {
+    return (
+      <span className="block space-y-1">
+        <span className="block">{shown}</span>
+        <span className="block text-xs text-muted-foreground">{none}</span>
+      </span>
+    );
+  }
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
+        // While a command is out, as the forms' buttons were. Another choice would wait on it anyway.
+        disabled={saving}
         aria-label={`${row}: ${shown}`}
-        className="-mx-2 -my-1 inline-flex max-w-[calc(100%+16px)] min-w-0 items-center gap-2 rounded-[8px] border border-transparent bg-transparent px-2 py-1 text-left outline-none hover:border-border hover:bg-sunk focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-expanded:border-border aria-expanded:bg-sunk"
+        className="-mx-2 -my-1 inline-flex max-w-[calc(100%+16px)] min-w-0 items-center gap-2 rounded-[8px] border border-transparent bg-transparent px-2 py-1 text-left outline-none hover:border-border hover:bg-sunk focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-expanded:border-border aria-expanded:bg-sunk disabled:cursor-default disabled:hover:border-transparent disabled:hover:bg-transparent"
       >
         <span className="min-w-0">{current ? <PrincipalName id={current} label={nameOf(current, me, names)} me={me} /> : "Nobody yet"}</span>
         <ChevronDownIcon aria-hidden className="size-3 shrink-0 text-muted-foreground" />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-[280px] max-w-[calc(100vw-32px)]">
         <DropdownMenuLabel className="text-muted-foreground">{heading}</DropdownMenuLabel>
-        {listed.length > 0 ? (
-          <DropdownMenuRadioGroup value={current ?? ""}>
-            {listed.map((id) => (
-              <DropdownMenuRadioItem key={id} value={id} disabled={!choices.includes(id)} className="min-h-11 break-words sm:min-h-8" onSelect={() => onPick(id)}>
-                {textNameOf(id, me, names)}
-              </DropdownMenuRadioItem>
-            ))}
-          </DropdownMenuRadioGroup>
-        ) : null}
+        <DropdownMenuRadioGroup value={current ?? ""}>
+          {listed.map((id) => (
+            <DropdownMenuRadioItem key={id} value={id} disabled={!choices.includes(id)} className="min-h-11 break-words sm:min-h-8" onSelect={() => onPick(id)}>
+              {textNameOf(id, me, names)}
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
         {choices.length === 0 ? <p className="px-2 py-1.5 text-sm text-muted-foreground">{none}</p> : null}
       </DropdownMenuContent>
     </DropdownMenu>

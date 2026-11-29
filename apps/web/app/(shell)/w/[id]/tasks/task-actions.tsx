@@ -10,9 +10,8 @@ import { Label } from "@/components/ui/label";
 import { clientCommand } from "@/lib/gateway/client";
 import { FIELD_CLASS } from "./task-bits";
 import { RespondToOffer } from "./task-acceptance";
-import { ChangeOutput } from "./task-output";
 import { SubmitWork } from "./task-files";
-import { asConflict, changedSince, changeProblem, draftOf, flagged, isArchivedRoom, LIMITS, newRequesterChoices, newReviewerChoices, ownWords, rebaseDraft, reoffers, taskPatch, textNameOf, tooLong, viewerActions, type Names, type Task, type TaskDraft } from "./task-model";
+import { asConflict, changedSince, changeProblem, draftOf, isArchivedRoom, LIMITS, ownWords, rebaseDraft, reoffers, taskPatch, textNameOf, tooLong, viewerActions, type Names, type Task, type TaskDraft } from "./task-model";
 import type { LoadedTask } from "./task-sheet";
 import { Notice } from "@/components/design-system/layout";
 
@@ -25,10 +24,11 @@ const PRIMARY = "min-h-11 sm:min-h-9";
 
 /**
  * Only what this viewer may do now. It's rebuilt for each task version, so nothing here can outlive what it was read against.
- * Review is the next-step card's Review button (task-review.tsx), and editing the brief happens in place (task-sheet.tsx), so
- * neither is here. While the brief is being edited, nothing else is offered.
+ * Review is the next-step card's Review button (task-review.tsx), editing the brief happens in place (task-sheet.tsx), and
+ * offering the task or changing its requester or reviewer is the people rows' menus (task-people.tsx), so none is here. While
+ * the brief is being edited, nothing else is offered.
  */
-export function TaskActions({ api, me, names, role, onNotice, savedEdit, savedNote, editing = false }: Props & { savedEdit: RefObject<SavedEdit | null>; savedNote?: RefObject<string>; editing?: boolean }) {
+export function TaskActions({ api, me, role, onNotice, savedEdit, savedNote, editing = false }: Props & { savedEdit: RefObject<SavedEdit | null>; savedNote?: RefObject<string>; editing?: boolean }) {
   const { task, room } = api.data;
   const archived = isArchivedRoom(room);
   const can = viewerActions(task, me, role, archived);
@@ -43,16 +43,13 @@ export function TaskActions({ api, me, names, role, onNotice, savedEdit, savedNo
   }
   if (editing) return null;
   const unsavable = savedEdit.current && !can.edit ? <UnsavableEdit savedEdit={savedEdit} /> : null;
-  if (!can.submit && !can.respond && !can.setOutput && !can.cancel && !can.assign && !can.setReviewer && !can.setRequester) return unsavable;
+  const submitted = task.status === "submitted" && (task.requester === me || role === "owner" || role === "admin");
+  if (!can.submit && !can.respond && !can.cancel && !submitted) return unsavable;
   return (
     <section aria-label="Actions" className="space-y-3 border-t pt-4">
       {unsavable}
       {can.respond ? <RespondToOffer api={api} onNotice={onNotice} taskPath={taskPath} /> : can.submit ? <SubmitWork api={api} onNotice={onNotice} taskPath={taskPath} savedNote={savedNote} /> : null}
-      {can.assign ? <OfferTask api={api} me={me} names={names} role={role} onNotice={onNotice} /> : null}
-      {/* Saving either one starts these controls afresh, and a draft shouldn't vanish because of it. */}
-      {can.setOutput && !api.dirty ? <ChangeOutput api={api} onNotice={onNotice} taskPath={taskPath} /> : null}
-      {(can.setReviewer || can.setRequester) && !api.dirty ? <ChangePeople api={api} me={me} names={names} role={role} onNotice={onNotice} /> : null}
-      {task.status === "submitted" && (task.requester === me || role === "owner" || role === "admin") ? <p className="text-sm text-muted-foreground">Submitted work can't be edited. Request changes first.</p> : null}
+      {submitted ? <p className="text-sm text-muted-foreground">Submitted work can't be edited. Request changes first.</p> : null}
       {can.cancel ? <CancelTask api={api} onNotice={onNotice} /> : null}
     </section>
   );
@@ -237,59 +234,6 @@ function ConfirmDiscard({ open, what, onKeep, onDiscard }: { open: boolean; what
   );
 }
 
-/** Tucked away until the task needs it, because most tasks never do. */
-function ChangePeople({ api, me, names, role, onNotice }: Props) {
-  const { task, room } = api.data;
-  const can = viewerActions(task, me, role);
-  const need = flagged(task, room, role);
-  return (
-    <details open={task.needs_attention} className="rounded-lg border p-3">
-      <summary className="min-h-6 cursor-pointer text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring">{can.setRequester && can.setReviewer ? "Change reviewer or requester" : can.setRequester ? "Change requester" : "Change reviewer"}</summary>
-      <div className="mt-3 space-y-3">
-        {can.setReviewer ? <ChangePerson api={api} me={me} names={names} onNotice={onNotice} which="reviewer" choices={newReviewerChoices(room, task, role)} current={task.reviewer} departed={need.reviewer} /> : null}
-        {can.setRequester ? <ChangePerson api={api} me={me} names={names} onNotice={onNotice} which="requester" choices={newRequesterChoices(room, task, role)} current={task.requester} departed={need.requester} /> : null}
-      </div>
-    </details>
-  );
-}
-
-function ChangePerson({ api, me, names, onNotice, which, choices, current, departed }: Pick<Props, "api" | "me" | "names" | "onNotice"> & { which: "reviewer" | "requester"; choices: string[]; current: string; departed: boolean }) {
-  const { data, run, saving } = api;
-  const [person, setPerson] = useState("");
-  const key = useIntentKey(`${which}:${data.task.version}:${person}`);
-  const id = `change-${which}`;
-
-  if (choices.length === 0) return <p className="text-sm text-muted-foreground">Nobody else in this workroom can be the {which}.{which === "reviewer" && data.room.require_person_review ? " It requires a person to review, so add one on Team." : ""}</p>;
-
-  const change = async () => {
-    if (!person) return;
-    onNotice(null);
-    const named = textNameOf(person, me, names);
-    const result = await run(async (binding) => asConflict(await clientCommand(taskPath(data, `set-${which}`), { version: binding.version, [which]: person }, { idempotencyKey: key })), (code, status) => changeProblem(which, code, status));
-    if (result?.ok) onNotice(person === me ? `You're now the ${which}.` : `${named} is now the ${which}.`);
-  };
-
-  return (
-    <div className="flex flex-wrap items-end gap-2">
-      <div className="min-w-0 flex-1 basis-56 space-y-1">
-        <Label htmlFor={id}>{departed ? `New ${which}` : `Change ${which}`}</Label>
-        <select id={id} className={FIELD_CLASS} value={person} onChange={(event) => setPerson(event.target.value)}>
-          <option value="">Choose someone</option>
-          {choices.map((choice) => (
-            <option key={choice} value={choice}>
-              {textNameOf(choice, me, names)}
-              {choice === current ? " (current)" : ""}
-            </option>
-          ))}
-        </select>
-      </div>
-      <Button variant="outline" className={PRIMARY} disabled={saving || !person} onClick={change}>
-        {saving ? "Saving…" : `Set ${which}`}
-      </Button>
-    </div>
-  );
-}
-
 /** A command's path, from the task this Sheet instance loaded, never from what's selected by the time it runs. */
 export const taskPath = (data: LoadedTask, action: string) => `/api/v1/workspaces/${encodeURIComponent(data.workspace)}/tasks/${encodeURIComponent(data.task.id)}/${action}`;
 
@@ -302,46 +246,6 @@ function useIntentKey(intent: string) {
 
 /** Where a cancel's refusal shows: beside its buttons, not only at the Sheet's top, far above. */
 const CANCEL_FAILURE_SLOT = "cancel";
-
-function OfferTask({ api, me, names, role, onNotice }: Props) {
-  const { data, run, saving } = api;
-  const { task } = data;
-  const agents = (data.room.members ?? []).filter((member) => member.kind === "agent" && member.principal_id !== task.reviewer && member.principal_id !== task.assignee);
-  const [assignee, setAssignee] = useState("");
-  const key = useIntentKey(`assign:${task.version}:${assignee}`);
-
-  if (agents.length === 0) {
-    const manager = role === "owner" || role === "admin";
-    return <p className="text-sm text-muted-foreground">{task.assignee ? "No other agent in this workroom can take this." : `No agent in this workroom can take this yet.${manager ? " Add one on the Team tab." : ""}`}</p>;
-  }
-
-  const offer = async () => {
-    if (!assignee) return;
-    onNotice(null);
-    const offeredTo = textNameOf(assignee, me, names);
-    const result = await run(async (binding) => asConflict(await clientCommand(taskPath(data, "assign"), { version: binding.version, assignee }, { idempotencyKey: key })));
-    if (result?.ok) onNotice(`Offered to ${offeredTo}. It will see this at its next session or wake.`);
-  };
-
-  return (
-    <div className="flex flex-wrap items-end gap-2">
-      <div className="min-w-0 flex-1 basis-56 space-y-1">
-        <Label htmlFor="offer-to">{task.assignee ? "Offer to someone else" : "Offer to"}</Label>
-        <select id="offer-to" className={FIELD_CLASS} value={assignee} onChange={(event) => setAssignee(event.target.value)}>
-          <option value="">Choose an agent</option>
-          {agents.map((agent) => (
-            <option key={agent.principal_id} value={agent.principal_id}>
-              {textNameOf(agent.principal_id, me, names)}
-            </option>
-          ))}
-        </select>
-      </div>
-      <Button variant="outline" className={PRIMARY} disabled={saving || !assignee} onClick={offer}>
-        {saving ? "Offering…" : "Offer task"}
-      </Button>
-    </div>
-  );
-}
 
 function CancelTask({ api, onNotice }: Pick<Props, "api" | "onNotice">) {
   const { data, run, saving } = api;

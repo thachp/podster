@@ -3,21 +3,21 @@
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { AgentContent, AuthorLine } from "@/components/agent-content/agent-content";
 import { destinationHost, plainName, safeLinkUrl, truncate } from "@/components/agent-content/text";
-import { TargetPage, TargetSheet, type SheetApi } from "@/components/sheet/target-sheet";
+import { SheetFailureSlot, TargetPage, TargetSheet, type SheetApi } from "@/components/sheet/target-sheet";
 import { clientQuery } from "@/lib/gateway/client";
 import { goToSignIn } from "./go-to-sign-in";
 import { EditTask, TaskActions, type SavedEdit } from "./task-actions";
 import { NextNeedingYou, ReviewPopover, TaskNextStep } from "./task-review";
 import { TaskComposer } from "./task-composer";
 import { SubmissionFiles } from "./task-files";
-import { ExpectedOutputName } from "./task-output";
+import { PEOPLE_FAILURE_SLOT, PeopleRows } from "./task-people";
 import { TaskPlan } from "./task-plan";
 import { TaskAssets } from "./task-assets";
 import { TaskChangePanel } from "./task-change";
 import { MergeControl } from "./task-merge";
 import { DeploymentStageRow } from "./task-release-stage";
 import { mayManageAssets } from "@/components/files/model";
-import { ApprovedMark, PrincipalName, TaskStatusBadge, Timestamp } from "./task-bits";
+import { ApprovedMark, TaskStatusBadge, Timestamp } from "./task-bits";
 import { briefAuthor, flagText, isArchivedRoom, isSelfReviewedMerge, kindOf, nameOf, roleOf, verbFor, viaA2a, viewerActions, type Artifact, type From, type HistoryEvent, type Message, type Names, type Room, type Submission, type TaskDetail, type TaskSummary } from "./task-model";
 import { Button } from "@/components/design-system/button";
 import { Notice } from "@/components/design-system/layout";
@@ -120,7 +120,6 @@ export function TaskBody({ api, me, names, orgNames, outside, onTaskRead, pageHr
   // Outlives the action controls, which start fresh for each version, so the result stays on screen.
   const [notice, setNotice] = useState<string | null>(null);
   const noticeRef = useRef<HTMLParagraphElement>(null);
-  const label = (id: string) => nameOf(id, me, names);
   // A person's edit answers to what they read. Posting a message reloads the task, and that mustn't move a draft underneath them, so the controls hold this until the draft is done.
   const held = useRef(data);
   if (!api.dirty) held.current = data;
@@ -174,16 +173,8 @@ export function TaskBody({ api, me, names, orgNames, outside, onTaskRead, pageHr
         <dd>
           <TaskStatusBadge status={task.status} />
         </dd>
-        <dt className="text-muted-foreground">Requester</dt>
-        <dd className="min-w-0">
-          <PrincipalName id={task.requester} label={label(task.requester)} me={me} />
-        </dd>
-        <dt className="text-muted-foreground">Assignee</dt>
-        <dd className="min-w-0">{task.assignee ? <PrincipalName id={task.assignee} label={label(task.assignee)} me={me} /> : "Nobody yet"}</dd>
-        <dt className="text-muted-foreground">Reviewer</dt>
-        <dd className="min-w-0">
-          <PrincipalName id={task.reviewer} label={label(task.reviewer)} me={me} />
-        </dd>
+        {/* Fresh for each version, like the actions, so a choice can't go out against an older read. */}
+        <PeopleRows key={version} api={actionsApi} me={me} names={names} role={role} live={!archived && !showEdit} onNotice={setNotice} />
         {task.due_at !== null ? (
           <>
             <dt className="text-muted-foreground">Due</dt>
@@ -198,15 +189,8 @@ export function TaskBody({ api, me, names, orgNames, outside, onTaskRead, pageHr
         </dd>
         <dt className="text-muted-foreground">Submission</dt>
         <dd>{task.submission_no > 0 ? task.submission_no : "None yet"}</dd>
-        {data.expected_output !== undefined ? (
-          <>
-            <dt className="text-muted-foreground">Expected output</dt>
-            <dd className="min-w-0">
-              <ExpectedOutputName output={data.expected_output} />
-            </dd>
-          </>
-        ) : null}
       </dl>
+      <SheetFailureSlot api={actionsApi} at={PEOPLE_FAILURE_SLOT} />
       {/* Fresh for each version, like the actions, so a key or a note from before a change can't go out against what's on screen now. */}
       <TaskNextStep
         workspace={data.workspace}

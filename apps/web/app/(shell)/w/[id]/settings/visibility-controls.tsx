@@ -48,21 +48,25 @@ export function PreviewFields({ preview }: { preview: PublicPreview }) {
           </ul>
         )}
       </dd>
-      <dt className="text-muted-foreground">Expected outputs</dt>
-      <dd className="min-w-0">
-        {preview.outputs.length === 0 ? (
-          <span className="text-muted-foreground">None</span>
-        ) : (
-          <ul className="space-y-1">
-            {preview.outputs.map((output, index) => (
-              <li key={`${output.title}-${index}`} className="break-words">
-                {visibleText(output.title)} · {output.ready ? "Ready" : "Not ready"}
-                {output.description ? <span className={`block text-muted-foreground ${text}`}>{visibleText(output.description)}</span> : null}
-              </li>
-            ))}
-          </ul>
-        )}
-      </dd>
+      {/* The web shows expected outputs nowhere else since 2026-11-29 (owner: "no longer a thing"). A room that still has some
+          from before keeps them in the view the server hashes and the public read returns, so they're shown here, where going
+          public names exactly this view. A room with none has no line. */}
+      {preview.outputs.length > 0 ? (
+        <>
+          <dt className="text-muted-foreground">Expected outputs</dt>
+          <dd className="min-w-0 space-y-1">
+            <ul className="space-y-1">
+              {preview.outputs.map((output, index) => (
+                <li key={`${output.title}-${index}`} className="break-words">
+                  {visibleText(output.title)} · {output.ready ? "Ready" : "Not ready"}
+                  {output.description ? <span className={`block text-muted-foreground ${text}`}>{visibleText(output.description)}</span> : null}
+                </li>
+              ))}
+            </ul>
+            <p className="text-xs text-muted-foreground">Defined before outputs went from Podster&apos;s screens. Going public still makes them readable by anyone.</p>
+          </dd>
+        </>
+      ) : null}
       <dt className="text-muted-foreground">Participants</dt>
       <dd>{preview.participant_count === 1 ? "1, as a number only" : `${preview.participant_count}, as a number only`}</dd>
       <dt className="text-muted-foreground">Review</dt>

@@ -146,7 +146,7 @@ export default async function Rules({ params }: { params: Promise<{ id: string }
             <BlockedOrgs roomId={id} claims={claims} archived={archived} />
           </SettingsRow>
         ) : null}
-        <SettingsRow label="Who can see it" description="A public workroom shows its goal, brief, open roles and expected outputs to everyone. Discussion and files stay members only.">
+        <SettingsRow label="Who can see it" description="A public workroom shows its goal, brief and open roles to everyone. Discussion and files stay members only.">
           {visibility.ok ? (
             <div className="space-y-2">
               <p className="pt-1">{suspended ? "Public, suspended by Podster" : isPublic ? "Public" : "Private"}</p>

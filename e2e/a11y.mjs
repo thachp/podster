@@ -1124,10 +1124,7 @@ async function keyboardPaths(s) {
       await own.close();
       ok(lost.length === 0, `${path.split("?")[0]} shows what React doesn't hold: ${lost.join(", ")}`);
     }
-    // And it counts: the buttons that were stuck disabled work.
-    const team = await fillEarly(`/w/${s.room}/team`, s.owner);
-    for (const name of ["Add opening", "Add agent", "Add person"]) ok(await team.own.getByRole("button", { name, exact: true }).isEnabled(), `${name} stayed disabled for a form filled in early`);
-    await team.own.close();
+    // Team's forms open in modals from its action menu (owner, 2026-11-29), so none is on the page before it hydrates.
     // Brief's goal and brief are edited in place, so they're never on the page before it hydrates. Its topic is.
     const { own } = await fillEarly(`/w/${s.room}/overview`, s.owner);
     const save = own.getByRole("button", { name: "Save topic" });
@@ -1339,6 +1336,25 @@ async function keyboardPaths(s) {
     await phone.close();
   });
 
+  await keyboardPath("open Team's Invite modal from its action menu by keyboard, and close it back to the menu button", async () => {
+    await page.goto(`${app}/w/${s.room}/team`);
+    await hydrated(page);
+    const menu = page.getByRole("button", { name: "Actions", exact: true });
+    await tabTo(page, menu, "Team's action menu");
+    await page.keyboard.press("Enter");
+    const invite = page.getByRole("menuitem", { name: "Invite", exact: true });
+    await invite.waitFor({ timeout: 15_000 });
+    for (let presses = 0; presses < 5 && !(await invite.evaluate((el) => el === document.activeElement)); presses++) await page.keyboard.press("ArrowDown");
+    ok(await invite.evaluate((el) => el === document.activeElement), `the arrow keys didn't reach Invite: ${await activeText(page)}`);
+    await page.keyboard.press("Enter");
+    await page.getByRole("dialog", { name: "Invite" }).getByRole("button", { name: "Create invitation" }).waitFor({ timeout: 15_000 });
+    ok(await insideDialog(page), `opening the Invite modal left focus on ${await activeText(page)}`);
+    await page.keyboard.press("Escape");
+    await page.getByRole("dialog", { name: "Invite" }).waitFor({ state: "detached", timeout: 15_000 });
+    await page.waitForFunction(() => document.activeElement?.textContent?.trim() === "Actions", null, { timeout: 5_000 }).catch(() => {});
+    ok(await page.evaluate(() => document.activeElement?.textContent?.trim() === "Actions"), `closing the Invite modal left focus on ${await activeText(page)}`);
+  });
+
   await keyboardPath("Ship's sections by keyboard: the button group switches content without leaving /ship, also at phone width", async () => {
     await page.goto(`${app}/w/${s.room}/ship`);
     await hydrated(page);
@@ -1362,37 +1378,17 @@ async function keyboardPaths(s) {
     await phone.close();
   });
 
-  await keyboardPath("filter the room's history, narrow it with Show and switch its layout, also at phone width", async () => {
+  await keyboardPath("narrow the room's history with Show and switch its layout, also at phone width", async () => {
     await page.goto(`${app}/w/${s.room}/activity`);
     await hydrated(page);
-    const participant = page.getByLabel("Participant");
-    await tabTo(page, participant, "the Participant filter");
-    // Typing, because an arrow key opens the list on some platforms and changes the value on others. The owner reads as "You".
-    await page.keyboard.type("You");
-    const chosen = await participant.inputValue();
-    ok(chosen !== "", "typing didn't change the Participant filter");
-    const filter = page.getByRole("button", { name: "Filter" });
-    await tabTo(page, filter, "Filter");
-    await page.keyboard.press("Enter");
-    await page.waitForURL(/actor=/, { timeout: 15_000 });
-    ok((await participant.inputValue()) === chosen, "the filter didn't keep its choice");
-    // Clear goes through the client router, which doesn't remount a form on its own, and it mustn't drop focus as it goes.
-    await hydrated(page);
-    await page.getByRole("link", { name: "Clear" }).click();
-    await page.waitForURL((url) => !url.search.includes("actor="), { timeout: 15_000 });
-    await page.waitForFunction(() => document.querySelector('select[name="actor"]')?.value === "", null, { timeout: 15_000 });
-    await page.waitForFunction(() => document.activeElement?.matches('[data-slot="page-header"] h1') === true, null, { timeout: 15_000 });
-    await page.goBack();
-    await page.waitForURL(/actor=/, { timeout: 15_000 });
-    await page.waitForFunction((value) => document.querySelector('select[name="actor"]')?.value === value, chosen, { timeout: 15_000 });
-    // Show narrows what's loaded, in the URL alone: no server render, so the page stays the same document and keeps the
-    // Participant filter. Typing chooses, for the same reason as above.
-    await hydrated(page);
+    // Like the demo, History has no Participant or Task filter (2026-11-29).
+    ok((await page.getByLabel("Participant").count()) === 0, "History still offers a Participant filter");
+    // Show narrows what's loaded, in the URL alone: no server render, so the page stays the same document. Typing chooses,
+    // because an arrow key opens the list on some platforms and changes the value on others.
     await page.evaluate(() => { window.__samePage = true; });
     await tabTo(page, showFilter(page), "the Show filter");
     await page.keyboard.type("Team");
     await page.waitForURL(/show=team/, { timeout: 15_000 });
-    ok((await page.locator('form input[type="hidden"][name="show"]').inputValue()) === "team", "the filter form wouldn't keep Show");
     ok(await page.evaluate(() => window.__samePage === true), "Show reloaded the page");
     // The other layout is pressed by name, and the feed's own controls go with it.
     const mapView = page.getByRole("button", { name: "Who works with whom" });
@@ -1405,7 +1401,7 @@ async function keyboardPaths(s) {
     const phone = await browser.newContext({ reducedMotion: "reduce", viewport: { width: 375, height: 800 }, storageState: await contextFor(s.owner).storageState() });
     const small = await phone.newPage();
     await small.goto(`${app}/w/${s.room}/activity`);
-    await small.getByRole("button", { name: "Filter" }).waitFor({ timeout: 15_000 });
+    await small.getByRole("group", { name: "History view" }).waitFor({ timeout: 15_000 });
     const overflow = await small.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     ok(overflow <= 0, `history scrolls sideways by ${overflow}px at 375px`);
     await phone.close();
@@ -2037,13 +2033,7 @@ async function keyboardPaths(s) {
       await own.waitForFunction(() => document.activeElement?.textContent?.startsWith("End of the activity"), null, { timeout: 15_000 });
       const ids = await own.locator("main ol > li").count();
       ok(reads.length === spoken.size + 1, `${reads.length} reads for ${spoken.size + 1} loads and ${ids} events`);
-      // Filters carry to every page, and a cursor the room doesn't know keeps its own way back.
-      reads.length = 0;
-      await own.goto(`${app}/w/${s.longRoom}/activity?actor=${s.lead.id}`);
-      await hydrated(own);
-      await own.getByRole("button", { name: "Load more" }).click();
-      await grown(50);
-      ok(reads.length === 1 && reads[0].includes(`actor=${s.lead.id}`), `a later page dropped the filter: ${reads[0]}`);
+      // A cursor the room doesn't know keeps its own way back.
       await own.goto(`${app}/w/${s.longRoom}/activity?before=evt_${"0".repeat(32)}`);
       await own.getByText("That page isn't available.").waitFor({ timeout: 15_000 });
       const phone = await browser.newContext({ reducedMotion: "reduce", viewport: { width: 375, height: 800 }, storageState: await contextFor(s.owner).storageState() });

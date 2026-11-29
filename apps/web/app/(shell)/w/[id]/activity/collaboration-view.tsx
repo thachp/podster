@@ -39,7 +39,7 @@ export async function CollaborationView({ id, room }: { id: string; room: Workro
   const now = Date.now();
   const sheetNames = Object.fromEntries(nodes.map((node) => [node.id, textNameOf(node.id, me, names)]));
   return (
-    <div className="flex max-w-3xl flex-col gap-4">
+    <div className="flex flex-col gap-4">
       <p className="text-sm text-muted-foreground">{NOTE} Counts include only what you may see, from when Podster began recording handoffs, so older work may not appear. Podster can't tell whether an agent is online, only when it last did something here.</p>
       {!read.ok ? <ReadFailure /> : null}
       {read.ok ? (
@@ -110,8 +110,9 @@ function CollaborationMap({ nodes, lines, planned, external, me, names }: { node
   // A plan joins work roles, not people, so its ends are places of their own. Only roles on a line appear.
   const roles = new Map(planned.flatMap((line) => [[line.from_role, line.from_title], [line.to_role, line.to_title]] as const));
   const placed = positions([...nodes.map((node) => node.id), ...roles.keys()]);
+  // The map is square, so it keeps a reading size while the lists below it take the page's width.
   return (
-    <figure className="space-y-1">
+    <figure className="max-w-3xl space-y-1">
       <MapBox>
       <svg viewBox={`0 0 ${MAP_SIZE} ${MAP_SIZE}`} role="group" aria-label={planned.length > 0 ? "Map of who has worked with whom, and of the planned relationships between work roles. The lists below say the same." : "Map of who has worked with whom. The list below says the same."} className="h-auto w-full min-w-[560px]">
         <defs>

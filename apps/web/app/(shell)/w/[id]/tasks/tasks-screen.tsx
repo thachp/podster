@@ -181,7 +181,7 @@ export function TasksScreen({ room, tasks: firstPage, cursor, me, names: readNam
   if (roomPages.lost || reviewPages.lost) return <ReadFailure />;
 
   return (
-    <section className="max-w-6xl space-y-4">
+    <section className="space-y-4">
       <PageHeader
         title="Board"
         description={DESCRIPTION[state.view]}

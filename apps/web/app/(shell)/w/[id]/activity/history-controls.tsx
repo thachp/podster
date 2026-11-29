@@ -53,8 +53,3 @@ export function HistoryControls({ view }: { view: HistoryView }) {
   );
 }
 
-/** Keeps "Show" when the Participant and Task form is sent, since a form sends only its own fields. */
-export function ShowField() {
-  const show = historyShowOf(useSearchParams().get("show"));
-  return show === "all" ? null : <input type="hidden" name="show" value={show} />;
-}

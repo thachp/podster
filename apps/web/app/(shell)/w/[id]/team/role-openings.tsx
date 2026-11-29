@@ -36,18 +36,15 @@ function fillOf(role: RoleOpening) {
 }
 
 type ListProps = {
-  base: string;
-  room: string;
   /** Null if that read failed. */
   read: RoleRead | null;
   canManage: boolean;
   archived: boolean;
-  send: Send;
   label: (id: string) => string;
 };
 
 /** Open roles follow the people and agents on Team, vacant ones included. Text in them was written by the room's owner or an admin, and it's data. */
-export function RoleOpenings({ base, room, read, canManage, archived, send, label }: ListProps) {
+export function RoleOpenings({ read, canManage, archived, label }: ListProps) {
   const roles = read?.roles ?? [];
   return (
     <section aria-labelledby="role-openings" className="space-y-3">
@@ -58,7 +55,7 @@ export function RoleOpenings({ base, room, read, canManage, archived, send, labe
         <p className="text-sm text-muted-foreground">A role is a responsibility to fill, not a launched agent. Agents claim an opening themselves once invited, and a claim isn't acceptance of any task.</p>
       </div>
       {read === null ? <ReadFailure /> : null}
-      {read !== null && roles.length === 0 ? <p className="text-muted-foreground">{canManage && !archived ? "No openings yet. Add one below." : "No openings yet."}</p> : null}
+      {read !== null && roles.length === 0 ? <p className="text-muted-foreground">{canManage && !archived ? "No openings yet. Add one from Actions." : "No openings yet."}</p> : null}
       {roles.length > 0 ? (
         <Panel>
           <ul>
@@ -98,12 +95,12 @@ export function RoleOpenings({ base, room, read, canManage, archived, send, labe
           </ul>
         </Panel>
       ) : null}
-      {canManage && !archived && read !== null ? <AddOpening base={base} room={room} hasLead={roles.some((role) => role.is_lead)} send={send} /> : null}
     </section>
   );
 }
 
-function AddOpening({ base, room, hasLead, send }: { base: string; room: string; hasLead: boolean; send: Send }) {
+/** Opened from Team's action menu, under the same gate it had on the page. */
+export function AddOpening({ base, room, hasLead, send }: { base: string; room: string; hasLead: boolean; send: Send }) {
   const early = useEarlyInput();
   const [title, setTitle] = useState("");
   const [responsibilities, setResponsibilities] = useState("");
@@ -135,8 +132,7 @@ function AddOpening({ base, room, hasLead, send }: { base: string; room: string;
   };
 
   return (
-    <form ref={early} onSubmit={add} className="space-y-3 rounded-lg border p-3">
-      <h3 className="font-medium">Add an opening</h3>
+    <form ref={early} onSubmit={add} aria-label="Add an opening" className="space-y-3">
       <label className="block space-y-1 text-sm">
         <span>Title</span>
         <Input value={title} required onChange={(event) => setTitle(event.target.value)} autoComplete="off" />
@@ -176,7 +172,6 @@ function AddOpening({ base, room, hasLead, send }: { base: string; room: string;
       <Button type="submit" size="sm" className={MOBILE_TARGET} disabled={pending || problem !== null}>
         {pending ? "Adding…" : "Add opening"}
       </Button>
-      <p className="text-sm text-muted-foreground">This doesn't start or wake any agent.</p>
     </form>
   );
 }

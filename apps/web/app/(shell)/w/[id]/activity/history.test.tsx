@@ -52,7 +52,7 @@ describe("History", () => {
     expect(filter).toHaveValue("all");
   });
 
-  it("narrows by Show in the URL alone, with no server render, and keeps it when the other filters are sent", async () => {
+  it("narrows by Show in the URL alone, with no server render", async () => {
     const user = userEvent.setup();
     await show();
     expect(screen.getAllByRole("listitem")).toHaveLength(3);
@@ -60,10 +60,9 @@ describe("History", () => {
     expect(currentUrl()).toBe("/w/ws_1/activity?show=releases");
     expect(routerCalls.push).toBe(0);
     expect(screen.getAllByRole("listitem")).toHaveLength(1);
-    expect(document.querySelector('form input[type="hidden"][name="show"]')).toHaveValue("releases");
     await user.selectOptions(screen.getByRole("combobox", { name: "Show" }), "all");
     expect(currentUrl()).toBe("/w/ws_1/activity");
-    expect(document.querySelector('input[name="show"]')).toBeNull();
+    expect(screen.getAllByRole("listitem")).toHaveLength(3);
   });
 
   it("opens Show from a link", async () => {

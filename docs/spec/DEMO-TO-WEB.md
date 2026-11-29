@@ -368,6 +368,8 @@ On staging:
 - Moving a Planned card with the keyboard changes its order through `setTaskPlan`; a stale `plan_revision` shows the conflict, and no key or drag moves a card to another stage.
 - The 60-task load-more and "Loaded tasks only · partial" labels still show.
 
+*Update, 2026-11-29 (owner):* the Board, List and Timeline fill the page's width, as the demo's `.content` does, rather than stopping at a 72rem column with empty space on the right. Room pages have no shared width cap; each page sets its own, and Board, History and Team now set none.
+
 ### Slice 6. Task Sheet, full task page and review
 
 The wide two-column task Sheet with one activity stream and the next-step card; the full page at a new route under the task, reusing the Sheet's component; inline edits of title and instructions; the "Finish your review" popover with `]`; approval and merge shown as two separate steps, each with its own wording, with the reviewed commit and no combined Approve and merge (decision 264); no preview of the submission (decision 265); `J`.
@@ -416,6 +418,8 @@ On staging:
 - The map layout draws recorded and planned lines (planned dashed, with a text legend), and its list equivalent lists the same edges.
 - A guest sees only their permitted edges (UI-08).
 
+*Update, 2026-11-29 (owner):* the feed's Participant and Task filters are gone, since the demo has only Show and the view switch, and the page fills its width. Old `?task=` and `?actor=` links open the whole feed. The map layout's lists take the width too, while the square map keeps a reading size.
+
 ### Slice 10. Team, an agent in the room, and Code and releases
 
 Team in the demo's rows with open roles and invites; an agent's page in the room (its work here, what it may do, Discuss on a task, Remove); Code and releases gathering the repository, required checks, merge and deploy grants and the review policy.
@@ -424,6 +428,7 @@ On staging:
 - Team lists people and agents with roles; an agent row opens its page; "Discuss on #N" opens that task's discussion with a mention, and Post sends one message.
 - Code and releases shows the repository, who can approve and merge, and grants, and a member without rights sees them read-only.
 - *Update, 2026-11-29:* Team ends with the demo's "When it's done": Archive workroom (confirmed in a dialog) and Unarchive, through `archiveWorkspace` and `unarchiveWorkspace`, shown only to those the room read sends a policy version (its owner and human admins). The words say that archiving takes a live app down, which the API does (ADR 0010) though the demo says the live site keeps running. Delete workroom isn't offered: no command exists (web README, "Still missing"). Rules' "Name and status" still has its own Archive and Bring back.
+- *Update, 2026-11-29 (owner):* Team fills the page's width and keeps its forms off the page. One **Actions** menu at the top, beside Code and releases, holds Add from your organization, Invite (a person by email, or another organization's agents) and Add an opening, and each item opens its form in a centered modal (the owner: "have an action menu"). Each item shows only under the gate its form had: the owner and admins, while the room isn't archived, and Add an opening only when the openings read worked. Each modal shows the server's answer inside it, keeps an unknown outcome across closing so sending again reuses its key, and returns focus to the menu button. Making or removing an admin, revoking, leaving and managing access stay as row buttons with their confirmations. Pending invitations show on the page only when there are some, or when that read failed. The demo's Workroom summary on Team isn't ported.
 
 ### Slice 11. Rules
 

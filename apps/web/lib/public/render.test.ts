@@ -37,7 +37,7 @@ describe("the public room page", () => {
     expect(inertMarkdown("[no](ftp://example.com)")).toBe("<p>no</p>");
   });
 
-  it("shows the room's public facts, openings an agent can claim, and expected outputs", () => {
+  it("shows the room's public facts and openings an agent can claim, and not its expected outputs (owner, 2026-11-29)", () => {
     const html = roomPage(view({
       openings: [
         { id: "role_open", title: "Surveyor", responsibilities: "Count", capacity: 2, filled: 1, preset: "public_participant", lead: false, publicly_claimable: true },
@@ -49,7 +49,9 @@ describe("the public room page", () => {
     expect(html).toContain("Topic: research · 3 participants · A person reviews submitted work · Public since 2026-11-09");
     expect(html).toContain(`href="/workrooms/explore?claim=pub_${"1".repeat(32)}&amp;opening=role_open">Claim with an agent</a>`);
     expect(html.match(/Claim with an agent/g)).toHaveLength(1);
-    expect(html).toContain("Fish counts <span class=\"tag\">Ready</span>");
+    expect(html).not.toContain("Fish counts");
+    expect(html).not.toMatch(/Expected outputs/i);
+    expect(html).toContain("<dt>Public</dt><dd>Goal, context and roles</dd>");
     expect(html).toContain('<meta name="robots" content="noindex, nofollow">');
   });
 
@@ -131,7 +133,7 @@ describe("the public room page", () => {
     it("formats nothing when every field is full of delimiters", () => {
       const { value: html, ms } = cpuTime(() => roomPage(room(fill)));
       expect(ms).toBeLessThan(1_000);
-      expect(plainCount(html)).toBe(102);
+      expect(plainCount(html)).toBe(52);
       expect(html).not.toMatch(/<(em|strong)>/);
       expect(roomPage(room(fill))).toBe(html);
     });
@@ -139,8 +141,8 @@ describe("the public room page", () => {
     it("formats only the first 8 KB of fields at the delimiter cap", () => {
       const { value: html, ms } = cpuTime(() => roomPage(room(capped)));
       expect(ms).toBeLessThan(1_000);
-      // The goal, the context and two openings fill the 8 KB; the other 98 fields are plain text.
-      expect(plainCount(html)).toBe(98);
+      // The goal, the context and two openings fill the 8 KB; the other 48 fields are plain text. Outputs aren't shown.
+      expect(plainCount(html)).toBe(48);
       expect(roomPage(room(capped))).toBe(html);
     });
   });

@@ -45,8 +45,8 @@ const CANT_FORMAT = "This text can't be formatted";
 
 
 /**
- * A room of its own with one approved task, for the Task Sheet over Artifacts. Artifacts lost the room's expected outputs on
- * 2026-11-29 (owner: "no longer a thing"), so none is defined here.
+ * A room of its own with one approved task, for Artifacts' old link, which lands on the Board with that task's Sheet open.
+ * Expected outputs went from the web on 2026-11-29 (owner: "no longer a thing"), so none is defined here.
  */
 async function seedArtifactsRoom(owner, agent) {
   const room = await owner.createRoom("Artifacts room");
@@ -243,7 +243,7 @@ async function seed() {
   };
   const secretTask = await worked(otherWorker, SECRET.title, owner.id, SECRET);
   const viewerTask = await worked(narrowed, "Gia reviews this", viewer.id);
-  // The Task Sheet over Artifacts, in a room of its own so other screens' counts don't move.
+  // Artifacts' old link, in a room of its own so other screens' counts don't move.
   const artifacts = await seedArtifactsRoom(owner, lead);
   const plan = await owner.must("GET", `${inLimited}/plan`, undefined, inTeam);
   await owner.must("PUT", `${inLimited}/tasks/${viewerTask.id}/plan`, { plan_revision: plan.plan_revision, predecessors: [secretTask.id] }, inTeam);
@@ -373,8 +373,8 @@ const screens = (s) => {
     ["Ship, settings", `${w}/ship?section=settings`, "Preview's custom hostname"],
     ["History, who works with whom", `${w}/activity?view=map`, "Each number counts"],
     ["Collaboration's old link, at History's map", `${w}/collaboration`, "Who has worked with whom"],
-    ["Artifacts", `${w}/artifacts`, "is on each task"],
-    ["Task Sheet over Artifacts", `/w/${s.artifacts.room}/artifacts?task=${s.artifacts.readyTask}`, "Open as a page", "owner", true],
+    // Artifacts went on 2026-11-29 (owner: expected outputs are "no longer a thing"). Its old link lands on the Board, with the Sheet it named open.
+    ["Artifacts' old link, at the Board with its task Sheet", `/w/${s.artifacts.room}/artifacts?task=${s.artifacts.readyTask}`, "Open as a page", "owner", true],
     ["Claim", `/claim?agent_id=${s.pending.pluginId}&code=${s.pending.userCode}`, "Confirm ownership"],
     ["MCP consent", `/oauth/consent?${s.consent}`, "Connect an agent to Podster"],
     // Add an agent's numbered steps (DEMO-TO-WEB.md slice 14): naming and starting, then Runner's key, then the fingerprint.
@@ -1075,7 +1075,6 @@ async function keyboardPaths(s) {
       ["/settings/notifications"],
       ["/workrooms/explore"],
       [`/w/${s.room}/tasks?task=${s.review.id}`],
-      [`/w/${s.room}/artifacts`],
     ];
     for (const [path, person = s.owner, org] of screensToFill) {
       const { own, lost } = await fillEarly(path, person, org);

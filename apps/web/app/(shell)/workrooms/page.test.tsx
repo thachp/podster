@@ -2,6 +2,7 @@ import { render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { GatewayResult } from "@/lib/gateway/result";
 import { setUrl } from "@/test/next-navigation";
+import type { WorkroomCard } from "./cards";
 import { groupRooms, type ListedRoom } from "./groups";
 
 /** A server component, called and its result rendered. The gateway is the only thing replaced. */
@@ -112,11 +113,10 @@ describe("Your workrooms", () => {
     expect(document.querySelector('[data-meaning="needs-you"]')).toBeNull();
   });
 
-  it("shows how many outputs are ready, and no count for a room with none", async () => {
-    cards([row("a", "org_a", { card: { goal: null, goal_cut: false, external: false, roles, outputs: { ready: 1, total: 3 } } }), row("c", "org_a", { card: { goal: null, goal_cut: false, external: false, roles, outputs: { ready: 0, total: 0 } } })]);
+  it("shows no expected outputs, even when the card carries a count (owner, 2026-11-29)", async () => {
+    cards([row("a", "org_a", { card: { goal: null, goal_cut: false, external: false, roles, outputs: { ready: 1, total: 3 } } as WorkroomCard }), row("c", "org_a", { card: { goal: null, goal_cut: false, external: false, roles, outputs: { ready: 0, total: 0 } } as WorkroomCard })]);
     render(await YourWorkrooms());
-    expect(screen.getByText(/1 of 3 outputs ready/)).toBeInTheDocument();
-    expect(screen.getAllByText(/outputs? ready/)).toHaveLength(1);
+    expect(screen.queryByText(/outputs? ready/)).toBeNull();
   });
 
   it("says so when a room can't answer, and keeps the rest of the row", async () => {

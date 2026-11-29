@@ -45,7 +45,6 @@ describe("crumbsFor", () => {
     ["/w/ws_1/tasks", ["Room", "Board"]],
     ["/w/ws_1/activity", ["Room", "History"]],
     ["/w/ws_1/collaboration", ["Room", "History", "Collaboration"]],
-    ["/w/ws_1/artifacts", ["Room", "Brief", "Artifacts"]],
     ["/w/ws_1/settings", ["Room", "Rules"]],
     ["/w/ws_1/team/code", ["Room", "Team", "Code and releases"]],
     ["/w/ws_1/team/agents/agt_1", ["Room", "Team", "Agent"]],

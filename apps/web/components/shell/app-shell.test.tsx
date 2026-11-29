@@ -147,7 +147,6 @@ describe("the Sidebar", () => {
     ["/w/ws_1/tasks", "Board"],
     ["/w/ws_1/activity", "History"],
     ["/w/ws_1/collaboration", "History"],
-    ["/w/ws_1/artifacts", "Brief"],
     ["/w/ws_1/settings", "Rules"],
   ])("at %s marks only %s as the current page", (path, current) => {
     setUrl(path);
@@ -236,9 +235,9 @@ describe("the top bar", () => {
   });
 
   it("links back to the page a sub-page belongs to", () => {
-    setUrl("/w/ws_1/artifacts");
+    setUrl("/w/ws_1/collaboration");
     shell();
-    expect(within(screen.getByRole("navigation", { name: "Breadcrumb" })).getByRole("link", { name: "Brief" })).toHaveAttribute("href", "/w/ws_1/overview");
+    expect(within(screen.getByRole("navigation", { name: "Breadcrumb" })).getByRole("link", { name: "History" })).toHaveAttribute("href", "/w/ws_1/activity");
   });
 
   it("calls the inbox Today", () => {

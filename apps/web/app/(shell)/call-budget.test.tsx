@@ -59,7 +59,6 @@ vi.mock("next/headers", () => ({ headers: async () => new Headers({ "x-podster-p
 const { default: ShellLayout } = await import("./layout");
 const { default: WorkroomLayout } = await import("./w/[id]/layout");
 const { TasksRead } = await import("./w/[id]/tasks/tasks-read");
-const { ArtifactsRead } = await import("./w/[id]/artifacts/artifacts-read");
 const { default: Overview } = await import("./w/[id]/overview/page");
 const { default: Activity } = await import("./w/[id]/activity/page");
 const { default: Attention } = await import("./attention/page");
@@ -134,12 +133,6 @@ describe("gateway calls per page render", () => {
     await inRoom(() => TasksRead({ id: "ws_1" }));
     expect(calls.toSorted()).toEqual(["/api/agents", "/api/orgs", "/api/orgs/org_a/members", "/api/v1/me", "/api/v1/workspaces/ws_1", "/api/v1/workspaces/ws_1/plan", "/api/v1/workspaces/ws_1/tasks?cursor=&order=newest"].toSorted());
     expect(spent()).toBe(7);
-  });
-
-  it("Artifacts: shell 2, room 1, agent names and one organization's people, and no outputs or tasks since 2026-11-29", async () => {
-    await inRoom(() => ArtifactsRead({ id: "ws_1" }));
-    expect(calls.toSorted()).toEqual(["/api/agents", "/api/orgs", "/api/orgs/org_a/members", "/api/v1/me", "/api/v1/workspaces/ws_1"].toSorted());
-    expect(spent()).toBe(5);
   });
 
   it("Brief, for an owner who can attach files: brief names, files, one page of tasks and who can see it, and no roles read since 2026-11-29", async () => {

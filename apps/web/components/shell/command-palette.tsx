@@ -72,7 +72,7 @@ export function screensFor(room: PaletteRoom): (JumpTarget & { keywords: string 
   const base = `/w/${encodeURIComponent(room.id)}`;
   const pages = visibleRoomPages(room.canManage).map((p) => page(`${base}/${p.segment}`, p.label, ROOM_KEYWORDS[p.segment] ?? ""));
   // The Sidebar's Today opens every room's, so this room's Today (slice 4) is reached here and from nowhere else.
-  return [page(todayHref(room.id), "Today in this workroom", "needs attention inbox decisions room"), ...pages, page(`${base}/artifacts`, "Artifacts", "outputs files brief"), page(`${base}/collaboration`, "Collaboration", "who worked with whom history"), ...global];
+  return [page(todayHref(room.id), "Today in this workroom", "needs attention inbox decisions room"), ...pages, page(`${base}/collaboration`, "Collaboration", "who worked with whom history"), ...global];
 }
 
 const ROOM_KEYWORDS: Record<string, string> = { overview: "goal context files overview visibility public private who can see", tasks: "tasks list gantt timeline", ship: "release preview publish", activity: "activity log events", team: "people agents roles access", settings: "settings join claims blocked review presets access repository" };

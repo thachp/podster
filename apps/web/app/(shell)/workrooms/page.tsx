@@ -6,7 +6,7 @@ import { Status } from "@/components/design-system/status";
 import { ReadFailure } from "@/components/shell/read-failure";
 import { gatewayQuery, getIdentity, getOrganizations } from "@/lib/gateway/server";
 import { roleLabel } from "../w/[id]/team/model";
-import { listedRoles, outputsReady, roleTotal, type WorkroomCard } from "./cards";
+import { listedRoles, roleTotal, type WorkroomCard } from "./cards";
 import { groupNote, groupRooms, type ListedRoom, type RoomGroup } from "./groups";
 import { AdminsOnly, createAccess, type CreateAccess } from "./new/access";
 
@@ -16,7 +16,6 @@ const named = (name: string) => plainLine(name) || "Unnamed";
 function CardDetails({ card }: { card: WorkroomCard }) {
   const goal = card.goal ? plainLine(card.goal) : "";
   const listed = listedRoles(card.roles);
-  const outputs = outputsReady(card.outputs);
   return (
     <>
       {goal ? (
@@ -26,7 +25,7 @@ function CardDetails({ card }: { card: WorkroomCard }) {
           {card.goal_cut ? "…" : ""}
         </span>
       ) : null}
-      <span className="block">{[roleTotal(card.roles), outputs].filter(Boolean).join(" · ")}</span>
+      <span className="block">{roleTotal(card.roles)}</span>
       {listed ? (
         <span className="block break-words">
           <span className="text-faint">Roles: </span>

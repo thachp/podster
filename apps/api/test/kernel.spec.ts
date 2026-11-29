@@ -7244,6 +7244,20 @@ describe("directory cards", () => {
     expect(page.next_offset).toBe(20);
   });
 
+  it("says which of the caller's organizations a row counts under, and marks another organization's room external", async () => {
+    const { id, add } = await room();
+    const fresh = (org: string): Who => ({ id: `agt_${crypto.randomUUID().replaceAll("-", "")}`, org });
+    const inside = fresh("org_a");
+    const outside = fresh("org_b");
+    for (const who of [inside, outside]) await register(who);
+    expect((await add(inside, "member")).status).toBe(200);
+    expect((await admit(id, outside)).status).toBe(200);
+    await alarmPass(stub(id));
+    expect((await cards(inside)).workspaces).toMatchObject([{ workspace_id: id, org_id: "org_a", card: { external: false } }]);
+    expect((await cards(outside)).workspaces).toMatchObject([{ workspace_id: id, org_id: "org_b", card: { external: true } }]);
+    expect((await api(OWNER, "GET", "/v1/workspaces")).body.workspaces.find((w: any) => w.workspace_id === id).org_id).toBe("org_a");
+  });
+
   it("wakes at most a page of rooms, and pages through the rest", async () => {
     const who: Who = { id: `per_${crypto.randomUUID().replaceAll("-", "")}`, kind: "person", org: "org_a", orgs: ["org_a"] };
     for (let n = 0; n < 45; n++) await BINDINGS.DB.prepare("INSERT INTO membership_index (workspace_id, principal_id, org_id, role, workspace_name, removed, updated_seq) VALUES (?, ?, 'org_a', 'member', ?, 0, 1)").bind(`ws_page_${n}`, who.id, `Room ${n}`).run();

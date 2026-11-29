@@ -180,7 +180,7 @@ async fn list_workspaces(env: &Env, caller: &Caller) -> std::result::Result<Resp
                 .as_str()
                 .is_some_and(|org| org == caller.org || caller.orgs.iter().any(|o| o == org))
         })
-        .map(|row| json!({ "workspace_id": row["workspace_id"], "workspace_name": row["workspace_name"], "role": row["role"], "status": row["workspace_status"] }))
+        .map(|row| json!({ "workspace_id": row["workspace_id"], "workspace_name": row["workspace_name"], "role": row["role"], "status": row["workspace_status"], "org_id": row["org_id"] }))
         .collect();
     Ok(Response::from_json(&json!({ "workspaces": current }))?)
 }
@@ -227,7 +227,9 @@ async fn list_workspace_cards(
 /// stays with no card, since the listing is all that's known, and one stuck room doesn't cost the others theirs.
 async fn workspace_card(env: &Env, caller: &Caller, row: &Value) -> Option<Value> {
     let workspace = row["workspace_id"].as_str()?;
-    let mut listed = json!({ "workspace_id": workspace, "workspace_name": row["workspace_name"], "role": row["role"], "status": row["workspace_status"], "card": null });
+    // `org_id` is the caller's own membership's organization, one they're in, which the filter above checked. For a room of
+    // another organization it's the caller's, and the card says `external`.
+    let mut listed = json!({ "workspace_id": workspace, "workspace_name": row["workspace_name"], "role": row["role"], "status": row["workspace_status"], "org_id": row["org_id"], "card": null });
     let read = async {
         // Tests can't otherwise make a room hang. It never answers, so only the timeout can end its read.
         #[cfg(feature = "failpoints")]

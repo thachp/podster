@@ -63,7 +63,8 @@ export function screensFor(room: PaletteRoom): (JumpTarget & { keywords: string 
     page("/workrooms/new", "Create a workroom", "new start"),
     page("/agents/connect", "Add an agent", "pair runner connect"),
     page("/settings/profile", "Account", "profile settings appearance theme"),
-    page("/settings/organization", "Organization", "people members"),
+    page("/settings/organization", "Organization", "people members audit"),
+    page("/organizations/new", "Create an organization", "new team business org"),
     page("/settings/notifications", "Notifications"),
     page("/settings/connect", "Connect your chat", "mcp claude chatgpt grok"),
   ];

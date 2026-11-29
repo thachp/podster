@@ -3,7 +3,7 @@ import type { ReactElement } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { setUrl } from "@/test/next-navigation";
 
-const state = vi.hoisted(() => ({ orgs: [] as unknown[], ownerless: null as unknown, asked: [] as string[] }));
+const state = vi.hoisted(() => ({ orgs: [] as unknown[], ownerless: null as unknown, asked: [] as string[], agents: [] as unknown[], audit: { ok: true, data: { entries: [] } } as unknown, cards: [] as unknown[] }));
 vi.mock("react", async (original) => ({ ...(await original<object>()), cache: <T,>(fn: T) => fn }));
 vi.mock("@/lib/gateway/server", () => ({
   gatewayQuery: async (path: string) => {
@@ -12,7 +12,9 @@ vi.mock("@/lib/gateway/server", () => ({
     if (path === "/api/orgs/org_a/members") return { ok: true, data: { members: [{ person_id: "per_me", role: "admin", created_at: 0, name: "Pat" }, { person_id: "per_a", role: "member", created_at: 0, name: "In Acme" }] } };
     if (path.endsWith("/members")) return { ok: true, data: { members: [{ person_id: "per_me", role: "admin", created_at: 0, name: "Pat" }, { person_id: "per_other", role: "member", created_at: 0, name: "Not offered" }] } };
     if (path.endsWith("/invitations")) return { ok: true, data: { invitations: [] } };
-    if (path === "/api/agents") return { ok: true, data: { agents: [] } };
+    if (path === "/api/agents") return { ok: true, data: { agents: state.agents } };
+    if (path === "/api/v1/workspaces/cards") return { ok: true, data: { workspaces: state.cards } };
+    if (path.endsWith("/audit")) return state.audit;
     return { ok: false, status: 404, code: "not_found" };
   },
   getIdentity: async () => ({ ok: true, data: { id: "per_me", org_id: "org_personal", orgs: ["org_personal"], admin_orgs: ["org_personal"] } }),
@@ -20,7 +22,7 @@ vi.mock("@/lib/gateway/server", () => ({
 }));
 
 const { default: OrganizationSettings } = await import("./page");
-const show = async () => render((await OrganizationSettings({ searchParams: Promise.resolve({}) })) as ReactElement);
+const show = async (query: Record<string, string> = {}) => render((await OrganizationSettings({ searchParams: Promise.resolve(query) })) as ReactElement);
 const personal = { id: "org_personal", name: "Pat", personal: 1, role: "admin" };
 const OWNERLESS = "/api/v1/oversight/ownerless";
 const TITLE = "Workrooms whose owner left";
@@ -31,6 +33,9 @@ describe("workrooms whose owner left, on the organization page", () => {
     state.asked.length = 0;
     state.orgs = [personal];
     state.ownerless = { ok: true, data: { rooms: [], truncated: false } };
+    state.agents = [];
+    state.cards = [];
+    state.audit = { ok: true, data: { entries: [] } };
   });
 
   it("isn't shown or asked for by someone who only administers their personal organization", async () => {
@@ -70,5 +75,79 @@ describe("workrooms whose owner left, on the organization page", () => {
     expect(state.asked).toContain("/api/orgs/org_a/members");
     expect(state.asked).not.toContain("/api/orgs/org_b/members");
     expect(screen.getAllByRole("option", { hidden: true }).map((option) => option.textContent)).toEqual(["Choose someone", "per_me · You", "per_a · In Acme"]);
+  });
+});
+
+describe("the organization's own sections", () => {
+  const acme = { id: "org_a", name: "Acme\u202E", personal: 0, role: "admin" };
+  const card = (external: boolean) => ({ goal: null, goal_cut: false, external, roles: { count: 0, with_openings: 0, listed: [] } });
+  beforeEach(() => {
+    setUrl("/settings/organization");
+    state.asked.length = 0;
+    state.orgs = [personal, acme];
+    state.ownerless = { ok: true, data: { rooms: [], truncated: false } };
+    state.agents = [{ id: "agt_menu", name: "Menu Agent", org_id: "org_a", revoked_at: null }, { id: "agt_elsewhere", name: "Elsewhere", org_id: "org_personal", revoked_at: null }];
+    state.cards = [
+      { workspace_id: "ws_1", workspace_name: "Order tracker", role: "owner", org_id: "org_a", card: card(false) },
+      { workspace_id: "ws_2", workspace_name: "Partner room", role: "guest", org_id: "org_a", card: card(true) },
+      { workspace_id: "ws_3", workspace_name: "Notes", role: "owner", org_id: "org_personal", card: card(false) },
+    ];
+    state.audit = { ok: true, data: { entries: [{ id: "oau_1", actor_id: "per_me", action: "member.role_changed", target_id: "per_a", role: "admin", created_at: Date.UTC(2026, 10, 28, 9, 12) }, { id: "oau_2", actor_id: "per_a", action: "member.removed", target_id: "per_a", role: "member", created_at: 0 }] } };
+  });
+
+  it("shows the name as its whole profile: no web address, website or logo (decision 260)", async () => {
+    await show({ org: "org_a" });
+    expect(screen.getByRole("heading", { level: 1, name: "Acme" })).toBeInTheDocument();
+    const profile = screen.getByRole("region", { name: "Profile" });
+    expect(profile).toHaveTextContent("NameAcme");
+    expect(screen.queryByText(/web address|website|logo/i)).toBeNull();
+  });
+
+  it("lists the workrooms it owns that the viewer is in, leaving out another organization's", async () => {
+    await show({ org: "org_a" });
+    const rooms = screen.getByRole("region", { name: /^Workrooms.*the ones you're in$/ });
+    expect(rooms).toHaveTextContent("Order tracker");
+    expect(rooms).not.toHaveTextContent("Partner room");
+    expect(rooms).not.toHaveTextContent("Notes");
+  });
+
+  it("lets an admin open each of its agents' inboxes, and only its own agents", async () => {
+    await show({ org: "org_a" });
+    const agents = screen.getByRole("region", { name: "Agents it runs" });
+    expect(screen.getByRole("link", { name: "Menu Agent" })).toHaveAttribute("href", "/organizations/org_a/agents/agt_menu");
+    expect(agents).not.toHaveTextContent("Elsewhere");
+  });
+
+  it("wires What happened to the audit log, in Podster's words, naming only its own people", async () => {
+    await show({ org: "org_a" });
+    expect(state.asked).toContain("/api/orgs/org_a/audit");
+    const history = screen.getByRole("list", { name: "What happened, newest first" });
+    expect(history).toHaveTextContent("Made an admin by Pat");
+    expect(history).toHaveTextContent("per_a");
+    expect(history).toHaveTextContent("Left the organization by In Acme");
+  });
+
+  it("asks a member for neither the audit log nor the agents, and shows neither", async () => {
+    state.orgs = [personal, { ...acme, role: "member" }];
+    await show({ org: "org_a" });
+    expect(state.asked).not.toContain("/api/orgs/org_a/audit");
+    expect(state.asked).not.toContain("/api/agents");
+    expect(screen.queryByRole("region", { name: "Agents it runs" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "What happened" })).toBeNull();
+  });
+
+  it("shows a failed audit read as a failure, not as nothing happened", async () => {
+    state.audit = { ok: false, status: 503, code: "unavailable" };
+    await show({ org: "org_a" });
+    expect(screen.queryByText(/Nothing yet/)).toBeNull();
+    expect(screen.getByRole("region", { name: "What happened" })).toHaveTextContent("Couldn't refresh.");
+  });
+
+  it("chooses between organizations with links, and links to Create an organization", async () => {
+    await show({ org: "org_a" });
+    const nav = screen.getByRole("navigation", { name: "Your organizations" });
+    expect(screen.getByRole("link", { name: "Acme" })).toHaveAttribute("aria-current", "page");
+    expect(nav).toHaveTextContent("Personal");
+    expect(screen.getByRole("link", { name: "Create an organization" })).toHaveAttribute("href", "/organizations/new");
   });
 });

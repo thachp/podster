@@ -416,7 +416,7 @@ const screens = (s) => {
     ["Collaboration's old link, at History's map", `${w}/collaboration`, "Who has worked with whom"],
     ["Artifacts", `${w}/artifacts`, "Artifacts"],
     ["Artifacts, outputs in each state", `/w/${s.outputs.room}/artifacts`, "has since been blocked or removed"],
-    ["Task Sheet over Artifacts", `/w/${s.outputs.room}/artifacts?task=${s.outputs.readyTask}`, "Expected output", "owner", true],
+    ["Task Sheet over Artifacts", `/w/${s.outputs.room}/artifacts?task=${s.outputs.readyTask}`, "Open as a page", "owner", true],
     ["Claim", `/claim?agent_id=${s.pending.pluginId}&code=${s.pending.userCode}`, "Confirm ownership"],
     ["MCP consent", `/oauth/consent?${s.consent}`, "Connect an agent to Podster"],
     // Add an agent's numbered steps (DEMO-TO-WEB.md slice 14): naming and starting, then Runner's key, then the fingerprint.
@@ -1662,6 +1662,31 @@ async function keyboardPaths(s) {
     ok(overflow <= 0, `the plan form scrolls sideways by ${overflow}px at 375px`);
     await audit(small, "Task plan form, phone");
     await phone.close();
+  });
+
+  // The Requester, Assignee and Reviewer rows are menus for someone who may change them (owner, 2026-11-29). This opens one
+  // and closes it without choosing, so the task stays as the review path below needs it.
+  await keyboardPath("a task's Reviewer row opens as a menu by keyboard, and Esc gives focus back", async () => {
+    await page.goto(`${app}/w/${s.room}/tasks`);
+    await hydrated(page);
+    await tabTo(page, page.getByRole("link", { name: "Task for keyboard review" }), "the task's link");
+    await page.keyboard.press("Enter");
+    const row = page.getByRole("button", { name: /^Reviewer: / });
+    await row.waitFor({ timeout: 15_000 });
+    await tabTo(page, row, "the Reviewer row");
+    await page.keyboard.press("Enter");
+    const menu = page.getByRole("menu");
+    await menu.waitFor({ timeout: 15_000 });
+    await menu.getByText("Change reviewer").waitFor({ timeout: 15_000 });
+    await audit(page, "Task Sheet, Reviewer menu");
+    await page.keyboard.press("Escape");
+    await menu.waitFor({ state: "hidden", timeout: 15_000 });
+    await page.waitForFunction((el) => el === document.activeElement, await row.elementHandle(), { timeout: 5_000 }).catch(async () => {
+      throw new Error(`closing the Reviewer menu left focus on ${await activeText(page)}`);
+    });
+    ok(await page.getByRole("dialog").first().isVisible(), "Esc in the Reviewer menu closed the Sheet too");
+    await page.keyboard.press("Escape");
+    await page.getByRole("dialog").waitFor({ state: "hidden", timeout: 15_000 });
   });
 
   await keyboardPath("review a task", async () => {

@@ -163,7 +163,7 @@ describe("choosing a new reviewer or requester", () => {
   });
   it("says who can fix a flag", () => {
     const left = task({ needs_attention: true, requester: "per_gone", status: "accepted" });
-    expect(flagText(left, room, "per_o", "owner")).toBe("Someone left this workroom, so this task needs a new requester. You can choose below.");
+    expect(flagText(left, room, "per_o", "owner")).toBe("Someone left this workroom, so this task needs a new requester. You can choose in the Requester row.");
     expect(flagText(left, room, "per_v", "member")).toBe("Someone left this workroom, so this task needs a new requester. An owner or admin of this workroom can fix it.");
   });
 });

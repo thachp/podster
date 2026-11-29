@@ -72,6 +72,13 @@ const askForChanges = async (user: User, reason: string) => {
 };
 /** Messages and events, in one stream. */
 const stream = () => screen.getByRole("list", { name: "Messages and events" });
+/** The Requester, Assignee and Reviewer rows are menus for a viewer who may change them (owner, 2026-11-29). */
+const peopleMenu = async (user: User, row: "Requester" | "Assignee" | "Reviewer") => {
+  await user.click(screen.getByRole("button", { name: new RegExp(`^${row}: `) }));
+  return (await screen.findByRole("menu")) as HTMLElement;
+};
+const choicesIn = (menu: HTMLElement) => within(menu).queryAllByRole("menuitemradio").map((item) => ({ name: item.textContent, checked: item.getAttribute("aria-checked") === "true", disabled: item.hasAttribute("data-disabled") }));
+const choose = async (user: User, row: "Requester" | "Assignee" | "Reviewer", name: string) => user.click(within(await peopleMenu(user, row)).getByRole("menuitemradio", { name }));
 
 function Screen({ me = "per_me", room = ROOM }: { me?: string; room?: Room }) {
   return (
@@ -547,16 +554,69 @@ describe("a refused decision, beside its buttons", () => {
 describe("offering and canceling", () => {
   const owner: Room = { ...ROOM, members: [{ principal_id: "per_me", kind: "person", org_id: "org_a", role: "owner" }, ...ROOM.members!.slice(1)] };
 
-  it("offers an open task to a chosen agent, carrying the version it read", async () => {
+  it("offers an open task from the Assignee row to a chosen agent, carrying the version it read", async () => {
     const user = userEvent.setup();
     answer = (_, method) => (method === "POST" ? json(200, task()) : json(200, detail({ status: "open", assignee: null, requester: "per_me", reviewer: "agt_b" })));
     await open({ room: owner });
-    // Never the reviewer: the server refuses that, so it isn't offered.
-    expect(within(screen.getByLabelText("Offer to")).queryByRole("option", { name: "agt_b" })).toBeNull();
-    await user.selectOptions(screen.getByLabelText("Offer to"), "agt_a");
-    await user.click(screen.getByRole("button", { name: "Offer task" }));
-    expect(commands()[0]).toMatchObject({ url: "/api/v1/workspaces/ws_1/tasks/tsk_1/assign", body: { version: 5, assignee: "agt_a" } });
+    expect(screen.getByRole("button", { name: "Assignee: Nobody yet" })).toHaveAttribute("aria-haspopup", "menu");
+    const menu = await peopleMenu(user, "Assignee");
+    expect(within(menu).getByText("Offer to")).toBeInTheDocument();
+    // Agents only, and never the reviewer: the server refuses that, so it isn't offered.
+    expect(choicesIn(menu)).toEqual([{ name: "Architect", checked: false, disabled: false }]);
+    await user.click(within(menu).getByRole("menuitemradio", { name: "Architect" }));
+    expect(commands()).toHaveLength(1);
+    expect(commands()[0]).toMatchObject({ method: "POST", url: "/api/v1/workspaces/ws_1/tasks/tsk_1/assign", body: { version: 5, assignee: "agt_a" } });
+    expect(commands()[0].key).toEqual(expect.any(String));
     expect(await screen.findByText(/Offered to Architect. It will see this at its next session or wake./)).toBeInTheDocument();
+    // Nothing optimistic: the row shows what the server's read says.
+    expect(screen.getByRole("button", { name: "Assignee: Nobody yet" })).toBeInTheDocument();
+  });
+
+  it("offers an offered task to someone else, with the current one ticked and not chosen again", async () => {
+    const user = userEvent.setup();
+    answer = () => json(200, detail({ status: "offered", assignee: "agt_a", requester: "per_me", reviewer: "per_me" }));
+    await open({ room: owner });
+    const menu = await peopleMenu(user, "Assignee");
+    expect(within(menu).getByText("Offer to someone else")).toBeInTheDocument();
+    expect(choicesIn(menu)).toEqual([
+      { name: "Architect", checked: true, disabled: true },
+      { name: "agt_b", checked: false, disabled: false },
+    ]);
+  });
+
+  it("says when no agent can take it, and adds where to find one for an owner", async () => {
+    const user = userEvent.setup();
+    answer = () => json(200, detail({ status: "open", assignee: null, requester: "per_me", reviewer: "per_me" }));
+    await open({ room: { ...owner, members: owner.members!.slice(0, 1) } });
+    const menu = await peopleMenu(user, "Assignee");
+    expect(choicesIn(menu)).toEqual([]);
+    expect(within(menu).getByText("No agent in this workroom can take this yet. Add one on the Team tab.")).toBeInTheDocument();
+  });
+
+  it("shows a refused offer beside the properties, and nothing changes", async () => {
+    const user = userEvent.setup();
+    answer = (_, method) => (method === "POST" ? refused(403, "not_allowed") : json(200, detail({ status: "open", assignee: null, requester: "per_me", reviewer: "per_me" })));
+    await open({ room: owner });
+    await choose(user, "Assignee", "Architect");
+    const properties = screen.getByRole("complementary", { name: "Task properties" });
+    expect(await within(properties).findByRole("alert")).toHaveTextContent(/not_allowed/);
+    expect(screen.getByRole("button", { name: "Assignee: Nobody yet" })).toBeInTheDocument();
+  });
+
+  it("is plain text for someone who can't offer it, and once it's accepted", async () => {
+    answer = () => json(200, detail({ status: "open", assignee: null, requester: "per_r", reviewer: "per_r" }));
+    await open();
+    expect(screen.queryByRole("button", { name: /^Assignee: / })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Requester: / })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Reviewer: / })).toBeNull();
+    expect(screen.getByText("Nobody yet")).toBeInTheDocument();
+  });
+
+  it("isn't a menu on an accepted task, even for the room's owner", async () => {
+    answer = () => json(200, detail({ status: "accepted", requester: "per_me", reviewer: "per_me" }));
+    await open({ room: owner });
+    expect(screen.queryByRole("button", { name: /^Assignee: / })).toBeNull();
+    expect(screen.getByRole("button", { name: "Reviewer: You" })).toBeInTheDocument();
   });
 
   it("cancel confirms by naming the target, needs a reason, and sends the version", async () => {
@@ -1075,7 +1135,7 @@ describe("in an archived room", () => {
     answer = () => json(200, detail({ status: "submitted", requester: "per_me", reviewer: "per_me", needs_attention: true }));
     await open({ room: archived });
     expect(screen.getByText(/This workroom is archived, so nothing new can happen on this task/)).toBeInTheDocument();
-    for (const name of [/Approve/, /^Review submission/, "Request changes", "Offer task", "Cancel task", "Edit task", "Set reviewer", "Set requester", "Post message"]) expect(screen.queryByRole("button", { name, hidden: true })).toBeNull();
+    for (const name of [/Approve/, /^Review submission/, "Request changes", "Cancel task", "Edit task", /^Requester: /, /^Assignee: /, /^Reviewer: /, "Post message"]) expect(screen.queryByRole("button", { name, hidden: true })).toBeNull();
     expect(screen.queryByLabelText("Post a message")).toBeNull();
   });
 
@@ -1220,6 +1280,24 @@ describe("Review latest on an edit", () => {
 });
 
 describe("changing the reviewer or requester", () => {
+  it("sets the reviewer from its row, carrying the version it read, and shows only who could review", async () => {
+    const user = userEvent.setup();
+    answer = (_, method) => (method === "POST" ? json(200, task({ reviewer: "per_o" })) : json(200, detail({ status: "accepted", requester: "per_me", reviewer: "per_me" })));
+    await open();
+    const menu = await peopleMenu(user, "Reviewer");
+    expect(within(menu).getByText("Change reviewer")).toBeInTheDocument();
+    // The owner and the agents who could review, never the assignee, with the current one ticked and not offered again.
+    expect(choicesIn(menu)).toEqual([
+      { name: "You", checked: true, disabled: true },
+      { name: "per_o", checked: false, disabled: false },
+      { name: "agt_b", checked: false, disabled: false },
+    ]);
+    await user.click(within(menu).getByRole("menuitemradio", { name: "per_o" }));
+    expect(commands()).toHaveLength(1);
+    expect(commands()[0]).toMatchObject({ method: "POST", url: "/api/v1/workspaces/ws_1/tasks/tsk_1/set-reviewer", body: { version: 5, reviewer: "per_o" } });
+    expect(await screen.findByText("per_o is now the reviewer.")).toBeInTheDocument();
+  });
+
   it("after a lost response shows the latest, with the choice gone if it went through", async () => {
     const user = userEvent.setup();
     let committed = false;
@@ -1231,57 +1309,86 @@ describe("changing the reviewer or requester", () => {
       return json(200, detail({ status: "accepted", requester: "per_me", reviewer: committed ? "per_o" : "per_me", version: committed ? 6 : 5 }));
     };
     await open();
-    await user.selectOptions(screen.getByLabelText("Change reviewer"), "per_o");
-    await user.click(screen.getByRole("button", { name: "Set reviewer" }));
+    await choose(user, "Reviewer", "per_o");
     expect(await screen.findByText(/can't tell whether the reviewer changed, so we read the task again/)).toBeInTheDocument();
-    await waitFor(() => expect(screen.getByLabelText("Change reviewer")).toHaveValue(""));
-    expect(within(screen.getByLabelText("Change reviewer")).queryByRole("option", { name: "per_o" })).toBeNull();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Reviewer: per_o" })).toBeInTheDocument());
+    const menu = await peopleMenu(user, "Reviewer");
+    expect(choicesIn(menu).filter((choice) => !choice.disabled).map((choice) => choice.name)).not.toContain("per_o");
   });
 
   const flaggedDetail = (over: Partial<Task> = {}) => json(200, detail({ status: "accepted", requester: "per_gone", reviewer: "per_gone", needs_attention: true, ...over }));
 
-  it("opens on a flagged task, says what it needs, and sets the requester with the version it read", async () => {
+  it("on a flagged task says what it needs, and sets the requester from its row with the version it read", async () => {
     const user = userEvent.setup();
     answer = (_, method) => (method === "POST" ? json(200, task()) : flaggedDetail());
     await open({ room: OWNED });
-    expect(screen.getByText("Someone left this workroom, so this task needs a new reviewer and a new requester. You can choose below.")).toBeInTheDocument();
-    await user.selectOptions(screen.getByLabelText("New requester"), "agt_b");
-    await user.click(screen.getByRole("button", { name: "Set requester" }));
+    expect(screen.getByText("Someone left this workroom, so this task needs a new reviewer and a new requester. You can choose in the Requester and Reviewer rows.")).toBeInTheDocument();
+    const menu = await peopleMenu(user, "Requester");
+    expect(within(menu).getByText("New requester")).toBeInTheDocument();
+    await user.click(within(menu).getByRole("menuitemradio", { name: "agt_b" }));
     expect(commands()[0]).toMatchObject({ url: "/api/v1/workspaces/ws_1/tasks/tsk_1/set-requester", body: { version: 5, requester: "agt_b" } });
     expect(await screen.findByText("agt_b is now the requester.")).toBeInTheDocument();
   });
 
   it("never offers the assignee as reviewer", async () => {
+    const user = userEvent.setup();
     answer = () => flaggedDetail();
     await open({ room: OWNED });
-    expect(within(screen.getByLabelText("New reviewer")).queryByRole("option", { name: "Architect" })).toBeNull();
-    expect(within(screen.getByLabelText("New requester")).getByRole("option", { name: "Architect" })).toBeInTheDocument();
+    const reviewers = await peopleMenu(user, "Reviewer");
+    expect(within(reviewers).getByText("New reviewer")).toBeInTheDocument();
+    expect(within(reviewers).queryByRole("menuitemradio", { name: "Architect" })).toBeNull();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    expect(within(await peopleMenu(user, "Requester")).getByRole("menuitemradio", { name: "Architect" })).toBeInTheDocument();
   });
 
-  it("shows a member who can't fix it who can, and no controls", async () => {
+  it("lets a flag nobody can place be cleared by choosing the same one again", async () => {
+    const user = userEvent.setup();
+    answer = (_, method) => (method === "POST" ? json(200, task()) : json(200, detail({ status: "accepted", requester: "per_me", reviewer: "agt_b", needs_attention: true })));
+    await open({ room: OWNED });
+    const menu = await peopleMenu(user, "Reviewer");
+    expect(choicesIn(menu)).toContainEqual({ name: "agt_b", checked: true, disabled: false });
+    await user.click(within(menu).getByRole("menuitemradio", { name: "agt_b" }));
+    expect(commands()[0]).toMatchObject({ url: "/api/v1/workspaces/ws_1/tasks/tsk_1/set-reviewer", body: { version: 5, reviewer: "agt_b" } });
+  });
+
+  it("shows a member who can't fix it who can, and no menus", async () => {
     answer = () => flaggedDetail({ reviewer: "agt_b" });
     await open();
     expect(screen.getByText(/needs a new requester. An owner or admin of this workroom can fix it./)).toBeInTheDocument();
-    expect(screen.queryByLabelText("New requester")).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Requester: / })).toBeNull();
+    expect(screen.getByTitle("per_gone")).toHaveTextContent("per_gone");
   });
 
   it("keeps the reviewer change from a requester once work is submitted", async () => {
     answer = () => json(200, detail({ status: "submitted", requester: "per_me", reviewer: "agt_b" }));
     await open();
-    expect(screen.queryByLabelText("Change reviewer")).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Reviewer: / })).toBeNull();
+    // Decision 24: only an owner or admin changes the requester.
+    expect(screen.queryByRole("button", { name: /^Requester: / })).toBeNull();
   });
 
-  it("explains each refusal the server can give", async () => {
+  it("says when nobody else can review, and why in a room that needs a person", async () => {
+    const user = userEvent.setup();
+    answer = () => json(200, detail({ status: "accepted", requester: "per_me", reviewer: "per_me" }));
+    await open({ room: { ...OWNED, require_person_review: true } });
+    const menu = await peopleMenu(user, "Reviewer");
+    expect(choicesIn(menu)).toEqual([{ name: "You", checked: true, disabled: true }]);
+    expect(within(menu).getByText("Nobody else in this workroom can be the reviewer. It requires a person to review, so add one on Team.")).toBeInTheDocument();
+  });
+
+  it("explains each refusal the server can give, beside the properties", async () => {
     const user = userEvent.setup();
     answer = (_, method) => (method === "POST" ? refused(422, "self_sign_off") : json(200, detail({ status: "accepted", requester: "per_me", reviewer: "per_me" })));
     await open();
-    await user.selectOptions(screen.getByLabelText("Change reviewer"), "per_o");
-    await user.click(screen.getByRole("button", { name: "Set reviewer" }));
-    expect(await screen.findByText(/can't be the person doing the work/)).toBeInTheDocument();
+    await choose(user, "Reviewer", "per_o");
+    const properties = screen.getByRole("complementary", { name: "Task properties" });
+    expect(await within(properties).findByText(/can't be the person doing the work/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Reviewer: You" })).toBeInTheDocument();
 
     answer = (_, method) => (method === "POST" ? refused(400, "invalid_argument") : json(200, detail({ status: "accepted", requester: "per_me", reviewer: "per_me" })));
-    await user.click(screen.getByRole("button", { name: "Set reviewer" }));
-    expect(await screen.findByText(/isn't in this workroom any more/)).toBeInTheDocument();
+    await choose(user, "Reviewer", "per_o");
+    expect(await within(properties).findByText(/isn't in this workroom any more/)).toBeInTheDocument();
   });
 
   it("treats a stale change as a conflict, and after a lost response retries with the same key", async () => {
@@ -1293,12 +1400,45 @@ describe("changing the reviewer or requester", () => {
       return attempt === 1 ? json(503, {}) : refused(409, "version_conflict");
     };
     await open();
-    await user.selectOptions(screen.getByLabelText("Change reviewer"), "per_o");
-    await user.click(screen.getByRole("button", { name: "Set reviewer" }));
+    await choose(user, "Reviewer", "per_o");
     expect(await screen.findByText(/can't tell whether the reviewer changed/)).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Set reviewer" }));
+    await choose(user, "Reviewer", "per_o");
     expect(await screen.findByText(/This task changed while you were editing/)).toBeInTheDocument();
     expect(commands()[0].key).toBe(commands()[1].key);
+  });
+
+  it("opens and chooses by keyboard, and Esc puts focus back on the row", async () => {
+    const user = userEvent.setup();
+    answer = (_, method) => (method === "POST" ? json(200, task()) : json(200, detail({ status: "accepted", requester: "per_me", reviewer: "per_me" })));
+    await open();
+    const row = screen.getByRole("button", { name: "Reviewer: You" });
+    row.focus();
+    await user.keyboard("{Enter}");
+    // The current one can't be chosen, so focus starts on the first that can.
+    await waitFor(() => expect(within(screen.getByRole("menu")).getByRole("menuitemradio", { name: "per_o" })).toHaveFocus());
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    expect(row).toHaveFocus();
+    expect(commands()).toHaveLength(0);
+    await user.keyboard("{Enter}");
+    const menu = await screen.findByRole("menu");
+    await waitFor(() => expect(within(menu).getByRole("menuitemradio", { name: "per_o" })).toHaveFocus());
+    await user.keyboard("{ArrowDown}");
+    expect(within(menu).getByRole("menuitemradio", { name: "agt_b" })).toHaveFocus();
+    await user.keyboard("{ArrowUp}");
+    await user.keyboard("{Enter}");
+    expect(commands()[0]).toMatchObject({ url: "/api/v1/workspaces/ws_1/tasks/tsk_1/set-reviewer", body: { reviewer: "per_o" } });
+    expect(await screen.findByText("per_o is now the reviewer.")).toBeInTheDocument();
+  });
+
+  it("isn't offered while the brief is being edited", async () => {
+    const user = userEvent.setup();
+    answer = () => json(200, detail({ status: "accepted", requester: "per_me", reviewer: "per_me" }));
+    await open();
+    expect(screen.getByRole("button", { name: "Reviewer: You" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Edit task" }));
+    expect(await screen.findByRole("form", { name: "Edit task" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Reviewer: / })).toBeNull();
   });
 });
 

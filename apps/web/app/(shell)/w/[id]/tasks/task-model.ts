@@ -50,10 +50,11 @@ export type Submission = { submission_no: number; task_version: number; note: st
 export type HistoryEvent = { id: string; type: string; from: From; external: boolean; reason: string | null; prior_status: string | null; new_status: string | null; task_version: number | null; created_at: number; origin?: string | null };
 /** What the viewer's access leaves out of this read. Without it, empty lists can't be told from a task with nothing in them. */
 export type TaskVisibility = { submissions: "all" | "own"; conversation: boolean };
-/** The expected output a task works toward. `removed` means it was removed since the task named it. */
-export type TaskOutput = { id: string; title: string; removed: boolean };
-/** `change` is absent while managed repositories are switched off, and null for a task with none or a viewer not shown it. */
-export type TaskDetail = { task: Task; expected_output?: TaskOutput | null; change?: PullRequestChange | null; submissions: Submission[]; artifacts: Artifact[]; files?: TaskFile[]; messages: Message[]; history: HistoryEvent[]; visible?: TaskVisibility };
+/**
+ * `change` is absent while managed repositories are switched off, and null for a task with none or a viewer not shown it. The
+ * read also carries `expected_output`, which the web no longer shows (owner, 2026-11-29: "no longer a thing").
+ */
+export type TaskDetail = { task: Task; change?: PullRequestChange | null; submissions: Submission[]; artifacts: Artifact[]; files?: TaskFile[]; messages: Message[]; history: HistoryEvent[]; visible?: TaskVisibility };
 
 export type Member = { principal_id: string; kind: string; org_id: string; role: string; access?: { review: string; artifacts: string } };
 /** `access` is the viewer's own effective access, as the room read gives it. */
@@ -167,7 +168,7 @@ const isAdmin = (role: string | undefined) => role === "owner" || role === "admi
  * the server decides each request again.
  */
 export function viewerActions(task: Task, me: string, role: string | undefined, archived = false) {
-  if (archived) return { review: false, respond: false, submit: false, setOutput: false, cancel: false, assign: false, edit: false, setReviewer: false, setRequester: false };
+  if (archived) return { review: false, respond: false, submit: false, cancel: false, assign: false, edit: false, setReviewer: false, setRequester: false };
   const admin = isAdmin(role);
   const manages = task.requester === me || admin;
   const live = !isTerminal(task.status);
@@ -177,8 +178,6 @@ export function viewerActions(task: Task, me: string, role: string | undefined, 
     submit: task.status === "accepted" && task.assignee === me,
     // Accept or decline an offer, which only the one it's offered to can do.
     respond: task.status === "offered" && task.assignee === me,
-    // Decision 137: not once work is submitted, since a reviewer approves for the output named when it was.
-    setOutput: manages && (task.status === "open" || task.status === "offered" || task.status === "accepted"),
     cancel: manages && live,
     assign: manages && (task.status === "open" || task.status === "offered"),
     edit: manages && live && task.status !== "submitted",
@@ -248,7 +247,9 @@ export function flagText(task: Task, room: Pick<Room, "owner" | "members" | "sta
         : "This task needs a new reviewer or requester. Its reviewer may not be able to review here any more, or someone named on it left, or left and came back.";
   if (isArchivedRoom(room)) return `${opening} It can be fixed once the workroom is back.`;
   const fixable = need.requester === need.reviewer ? can.setRequester || can.setReviewer : need.requester ? can.setRequester : can.setReviewer;
-  return `${opening} ${fixable ? "You can choose below." : "An owner or admin of this workroom can fix it."}`;
+  // The choice is the row's own menu in the task's properties (task-people.tsx).
+  const where = need.requester && !need.reviewer ? "the Requester row" : need.reviewer && !need.requester ? "the Reviewer row" : "the Requester and Reviewer rows";
+  return `${opening} ${fixable ? `You can choose in ${where}.` : "An owner or admin of this workroom can fix it."}`;
 }
 
 /** What the edit form holds. Dates are in the form a date-and-time field uses, so an untouched one compares equal. */

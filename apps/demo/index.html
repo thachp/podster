@@ -1257,7 +1257,7 @@ function timelineView() {
     '<p class="faint" style="font-size:13px;max-width:720px">Planner\'s estimates, not promises. \u201cAdd a status filter\u201d starts after you approve \u201cTrack customer orders\u201d, so if review waits, everything after it moves.</p>';
 }
 function board() {
-  return (S.archived ? '<div class="confirm"><b>Archived.</b><span class="muted">The board is read-only. <a href="#team">Unarchive from Team</a> to start work again.</span></div>' : '') +
+  return (S.archived ? '<div class="confirm"><b>Archived.</b><span class="muted">The board is read-only. <a href="#settings" data-act="set-tab" data-v="general">Unarchive in Settings</a> to start work again.</span></div>' : '') +
     '<div class="head"><div><h1>Board</h1><p>' + (S.view === 'board' ? 'Every task moves left to right. Only the orange column waits on you. Drag Planned cards to set the order.' : S.view === 'list' ? 'Every task in one table. Click a column to sort.' : 'When things happened, and when Planner expects the rest.') + '</p></div><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">' + viewSwitch([['board', 'Board'], ['list', 'List'], ['timeline', 'Timeline']], S.view, 'view', 'Board layout') + '<button class="btn primary" data-act="newtask"' + (S.archived ? ' disabled' : '') + '>New task</button></div></div>' +
     '<div style="display:flex;flex-direction:column;gap:22px;min-width:0">' + (S.view === 'list' ? listView() : S.view === 'timeline' ? timelineView() :
     '<div class="board">' + STAGES.map((s) => {

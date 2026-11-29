@@ -105,7 +105,7 @@ describe("what Rules no longer holds (2026-11-29)", () => {
 describe("Rules' rows", () => {
   const visibilityRead = (visibility: "public" | "private", over: object = {}) => ({
     ok: true,
-    data: { visibility, public_handle: null, published_at: null, published_on: null, topic: null, public_claims_paused: false, suspension: null, public_rooms_enabled: true, view_hash: "a".repeat(64), preview: { archived: false, context: null, goal: null, name: "Launch room", openings: [], outputs: [], participant_count: 1, person_review: true, topic: null, workflow: "general" }, ...over },
+    data: { visibility, public_handle: null, published_at: null, published_on: null, topic: null, public_claims_paused: false, suspension: null, public_rooms_enabled: true, view_hash: "a".repeat(64), preview: { archived: false, context: null, goal: null, name: "Launch room", openings: [], participant_count: 1, person_review: true, topic: null, workflow: "general" }, ...over },
   });
   const claimsRead = (over: object = {}) => ({ ok: true, data: { paused: false, blocked_orgs: [], claims_last_hour: 2, claimants: [], ...over } });
 

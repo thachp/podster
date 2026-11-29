@@ -24,7 +24,7 @@ describe("visible text", () => {
 });
 
 describe("the public page with hidden characters", () => {
-  const view = (content: Record<string, unknown>) => ({ handle: `pub_${"1".repeat(32)}`, published_on: "2026-11-09", content: { name: "Reef", goal: null, context: null, topic: null, workflow: "general", openings: [], outputs: [], participant_count: 1, person_review: true, archived: false, ...content } }) as Parameters<typeof roomPage>[0];
+  const view = (content: Record<string, unknown>) => ({ handle: `pub_${"1".repeat(32)}`, published_on: "2026-11-09", content: { name: "Reef", goal: null, context: null, topic: null, workflow: "general", openings: [], participant_count: 1, person_review: true, archived: false, ...content } }) as Parameters<typeof roomPage>[0];
 
   it("gives a link whose scheme hides a zero-width space no address", () => {
     const html = roomPage(view({ goal: "[x](java​script:alert(1))" }));

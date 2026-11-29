@@ -3,14 +3,16 @@ import { explainRefusal, PRESET_LABELS } from "../team/model";
 /** One opening as the public page would show it. `id` is there only while it can be claimed publicly. */
 export type PreviewOpening = { capacity: number; filled: number; id: string | null; lead: boolean; preset: string; publicly_claimable: boolean; responsibilities: string; title: string };
 
-/** The public content, built field by field in Rust (ADR 0008). The preview and the served page come from the same code. */
+/**
+ * The public content, built field by field in Rust (ADR 0008). The preview and the served page come from the same code. It has
+ * carried no expected outputs since 2026-11-29.
+ */
 export type PublicPreview = {
   archived: boolean;
   context: string | null;
   goal: string | null;
   name: string;
   openings: PreviewOpening[];
-  outputs: { description: string | null; ready: boolean; title: string }[];
   participant_count: number;
   person_review: boolean;
   topic: string | null;

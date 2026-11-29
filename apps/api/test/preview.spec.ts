@@ -1053,3 +1053,101 @@ describe("publishing from a preview (M8 step 9, the plan's 4.3)", () => {
     expect((await publish(r, b.id)).code).toBe("release_needs_public_room");
   });
 });
+
+describe("which recorded task merges a preview contains (DEMO-TO-WEB.md slice 7's later contract item, 2026-11-29)", () => {
+  const TASK_C = "tsk_pw_c";
+  const TASK_D = "tsk_pw_d";
+  const COMMIT_C = "c5".repeat(20);
+  const COMMIT_D = "d5".repeat(20);
+  const GUEST: Who = { id: "per_pw_guest", kind: "person", org: ORG };
+  let events = 0;
+  /** A `merge.requested` event for a task, as the merge command records one: the room's own order, never a clock. */
+  const mergeRequested = (r: Room, task: string) => inRoom(r.id, (sql) => void sql.exec("INSERT INTO event (id, type, actor_id, task_id, created_at) VALUES (?, 'merge.requested', ?, ?, 1)", `evt_pwm_${++events}`, OWNER.id, task));
+  /** One more task merged in the room's repository, its merge recorded as succeeded, observed at `at`. */
+  const merged = (r: Room, task: string, commit: string, at: number, pr: number) => inRoom(r.id, (sql) => {
+    sql.exec("INSERT INTO task (id, title, instructions, requester_id, reviewer_id, status, version, created_at, updated_at) VALUES (?, 'Ship it', 'x', ?, ?, 'completed', 1, 1, 1)", task, OWNER.id, ADMIN.id);
+    sql.exec("INSERT INTO task_change (task_id, provider_repo_id, pr_number, submission_no, merge_state, merge_sha, merge_called_at, merge_finished_at, merge_observed_at, reviewer_id, created_at, updated_at) VALUES (?, ?, ?, 1, 'succeeded', ?, 1, 1, ?, ?, 1, 1)", task, REPO, pr, commit, at, ADMIN.id);
+  });
+  /** GitHub's stand-in again, now knowing which commits B holds: A, and not D. */
+  const seedAncestry = (apart: string[] = [COMMIT_D]) => github("/seed", { ...repository(), ancestry: { [COMMIT_B]: [COMMIT_A] }, apart: { [COMMIT_B]: apart } });
+  const compares = async () => ((await (await github("/state")).json()) as { calls: { path: string }[] }).calls.map((call) => call.path).filter((path) => path.includes("/compare/"));
+  /** What the read says of the release serving, or, before it serves, of the one on its way. */
+  const merges = async (r: Room, who: Who = OWNER) => { const p = (await getPreview(r, who)).body.preview; return (p.serving ?? p.replacement).merges; };
+
+  async function setUp() {
+    const r = await room();
+    await inRoom(r.id, (sql) => sql.exec("INSERT INTO member (principal_id, kind, org_id, role, added_by, added_at) VALUES (?, 'person', ?, 'guest', ?, 1)", GUEST.id, ORG, OWNER.id));
+    await inRoom(r.id, (sql) => sql.exec("UPDATE task_change SET merge_observed_at = CASE task_id WHEN ? THEN 100 ELSE 200 END", TASK_A));
+    await merged(r, TASK_D, COMMIT_D, 150, 9);
+    for (const task of [TASK_A, TASK_D, TASK_B]) await mergeRequested(r, task);
+    return r;
+  }
+
+  it("says the preview's own task, what GitHub's compare showed, and a merge asked for after the preview, and leaves the rest out", async () => {
+    await seedAncestry([]);
+    const r = await setUp();
+    // C's merge is asked for only after the preview of B is: its commit was made after B's existed.
+    const asked = await request(r, OWNER, { task: TASK_B, commit: COMMIT_B });
+    expect(asked.body.merges).toEqual({ included: [{ task_id: TASK_B, merge_sha: COMMIT_B }], excluded: [] });
+    await mergeRequested(r, TASK_C);
+    await merged(r, TASK_C, COMMIT_C, 300, 10);
+    await alarmPass(stub(r.id));
+    expect((await pass(r)).outcome).toBe("next");
+    expect((await pass(r)).outcome).toBe("next");
+    expect((await pass(r)).state).toBe("live");
+    // One compare each for D and A, the newest merge first, recorded before C merged; nothing for B's own commit.
+    expect(await compares()).toEqual([`/repositories/${REPO}/compare/${COMMIT_B}...${COMMIT_D}?per_page=1`, `/repositories/${REPO}/compare/${COMMIT_B}...${COMMIT_A}?per_page=1`]);
+    expect(await all(r.id, "SELECT task_id, merge_sha, contains FROM preview_merge_check WHERE release_id = ? ORDER BY task_id", asked.body.id)).toEqual([{ task_id: TASK_A, merge_sha: COMMIT_A, contains: 1 }]);
+    // D's compare had no answer GitHub's stand-in knew: D is not known, in neither list. C wasn't compared: the job ran
+    // before it merged, and the room's order settles it anyway.
+    expect(await merges(r)).toEqual({ included: [{ task_id: TASK_B, merge_sha: COMMIT_B }, { task_id: TASK_A, merge_sha: COMMIT_A }], excluded: [{ task_id: TASK_C, merge_sha: COMMIT_C }] });
+    // Nothing of GitHub's answer beside its status is kept.
+    expect(JSON.stringify(await all(r.id, "SELECT * FROM preview_merge_check"))).not.toContain("SECRET");
+  });
+
+  it("says a merge GitHub showed the preview's commit lacks isn't in it, and keeps each answer once", async () => {
+    await seedAncestry();
+    const r = await setUp();
+    const preview = await served(r, TASK_B, COMMIT_B);
+    expect(await merges(r)).toEqual({ included: [{ task_id: TASK_B, merge_sha: COMMIT_B }, { task_id: TASK_A, merge_sha: COMMIT_A }], excluded: [{ task_id: TASK_D, merge_sha: COMMIT_D }] });
+    // A task whose recorded merge commit is no longer the one compared isn't placed by that answer.
+    await inRoom(r.id, (sql) => sql.exec("UPDATE task_change SET merge_sha = ? WHERE task_id = ?", "e5".repeat(20), TASK_A));
+    expect(await merges(r)).toEqual({ included: [{ task_id: TASK_B, merge_sha: COMMIT_B }], excluded: [{ task_id: TASK_D, merge_sha: COMMIT_D }] });
+    expect((await all(r.id, "SELECT task_id FROM preview_merge_check WHERE release_id = ?", preview.id)).length).toBe(2);
+  });
+
+  it("shows only merges of tasks whose change the viewer is shown whole, and the preview's own task", async () => {
+    await seedAncestry();
+    const r = await setUp();
+    await served(r, TASK_B, COMMIT_B);
+    expect(await merges(r, ADMIN)).toEqual(await merges(r, OWNER));
+    expect((await merges(r, OWNER)).included).toHaveLength(2);
+    // A member or a guest who isn't shown A's or D's change (`getTaskReleaseStatus` refuses them) sees only B, which the
+    // release already names.
+    for (const who of [MEMBER, GUEST]) {
+      expect((await api(who, "GET", `/v1/workspaces/${r.id}/tasks/${TASK_A}/release-status`)).status, who.id).not.toBe(200);
+      expect(await merges(r, who), who.id).toEqual({ included: [{ task_id: TASK_B, merge_sha: COMMIT_B }], excluded: [] });
+    }
+  });
+
+  it("leaves merges not known, and the preview served, when GitHub's compare doesn't answer clearly", async () => {
+    for (const fault of [500, 403, "too_long", "odd_status"] as const) {
+      await github("/reset", {});
+      await seedAncestry();
+      await github("/fault", { compare: fault });
+      const r = await setUp();
+      const preview = await served(r, TASK_B, COMMIT_B);
+      expect((await releaseOf(r, preview.id)).state, String(fault)).toBe("served");
+      expect(await merges(r), String(fault)).toEqual({ included: [{ task_id: TASK_B, merge_sha: COMMIT_B }], excluded: [] });
+      expect(await all(r.id, "SELECT 1 FROM preview_merge_check"), String(fault)).toEqual([]);
+    }
+  });
+
+  it("compares a merge the room's order can't place, and never the preview's own commit", async () => {
+    await seedAncestry();
+    const r = await room();
+    await served(r, TASK_A, COMMIT_A);
+    // B has no merge request on record, so the room's order can't place it; A is the preview's own. Only B is compared.
+    expect(await compares()).toEqual([`/repositories/${REPO}/compare/${COMMIT_A}...${COMMIT_B}?per_page=1`]);
+  });
+});

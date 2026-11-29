@@ -23,7 +23,16 @@ export type PreviewRelease = {
   served_at: number | null;
   failure_code: string | null;
   finished_at: number | null;
+  /**
+   * Which recorded task merges the release contains, only where the server knows (2026-11-29): its own task, what GitHub's
+   * compare showed, and merges asked for after the release was. A merge in neither list is not known. Absent from a server
+   * from before the field, and then Ship falls back to its own strict rule.
+   */
+  merges?: PreviewMerges;
 };
+
+export type PreviewMerge = { task_id: string; merge_sha: string };
+export type PreviewMerges = { included: PreviewMerge[]; excluded: PreviewMerge[] };
 
 export type HostnameSetup = "proof_pending" | "provider_pending" | "active" | "ended" | "failed";
 export type PreviewHostnameView = { hostname: string; setup_status: HostnameSetup };
@@ -54,6 +63,9 @@ const SETUPS: readonly unknown[] = ["proof_pending", "provider_pending", "active
 const nullOr = (value: unknown, check: (value: unknown) => boolean) => value === null || check(value);
 const isString = (value: unknown) => typeof value === "string";
 const isNumber = (value: unknown) => typeof value === "number";
+const COMMIT = /^([0-9a-f]{40}|[0-9a-f]{64})$/;
+const isMerge = (value: unknown) => isObject(value) && typeof value.task_id === "string" && typeof value.merge_sha === "string" && COMMIT.test(value.merge_sha);
+const isMerges = (value: unknown) => isObject(value) && Array.isArray(value.included) && value.included.every(isMerge) && Array.isArray(value.excluded) && value.excluded.every(isMerge);
 
 function isPreviewRelease(value: unknown): value is PreviewRelease {
   if (!isObject(value)) return false;
@@ -70,7 +82,8 @@ function isPreviewRelease(value: unknown): value is PreviewRelease {
     typeof value.requested_at === "number" &&
     nullOr(value.served_at, isNumber) &&
     nullOr(value.failure_code, isString) &&
-    nullOr(value.finished_at, isNumber)
+    nullOr(value.finished_at, isNumber) &&
+    (value.merges === undefined || isMerges(value.merges))
   );
 }
 

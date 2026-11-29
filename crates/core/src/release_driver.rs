@@ -72,7 +72,9 @@ pub const DRIVER_IDLE: &str = "release_driver_idle";
 /// The job's code while no content provider is configured to upload to: the driver idles then too.
 pub const NO_CONTENT_PROVIDER: &str = "content_provider_not_configured";
 
-/// The most reads one upload attempt can reserve: the two trees, and each of the most files fetched twice.
+/// The most reads one upload attempt can reserve: the two trees, and each of the most files fetched twice. A preview's
+/// merge compares (2026-11-29) are taken from what a smaller release leaves of it
+/// (`crate::preview_merges::merge_check_reads`), never on top of it.
 pub const MAX_ATTEMPT_READS: u32 = TREE_READS + FETCH_PASSES * MAX_FILES as u32;
 
 /// The most of the deployment's hourly reads one room can reserve under [`upload_slot`]: 1,204 of 3,000.

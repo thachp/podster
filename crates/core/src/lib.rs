@@ -23,6 +23,7 @@ pub mod pairing;
 pub mod preview;
 pub mod preview_access;
 pub mod preview_build;
+pub mod preview_merges;
 pub mod provider_deliveries;
 pub mod provisioning;
 pub mod public_claims;

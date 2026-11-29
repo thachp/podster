@@ -359,6 +359,9 @@ pub(super) fn handle(
         super::preview::told(sql, &caller.id)?,
         now,
     )?;
+    // The room's newest event, this request's own, so a merge every request for which comes later is known not to be in
+    // the preview (`preview_merges`).
+    super::preview_merges::mark(sql, &id)?;
     if status == SlotStatus::None {
         console_log!(
             "preview: a slot was made: room={} release={}",
@@ -366,7 +369,7 @@ pub(super) fn handle(
             id
         );
     }
-    super::preview::view_release(sql, &id)
+    super::preview::view_release(sql, &id, caller)
 }
 
 impl Workspace {

@@ -417,6 +417,7 @@ Team in the demo's rows with open roles and invites; an agent's page in the room
 On staging:
 - Team lists people and agents with roles; an agent row opens its page; "Discuss on #N" opens that task's discussion with a mention, and Post sends one message.
 - Code and releases shows the repository, who can approve and merge, and grants, and a member without rights sees them read-only.
+- *Update, 2026-11-29:* Team ends with the demo's "When it's done": Archive workroom (confirmed in a dialog) and Unarchive, through `archiveWorkspace` and `unarchiveWorkspace`, shown only to those the room read sends a policy version (its owner and human admins). The words say that archiving takes a live app down, which the API does (ADR 0010) though the demo says the live site keeps running. Delete workroom isn't offered: no command exists (web README, "Still missing"). Rules' "Name and status" still has its own Archive and Bring back.
 
 ### Slice 11. Rules
 

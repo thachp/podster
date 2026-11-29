@@ -23,6 +23,9 @@
 //!   directory; then that entry's own tree, recursively. Never `{commit}:{path}`, which would follow a submodule.
 //!   Both answers are capped before they are parsed. `podster_core::release_tree` judges the entries. An answer past
 //!   the cap fails the release; a `200` that isn't JSON is no answer, and the read is tried again.
+//! - **A preview's merge checks** (2026-11-29, `podster_core::preview_merges`): for a preview release only, at most a
+//!   few compares of its commit with other recorded merges' commits, with the same token and reserved from the same
+//!   budget. They never fail or hold the release: an answer that isn't clear leaves the merge not known.
 //! - **Every read is reserved from the deployment's budget before it is made** ([`reserve`]): the two tree reads
 //!   before the token is asked for, so a read that ends at the trees is still counted, and the file reads from the
 //!   tree, before any file is fetched. Each attempt reserves its own. A release that doesn't fit waits; it isn't
@@ -53,6 +56,10 @@ pub(crate) const RELEASE_APP_NAMES: (&str, &str, &str) = (
 );
 /// What the read's token may do: read contents and metadata. Nothing else is asked for, and nothing else is accepted.
 pub(crate) const READ_PERMISSIONS: [(&str, &str); 2] = [("contents", "read"), ("metadata", "read")];
+
+/// The longest compare answer a preview's merge check parses. One whose preview holds the merge lists no commits and no
+/// files, so it is short; a longer one is not known.
+const MAX_COMPARE_ANSWER_BYTES: usize = 256 * 1024;
 
 /// Why a read gave nothing to publish.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -460,6 +467,39 @@ impl<'a> ReleaseReader<'a> {
                 Ok(Fetched { bytes, hash })
             }
             _ => Err(UNAVAILABLE),
+        }
+    }
+
+    /// **Whether a preview's commit holds a merge's commit** (`podster_core::preview_merges`): one compare,
+    /// `compare/{preview}...{merge}`, with the read's own token, which reads contents and nothing more. Only the answer's
+    /// `status` is read; nothing else in it (commit messages, authors, files) is kept, logged or parsed further. `None` for
+    /// anything that isn't a readable `200` within [`MAX_COMPARE_ANSWER_BYTES`], so a long answer is not known, never a
+    /// guess. The caller reserves the read from the budget first.
+    pub(crate) async fn compare(
+        &self,
+        preview_sha: &str,
+        merge_sha: &str,
+    ) -> Option<podster_core::preview_merges::Compared> {
+        if !valid_commit_sha(preview_sha) || !valid_commit_sha(merge_sha) {
+            return None;
+        }
+        let path = format!(
+            "/repositories/{}/compare/{preview_sha}...{merge_sha}?per_page=1",
+            self.repo_id
+        );
+        match self
+            .get(
+                &path,
+                "application/vnd.github+json",
+                MAX_COMPARE_ANSWER_BYTES,
+            )
+            .await
+        {
+            Some((200, Some(bytes))) => {
+                let answer: Value = serde_json::from_slice(&bytes).ok()?;
+                podster_core::preview_merges::Compared::from_status(answer["status"].as_str())
+            }
+            _ => None,
         }
     }
 

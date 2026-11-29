@@ -292,7 +292,7 @@ pub(super) fn told(sql: &SqlStorage, actor: &str) -> R<Vec<String>> {
 
 /// A preview release as the contract's `PreviewRelease` gives it. The build ID and the storage warning are recorded by
 /// the job once it has fetched the build (M8 step 9, `release_build`), so each is null until then.
-fn release_view(sql: &SqlStorage, release_id: &str) -> R<Value> {
+fn release_view(sql: &SqlStorage, release_id: &str, caller: &Caller) -> R<Value> {
     let row = rows(
         sql,
         "SELECT id, task_id, commit_sha, state, requested_by, requested_at, served_at, failure_code, finished_at,
@@ -311,12 +311,14 @@ fn release_view(sql: &SqlStorage, release_id: &str) -> R<Value> {
         "requested_at": row["requested_at"], "served_at": row["served_at"],
         "failure_code": if row["state"] == "failed" { row["failure_code"].clone() } else { Value::Null },
         "finished_at": row["finished_at"],
+        // Which recorded task merges it contains, as this viewer is shown them (2026-11-29, `preview_merges`).
+        "merges": super::preview_merges::part(sql, release_id, caller)?,
     }))
 }
 
 /// `PreviewRelease`, for the release a request just recorded.
-pub(super) fn view_release(sql: &SqlStorage, release_id: &str) -> R<Value> {
-    release_view(sql, release_id)
+pub(super) fn view_release(sql: &SqlStorage, release_id: &str, caller: &Caller) -> R<Value> {
+    release_view(sql, release_id, caller)
 }
 
 /// The preview release the room's current slot serves, confirmed by its marker; `None` with no slot or none served.
@@ -346,7 +348,7 @@ fn serving_release(sql: &SqlStorage, slot: &PreviewSlot) -> R<Option<String>> {
 }
 
 /// The contract's `RoomPreview`: `{ preview }`, null while the room has none.
-pub(super) fn view(sql: &SqlStorage, domain: Option<&str>) -> R<Value> {
+pub(super) fn view(sql: &SqlStorage, domain: Option<&str>, caller: &Caller) -> R<Value> {
     let stored = match current(sql)? {
         Some(stored) => Some(stored),
         None => taking_down(sql)?,
@@ -381,8 +383,8 @@ pub(super) fn view(sql: &SqlStorage, domain: Option<&str>) -> R<Value> {
     };
     Ok(json!({ "preview": {
         "state": if deleting { "deleting" } else { "active" },
-        "serving": serving.as_deref().map(|id| release_view(sql, id)).transpose()?,
-        "replacement": replacement.as_deref().map(|id| release_view(sql, id)).transpose()?,
+        "serving": serving.as_deref().map(|id| release_view(sql, id, caller)).transpose()?,
+        "replacement": replacement.as_deref().map(|id| release_view(sql, id, caller)).transpose()?,
         "default_host": domain.map(|domain| format!("{}.{domain}", slot.label())),
         // The name and setup status only (M8 step 10): every viewer reads this.
         "custom_host": super::hostname::preview_host_view(sql, release_now(sql))?,
@@ -624,7 +626,7 @@ pub(super) fn handle_delete(sql: &SqlStorage, who: &Participant, domain: Option<
         kind_name(&who.caller),
         now,
     )?;
-    view(sql, domain)
+    view(sql, domain, &who.caller)
 }
 
 /// Who may delete, on every attempt and before a stored answer is given back: the room's owner or an admin, as a person,

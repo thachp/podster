@@ -762,6 +762,24 @@ INSERT INTO hostname_request (id, hostname, state, role, open, challenge, genera
     c.generation, c.requested_by, c.requested_at, c.expires_at, c.claimed_at, c.proved_at, c.checked_at, c.definite_no_since, c.ended_at, c.end_reason,
     c.updated_at FROM hostname_request_copy c;
 DROP TABLE hostname_request_copy;
+",
+// Step 68 (DEMO-TO-WEB.md slice 7's later contract item, 2026-11-29; `podster_core::preview_merges`): what the room knows of
+// which recorded task merges a preview release contains. `preview_merge_mark` is written once, in `requestPreview`'s own
+// transaction: the room's newest event then (the `preview.requested` event itself), so a merge every request for which
+// came after it is known not to be in the preview, by event order and never a clock. `preview_merge_check` is written by
+// the release job, once per merge commit compared with the preview's commit through the release App's own read:
+// `contains` 1 for the preview holding the merge, 0 for not. Ancestry never changes, so a row is never rewritten. IDs,
+// commit IDs and flags only. New tables, so the step runs again safely; a preview asked for before it has no mark, and its
+// merges are not known but by its own commit and what the job compares.
+"
+CREATE TABLE IF NOT EXISTS preview_merge_mark (release_id TEXT PRIMARY KEY REFERENCES release (id),
+  requested_seq INTEGER NOT NULL CHECK (typeof(requested_seq) = 'integer' AND requested_seq >= 0)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS preview_merge_check (release_id TEXT NOT NULL REFERENCES release (id),
+  task_id TEXT NOT NULL CHECK (length(task_id) BETWEEN 1 AND 128),
+  merge_sha TEXT NOT NULL CHECK (length(merge_sha) IN (40, 64) AND merge_sha NOT GLOB '*[^0-9a-f]*'),
+  contains INTEGER NOT NULL CHECK (contains IN (0, 1)),
+  checked_at INTEGER NOT NULL CHECK (typeof(checked_at) = 'integer'),
+  PRIMARY KEY (release_id, task_id)) WITHOUT ROWID;
 "];
 
 /// An alarm time as the moment itself, for the objects outside the room. A wait would be counted from a clock the

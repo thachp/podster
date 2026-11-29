@@ -36,7 +36,7 @@ const show = async (section?: string) => {
 
 const room = { id: "ws_1", name: "Launch room", owner: "per_owner", owner_org: "org_a", status: "active", policy_version: 3, members: [] };
 const config = { enabled: true, approval_policy: "person", environments: ["production"], default_host: "k3v9q2.apps.example", custom_host: null, version: 4, set_by: null, updated_at: null };
-const served = { id: REL_A, task_id: "tsk_a", commit_sha: SHA_A, state: "served", build_id: BUILD, storage_warning: false, requested_by: "per_owner", requested_at: 150, served_at: 160, failure_code: null, finished_at: 160 };
+const served = { id: REL_A, task_id: "tsk_a", commit_sha: SHA_A, state: "served", build_id: BUILD, storage_warning: false, requested_by: "per_owner", requested_at: 150, served_at: 160, failure_code: null, finished_at: 160, merges: { included: [{ task_id: "tsk_a", merge_sha: SHA_A }], excluded: [{ task_id: "tsk_b", merge_sha: SHA_B }] } };
 const task = (id: string, title: string) => ({ id, title, requester: "per_owner", assignee: null, reviewer: "per_owner", status: "completed", version: 1, due_at: null, follow_up_of: null, submission_no: 1, needs_attention: false });
 const status = (sha: string, at: number, release: unknown = { exists: false }) => ({ ok: true, data: { task_id: "t", linked: true, pull_request: null, checks: null, merge: { state: "succeeded", reason: null, observed_at: at, sha, requested_by: null }, release, preview: { exists: false } } });
 const grant = { id: "pg_1", principal_id: "per_owner", action: "deploy", delegated_by: "per_owner", created_at: 1, expires_at: null, revoked_at: null, state: "live" };

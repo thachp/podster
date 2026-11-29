@@ -831,13 +831,19 @@ impl Workspace {
                             {
                                 Err(stop) => Err(stop),
                                 // The app's store, for a release that asks for one, before anything is sent to the
-                                // provider.
+                                // provider. First, for a preview only, which recorded merges its commit holds, with
+                                // this token and budget (`preview_merges`); that never stops or holds the release.
                                 Ok(()) => match self
-                                    .store_before_upload(
+                                    .merges_then_store(
+                                        &reader,
+                                        &attempt,
                                         &release_id,
+                                        &owner,
+                                        repo_id,
                                         &label,
                                         kind_of(&form).1,
                                         lease,
+                                        &go_on,
                                     )
                                     .await
                                 {
@@ -969,5 +975,107 @@ impl Workspace {
             return self.upload_waiting(&release_id, UPLOAD_UNAVAILABLE, None);
         }
         Ok(recorded)
+    }
+}
+
+impl Workspace {
+    /// For a preview release, its merge checks (`preview_merges`), which never stop or hold it; then the app's store, for
+    /// a release that asks for one.
+    #[allow(clippy::too_many_arguments)]
+    async fn merges_then_store(
+        &self,
+        reader: &ReleaseReader<'_>,
+        attempt: &Attempt,
+        release_id: &str,
+        owner: &str,
+        repo_id: i64,
+        label: &str,
+        wants_store: bool,
+        lease: Option<&release_driver::StepLease>,
+        go_on: &dyn Fn() -> bool,
+    ) -> R<StoreOutcome> {
+        self.preview_merge_checks(reader, attempt, release_id, owner, repo_id, go_on)
+            .await;
+        self.store_before_upload(release_id, label, wants_store, lease)
+            .await
+    }
+
+    /// **The job's merge checks for a preview release** (`preview_merges`), after its tree was read and its build recorded,
+    /// with the read's own token and reserved from the same budget. Never fails or holds the release: a fault is logged by
+    /// its code and the merges stay not known.
+    async fn preview_merge_checks(
+        &self,
+        reader: &ReleaseReader<'_>,
+        attempt: &Attempt,
+        release_id: &str,
+        owner: &str,
+        repo_id: i64,
+        go_on: &dyn Fn() -> bool,
+    ) {
+        let code = match self
+            .merge_checks(reader, attempt, release_id, owner, repo_id, go_on)
+            .await
+        {
+            Ok(code) => code,
+            Err(_) => Some("merge_checks_failed"),
+        };
+        if let Some(code) = code {
+            console_log!(
+                "preview: merge checks left merges not known: release={} code={}",
+                release_id,
+                code
+            );
+        }
+    }
+
+    /// The checks themselves: `Some(code)` when some were left undone.
+    async fn merge_checks(
+        &self,
+        reader: &ReleaseReader<'_>,
+        attempt: &Attempt,
+        release_id: &str,
+        owner: &str,
+        repo_id: i64,
+        go_on: &dyn Fn() -> bool,
+    ) -> R<Option<&'static str>> {
+        let sql = self.state.storage().sql();
+        let Some((commit, picked)) = super::preview_merges::to_compare(&sql, release_id, repo_id)?
+        else {
+            return Ok(None);
+        };
+        if picked.is_empty() {
+            return Ok(None);
+        }
+        if !go_on() {
+            return Ok(Some(release_driver::LEASE_LOST));
+        }
+        let reads = u32::try_from(picked.len()).unwrap_or(u32::MAX);
+        if reserve(&self.env, release_id, owner, reads, attempt)
+            .await
+            .is_err()
+        {
+            return Ok(Some("merge_checks_unreserved"));
+        }
+        let mut found = Vec::with_capacity(picked.len());
+        let mut unclear = false;
+        for (task_id, sha) in picked {
+            if !go_on() {
+                unclear = true;
+                break;
+            }
+            match reader.compare(&commit, &sha).await {
+                Some(compared) => found.push((task_id, sha, compared)),
+                None => unclear = true,
+            }
+        }
+        if !found.is_empty() {
+            let id = release_id.to_owned();
+            self.release_transaction(move |sql| {
+                super::preview_merges::record(sql, &id, &found, release_now(sql))?;
+                Ok(Value::Null)
+            })
+            .await?;
+        }
+        Ok(unclear.then_some("merge_checks_unclear"))
     }
 }

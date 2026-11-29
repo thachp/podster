@@ -1,8 +1,8 @@
 import { createHash, createVerify, generateKeyPairSync } from "node:crypto";
 
 // A stand-in for the part of GitHub the release job's read uses (M6 step 5): the read-only App's installation token,
-// two tree reads and raw blobs, and nothing else. It is apart from `fake-github.ts`, which stands in for the other
-// three Apps: this App has its own ID, installation and key, and a call that isn't this App's is left to that file.
+// two tree reads and raw blobs, a preview's merge checks' compares (2026-11-29), and nothing else. It is apart from
+// `fake-github.ts`, which stands in for the other three Apps: this App has its own ID, installation and key, and a call that isn't this App's is left to that file.
 // Everything it holds is in memory, in the test run's own process.
 
 export const FAKE_RELEASE = { appId: 777004, installationId: 888004 };
@@ -11,7 +11,11 @@ const pair = generateKeyPairSync("rsa", { modulusLength: 2048 });
 export const FAKE_RELEASE_KEY_PEM = pair.privateKey.export({ type: "pkcs1", format: "pem" }) as string;
 
 type Tree = { tree: unknown[]; truncated?: boolean };
-type Repo = { trees: Record<string, Tree>; blobs: Record<string, string> };
+/**
+ * `ancestry[commit]` lists the commits that commit holds, and `apart[commit]` those it doesn't, for the compare a preview's
+ * merge check makes. A pair in neither is a commit this stand-in doesn't know: `404`.
+ */
+type Repo = { trees: Record<string, Tree>; blobs: Record<string, string>; ancestry?: Record<string, string[]>; apart?: Record<string, string[]> };
 /** What a test makes go wrong. Each is one thing GitHub, or something in its place, could answer. */
 type Faults = {
   /**
@@ -23,6 +27,8 @@ type Faults = {
   tree?: Record<string, number | "too_long" | "not_a_tree" | "html">;
   /** A blob read, by its sha: a status, bytes that aren't the file's, or more bytes than a file may have. A list is taken one read at a time, so a file can be right the first time it is read and wrong the second. */
   blob?: Record<string, number | "other_bytes" | "too_long" | "html" | (number | "other_bytes" | "too_long" | "html" | "ok")[]>;
+  /** A compare's answer: a status, an answer too long to read, or a status word GitHub doesn't give. */
+  compare?: number | "too_long" | "odd_status";
   /** What revoking the token answers. 204 unless set. */
   revoke?: number;
 };
@@ -73,8 +79,8 @@ export async function fakeGithubRelease(request: Request): Promise<Response | nu
       return json({ ok: true });
     }
     if (url.pathname === "/seed") {
-      const { repo, trees, blobs } = (await request.json()) as { repo: number; trees: Record<string, Tree>; blobs: Record<string, string> };
-      world(repo).repo = { trees, blobs };
+      const { repo, trees, blobs, ancestry, apart } = (await request.json()) as { repo: number } & Repo;
+      world(repo).repo = { trees, blobs, ancestry, apart };
       return json({ ok: true });
     }
     if (url.pathname === "/fault") { world(asked).faults = (await request.json()) as Faults; return json({ ok: true }); }
@@ -132,6 +138,18 @@ export async function fakeGithubRelease(request: Request): Promise<Response | nu
     return new Response(null, { status: 204 });
   }
   if (request.method !== "GET") return json({ message: "Resource not accessible by integration" }, 403);
+  const compare = url.pathname.match(/^\/repositories\/(\d+)\/compare\/([0-9a-f]{40})\.\.\.([0-9a-f]{40})$/);
+  if (compare) {
+    const stored = worlds.get(Number(compare[1]))?.repo;
+    if (Number(compare[1]) !== held.repo || !stored) return json({ message: "Not Found" }, 404);
+    if (typeof faults.compare === "number") return json({ message: "SECRET-PROVIDER-TEXT" }, faults.compare);
+    const [base, head] = [compare[2], compare[3]];
+    const status = base === head ? "identical" : stored.ancestry?.[base]?.includes(head) ? "behind" : stored.apart?.[base]?.includes(head) ? "ahead" : null;
+    if (status === null) return json({ message: "Not Found" }, 404);
+    // What GitHub's answer carries beside its status, which the room never reads: commit text and files.
+    const answer = { status: faults.compare === "odd_status" ? "sideways" : status, commits: [{ commit: { message: "SECRET-COMMIT-TEXT" } }], files: [] };
+    return json(faults.compare === "too_long" ? { ...answer, padding: "x".repeat(300_000) } : answer);
+  }
   const tree = url.pathname.match(/^\/repositories\/(\d+)\/git\/trees\/([0-9a-f]{40})$/);
   const blob = url.pathname.match(/^\/repositories\/(\d+)\/git\/blobs\/([0-9a-f]{40})$/);
   const repo = Number((tree ?? blob)?.[1]);

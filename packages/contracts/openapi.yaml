@@ -1737,7 +1737,7 @@ components:
       type: object
       description: "One attempt to make a task's merged commit the room's preview (M8, the preview plan's 3.2 and 4.1): a release record whose environment is `preview`, with production's states by the release rules' own names (`podster_core::release::ReleaseState`), but never `awaiting_approval` or `declined`, since it is queued when asked. `served` once its marker came back through the preview host, which is the only state shown as ready; `replaced` when a later preview release is served in its place; `unpublished` when the preview was deleted; `failed`, with a reason, which leaves the earlier preview serving."
       additionalProperties: false
-      required: [id, task_id, commit_sha, state, build_id, storage_warning, requested_by, requested_at, served_at, failure_code, finished_at]
+      required: [id, task_id, commit_sha, state, build_id, storage_warning, requested_by, requested_at, served_at, failure_code, finished_at, merges]
       properties:
         id: { type: string, pattern: "^rel_[0-9a-f]{32}$" }
         task_id: { type: string, description: "The task whose merged commit it previews." }
@@ -1750,6 +1750,22 @@ components:
         served_at: { type: [integer, "null"], description: "When its marker came back through the preview host, if it did." }
         failure_code: { type: [string, "null"], description: "A reason code while `failed`. Never a provider's message text." }
         finished_at: { type: [integer, "null"] }
+        merges: { $ref: "#/components/schemas/PreviewMerges" }
+    PreviewMerges:
+      type: object
+      description: "Which task merges Podster recorded this preview release contains (2026-11-29; `podster_core::preview_merges`), only where the room **knows**: `included` holds the release's own task, whose merged commit it was built from, and every merge whose commit GitHub's compare of the two commits showed the release's commit holds, which the release job recorded with the release App's own read (Contents read) and budget; `excluded` holds every merge GitHub's compare showed it doesn't hold, and every merge each request for which the room recorded after this release was asked for (by its own event order, so its merge commit was made after the release's commit existed). **A recorded merge in neither list is not known,** never a guess either way: the job compares at most eight of the newest merges, once, and an answer it couldn't read leaves a merge out. At most the room's 50 newest recorded merges are placed. Only merges of tasks whose change the caller is shown whole (as `getTaskReleaseStatus` shows it), and the release's own task, which `task_id` already names. IDs and commit IDs only."
+      additionalProperties: false
+      required: [included, excluded]
+      properties:
+        included: { type: array, maxItems: 51, items: { $ref: "#/components/schemas/PreviewMerge" } }
+        excluded: { type: array, maxItems: 50, items: { $ref: "#/components/schemas/PreviewMerge" } }
+    PreviewMerge:
+      type: object
+      additionalProperties: false
+      required: [task_id, merge_sha]
+      properties:
+        task_id: { type: string }
+        merge_sha: { type: string, pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$", description: "The merge commit Podster recorded for the task, which is what was placed. A task whose recorded merge commit differs isn't placed by this entry." }
     RequestPreview:
       type: object
       description: "What a request for a preview names beside its task: the commit Podster's merge confirmed for it, as the asker was shown it. Nothing else: no repository, directory, script, host or label can be named."

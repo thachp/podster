@@ -17,7 +17,7 @@ function ArtifactsLoading() {
     <section className="max-w-3xl space-y-4">
       <h1 className="text-2xl font-semibold">Artifacts</h1>
       <p role="status" className="text-muted-foreground">
-        Loading expected outputs
+        Loading Artifacts
       </p>
       <div aria-hidden className="space-y-3">
         <Skeleton className="h-6 w-48" />

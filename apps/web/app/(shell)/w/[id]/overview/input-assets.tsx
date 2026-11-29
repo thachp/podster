@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button";
 import { uploadFile, type UploadProgress, type UploadResult } from "@/lib/uploads/client";
 import { FIELD, MOBILE_TARGET } from "../team/field";
 import { Notice } from "@/components/design-system/layout";
+import { useEarlyInput } from "@/hooks/use-early-input";
 
 export type TaskChoice = { id: string; title: string; status: string };
 
@@ -31,8 +32,10 @@ type Props = {
 const CLOSED = new Set(["completed", "canceled"]);
 const taskTitle = (task: TaskChoice | undefined, id: string) => (task ? truncate(plainName(task.title), 120).text : `Task ${id}`);
 
-/** The room's input assets: upload, the list with each file's state, attaching to tasks, and downloads of ready files. */
+/** The room's input assets, "Files agents can read" on Brief: upload, the list with each file's state, attaching to tasks, and downloads of ready files. */
 export function InputAssets({ workspace, initial, tasks, tasksComplete, canManage, archived }: Props) {
+  // Brief is on the page at first load, so an attach choice made before it hydrates is handed over, not lost.
+  const early = useEarlyInput<HTMLElement>();
   const list = useFileList(workspace, initial);
   const [announcement, setAnnouncement] = useState("");
   useScanWatch(workspace, list.files, list.replace, (file) => setAnnouncement(`${fileName(file)}: ${fileState(file.state).label}. ${fileState(file.state).detail}`));
@@ -43,9 +46,9 @@ export function InputAssets({ workspace, initial, tasks, tasksComplete, canManag
   // Attach or Remove. Download stays, as the API decides each one.
   const add = manage && list.wholeRoom;
   return (
-    <section aria-labelledby="input-assets-heading" className="space-y-3">
-      <h2 id="input-assets-heading" className="font-medium">
-        Input assets
+    <section ref={early} aria-labelledby="input-assets-heading" className="space-y-3">
+      <h2 id="input-assets-heading" className="text-xs font-semibold tracking-wide text-faint uppercase">
+        Files agents can read
       </h2>
       <p className="text-sm text-muted-foreground">
         Files for this workroom's tasks. One file can be up to 100 MB, and the workroom holds up to 5 GB, counting every file kept. Every file is scanned, and none can be downloaded until its scan finishes. Downloads are always saved as files, never opened here.
@@ -68,7 +71,7 @@ export function InputAssets({ workspace, initial, tasks, tasksComplete, canManag
       ) : null}
       {list.loaded && list.files.length === 0 && !list.failed ? <p className="text-sm text-muted-foreground">{add ? "No input assets yet. Upload one above." : "No input assets you can see yet."}</p> : null}
       {list.files.length > 0 ? (
-        <ul aria-label="Input assets" className="space-y-3">
+        <ul aria-label="Files agents can read" className="space-y-3">
           {list.files.map((file) => (
             <AssetRow key={file.id} workspace={workspace} file={file} byId={byId} tasks={tasks} tasksComplete={tasksComplete} add={add} links={links} onUnavailable={list.replace} />
           ))}

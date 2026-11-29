@@ -173,7 +173,7 @@ export const PREVIEWS_OFF = "Previews are switched off on this Podster deploymen
 export const PREVIEW_HIDDEN = "This workroom's preview is shown only to people with a role in it.";
 /** Where step 10's controls go, until its routes are built. The name and status shown come from `getPreview` alone. */
 export const PREVIEW_HOSTNAME_PENDING = "Connecting a custom preview hostname isn't available on this Podster deployment yet.";
-export const PRIVATE_CANT_PUBLISH = "Only a public workroom can publish. This workroom is private, so its preview can't go live. Its owner can make it public under Settings.";
+export const PRIVATE_CANT_PUBLISH = "Only a public workroom can publish. This workroom is private, so its preview can't go live. Its owner can make it public on Brief.";
 
 export const HOSTNAME_SETUP_WORDS: Record<HostnameSetup, string> = {
   proof_pending: "Waiting for proof",

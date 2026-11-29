@@ -241,7 +241,7 @@ describe("role openings when creating a workroom", () => {
     expect(sent[2]?.body).toEqual({ policy_version: 4, title: "Engineer", responsibilities: "Builds it", capacity: 1, preset: "member" });
   });
 
-  it("sends the public-claim switch only for a preset that can take it, and goes to Settings to publish", async () => {
+  it("sends the public-claim switch only for a preset that can take it, and goes to Brief to publish", async () => {
     setUrl("/workrooms/new");
     stub();
     render(<CreateWorkroomForm organization="Org A" />);
@@ -265,7 +265,7 @@ describe("role openings when creating a workroom", () => {
     expect(screen.getByRole("note")).toHaveTextContent(/nothing is public until you confirm it there/);
     await userEvent.click(screen.getByRole("button", { name: "Create workroom" }));
     // The test router keeps no hash; `landingFor` below checks it.
-    await vi.waitFor(() => expect(currentUrl()).toBe("/w/ws_new/settings"));
+    await vi.waitFor(() => expect(currentUrl()).toBe("/w/ws_new/overview"));
     // Creating sends nothing about visibility: the room starts private.
     expect(sent[0]?.body).toEqual({ name: "Launch room" });
     expect(sent[1]?.body).toEqual({ policy_version: 3, title: "Helper", responsibilities: "Helps", capacity: 1, preset: "public_participant", publicly_claimable: true });
@@ -276,7 +276,7 @@ describe("role openings when creating a workroom", () => {
     expect(sendsClaimable({ claimable: true, preset: "guest", isLead: true })).toBe(false);
     expect(sendsClaimable({ claimable: true, preset: "guest", isLead: false })).toBe(true);
     expect(landingFor("ws_1", "private")).toBe("/w/ws_1/overview");
-    expect(landingFor("ws_1", "public")).toBe("/w/ws_1/settings#settings-visibility");
+    expect(landingFor("ws_1", "public")).toBe("/w/ws_1/overview#brief-visibility");
   });
 
   const setUp = async (titles: string[]) => {
@@ -393,7 +393,7 @@ describe("role openings when creating a workroom", () => {
     expect(screen.getByRole("group", { name: "Opening 1" })).toBeInTheDocument();
     release(new Response(JSON.stringify({ error: { code: "invalid_argument" } }), { status: 400 }));
     await screen.findByRole("alert");
-    expect(screen.getByText(/Change its name, goal and context in its Settings/)).toBeInTheDocument();
+    expect(screen.getByText(/Change its goal and brief on its Brief, and its name in its Rules/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Create workroom" })).toBeDisabled();
   });
 

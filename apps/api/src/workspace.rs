@@ -2953,6 +2953,8 @@ pub struct Workspace {
     denial_alarm_set: std::cell::Cell<bool>,
     /// File sweeps that failed in a row, which backs off how soon the alarm comes back for them. A restart forgets it.
     sweep_failures: std::cell::Cell<u32>,
+    /// Deleted-room upkeeps that failed in a row (decision 276), for its backoff.
+    room_delete_failures: std::cell::Cell<u32>,
     /// Scan sends that failed in a row, and when the room may send again. A restart forgets both.
     scan_send_failures: std::cell::Cell<u32>,
     scan_send_retry_at: std::cell::Cell<i64>,
@@ -3663,6 +3665,10 @@ impl Workspace {
         // A deleted room's rows go from the listing, every one of them, so nobody lists it and it holds no slot there
         // (decision 276). Nothing can queue a row for it again.
         if room["status"].as_str() == Some(room_delete::DELETED) {
+            // Once its rows are gone, nothing is owed until something queues another, which nothing can.
+            if rows(&sql, "SELECT seq FROM index_outbox LIMIT 1", vec![])?.is_empty() {
+                return Ok(());
+            }
             db.prepare("DELETE FROM membership_index WHERE workspace_id = ?")
                 .bind(&[room["id"].as_str().unwrap_or("").into()])?
                 .run()
@@ -4026,7 +4032,7 @@ impl Workspace {
             due = Some(due.map_or(next, |d| d.min(next)));
         }
         // A deleted room's slot, then its erasure (decision 276).
-        if let Some(next) = room_delete::next_due(&sql, now)? {
+        if let Some(next) = room_delete::next_due(&sql, now, self.room_delete_failures.get())? {
             let next = next.max(now + 10);
             due = Some(due.map_or(next, |d| d.min(next)));
         }
@@ -4386,11 +4392,12 @@ impl Workspace {
             return Err(ApiError::workspace_not_found());
         }
         self.migrate_if_needed()?;
-        if room_delete::is_deleted(&sql)? {
-            return Err(ApiError::workspace_not_found());
-        }
+        // A claim's status answers for a deleted room too, `not_held`, so the claimant's own limits free its place.
         if req.path() == public_claims::INTERNAL_PUBLIC_CLAIM_STATUS {
             return public_claims::status(&sql, &req.url()?);
+        }
+        if room_delete::is_deleted(&sql)? {
+            return Err(ApiError::workspace_not_found());
         }
         let identity: Identity = serde_json::from_str(
             &req.headers()
@@ -4614,6 +4621,13 @@ impl Workspace {
         let path = req.path();
         let url = req.url()?;
 
+        // A deleted room's invitations answer as an unknown room's do (decision 276), an accepted one's replay included.
+        if (path == INTERNAL_ACCEPT_PATH || path == INTERNAL_PREVIEW_PATH)
+            && store::is_initialized(&sql)?
+            && room_delete::is_deleted(&sql)?
+        {
+            return Err(ApiError::invitation_not_found());
+        }
         if path == INTERNAL_ACCEPT_PATH {
             if cfg!(feature = "failpoints") {
                 *self.test_generation.borrow_mut() = req
@@ -6040,6 +6054,7 @@ impl DurableObject for Workspace {
             denials_held: RefCell::new(HeldDenials::new()),
             denial_alarm_set: std::cell::Cell::new(false),
             sweep_failures: std::cell::Cell::new(0),
+            room_delete_failures: std::cell::Cell::new(0),
             scan_send_failures: std::cell::Cell::new(0),
             scan_send_retry_at: std::cell::Cell::new(0),
             provision_not_before: std::cell::Cell::new(0),
@@ -6160,8 +6175,13 @@ impl DurableObject for Workspace {
             console_error!("hostname upkeep failed: {:?}", error.code());
         }
         // A deleted room's slot given back and, 7 days on, its content erased (decision 276).
-        if let Err(error) = self.room_delete_upkeep().await {
-            console_error!("room delete upkeep failed: {:?}", error.code());
+        match self.room_delete_upkeep().await {
+            Ok(()) => self.room_delete_failures.set(0),
+            Err(error) => {
+                console_error!("room delete upkeep failed: {:?}", error.code());
+                self.room_delete_failures
+                    .set(self.room_delete_failures.get().saturating_add(1));
+            }
         }
         // Nothing new starts for a deleted room: no repository made, no merge, no read of a change and no offer sent. What
         // takes things down above still runs.

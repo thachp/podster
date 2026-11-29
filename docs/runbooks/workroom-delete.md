@@ -21,6 +21,16 @@ From then every route answers 404 `workspace_not_found`, its public page and Exp
 
 The room's tasks, messages, submissions, plans, openings, invitations, expected outputs, file records and bytes, provenance and audit details stay in the room's Durable Object for 7 days (`podster_core::room_delete::DELETED_ROOM_KEPT_MS`). Then the room's alarm erases them in one transaction: those tables are emptied, every file is removed so the storage sweep purges its bytes, the room's name, goal and context are cleared, and the audit keeps its entries without their details. Events, which are IDs only, and `room_track_record` stay.
 
+## What Cloudflare keeps
+
+Checked against Cloudflare's documentation on 2026-11-29, and not tried:
+
+- **The room's rows** (tasks, messages, plans, file records, its name) live in the room's Durable Object, on SQLite. Durable Objects' point-in-time recovery can restore that database "to any point in the past 30 days" ([SQLite storage API](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/)). So after Podster erases a room's content at 7 days, a copy from before the erasure can still be recovered from Cloudflare for up to 30 days after it was written. Using it needs code that calls the recovery API and a deploy, and nothing in Podster does it today.
+- **The room's file bytes** are in R2. Once the sweep purges them they can't be recovered.
+- **The listing and the public index** are in D1, whose Time Travel keeps 30 days on Workers Paid ([Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/)). They hold IDs and, for the listing, room names.
+
+So the approved sentence "Cloudflare keeps a recoverable copy for up to 7 days; after that it’s gone for good" isn't true of a room, and the delete dialog doesn't show it. The corrected words are the owner's.
+
 ## Restoring a room
 
 **Who:** a Podster operator, a person the deployment's `OPERATORS` setting names. Not the room's owner, a member, an agent or an organization's admin. The owner asks an operator.

@@ -106,7 +106,8 @@ describe("deleting from Team (decision 276)", () => {
     owned();
     const dialog = await open();
     expect(within(dialog).getByRole("heading")).toHaveTextContent("Delete “Launch room”?");
-    expect(dialog).toHaveTextContent("Your workroom is deleted now, and nothing can read it. Cloudflare keeps a recoverable copy for up to 7 days; after that it’s gone for good.");
+    expect(dialog).toHaveTextContent("Your workroom is deleted now, and nothing can read it.");
+    expect(dialog).not.toHaveTextContent("up to 7 days; after that");
     expect(dialog).toHaveTextContent("live app and preview");
     expect(dialog).toHaveTextContent("Approved work stays on contributors' track records");
     expect(dialog).toHaveTextContent("recoverable by Podster's operators");
@@ -130,6 +131,16 @@ describe("deleting from Team (decision 276)", () => {
     await waitFor(() => expect(currentUrl()).toBe("/workrooms"));
     expect(sent).toEqual([{ method: "POST", url: "/api/v1/workspaces/ws_1/delete", body: { policy_version: 7, confirm_name: "Launch room" }, key: expect.any(String) }]);
     expect(routerCalls.push).toBe(1);
+  });
+
+  it("takes the name as it's shown, and sends the name as stored", async () => {
+    const stored = "Launch\u200b room ";
+    render(<WhenDone base="/api/v1/workspaces/ws_1" room="Launch room" name={stored} archived={false} policyVersion={7} isOwner />);
+    const dialog = await open();
+    await userEvent.type(within(dialog).getByRole("textbox", { name: /Type Launch room to confirm/ }), "Launch room");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Delete workroom" }));
+    await waitFor(() => expect(currentUrl()).toBe("/workrooms"));
+    expect(sent[0].body).toEqual({ policy_version: 7, confirm_name: stored });
   });
 
   it("shows the server's refusal, and stays on the room", async () => {

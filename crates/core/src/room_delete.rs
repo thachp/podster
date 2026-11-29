@@ -6,13 +6,15 @@
 //! messages, plans and files are kept that long, so an operator can still recover it, then erased by the room's own alarm.
 //! Approved work stays as ID-only lines, so a contributor's track record outlives the room.
 
-/// How long a deleted room's data is kept before it's erased: 7 days, as Cloudflare keeps a recoverable copy of a deleted
-/// D1 database (the approved wording of 2026-11-17, which decision 276 extends to rooms).
+/// How long a deleted room's data is kept before it's erased: 7 days (decision 276), in which a Podster operator may restore
+/// it.
 pub const DELETED_ROOM_KEPT_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 
-/// The owner-approved words for deleted data (the owner, 2026-11-17, `crate::app_store::DATA_DELETED_NOTICE`), with only
-/// the noun changed for a room, as decision 276 directs. Anything a person is shown about a deleted room carries them.
-pub const ROOM_DELETED_NOTICE: &str = "Your workroom is deleted now, and nothing can read it. Cloudflare keeps a recoverable copy for up to 7 days; after that it’s gone for good.";
+/// The part of the owner-approved words for deleted data (the owner, 2026-11-17, `crate::app_store::DATA_DELETED_NOTICE`)
+/// that is true of a room, with only the noun changed, as decision 276 directs. Their second sentence, "Cloudflare keeps a
+/// recoverable copy for up to 7 days; after that it’s gone for good", isn't: a room's rows live in its Durable Object, whose
+/// point-in-time recovery reaches 30 days back, past the 7 days Podster keeps them. The corrected sentence is the owner's.
+pub const ROOM_DELETED_NOTICE: &str = "Your workroom is deleted now, and nothing can read it.";
 
 /// What the room looks like to a delete, read from its current state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

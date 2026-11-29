@@ -98,10 +98,11 @@ pub(super) fn status(sql: &SqlStorage, url: &Url) -> R<Value> {
         .find(|(key, _)| key == "principal")
         .map(|(_, value)| value.into_owned())
         .ok_or_else(ApiError::invalid_argument)?;
-    let archived = rows(sql, "SELECT status FROM workspace", vec![])?
+    // Only a room in use holds a claim: an archived one and a deleted one (decision 276) hold none.
+    let active = rows(sql, "SELECT status FROM workspace", vec![])?
         .first()
-        .is_some_and(|row| row["status"].as_str() == Some("archived"));
-    let state = if !archived && held(sql, &agent)?.is_some() {
+        .is_some_and(|row| row["status"].as_str() == Some(super::ACTIVE_ROOM));
+    let state = if active && held(sql, &agent)?.is_some() {
         "held"
     } else {
         "not_held"

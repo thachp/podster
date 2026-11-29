@@ -102,18 +102,8 @@ pub(super) fn handle(sql: &SqlStorage, who: &Participant, body: &Value, now: i64
     })
     .map_err(|refusal| ApiError::api(refusal.status(), refusal.code()))?;
 
-    // First, so it's the notice each inbox keeps, while everyone is still in the room. The owner hears it too: it ends their
-    // place as well.
+    // Everyone in the room now, before any place ends. The owner hears it too: it ends their place as well.
     let everyone = room_people(sql)?;
-    record_event(
-        sql,
-        "workspace.deleted",
-        &caller.id,
-        None,
-        &Transition::NONE,
-        everyone,
-        now,
-    )?;
     exec(sql, "UPDATE workspace SET status = ?", vec![DELETED.into()])?;
     exec(
         sql,
@@ -140,6 +130,17 @@ pub(super) fn handle(sql: &SqlStorage, who: &Participant, body: &Value, now: i64
         hostname::handle_remove(sql, who, None, role, None, now)?;
     }
     end_places(sql, caller, now)?;
+    // Last, so it's the room's newest event: each inbox keeps it as its removal notice from the room, and nothing recorded
+    // in this transaction lands after it (`principal::deliver` clears what came before).
+    record_event(
+        sql,
+        "workspace.deleted",
+        &caller.id,
+        None,
+        &Transition::NONE,
+        everyone,
+        now,
+    )?;
     audit(
         sql,
         caller,
@@ -188,6 +189,13 @@ fn end_places(sql: &SqlStorage, caller: &Caller, now: i64) -> R<()> {
         )?;
         queue_index(sql, &principal, &org, None, now)?;
     }
+    // A grant the owner holds ends too, since a person may hold one; then those given by anyone no longer here.
+    if let Some(owner) = rows(sql, "SELECT owner_person_id FROM workspace", vec![])?
+        .first()
+        .and_then(|room| text(&room["owner_person_id"]))
+    {
+        repositories::end_grants_of_removed(sql, &caller.id, actor_kind, &owner, now)?;
+    }
     repositories::end_grants_of_former_givers(sql, &caller.id, actor_kind, now)?;
     store::mark_stale_repo_tokens(sql, now)?;
     exec(
@@ -221,10 +229,17 @@ fn end_places(sql: &SqlStorage, caller: &Caller, now: i64) -> R<()> {
 }
 
 /// What a deleted room's alarm owes, if anything: its slot given back, at once, or its erasure, when it's due.
-pub(super) fn next_due(sql: &SqlStorage, now: i64) -> R<Option<i64>> {
+pub(super) fn next_due(sql: &SqlStorage, now: i64, failures: u32) -> R<Option<i64>> {
     if store::needs_migration(sql)? {
         return Ok(None);
     }
+    // After an upkeep that failed, nothing is due sooner than its backoff: a second, doubled for each failure in a row, up
+    // to five minutes, so a slot release or an erasure that keeps failing can't spin the alarm.
+    let not_before = if failures == 0 {
+        now
+    } else {
+        now.saturating_add((1000_i64 << failures.min(9)).min(5 * 60 * 1000))
+    };
     let Some(row) = rows(
         sql,
         "SELECT deleted_at, slot_released_at, erased_at FROM room_deletion",
@@ -235,12 +250,12 @@ pub(super) fn next_due(sql: &SqlStorage, now: i64) -> R<Option<i64>> {
         return Ok(None);
     };
     if row["slot_released_at"].is_null() {
-        return Ok(Some(now + 10));
+        return Ok(Some((now + 10).max(not_before)));
     }
     if row["erased_at"].is_null() {
-        return Ok(Some(podster_core::room_delete::erase_at(int(
-            &row["deleted_at"]
-        ))));
+        return Ok(Some(
+            podster_core::room_delete::erase_at(int(&row["deleted_at"])).max(not_before),
+        ));
     }
     Ok(None)
 }

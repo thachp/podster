@@ -490,13 +490,15 @@ describe("ADR 0010's unpublish trigger, the room deleted (decision 276)", () => 
 
   it("takes the app down in the request that deletes the room, which nothing brings back", async () => {
     const r = await room("org_rt_deleted_down");
+    // A person may hold a grant, the owner included: the owner's ends too.
+    await inRoom(r.room, (sql) => sql.exec("INSERT INTO provider_grant (id, principal_id, provider, provider_repo_id, action, delegated_by, created_at) VALUES ('pgr_rt_owner', ?, 'github', ?, 'push', ?, 1)", r.owner.id, REPO_ID, r.owner.id));
     expect((await remove(r)).status).toBe(200);
     await expectDown(r, "workspace_deleted", "deleted");
     // The room is gone: asking again finds nothing, and records nothing more.
     expect((await remove(r, undefined, 1)).code).toBe("workspace_not_found");
     await expectDown(r, "workspace_deleted", "asked again");
     // The deploy grant it held ended with its holder's place, and the release it would have gone on to is refused.
-    expect(await all(r.room, "SELECT id, revoked_at IS NOT NULL AS ended FROM provider_grant")).toEqual([{ id: "pgr_rt", ended: 1 }]);
+    expect(await all(r.room, "SELECT id, revoked_at IS NOT NULL AS ended FROM provider_grant ORDER BY id")).toEqual([{ id: "pgr_rt", ended: 1 }, { id: "pgr_rt_owner", ended: 1 }]);
   });
 
   it("unpublishes once for a retry with the same idempotency key", async () => {

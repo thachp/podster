@@ -5,12 +5,17 @@ import { useId, useState, type RefObject } from "react";
 import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { plainName } from "@/components/agent-content/text";
 import { explainRefusal } from "./model";
 import type { Send } from "./commands";
 import { MOBILE_TARGET } from "./field";
 
-/** The owner-approved words for deleted data (2026-11-17), with only the noun changed for a room (decision 276). */
-export const ROOM_DELETED_NOTICE = "Your workroom is deleted now, and nothing can read it. Cloudflare keeps a recoverable copy for up to 7 days; after that it’s gone for good.";
+/**
+ * The part of the owner-approved words for deleted data (2026-11-17) that is true of a room, with only the noun changed
+ * (decision 276), as `podster_core::room_delete::ROOM_DELETED_NOTICE` holds it. The second sentence, about Cloudflare's
+ * recoverable copy for up to 7 days, isn't true of a room's rows and waits for the owner's corrected words.
+ */
+export const ROOM_DELETED_NOTICE = "Your workroom is deleted now, and nothing can read it.";
 
 /** What a delete ends, in the demo's list, said as the API does it. */
 const GOES = [
@@ -35,8 +40,8 @@ function explainDelete(code: string, status: number) {
 
 /**
  * Deleting the workroom (decision 276, after `apps/demo`'s `deleteBox('room')`): its owner's alone, so Team offers it only to
- * the person the room names as owner, and Rust decides the request (`deleteWorkspace`). The room's exact name is typed to
- * confirm and sent as `confirm_name`. Nothing is optimistic: the dialog stays until the server answers, and only then does
+ * the person the room names as owner, and Rust decides the request (`deleteWorkspace`). The room's name as shown is typed to
+ * confirm, and its name as stored is sent as `confirm_name`. Nothing is optimistic: the dialog stays until the server answers, and only then does
  * the page go to Your workrooms. The demo's "Download everything first" has no export behind it, so it isn't offered.
  */
 export function DeleteWorkroom({ base, room, name, send, focusAfter, disabled = false }: { base: string; room: string; name: string; send: Send; focusAfter: RefObject<HTMLElement | null>; disabled?: boolean }) {
@@ -46,7 +51,9 @@ export function DeleteWorkroom({ base, room, name, send, focusAfter, disabled = 
   const [typed, setTyped] = useState("");
   const [pending, setPending] = useState(false);
   const [acted, setActed] = useState(false);
-  const matches = typed === name;
+  // What the person can read is the plain name, so that's what they type; the name as stored goes to Rust, whose exact
+  // check stays. A stored name with invisible or trailing characters could otherwise never be matched.
+  const matches = typed === plainName(name);
 
   const confirm = async () => {
     if (!matches || pending) return;
@@ -110,7 +117,7 @@ export function DeleteWorkroom({ base, room, name, send, focusAfter, disabled = 
           </AlertDialogHeader>
           <div className="space-y-1.5">
             <label htmlFor={inputId} className="text-[13.5px] font-semibold">
-              Type <span className="font-mono font-medium">{room}</span> to confirm
+              Type <span className="font-mono font-medium">{plainName(name)}</span> to confirm
             </label>
             <Input id={inputId} value={typed} autoComplete="off" spellCheck={false} disabled={pending} onChange={(event) => setTyped(event.target.value)} className="max-w-[360px]" />
           </div>

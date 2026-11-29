@@ -87,7 +87,7 @@ export default defineConfig({
         },
         d1Databases: { DB: "gateway-db", API_DB: "api-db" },
         // Suites make many requests from one address, so limit tests pass their own limiters.
-        ratelimits: { RL_GENERAL: { namespace_id: "9001", simple: { limit: 1_000_000, period: 60 } }, RL_ACCOUNT: { namespace_id: "9002", simple: { limit: 1_000_000, period: 60 } }, RL_SENSITIVE: { namespace_id: "9003", simple: { limit: 1_000_000, period: 60 } } },
+        ratelimits: { RL_GENERAL: { namespace_id: "9001", simple: { limit: 1_000_000, period: 60 } }, RL_ACCOUNT: { namespace_id: "9002", simple: { limit: 1_000_000, period: 60 } }, RL_SENSITIVE: { namespace_id: "9003", simple: { limit: 1_000_000, period: 60 } }, RL_PERSON: { namespace_id: "9004", simple: { limit: 1_000_000, period: 60 } } },
         serviceBindings: { API: "podster-api", NUDGE_RELAY: nudgeRelay },
         workers: [
           {

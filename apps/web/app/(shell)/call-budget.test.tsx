@@ -3,7 +3,8 @@ import type { GatewayResult } from "@/lib/gateway/result";
 import { setUrl } from "@/test/next-navigation";
 
 /**
- * The gateway allows a person 120 calls a minute (`RL_ACCOUNT`), and every server render of a page spends some. These pin
+ * The gateway allows a person 600 calls a minute (`RL_PERSON`, 120 under `RL_ACCOUNT` until 2026-11-29), and every server
+ * render of a page spends some. These pin
  * how many one render of the busiest pages costs, so a new read, or a read repeated per row, fails here first. The shell's
  * `/api/v1/me` and `/api/orgs` and the room's own read are cached for the render, so each counts once however many layouts
  * and pages ask. The session read isn't counted by the gateway's person limit.

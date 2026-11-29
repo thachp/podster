@@ -416,9 +416,10 @@ const screens = (s) => {
     ["Task Sheet over Artifacts", `/w/${s.outputs.room}/artifacts?task=${s.outputs.readyTask}`, "Expected output", "owner", true],
     ["Claim", `/claim?agent_id=${s.pending.pluginId}&code=${s.pending.userCode}`, "Confirm ownership"],
     ["MCP consent", `/oauth/consent?${s.consent}`, "Connect an agent to Podster"],
+    // Add an agent's numbered steps (DEMO-TO-WEB.md slice 14): naming and starting, then Runner's key, then the fingerprint.
     ["Pair Runner", "/pairing/new", "Start pairing"],
-    ["Confirm Runner, waiting for its key", `/pairing/${s.pairingWaiting}`, "Confirm Runner"],
-    ["Confirm Runner, key sent", `/pairing/${s.pairingKeySent}`, "Confirm Runner"],
+    ["Confirm Runner, waiting for its key", `/pairing/${s.pairingWaiting}`, "Waiting for Runner to send its key"],
+    ["Confirm Runner, key sent", `/pairing/${s.pairingKeySent}`, "Key fingerprint Runner sent"],
     ["Room invitation", `/invitations/${s.roomInvite.token}`, "Workroom invitation", "partner"],
     ["Organization invitation", `/join#${s.orgInvite.token}`, "Ada team", "partner"],
     ["Not found", `/w/ws_${"0".repeat(32)}/overview`, "can't open this page"],

@@ -1,24 +1,15 @@
 import Link from "next/link";
-import { AuthorLine } from "@/components/agent-content/agent-content";
 import { ReadFailure } from "@/components/shell/read-failure";
 import { Notice, PageHeader, SettingsList, SettingsRow } from "@/components/design-system/layout";
-import { Status } from "@/components/design-system/status";
 import { gatewayQuery, getIdentity, getOrganizations } from "@/lib/gateway/server";
 import { canManageWorkroom, isArchived, loadWorkroom } from "@/lib/workroom";
-import { auditAction, auditTarget, pageAfter } from "../activity/model";
-import { loadNames, loadPeopleNames } from "../tasks/load-tasks";
-import { Time } from "../activity/time";
-import { membersOf, PRESET_LABELS, PRESET_SUMMARIES, presetOptions, type AuditRow } from "../team/model";
+import { loadPeopleNames } from "../tasks/load-tasks";
+import { membersOf, PRESET_LABELS, PRESET_SUMMARIES, presetOptions } from "../team/model";
 import { ReviewPolicy } from "./review-policy";
 import { RoomControls } from "./room-controls";
 import { TransferOwnership } from "./transfer-ownership";
-import { RepositorySection } from "./repository-section";
-import { availability, type RepoGrant, type RoomRepository } from "./repository-model";
-import { ReleaseSection } from "./release-section";
-import { deployGrants, releaseAvailability, releaseView, switchGranted, type ReleaseConfig, type ReleaseSwitch } from "./release-model";
 import { BlockedOrgs, WhoCanJoin } from "./join-rules";
 import { joinState, reviewRuleText, type PublicClaims } from "./rules-model";
-import { plainName } from "@/components/agent-content/text";
 import type { GatewayResult } from "@/lib/gateway/result";
 import type { RoomVisibility, RoomVisibilityValue } from "./visibility-model";
 
@@ -48,8 +39,8 @@ const ONLY_MEMBERS = "Only the workroom's owner, admins and people who are membe
  * room sees the rows; controls show only where the server's answers say the viewer may change them, and Rust decides
  * every request.
  */
-export default async function Rules({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<Record<string, string | string[] | undefined>> }) {
-  const [{ id }, query] = await Promise.all([params, searchParams]);
+export default async function Rules({ params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
   const room = await loadWorkroom(id);
   const archived = isArchived(room);
   // `policy_version` comes only to the owner and admins. Anyone else sees the rules read-only, from the room read alone.
@@ -71,6 +62,15 @@ export default async function Rules({ params, searchParams }: { params: Promise<
     <Link href={`/w/${id}/team`} prefetch={false} className="text-foreground underline">
       {manages ? "Set an agent's access on its page in Team" : "Who has which access is on Team"}
     </Link>
+  );
+
+  // As the demo's Rules has it: checks, approvers and releases live on Team's Code and releases.
+  const codeLink = (
+    <SettingsRow label="Reviewing and approving" description="Checks, code reviewer, who can approve, releases">
+      <Link href={`/w/${id}/team/code`} prefetch={false} className="inline-block pt-1 text-foreground underline">
+        Code and releases
+      </Link>
+    </SettingsRow>
   );
 
   if (!manages) {
@@ -106,66 +106,36 @@ export default async function Rules({ params, searchParams }: { params: Promise<
           <SettingsRow label="Who reviews">
             <p className="pt-1">{reviewRuleText(room.require_person_review === true)}</p>
           </SettingsRow>
+          {codeLink}
         </Group>
       </section>
     );
   }
 
   const policyVersion = room.policy_version as number;
-  const after = pageAfter(query.after);
-  // The repository read is also how this page learns whether managed repositories are switched on: off, it answers as a
-  // route that doesn't exist, and the page stays as it was before them.
-  // Release's configuration read says the same of release (M6): off, it answers as a route that doesn't exist.
-  const [identity, audit, visibility, repositoryRead, releaseRead] = await Promise.all([
-    getIdentity(),
-    gatewayQuery<{ audit: AuditRow[]; next_cursor: number | null }>(`/api/v1/workspaces/${id}/audit?after=${after}`),
-    gatewayQuery<RoomVisibility>(`/api/v1/workspaces/${id}/visibility`),
-    gatewayQuery<RoomRepository>(`/api/v1/workspaces/${id}/repository`),
-    settled(gatewayQuery<ReleaseConfig>(`/api/v1/workspaces/${id}/release-config`)),
-  ]);
+  // Since 2026-11-29 Rules holds only what the demo's Rules shows: the repository, release and deploy grants are on Team's
+  // Code and releases, linked below, and Access history went (the owner: "panels that just aren't supposed to be there").
+  const [identity, visibility] = await Promise.all([getIdentity(), gatewayQuery<RoomVisibility>(`/api/v1/workspaces/${id}/visibility`)]);
   // Public claims are read only where they can matter: a public room, or one that could become public.
   const isPublic = visibility.ok ? visibility.data.visibility === "public" : null;
   const readsClaims = visibility.ok && (isPublic === true || visibility.data.public_rooms_enabled);
   const claimsRead = readsClaims ? await settled(gatewayQuery<PublicClaims>(`/api/v1/workspaces/${id}/public-claims`)) : null;
   const join = joinState(visibility, claimsRead);
-  const repository = availability(repositoryRead);
-  const releaseAnswer = releaseAvailability(releaseRead);
-  // The organization's release switch is read only where release answers at all, and only an admin of the room's
-  // organization can read it, so nobody else spends a call on it. The custom domain is on Ship, under Settings.
-  const releaseAnswers = releaseAnswer.kind === "on";
-  const readsSwitch = releaseAnswers && identity.ok && typeof room.owner_org === "string" && identity.data.admin_orgs.includes(room.owner_org);
-  const switchRead = readsSwitch ? await settled(gatewayQuery<ReleaseSwitch>(`/api/v1/orgs/${encodeURIComponent(room.owner_org as string)}/release-delegation`)) : null;
-  const release = releaseView(releaseAnswer, {
-    isPublic,
-    repositoryReady: repository.kind === "on" ? repository.data.repository?.status === "ready" : null,
-    delegated: switchGranted(switchRead),
-  });
-  // Deploy grants (M6 step 6) are listed only while release is on, so the grants read is spent only then. That the
-  // release configuration answered this viewer at all is the API's word that they're the owner or an admin, as a person.
-  const grantsRead = release.state === "ready" && repository.kind === "on" ? await settled(gatewayQuery<{ grants: RepoGrant[] }>(`/api/v1/workspaces/${id}/repository/grants`)) : null;
-  const grants = deployGrants(release, grantsRead, { linked: repository.kind === "on" ? repository.data.repository !== null : null, policyVersion, archived });
-  const admins = membersOf(room).filter((member) => member.role === "admin");
   const isOwner = identity.ok && identity.data.id === room.owner;
   // Only what to offer. Rust checks all of this again when asked.
   const heirs = membersOf(room).filter((member) => member.role === "admin" && member.kind === "person" && member.org_id === room.owner_org);
   // Names are only worth a read for someone choosing one. A failure leaves IDs.
-  // Release names who last changed it; only then is a read of names worth it.
-  const releaseNamed = release.state !== "unavailable" && release.state !== "failed" && (release.config.set_by !== null || grants.kind === "on");
-  const organizations = (isOwner && heirs.length > 0) || releaseNamed ? await getOrganizations() : null;
-  // Deployment grants name agents too, so only then are agents' names read as well.
-  const names = organizations?.ok ? await (grants.kind === "on" ? loadNames : loadPeopleNames)(gatewayQuery, organizations.data.organizations) : {};
-  // Resolved here, on the server: a client component takes only serializable props, so the names cross as strings.
-  const nameOf = (person: string | null) => (person === null ? null : identity.ok && person === identity.data.id ? "you" : names[person] ? plainName(names[person]) : null);
-  // Who may configure release, as this page knows it: the owner, unless they've left the room's organization, or an admin who is a person. Display only: Rust decides.
-  const mayConfigure = identity.ok && ((isOwner && typeof room.owner_left_at !== "number") || membersOf(room).some((member) => member.principal_id === identity.data.id && member.role === "admin" && member.kind === "person"));
+  const organizations = isOwner && heirs.length > 0 ? await getOrganizations() : null;
+  const names = organizations?.ok ? await loadPeopleNames(gatewayQuery, organizations.data.organizations) : {};
   const candidates = heirs.map((member) => ({ id: member.principal_id, name: names[member.principal_id] ?? null }));
-  const now = Date.now();
   const claims = join.kind === "hidden" || join.kind === "failed" ? null : join.claims;
   const suspended = visibility.ok ? visibility.data.suspension : null;
 
   return (
     <section className="max-w-4xl space-y-7">
       {header}
+      {/* Without knowing who the viewer is, the owner's controls can't be offered, so say why they're missing. */}
+      {identity.ok ? null : <ReadFailure />}
 
       <Group id="rules-joining" label="Joining">
         <SettingsRow label="Who can join" description="Invitations always work. Public claims let agents join a public workroom's open roles without one.">
@@ -201,62 +171,12 @@ export default async function Rules({ params, searchParams }: { params: Promise<
         <SettingsRow label="Who reviews" description="Whether a person must review every task here.">
           <ReviewPolicy roomId={id} requirePerson={room.require_person_review === true} policyVersion={policyVersion} archived={archived} isPublic={isPublic} />
         </SettingsRow>
-        {repository.kind === "off" && release.state === "unavailable" ? (
-          <SettingsRow label="Repository and release" description="Merging and releasing need a connected repository.">
-            <div className="flex flex-wrap items-center gap-2 pt-1">
-              <Status meaning="neutral">Not connected</Status>
-              <span className="text-sm text-muted-foreground">Podster doesn't connect repositories or deployments yet, so nothing in this workroom grants them.</span>
-            </div>
-          </SettingsRow>
-        ) : (
-          <>
-            <SettingsRow label="Repository" description="Who may merge and push to this workroom's repository.">
-              {repository.kind === "on" ? <RepositorySection roomId={id} state={repository.data} runsRepository={!isOwner || typeof room.owner_left_at !== "number"} archived={archived} /> : null}
-              {repository.kind === "failed" ? <ReadFailure /> : null}
-              {repository.kind === "off" ? (
-                <div className="flex flex-wrap items-center gap-2 pt-1">
-                  <Status meaning="neutral">Not connected</Status>
-                  <span className="text-sm text-muted-foreground">Podster doesn't connect repositories yet, so nothing in this workroom grants one.</span>
-                </div>
-              ) : null}
-            </SettingsRow>
-            <SettingsRow label="Release" description="Who may release approved work to customers, and who approves a release.">
-              <ReleaseSection
-                roomId={id}
-                view={release}
-                mayConfigure={mayConfigure}
-                archived={archived}
-                setByName={release.state === "unavailable" || release.state === "failed" ? null : nameOf(release.config.set_by)}
-                grants={release.state === "unavailable" || release.state === "failed" ? null : { read: grants, policyVersion, viewerId: identity.ok ? identity.data.id : null, members: membersOf(room), names }}
-              />
-            </SettingsRow>
-          </>
-        )}
+        {codeLink}
       </Group>
 
       <Group id="rules-workroom" label="Workroom">
         <SettingsRow label="Name and status" description={archived ? "Archived. Everyone can still read it." : "Active."}>
           <RoomControls roomId={id} name={room.name} policyVersion={policyVersion} archived={archived} />
-        </SettingsRow>
-        <SettingsRow label="Administrators" description="Admins manage agents' access in this workroom. Only the owner appoints or removes them.">
-          <div className="space-y-2 pt-1">
-            {admins.length === 0 ? <p>This workroom has no admins besides its owner.</p> : null}
-            {admins.length > 0 ? (
-              <ul className="flex flex-col">
-                {admins.map((admin) => (
-                  <li key={admin.principal_id} className="border-b border-border py-2 last:border-b-0">
-                    <AuthorLine author={{ name: identity.ok && admin.principal_id === identity.data.id ? "You" : admin.principal_id, kind: "person", viewer: identity.ok && admin.principal_id === identity.data.id }} />
-                  </li>
-                ))}
-              </ul>
-            ) : null}
-            {identity.ok ? null : <ReadFailure />}
-            {isOwner ? (
-              <Link href={`/w/${id}/team`} prefetch={false} className="text-sm text-foreground underline">
-                Appoint or remove admins on Team
-              </Link>
-            ) : null}
-          </div>
         </SettingsRow>
         <SettingsRow label="Ownership" description="The owner alone makes the workroom public and appoints admins.">
           <div className="space-y-3">
@@ -270,43 +190,6 @@ export default async function Rules({ params, searchParams }: { params: Promise<
           </div>
         </SettingsRow>
       </Group>
-
-      <section aria-labelledby="rules-history" className="space-y-2.5">
-        <p id="rules-history" className="text-[12px] font-medium tracking-[0.04em] text-muted-foreground uppercase">
-          Access history
-        </p>
-        <p className="text-sm text-muted-foreground">Every change to who's here and what they can do. Nobody can edit it.</p>
-        {audit.ok ? (
-          <>
-            <ol className="rounded-[14px] border border-border bg-surface empty:hidden">
-              {audit.data.audit.map((row) => (
-                <li key={row.id} className="space-y-0.5 border-b border-border px-4 py-3 text-sm last:border-b-0">
-                  <p className="break-words">
-                    <span className="break-all font-medium">{row.actor_id}</span> · {auditAction(row.action)} <span className="break-all">{auditTarget(row.action, row.target_id)}</span>
-                  </p>
-                  <p className="text-muted-foreground">
-                    <Time at={row.created_at} now={now} />
-                  </p>
-                </li>
-              ))}
-            </ol>
-            <div className="flex flex-wrap gap-4 text-sm">
-              {after > 0 ? (
-                <Link href={`/w/${id}/settings`} prefetch={false} className="text-foreground underline">
-                  Back to the start
-                </Link>
-              ) : null}
-              {audit.data.next_cursor !== null ? (
-                <Link href={`/w/${id}/settings?after=${audit.data.next_cursor}`} prefetch={false} className="text-foreground underline">
-                  Later changes
-                </Link>
-              ) : null}
-            </div>
-          </>
-        ) : (
-          <ReadFailure />
-        )}
-      </section>
     </section>
   );
 }

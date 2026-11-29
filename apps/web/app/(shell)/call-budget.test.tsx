@@ -141,27 +141,29 @@ describe("gateway calls per page render", () => {
     expect(spent()).toBe(7);
   });
 
-  it("Brief, for an owner who can attach files: brief names, roles, files, one page of tasks and who can see it", async () => {
+  it("Brief, for an owner who can attach files: brief names, files, one page of tasks and who can see it, and no roles read since 2026-11-29", async () => {
     await inRoom(() => Overview({ params }));
     expect(calls).toContain("/api/v1/workspaces/ws_1/visibility");
-    expect(spent()).toBe(9);
+    expect(calls).not.toContain("/api/v1/workspaces/ws_1/roles");
+    expect(spent()).toBe(8);
   });
 
   it("Brief, for someone who can't manage the room: no visibility read, which answers only the owner and admins", async () => {
     room = { ...room, owner: "per_other", policy_version: null, members: [{ principal_id: "per_me", kind: "person", org_id: "org_p", role: "member" }, ...(room.members as unknown[])] };
     await inRoom(() => Overview({ params }));
     expect(calls).not.toContain("/api/v1/workspaces/ws_1/visibility");
-    expect(spent()).toBe(8);
+    expect(spent()).toBe(7);
   });
 
-  it("History: the events, one page of tasks for the filter, and names", async () => {
+  it("History: the events and names, and no tasks, since it has no Task filter (2026-11-29)", async () => {
     await inRoom(() => Activity({ params, searchParams: Promise.resolve({}) }));
-    expect(spent()).toBe(7);
+    expect(spent()).toBe(6);
+    expect(calls.some((call) => call.includes("/tasks"))).toBe(false);
   });
 
   it("History with Show: the same reads, since Show narrows the loaded pages and the server has no such filter", async () => {
     await inRoom(() => Activity({ params, searchParams: Promise.resolve({ show: "releases" }) }));
-    expect(spent()).toBe(7);
+    expect(spent()).toBe(6);
     expect(calls.filter((call) => call.includes("/activity"))).toEqual(["/api/v1/workspaces/ws_1/activity?order=newest"]);
   });
 

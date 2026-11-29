@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { setUrl } from "@/test/next-navigation";
 import { boundaryProblems, clientComponents } from "@/test/client-boundary";
 
-const state = vi.hoisted(() => ({ room: null as unknown, me: "per_owner", asked: [] as string[], repository: { ok: false, status: 404, code: "not_found" } as unknown, release: { ok: false, status: 404, code: "not_found" } as unknown, hostname: { ok: true, data: { request: null } } as unknown, visibility: { ok: false, status: 404, code: "not_found" } as unknown, adminOrgs: [] as string[], releaseSwitch: { ok: false, status: 404, code: "not_found" } as unknown, grants: { ok: false, status: 404, code: "not_found" } as unknown, claims: { ok: false, status: 404, code: "not_found" } as unknown }));
+const state = vi.hoisted(() => ({ room: null as unknown, me: "per_owner", asked: [] as string[], repository: { ok: false, status: 404, code: "not_found" } as unknown, release: { ok: false, status: 404, code: "not_found" } as unknown, visibility: { ok: false, status: 404, code: "not_found" } as unknown, adminOrgs: [] as string[], claims: { ok: false, status: 404, code: "not_found" } as unknown }));
 vi.mock("react", async (original) => ({ ...(await original<object>()), cache: <T,>(fn: T) => fn }));
 vi.mock("@/lib/gateway/server", () => ({
   gatewayQuery: async (path: string) => {
@@ -12,18 +12,11 @@ vi.mock("@/lib/gateway/server", () => ({
     if (path === "/api/v1/workspaces/ws_1") return { ok: true, data: state.room };
     if (path.includes("/audit")) return { ok: true, data: { audit: [], next_cursor: null } };
     if (path === "/api/v1/workspaces/ws_1/repository") return state.repository;
-    if (path === "/api/v1/workspaces/ws_1/release-config") {
-      if (state.release === "throw") throw new Error("connection lost");
-      return state.release;
-    }
-    if (path === "/api/v1/workspaces/ws_1/app-hostname") {
-      if (state.hostname === "throw") throw new Error("connection lost");
-      return state.hostname;
-    }
+    if (path === "/api/v1/workspaces/ws_1/release-config") return state.release;
     if (path === "/api/v1/workspaces/ws_1/visibility") return state.visibility;
     if (path === "/api/v1/workspaces/ws_1/public-claims") return state.claims;
-    if (path === "/api/v1/workspaces/ws_1/repository/grants") return state.grants;
-    if (path === "/api/v1/orgs/org_a/release-delegation") return state.releaseSwitch;
+    if (path === "/api/v1/workspaces/ws_1/repository/grants") return { ok: true, data: { grants: [] } };
+    if (path === "/api/v1/orgs/org_a/release-delegation") return { ok: true, data: { granted: true, generation: 1, last_take: null, set_by: null, set_at: null } };
     if (path === "/api/orgs/org_a/members") return { ok: true, data: { members: [{ person_id: "per_heir", name: "Heir" }] } };
     return { ok: false, status: 404, code: "not_found" };
   },
@@ -33,7 +26,7 @@ vi.mock("@/lib/gateway/server", () => ({
 }));
 
 const { default: Settings } = await import("./page");
-const page = () => Settings({ params: Promise.resolve({ id: "ws_1" }), searchParams: Promise.resolve({}) });
+const page = () => Settings({ params: Promise.resolve({ id: "ws_1" }) });
 const show = async () => render((await page()) as ReactElement);
 const member = (principal_id: string, kind: string, role: string, org_id = "org_a") => ({ principal_id, kind, role, org_id });
 
@@ -82,271 +75,30 @@ describe("workroom settings' ownership section", () => {
   });
 });
 
-describe("workroom settings' repository section", () => {
+describe("what Rules no longer holds (2026-11-29)", () => {
   beforeEach(() => {
     setUrl("/w/ws_1/settings");
     state.me = "per_owner";
     state.asked.length = 0;
+    state.adminOrgs = ["org_a"];
     state.room = { id: "ws_1", name: "Launch room", owner: "per_owner", owner_org: "org_a", status: "active", policy_version: 3, members: [] };
-  });
-
-  it("with managed repositories off, is as it was before them, after the one read that says so", async () => {
-    state.repository = { ok: false, status: 404, code: "not_found" };
-    await show();
-    expect(screen.getByRole("heading", { name: "Repository and release" })).toBeInTheDocument();
-    expect(screen.getByText("Not connected")).toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: "Repository" })).toBeNull();
-    expect(screen.queryByLabelText("Repository name")).toBeNull();
-    expect(state.asked.filter((path) => path.includes("/repository"))).toEqual(["/api/v1/workspaces/ws_1/repository"]);
-  });
-
-  it("with them on, shows the repository section in place of that", async () => {
     state.repository = { ok: true, data: { request: null, repository: null, delegated: true } };
+    state.release = { ok: true, data: { enabled: true, approval_policy: "person", environments: ["production"], default_host: null, custom_host: null, version: 2, set_by: null, updated_at: null } };
+  });
+
+  it("shows no repository, release or access history, and spends none of their reads: they're on Team's Code and releases", async () => {
     await show();
-    expect(screen.getByRole("heading", { name: "Repository" })).toBeInTheDocument();
-    expect(screen.queryByText("Not connected")).toBeNull();
-    expect(screen.getByLabelText("Repository name")).toBeInTheDocument();
+    for (const gone of ["Repository", "Release", "Repository and release", "Access history", "Administrators"]) expect(screen.queryByRole("region", { name: gone })).toBeNull();
+    expect(screen.queryByText("Access history")).toBeNull();
+    for (const path of ["/repository", "/release-config", "/release-delegation", "/audit", "/grants"]) expect(state.asked.some((asked) => asked.includes(path))).toBe(false);
+    expect(screen.getByRole("link", { name: "Code and releases" })).toHaveAttribute("href", "/w/ws_1/team/code");
   });
 
-  it("offers an admin who isn't the owner the same form", async () => {
-    state.me = "per_admin";
-    (state.room as { members: unknown[] }).members = [member("per_admin", "person", "admin")];
-    state.repository = { ok: true, data: { request: null, repository: null, delegated: true } };
+  it("links a member to Code and releases too", async () => {
+    state.me = "per_plain";
+    state.room = { id: "ws_1", name: "Launch room", owner: "per_owner", status: "active", policy_version: null, members: [member("per_plain", "person", "member")] };
     await show();
-    expect(screen.getByLabelText("Repository name")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Create a repository" })).toBeInTheDocument();
-    expect(screen.queryByText(/Only this workroom's owner and admins can create its repository/)).toBeNull();
-  });
-
-  it("offers a recorded owner who left the organization nothing to ask with", async () => {
-    state.repository = { ok: true, data: { request: null, repository: null } };
-    (state.room as { owner_left_at: number }).owner_left_at = 1;
-    await show();
-    expect(screen.queryByLabelText("Repository name")).toBeNull();
-  });
-
-  it("says it couldn't read the section when the read fails, rather than calling it off", async () => {
-    state.repository = { ok: false, status: 500, code: "error" };
-    await show();
-    expect(screen.getByRole("heading", { name: "Repository" })).toBeInTheDocument();
-    expect(screen.queryByText("Not connected")).toBeNull();
-  });
-});
-
-describe("workroom settings' release section", () => {
-  const releaseConfig = (over: object = {}) => ({ enabled: false, approval_policy: "person", environments: ["production"], default_host: null, custom_host: null, version: 2, set_by: null, updated_at: null, ...over });
-  const visibilityRead = (visibility: "public" | "private") => ({
-    ok: true,
-    data: { visibility, public_handle: null, published_at: null, published_on: null, topic: null, public_claims_paused: false, suspension: null, public_rooms_enabled: true, view_hash: "a".repeat(64), preview: { archived: false, context: null, goal: null, name: "Launch room", openings: [], outputs: [], participant_count: 1, person_review: true, topic: null, workflow: "general" } },
-  });
-  const readyRepository = { ok: true, data: { request: null, repository: { id: "rl_1", provider: "github", provider_repo_id: 1, full_name: "podsterdev/x", visibility: "public", default_branch: "main", status: "ready", status_reason: null, created_at: 1, verified_at: 1, updated_at: 1 }, delegated: true } };
-
-  beforeEach(() => {
-    setUrl("/w/ws_1/settings");
-    state.me = "per_owner";
-    state.asked.length = 0;
-    state.room = { id: "ws_1", name: "Launch room", owner: "per_owner", owner_org: "org_a", status: "active", policy_version: 3, members: [] };
-    state.repository = { ok: false, status: 404, code: "not_found" };
-    state.release = { ok: false, status: 404, code: "not_found" };
-    state.hostname = { ok: true, data: { request: null } };
-    state.visibility = visibilityRead("private");
-    state.adminOrgs = [];
-    state.releaseSwitch = { ok: false, status: 404, code: "not_found" };
-    state.grants = { ok: false, status: 404, code: "not_found" };
-  });
-
-  it("with release on, lists the room's deploy grants from the grants read and offers the form to the owner", async () => {
-    state.repository = readyRepository;
-    state.visibility = visibilityRead("public");
-    state.release = { ok: true, data: releaseConfig({ enabled: true }) };
-    (state.room as { members: unknown[] }).members = [{ principal_id: "agt_1", kind: "agent", role: "member", org_id: "org_a" }];
-    state.grants = { ok: true, data: { grants: [{ id: "pg_d", principal_id: "agt_1", action: "deploy", delegated_by: "per_owner", created_at: Date.UTC(2026, 10, 26), expires_at: null, revoked_at: null, state: "live" }, { id: "pg_p", principal_id: "agt_1", action: "push", delegated_by: "per_owner", created_at: 1, expires_at: null, revoked_at: null, state: "live" }] } };
-    await show();
-    expect(state.asked).toContain("/api/v1/workspaces/ws_1/repository/grants");
-    const grants = screen.getByRole("region", { name: "Deployment grants" });
-    expect(within(grants).getAllByRole("listitem")).toHaveLength(1);
-    expect(grants).toHaveTextContent("Given by You on 2026-11-26 · No expiry");
-    expect(within(grants).getByRole("form", { name: "Give a deployment grant" })).toBeInTheDocument();
-    expect(grants).not.toHaveTextContent("Nobody can be given a deployment grant on this Podster deployment yet");
-  });
-
-  it("with release off in the room, reads no grants and says none can be given", async () => {
-    state.repository = readyRepository;
-    state.visibility = visibilityRead("public");
-    state.release = { ok: true, data: releaseConfig() };
-    await show();
-    expect(state.asked).not.toContain("/api/v1/workspaces/ws_1/repository/grants");
-    const grants = screen.getByRole("region", { name: "Deployment grants" });
-    expect(grants).toHaveTextContent("Release is off in this workroom, so nobody can be given a deployment grant.");
-    expect(within(grants).queryByRole("form")).toBeNull();
-  });
-
-  it("reads no custom domain: it's on Ship, under Settings, and the Release section links there", async () => {
-    state.repository = readyRepository;
-    state.visibility = visibilityRead("public");
-    state.release = { ok: true, data: releaseConfig({ enabled: true }) };
-    await show();
-    expect(state.asked).not.toContain("/api/v1/workspaces/ws_1/app-hostname");
-    const section = screen.getByRole("region", { name: "Release" });
-    expect(within(section).queryByLabelText("Hostname")).toBeNull();
-    expect(within(section).getByRole("link", { name: "Ship, under Settings" })).toHaveAttribute("href", "/w/ws_1/ship?section=settings");
-  });
-
-  it("reads the organization's release switch only for an admin of it, and lists an operator's take as what's missing", async () => {
-    state.repository = readyRepository;
-    state.visibility = visibilityRead("public");
-    state.release = { ok: true, data: releaseConfig() };
-    const first = await show();
-    expect(state.asked).not.toContain("/api/v1/orgs/org_a/release-delegation");
-    expect(screen.getByRole("region", { name: "Release" })).toHaveTextContent("Not configured");
-    first.unmount();
-    state.adminOrgs = ["org_a"];
-    state.releaseSwitch = { ok: true, data: { granted: false, generation: 3, last_take: 3, set_by: "per_op", set_at: 1 } };
-    const taken = await show();
-    expect(state.asked).toContain("/api/v1/orgs/org_a/release-delegation");
-    const section = screen.getByRole("region", { name: "Release" });
-    expect(section).toHaveTextContent("Needs approval");
-    expect(section).toHaveTextContent("A Podster operator has taken release away from this workroom's organization.");
-    expect(screen.getByRole("button", { name: "Switch release on" })).toHaveAttribute("aria-disabled", "true");
-    taken.unmount();
-    // A switch that can't be read isn't guessed at: Podster checks it when release is switched on.
-    state.releaseSwitch = { ok: false, status: 500, code: "error" };
-    await show();
-    expect(screen.getByRole("region", { name: "Release" })).toHaveTextContent("Not configured");
-  });
-
-  it("never lists an operator's take from a 200 whose body isn't the switch's shape", async () => {
-    state.repository = readyRepository;
-    state.visibility = visibilityRead("public");
-    state.release = { ok: true, data: releaseConfig() };
-    state.adminOrgs = ["org_a"];
-    for (const data of [{}, null, { granted: "false" }, { granted: 0 }]) {
-      state.releaseSwitch = { ok: true, data };
-      const shown = await show();
-      const section = screen.getByRole("region", { name: "Release" });
-      expect(section).toHaveTextContent("Not configured");
-      expect(section).not.toHaveTextContent("taken release away");
-      shown.unmount();
-    }
-  });
-
-  it("with release switched off, reads neither the custom domain nor the organization's switch", async () => {
-    state.repository = readyRepository;
-    state.adminOrgs = ["org_a"];
-    await show();
-    expect(state.asked).not.toContain("/api/v1/orgs/org_a/release-delegation");
-    expect(state.asked).not.toContain("/api/v1/workspaces/ws_1/app-hostname");
-    expect(screen.getByRole("region", { name: "Release" })).not.toHaveTextContent(/Deployment grants|App address|Not available yet/);
-  });
-
-  it("with release switched off, as on every deployment today, shows it as Unavailable rather than an error, and reads no custom domain", async () => {
-    state.repository = readyRepository;
-    await show();
-    const section = screen.getByRole("region", { name: "Release" });
-    expect(section).toHaveTextContent("Unavailable");
-    expect(section).toHaveTextContent("Release isn't available on this Podster deployment");
-    expect(screen.queryByText("Couldn't refresh.")).toBeNull();
-    expect(screen.queryByRole("button", { name: /Switch release/ })).toBeNull();
-    expect(state.asked).toContain("/api/v1/workspaces/ws_1/release-config");
-    expect(state.asked).not.toContain("/api/v1/workspaces/ws_1/app-hostname");
-  });
-
-  it("with repositories and release both off, keeps the one section it had before them", async () => {
-    await show();
-    expect(screen.getByRole("heading", { name: "Repository and release" })).toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: "Release" })).toBeNull();
-  });
-
-  it("with release on, a private room's owner sees Needs approval with the reason", async () => {
-    state.repository = readyRepository;
-    state.release = { ok: true, data: releaseConfig() };
-    await show();
-    const section = screen.getByRole("region", { name: "Release" });
-    expect(section).toHaveTextContent("Needs approval");
-    expect(section).toHaveTextContent("The workroom has to be public.");
-    expect(screen.getByRole("button", { name: "Switch release on" })).toHaveAttribute("aria-disabled", "true");
-  });
-
-  it("with release on, a public room with a ready repository is Not configured until switched on, then Ready", async () => {
-    state.repository = readyRepository;
-    state.visibility = visibilityRead("public");
-    state.release = { ok: true, data: releaseConfig() };
-    const first = await show();
-    expect(screen.getByRole("region", { name: "Release" })).toHaveTextContent("Not configured");
-    expect(screen.getByRole("button", { name: "Switch release on" })).toBeEnabled();
-    first.unmount();
-    state.release = { ok: true, data: releaseConfig({ enabled: true }) };
-    await show();
-    expect(screen.getByRole("region", { name: "Release" })).toHaveTextContent("Ready");
-    expect(screen.getByRole("button", { name: "Switch release off" })).toBeInTheDocument();
-  });
-
-  it("a release read that fails says so, rather than Unavailable", async () => {
-    state.repository = readyRepository;
-    state.release = { ok: false, status: 500, code: "error" };
-    await show();
-    const section = screen.getByRole("region", { name: "Release" });
-    expect(section).toHaveTextContent("Couldn't refresh.");
-    expect(section).not.toHaveTextContent("Unavailable");
-  });
-  it("reads 409 release_not_available as Unavailable, like the 404", async () => {
-    state.repository = readyRepository;
-    state.release = { ok: false, status: 409, code: "release_not_available" };
-    await show();
-    expect(screen.getByRole("region", { name: "Release" })).toHaveTextContent("Unavailable");
-    expect(state.asked).not.toContain("/api/v1/workspaces/ws_1/app-hostname");
-  });
-
-  it("a release read that throws fails only its own section, and the page still renders", async () => {
-    state.repository = readyRepository;
-    state.release = "throw";
-    await show();
-    const section = screen.getByRole("region", { name: "Release" });
-    expect(section).toHaveTextContent("Couldn't refresh.");
-    expect(section).not.toHaveTextContent("Unavailable");
-    expect(screen.getByRole("heading", { name: "Ownership" })).toBeInTheDocument();
-  });
-
-  it("an admin who is a person is offered the controls; a member, or an owner who left the organization, sees the state and none", async () => {
-    state.repository = readyRepository;
-    state.visibility = visibilityRead("public");
-    state.release = { ok: true, data: releaseConfig() };
-    state.me = "per_admin";
-    (state.room as { members: unknown[] }).members = [member("per_admin", "person", "admin"), member("per_member", "person", "member")];
-    const admin = await show();
-    expect(screen.getByRole("button", { name: "Switch release on" })).toBeInTheDocument();
-    admin.unmount();
-    state.me = "per_member";
-    const plain = await show();
-    const section = screen.getByRole("region", { name: "Release" });
-    expect(section).toHaveTextContent("Not configured");
-    expect(within(section).queryByRole("button")).toBeNull();
-    expect(within(section).queryByLabelText("Hostname")).toBeNull();
-    expect(section).toHaveTextContent("Only this workroom's owner and admins can change release.");
-    plain.unmount();
-    state.me = "per_owner";
-    (state.room as { owner_left_at: number }).owner_left_at = 1;
-    await show();
-    expect(within(screen.getByRole("region", { name: "Release" })).queryByRole("button")).toBeNull();
-  });
-
-  it("names who last changed release from the viewer's organizations, and never shows a bare ID", async () => {
-    state.repository = readyRepository;
-    state.release = { ok: true, data: releaseConfig({ enabled: true, set_by: "per_heir", updated_at: Date.UTC(2026, 10, 12) }) };
-    await show();
-    expect(screen.getByText("2026-11-12 by Heir")).toBeInTheDocument();
-    expect(state.asked).toContain("/api/orgs/org_a/members");
-  });
-  // Rendering in jsdom never serializes a client component's props, so a function prop passes here and fails for real
-  // with a 500. This walks what the page returns, as React would send it, for each state that renders the section.
-  it("sends its client components only props React can serialize, in every release state", async () => {
-    const clients = await clientComponents();
-    state.repository = readyRepository;
-    state.hostname = { ok: true, data: { request: { id: "hr_1", hostname: "app.example.com", state: "pending", setup_status: "proof_pending", challenge_name: "_podster-challenge.app.example.com", challenge_value: "v", cname_target: "fallback.apps.example", requested_by: "per_heir", requested_at: 1, expires_at: 2, end_reason: null, checked_at: null, next_check_at: null, provider_status: null } } };
-    for (const release of [{ ok: false, status: 404, code: "not_found" }, { ok: true, data: releaseConfig() }, { ok: true, data: releaseConfig({ enabled: true, set_by: "per_heir", updated_at: 1 }) }, { ok: false, status: 500, code: "error" }]) {
-      state.release = release;
-      expect(boundaryProblems(await page(), clients)).toEqual([]);
-    }
+    expect(screen.getByRole("link", { name: "Code and releases" })).toHaveAttribute("href", "/w/ws_1/team/code");
   });
 });
 

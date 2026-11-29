@@ -345,8 +345,6 @@ describe("the agent's workrooms", () => {
 
   it("a confirmed withdrawal moves the room to Left now, though the listing hasn't caught up", async () => {
     special = (url) => (url.endsWith("/withdraw") ? Response.json({ status: "ok" }) : undefined);
-    const announced = vi.fn();
-    window.addEventListener("podster:agent-withdrawn", announced);
     render(<Screen />);
     await opened();
     await userEvent.click(screen.getByRole("button", { name: "Withdraw from Their room" }));
@@ -354,8 +352,6 @@ describe("the agent's workrooms", () => {
     expect(await screen.findByRole("status")).toHaveTextContent("Withdrawn from Their room.");
     expect(screen.queryByRole("button", { name: "Withdraw from Their room" })).toBeNull();
     expect(within(screen.getByRole("heading", { name: "Left" }).parentElement!).getByText("Their room")).toBeInTheDocument();
-    expect(announced).toHaveBeenCalledTimes(1);
-    window.removeEventListener("podster:agent-withdrawn", announced);
   });
 
   it("withdrawing on an outage says the outcome is unknown, with no 'Withdrawn', and the room stays", async () => {

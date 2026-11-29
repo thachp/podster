@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { routerCalls, setUrl } from "@/test/next-navigation";
@@ -159,53 +159,13 @@ describe("renaming", () => {
 });
 
 describe("archiving", () => {
-  it("asks first, names the room, and shows the server's answer", async () => {
+  it("isn't offered here since 2026-11-29: Archive and Unarchive are on Team (PR 693)", () => {
     show();
-    await userEvent.click(screen.getByRole("button", { name: "Archive" }));
-    const dialog = await screen.findByRole("alertdialog", { name: "Archive “Launch room”?" });
-    expect(sent).toEqual([]);
-    await userEvent.click(within(dialog).getByRole("button", { name: "Archive workroom" }));
-    expect(await screen.findByText(/^Archived\./)).toBeInTheDocument();
-    expect(sent[0]).toMatchObject({ method: "POST", url: "/api/v1/workspaces/ws_1/archive", body: { policy_version: 7 } });
-    expect(routerCalls.refresh).toBe(1);
-  });
-
-  it("Cancel sends nothing", async () => {
-    show();
-    await userEvent.click(screen.getByRole("button", { name: "Archive" }));
-    await userEvent.click(await screen.findByRole("button", { name: "Cancel" }));
-    expect(sent).toEqual([]);
-  });
-
-  it("repeats the same request after a lost response", async () => {
-    replies = [lost, json(200, { status: "archived" })];
-    show();
-    await userEvent.click(screen.getByRole("button", { name: "Archive" }));
-    await userEvent.click(await screen.findByRole("button", { name: "Archive workroom" }));
-    await userEvent.click(await screen.findByRole("button", { name: "Try again" }));
-    expect(await screen.findByText(/^Archived\./)).toBeInTheDocument();
-    expect(sent[1]).toEqual(sent[0]);
-  });
-
-  it("archiving again after an unknown outcome repeats the attempt", async () => {
-    replies = [lost, json(200, { status: "archived" })];
-    show();
-    await userEvent.click(screen.getByRole("button", { name: "Archive" }));
-    await userEvent.click(await screen.findByRole("button", { name: "Archive workroom" }));
-    await screen.findByRole("button", { name: "Try again" });
-    await userEvent.click(screen.getByRole("button", { name: "Archive" }));
-    await userEvent.click(await screen.findByRole("button", { name: "Archive workroom" }));
-    expect(await screen.findByText(/^Archived\./)).toBeInTheDocument();
-    expect(sent[1]).toEqual(sent[0]);
-  });
-
-  it("an archived room offers bringing it back, not renaming", async () => {
+    expect(screen.queryByRole("button", { name: "Archive" })).toBeNull();
+    cleanup();
     show(true);
     expect(screen.getByLabelText("Name")).toBeDisabled();
-    expect(screen.queryByRole("button", { name: "Archive" })).not.toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Bring back" }));
-    await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Bring back" }));
-    expect(await screen.findByText(/This workroom is back/)).toBeInTheDocument();
-    expect(sent[0]).toMatchObject({ url: "/api/v1/workspaces/ws_1/unarchive", body: { policy_version: 7 } });
+    expect(screen.getByText("Unarchive this workroom on Team to rename it.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Bring back" })).toBeNull();
   });
 });

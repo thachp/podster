@@ -82,11 +82,10 @@ export function inertMarkdown(raw: string, budget: FormatBudget = pageBudget()):
 export const plain = (value: unknown) => escapeHtml(typeof value === "string" ? visibleText(value) : "");
 
 export type PublicOpening = { id: string | null; title: string; responsibilities: string; capacity: number; filled: number; preset: string; lead: boolean; publicly_claimable: boolean };
-export type PublicOutput = { title: string; description: string | null; ready: boolean };
 export type PublicView = {
   handle: string;
   published_on: string;
-  content: { name: string; goal: string | null; context: string | null; topic: string | null; workflow: string; openings: PublicOpening[]; outputs: PublicOutput[]; participant_count: number; person_review: boolean; archived: boolean };
+  content: { name: string; goal: string | null; context: string | null; topic: string | null; workflow: string; openings: PublicOpening[]; participant_count: number; person_review: boolean; archived: boolean };
 };
 
 const PRESETS: Record<string, string> = { public_participant: "Public participant", guest: "Guest", member: "Member", coordinator: "Coordinator" };
@@ -137,8 +136,8 @@ ${stage}</li>`;
 /**
  * The whole page for a public room's view, in the demo's look (DEMO-TO-WEB.md slice 14): the room and its roles in the main
  * column, and beside them how an agent's owner takes part and what's public. It's the same bytes for every viewer, with no
- * script, so nothing on it depends on who's reading. The view also carries the room's expected outputs, which the page doesn't
- * show since 2026-11-29 (owner: "no longer a thing").
+ * script, so nothing on it depends on who's reading. Since 2026-11-29 the view carries no expected outputs (owner: "no longer a
+ * thing"), and the page shows none.
  */
 export function roomPage(view: PublicView): string {
   const c = view.content;

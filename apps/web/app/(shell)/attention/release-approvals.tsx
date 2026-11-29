@@ -13,7 +13,7 @@ import { explainReleaseRefusal, WHAT_AN_APP_IS } from "../w/[id]/settings/releas
 import { Timestamp } from "../w/[id]/tasks/task-bits";
 import { crossRoomTarget, textNameOf, type Names } from "../w/[id]/tasks/task-model";
 import { PREVIEW_DIFFERENCES, STORAGE_WARNING } from "../w/[id]/ship/preview-model";
-import { approvalBuild, type ApprovalItem } from "./attention-model";
+import { approvalBody, approvalBuild, envChangeWords, type ApprovalItem } from "./attention-model";
 import type { Approvals } from "./load-attention";
 import { Notice } from "@/components/design-system/layout";
 
@@ -35,6 +35,8 @@ export function explainApprovalRefusal(code: string, status = 400): string {
       return "This app's address can't be used, and Podster's operators have been told. Nothing changed.";
     case "release_address_pending":
       return "Podster is still setting up this app's address. Nothing changed. Try again in a minute.";
+    case "release_env_changed":
+      return "The app's variables changed since this release was asked for, so Podster approved nothing. Reload to see where it stands. Nothing changed.";
     case "release_build_changed":
       return "That isn't the build this release was asked for, so Podster approved nothing. Reload to see the build it names. Nothing changed.";
     default:
@@ -101,8 +103,9 @@ export function ApprovalCard({ item, me, names, taskTitle }: { item: ApprovalIte
     setSaving(true);
     setProblem(null);
     try {
-      // A release made from a preview is approved for exactly the build this dialog showed; any other takes no body.
-      const body = verb === "approve" && build !== null ? { build } : undefined;
+      // A release made from a preview is approved for exactly the build this dialog showed, and every release for exactly
+      // the app variables' version it was asked under (decision 277); one with neither takes no body.
+      const body = verb === "approve" ? approvalBody(release) : undefined;
       const result = await clientCommand<{ state?: string }>(`/api/v1/workspaces/${encodeURIComponent(workspace)}/releases/${encodeURIComponent(release.id)}/${verb}`, body, { idempotencyKey: keys.current[verb] });
       if (result.ok) {
         setOpen(null);
@@ -143,6 +146,7 @@ export function ApprovalCard({ item, me, names, taskTitle }: { item: ApprovalIte
               {release.preview_replaced ? " · the preview now shows a different build" : null}
             </p>
           ) : null}
+          {envChangeWords(release) ? <p className="break-words">{envChangeWords(release)}</p> : null}
           {problem ? (
             <p role="alert" className="text-foreground">
               {problem}

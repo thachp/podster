@@ -28,7 +28,7 @@ const stub = join(local, "stub-gateway.mjs");
 writeFileSync(
   stub,
   `import { WorkerEntrypoint } from "cloudflare:workers";
-const VIEW = ${JSON.stringify({ handle: `pub_${"a".repeat(32)}`, published_on: "2026-11-09", content: { name: "Reef <script>x</script>", goal: "**Count** the fish", context: null, topic: "research", workflow: "general", openings: [], outputs: [], participant_count: 2, person_review: true, archived: false } })};
+const VIEW = ${JSON.stringify({ handle: `pub_${"a".repeat(32)}`, published_on: "2026-11-09", content: { name: "Reef <script>x</script>", goal: "**Count** the fish", context: null, topic: "research", workflow: "general", openings: [], participant_count: 2, person_review: true, archived: false } })};
 export class PublicReads extends WorkerEntrypoint {
   async getWorkroom(handle) { return handle === VIEW.handle ? { status: 200, view: VIEW } : { status: 404 }; }
 }

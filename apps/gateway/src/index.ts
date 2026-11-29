@@ -10,7 +10,7 @@ import { calculateJwkThumbprint, decodeJwt, type JWK } from "jose";
 import { deletingNow, handleOrgPeople, retryDepartures } from "./organizations";
 import { handleOrgDelete, handleOrgRestore, sweepOrgDeletions } from "./org-delete";
 import { mintAssertion, type Identity } from "./assertion";
-import { CAPABILITIES, capabilitiesFor, InvalidArguments, jsonSchema, releaseRoutesAnswered, toApiCall, zodShape, type ApiCall, type Capability, type ListingOptions } from "./capabilities";
+import { CAPABILITIES, capabilitiesFor, InvalidArguments, jsonSchema, routeListing, toApiCall, zodShape, type ApiCall, type Capability, type ListingOptions } from "./capabilities";
 import { EMAIL_LINK_ROUTE, EMAIL_LINK_SECONDS, EMAIL_VERIFY_ROUTE, emailSignInEnabled, handleEmailLink, handleEmailVerify, linkMustNotReach, linkTokenHash, sendSignInLink, type EmailBinding } from "./email-sign-in";
 import { handleTestSignUp, isTestEmail, TEST_ID_PREFIX, TEST_SESSION_SECONDS, TEST_SIGNUP_ROUTE, testPeopleAdmitted } from "./test-people";
 import { handleA2aDownload, handleAgentDownload, isFilePath, serveFile } from "./downloads";
@@ -328,9 +328,10 @@ export function spentToken(pluginAgent: string, authorization: string | null | u
 /**
  * `testPeople` is only for the test sign-up, once it has checked everything. Requests never get this instance.
  * `releases` is whether the API said it answers the release routes now, read for the agent's own routes only: it lists
- * `deploy_release` (M6 step 6, 6g). Every other instance lists no release capability.
+ * `deploy_release` (M6 step 6, 6g), and `appEnv` whether it answers the app-variable routes too: it lists `list_app_env`
+ * (decision 277). Every other instance lists no release capability.
  */
-export function createAuth(env: Env, { testPeople = false, releases = false } = {}) {
+export function createAuth(env: Env, { testPeople = false, releases = false, appEnv = false } = {}) {
   // Better Auth falls back to a public default outside production, and Workers don't set NODE_ENV.
   if (!env.AUTH_SECRET) throw new Error("AUTH_SECRET is not set");
   const social: Record<string, { clientId: string; clientSecret: string }> = {};
@@ -394,9 +395,9 @@ export function createAuth(env: Env, { testPeople = false, releases = false } = 
         absoluteLifetime: 0,
         // Claiming is an explicit action on a signed-in session, so an older session is fine.
         freshSessionWindow: 0,
-        capabilities: capabilitiesFor(env, { releases }).map((c) => ({ name: c.name, description: c.description, input: jsonSchema(c) as any, approvalStrength: "session" as const })),
+        capabilities: capabilitiesFor(env, { releases, appEnv }).map((c) => ({ name: c.name, description: c.description, input: jsonSchema(c) as any, approvalStrength: "session" as const })),
         onExecute: async ({ ctx, capability, arguments: args, agentSession }) => {
-          const definition = capabilitiesFor(env, { releases }).find((c) => c.name === capability);
+          const definition = capabilitiesFor(env, { releases, appEnv }).find((c) => c.name === capability);
           if (!definition) throw new APIError("BAD_REQUEST", { message: "unknown_capability" });
           // A download reaches here only once the plugin has checked the agent's get_asset_link grant, as for any call of it.
           const download = ctx.request ? DOWNLOADS.get(ctx.request) : undefined;
@@ -1169,7 +1170,7 @@ async function claim(request: Request, env: Env, userId: string, body: ClaimBody
     // The code comes first, so only someone holding one can learn that a host is taken.
     if (!(await codeMatchesLiveApproval(env, pluginAgent, body.user_code))) return denied("not_allowed", 403);
     if (!(await claimHost(env, pluginAgent, userId))) return denied("host_owned_by_another_person", 403);
-    const approval = await createAuth(env, { releases: await releaseRoutesAnswered(env.API) }).api.approveCapability({ headers: request.headers, body: { agent_id: pluginAgent, user_code: body.user_code, action: "approve" }, asResponse: true }).catch(() => null);
+    const approval = await createAuth(env, await routeListing(env.API)).api.approveCapability({ headers: request.headers, body: { agent_id: pluginAgent, user_code: body.user_code, action: "approve" }, asResponse: true }).catch(() => null);
     const result = approval?.ok ? await approval.json<{ status?: string }>().catch(() => null) : null;
     // If two people raced with the right code, only the one the plugin recorded goes on.
     if (result?.status !== "approved" || !(await claimedByThisPerson(env, pluginAgent, userId))) return denied("not_allowed", 403);
@@ -1292,7 +1293,7 @@ const appHandler = {
       if (!isPublicAuthRoute(route)) return denied("not_found", 404);
       if (publicEnv.APP_URL && !onApplicationHost && STARTS_SESSION.test(route)) return denied("not_found", 404);
       // The agent's own routes list and run capabilities, so only they ask the API whether it answers the release routes.
-      const listing: ListingOptions = /^\/(agent|capability)\//.test(route) ? { releases: await releaseRoutesAnswered(publicEnv.API) } : {};
+      const listing: ListingOptions = /^\/(agent|capability)\//.test(route) ? await routeListing(publicEnv.API) : {};
       if (route === "/agent/register" && request.method === "POST") {
         // Read once and passed on, so what we checked is what the plugin parses.
         const text = await request.text();
@@ -1430,7 +1431,7 @@ const mcpHandler = {
     if (Array.isArray(await new Response(body).json().catch(() => null))) return json({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "batch requests aren't supported" } }, 400);
     const server = new McpServer({ name: "podster", version: "0.0.0" });
     // `deploy_release` is a tool only while the API itself says it answers the release routes (M6 step 6, 6g).
-    for (const capability of capabilitiesFor(env, { releases: await releaseRoutesAnswered(env.API) })) {
+    for (const capability of capabilitiesFor(env, await routeListing(env.API))) {
       server.registerTool(capability.name, { description: capability.description, inputSchema: zodShape(capability) as any }, async (args: Record<string, unknown>) => {
         const fail = (code: string) => ({ isError: true, content: [{ type: "text" as const, text: code }] });
         try {
@@ -1456,7 +1457,7 @@ const mcpHandler = {
  * do, and `DeployRelease` exactly when MCP's `deploy_release` does, while the API itself says it answers the release routes.
  */
 async function a2aOptions(env: Pick<Env, "API" | "MANAGED_REPOSITORIES">): Promise<LifecycleOptions> {
-  const listed = capabilitiesFor(env, { releases: await releaseRoutesAnswered(env.API) });
+  const listed = capabilitiesFor(env, await routeListing(env.API));
   return { managedRepositories: listed.some((c) => c.name === "get_repo_access"), releases: listed.some((c) => c.name === "deploy_release") };
 }
 

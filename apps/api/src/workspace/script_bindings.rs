@@ -38,7 +38,9 @@
 //!
 //! Logs carry the room's ID and codes only: never a script's name, a store's ID or a binding.
 use super::*;
-use podster_core::app_bindings::{check, own_store, Read, ReadBinding, Verdict};
+use podster_core::app_bindings::{
+    check_with_env, own_store, OwnEnv, Read, ReadBinding, RecordedEnv, Verdict,
+};
 use podster_core::app_store::StoreRecord;
 use podster_core::release::{script_owner, ScriptOwner};
 
@@ -62,6 +64,7 @@ fn read_binding(entry: &Value) -> ReadBinding<'_> {
         id: entry["id"].as_str(),
         namespace_id: entry["namespace_id"].as_str(),
         class_name: entry["class_name"].as_str(),
+        text: entry["text"].as_str(),
     }
 }
 
@@ -85,7 +88,7 @@ pub(super) fn check_script(sql: &SqlStorage, body: &Value, now: i64) -> R<Option
     let Some(script) = body["script"].as_str() else {
         return Ok(None);
     };
-    let ScriptOwner::Podster { label, .. } = script_owner(script) else {
+    let ScriptOwner::Podster { label, release_id } = script_owner(script) else {
         return Ok(None);
     };
     // The label must be the room's, **of the namespace's environment** (M8 step 6): a script listed in the preview
@@ -122,10 +125,25 @@ pub(super) fn check_script(sql: &SqlStorage, body: &Value, now: i64) -> R<Option
         (false, Some(list)) => Read::List(list),
         (false, None) => Read::Unread,
     };
-    let verdict = check(
+    // The plain variables the script's own release recorded it was given (decision 277): names and hashes, no value.
+    let recorded = super::app_env::recorded(sql, release_id)?;
+    let variables: Vec<RecordedEnv<'_>> = recorded
+        .iter()
+        .flatten()
+        .map(|(name, hash)| RecordedEnv { name, hash })
+        .collect();
+    let env = match recorded {
+        Some(_) => OwnEnv::Recorded {
+            release_id,
+            variables: &variables,
+        },
+        None => OwnEnv::Unreadable,
+    };
+    let verdict = check_with_env(
         read,
         own_store(record.as_ref()),
         body["serve_entries"].as_str(),
+        env,
     );
     let Verdict::Foreign(found) = verdict else {
         let name = if verdict == Verdict::Clean {

@@ -231,10 +231,12 @@ describe("the canary test (M4-01)", () => {
     const open = await api(OWNER, "POST", `/v1/workspaces/${id}/roles`, { title: "Reviewer", responsibilities: "Read the survey", preset: "guest", publicly_claimable: true, policy_version: await version(id) });
     const invitedOnly = await api(OWNER, "POST", `/v1/workspaces/${id}/roles`, { title: "Diver", responsibilities: "Dive", preset: "member", policy_version: await version(id) });
     expect([open.status, invitedOnly.status]).toEqual([200, 200]);
-    expect((await api(OWNER, "POST", `/v1/workspaces/${id}/outputs`, { title: "Reef map", description: "The map" })).status).toBe(200);
+    // A live expected output, not removed, is no more public than a removed one: outputs left the view on 2026-11-29.
+    const live = await api(OWNER, "POST", `/v1/workspaces/${id}/outputs`, { title: mark("live_output"), description: mark("live_description") });
+    expect(live.status, live.text).toBe(200);
     const handle = await publish(id);
 
-    const ids = [id, OWNER.id, ADMIN.id, AGENT.id, ORG, task.body.id, closed.body.id, removed.body.id, invitedOnly.body.id];
+    const ids = [id, OWNER.id, ADMIN.id, AGENT.id, ORG, task.body.id, closed.body.id, removed.body.id, live.body.id, invitedOnly.body.id];
     if (invited.body?.token) ids.push(invited.body.token);
     if (invited.body?.id) ids.push(invited.body.id);
     const responses = [await page(handle), await page(handle, STRANGER), await page(handle, OUTSIDE_AGENT), await explore(STRANGER), await explore(OUTSIDE_AGENT)];
@@ -245,15 +247,60 @@ describe("the canary test (M4-01)", () => {
         expect(response.text, needle).not.toContain(needle);
         expect(headers, needle).not.toContain(needle);
       }
+      expect(response.text).not.toContain("outputs");
     }
     const view = responses[0].body;
     expect(view.content.openings.map((o: any) => [o.title, o.id])).toEqual([["Reviewer", open.body.id], ["Diver", null]]);
-    expect(view.content.outputs.map((o: any) => o.title)).toEqual(["Reef map"]);
+    expect(view.content).not.toHaveProperty("outputs");
     // The JSON's field names are exactly the contract's.
     const schema = JSON.parse(BINDINGS.TEST_PUBLIC_VIEW_SCHEMA);
     expect([...new Set(keyPaths(view))].sort()).toEqual([...new Set(schemaPaths(schema))].sort());
     const fromExplore = responses[3].body.workrooms.find((w: any) => w.handle === handle);
     expect(fromExplore).toEqual(view);
+  });
+});
+
+/** The SHA-256 of a string, as 64 lowercase hex digits, as the room hashes its public content. */
+async function sha256(text: string) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+describe("expected outputs leaving the public view (2026-11-29)", () => {
+  it("keeps a room public before the change served without them, and refuses a preview hashed with them", async () => {
+    const id = await room();
+    expect((await api(OWNER, "POST", `/v1/workspaces/${id}/outputs`, { title: "Reef map", description: "The map" })).status).toBe(200);
+    const handle = await publish(id);
+
+    // The room is still served, from its rows now, with no outputs, to everyone.
+    for (const reader of ["public", STRANGER, OUTSIDE_AGENT] as const) {
+      const served = await page(handle, reader);
+      expect(served.status, served.text).toBe(200);
+      expect(served.body.content).not.toHaveProperty("outputs");
+      expect(served.text).not.toContain("Reef map");
+    }
+    const listed = (await explore(STRANGER)).body.workrooms.find((w: any) => w.handle === handle);
+    expect(listed.content).not.toHaveProperty("outputs");
+
+    // The owner's preview has none either, and its hash is of exactly the JSON it shows.
+    const read = await api(OWNER, "GET", `/v1/workspaces/${id}/visibility`);
+    expect(read.body.preview).not.toHaveProperty("outputs");
+    expect(read.body.view_hash).toBe(await sha256(JSON.stringify(read.body.preview)));
+
+    // A hash read before the change covered the outputs. A confirm naming it is refused, and changes nothing.
+    const json = JSON.stringify(read.body.preview);
+    const at = json.indexOf(',"participant_count":');
+    const old = await sha256(`${json.slice(0, at)},"outputs":[{"description":"The map","ready":false,"title":"Reef map"}]${json.slice(at)}`);
+    const stale = await api(OWNER, "PUT", `/v1/workspaces/${id}/visibility`, { visibility: "public", view_hash: old }, { on: true });
+    expect([stale.status, stale.code]).toEqual([409, "version_conflict"]);
+    const after = await api(OWNER, "GET", `/v1/workspaces/${id}/visibility`);
+    expect([after.body.visibility, after.body.public_handle]).toEqual(["public", handle]);
+    expect((await page(handle)).status).toBe(200);
+
+    // Read again, the preview's hash confirms, as already public.
+    const fresh = await api(OWNER, "PUT", `/v1/workspaces/${id}/visibility`, { visibility: "public", view_hash: after.body.view_hash }, { on: true });
+    expect(fresh.status, fresh.text).toBe(200);
+    expect(fresh.body.public_handle).toBe(handle);
   });
 });
 

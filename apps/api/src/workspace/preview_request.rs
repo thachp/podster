@@ -339,6 +339,8 @@ pub(super) fn handle(
         "INSERT INTO release_requester (release_id, requester_person) VALUES (?, ?)",
         vec![id.as_str().into(), caller.id.as_str().into()],
     )?;
+    // The app variables' version it is asked under (decision 277): a change before its upload ends it, as a release's.
+    super::app_env::record_asked(sql, &id)?;
     let created = plan == PreviewRequestPlan::Create;
     audit(
         sql,

@@ -803,6 +803,33 @@ CREATE TABLE IF NOT EXISTS room_slot_owed (id INTEGER PRIMARY KEY CHECK (id = 1)
   since INTEGER NOT NULL CHECK (typeof(since) = 'integer'),
   attempts INTEGER NOT NULL DEFAULT 0 CHECK (typeof(attempts) = 'integer' AND attempts >= 0),
   last_code TEXT CHECK (last_code IS NULL OR length(last_code) BETWEEN 1 AND 64));
+",
+// Step 70 (docs/spec/APP-ENV.md, decision 277, stage 1: plain variables only): the room's app environment variables.
+// `app_env` is one row a variable, set by the room's owner or an admin: its name, its kind, its live value and, for a
+// preview, the same value or one of its own. Only `plain` is written in this stage; `secret` is in the kind's check so
+// the secret slice adds its sealed columns with an `ALTER TABLE`, and a plain value is there exactly for a plain kind.
+// `app_env_state` is the set's one version, raised on every add, change and remove; `app_env_change` when each change
+// was made, for the 60 an hour, pruned as it is read. `release_env` is what a release or preview was asked under, the
+// set's version, written with the release, and, from its upload, the names, kinds and hashes it was given
+// (`podster_core::app_env::value_hash`), never a value. New tables, so the step runs again safely; a release asked
+// before it has no row and reads as asked under version 0, which a room without variables still has.
+"
+CREATE TABLE IF NOT EXISTS app_env (name TEXT PRIMARY KEY CHECK (length(name) BETWEEN 1 AND 64 AND name GLOB '[A-Z]*' AND name NOT GLOB '*[^A-Z0-9_]*'),
+  kind TEXT NOT NULL CHECK (kind IN ('plain', 'secret')),
+  plain_value TEXT CHECK (plain_value IS NULL OR length(CAST(plain_value AS BLOB)) <= 4096),
+  preview_mode TEXT NOT NULL CHECK (preview_mode IN ('same', 'different')),
+  preview_plain TEXT CHECK (preview_plain IS NULL OR length(CAST(preview_plain AS BLOB)) <= 4096),
+  change_no INTEGER NOT NULL CHECK (typeof(change_no) = 'integer' AND change_no >= 1),
+  set_by TEXT NOT NULL CHECK (length(set_by) BETWEEN 1 AND 128),
+  updated_at INTEGER NOT NULL CHECK (typeof(updated_at) = 'integer'),
+  CHECK ((kind = 'plain') = (plain_value IS NOT NULL)),
+  CHECK (kind <> 'plain' OR (preview_mode = 'different') = (preview_plain IS NOT NULL))) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS app_env_state (singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+  version INTEGER NOT NULL CHECK (typeof(version) = 'integer' AND version >= 0));
+CREATE TABLE IF NOT EXISTS app_env_change (seq INTEGER PRIMARY KEY, at INTEGER NOT NULL CHECK (typeof(at) = 'integer'));
+CREATE TABLE IF NOT EXISTS release_env (release_id TEXT PRIMARY KEY REFERENCES release (id),
+  env_version INTEGER NOT NULL CHECK (typeof(env_version) = 'integer' AND env_version >= 0),
+  bindings_json TEXT CHECK (bindings_json IS NULL OR json_valid(bindings_json))) WITHOUT ROWID;
 "];
 
 /// An alarm time as the moment itself, for the objects outside the room. A wait would be counted from a clock the

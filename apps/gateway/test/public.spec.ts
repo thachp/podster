@@ -17,7 +17,6 @@ const view = (handle = HANDLE) => ({
   content: {
     name: "Reef", goal: null, context: null, topic: null, workflow: "general", participant_count: 2, person_review: true, archived: false,
     openings: [{ id: null, title: "Diver", responsibilities: "Dive", capacity: 1, filled: 0, preset: "guest", lead: false, publicly_claimable: false }],
-    outputs: [{ title: "Map", description: null, ready: false }],
   },
 });
 
@@ -123,7 +122,8 @@ describe("the cached view", () => {
     extra.workspace_id = "ws_secret";
     extra.content.owner = "per_secret";
     extra.content.openings[0].created_by = "per_secret";
-    extra.content.outputs[0].current_task_id = "t_secret";
+    // Expected outputs left the view on 2026-11-29: one the API sent anyway is dropped like any other unnamed field.
+    extra.content.outputs = [{ title: "secret_output", description: null, ready: true, current_task_id: "t_secret" }];
     const copied = contractView(extra);
     expect(JSON.stringify(copied)).not.toContain("secret");
     expect(copied).toEqual(view());
@@ -134,7 +134,7 @@ describe("the cached view", () => {
     expect([...VIEW_FIELDS.top].sort()).toEqual(Object.keys(schema.properties).sort());
     expect([...VIEW_FIELDS.content].sort()).toEqual(Object.keys(schema.properties.content.properties).sort());
     expect([...VIEW_FIELDS.opening].sort()).toEqual(Object.keys(schema.properties.content.properties.openings.items.properties).sort());
-    expect([...VIEW_FIELDS.output].sort()).toEqual(Object.keys(schema.properties.content.properties.outputs.items.properties).sort());
+    expect(VIEW_FIELDS.content).not.toContain("outputs");
   });
 });
 
@@ -144,7 +144,8 @@ describe("one field filter for every caller", () => {
     extra.workspace_id = "ws_secret";
     extra.content.owner = "per_secret";
     extra.content.openings[0].created_by = "per_secret";
-    extra.content.outputs[0].current_task_id = "t_secret";
+    // Expected outputs left the view on 2026-11-29: one the API sent anyway is dropped like any other unnamed field.
+    extra.content.outputs = [{ title: "secret_output", description: null, ready: true, current_task_id: "t_secret" }];
     return extra;
   };
 

@@ -124,6 +124,39 @@ export function scriptBindingsCases(h: Helpers) {
       }
     });
 
+    // Decision 277, stage 1: rule 3(b) widened exactly to the plain variables the script's own release recorded.
+    const valueHash = async (release: string, name: string, value: string) =>
+      [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`podster-app-env/1\0${release}\0${name}\0${value}\0`)))].map((b) => b.toString(16).padStart(2, "0")).join("");
+    const plainBinding = (name: string, text: string) => ({ type: "plain_text", name, text });
+    async function recordEnv(a: App, name: string, value: string) {
+      const release = a.served.split(".")[1];
+      const hash = await valueHash(release, name, value);
+      await h.inRoom(a.room, (sql) => sql.exec("INSERT INTO release_env (release_id, env_version, bindings_json) VALUES (?, 1, ?)", release, JSON.stringify([{ name, kind: "plain", hash }])));
+    }
+
+    it("leaves an app alone whose script holds the plain variables its release recorded, with the values recorded", async () => {
+      const a = await bound([storeBinding(OWN_ID), plainBinding("SHOP_TZ", "UTC")]);
+      await recordEnv(a, "SHOP_TZ", "UTC");
+      expect(await h.reconcile("scripts")).toMatchObject({ code: "ok", changed: 0, findings: 0 });
+      expect(await labelRow(a)).toMatchObject({ suspended: 0 });
+      expect(await h.found()).toEqual([]);
+    });
+
+    for (const [code, list, recorded] of [
+      ["env_changed", [storeBinding(OWN_ID), plainBinding("SHOP_TZ", "UTC+1")], true],
+      ["env_unrecorded", [storeBinding(OWN_ID), plainBinding("SHOP_TZ", "UTC")], false],
+      ["env_twice", [plainBinding("SHOP_TZ", "UTC"), plainBinding("SHOP_TZ", "UTC")], true],
+      ["other_binding", [storeBinding(OWN_ID), { type: "secret_text", name: "SHOP_TZ" }], true],
+    ] as const) {
+      it(`suspends the app for a plain variable its release didn't record as it is: ${code}`, async () => {
+        const a = await bound(list);
+        if (recorded) await recordEnv(a, "SHOP_TZ", "UTC");
+        expect(await h.reconcile("scripts")).toMatchObject({ code: "ok", changed: 1 });
+        expect(await labelRow(a)).toMatchObject({ suspended: 1, suspension_reason: "other" });
+        expect(await lines("script_binding_")).toEqual([`script_binding_foreign ${a.served} ${code}`]);
+      });
+    }
+
     it("decides nothing on what it couldn't read, and tells operators once for the pass", async () => {
       const unread: [string, () => Promise<unknown>, unknown, number][] = [
         ["no answer", () => h.fault({ op: "script.bindings", times: 2, status: 500 }), [], 2],

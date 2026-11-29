@@ -1,0 +1,331 @@
+import { env, runInDurableObject, SELF } from "cloudflare:test";
+import { importJWK, SignJWT } from "jose";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { alarmQuiet, manualAlarms } from "./alarm";
+
+// Decision 277, stage 1 (docs/spec/APP-ENV.md): the room's app environment variables, plain only. The room's owner and
+// admins, as people, add, change and remove them; never an agent. People in the room and agents with the Member or
+// Coordinator preset read values; other agents with a role read names and kinds; guests and public-claim participants
+// nothing. Each change is versioned, audited without its value, and told by IDs only. The routes are there only while
+// `RELEASES` and `APP_ENV` are both on. How a release binds them, names their version and ends when they change is in
+// `release-approval.spec.ts` and `app-store-make.cases.ts`; rule 3(b)'s widened check in `script-bindings.cases.ts`.
+//
+// The design's acceptance tests (APP-ENV.md, section 12), as far as this slice can show them locally. None has run
+// against staging, and none counts as passed until it has.
+//   ENV-01 plain value bound to the app: `app-store-make.cases.ts` (the metadata's plain_text); a served app answering
+//          it needs staging.
+//   ENV-03 agents, members, guests refused set and remove: here; no write tool exists: gateway `deploy-release.spec.ts`.
+//   ENV-04 a member and an agent read names and kinds, and plain values by preset: here.
+//   ENV-05 a change between ask and approval, and between approval and upload: `release-approval.spec.ts`,
+//          `app-store-make.cases.ts`.
+//   ENV-06 a change with no release leaves the live app as it was: values bind only at upload (no route touches a
+//          served script); shown on staging only.
+//   ENV-07 (plain part) a preview's own value: `preview.spec.ts`. The secret placeholder is the secret slice's.
+//   ENV-08 (plain part) a rollback by switch keeps the kept script and its values: unchanged switch path; the secret
+//          rule (re-upload after a Replace) is the secret slice's.
+//   ENV-09 a static release gets none: `app-store-make.cases.ts`; the dialog's words are the web's.
+//   ENV-10 (plain part) a binding the release didn't record is foreign: `script-bindings.cases.ts`.
+//   ENV-11 deletion with the room: `app_env::forget` is ready for room deletion, which isn't on main yet.
+//   ENV-13 (plain part) a 33rd variable, a 5 KiB value, STORE, PODSTER_X: here. Secret to plain and a preview secret
+//          equal to production are the secret slice's.
+//   Left for the secret slice: ENV-02, ENV-12, ENV-14, ENV-15.
+
+const BINDINGS = env as any;
+let key: any;
+type Who = { id: string; org: string; kind?: "person" | "agent"; adminOrgs?: string[]; departure?: object };
+
+async function assertion(who: Who) {
+  const now = Math.floor(Date.now() / 1000);
+  const claims = who.kind === "agent"
+    ? { kind: "agent", org: who.org, gen: 1 }
+    : { kind: "person", org: who.org, orgs: [who.org], admin_orgs: who.adminOrgs ?? [], org_since: { [who.org]: 1 }, ...(who.departure ? { departure: who.departure } : {}) };
+  return new SignJWT(claims)
+    .setProtectedHeader({ alg: "EdDSA", kid: "test" }).setIssuer("podster-gateway").setSubject(who.id).setAudience("podster-api")
+    .setIssuedAt(now).setExpirationTime(now + 60).setJti(crypto.randomUUID()).sign(key);
+}
+
+let counter = 0;
+async function api(who: Who, method: string, path: string, body?: unknown, idempotencyKey?: string) {
+  const headers: Record<string, string> = { "content-type": "application/json", "x-podster-assertion": await assertion(who) };
+  if (method !== "GET") headers["idempotency-key"] = idempotencyKey ?? `ae-key-${++counter}`;
+  const res = await SELF.fetch(`https://api.internal${path}`, { method, headers, body: method === "GET" ? undefined : JSON.stringify(body ?? {}) });
+  const text = await res.text();
+  const parsed = text ? JSON.parse(text) : null;
+  return { status: res.status, body: parsed, code: parsed?.error?.code as string | undefined, text };
+}
+
+const stub = (id: string) => BINDINGS.WORKSPACE.get(BINDINGS.WORKSPACE.idFromName(id));
+const inRoom = <T>(id: string, fn: (sql: any) => T) => runInDurableObject(stub(id), (_: any, state: any) => fn(state.storage.sql)) as Promise<T>;
+const all = (room: string, query: string, ...values: unknown[]) => inRoom(room, (sql) => sql.exec(query, ...values).toArray());
+
+/** Release and app variables switched on for the test Worker while `run` runs; `appEnv: false` leaves the latter off. */
+async function switchedOn<T>(run: () => Promise<T>, { releases = true, appEnv = true } = {}): Promise<T> {
+  const tables = [releases && "test_releases_on", appEnv && "test_app_env_on"].filter(Boolean) as string[];
+  for (const table of tables) await BINDINGS.DB.prepare(`CREATE TABLE ${table} (x INTEGER)`).run();
+  try { return await run(); } finally { for (const table of tables) await BINDINGS.DB.prepare(`DROP TABLE ${table}`).run(); }
+}
+
+const AGENT_ORG = "org_ae_agents";
+const agents = {
+  member: { id: "agt_ae_member", org: AGENT_ORG, kind: "agent" } as Who,
+  coordinator: { id: "agt_ae_coord", org: AGENT_ORG, kind: "agent" } as Who,
+  narrowed: { id: "agt_ae_narrow", org: AGENT_ORG, kind: "agent" } as Who,
+  admin: { id: "agt_ae_admin", org: AGENT_ORG, kind: "agent" } as Who,
+  guest: { id: "agt_ae_guest", org: AGENT_ORG, kind: "agent" } as Who,
+  claimed: { id: "agt_ae_claim", org: AGENT_ORG, kind: "agent" } as Who,
+};
+let rooms = 0;
+const made: string[] = [];
+
+type Room = { room: string; owner: Who; admin: Who; member: Who; guest: Who };
+/** A room with an admin, a member and a guest who are people, and an agent in each place the table names. */
+async function room(): Promise<Room> {
+  const n = ++rooms;
+  const org = `org_ae_${n}`;
+  const owner: Who = { id: `per_ae_owner_${n}`, org, adminOrgs: [org] };
+  const created = await api(owner, "POST", "/v1/workspaces", { name: "App variables" });
+  expect(created.status).toBe(200);
+  const id: string = created.body.id;
+  made.push(id);
+  await manualAlarms(stub(id));
+  const admin: Who = { id: `per_ae_adm_${n}`, org };
+  const member: Who = { id: `per_ae_mem_${n}`, org };
+  const guest: Who = { id: `per_ae_gst_${n}`, org };
+  await inRoom(id, (sql) => {
+    const add = (who: Who, kind: string, role: string, joinedVia: string | null = null) =>
+      sql.exec("INSERT INTO member (principal_id, kind, org_id, role, added_by, added_at, joined_via) VALUES (?, ?, ?, ?, ?, 1, ?)", who.id, kind, who.org, role, owner.id, joinedVia);
+    const grant = (who: Who, tasks: string, artifacts: string, conversations: string, review: string) =>
+      sql.exec("INSERT INTO access_grant (principal_id, tasks, artifacts, conversations, review, granted_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1)", who.id, tasks, artifacts, conversations, review, owner.id);
+    add(admin, "person", "admin");
+    add(member, "person", "member");
+    grant(member, "all_create", "all", "all", "when_named");
+    add(guest, "person", "guest");
+    grant(guest, "own", "own", "own", "when_named");
+    add(agents.member, "agent", "member");
+    grant(agents.member, "all_create", "all", "all", "when_named");
+    add(agents.coordinator, "agent", "member");
+    grant(agents.coordinator, "coordinate", "all", "all", "when_named");
+    add(agents.narrowed, "agent", "member");
+    grant(agents.narrowed, "own", "all", "all", "when_named");
+    add(agents.admin, "agent", "admin");
+    add(agents.guest, "agent", "guest");
+    grant(agents.guest, "all_create", "all", "all", "when_named");
+    add(agents.claimed, "agent", "guest", "public_claim");
+    grant(agents.claimed, "own", "shared", "own", "none");
+  });
+  return { room: id, owner, admin, member, guest };
+}
+
+const base = (r: Room) => `/v1/workspaces/${r.room}/app-env`;
+const read = (r: Room, who: Who = r.owner, opts?: { releases?: boolean; appEnv?: boolean }) => switchedOn(() => api(who, "GET", base(r)), opts);
+const set = (r: Room, name: string, body: unknown, who: Who = r.owner, idempotencyKey?: string) =>
+  switchedOn(() => api(who, "PUT", `${base(r)}/${name}`, body, idempotencyKey));
+const remove = (r: Room, name: string, body: unknown, who: Who = r.owner) => switchedOn(() => api(who, "DELETE", `${base(r)}/${name}`, body));
+const plain = (value: string, expected_version: number, preview?: string) =>
+  ({ kind: "plain", value, expected_version, ...(preview === undefined ? {} : { preview: { mode: "different", value: preview } }) });
+const refused = (answer: { status: number; code?: string }) => [answer.status, answer.code];
+/** Everything a change writes, so a refusal can be shown to have written nothing. */
+const everything = (r: Room) => inRoom(r.room, (sql) => JSON.stringify(["app_env", "app_env_state", "app_env_change", "audit_event", "event", "outbox"].map((t) => sql.exec(`SELECT * FROM ${t}`).toArray())));
+
+afterEach(async () => {
+  for (const id of made.splice(0)) await alarmQuiet(stub(id));
+});
+beforeAll(async () => {
+  key = await importJWK(JSON.parse(BINDINGS.TEST_SIGNING_JWK), "EdDSA");
+  for (const statement of BINDINGS.TEST_D1_SCHEMA.split(";").map((x: string) => x.trim()).filter(Boolean)) await BINDINGS.DB.prepare(statement).run();
+  const registrar: Who = { id: "per_ae_registrar", org: AGENT_ORG, adminOrgs: [AGENT_ORG] };
+  for (const agent of Object.values(agents)) {
+    const res = await SELF.fetch(`https://api.internal/v1/agents/${agent.id}`, { method: "PUT", headers: { "x-podster-assertion": await assertion(registrar) }, body: JSON.stringify({ org_id: AGENT_ORG, name: agent.id }) });
+    if (res.status !== 200) throw new Error(`register ${agent.id}: ${res.status}`);
+  }
+});
+
+describe("the switch", () => {
+  it("answers every route as an unknown one while APP_ENV or RELEASES is off, writing nothing", async () => {
+    const r = await room();
+    for (const opts of [{ appEnv: false }, { releases: false }, { releases: false, appEnv: false }]) {
+      expect(refused(await read(r, r.owner, opts)), JSON.stringify(opts)).toEqual([404, "not_found"]);
+      expect(refused(await switchedOn(() => api(r.owner, "PUT", `${base(r)}/TZ`, plain("UTC", 0)), opts))).toEqual([404, "not_found"]);
+      expect(refused(await switchedOn(() => api(r.owner, "DELETE", `${base(r)}/TZ`, { expected_version: 0 }), opts))).toEqual([404, "not_found"]);
+    }
+    expect(await all(r.room, "SELECT * FROM app_env")).toEqual([]);
+    // Someone outside the room learns nothing more while it's on than the room's own answer.
+    expect(refused(await read(r, { id: "per_ae_outsider", org: "org_ae_out" }))).toEqual([404, "workspace_not_found"]);
+  });
+});
+
+describe("who may change them", () => {
+  it("the owner and an admin, as people; the set's version rises on each change", async () => {
+    const r = await room();
+    expect((await read(r)).body).toEqual({ version: 0, variables: [] });
+    const added = await set(r, "SHOP_TZ", plain("America/New_York", 0));
+    expect(added.status, added.text).toBe(200);
+    expect(added.body).toEqual({ version: 1, variables: [
+      { name: "SHOP_TZ", kind: "plain", value: "America/New_York", preview: { mode: "same" }, set_by: r.owner.id, updated_at: expect.any(Number) },
+    ] });
+    const changed = await set(r, "SHOP_TZ", plain("UTC", 1, "Europe/Paris"), r.admin);
+    expect(changed.body).toEqual({ version: 2, variables: [
+      { name: "SHOP_TZ", kind: "plain", value: "UTC", preview: { mode: "different", value: "Europe/Paris" }, set_by: r.admin.id, updated_at: expect.any(Number) },
+    ] });
+    const removed = await remove(r, "SHOP_TZ", { expected_version: 2 }, r.admin);
+    expect(removed.body).toEqual({ version: 3, variables: [] });
+  });
+
+  it("never an agent, a member or a guest, whatever their role: refused before the body is read, writing nothing", async () => {
+    const r = await room();
+    await set(r, "SHOP_TZ", plain("UTC", 0));
+    const before = await everything(r);
+    for (const who of [r.member, r.guest, ...Object.values(agents)]) {
+      expect(refused(await set(r, "SHOP_TZ", plain("x", 1), who)), who.id).toEqual([403, "not_allowed"]);
+      expect(refused(await set(r, "SHOP_TZ", { nonsense: true }, who)), who.id).toEqual([403, "not_allowed"]);
+      expect(refused(await remove(r, "SHOP_TZ", { expected_version: 1 }, who)), who.id).toEqual([403, "not_allowed"]);
+    }
+    expect(await everything(r)).toBe(before);
+  });
+
+  it("refuses an admin who has left their organization, by their own record, and replays a stored answer only to one who still may", async () => {
+    const r = await room();
+    const first = await set(r, "SHOP_TZ", plain("UTC", 0), r.admin, "ae-replay");
+    expect(first.status).toBe(200);
+    expect(await set(r, "SHOP_TZ", plain("UTC", 0), r.admin, "ae-replay")).toMatchObject({ status: 200, body: first.body });
+    await inRoom(r.room, (sql) => void sql.exec("UPDATE member SET role = 'member' WHERE principal_id = ?", r.admin.id));
+    expect(refused(await set(r, "SHOP_TZ", plain("UTC", 0), r.admin, "ae-replay"))).toEqual([403, "not_allowed"]);
+    await inRoom(r.room, (sql) => void sql.exec("UPDATE member SET role = 'admin' WHERE principal_id = ?", r.admin.id));
+    const departed = { ...r.admin, departure: { person: r.admin.id, org: r.admin.org, left_at: Date.now() } };
+    await api(departed, "POST", "/v1/org-departures", {});
+    expect((await set(r, "OTHER", plain("x", 1), r.admin)).status).toBe(403);
+    expect(await all(r.room, "SELECT name FROM app_env")).toEqual([{ name: "SHOP_TZ" }]);
+  });
+
+  it("is refused in an archived room", async () => {
+    const r = await room();
+    await inRoom(r.room, (sql) => void sql.exec("UPDATE workspace SET status = 'archived'"));
+    expect(refused(await set(r, "SHOP_TZ", plain("UTC", 0)))).toEqual([409, "workspace_archived"]);
+  });
+});
+
+describe("who may read them", () => {
+  it("people in the room and member or coordinator agents read values; other agents names and kinds; guests and public claims nothing", async () => {
+    const r = await room();
+    await set(r, "SHOP_TZ", plain("UTC", 0, "Europe/Paris"));
+    const full = { version: 1, variables: [{ name: "SHOP_TZ", kind: "plain", value: "UTC", preview: { mode: "different", value: "Europe/Paris" }, set_by: r.owner.id, updated_at: expect.any(Number) }] };
+    for (const who of [r.owner, r.admin, r.member, agents.member, agents.coordinator]) {
+      const answer = await read(r, who);
+      expect([answer.status, answer.body], who.id).toEqual([200, full]);
+    }
+    for (const who of [agents.narrowed, agents.admin]) {
+      const answer = await read(r, who);
+      expect([answer.status, answer.body], who.id).toEqual([200, { version: 1, variables: [{ name: "SHOP_TZ", kind: "plain", preview: { mode: "different" }, set_by: r.owner.id, updated_at: expect.any(Number) }] }]);
+      // No value field at all, not even an empty one.
+      expect(answer.text, who.id).not.toContain("UTC");
+      expect(answer.text, who.id).not.toContain("Paris");
+    }
+    for (const who of [r.guest, agents.guest, agents.claimed]) {
+      expect(refused(await read(r, who)), who.id).toEqual([403, "not_allowed"]);
+    }
+  });
+});
+
+describe("what a change may be", () => {
+  it("refuses each by its own code, writing nothing", async () => {
+    const r = await room();
+    await set(r, "SHOP_TZ", plain("UTC", 0));
+    const before = await everything(r);
+    const cases: [string, unknown, number, string][] = [
+      ["shop_tz", plain("x", 1), 400, "env_name_invalid"],
+      ["STORE", plain("x", 1), 400, "env_name_reserved"],
+      ["ASSETS", plain("x", 1), 400, "env_name_reserved"],
+      ["PODSTER_X", plain("x", 1), 400, "env_name_reserved"],
+      ["CF_X", plain("x", 1), 400, "env_name_reserved"],
+      ["BIG", plain("x".repeat(4097), 1), 400, "env_value_too_large"],
+      ["BIG", plain("x", 1, "y".repeat(4097)), 400, "env_value_too_large"],
+      ["NUL", plain("a\u0000b", 1), 400, "invalid_argument"],
+      ["SHOP_TZ", plain("x", 0), 409, "version_conflict"],
+      ["SHOP_TZ", plain("UTC", 0), 409, "version_conflict"],
+      ["KEY", { kind: "secret", value: "x", expected_version: 1 }, 409, "env_secrets_not_available"],
+      ["KEY", { kind: "public", value: "x", expected_version: 1 }, 400, "invalid_argument"],
+      ["KEY", { kind: "plain", value: "x", expected_version: 1, extra: 1 }, 400, "invalid_argument"],
+      ["KEY", { kind: "plain", value: "x", expected_version: 1, preview: { mode: "different" } }, 400, "invalid_argument"],
+      ["KEY", { kind: "plain", value: "x", expected_version: 1, preview: { mode: "same", value: "y" } }, 400, "invalid_argument"],
+      ["KEY", { kind: "plain", expected_version: 1 }, 400, "invalid_argument"],
+    ];
+    for (const [name, body, status, code] of cases) {
+      expect(refused(await set(r, name, body)), `${name} ${JSON.stringify(body).slice(0, 60)}`).toEqual([status, code]);
+    }
+    expect(refused(await remove(r, "OTHER", { expected_version: 1 }))).toEqual([404, "not_found"]);
+    expect(refused(await remove(r, "SHOP_TZ", { expected_version: 0 }))).toEqual([409, "version_conflict"]);
+    expect(refused(await remove(r, "SHOP_TZ", {}))).toEqual([400, "invalid_argument"]);
+    expect(await everything(r)).toBe(before);
+    // Exactly what is stored writes nothing, and the version doesn't move.
+    expect((await set(r, "SHOP_TZ", plain("UTC", 1))).body.version).toBe(1);
+    expect(await everything(r)).toBe(before);
+  });
+
+  it("allows 32 variables and 64 KiB in all, and refuses a 33rd or a byte more", async () => {
+    const r = await room();
+    await inRoom(r.room, (sql) => {
+      for (let i = 0; i < 32; i++) sql.exec("INSERT INTO app_env (name, kind, plain_value, preview_mode, change_no, set_by, updated_at) VALUES (?, 'plain', 'x', 'same', 1, ?, 1)", `V${i}`, r.owner.id);
+      sql.exec("INSERT INTO app_env_state (singleton, version) VALUES (1, 32)");
+    });
+    expect(refused(await set(r, "ONE_MORE", plain("x", 32)))).toEqual([409, "env_limit"]);
+    expect((await set(r, "V0", plain("y", 32))).status).toBe(200);
+    const big = "x".repeat(4096);
+    await inRoom(r.room, (sql) => {
+      sql.exec("DELETE FROM app_env");
+      for (let i = 0; i < 7; i++) sql.exec("INSERT INTO app_env (name, kind, plain_value, preview_mode, preview_plain, change_no, set_by, updated_at) VALUES (?, 'plain', ?, 'different', ?, 1, ?, 1)", `B${i}`, big, big, r.owner.id);
+    });
+    // 56 KiB stored: 8 KiB more fits exactly, and one byte more doesn't.
+    expect(refused(await set(r, "LAST", plain(big, 33, `${big.slice(1)}xx`)))).toEqual([400, "env_value_too_large"]);
+    expect(refused(await set(r, "LAST", { kind: "plain", value: big, expected_version: 33, preview: { mode: "different", value: big } }))).toEqual([200, undefined]);
+    expect(refused(await set(r, "MORE", plain("x", 34)))).toEqual([409, "env_limit"]);
+  });
+
+  it("allows 60 changes in a rolling hour and refuses the 61st", async () => {
+    const r = await room();
+    await inRoom(r.room, (sql) => {
+      for (let i = 0; i < 59; i++) sql.exec("INSERT INTO app_env_change (at) VALUES (?)", Date.now() - 1000 * i);
+    });
+    expect((await set(r, "SHOP_TZ", plain("UTC", 0))).status).toBe(200);
+    expect(refused(await set(r, "SHOP_TZ", plain("x", 1)))).toEqual([429, "env_rate_limited"]);
+    // An hour on, the old ones no longer count.
+    await inRoom(r.room, (sql) => void sql.exec("UPDATE app_env_change SET at = at - 3600000"));
+    expect((await set(r, "SHOP_TZ", plain("x", 1))).status).toBe(200);
+  });
+});
+
+describe("what a change leaves behind", () => {
+  it("audits the name, kind and preview mode, tells the room's people who may change them by IDs, and never writes a value", async () => {
+    const r = await room();
+    const VALUE = "canary-plain-7f3e";
+    await set(r, "SHOP_TZ", plain(VALUE, 0, `${VALUE}-preview`));
+    await remove(r, "SHOP_TZ", { expected_version: 1 });
+    const audited = await all(r.room, "SELECT actor_id, action, target_id, prior_json, new_json FROM audit_event WHERE action LIKE 'app_env.%' ORDER BY seq");
+    expect(audited.map((a: any) => [a.actor_id, a.action, a.target_id, a.prior_json && JSON.parse(a.prior_json), JSON.parse(a.new_json)])).toEqual([
+      [r.owner.id, "app_env.set", "app_env", null, { name: "SHOP_TZ", kind: "plain", preview_mode: "different", version: 1 }],
+      [r.owner.id, "app_env.removed", "app_env", { name: "SHOP_TZ", kind: "plain", preview_mode: "different" }, { name: "SHOP_TZ", version: 2 }],
+    ]);
+    const events = await all(r.room, "SELECT id, type, actor_id, reason, subject_id, task_id FROM event WHERE type LIKE 'app_env.%' ORDER BY seq");
+    expect(events.map(({ id: _, ...e }: any) => e)).toEqual([
+      { type: "app_env.set", actor_id: r.owner.id, reason: null, subject_id: null, task_id: null },
+      { type: "app_env.removed", actor_id: r.owner.id, reason: null, subject_id: null, task_id: null },
+    ]);
+    // To the admin who is a person; never the agent holding the admin role, and never the owner, who did it.
+    const told = await all(r.room, "SELECT recipient_principal_id AS who FROM outbox WHERE event_id = ?", events[0].id);
+    expect(told.map((o: any) => o.who)).toEqual([r.admin.id]);
+    // Nowhere but the variable's own row, which the removal deleted.
+    const dump = await inRoom(r.room, (sql) => JSON.stringify(["audit_event", "event", "outbox", "app_env", "app_env_state", "app_env_change", "release_env"].map((t) => sql.exec(`SELECT * FROM ${t}`).toArray())));
+    expect(dump).not.toContain(VALUE);
+    // The idempotency records: the request's fingerprint never holds the value. A plain value is in the stored replay
+    // answer, as in the read the same person makes; the secret slice must keep a secret's value out of it (APP-ENV.md,
+    // "Before secrets").
+    const kept = await all(r.room, "SELECT key, request_hash, response_json FROM idempotency WHERE actor_id = ?", r.owner.id);
+    const mine = kept.filter((row: any) => row.key.startsWith("ae-key-"));
+    expect(mine.length).toBeGreaterThanOrEqual(2);
+    for (const row of mine) {
+      expect(row.request_hash).toMatch(/^[0-9a-f]{64}$/);
+      expect(row.request_hash).not.toContain(VALUE);
+      expect(row.key).not.toContain(VALUE);
+    }
+    expect(mine.some((row: any) => row.response_json.includes(VALUE))).toBe(true);
+  });
+});

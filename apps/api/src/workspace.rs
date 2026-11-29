@@ -72,6 +72,7 @@ type Identity = Verified;
 
 mod a2a_out;
 mod a2a_read;
+mod app_env;
 mod asset_links;
 mod changes;
 mod collaboration;
@@ -4830,6 +4831,10 @@ impl Workspace {
                 | ["preview-hostname"]
                 | ["preview-hostname", "check"]
         ) && crate::releases::switched_on(&self.env).await;
+        // The room's app variables (decision 277) are there only while release and `APP_ENV` are both on.
+        let app_env_route_on = matches!(tail, ["app-env"] | ["app-env", _])
+            && crate::releases::switched_on(&self.env).await
+            && crate::app_env::switched_on(&self.env).await;
         // The `deploy` action of the grant route (M6 step 6) is there only while release is switched on, as every M6
         // route. The route itself is M5's, and is there while managed repositories are.
         let deploy_grants_on = matches!(tail, ["repository", "grants"])
@@ -4972,6 +4977,8 @@ impl Workspace {
                     &who,
                     crate::content_provider::content_domain(&self.env).as_deref(),
                 ),
+                // The room's app variables (decision 277): names and kinds, and values for those who may read them.
+                ["app-env"] if app_env_route_on => app_env::read(&sql, &who),
                 // The room's preview (M8 step 6): whoever may view it, then whether previews are on, after who.
                 ["preview"] if release_route_on => {
                     let previews = crate::previews::setting(&self.env).await;
@@ -5759,6 +5766,30 @@ impl Workspace {
                     |_: &SqlStorage, who: &Participant| release_config::may_configure(who),
                     move |sql, who, now| {
                         release_config::handle_set(sql, who, &body, &reads, domain.as_deref(), now)
+                    },
+                )
+            }
+            // The room's app variables (decision 277), as the release configuration: who first, by the room's rows, then
+            // the caller's own record, and the transaction checks again. A stored answer goes only to someone who may
+            // still change them.
+            (env_method @ (Method::Put | Method::Delete), ["app-env", name])
+                if app_env_route_on =>
+            {
+                app_env::may_change(&who)?;
+                let remove = matches!(env_method, Method::Delete);
+                let reads = self.config_reads(&identity.id, false).await?;
+                let name = (*name).to_owned();
+                let caller_id = identity.id.clone();
+                self.command_checked(
+                    &identity,
+                    key,
+                    hash,
+                    stops_when_archived,
+                    test_fail,
+                    |_: &SqlStorage, who: &Participant| app_env::may_change(who),
+                    move |sql, who, now| {
+                        let holds = release_config::caller_holds(sql, &reads, &caller_id)?;
+                        app_env::handle_change(sql, who, &name, &body, remove, holds, now)
                     },
                 )
             }

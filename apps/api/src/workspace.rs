@@ -123,6 +123,7 @@ mod repo_unpublish;
 mod repositories;
 mod roles;
 mod room_app;
+mod room_delete;
 mod script_bindings;
 mod store_delete;
 mod submission_files;
@@ -141,6 +142,7 @@ pub(crate) use preview_access::{
 pub(crate) use public::{INTERNAL_EXPLORE_ENTRY, INTERNAL_PUBLIC_PAGE};
 pub(crate) use public_claims::{INTERNAL_PUBLIC_CLAIM, INTERNAL_PUBLIC_CLAIM_STATUS};
 pub(crate) use release_switch::INTERNAL_RELEASE_SWITCH_NOTICE;
+pub(crate) use room_delete::{INTERNAL_ROOM_RESTORE, INTERNAL_ROOM_RESTORE_CHECK};
 pub(crate) use store_delete::INTERNAL_APP_DATA_DELETE;
 pub(crate) use takedown::{
     INTERNAL_APP_SUSPENSION, INTERNAL_HOSTNAME_NOTICE, INTERNAL_TAKEDOWN_CHECK,
@@ -303,10 +305,14 @@ fn write_denials(sql: &SqlStorage, held: &HeldDenials) -> R<()> {
 fn resolve_caller(sql: &SqlStorage, identity: &Identity) -> R<Participant> {
     let room = rows(
         sql,
-        "SELECT owner_person_id, owner_org_id, owner_left_at, owner_since FROM workspace",
+        "SELECT owner_person_id, owner_org_id, owner_left_at, owner_since, status FROM workspace",
         vec![],
     )?;
     let room = room.first().ok_or_else(ApiError::workspace_not_found)?;
+    // A deleted room (decision 276) holds nobody, its owner included, and answers as a missing room.
+    if room["status"].as_str() == Some(room_delete::DELETED) {
+        return Err(ApiError::workspace_not_found());
+    }
     let kind = parse_kind(&identity.kind);
     if kind == PrincipalKind::Person
         && room["owner_person_id"].as_str() == Some(identity.id.as_str())
@@ -2947,6 +2953,8 @@ pub struct Workspace {
     denial_alarm_set: std::cell::Cell<bool>,
     /// File sweeps that failed in a row, which backs off how soon the alarm comes back for them. A restart forgets it.
     sweep_failures: std::cell::Cell<u32>,
+    /// Deleted-room upkeeps that failed in a row (decision 276), for its backoff.
+    room_delete_failures: std::cell::Cell<u32>,
     /// Scan sends that failed in a row, and when the room may send again. A restart forgets both.
     scan_send_failures: std::cell::Cell<u32>,
     scan_send_retry_at: std::cell::Cell<i64>,
@@ -3240,6 +3248,52 @@ impl Workspace {
         })?;
         let value = out.borrow_mut().take();
         value.ok_or_else(|| ApiError::internal("recovery produced no result"))
+    }
+
+    /// Deletes the room (decision 276), for its owner. It runs as `command` does, with one difference: once the room is
+    /// deleted it holds nobody, so the caller's own retry, by their key and the same request, gets its stored answer before
+    /// anything else, and everything else gets the missing room's 404. An archived room may be deleted.
+    fn delete_room(
+        &self,
+        identity: &Identity,
+        key: Option<String>,
+        hash: String,
+        body: Value,
+        test_fail: bool,
+    ) -> R<Value> {
+        let key = key
+            .filter(|k| !k.is_empty() && k.len() <= MAX_KEY_BYTES)
+            .ok_or_else(ApiError::idempotency_required)?;
+        let sql = self.state.storage().sql();
+        let identity = identity.clone();
+        let out: Rc<RefCell<Option<Value>>> = Rc::new(RefCell::new(None));
+        let slot = out.clone();
+        transaction_sync(&self.state, move || {
+            let now = now_ms();
+            if room_delete::is_deleted(&sql)? {
+                let answer = stored_answer(&sql, &identity.id, &key, &hash, now)?
+                    .ok_or_else(ApiError::workspace_not_found)?;
+                *slot.borrow_mut() = Some(answer);
+                return Ok(());
+            }
+            let who = resolve_caller(&sql, &identity)?;
+            if let Some(answer) = stored_answer(&sql, &identity.id, &key, &hash, now)? {
+                *slot.borrow_mut() = Some(answer);
+                return Ok(());
+            }
+            let value = room_delete::handle(&sql, &who, &body, now)?;
+            store_answer(&sql, &identity.id, &key, &hash, &value, now)?;
+            #[cfg(feature = "failpoints")]
+            if test_fail {
+                return Err(ApiError::internal("injected failure"));
+            }
+            #[cfg(not(feature = "failpoints"))]
+            let _ = test_fail;
+            *slot.borrow_mut() = Some(value);
+            Ok(())
+        })?;
+        let value = out.borrow_mut().take();
+        value.ok_or_else(|| ApiError::internal("delete produced no result"))
     }
 
     /// Applies a global disconnect in this room, and always leaves the floor behind, even for a non-member,
@@ -3607,8 +3661,30 @@ impl Workspace {
         let Some(room) = room.first() else {
             return Ok(());
         };
-        let pending = rows(&sql, "SELECT seq, principal_id, org_id, role, removed FROM index_outbox ORDER BY seq LIMIT 100", vec![])?;
         let db = self.env.d1("DB")?;
+        // A deleted room's rows go from the listing, every one of them, so nobody lists it and it holds no slot there
+        // (decision 276). Nothing can queue a row for it again.
+        if room["status"].as_str() == Some(room_delete::DELETED) {
+            // Once its rows are gone, nothing is owed until something queues another. Only what was queued before the
+            // delete ran is cleared, so a row queued meanwhile, by a restore, is still written.
+            let Some(upto) = rows(&sql, "SELECT max(seq) AS seq FROM index_outbox", vec![])?
+                .first()
+                .and_then(|row| row["seq"].as_i64())
+            else {
+                return Ok(());
+            };
+            db.prepare("DELETE FROM membership_index WHERE workspace_id = ?")
+                .bind(&[room["id"].as_str().unwrap_or("").into()])?
+                .run()
+                .await?;
+            exec(
+                &sql,
+                "DELETE FROM index_outbox WHERE seq <= ?",
+                vec![upto.into()],
+            )?;
+            return Ok(());
+        }
+        let pending = rows(&sql, "SELECT seq, principal_id, org_id, role, removed FROM index_outbox ORDER BY seq LIMIT 100", vec![])?;
         for row in &pending {
             // The room's name and status as they are now aren't for someone already out.
             let removed = int(&row["removed"]) != 0;
@@ -3963,6 +4039,11 @@ impl Workspace {
         if let Some(next) = removal::next_due(&sql, now, self.sweep_failures.get())? {
             due = Some(due.map_or(next, |d| d.min(next)));
         }
+        // A deleted room's slot, then its erasure (decision 276).
+        if let Some(next) = room_delete::next_due(&sql, now, self.room_delete_failures.get())? {
+            let next = next.max(now + 10);
+            due = Some(due.map_or(next, |d| d.min(next)));
+        }
         if let Some(next) = migrated
             .then(|| repo_tokens::next_due(&sql))
             .transpose()?
@@ -4298,6 +4379,10 @@ impl Workspace {
             return Err(ApiError::workspace_not_found());
         }
         self.migrate_if_needed()?;
+        // A deleted room's page and Explore entry stop at once, whatever the discovery index still holds (decision 276).
+        if room_delete::is_deleted(&sql)? {
+            return Err(ApiError::workspace_not_found());
+        }
         if req.path() == public::INTERNAL_PUBLIC_PAGE {
             return public::page(&sql, reader.as_ref(), enabled, &url);
         }
@@ -4315,8 +4400,12 @@ impl Workspace {
             return Err(ApiError::workspace_not_found());
         }
         self.migrate_if_needed()?;
+        // A claim's status answers for a deleted room too, `not_held`, so the claimant's own limits free its place.
         if req.path() == public_claims::INTERNAL_PUBLIC_CLAIM_STATUS {
             return public_claims::status(&sql, &req.url()?);
+        }
+        if room_delete::is_deleted(&sql)? {
+            return Err(ApiError::workspace_not_found());
         }
         let identity: Identity = serde_json::from_str(
             &req.headers()
@@ -4349,6 +4438,9 @@ impl Workspace {
             return Err(ApiError::workspace_not_found());
         }
         self.migrate_if_needed()?;
+        if room_delete::is_deleted(&sql)? {
+            return Err(ApiError::workspace_not_found());
+        }
         let body: Value =
             serde_json::from_str(&req.text().await?).map_err(|_| ApiError::invalid_argument())?;
         let out: Rc<RefCell<Option<Value>>> = Rc::new(RefCell::new(None));
@@ -4371,6 +4463,9 @@ impl Workspace {
             return Err(preview_access::refused());
         }
         self.migrate_if_needed()?;
+        if room_delete::is_deleted(&sql)? {
+            return Err(preview_access::refused());
+        }
         let previews = crate::previews::setting(&self.env).await;
         let Some(key) = crate::preview_access::signing_key(&self.env).await else {
             return Err(ApiError::not_found());
@@ -4422,6 +4517,11 @@ impl Workspace {
         }
         if req.path() == moderation::INTERNAL_SUSPENSION {
             return self.operator_suspension(req).await;
+        }
+        if req.path() == room_delete::INTERNAL_ROOM_RESTORE_CHECK
+            || req.path() == room_delete::INTERNAL_ROOM_RESTORE
+        {
+            return self.operator_restore(req).await;
         }
         if req.path() == merges::INTERNAL_REPOSITORY_RECHECK {
             return self.operator_recheck(req).await;
@@ -4529,6 +4629,13 @@ impl Workspace {
         let path = req.path();
         let url = req.url()?;
 
+        // A deleted room's invitations answer as an unknown room's do (decision 276), an accepted one's replay included.
+        if (path == INTERNAL_ACCEPT_PATH || path == INTERNAL_PREVIEW_PATH)
+            && store::is_initialized(&sql)?
+            && room_delete::is_deleted(&sql)?
+        {
+            return Err(ApiError::invitation_not_found());
+        }
         if path == INTERNAL_ACCEPT_PATH {
             if cfg!(feature = "failpoints") {
                 *self.test_generation.borrow_mut() = req
@@ -4599,12 +4706,34 @@ impl Workspace {
                 .map_err(|_| ApiError::invalid_argument())?;
             return self.scan_verdict(body);
         }
+        let path_parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+        // Deleting the room (decision 276) decides what a deleted room tells its owner's retry, so it comes before the rest.
+        if method == Method::Post && matches!(path_parts.get(3..), Some(["delete"])) {
+            let key = req.headers().get("idempotency-key")?;
+            let raw = req.text().await?;
+            let body: Value = if raw.trim().is_empty() {
+                json!({})
+            } else {
+                serde_json::from_str(&raw).map_err(|_| ApiError::invalid_argument())?
+            };
+            let hash = format!(
+                "{:x}",
+                Sha256::digest(format!("{method:?} {path} {body}").as_bytes())
+            );
+            let test_fail =
+                cfg!(feature = "failpoints") && req.headers().get("x-test-fail")?.is_some();
+            return self.delete_room(&identity, key, hash, body, test_fail);
+        }
+        // Everything else a deleted room answers as a missing room: invitations, uploads, an agent's owner, recovery and
+        // oversight included. Its alarm's own work doesn't come through here.
+        if room_delete::is_deleted(&sql)? {
+            return Err(ApiError::workspace_not_found());
+        }
         if path == crate::INTERNAL_DOWNLOAD {
             let body: Value = serde_json::from_str(&req.text().await?)
                 .map_err(|_| ApiError::invalid_argument())?;
             return downloads::begin(&sql, &resolve_caller(&sql, &identity)?, &body);
         }
-        let path_parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
         if cfg!(feature = "failpoints") {
             let forced = req
                 .headers()
@@ -5933,6 +6062,7 @@ impl DurableObject for Workspace {
             denials_held: RefCell::new(HeldDenials::new()),
             denial_alarm_set: std::cell::Cell::new(false),
             sweep_failures: std::cell::Cell::new(0),
+            room_delete_failures: std::cell::Cell::new(0),
             scan_send_failures: std::cell::Cell::new(0),
             scan_send_retry_at: std::cell::Cell::new(0),
             provision_not_before: std::cell::Cell::new(0),
@@ -6052,6 +6182,18 @@ impl DurableObject for Workspace {
         if let Err(error) = self.hostname_upkeep().await {
             console_error!("hostname upkeep failed: {:?}", error.code());
         }
+        // A deleted room's slot given back and, 7 days on, its content erased (decision 276).
+        match self.room_delete_upkeep().await {
+            Ok(()) => self.room_delete_failures.set(0),
+            Err(error) => {
+                console_error!("room delete upkeep failed: {:?}", error.code());
+                self.room_delete_failures
+                    .set(self.room_delete_failures.get().saturating_add(1));
+            }
+        }
+        // Nothing new starts for a deleted room: no repository made, no merge, no read of a change and no offer sent. What
+        // takes things down above still runs.
+        let deleted = room_delete::is_deleted(&self.state.storage().sql()).unwrap_or(false);
         let index = self.drain_index().await;
         if let Err(error) = &index {
             console_error!("index projection failed: {:?}", error);
@@ -6076,7 +6218,11 @@ impl DurableObject for Workspace {
             );
         }
         // A pending request for the room's repository. It always leaves the request ready, failed or uncertain.
-        let provisioned = self.provision().await;
+        let provisioned = if deleted {
+            Ok(())
+        } else {
+            self.provision().await
+        };
         if let Err(error) = &provisioned {
             console_error!("provisioning failed: {:?}", error.code());
         }
@@ -6091,7 +6237,11 @@ impl DurableObject for Workspace {
             );
         }
         // A merge that was asked for is carried out, one recorded step at a time.
-        if let Err(error) = self.merge_upkeep().await {
+        if let Err(error) = if deleted {
+            Ok(())
+        } else {
+            self.merge_upkeep().await
+        } {
             console_error!("merge upkeep failed: {:?}", error.code());
         }
         // A ready link's protections and settings, read back once a day (ADR 0009's drift check).
@@ -6104,7 +6254,11 @@ impl DurableObject for Workspace {
             console_error!("repo token upkeep failed: {:?}", error.code());
         }
         // Pull requests whose state is stale are read again, within the read cap.
-        if let Err(error) = self.refresh_changes().await {
+        if let Err(error) = if deleted {
+            Ok(())
+        } else {
+            self.refresh_changes().await
+        } {
             console_error!("change refresh failed: {:?}", error.code());
         }
         // A link off ready unpublishes the room's app, once the deployment's ceiling allows it: worked out from the
@@ -6133,7 +6287,11 @@ impl DurableObject for Workspace {
         // One failing doesn't hold up the other.
         let outbox = self.drain_outbox().await;
         // A2A offers go on their own queue. An attempt that couldn't be queued waits with its own backoff.
-        if let Err(error) = self.drain_a2a().await {
+        if let Err(error) = if deleted {
+            Ok(())
+        } else {
+            self.drain_a2a().await
+        } {
             console_error!("a2a outbox drain failed: {:?}", error.code());
         }
         if let Err(error) = &outbox {

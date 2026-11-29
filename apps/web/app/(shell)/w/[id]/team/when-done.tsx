@@ -5,15 +5,17 @@ import { Panel } from "@/components/design-system/layout";
 import { Button } from "@/components/ui/button";
 import { CommandNotice, useCommands } from "./commands";
 import { ConfirmAction } from "./confirm-action";
+import { DeleteWorkroom } from "./delete-workroom";
 import { MOBILE_TARGET } from "./field";
 
 /**
  * When it's done (after `apps/demo`'s `team()`): archive the workroom or bring it back. Shown only to those the server sends a
  * policy version, its owner and human admins; Rust decides each request (`archiveWorkspace`, `unarchiveWorkspace`). The demo
  * says the live site keeps running; the API unpublishes a room's app when it's archived (ADR 0010), so the words say that.
- * Deleting a workroom has no command yet, so it isn't offered.
+ * Deleting it (`deleteWorkspace`, decision 276) is the owner's alone, so it's offered only to the person the room read names as
+ * owner; `name` is the room's name as stored, which the owner types to confirm.
  */
-export function WhenDone({ base, room, archived, policyVersion }: { base: string; room: string; archived: boolean; policyVersion: number }) {
+export function WhenDone({ base, room, name, archived, policyVersion, isOwner = false }: { base: string; room: string; name?: string; archived: boolean; policyVersion: number; isOwner?: boolean }) {
   const commands = useCommands(policyVersion);
   const [pending, setPending] = useState(false);
 
@@ -58,6 +60,7 @@ export function WhenDone({ base, room, archived, policyVersion }: { base: string
             </div>
           </>
         )}
+        {isOwner ? <DeleteWorkroom base={base} room={room} name={name ?? room} send={commands.send} focusAfter={commands.noticeRef} disabled={pending || commands.retrying} /> : null}
       </Panel>
     </section>
   );

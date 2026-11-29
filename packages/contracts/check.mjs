@@ -461,5 +461,16 @@ const found = collectErrorCodes(readSources(new URL("../../", import.meta.url).p
 problems.push(...found.problems, ...compareWithEnum(errorCodes, found, INTERNAL_ONLY), ...compareExcluded(EXCLUDED_SURFACES, found));
 const apart = [...found.excluded.keys()].filter((code) => !found.codes.has(code));
 
+// Decision 276: the owner-approved words for a deleted room live once, as `podster_core::room_delete::ROOM_DELETED_NOTICE`.
+// The contract's `deleteWorkspace` summary and the web's dialog carry exact copies, which may not drift from it.
+const roomRoot = new URL("../../", import.meta.url);
+const roomNotice = readFileSync(new URL("crates/core/src/room_delete.rs", roomRoot), "utf8").match(/pub const ROOM_DELETED_NOTICE: &str = "([^"]+)";/)?.[1];
+if (!roomNotice) problems.push("room_delete.rs: no ROOM_DELETED_NOTICE");
+else {
+  if (!operations.get("deleteWorkspace")?.op.summary?.includes(roomNotice)) problems.push("deleteWorkspace: its summary doesn't carry ROOM_DELETED_NOTICE exactly");
+  const web = readFileSync(new URL("apps/web/app/(shell)/w/[id]/team/delete-workroom.tsx", roomRoot), "utf8").match(/export const ROOM_DELETED_NOTICE = "([^"]+)";/)?.[1];
+  if (web !== roomNotice) problems.push("delete-workroom.tsx: ROOM_DELETED_NOTICE isn't core's exactly");
+}
+
 if (problems.length) { console.error(problems.join("\n")); process.exit(1); }
 console.log(`${Object.keys(capabilities).length} capabilities match ${operations.size} operations; Error.code lists the ${errorCodes.size} codes the scan found in the REST error body (not OAuth's, MCP's, JSON-RPC's, A2A's or Agent Auth's, and not codes built at run time; error-codes.mjs lists what the scan can't see); ${Object.keys(INTERNAL_ONLY).length} internal-only codes, each at its pinned sites, and ${apart.length} answered only on excluded surfaces (${apart.join(", ")}) are left out, and each excluded surface answers exactly its pinned codes`);

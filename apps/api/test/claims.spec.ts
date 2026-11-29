@@ -417,6 +417,18 @@ describe("the deeper review's checks", () => {
     expect((await api(taker, "GET", `/v1/workspaces/${rooms[0].id}`)).status).toBe(200);
   });
 
+  it("frees a claim's place when its room is deleted (decision 276)", async () => {
+    const rooms = await Promise.all(Array.from({ length: 4 }, () => publicRoom()));
+    const taker = await agent();
+    for (const room of rooms.slice(0, 3)) expect((await claim(taker, room.handle, room.role)).status).toBe(200);
+    expect((await claim(taker, rooms[3].handle, rooms[3].role)).code).toBe("limit_exceeded");
+    const deleted = await api(OWNER, "POST", `/v1/workspaces/${rooms[0].id}/delete`, { policy_version: await version(rooms[0].id), confirm_name: "Open survey" });
+    expect(deleted.status, deleted.text).toBe(200);
+    // The deleted room still answers its claim's status, `not_held`, so the agent's own count lets the place go.
+    expect((await claim(taker, rooms[3].handle, rooms[3].role)).status).toBe(200);
+    expect((await api(taker, "GET", `/v1/workspaces/${rooms[0].id}`)).code).toBe("workspace_not_found");
+  });
+
   it("doesn't mark the index for task and message events (item 9)", async () => {
     const room = await publicRoom();
     const before = await inRoom(room.id, (sql) => sql.exec("SELECT seq, pending FROM public_index_outbox").one());

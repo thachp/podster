@@ -130,6 +130,7 @@ pub(super) fn room_state(sql: &SqlStorage) -> R<RoomState> {
             policy_version: u64::try_from(int(&room["policy_version"])).unwrap_or(0),
             created_at: int(&room["created_at"]),
             archived: room["status"].as_str() == Some("archived"),
+            deleted: room["status"].as_str() == Some(super::room_delete::DELETED),
             // Engineering rooms come with managed repositories (M5). Until then every room is General.
             workflow: Workflow::General,
             topic: room["topic"].as_str().and_then(Topic::from_name),

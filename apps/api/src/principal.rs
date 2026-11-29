@@ -86,6 +86,8 @@ CREATE TABLE IF NOT EXISTS org_room_seeded (id INTEGER PRIMARY KEY CHECK (id = 1
 const MAX_ROOMS_PER_ORG: i64 = 20;
 const AGENT_ROOMS_LISTED: i32 = 200;
 const REMOVAL_NOTICE: &str = "member.revoked";
+/// A room's deletion (decision 276) ends every place in it, so it's a removal notice too: the one event left from that room.
+const DELETION_NOTICE: &str = "workspace.deleted";
 const INBOX_CAPACITY: i64 = 10_000;
 const UNREAD_KEPT_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 const ACKED_KEPT_MS: i64 = 7 * 24 * 60 * 60 * 1000;
@@ -346,7 +348,7 @@ fn expire_inbox(sql: &SqlStorage, now: i64) -> R<()> {
 }
 
 /// Stores one event, once, in the caller's transaction, so a failure leaves nothing behind and the retry starts clean.
-/// A removal notice first clears
+/// A removal notice, or a room's deletion, first clears
 /// everything from that room, read or not, so the notice is all that remains. It also sets a floor in the room's own
 /// event order, because a send that timed out can still arrive afterward, and the clearing makes it look new.
 fn deliver(sql: &SqlStorage, body: &Value, now: i64) -> R<Value> {
@@ -386,7 +388,7 @@ fn deliver(sql: &SqlStorage, body: &Value, now: i64) -> R<Value> {
         return Ok(json!({ "delivered": false }));
     }
     expire_inbox(sql, now)?;
-    if kind == REMOVAL_NOTICE {
+    if kind == REMOVAL_NOTICE || kind == DELETION_NOTICE {
         exec(
             sql,
             "INSERT OR REPLACE INTO inbox_floor (workspace_id, event_seq) VALUES (?, ?)",
@@ -1340,12 +1342,16 @@ pub async fn count_preview_access(env: &Env, person: &str) -> R<Option<i64>> {
     })
 }
 
-/// Takes one of an organization's room slots, or refuses at the limit.
-pub async fn reserve_org_room(env: &Env, org: &str, workspace: &str) -> R<()> {
+/// Takes one of an organization's room slots, or refuses at the limit. Answers whether this call took it, rather than
+/// finding the room already holding one.
+pub async fn reserve_org_room(env: &Env, org: &str, workspace: &str) -> R<bool> {
     let body = json!({ "org": org, "workspace": workspace });
-    let response = internal(env, org, "/internal/org-room-reserve", &body).await?;
+    let mut response = internal(env, org, "/internal/org-room-reserve", &body).await?;
     match response.status_code() {
-        200 => Ok(()),
+        200 => Ok(response
+            .json::<Value>()
+            .await
+            .map_or(true, |answer| answer["newly"] != Value::Bool(false))),
         409 => Err(ApiError::limit_exceeded()),
         _ => Err(ApiError::internal("couldn't reserve a room")),
     }
@@ -2003,6 +2009,16 @@ impl Principal {
                 let org = body["org"].as_str().unwrap_or_default().to_string();
                 let workspace = body["workspace"].as_str().unwrap_or_default().to_string();
                 seed_org_rooms(&self.env, &sql, &org).await?;
+                // A room that already holds its slot keeps it: a restore's retry, or one before the slot was given back.
+                if !rows(
+                    &sql,
+                    "SELECT workspace_id FROM org_room WHERE workspace_id = ?",
+                    vec![workspace.as_str().into()],
+                )?
+                .is_empty()
+                {
+                    return Ok(json!({ "reserved": true, "newly": false }));
+                }
                 let held = rows(&sql, "SELECT count(*) AS n FROM org_room", vec![])?
                     .first()
                     .map_or(0, |row| int(&row["n"]));
@@ -2014,7 +2030,7 @@ impl Principal {
                     "INSERT OR IGNORE INTO org_room (workspace_id) VALUES (?)",
                     vec![workspace.as_str().into()],
                 )?;
-                return Ok(json!({ "reserved": true }));
+                return Ok(json!({ "reserved": true, "newly": true }));
             }
             // Test builds only: whether a test switched managed repositories on for this organization alone.
             #[cfg(feature = "failpoints")]

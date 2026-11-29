@@ -43,6 +43,7 @@ fn public_room() -> RoomState {
             policy_version: 3,
             created_at: 1,
             archived: false,
+            deleted: false,
             workflow: Workflow::Engineering,
             topic: Some(Topic::Engineering),
             require_person_review: true,
@@ -296,6 +297,13 @@ fn only_a_public_room_under_its_current_handle_is_shown() {
     let mut suspended = public_room();
     suspended.room.suspended = true;
     assert!(page(&suspended).is_none());
+
+    // A room its owner deleted (decision 276), archived or not, answers as a missing room.
+    let mut deleted = public_room();
+    deleted.room.deleted = true;
+    assert!(page(&deleted).is_none());
+    deleted.room.archived = true;
+    assert!(page(&deleted).is_none());
 
     let mut no_handle = public_room();
     no_handle.room.public_handle = None;
@@ -948,7 +956,7 @@ fn an_archived_public_room_resolves_but_isnt_listed() {
 }
 
 #[test]
-fn a_private_suspended_or_undated_room_is_a_blank_tombstone() {
+fn a_private_suspended_deleted_or_undated_room_is_a_blank_tombstone() {
     let blank = PublicIndexRow {
         resolvable: false,
         listed: false,
@@ -964,7 +972,15 @@ fn a_private_suspended_or_undated_room_is_a_blank_tombstone() {
     suspended_archived.room.archived = true;
     let mut no_time = public_room();
     no_time.room.published_at = None;
-    for state in [private_room(), suspended, suspended_archived, no_time] {
+    let mut deleted = public_room();
+    deleted.room.deleted = true;
+    for state in [
+        private_room(),
+        suspended,
+        suspended_archived,
+        no_time,
+        deleted,
+    ] {
         assert_eq!(index_row(&state, None), blank);
         // A tombstone keeps the last handle it's given, never the room's current one.
         let tombstone = index_row(&state, Some("pub_00000000000000000000000000000001"));

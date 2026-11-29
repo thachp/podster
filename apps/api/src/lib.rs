@@ -159,7 +159,7 @@ pub(crate) fn secret(env: &Env, name: &str) -> Setting {
     }
 }
 
-fn room_limit_applies(org: &str) -> bool {
+pub(crate) fn room_limit_applies(org: &str) -> bool {
     !cfg!(feature = "failpoints") || org.starts_with("org_limit_")
 }
 
@@ -570,6 +570,16 @@ async fn route(
                 body.as_deref(),
             )
             .await;
+        }
+        // Restoring a deleted room within its 7 days (decision 276): operators only.
+        ["v1", "moderation", "workspaces", workspace, "restore"] if method == Method::Post => {
+            let key = req.headers().get("idempotency-key")?;
+            let unchecked = if cfg!(feature = "failpoints") {
+                req.headers().get("x-test-restore-unchecked")?
+            } else {
+                None
+            };
+            return moderation::restore_room(&env, &caller, workspace, key, unchecked).await;
         }
         ["v1", "moderation", "repositories", workspace, "recheck"] if method == Method::Post => {
             let key = req.headers().get("idempotency-key")?;

@@ -4,8 +4,9 @@
 //! after.
 //!
 //! **In the command's transaction,** reusing each path that already takes those things down:
-//! - `workspace.deleted`, IDs only, to everyone in the room, recorded first so it's the removal notice each inbox keeps
-//!   (`principal::deliver` clears the room's earlier events from an inbox for it, as for `member.revoked`);
+//! - `workspace.deleted`, IDs only, to everyone who was in the room, recorded last so it's the removal notice each inbox
+//!   keeps and nothing lands after it (`principal::deliver` clears the room's earlier events from an inbox for it, as for
+//!   `member.revoked`);
 //! - the room's app unpublished, `UnpublishTrigger::RoomDeleted` through `takedown::unpublish_for`, which raises the
 //!   release epoch, deletes the preview (M8 step 6) and retires the label, so its store is owed its deletion as
 //!   `deleteAppData`'s job does it; the releases that hadn't gone live end in the bookkeeping that follows the commit;
@@ -238,6 +239,9 @@ pub(super) fn next_due(sql: &SqlStorage, now: i64, failures: u32) -> R<Option<i6
     } else {
         now.saturating_add((1000_i64 << failures.min(9)).min(5 * 60 * 1000))
     };
+    if !rows(sql, "SELECT id FROM room_slot_owed", vec![])?.is_empty() {
+        return Ok(Some((now + 10).max(not_before)));
+    }
     let Some(row) = rows(
         sql,
         "SELECT deleted_at, slot_released_at, erased_at FROM room_deletion",
@@ -331,6 +335,15 @@ fn slot_owed(sql: &SqlStorage) -> R<Option<(String, String)>> {
     }))
 }
 
+/// Records that the restored room is owed its organization's room slot, for the alarm to take again.
+fn owe_slot(sql: &SqlStorage, now: i64) -> R<()> {
+    exec(
+        sql,
+        "INSERT OR IGNORE INTO room_slot_owed (id, since) VALUES (1, ?)",
+        vec![now.into()],
+    )
+}
+
 /// Whether the room may be restored now, read from its rows: core's rule, on the erasure's own clock.
 fn restorable(sql: &SqlStorage, now: i64) -> R<()> {
     let deletion = rows(
@@ -360,12 +373,23 @@ fn restorable(sql: &SqlStorage, now: i64) -> R<()> {
 /// own record, which the Worker writes.
 fn restore(sql: &SqlStorage, now: i64) -> R<Value> {
     restorable(sql, now)?;
+    // A slot the alarm already gave back, or is giving back as this runs, is owed again: the Worker's reserve may have found
+    // the room still holding the slot it was about to give up. The alarm takes it again (`owed_slot_upkeep`).
+    let released = !rows(
+        sql,
+        "SELECT id FROM room_deletion WHERE slot_released_at IS NOT NULL",
+        vec![],
+    )?
+    .is_empty();
     exec(
         sql,
         "UPDATE workspace SET status = ?, visibility = 'private'",
         vec![ARCHIVED.into()],
     )?;
     exec(sql, "DELETE FROM room_deletion", vec![])?;
+    if released {
+        owe_slot(sql, now)?;
+    }
     let owner = rows(
         sql,
         "SELECT owner_person_id, owner_org_id FROM workspace",
@@ -458,8 +482,11 @@ impl Workspace {
     /// failure is logged by code and tried on the next alarm.
     pub(super) async fn room_delete_upkeep(&self) -> R<()> {
         let sql = self.state.storage().sql();
-        if !store::is_initialized(&sql)? || store::needs_migration(&sql)? || !is_deleted(&sql)? {
+        if !store::is_initialized(&sql)? || store::needs_migration(&sql)? {
             return Ok(());
+        }
+        if !is_deleted(&sql)? {
+            return self.owed_slot_upkeep(&sql).await;
         }
         // A slot that won't give back doesn't hold up the erasure; its failure is answered after.
         let released = self.give_slot_back(&sql).await;
@@ -486,14 +513,9 @@ impl Workspace {
         };
         principal::release_org_room(&self.env, &org, &room).await?;
         if !is_deleted(sql)? {
-            if crate::room_limit_applies(&org) {
-                principal::reserve_org_room(&self.env, &org, &room).await?;
-            }
-            console_log!(
-                "{}",
-                json!({ "at": "workspace.slot_kept_for_restore", "ws": room, "org": org })
-            );
-            return Ok(());
+            // Restored while the release was on its way: the slot is owed again, taken by the same retrying upkeep.
+            owe_slot(sql, now_ms())?;
+            return self.owed_slot_upkeep(sql).await;
         }
         exec(
             sql,
@@ -505,6 +527,55 @@ impl Workspace {
             json!({ "at": "workspace.slot_released", "ws": room, "org": org })
         );
         Ok(())
+    }
+}
+
+impl Workspace {
+    /// Takes the organization's room slot again for a restored room that is owed it. While the organization has none free,
+    /// the row stays with its attempts and the refusal's code, and the upkeep fails, so the alarm retries with its backoff
+    /// and the room is never silently left without its slot.
+    async fn owed_slot_upkeep(&self, sql: &SqlStorage) -> R<()> {
+        if rows(sql, "SELECT id FROM room_slot_owed", vec![])?.is_empty() {
+            return Ok(());
+        }
+        let room = rows(sql, "SELECT id, owner_org_id FROM workspace", vec![])?;
+        let Some(room) = room.first() else {
+            return Ok(());
+        };
+        let (id, org) = (
+            text(&room["id"]).unwrap_or_default(),
+            text(&room["owner_org_id"]).unwrap_or_default(),
+        );
+        let taken = if crate::room_limit_applies(&org) {
+            principal::reserve_org_room(&self.env, &org, &id)
+                .await
+                .map(|_| ())
+        } else {
+            Ok(())
+        };
+        match taken {
+            Ok(()) => {
+                exec(sql, "DELETE FROM room_slot_owed", vec![])?;
+                console_log!(
+                    "{}",
+                    json!({ "at": "workspace.slot_retaken", "ws": id, "org": org })
+                );
+                Ok(())
+            }
+            Err(refusal) => {
+                let code = refusal.code().unwrap_or("internal_error");
+                exec(
+                    sql,
+                    "UPDATE room_slot_owed SET attempts = attempts + 1, last_code = ?",
+                    vec![code.into()],
+                )?;
+                console_error!(
+                    "{}",
+                    json!({ "at": "workspace.slot_owed", "ws": id, "org": org, "code": code })
+                );
+                Err(refusal)
+            }
+        }
     }
 }
 

@@ -2,7 +2,7 @@
 
 use podster_core::room_delete::{
     decide_room_delete, erase_at, erase_due, RoomDeleteFacts, RoomDeleteRefusal,
-    DELETED_ROOM_KEPT_MS,
+    DELETED_ROOM_KEPT_MS, ROOM_DELETED_NOTICE,
 };
 
 fn facts<'a>(name: &'a str, typed: &'a str) -> RoomDeleteFacts<'a> {
@@ -147,4 +147,14 @@ fn a_deleted_room_is_restorable_until_its_erasure_is_due() {
     );
     assert_eq!(RoomRestoreRefusal::NotDeleted.code(), "invalid_transition");
     assert_eq!(RoomRestoreRefusal::WindowClosed.status(), 409);
+}
+
+#[test]
+fn a_deleted_room_is_described_in_the_owners_words_exactly() {
+    // The owner's approval of 2026-11-29 (decision 276). `packages/contracts/check.mjs` holds the contract's and the web's
+    // copies to this one.
+    assert_eq!(
+        ROOM_DELETED_NOTICE,
+        "Your workroom is deleted now, and nothing can read it. Podster's operators can restore it for 7 days. After that its contents are erased, though Cloudflare keeps a backup of the room's records for up to 30 more days; its files are gone for good."
+    );
 }

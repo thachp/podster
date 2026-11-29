@@ -786,8 +786,10 @@ CREATE TABLE IF NOT EXISTS preview_merge_check (release_id TEXT NOT NULL REFEREN
 // slot was given back (`slot_released_at`, by the alarm, which calls the organization's object), and when the room's data
 // was erased (`erased_at`, by the alarm, `podster_core::room_delete::erase_due`, 7 days on). `room_track_record` keeps,
 // from the same transaction, one line for each approved task: its ID, who did it and when it was approved, IDs and a time
-// only, so a contributor's approved work outlives the room's erasure. New tables, so the step runs again safely; no room
-// before it was deleted.
+// only, so a contributor's approved work outlives the room's erasure. `room_slot_owed` is one row while a restored room is
+// owed its organization's room slot back, because the slot was given up around the restore: the alarm takes it again and
+// deletes the row, and while the organization has none free the row stays, with its attempts and last refusal, for an
+// operator to see and the alarm to retry. New tables, so the step runs again safely; no room before it was deleted.
 "
 CREATE TABLE IF NOT EXISTS room_deletion (id INTEGER PRIMARY KEY CHECK (id = 1),
   deleted_at INTEGER NOT NULL CHECK (typeof(deleted_at) = 'integer'),
@@ -797,6 +799,10 @@ CREATE TABLE IF NOT EXISTS room_deletion (id INTEGER PRIMARY KEY CHECK (id = 1),
 CREATE TABLE IF NOT EXISTS room_track_record (task_id TEXT PRIMARY KEY CHECK (length(task_id) BETWEEN 1 AND 128),
   contributor_id TEXT NOT NULL CHECK (length(contributor_id) BETWEEN 1 AND 128),
   approved_at INTEGER NOT NULL CHECK (typeof(approved_at) = 'integer')) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS room_slot_owed (id INTEGER PRIMARY KEY CHECK (id = 1),
+  since INTEGER NOT NULL CHECK (typeof(since) = 'integer'),
+  attempts INTEGER NOT NULL DEFAULT 0 CHECK (typeof(attempts) = 'integer' AND attempts >= 0),
+  last_code TEXT CHECK (last_code IS NULL OR length(last_code) BETWEEN 1 AND 64));
 "];
 
 /// An alarm time as the moment itself, for the objects outside the room. A wait would be counted from a clock the

@@ -1419,8 +1419,19 @@ pub async fn restore_room(
     } else {
         false
     };
-    let restored = ask(body, crate::workspace::INTERNAL_ROOM_RESTORE).await;
-    let status = restored.as_ref().map_or(500, Response::status_code);
+    // The room's answer, read whole, so the operators' record can carry a refusal's own code.
+    let restored = match ask(body, crate::workspace::INTERNAL_ROOM_RESTORE).await {
+        Ok(mut response) => {
+            let status = response.status_code();
+            response
+                .json::<Value>()
+                .await
+                .map(|answer| (status, answer))
+                .map_err(ApiError::from)
+        }
+        Err(error) => Err(error),
+    };
+    let status = restored.as_ref().map_or(500, |(status, _)| *status);
     if status != 200 && newly_reserved {
         // Only a room still deleted gives the slot back: if another restore committed meanwhile, the slot is its.
         let still_deleted = match ask(
@@ -1441,20 +1452,17 @@ pub async fn restore_room(
             }
         }
     }
-    finish(
-        env,
-        seq,
-        if status == 200 {
-            "done"
-        } else {
-            match &restored {
-                Ok(_) => "refused",
-                Err(_) => "unknown",
-            }
-        },
-    )
-    .await;
-    restored
+    let outcome = match &restored {
+        Ok((200, _)) => "done".to_string(),
+        Ok((_, answer)) => answer["error"]["code"]
+            .as_str()
+            .unwrap_or("refused")
+            .to_string(),
+        Err(_) => "unknown".to_string(),
+    };
+    finish(env, seq, &outcome).await;
+    let (status, answer) = restored?;
+    Ok(Response::from_json(&answer)?.with_status(status))
 }
 
 /// Test builds only: each call of a reconcile pass counted in `test_reconcile_calls`, if a test made it, so a test can

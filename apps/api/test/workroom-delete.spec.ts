@@ -364,9 +364,13 @@ describe("restoring a deleted workroom (decision 276)", () => {
     expect((await all(id, "SELECT recipient_principal_id AS r FROM outbox WHERE event_id = ?", event[0].id)).map((o: any) => o.r)).toEqual([OWNER.id]);
     expect(await all(id, "SELECT actor_id, actor_kind FROM audit_event WHERE action = 'workspace.restored'")).toEqual([{ actor_id: "podster", actor_kind: "system" }]);
     expect(JSON.stringify(await all(id, "SELECT * FROM audit_event")) + JSON.stringify(await all(id, "SELECT * FROM event"))).not.toContain(OPERATOR.id);
-    // The organization's slot is held again, and the owner lists it once its row is written.
+    // The organization's slot is held again, and the owner lists it once its row is written. The alarm had given the slot
+    // up, so the room also records it as owed until its own alarm has confirmed it, which the Worker's reserve already did.
     expect(await slots()).toContain(id);
+    expect(await all(id, "SELECT count(*) AS n FROM room_slot_owed")).toEqual([{ n: 1 }]);
     await drain(id);
+    expect(await all(id, "SELECT count(*) AS n FROM room_slot_owed")).toEqual([{ n: 0 }]);
+    expect(await slots()).toContain(id);
     const listed = (await api(OWNER, "GET", "/v1/workspaces")).body.workspaces.find((w: any) => w.workspace_id === id);
     expect(listed).toMatchObject({ workspace_id: id, status: "archived", role: "owner" });
     // Nothing runs until the owner unarchives, and nothing more is owed to the alarm.
@@ -412,6 +416,38 @@ describe("restoring a deleted workroom (decision 276)", () => {
     await inRoom(id, (sql) => sql.exec("UPDATE room_deletion SET erased_at = 1"));
     expect(await lateRestore(id)).toEqual({ status: 409, code: "restore_window_closed" });
     expect(await slots()).not.toContain(id);
+  });
+
+  it("takes the slot again when the alarm gave it up around the restore, and keeps trying while none is free", async () => {
+    // Deleted, with the slot still held: the Worker's reserve would find it held and take nothing.
+    const id = await room();
+    expect((await del(id, OWNER)).status).toBe(200);
+    expect(await slots()).toContain(id);
+    // The alarm's release lands between that reserve and the restore.
+    await runInDurableObject(BINDINGS.PRINCIPAL.get(BINDINGS.PRINCIPAL.idFromName(ORG)), (_: any, state: any) => state.storage.sql.exec("DELETE FROM org_room WHERE workspace_id = ?", id));
+    await inRoom(id, (sql) => sql.exec("UPDATE room_deletion SET slot_released_at = 1"));
+    const restored = await stub(id).fetch("https://do/internal/operator-room-restore", { method: "POST", body: JSON.stringify({ operator: OPERATOR.id, key: `race-${crypto.randomUUID()}` }) });
+    expect(restored.status).toBe(200);
+    expect(await slots()).not.toContain(id);
+    expect(await all(id, "SELECT attempts FROM room_slot_owed")).toEqual([{ attempts: 0 }]);
+    // The organization is full: the room stays owed, and says why.
+    const principal = BINDINGS.PRINCIPAL.get(BINDINGS.PRINCIPAL.idFromName(ORG));
+    const fillers = Array.from({ length: 20 - (await slots()).length }, (_, n) => `ws_owed_filler_${n}`);
+    await runInDurableObject(principal, (_: any, state: any) => {
+      for (const filler of fillers) state.storage.sql.exec("INSERT INTO org_room (workspace_id) VALUES (?)", filler);
+    });
+    try {
+      await alarmPass(stub(id));
+      expect(await all(id, "SELECT attempts, last_code FROM room_slot_owed")).toEqual([{ attempts: 1, last_code: "limit_exceeded" }]);
+      expect(await nextAlarm(stub(id))).not.toBeNull();
+    } finally {
+      await runInDurableObject(principal, (_: any, state: any) => {
+        for (const filler of fillers) state.storage.sql.exec("DELETE FROM org_room WHERE workspace_id = ?", filler);
+      });
+    }
+    await alarmPass(stub(id));
+    expect(await all(id, "SELECT count(*) AS n FROM room_slot_owed")).toEqual([{ n: 0 }]);
+    expect(await slots()).toContain(id);
   });
 
   it("is refused when the organization has no room slot free, and takes none", async () => {

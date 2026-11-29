@@ -182,7 +182,6 @@ fn every_other_kind_is_foreign() {
     for kind in [
         "service",
         "secret_text",
-        "plain_text",
         "r2_bucket",
         "assets",
         "queue",
@@ -201,6 +200,14 @@ fn every_other_kind_is_foreign() {
             "{kind}"
         );
     }
+    // A plain variable the script's release didn't record has its own code since decision 277 (`app_env` tests).
+    let plain = ReadBinding {
+        kind: Some("plain_text"),
+        name: Some("STORE"),
+        id: Some(OWN),
+        ..ReadBinding::default()
+    };
+    assert_eq!(verdict(&[plain]), Verdict::Foreign(Foreign::EnvUnrecorded));
     let durable = ReadBinding {
         kind: Some("durable_object_namespace"),
         name: None,

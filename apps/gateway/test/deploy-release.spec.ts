@@ -2,7 +2,7 @@ import { env } from "cloudflare:test";
 import { decodeJwt } from "jose";
 import { beforeAll, describe, expect, it } from "vitest";
 import { parse } from "yaml";
-import { CAPABILITIES, capabilitiesFor, RELEASE_ROUTES_FAILURE_TTL_MS, RELEASE_ROUTES_PATH, RELEASE_ROUTES_TTL_MS, releaseRoutesAnswered, toApiCall } from "../src/capabilities";
+import { CAPABILITIES, capabilitiesFor, RELEASE_ROUTES_FAILURE_TTL_MS, RELEASE_ROUTES_PATH, RELEASE_ROUTES_TTL_MS, releaseRoutesAnswered, routeListing, toApiCall } from "../src/capabilities";
 import { A2A_CAPABILITIES, LIFECYCLE_METHODS } from "../src/a2a/lifecycle";
 import worker, { a2aCapability, isPublicAuthRoute, type Env } from "../src/index";
 import { agentOnBoth, BASE, mcpTool, setUpSchemas, signUp, type Person } from "./oauth-helpers";
@@ -271,6 +271,28 @@ describe("the gateway's read of whether the API answers the release routes is ca
     expect(slow.counted.reads).toBe(1);
   });
 
+  it("lists list_app_env only while the API answers both the release and the app-variable routes (decision 277)", async () => {
+    const now = 9_000_000;
+    const clock = () => now;
+    const cases: [unknown, { releases: boolean; appEnv: boolean }][] = [
+      [{ answered: true, app_env: true }, { releases: true, appEnv: true }],
+      [{ answered: true, app_env: false }, { releases: true, appEnv: false }],
+      [{ answered: true }, { releases: true, appEnv: false }],
+      [{ answered: true, app_env: "true" }, { releases: true, appEnv: false }],
+      [{ answered: false, app_env: true }, { releases: false, appEnv: false }],
+    ];
+    for (const [body, expected] of cases) {
+      const { api } = fake(() => reply(200, body));
+      expect(await routeListing(api, clock), JSON.stringify(body)).toEqual(expected);
+    }
+    expect(capabilitiesFor({}, { releases: true }).map((c) => c.name)).not.toContain("list_app_env");
+    expect(capabilitiesFor({}, { appEnv: true }).map((c) => c.name)).not.toContain("list_app_env");
+    const read = capabilitiesFor({}, { releases: true, appEnv: true }).find((c) => c.name === "list_app_env")!;
+    expect([read.kind, read.method, read.path, Object.keys(read.fields ?? {})]).toEqual(["query", "GET", "/v1/workspaces/{workspace_id}/app-env", ["workspace_id"]]);
+    // No capability writes a variable: nothing an agent may call reaches the app-env routes but that read.
+    expect(CAPABILITIES.filter((c) => c.path.includes("/app-env")).map((c) => c.name)).toEqual(["list_app_env"]);
+  });
+
   it("asks the API once for many card reads in an isolate", async () => {
     const stand = standIn(() => reply(200, RELEASE));
     for (let n = 0; n < 10; n++) expect(await card(stand.env)).toContain(METHOD);
@@ -303,8 +325,9 @@ describe("an agent's link ends only by a disconnect, which moves its generation 
     expect(source).toMatch(/WHERE hostId = \? AND id NOT IN \(SELECT external_id FROM identity_link WHERE provider = 'agent_auth'\)/);
     expect(source).toMatch(/SELECT id FROM agent WHERE status = 'pending' AND userId IS NULL/);
     // The cleanup is called only by `handleConnection`: after the API's disconnect moved the generation, and before a
-    // reconnect of an agent the API already shows disconnected.
-    expect(sites(source, /(?<!function\s)\brevokeCredentials\(/g)).toEqual(["handleConnection", "handleConnection"]);
+    // reconnect of an agent the API already shows disconnected; and by an organization's delete sweep (decision 278),
+    // only for an agent its organization's object reports disconnected.
+    expect(sites(source, /(?<!function\s)\brevokeCredentials\(/g)).toEqual(["handleConnection", "handleConnection", "sweepOne"]);
     // The plugin's own routes that would revoke an agent, a host or a key aren't reachable.
     for (const route of ["/agent/revoke", "/host/revoke", "/agent/rotate-key", "/host/rotate-key", "/agent/reactivate"]) expect(isPublicAuthRoute(route), route).toBe(false);
   });

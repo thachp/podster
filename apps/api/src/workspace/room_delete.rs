@@ -290,6 +290,10 @@ pub(super) fn erase_if_due(sql: &SqlStorage, now: i64) -> R<bool> {
     exec(sql, "UPDATE stored_object SET name = ''", vec![])?;
     // The storage sweep is the backstop for any bytes nothing refers to now.
     removal::sweep_after(sql, now)?;
+    // The app's variables and every release's record of them (decision 277; APP-ENV.md, section 9): kept through the 7
+    // days a restore may bring the room back, and gone with the rest of its content here, before
+    // anything they refer to.
+    super::app_env::forget(sql)?;
     for table in ERASED {
         exec(sql, &format!("DELETE FROM {table}"), vec![])?;
     }

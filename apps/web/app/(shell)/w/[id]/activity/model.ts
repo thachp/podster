@@ -53,6 +53,8 @@ const EVENT_VERBS: Record<string, string> = {
   "preview.requested": "asked for a preview",
   "preview.deleted": "deleted a preview",
   "release.config_set": "changed this workroom's release settings",
+  "app_env.set": "set one of the app's variables",
+  "app_env.removed": "removed one of the app's variables",
   "release.requested": "asked to release",
   "release.approved": "approved a release",
   "release.declined": "declined a release",

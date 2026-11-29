@@ -32,7 +32,7 @@ use crate::error::ApiError;
 use crate::forward;
 use crate::store::{exec, int, rows, text};
 use podster_core::app_bindings::{
-    check as judge_bindings, suspension_permit, unread_told, OwnStore, Read, ReadBinding,
+    check_with_env as judge_bindings, suspension_permit, unread_told, OwnStore, Read, ReadBinding,
     SuspensionPermit, Verdict,
 };
 use podster_core::app_requests::HostKind;
@@ -800,7 +800,7 @@ fn reserve(sql: &SqlStorage, now: i64) -> R<(i64, i64)> {
 
 /// Whether core reads the script's bindings as foreign whatever the room's record of its store says: oversized, or a
 /// binding of another kind, under another name, or naming the write counter. A list whose only store bindings are under
-/// `STORE` can't be told without the room's record.
+/// `STORE`, or whose others are plain variables, can't be told without the room's record.
 fn foreign_whatever_recorded(bindings: &Value, oversized: bool, serve_entries: &str) -> bool {
     if oversized {
         return true;
@@ -816,10 +816,18 @@ fn foreign_whatever_recorded(bindings: &Value, oversized: bool, serve_entries: &
             id: entry["id"].as_str(),
             namespace_id: entry["namespace_id"].as_str(),
             class_name: entry["class_name"].as_str(),
+            text: entry["text"].as_str(),
         })
         .collect();
     matches!(
-        judge_bindings(Read::List(&read), OwnStore::Unreadable, Some(serve_entries)),
+        // A plain variable can only be judged against what the script's release recorded, which only its room has
+        // (decision 277), so it is unknown here and decides nothing.
+        judge_bindings(
+            Read::List(&read),
+            OwnStore::Unreadable,
+            Some(serve_entries),
+            podster_core::app_bindings::OwnEnv::Unreadable,
+        ),
         Verdict::Foreign(_)
     )
 }

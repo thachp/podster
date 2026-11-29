@@ -1407,6 +1407,23 @@ pub async fn restore_room(
         Reason::Other,
     )
     .await?;
+    // A room of a deleted organization stays deleted until the organization is restored (decision 278).
+    let org_deleted = if org.is_empty() {
+        Ok(false)
+    } else {
+        crate::org_delete::is_deleted(env, &org).await
+    };
+    match org_deleted {
+        Ok(false) => {}
+        Ok(true) => {
+            finish(env, seq, "organization_deleted").await;
+            return Err(ApiError::api(409, "organization_deleted"));
+        }
+        Err(error) => {
+            finish(env, seq, "internal_error").await;
+            return Err(error);
+        }
+    }
     let counted = crate::room_limit_applies(&org);
     let newly_reserved = if counted {
         match principal::reserve_org_room(env, &org, workspace).await {

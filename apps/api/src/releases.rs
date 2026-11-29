@@ -127,8 +127,12 @@ pub(crate) const ROUTES_ANSWERED_PATH: &str = "/release-routes";
 /// true only while the deployment's setting is exactly `true`. The gateway lists the `deploy_release` tool and skill only
 /// then, so the two can't disagree. Listing authorizes nothing: the room decides every call.
 pub(crate) async fn routes_answered(env: &Env) -> R<Response> {
+    // `app_env`: whether the room routes for an app's variables are answered too (decision 277), so the gateway lists
+    // `list_app_env` only then.
+    let answered = switched_on(env).await;
+    let app_env = answered && crate::app_env::switched_on(env).await;
     Ok(Response::from_json(
-        &json!({ "answered": switched_on(env).await }),
+        &json!({ "answered": answered, "app_env": app_env }),
     )?)
 }
 

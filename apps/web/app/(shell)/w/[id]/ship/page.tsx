@@ -21,6 +21,7 @@ import { releaseHistory } from "./release-history";
 import { ApprovedWork, Infrastructure, Step } from "./ship-steps";
 import { ShipSections } from "./ship-sections";
 import { ShareRepository } from "./share-repository";
+import { roomAppRead } from "./room-app";
 import { holdsDeployGrant, liveNow, MAX_TASK_CHECKS, releasePlan, shipTaskOf, type ShipTask } from "./ship-model";
 
 /** A read that threw, such as a lost connection, is a failed read: its section says so, and the page still renders. */
@@ -37,8 +38,8 @@ const TASK_PAGES = 2;
  * is. Rust decides every command again.
  *
  * Reads, at most: the room, the preview, the release configuration, visibility, the repository, two task pages, the
- * grants, the approvals, the custom domain, and the release status of the 8 newest finished tasks and the preview's own:
- * 19, plus names and the agents list only where an approval or a domain request names someone.
+ * grants, the approvals, the custom domain, what the app is bound to, and the release status of the 8 newest finished tasks
+ * and the preview's own: 20, plus names and the agents list only where an approval or a domain request names someone.
  */
 export default async function Ship({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -53,7 +54,7 @@ export default async function Ship({ params }: { params: Promise<{ id: string }>
   // Release off for the deployment: its routes answer as missing to everyone, and there is nothing further to read.
   const releaseExists = !(releaseAnswer.kind === "off" && read.kind === "unavailable");
 
-  const [visibility, repository, taskList, grantsRead, approvalsRead, hostnameRead] = releaseExists
+  const [visibility, repository, taskList, grantsRead, approvalsRead, hostnameRead, appRead] = releaseExists
     ? await Promise.all([
         // The owner and admins read all of it, a person who is a member only the value (decision 275), and a guest nothing.
         settled(gatewayQuery<RoomVisibilityValue>(`/api/v1/workspaces/${ws}/visibility`)),
@@ -62,8 +63,10 @@ export default async function Ship({ params }: { params: Promise<{ id: string }>
         settled(gatewayQuery<{ grants: RepoGrant[] }>(`/api/v1/workspaces/${ws}/repository/grants`)),
         manages ? settled(gatewayQuery<unknown>(`/api/v1/workspaces/${ws}/release-approvals`)) : null,
         manages && releaseAnswer.kind === "on" ? settled(gatewayQuery<AppHostname>(`/api/v1/workspaces/${ws}/app-hostname`)) : null,
+        // What Podster bound to the live release (2026-11-29): the owner's and admins', as the configuration is.
+        manages && releaseAnswer.kind === "on" ? settled(gatewayQuery<unknown>(`/api/v1/workspaces/${ws}/app`)) : null,
       ])
-    : [null, null, null, null, null, null];
+    : [null, null, null, null, null, null, null];
 
   const isPublic = visibility?.ok ? visibility.data.visibility === "public" : null;
   const fullName = repository?.ok ? (repository.data.repository?.full_name ?? null) : null;
@@ -130,7 +133,7 @@ export default async function Ship({ params }: { params: Promise<{ id: string }>
     </>
   );
 
-  const infrastructure = <Infrastructure defaultHost={config ? config.default_host : undefined} releaseOn={config ? config.enabled : releaseExists ? null : false} live={liveNow(shipTasks)} repository={fullName} settingsHref={config ? `/w/${ws}/settings` : null} />;
+  const infrastructure = <Infrastructure defaultHost={config ? config.default_host : undefined} releaseOn={config ? config.enabled : releaseExists ? null : false} live={liveNow(shipTasks)} repository={fullName} settingsHref={config ? `/w/${ws}/settings` : null} app={roomAppRead(appRead)} />;
 
   const settings = (
     <section aria-label="Domains" data-slot="panel" className="rounded-[14px] border border-border bg-surface px-5 py-2">

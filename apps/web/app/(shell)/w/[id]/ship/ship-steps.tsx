@@ -6,6 +6,9 @@ import { CommitRef } from "./preview-section";
 import { approvedWork, MAX_TASK_CHECKS, previewPlace, releaseStand, servingMergedAt, type PreviewPlace, type ReleaseStand, type ShipTask } from "./ship-model";
 import type { PreviewRead } from "./preview-model";
 import type { TaskRelease } from "../tasks/release-stage";
+import { ReadFailure } from "@/components/shell/read-failure";
+import { AppDiagram } from "./app-diagram";
+import type { RoomAppRead } from "./room-app";
 
 /** A numbered step of Releases: its number is decoration, and its heading names the region. */
 export function Step({ n, id, title, chip, children }: { n: number; id: string; title: string; chip?: React.ReactNode; children: React.ReactNode }) {
@@ -92,14 +95,18 @@ export function ServerLink({ url, children }: { url: string; children: React.Rea
 
 /**
  * Infrastructure: only what Podster knows today (decision 267): the app's address, whether release is on, and what is live,
- * by the server's own `served` and address. Podster never reads an app's database, so no table or row count is shown.
+ * by the server's own `served` and address. For the owner and admins, `getRoomApp` (2026-11-29) also draws how the app runs:
+ * its hosts, whether its release is static or has code, and the store Podster bound to it. Podster never reads an app's
+ * database or the repository's Worker settings, so no table, row count or other binding is shown.
  */
-export function Infrastructure({ defaultHost, releaseOn, live, repository, settingsHref = null }: { defaultHost: string | null | undefined; releaseOn: boolean | null; live: { task: ShipTask; release: TaskRelease } | null; repository: string | null; settingsHref?: string | null }) {
+export function Infrastructure({ defaultHost, releaseOn, live, repository, settingsHref = null, app = null }: { defaultHost: string | null | undefined; releaseOn: boolean | null; live: { task: ShipTask; release: TaskRelease } | null; repository: string | null; settingsHref?: string | null; app?: RoomAppRead | null }) {
   return (
     <section aria-labelledby="ship-infrastructure" data-slot="panel" className="flex flex-col gap-3 rounded-[14px] border border-border bg-surface px-5 py-[18px]">
       <h2 id="ship-infrastructure" className="text-[15px] font-semibold">
         What Podster runs for this workroom
       </h2>
+      {app?.kind === "app" ? <AppDiagram app={app.app} /> : null}
+      {app?.kind === "failed" ? <ReadFailure /> : null}
       <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-sm">
         <dt className="text-muted-foreground">Release</dt>
         <dd>

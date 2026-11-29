@@ -137,7 +137,7 @@ describe("Releases, as three steps", () => {
     state.replies.set("/api/v1/workspaces/ws_1/release-config", { ok: false, status: 403, code: "not_allowed" });
     state.replies.set("/api/v1/workspaces/ws_1/repository/grants", { ok: true, data: { grants: [] } });
     await show();
-    for (const path of ["/api/v1/workspaces/ws_1/release-approvals", "/api/v1/workspaces/ws_1/app-hostname"]) expect(state.asked).not.toContain(path);
+    for (const path of ["/api/v1/workspaces/ws_1/release-approvals", "/api/v1/workspaces/ws_1/app-hostname", "/api/v1/workspaces/ws_1/app"]) expect(state.asked).not.toContain(path);
     expect(screen.queryByRole("button", { name: /Delete preview|Update preview|Release to customers/ })).toBeNull();
   });
 
@@ -187,7 +187,7 @@ describe("Releases, as three steps", () => {
     state.replies.set("/api/v1/workspaces/ws_1/release-config", { ok: false, status: 403, code: "not_allowed" });
     await show();
     expect(screen.getByRole("button", { name: "Release to customers" })).toBeInTheDocument();
-    for (const path of ["/api/v1/workspaces/ws_1/release-approvals", "/api/v1/workspaces/ws_1/app-hostname"]) expect(state.asked).not.toContain(path);
+    for (const path of ["/api/v1/workspaces/ws_1/release-approvals", "/api/v1/workspaces/ws_1/app-hostname", "/api/v1/workspaces/ws_1/app"]) expect(state.asked).not.toContain(path);
   });
 
   it("a public room's owner whose visibility read fails is offered release, for the server to decide", async () => {
@@ -216,5 +216,39 @@ describe("Infrastructure", () => {
     expect(panel).toHaveTextContent("k3v9q2.apps.example");
     expect(within(panel).getByRole("link", { name: "Open live app" })).toHaveAttribute("href", "https://k3v9q2.apps.example/");
     expect(panel).not.toHaveTextContent(/\brows?\b/);
+  });
+
+  it("draws the owner what Podster bound to the live release, and nothing it didn't (2026-11-29)", async () => {
+    owner();
+    state.replies.set("/api/v1/workspaces/ws_1/app", { ok: true, data: { live: true, release_id: REL_A, kind: "code", store: { exists: true, state: "ready" }, hosts: [{ host: "k3v9q2.apps.example", kind: "default" }, { host: "shop.example.com", kind: "custom" }] } });
+    await show("infrastructure");
+    expect(state.asked).toContain("/api/v1/workspaces/ws_1/app");
+    const panel = screen.getByRole("region", { name: "What Podster runs for this workroom" });
+    const picture = within(panel).getByRole("img", { name: "The live app, a worker with code, reached at podster address k3v9q2.apps.example, custom domain shop.example.com, bound to its store (bound)." });
+    for (const text of ["Worker with code", "shop.example.com", "Custom domain", "Store", "Bound"]) expect(picture).toHaveTextContent(text);
+    expect(panel).not.toHaveTextContent(/\b(KV|R2|Queue|D1|wrangler)\b/);
+  });
+
+  it("says nothing is live when nothing is", async () => {
+    owner();
+    state.replies.set("/api/v1/workspaces/ws_1/app", { ok: true, data: { live: false, release_id: null, kind: null, store: { exists: false, state: null }, hosts: [{ host: "k3v9q2.apps.example", kind: "default" }] } });
+    await show("infrastructure");
+    expect(screen.getByRole("img", { name: "Nothing is live, reached at podster address k3v9q2.apps.example." })).toHaveTextContent("Nothing live");
+  });
+
+  it("says an odd answer as a failed read, never as nothing live", async () => {
+    owner();
+    state.replies.set("/api/v1/workspaces/ws_1/app", { ok: true, data: { live: true, release_id: null, kind: "static", store: { exists: false, state: null }, hosts: [] } });
+    await show("infrastructure");
+    expect(screen.queryByRole("img")).toBeNull();
+    expect(screen.getByRole("region", { name: "What Podster runs for this workroom" })).toHaveTextContent(/couldn.t/i);
+  });
+
+  it("isn't read for someone the release configuration doesn't answer", async () => {
+    owner();
+    state.replies.set("/api/v1/workspaces/ws_1/release-config", { ok: false, status: 403, code: "not_allowed" });
+    await show("infrastructure");
+    expect(state.asked).not.toContain("/api/v1/workspaces/ws_1/app");
+    expect(screen.queryByRole("img")).toBeNull();
   });
 });

@@ -1062,6 +1062,7 @@ fn only_the_rooms_owner_and_admins_as_people_give_a_deploy_grant_and_only_in_a_p
 
 // The room's release history and what its app is bound to (`listReleases`, `getRoomApp`; 2026-11-29).
 
+#[allow(clippy::unwrap_used)]
 fn history_task(assignee: &str, reviewer: &str) -> podster_core::Task {
     podster_core::decide_create(
         "per_requester",

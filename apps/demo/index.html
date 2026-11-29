@@ -1179,10 +1179,10 @@ function shell(body, crumb) {
   return '<div class="app' + (S.collapsed ? ' collapsed' : '') + '"><aside class="side">' +
     '<div class="brand"><i></i><span class="nl">Podster</span></div>' +
     navA(today) +
-    '<div class="sec" role="presentation"><span class="nl">Workroom</span></div>' +
+    '<div class="sec"><span class="nl">Workroom</span></div>' +
     (k ? '' : '<a class="room" href="#rooms" style="text-decoration:none" title="' + (bp ? 'Bakery preorders' : 'Customer order tracker') + '"><b>' + (bp ? 'BP' : 'OT') + '</b><span class="nl"><span>' + (bp ? 'Bakery preorders' : 'Customer order tracker') + '</span><small>Switch workroom</small></span></a>') +
     roomNav.map(navA).join('') +
-    '<div class="sec" role="presentation"><span class="nl">Agents</span></div>' +
+    '<div class="sec"><span class="nl">Agents</span></div>' +
     agentNav.map(navA).join('') +
     '<div class="spacer"></div>' +
     '<div class="who"><button class="who-btn" data-act="usermenu" aria-haspopup="menu" aria-expanded="' + !!S.userMenu + '"><span class="av">' + me().av + '</span><span class="who-txt"><span>' + me().name + '</span><small>' + me().email + '</small></span>' + I.updown + '</button></div>' +
@@ -2663,7 +2663,7 @@ document.addEventListener('click', (e) => {
   if (el.tagName === 'A' && el.getAttribute('href') === '#') e.preventDefault();
   switch (a) {
     case 'k-start-go': S.as = 'elena'; go('start'); toast('Demo \u00b7 now shown as Elena, who owns workrooms.'); return;
-    case 'add-agent-go': S.as = 'elena'; go('k-pair'); toast('Demo \u00b7 now shown as Sam, who runs agents.'); return;
+    case 'add-agent-go': go('k-pair'); toast('Demo \u00b7 now shown as Sam, who runs agents.'); return;
     case 'persona': S.as = 'elena'; go(isK() ? 'home' : 'k-home'); return;
     case 'as-marco': S.as = S.as === 'marco' ? 'elena' : 'marco'; S.userMenu = false; toast(S.as === 'marco' ? 'Now seeing it as Marco, a member who can approve.' : 'Back to Elena, the owner.'); break;
     case 'palette': S.palette = true; S.pq = ''; S.psel = 0; break;

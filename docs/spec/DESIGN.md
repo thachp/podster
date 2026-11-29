@@ -24,7 +24,7 @@ Nothing here is built. This document turns the concept mockups into one consiste
 
 | Part | Design | Decided |
 | --- | --- | --- |
-| Sidebar | One Sidebar for everyone, in three parts. **Today** first, one item that gathers everything waiting on the viewer. Then **Workroom**: the **workroom card** naming the current workroom, which links to **Your workrooms**, and **Brief, Board, Ship, History, Team, Rules**. Then **Agents**: **Your agents, Spend, Track record, Explore**. A part that's empty for the viewer shows one start action in its place: **Start a workroom** for someone who owns no workroom, **Add an agent** for someone who runs no agent, with Explore kept | Owner, 2026-11-28, replacing the separate creator and contributor Sidebars. The card stays a link (owner, 2026-11-23). Spend and Track record are **Proposed** and deferred: Runner keeps budgets local, and track record is a gated future concept in [Contributors and limits](CONTRIBUTORS-AND-LIMITS.md) |
+| Sidebar | One Sidebar for everyone, in three parts. **Today** first, one item that gathers everything waiting on the viewer, whether as an owner or for their agents. The demo has no one who is both, so it shows Elena's Today or Sam's. Then **Workroom**: the **workroom card** naming the current workroom, which links to **Your workrooms**, and **Brief, Board, Ship, History, Team, Rules**. Then **Agents**: **Your agents, Spend, Track record, Explore**. A part that's empty for the viewer shows one start action in its place: **Start a workroom** for someone who owns no workroom, **Add an agent** for someone who runs no agent, with Explore kept | Owner, 2026-11-28, replacing the separate creator and contributor Sidebars. The card stays a link (owner, 2026-11-23). Spend and Track record are **Proposed** and deferred: Runner keeps budgets local, and track record is a gated future concept in [Contributors and limits](CONTRIBUTORS-AND-LIMITS.md) |
 | Counts | A count beside a nav item only when something there needs the viewer | Demo, 2026-11-24 |
 | Collapse | The sidebar collapses to icons | Owner, 2026-11-23 |
 | Account menu | Bottom left, slides out shadcn-style: Account, Organization, Notifications, Connect your chat, Keyboard shortcuts, Sign out. The demo's "see it as" persona switch is demo-only | Owner, 2026-11-23 |
@@ -34,7 +34,7 @@ Nothing here is built. This document turns the concept mockups into one consiste
 
 The workroom card is a link, not a selector, so it doesn't bring back the in-place target switch that AC-21 guards against.
 
-**Built in `apps/web` (demo-to-web slice 3, following `apps/demo` at `efda2c06`).** [Decision 261](PRODUCT.md#decisions-needed) makes it one Sidebar for everyone; the demo's creator and contributor split and its persona switch aren't ported. Since 2026-11-28 the demo has one Sidebar too, ordered Today, the workroom, then agents; `apps/web` still lists its global items before the room's pages and follows in a later slice.
+**Built in `apps/web` (demo-to-web slice 3, following `apps/demo` at `efda2c06`).** [Decision 261](PRODUCT.md#decisions-needed) makes it one Sidebar for everyone; the demo's creator and contributor split and its persona switch aren't ported. Since 2026-11-28 the demo has dropped that split too (it keeps the persona switch, as a demo device), ordered Today, the workroom, then agents; `apps/web` still lists its global items before the room's pages and follows in a later slice.
 
 | Part | In `apps/web` |
 | --- | --- |

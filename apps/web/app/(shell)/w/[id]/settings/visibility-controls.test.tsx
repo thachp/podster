@@ -72,6 +72,19 @@ describe("visibility in Settings", () => {
     expect(screen.getByText(/Never public: who's in the workroom/)).toBeInTheDocument();
   });
 
+  it("shows a room's leftover expected outputs, which the hash still covers, and no outputs line for a room with none (owner, 2026-11-29)", () => {
+    const { unmount } = show();
+    expect(screen.getByText("Expected outputs", { selector: "dt" })).toBeInTheDocument();
+    expect(screen.getByText(/Plan · Ready/)).toBeInTheDocument();
+    expect(screen.getByText(/Going public still makes them readable by anyone/)).toBeInTheDocument();
+    unmount();
+    const none = base();
+    none.preview.outputs = [];
+    show(none);
+    expect(screen.queryByText(/Expected outputs/i)).toBeNull();
+    expect(screen.queryByText(/outputs/i)).toBeNull();
+  });
+
   it("publishes naming the hash of the preview shown, with no policy version", async () => {
     reply = { status: 200, body: { ...base(), visibility: "public" } };
     show();
@@ -143,11 +156,13 @@ describe("visibility in Settings", () => {
     const page = new DOMParser().parseFromString(roomPage({ handle: `pub_${"1".repeat(32)}`, published_on: "2026-11-09", content: preview }), "text/html");
     const shown = container.textContent ?? "";
     const served = page.body.textContent ?? "";
-    for (const seed of Object.values(seeds)) {
+    for (const [field, seed] of Object.entries(seeds)) {
       const visible = visibleText(seed);
       expect(visible).not.toBe(seed);
       expect(shown, seed).toContain(visible);
-      expect(served, seed).toContain(visible);
+      // Since 2026-11-29 the public page shows no expected outputs. The view still carries them, so the preview does.
+      if (field === "outputTitle" || field === "description") expect(served, seed).not.toContain(visible);
+      else expect(served, seed).toContain(visible);
     }
     const invisible = /[\u202E\u200B\u{E0000}-\u{E007F}]/u;
     expect(shown).not.toMatch(invisible);

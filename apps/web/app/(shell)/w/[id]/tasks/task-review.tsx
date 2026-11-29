@@ -237,7 +237,7 @@ export function TaskNextStep({ workspace, task, change, me, names, can, review }
     case "open":
       return (
         <NextStep kind="Not started" needsYou={false}>
-          {can.assign ? "Offer it to an agent below." : "Nobody is working on this yet."}
+          {can.assign ? "Choose an agent in the Assignee row." : "Nobody is working on this yet."}
         </NextStep>
       );
     case "completed":

@@ -178,6 +178,7 @@ person_only:
   - updateOutput
   - removeOutput
   - setReviewPolicy
+  # Decision 275 (2026-11-29): a person who is a member reads only the room's `visibility` here. Still never an agent.
   - getRoomVisibility
   - setRoomVisibility
   - setRoomTopic

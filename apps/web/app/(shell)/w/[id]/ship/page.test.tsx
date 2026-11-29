@@ -132,20 +132,21 @@ describe("Releases, as three steps", () => {
     expect(document.body).toHaveTextContent("Ship checked the 8 newest finished tasks.");
   });
 
-  it("for someone the release configuration doesn't answer, reads no approvals, visibility or domain, and offers no preview command", async () => {
+  it("for someone the release configuration doesn't answer, reads no approvals or domain, and offers no preview command", async () => {
     owner();
     state.replies.set("/api/v1/workspaces/ws_1/release-config", { ok: false, status: 403, code: "not_allowed" });
     state.replies.set("/api/v1/workspaces/ws_1/repository/grants", { ok: true, data: { grants: [] } });
     await show();
-    for (const path of ["/api/v1/workspaces/ws_1/release-approvals", "/api/v1/workspaces/ws_1/visibility", "/api/v1/workspaces/ws_1/app-hostname"]) expect(state.asked).not.toContain(path);
+    for (const path of ["/api/v1/workspaces/ws_1/release-approvals", "/api/v1/workspaces/ws_1/app-hostname"]) expect(state.asked).not.toContain(path);
     expect(screen.queryByRole("button", { name: /Delete preview|Update preview|Release to customers/ })).toBeNull();
   });
 
-  it("a member with a deployment grant, whose visibility read isn't made, sees Release and Go back, and a private room's refusal beside the control", async () => {
+  it("a guest with a deployment grant, whom the visibility read refuses, sees Release and Go back, and a private room's refusal beside the control", async () => {
     owner({ statuses: { tsk_a: status(SHA_A, 100), tsk_z: status("c".repeat(40), 90, { exists: true, release_id: `rel_${"0e".repeat(16)}`, commit_sha: "c".repeat(40), state: "replaced", observed_at: 1, failure_code: null, served: false, result_url: null, waiting: null }) }, tasks: [task("tsk_a", "Ship the todo app"), task("tsk_z", "Old work")] });
     state.replies.set("/api/v1/workspaces/ws_1/release-config", { ok: false, status: 403, code: "not_allowed" });
+    state.replies.set("/api/v1/workspaces/ws_1/visibility", { ok: false, status: 403, code: "not_allowed" });
     await show();
-    expect(state.asked).not.toContain("/api/v1/workspaces/ws_1/visibility");
+    expect(state.asked).toContain("/api/v1/workspaces/ws_1/visibility");
     expect(screen.getByRole("button", { name: "Go back to the release of commit ccccccc" })).toBeInTheDocument();
     vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ error: { code: "release_needs_public_room" } }), { status: 409 }));
     await userEvent.click(screen.getByRole("button", { name: "Release to customers" }));
@@ -153,6 +154,23 @@ describe("Releases, as three steps", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Only a public workroom can publish");
     expect(screen.getByRole("button", { name: "Release to customers" })).toBeInTheDocument();
     vi.unstubAllGlobals();
+  });
+
+  it("a member with a deployment grant in a private room reads the value, says it can't release and shows no release control (decision 275)", async () => {
+    owner({ visibility: "private" });
+    state.replies.set("/api/v1/workspaces/ws_1/release-config", { ok: false, status: 403, code: "not_allowed" });
+    await show();
+    expect(state.asked).toContain("/api/v1/workspaces/ws_1/visibility");
+    expect(document.body).toHaveTextContent("Only a public workroom can release");
+    expect(screen.queryByRole("button", { name: /Release to customers|Go back/ })).toBeNull();
+  });
+
+  it("a member with a deployment grant in a public room, from the value alone, is offered Release to customers (decision 275)", async () => {
+    owner({ visibility: "public" });
+    state.replies.set("/api/v1/workspaces/ws_1/release-config", { ok: false, status: 403, code: "not_allowed" });
+    await show();
+    expect(screen.getByRole("button", { name: "Release to customers" })).toBeInTheDocument();
+    for (const path of ["/api/v1/workspaces/ws_1/release-approvals", "/api/v1/workspaces/ws_1/app-hostname"]) expect(state.asked).not.toContain(path);
   });
 
   it("a public room's owner whose visibility read fails is offered release, for the server to decide", async () => {

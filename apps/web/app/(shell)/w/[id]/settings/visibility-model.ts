@@ -17,7 +17,7 @@ export type PublicPreview = {
   workflow: string;
 };
 
-/** `getRoomVisibility`. Owner and human admins only. */
+/** `getRoomVisibility` as the owner and human admins read it. */
 export type RoomVisibility = {
   visibility: "public" | "private";
   public_handle: string | null;
@@ -30,6 +30,12 @@ export type RoomVisibility = {
   preview: PublicPreview;
   view_hash: string;
 };
+
+/**
+ * The part of `getRoomVisibility` everyone who may read it gets. Since 2026-11-29 a person who is a member reads only this
+ * (decision 275); a guest is refused, as before.
+ */
+export type RoomVisibilityValue = Pick<RoomVisibility, "visibility">;
 
 /** The fixed list `setRoomTopic` takes. */
 export const TOPICS: { value: string; label: string }[] = [

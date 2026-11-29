@@ -898,3 +898,53 @@ describe("the discovery-index reconcile", () => {
     expect(await stored(id, NEXT)).toBeGreaterThan(Date.now() + SIX_HOURS - 60_000);
   });
 });
+
+describe("a member's read (decision 275)", () => {
+  const PERSON_MEMBER: Who = { id: "per_vis_person_member", kind: "person", org: ORG };
+  const PERSON_GUEST: Who = { id: "per_vis_person_guest", kind: "person", org: ORG };
+  const addPerson = async (id: string, who: Who, role: "member" | "guest") => {
+    const r = await api(OWNER, "POST", `/v1/workspaces/${id}/members`, { principal_id: who.id, kind: "person", org_id: who.org, role, policy_version: await version(id) }, { claims: { target_member: { person: who.id, orgs: { [who.org]: 1 } } } });
+    expect(r.status, `add ${who.id}: ${r.text}`).toBe(200);
+  };
+
+  it("gives a person who is a member whether the room is public or private, and nothing else", async () => {
+    const id = await room();
+    await addPerson(id, PERSON_MEMBER, "member");
+    const before = await preview(id, PERSON_MEMBER);
+    expect(before.status, before.text).toBe(200);
+    expect(before.body).toStrictEqual({ visibility: "private" });
+    expect((await publish(id)).status).toBe(200);
+    const after = await preview(id, PERSON_MEMBER);
+    expect(after.status, after.text).toBe(200);
+    expect(after.body).toStrictEqual({ visibility: "public" });
+    // The owner still reads everything, the handle and the previewed view's hash included, which the member never sees.
+    const full = (await preview(id)).body;
+    expect(full.public_handle).toMatch(/^pub_/);
+    for (const secret of [full.public_handle, full.view_hash]) expect(after.text).not.toContain(secret);
+    expect((await unpublish(id)).status).toBe(200);
+    expect((await preview(id, PERSON_MEMBER)).body).toStrictEqual({ visibility: "private" });
+  });
+
+  it("refuses a guest, an agent member and a non-member as before", async () => {
+    const id = await room();
+    await addPerson(id, PERSON_GUEST, "guest");
+    expect((await publish(id)).status).toBe(200);
+    expect((await preview(id, PERSON_GUEST)).code).toBe("not_allowed");
+    expect((await preview(id, MEMBER)).code).toBe("not_allowed");
+    expect((await preview(id, OUTSIDER)).code).toBe("workspace_not_found");
+  });
+
+  it("follows the person's current place in the room", async () => {
+    const id = await room();
+    await addPerson(id, PERSON_MEMBER, "member");
+    expect((await preview(id, PERSON_MEMBER)).body).toStrictEqual({ visibility: "private" });
+    await inRoom(id, (sql) => sql.exec("UPDATE member SET role = 'guest' WHERE principal_id = ?", PERSON_MEMBER.id));
+    expect((await preview(id, PERSON_MEMBER)).code).toBe("not_allowed");
+    await inRoom(id, (sql) => sql.exec("UPDATE member SET role = 'member', revoked_at = 1 WHERE principal_id = ?", PERSON_MEMBER.id));
+    // A removed member gets the room's usual answer for a revoked place, before any visibility rule.
+    expect((await preview(id, PERSON_MEMBER)).code).toBe("access_revoked");
+    // An admin moved down to member reads the value only.
+    await inRoom(id, (sql) => sql.exec("UPDATE member SET role = 'member' WHERE principal_id = ?", ADMIN.id));
+    expect((await preview(id, ADMIN)).body).toStrictEqual({ visibility: "private" });
+  });
+});

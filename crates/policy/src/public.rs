@@ -516,6 +516,36 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// Reading a room's visibility
+
+/// How much of `getRoomVisibility` a caller may read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VisibilityRead {
+    /// Everything: the value, the previewed public view and its hash, the handle, the claims pause and the rest. The
+    /// owner and human admins, who manage the room.
+    Full,
+    /// Only whether the room is public or private (decision 275): a person who is a member of the room. Nothing else the
+    /// read carries reaches them.
+    ValueOnly,
+}
+
+/// Who may read a room's visibility, and how much. The owner and human admins read all of it, as before. Since
+/// 2026-11-29 a person who is a member reads whether the room is public or private and nothing more (decision 275). A
+/// guest and an agent, whatever role is stored for it, are refused as before, and a non-participant isn't one.
+pub fn authorize_read_visibility(caller: &Caller) -> Result<VisibilityRead, Verdict> {
+    if caller.role == Role::None {
+        return Err(Verdict::NotParticipant);
+    }
+    if is_human_admin(caller) {
+        Ok(VisibilityRead::Full)
+    } else if caller.kind == PrincipalKind::Person && caller.role == Role::Member {
+        Ok(VisibilityRead::ValueOnly)
+    } else {
+        Err(Verdict::Forbidden)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
 // Publishing and unpublishing
 
 /// Who may change a room's visibility. Going public adds exposure, so only the human owner may (decision 148). Going

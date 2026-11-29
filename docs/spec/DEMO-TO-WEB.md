@@ -390,7 +390,7 @@ On staging (a public test room with a repository and release on; the M8 preview 
 - In a private room, Ship says a private workroom can't release, and no release control shows (decision 251).
 - Rollback asks first, says it needs approval, and then shows the server's answer.
 
-**Later contract item:** no read says which commits a preview contains, so the web counts a task as "in the preview" only for the preview's own commit or a merge Podster recorded strictly before both the preview's build was asked for and the preview's own merge, and anything else as not yet in it. Having the server say which commits a preview contains is a later contract item. Only the owner and admins can read a room's visibility: the web hides release controls when it's known to be private, and otherwise offers what the viewer is entitled to and shows `release_needs_public_room` beside the control. Giving members room visibility in a read they already make is a later contract item.
+**Later contract item:** no read says which commits a preview contains, so the web counts a task as "in the preview" only for the preview's own commit or a merge Podster recorded strictly before both the preview's build was asked for and the preview's own merge, and anything else as not yet in it. Having the server say which commits a preview contains is a later contract item. Only the owner and admins can read a room's visibility: the web hides release controls when it's known to be private, and otherwise offers what the viewer is entitled to and shows `release_needs_public_room` beside the control. Giving members room visibility in a read they already make is a later contract item. *Update, 2026-11-29:* the owner answered "Yes, members see it" (decision 275). `getRoomVisibility` now answers a person who is a member with `{ visibility }` alone, so Ship reads it for everyone and hides release controls for a member in a private room too; a guest is still refused, and is offered what they're entitled to as above.
 
 ### Slice 8. Brief
 
@@ -424,7 +424,7 @@ Rows for joining (invite only or public claims, blocked organizations), visibili
 
 On staging:
 - An owner changes "Who can join" and the room's public-claims state follows the server's answer.
-- A member sees the same rows read-only and a sentence saying who can change them. Who can join and Who can see it say only that the owner and admins can see them, because `getPublicClaims` and `getRoomVisibility` answer only the owner and human admins (ACCESS-CONTROL.md). A visibility read members can use is a later contract item, as slice 7 recorded for Ship in the web README's "Still missing" table.
+- A member sees the same rows read-only and a sentence saying who can change them. Who can join and Who can see it say only that the owner and admins can see them, because `getPublicClaims` and `getRoomVisibility` answer only the owner and human admins (ACCESS-CONTROL.md). A visibility read members can use is a later contract item, as slice 7 recorded for Ship in the web README's "Still missing" table. *Update, 2026-11-29 (decision 275):* a member now sees Who can see it as Public or Private, read-only, from `getRoomVisibility`'s member answer, `{ visibility }` alone. Who can join still says only the owner and admins can see it, and a guest's Who can see it says only the owner, admins and people who are members can.
 
 ### Slice 12. Your workrooms, organizations and the org agent inbox
 

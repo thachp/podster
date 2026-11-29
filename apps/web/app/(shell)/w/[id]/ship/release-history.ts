@@ -25,7 +25,7 @@ export function releaseHistory(tasks: ShipTask[]): HistoryRow[] {
   return rows.toSorted((a, b) => Number(b.kind === "live") - Number(a.kind === "live") || b.release.observed_at - a.release.observed_at);
 }
 
-/** Only a release that was served once and has since left can be gone back to (`rollbackRelease`). */
+/** Only a release that was live and has been replaced or taken off can be gone back to (`rollbackRelease`). */
 export const canGoBack = (row: HistoryRow) => row.kind === "replaced" || row.kind === "unpublished";
 
 const WHEN = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "UTC" });

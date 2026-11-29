@@ -8,6 +8,7 @@ import { explainPreviewRefusal, explainPublishRefusal, PREVIEW_DIFFERENCES, shor
 import { explainRollbackRefusal, type ReleasePlan, type ShipTask } from "./ship-model";
 import { ShipConfirm } from "./ship-confirm";
 import { Status } from "@/components/design-system/status";
+import { ReadFailure } from "@/components/shell/read-failure";
 import { CommitRef } from "./preview-section";
 import { canGoBack, HISTORY_WORDS, historyTime, type HistoryRow } from "./release-history";
 
@@ -216,11 +217,11 @@ export function ReleaseStep({ roomId, plan, mayRelease, managesPreview }: { room
 /**
  * Releases' History (owner, 2026-11-29; the demo's History under the release step): each checked task's latest release
  * that went live, left, failed or was declined, by `releaseHistory`. No read lists a room's releases, so this is what Ship
- * read, and it says so. Going back is offered on a release that was served and has since left, only to someone with their
+ * read, and it says so. Going back is offered on a release that was live and has been replaced or taken off, only to someone with their
  * own live deployment grant where release controls show at all; it's a new release that needs approval, as any release
  * does, and the dialog says so first. Rust decides it again. Task titles are agent content, shown as plain text.
  */
-export function ReleaseHistory({ roomId, rows, mayGoBack, repository, checked }: { roomId: string; rows: HistoryRow[]; mayGoBack: boolean; repository: string | null; checked: number }) {
+export function ReleaseHistory({ roomId, rows, mayGoBack, repository, checked, failed = false }: { roomId: string; rows: HistoryRow[]; mayGoBack: boolean; repository: string | null; checked: number; failed?: boolean }) {
   const commands = useCommands(null);
   const { send, retrying } = commands;
   const after = useRef<HTMLDivElement>(null);
@@ -233,8 +234,12 @@ export function ReleaseHistory({ roomId, rows, mayGoBack, repository, checked }:
         <CommandNotice commands={commands} />
       </div>
       <div data-slot="panel" className="rounded-[14px] border border-border bg-surface">
-        {rows.length === 0 ? (
-          <p className="px-4 py-[13px] text-sm text-muted-foreground">No release of the finished tasks Ship read has gone live yet.</p>
+        {failed ? (
+          <div className="px-4 py-[13px] text-sm">
+            <ReadFailure />
+          </div>
+        ) : rows.length === 0 ? (
+          <p className="px-4 py-[13px] text-sm text-muted-foreground">Nothing to show from the tasks Ship read.</p>
         ) : (
           <ul aria-label="Release history" className="flex flex-col">
             {rows.map((row) => {
@@ -280,7 +285,7 @@ export function ReleaseHistory({ roomId, rows, mayGoBack, repository, checked }:
           </ul>
         )}
       </div>
-      <p className="text-[13px] text-muted-foreground">Each finished task&apos;s latest release, for the {checked === 1 ? "1 task" : `${checked} tasks`} Ship read. Podster has no list of every release yet.</p>
+      {!failed && checked > 0 ? <p className="text-[13px] text-muted-foreground">Each finished task&apos;s latest release, for the {checked === 1 ? "1 task" : `${checked} tasks`} Ship read. Podster has no list of every release yet.</p> : null}
     </section>
   );
 }

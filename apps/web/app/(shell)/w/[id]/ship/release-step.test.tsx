@@ -171,10 +171,17 @@ describe("history and going back", () => {
     expect(container).toHaveTextContent(HOSTILE);
   });
 
-  it("says when nothing has gone live", () => {
+  it("says plainly when there's nothing to show", () => {
     const { container } = render(<ReleaseHistory roomId="ws_1" rows={[]} mayGoBack repository={null} checked={1} />);
-    expect(container).toHaveTextContent("No release of the finished tasks Ship read has gone live yet.");
+    expect(container).toHaveTextContent("Nothing to show from the tasks Ship read.");
     expect(container).toHaveTextContent("for the 1 task Ship read.");
+  });
+
+  it("says a failed task read as a failure, with no count beside it", () => {
+    const { container } = render(<ReleaseHistory roomId="ws_1" rows={[]} mayGoBack repository={null} checked={0} failed />);
+    expect(screen.getByRole("alert")).toHaveTextContent("Couldn't refresh.");
+    expect(container).not.toHaveTextContent("Nothing to show");
+    expect(container).not.toHaveTextContent("tasks Ship read");
   });
 
   it("has no accessibility violations", async () => {

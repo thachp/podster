@@ -100,7 +100,7 @@ export function PeopleScreen({ org, me, members, invitations, lostCredentials, l
         <h2 id="org-people" className="text-lg font-medium break-words">
           People in {orgName}
         </h2>
-        {org.personal ? <p className="text-sm text-muted-foreground">A personal organization is only you. To work with other people, create an organization below and invite them to it.</p> : null}
+        {org.personal ? <p className="text-sm text-muted-foreground">A personal organization is only you. To work with other people, create an organization and invite them to it.</p> : null}
         <ul className="divide-y rounded-lg border">
           {members.map((member) => {
             const self = member.person_id === me;

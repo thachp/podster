@@ -8,7 +8,7 @@ export type NavItem = { href: string; label: string; icon: LucideIcon; match: st
  */
 export const GLOBAL_NAV: NavItem[] = [
   { href: "/attention", label: "Today", icon: CalendarCheck, match: ["/attention"] },
-  { href: "/workrooms", label: "Your workrooms", icon: LayoutGrid, match: ["/workrooms"] },
+  { href: "/workrooms", label: "Your workrooms", icon: LayoutGrid, match: ["/workrooms", "/organizations/new"] },
   { href: "/agents", label: "Your agents", icon: Bot, match: ["/agents", "/oversight"] },
   { href: "/workrooms/explore", label: "Explore", icon: Compass, match: ["/workrooms/explore"] },
 ];
@@ -92,6 +92,8 @@ const PAGES: { path: string; crumbs: Crumb[] }[] = [
   { path: "/oversight", crumbs: [{ label: "Your agents", href: "/agents" }, { label: "Oversight" }] },
   { path: "/settings/profile", crumbs: [{ label: "Account" }] },
   { path: "/settings/organization", crumbs: [{ label: "Organization" }] },
+  { path: "/organizations/new", crumbs: [{ label: "Your workrooms", href: "/workrooms" }, { label: "Create an organization" }] },
+  { path: "/organizations/", crumbs: [{ label: "Organization", href: "/settings/organization" }, { label: "Agent" }] },
   { path: "/settings/notifications", crumbs: [{ label: "Notifications" }] },
   { path: "/settings/connect", crumbs: [{ label: "Account", href: "/settings/profile" }, { label: "Connect your chat" }] },
   { path: "/settings", crumbs: [{ label: "Account" }] },

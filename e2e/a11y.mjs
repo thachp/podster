@@ -371,6 +371,9 @@ const screens = (s) => {
     ["Organization", "/settings/organization", "Ada Owner"],
     ["Organization, team", "/settings/organization", "Ada team", "owner", false, s.teamOrg],
     ["Organization, a workroom to recover", "/settings/organization", "Room to recover", "owner", false, s.teamOrg],
+    // DEMO-TO-WEB.md slice 12: Create an organization on its own page, and an agent the organization owns, with its inbox as IDs.
+    ["Create an organization", "/organizations/new", "Its first admin"],
+    ["Organization, an agent's inbox", `/organizations/${s.owner.org}/agents/${s.lead.id}`, "You can see everything this agent receives"],
     // Who can see it moved here from Settings (DEMO-TO-WEB slice 8), with the preview to confirm.
     ["Brief", `${w}/overview`, "What would be public"],
     // From the input asset fixture: a row in each scan state, and the attach picker.
@@ -1683,7 +1686,10 @@ async function keyboardPaths(s) {
     await audit(page, "Finish your review popover");
     await page.keyboard.press("Escape");
     await finish.waitFor({ state: "hidden", timeout: 15_000 });
-    ok(await review.evaluate((el) => el === document.activeElement), `closing the review popover left focus on ${await activeText(page)}`);
+    // Radix gives focus back on the next task, so this waits for it rather than reading it at once (it failed once that way under load).
+    await page.waitForFunction((el) => el === document.activeElement, await review.elementHandle(), { timeout: 5_000 }).catch(async () => {
+      throw new Error(`closing the review popover left focus on ${await activeText(page)}`);
+    });
     ok(await page.getByRole("dialog").first().isVisible(), "Esc in the review popover closed the Sheet too");
     await page.keyboard.press("]");
     await finish.waitFor({ timeout: 15_000 });
@@ -2377,6 +2383,74 @@ async function keyboardPaths(s) {
     const phone = await browser.newContext({ reducedMotion: "reduce", viewport: { width: 375, height: 800 }, storageState: await contextFor(s.owner).storageState() });
     const small = await phone.newPage();
     for (const [path, text] of [[`/w/${s.room}/team/agents/${s.guest.id}`, "Its work here"], [`/w/${s.room}/team/code`, "Where the code lives"]]) {
+      await small.goto(`${app}${path}`);
+      await small.getByText(text).first().waitFor({ timeout: 15_000 });
+      const widths = await small.evaluate(() => [document.documentElement.scrollWidth, window.innerWidth]);
+      ok(widths[0] <= widths[1], `${path} scrolls sideways at phone width: ${widths.join(" > ")}`);
+    }
+    await phone.close();
+  });
+
+  await keyboardPath("Your workrooms to Organization settings to an agent's inbox and its tabs, a member refused it, and creating an organization, also at phone width", async () => {
+    await page.goto(`${app}/workrooms`);
+    await hydrated(page);
+    await page.getByRole("heading", { level: 2, name: /^Personal/ }).waitFor({ timeout: 15_000 });
+    await audit(page, "Your workrooms, grouped");
+    await tabTo(page, page.getByRole("link", { name: "Settings for Personal" }), "Personal's Settings");
+    await page.keyboard.press("Enter");
+    await page.waitForURL(/\/settings\/organization\?org=/, { timeout: 15_000 });
+    const agents = page.getByRole("region", { name: "Agents it runs" });
+    await agents.waitFor({ timeout: 15_000 });
+    await page.getByRole("region", { name: "What happened" }).waitFor({ timeout: 15_000 });
+    await audit(page, "Organization settings, with its agents and what happened");
+    await tabTo(page, agents.getByRole("link", { name: "Lead agent", exact: true }), "the Lead agent's inbox link");
+    await page.keyboard.press("Enter");
+    await page.waitForURL(new RegExp(`/organizations/${s.owner.org}/agents/${s.lead.id}$`), { timeout: 15_000 });
+    await page.getByRole("heading", { level: 1, name: "Lead agent" }).waitFor({ timeout: 15_000 });
+    ok(((await page.getByRole("navigation", { name: "Breadcrumb" }).textContent()) ?? "").includes("Agent"), "the breadcrumb doesn't say it's an agent's page");
+    // Decision 31: an admin oversees, and nothing here acts for the agent.
+    for (const name of [/pause/i, /answer/i, /acknowledge/i, /mark as read/i]) ok((await page.getByRole("button", { name }).count()) === 0, `the agent's inbox offers ${name}`);
+    await tabTo(page, page.getByRole("tab", { name: "All" }), "the All tab");
+    await page.keyboard.press("ArrowRight");
+    const waiting = page.getByRole("tab", { name: "Waiting" });
+    ok((await waiting.getAttribute("aria-selected")) === "true" && (await waiting.evaluate((el) => el === document.activeElement)), "ArrowRight didn't select and focus Waiting");
+    await audit(page, "Organization, an agent's inbox, Waiting");
+    await page.keyboard.press("End");
+    ok((await page.getByRole("tab", { name: "Handled" }).getAttribute("aria-selected")) === "true", "End didn't select Handled");
+
+    // Someone who isn't an admin of the agent's organization gets the same not-found page as for an agent that doesn't exist.
+    const other = await contextFor(s.partner).newPage();
+    await other.goto(`${app}/organizations/${s.owner.org}/agents/${s.lead.id}`);
+    await other.getByText("can't open this page").first().waitFor({ timeout: 15_000 });
+    ok((await other.getByText("You can see everything this agent receives").count()) === 0, "a partner sees the owner's agent's inbox");
+    await other.close();
+
+    // A fresh person, so no other path meets an organization it didn't expect.
+    const founder = await signUp("Cy Founder");
+    const own = await contextFor(founder).newPage();
+    await own.goto(`${app}/workrooms`);
+    await hydrated(own);
+    await tabTo(own, own.getByRole("main").getByRole("link", { name: "Create an organization" }), "Create an organization");
+    await own.keyboard.press("Enter");
+    await own.waitForURL(/\/organizations\/new$/, { timeout: 15_000 });
+    await hydrated(own);
+    ok((await own.getByRole("textbox").count()) === 1, "Create an organization asks for more than its name");
+    await tabTo(own, own.getByLabel("Name", { exact: true }), "the organization's name");
+    await own.keyboard.type("Cy's studio");
+    await tabTo(own, own.getByRole("button", { name: "Create organization" }), "Create organization");
+    await own.keyboard.press("Enter");
+    const ready = own.getByRole("heading", { name: "Cy's studio is ready" });
+    await ready.waitFor({ timeout: 15_000 });
+    ok(await ready.evaluate((el) => el === document.activeElement), `after creating, focus is on ${await activeText(own)}, not on the result`);
+    ok(((await own.getByRole("status").textContent()) ?? "").includes("first admin"), "the result doesn't say the creator is its first admin");
+    await audit(own, "Create an organization, created");
+    await own.goto(`${app}/workrooms`);
+    await own.getByRole("heading", { level: 2, name: /^Cy's studio/ }).waitFor({ timeout: 15_000 });
+    await own.close();
+
+    const phone = await browser.newContext({ reducedMotion: "reduce", viewport: { width: 375, height: 800 }, storageState: await contextFor(s.owner).storageState() });
+    const small = await phone.newPage();
+    for (const [path, text] of [["/workrooms", "Grouped by who owns them."], [`/organizations/${s.owner.org}/agents/${s.lead.id}`, "You can see everything this agent receives"], ["/organizations/new", "Its first admin"]]) {
       await small.goto(`${app}${path}`);
       await small.getByText(text).first().waitFor({ timeout: 15_000 });
       const widths = await small.evaluate(() => [document.documentElement.scrollWidth, window.innerWidth]);

@@ -1,0 +1,99 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use podster_core::room_delete::{
+    decide_room_delete, erase_at, erase_due, RoomDeleteFacts, RoomDeleteRefusal,
+    DELETED_ROOM_KEPT_MS,
+};
+
+fn facts<'a>(name: &'a str, typed: &'a str) -> RoomDeleteFacts<'a> {
+    RoomDeleteFacts {
+        name,
+        confirm_name: typed,
+        suspended: false,
+        deleted: false,
+    }
+}
+
+#[test]
+fn the_exact_name_lets_a_delete_go_ahead() {
+    assert_eq!(
+        decide_room_delete(&facts("Billing v2", "Billing v2")),
+        Ok(())
+    );
+}
+
+#[test]
+fn any_other_name_is_a_mismatch() {
+    for typed in [
+        "",
+        "billing v2",
+        "Billing v2 ",
+        " Billing v2",
+        "Billing  v2",
+        "Billing",
+    ] {
+        assert_eq!(
+            decide_room_delete(&facts("Billing v2", typed)),
+            Err(RoomDeleteRefusal::NameMismatch),
+            "{typed:?}"
+        );
+    }
+}
+
+#[test]
+fn a_suspended_room_waits_for_moderation_whatever_was_typed() {
+    let suspended = RoomDeleteFacts {
+        suspended: true,
+        ..facts("Billing v2", "Billing v2")
+    };
+    assert_eq!(
+        decide_room_delete(&suspended),
+        Err(RoomDeleteRefusal::Suspended)
+    );
+    let wrong = RoomDeleteFacts {
+        suspended: true,
+        ..facts("Billing v2", "nope")
+    };
+    assert_eq!(
+        decide_room_delete(&wrong),
+        Err(RoomDeleteRefusal::Suspended)
+    );
+}
+
+#[test]
+fn a_deleted_room_is_not_found() {
+    let gone = RoomDeleteFacts {
+        deleted: true,
+        suspended: true,
+        ..facts("Billing v2", "Billing v2")
+    };
+    assert_eq!(
+        decide_room_delete(&gone),
+        Err(RoomDeleteRefusal::AlreadyDeleted)
+    );
+}
+
+#[test]
+fn refusals_have_the_contract_codes() {
+    assert_eq!(RoomDeleteRefusal::NameMismatch.code(), "name_mismatch");
+    assert_eq!(RoomDeleteRefusal::NameMismatch.status(), 409);
+    assert_eq!(RoomDeleteRefusal::Suspended.code(), "workspace_suspended");
+    assert_eq!(RoomDeleteRefusal::Suspended.status(), 409);
+    assert_eq!(
+        RoomDeleteRefusal::AlreadyDeleted.code(),
+        "workspace_not_found"
+    );
+    assert_eq!(RoomDeleteRefusal::AlreadyDeleted.status(), 404);
+}
+
+#[test]
+fn data_is_kept_seven_days_then_erased() {
+    assert_eq!(DELETED_ROOM_KEPT_MS, 604_800_000);
+    let deleted_at = 1_800_000_000_000;
+    assert_eq!(erase_at(deleted_at), deleted_at + DELETED_ROOM_KEPT_MS);
+    assert!(!erase_due(deleted_at, deleted_at));
+    assert!(!erase_due(deleted_at, erase_at(deleted_at) - 1));
+    assert!(erase_due(deleted_at, erase_at(deleted_at)));
+    assert!(erase_due(deleted_at, erase_at(deleted_at) + 1));
+    assert_eq!(erase_at(i64::MAX), i64::MAX);
+}

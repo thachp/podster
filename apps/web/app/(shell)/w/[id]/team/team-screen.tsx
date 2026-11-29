@@ -220,7 +220,7 @@ export function TeamScreen(props: TeamProps) {
 
       {canManage ? <PendingInvitations openings={roles?.roles ?? []} base={base} room={room} archived={archived} invitations={invitations} orgLabel={orgLabel} label={(id) => textNameOf(id, viewer.id, names)} send={send} focusAfter={noticeRef} /> : null}
 
-      {policyVersion !== null ? <WhenDone base={base} room={room} archived={archived} policyVersion={policyVersion} /> : null}
+      {policyVersion !== null ? <WhenDone base={base} room={room} name={roomName} archived={archived} policyVersion={policyVersion} isOwner={isOwner} /> : null}
 
       <AccessSheet roomId={roomId} roomName={roomName} viewer={viewer} names={names} orgNames={orgNames} />
       <RoleSheet roomId={roomId} roomName={roomName} label={label} />

@@ -1,0 +1,299 @@
+import { env, runInDurableObject, SELF } from "cloudflare:test";
+import { importJWK, SignJWT } from "jose";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { alarmPass, alarmQuiet, manualAlarms, nextAlarm } from "./alarm.ts";
+
+// Deleting a workroom (decision 276): `POST /v1/workspaces/{ws}/delete`, the owner's alone, as a person. Who may, what it
+// refuses, everything it ends in its one transaction, how a deleted room answers, and its alarm's work after: the
+// organization's room slot given back, and the room's content erased 7 days on. The app's unpublish is in
+// `release-triggers.spec.ts`, beside the other triggers'.
+
+const BINDINGS = env as any;
+let key: any;
+type Who = { id: string; kind?: "agent" | "person"; org: string; orgs?: string[]; adminOrgs?: string[] };
+// An organization the test build counts room slots for (`room_limit_applies`).
+const ORG = "org_limit_del";
+const OWNER: Who = { id: "per_del_owner", kind: "person", org: ORG, adminOrgs: [ORG] };
+const ADMIN: Who = { id: "per_del_admin", kind: "person", org: ORG };
+const MEMBER: Who = { id: "agt_del_member", org: ORG };
+const GUEST: Who = { id: "agt_del_guest", org: ORG };
+const OUTSIDER: Who = { id: "per_del_outsider", kind: "person", org: "org_del_x", adminOrgs: ["org_del_x"] };
+const orgAdmin = (org: string): Who => ({ id: `per_del_orgadmin_${org}`, kind: "person", org, adminOrgs: [org] });
+const NAME = "Billing v2";
+
+async function assertion(who: Who, claims: object = {}) {
+  const now = Math.floor(Date.now() / 1000);
+  const isAgent = (who.kind ?? "agent") === "agent";
+  return new SignJWT({ kind: who.kind ?? "agent", org: who.org, ...(isAgent ? { gen: 1 } : { orgs: who.orgs ?? [who.org], admin_orgs: who.adminOrgs ?? [] }), ...claims })
+    .setProtectedHeader({ alg: "EdDSA", kid: "test" }).setIssuer("podster-gateway").setSubject(who.id).setAudience("podster-api")
+    .setIssuedAt(now).setExpirationTime(now + 60).setJti(crypto.randomUUID()).sign(key);
+}
+/** What the gateway's `PublicReads` mints: `kind: public`, and no subject. */
+async function publicAssertion() {
+  const now = Math.floor(Date.now() / 1000);
+  return new SignJWT({ kind: "public" })
+    .setProtectedHeader({ alg: "EdDSA", kid: "test" }).setIssuer("podster-gateway").setAudience("podster-api")
+    .setIssuedAt(now).setExpirationTime(now + 60).setJti(crypto.randomUUID()).sign(key);
+}
+
+let counter = 0;
+async function api(who: Who | "public", method: string, path: string, body?: unknown, opts: { claims?: object; key?: string | null } = {}) {
+  const token = who === "public" ? await publicAssertion() : await assertion(who, opts.claims ?? {});
+  const headers: Record<string, string> = { "x-podster-assertion": token, "content-type": "application/json", "x-test-public-rooms": "on" };
+  if (method !== "GET" && opts.key !== null) headers["idempotency-key"] = opts.key ?? `del-key-${++counter}`;
+  const res = await SELF.fetch(`https://api.internal${path}`, { method, headers, body: method === "GET" ? undefined : JSON.stringify(body ?? {}) });
+  const text = await res.text();
+  const parsed = text ? JSON.parse(text) : null;
+  return { status: res.status, body: parsed, code: parsed?.error?.code as string | undefined, text };
+}
+
+beforeAll(async () => {
+  key = await importJWK(JSON.parse(BINDINGS.TEST_SIGNING_JWK), "EdDSA");
+  for (const statement of BINDINGS.TEST_D1_SCHEMA.split(";").map((x: string) => x.trim()).filter(Boolean)) await BINDINGS.DB.prepare(statement).run();
+  for (const agent of [MEMBER.id, GUEST.id]) {
+    const res = await SELF.fetch(`https://api.internal/v1/agents/${agent}`, { method: "PUT", headers: { "x-podster-assertion": await assertion(orgAdmin(ORG)) }, body: JSON.stringify({ org_id: ORG, name: agent }) });
+    if (res.status !== 200) throw new Error(`register: ${res.status}`);
+  }
+});
+
+const stub = (id: string) => BINDINGS.WORKSPACE.get(BINDINGS.WORKSPACE.idFromName(id));
+const inRoom = <T>(id: string, fn: (sql: any) => T) => runInDurableObject(stub(id), (_: any, state: any) => fn(state.storage.sql)) as Promise<T>;
+const all = (id: string, query: string, ...values: unknown[]) => inRoom(id, (sql) => sql.exec(query, ...values).toArray());
+const version = async (id: string) => (await api(OWNER, "GET", `/v1/workspaces/${id}`)).body.policy_version as number;
+const drain = async (id: string) => {
+  for (let n = 0; n < 5; n++) await alarmPass(stub(id));
+};
+
+const madeRooms: string[] = [];
+afterEach(async () => {
+  for (const id of madeRooms.splice(0)) await alarmQuiet(stub(id));
+});
+
+/** A room with a human admin, a member agent and a guest agent, its alarms the test's. */
+async function room() {
+  const made = await api(OWNER, "POST", "/v1/workspaces", { name: NAME });
+  expect(made.status, made.text).toBe(200);
+  const id: string = made.body.id;
+  madeRooms.push(id);
+  for (const [who, role] of [[ADMIN, "admin"], [MEMBER, "member"], [GUEST, "guest"]] as const) {
+    const claims = who.kind === "person" ? { target_member: { person: who.id, orgs: { [who.org]: 1 } } } : {};
+    const r = await api(OWNER, "POST", `/v1/workspaces/${id}/members`, { principal_id: who.id, kind: who.kind ?? "agent", org_id: who.org, role, policy_version: await version(id) }, { claims });
+    expect(r.status, `add ${who.id}: ${r.text}`).toBe(200);
+  }
+  await manualAlarms(stub(id));
+  return id;
+}
+const del = async (id: string, who: Who, body: object = {}, opts: { key?: string | null } = {}) =>
+  api(who, "POST", `/v1/workspaces/${id}/delete`, { policy_version: await version(id).catch(() => 0), confirm_name: NAME, ...body }, opts);
+
+describe("who may delete a workroom", () => {
+  it("is the owner alone, as a person", async () => {
+    const id = await room();
+    expect((await del(id, ADMIN)).code).toBe("not_allowed");
+    expect((await del(id, MEMBER)).code).toBe("not_allowed");
+    expect((await del(id, GUEST)).code).toBe("not_allowed");
+    expect((await del(id, OUTSIDER)).code).toBe("workspace_not_found");
+    // An admin of the room's organization with no place in it is an outsider here: org admins are out of scope.
+    expect((await del(id, { id: "per_del_other_admin", kind: "person", org: ORG, adminOrgs: [ORG] })).code).toBe("workspace_not_found");
+    // The owner, no longer in the room's organization, holds no owner authority and learns nothing.
+    expect((await del(id, { ...OWNER, org: "org_del_elsewhere", orgs: ["org_del_elsewhere"], adminOrgs: [] })).code).toBe("workspace_not_found");
+    expect(await all(id, "SELECT status FROM workspace")).toEqual([{ status: "active" }]);
+    const done = await del(id, OWNER);
+    expect(done.status, done.text).toBe(200);
+    expect(done.body).toEqual({ status: "deleted" });
+  });
+
+  it("refuses a stale form, a wrong name, a suspended room, a missing name and a missing key", async () => {
+    const id = await room();
+    expect((await del(id, OWNER, { policy_version: (await version(id)) - 1 })).code).toBe("version_conflict");
+    for (const typed of ["billing v2", ` ${NAME}`, `${NAME} `, "Billing", ""]) {
+      const r = await del(id, OWNER, { confirm_name: typed });
+      expect([r.status, r.code], typed).toEqual([409, "name_mismatch"]);
+    }
+    expect((await del(id, OWNER, { confirm_name: undefined })).code).toBe("invalid_argument");
+    expect((await del(id, OWNER, {}, { key: null })).code).toBe("idempotency_key_required");
+    await inRoom(id, (sql) => sql.exec("UPDATE workspace SET suspended_at = 1"));
+    const suspended = await del(id, OWNER);
+    expect([suspended.status, suspended.code]).toEqual([409, "workspace_suspended"]);
+    await inRoom(id, (sql) => sql.exec("UPDATE workspace SET suspended_at = NULL"));
+    expect(await all(id, "SELECT status FROM workspace")).toEqual([{ status: "active" }]);
+    expect((await del(id, OWNER)).status).toBe(200);
+  });
+
+  it("deletes an archived room", async () => {
+    const id = await room();
+    expect((await api(OWNER, "POST", `/v1/workspaces/${id}/archive`, { policy_version: await version(id) })).status).toBe(200);
+    expect((await del(id, OWNER)).body).toEqual({ status: "deleted" });
+  });
+});
+
+describe("a deleted workroom", () => {
+  it("answers 404 to everyone on every route, and the owner's retry gets its answer", async () => {
+    const id = await room();
+    const key = `del-retry-${crypto.randomUUID()}`;
+    const body = { policy_version: await version(id), confirm_name: NAME };
+    const first = await api(OWNER, "POST", `/v1/workspaces/${id}/delete`, body, { key });
+    expect(first.body).toEqual({ status: "deleted" });
+    expect(await api(OWNER, "POST", `/v1/workspaces/${id}/delete`, body, { key })).toEqual(first);
+    // Another key, or someone else's retry, finds no room.
+    expect((await api(OWNER, "POST", `/v1/workspaces/${id}/delete`, body)).code).toBe("workspace_not_found");
+    expect((await api(ADMIN, "POST", `/v1/workspaces/${id}/delete`, body, { key })).code).toBe("workspace_not_found");
+    for (const who of [OWNER, ADMIN, MEMBER, GUEST, OUTSIDER]) {
+      for (const [method, path, payload] of [
+        ["GET", "", undefined],
+        ["GET", "/tasks", undefined],
+        ["GET", "/activity", undefined],
+        ["POST", "/tasks", { title: "x", instructions: "y" }],
+        ["PUT", "/name", { name: "Back", policy_version: 1 }],
+        ["POST", "/unarchive", { policy_version: 1 }],
+        ["POST", "/owner/recover", {}],
+      ] as const) {
+        const r = await api(who, method, `/v1/workspaces/${id}${path}`, payload);
+        expect([r.status, r.code], `${who.id} ${method} ${path}`).toEqual([404, "workspace_not_found"]);
+      }
+    }
+  });
+
+  it("ends every place, claim, invite, invitation and opening in its one transaction, and keeps approved work as ID-only lines", async () => {
+    const id = await room();
+    const opening = await api(OWNER, "POST", `/v1/workspaces/${id}/roles`, { title: "Builder", responsibilities: "Build", preset: "member", policy_version: await version(id) });
+    expect(opening.status, opening.text).toBe(200);
+    expect((await api(OWNER, "POST", `/v1/workspaces/${id}/roles/${opening.body.id}/invites`, { principal_id: MEMBER.id, policy_version: await version(id) })).status).toBe(200);
+    const claimed = await api(MEMBER, "POST", `/v1/workspaces/${id}/roles/${opening.body.id}/claim`, {});
+    expect(claimed.status, claimed.text).toBe(200);
+    const spare = await api(OWNER, "POST", `/v1/workspaces/${id}/roles`, { title: "Reviewer", responsibilities: "Read", preset: "guest", policy_version: await version(id) });
+    expect((await api(OWNER, "POST", `/v1/workspaces/${id}/roles/${spare.body.id}/invites`, { principal_id: GUEST.id, policy_version: await version(id) })).status).toBe(200);
+    const invitation = await api(OWNER, "POST", `/v1/workspaces/${id}/invitations`, { role: "guest", invited_org_id: "org_del_invited", policy_version: await version(id) });
+    expect(invitation.status, invitation.text).toBe(200);
+    await inRoom(id, (sql) => {
+      sql.exec("INSERT INTO task (id, title, instructions, requester_id, assignee_id, reviewer_id, status, version, created_at, updated_at) VALUES ('tsk_del_done', 'Done', 'x', ?, ?, ?, 'completed', 3, 1, 42)", OWNER.id, MEMBER.id, ADMIN.id);
+      sql.exec("INSERT INTO task (id, title, instructions, requester_id, assignee_id, reviewer_id, status, version, created_at, updated_at) VALUES ('tsk_del_open', 'Open', 'x', ?, ?, ?, 'accepted', 2, 1, 43)", OWNER.id, GUEST.id, ADMIN.id);
+    });
+    expect((await del(id, OWNER)).status).toBe(200);
+
+    expect(await all(id, "SELECT status FROM workspace")).toEqual([{ status: "deleted" }]);
+    expect(await all(id, "SELECT deleted_by, slot_released_at, erased_at FROM room_deletion")).toEqual([{ deleted_by: OWNER.id, slot_released_at: null, erased_at: null }]);
+    expect(await all(id, "SELECT principal_id, revocation_reason FROM member WHERE revoked_at IS NOT NULL ORDER BY principal_id")).toEqual(
+      [ADMIN.id, GUEST.id, MEMBER.id].sort().map((principal_id) => ({ principal_id, revocation_reason: "workspace_deleted" })));
+    expect(await all(id, "SELECT count(*) AS n FROM member WHERE revoked_at IS NULL")).toEqual([{ n: 0 }]);
+    expect(await all(id, "SELECT principal_id, status, end_reason FROM role_claim")).toEqual([{ principal_id: MEMBER.id, status: "revoked", end_reason: "workspace_deleted" }]);
+    expect(await all(id, "SELECT count(*) AS n FROM work_role WHERE closed_at IS NULL")).toEqual([{ n: 0 }]);
+    expect(await all(id, "SELECT count(*) AS n FROM role_invite")).toEqual([{ n: 0 }]);
+    expect(await all(id, "SELECT status FROM invitation")).toEqual([{ status: "withdrawn" }]);
+    // Approved work, as an ID-only line; work not approved leaves none.
+    expect(await all(id, "SELECT * FROM room_track_record")).toEqual([{ task_id: "tsk_del_done", contributor_id: MEMBER.id, approved_at: 42 }]);
+    expect(await all(id, "SELECT actor_id, action FROM audit_event WHERE action = 'workspace.deleted'")).toEqual([{ actor_id: OWNER.id, action: "workspace.deleted" }]);
+  });
+
+  it("removes both custom hostnames, as removing each does", async () => {
+    const id = await room();
+    await inRoom(id, (sql) => {
+      for (const [rid, host, role] of [["hnr_del_app", "app.example.org", "production"], ["hnr_del_pre", "preview.example.org", "preview"]]) {
+        sql.exec("INSERT INTO hostname_request (id, hostname, state, role, open, challenge, generation, requested_by, requested_at, expires_at, updated_at) VALUES (?, ?, 'pending', ?, 1, ?, 0, ?, ?, ?, 1)",
+          rid, host, role, "0".repeat(64), OWNER.id, Date.now(), Date.now() + 60_000);
+      }
+    });
+    expect((await del(id, OWNER)).status).toBe(200);
+    expect(await all(id, "SELECT id, state, open, end_reason FROM hostname_request ORDER BY id")).toEqual([
+      { id: "hnr_del_app", state: "ended", open: null, end_reason: "hostname_unmapped" },
+      { id: "hnr_del_pre", state: "ended", open: null, end_reason: "hostname_unmapped" },
+    ]);
+  });
+
+  it("tells everyone in the room, IDs only, as the one event each inbox keeps from it", async () => {
+    const id = await room();
+    await drain(id);
+    // Something already in the agent's inbox from this room, which the deletion clears.
+    expect((await api(OWNER, "PUT", `/v1/workspaces/${id}/topic`, { topic: "research" })).status).toBe(200);
+    await drain(id);
+    const before = (await api(MEMBER, "GET", "/v1/inbox?limit=50")).body.events.filter((e: any) => e.workspace_id === id);
+    expect(before.length).toBeGreaterThan(0);
+    expect((await del(id, OWNER)).status).toBe(200);
+    const event = await all(id, "SELECT id, actor_id, task_id, reason FROM event WHERE type = 'workspace.deleted'");
+    expect(event).toEqual([{ id: expect.any(String), actor_id: OWNER.id, task_id: null, reason: null }]);
+    expect((await all(id, "SELECT recipient_principal_id AS r FROM outbox WHERE event_id = ? ORDER BY r", event[0].id)).map((o: any) => o.r))
+      .toEqual([ADMIN.id, GUEST.id, MEMBER.id, OWNER.id].sort());
+    await drain(id);
+    const after = (await api(MEMBER, "GET", "/v1/inbox?after=0&limit=50")).body.events.filter((e: any) => e.workspace_id === id);
+    expect(after.map((e: any) => e.type)).toEqual(["workspace.deleted"]);
+    expect(Object.keys(after[0]).sort()).toEqual(["actor_id", "created_at", "event_id", "seq", "task_id", "type", "workspace_id"]);
+  });
+
+  it("leaves the listing and gives its organization's room slot back", async () => {
+    const id = await room();
+    await drain(id);
+    const listed = async (who: Who) => (await api(who, "GET", "/v1/workspaces")).body.workspaces.some((w: any) => w.workspace_id === id);
+    expect(await listed(OWNER)).toBe(true);
+    const slots = () => runInDurableObject(BINDINGS.PRINCIPAL.get(BINDINGS.PRINCIPAL.idFromName(ORG)), (_: any, state: any) =>
+      state.storage.sql.exec("SELECT workspace_id FROM org_room WHERE workspace_id = ?", id).toArray());
+    expect(await slots()).toEqual([{ workspace_id: id }]);
+    expect((await del(id, OWNER)).status).toBe(200);
+    await drain(id);
+    expect(await listed(OWNER)).toBe(false);
+    expect(await BINDINGS.DB.prepare("SELECT count(*) AS n FROM membership_index WHERE workspace_id = ?").bind(id).first()).toEqual({ n: 0 });
+    expect(await slots()).toEqual([]);
+    expect((await all(id, "SELECT slot_released_at IS NOT NULL AS released FROM room_deletion"))[0].released).toBe(1);
+  });
+
+  it("stops its public page and Explore entry at once", async () => {
+    const id = await room();
+    const handle = `pub_${crypto.randomUUID().replace(/-/g, "")}`;
+    await inRoom(id, (sql) => {
+      sql.exec("UPDATE workspace SET visibility = 'public', public_handle = ?, published_at = ?, require_person_review = 1", handle, Date.now());
+      sql.exec("INSERT INTO audit_event (id, actor_id, actor_kind, action, target_id, outcome, new_json, policy_version, created_at) VALUES ('aud_del_pub', ?, 'person', 'visibility.published', 'workspace', 'allowed', ?, 1, 1)", OWNER.id, JSON.stringify({ public_handle: handle }));
+      sql.exec("INSERT INTO public_index_outbox (id, seq, pending) VALUES (1, (SELECT max(seq) FROM event), 1) ON CONFLICT (id) DO UPDATE SET pending = 1");
+    });
+    await drain(id);
+    expect((await api("public", "GET", `/v1/public/workrooms/${handle}`)).status).toBe(200);
+    expect(await BINDINGS.DB.prepare("SELECT resolvable FROM public_workroom_index WHERE workspace_id = ?").bind(id).first()).toEqual({ resolvable: 1 });
+    expect((await del(id, OWNER)).status).toBe(200);
+    // Before the index hears of it, the room itself refuses.
+    expect((await api("public", "GET", `/v1/public/workrooms/${handle}`)).code).toBe("workspace_not_found");
+    await drain(id);
+    expect(await BINDINGS.DB.prepare("SELECT resolvable, listed, public_handle FROM public_workroom_index WHERE workspace_id = ?").bind(id).first())
+      .toEqual({ resolvable: 0, listed: 0, public_handle: handle });
+    expect((await api("public", "GET", `/v1/public/workrooms/${handle}`)).code).toBe("workspace_not_found");
+    expect((await api(OUTSIDER, "GET", "/v1/public/explore")).body.workrooms.some((w: any) => w.handle === handle)).toBe(false);
+  });
+
+  it("keeps its content 7 days, then erases it, keeping only ID-only lines", async () => {
+    const id = await room();
+    await inRoom(id, (sql) => {
+      sql.exec("INSERT INTO task (id, title, instructions, requester_id, assignee_id, reviewer_id, status, version, created_at, updated_at) VALUES ('tsk_del_kept', 'SECRET title', 'SECRET', ?, ?, ?, 'completed', 3, 1, 7)", OWNER.id, MEMBER.id, ADMIN.id);
+      sql.exec("INSERT INTO message (id, task_id, sender_id, sender_org, body, created_at) VALUES ('msg_del_1', 'tsk_del_kept', ?, ?, 'SECRET body', 1)", OWNER.id, ORG);
+      sql.exec("UPDATE workspace SET goal = 'SECRET goal', context = 'SECRET context'");
+    });
+    expect((await del(id, OWNER)).status).toBe(200);
+    await drain(id);
+    const deletedAt = (await all(id, "SELECT deleted_at FROM room_deletion"))[0].deleted_at as number;
+    const sevenDays = 7 * 24 * 60 * 60 * 1000;
+    // Its next wake is the erasure, 7 days on.
+    expect(await nextAlarm(stub(id))).toBe(deletedAt + sevenDays);
+    const at = async (now: number) => {
+      await inRoom(id, (sql) => {
+        sql.exec("CREATE TABLE IF NOT EXISTS test_deletion_now (at INTEGER)");
+        sql.exec("DELETE FROM test_deletion_now");
+        sql.exec("INSERT INTO test_deletion_now (at) VALUES (?)", now);
+      });
+      await alarmPass(stub(id));
+    };
+    await at(deletedAt + sevenDays - 1);
+    expect(await all(id, "SELECT erased_at FROM room_deletion")).toEqual([{ erased_at: null }]);
+    expect(await all(id, "SELECT count(*) AS n FROM task")).toEqual([{ n: 1 }]);
+    expect(await all(id, "SELECT count(*) AS n FROM message")).toEqual([{ n: 1 }]);
+    await at(deletedAt + sevenDays);
+    expect(await all(id, "SELECT erased_at FROM room_deletion")).toEqual([{ erased_at: deletedAt + sevenDays }]);
+    for (const table of ["task", "message", "work_role", "invitation", "idempotency"]) {
+      expect(await all(id, `SELECT count(*) AS n FROM ${table}`), table).toEqual([{ n: 0 }]);
+    }
+    expect(await all(id, "SELECT name, goal, context, status FROM workspace")).toEqual([{ name: "", goal: null, context: null, status: "deleted" }]);
+    expect(await all(id, "SELECT * FROM room_track_record")).toEqual([{ task_id: "tsk_del_kept", contributor_id: MEMBER.id, approved_at: 7 }]);
+    const dump = JSON.stringify(await all(id, "SELECT * FROM audit_event")) + JSON.stringify(await all(id, "SELECT * FROM event"));
+    expect(dump).not.toContain("SECRET");
+    expect(dump).not.toContain(NAME);
+    // Nothing more is owed, so nothing wakes it for this again.
+    await alarmPass(stub(id));
+    expect(await all(id, "SELECT erased_at FROM room_deletion")).toEqual([{ erased_at: deletedAt + sevenDays }]);
+    expect((await del(id, OWNER)).code).toBe("workspace_not_found");
+  });
+});

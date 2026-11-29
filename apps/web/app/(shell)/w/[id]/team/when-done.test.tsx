@@ -1,7 +1,7 @@
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { routerCalls, setUrl } from "@/test/next-navigation";
+import { currentUrl, routerCalls, setUrl } from "@/test/next-navigation";
 import { TeamScreen, type TeamProps } from "./team-screen";
 import { WhenDone } from "./when-done";
 
@@ -84,6 +84,78 @@ describe("unarchiving from Team", () => {
   });
 });
 
+describe("deleting from Team (decision 276)", () => {
+  const owned = (name = "Launch room") => render(<WhenDone base="/api/v1/workspaces/ws_1" room={name} name={name} archived={false} policyVersion={7} isOwner />);
+  const open = async () => {
+    await userEvent.click(screen.getByRole("button", { name: "Delete workroom…" }));
+    return screen.findByRole("alertdialog");
+  };
+
+  it("is offered to the owner alone, archived or not", () => {
+    const { unmount } = owned();
+    expect(screen.getByRole("button", { name: "Delete workroom…" })).toBeInTheDocument();
+    unmount();
+    const archived = render(<WhenDone base="/api/v1/workspaces/ws_1" room="Launch room" name="Launch room" archived policyVersion={7} isOwner />);
+    expect(screen.getByRole("button", { name: "Delete workroom…" })).toBeInTheDocument();
+    archived.unmount();
+    show();
+    expect(screen.queryByRole("button", { name: "Delete workroom…" })).not.toBeInTheDocument();
+  });
+
+  it("names the room, says what goes and the approved words, and sends nothing until the exact name is typed", async () => {
+    owned();
+    const dialog = await open();
+    expect(within(dialog).getByRole("heading")).toHaveTextContent("Delete “Launch room”?");
+    expect(dialog).toHaveTextContent("Your workroom is deleted now, and nothing can read it. Cloudflare keeps a recoverable copy for up to 7 days; after that it’s gone for good.");
+    expect(dialog).toHaveTextContent("live app and preview");
+    expect(dialog).toHaveTextContent("Approved work stays on contributors' track records");
+    const confirm = within(dialog).getByRole("button", { name: "Delete workroom" });
+    const field = within(dialog).getByRole("textbox", { name: /Type Launch room to confirm/ });
+    expect(confirm).toBeDisabled();
+    for (const wrong of ["launch room", "Launch room ", "Launch"]) {
+      await userEvent.clear(field);
+      await userEvent.type(field, wrong);
+      expect(confirm, wrong).toBeDisabled();
+    }
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(sent).toHaveLength(0);
+  });
+
+  it("sends the name and version through the gateway, waits for the answer, then goes to Your workrooms", async () => {
+    owned();
+    const dialog = await open();
+    await userEvent.type(within(dialog).getByRole("textbox"), "Launch room");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Delete workroom" }));
+    await waitFor(() => expect(currentUrl()).toBe("/workrooms"));
+    expect(sent).toEqual([{ method: "POST", url: "/api/v1/workspaces/ws_1/delete", body: { policy_version: 7, confirm_name: "Launch room" }, key: expect.any(String) }]);
+    expect(routerCalls.push).toBe(1);
+  });
+
+  it("shows the server's refusal, and stays on the room", async () => {
+    replies = [json(409, { error: { code: "workspace_suspended" } })];
+    owned();
+    const dialog = await open();
+    await userEvent.type(within(dialog).getByRole("textbox"), "Launch room");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Delete workroom" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("suspended by moderation");
+    expect(routerCalls.push).toBe(0);
+    expect(routerCalls.refresh).toBe(0);
+    expect(currentUrl()).toBe("/w/ws_1/team");
+  });
+
+  it("repeats the same attempt after a lost answer", async () => {
+    replies = [lost, json(200, { status: "deleted" })];
+    owned();
+    const dialog = await open();
+    await userEvent.type(within(dialog).getByRole("textbox"), "Launch room");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Delete workroom" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(currentUrl()).toBe("/workrooms"));
+    expect(sent).toHaveLength(2);
+    expect(sent[1].key).toBe(sent[0].key);
+  });
+});
+
 describe("who sees it", () => {
   const props: TeamProps = {
     roomId: "ws_1",
@@ -102,6 +174,15 @@ describe("who sees it", () => {
   it("is there for someone the server sends a policy version", () => {
     render(<TeamScreen {...props} />);
     expect(screen.getByRole("heading", { name: "When it's done" })).toBeInTheDocument();
+  });
+
+  it("offers Delete to the owner the room read names, and not to an admin", () => {
+    const { unmount } = render(<TeamScreen {...props} />);
+    expect(screen.getByRole("button", { name: "Delete workroom…" })).toBeInTheDocument();
+    unmount();
+    render(<TeamScreen {...props} viewer={{ id: "per_admin", orgs: ["org_a"], adminOrgs: ["org_a"] }} />);
+    expect(screen.getByRole("heading", { name: "When it's done" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Delete workroom…" })).not.toBeInTheDocument();
   });
 
   it("is hidden from everyone else, and the server still decides", () => {

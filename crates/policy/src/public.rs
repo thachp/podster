@@ -141,6 +141,8 @@ pub struct RoomRow {
     pub policy_version: u64,
     pub created_at: i64,
     pub archived: bool,
+    /// Deleted by its owner (decision 276). A deleted room's handle stops answering at once, for everyone.
+    pub deleted: bool,
     pub workflow: Workflow,
     pub topic: Option<Topic>,
     pub require_person_review: bool,
@@ -321,7 +323,8 @@ pub fn public_content(state: &RoomState) -> PublicContent {
 }
 
 /// The room's public view under `handle`, or `None` for the same not-found as a missing room. It's public only if the
-/// feature is on, the room is public under exactly this handle with a publish time, and no operator suspended it. Who's
+/// feature is on, the room is public under exactly this handle with a publish time, no operator suspended it and its owner
+/// hasn't deleted it. Who's
 /// reading doesn't change the answer, so a cached copy suits everyone.
 pub fn room_page(
     _reader: &RoomPageReader,
@@ -334,6 +337,7 @@ pub fn room_page(
     if !public_rooms_enabled
         || room.visibility != Visibility::Public
         || room.suspended
+        || room.deleted
         || !is_public_handle(handle)
         || current != handle
     {
@@ -1014,7 +1018,8 @@ pub fn index_row(state: &RoomState, last_published_handle: Option<&str>) -> Publ
     let resolvable = room.visibility == Visibility::Public
         && room.public_handle.is_some()
         && room.published_at.is_some()
-        && !room.suspended;
+        && !room.suspended
+        && !room.deleted;
     if !resolvable {
         return PublicIndexRow {
             resolvable: false,

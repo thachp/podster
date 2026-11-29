@@ -205,6 +205,8 @@ person_only:
   - renameWorkspace
   - archiveWorkspace
   - unarchiveWorkspace
+  # Decision 276 (2026-11-29): deleting a room is its owner's, as a person. No capability reaches it.
+  - deleteWorkspace
   - listInvitations
   - previewInvitation
   - listAgentRooms

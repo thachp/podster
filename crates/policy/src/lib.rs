@@ -340,6 +340,10 @@ pub enum WorkroomAction {
     ManageRoom,
     /// Naming a new owner, from the current one.
     TransferOwner,
+    /// Deleting the room (decision 276, the owner's ruling of 2026-11-29): its owner alone, as a person whose owner
+    /// authority holds, which `resolve_caller` already requires of an `Owner` (still in the room's organization, and not
+    /// since departed). Never an admin, an agent whatever role is stored for it, or an organization's admin.
+    DeleteRoom,
     /// Adding or removing a planned line between work roles. No agent yet, the lead included (decision 45).
     PlanRelationship,
     /// The room's planning start date and timezone (decision 70), for a person who runs the room or a member coordinating its
@@ -455,6 +459,7 @@ pub fn denied_change_name(method: &str, route: &[&str]) -> Option<&'static str> 
         ("PUT" | "DELETE", ["public-claims", "blocked-orgs", _]) => "room.block_public_claims",
         ("POST", ["archive"]) => "room.archive",
         ("POST", ["unarchive"]) => "room.unarchive",
+        ("POST", ["delete"]) => "room.delete",
         ("POST", ["owner", "transfer"]) => "owner.transfer",
         ("POST", ["owner", "recover"]) => "owner.recover",
         ("POST", ["repository", "grants"]) => "repo_grant.give",
@@ -541,7 +546,9 @@ pub fn authorize_workroom(caller: &Caller, action: WorkroomAction) -> Verdict {
     }
     let allowed = match action {
         WorkroomAction::CreateTask => caller.effective_scopes().tasks.can_create(),
-        WorkroomAction::AppointAdmin | WorkroomAction::TransferOwner => {
+        WorkroomAction::AppointAdmin
+        | WorkroomAction::TransferOwner
+        | WorkroomAction::DeleteRoom => {
             caller.kind == PrincipalKind::Person && caller.role == Role::Owner
         }
         WorkroomAction::ManageAccess
@@ -766,10 +773,12 @@ pub fn may_decide_review(kind: PrincipalKind, room_requires_person: bool) -> boo
 
 /// Room events anyone in the room can see, whatever their scope: what they can already read in the room's brief and
 /// openings. Everything else about the room, such as who joined or left, follows what they can see of its participants.
-pub const EVENTS_FOR_EVERYONE: [&str; 14] = [
+pub const EVENTS_FOR_EVERYONE: [&str; 15] = [
     "workspace.created",
     "workspace.archived",
     "workspace.unarchived",
+    // Everyone in a room hears that it was deleted, as its last event to them (decision 276). IDs only.
+    "workspace.deleted",
     "workspace.brief_changed",
     "workspace.review_policy_changed",
     // Everyone in a room should know when what it says becomes public, or stops being (ADR 0008). IDs only.

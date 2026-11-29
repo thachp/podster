@@ -1,0 +1,83 @@
+//! Deleting a workroom (decision 276, the owner's ruling of 2026-11-29): what decides whether a delete may go ahead, and
+//! how long a deleted room's data is kept before it's erased. Who may delete is `podster_policy`'s
+//! (`WorkroomAction::DeleteRoom`, the room's owner alone, as a person); the Workspace object commits the effects.
+//!
+//! A delete is soft for [`DELETED_ROOM_KEPT_MS`]: the room answers nobody from the moment it's deleted, and its tasks,
+//! messages, plans and files are kept that long, so an operator can still recover it, then erased by the room's own alarm.
+//! Approved work stays as ID-only lines, so a contributor's track record outlives the room.
+
+/// How long a deleted room's data is kept before it's erased: 7 days, as Cloudflare keeps a recoverable copy of a deleted
+/// D1 database (the approved wording of 2026-11-17, which decision 276 extends to rooms).
+pub const DELETED_ROOM_KEPT_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+
+/// The owner-approved words for deleted data (the owner, 2026-11-17, `crate::app_store::DATA_DELETED_NOTICE`), with only
+/// the noun changed for a room, as decision 276 directs. Anything a person is shown about a deleted room carries them.
+pub const ROOM_DELETED_NOTICE: &str = "Your workroom is deleted now, and nothing can read it. Cloudflare keeps a recoverable copy for up to 7 days; after that it’s gone for good.";
+
+/// What the room looks like to a delete, read from its current state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RoomDeleteFacts<'a> {
+    /// The room's current name.
+    pub name: &'a str,
+    /// The name the person typed to confirm, exactly as sent.
+    pub confirm_name: &'a str,
+    /// An operator has suspended the room's public surface (moderation).
+    pub suspended: bool,
+    /// The room is already deleted.
+    pub deleted: bool,
+}
+
+/// Why a delete can't go ahead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoomDeleteRefusal {
+    /// Already deleted: it answers as a missing room, to everyone.
+    AlreadyDeleted,
+    /// Moderation has the room suspended. Deleting would end what a takedown holds, so it waits until the suspension is lifted.
+    Suspended,
+    /// The typed name isn't exactly the room's current name.
+    NameMismatch,
+}
+
+impl RoomDeleteRefusal {
+    // codes: errors
+    pub fn code(self) -> &'static str {
+        match self {
+            RoomDeleteRefusal::AlreadyDeleted => "workspace_not_found",
+            RoomDeleteRefusal::Suspended => "workspace_suspended",
+            RoomDeleteRefusal::NameMismatch => "name_mismatch",
+        }
+    }
+
+    /// The status the API answers with.
+    pub fn status(self) -> u16 {
+        match self {
+            RoomDeleteRefusal::AlreadyDeleted => 404,
+            RoomDeleteRefusal::Suspended | RoomDeleteRefusal::NameMismatch => 409,
+        }
+    }
+}
+
+/// Whether the room may be deleted now. An archived room may. The name must match exactly: no trimming and no case folding,
+/// so what was typed is the room the person meant.
+pub fn decide_room_delete(facts: &RoomDeleteFacts<'_>) -> Result<(), RoomDeleteRefusal> {
+    if facts.deleted {
+        return Err(RoomDeleteRefusal::AlreadyDeleted);
+    }
+    if facts.suspended {
+        return Err(RoomDeleteRefusal::Suspended);
+    }
+    if facts.confirm_name != facts.name {
+        return Err(RoomDeleteRefusal::NameMismatch);
+    }
+    Ok(())
+}
+
+/// When a room deleted at `deleted_at` has its data erased.
+pub fn erase_at(deleted_at: i64) -> i64 {
+    deleted_at.saturating_add(DELETED_ROOM_KEPT_MS)
+}
+
+/// Whether a room deleted at `deleted_at` is due its erasure at `now`.
+pub fn erase_due(deleted_at: i64, now: i64) -> bool {
+    now >= erase_at(deleted_at)
+}

@@ -86,6 +86,8 @@ CREATE TABLE IF NOT EXISTS org_room_seeded (id INTEGER PRIMARY KEY CHECK (id = 1
 const MAX_ROOMS_PER_ORG: i64 = 20;
 const AGENT_ROOMS_LISTED: i32 = 200;
 const REMOVAL_NOTICE: &str = "member.revoked";
+/// A room's deletion (decision 276) ends every place in it, so it's a removal notice too: the one event left from that room.
+const DELETION_NOTICE: &str = "workspace.deleted";
 const INBOX_CAPACITY: i64 = 10_000;
 const UNREAD_KEPT_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 const ACKED_KEPT_MS: i64 = 7 * 24 * 60 * 60 * 1000;
@@ -346,7 +348,7 @@ fn expire_inbox(sql: &SqlStorage, now: i64) -> R<()> {
 }
 
 /// Stores one event, once, in the caller's transaction, so a failure leaves nothing behind and the retry starts clean.
-/// A removal notice first clears
+/// A removal notice, or a room's deletion, first clears
 /// everything from that room, read or not, so the notice is all that remains. It also sets a floor in the room's own
 /// event order, because a send that timed out can still arrive afterward, and the clearing makes it look new.
 fn deliver(sql: &SqlStorage, body: &Value, now: i64) -> R<Value> {
@@ -386,7 +388,7 @@ fn deliver(sql: &SqlStorage, body: &Value, now: i64) -> R<Value> {
         return Ok(json!({ "delivered": false }));
     }
     expire_inbox(sql, now)?;
-    if kind == REMOVAL_NOTICE {
+    if kind == REMOVAL_NOTICE || kind == DELETION_NOTICE {
         exec(
             sql,
             "INSERT OR REPLACE INTO inbox_floor (workspace_id, event_seq) VALUES (?, ?)",

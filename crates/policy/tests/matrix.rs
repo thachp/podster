@@ -105,6 +105,7 @@ fn agents_never_hold_admin_authority_even_with_a_stored_role() {
             WorkroomAction::AppointAdmin,
             WorkroomAction::ReadAuditLog,
             WorkroomAction::ManageRoom,
+            WorkroomAction::DeleteRoom,
             WorkroomAction::PlanRelationship,
             WorkroomAction::SetPlanStart,
             WorkroomAction::CreateTask,
@@ -288,6 +289,36 @@ fn only_human_owners_and_admins_rename_or_archive_a_room() {
             "{role:?}"
         );
     }
+}
+
+#[test]
+fn only_the_human_owner_deletes_a_room() {
+    // Decision 276: the owner, as a person. An admin, a member, a guest and a non-participant can't, and neither can an agent
+    // whatever role is stored for it.
+    for (role, verdict) in [
+        (Role::Owner, Verdict::Allow),
+        (Role::Admin, Verdict::Forbidden),
+        (Role::Member, Verdict::Forbidden),
+        (Role::Guest, Verdict::Forbidden),
+        (Role::None, Verdict::NotParticipant),
+    ] {
+        assert_eq!(
+            authorize_workroom(&caller("x", Person, role), WorkroomAction::DeleteRoom),
+            verdict,
+            "{role:?}"
+        );
+    }
+    for role in Role::ALL {
+        let verdict = authorize_workroom(&caller("x", Agent, role), WorkroomAction::DeleteRoom);
+        assert_ne!(verdict, Verdict::Allow, "{role:?}");
+    }
+    // An owner who has since left the room's organization, or whose membership began after they became owner, holds no
+    // owner authority, so the room never resolves them as `Owner` and they can't delete it.
+    assert!(!owner_authority_holds(Some(5), Some(1), Some(1)));
+    assert!(!owner_authority_holds(None, Some(1), Some(2)));
+    assert!(owner_authority_holds(None, Some(2), Some(1)));
+    assert_eq!(denied_change_name("POST", &["delete"]), Some("room.delete"));
+    assert!(EVENTS_FOR_EVERYONE.contains(&"workspace.deleted"));
 }
 
 #[test]

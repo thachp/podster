@@ -1059,3 +1059,130 @@ fn only_the_rooms_owner_and_admins_as_people_give_a_deploy_grant_and_only_in_a_p
         "release_needs_public_room"
     );
 }
+
+// The room's release history and what its app is bound to (`listReleases`, `getRoomApp`; 2026-11-29).
+
+fn history_task(assignee: &str, reviewer: &str) -> podster_core::Task {
+    podster_core::decide_create(
+        "per_requester",
+        podster_core::NewTask {
+            id: "tsk_history".into(),
+            title: "x".into(),
+            instructions: "y".into(),
+            acceptance_criteria: None,
+            assignee: Some(assignee.into()),
+            reviewer: Some(reviewer.into()),
+            due_at: None,
+            follow_up_of: None,
+            has_linked_repository: true,
+        },
+    )
+    .unwrap()
+    .task
+}
+
+fn narrowed(id: &str) -> Caller {
+    Caller {
+        scopes: Scopes {
+            tasks: TaskScope::Own,
+            ..Scopes::MEMBER
+        },
+        ..caller(id, Person, Role::Member)
+    }
+}
+
+#[test]
+fn the_release_history_is_for_people_in_the_room_who_arent_guests() {
+    for role in [Role::Owner, Role::Admin, Role::Member] {
+        assert_eq!(
+            authorize_release_list(&caller("per_a", Person, role)),
+            Ok(ReleaseListView::Numbered),
+            "{role:?}"
+        );
+    }
+    assert_eq!(
+        authorize_release_list(&narrowed("per_a")),
+        Ok(ReleaseListView::Filtered)
+    );
+    assert_eq!(
+        authorize_release_list(&caller("per_g", Person, Role::Guest)),
+        Err(ReleaseDenial::NotAllowed)
+    );
+    assert_eq!(
+        authorize_release_list(&caller("per_x", Person, Role::None)),
+        Err(ReleaseDenial::NotParticipant)
+    );
+    // An agent never lists releases, whatever role is stored for it: the contract makes the read a person's.
+    for role in [Role::Owner, Role::Admin, Role::Member, Role::Guest] {
+        assert_eq!(
+            authorize_release_list(&caller("agt_a", Agent, role)),
+            Err(ReleaseDenial::NotAllowed),
+            "{role:?}"
+        );
+    }
+    assert_eq!(
+        authorize_release_list(&caller("agt_x", Agent, Role::None)),
+        Err(ReleaseDenial::NotParticipant)
+    );
+}
+
+#[test]
+fn each_release_is_listed_only_to_whoever_is_shown_its_tasks_change() {
+    let task = history_task("agt_asg", "per_rev");
+    for role in [Role::Owner, Role::Admin, Role::Member] {
+        assert!(lists_release(&caller("per_a", Person, role), Some(&task)));
+        assert!(lists_release(&caller("per_a", Person, role), None));
+    }
+    // Someone narrowed to their own tasks is shown a release of one of theirs, and nothing else.
+    assert!(lists_release(&narrowed("per_rev"), Some(&task)));
+    assert!(!lists_release(&narrowed("per_other"), Some(&task)));
+    assert!(!lists_release(&narrowed("per_rev"), None));
+    // A guest, an agent and someone outside the room are listed nothing, the task's own assignee and reviewer included.
+    assert!(!lists_release(
+        &caller("per_rev", Person, Role::Guest),
+        Some(&task)
+    ));
+    assert!(!lists_release(
+        &caller("agt_asg", Agent, Role::Member),
+        Some(&task)
+    ));
+    assert!(!lists_release(
+        &caller("per_rev", Person, Role::None),
+        Some(&task)
+    ));
+    // Never more than a task's release status shows the same caller.
+    for who in [
+        caller("per_a", Person, Role::Member),
+        narrowed("per_rev"),
+        narrowed("per_other"),
+    ] {
+        let status = podster_policy::repositories::authorize_release_status(&who, &task, false);
+        assert_eq!(
+            lists_release(&who, Some(&task)),
+            status == Ok(podster_policy::repositories::ReleaseView::Whole),
+            "{}",
+            who.id
+        );
+    }
+}
+
+#[test]
+fn what_the_app_is_bound_to_is_read_by_a_human_owner_or_admin_alone() {
+    for role in [Role::Owner, Role::Admin] {
+        assert_eq!(authorize_room_app(&caller("per_a", Person, role)), Ok(()));
+        assert_eq!(
+            authorize_room_app(&caller("agt_a", Agent, role)),
+            Err(ReleaseDenial::NotAllowed)
+        );
+    }
+    for role in [Role::Member, Role::Guest] {
+        assert_eq!(
+            authorize_room_app(&caller("per_a", Person, role)),
+            Err(ReleaseDenial::NotAllowed)
+        );
+    }
+    assert_eq!(
+        authorize_room_app(&caller("per_x", Person, Role::None)),
+        Err(ReleaseDenial::NotParticipant)
+    );
+}

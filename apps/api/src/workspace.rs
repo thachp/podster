@@ -107,6 +107,7 @@ mod release_build;
 mod release_commit;
 mod release_config;
 mod release_driver;
+mod release_list;
 mod release_marker;
 mod release_recheck;
 mod release_request;
@@ -121,6 +122,7 @@ mod repo_tokens;
 mod repo_unpublish;
 mod repositories;
 mod roles;
+mod room_app;
 mod script_bindings;
 mod store_delete;
 mod submission_files;
@@ -4691,6 +4693,7 @@ impl Workspace {
                 | ["app-hostname", "check"]
                 | ["release-approvals"]
                 | ["releases"]
+                | ["app"]
                 | ["releases", _, "approve" | "decline" | "rollback"]
                 | ["apps", _, "delete-data"]
                 | ["preview"]
@@ -4829,6 +4832,17 @@ impl Workspace {
                     crate::content_provider::content_domain(&self.env).as_deref(),
                 ),
                 ["release-approvals"] if release_route_on => release_approvals::read(&sql, &who),
+                // The room's release history (2026-11-29), each release only to whoever is shown its task's change.
+                ["releases"] if release_route_on => {
+                    let stop = self.release_list_stop(&sql, &who).await?;
+                    release_list::read(&sql, &who, &url, stop)
+                }
+                // What Podster bound to the room's live release (2026-11-29): its owner's and admins'.
+                ["app"] if release_route_on => room_app::read(
+                    &sql,
+                    &who,
+                    crate::content_provider::content_domain(&self.env).as_deref(),
+                ),
                 // The room's preview (M8 step 6): whoever may view it, then whether previews are on, after who.
                 ["preview"] if release_route_on => {
                     let previews = crate::previews::setting(&self.env).await;

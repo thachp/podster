@@ -13,6 +13,8 @@
 //! | Decline a release | The same people, wherever they may still act on the room: only a deleted room or organization refuses ([`authorize_decline`]) |
 //! | See the room's release configuration and every release | A human owner or admin |
 //! | See a task's release status | Whoever can see the task |
+//! | List the room's releases (`listReleases`, 2026-11-29) | A person in the room who isn't a guest, each release only if they are shown its task's change, and release numbers only to whoever sees the whole room ([`authorize_release_list`], [`lists_release`]). Never an agent |
+//! | See what Podster bound to the room's live release (`getRoomApp`, 2026-11-29) | A human owner or admin ([`authorize_room_app`]) |
 //! | See an app's label, hosts and suspension | A Podster operator, as a person, and nothing private (decision 205) |
 //! | Take release from an organization, or give it back (decision 218's switch) | A Podster operator, as a person, alone ([`authorize_release_switch_set`]) |
 //! | See an organization's release switch | A Podster operator, or a person who administers that organization ([`authorize_release_switch_read`]) |
@@ -681,4 +683,61 @@ pub fn release_view(
         return ReleaseView::OperatorApp;
     }
     ReleaseView::Nothing
+}
+
+/// How the room's release history (`listReleases`, the architect's ruling of 2026-11-29) is listed to a caller it lets
+/// read it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReleaseListView {
+    /// Every release the room recorded, each with its number in the room (r1, r2…): the caller is shown every task's
+    /// change, so no number can count a release they aren't shown.
+    Numbered,
+    /// Only the releases of tasks whose change the caller is shown ([`lists_release`]), and no numbers, since a gap
+    /// between two would count releases hidden from them.
+    Filtered,
+}
+
+/// Who may list the room's releases (`listReleases`, 2026-11-29): a person in the room who isn't a guest. Someone not
+/// in the room is `not_a_participant`, and a guest or an agent `not_allowed`; the Worker refuses an agent by its kind
+/// before the room is asked, so this only says the same. It grants nothing: a rollback is still `rollbackRelease`'s.
+/// Which releases are listed is [`lists_release`], record by record.
+pub fn authorize_release_list(caller: &Caller) -> Result<ReleaseListView, ReleaseDenial> {
+    if caller.role == Role::None {
+        return Err(ReleaseDenial::NotParticipant);
+    }
+    if caller.kind != PrincipalKind::Person || caller.role == Role::Guest {
+        return Err(ReleaseDenial::NotAllowed);
+    }
+    Ok(if crate::sees_whole_room(caller) {
+        ReleaseListView::Numbered
+    } else {
+        ReleaseListView::Filtered
+    })
+}
+
+/// Whether one release record is listed to a caller [`authorize_release_list`] let in: only if they are shown its
+/// task's change, exactly as a task's release status decides (`crate::repositories::sees_task_change`). A release
+/// whose task the room can't name is listed only to whoever sees the whole room, who is shown every task's change.
+pub fn lists_release(caller: &Caller, task: Option<&podster_core::Task>) -> bool {
+    if authorize_release_list(caller).is_err() {
+        return false;
+    }
+    match task {
+        Some(task) => crate::repositories::sees_task_change(caller, task),
+        None => crate::sees_whole_room(caller),
+    }
+}
+
+/// Who may read what Podster bound to the room's live release (`getRoomApp`, 2026-11-29): exactly who reads the room's
+/// release configuration, a person who is the room's owner or an admin ([`release_view`]'s `Full`). Someone not in the
+/// room is `not_a_participant`, and everyone else, every agent included, `not_allowed`.
+pub fn authorize_room_app(caller: &Caller) -> Result<(), ReleaseDenial> {
+    if caller.role == Role::None {
+        return Err(ReleaseDenial::NotParticipant);
+    }
+    if release_view(caller, true, false, false) == ReleaseView::Full {
+        Ok(())
+    } else {
+        Err(ReleaseDenial::NotAllowed)
+    }
 }

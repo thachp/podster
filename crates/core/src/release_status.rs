@@ -293,6 +293,21 @@ pub struct HostHeld<'a> {
     pub stop: StopSeen,
 }
 
+/// Whether one release is what the room's default host serves now: it is recorded `served`, which only its marker
+/// coming back through the host records, the host is still set to its script, and nothing keeps every host serving
+/// nothing (the room is public, the app isn't held or suspended, and the content domain's stop was read and is clear).
+/// A task's release status and the room's release history (`listReleases`, 2026-11-29) both ask this, so the two never
+/// disagree about one release.
+pub fn attempt_served(state: ReleaseState, script_name: Option<&str>, host: &HostHeld) -> bool {
+    host.room_public
+        && !host.held
+        && !host.app_suspended
+        && host.stop == StopSeen::Clear
+        && state == ReleaseState::Served
+        && script_name.is_some()
+        && script_name == host.default_script
+}
+
 /// The release part of a task's release status.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReleaseReport<'a> {
@@ -334,14 +349,10 @@ pub fn release_report<'a>(
     let Some((latest, &state)) = attempts.last().zip(states.last()) else {
         return Ok(ReleaseReport::NoRelease);
     };
-    let hosts_serve =
-        host.room_public && !host.held && !host.app_suspended && host.stop == StopSeen::Clear;
-    let served = hosts_serve
-        && attempts.iter().zip(&states).any(|(attempt, &state)| {
-            state == ReleaseState::Served
-                && attempt.script_name.is_some()
-                && attempt.script_name == host.default_script
-        });
+    let served = attempts
+        .iter()
+        .zip(&states)
+        .any(|(attempt, &state)| attempt_served(state, attempt.script_name, host));
     Ok(ReleaseReport::Attempt {
         id: latest.id,
         state: ReleaseStatusState::of(state),

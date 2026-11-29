@@ -103,6 +103,10 @@ person_only:
   - setReleaseConfig
   # M6 step 10(b): the room's releases awaiting approval, for a person's Needs attention. Person-only, as approving is.
   - listReleaseApprovals
+  # 2026-11-29: the room's release history and what its live release is bound to, for Ship. Person-only: no agent
+  # reads either, and getTaskReleaseStatus stays an agent's one view of a release.
+  - listReleases
+  - getRoomApp
   # M6 step 6: requestRelease is a person's and, since 6g, the `deploy_release` capability's, so it is listed there.
   - approveRelease
   - declineRelease

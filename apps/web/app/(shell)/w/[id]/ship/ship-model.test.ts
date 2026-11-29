@@ -36,16 +36,30 @@ describe("a finished task's release status", () => {
 });
 
 describe("whether the preview includes a task", () => {
-  it("by the merges Podster recorded: its own commit, earlier merges in, later ones not", () => {
+  // The preview's build was asked for at 150 (`requested_at`), and its own task's merge was recorded at 100.
+  it("its own commit is in it, and a merge recorded strictly before both the build and the preview's merge is in it", () => {
     expect(previewPlace(task("a", "a", 100), serving(), 100)).toBe("in-preview");
     expect(previewPlace(task("z", "e", 90), serving(), 100)).toBe("in-preview");
     expect(previewPlace(task("b", "b", 120), serving(), 100)).toBe("not-yet");
     expect(previewPlace(task("b", "b", 120), null, null)).toBe("not-yet");
   });
 
-  it("without the preview's own merge time, only a merge after the preview was asked for is known to be missing", () => {
-    expect(previewPlace(task("b", "b", 200), serving(), null)).toBe("not-yet");
-    expect(previewPlace(task("b", "b", 120), serving(), null)).toBe("unknown");
+  it("a late-recorded merge is never in it: recorded after the preview's merge, though before its build was asked for", () => {
+    // Merged before the build was asked for, but recorded after the preview's own merge: it may not be in the build.
+    expect(previewPlace(task("late", "c", 140), serving(), 100)).toBe("not-yet");
+    // Recorded at or after the build was asked for, even with the preview's own merge recorded later still.
+    expect(previewPlace(task("after", "d", 160), serving(), 200)).toBe("not-yet");
+  });
+
+  it("equal times count as not yet in the preview, and so does a missing time", () => {
+    expect(previewPlace(task("same", "c", 100), serving(), 100)).toBe("not-yet");
+    expect(previewPlace(task("same", "c", 150), serving(), 300)).toBe("not-yet");
+    expect(previewPlace(task("z", "e", 90), serving(), null)).toBe("not-yet");
+    expect(previewPlace({ ...task("t", "c", 90), mergedAt: null }, serving(), 100)).toBe("not-yet");
+  });
+
+  it("a late-recorded newest merge keeps Update preview offered rather than Release to customers", () => {
+    expect(plan({ tasks: [task("a", "a", 100), task("late", "c", 140)] })).toMatchObject({ kind: "update-preview", task: { id: "late" } });
   });
 });
 
@@ -88,6 +102,9 @@ describe("step 3, decision 266", () => {
 
   it("a private room releases nothing (decision 251), nor an archived one, nor a deployment without release", () => {
     expect(plan({ isPublic: false, tasks: [task("a", "a", 100)] })).toEqual({ kind: "private" });
+    // Visibility the viewer can't read is never taken as public.
+    expect(plan({ isPublic: null, tasks: [task("a", "a", 100)] })).toEqual({ kind: "visibility-unknown" });
+    expect(plan({ isPublic: null, read: { kind: "off" }, tasks: [task("a", "a", 100)] })).toEqual({ kind: "visibility-unknown" });
     expect(plan({ archived: true, tasks: [task("a", "a", 100)] })).toEqual({ kind: "archived" });
     expect(plan({ read: { kind: "unavailable" } })).toEqual({ kind: "unavailable" });
   });

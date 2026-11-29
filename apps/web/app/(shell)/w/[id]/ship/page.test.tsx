@@ -141,6 +141,23 @@ describe("Releases, as three steps", () => {
     expect(screen.queryByRole("button", { name: /Delete preview|Update preview|Release to customers/ })).toBeNull();
   });
 
+  it.each(["private", "public"])("a member with a deployment grant, whom the release configuration doesn't answer, sees no release control in a %s room", async (visibility) => {
+    owner({ visibility, statuses: { tsk_a: status(SHA_A, 100, { exists: true, release_id: REL_A, commit_sha: SHA_A, state: "replaced", observed_at: 1, failure_code: null, served: false, result_url: null, waiting: null }) } });
+    state.replies.set("/api/v1/workspaces/ws_1/release-config", { ok: false, status: 403, code: "not_allowed" });
+    await show();
+    expect(state.asked).toContain("/api/v1/workspaces/ws_1/repository/grants");
+    expect(state.asked).not.toContain("/api/v1/workspaces/ws_1/visibility");
+    expect(screen.queryByRole("button", { name: /Release to customers|Go back/ })).toBeNull();
+    expect(document.body).toHaveTextContent("Releasing needs a public workroom, and only the owner and admins can see whether this one is public");
+  });
+
+  it("a public room's owner whose visibility read fails sees no release control either", async () => {
+    owner();
+    state.replies.set("/api/v1/workspaces/ws_1/visibility", { ok: false, status: 500, code: "internal_error" });
+    await show();
+    expect(screen.queryByRole("button", { name: /Release to customers|Go back/ })).toBeNull();
+  });
+
   it("with release off for the deployment, reads nothing more and says it's unavailable", async () => {
     state.replies.set("/api/v1/workspaces/ws_1", { ok: true, data: room });
     state.replies.set("/api/v1/workspaces/ws_1/preview", notFound);

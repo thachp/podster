@@ -63,19 +63,19 @@ export function approvedWork(tasks: ShipTask[]): ShipTask[] {
 const byNewestMerge = (a: ShipTask, b: ShipTask) => (b.mergedAt ?? -1) - (a.mergedAt ?? -1);
 
 /**
- * Whether the preview includes a merged task, by the merges Podster recorded on the default branch: the preview's own commit
- * is in it, a merge recorded no later than that commit's is in it, and one recorded later isn't. Without the preview's own
- * task's merge time, only a merge after the preview was asked for is known to be missing, and anything else can't be told.
+ * Whether the preview includes a merged task. Only the preview's own commit is known to be in it: no read says which
+ * commits a preview contains (a later contract item). Any other merge counts as in it only when Podster recorded it
+ * strictly before the preview's build was asked for (`requested_at`, the server's time for when that build's commit was
+ * fixed) and strictly before the preview's own commit was recorded merged. Anything recorded at or after either, or with
+ * no time, is "not yet in the preview", so a late-recorded merge can only make Ship ask for an update, never claim it's in.
  */
-export type PreviewPlace = "in-preview" | "not-yet" | "unknown";
+export type PreviewPlace = "in-preview" | "not-yet";
 
 export function previewPlace(task: ShipTask, serving: PreviewRelease | null, servingMergedAt: number | null): PreviewPlace {
-  if (task.mergeSha === null) return "unknown";
-  if (serving === null) return "not-yet";
+  if (serving === null || task.mergeSha === null) return "not-yet";
   if (task.mergeSha === serving.commit_sha) return "in-preview";
-  if (task.mergedAt === null) return "unknown";
-  if (servingMergedAt !== null) return task.mergedAt <= servingMergedAt ? "in-preview" : "not-yet";
-  return task.mergedAt > serving.requested_at ? "not-yet" : "unknown";
+  if (task.mergedAt === null || servingMergedAt === null) return "not-yet";
+  return task.mergedAt < serving.requested_at && task.mergedAt < servingMergedAt ? "in-preview" : "not-yet";
 }
 
 /** The merge time of the task the preview serves, when Ship read it and it's the same commit. */
@@ -104,6 +104,7 @@ export type ReleasePlan =
   | { kind: "unavailable" }
   | { kind: "unknown" }
   | { kind: "private" }
+  | { kind: "visibility-unknown" }
   | { kind: "archived" }
   | { kind: "nothing-new" }
   | { kind: "unchecked" }
@@ -121,6 +122,9 @@ export function releasePlan({ read, tasks, failedChecks, isPublic, archived }: P
   if (read.kind === "unavailable") return { kind: "unavailable" };
   if (read.kind === "failed" || read.kind === "hidden") return { kind: "unknown" };
   if (isPublic === false) return { kind: "private" };
+  // Only the owner and admins can read whether the room is public, and a private room refuses every release. Without that
+  // answer the web offers none, rather than a control the server would refuse.
+  if (isPublic === null) return { kind: "visibility-unknown" };
   if (archived) return { kind: "archived" };
   if (read.kind === "off") {
     const newest = newestMerged(tasks);
@@ -146,12 +150,14 @@ function fromPreview(preview: Preview | null, tasks: ShipTask[], failedChecks: n
   const serving = preview?.serving ?? null;
   if (shown.state === "deleting" || shown.state === "building" || shown.state === "replacing") return { kind: "wait-preview" };
   if (serving === null) return newest ? { kind: "make-preview" } : failedChecks > 0 ? { kind: "unchecked" } : { kind: "nothing-new" };
+  // The preview's own task, read for when its commit merged and whether its build is already live or asked for. Without it,
+  // nothing is offered: not even Update preview, which could then name an older commit than the preview's.
+  const own = tasks.find((task) => task.id === serving.task_id && task.mergeSha === serving.commit_sha) ?? null;
+  if (own === null || failedChecks > 0) return { kind: "unchecked" };
   const servedAt = servingMergedAt(tasks, serving);
   const behind = newest !== null && previewPlace(newest, serving, servedAt) === "not-yet" ? newest : null;
   if (behind) return { kind: "update-preview", task: behind };
-  // The preview's own task, read for whether its build is already live or asked for. Without it, nothing is offered.
-  const own = tasks.find((task) => task.id === serving.task_id && task.mergeSha === serving.commit_sha) ?? null;
-  if (own === null || serving.build_id === null || failedChecks > 0) return { kind: "unchecked" };
+  if (serving.build_id === null) return { kind: "unchecked" };
   const stand = standOf(own);
   if (stand?.kind === "waiting") return { ...stand, build: serving.build_id };
   if (stand) return stand;

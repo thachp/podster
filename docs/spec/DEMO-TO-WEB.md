@@ -390,6 +390,8 @@ On staging (a public test room with a repository and release on; the M8 preview 
 - In a private room, Ship says a private workroom can't release, and no release control shows (decision 251).
 - Rollback asks first, says it needs approval, and then shows the server's answer.
 
+**Later contract item:** no read says which commits a preview contains, so the web counts a task as "in the preview" only for the preview's own commit or a merge Podster recorded strictly before both the preview's build was asked for and the preview's own merge, and anything else as not yet in it. Having the server say which commits a preview contains is a later contract item. Releasing also needs a public room, and only the owner and admins can read visibility, so the web offers no release control to anyone else.
+
 ### Slice 8. Brief
 
 Goal as one line and the brief as one Markdown body, each edited in place; files agents can read; "Who can see it" with the existing preview-then-confirm visibility flow moved here.

@@ -4,7 +4,7 @@ import axe from "axe-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setUrl } from "@/test/next-navigation";
 import { PREVIEW_DIFFERENCES, STORAGE_WARNING, type PreviewRelease } from "./preview-model";
-import { GoBack, PRIVATE_CANT_RELEASE, RELEASE_NEEDS_GRANT, ReleaseStep } from "./release-step";
+import { GoBack, PRIVATE_CANT_RELEASE, RELEASE_NEEDS_GRANT, ReleaseStep, VISIBILITY_UNKNOWN } from "./release-step";
 import { shipTaskOf, type ReleasePlan, type ShipTask } from "./ship-model";
 
 // Step 3, Release to customers (DEMO-TO-WEB.md slice 7; decisions 259 and 266): controls only where a read says this viewer
@@ -121,6 +121,12 @@ describe("what the server says, said", () => {
   it("a private room says it can't release, and offers no control (decision 251)", () => {
     show({ kind: "private" });
     expect(document.body).toHaveTextContent(PRIVATE_CANT_RELEASE);
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("visibility this viewer can't read offers no control, and says releasing needs a public room or the owner or an admin", () => {
+    show({ kind: "visibility-unknown" });
+    expect(document.body).toHaveTextContent(VISIBILITY_UNKNOWN);
     expect(screen.queryByRole("button")).toBeNull();
   });
 

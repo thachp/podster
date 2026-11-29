@@ -2,7 +2,7 @@
 
 import { PanelLeft, Search } from "lucide-react";
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { BrandMark, Kbd } from "@/components/design-system/bits";
 import { Count } from "@/components/design-system/status";
@@ -13,7 +13,7 @@ import { ORG_COOKIE } from "@/lib/gateway/forward";
 import { AccountMenu, initialsOf, type AccountMenuProps } from "./account-menu";
 import { CommandPalette, forgetRoomList } from "./command-palette";
 import { JumpTargetsProvider } from "./jump-targets";
-import { crumbsFor, currentItem, GLOBAL_NAV, roomPageOf, roomPath, visibleRoomPages } from "./nav";
+import { crumbsFor, currentItem, GLOBAL_NAV, ROOM_TODAY, roomPageOf, roomPath, todayHref, todayRoomOf, visibleRoomPages } from "./nav";
 import { RoomReport, type ShellRoom } from "./shell-room";
 import { ShortcutsDialog } from "./shortcuts-dialog";
 
@@ -38,6 +38,7 @@ export function AppShell({
   children: React.ReactNode;
 }) {
   const pathname = usePathname();
+  const search = useSearchParams();
   const router = useRouter();
   const [palette, setPalette] = useState(false);
   const [shortcuts, setShortcuts] = useState(false);
@@ -81,8 +82,14 @@ export function AppShell({
   // that room's read, so a stale one can never name another room or offer its Rules.
   // The room's layout reports the room after each navigation; the shell's own read is for the first paint of a full load.
   const [reported, setReported] = useState<ShellRoom | null>(null);
-  const inRoom = roomPath(pathname);
-  const known = [reported, room].find((candidate) => candidate && inRoom && candidate.id === inRoom.id) ?? null;
+  // Today scoped to a room (`/attention?room=`) is inside that room only once a read of it answered, so a link naming a
+  // room the person can't see shows no room at all.
+  const todayRoom = todayRoomOf(pathname, search);
+  const pathRoom = roomPath(pathname);
+  const wanted = pathRoom?.id ?? todayRoom;
+  const known = [reported, room].find((candidate) => candidate && wanted !== null && candidate.id === wanted) ?? null;
+  const todayInRoom = todayRoom !== null && known !== null;
+  const inRoom = pathRoom ?? (todayInRoom ? { id: todayRoom, segment: null } : null);
   const paletteRoom = inRoom ? { id: inRoom.id, name: known?.name ?? "This workroom", canManage: known?.canManage ?? false } : null;
   const openShortcuts = useCallback(() => setShortcuts(true), []);
 
@@ -135,8 +142,16 @@ export function AppShell({
                       <RoomCard name={known?.name ?? null} />
                       <nav aria-label="Workroom">
                         <SidebarMenu>
+                          <SidebarMenuItem>
+                            <SidebarMenuButton asChild isActive={todayInRoom} tooltip={ROOM_TODAY.label}>
+                              <Link href={todayHref(inRoom.id)} prefetch={false} aria-current={todayInRoom ? "page" : undefined}>
+                                <ROOM_TODAY.icon aria-hidden />
+                                <span>{ROOM_TODAY.label}</span>
+                              </Link>
+                            </SidebarMenuButton>
+                          </SidebarMenuItem>
                           {visibleRoomPages(known?.canManage ?? false).map((page) => {
-                            const current = roomPageOf(inRoom.segment) === page;
+                            const current = !todayInRoom && roomPageOf(inRoom.segment) === page;
                             return (
                               <SidebarMenuItem key={page.segment}>
                                 <SidebarMenuButton asChild isActive={current} tooltip={page.label}>
@@ -160,7 +175,7 @@ export function AppShell({
             </Sidebar>
             {/* min-w-0, or wide content sets this flex item's width and the page scrolls sideways under the fixed Sidebar. */}
             <div className="relative flex w-full min-w-0 flex-1 flex-col bg-background">
-              <TopBar roomName={known?.name ?? null} onPalette={() => setPalette(true)} />
+              <TopBar roomName={known?.name ?? null} todayInRoom={todayInRoom} onPalette={() => setPalette(true)} />
               {/* This is the page's <main>. */}
               <main id="main-content" tabIndex={-1} className="min-w-0 flex-1 px-4 py-6 outline-none md:px-7 md:py-8">
                 {children}
@@ -199,10 +214,10 @@ function RoomCard({ name }: { name: string | null }) {
   );
 }
 
-function TopBar({ roomName, onPalette }: { roomName: string | null; onPalette: () => void }) {
+function TopBar({ roomName, todayInRoom, onPalette }: { roomName: string | null; todayInRoom: boolean; onPalette: () => void }) {
   const pathname = usePathname();
   const { toggleSidebar, isMobile, open } = useSidebar();
-  const crumbs = crumbsFor(pathname, roomName === null ? null : plainName(roomName));
+  const crumbs = crumbsFor(pathname, roomName === null ? null : plainName(roomName), todayInRoom);
   const toggle = isMobile ? "Open menu" : open ? "Collapse sidebar" : "Expand sidebar";
   return (
     <header className="sticky top-0 z-20 flex h-[52px] items-center gap-3 border-b border-border bg-background px-4 md:px-5">

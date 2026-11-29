@@ -2,11 +2,12 @@
 
 import { useRouter } from "next/navigation";
 import { useRef, useState } from "react";
-import { plainName } from "@/components/agent-content/text";
+import { plainLine, plainName } from "@/components/agent-content/text";
 import { SheetLink } from "@/components/sheet/target-sheet";
 import { ReadFailure } from "@/components/shell/read-failure";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
-import { Button } from "@/components/ui/button";
+import { Button } from "@/components/design-system/button";
+import { DecisionCard } from "@/components/design-system/decision-card";
 import { clientCommand } from "@/lib/gateway/client";
 import { explainReleaseRefusal, WHAT_AN_APP_IS } from "../w/[id]/settings/release-model";
 import { Timestamp } from "../w/[id]/tasks/task-bits";
@@ -46,53 +47,45 @@ export const APPROVAL_ENDED = "Podster checked this release again and it can't g
 
 const shortSha = (sha: string) => sha.slice(0, 12);
 
-export function ReleaseApprovals({ approvals, me, names, taskTitles }: { approvals: Approvals; me: string; names: Names; taskTitles: Record<string, string> }) {
-  const count = approvals.state === "read" ? <span className="font-normal text-muted-foreground">({approvals.items.length})</span> : null;
-  return (
-    <section aria-labelledby="approvals-heading" className="space-y-2">
-      <h2 id="approvals-heading" className="text-lg font-medium">
-        Release approvals {count}
-      </h2>
-      {approvals.state === "unavailable" ? (
-        <p className="text-sm text-muted-foreground">
-          <span className="font-medium text-foreground">Unavailable.</span> {APPROVALS_UNAVAILABLE}
-        </p>
-      ) : null}
-      {approvals.state === "none" ? <p className="text-muted-foreground">You don't own or administer a workroom, so no release waits on you.</p> : null}
-      {approvals.state === "failed" ? <ReadFailure /> : null}
-      {approvals.state === "read" ? <Listed approvals={approvals} me={me} names={names} taskTitles={taskTitles} /> : null}
-    </section>
-  );
-}
-
-function Listed({ approvals, me, names, taskTitles }: { approvals: Extract<Approvals, { state: "read" }>; me: string; names: Names; taskTitles: Record<string, string> }) {
-  const { items, failedRooms, fullRooms, uncheckedRooms } = approvals;
-  const partial = failedRooms > 0 || fullRooms > 0 || uncheckedRooms > 0;
+/**
+ * What Today says about release approvals besides the cards: Unavailable while release is off, a failed read, and how much
+ * of the list it couldn't check. Nothing here is a card, so nothing here is orange.
+ */
+export function ApprovalNotes({ approvals }: { approvals: Approvals }) {
+  if (approvals.state === "failed") {
+    return (
+      <Notice as="div" tone="warning" className="text-sm">
+        <p>Couldn&apos;t check which releases wait for your approval.</p>
+        <ReadFailure />
+      </Notice>
+    );
+  }
+  if (approvals.state !== "read") return null;
+  const { failedRooms, fullRooms, uncheckedRooms } = approvals;
   return (
     <>
       {failedRooms > 0 ? (
         <Notice as="div" tone="warning" className="text-sm">
-          <p>Couldn't check {failedRooms === 1 ? "1 workroom" : `${failedRooms} workrooms`}, so more releases may be waiting.</p>
+          <p>Couldn&apos;t check {failedRooms === 1 ? "1 workroom" : `${failedRooms} workrooms`}, so more releases may be waiting.</p>
           <ReadFailure />
         </Notice>
       ) : null}
       {fullRooms > 0 ? <p className="text-sm text-muted-foreground">{fullRooms === 1 ? "1 workroom has" : `${fullRooms} workrooms have`} more releases waiting than this shows. Decide these to see the rest.</p> : null}
-      {uncheckedRooms > 0 ? <p className="text-sm text-muted-foreground">Checked your first workrooms only. {uncheckedRooms === 1 ? "1 more wasn't" : `${uncheckedRooms} more weren't`} checked.</p> : null}
-      {items.length === 0 && !partial ? <p className="text-muted-foreground">No release is waiting for your approval.</p> : null}
-      {items.length > 0 ? (
-        <ul className="divide-y rounded-lg border">
-          {items.map((item) => (
-            <ApprovalRow key={`${item.workspace}:${item.release.id}`} item={item} me={me} names={names} taskTitle={item.release.task_id ? taskTitles[item.release.task_id] : undefined} />
-          ))}
-        </ul>
-      ) : null}
+      {uncheckedRooms > 0 ? <p className="text-sm text-muted-foreground">Checked your first workrooms for releases only. {uncheckedRooms === 1 ? "1 more wasn't" : `${uncheckedRooms} more weren't`} checked.</p> : null}
     </>
   );
 }
 
+/** Whether the approvals read is whole, so an empty Today can say it's all caught up. */
+export const approvalsComplete = (approvals: Approvals) => approvals.state === "unavailable" || approvals.state === "none" || (approvals.state === "read" && approvals.failedRooms === 0 && approvals.fullRooms === 0 && approvals.uncheckedRooms === 0);
+
 type Verb = "approve" | "decline";
 
-function ApprovalRow({ item, me, names, taskTitle }: { item: ApprovalItem; me: string; names: Names; taskTitle?: string }) {
+/**
+ * One release waiting on this person, as a Today card. The list is answered only to the room's owner and admins, so a row
+ * in it is the server's answer that the approval is theirs, and that is what makes it orange.
+ */
+export function ApprovalCard({ item, me, names, taskTitle }: { item: ApprovalItem; me: string; names: Names; taskTitle?: string }) {
   const { workspace, workspaceName, release } = item;
   const router = useRouter();
   const [open, setOpen] = useState<Verb | null>(null);
@@ -114,7 +107,7 @@ function ApprovalRow({ item, me, names, taskTitle }: { item: ApprovalItem; me: s
       if (result.ok) {
         setOpen(null);
         // An approval whose recheck failed ends the release. It is said here, and the list isn't refreshed, which
-        // would take the row and what it says away.
+        // would take the card and what it says away.
         if (result.data?.state === "failed") setProblem(APPROVAL_ENDED);
         else router.refresh();
       } else {
@@ -130,21 +123,19 @@ function ApprovalRow({ item, me, names, taskTitle }: { item: ApprovalItem; me: s
   };
 
   return (
-    <li className="space-y-2 p-3">
-      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-        <div className="min-w-0 flex-1 basis-48">
-          <p className="font-medium break-words">
-            Release of commit{" "}
-            <code className="font-mono" title={release.commit_sha}>
-              {commit}
-            </code>
-          </p>
-          <p className="text-sm break-words text-muted-foreground">
-            {taskTitle ? <>{plainName(taskTitle)} · </> : null}
+    <DecisionCard
+      small
+      needsYou
+      kind="Release waiting for your approval"
+      title={`Release of commit ${commit}`}
+      detail={
+        <div className="space-y-1">
+          <p className="break-words">
+            {taskTitle ? <>{plainLine(taskTitle) || "Untitled task"} · </> : null}
             {room} · Asked for by {textNameOf(release.requested_by, me, names)} <Timestamp at={release.requested_at} />
           </p>
           {build ? (
-            <p className="text-sm break-words text-muted-foreground">
+            <p className="break-words">
               From the preview, build{" "}
               <code className="font-mono" title={build}>
                 {build.slice(0, 12)}
@@ -152,13 +143,32 @@ function ApprovalRow({ item, me, names, taskTitle }: { item: ApprovalItem; me: s
               {release.preview_replaced ? " · the preview now shows a different build" : null}
             </p>
           ) : null}
-        </div>
-        <div className="flex flex-wrap gap-2">
-          {release.task_id ? (
-            <SheetLink param="task" target={crossRoomTarget(workspace, release.task_id)} aria-label={`Open the task for the release of commit ${commit}`} className="inline-flex min-h-11 items-center rounded-md px-2 text-sm text-primary underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none sm:min-h-9">
-              Open task
-            </SheetLink>
+          {problem ? (
+            <p role="alert" className="text-foreground">
+              {problem}
+            </p>
           ) : null}
+        </div>
+      }
+      actions={
+        <>
+          {release.task_id ? (
+            <Button kind="ghost" asChild>
+              <SheetLink param="task" target={crossRoomTarget(workspace, release.task_id)} aria-label={`Open the task for the release of commit ${commit}`}>
+                Open task
+              </SheetLink>
+            </Button>
+          ) : null}
+          <Confirm
+            verb="decline"
+            open={open === "decline"}
+            onOpenChange={(next) => !saving && setOpen(next ? "decline" : null)}
+            saving={saving}
+            onConfirm={() => void decide("decline")}
+            trigger={`Decline release of commit ${commit}`}
+            title={`Decline the release of commit ${commit}?`}
+            description={<>Nothing is uploaded, and the app goes on serving whatever it served. Someone can ask for a new release later.</>}
+          />
           <Confirm
             verb="approve"
             open={open === "approve"}
@@ -177,24 +187,9 @@ function ApprovalRow({ item, me, names, taskTitle }: { item: ApprovalItem; me: s
               )
             }
           />
-          <Confirm
-            verb="decline"
-            open={open === "decline"}
-            onOpenChange={(next) => !saving && setOpen(next ? "decline" : null)}
-            saving={saving}
-            onConfirm={() => void decide("decline")}
-            trigger={`Decline release of commit ${commit}`}
-            title={`Decline the release of commit ${commit}?`}
-            description={<>Nothing is uploaded, and the app goes on serving whatever it served. Someone can ask for a new release later.</>}
-          />
-        </div>
-      </div>
-      {problem ? (
-        <p role="alert" className="text-sm text-foreground">
-          {problem}
-        </p>
-      ) : null}
-    </li>
+        </>
+      }
+    />
   );
 }
 
@@ -242,9 +237,15 @@ function Confirm({ verb, open, onOpenChange, saving, onConfirm, trigger, title, 
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
       <AlertDialogTrigger asChild>
-        <Button type="button" size="sm" variant={verb === "approve" ? "default" : "outline"} aria-label={trigger} disabled={saving} className="max-md:h-11 max-md:px-4">
-          {label}
-        </Button>
+        {verb === "approve" ? (
+          <Button type="button" kind="need" needsYou aria-label={trigger} disabled={saving} className="max-md:h-11 max-md:px-4">
+            {label}
+          </Button>
+        ) : (
+          <Button type="button" kind="plain" aria-label={trigger} disabled={saving} className="max-md:h-11 max-md:px-4">
+            {label}
+          </Button>
+        )}
       </AlertDialogTrigger>
       <AlertDialogContent onEscapeKeyDown={(event) => saving && event.preventDefault()}>
         <AlertDialogHeader>

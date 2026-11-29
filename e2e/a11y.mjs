@@ -351,8 +351,9 @@ const screens = (s) => {
   return [
     // [name, path, text that shows the real screen, who]
     ["Sign in", "/sign-in", "Sign in", null],
-    // The expired-link door (DEMO-TO-WEB slice 13): Better Auth's code for a used or expired link, with a new link by email.
-    ["Sign in, expired link", "/sign-in?error=INVALID_TOKEN", "This link has expired", null],
+    // A failed sign-in's door (DEMO-TO-WEB slice 13). The expired-link door needs email sign-in, which the local Workers don't
+    // offer, so its unit test covers it and the agent's check on staging sees it.
+    ["Sign in, a failed sign-in", "/sign-in?error=1", "That sign-in didn't finish", null],
     ["Emailed link landing", "/sign-in/email?token=not-a-real-token", "Continue to Podster", null],
     ["Your workrooms", "/workrooms", "Billing v2"],
     ["Create a workroom", "/workrooms/new", "Create workroom"],

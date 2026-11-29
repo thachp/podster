@@ -16,7 +16,10 @@ import { storeReconcileCases } from "./store-reconcile.cases";
 // `fake-content.ts`.
 
 const BINDINGS = env as any;
-const FAKE = JSON.parse(BINDINGS.TEST_FAKE_CONTENT) as { account: string; namespace: string; kvNamespace: string; domain: string; scriptsToken: string; routingToken: string };
+// This file has a partition of the stand-in to itself (`CONTENT_PARTITIONS` in `fake-content.ts`): its test project
+// binds the partition's namespaces and drives the stand-in through the partition's control host. Its tests count every
+// call the stand-in holds and reset it before each test, so no other spec file's calls may land beside theirs.
+const FAKE = JSON.parse(BINDINGS.TEST_FAKE_CONTENT) as { account: string; namespace: string; kvNamespace: string; domain: string; scriptsToken: string; routingToken: string; control: string; partition: string };
 let key: any;
 type Who = { id: string; kind?: "agent" | "person"; org: string; adminOrgs?: string[]; gen?: number };
 const OWNER: Who = { id: "per_td_owner", kind: "person", org: "org_td", adminOrgs: ["org_td"] };
@@ -57,7 +60,7 @@ async function switchedOn<T>(run: () => Promise<T>): Promise<T> {
   try { return await run(); } finally { await BINDINGS.DB.prepare("DROP TABLE test_releases_on").run(); }
 }
 
-const fake = (path: string, body?: unknown) => fetch(`https://content-fake.example.com${path}`, body === undefined ? undefined : { method: "POST", body: JSON.stringify(body) });
+const fake = (path: string, body?: unknown) => fetch(`https://${FAKE.control}${path}`, body === undefined ? undefined : { method: "POST", body: JSON.stringify(body) });
 type Held = { scripts: string[]; entries: Record<string, string>; calls: { op: string; name: string; status: number }[]; expiredGates: number };
 const held = async () => (await (await fake("/state")).json()) as Held;
 const fault = (body: object) => fake("/fault", body);
@@ -1518,7 +1521,9 @@ describe("what step 4(a) adds to the room and the Worker", () => {
     expect(limit).toBe(5000);
     expect(BINDINGS.TEST_GATE_LIMIT_MS).toBeLessThan(limit / 2 + 1);
     // The test Worker's values are the stand-in's, and no real account, namespace or token has their form's values.
-    expect([FAKE.account, FAKE.kvNamespace]).toEqual(["c0".repeat(16), "d1".repeat(16)]);
+    expect([FAKE.account, FAKE.kvNamespace]).toEqual(["c0".repeat(16), "d7".repeat(16)]);
+    // And they are this file's own partition's, so what it counts and resets is only its own.
+    expect([FAKE.partition, FAKE.control, FAKE.namespace]).toEqual(["takedown", "takedown.content-fake.example.com", "podster-test-apps-takedown"]);
     expect([FAKE.scriptsToken, FAKE.routingToken].every((token) => token.startsWith("test-"))).toBe(true);
   });
 });

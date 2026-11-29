@@ -12,7 +12,6 @@ import { FIELD_CLASS } from "./task-bits";
 import { RespondToOffer } from "./task-acceptance";
 import { ChangeOutput } from "./task-output";
 import { SubmitWork } from "./task-files";
-import { approvalBlocker, definiteRefusal, verifyProblem } from "./task-files-model";
 import { asConflict, changedSince, changeProblem, draftOf, flagged, isArchivedRoom, LIMITS, newRequesterChoices, newReviewerChoices, ownWords, rebaseDraft, reoffers, taskPatch, textNameOf, tooLong, viewerActions, type Names, type Task, type TaskDraft } from "./task-model";
 import type { LoadedTask } from "./task-sheet";
 import { Notice } from "@/components/design-system/layout";
@@ -24,18 +23,15 @@ export type SavedEdit = { readAt: Task; draft: TaskDraft };
 
 const PRIMARY = "min-h-11 sm:min-h-9";
 
-/** Only what this viewer may do now. It's rebuilt for each task version, so nothing here can outlive what it was read against. */
-export function TaskActions({ api, me, names, role, onNotice, savedEdit, returnFocus, savedNote }: Props & { savedEdit: RefObject<SavedEdit | null>; returnFocus: RefObject<boolean>; savedNote?: RefObject<string> }) {
+/**
+ * Only what this viewer may do now. It's rebuilt for each task version, so nothing here can outlive what it was read against.
+ * Review is the next-step card's Review button (task-review.tsx), and editing the brief happens in place (task-sheet.tsx), so
+ * neither is here. While the brief is being edited, nothing else is offered.
+ */
+export function TaskActions({ api, me, names, role, onNotice, savedEdit, savedNote, editing = false }: Props & { savedEdit: RefObject<SavedEdit | null>; savedNote?: RefObject<string>; editing?: boolean }) {
   const { task, room } = api.data;
   const archived = isArchivedRoom(room);
   const can = viewerActions(task, me, role, archived);
-  const [editing, setEditing] = useState(() => savedEdit.current !== null && can.edit);
-  const editButton = useRef<HTMLButtonElement>(null);
-  // The form has gone, and focus shouldn't go with it. The button only exists again after this render, and these controls may be starting afresh if the version moved. If this task can't be edited any more, the open tab is the nearest place.
-  useEffect(() => {
-    if (!editing && returnFocus.current) (editButton.current ?? document.querySelector<HTMLElement>('[role="dialog"] [role="tab"][data-state="active"]'))?.focus();
-    returnFocus.current = false;
-  }, [editing, returnFocus]);
 
   if (archived) {
     return (
@@ -45,50 +41,14 @@ export function TaskActions({ api, me, names, role, onNotice, savedEdit, returnF
       </>
     );
   }
-  if (editing) {
-    return (
-      <section aria-label="Actions" className="space-y-3 border-t pt-4">
-        <EditTask
-          api={api}
-          me={me}
-          names={names}
-          savedEdit={savedEdit}
-          onDone={() => {
-            returnFocus.current = true;
-            setEditing(false);
-          }}
-          onNotice={onNotice}
-        />
-      </section>
-    );
-  }
-  if (!can.review && !can.submit && !can.respond && !can.setOutput && !can.cancel && !can.assign && !can.edit && !can.setReviewer && !can.setRequester) {
-    return (
-      <>
-        {savedEdit.current ? <UnsavableEdit savedEdit={savedEdit} /> : null}
-        <Waiting api={api} me={me} names={names} />
-      </>
-    );
-  }
+  if (editing) return null;
+  const unsavable = savedEdit.current && !can.edit ? <UnsavableEdit savedEdit={savedEdit} /> : null;
+  if (!can.submit && !can.respond && !can.setOutput && !can.cancel && !can.assign && !can.setReviewer && !can.setRequester) return unsavable;
   return (
     <section aria-label="Actions" className="space-y-3 border-t pt-4">
-      {savedEdit.current && !can.edit ? <UnsavableEdit savedEdit={savedEdit} /> : null}
-      {can.respond ? <RespondToOffer api={api} onNotice={onNotice} taskPath={taskPath} /> : can.submit ? <SubmitWork api={api} onNotice={onNotice} taskPath={taskPath} savedNote={savedNote} /> : can.review ? <ReviewActions api={api} onNotice={onNotice} /> : <Waiting api={api} me={me} names={names} />}
+      {unsavable}
+      {can.respond ? <RespondToOffer api={api} onNotice={onNotice} taskPath={taskPath} /> : can.submit ? <SubmitWork api={api} onNotice={onNotice} taskPath={taskPath} savedNote={savedNote} /> : null}
       {can.assign ? <OfferTask api={api} me={me} names={names} role={role} onNotice={onNotice} /> : null}
-      {can.edit ? (
-        <Button
-          ref={editButton}
-          variant="outline"
-          className={PRIMARY}
-          disabled={api.saving}
-          onClick={() => {
-            onNotice(null);
-            setEditing(true);
-          }}
-        >
-          Edit task
-        </Button>
-      ) : null}
       {/* Saving either one starts these controls afresh, and a draft shouldn't vanish because of it. */}
       {can.setOutput && !api.dirty ? <ChangeOutput api={api} onNotice={onNotice} taskPath={taskPath} /> : null}
       {(can.setReviewer || can.setRequester) && !api.dirty ? <ChangePeople api={api} me={me} names={names} role={role} onNotice={onNotice} /> : null}
@@ -130,7 +90,7 @@ function UnsavableEdit({ savedEdit }: { savedEdit: RefObject<SavedEdit | null> }
  * Edits go out as only what changed, against the version the person read. The warning about re-acceptance shows from the
  * start, so it's not a surprise, and the button repeats it once this edit would actually do that.
  */
-function EditTask({ api, me, names, savedEdit, onDone, onNotice }: Pick<Props, "api" | "me" | "names" | "onNotice"> & { savedEdit: RefObject<SavedEdit | null>; onDone: () => void }) {
+export function EditTask({ api, me, names, savedEdit, onDone, onNotice }: Pick<Props, "api" | "me" | "names" | "onNotice"> & { savedEdit: RefObject<SavedEdit | null>; onDone: () => void }) {
   const { data, run, saving, setDirty } = api;
   const { task } = data;
   const earlier = useRef(savedEdit.current);
@@ -179,8 +139,39 @@ function EditTask({ api, me, names, savedEdit, onDone, onNotice }: Pick<Props, "
     finish();
   };
 
+  const formRef = useRef<HTMLFormElement>(null);
+  const cancel = () => (changed ? setDiscarding(true) : finish());
+  const cancelRef = useRef(cancel);
+  cancelRef.current = cancel;
+  // Esc cancels the edit, not the Sheet around it. Radix listens for Escape on the document, so this listens on the window,
+  // which a key reaches first, and only for a key from inside this form. A confirmation above it keeps its own Esc.
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || !(event.target instanceof Node) || !formRef.current?.contains(event.target)) return;
+      event.stopPropagation();
+      event.preventDefault();
+      if (!savingRef.current) cancelRef.current();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, []);
+  const savingRef = useRef(saving);
+  savingRef.current = saving;
+
   return (
-    <form onSubmit={save} aria-label="Edit task" className="space-y-3">
+    <form
+      ref={formRef}
+      onSubmit={save}
+      aria-label="Edit task"
+      className="space-y-3"
+      onKeyDown={(event) => {
+        // ⌘↵ or Ctrl+↵ saves, from any field, against the version the edit started from.
+        if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.nativeEvent.isComposing) {
+          event.preventDefault();
+          formRef.current?.requestSubmit();
+        }
+      }}
+    >
       <h3 className="font-medium">Edit task</h3>
       {movedOn.length > 0 ? (
         <Notice tone="warning" className="text-sm">
@@ -218,10 +209,11 @@ function EditTask({ api, me, names, savedEdit, onDone, onNotice }: Pick<Props, "
         <Button type="submit" className={PRIMARY} disabled={saving || !changed || invalid}>
           {saving ? "Saving…" : backToOffered ? "Save and ask for acceptance again" : "Save edit"}
         </Button>
-        <Button type="button" variant="outline" className={PRIMARY} disabled={saving} onClick={() => (changed ? setDiscarding(true) : finish())}>
+        <Button type="button" variant="outline" className={PRIMARY} disabled={saving} onClick={cancel}>
           Cancel
         </Button>
       </div>
+      <p className="text-xs text-muted-foreground">⌘↵ or Ctrl+↵ saves, and Esc cancels.</p>
       <ConfirmDiscard open={discarding} what={`your edit to “${plainName(task.title)}”`} onKeep={() => setDiscarding(false)} onDiscard={finish} />
     </form>
   );
@@ -298,16 +290,6 @@ function ChangePerson({ api, me, names, onNotice, which, choices, current, depar
   );
 }
 
-/** Who this is waiting on, for someone who can't act on it. An agent being offline is normal, so nothing here reads as a problem. */
-function Waiting({ api, me, names }: Pick<Props, "api" | "me" | "names">) {
-  const { task } = api.data;
-  const reviewer = textNameOf(task.reviewer, me, names);
-  const assignee = task.assignee ? textNameOf(task.assignee, me, names) : null;
-  const text =
-    task.status === "submitted" ? `Waiting for ${reviewer} to review submission ${task.submission_no}.` : task.status === "offered" && assignee ? `Waiting for ${assignee} to accept. It will see this at its next session or wake.` : task.status === "accepted" && assignee ? `${assignee} is working on this.` : null;
-  return text ? <p className="min-w-0 border-t pt-4 text-sm break-words text-muted-foreground">{text}</p> : null;
-}
-
 /** A command's path, from the task this Sheet instance loaded, never from what's selected by the time it runs. */
 export const taskPath = (data: LoadedTask, action: string) => `/api/v1/workspaces/${encodeURIComponent(data.workspace)}/tasks/${encodeURIComponent(data.task.id)}/${action}`;
 
@@ -318,116 +300,8 @@ function useIntentKey(intent: string) {
   return key.current.value;
 }
 
-/** Where a review's or a cancel's refusal shows: beside its buttons, not only at the Sheet's top, far above. */
-const REVIEW_FAILURE_SLOT = "review";
+/** Where a cancel's refusal shows: beside its buttons, not only at the Sheet's top, far above. */
 const CANCEL_FAILURE_SLOT = "cancel";
-
-function ReviewActions({ api, onNotice }: Pick<Props, "api" | "onNotice">) {
-  const { data, run, saving, setDirty } = api;
-  const submission = data.task.submission_no;
-  const [asking, setAsking] = useState(false);
-  const [discarding, setDiscarding] = useState(false);
-  const [reason, setReason] = useState("");
-  const fieldRef = useRef<HTMLTextAreaElement>(null);
-  // A linked task's approval names the commit its submission was made at, and the API refuses one that doesn't (the
-  // contract's `VerifyTask.commit_sha`). Any other task's submission has none, and its approval sends none.
-  const commit = data.submissions.find((item) => item.submission_no === submission)?.commit_sha ?? null;
-  const approveKey = useIntentKey(`verify:${submission}:${commit ?? ""}`);
-  const changesKey = useIntentKey(`changes:${submission}:${reason}`);
-  const trimmed = reason.trim();
-  // The reviewer named on a task reads all its submitted files (decision 97), so this is the whole of them.
-  const files = (data.files ?? []).filter((file) => file.submission_no === submission);
-  const blocker = approvalBlocker(files);
-
-  useEffect(() => {
-    if (asking) fieldRef.current?.focus();
-  }, [asking]);
-
-  const back = () => {
-    setAsking(false);
-    setDiscarding(false);
-    setReason("");
-    setDirty(false);
-  };
-
-  const approve = async () => {
-    onNotice(null);
-    const result = await run(async () => definiteRefusal(asConflict(await clientCommand(taskPath(data, "verify"), { submission_no: submission, ...(commit ? { commit_sha: commit } : {}) }, { idempotencyKey: approveKey }))), verifyProblem, REVIEW_FAILURE_SLOT);
-    if (result?.ok) onNotice(`Approved submission ${submission}. This task is completed.`);
-  };
-
-  const requestChanges = async () => {
-    if (!trimmed) return;
-    onNotice(null);
-    const result = await run(async () => asConflict(await clientCommand(taskPath(data, "request-changes"), { submission_no: submission, reason: trimmed }, { idempotencyKey: changesKey })), undefined, REVIEW_FAILURE_SLOT);
-    if (result?.ok) onNotice(`Requested changes to submission ${submission}.`);
-  };
-
-  return (
-    <div className="space-y-3">
-      <p className="text-sm text-muted-foreground">
-        You're the reviewer. Your decision applies to submission {submission} only
-        {files.length > 0 ? `, and approving it records the exact ${files.length === 1 ? "file" : `${files.length} files`} it was submitted with, by SHA-256. Check ${files.length === 1 ? "it" : "them"} in Details.` : "."}
-      </p>
-      {blocker ? (
-        <Notice tone="warning" id="approve-blocked" className="text-sm">
-          {blocker}
-        </Notice>
-      ) : null}
-      {asking ? (
-        <div className="space-y-2">
-          <Label htmlFor="changes-reason">What needs to change in submission {submission}?</Label>
-          <textarea
-            ref={fieldRef}
-            id="changes-reason"
-            rows={4}
-            className={FIELD_CLASS}
-            readOnly={saving}
-            value={reason}
-            onChange={(event) => {
-              if (saving) return;
-              setReason(event.target.value);
-              setDirty(event.target.value.length > 0);
-            }}
-          />
-          <div className="flex flex-wrap gap-2">
-            <Button className={PRIMARY} disabled={saving || !trimmed} onClick={requestChanges}>
-              {saving ? "Sending…" : `Request changes to submission ${submission}`}
-            </Button>
-            <Button
-              variant="outline"
-              className={PRIMARY}
-              disabled={saving}
-              onClick={() => (reason ? setDiscarding(true) : back())}
-            >
-              Back
-            </Button>
-          </div>
-          <ConfirmDiscard open={discarding} what={`your request for changes to submission ${submission}`} onKeep={() => setDiscarding(false)} onDiscard={back} />
-        </div>
-      ) : (
-        <div className="flex flex-wrap gap-2">
-          {/* Not disabled for a file that isn't ready: a refresh can find one while focus is here, and focus mustn't drop. */}
-          <Button
-            className={`${PRIMARY} aria-disabled:cursor-not-allowed aria-disabled:opacity-50`}
-            disabled={saving}
-            aria-disabled={blocker !== null || undefined}
-            aria-describedby={blocker ? "approve-blocked" : undefined}
-            onClick={() => {
-              if (blocker === null) void approve();
-            }}
-          >
-            {saving ? "Approving…" : `Approve submission ${submission}`}
-          </Button>
-          <Button variant="outline" className={PRIMARY} disabled={saving} onClick={() => setAsking(true)}>
-            Request changes
-          </Button>
-        </div>
-      )}
-      <SheetFailureSlot api={api} at={REVIEW_FAILURE_SLOT} />
-    </div>
-  );
-}
 
 function OfferTask({ api, me, names, role, onNotice }: Props) {
   const { data, run, saving } = api;

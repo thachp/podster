@@ -297,11 +297,15 @@ type BoundProps<T> = TargetSheetProps<T> & {
   onClose: () => void;
   onStay: () => void;
   onRefreshList: () => void;
+  /** `page` renders the same body as a page of its own, with the title as its heading, instead of a Sheet. */
+  frame?: "sheet" | "page";
+  /** On a page, where the title's breadcrumb leads back to. */
+  back?: { href: string; label: string };
 };
 
 type Loaded<T> = { phase: "loading" } | { phase: "ready"; data: T; refreshFailed: boolean } | { phase: "failed" };
 
-function BoundSheet<T>({ param, size = "default", load, title, description, version, noun = "item", children, target, selected, onBusyChange, onGone, onClose, onStay, onRefreshList }: BoundProps<T>) {
+function BoundSheet<T>({ param, size = "default", load, title, description, version, noun = "item", children, target, selected, onBusyChange, onGone, onClose, onStay, onRefreshList, frame = "sheet", back }: BoundProps<T>) {
   const [loaded, setLoaded] = useState<Loaded<T>>({ phase: "loading" });
   const [reloads, setReloads] = useState(0);
   const [dirty, setDirtyState] = useState(false);
@@ -568,6 +572,73 @@ function BoundSheet<T>({ param, size = "default", load, title, description, vers
 
   const heading = data !== null ? title(data) : loaded.phase === "failed" ? "Couldn't load this" : "Loading";
 
+  const content = (
+    <>
+      <div className={frame === "page" ? "space-y-4" : "flex-1 space-y-4 px-4 pb-4"}>
+        {loaded.phase === "loading" ? (
+          <div aria-hidden className="space-y-3">
+            <Skeleton className="h-5 w-2/3" />
+            <Skeleton className="h-24 w-full" />
+          </div>
+        ) : null}
+        {loaded.phase === "failed" || (loaded.phase === "ready" && loaded.refreshFailed) ? (
+          <p role="alert">
+            Couldn't refresh.{" "}
+            <Button variant="link" className="h-auto p-0" onClick={() => setReloads((count) => count + 1)}>
+              Try again
+            </Button>
+          </p>
+        ) : null}
+        <div ref={failureRef} className="scroll-mt-4 space-y-4 empty:hidden">
+          {inline ? null : failureBlock}
+        </div>
+        {data !== null ? children({ data, binding, dirty, setDirty, setUnsaved, setSending, saving: inFlight || settling, run, failure: inline && failureAt !== null ? { at: failureAt, seq: failureSeq, node: failureBlock } : null, claimFailureSlot, refreshList: onRefreshList, refresh: () => setReloads((count) => count + 1), close: requestClose }) : null}
+      </div>
+    </>
+  );
+
+  const discardDialog = (
+    <AlertDialog open={asking}>
+      <AlertDialogContent onEscapeKeyDown={keepEditing}>
+        <AlertDialogHeader>
+          <AlertDialogTitle>Discard unsaved changes?</AlertDialogTitle>
+          <AlertDialogDescription className="break-words">{data !== null ? <>Your changes to “{title(data)}” won't be saved.</> : "Your changes won't be saved."}</AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel onClick={keepEditing}>Keep editing</AlertDialogCancel>
+          <AlertDialogAction onClick={discard}>Discard changes</AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  );
+
+  if (frame === "page") {
+    // The same body as the Sheet, as a page: the URL is the target, so there's nothing to follow or close, and leaving with
+    // a draft is the browser's own prompt (above).
+    return (
+      <InsideSheet.Provider value={true}>
+        <article aria-labelledby="target-page-title" className="max-w-6xl space-y-4">
+          <header className="space-y-1">
+            {back ? (
+              <p className="text-sm text-muted-foreground">
+                <a href={back.href} className="hover:text-foreground">
+                  {back.label}
+                </a>
+              </p>
+            ) : null}
+            <h1 id="target-page-title" ref={titleRef} tabIndex={-1} className="text-[26px] leading-tight font-semibold tracking-[-0.02em] break-words outline-none">
+              {heading}
+            </h1>
+            <p className="break-words text-muted-foreground">{data !== null ? description(data) : "\u00a0"}</p>
+            {hasDraft ? <p role="status">Unsaved changes</p> : null}
+          </header>
+          {content}
+        </article>
+        {discardDialog}
+      </InsideSheet.Provider>
+    );
+  }
+
   return (
     <InsideSheet.Provider value={true}>
       <Sheet open={!closing} onOpenChange={(open) => !open && requestClose()}>
@@ -592,40 +663,46 @@ function BoundSheet<T>({ param, size = "default", load, title, description, vers
             <SheetDescription className="break-words">{data !== null ? description(data) : "\u00a0"}</SheetDescription>
             {hasDraft ? <p role="status">Unsaved changes</p> : null}
           </SheetHeader>
-          <div className="flex-1 space-y-4 px-4 pb-4">
-            {loaded.phase === "loading" ? (
-              <div aria-hidden className="space-y-3">
-                <Skeleton className="h-5 w-2/3" />
-                <Skeleton className="h-24 w-full" />
-              </div>
-            ) : null}
-            {loaded.phase === "failed" || (loaded.phase === "ready" && loaded.refreshFailed) ? (
-              <p role="alert">
-                Couldn't refresh.{" "}
-                <Button variant="link" className="h-auto p-0" onClick={() => setReloads((count) => count + 1)}>
-                  Try again
-                </Button>
-              </p>
-            ) : null}
-            <div ref={failureRef} className="scroll-mt-4 space-y-4 empty:hidden">
-              {inline ? null : failureBlock}
-            </div>
-            {data !== null ? children({ data, binding, dirty, setDirty, setUnsaved, setSending, saving: inFlight || settling, run, failure: inline && failureAt !== null ? { at: failureAt, seq: failureSeq, node: failureBlock } : null, claimFailureSlot, refreshList: onRefreshList, refresh: () => setReloads((count) => count + 1), close: requestClose }) : null}
-          </div>
+          {content}
         </SheetContent>
       </Sheet>
-      <AlertDialog open={asking}>
-        <AlertDialogContent onEscapeKeyDown={keepEditing}>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Discard unsaved changes?</AlertDialogTitle>
-            <AlertDialogDescription className="break-words">{data !== null ? <>Your changes to “{title(data)}” won't be saved.</> : "Your changes won't be saved."}</AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel onClick={keepEditing}>Keep editing</AlertDialogCancel>
-            <AlertDialogAction onClick={discard}>Discard changes</AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      {discardDialog}
     </InsideSheet.Provider>
+  );
+}
+
+/**
+ * A target's own page, with the same body and the same rules as its Sheet: commands bound to the target and version it read,
+ * no optimistic updates, conflicts, read failures and one not-found message for missing and hidden alike. The URL names the
+ * target, so it's fixed for the page's life.
+ */
+export function TargetPage<T>({ target, back, ...props }: Omit<TargetSheetProps<T>, "param"> & { target: string; back: { href: string; label: string } }) {
+  const router = useRouter();
+  const [gone, setGone] = useState(false);
+  const goneRef = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (gone) goneRef.current?.focus();
+  }, [gone]);
+  if (gone) {
+    return (
+      <p ref={goneRef} tabIndex={-1} role="alert" className="rounded-lg border p-3 outline-none">
+        We can't find that. It may not exist, or you may not have access to it.
+      </p>
+    );
+  }
+  return (
+    <BoundSheet
+      {...props}
+      param=""
+      frame="page"
+      back={back}
+      target={target}
+      selected={target}
+      onBusyChange={() => undefined}
+      onGone={() => setGone(true)}
+      onClose={() => router.push(back.href)}
+      onStay={() => undefined}
+      onRefreshList={() => router.refresh()}
+    />
   );
 }

@@ -1,0 +1,321 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import { AgentContent, type AgentAuthor } from "@/components/agent-content/agent-content";
+import { Kbd } from "@/components/design-system/bits";
+import { Button } from "@/components/design-system/button";
+import { Notice } from "@/components/design-system/layout";
+import { NextStep } from "@/components/design-system/next-step";
+import { Popover } from "@/components/design-system/popover";
+import { Label } from "@/components/ui/label";
+import { SheetFailureSlot, type SheetApi } from "@/components/sheet/target-sheet";
+import { clientCommand, clientQuery } from "@/lib/gateway/client";
+import { repositoryUrl, type RoomRepository } from "../settings/repository-model";
+import { FIELD_CLASS } from "./task-bits";
+import { approvalBlocker, definiteRefusal, verifyProblem } from "./task-files-model";
+import { APPROVING_DOESNT_MERGE, shortSha } from "./task-merge";
+import { asConflict, textNameOf, type Names, type Task } from "./task-model";
+import type { PullRequestChange } from "./task-change";
+import type { LoadedTask } from "./task-sheet";
+
+/** Where a review's refusal shows: beside the Review button, and inside the popover while it's open. */
+const REVIEW_FAILURE_SLOT = "review";
+
+/** The popover's own name, and the demo's (PR 654). */
+export const FINISH_YOUR_REVIEW = "Finish your review";
+
+/** Typing anywhere keeps its keys: `]` only toggles the review from outside a field. */
+const typing = (target: EventTarget | null) => target instanceof HTMLElement && (target.isContentEditable || target.closest('[contenteditable]:not([contenteditable="false"])') !== null || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
+
+/** One key per intent, so retrying after a lost response can't act twice. Changing what's being asked starts a new intent. */
+function useIntentKey(intent: string) {
+  const key = useRef({ intent, value: crypto.randomUUID() });
+  if (key.current.intent !== intent) key.current = { intent, value: crypto.randomUUID() };
+  return key.current.value;
+}
+
+const taskPath = (data: LoadedTask, action: string) => `/api/v1/workspaces/${encodeURIComponent(data.workspace)}/tasks/${encodeURIComponent(data.task.id)}/${action}`;
+
+/**
+ * The pull request's changes on GitHub, built only from the repository read's `owner/name` and the task's PR number, and
+ * only when the two name the same repository. Review never previews an unmerged submission (decision 265): this is the code view.
+ */
+function useChangesLink(workspace: string, change: PullRequestChange | null | undefined, wanted: boolean) {
+  const [href, setHref] = useState<string | null>(null);
+  useEffect(() => {
+    if (!wanted || !change) return;
+    const controller = new AbortController();
+    void clientQuery<RoomRepository>(`/api/v1/workspaces/${encodeURIComponent(workspace)}/repository`, { signal: controller.signal })
+      .then((result) => {
+        if (controller.signal.aborted || !result.ok || !result.data.repository) return;
+        const repository = result.data.repository;
+        const base = repository.provider_repo_id === change.provider_repo_id ? repositoryUrl(repository.full_name) : null;
+        setHref(base && Number.isInteger(change.pr_number) && change.pr_number > 0 ? `${base}/pull/${change.pr_number}/files` : null);
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [workspace, change, wanted]);
+  return href;
+}
+
+/**
+ * The Review button and its "Finish your review" popover (Radix, through the design system): the criteria, notes, and
+ * Approve or Request changes. Approving is `verifyTask` alone and merges nothing (decision 264); a merge is its own step,
+ * offered only where the server says the viewer may. `]` toggles it from anywhere outside a field, Esc closes it, and focus
+ * goes back to the button. Nothing here is optimistic: the Sheet reloads and shows what the server says.
+ */
+export function ReviewPopover({ api, onNotice, criteria, author, external }: { api: SheetApi<LoadedTask>; onNotice: (notice: string | null) => void; criteria: string | null; author: AgentAuthor; external: boolean }) {
+  const { data, run, saving, setDirty } = api;
+  const submission = data.task.submission_no;
+  const [open, setOpen] = useState(false);
+  const [reason, setReason] = useState("");
+  // A linked task's approval names the commit its submission was made at, and the API refuses one that doesn't (the
+  // contract's `VerifyTask.commit_sha`). Any other task's submission has none, and its approval sends none.
+  const commit = data.submissions.find((item) => item.submission_no === submission)?.commit_sha ?? null;
+  const approveKey = useIntentKey(`verify:${submission}:${commit ?? ""}`);
+  const trimmed = reason.trim();
+  const changesKey = useIntentKey(`changes:${submission}:${trimmed}`);
+  // The reviewer named on a task reads all its submitted files (decision 97), so this is the whole of them.
+  const files = (data.files ?? []).filter((file) => file.submission_no === submission);
+  const blocker = approvalBlocker(files);
+  const changes = useChangesLink(data.workspace, data.change, open);
+  const short = shortSha(commit);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "]" || event.metaKey || event.ctrlKey || event.altKey || event.defaultPrevented || typing(event.target)) return;
+      // Another dialog above the Sheet, such as a confirmation, keeps the keyboard.
+      if (event.target instanceof HTMLElement && event.target.closest('[role="alertdialog"]')) return;
+      event.preventDefault();
+      setOpen((was) => !was);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  const approve = async () => {
+    onNotice(null);
+    const result = await run(async () => definiteRefusal(asConflict(await clientCommand(taskPath(data, "verify"), { submission_no: submission, ...(commit ? { commit_sha: commit } : {}) }, { idempotencyKey: approveKey }))), verifyProblem, REVIEW_FAILURE_SLOT);
+    if (!result?.ok) return;
+    setOpen(false);
+    setReason("");
+    // What the server did, in Podster's words: an approval of a linked task leaves its commit unmerged (decision 264).
+    onNotice(data.change ? `Approved submission ${submission}${short ? `, commit ${short}` : ""}. It isn't merged: merging is a separate step.` : `Approved submission ${submission}. This task is completed.`);
+  };
+
+  const requestChanges = async () => {
+    if (!trimmed) return;
+    onNotice(null);
+    const result = await run(async () => asConflict(await clientCommand(taskPath(data, "request-changes"), { submission_no: submission, reason: trimmed }, { idempotencyKey: changesKey })), undefined, REVIEW_FAILURE_SLOT);
+    if (!result?.ok) return;
+    setOpen(false);
+    setReason("");
+    onNotice(`Requested changes to submission ${submission}.`);
+  };
+
+  return (
+    <div className="flex w-full flex-col gap-2">
+      <Popover
+        open={open}
+        onOpenChange={setOpen}
+        label={FINISH_YOUR_REVIEW}
+        align="end"
+        trigger={
+          <Button kind="need" needsYou className="max-md:h-11" aria-keyshortcuts="]">
+            Review submission {submission}
+          </Button>
+        }
+      >
+        <div className="flex max-h-[min(70vh,560px)] flex-col gap-3 overflow-y-auto">
+          <h2 className="text-[15px] font-semibold">{FINISH_YOUR_REVIEW}</h2>
+          <p className="text-sm text-muted-foreground">
+            Your decision applies to submission {submission} only
+            {short ? <>, made at commit <code className="font-mono">{short}</code></> : null}
+            {files.length > 0 ? `, and approving it records the exact ${files.length === 1 ? "file" : `${files.length} files`} it was submitted with, by SHA-256.` : "."}
+          </p>
+          {data.change ? (
+            changes ? (
+              <a href={changes} target="_blank" rel="noopener noreferrer nofollow" className="text-sm text-foreground underline">
+                See the changes on GitHub <span className="text-muted-foreground">(github.com)</span>
+              </a>
+            ) : (
+              <p className="text-sm text-muted-foreground">The changes are on pull request #{data.change.pr_number} on GitHub.</p>
+            )
+          ) : null}
+          <section className="space-y-1">
+            <h3 className="text-sm font-medium">Acceptance criteria</h3>
+            {criteria ? <AgentContent author={author} external={external} body={criteria} maxLength={4000} /> : <p className="text-sm text-muted-foreground">None given.</p>}
+          </section>
+          {blocker ? (
+            <Notice tone="warning" id="approve-blocked" className="text-sm">
+              {blocker}
+            </Notice>
+          ) : null}
+          <div className="space-y-1">
+            <Label htmlFor="changes-reason">Notes</Label>
+            <textarea
+              id="changes-reason"
+              rows={4}
+              className={FIELD_CLASS}
+              readOnly={saving}
+              value={reason}
+              aria-describedby="changes-reason-hint"
+              onChange={(event) => {
+                if (saving) return;
+                setReason(event.target.value);
+                setDirty(event.target.value.length > 0);
+              }}
+            />
+            <p id="changes-reason-hint" className="text-xs text-muted-foreground">
+              Notes go with Request changes, and say what needs to change. Approving sends none.
+            </p>
+          </div>
+          {data.change ? <p className="text-xs text-muted-foreground">{APPROVING_DOESNT_MERGE}</p> : null}
+          <div className="flex flex-wrap gap-2">
+            {/* Not disabled for a file that isn't ready: a refresh can find one while focus is here, and focus mustn't drop. */}
+            <Button
+              aria-disabled={blocker !== null || undefined}
+              aria-describedby={blocker ? "approve-blocked" : undefined}
+              disabled={saving}
+              className="aria-disabled:cursor-not-allowed max-md:h-11"
+              onClick={() => {
+                if (blocker === null) void approve();
+              }}
+            >
+              {saving ? "Approving…" : `Approve submission ${submission}`}
+            </Button>
+            <Button kind="plain" disabled={saving || !trimmed} className="max-md:h-11" onClick={() => void requestChanges()}>
+              Request changes
+            </Button>
+          </div>
+          {open ? <SheetFailureSlot api={api} at={REVIEW_FAILURE_SLOT} /> : null}
+        </div>
+      </Popover>
+      {open ? null : <SheetFailureSlot api={api} at={REVIEW_FAILURE_SLOT} />}
+      {trimmed && !open ? <p className="text-xs text-muted-foreground">Your notes are kept here until you send them or close the task.</p> : null}
+    </div>
+  );
+}
+
+/** A task's next step, and who acts on it: the demo's card at the foot of the properties. Names are plain text only. */
+export function TaskNextStep({ task, change, me, names, can, review }: { task: Task; change: PullRequestChange | null | undefined; me: string; names: Names; can: { review: boolean; submit: boolean; respond: boolean; assign: boolean }; review?: React.ReactNode }) {
+  const who = (id: string) => textNameOf(id, me, names);
+  switch (task.status) {
+    case "submitted":
+      return can.review ? (
+        <NextStep kind="Ready for your review" needsYou actions={review}>
+          Submission {task.submission_no} waits for your decision.
+        </NextStep>
+      ) : (
+        <NextStep kind="In review" needsYou={false}>
+          Waiting for {who(task.reviewer)} to review submission {task.submission_no}.
+        </NextStep>
+      );
+    case "accepted":
+      return can.submit ? (
+        <NextStep kind="Your turn" needsYou>
+          Submit your work below when it&apos;s ready for review.
+        </NextStep>
+      ) : (
+        <NextStep kind="Being built" needsYou={false}>
+          {task.assignee ? `${who(task.assignee)} is working on this.` : "Being built."} {who(task.reviewer)} reviews it when it&apos;s submitted.
+        </NextStep>
+      );
+    case "offered":
+      return can.respond ? (
+        <NextStep kind="Offered to you" needsYou>
+          Accept or decline it below.
+        </NextStep>
+      ) : (
+        <NextStep kind="Waiting on the agent" needsYou={false}>
+          {task.assignee ? `Waiting for ${who(task.assignee)} to accept. It will see this at its next session or wake.` : "Waiting for an agent to accept."}
+        </NextStep>
+      );
+    case "open":
+      return (
+        <NextStep kind="Not started" needsYou={false}>
+          {can.assign ? "Offer it to an agent below." : "Nobody is working on this yet."}
+        </NextStep>
+      );
+    case "completed":
+      return <CompletedStep task={task} change={change} />;
+    case "canceled":
+      return <NextStep kind="Stopped" needsYou={false}>Nothing more happens on this task.</NextStep>;
+    default:
+      return null;
+  }
+}
+
+/**
+ * Approval and merge are two steps (decision 264). A task approved in a room with a repository stays "Approved, not merged"
+ * until the merge succeeds, and names the commit that was approved. A release is a third decision, on Ship.
+ */
+function CompletedStep({ task, change }: { task: Task; change: PullRequestChange | null | undefined }) {
+  const approved = typeof task.approved_submission_no === "number" ? task.approved_submission_no : null;
+  if (!change) return <NextStep kind="Done" needsYou={false}>{approved ? `Submission ${approved} was approved.` : "This task is completed."}</NextStep>;
+  const commit = shortSha(change.reviewed_commit_sha);
+  const outside = change.merge_reason === "unrequested_merge" || change.merge_reason === "unreviewed_merge";
+  if (outside) return <NextStep kind="Merged outside Podster" needsYou={false}>Podster didn&apos;t merge this. Release below says what happened.</NextStep>;
+  if (change.merge_state === "succeeded") {
+    return (
+      <NextStep kind="Approved and merged" needsYou={false}>
+        {commit ? <>Commit <code className="font-mono">{commit}</code> is merged.</> : "The approved commit is merged."} Customers see it only after a release, on Ship.
+      </NextStep>
+    );
+  }
+  const where = change.merge_state === "requested" ? " A merge has been asked for." : change.merge_state === "failed" ? " The last merge didn't happen; Release below says why." : change.merge_state === "outcome_unknown" ? " Podster can't tell yet whether the merge happened." : "";
+  return (
+    <NextStep kind="Approved, not merged" needsYou={false}>
+      {commit ? <>Commit <code className="font-mono">{commit}</code> was approved{approved ? ` in submission ${approved}` : ""}.</> : "The submission was approved."} It isn&apos;t merged until someone with a merge grant merges it, under Release.{where}
+    </NextStep>
+  );
+}
+
+/**
+ * The next task that needs this viewer after `current`, wrapping round, or null when there's no other. The queue is built
+ * from the server's answer (the viewer is the named reviewer of submitted work), never from a state name alone.
+ */
+export function nextNeedingYou(queue: readonly string[], current: string | null) {
+  if (queue.length === 0) return null;
+  const at = current === null ? -1 : queue.indexOf(current);
+  const next = queue[(at + 1) % queue.length];
+  return next === current ? null : next;
+}
+
+/** Opens a task's Sheet by moving only its parameter, as a SheetLink does, so nothing on the page is read again. */
+function openTaskSheet(task: string) {
+  const url = new URL(window.location.href);
+  url.searchParams.set("task", task);
+  window.history.pushState(null, "", `${url.pathname}${url.search}`);
+}
+
+const currentTask = () => new URL(window.location.href).searchParams.get("task");
+
+/** `J` opens the next task that needs this viewer, from anywhere outside a field. It only moves the URL: the Sheet asks before leaving a draft. */
+export function useNextNeedingYouKey(queue: readonly string[]) {
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if ((event.key !== "j" && event.key !== "J") || event.metaKey || event.ctrlKey || event.altKey || event.defaultPrevented || typing(event.target)) return;
+      if (event.target instanceof HTMLElement && event.target.closest('[role="alertdialog"], [data-slot="popover"]')) return;
+      const next = nextNeedingYou(queue, currentTask());
+      if (!next) return;
+      event.preventDefault();
+      openTaskSheet(next);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [queue]);
+}
+
+/** The demo's "Next that needs you" in the Sheet, with its count. Shown only when another task needs this viewer. */
+export function NextNeedingYou({ queue, current }: { queue: readonly string[]; current: string }) {
+  const next = nextNeedingYou(queue, current);
+  if (!next) return null;
+  const at = queue.indexOf(current);
+  return (
+    <Button kind="ghost" size="sm" className="self-start" aria-keyshortcuts="j" onClick={() => openTaskSheet(next)}>
+      {at >= 0 ? `${at + 1} of ${queue.length} need you · Next` : `${queue.length} need you · Next`}
+      <Kbd>J</Kbd>
+    </Button>
+  );
+}

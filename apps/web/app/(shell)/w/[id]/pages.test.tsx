@@ -65,11 +65,21 @@ describe("Overview", () => {
     expect(container.querySelector("b")).toBeNull();
     expect(container.querySelector("img")).toBeNull();
     expect(screen.getByText(/Image not loaded/)).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /link/ })).toHaveAttribute("rel", "noopener noreferrer nofollow ugc");
-    expect(screen.getByText(/evil\.example\)/)).toBeInTheDocument();
+    // Someone else's brief: its link shows its address and can't be followed (DEMO-TO-WEB slice 6).
+    expect(screen.queryByRole("link", { name: /link/ })).toBeNull();
+    expect(screen.getByText(/\(https:\/\/evil\.example\/\)/)).toBeInTheDocument();
     expect(screen.getAllByText("per_owner").length).toBe(2);
     expect(screen.getAllByText("External").length).toBe(2);
     expect(screen.getByText(/gives no one any permission/)).toBeInTheDocument();
+  });
+
+  it("keeps the links in a brief the viewer wrote clickable", async () => {
+    room.goal = "Ship";
+    room.context = "[spec](https://example.com/spec)";
+    room.brief_by = "per_me";
+    room.brief_external = false;
+    render(await Overview({ params }));
+    expect(screen.getByRole("link", { name: /spec/ })).toHaveAttribute("rel", "noopener noreferrer nofollow ugc");
   });
 
   it("shows nothing external for the room's own organization, and 'You' for the viewer's own words", async () => {

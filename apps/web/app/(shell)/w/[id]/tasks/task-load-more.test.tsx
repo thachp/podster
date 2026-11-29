@@ -705,6 +705,7 @@ describe("a task past the first page", () => {
       return new Response(JSON.stringify(under), { status: 200 });
     });
     await user.click(row("Title b"));
+    await user.click(await screen.findByRole("button", { name: /^Review submission 1/, hidden: true }));
     await user.click(await screen.findByRole("button", { name: /Approve submission 1/, hidden: true }));
     await waitFor(() => expect(stageOfRow("Title b")).toHaveTextContent("Done"));
   });

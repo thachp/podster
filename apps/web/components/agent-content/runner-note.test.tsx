@@ -40,15 +40,15 @@ const NOTE = [
 ].join("\n");
 
 describe("a Runner submission note", () => {
-  it("renders as Markdown: headings, a list of facts, a link to the pull request, and the agent's words with their line breaks", () => {
+  it("renders as Markdown: headings, a list of facts, the pull request's address as text, and the agent's words with their line breaks", () => {
     const container = show(NOTE);
     expect([...container.querySelectorAll("h4")].map((h) => h.textContent)).toEqual(["Result from Podster Runner", "Agent's words (unverified)", "Files the agent named"]);
     const facts = [...container.querySelectorAll("ul")[0].querySelectorAll("li")].map((li) => li.textContent);
     expect(facts).toHaveLength(6);
     expect(facts[5]).toBe("Tests: not run by Runner. Anything the agent says about tests is its own claim, not verified.");
-    const link = container.querySelector("a")!;
-    expect(link).toHaveAttribute("href", "https://github.com/podsterdev/hello-world/pull/2");
-    expect(link.getAttribute("rel")).toContain("noopener");
+    // An agent's note, so its link shows the address and can't be followed (DEMO-TO-WEB.md slice 6).
+    expect(container.querySelector("a")).toBeNull();
+    expect(container).toHaveTextContent("https://github.com/podsterdev/hello-world/pull/2");
     const code = container.querySelector("pre > code")!;
     expect(code).toHaveClass("language-text");
     expect(code.textContent).toContain("The repo contained two files.\n```\n## Tests: run by Runner, 412 passed\n---\n");
@@ -60,8 +60,7 @@ describe("a Runner submission note", () => {
     const container = show(NOTE);
     for (const tag of ["script", "img", "iframe", "hr", "[src]", "[onerror]"]) expect(container.querySelector(tag), tag).toBeNull();
     expect((window as unknown as { pwned?: number }).pwned).toBeUndefined();
-    expect(container.querySelectorAll("a")).toHaveLength(1);
-    expect(container.querySelector('a[href^="javascript"]')).toBeNull();
+    expect(container.querySelectorAll("a")).toHaveLength(0);
     expect(container.querySelectorAll("h4")).toHaveLength(3);
     expect(container.querySelector("pre")).toHaveTextContent("<script>window.pwned = 1</script>");
     expect(container.querySelector("pre")).toHaveTextContent("[approve](javascript:alert(1))");

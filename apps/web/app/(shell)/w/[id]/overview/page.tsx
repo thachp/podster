@@ -20,11 +20,11 @@ const TASK_PAGES = 4;
 
 const STATUS_LABELS: Record<string, string> = { active: "Active", archived: "Archived" };
 
-/** The same strict rendering as task text: attributed, loads nothing, and can't look like Podster's own guidance. */
+/** The same strict rendering as task text: attributed, loads nothing, and can't look like Podster's own guidance. Links can be followed only in a brief the viewer wrote. */
 const Brief = ({ title, text, author, external }: { title: string; text: string; author: AgentAuthor; external: boolean }) => (
   <section className="space-y-2">
     <h2 className="font-medium">{title}</h2>
-    <AgentContent author={author} external={external} body={text} maxLength={MAX_BRIEF_CHARACTERS} />
+    <AgentContent author={author} external={external} body={text} maxLength={MAX_BRIEF_CHARACTERS} ownText />
   </section>
 );
 

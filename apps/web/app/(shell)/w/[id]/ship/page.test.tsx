@@ -141,21 +141,25 @@ describe("Releases, as three steps", () => {
     expect(screen.queryByRole("button", { name: /Delete preview|Update preview|Release to customers/ })).toBeNull();
   });
 
-  it.each(["private", "public"])("a member with a deployment grant, whom the release configuration doesn't answer, sees no release control in a %s room", async (visibility) => {
-    owner({ visibility, statuses: { tsk_a: status(SHA_A, 100, { exists: true, release_id: REL_A, commit_sha: SHA_A, state: "replaced", observed_at: 1, failure_code: null, served: false, result_url: null, waiting: null }) } });
+  it("a member with a deployment grant, whose visibility read isn't made, sees Release and Go back, and a private room's refusal beside the control", async () => {
+    owner({ statuses: { tsk_a: status(SHA_A, 100), tsk_z: status("c".repeat(40), 90, { exists: true, release_id: `rel_${"0e".repeat(16)}`, commit_sha: "c".repeat(40), state: "replaced", observed_at: 1, failure_code: null, served: false, result_url: null, waiting: null }) }, tasks: [task("tsk_a", "Ship the todo app"), task("tsk_z", "Old work")] });
     state.replies.set("/api/v1/workspaces/ws_1/release-config", { ok: false, status: 403, code: "not_allowed" });
     await show();
-    expect(state.asked).toContain("/api/v1/workspaces/ws_1/repository/grants");
     expect(state.asked).not.toContain("/api/v1/workspaces/ws_1/visibility");
-    expect(screen.queryByRole("button", { name: /Release to customers|Go back/ })).toBeNull();
-    expect(document.body).toHaveTextContent("Releasing needs a public workroom, and only the owner and admins can see whether this one is public");
+    expect(screen.getByRole("button", { name: "Go back to the release of commit ccccccc" })).toBeInTheDocument();
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ error: { code: "release_needs_public_room" } }), { status: 409 }));
+    await userEvent.click(screen.getByRole("button", { name: "Release to customers" }));
+    await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Ask to release" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Only a public workroom can publish");
+    expect(screen.getByRole("button", { name: "Release to customers" })).toBeInTheDocument();
+    vi.unstubAllGlobals();
   });
 
-  it("a public room's owner whose visibility read fails sees no release control either", async () => {
+  it("a public room's owner whose visibility read fails is offered release, for the server to decide", async () => {
     owner();
     state.replies.set("/api/v1/workspaces/ws_1/visibility", { ok: false, status: 500, code: "internal_error" });
     await show();
-    expect(screen.queryByRole("button", { name: /Release to customers|Go back/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "Release to customers" })).toBeInTheDocument();
   });
 
   it("with release off for the deployment, reads nothing more and says it's unavailable", async () => {

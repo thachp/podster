@@ -104,7 +104,6 @@ export type ReleasePlan =
   | { kind: "unavailable" }
   | { kind: "unknown" }
   | { kind: "private" }
-  | { kind: "visibility-unknown" }
   | { kind: "archived" }
   | { kind: "nothing-new" }
   | { kind: "unchecked" }
@@ -121,10 +120,10 @@ export type PlanInput = { read: PreviewRead; tasks: ShipTask[]; failedChecks: nu
 export function releasePlan({ read, tasks, failedChecks, isPublic, archived }: PlanInput): ReleasePlan {
   if (read.kind === "unavailable") return { kind: "unavailable" };
   if (read.kind === "failed" || read.kind === "hidden") return { kind: "unknown" };
+  // Only the owner and admins can read visibility. Known private hides every release control (decision 251). Unknown, for
+  // everyone else, offers what they're otherwise entitled to, and a private room's `release_needs_public_room` is said
+  // beside the control. Giving members visibility in a read they already make is a later contract item.
   if (isPublic === false) return { kind: "private" };
-  // Only the owner and admins can read whether the room is public, and a private room refuses every release. Without that
-  // answer the web offers none, rather than a control the server would refuse.
-  if (isPublic === null) return { kind: "visibility-unknown" };
   if (archived) return { kind: "archived" };
   if (read.kind === "off") {
     const newest = newestMerged(tasks);

@@ -12,7 +12,6 @@ import type { TaskRelease } from "../tasks/release-stage";
 export const RELEASE_UNAVAILABLE_HERE = "Release isn't available on this Podster deployment, so nothing goes to customers from here.";
 export const PRIVATE_CANT_RELEASE = "Only a public workroom can release. This workroom is private, so nothing in it goes live, and Ship offers no release. Its owner can make it public under Settings.";
 export const RELEASE_NEEDS_GRANT = "Asking for a release needs your own live deployment grant on this workroom's repository, and Podster's grants read doesn't list one for you. The owner or an admin gives grants under Settings.";
-export const VISIBILITY_UNKNOWN = "Releasing needs a public workroom, and only the owner and admins can see whether this one is public, so Ship offers no release here. The owner or an admin releases from this page.";
 const SAME_BUILD = "Customers get exactly the build the preview shows, so you release what you tried.";
 
 /**
@@ -41,9 +40,6 @@ export function ReleaseStep({ roomId, plan, mayRelease, managesPreview }: { room
       break;
     case "private":
       body = <p className="text-muted-foreground">{PRIVATE_CANT_RELEASE}</p>;
-      break;
-    case "visibility-unknown":
-      body = <p className="text-muted-foreground">{VISIBILITY_UNKNOWN}</p>;
       break;
     case "archived":
       body = <p className="text-muted-foreground">This workroom is archived, so nothing new can be released from it.</p>;

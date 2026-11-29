@@ -102,9 +102,9 @@ describe("step 3, decision 266", () => {
 
   it("a private room releases nothing (decision 251), nor an archived one, nor a deployment without release", () => {
     expect(plan({ isPublic: false, tasks: [task("a", "a", 100)] })).toEqual({ kind: "private" });
-    // Visibility the viewer can't read is never taken as public.
-    expect(plan({ isPublic: null, tasks: [task("a", "a", 100)] })).toEqual({ kind: "visibility-unknown" });
-    expect(plan({ isPublic: null, read: { kind: "off" }, tasks: [task("a", "a", 100)] })).toEqual({ kind: "visibility-unknown" });
+    // Visibility only managers can read: unknown offers what the viewer is otherwise entitled to, and the server decides.
+    expect(plan({ isPublic: null, tasks: [task("a", "a", 100)] })).toMatchObject({ kind: "from-preview" });
+    expect(plan({ isPublic: null, read: { kind: "off" }, tasks: [task("a", "a", 100)] })).toMatchObject({ kind: "direct" });
     expect(plan({ archived: true, tasks: [task("a", "a", 100)] })).toEqual({ kind: "archived" });
     expect(plan({ read: { kind: "unavailable" } })).toEqual({ kind: "unavailable" });
   });

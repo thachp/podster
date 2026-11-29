@@ -123,7 +123,7 @@ export default async function Ship({ params }: { params: Promise<{ id: string }>
           </ul>
         ) : null}
         <ReleaseStep roomId={id} plan={plan} mayRelease={mayRelease} managesPreview={manages} />
-        {isPublic === true && !archived ? <GoBack roomId={id} targets={rollbackTargets(shipTasks)} mayRelease={mayRelease} /> : null}
+        {isPublic !== false && !archived ? <GoBack roomId={id} targets={rollbackTargets(shipTasks)} mayRelease={mayRelease} /> : null}
       </Step>
     </>
   );

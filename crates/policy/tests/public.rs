@@ -392,6 +392,34 @@ fn only_the_owner_publishes_and_owner_or_admin_unpublishes() {
     }
 }
 
+#[test]
+fn reading_visibility_gives_members_the_value_only() {
+    use PrincipalKind::*;
+    use VisibilityRead::*;
+    for (kind, role, expected) in [
+        (Person, Role::Owner, Ok(Full)),
+        (Person, Role::Admin, Ok(Full)),
+        (Person, Role::Member, Ok(ValueOnly)),
+        (Person, Role::Guest, Err(Verdict::Forbidden)),
+        (Agent, Role::Owner, Err(Verdict::Forbidden)),
+        (Agent, Role::Admin, Err(Verdict::Forbidden)),
+        (Agent, Role::Member, Err(Verdict::Forbidden)),
+        (Agent, Role::Guest, Err(Verdict::Forbidden)),
+        (Person, Role::None, Err(Verdict::NotParticipant)),
+        (Agent, Role::None, Err(Verdict::NotParticipant)),
+    ] {
+        assert_eq!(
+            authorize_read_visibility(&caller(kind, role)),
+            expected,
+            "{kind:?} {role:?}"
+        );
+    }
+    // A member's grant never widens it: the Coordinator's scope still reads the value only.
+    let mut coordinator = caller(Person, Role::Member);
+    coordinator.scopes = Scopes::COORDINATOR;
+    assert_eq!(authorize_read_visibility(&coordinator), Ok(ValueOnly));
+}
+
 fn private_room() -> RoomState {
     let mut s = public_room();
     s.room.visibility = Visibility::Private;

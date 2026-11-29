@@ -120,9 +120,9 @@ export type PlanInput = { read: PreviewRead; tasks: ShipTask[]; failedChecks: nu
 export function releasePlan({ read, tasks, failedChecks, isPublic, archived }: PlanInput): ReleasePlan {
   if (read.kind === "unavailable") return { kind: "unavailable" };
   if (read.kind === "failed" || read.kind === "hidden") return { kind: "unknown" };
-  // Only the owner and admins can read visibility. Known private hides every release control (decision 251). Unknown, for
-  // everyone else, offers what they're otherwise entitled to, and a private room's `release_needs_public_room` is said
-  // beside the control. Giving members visibility in a read they already make is a later contract item.
+  // The owner, admins and, since 2026-11-29, members who are people can read visibility (decision 275). Known private hides
+  // every release control (decision 251). Unknown, for a guest or a failed read, offers what they're otherwise entitled to,
+  // and a private room's `release_needs_public_room` is said beside the control.
   if (isPublic === false) return { kind: "private" };
   if (archived) return { kind: "archived" };
   if (read.kind === "off") {

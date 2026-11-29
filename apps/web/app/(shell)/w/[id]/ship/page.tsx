@@ -10,7 +10,7 @@ import { parseCrossRoomTarget } from "../tasks/task-model";
 import { TaskSheet } from "../tasks/task-sheet";
 import { hostnameAvailability, releaseAvailability, type AppHostname, type ReleaseConfig } from "../settings/release-model";
 import type { RepoGrant, RoomRepository } from "../settings/repository-model";
-import type { RoomVisibility } from "../settings/visibility-model";
+import type { RoomVisibilityValue } from "../settings/visibility-model";
 import { ApprovalCard } from "../../../attention/release-approvals";
 import { parseApprovals, type ApprovalItem } from "../../../attention/attention-model";
 import { previewRead, previewState } from "./preview-model";
@@ -54,7 +54,8 @@ export default async function Ship({ params }: { params: Promise<{ id: string }>
 
   const [visibility, repository, taskList, grantsRead, approvalsRead, hostnameRead] = releaseExists
     ? await Promise.all([
-        manages ? settled(gatewayQuery<RoomVisibility>(`/api/v1/workspaces/${ws}/visibility`)) : null,
+        // The owner and admins read all of it, a person who is a member only the value (decision 275), and a guest nothing.
+        settled(gatewayQuery<RoomVisibilityValue>(`/api/v1/workspaces/${ws}/visibility`)),
         settled(gatewayQuery<RoomRepository>(`/api/v1/workspaces/${ws}/repository`)),
         settled(loadTasks(gatewayQuery, id, "&status=completed&order=newest", TASK_PAGES)),
         settled(gatewayQuery<{ grants: RepoGrant[] }>(`/api/v1/workspaces/${ws}/repository/grants`)),

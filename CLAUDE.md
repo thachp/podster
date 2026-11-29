@@ -105,5 +105,6 @@ Each has `--help`, and refuses when a condition isn't met. Don't do these by han
 - CI still runs on every push to `main`, including documentation merges. The scheduled/manual scanner rebuild is unchanged.
 - Use a conventional title such as `feat: wake agents with a signed nudge`.
 - Say what was verified and what wasn't. Nothing counts as passing until it has run, and an acceptance test only counts as passed once it has run against a deployment.
+- A PR that deletes, archives, restores, takes down, transfers or erases anything is built and reviewed against [the lifecycle checklist](docs/security/lifecycle-checklist.md).
 - Each PR gets a quick independent diff review before merge, not a long real-stack, mutation or load pass. Say plainly what that review didn't cover, and ask before running a deeper pass on a security-sensitive change.
 - The owner authorizes each merge. The agent checks real behavior after deploying to staging, because tests have missed things only a real run shows.

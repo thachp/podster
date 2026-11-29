@@ -566,9 +566,9 @@ fn live_release(sql: &SqlStorage) -> R<Option<String>> {
     .and_then(|row| text(&row["id"])))
 }
 
-/// Every variable and every release's record of them, gone: for the room's deletion (the design's section 9), in its
-/// transaction. The scripts go by decision 204's room-deleted trigger.
-#[allow(dead_code)]
+/// Every variable and every release's record of them, gone: at a deleted room's erasure (the design's section 9;
+/// `room_delete::erase_if_due`), in its transaction, so a restore within the 7 days brings them back with the room. The
+/// scripts go by decision 204's room-deleted trigger.
 pub(super) fn forget(sql: &SqlStorage) -> R<()> {
     for table in ["app_env", "app_env_state", "app_env_change", "release_env"] {
         exec(sql, &format!("DELETE FROM {table}"), vec![])?;

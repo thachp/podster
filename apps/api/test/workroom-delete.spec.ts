@@ -280,12 +280,22 @@ describe("a deleted workroom", () => {
     expect((await api(OUTSIDER, "GET", "/v1/public/explore")).body.workrooms.some((w: any) => w.handle === handle)).toBe(false);
   });
 
+  const ENV_REL = `rel_${"de".repeat(16)}`;
+  const APP_ENV_TABLES = ["app_env", "app_env_state", "app_env_change", "release_env"];
+
   it("keeps its content 7 days, then erases it, keeping only ID-only lines", async () => {
     const id = await room();
     await inRoom(id, (sql) => {
       sql.exec("INSERT INTO task (id, title, instructions, requester_id, assignee_id, reviewer_id, status, version, created_at, updated_at) VALUES ('tsk_del_kept', 'SECRET title', 'SECRET', ?, ?, ?, 'completed', 3, 1, 7)", OWNER.id, MEMBER.id, ADMIN.id);
       sql.exec("INSERT INTO message (id, task_id, sender_id, sender_org, body, created_at) VALUES ('msg_del_1', 'tsk_del_kept', ?, ?, 'SECRET body', 1)", OWNER.id, ORG);
       sql.exec("UPDATE workspace SET goal = 'SECRET goal', context = 'SECRET context'");
+      // The app's variables and a release's record of them (decision 277): kept until the erasure, then gone with it.
+      sql.exec("INSERT INTO app_label (label, current, created_at) VALUES ('delenvlabel', 1, 1)");
+      sql.exec("INSERT INTO release (id, commit_sha, state, label, config_version, release_epoch, requested_by, requested_at, updated_at) VALUES (?, ?, 'failed', 'delenvlabel', 1, 0, ?, 1, 1)", ENV_REL, "ab".repeat(20), OWNER.id);
+      sql.exec("INSERT INTO app_env (name, kind, plain_value, preview_mode, change_no, set_by, updated_at) VALUES ('SHOP_TZ', 'plain', 'SECRET value', 'same', 1, ?, 1)", OWNER.id);
+      sql.exec("INSERT INTO app_env_state (singleton, version) VALUES (1, 1)");
+      sql.exec("INSERT INTO app_env_change (at) VALUES (1)");
+      sql.exec("INSERT INTO release_env (release_id, env_version, bindings_json) VALUES (?, 1, '[]')", ENV_REL);
     });
     expect((await del(id, OWNER)).status).toBe(200);
     await drain(id);
@@ -305,9 +315,10 @@ describe("a deleted workroom", () => {
     expect(await all(id, "SELECT erased_at FROM room_deletion")).toEqual([{ erased_at: null }]);
     expect(await all(id, "SELECT count(*) AS n FROM task")).toEqual([{ n: 1 }]);
     expect(await all(id, "SELECT count(*) AS n FROM message")).toEqual([{ n: 1 }]);
+    for (const table of APP_ENV_TABLES) expect(await all(id, `SELECT count(*) AS n FROM ${table}`), table).toEqual([{ n: 1 }]);
     await at(deletedAt + sevenDays);
     expect(await all(id, "SELECT erased_at FROM room_deletion")).toEqual([{ erased_at: deletedAt + sevenDays }]);
-    for (const table of ["task", "message", "work_role", "invitation", "idempotency"]) {
+    for (const table of ["task", "message", "work_role", "invitation", "idempotency", ...APP_ENV_TABLES]) {
       expect(await all(id, `SELECT count(*) AS n FROM ${table}`), table).toEqual([{ n: 0 }]);
     }
     expect(await all(id, "SELECT name, goal, context, status FROM workspace")).toEqual([{ name: "", goal: null, context: null, status: "deleted" }]);

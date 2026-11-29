@@ -151,6 +151,7 @@ export const verbFor = (event: Pick<HistoryEvent, "type" | "prior_status"> & { r
   isReofferingEdit(event) ? "edited the instructions or criteria, so this needs accepting again" : isSelfReviewedMerge({ type: event.type, reason: event.reason ?? null }) ? (SELF_REVIEWED_VERBS[event.type] ?? "changed this task") : (VERBS[event.type] ?? "changed this task");
 
 /** Who wrote the brief: the last person to create or edit it. The history is the only place that carries an organization and `external` for it. */
+/** Who the task's brief is attributed to: the last editor, for the author line only. It never makes links clickable, since an edit of any field counts. */
 export function briefAuthor(detail: Pick<TaskDetail, "task" | "history">) {
   // The first event creates the task, and it's `task.offered` when the task starts with an assignee. Later offers change nothing in the brief.
   const event = detail.history.findLast((entry) => entry.type === "task.updated" || isReofferingEdit(entry)) ?? detail.history[0];

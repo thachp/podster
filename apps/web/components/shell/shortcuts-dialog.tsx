@@ -5,12 +5,15 @@ import { Dialog } from "radix-ui";
 import { Kbd } from "@/components/design-system/bits";
 import { useReturnFocus } from "./return-focus";
 
-/** Only the keys that work today. `J` and `]` belong to review, and join this list when review has them. */
+/** Only the keys that work today. `J` and `]` work on a workroom's Board and its task Sheet. */
 export const SHORTCUTS: { keys: string[]; does: string }[] = [
   { keys: ["⌘", "K"], does: "Jump to anything" },
   { keys: ["↑", "↓"], does: "Move through ⌘K's results" },
   { keys: ["↵"], does: "Open the result" },
   { keys: ["⌘", "B"], does: "Collapse or expand the sidebar" },
+  { keys: ["J"], does: "Open the next task that needs you" },
+  { keys: ["]"], does: "Open or close Finish your review" },
+  { keys: ["⌘", "↵"], does: "Save an edit" },
   { keys: ["Esc"], does: "Close or cancel" },
   { keys: ["?"], does: "This list" },
 ];

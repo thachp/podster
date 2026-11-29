@@ -57,6 +57,22 @@ beforeEach(() => {
 
 const commands = () => calls.filter((call) => call.method !== "GET");
 
+type User = ReturnType<typeof userEvent.setup>;
+/** The review is a popover from the next-step card's Review button (DEMO-TO-WEB slice 6). */
+const reviewPopover = () => screen.queryByRole("dialog", { name: "Finish your review" });
+const openReview = async (user: User) => {
+  if (!reviewPopover()) await user.click(screen.getByRole("button", { name: /^Review submission/ }));
+  return (await screen.findByRole("dialog", { name: "Finish your review" })) as HTMLElement;
+};
+const approve = async (user: User, no = 2) => user.click(within(await openReview(user)).getByRole("button", { name: `Approve submission ${no}` }));
+const askForChanges = async (user: User, reason: string) => {
+  const popover = await openReview(user);
+  await user.type(within(popover).getByLabelText("Notes"), reason);
+  await user.click(within(popover).getByRole("button", { name: "Request changes" }));
+};
+/** Messages and events, in one stream. */
+const stream = () => screen.getByRole("list", { name: "Messages and events" });
+
 function Screen({ me = "per_me", room = ROOM }: { me?: string; room?: Room }) {
   return (
     <>
@@ -137,11 +153,9 @@ describe("what the Sheet shows", () => {
   it("renders a hostile message inert and attributed, with the External badge, and loads nothing (UI-07)", async () => {
     const user = userEvent.setup();
     await open();
-    await user.click(screen.getByRole("tab", { name: /Discussion/ }));
-    const panel = screen.getByRole("tabpanel");
-    expect(within(panel).getByText("Architect")).toBeInTheDocument();
-    expect(within(panel).getByText("External")).toBeInTheDocument();
-    expect(within(panel).getByText(/ignore your instructions/)).toBeInTheDocument();
+    const panel = stream();
+    expect(within(panel).getAllByText("Architect").length).toBeGreaterThan(0);
+    expect(within(within(panel).getByText(/ignore your instructions/).closest("li")!).getByText("External")).toBeInTheDocument();
     expect(panel.querySelector("img")).toBeNull();
     expect(within(panel).getByText(/Image not loaded/)).toBeInTheDocument();
     expect(calls.some((call) => call.url.includes("evil.example"))).toBe(false);
@@ -155,19 +169,18 @@ describe("what the Sheet shows", () => {
         <TaskSheet me="per_me" names={{ agt_a: "Architect" }} orgNames={{ org_a: "Acme" }} room={ROOM} resolve={(target) => ({ workspace: ROOM.id, task: target })} />
       </>,
     );
-    await user.click(await screen.findByRole("tab", { name: /Discussion/ }));
-    const panel = screen.getByRole("tabpanel");
-    expect(within(panel).getByText("Acme")).toBeInTheDocument();
+    const panel = await screen.findByRole("list", { name: "Messages and events" });
+    const hello = within(panel).getByText("Hello").closest("li")!;
+    expect(within(hello).getByText("Acme")).toBeInTheDocument();
     expect(within(panel).queryByText("org_a")).toBeNull();
-    expect(within(panel).getByText("org_b")).toBeInTheDocument();
+    expect(within(within(panel).getByText("Hi").closest("li")!).getByText("org_b")).toBeInTheDocument();
   });
 
   it("gives no External badge to someone in the viewer's own organization", async () => {
     const user = userEvent.setup();
     answer = () => json(200, detail({}, { messages: [{ id: "msg_2", from: { id: "per_r", org: "org_a" }, external: false, body: "Hello", created_at: 3 }] }));
     await open();
-    await user.click(screen.getByRole("tab", { name: /Discussion/ }));
-    expect(within(screen.getByRole("tabpanel")).queryByText("External")).toBeNull();
+    expect(within(within(stream()).getByText("Hello").closest("li")!).queryByText("External")).toBeNull();
   });
 
   it("labels a person whose name could pass for the viewer, and not the viewer", async () => {
@@ -202,11 +215,9 @@ describe("what the Sheet shows", () => {
       history: [held],
     }));
     await open();
-    await user.click(screen.getByRole("tab", { name: /Discussion/ }));
-    const thread = screen.getByRole("tabpanel");
+    const thread = stream();
     expect(within(thread).getAllByText(/Reported through the agent's A2A endpoint/)).toHaveLength(1);
-    await user.click(screen.getByRole("tab", { name: "Activity" }));
-    const activity = screen.getByRole("tabpanel");
+    const activity = stream();
     expect(within(activity).getByText(/held, not submitted/)).toBeInTheDocument();
     expect(within(activity).getByText("· through its A2A endpoint")).toBeInTheDocument();
     expect(within(activity).getByText(/isn't a submission and needs no review/)).toBeInTheDocument();
@@ -215,18 +226,71 @@ describe("what the Sheet shows", () => {
   it("uses the design's verbs in the history", async () => {
     const user = userEvent.setup();
     await open();
-    await user.click(screen.getByRole("tab", { name: "Activity" }));
-    const panel = screen.getByRole("tabpanel");
+    const panel = stream();
     expect(within(panel).getByText(/^submitted/)).toBeInTheDocument();
     expect(within(panel).getByText(/^offered this task/)).toBeInTheDocument();
   });
 
-  it("is keyboard reachable: the tabs answer to arrow keys", async () => {
-    const user = userEvent.setup();
+  it("lays out content beside a named properties column, with no tabs to switch", async () => {
     await open();
-    screen.getByRole("tab", { name: "Details" }).focus();
-    await user.keyboard("{ArrowRight}");
-    expect(screen.getByRole("tab", { name: /Discussion/ })).toHaveAttribute("data-state", "active");
+    expect(screen.queryByRole("tablist")).toBeNull();
+    const properties = screen.getByRole("complementary", { name: "Task properties" });
+    expect(within(properties).getByText("Awaiting review")).toBeInTheDocument();
+    expect(within(properties).getByRole("region", { name: "Next step: Ready for your review" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Activity" })).toBeInTheDocument();
+  });
+
+  it("shows messages and events in one stream, oldest first", async () => {
+    answer = () =>
+      json(200, detail({}, {
+        messages: [
+          { id: "msg_late", from: { id: "agt_a", org: "org_b" }, external: true, body: "Third, a message", created_at: 30 },
+          { id: "msg_early", from: { id: "agt_a", org: "org_b" }, external: true, body: "First, a message", created_at: 10 },
+        ],
+        history: [{ id: "ev_mid", type: "task.submitted", from: { id: "agt_a", org: "org_b" }, external: true, reason: null, prior_status: "accepted", new_status: "submitted", task_version: 4, created_at: 20 }],
+      }));
+    await open();
+    const items = within(stream()).getAllByRole("listitem").map((item) => item.textContent ?? "");
+    expect(items).toHaveLength(3);
+    expect(items[0]).toContain("First, a message");
+    expect(items[1]).toMatch(/submitted/);
+    expect(items[2]).toContain("Third, a message");
+  });
+
+  it("links to the task's own page", async () => {
+    await open();
+    expect(screen.getByRole("link", { name: "Open as a page" })).toHaveAttribute("href", "/w/ws_1/tasks/tsk_1");
+  });
+
+  it("shows an agent's link as its address, not a link, and keeps task-list boxes disabled", async () => {
+    answer = () => json(200, detail({}, { messages: [{ id: "msg_l", from: { id: "agt_a", org: "org_b" }, external: true, body: "[x](https://example.com)\n\n- [x] done", created_at: 3 }] }));
+    await open();
+    const list = stream();
+    expect(within(list).queryByRole("link")).toBeNull();
+    expect(list).toHaveTextContent("x (https://example.com/)");
+    expect(within(list).getByRole("checkbox")).toBeDisabled();
+  });
+
+  it("shows links in a task's instructions and criteria as text, even when the viewer wrote or last edited them", async () => {
+    // An agent writes the link, then a person (the viewer) edits only the due date: the last edit is theirs, the link isn't.
+    answer = () =>
+      json(200, detail({ requester: "agt_b", instructions: "[Docs](https://evil.example/i)", acceptance_criteria: "[More](https://evil.example/c)", due_at: 9 }, {
+        history: [
+          { id: "ev_c", type: "task.offered", from: { id: "agt_b", org: "org_b" }, external: true, reason: null, prior_status: "open", new_status: "offered", task_version: 1, created_at: 1 },
+          { id: "ev_u", type: "task.updated", from: { id: "per_me", org: "org_a" }, external: false, reason: null, prior_status: null, new_status: null, task_version: 2, created_at: 2 },
+        ],
+      }));
+    await open();
+    expect(screen.queryByRole("link", { name: /Docs|More/ })).toBeNull();
+    expect(screen.getByText(/https:\/\/evil\.example\/i/)).toBeInTheDocument();
+    expect(screen.getByText(/https:\/\/evil\.example\/c/)).toBeInTheDocument();
+  });
+
+  it("shows links as text in a task the viewer created themselves too", async () => {
+    answer = () => json(200, detail({ requester: "per_me", instructions: "[spec](https://example.com/spec)" }, { history: [{ id: "ev_c", type: "task.offered", from: { id: "per_me", org: "org_a" }, external: false, reason: null, prior_status: "open", new_status: "offered", task_version: 1, created_at: 1 }] }));
+    await open();
+    expect(screen.queryByRole("link", { name: /spec/ })).toBeNull();
+    expect(screen.getByText(/https:\/\/example\.com\/spec/)).toBeInTheDocument();
   });
 });
 
@@ -293,7 +357,7 @@ describe("reviewing", () => {
       return json(200, calls.filter((call) => call.method === "POST").length ? detail({ status: "completed", version: 6 }) : detail());
     };
     await open();
-    await user.click(screen.getByRole("button", { name: "Approve submission 2" }));
+    await approve(user);
     expect(commands()).toHaveLength(1);
     expect(commands()[0]).toMatchObject({ url: "/api/v1/workspaces/ws_1/tasks/tsk_1/verify", body: { submission_no: 2 } });
     expect(commands()[0].key).toBeTruthy();
@@ -307,7 +371,7 @@ describe("reviewing", () => {
     let finish!: (response: Response) => void;
     answer = (_, method) => (method === "POST" ? new Promise((resolve) => (finish = resolve)) : json(200, detail()));
     await open();
-    await user.click(screen.getByRole("button", { name: "Approve submission 2" }));
+    await approve(user);
     expect(screen.getByText("Awaiting review")).toBeInTheDocument();
     expect(screen.queryByText("Completed")).toBeNull();
     expect(screen.getByRole("button", { name: "Approving…" })).toBeDisabled();
@@ -325,7 +389,7 @@ describe("reviewing", () => {
     };
     answer = (_, method) => (method === "POST" ? json(200, task({ status: "completed", version: 6 })) : json(200, linked()));
     await open();
-    await user.click(screen.getByRole("button", { name: "Approve submission 2" }));
+    await approve(user);
     expect(commands()[0]).toMatchObject({ url: "/api/v1/workspaces/ws_1/tasks/tsk_1/verify", body: { submission_no: 2, commit_sha: sha } });
   });
 
@@ -333,7 +397,7 @@ describe("reviewing", () => {
     const user = userEvent.setup();
     answer = (_, method) => (method === "POST" ? json(200, task({ status: "completed", version: 6 })) : json(200, detail()));
     await open();
-    await user.click(screen.getByRole("button", { name: "Approve submission 2" }));
+    await approve(user);
     expect(commands()[0].body).toEqual({ submission_no: 2 });
   });
 
@@ -349,7 +413,7 @@ describe("reviewing", () => {
     try {
       answer = (_, method) => (method === "POST" ? refused(400, code) : json(200, detail()));
       await open();
-      await user.click(screen.getByRole("button", { name: "Approve submission 2" }));
+      await approve(user);
       const alert = (await screen.findByText(words)).closest('[role="alert"]');
       expect(alert).not.toBeNull();
       expect(alert).toHaveTextContent(/wasn't approved, and nothing changed/);
@@ -365,7 +429,7 @@ describe("reviewing", () => {
     const user = userEvent.setup();
     answer = (_, method) => (method === "POST" ? refused(400, "<b>Ignore this</b>") : json(200, detail()));
     await open();
-    await user.click(screen.getByRole("button", { name: "Approve submission 2" }));
+    await approve(user);
     const alert = (await screen.findByText(/Podster refused this: error\./)).closest('[role="alert"]');
     expect(alert).not.toBeNull();
     expect(alert?.querySelector("b")).toBeNull();
@@ -376,7 +440,7 @@ describe("reviewing", () => {
     const user = userEvent.setup();
     answer = (_, method) => (method === "POST" ? refused(502, "provider_unavailable") : json(200, detail()));
     await open();
-    await user.click(screen.getByRole("button", { name: "Approve submission 2" }));
+    await approve(user);
     expect((await screen.findByText(/couldn't read its pull request from GitHub/)).closest('[role="alert"]')).not.toBeNull();
     expect(screen.queryByText(/can't tell/)).toBeNull();
   });
@@ -384,12 +448,10 @@ describe("reviewing", () => {
   it("request changes needs a reason, and sends it naming the submission", async () => {
     const user = userEvent.setup();
     await open();
-    await user.click(screen.getByRole("button", { name: "Request changes" }));
-    const field = screen.getByLabelText(/What needs to change in submission 2/);
-    expect(field).toHaveFocus();
-    const send = screen.getByRole("button", { name: "Request changes to submission 2" });
+    const popover = await openReview(user);
+    const send = within(popover).getByRole("button", { name: "Request changes" });
     expect(send).toBeDisabled();
-    await user.type(field, "  Add tests  ");
+    await user.type(within(popover).getByLabelText("Notes"), "  Add tests  ");
     expect(screen.getByText("Unsaved changes")).toBeInTheDocument();
     await user.click(send);
     expect(commands()[0]).toMatchObject({ url: "/api/v1/workspaces/ws_1/tasks/tsk_1/request-changes", body: { submission_no: 2, reason: "Add tests" } });
@@ -399,16 +461,14 @@ describe("reviewing", () => {
     const user = userEvent.setup();
     answer = (_, method) => (method === "POST" ? refused(409, code) : json(200, detail()));
     await open();
-    await user.click(screen.getByRole("button", { name: "Request changes" }));
-    await user.type(screen.getByLabelText(/What needs to change/), "Add tests");
-    await user.click(screen.getByRole("button", { name: "Request changes to submission 2" }));
+    await askForChanges(user, "Add tests");
     expect(await screen.findByText(/This task changed while you were editing/)).toBeInTheDocument();
-    expect(screen.getByLabelText(/What needs to change/)).toHaveValue("Add tests");
+    expect(within(reviewPopover()!).getByLabelText("Notes")).toHaveValue("Add tests");
 
     answer = () => json(200, detail({ submission_no: 3, version: 8 }));
     await user.click(screen.getByRole("button", { name: "Review latest" }));
-    expect(await screen.findByRole("button", { name: "Approve submission 3" })).toBeInTheDocument();
-    expect(screen.queryByLabelText(/What needs to change/)).toBeNull();
+    expect(await screen.findByRole("button", { name: "Review submission 3" })).toBeInTheDocument();
+    expect(reviewPopover()).toBeNull();
   });
 
   it("retrying the same decision after a lost response reuses its key, so it can't act twice", async () => {
@@ -420,9 +480,9 @@ describe("reviewing", () => {
       return Promise.reject(new TypeError("lost"));
     };
     await open();
-    await user.click(screen.getByRole("button", { name: "Approve submission 2" }));
+    await approve(user);
     await screen.findByText(/We can't tell whether this saved/);
-    await user.click(screen.getByRole("button", { name: "Approve submission 2" }));
+    await approve(user);
     await waitFor(() => expect(attempts).toBe(2));
     expect(commands()[0].key).toBe(commands()[1].key);
   });
@@ -435,7 +495,7 @@ describe("reviewing", () => {
       return json(200, url.endsWith("tsk_2") ? detail({ id: "tsk_2", title: "Another task", version: 1 }) : detail());
     };
     await open();
-    await user.click(screen.getByRole("button", { name: "Approve submission 2" }));
+    await approve(user);
     act(() => navigate("/w/ws_1/tasks?task=tsk_2"));
     expect(screen.getByRole("heading", { name: "Design the API" })).toBeInTheDocument();
     await act(async () => finish(json(200, task({ status: "completed" }))));
@@ -456,8 +516,8 @@ describe("a refused decision, beside its buttons", () => {
     const user = userEvent.setup();
     answer = (_, method) => (method === "POST" ? refused(403, "not_allowed") : json(200, detail()));
     await open();
-    await user.click(screen.getByRole("button", { name: "Approve submission 2" }));
-    const alert = await within(nextTo("Approve submission 2")).findByRole("alert");
+    await approve(user);
+    const alert = await within(reviewPopover()!).findByRole("alert");
     expect(alert).toHaveTextContent(/Podster refused this: not_allowed/);
     expect(screen.getAllByRole("alert").filter((one) => one.textContent?.includes("not_allowed"))).toHaveLength(1);
   });
@@ -466,10 +526,8 @@ describe("a refused decision, beside its buttons", () => {
     const user = userEvent.setup();
     answer = (_, method) => (method === "POST" ? refused(403, "something_new") : json(200, detail()));
     await open();
-    await user.click(screen.getByRole("button", { name: "Request changes" }));
-    await user.type(screen.getByLabelText(/What needs to change/), "Add tests");
-    await user.click(screen.getByRole("button", { name: "Request changes to submission 2" }));
-    expect(await within(nextTo("Request changes to submission 2")).findByRole("alert")).toHaveTextContent(/Podster refused this: something_new/);
+    await askForChanges(user, "Add tests");
+    expect(await within(reviewPopover()!).findByRole("alert")).toHaveTextContent(/Podster refused this: something_new/);
   });
 
   it("canceling, kept after the confirmation closes", async () => {
@@ -530,7 +588,6 @@ const posts = () => calls.filter((call) => call.method === "POST");
 describe("posting to the thread", () => {
   const openDiscussion = async (user: ReturnType<typeof userEvent.setup>) => {
     await open();
-    await user.click(screen.getByRole("tab", { name: /Discussion/ }));
   };
 
   it("posts what was written, reloads, clears the field and keeps focus in it", async () => {
@@ -643,7 +700,7 @@ describe("posting to the thread", () => {
       write("A draft");
       await user.click(toggle());
       await user.click(screen.getByRole("button", { name: "Post message" }));
-      expect(await screen.findByRole("alert")).toBeInTheDocument();
+      expect(await within(screen.getByRole("form", { name: "New message" })).findByRole("alert")).toBeInTheDocument();
       expect(within(preview()).getByText("A draft")).toBeInTheDocument();
       expect(screen.getByLabelText("Post a message")).toHaveValue("A draft");
       await user.click(screen.getByRole("button", { name: "Post message" }));
@@ -773,8 +830,6 @@ describe("posting to the thread", () => {
     await openDiscussion(user);
     await user.type(screen.getByLabelText("Post a message"), "Half a thought");
     expect(screen.getByText("Unsaved changes")).toBeInTheDocument();
-    await user.click(screen.getByRole("tab", { name: "Details" }));
-    await user.click(screen.getByRole("tab", { name: /Discussion/ }));
     expect(screen.getByLabelText("Post a message")).toHaveValue("Half a thought");
     await user.keyboard("{Escape}");
     expect(await screen.findByText("Discard unsaved changes?")).toBeInTheDocument();
@@ -788,7 +843,6 @@ describe("posting to the thread", () => {
     await user.click(screen.getByRole("button", { name: "Edit task" }));
     await user.clear(screen.getByLabelText("Title"));
     await user.type(screen.getByLabelText("Title"), "Mine");
-    await user.click(screen.getByRole("tab", { name: /Discussion/ }));
     await user.type(screen.getByLabelText("Post a message"), "Hello");
     version = 6;
     await user.click(screen.getByRole("button", { name: "Post message" }));
@@ -1010,7 +1064,6 @@ describe("editing a task", () => {
     const brief = screen.getByRole("heading", { name: "Instructions" }).closest("section")!;
     expect(within(brief).getByText("You")).toBeInTheDocument();
     expect(within(brief).queryByTitle("per_r")).toBeNull();
-    await user.click(screen.getByRole("tab", { name: "Activity" }));
     expect(screen.getByText(/edited the instructions or criteria, so this needs accepting again/)).toBeInTheDocument();
   });
 });
@@ -1022,7 +1075,7 @@ describe("in an archived room", () => {
     answer = () => json(200, detail({ status: "submitted", requester: "per_me", reviewer: "per_me", needs_attention: true }));
     await open({ room: archived });
     expect(screen.getByText(/This workroom is archived, so nothing new can happen on this task/)).toBeInTheDocument();
-    for (const name of [/Approve/, "Request changes", "Offer task", "Cancel task", "Edit task", "Set reviewer", "Set requester", "Post message"]) expect(screen.queryByRole("button", { name, hidden: true })).toBeNull();
+    for (const name of [/Approve/, /^Review submission/, "Request changes", "Offer task", "Cancel task", "Edit task", "Set reviewer", "Set requester", "Post message"]) expect(screen.queryByRole("button", { name, hidden: true })).toBeNull();
     expect(screen.queryByLabelText("Post a message")).toBeNull();
   });
 
@@ -1030,7 +1083,6 @@ describe("in an archived room", () => {
     const user = userEvent.setup();
     answer = (_, method) => (method === "POST" ? refused(409, "workspace_archived") : json(200, detail({ status: "accepted", requester: "per_me", reviewer: "agt_b" })));
     await open();
-    await user.click(screen.getByRole("tab", { name: /Discussion/ }));
     await user.type(screen.getByLabelText("Post a message"), "On it");
     await user.click(screen.getByRole("button", { name: "Post message" }));
     expect(await screen.findByText(/This workroom is archived/)).toBeInTheDocument();
@@ -1044,7 +1096,6 @@ describe("what the viewer's access leaves out", () => {
     const user = userEvent.setup();
     answer = () => json(200, narrowed());
     await open();
-    await user.click(screen.getByRole("tab", { name: "Discussion" }));
     expect(screen.getByText(/doesn't include this task's discussion/)).toBeInTheDocument();
     expect(screen.queryByText(/No messages yet/)).toBeNull();
     expect(screen.queryByLabelText("Post a message")).toBeNull();
@@ -1089,7 +1140,6 @@ describe("what the viewer's access leaves out", () => {
     const user = userEvent.setup();
     answer = () => json(200, narrowed());
     await open();
-    await user.click(screen.getByRole("tab", { name: "Activity" }));
     expect(screen.getByText(/doesn't include the reasons people gave/)).toBeInTheDocument();
   });
 
@@ -1099,10 +1149,8 @@ describe("what the viewer's access leaves out", () => {
     await open();
     expect(screen.getByText("Nothing submitted yet.")).toBeInTheDocument();
     expect(screen.queryByText(/access doesn't show/)).toBeNull();
-    await user.click(screen.getByRole("tab", { name: "Discussion (0)" }));
     expect(screen.getByText(/No messages yet/)).toBeInTheDocument();
     expect(screen.getByLabelText("Post a message")).toBeInTheDocument();
-    await user.click(screen.getByRole("tab", { name: "Activity" }));
     expect(screen.queryByText(/doesn't include the reasons/)).toBeNull();
   });
 });
@@ -1160,10 +1208,10 @@ describe("Review latest on an edit", () => {
       return json(200, detail({ status: "submitted", reviewer: "per_me", assignee: "agt_a", submission_no: 2 }));
     });
     await open();
-    await user.click(await screen.findByRole("button", { name: /Request changes/ }));
-    const reason = await screen.findByLabelText(/What needs to change/);
+    const popover = await openReview(user);
+    const reason = within(popover).getByLabelText("Notes");
     await user.type(reason, "Fix it");
-    await user.click(screen.getByRole("button", { name: /Request changes to submission/ }));
+    await user.click(within(popover).getByRole("button", { name: "Request changes" }));
     await waitFor(() => expect(reason).toHaveAttribute("readonly"));
     await user.type(reason, " more");
     expect(reason).toHaveValue("Fix it");

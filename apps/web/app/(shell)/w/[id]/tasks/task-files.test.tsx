@@ -169,9 +169,16 @@ describe("files on a submission", () => {
 });
 
 describe("reviewing files", () => {
+  // The review is a popover from the next-step card's Review button.
+  const openReview = async (user = userEvent.setup()) => {
+    await user.click(screen.getByRole("button", { name: /^Review submission/ }));
+    await screen.findByRole("dialog", { name: "Finish your review" });
+  };
+
   it("says approval records the exact files, and approves the submission named", async () => {
     const user = userEvent.setup();
     await open();
+    await openReview(user);
     expect(screen.getByText(/records the exact file it was submitted with, by SHA-256/)).toBeInTheDocument();
     answer = (url, method) => (method === "POST" ? json(200, task({ status: "completed", approved_submission_no: 1 })) : json(200, detail({ status: "completed", approved_submission_no: 1 })));
     await user.click(screen.getByRole("button", { name: "Approve submission 1" }));
@@ -182,15 +189,19 @@ describe("reviewing files", () => {
   it("won't offer approval of a submission with a blocked file, and still offers changes", async () => {
     answer = () => json(200, detail({}, { files: [file(), file({ id: "obj_2", state: "blocked", download_path: null })] }));
     await open();
+    await openReview();
     expect(screen.getByText(/blocked or couldn't be scanned, so it can't be approved/)).toBeInTheDocument();
     const approve = screen.getByRole("button", { name: "Approve submission 1" });
     // Not disabled, so focus can't drop when a refresh finds the file, but it says why and does nothing.
     expect(approve).toHaveAttribute("aria-disabled", "true");
     expect(approve).toHaveAccessibleDescription(/blocked or couldn't be scanned/);
     approve.focus();
-    await userEvent.setup().click(approve);
+    const user = userEvent.setup();
+    await user.click(approve);
     expect(approve).toHaveFocus();
     expect(commands()).toHaveLength(0);
+    // Changes can still be asked for, once there's a note saying what.
+    await user.type(screen.getByLabelText("Notes"), "Replace the blocked file");
     expect(screen.getByRole("button", { name: "Request changes" })).toBeEnabled();
   });
 
@@ -203,6 +214,7 @@ describe("reviewing files", () => {
     const user = userEvent.setup();
     await open();
     answer = (url, method) => (method === "POST" ? refused(status, code) : json(200, detail()));
+    await openReview(user);
     await user.click(screen.getByRole("button", { name: "Approve submission 1" }));
     expect(await screen.findByText(words)).toBeInTheDocument();
     expect(screen.getByText(/wasn't approved, and nothing changed/)).toBeInTheDocument();

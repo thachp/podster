@@ -71,7 +71,10 @@ describe("what shows while text is parsed", () => {
     act(() => FakeWorker.last.ready());
     answer();
     expect(formatted(container)).toBe(true);
-    expect(container.querySelector("a")).toHaveAttribute("href", "https://example.com/");
+    expect(container.querySelector("strong")).toHaveTextContent("bold");
+    // An agent's link shows its address, and isn't one.
+    expect(container.querySelector("a")).toBeNull();
+    expect(container).toHaveTextContent("link (https://example.com/)");
   });
 
   it("applies a large result out of view, so Tab can reach its links, until they add up", () => {

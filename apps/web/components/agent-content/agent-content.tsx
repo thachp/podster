@@ -34,6 +34,37 @@ function TableScroller({ children }: { children: React.ReactNode }) {
   );
 }
 
+/**
+ * A link in text the viewer didn't write: its address shows as text and it can't be followed, so agent text can't put a
+ * link in front of anyone, however it labels it (DEMO-TO-WEB.md, "Agent content follows the demo's stricter rule"). The
+ * address is the parsed one, so a lookalike host shows in its ASCII form. Anything that isn't a web address stays its text.
+ */
+function InertLink({ href, children }: { href?: string; children?: ReactNode }) {
+  const url = safeLinkUrl(href);
+  if (!url) return <>{children}</>;
+  // An autolink's text is its address already, and saying it twice reads as two things.
+  const same = typeof children === "string" && (children === href || children === url);
+  return (
+    <span data-slot="link-address">
+      {same ? null : <>{children} </>}
+      <span className="font-mono text-[0.92em] break-all text-muted-foreground">{same ? url : `(${url})`}</span>
+    </span>
+  );
+}
+
+/** A link in the viewer's own text, such as a brief they wrote: it's followed in a new tab, with its real host beside it. */
+function OwnLink({ href, children }: { href?: string; children?: ReactNode }) {
+  const url = safeLinkUrl(href);
+  if (!url) return <>{children}</>;
+  return (
+    <a href={url} target="_blank" rel="noopener noreferrer nofollow ugc" className="text-primary underline break-all">
+      {children}
+      <span className="text-muted-foreground"> ({destinationHost(url)})</span>
+      <ExternalLink className="ml-1 inline size-3" aria-label="external link" />
+    </a>
+  );
+}
+
 /** These take only their children, so nothing Markdown can set reaches them, including a cell's alignment, which arrives as `style`. */
 const COMPONENTS: Partial<Components> = {
   h1: heading,
@@ -64,17 +95,7 @@ const COMPONENTS: Partial<Components> = {
     if (type !== "checkbox") return null;
     return <input type="checkbox" checked={Boolean(checked)} disabled readOnly aria-label="Author's mark, not verified by Podster" className="mr-1.5 align-middle" />;
   },
-  a({ href, children }) {
-    const url = safeLinkUrl(href);
-    if (!url) return <>{children}</>;
-    return (
-      <a href={url} target="_blank" rel="noopener noreferrer nofollow ugc" className="text-primary underline break-all">
-        {children}
-        <span className="text-muted-foreground"> ({destinationHost(url)})</span>
-        <ExternalLink className="ml-1 inline size-3" aria-label="external link" />
-      </a>
-    );
-  },
+  a: InertLink,
   // Never an <img>: fetching one would tell its host who's reading.
   img({ src, alt }) {
     const url = safeLinkUrl(typeof src === "string" ? src : undefined);
@@ -86,6 +107,9 @@ const COMPONENTS: Partial<Components> = {
     );
   },
 };
+
+/** The same, except that links can be followed: only for the viewer's own words. */
+const OWN_COMPONENTS: Partial<Components> = { ...COMPONENTS, a: OwnLink };
 
 /**
  * Layout of long text starts skipped, and layout-reveal.ts ends that for whatever turns out to be cheap. Skipping contains paint, so the
@@ -117,25 +141,28 @@ class RenderBoundary extends Component<{ text: string; children: ReactNode }, { 
 }
 
 /** A tree only ever changes with its text, so re-rendering never builds this again. Allowed elements only: parse.ts removed the rest. */
-const Formatted = memo(function Formatted({ tree }: { tree: Extract<BodyState, { kind: "ready" }>["tree"] }) {
-  return toJsxRuntime(tree, { Fragment, jsx, jsxs, components: COMPONENTS, ignoreInvalidStyle: true, passKeys: true, passNode: false });
+const Formatted = memo(function Formatted({ tree, own }: { tree: Extract<BodyState, { kind: "ready" }>["tree"]; own: boolean }) {
+  return toJsxRuntime(tree, { Fragment, jsx, jsxs, components: own ? OWN_COMPONENTS : COMPONENTS, ignoreInvalidStyle: true, passKeys: true, passNode: false });
 });
 
-function Body({ text, state }: { text: string; state: BodyState }) {
+function Body({ text, state, own }: { text: string; state: BodyState; own: boolean }) {
   if (state.kind === "pending") return <p className={PLAIN_TEXT_CLASS}>{text}</p>;
   if (state.kind === "failed") return <PlainText text={text} />;
   return (
     <RenderBoundary key={text} text={text}>
-      <Formatted tree={state.tree} />
+      <Formatted tree={state.tree} own={own} />
     </RenderBoundary>
   );
 }
 
 /**
  * Text an agent wrote. It's attributed, can't load anything and can't become markup, and it never carries instructions
- * for Podster, or looks like Podster's own guidance.
+ * for Podster, or looks like Podster's own guidance. Its links show their address and can't be followed, and its task-list
+ * boxes are disabled. `ownText` keeps links clickable, and only for the workroom brief, whose `brief_by` the server sets and
+ * only people can change; the author must also be the viewer and a person, or it's ignored. Task fields never pass it.
  */
-export function AgentContent({ author, external = false, body, maxLength }: { author: AgentAuthor; external?: boolean; body: string; maxLength?: number }) {
+export function AgentContent({ author, external = false, body, maxLength, ownText = false }: { author: AgentAuthor; external?: boolean; body: string; maxLength?: number; ownText?: boolean }) {
+  const own = ownText && author.viewer === true && author.kind === "person";
   const { text, truncated } = truncate(body, maxLength);
   const article = useRef<HTMLElement>(null);
   const state = useParsedBody(text, article);
@@ -151,7 +178,7 @@ export function AgentContent({ author, external = false, body, maxLength }: { au
           a long run of `*` or `_` lays out in 1 ms instead of 350 ms: kerning pairs make the shaper redo the run for every line. A code
           block marked `text`, as Runner's notes carry an agent's words, wraps like prose instead of scrolling sideways. */}
       <div ref={content} {...skippedLayout(text)} className={`[font-kerning:none] break-words [&_blockquote]:border-l-2 [&_blockquote]:pl-3 [&_code]:font-mono [&_ol]:list-decimal [&_ol]:pl-5 [&_pre]:overflow-x-auto [&_code.language-text]:whitespace-pre-wrap [&_pre]:rounded-md [&_pre]:bg-muted [&_pre]:p-2 [&_.task-list-item]:list-none [&_ul]:list-disc [&_ul]:pl-5 [&_:is(ul,ol,blockquote)_:is(ul,ol,blockquote)_:is(ul,ol,blockquote)_:is(ul,ol,blockquote)_:is(ul,ol,blockquote)]:border-l-0 [&_:is(ul,ol,blockquote)_:is(ul,ol,blockquote)_:is(ul,ol,blockquote)_:is(ul,ol,blockquote)_:is(ul,ol,blockquote)]:pl-0 [&_:is(ul,ol,blockquote)_:is(ul,ol,blockquote)_:is(ul,ol,blockquote)_:is(ul,ol,blockquote)_blockquote]:shadow-[inset_2px_0_0_var(--border)] ${text.length > PARSE_AT_ONCE_CHARS ? "-mr-1 -mb-1 -ml-7 mt-1 space-y-2 pt-1 pr-1 pb-1 pl-7" : "mt-2 space-y-2"}`}>
-        <Body text={text} state={state} />
+        <Body text={text} state={state} own={own} />
       </div>
       {truncated ? <p className="mt-2 text-xs text-muted-foreground">Shortened for display.</p> : null}
     </article>

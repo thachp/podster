@@ -1,13 +1,13 @@
 "use client";
 
-import { Tabs } from "radix-ui";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { AgentContent, AuthorLine } from "@/components/agent-content/agent-content";
 import { destinationHost, plainName, safeLinkUrl, truncate } from "@/components/agent-content/text";
-import { TargetSheet, type SheetApi } from "@/components/sheet/target-sheet";
+import { TargetPage, TargetSheet, type SheetApi } from "@/components/sheet/target-sheet";
 import { clientQuery } from "@/lib/gateway/client";
 import { goToSignIn } from "./go-to-sign-in";
-import { TaskActions, type SavedEdit } from "./task-actions";
+import { EditTask, TaskActions, type SavedEdit } from "./task-actions";
+import { NextNeedingYou, ReviewPopover, TaskNextStep } from "./task-review";
 import { TaskComposer } from "./task-composer";
 import { SubmissionFiles } from "./task-files";
 import { ExpectedOutputName } from "./task-output";
@@ -18,8 +18,13 @@ import { MergeControl } from "./task-merge";
 import { DeploymentStageRow } from "./task-release-stage";
 import { mayManageAssets } from "@/components/files/model";
 import { ApprovedMark, PrincipalName, TaskStatusBadge, Timestamp } from "./task-bits";
-import { briefAuthor, flagText, isArchivedRoom, isSelfReviewedMerge, kindOf, nameOf, roleOf, verbFor, viaA2a, type Artifact, type From, type Names, type Room, type Submission, type TaskDetail, type TaskSummary } from "./task-model";
+import { briefAuthor, flagText, isArchivedRoom, isSelfReviewedMerge, kindOf, nameOf, roleOf, verbFor, viaA2a, viewerActions, type Artifact, type From, type HistoryEvent, type Message, type Names, type Room, type Submission, type TaskDetail, type TaskSummary } from "./task-model";
+import { Button } from "@/components/design-system/button";
 import { Notice } from "@/components/design-system/layout";
+import { SheetColumns } from "@/components/design-system/sheet-columns";
+
+/** A task's own page, the same body as its Sheet: something to link to and to read a long review on. */
+export const taskPageHref = (workspace: string, task: string) => `/w/${encodeURIComponent(workspace)}/tasks/${encodeURIComponent(task)}`;
 
 export type LoadedTask = TaskDetail & { workspace: string; room: Room };
 
@@ -35,6 +40,8 @@ export type TaskSheetProps = {
   outsideFilter?: (task: string) => boolean;
   /** Called with each read of the open task and each command's result, so a list past its first page can show what a person just did to it. */
   onTaskRead?: (task: TaskSummary) => void;
+  /** Tasks that need this viewer, by the server's answer, for "Next that needs you" and `J`. */
+  needsYou?: readonly string[];
 };
 
 async function read<T>(path: string, signal: AbortSignal) {
@@ -50,7 +57,7 @@ async function read<T>(path: string, signal: AbortSignal) {
   return null;
 }
 
-export function TaskSheet({ me, names, orgNames = {}, resolve, room, outsideFilter, onTaskRead }: TaskSheetProps) {
+export function TaskSheet({ me, names, orgNames = {}, resolve, room, outsideFilter, onTaskRead, needsYou }: TaskSheetProps) {
   return (
     <TargetSheet<LoadedTask>
       param="task"
@@ -68,23 +75,47 @@ export function TaskSheet({ me, names, orgNames = {}, resolve, room, outsideFilt
       description={(data) => `Workroom: ${plainName(data.room.name)}`}
       version={(data) => data.task.version}
     >
-      {(api) => <TaskBody api={api} me={me} names={names} orgNames={orgNames} outside={outsideFilter?.(api.data.task.id) ?? false} onTaskRead={onTaskRead} />}
+      {(api) => <TaskBody api={api} me={me} names={names} orgNames={orgNames} outside={outsideFilter?.(api.data.task.id) ?? false} onTaskRead={onTaskRead} pageHref={taskPageHref(api.data.workspace, api.data.task.id)} needsYou={needsYou} />}
     </TargetSheet>
+  );
+}
+
+/**
+ * The same task as its own page, at `/w/{room}/tasks/{task}`: the Sheet's body and data, for linking to and for reading a
+ * long review. Its breadcrumb leads back to the Board.
+ */
+export function TaskPage({ me, names, orgNames = {}, room, task }: { me: string; names: Names; orgNames?: Names; room: Room; task: string }) {
+  return (
+    <TargetPage<LoadedTask>
+      target={task}
+      back={{ href: `/w/${encodeURIComponent(room.id)}/tasks`, label: "Board" }}
+      noun="task"
+      load={async (target, { signal }) => {
+        const detail = await read<TaskDetail>(`/api/v1/workspaces/${encodeURIComponent(room.id)}/tasks/${encodeURIComponent(target)}`, signal);
+        return detail ? { ...detail, workspace: room.id, room } : null;
+      }}
+      title={(data) => plainName(data.task.title)}
+      description={(data) => `Workroom: ${plainName(data.room.name)}`}
+      version={(data) => data.task.version}
+    >
+      {(api) => <TaskBody api={api} me={me} names={names} orgNames={orgNames} outside={false} />}
+    </TargetPage>
   );
 }
 
 const isThisTask = (value: unknown, id: string): value is TaskSummary => typeof value === "object" && value !== null && (value as TaskSummary).id === id && typeof (value as TaskSummary).version === "number";
 
-const TAB_CLASS = "min-h-11 flex-1 rounded-md px-3 text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring data-[state=active]:bg-muted sm:min-h-8 sm:flex-none";
-
-function TaskBody({ api, me, names, orgNames, outside, onTaskRead }: { api: SheetApi<LoadedTask>; me: string; names: Names; orgNames: Names; outside: boolean; onTaskRead?: (task: TaskSummary) => void }) {
+/**
+ * The task's body, in the Sheet and on its own page alike: content on the left, properties on the right (SheetColumns), one
+ * activity stream of messages and events, oldest first, and a next-step card that says what's next and who acts.
+ */
+export function TaskBody({ api, me, names, orgNames, outside, onTaskRead, pageHref, needsYou }: { api: SheetApi<LoadedTask>; me: string; names: Names; orgNames: Names; outside: boolean; onTaskRead?: (task: TaskSummary) => void; pageHref?: string; needsYou?: readonly string[] }) {
   const { data } = api;
   const { task } = data;
   // Outlives the action controls, which start fresh for each version, so the result stays on screen.
   const [notice, setNotice] = useState<string | null>(null);
   const noticeRef = useRef<HTMLParagraphElement>(null);
   const label = (id: string) => nameOf(id, me, names);
-  const [tab, setTab] = useState("details");
   // A person's edit answers to what they read. Posting a message reloads the task, and that mustn't move a draft underneath them, so the controls hold this until the draft is done.
   const held = useRef(data);
   if (!api.dirty) held.current = data;
@@ -93,26 +124,59 @@ function TaskBody({ api, me, names, orgNames, outside, onTaskRead }: { api: Shee
   // The same for a submission's note, whose form also starts afresh for each version.
   const savedNote = useRef("");
   const returnFocus = useRef(false);
+  const editButton = useRef<HTMLButtonElement>(null);
+  const role = roleOf(held.current.room, me);
+  const archived = isArchivedRoom(held.current.room);
+  const can = viewerActions(held.current.task, me, role, archived);
+  const [editing, setEditing] = useState(() => savedEdit.current !== null && can.edit);
+  const showEdit = editing && can.edit;
   // A decision removes the button that made it, and focus shouldn't vanish with it. This also lands on the result.
   useEffect(() => {
     if (notice) noticeRef.current?.focus();
   }, [notice]);
-  return (
-    <div className="space-y-4">
-      {outside ? <p className="rounded-lg bg-muted p-3 text-sm">This task is outside the current filter, so it isn't shown behind this panel.</p> : null}
-      <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 text-sm">
+  // The form has gone, and focus shouldn't go with it. If this task can't be edited any more, the notice is the nearest place.
+  useEffect(() => {
+    if (!editing && returnFocus.current) (editButton.current ?? noticeRef.current)?.focus();
+    returnFocus.current = false;
+  }, [editing]);
+  // A person can close the Sheet before the read after a command finishes, so the list takes the command's own answer.
+  const actionsApi: SheetApi<LoadedTask> = {
+    ...api,
+    data: held.current,
+    run: (command, explain, at) =>
+      api.run(
+        async (binding) => {
+          const result = await command(binding);
+          if (result.ok && isThisTask(result.data, task.id)) onTaskRead?.(result.data);
+          return result;
+        },
+        explain,
+        at,
+      ),
+  };
+  const version = `${held.current.task.version}:${held.current.task.submission_no}`;
+  const brief = briefAuthor(held.current);
+  const briefBy = { name: nameOf(brief.id, me, names), kind: kindOf(brief.id), organization: brief.org ? (orgNames[brief.org] ?? brief.org) : undefined, viewer: brief.id === me };
+  const startEdit = () => {
+    setNotice(null);
+    setEditing(true);
+  };
+
+  const properties = (
+    <>
+      <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 rounded-[11px] border bg-surface p-4 text-sm">
         <dt className="text-muted-foreground">Status</dt>
         <dd>
           <TaskStatusBadge status={task.status} />
         </dd>
         <dt className="text-muted-foreground">Requester</dt>
-        <dd>
+        <dd className="min-w-0">
           <PrincipalName id={task.requester} label={label(task.requester)} me={me} />
         </dd>
         <dt className="text-muted-foreground">Assignee</dt>
-        <dd>{task.assignee ? <PrincipalName id={task.assignee} label={label(task.assignee)} me={me} /> : "Nobody yet"}</dd>
+        <dd className="min-w-0">{task.assignee ? <PrincipalName id={task.assignee} label={label(task.assignee)} me={me} /> : "Nobody yet"}</dd>
         <dt className="text-muted-foreground">Reviewer</dt>
-        <dd>
+        <dd className="min-w-0">
           <PrincipalName id={task.reviewer} label={label(task.reviewer)} me={me} />
         </dd>
         {task.due_at !== null ? (
@@ -124,7 +188,7 @@ function TaskBody({ api, me, names, orgNames, outside, onTaskRead }: { api: Shee
           </>
         ) : null}
         <dt className="text-muted-foreground">Task</dt>
-        <dd className="truncate" title={task.id}>
+        <dd className="truncate font-mono text-xs leading-5" title={task.id}>
           {task.id}
         </dd>
         <dt className="text-muted-foreground">Submission</dt>
@@ -138,55 +202,71 @@ function TaskBody({ api, me, names, orgNames, outside, onTaskRead }: { api: Shee
           </>
         ) : null}
       </dl>
+      {/* Fresh for each version, like the actions, so a key or a note from before a change can't go out against what's on screen now. */}
+      <TaskNextStep
+        task={held.current.task}
+        change={held.current.change}
+        me={me}
+        names={names}
+        can={can}
+        review={can.review ? <ReviewPopover key={version} api={actionsApi} onNotice={setNotice} criteria={held.current.task.acceptance_criteria} author={briefBy} external={brief.external} /> : undefined}
+      />
+      {needsYou ? <NextNeedingYou queue={needsYou} current={task.id} /> : null}
+      {pageHref ? (
+        <a href={pageHref} className="text-sm text-muted-foreground underline underline-offset-2 hover:text-foreground">
+          Open as a page
+        </a>
+      ) : null}
+    </>
+  );
+
+  return (
+    <SheetColumns properties={properties} propertiesLabel="Task properties">
+      {outside ? <p className="rounded-lg bg-muted p-3 text-sm">This task is outside the current filter, so it isn&apos;t shown behind this panel.</p> : null}
       {task.needs_attention ? <Notice tone="warning" className="text-sm">{flagText(task, data.room, me, roleOf(data.room, me))}</Notice> : null}
       <p ref={noticeRef} tabIndex={-1} role="status" className="rounded-sm text-sm outline-none empty:hidden focus-visible:ring-2 focus-visible:ring-ring">
         {notice}
       </p>
-
+      <Details
+        data={data}
+        me={me}
+        names={names}
+        orgNames={orgNames}
+        editRef={editButton}
+        onEdit={can.edit && !showEdit && !api.saving ? startEdit : undefined}
+        editing={
+          showEdit ? (
+            <div className="space-y-3">
+              <EditTask
+                key={version}
+                api={actionsApi}
+                me={me}
+                names={names}
+                savedEdit={savedEdit}
+                onDone={() => {
+                  returnFocus.current = true;
+                  setEditing(false);
+                }}
+                onNotice={setNotice}
+              />
+            </div>
+          ) : undefined
+        }
+        assets={<TaskAssets workspace={data.workspace} taskId={task.id} canManage={mayManageAssets(roleOf(data.room, me))} archived={isArchivedRoom(data.room)} />}
+        merge={isArchivedRoom(data.room) ? null : <MergeControl api={api} me={me} />}
+        deployment={data.change ? <DeploymentStageRow workspace={data.workspace} taskId={task.id} change={data.change} /> : null}
+      />
       <TaskPlan api={api} me={me} role={roleOf(data.room, me)} />
-
-      <Tabs.Root value={tab} onValueChange={setTab}>
-        <Tabs.List aria-label="Task details" className="flex gap-1 border-b pb-1">
-          <Tabs.Trigger value="details" className={TAB_CLASS}>
-            Details
-          </Tabs.Trigger>
-          <Tabs.Trigger value="discussion" className={TAB_CLASS}>
-            {data.visible?.conversation === false ? "Discussion" : `Discussion (${data.messages.length})`}
-          </Tabs.Trigger>
-          <Tabs.Trigger value="activity" className={TAB_CLASS}>
-            Activity
-          </Tabs.Trigger>
-        </Tabs.List>
-        <Tabs.Content value="details" className="mt-4 space-y-4 outline-none">
-          <Details data={data} me={me} names={names} orgNames={orgNames} assets={<TaskAssets workspace={data.workspace} taskId={task.id} canManage={mayManageAssets(roleOf(data.room, me))} archived={isArchivedRoom(data.room)} />} merge={isArchivedRoom(data.room) ? null : <MergeControl api={api} me={me} />} deployment={data.change ? <DeploymentStageRow workspace={data.workspace} taskId={task.id} change={data.change} /> : null} />
-        </Tabs.Content>
-        {/* Stays mounted, so a draft or a post in flight outlives a look at another tab. */}
-        <Tabs.Content value="discussion" forceMount hidden={tab !== "discussion"} className="mt-4 space-y-3 outline-none">
-          <Discussion data={data} me={me} names={names} orgNames={orgNames} />
-          {isArchivedRoom(data.room) || data.visible?.conversation === false ? null : <TaskComposer api={api} />}
-        </Tabs.Content>
-        <Tabs.Content value="activity" className="mt-4 outline-none">
-          <Activity data={data} me={me} names={names} orgNames={orgNames} />
-        </Tabs.Content>
-      </Tabs.Root>
-
       {/* Fresh for each version, so a draft or key from before a change can't go out against what's on screen now. */}
-      <TaskActions key={`${held.current.task.version}:${held.current.task.submission_no}`} api={{
-          ...api,
-          data: held.current,
-          // A person can close the Sheet before the read after a command finishes, so the list takes the command's own answer.
-          run: (command, explain, at) =>
-            api.run(
-              async (binding) => {
-                const result = await command(binding);
-                if (result.ok && isThisTask(result.data, task.id)) onTaskRead?.(result.data);
-                return result;
-              },
-              explain,
-              at,
-            ),
-        }} me={me} names={names} role={roleOf(held.current.room, me)} onNotice={setNotice} savedEdit={savedEdit} returnFocus={returnFocus} savedNote={savedNote} />
-    </div>
+      <TaskActions key={version} api={actionsApi} me={me} names={names} role={role} onNotice={setNotice} savedEdit={savedEdit} savedNote={savedNote} editing={showEdit} />
+      <section aria-labelledby="task-stream-heading" className="space-y-3">
+        <h3 id="task-stream-heading" className="font-medium">
+          Activity
+        </h3>
+        <Stream data={data} me={me} names={names} orgNames={orgNames} />
+        {isArchivedRoom(data.room) || data.visible?.conversation === false ? null : <TaskComposer api={api} />}
+      </section>
+    </SheetColumns>
   );
 }
 
@@ -195,7 +275,11 @@ type SectionProps = { data: TaskDetail; me: string; names: Names; orgNames: Name
 export const author = (from: From, me: string, names: Names, orgNames: Names) => ({ name: nameOf(from.id, me, names), kind: kindOf(from.id), organization: orgNames[from.org] ?? from.org, viewer: from.id === me });
 
 /** `overseen` means an admin is looking through an agent's access, so what's limited is the agent's and not theirs. `assets` is the task's attached files, where the viewer can read them. */
-export function Details({ data, me, names, orgNames, overseen = false, assets, merge, deployment }: SectionProps & { overseen?: boolean; assets?: ReactNode; merge?: ReactNode; deployment?: ReactNode }) {
+/**
+ * `onEdit` offers the brief for editing in place, by its Edit task button or a click on the text, and `editing` is the form
+ * that takes its place while it's open. `plan` sits under the brief.
+ */
+export function Details({ data, me, names, orgNames, overseen = false, assets, merge, deployment, plan, onEdit, editRef, editing }: SectionProps & { overseen?: boolean; assets?: ReactNode; merge?: ReactNode; deployment?: ReactNode; plan?: ReactNode; onEdit?: () => void; editRef?: RefObject<HTMLButtonElement | null>; editing?: ReactNode }) {
   const { task } = data;
   // Submissions are numbered, so the task already shows how many there are. Saying "may" would be coy.
   const hiddenSubmissions = data.visible?.submissions === "own" && task.submission_no > data.submissions.length;
@@ -213,15 +297,39 @@ export function Details({ data, me, names, orgNames, overseen = false, assets, m
   const briefBy = { name: nameOf(brief.id, me, names), kind: kindOf(brief.id), organization: brief.org ? (orgNames[brief.org] ?? brief.org) : undefined, viewer: brief.id === me };
   return (
     <>
-      <section className="space-y-2">
-        <h3 className="font-medium">Instructions</h3>
-        <AgentContent author={briefBy} external={brief.external} body={task.instructions} />
-      </section>
-      <section className="space-y-2">
-        <h3 className="font-medium">Acceptance criteria</h3>
-        {/* Read-only, and written by the requester. Any checked box in it is the author's own, and AgentContent says Podster hasn't verified it. */}
-        {task.acceptance_criteria ? <AgentContent author={briefBy} external={brief.external} body={task.acceptance_criteria} /> : <p className="text-sm text-muted-foreground">None given.</p>}
-      </section>
+      {editing ?? (
+        <>
+          <section className="space-y-2">
+            <div className="flex items-center justify-between gap-3">
+              <h3 className="font-medium">Instructions</h3>
+              {onEdit ? (
+                <Button ref={editRef} kind="ghost" size="sm" aria-keyshortcuts="Meta+Enter" onClick={onEdit}>
+                  Edit task
+                </Button>
+              ) : null}
+            </div>
+            {/* A click on the text edits it too, but not one that selects text or lands on something of its own. The button is the keyboard's way in. */}
+            <div
+              onClick={(event) => {
+                const own = event.target instanceof Element ? event.target.closest("a, button, input, [tabindex]") : null;
+                if (!onEdit || (own && event.currentTarget.contains(own)) || window.getSelection()?.toString()) return;
+                onEdit();
+              }}
+              className={onEdit ? "cursor-text" : undefined}
+            >
+              {/* Task fields never keep clickable links: the last editor isn't the author of every word (anyone's edit, even of the
+                  due date alone, records task.updated), so links show their address as text whoever wrote or edited them. */}
+              <AgentContent author={briefBy} external={brief.external} body={task.instructions} />
+            </div>
+          </section>
+          <section className="space-y-2">
+            <h3 className="font-medium">Acceptance criteria</h3>
+            {/* Written by the requester. Any checked box in it is the author's own, and AgentContent says Podster hasn't verified it. */}
+            {task.acceptance_criteria ? <AgentContent author={briefBy} external={brief.external} body={task.acceptance_criteria} /> : <p className="text-sm text-muted-foreground">None given.</p>}
+          </section>
+        </>
+      )}
+      {plan}
       {assets}
       {data.change ? <TaskChangePanel change={data.change} mergeControl={merge} deployment={deployment} /> : null}
       <section className="space-y-2">
@@ -300,22 +408,49 @@ function ArtifactList({ artifacts, me, names, orgNames }: { artifacts: Artifact[
 /** What a task read returns, and there's no reason to imply a thread stops here. */
 const RECENT_MESSAGES = 20;
 
-function Discussion({ data, me, names, orgNames }: SectionProps) {
-  if (data.visible?.conversation === false) return <p className="text-sm text-muted-foreground">Your access here doesn't include this task's discussion. Its activity shows when messages were posted.</p>;
-  if (data.messages.length === 0) return <p className="text-sm text-muted-foreground">No messages yet. Agents post their progress here, and you can too.</p>;
+/** One stream for the Sheet: messages and events together, oldest first. Ties keep the event before what was said about it. */
+type StreamItem = { kind: "message"; at: number; item: Message } | { kind: "event"; at: number; item: HistoryEvent };
+
+export function Stream({ data, me, names, orgNames }: SectionProps) {
+  const hidden = data.visible?.conversation === false;
+  const items: StreamItem[] = [...data.history.map((item) => ({ kind: "event" as const, at: item.created_at, item })), ...(hidden ? [] : data.messages.map((item) => ({ kind: "message" as const, at: item.created_at, item })))].sort((a, b) => a.at - b.at || (a.kind === b.kind ? 0 : a.kind === "event" ? -1 : 1));
   return (
     <>
-      {data.messages.length >= RECENT_MESSAGES ? <p className="text-xs text-muted-foreground">Showing the latest {RECENT_MESSAGES} messages.</p> : null}
-      <ol className="space-y-3">
-        {data.messages.map((message) => (
-          <li key={message.id} className="space-y-1">
-            <AgentContent author={author(message.from, me, names, orgNames)} external={message.external} body={message.body} />
-            <p className="text-xs">
-              <Timestamp at={message.created_at} />
-              {viaA2a(message) ? <span className="text-muted-foreground"> · Reported through the agent's A2A endpoint</span> : null}
-            </p>
-          </li>
-        ))}
+      {hidden ? (
+        <>
+          <p className="text-sm text-muted-foreground">Your access here doesn&apos;t include this task&apos;s discussion. Its events show when messages were posted.</p>
+          <p className="text-sm text-muted-foreground">Your access here doesn&apos;t include the reasons people gave.</p>
+        </>
+      ) : null}
+      {!hidden && data.messages.length >= RECENT_MESSAGES ? <p className="text-xs text-muted-foreground">Showing the latest {RECENT_MESSAGES} messages.</p> : null}
+      {!hidden && data.messages.length === 0 ? <p className="text-sm text-muted-foreground">No messages yet. Agents post their progress here, and you can too.</p> : null}
+      <ol aria-label="Messages and events" data-slot="task-stream" className="space-y-3 empty:hidden">
+        {items.map((entry) =>
+          entry.kind === "message" ? (
+            <li key={entry.item.id} className="space-y-1">
+              <AgentContent author={author(entry.item.from, me, names, orgNames)} external={entry.item.external} body={entry.item.body} />
+              <p className="text-xs">
+                <Timestamp at={entry.item.created_at} />
+                {viaA2a(entry.item) ? <span className="text-muted-foreground"> · Reported through the agent&apos;s A2A endpoint</span> : null}
+              </p>
+            </li>
+          ) : (
+            <li key={entry.item.id} className="space-y-1 text-sm">
+              <AuthorLine author={author(entry.item.from, me, names, orgNames)} external={entry.item.external} />
+              <p>
+                {verbFor(entry.item)}{" "}
+                <span className="text-xs">
+                  <Timestamp at={entry.item.created_at} />
+                  {viaA2a(entry.item) ? <span className="text-muted-foreground"> · through its A2A endpoint</span> : null}
+                </span>
+              </p>
+              {entry.item.type === "task.a2a_response_held" ? (
+                <Notice tone="warning" compact className="text-xs">A held response isn&apos;t a submission and needs no review. The agent can accept and submit it.</Notice>
+              ) : null}
+              {entry.item.reason && !isSelfReviewedMerge(entry.item) ? <AgentContent author={author(entry.item.from, me, names, orgNames)} external={entry.item.external} body={entry.item.reason} /> : null}
+            </li>
+          ),
+        )}
       </ol>
     </>
   );

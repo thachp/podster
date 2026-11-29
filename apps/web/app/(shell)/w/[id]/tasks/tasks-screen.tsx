@@ -18,6 +18,7 @@ import { useTaskPages } from "./task-pages";
 import { TaskProgress } from "./task-progress";
 import { canCreateTask, coordinatesPlan, isArchivedRoom, roleOf, summaryOf, type Names, type Room, type TaskSummary } from "./task-model";
 import { TaskSheet } from "./task-sheet";
+import { useNextNeedingYouKey } from "./task-review";
 import { advanceFirstPage, applyReviewFilter, countText, hrefWithChanges, isLimitedViewer, mergeTasks, NEWEST_QUERY, onBoard, readViewState, REVIEW_QUERY, SHOW_CHOICES, showChange, showValueOf, viewChange, type FirstPageHistory, type TaskView } from "./task-views";
 import { Notice } from "@/components/design-system/layout";
 
@@ -165,6 +166,9 @@ export function TasksScreen({ room, tasks: firstPage, cursor, me, names: readNam
   const blocked = plan?.blocked ?? NOTHING_BLOCKED;
   const canceledHere = filtered.length - onBoard(filtered, { showCanceled: false }).length;
   // A task that's readable and just filtered away. One past the loaded pages can't be told apart from a match, so it says nothing.
+  // What waits on this viewer's review, by the server's answer: the named reviewer of submitted work that isn't their own.
+  const needsYou = useMemo(() => tasks.filter((task) => task.status === "submitted" && task.reviewer === me && task.assignee !== me).map((task) => task.id), [tasks, me]);
+  useNextNeedingYouKey(needsYou);
   const outsideFilter = (id: string) => tasks.some((task) => task.id === id) && !shown.some((task) => task.id === id);
 
   // Said once for the page that arrived. Changing the view or filter goes back to saying only what that did.
@@ -212,7 +216,7 @@ export function TasksScreen({ room, tasks: firstPage, cursor, me, names: readNam
       {state.view === "list" ? <TaskList blocked={blocked} tasks={shown} partial={more} me={me} names={names} /> : null}
       {!state.showCanceled && canceledHere > 0 ? <p className="text-sm text-muted-foreground">Canceled tasks hidden ({countText(canceledHere, more)}). Choose Including canceled in Show to see them.</p> : null}
       <TaskLoadMore pages={pages} count={filtered.length} reviews={state.reviewMine} paused={search.get("task") !== null} />
-      <TaskSheet me={me} names={names} orgNames={orgNames} room={room} resolve={(target) => ({ workspace: room.id, task: target })} outsideFilter={outsideFilter} onTaskRead={noteOpened} />
+      <TaskSheet me={me} names={names} orgNames={orgNames} room={room} resolve={(target) => ({ workspace: room.id, task: target })} outsideFilter={outsideFilter} onTaskRead={noteOpened} needsYou={needsYou} />
     </section>
   );
 }

@@ -372,7 +372,8 @@ const screens = (s) => {
     ["Task Sheet, attached files", `${w}/tasks?task=${s.reviewScreen.id}`, "No known malware found.", "owner", true],
     ["Tasks", `${w}/tasks`, "An open task"],
     ["Tasks, empty", `/w/${s.emptyRoom}/tasks`, "No tasks yet"],
-    ["Task Sheet, review", `${w}/tasks?task=${s.reviewScreen.id}`, "Approve submission", "owner", true],
+    ["Task Sheet, review", `${w}/tasks?task=${s.reviewScreen.id}`, "Review submission", "owner", true],
+    ["Task page, review", `${w}/tasks/${s.reviewScreen.id}`, "Review submission"],
     ["Tasks, board", `${w}/tasks?view=board`, "An open task"],
     ["Tasks, board with canceled shown", `${w}/tasks?view=board&canceled=show`, "A canceled task"],
     ["Tasks, board, empty", `/w/${s.emptyRoom}/tasks?view=board`, "No tasks in scope"],
@@ -380,10 +381,10 @@ const screens = (s) => {
     ["Tasks, Gantt, empty", `/w/${s.emptyRoom}/tasks?view=gantt`, "No tasks in scope"],
     ["Tasks, Gantt, baseline plan", `/w/${s.plannedRoom}/tasks?view=gantt`, "Baseline plan"],
     ["Tasks, Gantt, long", `/w/${s.longRoom}/tasks?view=gantt`, "Load more"],
-    ["Task Sheet over the Gantt", `${w}/tasks?view=gantt&task=${s.reviewScreen.id}`, "Approve submission", "owner", true],
+    ["Task Sheet over the Gantt", `${w}/tasks?view=gantt&task=${s.reviewScreen.id}`, "Review submission", "owner", true],
     ["Tasks, long list", `/w/${s.longRoom}/tasks`, "Load more"],
     ["Activity, long", `/w/${s.longRoom}/activity`, "Load more"],
-    ["Task Sheet over the board", `${w}/tasks?view=board&task=${s.reviewScreen.id}`, "Approve submission", "owner", true],
+    ["Task Sheet over the board", `${w}/tasks?view=board&task=${s.reviewScreen.id}`, "Review submission", "owner", true],
     ["Activity", `${w}/activity`, "Activity"],
     ["Team", `${w}/team`, "Lead agent"],
     ["Access Sheet", `${w}/team?agent=${s.lead.id}`, "Revoke workroom access", "owner", true],
@@ -1585,9 +1586,23 @@ async function keyboardPaths(s) {
     const link = page.getByRole("link", { name: "Task for keyboard review" });
     await tabTo(page, link, "the task's link");
     await page.keyboard.press("Enter");
-    const approve = page.getByRole("button", { name: /Approve submission/ });
-    await approve.waitFor({ timeout: 15_000 });
+    // The review is a popover from the Review button (DEMO-TO-WEB slice 6): Enter opens it, focus goes inside, Esc closes it
+    // and gives focus back to the button, and ] opens it again.
+    const review = page.getByRole("button", { name: /^Review submission/ });
+    await review.waitFor({ timeout: 15_000 });
     ok(await insideDialog(page), `opening the Sheet left focus on ${await activeText(page)}`);
+    await tabTo(page, review, "Review");
+    await page.keyboard.press("Enter");
+    const finish = page.getByRole("dialog", { name: "Finish your review" });
+    await finish.waitFor({ timeout: 15_000 });
+    await audit(page, "Finish your review popover");
+    await page.keyboard.press("Escape");
+    await finish.waitFor({ state: "hidden", timeout: 15_000 });
+    ok(await review.evaluate((el) => el === document.activeElement), `closing the review popover left focus on ${await activeText(page)}`);
+    ok(await page.getByRole("dialog").first().isVisible(), "Esc in the review popover closed the Sheet too");
+    await page.keyboard.press("]");
+    await finish.waitFor({ timeout: 15_000 });
+    const approve = finish.getByRole("button", { name: /Approve submission/ });
     await tabTo(page, approve, "Approve");
     await page.keyboard.press("Enter");
     // Announced, and in the Sheet's own text.
@@ -1664,7 +1679,7 @@ async function keyboardPaths(s) {
     await page.goForward();
     await current("Board");
     await page.goto(`${app}/w/${s.room}/tasks?view=board&task=${s.reviewScreen.id}`);
-    await page.getByRole("button", { name: /Approve submission/ }).waitFor({ timeout: 15_000 });
+    await page.getByRole("button", { name: /^Review submission/ }).waitFor({ timeout: 15_000 });
     await page.keyboard.press("Escape");
     await page.getByRole("dialog").waitFor({ state: "hidden", timeout: 15_000 });
     await current("Board");
@@ -1743,7 +1758,7 @@ async function keyboardPaths(s) {
       await own.getByRole("dialog").waitFor({ state: "hidden", timeout: 15_000 });
       // A deep link to a task no page has reached still opens. Closing it has no row to go back to, so focus lands on the page.
       await own.goto(longUrl(`?task=${s.lastReview.id}`));
-      await own.getByRole("button", { name: /Approve submission/ }).waitFor({ timeout: 30_000 });
+      await own.getByRole("button", { name: /^Review submission/ }).waitFor({ timeout: 30_000 });
       await own.waitForFunction(() => document.activeElement?.closest('[role="dialog"]'), null, { timeout: 15_000 });
       await own.keyboard.press("Escape");
       await own.getByRole("dialog").waitFor({ state: "hidden", timeout: 15_000 });
@@ -2337,6 +2352,10 @@ async function keyboardPaths(s) {
   // and one that doesn't fails the run.
   const MIN_STAYED_SCRIPTS = { sheet: 5, oversight: 6 };
   const ALL_STAY = "all";
+  // The task Sheet has no tabs since DEMO-TO-WEB slice 6: its messages are in one stream with its events, shown on open, so
+  // `tab` is null there and the bodies are the stream's. Oversight keeps its Thread tab.
+  const SHEET_STREAM = null;
+  const bodiesOf = (own, tab) => (tab === SHEET_STREAM ? own.getByRole("dialog").getByRole("list", { name: "Messages and events" }) : own.getByRole("dialog"));
   const openHeavy = async (label, context, path, tab, longest = LONGEST_BLOCK_MS, idleWait = 3_000, minStayed = 0) => {
     await watchBlocks(context);
     const own = await context.newPage();
@@ -2353,7 +2372,7 @@ async function keyboardPaths(s) {
     try {
       const started = Date.now();
       await own.goto(`${app}${path}`);
-      await own.getByRole("dialog").getByRole("tab", { name: tab }).waitFor({ timeout: 30_000 });
+      await (tab === SHEET_STREAM ? bodiesOf(own, tab) : own.getByRole("dialog").getByRole("tab", { name: tab })).waitFor({ timeout: 30_000 });
       await hydrated(own);
       await own.evaluate(() => new Promise((done) => requestAnimationFrame(done)));
       const opened = Date.now() - started;
@@ -2365,8 +2384,8 @@ async function keyboardPaths(s) {
         return Math.round(was);
       });
       const switched = Date.now();
-      await own.getByRole("dialog").getByRole("tab", { name: tab }).click();
-      await own.getByRole("dialog").locator("article").first().waitFor({ timeout: 30_000 });
+      if (tab !== SHEET_STREAM) await own.getByRole("dialog").getByRole("tab", { name: tab }).click();
+      await bodiesOf(own, tab).locator("article").first().waitFor({ timeout: 30_000 });
       await own.evaluate(() => new Promise((done) => requestAnimationFrame(done)));
       const shown = Date.now() - switched;
       ok(shown < 10_000, `${label}'s tab took ${shown}ms to show`);
@@ -2377,7 +2396,7 @@ async function keyboardPaths(s) {
       // ends on what it's for: the body is no longer skipped, and reading its box has laid it out. There's no clock in
       // it and no callback to miss. The page is asked again, and the message scrolled to again, until it's so, because
       // the app moves the view when a body above changes, and swaps a body's plain text for the formatted.
-      const messages = own.getByRole("dialog").locator("article");
+      const messages = bodiesOf(own, tab).locator("article");
       const count = await messages.count();
       const reading = Date.now();
       for (let index = 0; index < count; index++) {
@@ -2407,10 +2426,10 @@ async function keyboardPaths(s) {
       ok(blocked < longest, `${label} blocked the main thread for ${blocked}ms`);
       // What's really on the page, not what the seed's source says: every script in the messages' text, and whether this
       // browser draws it with a real glyph. Text drawn as "missing" boxes is never shaped, so a timing over it means nothing.
-      judgeGlyphs(label, await realGlyphs(own, await own.getByRole("dialog").evaluate(pageScripts)));
+      judgeGlyphs(label, await realGlyphs(own, await bodiesOf(own, tab).evaluate(pageScripts)));
       // Let what's idle finish, then switch away and back: whatever stayed laid out is laid out again, all at once.
       await own.waitForTimeout(idleWait);
-      const [kept, total] = await own.getByRole("dialog").evaluate((sheet) => {
+      const [kept, total] = await bodiesOf(own, tab).evaluate((sheet) => {
         const bodies = [...sheet.querySelectorAll("article > div")];
         return [bodies.filter((body) => body.style.contentVisibility === "visible").length, bodies.length];
       });
@@ -2421,15 +2440,32 @@ async function keyboardPaths(s) {
         console.log(`SKIP tab-back not measured: ${stayed} stayed laid out (${label}; ${minStayed} needed for the measurement to mean anything)`);
         results.push({ measurement: `${label}: tab-back`, status: "skipped", detail: `${stayed} stayed laid out, under ${minStayed}` });
       }
-      await own.evaluate(() => (window.longestBlock = 0));
-      await own.getByRole("dialog").getByRole("tab", { name: /^(Details)$/ }).click();
-      await own.evaluate(() => new Promise((done) => requestAnimationFrame(() => setTimeout(done, 50))));
-      await own.getByRole("dialog").getByRole("tab", { name: tab }).click();
-      await own.getByRole("dialog").locator("article").last().waitFor({ timeout: 30_000 });
-      await own.evaluate(() => new Promise((done) => requestAnimationFrame(() => setTimeout(done, 200))));
-      const tabBack = await own.evaluate(() => Math.round(window.longestBlock));
-      console.log(`     ${label}: ${stayed} stayed laid out, longest block on tabbing back ${tabBack}ms`);
-      ok(tabBack < TAB_BACK_BLOCK_MS, `${label} blocked for ${tabBack}ms on tabbing back`);
+      if (tab === SHEET_STREAM) {
+        // The Sheet has no tabs, so what's measured in their place is closing it and opening it again with Back: every body is
+        // built and laid out again at once, under the same budget as tabbing back.
+        await own.keyboard.press("Escape");
+        await own.getByRole("dialog").waitFor({ state: "hidden", timeout: 15_000 });
+        await own.waitForURL((url) => !url.search.includes("task="), { timeout: 15_000 });
+        await own.evaluate(() => new Promise((done) => requestAnimationFrame(() => setTimeout(done, 50))));
+        await own.evaluate(() => (window.longestBlock = 0));
+        const reopening = Date.now();
+        await own.goBack();
+        await bodiesOf(own, tab).locator("article").last().waitFor({ timeout: 30_000 });
+        await own.evaluate(() => new Promise((done) => requestAnimationFrame(() => setTimeout(done, 200))));
+        const reopened = await own.evaluate(() => Math.round(window.longestBlock));
+        console.log(`     ${label}: ${stayed} stayed laid out, reopened in ${Date.now() - reopening}ms, longest block on reopening ${reopened}ms`);
+        ok(reopened < TAB_BACK_BLOCK_MS, `${label} blocked for ${reopened}ms on closing and reopening the Sheet`);
+      } else {
+        await own.evaluate(() => (window.longestBlock = 0));
+        await own.getByRole("dialog").getByRole("tab", { name: /^(Details)$/ }).click();
+        await own.evaluate(() => new Promise((done) => requestAnimationFrame(() => setTimeout(done, 50))));
+        await own.getByRole("dialog").getByRole("tab", { name: tab }).click();
+        await own.getByRole("dialog").locator("article").last().waitFor({ timeout: 30_000 });
+        await own.evaluate(() => new Promise((done) => requestAnimationFrame(() => setTimeout(done, 200))));
+        const tabBack = await own.evaluate(() => Math.round(window.longestBlock));
+        console.log(`     ${label}: ${stayed} stayed laid out, longest block on tabbing back ${tabBack}ms`);
+        ok(tabBack < TAB_BACK_BLOCK_MS, `${label} blocked for ${tabBack}ms on tabbing back`);
+      }
       console.log(`     ${label}: opened in ${opened}ms (longest block ${startup}ms), tab showed in ${shown}ms, read to the end in ${read}ms, longest block ${blocked}ms`);
       passed = true;
     } finally {
@@ -2444,13 +2480,13 @@ async function keyboardPaths(s) {
       if (!stopping) await own.close().catch(() => {});
     }
   };
-  await keyboardPath("a heavy thread on the Task Sheet (the latest 20 messages)", () => openHeavy("the Task Sheet", contextFor(s.owner), `/w/${s.room}/tasks?task=${s.heavyThread.id}`, /^Discussion/));
+  await keyboardPath("a heavy thread on the Task Sheet (the latest 20 messages)", () => openHeavy("the Task Sheet", contextFor(s.owner), `/w/${s.room}/tasks?task=${s.heavyThread.id}`, SHEET_STREAM));
   await keyboardPath("a heavy thread on oversight (50 messages)", () => openHeavy("oversight", contextFor(s.partner), `/oversight/${s.room}/${s.guest.id}?task=${s.heavyThread.id}`, "Thread"));
-  await keyboardPath("unbroken scripts on the Task Sheet (the latest 20 messages)", () => openHeavy("the Task Sheet, unbroken scripts", contextFor(s.owner), `/w/${s.room}/tasks?task=${s.scriptThread.id}`, /^Discussion/, LONGEST_BLOCK_SCRIPTS_MS, undefined, MIN_STAYED_SCRIPTS.sheet));
+  await keyboardPath("unbroken scripts on the Task Sheet (the latest 20 messages)", () => openHeavy("the Task Sheet, unbroken scripts", contextFor(s.owner), `/w/${s.room}/tasks?task=${s.scriptThread.id}`, SHEET_STREAM, LONGEST_BLOCK_SCRIPTS_MS, undefined, MIN_STAYED_SCRIPTS.sheet));
   await keyboardPath("unbroken scripts on oversight (50 messages)", () => openHeavy("oversight, unbroken scripts", contextFor(s.partner), `/oversight/${s.room}/${s.guest.id}?task=${s.scriptThread.id}`, "Thread", LONGEST_BLOCK_SCRIPTS_MS, undefined, MIN_STAYED_SCRIPTS.oversight));
   await keyboardPath("unbroken Arabic on oversight (50 messages)", () => openHeavy("oversight, unbroken Arabic", contextFor(s.partner), `/oversight/${s.room}/${s.guest.id}?task=${s.arabicThread.id}`, "Thread", LONGEST_BLOCK_SCRIPTS_MS, undefined, MIN_STAYED_SCRIPTS.oversight));
   await keyboardPath("alternating directions on oversight (50 messages)", () => openHeavy("oversight, alternating directions", contextFor(s.partner), `/oversight/${s.room}/${s.guest.id}?task=${s.hebrewLatinThread.id}`, "Thread", LONGEST_BLOCK_SCRIPTS_MS, undefined, MIN_STAYED_SCRIPTS.oversight));
-  await keyboardPath("scripts that stay laid out on the Task Sheet (the latest 20 messages)", () => openHeavy("the Task Sheet, scripts that stay laid out", contextFor(s.owner), `/w/${s.room}/tasks?task=${s.keptThread.id}`, /^Discussion/, LONGEST_BLOCK_SCRIPTS_MS, undefined, ALL_STAY));
+  await keyboardPath("scripts that stay laid out on the Task Sheet (the latest 20 messages)", () => openHeavy("the Task Sheet, scripts that stay laid out", contextFor(s.owner), `/w/${s.room}/tasks?task=${s.keptThread.id}`, SHEET_STREAM, LONGEST_BLOCK_SCRIPTS_MS, undefined, ALL_STAY));
   await keyboardPath("scripts that stay laid out on oversight (50 messages)", () => openHeavy("oversight, scripts that stay laid out", contextFor(s.partner), `/oversight/${s.room}/${s.guest.id}?task=${s.keptThread.id}`, "Thread", LONGEST_BLOCK_SCRIPTS_MS, undefined, ALL_STAY));
   await keyboardPath("Arabic that stays laid out on oversight (50 messages)", () => openHeavy("oversight, Arabic that stays laid out", contextFor(s.partner), `/oversight/${s.room}/${s.guest.id}?task=${s.keptArabicThread.id}`, "Thread", LONGEST_BLOCK_SCRIPTS_MS, undefined, ALL_STAY));
   await keyboardPath("a heavy short thread on oversight (50 messages)", () => openHeavy("oversight, short messages", contextFor(s.partner), `/oversight/${s.room}/${s.guest.id}?task=${s.shortThread.id}`, "Thread"));
@@ -2465,7 +2501,10 @@ async function keyboardPaths(s) {
     const bold = own.getByRole("dialog").locator("article strong").filter({ hasText: "A bold start" });
     await bold.waitFor({ timeout: 15_000 }).catch(() => {});
     ok(await bold.isVisible(), `a long brief never formatted${refused.length ? `: ${refused[0]}` : ""}`);
-    ok((await own.getByRole("dialog").locator("article a").first().getAttribute("href")) === "https://example.com/brief", "a long brief's link didn't format");
+    // An agent wrote this brief, so its link shows its address as text and isn't a link (DEMO-TO-WEB slice 6).
+    const brief = own.getByRole("dialog").locator("article").first();
+    ok((await brief.locator("a").count()) === 0, "an agent's brief has a link you can follow");
+    ok((await brief.innerText()).includes("a link (https://example.com/brief)"), "a long brief's link address didn't format as text");
     ok((await own.getByRole("dialog").locator("article").first().innerText()).includes("café"), "a long brief's entity wasn't decoded");
     ok(await own.evaluate(() => window.find("A bold start and")), "find-in-page can't match text that spans markup");
     await own.close();
@@ -2478,7 +2517,7 @@ async function keyboardPaths(s) {
     await own.close();
   });
 
-  // Opens the tall thread's Discussion at its end, with nothing applied until then. What's near the top when the tab opens formats
+  // Opens the tall thread's stream at its end, with nothing applied until then. What's near the top when the Sheet opens formats
   // too, and each one that shrinks brings the next into range, so how many had by the jump depended on how fast the runner was: on
   // CI, 6 of the 10 far above. Holding the worker back until after the jump leaves only what this is about.
   const openTall = async (own) => {
@@ -2489,8 +2528,8 @@ async function keyboardPaths(s) {
       await route.continue();
     });
     await own.goto(`${app}/w/${s.room}/tasks?task=${s.tallThread.id}`);
-    const sheet = own.getByRole("dialog");
-    await sheet.getByRole("tab", { name: /^Discussion/ }).click();
+    // The stream alone, so the brief above it doesn't count among the bodies these paths measure.
+    const sheet = bodiesOf(own, SHEET_STREAM);
     await sheet.locator("article").last().waitFor({ timeout: 15_000 });
     await sheet.evaluate((dialog) => dialog.querySelectorAll("article")[dialog.querySelectorAll("article").length - 1].scrollIntoView({ block: "end" }));
     release();
@@ -2565,7 +2604,7 @@ async function keyboardPaths(s) {
     const own = await contextFor(s.owner).newPage();
     await own.goto(`${app}/w/${s.room}/tasks?task=${s.composeTask.id}`);
     const sheet = own.getByRole("dialog");
-    await sheet.getByRole("tab", { name: /^Discussion/ }).click();
+    await sheet.getByLabel("Post a message").waitFor({ timeout: 15_000 });
     await hydrated(own);
     const refused = [];
     own.on("console", (message) => {
@@ -2614,7 +2653,7 @@ async function keyboardPaths(s) {
     const own = await phone.newPage();
     await own.goto(`${app}/w/${s.room}/tasks?task=${s.composeTask.id}`);
     const sheet = own.getByRole("dialog");
-    await sheet.getByRole("tab", { name: /^Discussion/ }).click();
+    await sheet.getByLabel("Post a message").waitFor({ timeout: 15_000 });
     await hydrated(own);
     await sheet.getByLabel("Post a message").fill(`A wide one: ${"unbroken".repeat(60)}\n\n| a | b |\n| - | - |\n| ${"wide".repeat(60)} | c |`);
     const toggle = sheet.getByRole("button", { name: /^(Preview|Edit)$/ });
@@ -2752,26 +2791,28 @@ async function keyboardPaths(s) {
     }
   });
 
+  // An agent's links show their address as text and aren't links (DEMO-TO-WEB slice 6), so what's checked is that the
+  // addresses and headings are in the accessibility tree, off-screen too, and that none of them is a link.
   await chromiumOnly("long messages are in the accessibility tree, off-screen too", async () => {
     const own = await contextFor(s.owner).newPage();
     await own.goto(`${app}/w/${s.room}/tasks?task=${s.linkThread.id}`);
-    const sheet = own.getByRole("dialog");
-    await sheet.getByRole("tab", { name: /^Discussion/ }).click();
-    await sheet.locator("article a").nth(5).waitFor({ state: "attached", timeout: 15_000 });
+    const sheet = bodiesOf(own, SHEET_STREAM);
+    await sheet.locator('article [data-slot="link-address"]').nth(5).waitFor({ state: "attached", timeout: 15_000 });
     const headings = await sheet.locator("article h4").count();
     const cdp = await own.context().newCDPSession(own);
     const exposed = async () => {
       const { nodes } = await cdp.send("Accessibility.getFullAXTree");
       const named = (role, pattern) => nodes.filter((node) => !node.ignored && node.role?.value === role && pattern.test(node.name?.value ?? "")).length;
-      return { links: named("link", /^link \d/), headings: named("heading", /^A heading$/) };
+      return { links: named("link", /^link \d/), addresses: named("StaticText", /^\(https:\/\/example\.com\/\d\)$/), headings: named("heading", /^A heading$/) };
     };
     let found = await exposed();
-    for (let i = 0; i < 40 && (found.links < 6 || found.headings < headings); i++) {
+    for (let i = 0; i < 40 && (found.addresses < 6 || found.headings < headings); i++) {
       await own.waitForTimeout(250);
       found = await exposed();
     }
-    console.log(`     accessibility tree: ${found.links} of 6 links, ${found.headings} of ${headings} headings`);
-    ok(found.links === 6, `the accessibility tree has ${found.links} of 6 links in long messages`);
+    console.log(`     accessibility tree: ${found.addresses} of 6 addresses, ${found.links} links, ${found.headings} of ${headings} headings`);
+    ok(found.links === 0, `the accessibility tree has ${found.links} links from an agent's messages, which should have none`);
+    ok(found.addresses === 6, `the accessibility tree has ${found.addresses} of 6 link addresses in long messages`);
     ok(found.headings === headings, `the accessibility tree has ${found.headings} of ${headings} headings in long messages`);
     await own.close();
   });
@@ -2791,23 +2832,24 @@ async function keyboardPaths(s) {
     await own.close();
   });
 
-    await keyboardPath("Tab reaches every link in long messages", async () => {
+    await keyboardPath("an agent's links in long messages are addresses Tab skips", async () => {
     const own = await contextFor(s.owner).newPage();
     await own.goto(`${app}/w/${s.room}/tasks?task=${s.linkThread.id}`);
     const sheet = own.getByRole("dialog");
-    await sheet.getByRole("tab", { name: /^Discussion/ }).focus();
-    await own.keyboard.press("Enter");
-    await sheet.locator("article a").nth(5).waitFor({ state: "attached", timeout: 15_000 });
-    // Find-in-page has to reach text that hasn't been laid out yet.
-    ok(await own.evaluate(() => window.find("link 5")), "find-in-page can't reach an off-screen message");
-    await sheet.getByRole("tab", { name: /^Discussion/ }).focus();
+    const stream = bodiesOf(own, SHEET_STREAM);
+    await stream.locator('article [data-slot="link-address"]').nth(5).waitFor({ state: "attached", timeout: 15_000 });
+    await hydrated(own);
+    // Find-in-page has to reach text that hasn't been laid out yet, the address included.
+    ok(await own.evaluate(() => window.find("https://example.com/5")), "find-in-page can't reach an off-screen message's address");
+    await sheet.getByRole("heading", { name: "Activity" }).scrollIntoViewIfNeeded();
+    await sheet.getByLabel("Post a message").focus();
     const reached = new Set();
     for (let i = 0; i < 40; i++) {
-      await own.keyboard.press(TAB);
-      const href = await own.evaluate(() => (document.activeElement?.closest("article") ? document.activeElement.getAttribute("href") : null));
+      await own.keyboard.press(SHIFT_TAB);
+      const href = await own.evaluate(() => (document.activeElement?.closest('[data-slot="task-stream"] article') ? (document.activeElement.getAttribute("href") ?? document.activeElement.tagName) : null));
       if (href) reached.add(href);
     }
-    ok(reached.size === 6, `Tab reached ${reached.size} of 6 links in long messages`);
+    ok(reached.size === 0, `Tab reached ${[...reached].join(", ")} inside an agent's messages, which hold nothing to follow`);
     await own.close();
   });
 

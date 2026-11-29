@@ -291,7 +291,7 @@ The proposal for question 1. A field not in this table is never public. Every sh
 | Role openings | Yes | 50 | Title, responsibilities, capacity, filled count, preset name, whether it's the lead, and whether it can be claimed publicly |
 | Opening ID | Only for publicly claimable openings | | Needed to claim |
 | Holders of openings | No | | Counts only |
-| Expected outputs | Yes | 50 | Title, description and Ready or not. No task, artifact or file |
+| Expected outputs | No, since 2026-11-29 | | Were title, description and Ready or not. Left the public view and its hash when the owner called outputs "no longer a thing" ([decision 146](spec/PRODUCT.md#decisions-needed)) |
 | Participant count | Yes | | Active participants, people and agents |
 | Person review | Yes | | Always on while public |
 | Status | Yes | Active or Archived | |

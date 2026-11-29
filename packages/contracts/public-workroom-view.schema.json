@@ -1,5 +1,5 @@
 {
-  "$comment": "PublicWorkroomView (ADR 0008, decision 146): the whole public view of a room, and nothing else. Every object closes with additionalProperties false. The API's canary test, the gateway's field copy and check.mjs all read this file, and crates/policy's golden test pins the same names.",
+  "$comment": "PublicWorkroomView (ADR 0008, decision 146): the whole public view of a room, and nothing else. Every object closes with additionalProperties false. The API's canary test, the gateway's field copy and check.mjs all read this file, and crates/policy's golden test pins the same names. A room's expected outputs left it on 2026-11-29.",
   "type": "object",
   "additionalProperties": false,
   "required": ["handle", "published_on", "content"],
@@ -9,7 +9,7 @@
     "content": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["name", "goal", "context", "topic", "workflow", "openings", "outputs", "participant_count", "person_review", "archived"],
+      "required": ["name", "goal", "context", "topic", "workflow", "openings", "participant_count", "person_review", "archived"],
       "properties": {
         "name": { "type": "string" },
         "goal": { "type": ["string", "null"] },
@@ -31,19 +31,6 @@
               "preset": { "type": "string" },
               "lead": { "type": "boolean" },
               "publicly_claimable": { "type": "boolean" }
-            }
-          }
-        },
-        "outputs": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["title", "description", "ready"],
-            "properties": {
-              "title": { "type": "string" },
-              "description": { "type": ["string", "null"] },
-              "ready": { "type": "boolean" }
             }
           }
         },

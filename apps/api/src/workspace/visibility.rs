@@ -8,9 +8,8 @@
 use super::*;
 use podster_policy::public::{
     authorize_read_visibility, content_hash, decide_set_visibility, parse_topic, public_content,
-    public_handle_from, utc_day, MemberRow, OpeningRow, OutputRow, PublishRefusal, RoomRow,
-    RoomState, Topic, Visibility, VisibilityChange, VisibilityRead, VisibilityRefusal,
-    VisibilityRequest, Workflow,
+    public_handle_from, utc_day, MemberRow, OpeningRow, PublishRefusal, RoomRow, RoomState, Topic,
+    Visibility, VisibilityChange, VisibilityRead, VisibilityRefusal, VisibilityRequest, Workflow,
 };
 
 pub(super) const PUBLIC_ROOMS_VAR: &str = "PUBLIC_ROOMS";
@@ -75,22 +74,6 @@ pub(super) fn room_state(sql: &SqlStorage) -> R<RoomState> {
             })
         })
         .collect::<R<Vec<_>>>()?;
-    let outputs = rows(sql, "SELECT * FROM expected_output", vec![])?
-        .iter()
-        .map(|row| OutputRow {
-            id: text(&row["id"]).unwrap_or_default(),
-            title: text(&row["title"]).unwrap_or_default(),
-            description: text(&row["description"]),
-            // The same rule as the outputs read and the card: Ready once it has an approved version.
-            ready: row["current_task_id"].as_str().is_some(),
-            created_by: text(&row["created_by"]).unwrap_or_default(),
-            removed_at: row["removed_at"].as_i64(),
-            current_task_id: text(&row["current_task_id"]),
-            current_submission_no: row["current_submission_no"]
-                .as_i64()
-                .and_then(|n| u32::try_from(n).ok()),
-        })
-        .collect();
     let mut members: Vec<MemberRow> = rows(
         sql,
         "SELECT principal_id, kind, org_id, revoked_at FROM member WHERE revoked_at IS NULL",
@@ -143,7 +126,6 @@ pub(super) fn room_state(sql: &SqlStorage) -> R<RoomState> {
             public_claims_paused: int(&room["public_claims_paused"]) != 0,
         },
         openings,
-        outputs,
         members,
     })
 }

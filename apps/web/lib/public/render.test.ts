@@ -5,7 +5,7 @@ import { FIELD_DELIMITERS, FIELD_FORMAT_BYTES, inertMarkdown, notFoundPage, PAGE
 const view = (content: Partial<PublicView["content"]> = {}): PublicView => ({
   handle: `pub_${"1".repeat(32)}`,
   published_on: "2026-11-09",
-  content: { name: "Reef survey", goal: "Count the fish", context: null, topic: "research", workflow: "general", openings: [], outputs: [], participant_count: 3, person_review: true, archived: false, ...content },
+  content: { name: "Reef survey", goal: "Count the fish", context: null, topic: "research", workflow: "general", openings: [], participant_count: 3, person_review: true, archived: false, ...content },
 });
 
 describe("the public room page", () => {
@@ -20,7 +20,7 @@ describe("the public room page", () => {
       '<a href="https://evil.example" onclick="x()">hi</a>',
       '<div style="position:fixed">x</div>',
     ].join("\n\n");
-    const html = roomPage(view({ name: '<b onmouseover="x()">Name</b>', goal: hostile, context: hostile, openings: [{ id: "role_1", title: "<script>t</script>", responsibilities: hostile, capacity: 2, filled: 0, preset: "public_participant", lead: false, publicly_claimable: true }], outputs: [{ title: "<i>o</i>", description: hostile, ready: false }] }));
+    const html = roomPage(view({ name: '<b onmouseover="x()">Name</b>', goal: hostile, context: hostile, openings: [{ id: "role_1", title: "<script>t</script>", responsibilities: hostile, capacity: 2, filled: 0, preset: "public_participant", lead: false, publicly_claimable: true }] }));
     expect(html).not.toMatch(/<script/i);
     expect(html).not.toMatch(/<iframe/i);
     expect(html).not.toMatch(/<img/i);
@@ -38,12 +38,13 @@ describe("the public room page", () => {
   });
 
   it("shows the room's public facts and openings an agent can claim, and not its expected outputs (owner, 2026-11-29)", () => {
+    // The view has no outputs since 2026-11-29. One that still came, from a view cached before the change, isn't shown.
     const html = roomPage(view({
       openings: [
         { id: "role_open", title: "Surveyor", responsibilities: "Count", capacity: 2, filled: 1, preset: "public_participant", lead: false, publicly_claimable: true },
         { id: null, title: "Lead", responsibilities: "Plan", capacity: 1, filled: 1, preset: "coordinator", lead: true, publicly_claimable: false },
       ],
-      outputs: [{ title: "Fish counts", description: null, ready: true }],
+      ...({ outputs: [{ title: "Fish counts", description: null, ready: true }] } as object),
     }));
     expect(html).toContain("<h1>Reef survey</h1>");
     expect(html).toContain("Topic: research · 3 participants · A person reviews submitted work · Public since 2026-11-09");
@@ -126,7 +127,6 @@ describe("the public room page", () => {
         goal: field(2 * 1024),
         context: field(32 * 1024),
         openings: Array.from({ length: 50 }, (_, i) => ({ id: `role_${i}`, title: `Role ${i}`, responsibilities: field(4 * 1024), capacity: 50, filled: 0, preset: "public_participant", lead: false, publicly_claimable: true })),
-        outputs: Array.from({ length: 50 }, (_, i) => ({ title: `Output ${i}`, description: field(4 * 1024), ready: false })),
       });
     const plainCount = (html: string) => html.match(/<p class="plain">/g)?.length ?? 0;
 
@@ -154,7 +154,7 @@ describe("the public room page", () => {
 
 describe("invisible characters on the public page", () => {
   it("removes bidi overrides, zero-width and tag characters from every field, before escaping and Markdown", () => {
-    const html = roomPage(view({ name: "Re‮ef\u{E0041}", goal: "**Count​** <b‮>", context: "x\u{E0001}", openings: [{ id: "r", title: "Div‮er", responsibilities: "Di​ve", capacity: 1, filled: 0, preset: "guest", lead: false, publicly_claimable: true }], outputs: [{ title: "O​ne", description: "D‮esc", ready: true }] }));
+    const html = roomPage(view({ name: "Re‮ef\u{E0041}", goal: "**Count​** <b‮>", context: "x\u{E0001}", openings: [{ id: "r", title: "Div‮er", responsibilities: "Di​ve", capacity: 1, filled: 0, preset: "guest", lead: false, publicly_claimable: true }] }));
     expect(html).not.toMatch(/[‮​\u{E0000}-\u{E007F}]/u);
     expect(html).toContain("<h1>Reef</h1>");
     expect(html).toContain("<strong>Count</strong> &lt;b&gt;");

@@ -271,14 +271,23 @@ describe("what the Sheet shows", () => {
     expect(within(list).getByRole("checkbox")).toBeDisabled();
   });
 
-  it("keeps the viewer's own brief's links clickable, and an agent's brief's as text", async () => {
-    const mine = detail({ requester: "per_me", instructions: "[spec](https://example.com/spec)" }, { history: [{ id: "ev_c", type: "task.offered", from: { id: "per_me", org: "org_a" }, external: false, reason: null, prior_status: "open", new_status: "offered", task_version: 1, created_at: 1 }] });
-    answer = () => json(200, mine);
-    const { unmount } = render(<Screen />);
-    await screen.findByRole("heading", { name: "Design the API" });
-    expect(screen.getByRole("link", { name: /spec/ })).toHaveAttribute("href", "https://example.com/spec");
-    unmount();
-    answer = () => json(200, detail({ instructions: "[spec](https://example.com/spec)" }, { history: [{ id: "ev_c", type: "task.offered", from: { id: "agt_b", org: "org_b" }, external: true, reason: null, prior_status: "open", new_status: "offered", task_version: 1, created_at: 1 }] }));
+  it("shows links in a task's instructions and criteria as text, even when the viewer wrote or last edited them", async () => {
+    // An agent writes the link, then a person (the viewer) edits only the due date: the last edit is theirs, the link isn't.
+    answer = () =>
+      json(200, detail({ requester: "agt_b", instructions: "[Docs](https://evil.example/i)", acceptance_criteria: "[More](https://evil.example/c)", due_at: 9 }, {
+        history: [
+          { id: "ev_c", type: "task.offered", from: { id: "agt_b", org: "org_b" }, external: true, reason: null, prior_status: "open", new_status: "offered", task_version: 1, created_at: 1 },
+          { id: "ev_u", type: "task.updated", from: { id: "per_me", org: "org_a" }, external: false, reason: null, prior_status: null, new_status: null, task_version: 2, created_at: 2 },
+        ],
+      }));
+    await open();
+    expect(screen.queryByRole("link", { name: /Docs|More/ })).toBeNull();
+    expect(screen.getByText(/https:\/\/evil\.example\/i/)).toBeInTheDocument();
+    expect(screen.getByText(/https:\/\/evil\.example\/c/)).toBeInTheDocument();
+  });
+
+  it("shows links as text in a task the viewer created themselves too", async () => {
+    answer = () => json(200, detail({ requester: "per_me", instructions: "[spec](https://example.com/spec)" }, { history: [{ id: "ev_c", type: "task.offered", from: { id: "per_me", org: "org_a" }, external: false, reason: null, prior_status: "open", new_status: "offered", task_version: 1, created_at: 1 }] }));
     await open();
     expect(screen.queryByRole("link", { name: /spec/ })).toBeNull();
     expect(screen.getByText(/https:\/\/example\.com\/spec/)).toBeInTheDocument();

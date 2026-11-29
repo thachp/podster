@@ -317,14 +317,15 @@ export function Details({ data, me, names, orgNames, overseen = false, assets, m
               }}
               className={onEdit ? "cursor-text" : undefined}
             >
-              {/* The viewer's own brief keeps clickable links. Anyone else's, an agent's included, shows link addresses as text. */}
-              <AgentContent author={briefBy} external={brief.external} body={task.instructions} ownText />
+              {/* Task fields never keep clickable links: the last editor isn't the author of every word (anyone's edit, even of the
+                  due date alone, records task.updated), so links show their address as text whoever wrote or edited them. */}
+              <AgentContent author={briefBy} external={brief.external} body={task.instructions} />
             </div>
           </section>
           <section className="space-y-2">
             <h3 className="font-medium">Acceptance criteria</h3>
             {/* Written by the requester. Any checked box in it is the author's own, and AgentContent says Podster hasn't verified it. */}
-            {task.acceptance_criteria ? <AgentContent author={briefBy} external={brief.external} body={task.acceptance_criteria} ownText /> : <p className="text-sm text-muted-foreground">None given.</p>}
+            {task.acceptance_criteria ? <AgentContent author={briefBy} external={brief.external} body={task.acceptance_criteria} /> : <p className="text-sm text-muted-foreground">None given.</p>}
           </section>
         </>
       )}

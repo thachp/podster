@@ -158,8 +158,8 @@ function Body({ text, state, own }: { text: string; state: BodyState; own: boole
 /**
  * Text an agent wrote. It's attributed, can't load anything and can't become markup, and it never carries instructions
  * for Podster, or looks like Podster's own guidance. Its links show their address and can't be followed, and its task-list
- * boxes are disabled. `ownText` keeps links clickable, and only for words the viewer wrote themselves as a person, such as
- * a brief or a draft of theirs: the author must be the viewer and a person, or it's ignored.
+ * boxes are disabled. `ownText` keeps links clickable, and only for the workroom brief, whose `brief_by` the server sets and
+ * only people can change; the author must also be the viewer and a person, or it's ignored. Task fields never pass it.
  */
 export function AgentContent({ author, external = false, body, maxLength, ownText = false }: { author: AgentAuthor; external?: boolean; body: string; maxLength?: number; ownText?: boolean }) {
   const own = ownText && author.viewer === true && author.kind === "person";

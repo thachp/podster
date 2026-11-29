@@ -2441,8 +2441,20 @@ async function keyboardPaths(s) {
         results.push({ measurement: `${label}: tab-back`, status: "skipped", detail: `${stayed} stayed laid out, under ${minStayed}` });
       }
       if (tab === SHEET_STREAM) {
-        // Nothing hides the Sheet's stream any more, so there's no tabbing back to measure: what stayed laid out stays shown.
-        console.log(`     ${label}: ${stayed} stayed laid out; no tabs, so no tab-back to measure`);
+        // The Sheet has no tabs, so what's measured in their place is closing it and opening it again with Back: every body is
+        // built and laid out again at once, under the same budget as tabbing back.
+        await own.keyboard.press("Escape");
+        await own.getByRole("dialog").waitFor({ state: "hidden", timeout: 15_000 });
+        await own.waitForURL((url) => !url.search.includes("task="), { timeout: 15_000 });
+        await own.evaluate(() => new Promise((done) => requestAnimationFrame(() => setTimeout(done, 50))));
+        await own.evaluate(() => (window.longestBlock = 0));
+        const reopening = Date.now();
+        await own.goBack();
+        await bodiesOf(own, tab).locator("article").last().waitFor({ timeout: 30_000 });
+        await own.evaluate(() => new Promise((done) => requestAnimationFrame(() => setTimeout(done, 200))));
+        const reopened = await own.evaluate(() => Math.round(window.longestBlock));
+        console.log(`     ${label}: ${stayed} stayed laid out, reopened in ${Date.now() - reopening}ms, longest block on reopening ${reopened}ms`);
+        ok(reopened < TAB_BACK_BLOCK_MS, `${label} blocked for ${reopened}ms on closing and reopening the Sheet`);
       } else {
         await own.evaluate(() => (window.longestBlock = 0));
         await own.getByRole("dialog").getByRole("tab", { name: /^(Details)$/ }).click();

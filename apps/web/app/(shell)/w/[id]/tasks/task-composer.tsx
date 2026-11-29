@@ -101,7 +101,7 @@ export function TaskComposer({ api }: { api: SheetApi<LoadedTask> }) {
       {previewing ? (
         <section aria-label="Preview of your message" className="space-y-1">
           <p className="text-xs text-muted-foreground">Preview. Not posted yet. This shows how the text will look, and a posted message also shows your organization.</p>
-          {body ? <AgentContent author={{ name: "You", kind: "person", viewer: true }} body={body} ownText /> : <p className="text-sm text-muted-foreground">Nothing to preview yet.</p>}
+          {body ? <AgentContent author={{ name: "You", kind: "person", viewer: true }} body={body} /> : <p className="text-sm text-muted-foreground">Nothing to preview yet.</p>}
           {/* A long preview pushes the first line away, and the line after this card reads as if it's already in the thread. */}
           {body ? <p className="text-xs text-muted-foreground">Not posted yet.</p> : null}
         </section>

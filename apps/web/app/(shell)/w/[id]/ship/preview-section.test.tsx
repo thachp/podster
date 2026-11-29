@@ -159,7 +159,7 @@ describe("the commands", () => {
 
   it.each([
     ["preview_in_flight", /still being made/],
-    ["preview_limit", /20 asks for a day/],
+    ["preview_limit", /15 of its 20 asks for a day/],
     ["commit_not_releasable", /merge confirmed/],
     ["not_allowed", /owner and admins, as people/],
   ])("says the refusal %s beside the control, and that nothing changed", async (code, words) => {

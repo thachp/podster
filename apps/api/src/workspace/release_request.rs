@@ -498,7 +498,8 @@ pub(super) struct AskedFor<'a> {
 
 /// Core's decision on what is asked, then the release recorded `awaiting_approval`, in the caller's transaction, with
 /// its audit record and its event. Shared by a request and a rollback, so both are counted and refused alike: a
-/// rollback is one of the room's 20 asks a rolling day, as any request is.
+/// rollback is one of the room's 20 asks a rolling day, as any request is. Neither is held to the 15 previews stop at:
+/// the last 5 are kept for them (decision 274).
 pub(super) fn record(
     sql: &SqlStorage,
     who: &Participant,

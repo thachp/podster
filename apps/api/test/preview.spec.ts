@@ -360,19 +360,31 @@ describe("the preview routes (M8 step 6)", () => {
     expect(await production(r)).toEqual(before);
   });
 
-  it("refuse a second preview while one is in flight, never queued, and count previews in the room's 20 asks a day", async () => {
+  it("refuse a second preview while one is in flight, never queued, and refuse previews from 15 of the room's 20 asks a day", async () => {
     const r = await room();
     expect((await request(r)).status).toBe(200);
     expect((await request(r, OWNER, { task: TASK_B, commit: COMMIT_B })).code).toBe("preview_in_flight");
-    const id = (await inRoom(r.id, (sql) => sql.exec("SELECT id FROM release WHERE id IN (SELECT release_id FROM release_environment)").one())).id;
-    await inRoom(r.id, (sql) => sql.exec("UPDATE release SET state = 'failed', failure_code = 'x', finished_at = ? WHERE id = ?", T, id));
-    // Releases and previews asked in the rolling day count together.
-    await inRoom(r.id, (sql) => {
-      for (let i = 0; i < 19; i++) {
+    const failAll = () => inRoom(r.id, (sql) => sql.exec("UPDATE release SET state = 'failed', failure_code = 'x', finished_at = ? WHERE id IN (SELECT release_id FROM release_environment) AND finished_at IS NULL", T));
+    await failAll();
+    // Releases and previews asked in the rolling day count together: one preview and thirteen production asks make 14.
+    const productionAsks = (from: number, to: number) => inRoom(r.id, (sql) => {
+      for (let i = from; i < to; i++) {
         sql.exec(`INSERT INTO release (id, commit_sha, state, label, config_version, release_epoch, requested_by, requested_at, declined_by, declined_at, updated_at)
           VALUES (?, ?, 'declined', ?, 3, 2, ?, ?, ?, ?, ?)`, `rel_${i.toString(16).padStart(32, "e")}`, COMMIT_A, r.prodLabel, OWNER.id, T - 1000, OWNER.id, T, T);
       }
     });
+    await productionAsks(0, 13);
+    const fifteenth = await request(r, OWNER, { task: TASK_B, commit: COMMIT_B });
+    expect(fifteenth.status, JSON.stringify(fifteenth.body)).toBe(200);
+    await failAll();
+    // At 15 a preview is refused, keeping the last 5 for production's requests and rollbacks (decision 274).
+    const rows = () => all(r.id, "SELECT id, state FROM release ORDER BY seq");
+    const before = await rows();
+    const refusedAt15 = await request(r, OWNER, { task: TASK_B, commit: COMMIT_B });
+    expect([refusedAt15.status, refusedAt15.code]).toEqual([429, "preview_limit"]);
+    expect(await rows()).toEqual(before);
+    // And at 20, as everything is.
+    await productionAsks(13, 18);
     expect((await request(r, OWNER, { task: TASK_B, commit: COMMIT_B })).code).toBe("preview_limit");
   });
 

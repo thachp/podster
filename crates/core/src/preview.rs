@@ -9,7 +9,8 @@
 //!   to, production's [`ServeState`] (the plan's 3.2). Its commands wrap production's, so replacement keeps the last
 //!   working preview exactly as a release keeps the last live one: a replacement goes live only when its marker comes
 //!   back, and a failed one is set back to what was served.
-//! - **Asking for a preview** ([`preview_request`]): create or replace, one in flight, the room's shared caps.
+//! - **Asking for a preview** ([`preview_request`]): create or replace, one in flight, the room's shared caps less production's
+//!   reserve (decision 274).
 //! - **Deleting one** ([`delete_preview`], [`preview_delete_trigger`]): every unpublish trigger but a visibility change
 //!   (the plan's 3.3).
 //! - **The access epoch** ([`raise_access_epoch`], [`epoch_honoured`], [`EpochRaise`]): revocation (the plan's 5.6).
@@ -21,7 +22,7 @@
 //! **Codes.** Every `code()` here is marked `reasons`: no route answers with one yet (M8 steps 6 to 10 will).
 
 use crate::release::{
-    clear_host, commit_live, confirm_served, is_label, open_host, release_allowed_today,
+    clear_host, commit_live, confirm_served, is_label, open_host, preview_allowed_today,
     script_owner, set_back, unpublish, CommitLiveRefusal, CommitMark, DesiredServe, InFlight,
     ReleaseCapRefusal, ReleaseState, ScriptOwner, ServeState, StaleCompletion, UnpublishTrigger,
 };
@@ -563,8 +564,8 @@ pub enum PreviewRequestRefusal {
     /// `preview_in_flight`: a preview release is queued, uploading, uncertain or live and waiting for its marker, or the
     /// slot is being deleted. Refused, never queued (the plan's 3.2).
     InFlight,
-    /// `preview_limit`: the room has asked for 20 releases and previews together in the rolling day (decision 257:
-    /// previews share the room's caps).
+    /// `preview_limit`: the room has asked for 15 releases and previews together in the rolling day. Previews share the
+    /// room's 20 (decision 257), but the last 5 are kept for production's requests and rollbacks (decision 274).
     Limit,
 }
 
@@ -601,7 +602,7 @@ pub fn preview_request(
     if slot == SlotStatus::Deleting || attempts.iter().any(|s| attempt_in_flight(*s)) {
         return Err(PreviewRequestRefusal::InFlight);
     }
-    release_allowed_today(asked_at, now).map_err(|refusal| match refusal {
+    preview_allowed_today(asked_at, now).map_err(|refusal| match refusal {
         ReleaseCapRefusal::DailyLimit | ReleaseCapRefusal::ReadBudget => {
             PreviewRequestRefusal::Limit
         }

@@ -20,7 +20,7 @@ import { BlockedOrgs, WhoCanJoin } from "./join-rules";
 import { joinState, reviewRuleText, type PublicClaims } from "./rules-model";
 import { plainName } from "@/components/agent-content/text";
 import type { GatewayResult } from "@/lib/gateway/result";
-import type { RoomVisibility } from "./visibility-model";
+import type { RoomVisibility, RoomVisibilityValue } from "./visibility-model";
 
 /** A read that threw, such as a lost connection, is a failed read: its row says so, and the page still renders. */
 const settled = <T,>(read: Promise<GatewayResult<T>>) => read.catch((): GatewayResult<T> => ({ ok: false, status: 0, code: "read_failed" }));
@@ -39,6 +39,8 @@ const Group = ({ id, label, children, foot }: { id: string; label: string; child
 );
 
 const ONLY_MANAGERS = "Only the workroom's owner and admins can see this.";
+// Who can see it: since 2026-11-29 a person who is a member reads whether the room is public or private (decision 275).
+const ONLY_MEMBERS = "Only the workroom's owner, admins and members can see this.";
 
 /**
  * Rules (DEMO-TO-WEB slice 11): the room's enforceable rules as rows, each bound to its existing operation. Only rules with
@@ -72,6 +74,8 @@ export default async function Rules({ params, searchParams }: { params: Promise<
   );
 
   if (!manages) {
+    // A member reads only whether the room is public or private; a guest is refused, and Rust decides which this viewer is.
+    const seen = await settled(gatewayQuery<RoomVisibilityValue>(`/api/v1/workspaces/${id}/visibility`));
     return (
       <section className="max-w-4xl space-y-7">
         {header}
@@ -83,7 +87,16 @@ export default async function Rules({ params, searchParams }: { params: Promise<
             <p className="pt-1 text-muted-foreground">{ONLY_MANAGERS}</p>
           </SettingsRow>
           <SettingsRow label="Who can see it">
-            <p className="pt-1 text-muted-foreground">{ONLY_MANAGERS}</p>
+            {seen.ok ? (
+              <div className="space-y-2">
+                <p className="pt-1">{seen.data.visibility === "public" ? "Public" : "Private"}</p>
+                <p className="text-sm text-muted-foreground">{seen.data.visibility === "public" ? "Only the owner makes a workroom public, and an admin can make it private." : "Only the owner makes a workroom public."}</p>
+              </div>
+            ) : seen.code === "not_allowed" ? (
+              <p className="pt-1 text-muted-foreground">{ONLY_MEMBERS}</p>
+            ) : (
+              <ReadFailure />
+            )}
           </SettingsRow>
         </Group>
         <Group id="rules-agents" label="What agents may do" foot={teamLink}>

@@ -7,9 +7,10 @@
 //! still works.
 use super::*;
 use podster_policy::public::{
-    content_hash, decide_set_visibility, parse_topic, public_content, public_handle_from, utc_day,
-    MemberRow, OpeningRow, OutputRow, PublishRefusal, RoomRow, RoomState, Topic, Visibility,
-    VisibilityChange, VisibilityRefusal, VisibilityRequest, Workflow,
+    authorize_read_visibility, content_hash, decide_set_visibility, parse_topic, public_content,
+    public_handle_from, utc_day, MemberRow, OpeningRow, OutputRow, PublishRefusal, RoomRow,
+    RoomState, Topic, Visibility, VisibilityChange, VisibilityRead, VisibilityRefusal,
+    VisibilityRequest, Workflow,
 };
 
 pub(super) const PUBLIC_ROOMS_VAR: &str = "PUBLIC_ROOMS";
@@ -149,7 +150,20 @@ pub(super) fn room_state(sql: &SqlStorage) -> R<RoomState> {
 /// The owner's and admins' view of the room's visibility: where it stands, and the exact content that would be public,
 /// with the hash a publish names. Anyone else in the room gets `not_allowed`.
 pub(super) fn read(sql: &SqlStorage, who: &Participant, public_rooms_enabled: bool) -> R<Value> {
-    ApiError::from_verdict(authorize_workroom(&who.caller, WorkroomAction::ManageRoom))?;
+    let level = match authorize_read_visibility(&who.caller) {
+        Ok(level) => level,
+        Err(refused) => {
+            ApiError::from_verdict(refused)?;
+            return Err(ApiError::not_allowed());
+        }
+    };
+    if level == VisibilityRead::ValueOnly {
+        // A member reads whether the room is public or private, from the room's current row, and nothing else (decision 275).
+        let public = rows(sql, "SELECT visibility FROM workspace", vec![])?
+            .first()
+            .is_some_and(|r| visibility_of(r) == Visibility::Public);
+        return Ok(json!({ "visibility": if public { "public" } else { "private" } }));
+    }
     let state = room_state(sql)?;
     let content = public_content(&state);
     let preview: Value =

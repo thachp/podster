@@ -368,11 +368,12 @@ describe("Rules' rows", () => {
     state.claims = claimsRead();
   });
 
-  it("shows a member the same rows read-only, from the room read alone, and says who can change them", async () => {
+  it("shows a member the same rows read-only, from the room read and the visibility value, and says who can change them", async () => {
     state.me = "per_plain";
     state.room = { id: "ws_1", name: "Launch room", owner: "per_owner", status: "active", policy_version: null, require_person_review: true, members: [member("per_plain", "person", "member")] };
+    state.visibility = { ok: true, data: { visibility: "private" } };
     await show();
-    expect(state.asked).toEqual(["/api/v1/workspaces/ws_1"]);
+    expect(state.asked).toEqual(["/api/v1/workspaces/ws_1", "/api/v1/workspaces/ws_1/visibility"]);
     expect(screen.getByRole("heading", { level: 1, name: "Rules" })).toBeInTheDocument();
     expect(screen.getByRole("note")).toHaveTextContent("Only its owner and admins can change them.");
     for (const row of ["Who can join", "Who can see it", "Access presets", "Who reviews"]) expect(screen.getByRole("region", { name: row })).toBeInTheDocument();
@@ -381,6 +382,37 @@ describe("Rules' rows", () => {
     expect(screen.queryAllByRole("checkbox")).toEqual([]);
     expect(screen.queryByRole("region", { name: "Ownership" })).toBeNull();
     expect(screen.queryByRole("region", { name: "Blocked organizations" })).toBeNull();
+  });
+
+  it("shows a member whether the room is public or private, read-only, and keeps who can join for managers (decision 275)", async () => {
+    state.me = "per_plain";
+    state.room = { id: "ws_1", name: "Launch room", owner: "per_owner", status: "active", policy_version: null, require_person_review: true, members: [member("per_plain", "person", "member")] };
+    for (const [value, label] of [["public", "Public"], ["private", "Private"]] as const) {
+      state.asked.length = 0;
+      state.visibility = { ok: true, data: { visibility: value } };
+      const { unmount } = await show();
+      const seen = screen.getByRole("region", { name: "Who can see it" });
+      expect(within(seen).getByText(label, { exact: true })).toBeInTheDocument();
+      expect(within(seen).queryByRole("link")).toBeNull();
+      expect(screen.getByRole("region", { name: "Who can join" })).toHaveTextContent("Only the workroom's owner and admins can see this.");
+      expect(state.asked).not.toContain("/api/v1/workspaces/ws_1/public-claims");
+      expect(screen.queryAllByRole("button")).toEqual([]);
+      unmount();
+    }
+  });
+
+  it("tells a guest the visibility read refused that only the owner, admins and members see it, and a failed read that it failed", async () => {
+    state.me = "per_guest";
+    state.room = { id: "ws_1", name: "Launch room", owner: "per_owner", status: "active", policy_version: null, require_person_review: true, members: [member("per_guest", "person", "guest")] };
+    state.visibility = { ok: false, status: 403, code: "not_allowed" };
+    const { unmount } = await show();
+    expect(screen.getByRole("region", { name: "Who can see it" })).toHaveTextContent("Only the workroom's owner, admins and members can see this.");
+    unmount();
+    state.visibility = { ok: false, status: 500, code: "internal_error" };
+    await show();
+    const failed = screen.getByRole("region", { name: "Who can see it" });
+    expect(within(failed).getByRole("alert")).toHaveTextContent("Couldn't refresh.");
+    expect(failed).not.toHaveTextContent(/Public|Private|can see this/);
   });
 
   it("shows none of the demo's deferred rules (decision 267)", async () => {

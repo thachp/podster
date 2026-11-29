@@ -358,6 +358,8 @@ Sources: [Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds
 
 **Proposed, for every app with code:** no secret, ever; no binding but what a stage allows; limits on every invocation; an outbound Worker always; and no way in but the content Worker's dispatch for a host with a serve entry.
 
+*2026-11-29: superseded in part by [decision 277](../spec/PRODUCT.md#decisions-needed): "no secret, ever" no longer holds. Apps with code may have plain variables and secrets set by the room's owner or admins on Ship, bound at upload, as [App environment variables and secrets](../spec/APP-ENV.md) sets out. The rest of this line stands, and it is left as written.*
+
 **"An outbound Worker always" is true only while no app has a Durable Object.** Once one is bound, code in it reaches the internet past the outbound Worker. **So: no Durable Object binding for any app until that is solved,** and nothing here proposes how.
 
 | Outbound | What an app can do | Abuse it opens | Whose |

@@ -3,11 +3,12 @@
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useEarlyInput } from "@/hooks/use-early-input";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type AnchorHTMLAttributes } from "react";
-import { cn } from "cn";
 import { ReadFailure } from "@/components/shell/read-failure";
 import { taskTargets, useJumpTargets } from "@/components/shell/jump-targets";
+import { ShowFilter, ViewSwitch, type View } from "@/components/design-system/controls";
+import { PageHeader } from "@/components/design-system/layout";
 import { Button } from "@/components/ui/button";
-import { NewTask } from "./new-task";
+import { CreatedNote, NewTask, type Created } from "./new-task";
 import { TaskBoard } from "./task-board";
 import { TaskGantt, useGanttPlan } from "./task-gantt";
 import { TaskList } from "./task-list";
@@ -17,7 +18,7 @@ import { useTaskPages } from "./task-pages";
 import { TaskProgress } from "./task-progress";
 import { canCreateTask, coordinatesPlan, isArchivedRoom, roleOf, summaryOf, type Names, type Room, type TaskSummary } from "./task-model";
 import { TaskSheet } from "./task-sheet";
-import { advanceFirstPage, applyReviewFilter, canceledChange, countText, hrefWithChanges, isLimitedViewer, mergeTasks, NEWEST_QUERY, onBoard, readViewState, REVIEW_QUERY, reviewChange, viewChange, type FirstPageHistory, type TaskView } from "./task-views";
+import { advanceFirstPage, applyReviewFilter, countText, hrefWithChanges, isLimitedViewer, mergeTasks, NEWEST_QUERY, onBoard, readViewState, REVIEW_QUERY, SHOW_CHOICES, showChange, showValueOf, viewChange, type FirstPageHistory, type TaskView } from "./task-views";
 import { Notice } from "@/components/design-system/layout";
 
 /**
@@ -27,29 +28,48 @@ import { Notice } from "@/components/design-system/layout";
  */
 const moveUrl = (href: string) => window.history.pushState(null, "", href);
 
-/** A real link, so it opens in a new tab and can be shared. A plain click just moves the URL. */
-function UrlLink({ href, onMove, ...props }: { href: string; onMove?: () => void } & AnchorHTMLAttributes<HTMLAnchorElement>) {
-  return (
-    <a
-      {...props}
-      href={href}
-      onClick={(event) => {
-        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-        event.preventDefault();
-        moveUrl(href);
-        onMove?.();
-      }}
-    />
-  );
-}
-
 const NOTHING_BLOCKED: Record<string, string> = {};
 
-const VIEWS: { view: TaskView; label: string }[] = [
-  { view: "list", label: "List" },
-  { view: "board", label: "Board" },
-  { view: "gantt", label: "Gantt" },
+/** The demo's icons, drawn here as React elements. `gantt` stays the URL's word, so old links still open the Timeline. */
+const ICON = { width: 16, height: 16, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 2, strokeLinecap: "round", strokeLinejoin: "round" } as const;
+const VIEWS: View<TaskView>[] = [
+  {
+    value: "board",
+    label: "Board",
+    icon: (
+      <svg {...ICON}>
+        <rect x="3" y="4" width="5" height="16" rx="1.5" />
+        <rect x="10" y="4" width="5" height="11" rx="1.5" />
+        <rect x="17" y="4" width="4" height="7" rx="1.5" />
+      </svg>
+    ),
+  },
+  {
+    value: "list",
+    label: "List",
+    icon: (
+      <svg {...ICON}>
+        <path d="M8 6h13M8 12h13M8 18h13" />
+        <path d="M3.5 6h.01M3.5 12h.01M3.5 18h.01" strokeWidth={3} />
+      </svg>
+    ),
+  },
+  {
+    value: "gantt",
+    label: "Timeline",
+    icon: (
+      <svg {...ICON} strokeWidth={2.4}>
+        <path d="M3 6h9M7 12h10M12 18h9" />
+      </svg>
+    ),
+  },
 ];
+
+const DESCRIPTION: Record<TaskView, string> = {
+  board: "Every task moves left to right. Only an orange column waits on you.",
+  list: "Every task in one table. Choose a column to sort.",
+  gantt: "Estimates and dependencies, and when the plan expects the rest to finish.",
+};
 
 /**
  * A task that changes state moves to another group, which makes its row a new element, and a read can land at any moment.
@@ -90,7 +110,7 @@ export function KeptTasksScreen({ read }: { read: TasksRead | null }) {
 }
 
 export function TasksScreen({ room, tasks: firstPage, cursor, me, names: readNames, orgNames, plan = null, stale = false }: TasksRead & { stale?: boolean }) {
-  const early = useEarlyInput<HTMLLabelElement>();
+  const early = useEarlyInput<HTMLDivElement>();
   const pathname = usePathname();
   const search = useSearchParams();
   const router = useRouter();
@@ -99,6 +119,7 @@ export function TasksScreen({ room, tasks: firstPage, cursor, me, names: readNam
   const state = readViewState(search);
   const hrefFor = (changes: Record<string, string | null>) => hrefWithChanges(pathname, new URLSearchParams(search.toString()), changes);
 
+  const [created, setCreatedNote] = useState<Created | null>(null);
   const role = roleOf(room, me);
   const canCreate = canCreateTask(role) && !isArchivedRoom(room);
 
@@ -117,7 +138,7 @@ export function TasksScreen({ room, tasks: firstPage, cursor, me, names: readNam
   }, [askServer, restartReviews, firstPage]);
 
   // The first page is read again after every change, and later pages aren't. These keep them true to what the person just did.
-  const [created, setCreated] = useState<{ generation: number; tasks: TaskSummary[] }>({ generation, tasks: [] });
+  const [made, setMade] = useState<{ generation: number; tasks: TaskSummary[] }>({ generation, tasks: [] });
   const [opened, setOpened] = useState<{ generation: number; tasks: Record<string, TaskSummary> }>({ generation, tasks: {} });
   const noteOpened = useCallback(
     (task: TaskSummary) =>
@@ -131,13 +152,14 @@ export function TasksScreen({ room, tasks: firstPage, cursor, me, names: readNam
   const current = (list: TaskSummary[]) => list.map((task) => (openedNow[task.id] && openedNow[task.id].version > task.version ? openedNow[task.id] : task));
 
   // A created task goes on top until a read of the first page has it, which then puts it wherever it belongs.
-  const createdNow = created.generation === generation ? created.tasks.filter((task) => !firstPage.some((row) => row.id === task.id)) : [];
+  const createdNow = made.generation === generation ? made.tasks.filter((task) => !firstPage.some((row) => row.id === task.id)) : [];
   const tasks = current(mergeTasks(createdNow, firstPage, pushedOff, roomPages.tasks));
   // ⌘K jumps to the tasks this page has already read, and reads none itself.
   useJumpTargets(`tasks:${room.id}`, useMemo(() => taskTargets(room.id, tasks, me), [room.id, tasks, me]));
   const ganttRead = useGanttPlan(room.id, state.view === "gantt" && tasks.length > 0, firstPage);
   const filtered = askServer ? applyReviewFilter(current(mergeTasks(tasks, reviewPages.tasks)), state, me) : applyReviewFilter(tasks, state, me);
-  const shown = state.view === "board" ? onBoard(filtered, state) : filtered;
+  // Every view holds the same tasks. A canceled predecessor still names itself in its successor's row on the Timeline.
+  const shown = onBoard(filtered, state);
   // A room that fits on one page counts what's on screen, which already has what the person just did. Any longer one counts the same way however far they've read.
   const every = paged && plan?.countsEvery ? (state.reviewMine ? plan.review : plan.all) : null;
   const blocked = plan?.blocked ?? NOTHING_BLOCKED;
@@ -155,39 +177,24 @@ export function TasksScreen({ room, tasks: firstPage, cursor, me, names: readNam
   if (roomPages.lost || reviewPages.lost) return <ReadFailure />;
 
   return (
-    <section className="max-w-5xl space-y-4">
-      <div className="space-y-1">
-        <h1 className="text-2xl font-semibold">Tasks</h1>
-        <p className="text-muted-foreground">Offered, accepted and submitted work, and what needs your review.</p>
-      </div>
-      {canCreate ? <NewTask room={room} me={me} names={names} onTask={(task) => setCreated((held) => ({ generation, tasks: [summaryOf(task), ...(held.generation === generation ? held.tasks : [])] }))} /> : null}
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <nav aria-label="Task view">
-          <ul className="flex w-fit gap-1 rounded-lg border p-1">
-            {VIEWS.map(({ view, label }) => (
-              <li key={view}>
-                <UrlLink
-                  href={hrefFor(viewChange(view))}
-                  aria-current={state.view === view ? "true" : undefined}
-                  className={cn("flex min-h-11 items-center rounded-md px-4 text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background sm:min-h-8", state.view === view ? "bg-primary text-primary-foreground" : "hover:bg-muted")}
-                >
-                  {label}
-                </UrlLink>
-              </li>
-            ))}
-          </ul>
-        </nav>
-        {tasks.length > 0 ? (
-          <label ref={early} className="flex min-h-11 w-fit items-center gap-2 text-sm sm:min-h-6">
-            <input type="checkbox" className="size-4" checked={state.reviewMine} onChange={(event) => moveUrl(hrefFor(reviewChange(event.target.checked)))} />
-            Needs my review
-          </label>
-        ) : null}
-      </div>
+    <section className="max-w-6xl space-y-4">
+      <PageHeader
+        title="Board"
+        description={DESCRIPTION[state.view]}
+        view={
+          // A choice made before the page hydrates is still the person's, so the early-input hook hands it over.
+          <div ref={early} className="flex flex-wrap items-center gap-2.5">
+            {tasks.length > 0 || state.reviewMine || state.showCanceled ? <ShowFilter items={SHOW_CHOICES} value={showValueOf(state)} onChange={(value) => moveUrl(hrefFor(showChange(value)))} /> : null}
+            <ViewSwitch label="Board layout" items={VIEWS} value={state.view} onChange={(view) => moveUrl(hrefFor(viewChange(view)))} />
+          </div>
+        }
+        actions={canCreate ? <NewTask room={room} me={me} names={names} onCreated={setCreatedNote} onTask={(task) => setMade((held) => ({ generation, tasks: [summaryOf(task), ...(held.generation === generation ? held.tasks : [])] }))} /> : null}
+      />
+      <CreatedNote created={created} />
       {/* Says what a switch or a filter did, which nothing else on the page announces. */}
       <p aria-live="polite" aria-atomic="true" className="sr-only">
         {spoken ? `${spoken} more ${spoken === 1 ? "task" : "tasks"} loaded. ` : ""}
-        {VIEWS.find(({ view }) => view === state.view)?.label} view, showing {askServer ? `${shown.length} waiting for your review${more ? " so far" : ""}.` : `${shown.length} of ${tasks.length} ${roomPages.cursor !== null ? "loaded " : ""}tasks.`}
+        {VIEWS.find(({ value }) => value === state.view)?.label} view, showing {askServer ? `${shown.length} waiting for your review${more ? " so far" : ""}.` : `${shown.length} of ${tasks.length} ${roomPages.cursor !== null ? "loaded " : ""}tasks.`}
       </p>
       {stale ? (
         <Notice tone="warning" role="alert" className="text-sm">
@@ -203,19 +210,7 @@ export function TasksScreen({ room, tasks: firstPage, cursor, me, names: readNam
       {state.view === "board" ? <TaskBoard blocked={blocked} tasks={shown} partial={more} showCanceled={state.showCanceled} selected={search.get("task")} me={me} names={names} /> : null}
       {state.view === "gantt" && tasks.length > 0 ? <TaskGantt blocked={blocked} tasks={shown} read={ganttRead} selected={search.get("task")} me={me} names={names} role={role} coordinates={coordinatesPlan(room, role)} archived={isArchivedRoom(room)} workspace={room.id} /> : null}
       {state.view === "list" ? <TaskList blocked={blocked} tasks={shown} partial={more} me={me} names={names} /> : null}
-      {state.view === "board" && (state.showCanceled || canceledHere > 0) ? (
-        <p className="text-sm text-muted-foreground">
-          {state.showCanceled ? null : <>Canceled tasks hidden ({countText(canceledHere, more)}). </>}
-          <UrlLink
-            href={hrefFor(canceledChange(!state.showCanceled))}
-            // Hiding the last canceled column also removes this link, and focus shouldn't vanish with it.
-            onMove={state.showCanceled && canceledHere === 0 ? () => document.getElementById("main-content")?.focus() : undefined}
-            className="rounded-sm text-primary underline outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            {state.showCanceled ? "Hide canceled" : "Show canceled"}
-          </UrlLink>
-        </p>
-      ) : null}
+      {!state.showCanceled && canceledHere > 0 ? <p className="text-sm text-muted-foreground">Canceled tasks hidden ({countText(canceledHere, more)}). Choose Including canceled in Show to see them.</p> : null}
       <TaskLoadMore pages={pages} count={filtered.length} reviews={state.reviewMine} paused={search.get("task") !== null} />
       <TaskSheet me={me} names={names} orgNames={orgNames} room={room} resolve={(target) => ({ workspace: room.id, task: target })} outsideFilter={outsideFilter} onTaskRead={noteOpened} />
     </section>

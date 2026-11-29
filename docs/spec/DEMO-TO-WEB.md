@@ -358,6 +358,8 @@ On staging:
 
 The demo's columns and cards, the view switch beside New task, List as one table with "Show" at the end of its row, Timeline in the new look with TASK-PLANNING's rules. The Board shows the demo's four stages as labels over kernel states (decision 263): Planned is Open; Being built is Awaiting acceptance and Accepted; Your review is Awaiting review; Done is Completed; Canceled sits behind a filter. The Your review stage is tinted orange only for the viewer who reviews in it. Planned cards can be dragged to set their order, with a keyboard equivalent, through `setTaskPlan` (decision 271); no drag moves a card between stages. New task becomes the centered modal.
 
+**Built without drag (architect, 2026-11-28).** `setTaskPlan` carries only `plan_revision`, `duration_days` and `predecessors`, so it can't hold the demo's top-to-bottom order without turning "above" into a blocking dependency. Drag and its keyboard equivalent wait on a separate rank contract and its store step, which decision 271 anticipated. Until then Planned keeps the order the reads give, and the Board shows no drag handle and no reorder keys. The staging check on moving a Planned card waits with it.
+
 On staging:
 - `?view=board|list|gantt` still round-trips through reload and Back, and the selected task Sheet stays open across a switch (TP rules).
 - The view switch is three icon buttons with names "Board", "List" and "Timeline", top right beside New task, with `aria-pressed`.

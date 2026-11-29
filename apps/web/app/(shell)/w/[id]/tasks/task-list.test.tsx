@@ -34,20 +34,54 @@ beforeEach(() => {
 const show = (role = "member", tasks: Task[] = []) => render(<TasksScreen room={room(role)} tasks={tasks} cursor={null} me="per_me" names={{ agt_a: "Architect" }} />);
 
 describe("the list", () => {
-  it("groups by state, using one label per state, with assignee and reviewer", () => {
-    show("member", TASK_STATUSES.map((status) => task(`t_${status}`, status)));
-    for (const status of TASK_STATUSES) {
-      const group = screen.getByRole("heading", { name: new RegExp(`^${TASK_STATUS[status].label} \\(1\\)`) }).parentElement!;
-      expect(within(group).getByText(`Title t_${status}`)).toBeInTheDocument();
-      expect(within(group).getAllByText(TASK_STATUS[status].label).length).toBeGreaterThan(0);
-    }
+  const rowTitles = () => within(screen.getByRole("table")).getAllByRole("link").map((link) => link.textContent);
+  const header = (name: string) => within(screen.getByRole("table")).getByRole("button", { name });
+
+  it("is one table, with each task's stage, its own state where a stage holds two, and assignee and reviewer", () => {
+    show("member", TASK_STATUSES.filter((status) => status !== "canceled").map((status) => task(`t_${status}`, status, { reviewer: "per_x" })));
+    expect(screen.getAllByRole("table")).toHaveLength(1);
+    const row = (id: string) => screen.getByRole("link", { name: `Title ${id}` }).closest("tr")!;
+    expect(within(row("t_open")).getByText("Planned")).toBeInTheDocument();
+    expect(within(row("t_offered")).getByText(TASK_STATUS.offered.label)).toBeInTheDocument();
+    expect(within(row("t_accepted")).getByText(TASK_STATUS.accepted.label)).toBeInTheDocument();
+    expect(within(row("t_submitted")).getByText(TASK_STATUS.submitted.label)).toBeInTheDocument();
+    expect(within(row("t_completed")).getByText("Done")).toBeInTheDocument();
     expect(screen.getAllByText("Architect").length).toBeGreaterThan(0);
+    expect(document.querySelector("[data-meaning='needs-you']")).toBeNull();
+  });
+
+  it("calls a review mine only when the server names me reviewer", () => {
+    show("member", [task("a", "submitted"), task("b", "submitted", { reviewer: "per_x" })]);
+    expect(within(screen.getByRole("link", { name: "Title a" }).closest("tr")!).getByText("Your review")).toHaveAttribute("data-meaning", "needs-you");
+    expect(within(screen.getByRole("link", { name: "Title b" }).closest("tr")!).queryByText("Your review")).toBeNull();
+  });
+
+  it("sorts by stage first, what waits on someone at the top, and by its headers, keeping the read's order in a tie", async () => {
+    const user = userEvent.setup();
+    show("member", [task("d", "completed"), task("p", "open"), task("s", "submitted"), task("b", "accepted", { assignee: "agt_b" })]);
+    expect(rowTitles()).toEqual(["Title s", "Title b", "Title p", "Title d"]);
+    expect(header("Stage").closest("th")).toHaveAttribute("aria-sort", "ascending");
+    await user.click(header("Task"));
+    expect(rowTitles()).toEqual(["Title d", "Title p", "Title s", "Title b"]);
+    expect(header("Task").closest("th")).toHaveAttribute("aria-sort", "descending");
+    expect(header("Stage").closest("th")).not.toHaveAttribute("aria-sort");
+    await user.click(header("Assignee"));
+    expect(rowTitles()).toEqual(["Title b", "Title d", "Title p", "Title s"]);
+  });
+
+  it("hides canceled tasks until Show includes them", async () => {
+    const user = userEvent.setup();
+    show("member", [task("a", "open"), task("c", "canceled")]);
+    expect(screen.queryByText("Title c")).toBeNull();
+    expect(screen.getByText(/Canceled tasks hidden \(1\)/)).toBeInTheDocument();
+    await user.selectOptions(screen.getByRole("combobox", { name: "Show" }), "Including canceled");
+    expect(within(screen.getByRole("link", { name: "Title c" }).closest("tr")!).getByText("Canceled")).toBeInTheDocument();
   });
 
   it("filters to what needs my review", async () => {
     const user = userEvent.setup();
     show("member", [task("a", "submitted"), task("b", "submitted", { reviewer: "per_x" }), task("c", "accepted")]);
-    await user.click(screen.getByRole("checkbox", { name: "Needs my review" }));
+    await user.selectOptions(screen.getByRole("combobox", { name: "Show" }), "Needs my review");
     expect(screen.getByText("Title a")).toBeInTheDocument();
     expect(screen.queryByText("Title b")).toBeNull();
     expect(screen.queryByText("Title c")).toBeNull();
@@ -151,6 +185,17 @@ describe("creating (decision 22)", () => {
     await user.click(screen.getByRole("button", { name: "Create task" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(/nothing changed. The reviewer and the assignee can't be the same/);
     expect(sent[3].key).not.toBe(sent[2].key);
+  });
+
+  it("is a centred modal named New task, which Esc closes without saving, giving focus back to the button", async () => {
+    const user = userEvent.setup();
+    show();
+    await fill(user);
+    expect(screen.getByRole("dialog", { name: "New task" })).toContainElement(screen.getByLabelText("Title"));
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(sent).toHaveLength(0);
+    expect(screen.getByRole("button", { name: "New task" })).toHaveFocus();
   });
 
   it("Cancel saves nothing", async () => {

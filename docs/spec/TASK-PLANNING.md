@@ -8,7 +8,7 @@ Patrick approved two static concepts and requested documentation so Claude can i
 
 ## Approved experience and references
 
-Within each workroom's **Tasks** tab, provide switchable **List / Board / Gantt** views of the same authorized task set, overall progress, an estimated project duration/forecast when supportable, and Jira-like click-to-open task details. Reuse Podster's current shadcn Sidebar, white/indigo semantic tokens and right-side Task Sheet. Do not introduce a new task system or a separate detail modal.
+Within each workroom's **Tasks** tab, provide switchable **List / Board / Gantt** views of the same authorized task set, overall progress, an estimated project duration/forecast when supportable, and Jira-like click-to-open task details. Reuse Podster's current shadcn Sidebar, the demo's monochrome semantic tokens (orange only for what needs the viewer, from the server's answer; [demo to web](DEMO-TO-WEB.md#slice-5-board-list-and-timeline)) and right-side Task Sheet. Do not introduce a new task system or a separate detail modal.
 
 ![Approved Board concept with the existing-style task Sheet](../mockups/podster-board-task-detail.png)
 
@@ -38,7 +38,7 @@ These originals are visual references, not pixel-level scheduling specifications
 | `completed` | Completed |
 | `canceled` | Canceled, optional and hidden by default |
 
-Keep the five primary columns in this order, including empty columns. Column counts describe the displayed authorized scope; label partial counts. **Blocked** is a secondary planning indicator on a card, never a new kernel state/column. Accepted means commitment, not proof that execution started. Submission remains Awaiting review until the named reviewer approves.
+Since [decision 263](PRODUCT.md#decisions-needed) the web shows these as the demo's four stages, labels over the same states: **Planned** is `open`, **Being built** is `offered` and `accepted`, with each card naming its own state, **Your review** is `submitted`, tinted only for the viewer the server names its reviewer, and **Done** is `completed`. Canceled sits behind the Show filter. The rules below hold for the stages as they did for the columns. Keep the stages in this order, including empty ones. Column counts describe the displayed authorized scope; label partial counts. **Blocked** is a secondary planning indicator on a card, never a new kernel state/column. Accepted means commitment, not proof that execution started. Submission remains Awaiting review until the named reviewer approves.
 
 Compact cards show task ID/title, assignee or Unassigned, relevant reviewer (especially Awaiting review), a known estimate with units, and an authorized dependency marker. Unknown estimates say **Not estimated**. Use plain attributed content and current name-visibility helpers; do not invent presence, availability, role authority, percent effort complete or human-readable IDs unsupported by the API. BIL-101-style IDs are demo labels; use canonical IDs unless an explicit display-ID contract is added.
 
@@ -110,7 +110,7 @@ Baseline inspected: `84c7c0c`; code pointers rechecked against `4e784b9` (2026-1
 | Existing source | Reuse / gap |
 | --- | --- |
 | `apps/web/components/shell/app-shell.tsx` | Actual shadcn Sidebar, bottom profile and responsive inset |
-| `apps/web/app/globals.css` | White/indigo and status semantic variables; no raw component colors |
+| `apps/web/app/globals.css` | The demo's monochrome semantic variables, with orange (`need`) only through `components/design-system/`; no raw component colors |
 | `apps/web/app/(shell)/w/[id]/tasks/page.tsx`, `load-tasks.ts` | Authorized server data and pagination boundary; `more` is explicit |
 | `apps/web/app/(shell)/w/[id]/tasks/tasks-screen.tsx` | Current NewTask + TaskList + single TaskSheet composition; host view switch here |
 | `apps/web/app/(shell)/w/[id]/tasks/task-list.tsx`, `task-model.ts`, `task-bits.tsx` | Existing review filter, canonical status/name helpers; lift shared filters, preserve content safety |

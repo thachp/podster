@@ -1,59 +1,99 @@
 "use client";
 
-import { memo } from "react";
+import { memo, useMemo, useState } from "react";
+import { cn } from "cn";
 import { plainName } from "@/components/agent-content/text";
+import { Status } from "@/components/design-system/status";
 import { SheetLink } from "@/components/sheet/target-sheet";
 import { BlockedLine, PrincipalName, TaskStatusBadge } from "./task-bits";
 import { nameOf, type Names, type TaskSummary } from "./task-model";
-import { countText, groupTasks } from "./task-views";
+import { countText, reviewsForMe, sortTasks, stageOf, type ListSort } from "./task-views";
+
+const SORTS: { value: ListSort; label: string }[] = [
+  { value: "newest", label: "Task" },
+  { value: "stage", label: "Stage" },
+  { value: "assignee", label: "Assignee" },
+];
 
 /**
- * Grouped by state. The API gives tasks no creation or update time, so rows can't show the age the design asks for, and
- * they keep `groupTasks`'s order within a group.
+ * One table, sortable by its column headers. The API gives tasks no creation or update time, so rows can't show the age the
+ * demo does, and Task sorts by the order the reads give, which is newest first. It scrolls inside its own region, so the page
+ * never scrolls sideways.
  */
 export function TaskList({ blocked = {}, tasks, partial, me, names }: { blocked?: Record<string, string>; tasks: TaskSummary[]; partial: boolean; me: string; names: Names }) {
+  const [sort, setSort] = useState<ListSort>("stage");
+  const rows = useMemo(() => sortTasks(tasks, sort, (id) => nameOf(id, me, names)), [tasks, sort, me, names]);
+  if (tasks.length === 0) return null;
+  const label = SORTS.find((item) => item.value === sort)!.label;
   return (
-    <div className="space-y-4">
-      {groupTasks(tasks).map((group) => {
-        if (group.tasks.length === 0) return null;
-        return (
-          <section key={group.key} className="space-y-2">
-            <h2 className="text-sm font-medium">
-              {group.label} <span className="font-normal text-muted-foreground">({countText(group.tasks.length, partial)})</span>
-            </h2>
-            <ul className="divide-y rounded-lg border">
-              {group.tasks.map((task) => (
-                <TaskRow key={task.id} task={task} blocked={blocked[task.id]} me={me} names={names} />
-              ))}
-            </ul>
-          </section>
-        );
-      })}
+    <div role="region" aria-label="Task table" tabIndex={0} className="overflow-x-auto rounded-[14px] border border-border bg-surface outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50">
+      <table className="w-full min-w-[40rem] border-collapse text-left text-sm">
+        <caption className="sr-only">
+          {countText(tasks.length, partial)} {tasks.length === 1 ? "task" : "tasks"}, sorted by {label.toLowerCase()}
+        </caption>
+        <thead className="text-xs">
+          <tr>
+            {SORTS.map((item) => (
+              <th key={item.value} scope="col" aria-sort={sort === item.value ? (item.value === "newest" ? "descending" : "ascending") : undefined} className="border-b border-border px-4 py-2.5 font-semibold">
+                <button type="button" onClick={() => setSort(item.value)} className={cn("rounded-sm outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50", sort === item.value ? "text-foreground" : "text-faint hover:text-foreground")}>
+                  {item.label}
+                  {sort === item.value ? <span aria-hidden> ↓</span> : null}
+                </button>
+              </th>
+            ))}
+            <th scope="col" className="border-b border-border px-4 py-2.5 font-semibold text-faint">
+              Reviewer
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((task) => (
+            <TaskRow key={task.id} task={task} blocked={blocked[task.id]} me={me} names={names} />
+          ))}
+        </tbody>
+      </table>
     </div>
   );
 }
 
+/** A task's stage, and orange only for a review the server gave this viewer. */
+function StageCell({ task, me }: { task: TaskSummary; me: string }) {
+  if (reviewsForMe(task, me)) {
+    return (
+      <Status meaning="needs-you" needsYou>
+        Your review
+      </Status>
+    );
+  }
+  // Being built holds two states, and someone else's review isn't yours, so those say the task's own state.
+  const stage = stageOf(task.status);
+  if (!stage || stage.key === "building" || stage.key === "review") return <TaskStatusBadge status={task.status} />;
+  return <Status meaning={stage.meaning}>{stage.label}</Status>;
+}
+
 /** Memoized because a long list renders thousands of these, and most changes touch one. */
 const TaskRow = memo(function TaskRow({ task, blocked, me, names }: { task: TaskSummary; blocked?: string; me: string; names: Names }) {
+  const cell = "border-b border-border px-4 py-3 align-top";
   return (
-    <li className="grid gap-x-4 gap-y-1 p-3 lg:grid-cols-[minmax(0,2fr)_auto_minmax(0,1fr)_minmax(0,1fr)] lg:items-center">
-      <div className="min-w-0">
+    <tr className="[&:last-child>*]:border-b-0">
+      <th scope="row" className={cn(cell, "max-w-0 min-w-56 font-normal")}>
         {/* A title is whatever its author wrote, so it's plain text and wraps. */}
-        <SheetLink param="task" target={task.id} className="flex min-h-6 items-center font-medium break-words text-primary underline-offset-2 hover:underline">
-          <span className="min-w-0">{plainName(task.title)}</span>
+        <SheetLink param="task" target={task.id} className="block min-h-6 rounded-sm font-medium break-words text-foreground underline-offset-2 outline-none hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/50">
+          {plainName(task.title)}
         </SheetLink>
+        <p className="truncate font-mono text-xs text-faint" title={task.id}>
+          {task.id}
+        </p>
         {task.needs_attention ? <p className="text-xs text-foreground">Needs a new reviewer or requester</p> : null}
         <BlockedLine status={task.status} words={blocked} />
-      </div>
-      <TaskStatusBadge status={task.status} />
-      <div className="min-w-0 text-sm">
-        <span className="text-xs text-muted-foreground">Assignee</span>
-        {task.assignee ? <PrincipalName id={task.assignee} label={nameOf(task.assignee, me, names)} me={me} /> : <span className="block text-muted-foreground">Nobody yet</span>}
-      </div>
-      <div className="min-w-0 text-sm">
-        <span className="text-xs text-muted-foreground">Reviewer</span>
+      </th>
+      <td className={cell}>
+        <StageCell task={task} me={me} />
+      </td>
+      <td className={cn(cell, "max-w-48 text-muted-foreground")}>{task.assignee ? <PrincipalName id={task.assignee} label={nameOf(task.assignee, me, names)} me={me} /> : "Nobody yet"}</td>
+      <td className={cn(cell, "max-w-48 text-muted-foreground")}>
         <PrincipalName id={task.reviewer} label={nameOf(task.reviewer, me, names)} me={me} />
-      </div>
-    </li>
+      </td>
+    </tr>
   );
 });

@@ -22,7 +22,7 @@ export function GanttForecastPanel({ plan, failed, workspace, role, archived, re
   // The form stays in one place whichever details show, so a first start that makes the forecast appear doesn't rebuild it, which would
   // lose the keyboard's place and the saved message.
   return (
-    <section aria-labelledby="gantt-forecast" className={`${plan?.forecast ? "space-y-2" : "space-y-1"} rounded-lg border p-3 text-sm`}>
+    <section aria-labelledby="gantt-forecast" className={`${plan?.forecast ? "space-y-2" : "space-y-1"} rounded-[14px] border border-border bg-surface p-4 text-sm`}>
       {plan?.forecast ? <AvailableDetails forecast={plan.forecast} /> : <UnavailableDetails plan={plan} />}
       {form}
     </section>

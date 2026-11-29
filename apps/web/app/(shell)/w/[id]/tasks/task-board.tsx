@@ -3,37 +3,37 @@
 import { memo } from "react";
 import { cn } from "cn";
 import { plainName } from "@/components/agent-content/text";
+import { Avatar } from "@/components/design-system/bits";
+import { BoardCard, BoardColumn } from "@/components/design-system/board";
+import { Status } from "@/components/design-system/status";
 import { SheetLink } from "@/components/sheet/target-sheet";
 import { BlockedLine, PrincipalName, TaskStatusBadge } from "./task-bits";
-import { nameOf, type Names, type TaskStatus, type TaskSummary } from "./task-model";
-import { BOARD_COLUMNS, countText, groupTasks } from "./task-views";
+import { kindOf, nameOf, type Names, type TaskSummary } from "./task-model";
+import { countText, groupStages, reviewsForMe } from "./task-views";
 
 /**
- * The same tasks as the list, grouped by the state the server reports. It only reads: nothing here can be dragged, and
- * every lifecycle action stays in the task Sheet, where the server decides it. Columns stack on a narrow screen, so the
- * page never has to scroll sideways.
+ * The same tasks as the list, in the demo's four stages, which are labels over the states the server reports (decision 263).
+ * It only reads: nothing here can be dragged, and every lifecycle action stays in the task Sheet, where the server decides it.
+ * Ordering Planned cards by drag waits on a rank field, a contract change of its own (decision 271), so Planned keeps the
+ * order the reads give. Columns stack on a narrow screen, so the page never has to scroll sideways.
  */
 export function TaskBoard({ blocked = {}, tasks, partial, showCanceled, selected, me, names }: { blocked?: Record<string, string>; tasks: TaskSummary[]; partial: boolean; showCanceled: boolean; selected: string | null; me: string; names: Names }) {
-  const columns = groupTasks(tasks, showCanceled ? [...BOARD_COLUMNS, "canceled"] : BOARD_COLUMNS);
+  const columns = groupStages(tasks, showCanceled);
   return (
     <div className="@container">
-      <div className={cn("grid items-start gap-3 @xl:grid-cols-2", columns.length > 5 ? "@4xl:grid-cols-3" : "@4xl:grid-cols-5")}>
+      <div className={cn("grid items-start gap-3.5 @xl:grid-cols-2", columns.length > 4 ? "@4xl:grid-cols-3 @6xl:grid-cols-5" : "@4xl:grid-cols-4")}>
         {columns.map((column) => (
-          <section key={column.key} className="min-w-0 space-y-2 rounded-lg border bg-surface p-2">
-            <h2 className="flex flex-wrap items-center gap-x-2 gap-y-1 p-1 text-sm font-medium">
-              <TaskStatusBadge status={column.key as TaskStatus} />{" "}
-              <span>({countText(column.tasks.length, partial)})</span>
-            </h2>
+          <BoardColumn key={column.key} label={column.label} count={countText(column.tasks.length, partial)} meaning={column.meaning} needsYou={column.tasks.some((task) => reviewsForMe(task, me))}>
             {column.tasks.length === 0 ? (
-              <p className="p-1 text-sm text-muted-foreground">{partial ? "None loaded" : "No tasks"}</p>
+              <p className="px-1 text-sm text-faint">{partial ? "None loaded" : "No tasks"}</p>
             ) : (
-              <ul className="space-y-2">
+              <ul className="flex flex-col gap-2">
                 {column.tasks.map((task) => (
                   <TaskCard key={task.id} task={task} blocked={blocked[task.id]} selected={task.id === selected} me={me} names={names} />
                 ))}
               </ul>
             )}
-          </section>
+          </BoardColumn>
         ))}
       </div>
     </div>
@@ -42,36 +42,57 @@ export function TaskBoard({ blocked = {}, tasks, partial, showCanceled, selected
 
 /**
  * The title is the card's one link, stretched across it, so the whole card opens the Sheet and a screen reader hears one
- * name. Truncated IDs sit above it, sized to their text, so their full value still shows on hover. They take no focus.
+ * name. Truncated IDs and names sit above it, sized to their text, so their full value still shows on hover. They take no focus.
  */
 const ABOVE_LINK = "relative z-10 w-fit max-w-full min-w-0";
 
+/** Two letters for the avatar, from the name already made safe to show. It's decorative: the name is written beside it. */
+const initialsOf = (label: string) =>
+  label
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((word) => [...word][0] ?? "")
+    .join("")
+    .toUpperCase() || "?";
+
 const TaskCard = memo(function TaskCard({ task, blocked, selected, me, names }: { task: TaskSummary; blocked?: string; selected: boolean; me: string; names: Names }) {
+  const mine = reviewsForMe(task, me);
+  const assignee = task.assignee ? nameOf(task.assignee, me, names) : null;
   return (
-    <li className={cn("relative isolate space-y-1 rounded-lg border bg-card p-3 text-card-foreground hover:border-ring", selected && "border-ring")}>
-      <p className={cn(ABOVE_LINK, "truncate text-xs text-muted-foreground")} title={task.id}>
-        {task.id}
-      </p>
-      <SheetLink param="task" target={task.id} className="block font-medium break-words text-primary outline-none rounded-sm after:absolute after:inset-0 after:rounded-lg focus-visible:ring-2 focus-visible:ring-ring">
+    <BoardCard needsYou={mine} selected={selected}>
+      <SheetLink param="task" target={task.id} className="block rounded-sm leading-snug font-medium break-words text-foreground outline-none after:absolute after:inset-0 after:rounded-[11px] focus-visible:ring-[3px] focus-visible:ring-ring/50">
         {plainName(task.title)}
       </SheetLink>
+      {/* Being built holds two states, so the card says which. */}
+      {task.status === "offered" || task.status === "accepted" ? <TaskStatusBadge status={task.status} /> : null}
+      {mine ? (
+        <Status meaning="needs-you" needsYou>
+          Waiting on your review
+        </Status>
+      ) : task.status === "submitted" ? (
+        <p className="flex min-w-0 flex-wrap items-center gap-x-1.5 text-xs text-muted-foreground">
+          Reviewer
+          <span className={cn(ABOVE_LINK, "text-foreground")}>
+            <PrincipalName id={task.reviewer} label={nameOf(task.reviewer, me, names)} me={me} />
+          </span>
+        </p>
+      ) : null}
       {task.needs_attention ? <p className="text-xs text-foreground">Needs a new reviewer or requester</p> : null}
       <BlockedLine status={task.status} words={blocked} />
-      <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-0.5 text-xs">
-        <dt className="text-muted-foreground">Assignee</dt>
-        <dd className={ABOVE_LINK}>{task.assignee ? <PrincipalName id={task.assignee} label={nameOf(task.assignee, me, names)} me={me} /> : "Unassigned"}</dd>
-        {task.status === "submitted" ? (
-          <>
-            <dt className="text-muted-foreground">Reviewer</dt>
-            <dd className={ABOVE_LINK}>
-              <PrincipalName id={task.reviewer} label={nameOf(task.reviewer, me, names)} me={me} />
-            </dd>
-          </>
-        ) : null}
-        {/* The API has no estimates yet, so every task is honestly this. */}
-        <dt className="text-muted-foreground">Estimate</dt>
-        <dd>Not estimated</dd>
-      </dl>
-    </li>
+      <div className="flex min-w-0 items-center gap-2 text-[12.5px] text-faint">
+        {assignee && task.assignee ? <Avatar name={assignee} initials={initialsOf(assignee)} agent={kindOf(task.assignee) === "agent"} size="sm" decorative /> : null}
+        <span className={ABOVE_LINK}>
+          <span className="sr-only">Assignee </span>
+          {assignee && task.assignee ? <PrincipalName id={task.assignee} label={assignee} me={me} /> : "Unassigned"}
+        </span>
+        <span className="flex-1" />
+        {/* The plan read isn't summarized per task here, so a card can't know an estimate, and says so. */}
+        <span className="whitespace-nowrap">Not estimated</span>
+        <span className={cn(ABOVE_LINK, "max-w-24 truncate font-mono")} title={task.id}>
+          {task.id}
+        </span>
+      </div>
+    </BoardCard>
   );
 });

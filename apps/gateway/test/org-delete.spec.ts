@@ -214,6 +214,53 @@ describe("the delete's lock", () => {
   });
 });
 
+describe("agents while a delete holds the lock", () => {
+  it("refuses a claim, a pairing start and a link into the organization, leaving no link behind", async () => {
+    const creator = await signUp();
+    const org = await newOrg(creator);
+    const before = await claimedAgent(creator, org);
+    const now = Date.now();
+    await e.DB.prepare("INSERT INTO org_deletion (org_id, actor_id, idempotency_key, state, created_at, updated_at) VALUES (?, ?, 'held', 'pending', ?, ?)").bind(org, creator.id, now, now).run();
+    // A new claim into it is refused before the API registers anything.
+    const host = await generateKeypair();
+    const keypair = await generateKeypair();
+    const jwt = await signHostJWT({ hostKeypair: host, audience: BASE, agentPublicKey: keypair.publicKey, hostName: "test-host" } as never);
+    const registered = await (await call("/api/auth/agent/register", { method: "POST", headers: { "content-type": "application/json", origin: BASE, authorization: `Bearer ${jwt}` }, body: JSON.stringify({ name: "agent", mode: "delegated", capabilities: capabilitiesFor(e).map((c) => c.name), preferred_method: "device_authorization" }) })).json<any>();
+    const agents = async () => (await e.DB.prepare("SELECT COUNT(*) AS n FROM podster_agent WHERE org_id = ?").bind(org).first<{ n: number }>())!.n;
+    const counted = await agents();
+    const claim = (extra: object) => call("/claim", { method: "POST", headers: { "content-type": "application/json", origin: BASE, cookie: creator.cookie }, body: JSON.stringify({ agent_id: registered.agent_id, user_code: registered.approval?.user_code, org_id: org, ...extra }) });
+    const refused = await claim({});
+    expect([refused.status, (await refused.json<any>()).error?.code]).toEqual([409, "organization_deleting"]);
+    // Nor linked to an agent already there.
+    const linked = await claim({ link_agent_id: before.id });
+    expect(linked.status).toBe(409);
+    expect(await agents()).toBe(counted);
+    expect(await e.DB.prepare("SELECT COUNT(*) AS n FROM identity_link WHERE external_id = ?").bind(registered.agent_id).first()).toEqual({ n: 0 });
+    // A Runner pairing can't start in it either.
+    const paired = await dash(creator, "POST", "/pairing", {}, { "x-podster-org": org });
+    expect([paired.status, paired.code]).toEqual([409, "organization_deleting"]);
+    await e.DB.prepare("DELETE FROM org_deletion WHERE org_id = ?").bind(org).run();
+  });
+
+  it("after a restore mid-sweep, still ends the pairings and the credentials made before the delete, and keeps a newer one", async () => {
+    const creator = await signUp();
+    const org = await newOrg(creator);
+    const agent = await claimedAgent(creator, org);
+    const at = Date.now() + 1000;
+    // As a restore leaves a sweep that hadn't finished: the organization active again, the lock marked restored.
+    await e.DB.prepare("INSERT INTO org_deletion (org_id, actor_id, idempotency_key, state, created_at, updated_at) VALUES (?, ?, 'restored-key', 'restored', ?, ?)").bind(org, creator.id, at, at).run();
+    await e.DB.prepare("INSERT INTO identity_link (provider, external_id, agent_id, person_id, created_at) VALUES ('mcp_oauth', ?, ?, ?, ?)").bind(`grant_after_${org}`, agent.id, creator.id, at + 1000).run();
+    await e.DB.prepare("INSERT INTO pairing_host (host_id, person_id, agent_id, expires_at) VALUES (?, ?, ?, ?)").bind(`host_${org}`, creator.id, agent.id, at).run();
+    await sweepOrgDeletions(e);
+    const links = await e.DB.prepare("SELECT external_id FROM identity_link WHERE agent_id = ?").bind(agent.id).all();
+    expect(links.results).toEqual([{ external_id: `grant_after_${org}` }]);
+    expect(await e.DB.prepare("SELECT COUNT(*) AS n FROM pairing_host WHERE agent_id = ?").bind(agent.id).first()).toEqual({ n: 0 });
+    // Not marked disconnected by the sweep after a restore, and the lock is gone.
+    expect(await e.DB.prepare("SELECT revoked_at FROM podster_agent WHERE id = ?").bind(agent.id).first()).toEqual({ revoked_at: null });
+    expect(await lockOf(org)).toBeNull();
+  });
+});
+
 describe("recovering a delete", () => {
   it("keeps the lock when the API can't be reached, then lets it go once the API says nothing was deleted", async () => {
     const creator = await signUp();
@@ -248,6 +295,22 @@ describe("recovering a delete", () => {
     // Running the sweep again changes nothing.
     await sweepOrgDeletions(e, Date.now() + 3 * 60 * 1000);
     expect((await lockOf(org))?.state).toBe("done");
+  });
+
+  it("keeps a lock whose key isn't the one the delete committed under, and sends it to the back of the queue", async () => {
+    const creator = await signUp();
+    const org = await newOrg(creator);
+    const lost = { ...e, API: { fetch: async (request: Request) => { await (await e.API.fetch(request)).text(); return new Response("{}", { status: 502 }); } } } as unknown as Env;
+    const request = new Request(`${BASE}/api/orgs/${org}/delete`, { method: "POST", headers: { "idempotency-key": unique("k"), "content-type": "application/json" }, body: JSON.stringify({ confirm_name: NAME }) });
+    expect((await handleOrgDelete(request, lost, creator.id, org)).status).toBe(502);
+    await e.DB.prepare("UPDATE org_deletion SET idempotency_key = 'not-the-one', updated_at = 0 WHERE org_id = ?").bind(org).run();
+    await sweepOrgDeletions(e, Date.now() + 3 * 60 * 1000);
+    const lock = await e.DB.prepare("SELECT state, updated_at FROM org_deletion WHERE org_id = ?").bind(org).first<{ state: string; updated_at: number }>();
+    expect(lock?.state).toBe("pending");
+    expect(lock!.updated_at).toBeGreaterThan(0);
+    // Nothing was cut on the strength of someone else's answer.
+    expect(await orgsOf(creator)).toContain(org);
+    await e.DB.prepare("DELETE FROM org_deletion WHERE org_id = ?").bind(org).run();
   });
 
   it("finishes the cut from the cron when nobody retries", async () => {

@@ -59,20 +59,32 @@ async function factsFor(env: Env, org: string, person: string, checkOnly = false
 
 const deleterIdentity = (person: string, org: string, facts: OrgDeletionFacts): Identity => ({ kind: "person", id: person, org, orgs: [org], adminOrgs: [], orgSince: {}, orgDeletion: facts });
 
-/** Asks the organization's own object whether it's deleted, and which of its agents aren't disconnected yet. Null when it gave no answer. */
-async function askState(env: Env, org: string, actor: string, key: string): Promise<{ deleted: boolean; undisconnected: string[] } | null> {
+/**
+ * Asks the organization's own object whether it's deleted, whether by this key, and which of its agents aren't disconnected
+ * yet. Null when it gave no answer.
+ */
+async function askState(env: Env, org: string, actor: string, key: string): Promise<{ deleted: boolean; byThisKey: boolean; undisconnected: string[] } | null> {
   const facts = (await factsFor(env, org, actor, true)) ?? { org, name: "", personal: false, caller_is_member: false, caller_is_admin: false, caller_is_original_creator: false, admin_count: 0, agents: [], check_only: true };
   const response = await callApi(env, deleterIdentity(actor, org, facts), { method: "POST", path: `/v1/orgs/${org}/delete`, body: "{}", idempotencyKey: key });
   if (response.status !== 200) {
     await response.body?.cancel();
     return null;
   }
-  const answer = await response.json<{ deleted?: boolean; undisconnected?: unknown }>().catch(() => null);
-  if (typeof answer?.deleted !== "boolean" || !Array.isArray(answer.undisconnected)) return null;
-  return { deleted: answer.deleted, undisconnected: answer.undisconnected.filter((id): id is string => typeof id === "string") };
+  const answer = await response.json<{ deleted?: boolean; by_this_key?: boolean; undisconnected?: unknown }>().catch(() => null);
+  if (typeof answer?.deleted !== "boolean" || typeof answer.by_this_key !== "boolean" || !Array.isArray(answer.undisconnected)) return null;
+  return { deleted: answer.deleted, byThisKey: answer.by_this_key, undisconnected: answer.undisconnected.filter((id): id is string => typeof id === "string") };
 }
 
-const askDeleted = async (env: Env, org: string, actor: string, key: string) => (await askState(env, org, actor, key))?.deleted ?? null;
+/**
+ * Whether this lock's delete committed: true only for a deletion under this very key, false when the organization isn't
+ * deleted, and null for anything else, a deletion this key didn't make included, which leaves the lock as it is.
+ */
+async function askDeleted(env: Env, org: string, actor: string, key: string) {
+  const state = await askState(env, org, actor, key);
+  if (!state) return null;
+  if (state.deleted && state.byThisKey) return true;
+  return state.deleted ? null : false;
+}
 
 /** Step 3, in one batch, only while this lock is `pending`. Answers whether it cut. */
 async function cutAccess(env: Env, org: string, actor: string, now: number) {
@@ -93,35 +105,43 @@ async function cutAccess(env: Env, org: string, actor: string, now: number) {
 /** Lets a lock go after a definite refusal, so the organization's people can be changed again. */
 const release = (env: Env, org: string, actor: string) => env.DB.prepare(`DELETE FROM org_deletion WHERE org_id = ? AND actor_id = ? AND state = 'pending'`).bind(org, actor).run();
 
-type Lock = { org_id: string; actor_id: string; idempotency_key: string; state: string };
+type Lock = { org_id: string; actor_id: string; idempotency_key: string; state: string; created_at: number };
 
 /**
- * Step 4 for one organization: its agents ended here, unless a restore already came, and its departures delivered. Each
- * agent is marked disconnected at once, so no new assertion is minted for it; its credentials and Runner pairings end only
- * once the organization's object says its disconnect moved its generation, as a disconnect's cleanup always follows the
- * API's. Every part is safe to run again. Moves the lock on once nothing is left.
+ * Step 4 for one organization: its agents ended here, and its departures delivered. While the delete stands, each agent is
+ * marked disconnected at once, so no new assertion is minted for it. Its credentials and Runner pairings end only once the
+ * organization's object says its disconnect moved its generation, as a disconnect's cleanup always follows the API's. That
+ * holds after a restore too, which brings back none of them: only credentials made before the delete end, so one an admin
+ * connects after the restore stays. Every part is safe to run again. Moves the lock on once nothing is left, and otherwise
+ * to the back of the queue, so one stuck organization can't hold up the rest.
  */
 async function sweepOne(env: Env, lock: Lock, now = Date.now()) {
   const org = lock.org_id;
+  const restored = lock.state === "restored";
   let agentsLeft = false;
-  if (lock.state === "sweeping") {
-    const { results } = await env.DB.prepare(`SELECT id FROM podster_agent WHERE org_id = ? ORDER BY created_at, id LIMIT ?`).bind(org, MAX_AGENTS + 1).all<{ id: string }>();
-    await env.DB.prepare(`UPDATE podster_agent SET revoked_at = COALESCE(revoked_at, ?) WHERE org_id = ?`).bind(now, org).run();
-    const state = results.length ? await askState(env, org, lock.actor_id, lock.idempotency_key) : { deleted: true, undisconnected: [] };
+  const { results } = await env.DB.prepare(`SELECT id FROM podster_agent WHERE org_id = ? ORDER BY created_at, id LIMIT ?`).bind(org, MAX_AGENTS + 1).all<{ id: string }>();
+  if (!restored) await env.DB.prepare(`UPDATE podster_agent SET revoked_at = COALESCE(revoked_at, ?) WHERE org_id = ?`).bind(now, org).run();
+  if (results.length) {
+    const asked = await askState(env, org, lock.actor_id, lock.idempotency_key);
+    // Only this deletion's answer counts while it stands; after a restore, the organization's own list as it is now.
+    const state = asked && (restored ? !asked.deleted : asked.deleted && asked.byThisKey) ? asked : null;
     for (const agent of results) {
       if (!state || state.undisconnected.includes(agent.id)) {
         agentsLeft = true;
         continue;
       }
-      await revokeCredentials(env, agent.id);
+      await revokeCredentials(env, agent.id, lock.created_at);
       await endPairingsOf(env, agent.id);
     }
   }
   const { results: departures } = await env.DB.prepare(`SELECT id, person_id, org_id, left_at, actor_id FROM org_departure_outbox WHERE org_id = ? ORDER BY left_at LIMIT 100`).bind(org).all<DepartureRow>();
   for (const row of departures) await deliverDeparture(env, row).catch(() => console.error("departure not delivered", row.id));
   const left = await env.DB.prepare(`SELECT COUNT(*) AS n FROM org_departure_outbox WHERE org_id = ?`).bind(org).first<{ n: number }>();
-  if ((left?.n ?? 1) > 0 || agentsLeft) return;
-  if (lock.state === "restored") await env.DB.prepare(`DELETE FROM org_deletion WHERE org_id = ? AND state = 'restored'`).bind(org).run();
+  if ((left?.n ?? 1) > 0 || agentsLeft) {
+    await env.DB.prepare(`UPDATE org_deletion SET updated_at = ? WHERE org_id = ? AND state = ?`).bind(Date.now(), org, lock.state).run();
+    return;
+  }
+  if (restored) await env.DB.prepare(`DELETE FROM org_deletion WHERE org_id = ? AND state = 'restored'`).bind(org).run();
   else await env.DB.prepare(`UPDATE org_deletion SET state = 'done', updated_at = ? WHERE org_id = ? AND state = 'sweeping'`).bind(Date.now(), org).run();
 }
 
@@ -138,7 +158,7 @@ export async function handleOrgDelete(request: Request, env: Env, person: string
   const locked = await env.DB.prepare(
     `INSERT INTO org_deletion (org_id, actor_id, idempotency_key, state, created_at, updated_at) SELECT o.id, ?, ?, 'pending', ?, ? FROM organization o WHERE o.id = ? AND o.personal = 0 AND o.status = 'active' AND EXISTS (SELECT 1 FROM org_member m WHERE m.org_id = o.id AND m.person_id = ? AND m.role = 'admin' AND ((o.created_by = m.person_id AND m.created_at = o.created_at) OR (SELECT COUNT(*) FROM org_member a WHERE a.org_id = o.id AND a.role = 'admin') = 1)) AND ${NOT_DELETING("o.id")}`,
   ).bind(person, key, now, now, org, person).run();
-  const lock = await env.DB.prepare(`SELECT actor_id, idempotency_key, state FROM org_deletion WHERE org_id = ?`).bind(org).first<{ actor_id: string; idempotency_key: string; state: string }>();
+  const lock = await env.DB.prepare(`SELECT actor_id, idempotency_key, state, created_at FROM org_deletion WHERE org_id = ?`).bind(org).first<{ actor_id: string; idempotency_key: string; state: string; created_at: number }>();
   // A retry of this person's own delete reuses its lock, and the API answers it under the first key.
   const mine = lock?.actor_id === person && lock.state === "pending";
   if (!locked.meta.changes && !mine) {
@@ -167,7 +187,7 @@ export async function handleOrgDelete(request: Request, env: Env, person: string
     console.error("org delete not committed", org, response.status);
     return json(answer, response.status);
   }
-  if (await cutAccess(env, org, person, Date.now())) await sweepOne(env, { org_id: org, actor_id: person, idempotency_key: lockKey, state: "sweeping" }).catch(() => console.error("org delete sweep failed", org));
+  if (await cutAccess(env, org, person, Date.now())) await sweepOne(env, { org_id: org, actor_id: person, idempotency_key: lockKey, state: "sweeping", created_at: lock?.created_at ?? now }).catch(() => console.error("org delete sweep failed", org));
   console.log(JSON.stringify({ at: "organization.deleted", org, by: person }));
   return json({ status: "deleted" });
 }
@@ -200,18 +220,20 @@ export async function handleOrgRestore(request: Request, env: Env, identity: Ide
 
 /** The cron's part (step 4's retries, recovery and step 5): safe to run again, and one organization's failure doesn't stop the rest. */
 export async function sweepOrgDeletions(env: Env, now = Date.now()) {
-  const { results: stale } = await env.DB.prepare(`SELECT org_id, actor_id, idempotency_key FROM org_deletion WHERE state = 'pending' AND updated_at <= ? LIMIT ?`).bind(now - RECOVER_AFTER_MS, SWEPT_PER_RUN).all<{ org_id: string; actor_id: string; idempotency_key: string }>();
+  // Oldest attempt first, and each one that stays unsettled goes to the back, so one that never answers can't hold up the rest.
+  const { results: stale } = await env.DB.prepare(`SELECT org_id, actor_id, idempotency_key, created_at FROM org_deletion WHERE state = 'pending' AND updated_at <= ? ORDER BY updated_at, org_id LIMIT ?`).bind(now - RECOVER_AFTER_MS, SWEPT_PER_RUN).all<Omit<Lock, "state">>();
   for (const row of stale) {
     try {
       const committed = await askDeleted(env, row.org_id, row.actor_id, row.idempotency_key);
       if (committed === true) {
         if (await cutAccess(env, row.org_id, row.actor_id, Date.now())) await sweepOne(env, { ...row, state: "sweeping" });
       } else if (committed === false) await release(env, row.org_id, row.actor_id);
+      else await env.DB.prepare(`UPDATE org_deletion SET updated_at = ? WHERE org_id = ? AND state = 'pending'`).bind(Date.now(), row.org_id).run();
     } catch {
       console.error("org delete recovery failed", row.org_id);
     }
   }
-  const { results: sweeping } = await env.DB.prepare(`SELECT org_id, actor_id, idempotency_key, state FROM org_deletion WHERE state IN ('sweeping', 'restored') ORDER BY updated_at LIMIT ?`).bind(SWEPT_PER_RUN).all<Lock>();
+  const { results: sweeping } = await env.DB.prepare(`SELECT org_id, actor_id, idempotency_key, state, created_at FROM org_deletion WHERE state IN ('sweeping', 'restored') ORDER BY updated_at, org_id LIMIT ?`).bind(SWEPT_PER_RUN).all<Lock>();
   for (const row of sweeping) await sweepOne(env, row).catch(() => console.error("org delete sweep failed", row.org_id));
   const { results: due } = await env.DB.prepare(`SELECT id FROM organization WHERE status = 'deleted' AND deleted_at <= ? LIMIT ?`).bind(now - KEPT_MS - ERASE_MARGIN_MS, SWEPT_PER_RUN).all<{ id: string }>();
   for (const { id } of due) {

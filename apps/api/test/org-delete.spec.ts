@@ -269,12 +269,32 @@ describe("the erasure and an operator's restore", () => {
     expect([due.status, due.code]).toEqual([409, "restore_window_closed"]);
     await alarmPass(principal(org));
     expect(await allIn(org, "SELECT status, erased_at FROM org_state")).toEqual([{ status: "deleted", erased_at: deleted_at + SEVEN_DAYS }]);
-    expect(await allIn(org, "SELECT count(*) AS n FROM org_command")).toEqual([{ n: 0 }]);
+    // The delete's own answer stays, true for good now.
+    expect(await allIn(org, "SELECT count(*) AS n FROM org_command")).toEqual([{ n: 1 }]);
     await inPrincipal(org, (sql) => sql.exec("DROP TABLE test_org_now"));
     expect((await restore(org, OPERATOR)).code).toBe("restore_window_closed");
     // Nothing more is owed.
     await alarmPass(principal(org));
     expect(await nextAlarm(principal(org))).toBeNull();
+  });
+
+  it("never replays a kept answer across a restore: the old delete key decides again, and so does an old restore key", async () => {
+    const { org, creator, facts } = team();
+    const deleteKey = `odk-${crypto.randomUUID()}`;
+    const restoreKey = `odr-${crypto.randomUUID()}`;
+    expect((await del(org, creator, facts(), { confirm_name: NAME }, { key: deleteKey })).status).toBe(200);
+    expect((await restore(org, OPERATOR, restoreKey)).status).toBe(200);
+    // The gateway's question under the old key: not deleted, and not by it.
+    expect((await del(org, creator, facts({ check_only: true }), {}, { key: deleteKey })).body).toMatchObject({ deleted: false, by_this_key: false });
+    // A replay of the old delete key is decided again, so its answer is true of the organization.
+    const replayed = await del(org, creator, facts(), { confirm_name: NAME }, { key: deleteKey });
+    expect(replayed.status).toBe(200);
+    expect(await stateOf(org)).toEqual([{ status: "deleted" }]);
+    // And the old restore key, after that new delete, restores for real rather than answering from the first time.
+    const again = await restore(org, OPERATOR, restoreKey);
+    expect(again.status, again.text).toBe(200);
+    expect(await stateOf(org)).toEqual([{ status: "active" }]);
+    expect((await allIn(org, "SELECT type FROM org_event ORDER BY seq")).map((row: any) => row.type)).toEqual(["organization.deleted", "organization.restored", "organization.deleted", "organization.restored"]);
   });
 
   it("refuses a deleted room's restore while its organization is deleted, and allows it once the organization is back", async () => {

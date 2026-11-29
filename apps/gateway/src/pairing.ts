@@ -39,6 +39,7 @@
 import { calculateJwkThumbprint, decodeJwt, decodeProtectedHeader, importJWK, jwtVerify } from "jose";
 import { mintPairingRedeem, mintPairingSweep, type Identity } from "./assertion";
 import { capabilitiesFor } from "./capabilities";
+import { deletingNow } from "./organizations";
 import { callApi, clientKey, createAgent, createAuth, denied, json, linkOnce, personIdentity, rateLimited, withinLimit, type Env } from "./index";
 
 /**
@@ -397,6 +398,8 @@ export async function handlePairing(request: Request, url: URL, env: Env, identi
   const read = await session.json<Record<string, unknown>>().catch(() => null);
   if (!read) return denied("upstream_unavailable", 502);
   if (session.status !== 200 || typeof read.plugin_host_id !== "string") return noStore(json(read, session.status));
+  // No agent joins an organization a delete holds (decision 278).
+  if (typeof read.org_id === "string" && (await deletingNow(env, read.org_id))) return denied("organization_deleting", 409);
   const plugin = await pluginFacts(env, read.plugin_host_id);
   const activated = await callApi(env, identity, { method: "POST", path: `/v1/pairing/${agent}/activate`, body: JSON.stringify({ key_thumbprint: thumbprint, plugin }) });
   // A session that can't be activated any more is read again, so its host ends with it (M1).
@@ -598,6 +601,7 @@ async function start(request: Request, env: Env, identity: Identity & { kind: "p
   if (name === null || (name !== undefined && (name.length === 0 || new TextEncoder().encode(name).length > MAX_NAME_BYTES))) return denied("invalid_argument", 400);
   const limited = await strictLimit(env.STRICT_COUNTER as unknown as Counter, `pairing-start:${identity.id}`, START_PER_MINUTE, START_PER_DAY);
   if (limited) return limited;
+  if (await deletingNow(env, identity.org)) return denied("organization_deleting", 409);
 
   const listed = new Set(capabilitiesFor(env).map((c) => c.name));
   const allowlist = RUNNER_CAPABILITIES.filter((c) => listed.has(c));

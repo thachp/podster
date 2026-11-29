@@ -23,7 +23,8 @@ const membershipOf = (env: Env, org: string, person: string) =>
  */
 export const NOT_DELETING = (orgColumn: string) => `NOT EXISTS (SELECT 1 FROM org_deletion d WHERE d.org_id = ${orgColumn})`;
 
-const deletingNow = async (env: Env, org: string) => (await env.DB.prepare(`SELECT 1 AS n FROM org_deletion WHERE org_id = ?`).bind(org).first()) !== null;
+/** Whether a delete holds this organization's lock now. A check before work that adds to it; the statements still decide. */
+export const deletingNow = async (env: Pick<Env, "DB">, org: string) => (await env.DB.prepare(`SELECT 1 AS n FROM org_deletion WHERE org_id = ?`).bind(org).first()) !== null;
 
 /** An invitation can be used while it's pending and unexpired. It ends for good when its creator stops being an admin. */
 const LIVE = `i.status = 'pending' AND i.expires_at > ?`;

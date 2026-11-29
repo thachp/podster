@@ -8,7 +8,7 @@
 //!   command refuses `organization_deleted`: room slots, the release switch and the provisioning delegation.
 //! - **Its upkeep**, from the alarm ([`Principal::org_delete_upkeep`]): each listed agent disconnected through its own
 //!   object, which ends its places in every room, other organizations' included; then, 7 days on, the erasure, which ends
-//!   the window and keeps only ID-only rows.
+//!   the window; only ID-only rows were ever here.
 //! - **An operator's restore** ([`restore`]), within the 7 days: the organization active again, the release switch given
 //!   back if it was held, and `organization.restored`, recorded as Podster, never the operator's ID. Agents stay
 //!   disconnected; rooms, people, invitations and credentials don't come back from here.
@@ -189,6 +189,9 @@ pub(super) fn delete(sql: &SqlStorage, ask: &DeleteAsk<'_>, now: i64) -> R<Value
         )?;
     }
     let answer = json!({ "status": "deleted" });
+    // A kept answer belongs to one deletion: whatever an earlier delete or restore kept goes now, so an old key can never
+    // replay an answer that is no longer true. This delete's own retries still get its answer.
+    exec(sql, "DELETE FROM org_command", vec![])?;
     keep(sql, ask.actor, ask.key, &hash, &answer, now)?;
     Ok(answer)
 }
@@ -199,7 +202,7 @@ pub(super) fn check(sql: &SqlStorage, actor: &str, key: &str) -> R<Value> {
     exec(sql, SCHEMA, vec![])?;
     let by_key = !rows(
         sql,
-        "SELECT 1 FROM org_command WHERE actor_id = ? AND key = ?",
+        "SELECT 1 FROM org_command WHERE actor_id = ? AND key = ? AND json_extract(answer, '$.status') = 'deleted'",
         vec![actor.into(), key.into()],
     )?
     .is_empty();
@@ -269,6 +272,8 @@ pub(super) fn restore(sql: &SqlStorage, operator: &str, key: &str, now: i64) -> 
         vec![PODSTER.into(), now.into()],
     )?;
     let answer = json!({ "status": "restored", "deleted_by": deleted_by });
+    // The delete's kept answers end with it: replaying its key now decides again, and is never answered "deleted".
+    exec(sql, "DELETE FROM org_command", vec![])?;
     keep(sql, operator, key, &hash, &answer, now)?;
     Ok(answer)
 }
@@ -360,15 +365,14 @@ impl Principal {
         .and_then(|row| row["deleted_at"].as_i64())
         .is_some_and(|deleted_at| erase_due(deleted_at, org_now(&sql)));
         if erasing {
-            // Nothing here holds the organization's name or its people: what's left are IDs and times. The window ends,
-            // and the kept answers go, so nothing replays a delete that can no longer be undone.
+            // Nothing here holds the organization's name or its people: what's left are IDs and times. The window ends.
+            // The delete's kept answer stays, true for good now, so the gateway's sweep can still ask about its agents.
             let at = org_now(&sql);
             exec(
                 &sql,
                 "UPDATE org_state SET erased_at = ? WHERE status = 'deleted' AND erased_at IS NULL",
                 vec![at.into()],
             )?;
-            exec(&sql, "DELETE FROM org_command", vec![])?;
             console_log!("{}", json!({ "at": "org.erased", "org": org }));
         }
         Ok(())

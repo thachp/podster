@@ -7,7 +7,7 @@ import { betterAuth } from "better-auth";
 import { magicLink } from "better-auth/plugins/magic-link";
 import { APIError } from "better-auth/api";
 import { calculateJwkThumbprint, decodeJwt, type JWK } from "jose";
-import { handleOrgPeople, retryDepartures } from "./organizations";
+import { deletingNow, handleOrgPeople, retryDepartures } from "./organizations";
 import { handleOrgDelete, handleOrgRestore, sweepOrgDeletions } from "./org-delete";
 import { mintAssertion, type Identity } from "./assertion";
 import { CAPABILITIES, capabilitiesFor, InvalidArguments, jsonSchema, releaseRoutesAnswered, toApiCall, zodShape, type ApiCall, type Capability, type ListingOptions } from "./capabilities";
@@ -621,8 +621,9 @@ async function registerWithApi(env: Env, identity: Identity, agentId: string, or
 
 type LinkProvider = "agent_auth" | "mcp_oauth";
 
+// Only to an agent in the directory whose organization no delete holds (decision 278), so a link can't outlive its agent.
 const linkStatement = (env: Env, provider: LinkProvider, externalId: string, agentId: string, person: string, now: number) =>
-  env.DB.prepare(`INSERT INTO identity_link (provider, external_id, agent_id, person_id, created_at) VALUES (?, ?, ?, ?, ?)`).bind(provider, externalId, agentId, person, now);
+  env.DB.prepare(`INSERT INTO identity_link (provider, external_id, agent_id, person_id, created_at) SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM podster_agent a WHERE a.id = ? AND NOT EXISTS (SELECT 1 FROM org_deletion d WHERE d.org_id = a.org_id))`).bind(provider, externalId, agentId, person, now, agentId);
 
 export async function createAgent(env: Env, org: string, name: string, provider: LinkProvider, externalId: string, agentId: string, person: string) {
   const now = Date.now();
@@ -948,6 +949,8 @@ async function approveConsent(request: Request, env: Env, gatewayUrl: string, us
 
   const identity = await personIdentity(env, new Request(request.url, { headers: { "x-podster-org": org } }), userId);
   if (!identity) return denied("not_allowed", 403);
+  // No agent joins, and no credential is linked or renewed, while a delete holds the organization (decision 278).
+  if (await deletingNow(env, org)) return denied("organization_deleting", 409);
   // One person, client and organization is one credential, so a repeat consent or double submit keeps the same agent.
   const externalId = `grant_${await sha256Hex(`${person}|${parsed.clientId}|${org}`)}`;
   const existing = await env.DB.prepare(`SELECT agent_id FROM identity_link WHERE provider = 'mcp_oauth' AND external_id = ?`).bind(externalId).first<{ agent_id: string }>();
@@ -1168,6 +1171,8 @@ async function claim(request: Request, env: Env, userId: string, body: ClaimBody
     // If two people raced with the right code, only the one the plugin recorded goes on.
     if (result?.status !== "approved" || !(await claimedByThisPerson(env, pluginAgent, userId))) return denied("not_allowed", 403);
   }
+  // No agent joins, and no credential is linked, while a delete holds the organization (decision 278).
+  if (await deletingNow(env, org)) return denied("organization_deleting", 409);
   const registered = await env.DB.prepare(`SELECT name FROM agent WHERE id = ?`).bind(pluginAgent).first<{ name: string | null }>();
   const name = suppliedName || fitName(registered?.name ?? "") || "agent";
   if (linked) {
@@ -1185,8 +1190,9 @@ async function claim(request: Request, env: Env, userId: string, body: ClaimBody
  * Ends every credential for an agent, so reconnecting can't bring back a leaked one. Links go last, so a failure partway
  * can be run again. An Agent Auth key ends in the plugin too, or its owner could claim it again without a code.
  */
-export async function revokeCredentials(env: Env, agentId: string) {
-  const { results } = await env.DB.prepare(`SELECT provider, external_id, person_id FROM identity_link WHERE agent_id = ?`).bind(agentId).all<{ provider: string; external_id: string; person_id: string }>();
+export async function revokeCredentials(env: Env, agentId: string, linkedBy = Number.MAX_SAFE_INTEGER) {
+  // `linkedBy`: only links made by then end, for an organization's delete swept after a restore (decision 278).
+  const { results } = await env.DB.prepare(`SELECT provider, external_id, person_id FROM identity_link WHERE agent_id = ? AND created_at <= ?`).bind(agentId, linkedBy).all<{ provider: string; external_id: string; person_id: string }>();
   for (const link of results) {
     if (link.provider === "mcp_oauth") {
       for (const id of await grantIds(env, link.person_id, link.external_id)) await env.OAUTH_PROVIDER.revokeGrant(id, link.person_id);
@@ -1198,7 +1204,7 @@ export async function revokeCredentials(env: Env, agentId: string) {
       ]);
     }
   }
-  await env.DB.prepare(`DELETE FROM identity_link WHERE agent_id = ?`).bind(agentId).run();
+  await env.DB.prepare(`DELETE FROM identity_link WHERE agent_id = ? AND created_at <= ?`).bind(agentId, linkedBy).run();
 }
 
 /** Disconnect and reconnect. The API decides; the directory follows so new assertions carry the right generation. */

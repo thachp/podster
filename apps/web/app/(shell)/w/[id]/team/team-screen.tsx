@@ -22,6 +22,7 @@ import { LeaveWorkroom } from "./leave-workroom";
 import { accessLabel, isExternal, isOutsidePerson, PRESET_LABELS, PRESET_SUMMARIES, roleLabel, type Member, type PendingInvitation, type RoleRead, type Viewer } from "./model";
 import { PersonInvitation } from "./person-invitation";
 import { RoleOpenings, RoleSheet } from "./role-openings";
+import { WhenDone } from "./when-done";
 
 /** Up to two initials from a name already made plain, for a decorative avatar beside it. */
 export const initialsOf = (name: string) =>
@@ -178,6 +179,8 @@ export function TeamScreen(props: TeamProps) {
 
       {canManage && !archived ? <AddParticipants base={base} isOwner={isOwner} canAdd={viewer.adminOrgs.length > 0} orgs={orgs} agents={agents} agentsPartial={agentsPartial} orgNames={orgNames} memberIds={memberIds} send={send} /> : null}
       {canManage ? <Invitations openings={roles?.roles ?? []} base={base} room={room} archived={archived} invitations={invitations} orgLabel={orgLabel} label={(id) => textNameOf(id, viewer.id, names)} send={send} focusAfter={noticeRef} /> : null}
+
+      {policyVersion !== null ? <WhenDone base={base} room={room} archived={archived} policyVersion={policyVersion} /> : null}
 
       <AccessSheet roomId={roomId} roomName={roomName} viewer={viewer} names={names} orgNames={orgNames} />
       <RoleSheet roomId={roomId} roomName={roomName} label={label} />

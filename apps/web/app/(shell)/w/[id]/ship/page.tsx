@@ -16,11 +16,12 @@ import { parseApprovals, type ApprovalItem } from "../../../attention/attention-
 import { previewRead, previewState } from "./preview-model";
 import { PreviewSection } from "./preview-section";
 import { AppDomain, PreviewHostname } from "./custom-domain";
-import { GoBack, ReleaseStep } from "./release-step";
+import { ReleaseHistory, ReleaseStep } from "./release-step";
+import { releaseHistory } from "./release-history";
 import { ApprovedWork, Infrastructure, Step } from "./ship-steps";
 import { ShipSections } from "./ship-sections";
 import { ShareRepository } from "./share-repository";
-import { holdsDeployGrant, liveNow, MAX_TASK_CHECKS, releasePlan, rollbackTargets, shipTaskOf, type ShipTask } from "./ship-model";
+import { holdsDeployGrant, liveNow, MAX_TASK_CHECKS, releasePlan, shipTaskOf, type ShipTask } from "./ship-model";
 
 /** A read that threw, such as a lost connection, is a failed read: its section says so, and the page still renders. */
 const settled = <T,>(read: Promise<GatewayResult<T>>) => read.catch((): GatewayResult<T> => ({ ok: false, status: 0, code: "read_failed" }));
@@ -124,8 +125,8 @@ export default async function Ship({ params }: { params: Promise<{ id: string }>
           </ul>
         ) : null}
         <ReleaseStep roomId={id} plan={plan} mayRelease={mayRelease} managesPreview={manages} />
-        {isPublic !== false && !archived ? <GoBack roomId={id} targets={rollbackTargets(shipTasks)} mayRelease={mayRelease} /> : null}
       </Step>
+      <ReleaseHistory roomId={id} rows={releaseHistory(shipTasks)} mayGoBack={mayRelease && isPublic !== false && !archived} repository={fullName} checked={shipTasks.length} failed={taskList?.ok === false} />
     </>
   );
 

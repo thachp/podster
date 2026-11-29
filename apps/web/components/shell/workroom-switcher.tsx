@@ -86,7 +86,7 @@ function MenuBody({ list, orgs, currentRoom, currentOrg }: { list: RoomList | nu
   return (
     <>
       {groups.map((group, index) => (
-        <Fragment key={group.kind === "org" ? group.org.id : "other"}>
+        <Fragment key={group.kind === "org" ? group.org.id : group.kind}>
           {index > 0 ? <DropdownMenuSeparator className="-mx-1" /> : null}
           <Group group={group} currentRoom={currentRoom} currentOrg={currentOrg} />
         </Fragment>
@@ -97,7 +97,7 @@ function MenuBody({ list, orgs, currentRoom, currentOrg }: { list: RoomList | nu
 
 function Group({ group, currentRoom, currentOrg }: { group: MenuGroup; currentRoom: string | null; currentOrg: string | null }) {
   const id = useId();
-  const label = group.kind === "other" ? "Other workrooms" : group.org.personal ? "Personal" : named(group.org.name);
+  const label = group.kind === "external" ? "Other organizations" : group.kind === "other" ? "Other workrooms" : group.org.personal ? "Personal" : named(group.org.name);
   return (
     <DropdownMenuGroup aria-labelledby={id}>
       <p id={id} className="px-2.5 pt-1.5 pb-1 text-xs text-faint">
@@ -122,12 +122,8 @@ function RoomItem({ room, current }: { room: ListedRoomRow; current: boolean }) 
           <span className="sr-only">, </span>
           <span className="truncate text-xs text-muted-foreground">{sub}</span>
         </span>
-        {current ? (
-          <>
-            <Check aria-hidden className="size-4 flex-none text-foreground" />
-            <span className="sr-only">, current</span>
-          </>
-        ) : null}
+        {/* aria-current says it; the tick is only for the eye. */}
+        {current ? <Check aria-hidden className="size-4 flex-none text-foreground" /> : null}
       </Link>
     </DropdownMenuItem>
   );

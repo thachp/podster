@@ -334,6 +334,53 @@ describe("the workroom switcher", () => {
     expect(fetchMock.mock.calls.filter(([url]) => url === "/api/v1/workspaces")).toHaveLength(0);
   });
 
+  it("lists apart, under Other organizations, a room counted under Personal that the person doesn't own, and never shows it as Personal's", async () => {
+    const withShared: RoomList = { ok: true, rows: [{ workspace_id: "ws_s", workspace_name: "Aardvark", role: "member", status: "active", org_id: "org_p" }, ...(listed.ok ? listed.rows : [])] };
+    shell({ at: null, rooms: withShared, lastRoom: "ws_s" });
+    // Their last room, and first by name, but another organization's: the card stays on a room Personal owns.
+    expect(screen.getByRole("button", { name: /^Notes,/ })).toBeInTheDocument();
+    const menu = await openSwitcher(/^Notes,/);
+    expect(groupNames(menu)).toEqual(["Personal", "Acme", "Beta", "Other organizations"]);
+    const groups = within(menu).getAllByRole("group");
+    expect(within(groups[0]).queryByText("Aardvark")).toBeNull();
+    expect(within(groups[3]).getByRole("menuitem", { name: /Aardvark/ })).toHaveAttribute("href", "/w/ws_s/overview");
+  });
+
+  it("with only invited rooms counted under Personal, shows Personal's empty card", () => {
+    shell({ at: null, rooms: { ok: true, rows: [{ workspace_id: "ws_s", workspace_name: "Shared", role: "member", status: "active", org_id: "org_p" }] }, currentOrg: "org_p" });
+    expect(screen.getByRole("button", { name: /^Pat Lee,\s*No workrooms yet · start one$/ })).toBeInTheDocument();
+  });
+
+  it("asks for the list again on coming out of a room once the shell's own read is past ⌘K's minute", async () => {
+    let now = 1_000_000;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    fetchMock.mockImplementation(async () => new Response(JSON.stringify({ workspaces: [{ workspace_id: "ws_z", workspace_name: "Zebra", role: "owner", status: "active", org_id: "org_p" }] }), { headers: { "content-type": "application/json" } }));
+    const view = (path: string) => (
+      <AppShell unread={0} account={account} room={null} rooms={listed} orgs={orgs}>
+        {path}
+      </AppShell>
+    );
+    setUrl("/agents");
+    const { rerender } = render(view("/agents"));
+    expect(screen.getByRole("button", { name: /^Notes,/ })).toBeInTheDocument();
+    // Into a room and out again within the minute: the seed still answers, and nothing is asked.
+    setUrl("/w/ws_1/tasks");
+    rerender(view("/w/ws_1/tasks"));
+    setUrl("/agents");
+    rerender(view("/agents"));
+    expect(fetchMock.mock.calls.filter(([url]) => url === "/api/v1/workspaces")).toHaveLength(0);
+    // Out again after it: the layout's `rooms` is the first render's, so the list is asked again and the card follows it.
+    setUrl("/w/ws_1/tasks");
+    rerender(view("/w/ws_1/tasks"));
+    now += 61_000;
+    setUrl("/workrooms");
+    rerender(view("/workrooms"));
+    expect(await screen.findByRole("button", { name: /^Zebra,/ })).toBeInTheDocument();
+    expect(fetchMock.mock.calls.filter(([url]) => url === "/api/v1/workspaces")).toHaveLength(1);
+    clock.mockRestore();
+    fetchMock.mockImplementation(async () => new Response("null"));
+  });
+
   it("offers to start one in an empty organization only while acting in it", async () => {
     shell({ at: null, currentOrg: "org_1" });
     const menu = await openSwitcher(/^Notes,/);
@@ -348,7 +395,8 @@ describe("the workroom switcher", () => {
     const menu = await openSwitcher(/^Billing v2,/);
     const current = await within(menu).findByRole("menuitem", { name: /Billing v2/ });
     expect(current).toHaveAttribute("aria-current", "page");
-    expect(current).toHaveTextContent("current");
+    // aria-current says it once; no hidden words repeat it.
+    expect(current).not.toHaveTextContent("current");
     await userEvent.keyboard("{Escape}");
     await waitFor(() => expect(screen.getByRole("button", { name: /^Billing v2,/ })).toHaveFocus());
     await openSwitcher(/^Billing v2,/);

@@ -107,8 +107,9 @@ export function AppShell({
   const paletteRoom = inRoom ? { id: inRoom.id, name: known?.name ?? "This workroom", canManage: known?.canManage ?? false } : null;
   const openShortcuts = useCallback(() => setShortcuts(true), []);
 
-  // Outside a room the card is a Personal room (owner, 2026-11-29), from the shell's own list, or, after a client navigation
-  // out of a room, whose render didn't read it, from the list ⌘K shares.
+  // Outside a room the card is a Personal room (owner, 2026-11-29), from the list ⌘K shares. The shell's own read seeds it,
+  // so a fresh render asks nothing more; but a client navigation keeps this layout, and its first `rooms` with it, all
+  // session, so each time the person comes out of a room the list is asked again once the seed is past ⌘K's minute.
   const [clientRooms, setClientRooms] = useState<RoomList | null>(null);
   const [last, setLast] = useState(lastRoom);
   useEffect(() => {
@@ -116,7 +117,7 @@ export function AppShell({
   }, [rooms]);
   const outside = inRoom === null;
   useEffect(() => {
-    if (!outside || rooms) return;
+    if (!outside) return;
     let live = true;
     void readRooms().then((read) => live && setClientRooms(read));
     return () => {
@@ -131,7 +132,7 @@ export function AppShell({
     document.cookie = `${LAST_ROOM_COOKIE}=${encodeURIComponent(knownId)}; path=/; max-age=${YEAR_SECONDS}; samesite=lax${secure}`;
     setLast(knownId);
   }, [knownId]);
-  const list = rooms ?? clientRooms;
+  const list = clientRooms ?? rooms;
   const chosen = inRoom || !list?.ok || !orgs ? null : defaultRoom(list.rows, orgs, last);
   const personal = orgs?.find((org) => org.personal) ?? null;
   const card: SwitcherCard = inRoom ? { kind: "room", name: known?.name ?? null } : chosen ? { kind: "room", name: chosen.workspace_name || null } : !orgs ? { kind: "unknown" } : list === null ? { kind: "loading" } : list.ok && personal ? { kind: "empty", personal } : { kind: "unknown" };

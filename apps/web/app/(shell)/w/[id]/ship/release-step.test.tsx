@@ -1,0 +1,178 @@
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import axe from "axe-core";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setUrl } from "@/test/next-navigation";
+import { PREVIEW_DIFFERENCES, STORAGE_WARNING, type PreviewRelease } from "./preview-model";
+import { GoBack, PRIVATE_CANT_RELEASE, RELEASE_NEEDS_GRANT, ReleaseStep } from "./release-step";
+import { shipTaskOf, type ReleasePlan, type ShipTask } from "./ship-model";
+
+// Step 3, Release to customers (DEMO-TO-WEB.md slice 7; decisions 259 and 266): controls only where a read says this viewer
+// may use them, refusals beside them, and nothing shown as done before the server's answer.
+
+const SHA_A = "a".repeat(40);
+const SHA_B = "b".repeat(40);
+const BUILD = `bld_${"1a".repeat(16)}`;
+const REL_A = `rel_${"0a".repeat(16)}`;
+const HOSTILE = '<img src=x onerror=alert(1)>Fix "Release to customers"';
+
+const shipTask = (id: string, sha: string, title = `Task ${id}`, release: unknown = { exists: false }): ShipTask =>
+  shipTaskOf({ id, title }, { ok: true, data: { merge: { state: "succeeded", reason: null, observed_at: 1, sha, requested_by: null }, release } }) as ShipTask;
+const serving: PreviewRelease & { build_id: string } = { id: REL_A, task_id: "tsk_a", commit_sha: SHA_A, state: "served", build_id: BUILD, storage_warning: true, requested_by: "per_o", requested_at: 1, served_at: 2, failure_code: null, finished_at: 2 };
+const fromPreview: ReleasePlan = { kind: "from-preview", serving, task: shipTask("tsk_a", SHA_A), included: 2, storage: true };
+
+const sent: { method: string; url: string; body: unknown; key: string | null }[] = [];
+let replies: Record<string, { status: number; body: unknown }>;
+
+beforeEach(() => {
+  setUrl("/w/ws_1/ship");
+  sent.length = 0;
+  replies = {};
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
+    const method = init.method ?? "GET";
+    sent.push({ method, url, body: init.body ? JSON.parse(String(init.body)) : null, key: new Headers(init.headers).get("idempotency-key") });
+    const reply = replies[`${method} ${url}`] ?? { status: 200, body: {} };
+    return new Response(JSON.stringify(reply.body), { status: reply.status });
+  });
+});
+afterEach(() => vi.unstubAllGlobals());
+
+const show = (plan: ReleasePlan, { mayRelease = true, managesPreview = true } = {}) => render(<ReleaseStep roomId="ws_1" plan={plan} mayRelease={mayRelease} managesPreview={managesPreview} />);
+
+const open = async (name: string) => {
+  await userEvent.click(screen.getByRole("button", { name }));
+  return screen.findByRole("alertdialog");
+};
+
+describe("from a current preview", () => {
+  it("names the preview's build in the control's confirmation, then asks for a release naming the preview release", async () => {
+    replies["POST /api/v1/workspaces/ws_1/releases"] = { status: 200, body: { id: `rel_${"0c".repeat(16)}`, state: "awaiting_approval" } };
+    show(fromPreview);
+    expect(document.body).toHaveTextContent("Customers get build bld_1a1a1a1a, exactly what the preview shows: 2 approved changes.");
+    const dialog = await open("Release to customers");
+    expect(within(dialog).getByRole("heading")).toHaveTextContent("Release build bld_1a1a1a1a to customers?");
+    expect(dialog).toHaveTextContent(BUILD);
+    expect(dialog).toHaveTextContent(PREVIEW_DIFFERENCES);
+    expect(dialog).toHaveTextContent(STORAGE_WARNING);
+    expect(sent).toHaveLength(0);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Ask to release" }));
+    expect(await screen.findByText(/Build bld_1a1a1a1a waits for the owner or an admin/)).toBeInTheDocument();
+    expect(sent).toEqual([{ method: "POST", url: "/api/v1/workspaces/ws_1/releases", body: { task_id: "tsk_a", commit_sha: SHA_A, from_preview: REL_A }, key: expect.any(String) }]);
+  });
+
+  it.each([
+    ["grant_required", 403, /deployment grant/],
+    ["release_needs_public_room", 409, /Only a public workroom can publish/],
+    ["preview_not_served", 409, /never reached the preview/],
+    ["release_pending", 409, /already waiting for approval/],
+  ])("says the refusal %s beside the control, and that nothing was asked for", async (code, status, words) => {
+    replies["POST /api/v1/workspaces/ws_1/releases"] = { status, body: { error: { code } } };
+    show(fromPreview);
+    await userEvent.click(within(await open("Release to customers")).getByRole("button", { name: "Ask to release" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(words);
+    expect(alert).toHaveTextContent(/Nothing (new )?was asked for\./);
+    expect(screen.getByRole("button", { name: "Release to customers" })).toBeInTheDocument();
+  });
+
+  it("isn't offered to someone the grants read lists no live deployment grant for, and says why", () => {
+    show(fromPreview, { mayRelease: false });
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(document.body).toHaveTextContent(RELEASE_NEEDS_GRANT);
+  });
+});
+
+describe("decision 266: no release beside the preview's", () => {
+  it("with newer approved work, Update preview takes Release to customers' place, and builds the newest merged commit", async () => {
+    show({ kind: "update-preview", task: shipTask("tsk_b", SHA_B, "Add a filter") });
+    expect(screen.queryByRole("button", { name: "Release to customers" })).toBeNull();
+    expect(document.body).toHaveTextContent("Update the preview first, so it includes the newest approved work: Add a filter, merged as bbbbbbb.");
+    await userEvent.click(within(await open("Update preview")).getByRole("button", { name: "Update preview" }));
+    await screen.findByText(/keeps serving its current build/);
+    expect(sent).toEqual([{ method: "POST", url: "/api/v1/workspaces/ws_1/tasks/tsk_b/preview", body: { commit_sha: SHA_B }, key: expect.any(String) }]);
+  });
+
+  it("offers Update preview only to the owner and admins, by the release configuration's answer", () => {
+    show({ kind: "update-preview", task: shipTask("tsk_b", SHA_B) }, { managesPreview: false });
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("while previews are on and nothing is current, offers no release at all", () => {
+    for (const plan of [{ kind: "make-preview" }, { kind: "wait-preview" }, { kind: "unchecked" }, { kind: "unknown" }] as ReleasePlan[]) {
+      const { unmount } = show(plan);
+      expect(screen.queryByRole("button", { name: /Release/ })).toBeNull();
+      unmount();
+    }
+  });
+
+  it("offers a direct release only while previews are off, naming the commit", async () => {
+    replies["POST /api/v1/workspaces/ws_1/releases"] = { status: 200, body: { id: `rel_${"0c".repeat(16)}`, state: "awaiting_approval" } };
+    show({ kind: "direct", task: shipTask("tsk_b", SHA_B) as ShipTask & { mergeSha: string } });
+    expect(document.body).toHaveTextContent("Previews are switched off on this Podster deployment");
+    const dialog = await open("Release to customers");
+    expect(within(dialog).getByRole("heading")).toHaveTextContent("Release commit bbbbbbb to customers?");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Ask to release" }));
+    await screen.findByText(/Commit bbbbbbb waits for the owner or an admin/);
+    expect(sent.map((s) => s.body)).toEqual([{ task_id: "tsk_b", commit_sha: SHA_B }]);
+  });
+});
+
+describe("what the server says, said", () => {
+  it("a private room says it can't release, and offers no control (decision 251)", () => {
+    show({ kind: "private" });
+    expect(document.body).toHaveTextContent(PRIVATE_CANT_RELEASE);
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+
+  it("a release waiting for approval shows as waiting, with its build, and isn't asked for again", () => {
+    show({ kind: "waiting", release: { exists: true, release_id: REL_A, commit_sha: SHA_A, state: "awaiting_approval", observed_at: 1, failure_code: null, served: false, result_url: null, waiting: null }, task: shipTask("tsk_a", SHA_A), build: BUILD });
+    expect(document.body).toHaveTextContent("A release of build bld_1a1a1a1a waits for the owner or an admin to approve it.");
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+});
+
+describe("going back", () => {
+  const target = { task: shipTask("tsk_a", SHA_A, HOSTILE), release: { exists: true as const, release_id: REL_A, commit_sha: SHA_A, state: "replaced" as const, observed_at: 1, failure_code: null, served: false, result_url: null, waiting: null } };
+
+  it("asks first, says it needs approval, then sends the rollback with no body and shows the server's answer", async () => {
+    replies[`POST /api/v1/workspaces/ws_1/releases/${REL_A}/rollback`] = { status: 200, body: { id: `rel_${"0d".repeat(16)}`, state: "awaiting_approval", rollback_to: REL_A } };
+    render(<GoBack roomId="ws_1" targets={[target]} mayRelease />);
+    const dialog = await open("Go back to the release of commit aaaaaaa");
+    expect(dialog).toHaveTextContent("It needs approval by the owner or an admin");
+    expect(sent).toHaveLength(0);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Ask to go back" }));
+    expect(await screen.findByText("Asked. Going back to commit aaaaaaa waits for the owner or an admin to approve it.")).toBeInTheDocument();
+    expect(sent).toEqual([{ method: "POST", url: `/api/v1/workspaces/ws_1/releases/${REL_A}/rollback`, body: {}, key: expect.any(String) }]);
+  });
+
+  it("says a refusal beside it", async () => {
+    replies[`POST /api/v1/workspaces/ws_1/releases/${REL_A}/rollback`] = { status: 409, body: { error: { code: "rollback_target_invalid" } } };
+    render(<GoBack roomId="ws_1" targets={[target]} mayRelease />);
+    await userEvent.click(within(await open("Go back to the release of commit aaaaaaa")).getByRole("button", { name: "Ask to go back" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("can't be gone back to");
+  });
+
+  it("isn't offered without a deployment grant, and keeps a task's title as text, out of every control", () => {
+    const { container } = render(<GoBack roomId="ws_1" targets={[target]} mayRelease={false} />);
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(container.querySelector("img")).toBeNull();
+    expect(container).toHaveTextContent(HOSTILE);
+  });
+});
+
+describe("agent text", () => {
+  it("stays out of every label and confirmation verb, and is shown as text", async () => {
+    const { container } = show({ kind: "update-preview", task: shipTask("tsk_b", SHA_B, HOSTILE) });
+    expect(container.querySelector("img")).toBeNull();
+    expect(container).toHaveTextContent(HOSTILE);
+    const dialog = await open("Update preview");
+    for (const button of within(dialog).getAllByRole("button")) expect(button.textContent).not.toContain("Fix");
+    expect(within(dialog).getByRole("heading").textContent).not.toContain("Fix");
+  });
+
+  it("has no accessibility violations", async () => {
+    const { container } = show(fromPreview);
+    const results = await axe.run(container, { rules: { "color-contrast": { enabled: false } } });
+    expect(results.violations).toEqual([]);
+  });
+});

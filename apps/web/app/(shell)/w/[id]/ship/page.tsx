@@ -1,12 +1,26 @@
-import Link from "next/link";
-import { gatewayQuery } from "@/lib/gateway/server";
-import { canManageWorkroom, isArchived, loadWorkroom } from "@/lib/workroom";
+import { ReadFailure } from "@/components/shell/read-failure";
+import { Status } from "@/components/design-system/status";
+import { SettingsList, SettingsRow } from "@/components/design-system/layout";
+import { plainName } from "@/components/agent-content/text";
+import { gatewayQuery, getIdentity, getOrganizations } from "@/lib/gateway/server";
+import { isArchived, loadWorkroom } from "@/lib/workroom";
 import type { GatewayResult } from "@/lib/gateway/result";
-import { loadTasks } from "../tasks/load-tasks";
-import type { RoomRepository } from "../settings/repository-model";
+import { loadNames, loadTasks, orgNamesOf, orgRows } from "../tasks/load-tasks";
+import { parseCrossRoomTarget } from "../tasks/task-model";
+import { TaskSheet } from "../tasks/task-sheet";
+import { hostnameAvailability, releaseAvailability, type AppHostname, type ReleaseConfig } from "../settings/release-model";
+import type { RepoGrant, RoomRepository } from "../settings/repository-model";
 import type { RoomVisibility } from "../settings/visibility-model";
-import { previewRead } from "./preview-model";
+import { ApprovalCard } from "../../../attention/release-approvals";
+import { parseApprovals, type ApprovalItem } from "../../../attention/attention-model";
+import { previewRead, previewState } from "./preview-model";
 import { PreviewSection } from "./preview-section";
+import { AppDomain, PreviewHostname } from "./custom-domain";
+import { GoBack, ReleaseStep } from "./release-step";
+import { ApprovedWork, Infrastructure, Step } from "./ship-steps";
+import { ShipSections } from "./ship-sections";
+import { ShareRepository } from "./share-repository";
+import { holdsDeployGrant, liveNow, MAX_TASK_CHECKS, releasePlan, rollbackTargets, shipTaskOf, type ShipTask } from "./ship-model";
 
 /** A read that threw, such as a lost connection, is a failed read: its section says so, and the page still renders. */
 const settled = <T,>(read: Promise<GatewayResult<T>>) => read.catch((): GatewayResult<T> => ({ ok: false, status: 0, code: "read_failed" }));
@@ -15,50 +29,125 @@ const settled = <T,>(read: Promise<GatewayResult<T>>) => read.catch((): GatewayR
 const TASK_PAGES = 2;
 
 /**
- * Ship (M8 step 11; docs/m8-preview-plan.md section 10): the room's preview, for anyone the room lets read it. Every
- * control follows an API answer: the preview read says what there is, the release configuration answering this viewer
- * says they're the room's owner or an admin as a person, and the visibility read says whether the room may publish.
+ * Ship (DEMO-TO-WEB.md slice 7; docs/m8-preview-plan.md section 10): Releases as three steps, approved work, the preview and
+ * the release to customers, with Infrastructure and Settings beside them. Every control follows an API answer for this
+ * viewer: the release configuration answers only the room's owner and admins as people, the grants read lists a person
+ * their own deployment grant, the approvals list answers only those who may approve, and the preview read says what there
+ * is. Rust decides every command again.
+ *
+ * Reads, at most: the room, the preview, the release configuration, visibility, the repository, two task pages, the
+ * grants, the approvals, the custom domain, and the release status of the 8 newest finished tasks and the preview's own:
+ * 19, plus names and the agents list only where an approval or a domain request names someone.
  */
 export default async function Ship({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   const room = await loadWorkroom(id);
   const ws = encodeURIComponent(id);
-  const [previewAnswer, releaseConfig] = await Promise.all([settled(gatewayQuery<unknown>(`/api/v1/workspaces/${ws}/preview`)), settled(gatewayQuery<unknown>(`/api/v1/workspaces/${ws}/release-config`))]);
+  const archived = isArchived(room);
+  const [identity, previewAnswer, releaseConfig] = await Promise.all([getIdentity(), settled(gatewayQuery<unknown>(`/api/v1/workspaces/${ws}/preview`)), settled(gatewayQuery<ReleaseConfig>(`/api/v1/workspaces/${ws}/release-config`))]);
+  const me = identity.ok ? identity.data.id : null;
   const read = previewRead(previewAnswer);
   const manages = releaseConfig.ok;
-  // Only read further where there is a preview card to show.
-  const shows = read.kind === "read";
-  const [visibility, repository, tasks] = await Promise.all([
-    shows && manages ? settled(gatewayQuery<RoomVisibility>(`/api/v1/workspaces/${ws}/visibility`)) : null,
-    shows ? settled(gatewayQuery<RoomRepository>(`/api/v1/workspaces/${ws}/repository`)) : null,
-    shows ? settled(loadTasks(gatewayQuery, id, "&status=completed&order=newest", TASK_PAGES)) : null,
-  ]);
+  const releaseAnswer = releaseAvailability(releaseConfig);
+  // Release off for the deployment: its routes answer as missing to everyone, and there is nothing further to read.
+  const releaseExists = !(releaseAnswer.kind === "off" && read.kind === "unavailable");
+
+  const [visibility, repository, taskList, grantsRead, approvalsRead, hostnameRead] = releaseExists
+    ? await Promise.all([
+        manages ? settled(gatewayQuery<RoomVisibility>(`/api/v1/workspaces/${ws}/visibility`)) : null,
+        settled(gatewayQuery<RoomRepository>(`/api/v1/workspaces/${ws}/repository`)),
+        settled(loadTasks(gatewayQuery, id, "&status=completed&order=newest", TASK_PAGES)),
+        settled(gatewayQuery<{ grants: RepoGrant[] }>(`/api/v1/workspaces/${ws}/repository/grants`)),
+        manages ? settled(gatewayQuery<unknown>(`/api/v1/workspaces/${ws}/release-approvals`)) : null,
+        manages && releaseAnswer.kind === "on" ? settled(gatewayQuery<AppHostname>(`/api/v1/workspaces/${ws}/app-hostname`)) : null,
+      ])
+    : [null, null, null, null, null, null];
+
   const isPublic = visibility?.ok ? visibility.data.visibility === "public" : null;
   const fullName = repository?.ok ? (repository.data.repository?.full_name ?? null) : null;
-  const finished = tasks?.ok ? tasks.data.tasks.filter((task) => task.status === "completed") : [];
-  const taskTitles = Object.fromEntries(finished.map((task) => [task.id, task.title]));
-  return (
-    <section className="max-w-3xl space-y-6">
-      <h1 className="text-2xl font-semibold">Ship</h1>
-      <section aria-labelledby="ship-preview" className="space-y-2">
-        <h2 id="ship-preview" className="text-lg font-medium">
-          Preview
-        </h2>
-        <PreviewSection roomId={id} read={read} manages={manages} isPublic={isPublic} archived={isArchived(room)} repository={fullName} tasks={finished.map((task) => ({ id: task.id, title: task.title }))} taskTitles={taskTitles} />
-      </section>
-      <section aria-labelledby="ship-production" className="space-y-2">
-        <h2 id="ship-production" className="text-lg font-medium">
-          Production
-        </h2>
-        <p className="text-sm text-muted-foreground">
-          Production is released from merged code, and each release is approved by the owner or an admin in Needs attention.{" "}
-          {canManageWorkroom(room) ? (
-            <Link href={`/w/${id}/settings`} prefetch={false} className="text-primary underline">
-              Release settings
-            </Link>
-          ) : null}
-        </p>
-      </section>
+  const finished = taskList?.ok ? taskList.data.tasks.filter((task) => task.status === "completed") : [];
+  const serving = read.kind === "read" ? (read.preview?.serving ?? null) : null;
+
+  // The release status of the newest finished tasks, and always the preview's own task, which says whether it is current.
+  const checked = finished.slice(0, MAX_TASK_CHECKS).map((task) => ({ id: task.id, title: task.title }));
+  if (serving && !checked.some((task) => task.id === serving.task_id)) {
+    const own = finished.find((task) => task.id === serving.task_id);
+    checked.push({ id: serving.task_id, title: own?.title ?? "" });
+  }
+  const statuses = releaseExists ? await Promise.all(checked.map((task) => settled(gatewayQuery<unknown>(`/api/v1/workspaces/${ws}/tasks/${encodeURIComponent(task.id)}/release-status`)))) : [];
+  const shipTasks: ShipTask[] = [];
+  let failedChecks = 0;
+  checked.forEach((task, i) => {
+    const parsed = shipTaskOf(task, statuses[i]);
+    if (parsed) shipTasks.push(parsed);
+    else failedChecks += 1;
+  });
+  const unchecked = Math.max(0, finished.length - MAX_TASK_CHECKS);
+
+  const mayRelease = holdsDeployGrant(grantsRead, me);
+  const plan = releasePlan({ read, tasks: shipTasks, failedChecks: taskList?.ok === false ? failedChecks + 1 : failedChecks, isPublic, archived });
+  const parsedApprovals = approvalsRead?.ok ? parseApprovals(approvalsRead.data) : null;
+  const approvals: ApprovalItem[] = (parsedApprovals?.releases ?? []).map((release) => ({ workspace: id, workspaceName: room.name, release }));
+  const hostname = hostnameRead ? hostnameAvailability(hostnameRead) : null;
+  const domainRequest = hostname !== null && typeof hostname === "object" ? hostname.request : null;
+
+  // Names only where something on the page names a person or an agent.
+  const orgs = approvals.length > 0 || domainRequest ? orgRows(await getOrganizations()) : [];
+  const names = approvals.length > 0 || domainRequest ? await loadNames(gatewayQuery, orgs) : {};
+  const requestedByName = domainRequest ? (domainRequest.requested_by === me ? "you" : names[domainRequest.requested_by] ? plainName(names[domainRequest.requested_by]) : null) : null;
+  const titles = Object.fromEntries(finished.map((task) => [task.id, task.title]));
+  const shown = previewState(read.kind === "read" ? read.preview : null);
+  const config = releaseAnswer.kind === "on" ? releaseAnswer.data : null;
+
+  const releases = !releaseExists ? (
+    <Step n={1} id="ship-release" title="Release to customers">
+      <ReleaseStep roomId={id} plan={{ kind: "unavailable" }} mayRelease={false} managesPreview={false} />
+    </Step>
+  ) : (
+    <>
+      <Step n={1} id="ship-approved" title="Approved, not live yet">
+        {taskList?.ok === false ? <ReadFailure /> : <ApprovedWork tasks={shipTasks} read={read} repository={fullName} failedChecks={failedChecks} unchecked={unchecked} />}
+      </Step>
+      <Step n={2} id="ship-preview" title="Preview" chip={read.kind === "read" ? <Status meaning={shown.meaning}>{shown.label}</Status> : undefined}>
+        <PreviewSection roomId={id} read={read} manages={manages} archived={archived} repository={fullName} tasks={finished.map((task) => ({ id: task.id, title: task.title }))} taskTitles={titles} />
+      </Step>
+      <Step n={3} id="ship-release" title="Release to customers">
+        {approvalsRead && !approvalsRead.ok && approvalsRead.status !== 404 ? <ReadFailure /> : null}
+        {approvals.length > 0 && me ? (
+          <ul aria-label="Releases waiting for approval" className="flex flex-col gap-2">
+            {approvals.map((item) => (
+              <li key={item.release.id}>
+                <ApprovalCard item={item} me={me} names={names} taskTitle={item.release.task_id ? titles[item.release.task_id] : undefined} />
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        <ReleaseStep roomId={id} plan={plan} mayRelease={mayRelease} managesPreview={manages} />
+        {plan.kind !== "private" && plan.kind !== "archived" && plan.kind !== "unavailable" ? <GoBack roomId={id} targets={rollbackTargets(shipTasks)} mayRelease={mayRelease} /> : null}
+      </Step>
+    </>
+  );
+
+  const infrastructure = <Infrastructure defaultHost={config ? config.default_host : undefined} releaseOn={config ? config.enabled : releaseExists ? null : false} live={liveNow(shipTasks)} repository={fullName} settingsHref={config ? `/w/${ws}/settings` : null} />;
+
+  const settings = (
+    <section aria-label="Domains" data-slot="panel" className="rounded-[14px] border border-border bg-surface px-5 py-2">
+      <SettingsList>
+        <SettingsRow label="App's custom domain" description="A name you control, mapped to the released app. Customers reach it there once a release is served.">
+          <AppDomain roomId={id} hostname={hostname} controls={manages && !archived} requestedByName={requestedByName} />
+        </SettingsRow>
+        <SettingsRow label="Preview's custom hostname" description="Separate from the app's domain. Opening it needs access to this room.">
+          <PreviewHostname read={read} manages={manages} />
+        </SettingsRow>
+      </SettingsList>
     </section>
+  );
+
+  return (
+    <>
+      <ShipSections description="Approved work goes to customers through the preview, so you release what you tried." sections={{ releases, infrastructure, settings }} />
+      {repository?.ok ? <ShareRepository workspace={id} repository={repository.data} /> : null}
+      {approvals.length > 0 && me ? <TaskSheet me={me} names={names} orgNames={orgNamesOf(orgs)} resolve={parseCrossRoomTarget} /> : null}
+    </>
   );
 }

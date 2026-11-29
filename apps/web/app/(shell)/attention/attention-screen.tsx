@@ -15,6 +15,7 @@ import { clientCommand } from "@/lib/gateway/client";
 import { Timestamp } from "../w/[id]/tasks/task-bits";
 import { crossRoomTarget, parseCrossRoomTarget, textNameOf, type Names } from "../w/[id]/tasks/task-model";
 import { TaskSheet } from "../w/[id]/tasks/task-sheet";
+import { useNextNeedingYouKey } from "../w/[id]/tasks/task-review";
 import { hrefWithChanges } from "../w/[id]/tasks/task-views";
 import { acknowledgeUpTo, describeEvent, type InboxEvent } from "./attention-model";
 import type { Attention } from "./load-attention";
@@ -56,6 +57,10 @@ export function AttentionScreen({ attention, me, names, orgNames, room = null }:
     if (event.type === "task.submitted") submittedAt.set(`${event.workspace_id}:${event.task_id}`, event.created_at);
     if (event.type === "task.completed") completedAt.set(`${event.workspace_id}:${event.task_id}`, event.created_at);
   }
+
+  // `J`'s queue on Today: the reviews shown, which the server's reads name this viewer the reviewer of, in card order below.
+  const reviewQueue = (reviews ?? []).filter(({ workspace }) => shown(workspace)).toSorted((a, b) => (submittedAt.get(`${b.workspace}:${b.task.id}`) ?? -1) - (submittedAt.get(`${a.workspace}:${a.task.id}`) ?? -1)).map(({ workspace, task }) => crossRoomTarget(workspace, task.id));
+  useNextNeedingYouKey(reviewQueue);
 
   const cards: Card[] = [];
   for (const { workspace, workspaceName, task } of reviews ?? []) {
@@ -191,7 +196,7 @@ export function AttentionScreen({ attention, me, names, orgNames, room = null }:
         <p>Approved work shows here while its approval is unread in your updates. Ship lists everything that isn&apos;t live.</p>
         {approvals.state === "unavailable" ? <p>{APPROVALS_UNAVAILABLE}</p> : null}
       </div>
-      <TaskSheet me={me} names={names} orgNames={orgNames} resolve={parseCrossRoomTarget} />
+      <TaskSheet me={me} names={names} orgNames={orgNames} resolve={parseCrossRoomTarget} needsYou={reviewQueue} />
     </div>
   );
 }

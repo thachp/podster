@@ -7,6 +7,7 @@ import type { PullRequestChange } from "./task-change";
 import type { Room, Task, TaskDetail } from "./task-model";
 import { nextNeedingYou, useNextNeedingYouKey } from "./task-review";
 import { TaskPage, TaskSheet } from "./task-sheet";
+import { forgetRoomRepositories, shareRoomRepository } from "../settings/repository-read";
 
 vi.mock("./go-to-sign-in", () => ({ goToSignIn: vi.fn() }));
 
@@ -41,6 +42,7 @@ let calls: Call[];
 let answer: (url: string, method: string) => Response | Promise<Response>;
 
 beforeEach(() => {
+  forgetRoomRepositories();
   calls = [];
   setUrl("/w/ws_1/tasks?task=tsk_1");
   answer = () => json(200, detail());
@@ -147,6 +149,26 @@ describe("the review popover", () => {
     expect(within(panel).getByText("Approving doesn't merge. Merging is a separate step.")).toBeInTheDocument();
   });
 
+  it("reads the repository once for the popover's opens, and not at all when Ship already shared its read", async () => {
+    const repo = { request: null, repository: { id: "rep_1", provider: "github" as const, provider_repo_id: 42, full_name: "podsterdev/billing", visibility: "public" as const, default_branch: "main", status: "ready" as const, status_reason: null, created_at: 1, verified_at: 1, updated_at: 1 } };
+    answer = (url) => (url.endsWith("/repository") ? json(200, repo) : json(200, detail({}, { change: change() })));
+    const user = userEvent.setup();
+    await open();
+    await user.click(reviewButton());
+    await within(popover()!).findByRole("link", { name: /See the changes on GitHub/ });
+    await user.keyboard("{Escape}");
+    await user.click(reviewButton());
+    await within(popover()!).findByRole("link", { name: /See the changes on GitHub/ });
+    expect(calls.filter((call) => call.url.endsWith("/repository"))).toHaveLength(1);
+    forgetRoomRepositories();
+    calls.length = 0;
+    shareRoomRepository("ws_1", repo as never);
+    await user.keyboard("{Escape}");
+    await user.click(reviewButton());
+    await within(popover()!).findByRole("link", { name: /See the changes on GitHub/ });
+    expect(calls.filter((call) => call.url.endsWith("/repository"))).toHaveLength(0);
+  });
+
   it("links nowhere when the repository read names another repository", async () => {
     answer = (url) => (url.endsWith("/repository") ? json(200, { request: null, repository: { id: "rep_1", provider: "github", provider_repo_id: 99, full_name: "elsewhere/repo", visibility: "public", default_branch: "main", status: "ready", status_reason: null, created_at: 1, verified_at: 1, updated_at: 1 } }) : json(200, detail({}, { change: change() })));
     const user = userEvent.setup();
@@ -182,7 +204,9 @@ describe("the review popover", () => {
   it("says merged once the merge succeeded", async () => {
     answer = () => json(200, detail({ status: "completed", approved_submission_no: 2 }, { change: change({ reviewed_commit_sha: SHA, merge_state: "succeeded", merge_sha: "b".repeat(40) }) }));
     await open();
-    expect(screen.getByRole("region", { name: "Next step: Approved and merged" })).toHaveTextContent(SHA.slice(0, 12));
+    const step = screen.getByRole("region", { name: "Next step: Approved and merged" });
+    expect(step).toHaveTextContent(SHA.slice(0, 12));
+    expect(within(step).getByRole("link", { name: "from Ship's preview" })).toHaveAttribute("href", "/w/ws_1/ship#ship-preview");
   });
 
   it("says a task without a repository is done once approved", async () => {

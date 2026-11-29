@@ -15,19 +15,15 @@ import { timeOf } from "../settings/release-model";
 import {
   commitUrl,
   explainPreviewRefusal,
-  explainPublishRefusal,
   failureWords,
   hostLink,
-  HOSTNAME_SETUP_WORDS,
   mergedCommit,
   OPENING_NEEDS_ACCESS,
   PREVIEW_HIDDEN,
-  PREVIEW_HOSTNAME_PENDING,
   PREVIEW_UNAVAILABLE,
   PREVIEWS_ARENT_PRODUCTION,
   PREVIEWS_OFF,
   previewState,
-  PRIVATE_CANT_PUBLISH,
   shortBuild,
   shortCommit,
   STORAGE_WARNING,
@@ -44,12 +40,10 @@ export type TaskChoice = { id: string; title: string };
  * What the page read besides the preview, each the API's own answer, never a role rule of this page's:
  * - `manages`: the room's release configuration answered this viewer, which it does only for its owner and admins as
  *   people, the same people `requestPreview` and `deletePreview` take. Rust decides both again when asked.
- * - `isPublic`: the room's visibility read, which answers only those who manage it; null where it wasn't answered, and
- *   then Publish is still offered and the API decides.
  * - `archived`: the room's status. An archived room takes no new preview.
  * - `repository`: the room's repository's `owner/name`, for commit links only.
  */
-export type PreviewSectionProps = { roomId: string; read: PreviewRead; manages: boolean; isPublic: boolean | null; archived: boolean; repository: string | null; tasks: TaskChoice[]; taskTitles: Record<string, string> };
+export type PreviewSectionProps = { roomId: string; read: PreviewRead; manages: boolean; archived: boolean; repository: string | null; tasks: TaskChoice[]; taskTitles: Record<string, string> };
 
 const Row = ({ term, children }: { term: string; children: React.ReactNode }) => (
   <>
@@ -58,7 +52,7 @@ const Row = ({ term, children }: { term: string; children: React.ReactNode }) =>
   </>
 );
 
-function CommitRef({ sha, repository }: { sha: string; repository: string | null }) {
+export function CommitRef({ sha, repository }: { sha: string; repository: string | null }) {
   const url = commitUrl(repository, sha);
   const code = (
     <code className="font-mono" title={sha}>
@@ -74,7 +68,7 @@ function CommitRef({ sha, repository }: { sha: string; repository: string | null
   );
 }
 
-function CopyBuild({ build }: { build: string }) {
+export function CopyBuild({ build }: { build: string }) {
   const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
   async function copy() {
     try {
@@ -121,7 +115,7 @@ export function PreviewSection(props: PreviewSectionProps) {
   return <PreviewCard {...props} preview={read.preview} />;
 }
 
-function PreviewCard({ roomId, preview, manages, isPublic, archived, repository, tasks, taskTitles }: PreviewSectionProps & { preview: Preview | null }) {
+function PreviewCard({ roomId, preview, manages, archived, repository, tasks, taskTitles }: PreviewSectionProps & { preview: Preview | null }) {
   const commands = useCommands(null);
   const { send, retrying } = commands;
   const after = useRef<HTMLDivElement>(null);
@@ -131,8 +125,6 @@ function PreviewCard({ roomId, preview, manages, isPublic, archived, repository,
   const titleOf = (task: string) => (taskTitles[task] ? plainName(taskTitles[task]) : task);
   const base = `/api/v1/workspaces/${encodeURIComponent(roomId)}`;
   const link = hostLink(preview?.default_host ?? null);
-  const custom = preview?.custom_host ?? null;
-  const customLink = custom?.setup_status === "active" ? hostLink(custom.hostname) : null;
   // Only while the read says nothing is in flight or being deleted; the API refuses `preview_in_flight` either way.
   const settled = shown.state === "none" || shown.state === "ready" || shown.state === "replacement-failed" || shown.state === "first-failed";
   const mayAsk = manages && !archived && settled;
@@ -145,10 +137,8 @@ function PreviewCard({ roomId, preview, manages, isPublic, archived, repository,
       <div ref={after} tabIndex={-1} className="outline-none">
         <CommandNotice commands={commands} />
       </div>
-      <div className="flex flex-wrap items-center gap-2">
-        <StateBadge label={shown.label} meaning={shown.meaning} />
-        <span className="text-sm">{stateText(shown.state)}</span>
-      </div>
+      {/* The state's word is the step's chip, beside its heading. */}
+      <p className="text-sm">{stateText(shown.state)}</p>
 
       {shown.state === "building" && next ? (
         <p className="text-sm">
@@ -199,28 +189,6 @@ function PreviewCard({ roomId, preview, manages, isPublic, archived, repository,
         </div>
       ) : null}
 
-      {preview !== null && preview.state === "active" ? (
-        <section aria-label="Custom preview hostname" className="space-y-1">
-          <h3 className="font-medium">Custom preview hostname</h3>
-          {custom ? (
-            <p className="text-sm">
-              {customLink ? (
-                <a href={customLink} target="_blank" rel="noopener noreferrer" className="font-mono break-all text-primary underline">
-                  {visibleText(custom.hostname)}
-                </a>
-              ) : (
-                <code className="font-mono break-all">{visibleText(custom.hostname)}</code>
-              )}{" "}
-              · {HOSTNAME_SETUP_WORDS[custom.setup_status]}
-            </p>
-          ) : (
-            <p className="text-sm text-muted-foreground">None. It would be separate from the app&apos;s own custom domain.</p>
-          )}
-          {/* M8 step 10: Connect, Check now and Disconnect go here, on getPreviewHostname and its commands, once they're built. */}
-          {manages ? <p className="text-sm text-muted-foreground">{PREVIEW_HOSTNAME_PENDING}</p> : null}
-        </section>
-      ) : null}
-
       {mayAsk ? <AskPreview roomId={roomId} tasks={tasks} replacing={serving !== null} repository={repository} send={send} retrying={retrying} after={after} /> : null}
       {manages && archived ? <p className="text-sm text-muted-foreground">This workroom is archived, so it can&apos;t make a new preview. Its preview can still be deleted.</p> : null}
 
@@ -231,14 +199,13 @@ function PreviewCard({ roomId, preview, manages, isPublic, archived, repository,
           destructive
           disabled={retrying}
           title="Delete this workroom's preview?"
-          description="Its addresses stop answering, its custom preview hostname is disconnected, and its store's data is deleted. Production is unchanged. A publish already asked for from it still waits for approval of its own build."
+          description="Its addresses stop answering, its custom preview hostname is disconnected, and its store's data is deleted. Production is unchanged. A release already asked for from it still waits for approval of its own build."
           confirm="Delete preview"
           action={remove}
           focusAfter={after}
         />
       ) : null}
 
-      {serving && serving.build_id && preview?.state === "active" ? <Publish roomId={roomId} serving={serving} build={serving.build_id} isPublic={isPublic} archived={archived} /> : null}
     </div>
   );
 }
@@ -349,39 +316,6 @@ function AskPreview({ roomId, tasks, replacing, repository, send, retrying, afte
           focusAfter={after}
         />
       ) : null}
-    </div>
-  );
-}
-
-/**
- * Publish this build: a release of the preview's own task and commit naming the preview release, so the approval binds to
- * its build. Offered to anyone shown the preview, unless the room's visibility read said private, when it says why it
- * can't. Whether this person may ask, by a deployment grant, is the API's to say, and its refusal is said here.
- */
-function Publish({ roomId, serving, build, isPublic, archived }: { roomId: string; serving: PreviewRelease; build: string; isPublic: boolean | null; archived: boolean }) {
-  const commands = useCommands(null);
-  const { send, retrying } = commands;
-  const after = useRef<HTMLDivElement>(null);
-  if (archived) return null;
-  // Only a visibility read that answered "private" holds it back. Who may ask, by a deployment grant, no read here says,
-  // so anyone shown the preview is offered it and the API's refusal is said beside the button.
-  if (isPublic === false) return <p className="text-sm text-muted-foreground">{PRIVATE_CANT_PUBLISH}</p>;
-  const ask = () =>
-    send(`/api/v1/workspaces/${encodeURIComponent(roomId)}/releases`, { task_id: serving.task_id, commit_sha: serving.commit_sha, from_preview: serving.id }, `Asked. Build ${shortBuild(build)} waits for the owner or an admin to approve it in Needs attention.`, { explain: explainPublishRefusal });
-  return (
-    <div className="space-y-2">
-      <div ref={after} tabIndex={-1} className="outline-none">
-        <CommandNotice commands={commands} />
-      </div>
-      <ConfirmAction
-        label="Publish this build"
-        disabled={retrying}
-        title={`Ask to publish build ${shortBuild(build)}?`}
-        description={`Podster puts exactly build ${build} live, once the owner or an admin approves it. Replacing the preview afterwards doesn't change what is approved. ${PREVIEWS_ARENT_PRODUCTION}`}
-        confirm="Ask to publish"
-        action={ask}
-        focusAfter={after}
-      />
     </div>
   );
 }

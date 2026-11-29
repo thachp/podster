@@ -1,0 +1,164 @@
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import type { ReactElement } from "react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { routerCalls, setUrl } from "@/test/next-navigation";
+
+// Ship (DEMO-TO-WEB.md slice 7), rendered from mocked gateway reads: the header's button group, the three steps, and which
+// reads are spent for whom.
+
+const SHA_A = "a".repeat(40);
+const SHA_B = "b".repeat(40);
+const BUILD = `bld_${"1a".repeat(16)}`;
+const REL_A = `rel_${"0a".repeat(16)}`;
+const notFound = { ok: false, status: 404, code: "not_found" };
+
+const state = vi.hoisted(() => ({ asked: [] as string[], replies: new Map<string, unknown>() }));
+vi.mock("react", async (original) => ({ ...(await original<object>()), cache: <T,>(fn: T) => fn }));
+vi.mock("@/lib/gateway/server", () => ({
+  gatewayQuery: async (path: string) => {
+    state.asked.push(path);
+    const exact = state.replies.get(path);
+    if (exact !== undefined) return exact;
+    const prefix = [...state.replies.keys()].find((key) => key.endsWith("*") && path.startsWith(key.slice(0, -1)));
+    return prefix ? state.replies.get(prefix) : { ok: false, status: 404, code: "not_found" };
+  },
+  getIdentity: async () => ({ ok: true, data: { id: "per_owner", org_id: "org_a", orgs: ["org_a"], admin_orgs: [] } }),
+  getOrganizations: async () => ({ ok: true, data: { organizations: [] } }),
+  signInPath: (next: string) => `/sign-in?next=${next}`,
+}));
+
+const { default: Ship } = await import("./page");
+const show = async (section?: string) => {
+  setUrl(section ? `/w/ws_1/ship?section=${section}` : "/w/ws_1/ship");
+  return render((await Ship({ params: Promise.resolve({ id: "ws_1" }) })) as ReactElement);
+};
+
+const room = { id: "ws_1", name: "Launch room", owner: "per_owner", owner_org: "org_a", status: "active", policy_version: 3, members: [] };
+const config = { enabled: true, approval_policy: "person", environments: ["production"], default_host: "k3v9q2.apps.example", custom_host: null, version: 4, set_by: null, updated_at: null };
+const served = { id: REL_A, task_id: "tsk_a", commit_sha: SHA_A, state: "served", build_id: BUILD, storage_warning: false, requested_by: "per_owner", requested_at: 150, served_at: 160, failure_code: null, finished_at: 160 };
+const task = (id: string, title: string) => ({ id, title, requester: "per_owner", assignee: null, reviewer: "per_owner", status: "completed", version: 1, due_at: null, follow_up_of: null, submission_no: 1, needs_attention: false });
+const status = (sha: string, at: number, release: unknown = { exists: false }) => ({ ok: true, data: { task_id: "t", linked: true, pull_request: null, checks: null, merge: { state: "succeeded", reason: null, observed_at: at, sha, requested_by: null }, release, preview: { exists: false } } });
+const grant = { id: "pg_1", principal_id: "per_owner", action: "deploy", delegated_by: "per_owner", created_at: 1, expires_at: null, revoked_at: null, state: "live" };
+
+function owner({ visibility = "public", tasks = [task("tsk_a", "Ship the todo app")], statuses = { tsk_a: status(SHA_A, 100) } as Record<string, unknown> } = {}) {
+  state.replies.set("/api/v1/workspaces/ws_1", { ok: true, data: room });
+  state.replies.set("/api/v1/workspaces/ws_1/preview", { ok: true, data: { preview: { state: "active", serving: served, replacement: null, default_host: "p-7f3k2q9m.podster.site", custom_host: null } } });
+  state.replies.set("/api/v1/workspaces/ws_1/release-config", { ok: true, data: config });
+  state.replies.set("/api/v1/workspaces/ws_1/visibility", { ok: true, data: { visibility } });
+  state.replies.set("/api/v1/workspaces/ws_1/repository", { ok: true, data: { repository: { full_name: "podsterdev/hello", status: "ready" } } });
+  state.replies.set("/api/v1/workspaces/ws_1/tasks?*", { ok: true, data: { tasks, next_cursor: null } });
+  state.replies.set("/api/v1/workspaces/ws_1/repository/grants", { ok: true, data: { grants: [grant] } });
+  state.replies.set("/api/v1/workspaces/ws_1/release-approvals", { ok: true, data: { releases: [], more: false } });
+  state.replies.set("/api/v1/workspaces/ws_1/app-hostname", { ok: true, data: { request: null } });
+  for (const [id, reply] of Object.entries(statuses)) state.replies.set(`/api/v1/workspaces/ws_1/tasks/${id}/release-status`, reply);
+}
+
+beforeEach(() => {
+  state.asked.length = 0;
+  state.replies.clear();
+});
+
+describe("the header", () => {
+  it("is a button group with Releases selected, and Settings and Infrastructure switch content without leaving /ship or reading again", async () => {
+    owner();
+    await show();
+    const group = screen.getByRole("group", { name: "Ship" });
+    expect(within(group).getByRole("button", { name: "Releases" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("heading", { name: "Release to customers" })).toBeVisible();
+    const reads = state.asked.length;
+    await userEvent.click(within(group).getByRole("button", { name: "Settings" }));
+    expect(within(group).getByRole("button", { name: "Settings" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("heading", { name: "App's custom domain" })).toBeVisible();
+    expect(screen.queryByRole("heading", { name: "Release to customers" })).toBeNull();
+    await userEvent.click(within(group).getByRole("button", { name: "Infrastructure" }));
+    expect(screen.getByRole("heading", { name: "What Podster runs for this workroom" })).toBeVisible();
+    expect(state.asked.length).toBe(reads);
+    expect(routerCalls.push + routerCalls.refresh).toBe(0);
+  });
+
+  it("opens on the section the URL names", async () => {
+    owner();
+    await show("settings");
+    expect(within(screen.getByRole("group", { name: "Ship" })).getByRole("button", { name: "Settings" })).toHaveAttribute("aria-pressed", "true");
+  });
+});
+
+describe("Releases, as three steps", () => {
+  it("with a current preview, offers Release to customers naming its build, and says the task is in the preview", async () => {
+    owner();
+    await show();
+    expect(screen.getByRole("heading", { name: "Approved, not live yet" })).toBeInTheDocument();
+    expect(within(screen.getByRole("list", { name: "Approved, not live yet" })).getByText("In the preview")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Release to customers" })).toBeInTheDocument();
+    expect(document.body).toHaveTextContent("Customers get build bld_1a1a1a1a");
+  });
+
+  it("with an approved task newer than the preview, replaces Release to customers with Update preview, and says the task isn't in it", async () => {
+    owner({ tasks: [task("tsk_b", "Add a filter"), task("tsk_a", "Ship the todo app")], statuses: { tsk_a: status(SHA_A, 100), tsk_b: status(SHA_B, 200) } });
+    await show();
+    expect(screen.queryByRole("button", { name: "Release to customers" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Update preview" })).toBeInTheDocument();
+    expect(within(screen.getByRole("list", { name: "Approved, not live yet" })).getByText("Not in the preview yet")).toBeInTheDocument();
+  });
+
+  it("in a private room, says it can't release and shows no release control (decision 251)", async () => {
+    owner({ visibility: "private" });
+    await show();
+    expect(document.body).toHaveTextContent("Only a public workroom can release");
+    expect(screen.queryByRole("button", { name: /Release to customers|Go back/ })).toBeNull();
+  });
+
+  it("shows a release waiting for approval inline for the owner, as the approvals list answered them", async () => {
+    owner();
+    state.replies.set("/api/v1/workspaces/ws_1/release-approvals", {
+      ok: true,
+      data: { releases: [{ id: `rel_${"0c".repeat(16)}`, task_id: "tsk_a", commit_sha: SHA_A, state: "awaiting_approval", requested_by: "per_owner", requested_at: 1, from_preview: REL_A, build_id: BUILD, preview_served_at: 160, storage_warning: false, preview_replaced: false, preview_notice: null, storage_notice: null }], more: false },
+    });
+    await show();
+    const waiting = screen.getByRole("list", { name: "Releases waiting for approval" });
+    expect(within(waiting).getByRole("button", { name: "Approve release of commit aaaaaaaaaaaa" })).toBeInTheDocument();
+  });
+
+  it("reads the release status of at most 8 finished tasks, and always the preview's own", async () => {
+    const tasks = Array.from({ length: 10 }, (_, i) => task(`tsk_${i}`, `Task ${i}`));
+    tasks.push(task("tsk_a", "Ship the todo app"));
+    state.replies.set("/api/v1/workspaces/ws_1/tasks/*", status(SHA_B, 50));
+    owner({ tasks });
+    await show();
+    const statusReads = state.asked.filter((path) => path.endsWith("/release-status"));
+    expect(statusReads).toHaveLength(9);
+    expect(statusReads).toContain("/api/v1/workspaces/ws_1/tasks/tsk_a/release-status");
+    expect(document.body).toHaveTextContent("Ship checked the 8 newest finished tasks.");
+  });
+
+  it("for someone the release configuration doesn't answer, reads no approvals, visibility or domain, and offers no preview command", async () => {
+    owner();
+    state.replies.set("/api/v1/workspaces/ws_1/release-config", { ok: false, status: 403, code: "not_allowed" });
+    state.replies.set("/api/v1/workspaces/ws_1/repository/grants", { ok: true, data: { grants: [] } });
+    await show();
+    for (const path of ["/api/v1/workspaces/ws_1/release-approvals", "/api/v1/workspaces/ws_1/visibility", "/api/v1/workspaces/ws_1/app-hostname"]) expect(state.asked).not.toContain(path);
+    expect(screen.queryByRole("button", { name: /Delete preview|Update preview|Release to customers/ })).toBeNull();
+  });
+
+  it("with release off for the deployment, reads nothing more and says it's unavailable", async () => {
+    state.replies.set("/api/v1/workspaces/ws_1", { ok: true, data: room });
+    state.replies.set("/api/v1/workspaces/ws_1/preview", notFound);
+    state.replies.set("/api/v1/workspaces/ws_1/release-config", notFound);
+    await show();
+    expect(state.asked.toSorted()).toEqual(["/api/v1/workspaces/ws_1", "/api/v1/workspaces/ws_1/preview", "/api/v1/workspaces/ws_1/release-config"]);
+    expect(document.body).toHaveTextContent("Release isn't available on this Podster deployment");
+    expect(screen.queryByRole("button", { name: /Release to customers/ })).toBeNull();
+  });
+});
+
+describe("Infrastructure", () => {
+  it("shows only what Podster knows, and no table or row count (decision 267)", async () => {
+    owner({ statuses: { tsk_a: status(SHA_A, 100, { exists: true, release_id: REL_A, commit_sha: SHA_A, state: "served", observed_at: 1, failure_code: null, served: true, result_url: "https://k3v9q2.apps.example/", waiting: null }) } });
+    await show("infrastructure");
+    const panel = screen.getByRole("region", { name: "What Podster runs for this workroom" });
+    expect(panel).toHaveTextContent("k3v9q2.apps.example");
+    expect(within(panel).getByRole("link", { name: "Open live app" })).toHaveAttribute("href", "https://k3v9q2.apps.example/");
+    expect(panel).not.toHaveTextContent(/\brows?\b/);
+  });
+});

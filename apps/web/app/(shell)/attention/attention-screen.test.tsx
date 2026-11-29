@@ -62,6 +62,18 @@ describe("Today", () => {
     expect(orange(container).length).toBeGreaterThan(0);
   });
 
+  it("feeds its reviews to J: the key opens the next review's Sheet here, in card order, and skips nothing it didn't show", async () => {
+    const second = { workspace: "ws_2", workspaceName: "Docs", task: { ...task, id: "tsk_2", title: "Write the guide" } };
+    reply = () => new Response(JSON.stringify({ error: { code: "task_not_found" } }), { status: 404 });
+    const pushState = vi.spyOn(window.history, "pushState");
+    window.history.replaceState(null, "", "/attention");
+    show({ reviews: [review, second], roomNames: { ws_1: "Billing", ws_2: "Docs" }, inbox: { events: [{ ...event(1), workspace_id: "ws_2", task_id: "tsk_2", created_at: 5 }, { ...event(2), created_at: 3 }], acked_seq: 0, unread: 2, dropped: 0 } });
+    await userEvent.keyboard("j");
+    expect(pushState).toHaveBeenCalledWith(null, "", "/attention?task=ws_2.tsk_2");
+    expect(posts).toHaveLength(0);
+    pushState.mockRestore();
+  });
+
   it("says when a review is back for another round", () => {
     show({ reviews: [review] });
     expect(screen.getByRole("article", { name: "Design the API" })).toHaveAccessibleDescription("Back for round 2");

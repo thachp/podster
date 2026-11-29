@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { AgentContent, type AgentAuthor } from "@/components/agent-content/agent-content";
 import { Kbd } from "@/components/design-system/bits";
@@ -9,8 +10,9 @@ import { NextStep } from "@/components/design-system/next-step";
 import { Popover } from "@/components/design-system/popover";
 import { Label } from "@/components/ui/label";
 import { SheetFailureSlot, type SheetApi } from "@/components/sheet/target-sheet";
-import { clientCommand, clientQuery } from "@/lib/gateway/client";
-import { repositoryUrl, type RoomRepository } from "../settings/repository-model";
+import { clientCommand } from "@/lib/gateway/client";
+import { repositoryUrl } from "../settings/repository-model";
+import { readRoomRepository } from "../settings/repository-read";
 import { FIELD_CLASS } from "./task-bits";
 import { approvalBlocker, definiteRefusal, verifyProblem } from "./task-files-model";
 import { APPROVING_DOESNT_MERGE, shortSha } from "./task-merge";
@@ -45,7 +47,8 @@ function useChangesLink(workspace: string, change: PullRequestChange | null | un
   useEffect(() => {
     if (!wanted || !change) return;
     const controller = new AbortController();
-    void clientQuery<RoomRepository>(`/api/v1/workspaces/${encodeURIComponent(workspace)}/repository`, { signal: controller.signal })
+    // Shared for a minute with Ship and the popover's earlier opens, so opening it again reads nothing new.
+    void readRoomRepository(workspace, controller.signal)
       .then((result) => {
         if (controller.signal.aborted || !result.ok || !result.data.repository) return;
         const repository = result.data.repository;
@@ -198,7 +201,7 @@ export function ReviewPopover({ api, onNotice, criteria, author, external }: { a
 }
 
 /** A task's next step, and who acts on it: the demo's card at the foot of the properties. Names are plain text only. */
-export function TaskNextStep({ task, change, me, names, can, review }: { task: Task; change: PullRequestChange | null | undefined; me: string; names: Names; can: { review: boolean; submit: boolean; respond: boolean; assign: boolean }; review?: React.ReactNode }) {
+export function TaskNextStep({ workspace, task, change, me, names, can, review }: { workspace?: string; task: Task; change: PullRequestChange | null | undefined; me: string; names: Names; can: { review: boolean; submit: boolean; respond: boolean; assign: boolean }; review?: React.ReactNode }) {
   const who = (id: string) => textNameOf(id, me, names);
   switch (task.status) {
     case "submitted":
@@ -238,7 +241,7 @@ export function TaskNextStep({ task, change, me, names, can, review }: { task: T
         </NextStep>
       );
     case "completed":
-      return <CompletedStep task={task} change={change} />;
+      return <CompletedStep workspace={workspace} task={task} change={change} />;
     case "canceled":
       return <NextStep kind="Stopped" needsYou={false}>Nothing more happens on this task.</NextStep>;
     default:
@@ -250,7 +253,7 @@ export function TaskNextStep({ task, change, me, names, can, review }: { task: T
  * Approval and merge are two steps (decision 264). A task approved in a room with a repository stays "Approved, not merged"
  * until the merge succeeds, and names the commit that was approved. A release is a third decision, on Ship.
  */
-function CompletedStep({ task, change }: { task: Task; change: PullRequestChange | null | undefined }) {
+function CompletedStep({ workspace, task, change }: { workspace?: string; task: Task; change: PullRequestChange | null | undefined }) {
   const approved = typeof task.approved_submission_no === "number" ? task.approved_submission_no : null;
   if (!change) return <NextStep kind="Done" needsYou={false}>{approved ? `Submission ${approved} was approved.` : "This task is completed."}</NextStep>;
   const commit = shortSha(change.reviewed_commit_sha);
@@ -259,7 +262,15 @@ function CompletedStep({ task, change }: { task: Task; change: PullRequestChange
   if (change.merge_state === "succeeded") {
     return (
       <NextStep kind="Approved and merged" needsYou={false}>
-        {commit ? <>Commit <code className="font-mono">{commit}</code> is merged.</> : "The approved commit is merged."} Customers see it only after a release, on Ship.
+        {commit ? <>Commit <code className="font-mono">{commit}</code> is merged.</> : "The approved commit is merged."} Customers see it only after a release,{" "}
+        {workspace ? (
+          <Link href={`/w/${encodeURIComponent(workspace)}/ship#ship-preview`} prefetch={false} className="underline underline-offset-2">
+            from Ship&apos;s preview
+          </Link>
+        ) : (
+          "on Ship"
+        )}
+        .
       </NextStep>
     );
   }

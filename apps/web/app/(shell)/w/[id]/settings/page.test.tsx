@@ -180,18 +180,15 @@ describe("workroom settings' release section", () => {
     expect(within(grants).queryByRole("form")).toBeNull();
   });
 
-  it("while custom domains aren't built, shows them as not yet available with no field, as their routes answer", async () => {
+  it("reads no custom domain: it's on Ship, under Settings, and the Release section links there", async () => {
     state.repository = readyRepository;
     state.visibility = visibilityRead("public");
     state.release = { ok: true, data: releaseConfig({ enabled: true }) };
-    state.hostname = { ok: false, status: 409, code: "release_not_available" };
     await show();
+    expect(state.asked).not.toContain("/api/v1/workspaces/ws_1/app-hostname");
     const section = screen.getByRole("region", { name: "Release" });
-    expect(section).toHaveTextContent("Not available yet");
-    expect(section).toHaveTextContent("Deployment grants");
-    expect(section).not.toHaveTextContent("Couldn't refresh.");
     expect(within(section).queryByLabelText("Hostname")).toBeNull();
-    expect(within(section).queryByRole("link")).toBeNull();
+    expect(within(section).getByRole("link", { name: "Ship, under Settings" })).toHaveAttribute("href", "/w/ws_1/ship?section=settings");
   });
 
   it("reads the organization's release switch only for an admin of it, and lists an operator's take as what's missing", async () => {
@@ -259,7 +256,7 @@ describe("workroom settings' release section", () => {
     expect(screen.queryByRole("heading", { name: "Release" })).toBeNull();
   });
 
-  it("with release on, a private room's owner sees Needs approval with the reason, and the custom domain is read", async () => {
+  it("with release on, a private room's owner sees Needs approval with the reason", async () => {
     state.repository = readyRepository;
     state.release = { ok: true, data: releaseConfig() };
     await show();
@@ -267,7 +264,6 @@ describe("workroom settings' release section", () => {
     expect(section).toHaveTextContent("Needs approval");
     expect(section).toHaveTextContent("The workroom has to be public.");
     expect(screen.getByRole("button", { name: "Switch release on" })).toHaveAttribute("aria-disabled", "true");
-    expect(state.asked).toContain("/api/v1/workspaces/ws_1/app-hostname");
   });
 
   it("with release on, a public room with a ready repository is Not configured until switched on, then Ready", async () => {
@@ -308,17 +304,6 @@ describe("workroom settings' release section", () => {
     expect(section).toHaveTextContent("Couldn't refresh.");
     expect(section).not.toHaveTextContent("Unavailable");
     expect(screen.getByRole("heading", { name: "Ownership" })).toBeInTheDocument();
-  });
-
-  it("a hostname read that throws fails only the custom domain", async () => {
-    state.repository = readyRepository;
-    state.release = { ok: true, data: releaseConfig({ enabled: true }) };
-    state.hostname = "throw";
-    await show();
-    const section = screen.getByRole("region", { name: "Release" });
-    expect(section).toHaveTextContent("Ready");
-    expect(section).toHaveTextContent("Couldn't refresh.");
-    expect(screen.queryByLabelText("Hostname")).toBeNull();
   });
 
   it("an admin who is a person is offered the controls; a member, or an owner who left the organization, sees the state and none", async () => {

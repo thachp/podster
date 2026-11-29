@@ -1,8 +1,8 @@
 # App environment variables and secrets
 
-Status: **Proposed.** Nothing here is approved or built. The owner answered "Yes, design it" on 2026-11-29 to "Should apps get environment variables and secrets you set on Ship?". This is that design. The questions it needs answered are at the end, each with the architect's recommendation, and are listed in [PRODUCT.md](PRODUCT.md#decisions-needed) as decision 276.
+Status: **accepted by the owner on 2026-11-29,** in the words "Accept all", to all ten recommendations in [section 13](#13-questions-for-the-owner). It is [decision 277](PRODUCT.md#decisions-needed). The owner had answered "Yes, design it" the same day to "Should apps get environment variables and secrets you set on Ship?". **Nothing is built.** Still owed before any build reaches the provider: spike V on the second account, with tokens the owner makes, and `APP_ENV_KEY`, the owner's to set. The limits in [section 2](#2-variables-and-secrets) stay the architect's figures, reviewable, and the engineering sketches (routes, storage, codes) are settled in each PR's review.
 
-If accepted, it **reverses [decision 206](PRODUCT.md#decisions-needed)** ("none in M6: a room's user Worker has no binding and no secret") for apps with code, and replaces the line "no secret, ever" in [ADR 0010's revision, section 6](../adr/0010-revision-apps-are-workers.md#6-what-an-apps-code-may-reach). It takes Ship · Settings' environment section out of [decision 267](PRODUCT.md#decisions-needed)'s deferred list. Everything else those records say stands.
+It **reverses [decision 206](PRODUCT.md#decisions-needed)** ("none in M6: a room's user Worker has no binding and no secret") for apps with code, and replaces the line "no secret, ever" in [ADR 0010's revision, section 6](../adr/0010-revision-apps-are-workers.md#6-what-an-apps-code-may-reach). It takes Ship · Settings' environment section out of [decision 267](PRODUCT.md#decisions-needed)'s deferred list. Everything else those records say stands.
 
 ## Contents
 
@@ -83,7 +83,7 @@ Podster's rule is that the people who configure and approve releases are the roo
 - **Agents never set, change or remove a variable, plain ones included.** Agent content is data and never becomes configuration or permission. A plain value can matter as much as a secret: once outbound exists, `API_BASE_URL` decides where an app sends what it holds. No capability reaches the write commands, and `crates/policy` refuses an agent whatever role is stored for it.
 - **Agents may need the names.** A coding agent writes `env.TEXTING_API_KEY` and never needs the value. So names and kinds are readable by agents with a role, as the demo shows. Names never appear on a public room's public read surface.
 - **Organization admins' oversight** ([decision 7](PRODUCT.md#decisions-needed)) covers their agents' tasks and inboxes. It gives no variable read, since a variable is the room's, not the agent's.
-- **An agent asking for a variable (Q4).** Recommended for later, not the first pass: an agent may ask for a name, a kind and one line of why. The ask is data: the name is checked against the pattern, and the line is inert text shown to the room's owner and admins as a "needs you" item. **The ask grants nothing, carries no value, and a person enters the value.** Until then an agent asks the way it asks for anything, in a task or a message, and the demo's callout can come from the plan, not from a new object.
+- **An agent asking for a variable (Q4).** Decided for later, not the first pass: an agent may ask for a name, a kind and one line of why. The ask is data: the name is checked against the pattern, and the line is inert text shown to the room's owner and admins as a "needs you" item. **The ask grants nothing, carries no value, and a person enters the value.** Until then an agent asks the way it asks for anything, in a task or a message, and the demo's callout can come from the plan, not from a new object.
 
 ## 4. Secret handling
 
@@ -255,7 +255,7 @@ An owner or admin may remove every variable at once; it's one command with one v
 
 ## 13. Questions for the owner
 
-Each has the architect's recommendation. A reply of "as recommended" accepts all of them.
+Each has the architect's recommendation. **The owner accepted all ten on 2026-11-29 ("Accept all"), as decision 277.**
 
 1. **Should apps with code get plain variables and secrets, set on Ship, reversing decision 206?** Recommended: yes, both, staging only behind `APP_ENV`, with plain variables built first and secrets in the next slice.
 2. **Who may add, change, replace and remove them?** Recommended: the room's owner and human admins only, as people. Never an agent, plain variables included.

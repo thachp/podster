@@ -2,6 +2,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { routerCalls, setUrl } from "@/test/next-navigation";
+import { accountMenuPlacement } from "./account-menu";
 import { AppShell, type ShellRoom } from "./app-shell";
 import { forgetRoomList } from "./command-palette";
 import { ReportRoom } from "./shell-room";
@@ -257,6 +258,27 @@ describe("the account menu", () => {
     const button = within(screen.getByTestId("sidebar-footer")).getByRole("button", { name: /^Account menu:/ });
     expect(button).toHaveAccessibleName(/Pat Lee/);
     expect(screen.getByRole("navigation", { name: "Today" }).compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("opens to the right of its button, level with its bottom, at the demo's width", async () => {
+    shell();
+    const menu = await openMenu();
+    expect(menu).toHaveAttribute("data-side", "right");
+    expect(menu).toHaveAttribute("data-align", "end");
+    expect(menu.className).toContain("w-[min(268px,calc(100vw-32px))]");
+    expect(menu.className).not.toContain("380px");
+  });
+
+  it("still opens to the right with the sidebar collapsed to icons", async () => {
+    shell({ open: false });
+    const menu = await openMenu();
+    expect(menu).toHaveAttribute("data-side", "right");
+    expect(menu).toHaveAttribute("data-align", "end");
+  });
+
+  it("opens above its button on a phone, where the sidebar is a sheet", () => {
+    expect(accountMenuPlacement(true)).toEqual({ side: "top", align: "start", sideOffset: 6 });
+    expect(accountMenuPlacement(false)).toEqual({ side: "right", align: "end", sideOffset: 16 });
   });
 
   it("has what the spec lists, in order, and no billing", async () => {

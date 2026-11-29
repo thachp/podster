@@ -7,11 +7,11 @@ import { asksForApprovals, parseApprovals, reviewsFor, type ApprovalItem, type I
 type Query = <T>(path: string) => Promise<GatewayResult<T>>;
 
 /**
- * There's no query across rooms for "reviews assigned to me", so this asks each room, against the person's limit of 120
- * calls a minute. A render costs 2 for the shell (the session read isn't counted), 3 for the inbox, listing and agent
+ * There's no query across rooms for "reviews assigned to me", so this asks each room, against the person's limit of 600
+ * calls a minute (120 until 2026-11-29). A render costs 2 for the shell (the session read isn't counted), 3 for the inbox, listing and agent
  * names, 1 per shared organization named (`MAX_NAMED_ORGS`), 1 per room asked, and up to `MAX_TITLE_READS`, plus 1 for each
  * room the listing hasn't caught up with. That's 35 at these limits. Opening and closing a task's Sheet doesn't render this
- * page again, but a decision does, and adds the Sheet's own reads, so about 3 decisions a minute use it all up. With 3 rooms,
+ * page again, but a decision does, and adds the Sheet's own reads, so about 17 decisions a minute use it all up. With 3 rooms,
  * one unread and one shared organization it's 11, the release read below included (`call-budget.test.tsx` pins it). It
  * stops here and says so.
  *

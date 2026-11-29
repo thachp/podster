@@ -1496,11 +1496,14 @@ describe("rate limits", () => {
     const account = limiter(() => true);
     const jwt = await signAgentJWT({ agentKeypair: agent.keypair, agentId: agent.pluginId, audience: BASE, capabilities: ["get_identity"] });
     const run = (env: object) => send("/api/auth/capability/execute", { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${jwt}` }, body: JSON.stringify({ capability: "get_identity", arguments: {} }) }, env);
-    const limited = await run({ RL_ACCOUNT: account.fake });
+    const personLimit = limiter(() => true);
+    const limited = await run({ RL_ACCOUNT: account.fake, RL_PERSON: personLimit.fake });
     expect(limited.status).toBe(429);
     expect(limited.headers.get("retry-after")).toBe("60");
     expect(await limited.json<any>()).toMatchObject({ error: "rate_limited", message: "rate_limited" });
     expect(account.keys).toEqual([`agent:${agent.pluginId}`]);
+    // Agents keep the 120-a-minute limit; people's higher one is never theirs.
+    expect(personLimit.keys).toEqual([]);
     expect((await run({})).status).toBe(200);
     expect((await run({})).status).toBe(401);
   });
@@ -1701,13 +1704,18 @@ describe("rate limits", () => {
     expect(sensitive.keys).toHaveLength(before);
   });
 
-  it("limits each person's dashboard calls overall", async () => {
+  it("limits each person's dashboard calls overall, on their own limit and not the agents'", async () => {
     const owner = await signUp();
+    const personLimit = limiter(() => true);
     const account = limiter(() => true);
-    await expectLimited(await send("/api/v1/me", { headers: { cookie: owner.cookie } }, { RL_ACCOUNT: account.fake }));
-    await expectLimited(await send("/api/orgs", { headers: { cookie: owner.cookie } }, { RL_ACCOUNT: account.fake }));
+    await expectLimited(await send("/api/v1/me", { headers: { cookie: owner.cookie } }, { RL_PERSON: personLimit.fake, RL_ACCOUNT: account.fake }));
+    await expectLimited(await send("/api/orgs", { headers: { cookie: owner.cookie } }, { RL_PERSON: personLimit.fake, RL_ACCOUNT: account.fake }));
     const person = (await e.DB.prepare("SELECT userId FROM session WHERE token = ?").bind(decodeURIComponent(owner.cookie.split("=")[1]).split(".")[0]).first<{ userId: string }>())!.userId;
-    expect(account.keys[0]).toBe(`person:${person}`);
+    expect(personLimit.keys).toEqual([`person:${person}`, `person:${person}`]);
+    expect(account.keys).toEqual([]);
+    // A full agents' limit doesn't stop the person.
+    expect((await send("/api/v1/me", { headers: { cookie: owner.cookie } }, { RL_ACCOUNT: account.fake })).status).toBe(200);
+    expect(account.keys).toEqual([]);
   });
 
   it("keeps working if a limiter fails", async () => {
@@ -1724,14 +1732,14 @@ describe("rate limits", () => {
     expect(logged).toBeLessThanOrEqual(1);
   });
 
-  it("every deployed environment has all three limits, with its own counters", () => {
+  it("every deployed environment has all four limits, with its own counters", () => {
     const config = JSON.parse(e.TEST_WRANGLER.replace(/^\s*\/\/.*$/gm, ""));
     for (const environment of [config, ...Object.values<any>(config.env)]) {
       expect(environment.durable_objects.bindings.map((b: any) => b.class_name)).toContain("StrictCounter");
       expect(environment.triggers.crons).toHaveLength(1);
     }
     expect(config.migrations.flatMap((m: any) => m.new_sqlite_classes)).toContain("StrictCounter");
-    const expected = { RL_GENERAL: 600, RL_ACCOUNT: 120, RL_SENSITIVE: 20 };
+    const expected = { RL_GENERAL: 600, RL_ACCOUNT: 120, RL_SENSITIVE: 20, RL_PERSON: 600 };
     const ids = new Set<string>();
     for (const environment of [config, ...Object.values<any>(config.env)]) {
       const found = Object.fromEntries(environment.ratelimits.map((r: any) => [r.name, r.simple.limit]));
@@ -1742,7 +1750,7 @@ describe("rate limits", () => {
         ids.add(r.namespace_id);
       }
     }
-    expect(ids.size).toBe(3 * (1 + Object.keys(config.env).length));
+    expect(ids.size).toBe(4 * (1 + Object.keys(config.env).length));
   });
 });
 

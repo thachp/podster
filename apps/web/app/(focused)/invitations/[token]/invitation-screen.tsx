@@ -5,7 +5,8 @@ import { useCallback, useEffect, useState } from "react";
 import { RequesterName } from "@/app/(focused)/approval-fields";
 import { AgentContent } from "@/components/agent-content/agent-content";
 import { plainName } from "@/components/agent-content/text";
-import { Button } from "@/components/ui/button";
+import { Button } from "@/components/design-system/button";
+import { Button as LinkButton } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { clientCommand } from "@/lib/gateway/client";
 import { goToSignIn } from "../../../(shell)/w/[id]/tasks/go-to-sign-in";
@@ -21,14 +22,21 @@ type State = { phase: "loading" } | { phase: "ready"; preview: Preview } | { pha
 
 const ROLE_MEANING: Record<string, string> = { guest: "sees only its own tasks", member: "sees every task and thread" };
 
-/** One message for every refusal, so a link can't be probed for why it failed. */
+/**
+ * One message for every refusal, so a link can't be probed for why it failed: expired, used, withdrawn, or meant for
+ * another address all read the same, and nothing names the room, the inviter or the address it was sent to.
+ */
 export function InvalidLink() {
   return (
-    <div role="alert" className="space-y-2 rounded-lg border p-3">
-      <p>This invitation link isn't valid. It may have expired or been used or withdrawn, or it may not be meant for you. Ask whoever sent it for a new one.</p>
-      <Link href="/workrooms" prefetch={false} className="text-primary underline">
-        Go to your workrooms
-      </Link>
+    <div role="alert" className="flex flex-col gap-3.5 rounded-[14px] border border-border bg-surface p-6">
+      <h2 className="text-lg font-semibold">This invitation can&apos;t be used</h2>
+      <p className="text-muted-foreground">This invitation link isn&apos;t valid. It may have expired or been used or withdrawn, or it may not be meant for you. Ask whoever sent it for a new one.</p>
+      <Button asChild kind="plain" className="self-start">
+        <Link href="/workrooms" prefetch={false}>
+          Go to your workrooms
+        </Link>
+      </Button>
+      <p className="text-[13px] text-faint">An invitation for a person works only for the address it was sent to. If you have another account, sign out and sign in with that one.</p>
     </div>
   );
 }
@@ -72,9 +80,9 @@ export function InvitationScreen({ token, form, people = { orgNames: {}, persona
     return (
       <p role="alert">
         {state.limited ? "Too many requests. Wait a minute, then " : "Couldn't load this invitation. "}
-        <Button variant="link" className="h-auto p-0" onClick={() => setAttempt((count) => count + 1)}>
+        <LinkButton variant="link" className="h-auto p-0" onClick={() => setAttempt((count) => count + 1)}>
           Try again
-        </Button>
+        </LinkButton>
       </p>
     );
   }

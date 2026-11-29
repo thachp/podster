@@ -1,3 +1,4 @@
+import { PageHeader } from "@/components/design-system/layout";
 import { gatewayQuery, getOrganizations, requireSession } from "@/lib/gateway/server";
 import type { AcceptAgent } from "./accept-form";
 import { InvitationScreen } from "./invitation-screen";
@@ -9,7 +10,7 @@ export default async function InvitationPage({ params, searchParams }: { params:
   const [organizations, agents] = await Promise.all([getOrganizations(), gatewayQuery<{ agents: (AcceptAgent & { revoked_at: number | null })[]; truncated?: boolean }>("/api/agents")]);
   return (
     <section className="space-y-4">
-      <h1 className="text-2xl font-semibold">Workroom invitation</h1>
+      <PageHeader eyebrow="Invitation" title="Workroom invitation" description="Check who invited you and what joining gives before you accept." />
       <InvitationScreen
         token={token}
         form={

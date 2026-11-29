@@ -13,7 +13,7 @@ import { A2aEndpointSection } from "./a2a-endpoint";
 import { ConnectionBadge } from "./connection-badge";
 import { InboxOversight, readInbox } from "./inbox-oversight";
 import { ParticipationPolicySection } from "./participation-policy";
-import { announceStatus, announceWithdrawn, oversightPath, wakeHost, wakeLabel, type AgentConnection, type AgentRoom, type InboxPage } from "./model";
+import { announceStatus, oversightPath, wakeHost, wakeLabel, type AgentConnection, type AgentRoom, type InboxPage } from "./model";
 import { Notice } from "@/components/design-system/layout";
 
 /** The server keeps retrying unreachable rooms on its own, so this only notices when it's finished. */
@@ -164,10 +164,7 @@ function AgentDetails({ api, organization, description }: { api: SheetApi<AgentD
   const connection = (verb: "disconnect" | "reconnect") => attempt((target) => `/api/agents/${encodeURIComponent(target)}/${verb}`);
 
   async function withdraw(room: AgentRoom) {
-    const left = () => {
-      setWithdrawn((previous) => [...previous, room.workspace_id]);
-      announceWithdrawn(agent.id, room.workspace_id);
-    };
+    const left = () => setWithdrawn((previous) => [...previous, room.workspace_id]);
     if (await attempt((target) => `/api/v1/workspaces/${encodeURIComponent(room.workspace_id)}/members/${encodeURIComponent(target)}/withdraw`, left)) setNotice(`Withdrawn from ${roomLabel(room)}.`);
   }
 

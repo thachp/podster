@@ -66,7 +66,7 @@ export default async function Rules({ params }: { params: Promise<{ id: string }
 
   // As the demo's Rules has it: checks, approvers and releases live on Team's Code and releases.
   const codeLink = (
-    <SettingsRow label="Checks, approvers and releases" description="Who may merge and push, and how approved work goes live.">
+    <SettingsRow label="Reviewing and approving" description="Checks, code reviewer, who can approve, releases">
       <Link href={`/w/${id}/team/code`} prefetch={false} className="inline-block pt-1 text-foreground underline">
         Code and releases
       </Link>

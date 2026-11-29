@@ -154,6 +154,30 @@ describe("a deleted workroom", () => {
     }
   });
 
+  it("answers 404 on the release reads too, with release switched on", async () => {
+    const id = await room();
+    await BINDINGS.DB.prepare("CREATE TABLE IF NOT EXISTS test_releases_on (x INTEGER)").run();
+    try {
+      for (const path of ["/releases", "/app"]) {
+        const before = await api(OWNER, "GET", `/v1/workspaces/${id}${path}`);
+        expect(before.code, `${path}: ${before.text}`).not.toBe("workspace_not_found");
+        expect(before.code, path).not.toBe("not_found");
+      }
+      expect((await del(id, OWNER)).status).toBe(200);
+      for (const path of ["/releases", "/app"]) {
+        for (const who of [OWNER, ADMIN, OUTSIDER]) {
+          const r = await api(who, "GET", `/v1/workspaces/${id}${path}`);
+          expect([r.status, r.code], `${who.id} ${path}`).toEqual([404, "workspace_not_found"]);
+        }
+        // An agent is refused these by its kind before any room is asked, so a deleted room answers it as any room does.
+        const agent = await api(MEMBER, "GET", `/v1/workspaces/${id}${path}`);
+        expect(agent.code, path).toBe((await api(MEMBER, "GET", `/v1/workspaces/ws_does_not_exist_anywhere${path}`)).code);
+      }
+    } finally {
+      await BINDINGS.DB.prepare("DROP TABLE IF EXISTS test_releases_on").run();
+    }
+  });
+
   it("ends every place, claim, invite, invitation and opening in its one transaction, and keeps approved work as ID-only lines", async () => {
     const id = await room();
     const opening = await api(OWNER, "POST", `/v1/workspaces/${id}/roles`, { title: "Builder", responsibilities: "Build", preset: "member", policy_version: await version(id) });

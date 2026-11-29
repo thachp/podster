@@ -1,20 +1,41 @@
 import Link from "next/link";
 import { plainName } from "@/components/agent-content/text";
+import { PageHeader } from "@/components/design-system/layout";
 import { ReadFailure } from "@/components/shell/read-failure";
 import { Button } from "@/components/ui/button";
 import { gatewayQuery, getIdentity, getOrganizations } from "@/lib/gateway/server";
-import { loadWorkroom } from "@/lib/workroom";
+import { loadWorkroom, type Workroom } from "@/lib/workroom";
 import { loadNames, loadTasks, orgNamesOf, orgRows } from "../tasks/load-tasks";
 import { textNameOf } from "../tasks/task-model";
 import { FIELD, MOBILE_TARGET } from "../team/field";
 import { membersOf } from "../team/model";
 import { ActivityList, type RoomEvent } from "./activity-list";
 import { ClearFilters } from "./clear-filters";
-import { safeId } from "./model";
+import { CollaborationView } from "./collaboration-view";
+import { HistoryControls, ShowField } from "./history-controls";
+import { historyViewOf, safeId } from "./model";
 
-export default async function Activity({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<Record<string, string | string[] | undefined>> }) {
+/**
+ * History (DEMO-TO-WEB.md slice 9, following `apps/demo` at efda2c06): what happened, grouped by day, with "Show", and who
+ * works with whom as the second layout. Each layout reads only what it shows.
+ */
+export default async function History({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const [{ id }, query] = await Promise.all([params, searchParams]);
   const room = await loadWorkroom(id);
+  const view = historyViewOf(query.view);
+  if (view === "map") {
+    return (
+      <section className="flex flex-col gap-6">
+        <PageHeader title="History" description="Who works with whom here. Open a line to see what passed between them." view={<HistoryControls view="map" />} />
+        {/* Called, not mounted, so the tests that render this page's result render it too. */}
+        {await CollaborationView({ id, room })}
+      </section>
+    );
+  }
+  return feed(id, room, query);
+}
+
+async function feed(id: string, room: Workroom, query: Record<string, string | string[] | undefined>) {
   const before = safeId(query.before);
   const task = safeId(query.task);
   const actor = safeId(query.actor);
@@ -35,19 +56,11 @@ export default async function Activity({ params, searchParams }: { params: Promi
   const taskOptions = tasks.ok ? tasks.data.tasks : [];
   const base = `/w/${id}/activity`;
   return (
-    <section className="max-w-3xl space-y-3">
-      <h1 id="activity-heading" tabIndex={-1} className="text-2xl font-semibold outline-none">
-        Activity
-      </h1>
-      <p className="text-sm text-muted-foreground">What happened here, newest first, as far as you may see it. Reading this changes nothing in anyone's inbox.</p>
-      {/* Collaboration becomes History's second layout later. Until then it's reached from here. */}
-      <p className="text-sm">
-        <Link href={`/w/${id}/collaboration`} prefetch={false} className="text-primary underline">
-          Who has worked with whom
-        </Link>
-      </p>
+    <section className="flex max-w-3xl flex-col gap-4">
+      <PageHeader title="History" description="Everything that happened here, newest first, as far as you may see it. Days are in UTC. Reading this changes nothing in anyone's inbox." view={<HistoryControls view="list" />} />
       {/* Keyed on the filters, because a default value only applies on mount, and Clear, Back and Forward don't remount otherwise. */}
-      <form key={filters.toString()} method="get" action={base} className="flex flex-wrap items-end gap-3 rounded-lg border p-3">
+      <form key={filters.toString()} method="get" action={base} className="flex flex-wrap items-end gap-3 rounded-[14px] border border-border bg-surface p-3">
+        <ShowField />
         <label className="min-w-0 flex-1 basis-44 space-y-1 text-sm">
           <span>Participant</span>
           <select name="actor" defaultValue={actor ?? ""} className={FIELD}>

@@ -391,6 +391,10 @@ const screens = (s) => {
     ["Role opening Sheet", `${w}/team?role=${s.opening}`, "Close opening", "owner", true],
     ["Rules", `${w}/settings`, "General"],
     ["Workroom settings, with an admin", `/w/${s.transferRoom}/settings`, "Transfer ownership"],
+    // Ship (DEMO-TO-WEB.md slice 7): release is off on the local Workers, so each section says what it can't show.
+    ["Ship", `${w}/ship`, "Release to customers"],
+    ["Ship, infrastructure", `${w}/ship?section=infrastructure`, "What Podster runs for this workroom"],
+    ["Ship, settings", `${w}/ship?section=settings`, "Preview's custom hostname"],
     ["Collaboration", `${w}/collaboration`, "Who has worked with whom"],
     ["Collaboration, map", `${w}/collaboration?view=map`, "Each number counts"],
     ["Artifacts", `${w}/artifacts`, "Artifacts"],
@@ -1288,6 +1292,29 @@ async function keyboardPaths(s) {
       const widths = await small.evaluate(() => [document.documentElement.scrollWidth, window.innerWidth]);
       ok(widths[0] <= widths[1], `${path} scrolls sideways at phone width: ${widths.join(" > ")}`);
     }
+    await phone.close();
+  });
+
+  await keyboardPath("Ship's sections by keyboard: the button group switches content without leaving /ship, also at phone width", async () => {
+    await page.goto(`${app}/w/${s.room}/ship`);
+    await hydrated(page);
+    const group = page.getByRole("group", { name: "Ship" });
+    ok((await group.getByRole("button", { name: "Releases" }).getAttribute("aria-pressed")) === "true", "Releases isn't selected on arrival");
+    const settings = group.getByRole("button", { name: "Settings" });
+    await tabTo(page, settings, "Ship's Settings");
+    await page.keyboard.press("Enter");
+    await page.getByRole("heading", { name: "Preview's custom hostname" }).waitFor({ timeout: 15_000 });
+    ok((await settings.getAttribute("aria-pressed")) === "true", "Settings isn't selected after Enter");
+    ok(new URL(page.url()).pathname === `/w/${s.room}/ship` && new URL(page.url()).searchParams.get("section") === "settings", `Settings left /ship: ${new URL(page.url()).pathname}`);
+    ok(!(await page.getByRole("heading", { name: "Release to customers" }).isVisible()), "Releases still shows under Settings");
+    await page.goBack();
+    await page.getByRole("heading", { name: "Release to customers" }).waitFor({ timeout: 15_000 });
+    const phone = await browser.newContext({ reducedMotion: "reduce", viewport: { width: 375, height: 800 }, storageState: await contextFor(s.owner).storageState() });
+    const small = await phone.newPage();
+    await small.goto(`${app}/w/${s.room}/ship?section=settings`);
+    await small.getByRole("heading", { name: "Preview's custom hostname" }).waitFor({ timeout: 15_000 });
+    const overflow = await small.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    ok(overflow <= 0, `Ship scrolls sideways by ${overflow}px at 375px`);
     await phone.close();
   });
 

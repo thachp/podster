@@ -3,11 +3,11 @@ import userEvent from "@testing-library/user-event";
 import axe from "axe-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setUrl } from "@/test/next-navigation";
-import { OPENING_NEEDS_ACCESS, PREVIEW_HIDDEN, PREVIEW_HOSTNAME_PENDING, PREVIEW_UNAVAILABLE, PREVIEWS_ARENT_PRODUCTION, PREVIEWS_OFF, PRIVATE_CANT_PUBLISH, STORAGE_WARNING, type Preview, type PreviewRead, type PreviewRelease } from "./preview-model";
+import { OPENING_NEEDS_ACCESS, PREVIEW_HIDDEN, PREVIEW_UNAVAILABLE, PREVIEWS_ARENT_PRODUCTION, PREVIEWS_OFF, STORAGE_WARNING, type Preview, type PreviewRead, type PreviewRelease } from "./preview-model";
 import { PreviewSection, type PreviewSectionProps } from "./preview-section";
 
-// M8 step 11: the Ship panel's preview card in apps/web, wired to getPreview, requestPreview, deletePreview and
-// requestRelease with from_preview. Controls show only where the API's answers allow them.
+// M8 step 11: the Ship panel's preview card in apps/web, wired to getPreview, requestPreview and deletePreview. Releasing
+// from it is step 3's (release-step.test.tsx) since slice 7. Controls show only where the API's answers allow them.
 
 const SHA_A = "a".repeat(40);
 const SHA_B = "b".repeat(40);
@@ -34,7 +34,7 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 const show = (over: Partial<PreviewSectionProps> = {}) =>
-  render(<PreviewSection roomId="ws_1" read={read(preview())} manages isPublic archived={false} repository="podsterdev/hello" tasks={[{ id: "tsk_a", title: "Ship the todo app" }, { id: "tsk_b", title: "Add a filter" }]} taskTitles={{ tsk_a: "Ship the todo app", tsk_b: "Add a filter" }} {...over} />);
+  render(<PreviewSection roomId="ws_1" read={read(preview())} manages archived={false} repository="podsterdev/hello" tasks={[{ id: "tsk_a", title: "Ship the todo app" }, { id: "tsk_b", title: "Add a filter" }]} taskTitles={{ tsk_a: "Ship the todo app", tsk_b: "Add a filter" }} {...over} />);
 
 const confirm = async (open: string, button: string) => {
   await userEvent.click(screen.getByRole("button", { name: open }));
@@ -58,18 +58,17 @@ describe("the card's states", () => {
     expect(container.textContent).not.toMatch(/None|Ready/);
   });
 
-  it("None: no link and nothing to publish, and the owner or an admin may make one", () => {
+  it("None: no link, and the owner or an admin may make one", () => {
     show({ read: read(null) });
-    expect(screen.getByText("None")).toBeInTheDocument();
+    expect(document.body).toHaveTextContent("This workroom has no preview");
     expect(screen.queryByRole("link", { name: "Open preview" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Publish this build" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Delete preview" })).toBeNull();
     expect(screen.getByLabelText("Make a preview of a finished task")).toBeInTheDocument();
   });
 
   it("Ready: the commit linked to the repository, the build short with the full ID on hover, the link, the access line and the differences", () => {
     show({ read: read(preview({ serving: release({ storage_warning: true }) })) });
-    expect(screen.getByText("Ready")).toBeInTheDocument();
+    expect(document.body).toHaveTextContent("The preview serves the build below");
     expect(screen.getByRole("link", { name: "Commit aaaaaaa in the repository" })).toHaveAttribute("href", `https://github.com/podsterdev/hello/commit/${SHA_A}`);
     expect(screen.getByText("bld_1a1a1a1a")).toHaveAttribute("title", BUILD_A);
     expect(screen.getByRole("button", { name: "Copy the full build ID" })).toBeInTheDocument();
@@ -87,7 +86,7 @@ describe("the card's states", () => {
 
   it("Building: the commit on its way, no link, and no second ask while it's in flight", () => {
     show({ read: read(preview({ serving: null, replacement: release({ state: "uploading", build_id: null }) })) });
-    expect(screen.getByText("Building")).toBeInTheDocument();
+    expect(document.body).toHaveTextContent("Podster is making the first preview.");
     expect(document.body).toHaveTextContent("It isn't served yet");
     expect(screen.queryByRole("link", { name: "Open preview" })).toBeNull();
     expect(screen.queryByLabelText(/finished task/)).toBeNull();
@@ -95,7 +94,7 @@ describe("the card's states", () => {
 
   it("Replacing: the current build still served and linked, with the new commit named and no second ask", () => {
     show({ read: read(preview({ replacement: release({ id: `rel_${"0b".repeat(16)}`, commit_sha: SHA_B, state: "queued", build_id: null }) })) });
-    expect(screen.getByText("Replacing")).toBeInTheDocument();
+    expect(document.body).toHaveTextContent("A new build is on its way.");
     expect(document.body).toHaveTextContent("The preview still shows aaaaaaa until the new build answers");
     expect(screen.getByRole("link", { name: "Open preview" })).toBeInTheDocument();
     expect(screen.queryByLabelText(/finished task/)).toBeNull();
@@ -103,7 +102,7 @@ describe("the card's states", () => {
 
   it("Replacement failed: the plan's sentence, with the last working preview still served", () => {
     show({ read: read(preview({ replacement: release({ id: `rel_${"0b".repeat(16)}`, commit_sha: SHA_B, state: "failed", build_id: null, failure_code: "release_marker_missing" }) })) });
-    expect(screen.getByText("Replacement failed")).toBeInTheDocument();
+    expect(document.body).toHaveTextContent("The last replacement failed");
     expect(document.body).toHaveTextContent("Replacing with bbbbbbb failed: the new build didn't answer on the preview host in time. The preview still shows aaaaaaa.");
     expect(screen.getByRole("link", { name: "Open preview" })).toBeInTheDocument();
     expect(screen.getByLabelText("Replace the preview with a finished task")).toBeInTheDocument();
@@ -111,63 +110,30 @@ describe("the card's states", () => {
 
   it("Deleting: nothing to open, ask or publish", () => {
     show({ read: read(preview({ state: "deleting" })) });
-    expect(screen.getByText("Deleting")).toBeInTheDocument();
+    expect(document.body).toHaveTextContent("Podster is taking the preview down.");
     expect(screen.queryByRole("link", { name: "Open preview" })).toBeNull();
     expect(screen.queryAllByRole("button").map((button) => button.getAttribute("aria-label") ?? button.textContent)).toEqual(["Copy the full build ID"]);
     expect(screen.queryByLabelText(/finished task/)).toBeNull();
   });
-
-  it("shows a custom preview hostname only as the read gives it, links it only once active, and marks where its controls go", () => {
-    const { unmount } = show({ read: read(preview({ custom_host: { hostname: "preview.example.com", setup_status: "proof_pending" } })) });
-    const section = screen.getByRole("region", { name: "Custom preview hostname" });
-    expect(section).toHaveTextContent("preview.example.com · Waiting for proof");
-    expect(within(section).queryByRole("link")).toBeNull();
-    expect(section).toHaveTextContent(PREVIEW_HOSTNAME_PENDING);
-    unmount();
-    show({ manages: false, read: read(preview({ custom_host: { hostname: "preview.example.com", setup_status: "active" } })) });
-    expect(within(screen.getByRole("region", { name: "Custom preview hostname" })).getByRole("link", { name: "preview.example.com" })).toHaveAttribute("href", "https://preview.example.com/");
-    expect(document.body).not.toHaveTextContent(PREVIEW_HOSTNAME_PENDING);
-  });
 });
 
 describe("controls follow the API's answers", () => {
-  it("someone the release configuration didn't answer sees the preview, its link and Publish, and no make, replace or delete", () => {
-    show({ manages: false, isPublic: null });
+  it("someone the release configuration didn't answer sees the preview and its link, and no make, replace or delete", () => {
+    show({ manages: false });
     expect(screen.getByRole("link", { name: "Open preview" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Delete|Replace|Make/ })).toBeNull();
     expect(screen.queryByLabelText(/finished task/)).toBeNull();
-    expect(screen.getByRole("button", { name: "Publish this build" })).toBeInTheDocument();
   });
 
-  it("a member's publish is decided by the API, and its refusal said inline", async () => {
-    replies["POST /api/v1/workspaces/ws_1/releases"] = { status: 403, body: { error: { code: "grant_required" } } };
-    show({ manages: false, isPublic: null });
-    await confirm("Publish this build", "Ask to publish");
-    expect(await screen.findByRole("alert")).toHaveTextContent(/deployment grant.*Nothing was asked for\./);
+  it("offers no release of its own: Release to customers is step 3's", () => {
+    show();
+    expect(screen.queryByRole("button", { name: /Publish|Release/ })).toBeNull();
   });
 
-  it("a private room says why it can't publish, in place of the button", () => {
-    show({ isPublic: false });
-    expect(screen.queryByRole("button", { name: "Publish this build" })).toBeNull();
-    expect(document.body).toHaveTextContent(PRIVATE_CANT_PUBLISH);
-  });
-
-  it("an unread visibility still offers publish, for the API to decide, and claims nothing about the room", () => {
-    show({ isPublic: null });
-    expect(screen.getByRole("button", { name: "Publish this build" })).toBeInTheDocument();
-    expect(document.body).not.toHaveTextContent(PRIVATE_CANT_PUBLISH);
-  });
-
-  it("an archived room offers no new preview or publish, and still lets the preview be deleted", () => {
+  it("an archived room offers no new preview, and still lets the preview be deleted", () => {
     show({ archived: true });
     expect(screen.queryByLabelText(/finished task/)).toBeNull();
-    expect(screen.queryByRole("button", { name: "Publish this build" })).toBeNull();
     expect(screen.getByRole("button", { name: "Delete preview" })).toBeInTheDocument();
-  });
-
-  it("a build with no ID recorded can't be published", () => {
-    show({ read: read(preview({ serving: release({ build_id: null }) })) });
-    expect(screen.queryByRole("button", { name: "Publish this build" })).toBeNull();
   });
 });
 
@@ -215,45 +181,24 @@ describe("the commands", () => {
     expect(sent.filter((s) => s.method === "DELETE")).toEqual([{ method: "DELETE", url: "/api/v1/workspaces/ws_1/preview", body: {}, key: expect.any(String) }]);
     expect(await screen.findByRole("alert")).toHaveTextContent(/owner and admins, as people.*Nothing changed\./);
   });
-
-  it("publishes this build by asking for a release of the preview's own task and commit, naming the preview release", async () => {
-    replies["POST /api/v1/workspaces/ws_1/releases"] = { status: 200, body: { id: `rel_${"0c".repeat(16)}`, state: "awaiting_approval" } };
-    show();
-    await confirm("Publish this build", "Ask to publish");
-    expect(sent.filter((s) => s.method === "POST")).toEqual([{ method: "POST", url: "/api/v1/workspaces/ws_1/releases", body: { task_id: "tsk_a", commit_sha: SHA_A, from_preview: REL_A }, key: expect.any(String) }]);
-    expect(await screen.findByText(/Build bld_1a1a1a1a waits for the owner or an admin/)).toBeInTheDocument();
-  });
-
-  it.each([
-    ["grant_required", 403, /deployment grant/],
-    ["release_needs_public_room", 409, /Only a public workroom can publish/],
-    ["preview_not_served", 409, /never reached the preview/],
-  ])("says the publish refusal %s inline", async (code, status, words) => {
-    replies["POST /api/v1/workspaces/ws_1/releases"] = { status, body: { error: { code } } };
-    show();
-    await confirm("Publish this build", "Ask to publish");
-    const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent(words);
-    expect(alert).toHaveTextContent("Nothing was asked for.");
-  });
 });
 
 describe("agent content stays text", () => {
   it("renders a task title and a hostname as text, never as markup", () => {
     const { container } = show({
-      read: read(preview({ custom_host: { hostname: "<img src=x onerror=alert(1)>.example.com", setup_status: "active" } })),
+      read: read(preview({ default_host: "<img src=x onerror=alert(1)>.example.com" })),
       taskTitles: { tsk_a: '<script>alert(1)</script><a href="javascript:alert(1)">x</a>' },
       tasks: [{ id: "tsk_a", title: "<b>bold</b>" }],
     });
     expect(container.querySelector("script, img, b")).toBeNull();
     expect(container.querySelector('a[href^="javascript"]')).toBeNull();
     expect(container).toHaveTextContent("<script>alert(1)</script>");
-    expect(within(screen.getByRole("region", { name: "Custom preview hostname" })).queryByRole("link")).toBeNull();
+    expect(screen.queryByRole("link", { name: "Open preview" })).toBeNull();
     expect(screen.getByRole("option", { name: "<b>bold</b>" })).toBeInTheDocument();
   });
 
   it("has no accessibility violations", async () => {
-    const { container } = show({ read: read(preview({ serving: release({ storage_warning: true }), custom_host: { hostname: "preview.example.com", setup_status: "active" } })) });
+    const { container } = show({ read: read(preview({ serving: release({ storage_warning: true }) })) });
     const results = await axe.run(container, { rules: { "color-contrast": { enabled: false } } });
     expect(results.violations).toEqual([]);
   });

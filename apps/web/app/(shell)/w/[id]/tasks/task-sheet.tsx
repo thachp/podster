@@ -204,6 +204,7 @@ export function TaskBody({ api, me, names, orgNames, outside, onTaskRead, pageHr
       </dl>
       {/* Fresh for each version, like the actions, so a key or a note from before a change can't go out against what's on screen now. */}
       <TaskNextStep
+        workspace={data.workspace}
         task={held.current.task}
         change={held.current.change}
         me={me}
@@ -211,7 +212,8 @@ export function TaskBody({ api, me, names, orgNames, outside, onTaskRead, pageHr
         can={can}
         review={can.review ? <ReviewPopover key={version} api={actionsApi} onNotice={setNotice} criteria={held.current.task.acceptance_criteria} author={briefBy} external={brief.external} /> : undefined}
       />
-      {needsYou ? <NextNeedingYou queue={needsYou} current={task.id} /> : null}
+      {/* The Sheet's own target: a task ID on the Board, a room-qualified one on Today. */}
+      {needsYou ? <NextNeedingYou queue={needsYou} current={api.binding.target} /> : null}
       {pageHref ? (
         <a href={pageHref} className="text-sm text-muted-foreground underline underline-offset-2 hover:text-foreground">
           Open as a page

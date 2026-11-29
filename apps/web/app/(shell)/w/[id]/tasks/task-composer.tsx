@@ -17,9 +17,9 @@ import { Notice } from "@/components/design-system/layout";
  * Posts to the thread. Anyone who can read a task may post, even after it's finished, and the server checks again. A message
  * carries no version, so it can't conflict and doesn't touch an edit in progress: it stays out of the Sheet's `run` and `dirty`.
  */
-export function TaskComposer({ api }: { api: SheetApi<LoadedTask> }) {
+export function TaskComposer({ api, initialText = "" }: { api: SheetApi<LoadedTask>; initialText?: string }) {
   const { data, setUnsaved, setSending: holdSheet, refresh } = api;
-  const [text, setText] = useState("");
+  const [text, setText] = useState(initialText);
   const [sending, setSending] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [posted, setPosted] = useState(false);
@@ -29,13 +29,25 @@ export function TaskComposer({ api }: { api: SheetApi<LoadedTask> }) {
   // A message has no version to catch a second attempt, so only its key can. Each post whose outcome is unknown keeps its key, even if the words change and change back.
   const unknownOutcomes = useRef(new Map<string, string>());
   const oversized = tooLong(body, LIMITS.message);
-  const hasText = text.length > 0;
+  // Text the box started with, such as a mention from Discuss, isn't the person's own until they change it.
+  const hasText = text.length > 0 && text !== initialText;
 
   useEffect(() => {
     setUnsaved(hasText);
     // Only when that answer changes. `setUnsaved` is new each render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hasText]);
+
+  // Opened to discuss: the box is where the person goes next, with the caret after the mention.
+  useEffect(() => {
+    if (!initialText) return;
+    const field = fieldRef.current;
+    if (!field) return;
+    field.focus();
+    field.setSelectionRange(field.value.length, field.value.length);
+    // Once, when the Sheet's body first shows.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const post = async (event: React.FormEvent) => {
     event.preventDefault();

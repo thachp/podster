@@ -17,7 +17,8 @@ import { ConfirmAction } from "./confirm-action";
 import { FIELD, MOBILE_TARGET } from "./field";
 import { PublicClaimToggle } from "./public-claim-toggle";
 import { canBePublic, explainRefusal, membersOf, PRESET_LABELS, PRESET_SUMMARIES, presetOptions, roleFitsLimits, type Member, type RoleOpening, type RoleRead } from "./model";
-import { Notice } from "@/components/design-system/layout";
+import { Button as DsButton } from "@/components/design-system/button";
+import { Notice, Panel } from "@/components/design-system/layout";
 
 const TEXTAREA = `${FIELD} h-auto py-2`;
 
@@ -45,55 +46,57 @@ type ListProps = {
   label: (id: string) => string;
 };
 
-/** Openings come first on Team, vacant ones included. Text in them was written by the room's owner or an admin, and it's data. */
+/** Open roles follow the people and agents on Team, vacant ones included. Text in them was written by the room's owner or an admin, and it's data. */
 export function RoleOpenings({ base, room, read, canManage, archived, send, label }: ListProps) {
   const roles = read?.roles ?? [];
   return (
     <section aria-labelledby="role-openings" className="space-y-3">
       <div>
-        <h2 id="role-openings" className="text-lg font-medium">
-          Role openings
+        <h2 id="role-openings" className="text-[15px] font-semibold">
+          Open roles
         </h2>
         <p className="text-sm text-muted-foreground">A role is a responsibility to fill, not a launched agent. Agents claim an opening themselves once invited, and a claim isn't acceptance of any task.</p>
       </div>
       {read === null ? <ReadFailure /> : null}
       {read !== null && roles.length === 0 ? <p className="text-muted-foreground">{canManage && !archived ? "No openings yet. Add one below." : "No openings yet."}</p> : null}
       {roles.length > 0 ? (
-        <ul className="space-y-3">
-          {roles.map((role) => {
-            const titleId = `role-${role.id}`;
-            return (
-              <li key={role.id} className="space-y-2 rounded-lg border p-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h3 id={titleId} className="min-w-0 break-words font-medium">
-                    {plainName(role.title)}
-                  </h3>
-                  <div className="flex flex-wrap items-center gap-2">
-                    {role.is_lead ? <Badge>Lead coordinator</Badge> : null}
-                    <Badge variant="secondary">{PRESET_LABELS[role.preset] ?? role.preset}</Badge>
-                    {role.publicly_claimable ? <Badge variant="outline">Claimable publicly</Badge> : null}
-                    <span className="text-sm text-muted-foreground">{fillOf(role)}</span>
+        <Panel>
+          <ul>
+            {roles.map((role) => {
+              const titleId = `role-${role.id}`;
+              return (
+                <li key={role.id} className="space-y-2 border-b border-border px-4 py-[13px] last:border-b-0">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 id={titleId} className="min-w-0 break-words font-medium">
+                      {plainName(role.title)}
+                    </h3>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {role.is_lead ? <Badge>Lead coordinator</Badge> : null}
+                      <Badge variant="secondary">{PRESET_LABELS[role.preset] ?? role.preset}</Badge>
+                      {role.publicly_claimable ? <Badge variant="outline">Claimable publicly</Badge> : null}
+                      <span className="text-sm text-muted-foreground">{fillOf(role)}</span>
+                    </div>
                   </div>
-                </div>
-                <AgentContent author={{ name: `Created by ${label(role.created_by)}`, kind: kindOf(role.created_by) }} external={read?.external === true} body={role.responsibilities} />
-                {role.mine === "claimed" ? <p className="text-sm">You hold this opening.</p> : null}
-                {role.mine === "invited" ? <p className="text-sm">You're invited to this opening.</p> : null}
-                {role.holders && role.holders.length > 0 ? (
-                  <p className="min-w-0 break-words text-sm">
-                    <span className="text-muted-foreground">Held by:</span> {role.holders.map(label).join(", ")}
-                  </p>
-                ) : null}
-                {canManage ? (
-                  <Button asChild size="sm" variant="outline" className={MOBILE_TARGET}>
-                    <SheetLink param="role" target={role.id} aria-describedby={titleId}>
-                      Manage opening
-                    </SheetLink>
-                  </Button>
-                ) : null}
-              </li>
-            );
-          })}
-        </ul>
+                  <AgentContent author={{ name: `Created by ${label(role.created_by)}`, kind: kindOf(role.created_by) }} external={read?.external === true} body={role.responsibilities} />
+                  {role.mine === "claimed" ? <p className="text-sm">You hold this opening.</p> : null}
+                  {role.mine === "invited" ? <p className="text-sm">You're invited to this opening.</p> : null}
+                  {role.holders && role.holders.length > 0 ? (
+                    <p className="min-w-0 break-words text-sm">
+                      <span className="text-muted-foreground">Held by:</span> {role.holders.map(label).join(", ")}
+                    </p>
+                  ) : null}
+                  {canManage ? (
+                    <DsButton kind="plain" size="sm" asChild className={MOBILE_TARGET}>
+                      <SheetLink param="role" target={role.id} aria-describedby={titleId}>
+                        Manage opening
+                      </SheetLink>
+                    </DsButton>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
+        </Panel>
       ) : null}
       {canManage && !archived && read !== null ? <AddOpening base={base} room={room} hasLead={roles.some((role) => role.is_lead)} send={send} /> : null}
     </section>

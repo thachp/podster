@@ -29,16 +29,20 @@ export type GrantsProps = {
    */
   ownerId: string | null;
   names: Record<string, string>;
+  /** False where the page's own row already names this list, as Code and releases does. */
+  titled?: boolean;
 };
 
 /**
- * Repository grants in Manage access (M5 step 9(b), ADR 0009). Shown only while the server answers the grants read, so with
+ * Repository grants, on Code and releases (M5 step 9(b), ADR 0009). Shown only while the server answers the grants read, so with
  * managed repositories switched off nothing here renders. Each grant's `state` is the API's display value: it decides
  * nothing here, and every use of a grant is checked again from current authority.
  */
-export function RepositoryGrants({ roomId, grants, linked, runsRepository, isOrgAdmin, viewerId, policyVersion, archived, members, ownerId, names }: GrantsProps) {
+export function RepositoryGrants({ roomId, grants, linked, runsRepository, isOrgAdmin, viewerId, policyVersion, archived, members, ownerId, names, titled = true }: GrantsProps) {
   const commands = useCommands(policyVersion);
   const { send, clear } = commands;
+  // Its own region only when it names itself; under a row that names it, it's part of that row.
+  const Wrapper = titled ? "section" : "div";
   const ids = { who: useId(), action: useId(), expiry: useId(), expiryHint: useId(), merge: useId() };
   const after = useRef<HTMLDivElement>(null);
   const [who, setWho] = useState("");
@@ -69,10 +73,12 @@ export function RepositoryGrants({ roomId, grants, linked, runsRepository, isOrg
   const mayTake = (grant: RepoGrant) => policyVersion !== null && (runsRepository || isOrgAdmin || grant.principal_id === viewerId);
 
   return (
-    <section aria-labelledby={`${ids.who}-title`} className="max-w-3xl space-y-3">
-      <h2 id={`${ids.who}-title`} className="text-lg font-medium">
-        Repository access
-      </h2>
+    <Wrapper aria-labelledby={titled ? `${ids.who}-title` : undefined} className="max-w-3xl space-y-3">
+      {titled ? (
+        <h2 id={`${ids.who}-title`} className="text-lg font-medium">
+          Repository access
+        </h2>
+      ) : null}
       <div ref={after} tabIndex={-1} className="outline-none">
         <CommandNotice commands={commands} />
       </div>
@@ -184,8 +190,8 @@ export function RepositoryGrants({ roomId, grants, linked, runsRepository, isOrg
           </Button>
         </form>
       ) : null}
-      {runsRepository && linked === false ? <p className="text-sm text-muted-foreground">Grants can be given once this workroom&apos;s repository is set up, in Settings.</p> : null}
+      {runsRepository && linked === false ? <p className="text-sm text-muted-foreground">Grants can be given once this workroom&apos;s repository is set up, above.</p> : null}
       {!runsRepository && policyVersion !== null ? <p className="text-sm text-muted-foreground">Only this workroom&apos;s owner and admins can grant repository access. They, an admin of this workroom&apos;s organization or the holder can take a grant back.</p> : null}
-    </section>
+    </Wrapper>
   );
 }

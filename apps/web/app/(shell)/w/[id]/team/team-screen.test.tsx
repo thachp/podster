@@ -290,14 +290,16 @@ describe("Team, for others", () => {
     render(<TeamScreen {...props} policyVersion={null} invitations={null} viewer={{ id: "per_m", orgs: ["org_a"], adminOrgs: [] }} />);
     // Nothing but leaving, which is their own act (decision 239).
     expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual(["Leave workroom"]);
-    expect(screen.queryByRole("link")).not.toBeInTheDocument();
+    // Pages to read, never controls: Code and releases, read-only for them, and each agent's page in the room.
+    expect(screen.getAllByRole("link").map((link) => link.textContent)).toEqual(["Code and releases", "Agent page", "Agent page"]);
     expect(screen.queryByRole("heading", { name: "Invitations" })).not.toBeInTheDocument();
   });
 
   it("an agent's organization admin can open that agent, read-only", () => {
     render(<TeamScreen {...props} policyVersion={null} invitations={null} viewer={{ id: "per_b", orgs: ["org_b"], adminOrgs: ["org_b"] }} />);
     expect(within(row("agt_x")).getByRole("link", { name: "View access" })).toBeInTheDocument();
-    expect(within(row("Code Agent")).queryByRole("link")).not.toBeInTheDocument();
+    expect(within(row("Code Agent")).queryByRole("link", { name: /access/ })).not.toBeInTheDocument();
+    expect(within(row("Code Agent")).getByRole("link", { name: "Agent page" })).toHaveAttribute("href", "/w/ws_1/team/agents/agt_1");
   });
 
   it("UI-07: a hostile agent name stays plain text and gets its label", () => {

@@ -390,6 +390,10 @@ const screens = (s) => {
     ["History", `${w}/activity`, "Everything that happened here"],
     ["History, Show: Team", `${w}/activity?show=team`, "Everything that happened here"],
     ["Team", `${w}/team`, "Lead agent"],
+    // Team's pages below it (DEMO-TO-WEB.md slice 10): an agent's page in the room, discussing one of its tasks, and Code and releases.
+    ["Team, an agent's page", `${w}/team/agents/${s.guest.id}`, "Its work here"],
+    ["Team, discussing an agent's task", `${w}/team/agents/${s.guest.id}?task=${s.review.id}`, "Post a message", "owner", true],
+    ["Team, Code and releases", `${w}/team/code`, "Where the code lives"],
     ["Access Sheet", `${w}/team?agent=${s.lead.id}`, "Revoke workroom access", "owner", true],
     ["Role opening Sheet", `${w}/team?role=${s.opening}`, "Close opening", "owner", true],
     // Rules (DEMO-TO-WEB.md slice 11): label-left rows, and read-only for someone who can't change them.
@@ -2299,6 +2303,52 @@ async function keyboardPaths(s) {
     } finally {
       await page.setViewportSize({ width: 1280, height: 900 });
     }
+  });
+
+  await keyboardPath("Team's pages below it: an agent's page, Discuss with a mention, and Code and releases, also at phone width", async () => {
+    await page.goto(`${app}/w/${s.room}/team`);
+    await hydrated(page);
+    const row = page.getByRole("listitem").filter({ hasText: s.guest.id }).first();
+    await tabTo(page, row.getByRole("link", { name: "Agent page" }), "the agent's page link");
+    await page.keyboard.press("Enter");
+    await page.waitForURL(new RegExp(`/team/agents/${s.guest.id}$`), { timeout: 15_000 });
+    await page.getByRole("heading", { name: "Its work here" }).waitFor({ timeout: 15_000 });
+    ok(((await page.getByRole("navigation", { name: "Breadcrumb" }).textContent()) ?? "").includes("Agent"), "the breadcrumb doesn't say it's an agent's page");
+    await audit(page, "An agent's page in the room");
+    // Decision 268: nothing here lets a person act as their agent.
+    for (const name of [/^Accept/, /Leave a role/, /^Claim/, /Allow run/]) ok((await page.getByRole("button", { name }).count()) === 0, `an agent's page offers ${name}`);
+    const discuss = page.getByRole("link", { name: "Discuss" }).first();
+    await tabTo(page, discuss, "Discuss");
+    await page.keyboard.press("Enter");
+    const box = page.getByRole("dialog").getByLabel("Post a message");
+    await box.waitFor({ timeout: 15_000 });
+    await page.waitForFunction(() => document.activeElement?.id === "thread-message", null, { timeout: 15_000 });
+    ok((await box.inputValue()).startsWith("@"), `Discuss left the message box without a mention: ${JSON.stringify(await box.inputValue())}`);
+    await page.keyboard.press("Escape");
+    await page.getByRole("dialog").waitFor({ state: "hidden", timeout: 15_000 });
+    // Radix gives focus back on the next task, so this waits for it rather than reading it at once.
+    await page.waitForFunction((el) => el === document.activeElement, await discuss.elementHandle(), { timeout: 5_000 }).catch(async () => {
+      throw new Error(`closing the discussion left focus on ${await activeText(page)}`);
+    });
+
+    await page.goto(`${app}/w/${s.room}/team`);
+    await hydrated(page);
+    await tabTo(page, page.getByRole("main").getByRole("link", { name: "Code and releases" }), "Code and releases");
+    await page.keyboard.press("Enter");
+    await page.waitForURL(/\/team\/code$/, { timeout: 15_000 });
+    await page.getByRole("heading", { level: 1, name: "Code and releases" }).waitFor({ timeout: 15_000 });
+    ok(((await page.getByRole("navigation", { name: "Breadcrumb" }).textContent()) ?? "").includes("Code and releases"), "the breadcrumb doesn't follow to Code and releases");
+    await page.getByRole("navigation", { name: "Workroom" }).getByRole("link", { name: "Team", exact: true }).and(page.locator('[aria-current="page"]')).waitFor({ timeout: 15_000 });
+
+    const phone = await browser.newContext({ reducedMotion: "reduce", viewport: { width: 375, height: 800 }, storageState: await contextFor(s.owner).storageState() });
+    const small = await phone.newPage();
+    for (const [path, text] of [[`/w/${s.room}/team/agents/${s.guest.id}`, "Its work here"], [`/w/${s.room}/team/code`, "Where the code lives"]]) {
+      await small.goto(`${app}${path}`);
+      await small.getByText(text).first().waitFor({ timeout: 15_000 });
+      const widths = await small.evaluate(() => [document.documentElement.scrollWidth, window.innerWidth]);
+      ok(widths[0] <= widths[1], `${path} scrolls sideways at phone width: ${widths.join(" > ")}`);
+    }
+    await phone.close();
   });
 
   await keyboardPath("revoke access", async () => {

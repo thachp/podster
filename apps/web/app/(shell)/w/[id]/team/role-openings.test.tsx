@@ -54,10 +54,11 @@ afterEach(() => vi.unstubAllGlobals());
 const openingNamed = (title: string) => screen.getByRole("heading", { name: title, level: 3 }).closest("li") as HTMLElement;
 
 describe("Team's role openings", () => {
-  it("comes before participants, shows vacant ones, and says agents aren't launched", () => {
+  it("follows the people and agents, as the demo's open roles do, shows vacant ones, and says agents aren't launched", () => {
     render(<TeamScreen {...props} />);
     const headings = screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent);
-    expect(headings.indexOf("Role openings")).toBeLessThan(headings.indexOf("Participants"));
+    expect(headings.indexOf("People and agents")).toBeGreaterThan(-1);
+    expect(headings.indexOf("Open roles")).toBeGreaterThan(headings.indexOf("People and agents"));
     expect(within(openingNamed("Engineer")).getByText("0 of 2 filled")).toBeInTheDocument();
     expect(within(openingNamed("Lead")).getByText("Lead coordinator")).toBeInTheDocument();
     expect(screen.getByText(/not a launched agent/)).toBeInTheDocument();

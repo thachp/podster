@@ -75,6 +75,12 @@ export type Crumb = { label: string; href?: string };
 
 const SUB_PAGES: Record<string, string> = { artifacts: "Artifacts", collaboration: "Collaboration" };
 
+/** Pages below a room page, by the path after it, such as Team's Code and releases and an agent's page in the room. */
+const NESTED_PAGES: { segment: string; pattern: RegExp; label: string }[] = [
+  { segment: "team", pattern: /^\/code$/, label: "Code and releases" },
+  { segment: "team", pattern: /^\/agents\/[\w-]{1,128}$/, label: "Agent" },
+];
+
 /** Pages outside a room, by path, with the page they sit under. */
 const PAGES: { path: string; crumbs: Crumb[] }[] = [
   { path: "/attention", crumbs: [{ label: "Today" }] },
@@ -104,7 +110,9 @@ export function crumbsFor(pathname: string, roomName: string | null, todayInRoom
     const page = roomPageOf(room.segment);
     const crumbs: Crumb[] = [{ label: roomName ?? "Workroom" }];
     if (!page) return crumbs;
-    const sub = room.segment ? SUB_PAGES[room.segment] : undefined;
+    const rest = pathname.slice(`/w/${room.id}/${room.segment}`.length).replace(/\/$/, "");
+    const nested = rest ? NESTED_PAGES.find((entry) => entry.segment === room.segment && entry.pattern.test(rest))?.label : undefined;
+    const sub = nested ?? (room.segment ? SUB_PAGES[room.segment] : undefined);
     if (sub) return [...crumbs, { label: page.label, href: `/w/${room.id}/${page.segment}` }, { label: sub }];
     return [...crumbs, { label: page.label }];
   }

@@ -42,6 +42,11 @@ export type TaskSheetProps = {
   onTaskRead?: (task: TaskSummary) => void;
   /** Tasks that need this viewer, by the server's answer, for "Next that needs you" and `J`. */
   needsYou?: readonly string[];
+  /**
+   * Text the message box starts with, such as an agent page's "@Name " for Discuss. The person reads it and posts it
+   * themselves: nothing is sent until they do, and it's plain text the caller made from a name.
+   */
+  mention?: string;
 };
 
 async function read<T>(path: string, signal: AbortSignal) {
@@ -57,7 +62,7 @@ async function read<T>(path: string, signal: AbortSignal) {
   return null;
 }
 
-export function TaskSheet({ me, names, orgNames = {}, resolve, room, outsideFilter, onTaskRead, needsYou }: TaskSheetProps) {
+export function TaskSheet({ me, names, orgNames = {}, resolve, room, outsideFilter, onTaskRead, needsYou, mention }: TaskSheetProps) {
   return (
     <TargetSheet<LoadedTask>
       param="task"
@@ -75,7 +80,7 @@ export function TaskSheet({ me, names, orgNames = {}, resolve, room, outsideFilt
       description={(data) => `Workroom: ${plainName(data.room.name)}`}
       version={(data) => data.task.version}
     >
-      {(api) => <TaskBody api={api} me={me} names={names} orgNames={orgNames} outside={outsideFilter?.(api.data.task.id) ?? false} onTaskRead={onTaskRead} pageHref={taskPageHref(api.data.workspace, api.data.task.id)} needsYou={needsYou} />}
+      {(api) => <TaskBody api={api} me={me} names={names} orgNames={orgNames} outside={outsideFilter?.(api.data.task.id) ?? false} onTaskRead={onTaskRead} pageHref={taskPageHref(api.data.workspace, api.data.task.id)} needsYou={needsYou} mention={mention} />}
     </TargetSheet>
   );
 }
@@ -109,7 +114,7 @@ const isThisTask = (value: unknown, id: string): value is TaskSummary => typeof 
  * The task's body, in the Sheet and on its own page alike: content on the left, properties on the right (SheetColumns), one
  * activity stream of messages and events, oldest first, and a next-step card that says what's next and who acts.
  */
-export function TaskBody({ api, me, names, orgNames, outside, onTaskRead, pageHref, needsYou }: { api: SheetApi<LoadedTask>; me: string; names: Names; orgNames: Names; outside: boolean; onTaskRead?: (task: TaskSummary) => void; pageHref?: string; needsYou?: readonly string[] }) {
+export function TaskBody({ api, me, names, orgNames, outside, onTaskRead, pageHref, needsYou, mention }: { api: SheetApi<LoadedTask>; me: string; names: Names; orgNames: Names; outside: boolean; onTaskRead?: (task: TaskSummary) => void; pageHref?: string; needsYou?: readonly string[]; mention?: string }) {
   const { data } = api;
   const { task } = data;
   // Outlives the action controls, which start fresh for each version, so the result stays on screen.
@@ -266,7 +271,7 @@ export function TaskBody({ api, me, names, orgNames, outside, onTaskRead, pageHr
           Activity
         </h3>
         <Stream data={data} me={me} names={names} orgNames={orgNames} />
-        {isArchivedRoom(data.room) || data.visible?.conversation === false ? null : <TaskComposer api={api} />}
+        {isArchivedRoom(data.room) || data.visible?.conversation === false ? null : <TaskComposer api={api} initialText={mention} />}
       </section>
     </SheetColumns>
   );

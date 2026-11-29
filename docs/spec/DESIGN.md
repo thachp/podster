@@ -63,7 +63,9 @@ Route names are proposed; final routing depends on the host decision in [ARCHITE
 | `/w/:id/overview` | **Brief** (DEMO-TO-WEB slice 8): the goal on one line and the brief as one Markdown body, each edited in place by the owner or an admin; the files agents can read; **Who can see it**, the preview-then-confirm visibility flow moved here from Settings; and the way to expected outputs and artifacts ([decision 272](PRODUCT.md#decisions-needed)) |
 | `/w/:id/tasks` | Task list; `?task=:taskId` opens the task Sheet |
 | `/w/:id/tasks/:taskId` | The same task as a page of its own, with the Sheet's body and data ([demo-to-web](DEMO-TO-WEB.md) slice 6) |
-| `/w/:id/team` | Role openings and participants; `?agent=:agentId` opens the access Sheet |
+| `/w/:id/team` | People and agents, open roles and invitations; `?agent=:agentId` opens the access Sheet |
+| `/w/:id/team/agents/:agentId` | An agent's page in the room: its work here, what it may do, Discuss and Remove ([demo-to-web](DEMO-TO-WEB.md) slice 10) |
+| `/w/:id/team/code` | Code and releases: the repository, who approves and merges, grants and release ([demo-to-web](DEMO-TO-WEB.md) slice 10) |
 | `/w/:id/collaboration` | Collaboration map and its list equivalent |
 | `/w/:id/activity` | Permission-filtered room history |
 | `/w/:id/artifacts` | Versioned outputs |

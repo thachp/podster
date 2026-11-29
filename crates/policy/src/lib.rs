@@ -773,12 +773,14 @@ pub fn may_decide_review(kind: PrincipalKind, room_requires_person: bool) -> boo
 
 /// Room events anyone in the room can see, whatever their scope: what they can already read in the room's brief and
 /// openings. Everything else about the room, such as who joined or left, follows what they can see of its participants.
-pub const EVENTS_FOR_EVERYONE: [&str; 15] = [
+pub const EVENTS_FOR_EVERYONE: [&str; 16] = [
     "workspace.created",
     "workspace.archived",
     "workspace.unarchived",
     // Everyone in a room hears that it was deleted, as its last event to them (decision 276). IDs only.
     "workspace.deleted",
+    // A Podster operator brought a deleted room back, archived, within its 7 days (decision 276). IDs only.
+    "workspace.restored",
     "workspace.brief_changed",
     "workspace.review_policy_changed",
     // Everyone in a room should know when what it says becomes public, or stops being (ADR 0008). IDs only.

@@ -2,7 +2,7 @@
 
 What happens when a room's owner deletes it ([decision 276](../spec/PRODUCT.md#decisions-needed)), what is kept for 7 days, and what an operator can and can't do in that time.
 
-**Written on 2026-11-29 with the change that built the delete. Nobody has followed it yet,** and no step has been tried against staging.
+**Written on 2026-11-29 with the change that built the delete and the restore. Nobody has followed it yet,** and no step has been tried against staging.
 
 ## What the delete does at once
 
@@ -21,19 +21,37 @@ From then every route answers 404 `workspace_not_found`, its public page and Exp
 
 The room's tasks, messages, submissions, plans, openings, invitations, expected outputs, file records and bytes, provenance and audit details stay in the room's Durable Object for 7 days (`podster_core::room_delete::DELETED_ROOM_KEPT_MS`). Then the room's alarm erases them in one transaction: those tables are emptied, every file is removed so the storage sweep purges its bytes, the room's name, goal and context are cleared, and the audit keeps its entries without their details. Events, which are IDs only, and `room_track_record` stay.
 
-## Restoring a room: not built
+## Restoring a room
 
-**No route restores a deleted room.** An operator restore route, following the operator take-back pattern, is owed. Until it exists, a room can't be brought back without a code change.
+**Who:** a Podster operator, a person the deployment's `OPERATORS` setting names. Not the room's owner, a member, an agent or an organization's admin. The owner asks an operator.
 
-Even a restore built later could not bring back what the delete ended outside the room's own rows:
+**When:** within 7 days of the delete, and before the room's alarm has erased its content. After that the answer is 409 `restore_window_closed`, and nothing can be brought back.
 
-- the unpublished app, its retired label and that label's store, which is owed its deletion at once; a label is never used again;
-- the removed custom hostnames;
-- the members' places, claims and invitations, and the repository grants and tokens, which were revoked;
-- the organization's room slot, if it has been given to another room since;
+**How:** signed in as the operator, with a fresh idempotency key, through the gateway:
+
+```bash
+curl -X POST "https://<app host>/api/v1/moderation/workspaces/<ws_id>/restore" -H "idempotency-key: <new uuid>" -H "content-type: application/json" -d '{}' --cookie "<the operator's session>"
+```
+
+The room's ID comes from the owner (it's in the room's address). A retry with the same key gets the first answer.
+
+**Answers:**
+- `200 { "status": "archived", "visibility": "private" }`: restored.
+- 409 `limit_exceeded`: the room's organization already holds 20 rooms. Nothing changed. Ask the owner to delete or free another room, then try again with a new key.
+- 409 `restore_window_closed`: too late.
+- 409 `invalid_transition`: the room isn't deleted.
+- 403 `not_allowed`: you aren't an operator.
+- 404 `workspace_not_found`: no such room.
+
+**What comes back:** the room, archived and private, with its name, goal, context, tasks, messages, plans and files as they were kept, and its owner's place. Its organization's room slot is taken again, and the owner's listing row is written again. The owner hears `workspace.restored`, and the operator's act is audited in the room and in the operator record.
+
+**What doesn't, and is the owner's to redo:**
+- other people and agents, their claims, invitations and role invites: invite them again;
+- repository grants and tokens: give the grants again;
+- the custom hostnames: ask for them again;
+- the app: its label was retired and its store owed its deletion, so a new release draws a new label with empty data;
+- making it public again, and unarchiving it, so work can start;
 - each inbox's earlier events from the room.
-
-A restore would bring back the room's rows: its tasks, messages, plans and files, while they're still kept. People and agents would have to be invited again, and the app released again under a new label.
 
 ## Stopping the erasure
 

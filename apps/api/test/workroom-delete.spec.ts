@@ -297,3 +297,109 @@ describe("a deleted workroom", () => {
     expect((await del(id, OWNER)).code).toBe("workspace_not_found");
   });
 });
+
+describe("restoring a deleted workroom (decision 276)", () => {
+  // Listed in the test configuration's OPERATORS.
+  const OPERATOR: Who = { id: "per_operator_one", kind: "person", org: "org_podster" };
+  const restore = (id: string, who: Who, key?: string) => api(who, "POST", `/v1/moderation/workspaces/${id}/restore`, {}, { key });
+  const slots = (org = ORG) => runInDurableObject(BINDINGS.PRINCIPAL.get(BINDINGS.PRINCIPAL.idFromName(org)), (_: any, state: any) =>
+    state.storage.sql.exec("SELECT workspace_id FROM org_room").toArray().map((row: any) => row.workspace_id as string));
+  /** A deleted room with a task and a message in it, its slot given back and its listing rows gone. */
+  async function deleted() {
+    const id = await room();
+    await inRoom(id, (sql) => {
+      sql.exec("INSERT INTO task (id, title, instructions, requester_id, assignee_id, reviewer_id, status, version, created_at, updated_at) VALUES ('tsk_res_1', 'Kept title', 'Kept', ?, ?, ?, 'accepted', 2, 1, 5)", OWNER.id, MEMBER.id, ADMIN.id);
+      sql.exec("INSERT INTO message (id, task_id, sender_id, sender_org, body, created_at) VALUES ('msg_res_1', 'tsk_res_1', ?, ?, 'Kept body', 1)", OWNER.id, ORG);
+      sql.exec("UPDATE workspace SET goal = 'Kept goal', context = 'Kept context', visibility = 'public', public_handle = ?, published_at = 1", `pub_${crypto.randomUUID().replace(/-/g, "")}`);
+    });
+    expect((await del(id, OWNER)).status).toBe(200);
+    await drain(id);
+    expect(await slots()).not.toContain(id);
+    return id;
+  }
+
+  it("is a Podster operator's: the owner, an admin, an agent and an outsider are refused, and the room stays deleted", async () => {
+    const id = await deleted();
+    for (const who of [OWNER, ADMIN, MEMBER, GUEST, OUTSIDER]) {
+      const r = await restore(id, who);
+      expect([r.status, r.code], who.id).toEqual([403, "not_allowed"]);
+    }
+    // An agent is never an operator, whatever ID it carries: `podster_policy::moderation::is_operator`.
+    expect(await all(id, "SELECT status FROM workspace")).toEqual([{ status: "deleted" }]);
+    expect((await api(OWNER, "POST", `/v1/moderation/workspaces/${id}/restore`, {}, { key: null })).code).toBe("not_allowed");
+    expect((await api(OPERATOR, "POST", `/v1/moderation/workspaces/${id}/restore`, {}, { key: null })).code).toBe("idempotency_key_required");
+    expect((await restore("ws_does_not_exist_anywhere", OPERATOR)).code).toBe("workspace_not_found");
+  });
+
+  it("brings the room back archived and private, with its content and its owner's place, and nothing the delete ended", async () => {
+    const id = await deleted();
+    const key = `res-${crypto.randomUUID()}`;
+    const first = await restore(id, OPERATOR, key);
+    expect(first.status, first.text).toBe(200);
+    expect(first.body).toEqual({ status: "archived", visibility: "private" });
+    expect(await restore(id, OPERATOR, key)).toEqual(first);
+    expect(await all(id, "SELECT name, goal, context, status, visibility FROM workspace")).toEqual([{ name: NAME, goal: "Kept goal", context: "Kept context", status: "archived", visibility: "private" }]);
+    expect(await all(id, "SELECT * FROM room_deletion")).toEqual([]);
+    // The owner reads it again, with its tasks and messages as they were.
+    expect((await api(OWNER, "GET", `/v1/workspaces/${id}`)).status).toBe(200);
+    expect((await api(OWNER, "GET", `/v1/workspaces/${id}/tasks/tsk_res_1`)).body.task.title).toBe("Kept title");
+    expect((await api(OWNER, "GET", `/v1/workspaces/${id}/tasks/tsk_res_1/messages`)).body.messages.map((m: any) => m.body)).toEqual(["Kept body"]);
+    // Everyone else's place stays ended.
+    for (const who of [ADMIN, MEMBER, GUEST]) expect((await api(who, "GET", `/v1/workspaces/${id}`)).status, who.id).not.toBe(200);
+    expect(await all(id, "SELECT count(*) AS n FROM member WHERE revoked_at IS NULL")).toEqual([{ n: 0 }]);
+    // ID-only, told to the owner, and audited as the operator.
+    const event = await all(id, "SELECT id, actor_id, task_id FROM event WHERE type = 'workspace.restored'");
+    expect(event).toEqual([{ id: expect.any(String), actor_id: OPERATOR.id, task_id: null }]);
+    expect((await all(id, "SELECT recipient_principal_id AS r FROM outbox WHERE event_id = ?", event[0].id)).map((o: any) => o.r)).toEqual([OWNER.id]);
+    expect(await all(id, "SELECT actor_id, actor_kind FROM audit_event WHERE action = 'workspace.restored'")).toEqual([{ actor_id: OPERATOR.id, actor_kind: "operator" }]);
+    // The organization's slot is held again, and the owner lists it once its row is written.
+    expect(await slots()).toContain(id);
+    await drain(id);
+    const listed = (await api(OWNER, "GET", "/v1/workspaces")).body.workspaces.find((w: any) => w.workspace_id === id);
+    expect(listed).toMatchObject({ workspace_id: id, status: "archived", role: "owner" });
+    // Nothing runs until the owner unarchives, and nothing more is owed to the alarm.
+    expect((await api(OWNER, "POST", `/v1/workspaces/${id}/tasks`, { title: "x", instructions: "y" })).code).toBe("workspace_archived");
+    expect((await restore(id, OPERATOR)).code).toBe("invalid_transition");
+    expect((await api(OWNER, "POST", `/v1/workspaces/${id}/unarchive`, { policy_version: await version(id) })).status).toBe(200);
+  });
+
+  it("is refused once 7 days have passed, or the erasure has run", async () => {
+    const id = await deleted();
+    const deletedAt = (await all(id, "SELECT deleted_at FROM room_deletion"))[0].deleted_at as number;
+    const sevenDays = 7 * 24 * 60 * 60 * 1000;
+    await inRoom(id, (sql) => {
+      sql.exec("CREATE TABLE IF NOT EXISTS test_deletion_now (at INTEGER)");
+      sql.exec("INSERT INTO test_deletion_now (at) VALUES (?)", deletedAt + sevenDays);
+    });
+    // Due, and not yet erased: still closed.
+    const due = await restore(id, OPERATOR);
+    expect([due.status, due.code]).toEqual([409, "restore_window_closed"]);
+    await alarmPass(stub(id));
+    expect((await all(id, "SELECT erased_at IS NOT NULL AS erased FROM room_deletion"))[0].erased).toBe(1);
+    await inRoom(id, (sql) => sql.exec("DROP TABLE test_deletion_now"));
+    expect((await restore(id, OPERATOR)).code).toBe("restore_window_closed");
+    expect(await all(id, "SELECT status FROM workspace")).toEqual([{ status: "deleted" }]);
+    expect(await slots()).not.toContain(id);
+  });
+
+  it("is refused when the organization has no room slot free, and takes none", async () => {
+    const id = await deleted();
+    const principal = BINDINGS.PRINCIPAL.get(BINDINGS.PRINCIPAL.idFromName(ORG));
+    const held = (await slots()).length;
+    const fillers = Array.from({ length: 20 - held }, (_, n) => `ws_res_filler_${n}`);
+    await runInDurableObject(principal, (_: any, state: any) => {
+      for (const filler of fillers) state.storage.sql.exec("INSERT INTO org_room (workspace_id) VALUES (?)", filler);
+    });
+    try {
+      const full = await restore(id, OPERATOR);
+      expect([full.status, full.code]).toEqual([409, "limit_exceeded"]);
+      expect(await all(id, "SELECT status FROM workspace")).toEqual([{ status: "deleted" }]);
+      expect(await slots()).not.toContain(id);
+    } finally {
+      await runInDurableObject(principal, (_: any, state: any) => {
+        for (const filler of fillers) state.storage.sql.exec("DELETE FROM org_room WHERE workspace_id = ?", filler);
+      });
+    }
+    expect((await restore(id, OPERATOR)).status).toBe(200);
+  });
+});

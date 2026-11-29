@@ -2005,6 +2005,16 @@ impl Principal {
                 let org = body["org"].as_str().unwrap_or_default().to_string();
                 let workspace = body["workspace"].as_str().unwrap_or_default().to_string();
                 seed_org_rooms(&self.env, &sql, &org).await?;
+                // A room that already holds its slot keeps it: a restore's retry, or one before the slot was given back.
+                if !rows(
+                    &sql,
+                    "SELECT workspace_id FROM org_room WHERE workspace_id = ?",
+                    vec![workspace.as_str().into()],
+                )?
+                .is_empty()
+                {
+                    return Ok(json!({ "reserved": true }));
+                }
                 let held = rows(&sql, "SELECT count(*) AS n FROM org_room", vec![])?
                     .first()
                     .map_or(0, |row| int(&row["n"]));

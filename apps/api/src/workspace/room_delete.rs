@@ -17,11 +17,25 @@
 //! - the status `deleted`, and `room_deletion`'s row. From then every request answers 404 `workspace_not_found`, its public
 //!   page and Explore entry too, and the listing drops the room's rows.
 //!
-//! **After it, from the alarm** ([`upkeep`]): the organization's room slot is given back, and 7 days on the room's tasks,
-//! messages, plans, files and the rest of its content are erased. Restoring a deleted room isn't built: see
-//! `docs/runbooks/workroom-delete.md`. Logs carry the room's ID and codes only.
+//! **After it, from the alarm** ([`Workspace::room_delete_upkeep`]): the organization's room slot is given back, and 7 days on the room's tasks,
+//! messages, plans, files and the rest of its content are erased.
+//!
+//! **Until then a Podster operator may restore it** ([`restore`], `restoreWorkspace`): archived and private, with its
+//! content and its owner's place, and nothing the delete ended outside its own rows (`docs/runbooks/workroom-delete.md`).
+//! Logs carry the room's and the operator's IDs and codes only.
 use super::*;
-use podster_core::room_delete::{decide_room_delete, erase_due, RoomDeleteFacts};
+use podster_core::room_delete::{
+    decide_room_delete, decide_room_restore, erase_due, RoomDeleteFacts, RoomRestoreFacts,
+};
+
+/// The Worker's question for an operator's restore: whether this room may be restored, and which organization holds it.
+pub(crate) const INTERNAL_ROOM_RESTORE_CHECK: &str = "/internal/operator-room-restore-check";
+/// The Worker's call for an operator's restore, once the organization's slot is held again.
+pub(crate) const INTERNAL_ROOM_RESTORE: &str = "/internal/operator-room-restore";
+/// How the audit records a Podster operator who restored the room.
+const OPERATOR_KIND: &str = "operator";
+/// What an operator's restore is kept under, beside the operator's key.
+const RESTORE_HASH: &[u8] = b"POST workspace restore";
 
 /// The status a deleted room holds.
 pub(super) const DELETED: &str = "deleted";
@@ -304,7 +318,127 @@ fn slot_owed(sql: &SqlStorage) -> R<Option<(String, String)>> {
     }))
 }
 
+/// Whether the room may be restored now, read from its rows: core's rule, on the erasure's own clock.
+fn restorable(sql: &SqlStorage, now: i64) -> R<()> {
+    let deletion = rows(
+        sql,
+        "SELECT deleted_at, erased_at FROM room_deletion",
+        vec![],
+    )?;
+    let deletion = deletion.first();
+    decide_room_restore(
+        &RoomRestoreFacts {
+            deleted: is_deleted(sql)?,
+            deleted_at: deletion.map(|row| int(&row["deleted_at"])),
+            erased: deletion.is_some_and(|row| !row["erased_at"].is_null()),
+        },
+        now,
+    )
+    .map_err(|refusal| ApiError::api(refusal.status(), refusal.code()))
+}
+
+/// Restores a deleted room, in the caller's transaction, for a Podster operator the Worker verified (decision 276). It
+/// comes back **archived and private**, so nothing runs and nothing is public until its owner acts. What was kept comes
+/// back as it was: its name, goal, context, tasks, messages, plans and files. Its owner's place comes back with it, since
+/// the owner is the room's own row. Nothing the delete ended outside those rows comes back: members and agents, their
+/// claims, grants and tokens, invitations, custom hostnames, the app, its label and store are the owner's to redo. The
+/// listing gets the owner's row again; the Worker took the organization's slot back first. `workspace.restored`, IDs only,
+/// goes to the owner, and the audit records the operator.
+fn restore(sql: &SqlStorage, operator: &str, now: i64) -> R<Value> {
+    restorable(sql, now)?;
+    exec(
+        sql,
+        "UPDATE workspace SET status = ?, visibility = 'private'",
+        vec![ARCHIVED.into()],
+    )?;
+    exec(sql, "DELETE FROM room_deletion", vec![])?;
+    let owner = rows(
+        sql,
+        "SELECT owner_person_id, owner_org_id FROM workspace",
+        vec![],
+    )?;
+    if let Some(owner) = owner.first() {
+        queue_index(
+            sql,
+            owner["owner_person_id"].as_str().unwrap_or_default(),
+            owner["owner_org_id"].as_str().unwrap_or_default(),
+            Some("owner"),
+            now,
+        )?;
+    }
+    audit_as(
+        sql,
+        operator,
+        OPERATOR_KIND,
+        "workspace.restored",
+        "workspace",
+        None,
+        None,
+        now,
+    )?;
+    record_event(
+        sql,
+        "workspace.restored",
+        operator,
+        None,
+        &Transition::NONE,
+        room_people(sql)?,
+        now,
+    )?;
+    Ok(json!({ "status": ARCHIVED, "visibility": "private" }))
+}
+
 impl Workspace {
+    /// The Worker's two calls for an operator's restore. The first only reads: a stored answer for the operator's key, or the
+    /// room's organization once the room may be restored. The second restores, deciding again in its own transaction.
+    pub(super) async fn operator_restore(&self, mut req: Request) -> R<Value> {
+        let sql = self.state.storage().sql();
+        if !store::is_initialized(&sql)? {
+            return Err(ApiError::workspace_not_found());
+        }
+        self.migrate_if_needed()?;
+        let body: Value =
+            serde_json::from_str(&req.text().await?).map_err(|_| ApiError::invalid_argument())?;
+        let (Some(operator), Some(key)) = (text(&body["operator"]), text(&body["key"])) else {
+            return Err(ApiError::invalid_argument());
+        };
+        let hash = format!("{:x}", Sha256::digest(RESTORE_HASH));
+        if req.path() == INTERNAL_ROOM_RESTORE_CHECK {
+            if let Some(answer) = stored_answer(&sql, &operator, &key, &hash, now_ms())? {
+                return Ok(json!({ "replay": answer }));
+            }
+            restorable(&sql, deletion_now(&sql))?;
+            return Ok(json!({ "org": room_owner_org(&sql)? }));
+        }
+        let out: Rc<RefCell<Option<Value>>> = Rc::new(RefCell::new(None));
+        let slot = out.clone();
+        let store = sql.clone();
+        transaction_sync(&self.state, move || {
+            let now = deletion_now(&store);
+            let value = match stored_answer(&store, &operator, &key, &hash, now_ms())? {
+                Some(answer) => answer,
+                None => {
+                    let value = restore(&store, &operator, now)?;
+                    store_answer(&store, &operator, &key, &hash, &value, now_ms())?;
+                    value
+                }
+            };
+            *slot.borrow_mut() = Some(value);
+            Ok(())
+        })?;
+        let value = out.borrow_mut().take();
+        if let Some(room) = rows(&sql, "SELECT id FROM workspace", vec![])?
+            .first()
+            .and_then(|row| text(&row["id"]))
+        {
+            console_log!(
+                "{}",
+                json!({ "at": "workspace.restored", "ws": room, "operator": operator_id_of(&body) })
+            );
+        }
+        value.ok_or_else(|| ApiError::internal("restore produced no result"))
+    }
+
     /// A deleted room's upkeep, from its alarm: the organization's slot given back, then the erasure once it's due. Each
     /// failure is logged by code and tried on the next alarm.
     pub(super) async fn room_delete_upkeep(&self) -> R<()> {
@@ -340,7 +474,11 @@ impl Workspace {
     }
 }
 
-/// The clock the erasure reads: now, or in test builds a room's `test_deletion_now (at)`, so a test can stand 7 days on.
+fn operator_id_of(body: &Value) -> String {
+    text(&body["operator"]).unwrap_or_default()
+}
+
+/// The clock the erasure and a restore read: now, or in test builds a room's `test_deletion_now (at)`, so a test can stand 7 days on.
 fn deletion_now(sql: &SqlStorage) -> i64 {
     #[cfg(feature = "failpoints")]
     if let Some(at) = rows(

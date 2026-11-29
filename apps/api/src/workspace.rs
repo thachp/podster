@@ -142,6 +142,7 @@ pub(crate) use preview_access::{
 pub(crate) use public::{INTERNAL_EXPLORE_ENTRY, INTERNAL_PUBLIC_PAGE};
 pub(crate) use public_claims::{INTERNAL_PUBLIC_CLAIM, INTERNAL_PUBLIC_CLAIM_STATUS};
 pub(crate) use release_switch::INTERNAL_RELEASE_SWITCH_NOTICE;
+pub(crate) use room_delete::{INTERNAL_ROOM_RESTORE, INTERNAL_ROOM_RESTORE_CHECK};
 pub(crate) use store_delete::INTERNAL_APP_DATA_DELETE;
 pub(crate) use takedown::{
     INTERNAL_APP_SUSPENSION, INTERNAL_HOSTNAME_NOTICE, INTERNAL_TAKEDOWN_CHECK,
@@ -4501,6 +4502,11 @@ impl Workspace {
         }
         if req.path() == moderation::INTERNAL_SUSPENSION {
             return self.operator_suspension(req).await;
+        }
+        if req.path() == room_delete::INTERNAL_ROOM_RESTORE_CHECK
+            || req.path() == room_delete::INTERNAL_ROOM_RESTORE
+        {
+            return self.operator_restore(req).await;
         }
         if req.path() == merges::INTERNAL_REPOSITORY_RECHECK {
             return self.operator_recheck(req).await;

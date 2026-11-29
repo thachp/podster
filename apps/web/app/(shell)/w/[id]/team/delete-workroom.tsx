@@ -104,7 +104,7 @@ export function DeleteWorkroom({ base, room, name, send, focusAfter, disabled = 
                 <p>
                   <span className="font-semibold text-foreground">{ROOM_DELETED_NOTICE}</span>
                 </p>
-                <p>Only a Podster operator can restore it in that time, and a restore doesn&apos;t bring back the live app or anyone&apos;s access.</p>
+                <p>In those 7 days it&apos;s recoverable by Podster&apos;s operators. A restore brings it back archived, with only you in it: the live app, the preview and everyone else&apos;s access don&apos;t come back.</p>
               </div>
             </AlertDialogDescription>
           </AlertDialogHeader>

@@ -319,6 +319,7 @@ fn only_the_human_owner_deletes_a_room() {
     assert!(owner_authority_holds(None, Some(2), Some(1)));
     assert_eq!(denied_change_name("POST", &["delete"]), Some("room.delete"));
     assert!(EVENTS_FOR_EVERYONE.contains(&"workspace.deleted"));
+    assert!(EVENTS_FOR_EVERYONE.contains(&"workspace.restored"));
 }
 
 #[test]

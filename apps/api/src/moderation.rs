@@ -1338,6 +1338,73 @@ pub async fn recheck_repository(
     Ok(response)
 }
 
+/// A Podster operator restores a room its owner deleted, within its 7 days (decision 276). Operators only: a person in the
+/// configured list, never an agent, and never by any place in the room. The room is asked first whether it may be
+/// restored, and which organization holds it; then that organization's room slot is taken back, refusing
+/// `limit_exceeded` when it has none free; then the room restores itself, archived and private, in one transaction. A
+/// refusal after the slot was taken gives it back. The operator's retry with the same key gets the first answer.
+pub async fn restore_room(
+    env: &Env,
+    caller: &Caller,
+    workspace: &str,
+    key: Option<String>,
+) -> R<Response> {
+    require_operator(env, caller)?;
+    let key = key
+        .filter(|key| !key.is_empty() && key.len() <= 200)
+        .ok_or_else(ApiError::idempotency_required)?;
+    if !valid_id(workspace) {
+        return Err(ApiError::workspace_not_found());
+    }
+    let room = || -> R<Stub> {
+        Ok(env
+            .durable_object("WORKSPACE")?
+            .id_from_name(workspace)?
+            .get_stub()?)
+    };
+    let body = json!({ "operator": caller.id, "key": key }).to_string();
+    let mut checked = forward(
+        room()?,
+        crate::workspace::INTERNAL_ROOM_RESTORE_CHECK,
+        "",
+        Headers::new(),
+        Method::Post,
+        Some(body.clone()),
+    )
+    .await?;
+    if checked.status_code() != 200 {
+        return Ok(checked);
+    }
+    let answer: Value = checked.json().await?;
+    if !answer["replay"].is_null() {
+        return Ok(Response::from_json(&answer["replay"])?);
+    }
+    let org = answer["org"].as_str().unwrap_or_default().to_string();
+    let counted = crate::room_limit_applies(&org);
+    if counted {
+        principal::reserve_org_room(env, &org, workspace).await?;
+    }
+    let restored = forward(
+        room()?,
+        crate::workspace::INTERNAL_ROOM_RESTORE,
+        "",
+        Headers::new(),
+        Method::Post,
+        Some(body),
+    )
+    .await?;
+    let status = restored.status_code();
+    if counted && (400..500).contains(&status) {
+        if let Err(error) = principal::release_org_room(env, &org, workspace).await {
+            console_error!("couldn't give back a room slot: {:?}", error.code());
+        }
+    }
+    if status == 200 {
+        record_operator_action(env, &caller.id, "workspace", workspace, "workspace_restore").await;
+    }
+    Ok(restored)
+}
+
 /// Test builds only: each call of a reconcile pass counted in `test_reconcile_calls`, if a test made it, so a test can
 /// show the scheduled handler calls this object only when a content provider is configured.
 #[cfg(feature = "failpoints")]

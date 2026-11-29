@@ -81,3 +81,51 @@ pub fn erase_at(deleted_at: i64) -> i64 {
 pub fn erase_due(deleted_at: i64, now: i64) -> bool {
     now >= erase_at(deleted_at)
 }
+
+/// What a deleted room looks like to a Podster operator's restore, read from its current state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RoomRestoreFacts {
+    /// The room is deleted now.
+    pub deleted: bool,
+    /// When it was deleted, if it is.
+    pub deleted_at: Option<i64>,
+    /// Its content has already been erased.
+    pub erased: bool,
+}
+
+/// Why a restore can't go ahead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoomRestoreRefusal {
+    /// The room isn't deleted: there is nothing to restore.
+    NotDeleted,
+    /// The 7 days have passed, or the erasure has already run: nothing is left to bring back.
+    WindowClosed,
+}
+
+impl RoomRestoreRefusal {
+    // codes: errors
+    pub fn code(self) -> &'static str {
+        match self {
+            RoomRestoreRefusal::NotDeleted => "invalid_transition",
+            RoomRestoreRefusal::WindowClosed => "restore_window_closed",
+        }
+    }
+
+    /// The status the API answers with.
+    pub fn status(self) -> u16 {
+        409
+    }
+}
+
+/// Whether a deleted room may be restored at `now`: deleted, its content not yet erased, and within
+/// [`DELETED_ROOM_KEPT_MS`] of its deletion. The erasure and the restore read the same moment, so neither can follow the
+/// other's window.
+pub fn decide_room_restore(facts: &RoomRestoreFacts, now: i64) -> Result<(), RoomRestoreRefusal> {
+    let Some(deleted_at) = facts.deleted_at.filter(|_| facts.deleted) else {
+        return Err(RoomRestoreRefusal::NotDeleted);
+    };
+    if facts.erased || erase_due(deleted_at, now) {
+        return Err(RoomRestoreRefusal::WindowClosed);
+    }
+    Ok(())
+}

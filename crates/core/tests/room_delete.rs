@@ -97,3 +97,54 @@ fn data_is_kept_seven_days_then_erased() {
     assert!(erase_due(deleted_at, erase_at(deleted_at) + 1));
     assert_eq!(erase_at(i64::MAX), i64::MAX);
 }
+
+#[test]
+fn a_deleted_room_is_restorable_until_its_erasure_is_due() {
+    use podster_core::room_delete::{decide_room_restore, RoomRestoreFacts, RoomRestoreRefusal};
+    let at = 1_800_000_000_000;
+    let deleted = RoomRestoreFacts {
+        deleted: true,
+        deleted_at: Some(at),
+        erased: false,
+    };
+    assert_eq!(decide_room_restore(&deleted, at), Ok(()));
+    assert_eq!(decide_room_restore(&deleted, erase_at(at) - 1), Ok(()));
+    assert_eq!(
+        decide_room_restore(&deleted, erase_at(at)),
+        Err(RoomRestoreRefusal::WindowClosed)
+    );
+    let erased = RoomRestoreFacts {
+        erased: true,
+        ..deleted
+    };
+    assert_eq!(
+        decide_room_restore(&erased, at),
+        Err(RoomRestoreRefusal::WindowClosed)
+    );
+    for live in [
+        RoomRestoreFacts {
+            deleted: false,
+            deleted_at: None,
+            erased: false,
+        },
+        RoomRestoreFacts {
+            deleted: false,
+            ..deleted
+        },
+        RoomRestoreFacts {
+            deleted_at: None,
+            ..deleted
+        },
+    ] {
+        assert_eq!(
+            decide_room_restore(&live, at),
+            Err(RoomRestoreRefusal::NotDeleted)
+        );
+    }
+    assert_eq!(
+        RoomRestoreRefusal::WindowClosed.code(),
+        "restore_window_closed"
+    );
+    assert_eq!(RoomRestoreRefusal::NotDeleted.code(), "invalid_transition");
+    assert_eq!(RoomRestoreRefusal::WindowClosed.status(), 409);
+}

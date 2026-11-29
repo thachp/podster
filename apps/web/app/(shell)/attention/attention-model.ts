@@ -58,8 +58,10 @@ export type ReleaseApproval = {
    * from the live release by name; a rollback's also names the version it goes back to. Absent from an older answer.
    */
   env_version?: number;
+  env_static?: boolean | null;
   env_changes?: { added: string[]; changed: string[]; removed: string[] } | null;
   rollback_env_version?: number | null;
+  rollback_env?: { names: string[]; changed_since: string[]; removed_since: string[]; added_since: string[] } | null;
 };
 
 /** What approving sends: the build for a release made from a preview, and the app variables' version where there is one. */
@@ -69,16 +71,34 @@ export function approvalBody(release: ReleaseApproval): { build?: string; env_ve
   return Object.keys(body).length > 0 ? body : undefined;
 }
 
-/** The app variables' changes, in words, or null when nothing changes (decision 277). Names only, never a value. */
+const list = (names: string[]) => names.join(", ");
+
+/**
+ * What the release's app variables will be, in words, or null when there's nothing to say (decision 277). Names only,
+ * never a value. A release known to be static gets none. A rollback that switches to the kept script serves the values
+ * that release had, so it is described by those; one that uploads again gets today's, as any release does.
+ */
 export function envChangeWords(release: ReleaseApproval): string | null {
+  if (release.env_static === true) return "App variables: none. A static site gets no variables.";
+  const kept = release.rollback_env;
+  if (kept) {
+    const since = [
+      kept.changed_since.length ? `${list(kept.changed_since)} changed since` : null,
+      kept.removed_since.length ? `${list(kept.removed_since)} removed since` : null,
+      kept.added_since.length ? `${list(kept.added_since)} added since, which it won't get` : null,
+    ].filter(Boolean);
+    const had = kept.names.length ? `the variables that release had: ${list(kept.names)}` : "that release's variables, which were none";
+    return `App variables: going back restores ${had}${since.length ? ` (${since.join("; ")})` : ""}. If Podster has to upload it again, it gets today's variables instead.`;
+  }
   const changes = release.env_changes;
   if (!changes) return null;
   const parts = [
-    changes.added.length ? `adds ${changes.added.join(", ")}` : null,
-    changes.changed.length ? `changes ${changes.changed.join(", ")}` : null,
-    changes.removed.length ? `removes ${changes.removed.join(", ")}` : null,
+    changes.added.length ? `adds ${list(changes.added)}` : null,
+    changes.changed.length ? `changes ${list(changes.changed)}` : null,
+    changes.removed.length ? `removes ${list(changes.removed)}` : null,
   ].filter(Boolean);
-  return parts.length ? `App variables: this release ${parts.join("; ")}.` : null;
+  if (!parts.length) return null;
+  return `App variables: this release ${parts.join("; ")}${release.env_static === false ? "" : ", if it carries code; a static site gets none"}.`;
 }
 
 /** The build an approval must send back, only for a release made from a preview. Null means approving takes no body. */
@@ -104,7 +124,9 @@ const isNames = (value: unknown) => Array.isArray(value) && value.every((name) =
 const envFieldsFine = (r: Record<string, unknown>) =>
   (r.env_version === undefined || (typeof r.env_version === "number" && Number.isInteger(r.env_version) && r.env_version >= 0)) &&
   optional(r.env_changes, (value) => typeof value === "object" && value !== null && ["added", "changed", "removed"].every((key) => isNames((value as Record<string, unknown>)[key]))) &&
-  optional(r.rollback_env_version, (value) => typeof value === "number");
+  optional(r.rollback_env_version, (value) => typeof value === "number") &&
+  optional(r.env_static, isFlag) &&
+  optional(r.rollback_env, (value) => typeof value === "object" && value !== null && ["names", "changed_since", "removed_since", "added_since"].every((key) => isNames((value as Record<string, unknown>)[key])));
 export type ApprovalItem = { workspace: string; workspaceName: string; release: ReleaseApproval };
 
 /** Only the room's owner and admins are answered the list; anyone else would be refused, so isn't asked. Display only: the room decides. */

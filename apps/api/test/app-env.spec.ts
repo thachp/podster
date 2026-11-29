@@ -315,5 +315,17 @@ describe("what a change leaves behind", () => {
     // Nowhere but the variable's own row, which the removal deleted.
     const dump = await inRoom(r.room, (sql) => JSON.stringify(["audit_event", "event", "outbox", "app_env", "app_env_state", "app_env_change", "release_env"].map((t) => sql.exec(`SELECT * FROM ${t}`).toArray())));
     expect(dump).not.toContain(VALUE);
+    // The idempotency records: the request's fingerprint never holds the value. A plain value is in the stored replay
+    // answer, as in the read the same person makes; the secret slice must keep a secret's value out of it (APP-ENV.md,
+    // "Before secrets").
+    const kept = await all(r.room, "SELECT key, request_hash, response_json FROM idempotency WHERE actor_id = ?", r.owner.id);
+    const mine = kept.filter((row: any) => row.key.startsWith("ae-key-"));
+    expect(mine.length).toBeGreaterThanOrEqual(2);
+    for (const row of mine) {
+      expect(row.request_hash).toMatch(/^[0-9a-f]{64}$/);
+      expect(row.request_hash).not.toContain(VALUE);
+      expect(row.key).not.toContain(VALUE);
+    }
+    expect(mine.some((row: any) => row.response_json.includes(VALUE))).toBe(true);
   });
 });

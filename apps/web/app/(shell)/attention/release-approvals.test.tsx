@@ -234,7 +234,7 @@ describe("approving a release made from a preview", () => {
 describe("the app's variables on an approval", () => {
   it("sends the release's env_version, says what it changes by name, and explains release_env_changed", async () => {
     const user = userEvent.setup();
-    show(read([item({ env_version: 4, env_changes: { added: ["SHOP_TZ"], changed: ["SUPPORT"], removed: [] }, rollback_env_version: null })]));
+    show(read([item({ env_version: 4, env_static: false, env_changes: { added: ["SHOP_TZ"], changed: ["SUPPORT"], removed: [] }, rollback_env_version: null })]));
     expect(screen.getByText("App variables: this release adds SHOP_TZ; changes SUPPORT.")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Approve release of commit a1b2c3d4e5f6" }));
     await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Approve" }));
@@ -243,12 +243,29 @@ describe("the app's variables on an approval", () => {
     expect(explainApprovalRefusal("release_env_changed", 409)).toMatch(/variables changed.*Nothing changed\./);
   });
 
+  it("says a release of unknown kind gets them only if it carries code, and a static one gets none", () => {
+    show(read([item({ env_version: 1, env_static: null, env_changes: { added: ["SHOP_TZ"], changed: [], removed: [] } })]));
+    expect(screen.getByText("App variables: this release adds SHOP_TZ, if it carries code; a static site gets none.")).toBeInTheDocument();
+  });
+
+  it("says a static release gets no variables (ENV-09)", () => {
+    show(read([item({ env_version: 1, env_static: true, env_changes: { added: [], changed: [], removed: [] } })]));
+    expect(screen.getByText("App variables: none. A static site gets no variables.")).toBeInTheDocument();
+  });
+
+  it("describes a rollback by the values the kept script had, and how today's differ", () => {
+    show(read([item({ env_version: 2, env_static: false, rollback_env_version: 1, rollback_env: { names: ["SHOP_TZ", "SUPPORT"], changed_since: ["SHOP_TZ"], removed_since: ["SUPPORT"], added_since: ["NEW"] } })]));
+    expect(screen.getByText("App variables: going back restores the variables that release had: SHOP_TZ, SUPPORT (SHOP_TZ changed since; SUPPORT removed since; NEW added since, which it won't get). If Podster has to upload it again, it gets today's variables instead.")).toBeInTheDocument();
+  });
+
   it("says nothing of variables when nothing changes, and reads their fields for shape", () => {
     show(read([item({ env_version: 0, env_changes: { added: [], changed: [], removed: [] } })]));
     expect(screen.queryByText(/App variables/)).toBeNull();
     const base = { id: REL, task_id: "tsk_1", commit_sha: SHA, state: "awaiting_approval", requested_by: "per_r", requested_at: 1 };
     expect(parseApprovals({ releases: [{ ...base, env_version: 2, env_changes: null, rollback_env_version: 1 }], more: false })?.releases).toHaveLength(1);
     expect(parseApprovals({ releases: [{ ...base, env_version: "2" }], more: false })).toBeNull();
+    expect(parseApprovals({ releases: [{ ...base, env_static: "no" }], more: false })).toBeNull();
+    expect(parseApprovals({ releases: [{ ...base, rollback_env: { names: [], changed_since: [] } }], more: false })).toBeNull();
     expect(parseApprovals({ releases: [{ ...base, env_version: 2, env_changes: { added: [1], changed: [], removed: [] } }], more: false })).toBeNull();
   });
 });

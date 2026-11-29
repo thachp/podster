@@ -233,6 +233,10 @@ An owner or admin may remove every variable at once; it's one command with one v
 6. **An independent security review** of the sealing, the fingerprint, the upload, the preview split and the bindings check, then a full staging run and the owner's gate.
 7. **Later, if accepted:** agents asking for a name (Q4).
 
+**Before secrets** (*2026-11-29*, the security review of PR 700, which built step 3 with step 5 for plain variables): two things that are fine for plain values, which the room's people read anyway, must change before the secret slice hashes or stores any secret:
+1. **The stored replay answer.** `setAppEnvVar` answers the whole set, and `command_checked` keeps that answer in the idempotency record, plain values included. A secret's entry must carry no value there, and its value must be left out of the request's fingerprint (rule 4), so neither the record nor a replay ever holds one.
+2. **The value hash.** A release records each plain value as an unkeyed SHA-256 over the release's ID, the name and the value (`podster_core::app_env::value_hash`). It must become an HMAC under a subkey of `APP_ENV_KEY` before any secret is hashed, as rule 4 says, so a kept hash can't confirm a guessed low-entropy secret.
+
 **Acceptance tests,** run against staging, none passed yet:
 
 | ID | What | Expected |

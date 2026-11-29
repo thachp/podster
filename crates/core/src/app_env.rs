@@ -339,9 +339,12 @@ pub fn json_string(value: &str) -> String {
 
 /// The `plain_text` entries of a script's `bindings`, each `{"type":"plain_text","name":…,"text":…}`, joined by
 /// commas with no brackets. `None`, and nothing is sent, unless every name is one a variable may have, no name is
-/// given twice, every text is a value a variable may hold, and there are at most [`MAX_VARIABLES`].
+/// given twice, every text is a value a variable may hold, there are at most [`MAX_VARIABLES`], and the texts together
+/// are at most [`MAX_TOTAL_BYTES`], checked again here at upload whatever the room's rows say.
 pub fn plain_entries_json(bindings: &[EnvBinding<'_>]) -> Option<String> {
-    if bindings.len() > MAX_VARIABLES {
+    if bindings.len() > MAX_VARIABLES
+        || bindings.iter().map(|b| b.text.len()).sum::<usize>() > MAX_TOTAL_BYTES
+    {
         return None;
     }
     let mut names: Vec<&str> = Vec::with_capacity(bindings.len());
@@ -368,7 +371,9 @@ pub const VALUE_HASH_FORMAT: &str = "podster-app-env/1";
 
 /// **What a release records of a plain value it was given,** for rule 3(b)'s check and the approval's diff: a SHA-256,
 /// lower-case hexadecimal, over the format, the release's ID, the name and the value, each ended by NUL, which none
-/// holds. Keyed by the release's ID so one release's record says nothing of another's, and kept only in the room's own
+/// holds. **Before secrets** (the security review of PR 700, nit 2): this unkeyed hash is fine for plain values, which
+/// the room's people read anyway, but the secret slice must switch it to an HMAC under a subkey of `APP_ENV_KEY` before
+/// any secret is hashed, so a kept hash can never confirm a guessed low-entropy secret. Keyed by the release's ID so one release's record says nothing of another's, and kept only in the room's own
 /// rows, never in a read. *The secret slice keys it with a subkey of its sealing key, as the design's rule 4 asks, so
 /// a kept hash can't confirm a guessed secret.*
 pub fn value_hash(release_id: &str, name: &str, value: &str) -> String {

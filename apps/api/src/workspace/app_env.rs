@@ -315,6 +315,10 @@ pub(super) fn handle_change(
         stamp(after.or_else(|| Some(json!({ "name": name })))),
         now,
     )?;
+    // **The stored replay answer holds plain values** (this answer, kept by `command_checked`), as the read the same
+    // person may make does. **Before secrets** (the security review of PR 700, nit 1): the secret slice must answer a
+    // secret's entry with no value here, and keep a secret's value out of the request's fingerprint, so neither the
+    // idempotency record nor a replay ever holds one.
     // People only, as `release.config_set`: only a person may set a variable, so an agent holding the admin role isn't
     // told of a change it could never make. IDs only: the name is in the audit record, never in the event.
     record_event(
@@ -440,17 +444,59 @@ pub(super) fn recorded(sql: &SqlStorage, release_id: &str) -> R<Option<Vec<(Stri
         .collect())
 }
 
-/// The approval dialog's part (the design's section 5): the set's version the release was asked under, and, against
-/// what the room's live release was given, the names added, changed and removed, by hash, never a value. A rollback
-/// also names the version the release it goes back to was asked under.
+/// The kind of script a release was written as, `static` or `code`, if the room recorded one.
+fn script_kind(sql: &SqlStorage, release_id: &str) -> R<Option<String>> {
+    Ok(rows(
+        sql,
+        "SELECT kind FROM release_script_kind WHERE release_id = ?",
+        vec![release_id.into()],
+    )?
+    .first()
+    .and_then(|row| text(&row["kind"])))
+}
+
+/// Whether a release will be static, as far as the room knows before it is uploaded: a rollback's kept script, or a
+/// publish's preview build, whose kind the room recorded when it was written. `None` when nothing says yet, since a
+/// release's kind is known only once its files are read.
+fn known_static(sql: &SqlStorage, release_id: &str, target: Option<&str>) -> R<Option<bool>> {
+    let source = match target {
+        Some(target) => Some(target.to_owned()),
+        None => {
+            super::release_build::from_preview(sql, release_id)?.map(|from| from.preview_release_id)
+        }
+    };
+    Ok(match source {
+        Some(source) => script_kind(sql, &source)?.map(|kind| kind == "static"),
+        None => None,
+    })
+}
+
+/// **The approval dialog's part** (the design's section 5), names only, never a value:
+/// - `env_version`: the set's version the release was asked under, which approving sends back.
+/// - `env_static`: true when the release is known to be static, so it gets no variables at all (ENV-09); false when
+///   it is known to carry code; null when nothing says yet. A static release's `env_changes` names nothing.
+/// - `env_changes`: what the room's variables now would give it that differs from what the live release was given, by
+///   hash, as an upload is given them. Null when the live release's record can't be read.
+/// - For a rollback, `rollback_env_version` and `rollback_env`: a rollback that switches serves the kept script with
+///   **the values that release was given**, so this names them (`names`) and how the room's variables differ from them
+///   now, each compared by that release's own hash (`changed_since`, `removed_since`, `added_since`). A rollback that
+///   uploads again is given the room's values now, as `env_changes` says.
 pub(super) fn approval_view(sql: &SqlStorage, release_id: &str) -> R<Value> {
-    let live = live_release(sql)?;
+    let target = super::release_rollback::target_of(sql, release_id)?;
+    let env_static = known_static(sql, release_id, target.as_deref())?;
     let rows_now = stored(sql)?;
-    let changes = match &live {
-        Some(live_id) => recorded(sql, live_id)?.map(|before| {
+    let none = || json!({ "added": [], "changed": [], "removed": [] });
+    let changes = match (env_static, live_release(sql)?) {
+        (Some(true), _) => Some(none()),
+        (_, Some(live_id)) => recorded(sql, &live_id)?.map(|before| {
             let after: Vec<(String, String)> = rows_now
                 .iter()
-                .map(|row| (row.name.clone(), value_hash(live_id, &row.name, &row.value)))
+                .map(|row| {
+                    (
+                        row.name.clone(),
+                        value_hash(&live_id, &row.name, &row.value),
+                    )
+                })
                 .collect();
             let before: Vec<(&str, &str)> = before
                 .iter()
@@ -463,20 +509,48 @@ pub(super) fn approval_view(sql: &SqlStorage, release_id: &str) -> R<Value> {
             let diff = env_diff(&before, &after);
             json!({ "added": diff.added, "changed": diff.changed, "removed": diff.removed })
         }),
-        None => Some(json!({
+        (_, None) => Some(json!({
             "added": rows_now.iter().map(|row| row.name.clone()).collect::<Vec<_>>(),
             "changed": [],
             "removed": [],
         })),
     };
-    let rollback_env_version = match super::release_rollback::target_of(sql, release_id)? {
-        Some(target) => Some(asked(sql, &target)?),
-        None => None,
+    let (rollback_env_version, rollback_env) = match &target {
+        Some(target) => {
+            let kept = recorded(sql, target)?.map(|kept| {
+                let mut names: Vec<String> = kept.iter().map(|(n, _)| n.clone()).collect();
+                names.sort();
+                let mut changed_since = vec![];
+                let mut removed_since = vec![];
+                for (name, hash) in &kept {
+                    match rows_now.iter().find(|row| &row.name == name) {
+                        None => removed_since.push(name.clone()),
+                        Some(row) if &value_hash(target, name, &row.value) != hash => {
+                            changed_since.push(name.clone())
+                        }
+                        Some(_) => {}
+                    }
+                }
+                let mut added_since: Vec<String> = rows_now
+                    .iter()
+                    .filter(|row| !kept.iter().any(|(n, _)| n == &row.name))
+                    .map(|row| row.name.clone())
+                    .collect();
+                changed_since.sort();
+                removed_since.sort();
+                added_since.sort();
+                json!({ "names": names, "changed_since": changed_since, "removed_since": removed_since, "added_since": added_since })
+            });
+            (Some(asked(sql, target)?), kept)
+        }
+        None => (None, None),
     };
     Ok(json!({
         "env_version": asked(sql, release_id)?,
+        "env_static": env_static,
         "env_changes": changes,
         "rollback_env_version": rollback_env_version,
+        "rollback_env": rollback_env,
     }))
 }
 

@@ -329,6 +329,22 @@ fn the_metadata_holds_the_store_then_each_plain_variable_escaped() {
         },
     ];
     assert_eq!(script_bindings_json(None, &twice), None);
+    // The 64 KiB total, checked again at upload: 16 values of 4 KiB fit, a byte more doesn't.
+    let full = "x".repeat(MAX_VALUE_BYTES);
+    let names: Vec<String> = (0..17).map(|i| format!("V{i:02}")).collect();
+    let mut sixteen: Vec<EnvBinding<'_>> = names[..16]
+        .iter()
+        .map(|n| EnvBinding {
+            name: n,
+            text: &full,
+        })
+        .collect();
+    assert!(script_bindings_json(None, &sixteen).is_some());
+    sixteen.push(EnvBinding {
+        name: &names[16],
+        text: "x",
+    });
+    assert_eq!(script_bindings_json(None, &sixteen), None);
 }
 
 #[test]

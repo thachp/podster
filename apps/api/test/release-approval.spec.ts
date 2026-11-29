@@ -788,6 +788,45 @@ describe("the app's variables (decision 277): an approval names their version, a
     expect(pass).toMatchObject({ release_id: approved.release, state: "failed", reason: "release_env_changed" });
   });
 
+  /** Makes the room's request a rollback to a kept release written as `kind`, which was given `given` (name to value). */
+  async function rollbackTo(r: Room, kind: "code" | "static", given: Record<string, string>) {
+    const target = `rel_${"9c".repeat(16)}`;
+    const recorded = await Promise.all(Object.entries(given).map(async ([name, value]) => ({ name, kind: "plain", hash: await valueHash(target, name, value) })));
+    await inRoom(r.room, (s) => {
+      s.exec(`INSERT INTO release (id, commit_sha, state, label, config_version, release_epoch, task_id, script_name, script_release_id, requested_by, requested_at, updated_at)
+                VALUES (?, ?, 'replaced', ?, 3, 2, ?, ?, ?, ?, 1, 1)`, target, SHA, r.label, TASK, `${r.label}.${target}`, target, r.requester.id);
+      s.exec("INSERT INTO release_env (release_id, env_version, bindings_json) VALUES (?, 1, ?)", target, JSON.stringify(recorded));
+      s.exec("INSERT INTO release_script_kind (release_id, script_name, kind, recorded_at) VALUES (?, ?, ?, 1)", target, `${r.label}.${target}`, kind);
+      s.exec("INSERT INTO release_rollback (release_id, rollback_to) VALUES (?, ?)", r.release, target);
+    });
+  }
+  const valueHash = async (release: string, name: string, value: string) =>
+    [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`podster-app-env/1\0${release}\0${name}\0${value}\0`)))].map((b) => b.toString(16).padStart(2, "0")).join("");
+  const listedOne = async (r: Room) => (await switchedOn(() => api(r.owner, "GET", `/v1/workspaces/${r.room}/release-approvals`))).body.releases[0];
+
+  it("describes a rollback by the values the kept script was given, and how the room's differ now, by name", async () => {
+    const r = await room({ envVersion: 2 });
+    // The room has SHOP_TZ = UTC now. The kept release was given SHOP_TZ = Europe/Paris and SUPPORT, since removed.
+    await rollbackTo(r, "code", { SHOP_TZ: "Europe/Paris", SUPPORT: "help@x.example" });
+    const listed = await listedOne(r);
+    expect(listed).toMatchObject({
+      env_static: false,
+      rollback_env_version: 1,
+      rollback_env: { names: ["SHOP_TZ", "SUPPORT"], changed_since: ["SHOP_TZ"], removed_since: ["SUPPORT"], added_since: [] },
+    });
+    expect(JSON.stringify(listed)).not.toMatch(/UTC|Paris|help@/);
+  });
+
+  it("says a release known to be static gets no variables, whatever the room has (ENV-09)", async () => {
+    const r = await room({ envVersion: 2 });
+    await rollbackTo(r, "static", {});
+    expect(await listedOne(r)).toMatchObject({
+      env_static: true,
+      env_changes: { added: [], changed: [], removed: [] },
+      rollback_env: { names: [], changed_since: [], removed_since: [], added_since: ["SHOP_TZ"] },
+    });
+  });
+
   it("takes no version in a room without variables, as before, and the version it was asked under if sent", async () => {
     const r = await room();
     expect(await all(r.room, "SELECT env_version FROM release_env")).toEqual([{ env_version: 0 }]);

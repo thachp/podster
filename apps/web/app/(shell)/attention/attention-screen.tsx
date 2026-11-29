@@ -19,7 +19,7 @@ import { hrefWithChanges } from "../w/[id]/tasks/task-views";
 import { acknowledgeUpTo, describeEvent, type InboxEvent } from "./attention-model";
 import type { Attention } from "./load-attention";
 import { ApprovalCard, ApprovalNotes, approvalsComplete, APPROVALS_UNAVAILABLE } from "./release-approvals";
-import { headingFor } from "./today-model";
+import { flaggedNeedsYou, headingFor } from "./today-model";
 
 /** Today (DEMO-TO-WEB.md slice 4, following `apps/demo` at efda2c06). The route stays `/attention` (decision 261). */
 
@@ -38,9 +38,10 @@ const titleOf = (title: string | undefined) => (title === undefined ? null : pla
  */
 const moveUrl = (href: string) => window.history.pushState(null, "", href);
 
-type Card = { key: string; at: number | null; node: React.ReactNode };
+/** `needsYou` is the server's answer for this viewer, and only those cards are counted in the heading or drawn orange. */
+type Card = { key: string; at: number | null; needsYou: boolean; node: React.ReactNode };
 
-export function AttentionScreen({ attention, me, names, orgNames, room = null }: { attention: Attention; me: string; names: Names; orgNames?: Names; room?: { id: string; name: string } | null }) {
+export function AttentionScreen({ attention, me, names, orgNames, room = null }: { attention: Attention; me: string; names: Names; orgNames?: Names; room?: { id: string; name: string; canManage: boolean } | null }) {
   const pathname = usePathname();
   const search = useSearchParams();
   const scope: Scope = room && search.get("show") !== "all" ? "room" : "all";
@@ -63,6 +64,7 @@ export function AttentionScreen({ attention, me, names, orgNames, room = null }:
     cards.push({
       key: `review:${workspace}:${task.id}`,
       at: submittedAt.get(`${workspace}:${task.id}`) ?? null,
+      needsYou: true,
       node: (
         <DecisionCard
           needsYou
@@ -87,7 +89,7 @@ export function AttentionScreen({ attention, me, names, orgNames, room = null }:
   if (approvals.state === "read") {
     for (const item of approvals.items) {
       if (!shown(item.workspace)) continue;
-      cards.push({ key: `release:${item.workspace}:${item.release.id}`, at: item.release.requested_at, node: <ApprovalCard item={item} me={me} names={names} taskTitle={item.release.task_id ? taskTitles[item.release.task_id] : undefined} /> });
+      cards.push({ key: `release:${item.workspace}:${item.release.id}`, at: item.release.requested_at, needsYou: true, node: <ApprovalCard item={item} me={me} names={names} taskTitle={item.release.task_id ? taskTitles[item.release.task_id] : undefined} /> });
     }
   }
   if (live.state === "read") {
@@ -97,13 +99,15 @@ export function AttentionScreen({ attention, me, names, orgNames, room = null }:
       cards.push({
         key: `live:${workspace}:${task}`,
         at: completedAt.get(`${workspace}:${task}`) ?? null,
+        // Neutral: "not live" is read from release states, and no answer says this viewer must act. Ship asks for the release.
+        needsYou: false,
         node: (
           <DecisionCard
             small
-            needsYou
+            needsYou={false}
             kind="Approved, not live yet"
             title={title}
-            detail={<p className="break-words">{plainName(workspaceName)} · Customers see it once you release it from Ship.</p>}
+            detail={<p className="break-words">{plainName(workspaceName)} · Customers see it once it&apos;s released from Ship.</p>}
             actions={
               <Button kind="ink" asChild>
                 <Link href={`/w/${encodeURIComponent(workspace)}/ship`} prefetch={false} aria-label={`Release “${title}” from Ship`}>
@@ -119,16 +123,22 @@ export function AttentionScreen({ attention, me, names, orgNames, room = null }:
   for (const { workspace, workspaceName, task } of flagged) {
     if (!shown(workspace)) continue;
     const title = titleOf(task.title)!;
+    const yours = flaggedNeedsYou(workspace, room);
     cards.push({
       key: `flagged:${workspace}:${task.id}`,
       at: null,
+      needsYou: yours,
       node: (
         <DecisionCard
           small
-          needsYou
+          needsYou={yours}
           kind="Needs a new reviewer or requester"
           title={title}
-          detail={<p className="break-words">{plainName(workspaceName)} · Someone left, so this task can&apos;t move until you choose who takes their place.</p>}
+          detail={
+            <p className="break-words">
+              {plainName(workspaceName)} · {yours ? "Someone left, so this task can't move until you choose who takes their place." : "Someone left, so this task can't move until the workroom's owner or an admin chooses who takes their place."}
+            </p>
+          }
           actions={
             <Button kind="plain" asChild>
               <SheetLink param="task" target={crossRoomTarget(workspace, task.id)} aria-label={`Choose who takes over on “${title}”`}>
@@ -158,7 +168,7 @@ export function AttentionScreen({ attention, me, names, orgNames, room = null }:
     <div className="flex max-w-6xl flex-col gap-7">
       <PageHeader
         eyebrow={complete ? "Today" : undefined}
-        title={complete ? headingFor(ordered.length) : "Today"}
+        title={complete ? headingFor(ordered.filter((card) => card.needsYou).length) : "Today"}
         description={scope === "room" && roomName ? `Decisions waiting on you in ${roomName}, and what's moving without you.` : "Decisions waiting on you across your workrooms, and what's moving without you."}
         view={room ? <ButtonGroup label="Which workrooms" items={SCOPES} value={scope} onChange={(next) => moveUrl(hrefWithChanges(pathname, new URLSearchParams(search.toString()), { show: next === "all" ? "all" : null }))} size="lg" /> : undefined}
       />

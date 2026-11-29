@@ -13,11 +13,20 @@ export type RoomTask = { workspace: string; workspaceName: string; task: TaskSum
 
 /**
  * A flagged task (`needs_attention`) needs a new reviewer or requester, and only the room's owner or an admin can name one
- * for someone who left. So it is a card for them alone. In an archived room nothing can be decided.
+ * for someone who left. Which cards show uses the listing's role, a read model that can lag, so it only chooses what to
+ * show. `managed` is the room's own read for the room Today is scoped to, the server's current answer: there it replaces
+ * the listing. Whether a card is the viewer's, and orange, is `flaggedNeedsYou`'s. In an archived room nothing can be decided.
  */
-export function flaggedFor(seen: RoomTask[], roles: Record<string, string>, archived: Set<string>): RoomTask[] {
-  return unique(seen.filter(({ workspace, task }) => task.needs_attention && asksForApprovals(roles[workspace] ?? "") && !archived.has(workspace) && task.status !== "completed" && task.status !== "canceled"));
+export function flaggedFor(seen: RoomTask[], roles: Record<string, string>, archived: Set<string>, managed: { id: string; canManage: boolean } | null = null): RoomTask[] {
+  const manages = (workspace: string) => (managed?.id === workspace ? managed.canManage : asksForApprovals(roles[workspace] ?? ""));
+  return unique(seen.filter(({ workspace, task }) => task.needs_attention && manages(workspace) && !archived.has(workspace) && task.status !== "completed" && task.status !== "canceled"));
 }
+
+/**
+ * Orange for a flagged task only from the room's own read (`policy_version`, sent only to those who may manage it), which
+ * Today has for the room it's scoped to. Elsewhere the role is the listing's, which can lag, so the card stays neutral.
+ */
+export const flaggedNeedsYou = (workspace: string, room: { id: string; canManage: boolean } | null) => room !== null && room.id === workspace && room.canManage;
 
 /** Work moving without the viewer: offered or being built, in a room that isn't archived. Quiet, never a card. */
 export function movingOf(seen: RoomTask[], archived: Set<string>): RoomTask[] {

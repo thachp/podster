@@ -75,12 +75,13 @@ export type Live =
   | { state: "read"; notLive: LiveItem[]; goingLive: LiveItem[]; failed: number; unchecked: number };
 export type LiveItem = { workspace: string; workspaceName: string; task: string };
 
-export type AttentionOptions = { room?: string | null };
+/** `canManage` is from the room's own read, the server's current answer, never the listing. */
+export type AttentionOptions = { room?: string | null; managed?: { id: string; canManage: boolean } | null };
 
 /** Hidden or gone since the listing was written. Read models lag, and only the room itself decides. Not a failure. */
 const isGone = (result: { status: number }) => result.status === 403 || result.status === 404;
 
-export async function loadAttention(query: Query, me: string, { room = null }: AttentionOptions = {}): Promise<Attention> {
+export async function loadAttention(query: Query, me: string, { room = null, managed = null }: AttentionOptions = {}): Promise<Attention> {
   const [inboxResult, roomsResult] = await Promise.all([query<Inbox>("/api/v1/inbox?limit=50"), query<{ workspaces: RoomEntry[] }>("/api/v1/workspaces")]);
   const inbox = inboxResult.ok ? inboxResult.data : null;
   const roomNames: Record<string, string> = {};
@@ -163,7 +164,7 @@ export async function loadAttention(query: Query, me: string, { room = null }: A
     taskTitles,
     approvals,
     roomRoles,
-    flagged: flaggedFor(seen, roomRoles, archived),
+    flagged: flaggedFor(seen, roomRoles, archived, managed),
     moving: movingOf(seen, archived),
     live,
     roomTasksRead,

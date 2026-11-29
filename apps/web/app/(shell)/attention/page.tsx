@@ -22,11 +22,11 @@ export default async function Attention({ searchParams }: { searchParams?: Promi
   if (!identity.ok) return <ReadFailure />;
   const orgs = orgRows(await getOrganizations());
   const room = asked ? await peekWorkroom(asked) : null;
-  const [attention, names] = await Promise.all([loadAttention(gatewayQuery, identity.data.id, { room: room?.id ?? null }), loadNames(gatewayQuery, orgs)]);
+  const [attention, names] = await Promise.all([loadAttention(gatewayQuery, identity.data.id, { room: room?.id ?? null, managed: room ? { id: room.id, canManage: canManageWorkroom(room) } : null }), loadNames(gatewayQuery, orgs)]);
   return (
     <>
       {room ? <ReportRoom id={room.id} name={room.name} canManage={canManageWorkroom(room)} /> : null}
-      <AttentionScreen attention={attention} me={identity.data.id} names={names} orgNames={orgNamesOf(orgs)} room={room ? { id: room.id, name: room.name } : null} />
+      <AttentionScreen attention={attention} me={identity.data.id} names={names} orgNames={orgNamesOf(orgs)} room={room ? { id: room.id, name: room.name, canManage: canManageWorkroom(room) } : null} />
     </>
   );
 }

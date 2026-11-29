@@ -40,7 +40,7 @@ beforeEach(() => {
   });
 });
 
-const show = (over: Partial<Attention> = {}, room: { id: string; name: string } | null = null) => render(<AttentionScreen attention={attention(over)} me="per_me" names={{ agt_a: "Architect" }} room={room} />);
+const show = (over: Partial<Attention> = {}, room: { id: string; name: string; canManage: boolean } | null = null) => render(<AttentionScreen attention={attention(over)} me="per_me" names={{ agt_a: "Architect" }} room={room} />);
 
 const CAUGHT_UP = /You're all caught up/;
 /** Every element the design system drew orange: a card, a button, a status or a count that needs the viewer. */
@@ -113,11 +113,34 @@ describe("Today", () => {
     expect(screen.getByRole("heading", { level: 1, name: "Today" })).toBeInTheDocument();
   });
 
-  it("shows approved work that isn't live as a card that goes to Ship", () => {
-    show({ live: { state: "read", notLive: [{ workspace: "ws_1", workspaceName: "Billing", task: "tsk_1" }], goingLive: [], failed: 0, unchecked: 0 } });
+  it("shows approved work that isn't live as a neutral card that goes to Ship: release states never make orange", () => {
+    const { container } = show({ live: { state: "read", notLive: [{ workspace: "ws_1", workspaceName: "Billing", task: "tsk_1" }], goingLive: [], failed: 0, unchecked: 0 } });
     const card = screen.getByRole("article", { name: "Design the API" });
     expect(card).toHaveAccessibleDescription("Approved, not live yet");
+    expect(card).toHaveAttribute("data-needs-you", "false");
+    expect(orange(container)).toHaveLength(0);
+    expect(screen.getByRole("heading", { level: 1, name: "Nothing needs you" })).toBeInTheDocument();
+    expect(screen.queryByText(CAUGHT_UP)).toBeNull();
     expect(within(card).getByRole("link", { name: "Release “Design the API” from Ship" })).toHaveAttribute("href", "/w/ws_1/ship");
+  });
+
+  it("outside a room, a flagged task is neutral and says it needs the owner or an admin: the listing's role can lag", () => {
+    const { container } = show({ flagged: [flaggedTask] });
+    const card = screen.getByRole("article", { name: "Lost its reviewer" });
+    expect(card).toHaveAttribute("data-needs-you", "false");
+    expect(card).toHaveTextContent("until the workroom's owner or an admin chooses");
+    expect(orange(container)).toHaveLength(0);
+  });
+
+  it("in its room, a flagged task is orange only when the room's own read says the viewer may manage it", () => {
+    setUrl("/attention?room=ws_1");
+    const { unmount } = show({ flagged: [flaggedTask] }, { id: "ws_1", name: "Billing", canManage: true });
+    expect(screen.getByRole("article", { name: "Lost its reviewer" })).toHaveAttribute("data-needs-you", "true");
+    expect(screen.getByRole("heading", { level: 1, name: "One thing needs you" })).toBeInTheDocument();
+    unmount();
+    const { container } = show({ flagged: [flaggedTask] }, { id: "ws_1", name: "Billing", canManage: false });
+    expect(screen.getByRole("article", { name: "Lost its reviewer" })).toHaveAttribute("data-needs-you", "false");
+    expect(orange(container)).toHaveLength(0);
   });
 
   it("shows a flagged task as a card that opens its Sheet, where a new reviewer or requester is chosen", () => {
@@ -169,7 +192,7 @@ describe("Today in a workroom", () => {
   it("shows this workroom's decisions, and All workrooms shows every room's without reading again", async () => {
     const user = userEvent.setup();
     setUrl("/attention?room=ws_1");
-    show({ reviews: [review, other] }, { id: "ws_1", name: "Billing" });
+    show({ reviews: [review, other] }, { id: "ws_1", name: "Billing", canManage: true });
     const group = screen.getByRole("group", { name: "Which workrooms" });
     expect(within(group).getByRole("button", { name: "This workroom" })).toHaveAttribute("aria-pressed", "true");
     expect(screen.getAllByRole("article").map((card) => within(card).getByRole("heading").textContent)).toEqual(["Design the API"]);
@@ -184,7 +207,7 @@ describe("Today in a workroom", () => {
 
   it("keeps updates whole, because acknowledging covers every room", () => {
     setUrl("/attention?room=ws_1");
-    show({ inbox: { events: [event(1), { ...event(2), workspace_id: "ws_2" }], acked_seq: 0, unread: 2, dropped: 0 } }, { id: "ws_1", name: "Billing" });
+    show({ inbox: { events: [event(1), { ...event(2), workspace_id: "ws_2" }], acked_seq: 0, unread: 2, dropped: 0 } }, { id: "ws_1", name: "Billing", canManage: true });
     expect(screen.getByRole("list", { name: "Unread updates" }).children).toHaveLength(2);
     expect(screen.getByText("From all your workrooms.")).toBeInTheDocument();
   });

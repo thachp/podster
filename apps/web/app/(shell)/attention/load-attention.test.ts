@@ -327,6 +327,15 @@ describe("Today's other cards and quiet lines (DEMO-TO-WEB.md slice 4)", () => {
     }
   });
 
+  it("scoped to a room, its own read replaces a lagging listing's role for flagged tasks, either way", async () => {
+    const tasks = [task("f", { status: "accepted", needs_attention: true, reviewer: "per_gone" })];
+    for (const [role, canManage, shown] of [["admin", false, []], ["member", true, ["f"]]] as const) {
+      const { query } = stub({ "/api/v1/inbox": ok(emptyInbox), "/api/v1/workspaces/ws_1/tasks": page(tasks), "/api/v1/workspaces": listing(role) });
+      const result = await loadAttention(query, "per_me", { room: "ws_1", managed: { id: "ws_1", canManage } });
+      expect(result.flagged.map((item) => item.task.id), `${role} ${canManage}`).toEqual(shown);
+    }
+  });
+
   it("scoped to a room, asks it first and reads one page of its newest tasks", async () => {
     const workspaces = Array.from({ length: MAX_ROOMS + 1 }, (_, i) => ({ workspace_id: `ws_${i}`, workspace_name: `Room ${i}`, role: "owner" }));
     const { query, asked } = stub({ "/api/v1/inbox": ok(emptyInbox), [`/api/v1/workspaces/ws_${MAX_ROOMS}/tasks?cursor=&order=newest`]: page([task("f", { status: "open", needs_attention: true })]), "/api/v1/workspaces/": page([]), "/api/v1/workspaces": ok({ workspaces }) });

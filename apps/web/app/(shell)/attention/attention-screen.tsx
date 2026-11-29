@@ -213,7 +213,7 @@ function Partial({ attention }: { attention: Attention }) {
           <ReadFailure />
         </Notice>
       ) : null}
-      {fullRooms > 0 ? <p className="text-sm text-muted-foreground">{fullRooms === 1 ? "1 workroom has" : `${fullRooms} workrooms have`} more submissions than this reads, so there may be more reviews. Use Needs my review on its Board.</p> : null}
+      {fullRooms > 0 ? <p className="text-sm text-muted-foreground">{fullRooms === 1 ? "1 workroom has" : `${fullRooms} workrooms have`} more submissions than this reads, so there may be more reviews. Show Needs my review on its Board.</p> : null}
       {uncheckedRooms > 0 ? <p className="text-sm text-muted-foreground">Checked your first workrooms only. {uncheckedRooms === 1 ? "1 more wasn't" : `${uncheckedRooms} more weren't`} checked, so open those from Your workrooms.</p> : null}
       <ApprovalNotes approvals={approvals} />
       {live.state === "read" && live.failed > 0 ? (

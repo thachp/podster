@@ -1,4 +1,7 @@
-import { Button } from "@/components/ui/button";
+import Link from "next/link";
+import { Button } from "@/components/design-system/button";
+import { Door } from "@/components/design-system/door";
+import { Notice } from "@/components/design-system/layout";
 import { safeNext } from "@/lib/safe-next";
 
 export const metadata = { title: "Sign in · Podster" };
@@ -11,21 +14,29 @@ export default async function ConfirmEmailLink({ searchParams }: { searchParams:
   const { token, next } = await searchParams;
   const destination = safeNext(next);
   return (
-    <main className="mx-auto max-w-sm space-y-4 p-8">
-      <h1 className="text-2xl font-semibold">Sign in to Podster</h1>
+    <Door title="Sign in to Podster" description={token ? "Continue only if you asked for this link. It signs this browser in to the account of whoever asked for it." : undefined}>
       {token ? (
-        <form method="get" action="/api/auth/magic-link/verify" className="space-y-4">
-          <p>Continue only if you asked for this link. It signs this browser in to the account of whoever asked for it.</p>
+        <form method="get" action="/api/auth/magic-link/verify" className="flex flex-col gap-3">
           <input type="hidden" name="token" value={token} />
           <input type="hidden" name="callbackURL" value={destination} />
           <input type="hidden" name="errorCallbackURL" value={`/sign-in?next=${encodeURIComponent(destination)}&error=1`} />
-          <Button type="submit" className="w-full">
+          <Button type="submit" size="lg" className="w-full">
             Continue to Podster
           </Button>
+          <p className="text-[12.5px] text-faint">Didn&apos;t ask for it? Close this tab. Nobody is signed in until someone presses Continue.</p>
         </form>
       ) : (
-        <p role="alert">This link isn't complete. Please ask for a new one on the sign-in page.</p>
+        <>
+          <Notice tone="error" role="alert">
+            This link isn&apos;t complete. Please ask for a new one on the sign-in page.
+          </Notice>
+          <Button asChild kind="plain" size="lg">
+            <Link href={`/sign-in?next=${encodeURIComponent(destination)}`} prefetch={false}>
+              Go to sign-in
+            </Link>
+          </Button>
+        </>
       )}
-    </main>
+    </Door>
   );
 }

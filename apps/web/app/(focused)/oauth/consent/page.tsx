@@ -1,4 +1,5 @@
 import { headers } from "next/headers";
+import { PageHeader } from "@/components/design-system/layout";
 import { ReadFailure } from "@/components/shell/read-failure";
 import { gatewayQuery, requireSession } from "@/lib/gateway/server";
 import { ConsentForm, type ConsentChoices } from "./consent-form";
@@ -12,7 +13,7 @@ export default async function Page() {
   const result = await gatewayQuery<ConsentChoices>(`/api/consent${search}`);
   return (
     <section className="space-y-4">
-      <h1 className="text-2xl font-semibold">Connect an agent to Podster</h1>
+      <PageHeader title="Connect an agent to Podster" description="Check who is asking and where its access goes before you approve." />
       {result.ok ? (
         <ConsentForm choices={result.data} />
       ) : result.status === 429 || result.status >= 500 ? (

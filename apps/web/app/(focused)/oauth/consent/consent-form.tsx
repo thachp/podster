@@ -2,7 +2,8 @@
 
 import { useState } from "react";
 import { useEarlyInput } from "@/hooks/use-early-input";
-import { Button } from "@/components/ui/button";
+import { Button } from "@/components/design-system/button";
+import { Notice } from "@/components/design-system/layout";
 import { clientCommand } from "@/lib/gateway/client";
 import { ApprovalFields, approvalFailure, firstChoice, RequesterName, type ApprovalAgent, type ApprovalOrg } from "../../approval-fields";
 
@@ -43,12 +44,16 @@ export function ConsentForm({ choices, leave = (url: string) => location.assign(
       </p>
       <ApprovalFields orgs={choices.orgs} agents={choices.agents} value={choice} onChange={setChoice} disabled={busy} newAgentLabel="A new agent, or its existing one" />
       <p className="text-muted-foreground">If this app is already connected to the organization, it keeps its agent and name.</p>
-      {failure ? <p role="alert">{failure}</p> : null}
+      {failure ? (
+        <Notice tone="error" role="alert">
+          {failure}
+        </Notice>
+      ) : null}
       <div className="flex gap-2">
         <Button type="button" disabled={busy || !choice.org} onClick={() => decide({ decision: "approve", org_id: choice.org, link_agent_id: choice.linkAgent, agent_name: choice.name })}>
           Connect
         </Button>
-        <Button type="button" variant="outline" disabled={busy} onClick={() => decide({ decision: "decline" })}>
+        <Button type="button" kind="plain" disabled={busy} onClick={() => decide({ decision: "decline" })}>
           Decline
         </Button>
       </div>

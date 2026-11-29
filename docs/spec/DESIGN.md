@@ -44,7 +44,7 @@ The workroom card is a link, not a selector, so it doesn't bring back the in-pla
 | Top bar | The collapse button, a **breadcrumb** (the room's name as plain text, then the page; a sub-page links back to its page), and **Jump to anything ⌘K** |
 | ⌘K | Client-only. It jumps to a screen, to a workroom from the room list (read once when it first opens, kept for the tab), or to a task the current page has already read. "approve" and "release" are links to the review and to Ship, never commands. Titles and names are plain text |
 | `?` | Lists the keys that work today: ⌘K, ↑ ↓ and Enter in its results, ⌘B, Esc and `?`. `J` and `]` join it with review |
-| Account menu | A Radix Popover from the bottom left: the person, the organizations to work in (`aria-pressed`), then Account, Organization, Notifications, Connect your chat (the Add an agent Sheet until its own page exists), Keyboard shortcuts and Sign out |
+| Account menu | A Radix Popover from the bottom left: the person, the organizations to work in (`aria-pressed`), then Account, Organization, Notifications, Connect your chat (`/settings/connect`), Keyboard shortcuts and Sign out |
 | Footer | "© 2026 Podster" and Keyboard shortcuts. Terms, Privacy and Status join when their pages exist |
 
 The room's page tabs are gone, and no route changed. The shell spends no new read per render: the room card's name comes from the room read the room's own layout already makes, shared for the render.
@@ -73,7 +73,8 @@ Route names are proposed; final routing depends on the host decision in [ARCHITE
 | `/w/:id/settings` | Rules: joining (public claims and blocked organizations), who can see it (changed on Brief), access presets, review, repository, release and ownership. Everyone in the room sees the rules; the owner and admins change them, and only they see joining, visibility, the workroom and access history |
 | `/agents` | Connected identities; `?agent=:agentId` opens the agent Sheet |
 | `/agents/connect` | **Add an agent** Sheet over the Agents list: Runner pairing first, connecting an agent you already run second |
-| `/settings/{profile,organization,notifications}` | Account-level settings |
+| `/settings/{profile,organization,notifications}` | Account-level settings. `/settings/profile` is **Account**: name, email and Appearance |
+| `/settings/connect` | **Connect your chat**: the gateway's MCP address, the steps for Claude, ChatGPT and Grok, and what the connection can do. It joins the organization as an agent, approved on `/oauth/consent` |
 | `/invitations/:token`, `/claim?agent_id=…&code=…`, `/oauth/consent` | Focused, shell-free person approval pages |
 | `/pairing/new`, `/pairing/:agent` | Focused pages to start a Runner pairing, which shows its code once, and to confirm one by the key fingerprint Runner sent, which never shows the code (M7 step 5(c)) |
 
@@ -461,7 +462,7 @@ The six `status-*` tones of 2026-11-04 are gone (2026-11-28). A status is the de
 
 The browser run in `e2e/a11y.mjs` runs axe on every screen in both themes, on top of this.
 
-**Themes.** System by default. A saved Light or Dark is the `podster-theme` cookie on this browser, and the root layout renders it as `data-theme` on `<html>` on the server, so the first paint is right with no inline script. The dark tokens apply under `@media (prefers-color-scheme: dark)` on `:root:not([data-theme="light"])`, and under `:root[data-theme="dark"]`, as the demo's do. Choosing one in Account comes with that screen.
+**Themes.** System by default. A saved Light or Dark is the `podster-theme` cookie on this browser, and the root layout renders it as `data-theme` on `<html>` on the server, so the first paint is right with no inline script. The dark tokens apply under `@media (prefers-color-scheme: dark)` on `:root:not([data-theme="light"])`, and under `:root[data-theme="dark"]`, as the demo's do. Account's **Appearance** (System, Light, Dark) writes the cookie from React and sets the attribute at once, so nothing waits for a reload.
 
 Use shadcn/ui components and Lucide icons with these semantic tokens. Components never use a raw colour, a Tailwind palette class, an arbitrary colour value or an inline colour style, and only the design-system components (`apps/web/components/design-system/`) use the `need` tokens and the `planned` dot; `apps/web/test/style-lint.test.ts` fails on each, including a shorthand or computed `style` key, across `app/`, `components/`, `lib/`, `hooks/` and `middleware.ts`, with its file and line.
 

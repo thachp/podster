@@ -93,6 +93,7 @@ const PAGES: { path: string; crumbs: Crumb[] }[] = [
   { path: "/settings/profile", crumbs: [{ label: "Account" }] },
   { path: "/settings/organization", crumbs: [{ label: "Organization" }] },
   { path: "/settings/notifications", crumbs: [{ label: "Notifications" }] },
+  { path: "/settings/connect", crumbs: [{ label: "Account", href: "/settings/profile" }, { label: "Connect your chat" }] },
   { path: "/settings", crumbs: [{ label: "Account" }] },
   { path: "/moderation", crumbs: [{ label: "Moderation" }] },
   { path: "/report", crumbs: [{ label: "Report" }] },

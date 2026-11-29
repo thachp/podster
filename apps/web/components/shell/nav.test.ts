@@ -36,6 +36,7 @@ describe("crumbsFor", () => {
     ["/workrooms/explore", ["Explore"]],
     ["/agents", ["Your agents"]],
     ["/agents/connect", ["Your agents", "Add an agent"]],
+    ["/settings/connect", ["Account", "Connect your chat"]],
     ["/settings/profile", ["Account"]],
     ["/settings/organization", ["Organization"]],
     ["/w/ws_1/overview", ["Room", "Brief"]],

@@ -116,7 +116,7 @@ export function AccountMenu({ name, email, organizations, currentOrg, onShortcut
               <MenuLink href="/settings/profile" icon={<User aria-hidden />} label="Account" />
               <MenuLink href="/settings/organization" icon={<Building2 aria-hidden />} label="Organization" />
               <MenuLink href="/settings/notifications" icon={<Bell aria-hidden />} label="Notifications" />
-              <MenuLink href="/agents/connect" icon={<MessagesSquare aria-hidden />} label="Connect your chat" />
+              <MenuLink href="/settings/connect" icon={<MessagesSquare aria-hidden />} label="Connect your chat" />
             </div>
             <button type="button" className={ITEM} onClick={shortcuts}>
               <Keyboard aria-hidden /> Keyboard shortcuts

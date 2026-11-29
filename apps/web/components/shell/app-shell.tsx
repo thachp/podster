@@ -10,14 +10,19 @@ import { plainName } from "@/components/agent-content/text";
 import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarProvider, SidebarSeparator, useSidebar } from "@/components/ui/sidebar";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ORG_COOKIE } from "@/lib/gateway/forward";
-import { AccountMenu, initialsOf, type AccountMenuProps } from "./account-menu";
-import { CommandPalette, forgetRoomList } from "./command-palette";
+import { AccountMenu, type AccountMenuProps } from "./account-menu";
+import { CommandPalette } from "./command-palette";
 import { JumpTargetsProvider } from "./jump-targets";
 import { crumbsFor, currentItem, GLOBAL_NAV, roomPageOf, roomPath, SIDEBAR, todayRoomOf, visibleRoomPages } from "./nav";
+import { forgetRoomList, readRooms, seedRoomList, type RoomList } from "./room-list";
 import { RoomReport, type ShellRoom } from "./shell-room";
 import { ShortcutsDialog } from "./shortcuts-dialog";
+import { defaultRoom, LAST_ROOM_COOKIE, type MenuOrg } from "./workroom-menu";
+import { WorkroomSwitcher, type SwitcherCard } from "./workroom-switcher";
 
 export type { ShellRoom };
+
+const YEAR_SECONDS = 60 * 60 * 24 * 365;
 
 const typing = (target: EventTarget | null) => target instanceof HTMLElement && (target.isContentEditable || target.closest('[contenteditable]:not([contenteditable="false"])') !== null || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
 
@@ -27,6 +32,9 @@ export function AppShell({
   room = null,
   sidebarOpen = true,
   staleOrg = false,
+  rooms = null,
+  orgs = null,
+  lastRoom = null,
   children,
 }: {
   unread: number | null;
@@ -35,6 +43,12 @@ export function AppShell({
   /** The person's last choice, from the Sidebar's own cookie, so a collapsed Sidebar stays collapsed across a reload. */
   sidebarOpen?: boolean;
   staleOrg?: boolean;
+  /** The shell's own room list, read only outside a room; null when this render didn't read it. */
+  rooms?: RoomList | null;
+  /** The person's organizations, with which is Personal, from the shell's `/api/orgs` read; null when it failed. */
+  orgs?: MenuOrg[] | null;
+  /** The last room the person was in, from their own cookie. Only picks among rooms the listing returned. */
+  lastRoom?: string | null;
   children: React.ReactNode;
 }) {
   const pathname = usePathname();
@@ -92,6 +106,37 @@ export function AppShell({
   const inRoom = pathRoom ?? (todayInRoom ? { id: todayRoom, segment: null } : null);
   const paletteRoom = inRoom ? { id: inRoom.id, name: known?.name ?? "This workroom", canManage: known?.canManage ?? false } : null;
   const openShortcuts = useCallback(() => setShortcuts(true), []);
+
+  // Outside a room the card is a Personal room (owner, 2026-11-29), from the shell's own list, or, after a client navigation
+  // out of a room, whose render didn't read it, from the list ⌘K shares.
+  const [clientRooms, setClientRooms] = useState<RoomList | null>(null);
+  const [last, setLast] = useState(lastRoom);
+  useEffect(() => {
+    if (rooms?.ok) seedRoomList(rooms.rows);
+  }, [rooms]);
+  const outside = inRoom === null;
+  useEffect(() => {
+    if (!outside || rooms) return;
+    let live = true;
+    void readRooms().then((read) => live && setClientRooms(read));
+    return () => {
+      live = false;
+    };
+  }, [outside, rooms]);
+  // Only a room a read answered for is remembered, and only as which one to show first: the listing still decides it's theirs.
+  const knownId = known?.id ?? null;
+  useEffect(() => {
+    if (!knownId) return;
+    const secure = location.protocol === "https:" ? "; secure" : "";
+    document.cookie = `${LAST_ROOM_COOKIE}=${encodeURIComponent(knownId)}; path=/; max-age=${YEAR_SECONDS}; samesite=lax${secure}`;
+    setLast(knownId);
+  }, [knownId]);
+  const list = rooms ?? clientRooms;
+  const chosen = inRoom || !list?.ok || !orgs ? null : defaultRoom(list.rows, orgs, last);
+  const personal = orgs?.find((org) => org.personal) ?? null;
+  const card: SwitcherCard = inRoom ? { kind: "room", name: known?.name ?? null } : chosen ? { kind: "room", name: chosen.workspace_name || null } : !orgs ? { kind: "unknown" } : list === null ? { kind: "loading" } : list.ok && personal ? { kind: "empty", personal } : { kind: "unknown" };
+  const pagesFor = inRoom ? { href: inRoom.id, segment: inRoom.segment } : chosen ? { href: encodeURIComponent(chosen.workspace_id), segment: null } : null;
+  const canStart = card.kind === "empty" && account.currentOrg === card.personal.id;
   const globalItem = currentItem(GLOBAL_NAV, pathname);
 
   return (
@@ -132,16 +177,18 @@ export function AppShell({
                 <SidebarGroup>
                   <PartLabel id="sidebar-part-workroom">{SIDEBAR.workroom.label}</PartLabel>
                   <SidebarGroupContent className="flex flex-col gap-1">
-                    {inRoom ? <RoomCard name={known?.name ?? null} /> : null}
-                    <nav aria-labelledby="sidebar-part-workroom">
-                      <SidebarMenu>
-                        {inRoom
-                          ? visibleRoomPages(known?.canManage ?? false).map((page) => (
-                              <NavLink key={page.segment} item={page} href={`/w/${inRoom.id}/${page.segment}`} current={!todayInRoom && roomPageOf(inRoom.segment) === page} />
-                            ))
-                          : SIDEBAR.workroom.outsideRoom.map((item) => <NavLink key={item.href} item={item} href={item.href} current={globalItem === item} />)}
-                      </SidebarMenu>
-                    </nav>
+                    <WorkroomSwitcher card={card} orgs={orgs} currentRoom={inRoom?.id ?? null} currentOrg={account.currentOrg} />
+                    {pagesFor || canStart ? (
+                      <nav aria-labelledby="sidebar-part-workroom">
+                        <SidebarMenu>
+                          {pagesFor
+                            ? visibleRoomPages(inRoom ? (known?.canManage ?? false) : false).map((page) => (
+                                <NavLink key={page.segment} item={page} href={`/w/${pagesFor.href}/${page.segment}`} current={inRoom !== null && !todayInRoom && roomPageOf(pagesFor.segment) === page} />
+                              ))
+                            : <NavLink item={SIDEBAR.workroom.start} href={SIDEBAR.workroom.start.href} current={pathname === SIDEBAR.workroom.start.href} />}
+                        </SidebarMenu>
+                      </nav>
+                    ) : null}
                   </SidebarGroupContent>
                 </SidebarGroup>
                 <SidebarGroup>
@@ -206,29 +253,6 @@ function PartLabel({ id, children }: { id: string; children: React.ReactNode }) 
       </SidebarGroupLabel>
       <SidebarSeparator className="mx-1.5 mb-1 hidden group-data-[collapsible=icon]:block" />
     </>
-  );
-}
-
-/** The workroom the person is in. A link to Your workrooms, never a selector, so it can't switch a target in place (AC-21). */
-function RoomCard({ name }: { name: string | null }) {
-  const shown = name === null ? "This workroom" : plainName(name);
-  return (
-    <SidebarMenu>
-      <SidebarMenuItem>
-        <SidebarMenuButton asChild size="lg" tooltip={`${shown}, switch workroom`} className="border border-border">
-          <Link href="/workrooms" prefetch={false}>
-            <span aria-hidden className="grid size-7 flex-none place-items-center rounded-md bg-sunk font-mono text-[10.5px] font-semibold text-muted-foreground group-data-[collapsible=icon]:size-4 group-data-[collapsible=icon]:text-[8px]">
-              {name === null ? "W" : initialsOf(name) || "W"}
-            </span>
-            <span className="grid min-w-0 flex-1 leading-tight">
-              <span className="truncate font-medium">{shown}</span>
-              <span className="sr-only">, </span>
-              <span className="truncate text-xs text-muted-foreground">Switch workroom</span>
-            </span>
-          </Link>
-        </SidebarMenuButton>
-      </SidebarMenuItem>
-    </SidebarMenu>
   );
 }
 

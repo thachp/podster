@@ -1,10 +1,12 @@
-import { Bot, CalendarCheck, Compass, FileText, History, LayoutGrid, Rocket, ScrollText, SquareKanban, Users, type LucideIcon } from "lucide-react";
+import { Bot, CalendarCheck, Compass, FileText, History, LayoutGrid, Plus, Rocket, ScrollText, SquareKanban, Users, type LucideIcon } from "lucide-react";
 
 export type NavItem = { href: string; label: string; icon: LucideIcon; match: string[] };
 
 const TODAY: NavItem = { href: "/attention", label: "Today", icon: CalendarCheck, match: ["/attention"] };
 const YOUR_WORKROOMS: NavItem = { href: "/workrooms", label: "Your workrooms", icon: LayoutGrid, match: ["/workrooms", "/organizations/new"] };
 const YOUR_AGENTS: NavItem = { href: "/agents", label: "Your agents", icon: Bot, match: ["/agents", "/oversight"] };
+/** In the Workroom part only while Personal has no rooms, as the demo puts a start action where a part is empty. */
+const START_WORKROOM: NavItem = { href: "/workrooms/new", label: "Start a workroom", icon: Plus, match: ["/workrooms/new"] };
 const EXPLORE: NavItem = { href: "/workrooms/explore", label: "Explore", icon: Compass, match: ["/workrooms/explore"] };
 
 /**
@@ -15,13 +17,14 @@ export const GLOBAL_NAV: NavItem[] = [TODAY, YOUR_WORKROOMS, YOUR_AGENTS, EXPLOR
 
 /**
  * The one Sidebar (decision 261, ordered as the demo's since 2026-11-28): Today first, then the Workroom part, then the
- * Agents part. Inside a room the Workroom part is the room's card and pages, and the card links to Your workrooms; outside
- * one it's Your workrooms itself. Spend and Track record are deferred (decision 270), and the start actions that stand in for
- * an empty part need reads the shell doesn't make (the web README's "Still missing").
+ * Agents part. The Workroom part is always the workroom card, a switcher whose menu lists the person's rooms by organization
+ * and links to Your workrooms ("All workrooms"), and the chosen room's pages (2026-11-29). Inside a room the card is that
+ * room; outside one it's a Personal room, whichever organization the person is acting in, or Personal's "No workrooms yet"
+ * with Start a workroom. Spend and Track record are deferred (decision 270).
  */
 export const SIDEBAR = {
   today: TODAY,
-  workroom: { label: "Workroom", outsideRoom: [YOUR_WORKROOMS] },
+  workroom: { label: "Workroom", start: START_WORKROOM },
   agents: { label: "Agents", items: [YOUR_AGENTS, EXPLORE] },
 } as const;
 

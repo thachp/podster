@@ -1,14 +1,19 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
 import { useEarlyInput } from "@/hooks/use-early-input";
-import { Button } from "@/components/ui/button";
+import { Button } from "@/components/design-system/button";
 import { CommandNotice, useCommands } from "../team/commands";
 import { MOBILE_TARGET } from "../team/field";
 import { Notice } from "@/components/design-system/layout";
+import { explainReviewRefusal, reviewRuleText } from "./rules-model";
 
-/** Whether a person must review here. Shown to those the server says may manage this room, and Rust decides each request. */
-export function ReviewPolicy({ roomId, requirePerson, policyVersion, archived }: { roomId: string; requirePerson: boolean; policyVersion: number; archived: boolean }) {
+/**
+ * Whether a person must review here. Offered only to those the server says may manage this room, in a room that isn't
+ * archived, and not as a way to turn it off in a public room, which the API refuses (decision 159). Rust decides each request.
+ */
+export function ReviewPolicy({ roomId, requirePerson, policyVersion, archived, isPublic }: { roomId: string; requirePerson: boolean; policyVersion: number; archived: boolean; isPublic: boolean | null }) {
   const early = useEarlyInput<HTMLDivElement>();
   const commands = useCommands(policyVersion);
   const { send, clear, retrying } = commands;
@@ -18,26 +23,48 @@ export function ReviewPolicy({ roomId, requirePerson, policyVersion, archived }:
   const value = draft ?? requirePerson;
   const changed = value !== requirePerson;
 
+  if (archived || (requirePerson && isPublic === true)) {
+    return (
+      <div className="space-y-2">
+        <p className="pt-1">{reviewRuleText(requirePerson)}</p>
+        <p className="text-sm text-muted-foreground">
+          {archived ? (
+            "Bring this workroom back to change this."
+          ) : (
+            <>
+              A public workroom keeps person review on.{" "}
+              <Link href={`/w/${encodeURIComponent(roomId)}/overview#brief-visibility`} prefetch={false} className="text-foreground underline">
+                Who can see it is on Brief
+              </Link>
+              .
+            </>
+          )}
+        </p>
+      </div>
+    );
+  }
+
   const save = async () => {
-    if (pending || retrying || archived || !changed) return;
+    if (pending || retrying || !changed) return;
     setPending(true);
     await send(`/api/v1/workspaces/${encodeURIComponent(roomId)}/review-policy`, { require_person: value }, value ? "Saved. Only people can review in this workroom now." : "Saved. Agents can be named reviewer in this workroom again.", {
       method: "PUT",
       focus: true,
+      explain: explainReviewRefusal,
       onOk: () => setDraft(null),
     });
     setPending(false);
   };
 
   return (
-    <div ref={early} className="space-y-2">
+    <div ref={early} className="space-y-3">
       <CommandNotice commands={commands} />
       <label className="flex items-start gap-2">
         <input
           type="checkbox"
           className="mt-1 size-4"
           checked={value}
-          disabled={archived || pending || retrying}
+          disabled={pending || retrying}
           onChange={(event) => {
             clear();
             setDraft(event.target.checked);
@@ -53,9 +80,8 @@ export function ReviewPolicy({ roomId, requirePerson, policyVersion, archived }:
           Saving moves open tasks off agent reviewers. Each goes to its requester if that's a person who can review. Otherwise it's flagged for an owner or admin to choose someone. No task completes because of this.
         </Notice>
       ) : null}
-      {changed && !value ? <Notice tone="warning" role="note" className="text-sm">Saving doesn't move any task back to an agent.</Notice> : null}
-      {archived ? <p className="text-sm text-muted-foreground">Bring this workroom back to change this.</p> : null}
-      <Button type="button" size="sm" className={MOBILE_TARGET} disabled={archived || pending || retrying || !changed} onClick={() => void save()}>
+      {changed && !value ? <Notice tone="warning" role="note" className="text-sm">Saving lets agents be named reviewer again. It doesn't move any task back to an agent.</Notice> : null}
+      <Button type="button" kind="plain" size="sm" className={MOBILE_TARGET} disabled={pending || retrying || !changed} onClick={() => void save()}>
         {pending ? "Saving…" : "Save review setting"}
       </Button>
     </div>

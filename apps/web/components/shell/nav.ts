@@ -51,10 +51,13 @@ export const ROOM_PAGES: RoomPage[] = [
   { segment: "ship", label: "Ship", icon: Rocket },
   { segment: "activity", label: "History", icon: History, also: ["collaboration"] },
   { segment: "team", label: "Team", icon: Users },
-  { segment: "settings", label: "Rules", icon: ScrollText, manageOnly: true },
+  { segment: "settings", label: "Rules", icon: ScrollText },
 ];
 
-/** Rules shows only to those the server says may manage this room, as Settings did. */
+/**
+ * Every page shows to everyone in the room. Rules is read-only for those the server doesn't let manage it (DEMO-TO-WEB slice
+ * 11), so nothing is `manageOnly` today; the flag stays for a page that is.
+ */
 export const visibleRoomPages = (canManage: boolean) => ROOM_PAGES.filter((page) => !page.manageOnly || canManage);
 
 /** The room ID ends at a slash or the end, so `/w/ws_1.x/tasks` isn't read as room `ws_1`. */

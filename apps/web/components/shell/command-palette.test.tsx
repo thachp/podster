@@ -190,7 +190,7 @@ describe("⌘K", () => {
     await waitFor(() => expect(options(dialog)[0]).toBe("Launch siteWorkroom, archived"));
   });
 
-  it("offers Rules only to those who may manage the room", async () => {
+  it("offers Rules to everyone in the room, and finds visibility on Brief, where it's changed", async () => {
     render(
       <AppShell unread={0} account={account} room={{ id: "ws_1", name: "Billing v2", canManage: false }}>
         <Board />
@@ -198,7 +198,10 @@ describe("⌘K", () => {
     );
     const dialog = await openPalette();
     await userEvent.keyboard("rules");
-    expect(within(dialog).queryAllByRole("option").some((option) => option.textContent?.startsWith("Rules"))).toBe(false);
+    expect(within(dialog).queryAllByRole("option").some((option) => option.textContent?.startsWith("Rules"))).toBe(true);
+    await userEvent.clear(screen.getByRole("combobox", { name: "Jump to" }));
+    await userEvent.keyboard("visibility");
+    expect(within(dialog).queryAllByRole("option").map((option) => option.textContent?.split(/(?=Page)/)[0])).toEqual(["Brief"]);
   });
 
   it("forgets a page's tasks once the page has gone", async () => {

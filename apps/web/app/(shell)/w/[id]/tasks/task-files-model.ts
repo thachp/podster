@@ -68,7 +68,7 @@ const VERIFY_REFUSED: Record<string, string> = {
   file_removed: "A file in it has been removed since it was submitted. Request changes instead.",
   files_not_checked: "Podster couldn't check its files, so it wasn't approved. Try again, and tell the workroom's owner if it keeps happening.",
   invalid_argument: "Podster couldn't match the approval to the submission's commit. Reload the task and try again.",
-  repo_not_ready: "The workroom's repository isn't ready: it may be degraded or suspended. Its owner can see why in Settings.",
+  repo_not_ready: "The workroom's repository isn't ready: it may be degraded or suspended. Its owner can see why in Rules.",
   change_not_found: "This submission has no pull request on record, so it can't be approved. Request changes instead.",
   pull_request_not_found: "Its pull request can't be found on the workroom's repository. Request changes instead.",
   provider_unavailable: "Podster couldn't read its pull request from GitHub just now. Try again in a minute.",

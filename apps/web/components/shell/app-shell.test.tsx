@@ -81,21 +81,20 @@ describe("the Sidebar", () => {
       </AppShell>,
     );
     expect(screen.getByRole("link", { name: /^Launch,\s*Switch workroom$/ })).toBeInTheDocument();
-    expect(names("Workroom")).not.toContain("Rules");
   });
 
-  it("offers Rules only to those the server says may manage the room", () => {
+  it("offers Rules to everyone in the room, since it's read-only for those who can't manage it", () => {
     setUrl("/w/ws_1/overview");
     shell({ at: { ...room, canManage: false } });
-    expect(names("Workroom")).not.toContain("Rules");
+    expect(screen.getByRole("link", { name: "Rules" })).toHaveAttribute("href", "/w/ws_1/settings");
   });
 
-  it("never names another room, or offers its Rules, from a read for a different room", () => {
+  it("never names another room from a read for a different room", () => {
     setUrl("/w/ws_2/team");
     shell();
     expect(screen.queryByText("Billing v2")).toBeNull();
     expect(screen.getByRole("link", { name: /^This workroom,\s*Switch workroom$/ })).toBeInTheDocument();
-    expect(names("Workroom")).not.toContain("Rules");
+    expect(screen.getByRole("link", { name: "Rules" })).toHaveAttribute("href", "/w/ws_2/settings");
     expect(screen.getByRole("link", { name: "Team" })).toHaveAttribute("href", "/w/ws_2/team");
   });
 

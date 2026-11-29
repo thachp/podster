@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { StartPairing } from "./start-pairing";
@@ -100,6 +100,19 @@ describe("StartPairing", () => {
     await start();
     expect(screen.queryByLabelText("Command for Runner")).toBeNull();
     expect(screen.getByLabelText("Agent ID")).toHaveTextContent("agt_1; rm -rf ~");
+  });
+
+  it("numbers Add an agent's four steps, and moves from naming it to running Runner once started", async () => {
+    vi.stubGlobal("fetch", started());
+    render(<StartPairing gateway={GATEWAY} />);
+    const list = screen.getByRole("list", { name: "Add an agent" });
+    expect(within(list).getAllByRole("listitem")).toHaveLength(4);
+    const current = () => list.querySelector('[aria-current="step"]');
+    expect(current()).toHaveTextContent(/^1Name it, Current step/);
+    await start();
+    expect(current()).toHaveTextContent(/Run Runner and give it the code, Current step/);
+    expect(within(list).getAllByRole("listitem")[0]).toHaveTextContent("Name it, Done");
+    expect(within(list).getAllByRole("listitem")[0]).toHaveTextContent("Mac");
   });
 
   it("shows a refusal in fixed words", async () => {

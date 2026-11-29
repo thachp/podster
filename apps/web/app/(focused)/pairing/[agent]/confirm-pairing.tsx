@@ -2,9 +2,12 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { Button } from "@/components/ui/button";
+import { plainName } from "@/components/agent-content/text";
+import { Button } from "@/components/design-system/button";
+import { Step, Steps } from "@/components/design-system/steps";
 import { clientCommand, clientQuery } from "@/lib/gateway/client";
 import { pairingFailure, type PairingView } from "../model";
+import { LaterSteps, RunnerSetup, STEP_TITLES } from "../pairing-steps";
 
 /** While Runner hasn't sent its key or its agent, the screen looks again this often, only while it's in view. */
 export const LOOK_EVERY_MS = 5_000;
@@ -19,8 +22,9 @@ const ENDED: Record<string, string> = {
 const grouped = (thumbprint: string) => thumbprint.match(/.{1,4}/g)?.join(" ") ?? thumbprint;
 
 /**
- * The confirm screen. It shows the agent and the key's thumbprint Runner sent, and nothing to type: confirming is one
- * deliberate click that sends the thumbprint shown, and the server's answer is what the screen then shows.
+ * The confirm screen, Add an agent's steps 2 to 4. It shows the agent and the key's thumbprint Runner sent, and nothing to
+ * type: confirming is one deliberate click that sends the thumbprint shown, and the server's answer is what the screen then
+ * shows. The last step only says what Runner asks on its machine, since none of it is Podster's to set.
  */
 export function ConfirmPairing({ initial }: { initial: PairingView }) {
   const [view, setView] = useState(initial);
@@ -63,7 +67,9 @@ export function ConfirmPairing({ initial }: { initial: PairingView }) {
     else setFailure(result ? pairingFailure(result.status, result.code) : pairingFailure(500, "error"));
   }
 
-  const name = <strong className="break-words">{view.name}</strong>;
+  const name = <strong className="break-words">{plainName(view.name)}</strong>;
+  const done = (n: number, summary: React.ReactNode) => <Step n={n} state="done" title={STEP_TITLES[n - 1]} summary={summary} />;
+  const named = done(1, plainName(view.name));
   if (view.status === "activated" && view.link_problem)
     return <p role="alert">{pairingFailure(409, view.link_problem)}</p>;
   if (view.status === "activated" && view.connected === false)
@@ -78,55 +84,65 @@ export function ConfirmPairing({ initial }: { initial: PairingView }) {
     );
   if (view.status === "activated")
     return (
-      <div role="status" className="space-y-2">
-        <p>Runner is connected as {name}. It has no workroom access yet, and automatic runs stay off until you set them up on that machine.</p>
-        <Link className="underline" href="/agents" prefetch={false}>
-          Go to Agents
-        </Link>
-      </div>
+      <Steps label="Add an agent">
+        {named}
+        {done(2, "Runner sent its key")}
+        {done(3, "Fingerprint confirmed")}
+        <Step n={4} state="now" title={STEP_TITLES[3]}>
+          <p role="status">Runner is connected as {name}. It has no workroom access yet, and automatic runs stay off until you set them up on that machine.</p>
+          <RunnerSetup />
+        </Step>
+      </Steps>
     );
   if (view.status in ENDED)
     return (
-      <div role="status" className="space-y-2">
+      <div role="status" className="space-y-3">
         <p>{ENDED[view.status]}</p>
-        <Link className="underline" href="/pairing/new" prefetch={false}>
-          Start a new pairing
-        </Link>
+        <Button kind="plain" asChild>
+          <Link href="/pairing/new" prefetch={false}>
+            Start a new pairing
+          </Link>
+        </Button>
       </div>
     );
+  const pending = view.status === "pending";
   return (
-    <div className="space-y-4">
-      <p>
-        Pairing Runner as {name}. Confirming makes it an agent of your organization, with Runner&apos;s fixed capabilities and no
-        workroom access.
-      </p>
-      <div aria-live="polite" className="space-y-2">
-        {view.status === "pending" ? (
-          <p>Waiting for Runner to send its key. Enter the code in Runner on the machine you&apos;re pairing.</p>
-        ) : (
-          <>
-            <p className="text-sm font-medium" id="pairing-key-label">
-              Key fingerprint Runner sent
-            </p>
-            <code aria-labelledby="pairing-key-label" className="block rounded-md bg-muted p-2 font-mono text-sm break-all">
-              {grouped(view.key_thumbprint ?? "")}
-            </code>
-            <p>Only confirm if Runner on your machine shows exactly this fingerprint. If it doesn&apos;t, cancel: someone else may have used the code.</p>
-            {view.runner_ready ? null : <p>Waiting for Runner to finish setting up its agent. You can confirm once it has.</p>}
-          </>
-        )}
-      </div>
-      {failure ? <p role="alert">{failure}</p> : null}
-      <div className="flex flex-wrap gap-2">
-        {view.status === "redeemed" ? (
+    <Steps label="Add an agent">
+      {named}
+      <Step n={2} state={pending ? "now" : "done"} title={STEP_TITLES[1]} summary="Runner sent its key">
+        <p aria-live="polite">Waiting for Runner to send its key. Enter the code in Runner on the machine you&apos;re pairing.</p>
+        {failure ? <p role="alert">{failure}</p> : null}
+        <div>
+          <Button type="button" kind="plain" disabled={busy} onClick={() => void command("cancel")}>
+            Cancel pairing
+          </Button>
+        </div>
+      </Step>
+      <Step n={3} state={pending ? "later" : "now"} title={STEP_TITLES[2]}>
+        <p>
+          Pairing Runner as {name}. Confirming makes it an agent of your organization, with Runner&apos;s fixed capabilities and no workroom access.
+        </p>
+        <div aria-live="polite" className="space-y-2">
+          <p className="text-sm font-medium" id="pairing-key-label">
+            Key fingerprint Runner sent
+          </p>
+          <code aria-labelledby="pairing-key-label" className="block rounded-md border border-border bg-sunk px-3 py-2 font-mono text-[13px] break-all">
+            {grouped(view.key_thumbprint ?? "")}
+          </code>
+          <p>Only confirm if Runner on your machine shows exactly this fingerprint. If it doesn&apos;t, cancel: someone else may have used the code.</p>
+          {view.runner_ready ? null : <p>Waiting for Runner to finish setting up its agent. You can confirm once it has.</p>}
+        </div>
+        {failure ? <p role="alert">{failure}</p> : null}
+        <div className="flex flex-wrap gap-2">
           <Button type="button" disabled={busy || !view.runner_ready} onClick={() => void command("activate")}>
             Confirm this key
           </Button>
-        ) : null}
-        <Button type="button" variant="outline" disabled={busy} onClick={() => void command("cancel")}>
-          Cancel pairing
-        </Button>
-      </div>
-    </div>
+          <Button type="button" kind="plain" disabled={busy} onClick={() => void command("cancel")}>
+            Cancel pairing
+          </Button>
+        </div>
+      </Step>
+      <LaterSteps from={4} />
+    </Steps>
   );
 }

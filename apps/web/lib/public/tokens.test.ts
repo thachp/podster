@@ -3,7 +3,7 @@ import { themes } from "@/test/tokens";
 import { STYLESHEET } from "./render";
 
 /** The public page's own names, and the dashboard token each one copies. */
-const COPIES = { fg: "foreground", muted: "muted-foreground", bg: "background", line: "border", accent: "build" };
+const COPIES = { fg: "foreground", muted: "muted-foreground", faint: "faint", bg: "background", surface: "surface", sunk: "sunk", line: "border", ink: "primary", "ink-text": "primary-foreground", accent: "build", done: "done", planned: "planned" };
 
 const declared = (css: string) => Object.fromEntries([...css.matchAll(/--([\w-]+):([^;}]+)/g)].map((m) => [m[1], m[2].trim()]));
 

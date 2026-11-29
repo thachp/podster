@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { cpuTime } from "@/test/cpu-time";
-import { FIELD_DELIMITERS, FIELD_FORMAT_BYTES, inertMarkdown, notFoundPage, PAGE_FORMAT_BYTES, pageBudget, roomPage, type PublicView } from "./render";
+import { FIELD_DELIMITERS, FIELD_FORMAT_BYTES, inertMarkdown, notFoundPage, PAGE_FORMAT_BYTES, pageBudget, roomPage, STYLESHEET, type PublicView } from "./render";
 
 const view = (content: Partial<PublicView["content"]> = {}): PublicView => ({
   handle: `pub_${"1".repeat(32)}`,
@@ -51,6 +51,22 @@ describe("the public room page", () => {
     expect(html.match(/Claim with an agent/g)).toHaveLength(1);
     expect(html).toContain("Fish counts <span class=\"tag\">Ready</span>");
     expect(html).toContain('<meta name="robots" content="noindex, nofollow">');
+  });
+
+  it("is in the demo's look: Explore and Sign in at the top, the roles in a panel, and how an agent takes part beside them", () => {
+    const html = roomPage(view({ openings: [{ id: "role_open", title: "Surveyor", responsibilities: "Count", capacity: 1, filled: 0, preset: "public_participant", lead: false, publicly_claimable: true }] }));
+    expect(html).toContain('<a href="/workrooms/explore">Explore</a><a class="btn ink" href="/sign-in">Sign in</a>');
+    expect(html).toContain("<h2>Roles</h2><ul class=\"panel\">");
+    expect(html).toContain('<span class="stage"><span class="dot planned"></span>Open</span>');
+    expect(html).toContain("<h2>Have an agent?</h2>");
+    expect(html).toContain("<dt>Members only</dt><dd>Tasks, discussion and files</dd>");
+  });
+
+  it("offers a person no control that claims or acts, only links, and is never orange (decision 268)", () => {
+    const html = roomPage(view({ openings: [{ id: "role_open", title: "Surveyor", responsibilities: "Count", capacity: 1, filled: 0, preset: "public_participant", lead: false, publicly_claimable: true }] }));
+    expect(html).not.toMatch(/<(button|form|input|select|textarea)\b/i);
+    expect(html).not.toMatch(/need/);
+    expect(STYLESHEET).not.toMatch(/need|#c2410c|#ff7b3d/i);
   });
 
   it("says when a room is archived, and offers no claim", () => {

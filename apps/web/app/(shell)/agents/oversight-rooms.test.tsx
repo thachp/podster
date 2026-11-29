@@ -16,7 +16,7 @@ beforeEach(() => {
   answers = { rooms: rooms([ROW, { ...ROW, workspace_id: "ws_mine", workspace_name: "Mine" }]), own: own("ws_mine") };
 });
 
-describe("your agents' workrooms", () => {
+describe("everything your agents are doing", () => {
   it("states the scope, and links another organization's room to oversight and the viewer's own to itself", async () => {
     render(<OversightRooms agents={{ agt_1: "Code Agent" }} />);
     expect(await screen.findByRole("link", { name: "View tasks, read-only: Their room" })).toHaveAttribute("href", "/oversight/ws_theirs/agt_1");
@@ -24,6 +24,14 @@ describe("your agents' workrooms", () => {
     expect(screen.getByText(/because you administer its organization/)).toBeInTheDocument();
     expect(screen.getByText(/that you're not in shows as not found/)).toBeInTheDocument();
     expect(screen.getAllByText("Code Agent")).toHaveLength(2);
+    expect(screen.getByRole("heading", { level: 2, name: "Everything your agents are doing" })).toBeInTheDocument();
+  });
+
+  it("is read-only: it offers no Accept, Leave a role, Claim or Allow run for the person (decision 268)", async () => {
+    render(<OversightRooms agents={{ agt_1: "Code Agent" }} />);
+    await screen.findByText("Their room");
+    for (const name of [/^Accept/, /Leave/, /Claim/, /Allow run/]) expect(screen.queryByRole("button", { name })).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
   });
 
   it("a failed read of the viewer's own rooms hides links, says so, and Try again brings them back", async () => {

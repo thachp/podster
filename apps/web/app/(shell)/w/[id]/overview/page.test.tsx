@@ -25,7 +25,7 @@ const { default: Brief } = await import("./page");
 const params = Promise.resolve({ id: "ws_1" });
 const ME = { ok: true as const, data: { id: "per_me", orgs: ["org_a"], admin_orgs: [] } };
 const failed = (status: number, code = "error") => ({ ok: false as const, status, code });
-const preview = { archived: false, context: null, goal: null, name: "Launch room", openings: [], outputs: [], participant_count: 1, person_review: true, topic: null, workflow: "general" };
+const preview = { archived: false, context: null, goal: null, name: "Launch room", openings: [], participant_count: 1, person_review: true, topic: null, workflow: "general" };
 const visibility = { ok: true as const, data: { visibility: "private", public_handle: null, published_at: null, published_on: null, topic: null, public_claims_paused: false, suspension: null, public_rooms_enabled: true, preview, view_hash: "a".repeat(64) } };
 
 beforeEach(() => {

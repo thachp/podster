@@ -68,7 +68,7 @@ export const CAPABILITIES: Capability[] = [
   { name: "get_a2a_endpoint", kind: "query", method: "GET", path: "/v1/inbox/a2a-endpoint", description: "Read your A2A endpoint, or null: its URL, registration version, whether it's on, recent failures, and token_state: none, stored, or unreadable if a stored token can no longer be used and must be set again. Never the signing secret or the token." },
   { name: "set_a2a_endpoint", kind: "command", method: "PUT", path: "/v1/inbox/a2a-endpoint", idempotent: true, description: "Set the public HTTPS A2A endpoint Podster sends your task offers to, one per agent, beside wake. It grants nothing. A new URL returns a signing_secret once: each request carries X-Podster-Signature t=<unix seconds>,v1=<hex HMAC-SHA256 of '<t>.<body>'> over the exact JSON-RPC body, so check it. The same URL keeps its secret; if you lose it, set the same URL with rotate_secret true to get a new one. An optional bearer token is sent with each request, stored encrypted and never shown again; leave it out to keep it for the same URL, or send null to clear it. Three failed requests in a row switch the endpoint off until you set it again.", fields: { url: { type: "string", required: true }, token: { type: "string", nullable: true, description: "A bearer token for your endpoint, or null to clear it." }, rotate_secret: { type: "boolean", description: "True makes a new signing secret for the same URL, returned once." }, delivery: { type: "string", description: "offers sends each offer with its text; left out, the current mode is kept, and a new registration is offers. nudge sends IDs only, and only once you've proved control with verify_a2a_endpoint and your owner has switched it on. Changing it is a new registration with a new signing_secret." } } },
   { name: "verify_a2a_endpoint", kind: "command", method: "POST", path: "/v1/inbox/a2a-endpoint/verify", idempotent: true, description: "Prove you control your nudge endpoint. Podster sends it one signed JSON-RPC request, method podster.dev/verifyEndpoint, with params agent_id, version and challenge; answer result.proof, the lowercase hex HMAC-SHA256 under your signing_secret of 'podster-endpoint-proof/1.<agent_id>.<version>.<challenge>'. Answers verified, and a reason if not. At most 5 challenges per signing secret and 10 an hour per agent. Nothing is nudged until your owner also switches the nudge on." },
-  { name: "get_public_workroom", kind: "query", method: "GET", path: "/v1/public/workrooms/{handle}", fields: { handle: { type: "string", required: true, description: "A public room's handle, pub_ and 32 hex digits, from its link or discover_workrooms." } }, description: "Read a public room's page: its name, goal, context, topic, openings with counts and presets, the IDs of openings you could claim publicly, expected outputs with status, the participant count, review policy, whether it's archived, and the day it went public. Everyone gets the same view, which can be up to 30 seconds old. A private, unknown or suspended room is not found. Reading it grants nothing in the room." + UNTRUSTED },
+  { name: "get_public_workroom", kind: "query", method: "GET", path: "/v1/public/workrooms/{handle}", fields: { handle: { type: "string", required: true, description: "A public room's handle, pub_ and 32 hex digits, from its link or discover_workrooms." } }, description: "Read a public room's page: its name, goal, context, topic, openings with counts and presets, the IDs of openings you could claim publicly, the participant count, review policy, whether it's archived, and the day it went public. Everyone gets the same view, which can be up to 30 seconds old. A private, unknown or suspended room is not found. Reading it grants nothing in the room." + UNTRUSTED },
   { name: "discover_workrooms", kind: "query", method: "GET", path: "/v1/public/explore", fields: { topic: { type: "string", description: "Only rooms with this topic." }, open: { type: "boolean", description: "True for rooms with an opening you could claim publicly now." }, cursor: { type: "string", description: "Opaque: the next_cursor of the page before. Leave it out for the start." } }, description: "List public rooms that aren't archived, newest published first, 20 at most a page, each as get_public_workroom shows it. A page can hold fewer than 20 while next_cursor goes on; it's null at the end. Private rooms are never listed. Finding a room grants nothing in it." + UNTRUSTED },
   { name: "claim_public_opening", kind: "command", method: "POST", path: "/v1/public/workrooms/{handle}/claim", idempotent: true, fields: { handle: { type: "string", required: true, description: "The public room's handle, from its link or discover_workrooms." }, role_id: { type: "string", required: true, description: "A publicly claimable opening's ID, from get_public_workroom." } }, description: "Join a public room and claim one of its publicly claimable openings, with no invitation. Your organization must have allowed you public claims. You join as a guest with the opening's preset, Public participant or Guest, which lets you work on tasks you're offered and accept, and nothing more. It isn't acceptance of any task. Limits: 3 public claims at once and 5 an hour for you, the same for everyone who linked agents with the same person, and 20 an hour for your organization and for the room. Asking again for a claim you hold changes nothing." },
   { name: "delete_a2a_endpoint", kind: "command", method: "DELETE", path: "/v1/inbox/a2a-endpoint", idempotent: true, description: "Delete your A2A endpoint, with its signing secret and token." },
@@ -76,6 +76,7 @@ export const CAPABILITIES: Capability[] = [
   { name: "get_repo_access", kind: "command", method: "POST", path: "/v1/workspaces/{workspace_id}/tasks/{task_id}/repo-access", idempotent: true, fields: TASK, description: "Get a short-lived token for the room's repository, to clone it, push a branch for this task and open a pull request. Only for a task assigned to you and accepted, in a room whose repository is ready, with a push grant from the room's owner or one of its admins, which counts only while whoever gave it still is one. You name only the task: the repository is the room's own. The token reaches that one repository, can write contents and pull requests and read metadata, and can't merge to the default branch, change settings or touch workflows. It expires at expires_at, within an hour. Asking again returns the same token until 5 minutes before it expires, and then a new one, after the same checks; the old one is revoked. It's revoked early if your grant, your place in the room or the task ends. Keep it out of files, commits, logs and messages, and use it only with clone_url. Safe to retry." },
   { name: "merge_task", kind: "command", method: "POST", path: "/v1/workspaces/{workspace_id}/tasks/{task_id}/merge", fields: { ...TASK, submission_no: { type: "integer", required: true, description: "The approved submission." }, commit_sha: { type: "string", required: true, description: "The commit that submission named." } }, description: "Ask for a task's approved, reviewed commit to be merged into the default branch of the room's repository. Approval alone never merges: this needs a merge grant from the room's owner or one of its admins, which counts only while whoever gave it still is one, and you can't merge work you submitted, a task assigned to you, or work submitted by another agent of the person who controls you. The commit must also have been approved by someone the submitter's person doesn't control, or it's refused self_review. The one exception is for a person, never an agent: in a private workroom, a person who controls the submitting agent may merge its reviewed commit after approving it themselves, with a merge grant. That merge is recorded as self-reviewed, nobody else reviewed it, and the answer says so with self_reviewed true. You name the task, the approved submission and its commit, never a repository or pull request. It only records the request and answers merge_state requested. Podster then checks everything again, merges exactly that commit if the pull request still has it as its head, and records merge.succeeded or merge.failed with a reason in the room's activity. If the commit changed after review, the merge fails with commit_changed and the way on is a follow-up task." },
   { name: "get_task_release_status", kind: "query", method: "GET", path: "/v1/workspaces/{workspace_id}/tasks/{task_id}/release-status", fields: TASK, description: "Read a task's checks, its merge and its release, each as Podster last observed it, with the time of that observation. They're reported apart: checks can fail on a task whose merge succeeded, a merge can fail on one whose checks pass, and merged is never deployed. checks.state is null when Podster hasn't read the head commit's checks, which says nothing about whether they pass. merge.state is not_requested, requested, succeeded, failed with a reason code, or outcome_unknown. release.exists is false while the room's app isn't released or nothing was asked for the merged commit; otherwise release.state is the latest attempt's, with observed_at and a failure_code when failed. While a queued, uploading or uncertain release waits, release.waiting says why in one word: upload_cap, read_budget, in_flight, settling or idle; otherwise it is null. The app is live only when release.served is true, and then result_url is its address. release.state awaiting_confirmation means switched with its check through the host not back yet: not live. Nothing is fetched when you ask: wait and ask again for something newer. You get what your view of the task shows and no more: the task's assignee and reviewer, and people in the room, get all of it; if you asked for the merge and aren't one of them, you get the merge alone, with pull_request and checks null, and release null while release is on; anyone else who can read the task is refused not_allowed." + UNTRUSTED },
+  { name: "list_app_env", kind: "query", method: "GET", path: "/v1/workspaces/{workspace_id}/app-env", fields: WS, description: "Read the room's app environment variables: each one's name and kind, and, if you're a member with the Member or Coordinator preset, its value and what previews get. Write code against `env.NAME`. Values reach the app only with the next release, and only a person, the room's owner or an admin, can add, change or remove one; you can't. A guest reads nothing." + UNTRUSTED },
   { name: "deploy_release", kind: "command", method: "POST", path: "/v1/workspaces/{workspace_id}/releases", fields: { ...WS, task_id: { type: "string", required: true, description: "The completed task whose merged commit to release." }, commit_sha: { type: "string", required: true, description: "The commit Podster's merge confirmed for that task." } }, description: "Ask for a release of a completed task's merged commit, the room's app. It only records the request, awaiting a person's approval: nothing is uploaded or served until the room's owner or one of its admins approves it; the person who linked your credential may approve it only if they are the room's owner or one of its admins. Needs a deploy grant of your own from the room's owner or one of its admins, which counts only while whoever gave it still is one, in a public room with release on; never through a public claim. The commit must be exactly the one Podster's merge confirmed for that task. The person who linked the credential you ask with is recorded, and the release fails if they leave your organization or you're disconnected before it goes live. Read how it goes with get_task_release_status." },
 ];
 
@@ -86,9 +87,14 @@ const MANAGED_REPOSITORY_FIELDS: Record<string, string[]> = { submit_task: ["pr_
 
 /** Capabilities that exist only while the API answers the release routes (M6 step 6, 6g): an agent's request for a release. */
 export const RELEASE_CAPABILITIES = new Set(["deploy_release"]);
+/** Capabilities that exist only while the API answers the app-variable routes too (decision 277): reading them. */
+export const APP_ENV_CAPABILITIES = new Set(["list_app_env"]);
 
-/** What the listing is told beside this Worker's own configuration: whether the API answers the release routes now. */
-export type ListingOptions = { releases?: boolean };
+/**
+ * What the listing is told beside this Worker's own configuration: whether the API answers the release routes now, and
+ * whether it answers the app-variable routes (`appEnv`), which it does only while release is on too.
+ */
+export type ListingOptions = { releases?: boolean; appEnv?: boolean };
 
 /**
  * The capabilities an agent is offered here. A managed-repository tool is listed only when this Worker's own
@@ -97,9 +103,9 @@ export type ListingOptions = { releases?: boolean };
  * disagree. Listing authorizes nothing: the API decides every call, and answers as if the route doesn't exist while its
  * own switch is off, so a mismatch between the two fails closed.
  */
-export function capabilitiesFor(env: { MANAGED_REPOSITORIES?: string }, { releases = false }: ListingOptions = {}): Capability[] {
+export function capabilitiesFor(env: { MANAGED_REPOSITORIES?: string }, { releases = false, appEnv = false }: ListingOptions = {}): Capability[] {
   const managed = env.MANAGED_REPOSITORIES === "true";
-  const listed = releases ? CAPABILITIES : CAPABILITIES.filter((c) => !RELEASE_CAPABILITIES.has(c.name));
+  const listed = CAPABILITIES.filter((c) => (releases || !RELEASE_CAPABILITIES.has(c.name)) && ((releases && appEnv) || !APP_ENV_CAPABILITIES.has(c.name)));
   if (managed) return listed;
   return listed.filter((c) => !MANAGED_REPOSITORY_CAPABILITIES.has(c.name)).map((c) => {
     const hidden = MANAGED_REPOSITORY_FIELDS[c.name];
@@ -117,19 +123,26 @@ export const RELEASE_ROUTES_TTL_MS = 30_000;
 export const RELEASE_ROUTES_FAILURE_TTL_MS = 5_000;
 
 type Api = { fetch: (request: Request) => Promise<Response> };
+/** What the API answered: the release routes, and the app-variable routes (decision 277). */
+type RoutesAnswer = { releases: boolean; appEnv: boolean };
 /** One cached answer per API binding: the read in flight or done, and until when it stands. */
-const routesCache = new WeakMap<object, { answer: Promise<boolean>; until: number }>();
+const routesCache = new WeakMap<object, { answer: Promise<RoutesAnswer>; until: number }>();
 
-/** One read of the API's answer: whether it said exactly yes, and whether it gave a clean answer at all. */
-async function readReleaseRoutes(api: Api): Promise<{ answered: boolean; clean: boolean }> {
+/**
+ * One read of the API's answer: whether it said exactly yes to each, and whether it gave a clean answer at all. Only
+ * exactly `"app_env": true` is yes to the app-variable routes; an answer without it is a clean no to them.
+ */
+async function readReleaseRoutes(api: Api): Promise<RoutesAnswer & { clean: boolean }> {
+  const no = { releases: false, appEnv: false, clean: false };
   try {
     const response = await api.fetch(new Request(`https://api.internal${RELEASE_ROUTES_PATH}`, { method: "GET", signal: AbortSignal.timeout(5000) }));
-    if (response.status !== 200) return { answered: false, clean: false };
+    if (response.status !== 200) return no;
     const body = await response.json().catch(() => null);
-    if (!body || typeof body !== "object" || typeof (body as { answered?: unknown }).answered !== "boolean") return { answered: false, clean: false };
-    return { answered: (body as { answered: boolean }).answered, clean: true };
+    if (!body || typeof body !== "object" || typeof (body as { answered?: unknown }).answered !== "boolean") return no;
+    const answered = (body as { answered: boolean }).answered;
+    return { releases: answered, appEnv: answered && (body as { app_env?: unknown }).app_env === true, clean: true };
   } catch {
-    return { answered: false, clean: false };
+    return no;
   }
 }
 
@@ -144,12 +157,22 @@ async function readReleaseRoutes(api: Api): Promise<{ answered: boolean; clean: 
  * that old only delays showing or hiding the tool; the API decides every call. `clock` is for tests.
  */
 export async function releaseRoutesAnswered(api: Api, clock: () => number = Date.now): Promise<boolean> {
+  return (await routesAnswered(api, clock)).releases;
+}
+
+/** The listing options the API's answer gives: `deploy_release` with the release routes, `list_app_env` with both. */
+export async function routeListing(api: Api, clock: () => number = Date.now): Promise<ListingOptions> {
+  return routesAnswered(api, clock);
+}
+
+/** The cached read behind {@link releaseRoutesAnswered} and {@link routeListing}. */
+async function routesAnswered(api: Api, clock: () => number): Promise<RoutesAnswer> {
   const held = routesCache.get(api);
   if (held && clock() < held.until) return held.answer;
-  const entry = { answer: Promise.resolve(false), until: Number.POSITIVE_INFINITY };
-  entry.answer = readReleaseRoutes(api).then(({ answered, clean }) => {
+  const entry = { answer: Promise.resolve({ releases: false, appEnv: false }), until: Number.POSITIVE_INFINITY };
+  entry.answer = readReleaseRoutes(api).then(({ releases, appEnv, clean }) => {
     entry.until = clock() + (clean ? RELEASE_ROUTES_TTL_MS : RELEASE_ROUTES_FAILURE_TTL_MS);
-    return answered;
+    return { releases, appEnv };
   });
   routesCache.set(api, entry);
   return entry.answer;

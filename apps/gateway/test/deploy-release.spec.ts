@@ -2,7 +2,7 @@ import { env } from "cloudflare:test";
 import { decodeJwt } from "jose";
 import { beforeAll, describe, expect, it } from "vitest";
 import { parse } from "yaml";
-import { CAPABILITIES, capabilitiesFor, RELEASE_ROUTES_FAILURE_TTL_MS, RELEASE_ROUTES_PATH, RELEASE_ROUTES_TTL_MS, releaseRoutesAnswered, toApiCall } from "../src/capabilities";
+import { CAPABILITIES, capabilitiesFor, RELEASE_ROUTES_FAILURE_TTL_MS, RELEASE_ROUTES_PATH, RELEASE_ROUTES_TTL_MS, releaseRoutesAnswered, routeListing, toApiCall } from "../src/capabilities";
 import { A2A_CAPABILITIES, LIFECYCLE_METHODS } from "../src/a2a/lifecycle";
 import worker, { a2aCapability, isPublicAuthRoute, type Env } from "../src/index";
 import { agentOnBoth, BASE, mcpTool, setUpSchemas, signUp, type Person } from "./oauth-helpers";
@@ -269,6 +269,28 @@ describe("the gateway's read of whether the API answers the release routes is ca
     release();
     expect(await Promise.all(asked)).toEqual(Array(20).fill(true));
     expect(slow.counted.reads).toBe(1);
+  });
+
+  it("lists list_app_env only while the API answers both the release and the app-variable routes (decision 277)", async () => {
+    const now = 9_000_000;
+    const clock = () => now;
+    const cases: [unknown, { releases: boolean; appEnv: boolean }][] = [
+      [{ answered: true, app_env: true }, { releases: true, appEnv: true }],
+      [{ answered: true, app_env: false }, { releases: true, appEnv: false }],
+      [{ answered: true }, { releases: true, appEnv: false }],
+      [{ answered: true, app_env: "true" }, { releases: true, appEnv: false }],
+      [{ answered: false, app_env: true }, { releases: false, appEnv: false }],
+    ];
+    for (const [body, expected] of cases) {
+      const { api } = fake(() => reply(200, body));
+      expect(await routeListing(api, clock), JSON.stringify(body)).toEqual(expected);
+    }
+    expect(capabilitiesFor({}, { releases: true }).map((c) => c.name)).not.toContain("list_app_env");
+    expect(capabilitiesFor({}, { appEnv: true }).map((c) => c.name)).not.toContain("list_app_env");
+    const read = capabilitiesFor({}, { releases: true, appEnv: true }).find((c) => c.name === "list_app_env")!;
+    expect([read.kind, read.method, read.path, Object.keys(read.fields ?? {})]).toEqual(["query", "GET", "/v1/workspaces/{workspace_id}/app-env", ["workspace_id"]]);
+    // No capability writes a variable: nothing an agent may call reaches the app-env routes but that read.
+    expect(CAPABILITIES.filter((c) => c.path.includes("/app-env")).map((c) => c.name)).toEqual(["list_app_env"]);
   });
 
   it("asks the API once for many card reads in an isolate", async () => {

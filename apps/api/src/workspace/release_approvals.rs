@@ -54,6 +54,11 @@ pub(super) fn read(sql: &SqlStorage, who: &Participant) -> R<Value> {
             if let (Some(release), Some(from)) = (release.as_object_mut(), from.as_object()) {
                 release.extend(from.clone());
             }
+            // The app variables it was asked under and what differs from the live release, by name (decision 277).
+            let env = super::app_env::approval_view(sql, &text(&row["id"]).unwrap_or_default())?;
+            if let (Some(release), Some(env)) = (release.as_object_mut(), env.as_object()) {
+                release.extend(env.clone());
+            }
             Ok(release)
         })
         .collect::<R<Vec<Value>>>()?;

@@ -143,7 +143,7 @@ describe("Activity", () => {
 });
 
 describe("Settings", () => {
-  const preview = { archived: false, context: null, goal: null, name: "Launch room", openings: [], outputs: [], participant_count: 1, person_review: false, topic: null, workflow: "general" };
+  const preview = { archived: false, context: null, goal: null, name: "Launch room", openings: [], participant_count: 1, person_review: false, topic: null, workflow: "general" };
   const visibility = { ok: true as const, data: { visibility: "private", public_handle: null, published_at: null, published_on: null, topic: null, public_claims_paused: false, suspension: null, public_rooms_enabled: false, preview, view_hash: "a".repeat(64) } };
   beforeEach(() => replies.set("/api/v1/workspaces/ws_1/visibility", visibility));
 

@@ -60,6 +60,14 @@ describe("Your workrooms", () => {
     expect(screen.queryByText(/No workrooms here yet/)).toBeNull();
   });
 
+  it("shows a failed organizations read as a failure, even with no rooms", async () => {
+    organizations = failed(503);
+    cards([]);
+    render(await YourWorkrooms());
+    expect(screen.getByRole("alert")).toHaveTextContent("Couldn't refresh.");
+    expect(screen.queryByText(/No workrooms here yet/)).toBeNull();
+  });
+
   it("groups by organization, with the viewer's role in each room and a Settings link only for admins", async () => {
     cards([row("Launch", "org_a", { role: "owner" }), row("Notes", "org_p", { role: "owner" })]);
     render(await YourWorkrooms());

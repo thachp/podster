@@ -137,7 +137,8 @@ export default async function YourWorkrooms({ searchParams }: { searchParams?: P
         }
       />
       {access.state === "refused" ? <AdminsOnly organization={access.organization} adminOf={access.adminOf} /> : null}
-      {!rooms.ok ? <ReadFailure /> : null}
+      {/* Without the organizations, rooms can't be grouped and an empty list would look like no organizations at all. */}
+      {!rooms.ok || !organizations.ok ? <ReadFailure /> : null}
       {rooms.ok && rooms.data.workspaces.length === 0 && !firstPageIsAll ? <p className="text-muted-foreground">No workrooms to show on this page.</p> : null}
       {groups.map((group) => (
         <Group key={group.kind === "org" ? group.org.id : group.kind} group={group} current={current} access={access} />

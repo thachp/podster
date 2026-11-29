@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { canGoBack, historyAt, historyRead, historyTime, parseReleaseList, releaseHistory, type ReleaseRecord } from "./release-history";
+import { canGoBack, historyAt, historyRead, historyTime, parseReleaseList, releaseHistory, taskHistory, type ReleaseRecord } from "./release-history";
+import { shipTaskOf, type ShipTask } from "./ship-model";
 
 // `listReleases` (2026-11-29), read for shape, and History's rows from it.
 
@@ -24,7 +25,8 @@ describe("listReleases, read", () => {
     expect(parseReleaseList({ releases: "none", next_cursor: null })).toBeNull();
     expect(parseReleaseList({ releases: [] })).toBeNull();
     expect(historyRead({ ok: true, data: { releases: [{}], next_cursor: null } })).toEqual({ kind: "failed" });
-    expect(historyRead({ ok: false, status: 403, code: "not_allowed" })).toEqual({ kind: "not-shown" });
+    expect(historyRead({ ok: false, status: 403, code: "not_allowed" })).toEqual({ kind: "tasks", rows: [], checked: 0, failed: false });
+    expect(historyRead({ ok: false, status: 404, code: "not_found" }, [], true)).toEqual({ kind: "tasks", rows: [], checked: 0, failed: true });
     expect(historyRead({ ok: false, status: 500, code: "internal_error" })).toEqual({ kind: "failed" });
     expect(historyRead(null)).toBeNull();
   });
@@ -52,5 +54,23 @@ describe("releaseHistory", () => {
     const at = (extra: Record<string, unknown>) => historyAt(records(wire(1, "failed", false, extra))[0] as ReleaseRecord);
     expect([at({ finished_at: 30, approved_at: 20 }), at({ approved_at: 20 }), at({})]).toEqual([30, 20, 1]);
     expect(historyTime(Date.UTC(2026, 0, 3, 9, 5))).toBe("Jan 3, 9:05 AM UTC");
+  });
+});
+
+describe("taskHistory, where the list isn't answered", () => {
+  const task = (id: string, release: unknown): ShipTask =>
+    shipTaskOf({ id, title: id }, { ok: true, data: { merge: { state: "succeeded", reason: null, observed_at: 1, sha: SHA("a"), requested_by: null }, release } }) as ShipTask;
+  const rel = (state: string, served: boolean, observed_at: number) => ({ exists: true, release_id: ID(observed_at), commit_sha: SHA("b"), state, observed_at, failure_code: null, served, result_url: null, waiting: null });
+
+  it("keeps each checked task's latest release that went live, left, failed or was declined, live first then newest", () => {
+    const rows = taskHistory([task("old", rel("replaced", false, 10)), task("waiting", rel("awaiting_approval", false, 50)), task("failed", rel("failed", false, 40)), task("live", rel("served", true, 20)), task("off", rel("unpublished", false, 30)), task("none", { exists: false })]);
+    expect(rows.map((row) => [row.release.taskId, row.kind, row.release.number])).toEqual([
+      ["live", "live", null],
+      ["failed", "failed", null],
+      ["off", "unpublished", null],
+      ["old", "replaced", null],
+    ]);
+    expect(rows.filter(canGoBack).map((row) => row.release.taskId)).toEqual(["off", "old"]);
+    expect(historyAt(rows[3].release)).toBe(10);
   });
 });

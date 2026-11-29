@@ -145,7 +145,7 @@ describe("Releases, as three steps", () => {
     expect(screen.queryByRole("button", { name: /Delete preview|Update preview|Release to customers/ })).toBeNull();
   });
 
-  it("a guest with a deployment grant, whom the visibility and release history reads refuse, sees Release, no History, and a private room's refusal beside the control", async () => {
+  it("a guest with a deployment grant, whom the visibility and release history reads refuse, keeps History and Go back from the task statuses, and a private room's refusal beside the control", async () => {
     owner({ statuses: { tsk_a: status(SHA_A, 100), tsk_z: status("c".repeat(40), 90, { exists: true, release_id: REL_Z, commit_sha: "c".repeat(40), state: "replaced", observed_at: 1, failure_code: null, served: false, result_url: null, waiting: null }) }, tasks: [task("tsk_a", "Ship the todo app"), task("tsk_z", "Old work")] });
     state.replies.set("/api/v1/workspaces/ws_1/release-config", { ok: false, status: 403, code: "not_allowed" });
     state.replies.set("/api/v1/workspaces/ws_1/visibility", { ok: false, status: 403, code: "not_allowed" });
@@ -153,9 +153,11 @@ describe("Releases, as three steps", () => {
     await show();
     expect(state.asked).toContain("/api/v1/workspaces/ws_1/visibility");
     expect(state.asked).toContain("/api/v1/workspaces/ws_1/releases");
-    // listReleases refuses a guest (2026-11-29), so History isn't drawn, and Go back with it.
-    expect(screen.queryByRole("region", { name: "History" })).toBeNull();
-    expect(screen.queryByRole("button", { name: /Go back/ })).toBeNull();
+    // listReleases refuses a guest (2026-11-29), so History is each checked task's latest release, as before, unnumbered.
+    const row = within(screen.getByRole("list", { name: "Release history" })).getByRole("listitem");
+    expect(row.textContent).toMatch(/^ccccccc.*Old work.*Replaced by a later release/);
+    expect(screen.getByRole("region", { name: "History" })).toHaveTextContent("for the 2 tasks Ship read.");
+    expect(screen.getByRole("button", { name: "Go back to the release of commit ccccccc" })).toBeInTheDocument();
     vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ error: { code: "release_needs_public_room" } }), { status: 409 }));
     await userEvent.click(screen.getByRole("button", { name: "Release to customers" }));
     await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Ask to release" }));

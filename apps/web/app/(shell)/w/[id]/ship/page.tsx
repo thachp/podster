@@ -131,7 +131,7 @@ export default async function Ship({ params }: { params: Promise<{ id: string }>
         ) : null}
         <ReleaseStep roomId={id} plan={plan} mayRelease={mayRelease} managesPreview={manages} />
       </Step>
-      {releasesRead ? <ReleaseHistory roomId={id} history={historyRead(releasesRead) ?? { kind: "failed" }} titles={titles} mayGoBack={mayRelease && isPublic !== false && !archived} repository={fullName} /> : null}
+      {releasesRead ? <ReleaseHistory roomId={id} history={historyRead(releasesRead, shipTasks, taskList?.ok === false) ?? { kind: "failed" }} titles={titles} mayGoBack={mayRelease && isPublic !== false && !archived} repository={fullName} /> : null}
     </>
   );
 

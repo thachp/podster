@@ -189,12 +189,29 @@ describe("history and going back", () => {
     expect(container).toHaveTextContent("Showing the newest 50 releases.");
   });
 
-  it("says a failed read as a failure, and shows nothing to whoever the read refuses", () => {
+  it("says a failed read as a failure", () => {
     const { container } = render(<ReleaseHistory roomId="ws_1" history={{ kind: "failed" }} titles={{}} mayGoBack repository={null} />);
     expect(screen.getByRole("alert")).toHaveTextContent("Couldn't refresh.");
     expect(container).not.toHaveTextContent("No release");
-    const refused = render(<ReleaseHistory roomId="ws_1" history={{ kind: "not-shown" }} titles={{}} mayGoBack repository={null} />);
-    expect(refused.container).toBeEmptyDOMElement();
+  });
+
+  it("where the list is refused, shows each checked task's latest release, with Go back, as before", async () => {
+    const status = (id: string, sha: string, state: string, served: boolean) => ({ exists: true, release_id: id, commit_sha: sha, state, observed_at: AT, failure_code: null, served, result_url: null, waiting: null });
+    const tasks = [shipTask("tsk_a", SHA_A, "Task a", status(REL_A, SHA_A, "replaced", false)), shipTask("tsk_b", SHA_B, "Task b", status(REL_B, SHA_B, "served", true))];
+    const read = historyRead({ ok: false, status: 403, code: "not_allowed" }, tasks)!;
+    render(<ReleaseHistory roomId="ws_1" history={read} titles={titles} mayGoBack repository={null} />);
+    const rows = within(screen.getByRole("list", { name: "Release history" })).getAllByRole("listitem");
+    expect(rows.map((row) => row.textContent)).toEqual([expect.stringMatching(/^bbbbbbb.*Live$/), expect.stringContaining("Replaced by a later release")]);
+    expect(screen.getByRole("region", { name: "History" })).toHaveTextContent("Each finished task's latest release, for the 2 tasks Ship read.");
+    replies[`POST /api/v1/workspaces/ws_1/releases/${REL_A}/rollback`] = { status: 200, body: {} };
+    await userEvent.click(within(await open("Go back to the release of commit aaaaaaa")).getByRole("button", { name: "Ask to go back" }));
+    expect(sent).toEqual([{ method: "POST", url: `/api/v1/workspaces/ws_1/releases/${REL_A}/rollback`, body: {}, key: expect.any(String) }]);
+  });
+
+  it("where the list is refused and the task read failed, says the failure, with no count", () => {
+    const { container } = render(<ReleaseHistory roomId="ws_1" history={historyRead({ ok: false, status: 403, code: "not_allowed" }, [], true)!} titles={{}} mayGoBack repository={null} />);
+    expect(screen.getByRole("alert")).toHaveTextContent("Couldn't refresh.");
+    expect(container).not.toHaveTextContent("tasks Ship read");
   });
 
   it("has no accessibility violations", async () => {

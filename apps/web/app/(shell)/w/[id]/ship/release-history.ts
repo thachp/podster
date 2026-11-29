@@ -1,5 +1,6 @@
 import type { GatewayResult } from "@/lib/gateway/result";
 import type { TaskRelease } from "../tasks/release-stage";
+import type { ShipTask } from "./ship-model";
 
 /**
  * Releases' History, as the demo shows it under the release step (owner, 2026-11-29), from `listReleases` (the architect's
@@ -7,6 +8,10 @@ import type { TaskRelease } from "../tasks/release-stage";
  * whoever is shown its task's change, and gives release numbers (r1, r2…) only to whoever sees the whole room; a guest is
  * refused. Live is `served` alone. Releases still waiting for approval or on their way are step 3's, so they aren't
  * repeated here. Times are the server's own. Nothing here decides anything: Rust decides a rollback again.
+ *
+ * **Where the list isn't answered** (a guest, whom it refuses, or a deployment that doesn't have it), History falls back
+ * to what PR 694 drew: each checked task's latest release, from the `getTaskReleaseStatus` reads Ship already makes, so a
+ * guest holding a deployment grant keeps History and Go back (the architect, 2026-11-29).
  */
 export type ReleaseRecord = {
   id: string;
@@ -26,8 +31,11 @@ export type HistoryKind = "live" | "replaced" | "unpublished" | "failed" | "decl
 
 export type HistoryRow = { release: ReleaseRecord; kind: HistoryKind };
 
-/** What Ship drew from the read: rows, a refusal (a guest), or a read that failed. */
-export type HistoryRead = { kind: "rows"; rows: HistoryRow[]; more: boolean; numbered: boolean } | { kind: "not-shown" } | { kind: "failed" };
+/** What Ship drew: the room's list, the checked tasks' latest releases where the list isn't answered, or a failed read. */
+export type HistoryRead =
+  | { kind: "rows"; rows: HistoryRow[]; more: boolean; numbered: boolean }
+  | { kind: "tasks"; rows: HistoryRow[]; checked: number; failed: boolean }
+  | { kind: "failed" };
 
 const STATES = new Set<string>(["awaiting_approval", "queued", "uploading", "uncertain", "awaiting_confirmation", "served", "replaced", "unpublished", "declined", "failed"]);
 const RELEASE_ID = /^rel_[0-9a-f]{32}$/;
@@ -72,10 +80,26 @@ export function releaseHistory(releases: ReleaseRecord[]): HistoryRow[] {
   return rows.toSorted((a, b) => Number(b.kind === "live") - Number(a.kind === "live"));
 }
 
-/** The read, for History. `null` when it wasn't asked: release is off for the deployment. */
-export function historyRead(result: GatewayResult<unknown> | null): HistoryRead | null {
+/** A checked task's latest release, as `getTaskReleaseStatus` gave it, in a list record's shape: no number, timed when the room recorded it. */
+function taskRecord(task: ShipTask): ReleaseRecord | null {
+  if (task.release.kind !== "release") return null;
+  const release = task.release.release;
+  return { id: release.release_id, number: null, taskId: task.id, commitSha: release.commit_sha, state: release.state, served: release.served, requestedAt: release.observed_at, approvedAt: null, finishedAt: null, rollbackTo: null };
+}
+
+/** PR 694's History: each checked task's latest release that went live, left, failed or was declined, live first then newest. */
+export function taskHistory(tasks: ShipTask[]): HistoryRow[] {
+  const records = tasks.flatMap((task) => taskRecord(task) ?? []).toSorted((a, b) => b.requestedAt - a.requestedAt);
+  return releaseHistory(records);
+}
+
+/**
+ * The read, for History. `null` when it wasn't asked: release is off for the deployment. A refusal (403, a guest) or a
+ * missing route (404) falls back to the checked tasks' releases; any other failure, or an odd answer, is a failed read.
+ */
+export function historyRead(result: GatewayResult<unknown> | null, tasks: ShipTask[] = [], tasksFailed = false): HistoryRead | null {
   if (result === null) return null;
-  if (!result.ok) return result.status === 403 ? { kind: "not-shown" } : { kind: "failed" };
+  if (!result.ok) return result.status === 403 || result.status === 404 ? { kind: "tasks", rows: tasksFailed ? [] : taskHistory(tasks), checked: tasks.length, failed: tasksFailed } : { kind: "failed" };
   const page = parseReleaseList(result.data);
   if (!page) return { kind: "failed" };
   return { kind: "rows", rows: releaseHistory(page.releases), more: page.more, numbered: page.releases.some((release) => release.number !== null) };

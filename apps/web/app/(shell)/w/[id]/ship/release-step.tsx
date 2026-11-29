@@ -221,13 +221,14 @@ export function ReleaseStep({ roomId, plan, mayRelease, managesPreview }: { room
  * server said so. Going back is offered on a release that was live and has been replaced or taken off, only to someone with
  * their own live deployment grant where release controls show at all; it's a new release that needs approval, as any
  * release does, and the dialog says so first. Rust decides it again. Task titles are agent content, shown as plain text.
+ * Where the list isn't answered (a guest), it shows each checked task's latest release instead (`taskHistory`).
  */
 export function ReleaseHistory({ roomId, history, titles, mayGoBack, repository }: { roomId: string; history: HistoryRead; titles: Record<string, string>; mayGoBack: boolean; repository: string | null }) {
   const commands = useCommands(null);
   const { send, retrying } = commands;
   const after = useRef<HTMLDivElement>(null);
-  if (history.kind === "not-shown") return null;
-  const rows = history.kind === "rows" ? history.rows : [];
+  const failed = history.kind === "failed" || (history.kind === "tasks" && history.failed);
+  const rows = history.kind === "failed" ? [] : history.rows;
   const names = Object.fromEntries(rows.map((row) => [row.release.id, releaseName(row.release)]));
   return (
     <section aria-labelledby="ship-history" className="flex flex-col gap-2.5">
@@ -238,12 +239,12 @@ export function ReleaseHistory({ roomId, history, titles, mayGoBack, repository 
         <CommandNotice commands={commands} />
       </div>
       <div data-slot="panel" className="rounded-[14px] border border-border bg-surface">
-        {history.kind === "failed" ? (
+        {failed ? (
           <div className="px-4 py-[13px] text-sm">
             <ReadFailure />
           </div>
         ) : rows.length === 0 ? (
-          <p className="px-4 py-[13px] text-sm text-muted-foreground">No release has gone live, left or ended yet.</p>
+          <p className="px-4 py-[13px] text-sm text-muted-foreground">{history.kind === "tasks" ? "Nothing to show from the tasks Ship read." : "No release has gone live, left or ended yet."}</p>
         ) : (
           <ul aria-label="Release history" className="flex flex-col">
             {rows.map((row) => {
@@ -298,6 +299,7 @@ export function ReleaseHistory({ roomId, history, titles, mayGoBack, repository 
       </div>
       {history.kind === "rows" && history.more ? <p className="text-[13px] text-muted-foreground">Showing the newest 50 releases.</p> : null}
       {history.kind === "rows" && !history.numbered && rows.length > 0 ? <p className="text-[13px] text-muted-foreground">Only releases of tasks you can see are listed.</p> : null}
+      {history.kind === "tasks" && !history.failed && history.checked > 0 ? <p className="text-[13px] text-muted-foreground">Each finished task&apos;s latest release, for the {history.checked === 1 ? "1 task" : `${history.checked} tasks`} Ship read.</p> : null}
     </section>
   );
 }

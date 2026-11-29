@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { setUrl } from "@/test/next-navigation";
 
 const OFF = { ok: false, status: 404, code: "not_found" };
-const state = vi.hoisted(() => ({ room: null as unknown, asked: [] as string[], grants: null as unknown, repository: null as unknown, release: null as unknown }));
+const state = vi.hoisted(() => ({ room: null as unknown, asked: [] as string[], grants: null as unknown, repository: null as unknown, release: null as unknown, visibility: null as unknown }));
 vi.mock("react", async (original) => ({ ...(await original<object>()), cache: <T,>(fn: T) => fn }));
 vi.mock("@/lib/gateway/server", () => ({
   gatewayQuery: async (path: string) => {
@@ -13,7 +13,7 @@ vi.mock("@/lib/gateway/server", () => ({
     if (path === "/api/v1/workspaces/ws_1/repository/grants") return state.grants;
     if (path === "/api/v1/workspaces/ws_1/repository") return state.repository;
     if (path === "/api/v1/workspaces/ws_1/release-config") return state.release;
-    if (path === "/api/v1/workspaces/ws_1/visibility") return { ok: true, data: { visibility: "private" } };
+    if (path === "/api/v1/workspaces/ws_1/visibility") return state.visibility;
     if (path === "/api/agents") return { ok: true, data: { agents: [] } };
     if (path.endsWith("/invitations")) return { ok: true, data: { invitations: [], truncated: false } };
     if (path.endsWith("/roles")) return { ok: true, data: { roles: [], external: false } };
@@ -39,6 +39,7 @@ describe("repository access on Code and releases", () => {
     state.room = { id: "ws_1", name: "Launch room", owner: "per_owner", owner_org: "org_a", status: "active", policy_version: 3, members: [{ principal_id: "agt_1", kind: "agent", org_id: "org_a", role: "member" }] };
     state.grants = OFF;
     state.repository = OFF;
+    state.visibility = { ok: true, data: { visibility: "private" } };
   });
 
   it("says nothing is connected while repositories are off, and spends one read learning that", async () => {
@@ -147,6 +148,19 @@ describe("Code and releases, by who's looking", () => {
     expect(screen.getByRole("button", { name: "Save review setting" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Required checks" })).toBeInTheDocument();
     expect(state.asked).toContain("/api/v1/workspaces/ws_1/release-config");
+  });
+
+  it("passes the room's visibility to the review setting: no way to turn it off once known public, and the control while unknown", async () => {
+    (state.room as { require_person_review: boolean }).require_person_review = true;
+    state.visibility = { ok: true, data: { visibility: "public" } };
+    const known = await show();
+    expect(screen.queryByRole("checkbox", { name: /Require a person to review/ })).toBeNull();
+    expect(screen.getByText(/A public workroom keeps person review on/)).toBeInTheDocument();
+    known.unmount();
+    state.visibility = { ok: false, status: 500, code: "error" };
+    await show();
+    expect(screen.getByRole("checkbox", { name: /Require a person to review/ })).toBeChecked();
+    expect(screen.getByRole("button", { name: "Save review setting" })).toBeInTheDocument();
   });
 
   it("shows a member the same rows read-only, and never spends the owner's reads on them", async () => {

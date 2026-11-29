@@ -9,11 +9,9 @@ import { auditAction, auditTarget, pageAfter } from "../activity/model";
 import { loadNames, loadPeopleNames } from "../tasks/load-tasks";
 import { Time } from "../activity/time";
 import { membersOf, type AuditRow } from "../team/model";
-import { BriefControls } from "./brief-controls";
 import { ReviewPolicy } from "./review-policy";
 import { RoomControls } from "./room-controls";
 import { TransferOwnership } from "./transfer-ownership";
-import { VisibilityControls } from "./visibility-controls";
 import { RepositorySection } from "./repository-section";
 import { availability, type RepoGrant, type RoomRepository } from "./repository-model";
 import { ReleaseSection } from "./release-section";
@@ -94,15 +92,13 @@ export default async function Settings({ params, searchParams }: { params: Promi
           <dt className="text-muted-foreground">Visibility</dt>
           <dd>{visibility.ok ? (visibility.data.visibility === "public" ? "Public" : "Private") : "Couldn't read it"}</dd>
         </dl>
+        {/* Who can see the room, and its goal and brief, are on Brief (DEMO-TO-WEB slice 8). */}
+        <p className="text-sm text-muted-foreground">
+          <Link href={`/w/${id}/overview#brief-visibility`} prefetch={false} className="text-foreground underline underline-offset-2">
+            Change who can see it, or the goal and brief, on Brief
+          </Link>
+        </p>
         <RoomControls roomId={id} name={room.name} policyVersion={room.policy_version} archived={isArchived(room)} />
-      </Section>
-
-      <Section id="settings-visibility" title="Visibility">
-        {visibility.ok ? <VisibilityControls roomId={id} state={visibility.data} isOwner={isOwner} archived={isArchived(room)} /> : <ReadFailure />}
-      </Section>
-
-      <Section id="settings-brief" title="Goal and context">
-        <BriefControls roomId={id} goal={room.goal ?? null} context={room.context ?? null} policyVersion={room.policy_version} archived={isArchived(room)} />
       </Section>
 
       <Section id="settings-review" title="Review">

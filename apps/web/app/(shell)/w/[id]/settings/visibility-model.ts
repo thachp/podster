@@ -65,14 +65,14 @@ export function publishBlock(state: RoomVisibility, { isOwner, archived }: { isO
   if (state.suspension) return "Podster has suspended this workroom's public page, so it can't go public until Podster lifts that.";
   if (!state.public_rooms_enabled) return "Podster hasn't opened public workrooms yet. You can see what would be public, but not publish it.";
   if (archived) return "Bring this workroom back to make it public.";
-  if (!state.preview.person_review) return "Public workrooms need a person to review. Turn on “Require a person to review” under Review first.";
+  if (!state.preview.person_review) return "Public workrooms need a person to review. Turn on “Require a person to review” in Rules, under Review, first.";
   return null;
 }
 
 export function explainVisibilityRefusal(code: string, status = 400) {
   switch (code) {
     case "person_review_required":
-      return "Public workrooms need a person to review. Turn on “Require a person to review” under Review, then try again. Nothing changed.";
+      return "Public workrooms need a person to review. Turn on “Require a person to review” in Rules, under Review, then try again. Nothing changed.";
     case "public_rooms_disabled":
       return "Podster hasn't opened public workrooms yet, so this can't go public. Nothing changed.";
     case "room_suspended":

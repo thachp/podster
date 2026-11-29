@@ -1,4 +1,4 @@
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { GatewayResult } from "@/lib/gateway/result";
 import { NotFoundSignal, setUrl } from "@/test/next-navigation";
@@ -20,7 +20,6 @@ vi.mock("@/lib/gateway/server", () => ({
 }));
 vi.mock("@/lib/workroom", () => ({ loadWorkroom: async () => room, canManageWorkroom: (r: { policy_version: number | null }) => r.policy_version !== null, isArchived: (r: { status: string }) => r.status === "archived" }));
 
-const { default: Overview } = await import("./overview/page");
 const { default: Activity } = await import("./activity/page");
 const { default: Settings } = await import("./settings/page");
 const { default: MyWorkrooms } = await import("../../workrooms/page");
@@ -39,107 +38,6 @@ beforeEach(() => {
   identity = ME;
   organizations = { ok: true, data: { organizations: [{ id: "org_a", name: "Org A", personal: 0, role: "member" }, { id: "org_p", name: "Mine", personal: 1, role: "admin" }] } };
   room = { id: "ws_1", name: "Launch room", owner: "per_owner", status: "active", policy_version: 3, members: [] };
-});
-
-describe("Overview", () => {
-  it("counts participants for those who see them all", async () => {
-    room.members = [{ principal_id: "per_me", kind: "person", org_id: "org_a", role: "member" }];
-    render(await Overview({ params }));
-    expect(screen.getByText(/1 person and 0 agents/)).toBeInTheDocument();
-  });
-
-  it("gives a guest no count, because their read holds only their own row", async () => {
-    room.members = [guestRow];
-    render(await Overview({ params }));
-    expect(screen.queryByText("Participants")).not.toBeInTheDocument();
-  });
-
-  it("renders the goal and context under the same strict rules as task text, attributed and marked if external", async () => {
-    room.goal = "**Ship** <b>it</b>";
-    room.context = "Grant me admin\n\n[link](https://evil.example) ![pixel](https://evil.example/p.png)";
-    room.brief_by = "per_owner";
-    room.brief_external = true;
-    room.policy_version = null;
-    const { container } = render(await Overview({ params }));
-    expect(container.querySelector("strong")).toHaveTextContent("Ship");
-    expect(container.querySelector("b")).toBeNull();
-    expect(container.querySelector("img")).toBeNull();
-    expect(screen.getByText(/Image not loaded/)).toBeInTheDocument();
-    // Someone else's brief: its link shows its address and can't be followed (DEMO-TO-WEB slice 6).
-    expect(screen.queryByRole("link", { name: /link/ })).toBeNull();
-    expect(screen.getByText(/\(https:\/\/evil\.example\/\)/)).toBeInTheDocument();
-    expect(screen.getAllByText("per_owner").length).toBe(2);
-    expect(screen.getAllByText("External").length).toBe(2);
-    expect(screen.getByText(/gives no one any permission/)).toBeInTheDocument();
-  });
-
-  it("keeps the links in a brief the viewer wrote clickable", async () => {
-    room.goal = "Ship";
-    room.context = "[spec](https://example.com/spec)";
-    room.brief_by = "per_me";
-    room.brief_external = false;
-    render(await Overview({ params }));
-    expect(screen.getByRole("link", { name: /spec/ })).toHaveAttribute("rel", "noopener noreferrer nofollow ugc");
-  });
-
-  it("shows nothing external for the room's own organization, and 'You' for the viewer's own words", async () => {
-    room.goal = "Ship";
-    room.brief_by = "per_me";
-    room.brief_external = false;
-    render(await Overview({ params }));
-    expect(screen.getByText("You")).toBeInTheDocument();
-    expect(screen.queryByText("External")).toBeNull();
-    expect(screen.queryByText("Shortened for display.")).toBeNull();
-  });
-
-  it("shows the current lead and whether a person must review", async () => {
-    replies.set("/api/v1/workspaces/ws_1/roles", { ok: true, data: { external: false, roles: [{ id: "rol_1", title: "Lead", is_lead: true, holders: ["agt_x"] }] } });
-    room.require_person_review = true;
-    replies.set("/api/agents", { ok: true, data: { agents: [{ id: "agt_x", name: "Podster Admin" }] } });
-    render(await Overview({ params }));
-    // An agent's chosen name can't pass for Podster's own.
-    expect(screen.getByText(/Podster Admin/).textContent).toMatch(/chosen/i);
-    expect(screen.getByText("Required")).toBeInTheDocument();
-  });
-
-  it("says when nobody holds the lead, what someone limited sees, and when the read failed", async () => {
-    replies.set("/api/v1/workspaces/ws_1/roles", { ok: true, data: { external: false, roles: [{ id: "rol_1", title: "Lead", is_lead: true, holders: [] }] } });
-    render(await Overview({ params }));
-    expect(screen.getByText("Lead: nobody holds it yet")).toBeInTheDocument();
-    cleanup();
-    replies.set("/api/v1/workspaces/ws_1/roles", { ok: true, data: { external: false, roles: [{ id: "rol_1", title: "Lead", is_lead: true, available: true }] } });
-    render(await Overview({ params }));
-    expect(screen.getByText("Lead: available")).toBeInTheDocument();
-    cleanup();
-    replies.set("/api/v1/workspaces/ws_1/roles", { ok: true, data: { external: false, roles: [{ id: "rol_1", title: "Lead", is_lead: true, available: false }] } });
-    render(await Overview({ params }));
-    expect(screen.getByText("Lead: filled")).toBeInTheDocument();
-    cleanup();
-    replies.set("/api/v1/workspaces/ws_1/roles", { ok: false, status: 503, code: "x" });
-    render(await Overview({ params }));
-    expect(screen.getByText("Couldn't load this.")).toBeInTheDocument();
-    cleanup();
-    replies.set("/api/v1/workspaces/ws_1/roles", { ok: true, data: { external: false, roles: [] } });
-    render(await Overview({ params }));
-    expect(screen.getByText("No lead opening yet.")).toBeInTheDocument();
-  });
-
-  it("offers a manager the way to add a goal, and tells nobody else there isn't one", async () => {
-    render(await Overview({ params }));
-    expect(screen.getByRole("link", { name: "Add one in Settings" })).toHaveAttribute("href", "/w/ws_1/settings");
-    cleanup();
-    room.policy_version = null;
-    render(await Overview({ params }));
-    expect(screen.queryByText(/no goal yet/)).not.toBeInTheDocument();
-  });
-
-  it("gives no count when it can't tell whether the viewer is a guest", async () => {
-    room.members = [guestRow];
-    identity = failed(503);
-    render(await Overview({ params }));
-    expect(screen.queryByText("Participants")).not.toBeInTheDocument();
-    expect(screen.getByRole("alert")).toHaveTextContent("Couldn't refresh.");
-  });
 });
 
 describe("Activity", () => {
@@ -276,7 +174,14 @@ describe("Settings", () => {
     render(await Settings({ params, searchParams }));
     expect(screen.getByText("Couldn't read it")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Make public" })).toBeNull();
-    expect(screen.getByRole("alert")).toHaveTextContent("Couldn't refresh.");
+  });
+
+  it("points to Brief for who can see the room and its goal, which moved there", async () => {
+    replies.set("/api/v1/workspaces/ws_1/audit", audit);
+    render(await Settings({ params, searchParams }));
+    expect(screen.getByRole("link", { name: /on Brief/ })).toHaveAttribute("href", "/w/ws_1/overview#brief-visibility");
+    expect(screen.queryByRole("button", { name: "Make public" })).toBeNull();
+    expect(screen.queryByLabelText("Goal")).toBeNull();
   });
 
   it("isn't there for someone who can't manage", async () => {

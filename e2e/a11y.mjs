@@ -366,9 +366,10 @@ const screens = (s) => {
     ["Organization", "/settings/organization", "Ada Owner"],
     ["Organization, team", "/settings/organization", "Ada team", "owner", false, s.teamOrg],
     ["Organization, a workroom to recover", "/settings/organization", "Room to recover", "owner", false, s.teamOrg],
-    ["Brief", `${w}/overview`, "Overview"],
+    // Who can see it moved here from Settings (DEMO-TO-WEB slice 8), with the preview to confirm.
+    ["Brief", `${w}/overview`, "What would be public"],
     // From the input asset fixture: a row in each scan state, and the attach picker.
-    ["Overview, input assets", `${w}/overview`, "Scan failed"],
+    ["Brief, files agents can read", `${w}/overview`, "Scan failed"],
     ["Task Sheet, attached files", `${w}/tasks?task=${s.reviewScreen.id}`, "No known malware found.", "owner", true],
     ["Tasks", `${w}/tasks`, "An open task"],
     ["Tasks, empty", `/w/${s.emptyRoom}/tasks`, "No tasks yet"],
@@ -1031,6 +1032,7 @@ async function keyboardPaths(s) {
       const { tag, type, usable } = await field.evaluate((el) => ({ tag: el.tagName, type: el.type, usable: el.getClientRects().length > 0 && !el.disabled && !el.readOnly }));
       if (!usable) continue;
       if (tag === "SELECT") await field.evaluate((el) => (el.selectedIndex = (el.selectedIndex + 1) % el.options.length));
+      else if (type === "file") continue;
       else if (type === "checkbox") await field.evaluate((el) => (el.checked = !el.checked));
       else if (type === "number") await field.fill("3");
       else await field.fill("Early");
@@ -1054,6 +1056,7 @@ async function keyboardPaths(s) {
     const screensToFill = [
       [`/w/${s.room}/tasks`],
       [`/w/${s.room}/team`],
+      [`/w/${s.room}/overview`],
       [`/w/${s.room}/activity?view=map`],
       [`/w/${s.room}/settings`],
       [`/w/${s.transferRoom}/settings`],
@@ -1082,17 +1085,18 @@ async function keyboardPaths(s) {
     const team = await fillEarly(`/w/${s.room}/team`, s.owner);
     for (const name of ["Add opening", "Add agent", "Add person"]) ok(await team.own.getByRole("button", { name, exact: true }).isEnabled(), `${name} stayed disabled for a form filled in early`);
     await team.own.close();
-    const { own } = await fillEarly(`/w/${s.room}/settings`, s.owner);
-    const save = own.getByRole("button", { name: "Save goal and context" });
-    ok(await save.isEnabled(), "Save stayed disabled for a goal typed early");
+    // Brief's goal and brief are edited in place, so they're never on the page before it hydrates. Its topic is.
+    const { own } = await fillEarly(`/w/${s.room}/overview`, s.owner);
+    const save = own.getByRole("button", { name: "Save topic" });
+    ok(await save.isEnabled(), "Save topic stayed disabled for a topic chosen early");
     // The browser restores fields on coming back, which can land after the form has hydrated.
     await own.goto(`${app}/agents`);
     await own.goBack();
     await hydrated(own);
     await own.waitForTimeout(500);
-    const goal = await own.locator("form textarea").first().inputValue();
-    console.log(`     coming back, the browser ${goal ? "restored" : "didn't restore"} the goal`);
-    ok(!goal || (await save.isEnabled()), "a restored goal left Save disabled");
+    const topic = await own.getByLabel("Topic").inputValue();
+    console.log(`     coming back, the browser ${topic ? "restored" : "didn't restore"} the topic`);
+    ok(!topic || (await save.isEnabled()), "a restored topic left Save topic disabled");
     await own.close();
   });
 
@@ -1125,7 +1129,7 @@ async function keyboardPaths(s) {
   await keyboardPath("settings changed before the page is ready send what they show, only when asked", async () => {
     const own = await contextFor(s.owner).newPage();
     const sent = [];
-    await own.route(/\/api\/v1\/workspaces\/[^/]+\/(brief|review-policy)$/, (route) => {
+    await own.route(/\/api\/v1\/workspaces\/[^/]+\/review-policy$/, (route) => {
       if (route.request().method() !== "PUT") return route.fallback();
       sent.push([new URL(route.request().url()).pathname.split("/").at(-1), route.request().postDataJSON()]);
       return route.fulfill({ status: 403, json: { error: { code: "not_allowed" } } });
@@ -1138,19 +1142,14 @@ async function keyboardPaths(s) {
     });
     try {
       await own.goto(`${app}/w/${s.room}/settings`, { waitUntil: "commit" });
-      const goal = own.locator("form textarea").first();
-      await goal.waitFor();
-      await goal.focus();
-      await own.keyboard.type("Typed before load");
-      await own.getByRole("checkbox", { name: /Require a person to review/ }).evaluate((el) => (el.checked = true));
+      const box = own.getByRole("checkbox", { name: /Require a person to review/ });
+      await box.waitFor();
+      await box.evaluate((el) => (el.checked = true));
       release();
       await hydrated(own);
       await own.waitForTimeout(500);
       ok(sent.length === 0, `something early was sent without being asked: ${JSON.stringify(sent)}`);
       const answered = (what) => own.waitForResponse((response) => response.url().endsWith(`/${what}`) && response.request().method() === "PUT", { timeout: 15_000 });
-      await Promise.all([answered("brief"), own.getByRole("button", { name: "Save goal and context" }).click()]);
-      const brief = sent.filter(([what]) => what === "brief");
-      ok(brief.length === 1 && brief[0][1].goal?.includes("Typed before load"), `the goal sent wasn't what it showed: ${JSON.stringify(sent)}`);
       await Promise.all([answered("review-policy"), own.getByRole("button", { name: "Save review setting" }).click()]);
       const policy = sent.filter(([what]) => what === "review-policy");
       ok(policy.length === 1 && policy[0][1].require_person === true, `the review setting sent wasn't what it showed: ${JSON.stringify(sent)}`);
@@ -2952,6 +2951,33 @@ async function keyboardPaths(s) {
       }
     });
   }
+
+  await keyboardPath("edit Brief's goal and brief in place, and Esc puts focus back", async () => {
+    // Nothing is saved here: Esc leaves each editor before anything is sent.
+    await page.goto(`${app}/w/${s.room}/overview`);
+    await hydrated(page);
+    const goal = page.getByRole("button", { name: /^Edit goal/ });
+    await tabTo(page, goal, "the goal");
+    await page.keyboard.press("Enter");
+    const line = page.getByRole("textbox", { name: "Goal" });
+    await line.waitFor({ timeout: 15_000 });
+    ok(await line.evaluate((el) => el === document.activeElement && el.tagName === "INPUT"), `opening the goal left focus on ${await activeText(page)}`);
+    await audit(page, "Brief, editing the goal");
+    await page.keyboard.press("Escape");
+    await goal.waitFor({ timeout: 15_000 });
+    await page.waitForFunction(() => document.activeElement?.textContent?.trim().startsWith("Edit goal"), undefined, { timeout: 15_000 }).catch(() => {});
+    ok(await goal.evaluate((el) => el === document.activeElement), `Esc on the goal left focus on ${await activeText(page)}`);
+    const brief = page.getByRole("button", { name: /^Edit brief$|Click to start with an outline/ });
+    await tabTo(page, brief, "the brief");
+    await page.keyboard.press("Enter");
+    const body = page.getByRole("textbox", { name: "Brief" });
+    await body.waitFor({ timeout: 15_000 });
+    ok(await body.evaluate((el) => el === document.activeElement), `opening the brief left focus on ${await activeText(page)}`);
+    ok(await page.getByRole("group", { name: "Write or preview" }).getByRole("button", { name: "Write", exact: true }).getAttribute("aria-pressed") === "true", "Write isn't the pressed choice when the brief opens");
+    await audit(page, "Brief, editing the brief");
+    await page.keyboard.press("Escape");
+    await brief.waitFor({ timeout: 15_000 });
+  });
 
   await keyboardPath("transfer ownership", async () => {
     await page.goto(`${app}/w/${s.transferRoom}/settings`);

@@ -78,7 +78,7 @@ export function PreviewFields({ preview }: { preview: PublicPreview }) {
 }
 
 /**
- * Visibility in Settings (M4 step 11(a), ADR 0008): what's public, what would be, and going public or private. Going public
+ * Who can see it, on Brief (M4 step 11(a), ADR 0008; moved from Workroom Settings in DEMO-TO-WEB slice 8): what's public, what would be, and going public or private. Going public
  * names the hash of exactly the preview shown, so a change since refuses it. Rust decides every request.
  */
 export function VisibilityControls({ roomId, state, isOwner, archived }: { roomId: string; state: RoomVisibility; isOwner: boolean; archived: boolean }) {

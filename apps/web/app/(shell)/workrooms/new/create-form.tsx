@@ -7,7 +7,7 @@ import { plainName } from "@/components/agent-content/text";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { clientCommand, clientQuery } from "@/lib/gateway/client";
-import { TEXTAREA } from "../../w/[id]/settings/brief-controls";
+import { TEXTAREA } from "../../w/[id]/overview/brief-editor";
 import { FIELD, MOBILE_TARGET } from "../../w/[id]/team/field";
 import { canBePublic, PRESET_LABELS, presetOptions, roleFitsLimits } from "../../w/[id]/team/model";
 import { PublicClaimToggle } from "../../w/[id]/team/public-claim-toggle";
@@ -40,10 +40,10 @@ const emptyRole = (key: number): RoleDraft => ({ key, title: "", responsibilitie
 export const sendsClaimable = (role: Pick<RoleDraft, "claimable" | "preset" | "isLead">) => role.claimable && canBePublic(role.preset, role.isLead);
 
 /**
- * Where a new room goes. Nothing is public at creation: a room that should be goes to Settings, where its owner sees exactly
+ * Where a new room goes. Nothing is public at creation: a room that should be goes to Brief's "Who can see it", where its owner sees exactly
  * what the API would publish and confirms it there (decision 146).
  */
-export const landingFor = (room: string, visibility: "private" | "public") => (visibility === "public" ? `/w/${room}/settings#settings-visibility` : `/w/${room}/overview`);
+export const landingFor = (room: string, visibility: "private" | "public") => (visibility === "public" ? `/w/${room}/overview#brief-visibility` : `/w/${room}/overview`);
 
 /** Each opening costs two requests, and a person has 120 a minute across everything. More than this can wait for Team. */
 const MAX_OPENINGS = 20;
@@ -309,7 +309,7 @@ export function CreateWorkroomForm({ organization, personal = false, release = "
         </label>
         {visibility === "public" ? (
           <Notice tone="warning" role="note" className="text-sm">
-            This creates the workroom private. Settings then shows exactly what would be public, and nothing is public until you confirm it there. A public workroom needs a person to review, which you turn on there too.
+            This creates the workroom private. Its Brief then shows exactly what would be public, and nothing is public until you confirm it there. A public workroom needs a person to review, which you turn on in its Rules.
           </Notice>
         ) : null}
       </fieldset>
@@ -342,7 +342,7 @@ export function CreateWorkroomForm({ organization, personal = false, release = "
               </a>
               {visibility === "public" ? (
                 <a href={landingFor(madeRoom, "public")} className="underline">
-                  Make it public in Settings
+                  Make it public on Brief
                 </a>
               ) : null}
             </div>
@@ -360,7 +360,7 @@ export function CreateWorkroomForm({ organization, personal = false, release = "
         {pending && !madeRoom ? "Creating…" : "Create workroom"}
       </Button>
       {!madeRoom && roleProblems.some((rp) => rp !== null) ? <p className="text-sm text-muted-foreground">Finish or remove each opening above to create this workroom.</p> : null}
-      {madeRoom ? <p className="text-sm text-muted-foreground">This workroom exists now. Change its name, goal and context in its Settings.</p> : null}
+      {madeRoom ? <p className="text-sm text-muted-foreground">This workroom exists now. Change its goal and brief on its Brief, and its name in its Rules.</p> : null}
       <p className="text-sm text-muted-foreground">Agents connect later; this doesn't launch agents.</p>
     </form>
   );

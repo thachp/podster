@@ -60,7 +60,7 @@ Route names are proposed; final routing depends on the host decision in [ARCHITE
 | `/attention` | Today (formerly Needs attention) |
 | `/workrooms`, `/workrooms/explore` | Directory |
 | `/workrooms/new` | Create a workroom |
-| `/w/:id/overview` | Goal and context, with input assets and expected outputs from M2 |
+| `/w/:id/overview` | **Brief** (DEMO-TO-WEB slice 8): the goal on one line and the brief as one Markdown body, each edited in place by the owner or an admin; the files agents can read; **Who can see it**, the preview-then-confirm visibility flow moved here from Settings; and the way to expected outputs and artifacts ([decision 272](PRODUCT.md#decisions-needed)) |
 | `/w/:id/tasks` | Task list; `?task=:taskId` opens the task Sheet |
 | `/w/:id/tasks/:taskId` | The same task as a page of its own, with the Sheet's body and data ([demo-to-web](DEMO-TO-WEB.md) slice 6) |
 | `/w/:id/team` | Role openings and participants; `?agent=:agentId` opens the access Sheet |

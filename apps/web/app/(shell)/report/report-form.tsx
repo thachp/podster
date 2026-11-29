@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useEarlyInput } from "@/hooks/use-early-input";
 import { clientCommand } from "@/lib/gateway/client";
-import { TEXTAREA } from "../w/[id]/settings/brief-controls";
+import { TEXTAREA } from "../w/[id]/overview/brief-editor";
 import { MOBILE_TARGET } from "../w/[id]/team/field";
 import { AGENT, explainReportRefusal, MAX_NOTE_BYTES, noteTooLong, REASONS, type Reason } from "../moderation/model";
 import { Notice } from "@/components/design-system/layout";

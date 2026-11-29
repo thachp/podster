@@ -133,8 +133,16 @@ describe("gateway calls per page render", () => {
     expect(spent()).toBe(7);
   });
 
-  it("Overview, for an owner who can attach files: brief names, roles, files and one page of tasks", async () => {
+  it("Brief, for an owner who can attach files: brief names, roles, files, one page of tasks and who can see it", async () => {
     await inRoom(() => Overview({ params }));
+    expect(calls).toContain("/api/v1/workspaces/ws_1/visibility");
+    expect(spent()).toBe(9);
+  });
+
+  it("Brief, for someone who can't manage the room: no visibility read, which answers only the owner and admins", async () => {
+    room = { ...room, owner: "per_other", policy_version: null, members: [{ principal_id: "per_me", kind: "person", org_id: "org_p", role: "member" }, ...(room.members as unknown[])] };
+    await inRoom(() => Overview({ params }));
+    expect(calls).not.toContain("/api/v1/workspaces/ws_1/visibility");
     expect(spent()).toBe(8);
   });
 

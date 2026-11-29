@@ -15,11 +15,13 @@
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["StrictCounter"] }],
   // Clears abandoned registrations and expired sign-in state.
   "triggers": { "crons": ["17 * * * *"] },
-  // Per minute: anything per client, per credential or person, and sensitive actions. Bindings aren't inherited by environments.
+  // Per minute: anything per client, per credential, a signed-in person's /api/ calls, and sensitive actions. RL_PERSON is
+  // its own, higher limit since 2026-11-29, because the web makes several reads a page. Bindings aren't inherited by environments.
   "ratelimits": [
     { "name": "RL_GENERAL", "namespace_id": "73101", "simple": { "limit": 600, "period": 60 } },
     { "name": "RL_ACCOUNT", "namespace_id": "73102", "simple": { "limit": 120, "period": 60 } },
-    { "name": "RL_SENSITIVE", "namespace_id": "73103", "simple": { "limit": 20, "period": 60 } }
+    { "name": "RL_SENSITIVE", "namespace_id": "73103", "simple": { "limit": 20, "period": 60 } },
+    { "name": "RL_PERSON", "namespace_id": "73104", "simple": { "limit": 600, "period": 60 } }
   ],
   "env": {
     "staging": {
@@ -42,7 +44,8 @@
       "ratelimits": [
         { "name": "RL_GENERAL", "namespace_id": "73201", "simple": { "limit": 600, "period": 60 } },
         { "name": "RL_ACCOUNT", "namespace_id": "73202", "simple": { "limit": 120, "period": 60 } },
-        { "name": "RL_SENSITIVE", "namespace_id": "73203", "simple": { "limit": 20, "period": 60 } }
+        { "name": "RL_SENSITIVE", "namespace_id": "73203", "simple": { "limit": 20, "period": 60 } },
+        { "name": "RL_PERSON", "namespace_id": "73204", "simple": { "limit": 600, "period": 60 } }
       ]
     }
   }

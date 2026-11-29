@@ -51,6 +51,16 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
+/** Openings are added in a Sheet, opened from Team's Add an opening button. */
+const openAddOpening = async () => {
+  await userEvent.click(screen.getByRole("button", { name: "Add an opening" }));
+  return (await screen.findByRole("form", { name: "Add an opening" })) as HTMLElement;
+};
+const openInvite = async () => {
+  await userEvent.click(screen.getByRole("button", { name: "Invite" }));
+  await screen.findByRole("dialog", { name: "Invite" });
+};
+
 const openingNamed = (title: string) => screen.getByRole("heading", { name: title, level: 3 }).closest("li") as HTMLElement;
 
 describe("Team's role openings", () => {
@@ -88,7 +98,7 @@ describe("Team's role openings", () => {
     expect(within(openingNamed("Engineer")).getByText("You're invited to this opening.")).toBeInTheDocument();
     expect(within(openingNamed("Lead")).getByText("Not available")).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Manage opening" })).toBeNull();
-    expect(screen.queryByRole("heading", { name: "Add an opening" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add an opening" })).toBeNull();
     expect(screen.queryByText(/Held by/)).toBeNull();
   });
 
@@ -100,13 +110,13 @@ describe("Team's role openings", () => {
 
   it("says when there are none", () => {
     render(<TeamScreen {...props} roles={{ roles: [], external: false }} />);
-    expect(screen.getByText("No openings yet. Add one below.")).toBeInTheDocument();
+    expect(screen.getByText("No openings yet. Add one with Add an opening.")).toBeInTheDocument();
   });
 
   it("adds an opening with its preset, and a lead with only what the server forces", async () => {
     const user = userEvent.setup();
     render(<TeamScreen {...props} roles={{ roles: [vacant], external: false }} />);
-    const form = screen.getByRole("heading", { name: "Add an opening" }).closest("form") as HTMLElement;
+    const form = await openAddOpening();
     const add = within(form).getByRole("button", { name: "Add opening" });
     expect(add).toBeDisabled();
     await user.type(within(form).getByLabelText("Title"), " Reviewer ");
@@ -130,7 +140,7 @@ describe("Team's role openings", () => {
     const user = userEvent.setup();
     render(<TeamScreen {...props} roles={{ roles: [{ ...vacant, preset: "guest", publicly_claimable: true }], external: false }} />);
     expect(within(openingNamed("Engineer")).getByText("Claimable publicly")).toBeInTheDocument();
-    const form = screen.getByRole("heading", { name: "Add an opening" }).closest("form") as HTMLElement;
+    const form = await openAddOpening();
     const claimable = within(form).getByRole("checkbox", { name: /Claimable from the public page/ });
     expect(claimable).toBeDisabled();
     await user.type(within(form).getByLabelText("Title"), "Helper");
@@ -142,9 +152,9 @@ describe("Team's role openings", () => {
     expect(sent[0]?.body).toEqual({ policy_version: 4, title: "Helper", responsibilities: "Helps", capacity: 1, preset: "public_participant", publicly_claimable: true });
   });
 
-  it("offers no second lead", () => {
+  it("offers no second lead", async () => {
     render(<TeamScreen {...props} />);
-    const form = screen.getByRole("heading", { name: "Add an opening" }).closest("form") as HTMLElement;
+    const form = await openAddOpening();
     expect(within(form).getByRole("checkbox", { name: /lead coordinator/i })).toBeDisabled();
     expect(within(form).getByText("This workroom already has a lead opening.")).toBeInTheDocument();
   });
@@ -153,7 +163,7 @@ describe("Team's role openings", () => {
     const user = userEvent.setup();
     refuse = { status: 409, code: "lead_exists" };
     render(<TeamScreen {...props} roles={{ roles: [vacant], external: false }} />);
-    const form = screen.getByRole("heading", { name: "Add an opening" }).closest("form") as HTMLElement;
+    const form = await openAddOpening();
     await user.type(within(form).getByLabelText("Title"), "Lead");
     await user.type(within(form).getByLabelText("Responsibilities"), "Runs it");
     await user.click(within(form).getByRole("checkbox", { name: /lead coordinator/i }));
@@ -165,6 +175,7 @@ describe("Team's role openings", () => {
   it("names an opening on an invitation link", async () => {
     const user = userEvent.setup();
     render(<TeamScreen {...props} />);
+    await openInvite();
     await user.selectOptions(screen.getByLabelText(/Role opening \(optional\)/), "rol_eng");
     await user.click(screen.getByRole("button", { name: /Create invitation/ }));
     await waitFor(() => expect(sent).toHaveLength(1));
@@ -175,6 +186,7 @@ describe("Team's role openings", () => {
   it("says what a link naming an opening gives, more strongly with no organization named", async () => {
     const user = userEvent.setup();
     render(<TeamScreen {...props} />);
+    await openInvite();
     const select = screen.getByLabelText(/Role opening \(optional\)/);
     expect(within(select).getByRole("option", { name: "Lead (Coordinator, lead)" })).toBeInTheDocument();
     await user.selectOptions(select, "rol_lead");

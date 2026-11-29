@@ -42,8 +42,28 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 const row = (text: string) => screen.getByText(text).closest("li") as HTMLElement;
+/** Team's forms are in Sheets, each opened from a button, as the demo keeps them off the page. */
+const openSheet = async (name: string) => {
+  await userEvent.click(screen.getByRole("button", { name }));
+  return within(await screen.findByRole("dialog", { name }));
+};
 
 describe("Team, as the owner", () => {
+  it("keeps its forms off the page, as the demo does, each behind a button that opens a Sheet", async () => {
+    render(<TeamScreen {...props} />);
+    expect(screen.queryAllByRole("textbox")).toEqual([]);
+    expect(screen.queryAllByRole("combobox")).toEqual([]);
+    for (const name of ["Add from your organization", "Invite", "Add an opening"]) expect(screen.getByRole("button", { name })).toBeInTheDocument();
+    const sheet = await openSheet("Invite");
+    expect(sheet.getByRole("heading", { name: "Invite a person" })).toBeInTheDocument();
+    expect(sheet.getByRole("button", { name: "Create invitation" })).toBeInTheDocument();
+  });
+
+  it("shows pending invitations only when there are some", () => {
+    render(<TeamScreen {...props} invitations={{ pending: [], complete: true }} />);
+    expect(screen.queryByRole("heading", { name: "Pending invitations" })).toBeNull();
+  });
+
   it("marks another organization's participants External, and only them", () => {
     render(<TeamScreen {...props} />);
     expect(within(row("agt_x")).getByText("External")).toBeInTheDocument();
@@ -85,26 +105,30 @@ describe("Team, as the owner", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("We can't tell whether this saved.");
   });
 
-  it("shows a failed read of organizations as a failure, not an empty form", () => {
+  it("shows a failed read of organizations as a failure, not an empty form", async () => {
     render(<TeamScreen {...props} orgs={null} />);
+    await openSheet("Add from your organization");
     expect(screen.getByRole("alert")).toHaveTextContent("Couldn't refresh.");
     expect(screen.queryByRole("button", { name: "Add person" })).not.toBeInTheDocument();
   });
 
-  it("doesn't claim there are no agents left when the list was cut short", () => {
+  it("doesn't claim there are no agents left when the list was cut short", async () => {
     render(<TeamScreen {...props} agents={[]} agentsPartial />);
+    await openSheet("Add from your organization");
     expect(screen.getByText(/may be missing/)).toBeInTheDocument();
     expect(screen.queryByText(/None of this workroom's organization's agents/)).not.toBeInTheDocument();
   });
 
-  it("with no agents left to add, an organization admin is offered Add an agent", () => {
+  it("with no agents left to add, an organization admin is offered Add an agent", async () => {
     render(<TeamScreen {...props} agents={[]} />);
+    await openSheet("Add from your organization");
     expect(screen.getByRole("link", { name: "Add an agent" })).toHaveAttribute("href", "/agents/connect");
     expect(screen.queryByText(/Connect an agent/)).toBeNull();
   });
 
-  it("with no agents left to add, someone who administers no organization is told who can add one", () => {
+  it("with no agents left to add, someone who administers no organization is told who can add one", async () => {
     render(<TeamScreen {...props} agents={[]} viewer={{ id: "per_adm", orgs: ["org_a"], adminOrgs: [] }} />);
+    await openSheet("Add from your organization");
     expect(screen.queryByRole("link", { name: "Add an agent" })).toBeNull();
     expect(screen.getByText(/An organization admin can add one/)).toBeInTheDocument();
   });
@@ -120,6 +144,7 @@ describe("Team, as the owner", () => {
 
   it("offers only agents not already here, and sends the agent's own organization", async () => {
     render(<TeamScreen {...props} />);
+    await openSheet("Add from your organization");
     const select = screen.getByLabelText("Agent");
     expect(within(select).queryByRole("option", { name: /Code Agent/ })).not.toBeInTheDocument();
     await userEvent.selectOptions(select, "agt_2");
@@ -131,6 +156,7 @@ describe("Team, as the owner", () => {
   it("sends another organization to an invitation", async () => {
     reply = { status: 403, body: { error: { code: "invitation_required" } } };
     render(<TeamScreen {...props} />);
+    await openSheet("Add from your organization");
     await userEvent.selectOptions(screen.getByLabelText("Agent"), "agt_2");
     await userEvent.click(screen.getByRole("button", { name: "Add agent" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("send an invitation for another organization's agents");
@@ -140,6 +166,7 @@ describe("Team, as the owner", () => {
   it("shows a new invitation's link once, and defaults to guest", async () => {
     reply = { status: 200, body: { id: "ivt_2", token: "inv_ws_1.ivt_2.secret", role: "guest", expires_at: 1 } };
     render(<TeamScreen {...props} />);
+    await openSheet("Invite");
     await userEvent.click(screen.getByRole("button", { name: "Create invitation" }));
     const link = await screen.findByLabelText(/shown only once/);
     expect(link).toHaveValue(`${window.location.origin}/invitations/inv_ws_1.ivt_2.secret`);
@@ -170,7 +197,8 @@ describe("Team, in an archived room", () => {
   it("offers only what still works: taking people and links out", () => {
     render(<TeamScreen {...archived} />);
     expect(screen.queryByRole("button", { name: "Make admin" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: "Add from your organization" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Add from your organization" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Invite" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Create invitation" })).not.toBeInTheDocument();
     expect(within(row("per_m")).getByRole("button", { name: "Revoke" })).toBeInTheDocument();
     expect(within(row("ivt_1")).getByRole("button", { name: "Withdraw" })).toBeInTheDocument();
@@ -224,9 +252,10 @@ describe("Team, when a response is lost", () => {
   it("a stored answer has no token, so it says the link can't be shown and doesn't pretend", async () => {
     reply = { status: 200, body: { id: "ivt_2", role: "guest", expires_at: 1 } };
     render(<TeamScreen {...props} />);
+    await openSheet("Invite");
     await userEvent.click(screen.getByRole("button", { name: "Create invitation" }));
     await userEvent.click(await screen.findByRole("button", { name: "Try again" }));
-    const alert = await screen.findByText(/Withdraw ivt_2 below and create another/);
+    const alert = await screen.findByText(/Withdraw ivt_2 under Pending invitations on Team and create another/);
     expect(alert).toHaveFocus();
     expect(screen.queryByText(/Copy its link now/)).not.toBeInTheDocument();
     expect(screen.queryByLabelText(/shown only once/)).not.toBeInTheDocument();
@@ -236,24 +265,13 @@ describe("Team, when a response is lost", () => {
   it("clicking Create invitation again repeats the attempt rather than making a second one", async () => {
     reply = { status: 200, body: { id: "ivt_2", role: "guest", expires_at: 1 } };
     render(<TeamScreen {...props} />);
+    await openSheet("Invite");
     await userEvent.click(screen.getByRole("button", { name: "Create invitation" }));
     await screen.findByRole("button", { name: "Try again" });
     await userEvent.click(screen.getByRole("button", { name: "Create invitation" }));
-    await screen.findByText(/Withdraw ivt_2 below/);
+    await screen.findByText(/Withdraw ivt_2 under Pending invitations/);
     expect(keys[1]).toBe(keys[0]);
     expect(sent[1]).toEqual(sent[0]);
-  });
-
-  it("clears the warning once that invitation is withdrawn", async () => {
-    reply = { status: 200, body: { id: "ivt_1", role: "guest", expires_at: 1 } };
-    render(<TeamScreen {...props} />);
-    await userEvent.click(screen.getByRole("button", { name: "Create invitation" }));
-    await userEvent.click(await screen.findByRole("button", { name: "Try again" }));
-    await screen.findByText(/Withdraw ivt_1 below/);
-    await userEvent.click(within(row("ivt_1")).getByRole("button", { name: "Withdraw" }));
-    await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Withdraw invitation" }));
-    await screen.findByText(/Invitation withdrawn/);
-    expect(screen.queryByText(/Withdraw ivt_1 below/)).not.toBeInTheDocument();
   });
 
   it("a new command gets a new key", async () => {
@@ -261,6 +279,7 @@ describe("Team, when a response is lost", () => {
     await userEvent.click(within(row("ivt_1")).getByRole("button", { name: "Withdraw" }));
     await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Withdraw invitation" }));
     await screen.findByRole("button", { name: "Try again" });
+    await openSheet("Invite");
     await userEvent.click(screen.getByRole("button", { name: "Create invitation" }));
     await waitFor(() => expect(keys).toHaveLength(2));
     expect(keys[1]).not.toBe(keys[0]);
@@ -276,13 +295,14 @@ describe("Team's invitation list", () => {
 });
 
 describe("Team, for others", () => {
-  it("an admin can't appoint or touch another admin", () => {
+  it("an admin can't appoint or touch another admin", async () => {
     render(<TeamScreen {...props} viewer={{ id: "per_adm", orgs: ["org_a"], adminOrgs: [] }} />);
     expect(screen.queryByRole("button", { name: "Make admin" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Remove admin" })).not.toBeInTheDocument();
     expect(within(row("per_m")).getByRole("button", { name: "Revoke" })).toBeInTheDocument();
     // Their own row offers only leaving (decision 239).
     expect(within(row("You")).getAllByRole("button").map((button) => button.textContent)).toEqual(["Leave workroom"]);
+    await openSheet("Add from your organization");
     expect(screen.getAllByLabelText("Role").at(-1)).not.toHaveTextContent("Admin");
   });
 

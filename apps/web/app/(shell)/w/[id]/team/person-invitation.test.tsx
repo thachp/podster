@@ -48,11 +48,17 @@ afterEach(() => vi.unstubAllGlobals());
 
 const row = (text: string) => screen.getByText(text).closest("li") as HTMLElement;
 const personForm = () => screen.getByRole("heading", { name: "Invite a person" }).closest("form") as HTMLElement;
+/** Invitations are made in a Sheet, opened from Team's Invite button. */
+const openInvite = async () => {
+  await userEvent.click(screen.getByRole("button", { name: "Invite" }));
+  await screen.findByRole("dialog", { name: "Invite" });
+};
 
 describe("inviting a person", () => {
   it("sends one email as a guest by default, and shows the link once", async () => {
     reply = { status: 200, body: { id: "ivt_2", token: "inv_ws_1.ivt_2.secret", invitee_kind: "person", role: "guest", expires_at: 1 } };
     render(<TeamScreen {...props} />);
+    await openInvite();
     await userEvent.type(within(personForm()).getByLabelText("Email"), " long@example.com ");
     await userEvent.click(within(personForm()).getByRole("button", { name: "Invite person" }));
     expect(sent[0]).toEqual({ method: "POST", url: "/api/v1/workspaces/ws_1/invitations", body: { policy_version: 4, role: "guest", invitee: { kind: "person", email: "long@example.com" }, guest_can_create: false } });
@@ -61,8 +67,9 @@ describe("inviting a person", () => {
     expect(link).toHaveFocus();
   });
 
-  it("offers guest and member only, never admin", () => {
+  it("offers guest and member only, never admin", async () => {
     render(<TeamScreen {...props} />);
+    await openInvite();
     const options = within(within(personForm()).getByLabelText("Role")).getAllByRole("option").map((option) => option.getAttribute("value"));
     expect(options).toEqual(["guest", "member"]);
   });
@@ -70,6 +77,7 @@ describe("inviting a person", () => {
   it("explains a limit without saying more", async () => {
     reply = { status: 429, body: { error: { code: "limit_exceeded" } } };
     render(<TeamScreen {...props} />);
+    await openInvite();
     await userEvent.type(within(personForm()).getByLabelText("Email"), "x@example.com");
     await userEvent.click(within(personForm()).getByRole("button", { name: "Invite person" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("20 pending, and 20 a day");
@@ -78,6 +86,7 @@ describe("inviting a person", () => {
   it("says a lost link is fixed by inviting again, which replaces it", async () => {
     reply = { status: 200, body: { id: "ivt_2", invitee_kind: "person", role: "guest", expires_at: 1 } };
     render(<TeamScreen {...props} />);
+    await openInvite();
     await userEvent.type(within(personForm()).getByLabelText("Email"), "long@example.com");
     await userEvent.click(within(personForm()).getByRole("button", { name: "Invite person" }));
     expect(await screen.findByText(/a new invitation replaces this one/)).toBeInTheDocument();
@@ -87,6 +96,7 @@ describe("inviting a person", () => {
   it("doesn't blame the address alone for a refused invitation", async () => {
     reply = { status: 400, body: { error: { code: "invalid_argument" } } };
     render(<TeamScreen {...props} />);
+    await openInvite();
     await userEvent.type(within(personForm()).getByLabelText("Email"), "long@example.com");
     await userEvent.click(within(personForm()).getByRole("button", { name: "Invite person" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Check the address and the role");

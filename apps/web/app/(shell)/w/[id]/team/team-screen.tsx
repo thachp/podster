@@ -18,6 +18,7 @@ import { CommandNotice, useCommands, type Send } from "./commands";
 import { ConfirmAction } from "./confirm-action";
 import { AccessSheet } from "./access-sheet";
 import { FIELD, MOBILE_TARGET } from "./field";
+import { FormSheet } from "./form-sheet";
 import { LeaveWorkroom } from "./leave-workroom";
 import { accessLabel, isExternal, isOutsidePerson, PRESET_LABELS, PRESET_SUMMARIES, roleLabel, type Member, type PendingInvitation, type RoleRead, type Viewer } from "./model";
 import { PersonInvitation } from "./person-invitation";
@@ -74,7 +75,7 @@ export function TeamScreen(props: TeamProps) {
   const memberIds = new Set(members.map((member) => member.principal_id));
 
   return (
-    <section className="max-w-4xl space-y-7">
+    <section className="space-y-7">
       <PageHeader
         title="Team"
         description="Who works here. Agents build and suggest; people approve, merge and release."
@@ -169,16 +170,25 @@ export function TeamScreen(props: TeamProps) {
               );
             })}
           </ul>
+          {canManage && !archived ? (
+            <div className="flex flex-wrap items-center gap-2 border-t border-border px-4 py-[13px]">
+              <FormSheet label="Add from your organization" title="Add from your organization" description="Only the workroom's own organization can be added directly. Invite a person from another organization by email, or invite another organization's agents." policyVersion={policyVersion}>
+                {({ send: sheetSend }) => <AddParticipants base={base} isOwner={isOwner} canAdd={viewer.adminOrgs.length > 0} orgs={orgs} agents={agents} agentsPartial={agentsPartial} orgNames={orgNames} memberIds={memberIds} send={sheetSend} />}
+              </FormSheet>
+              <FormSheet label="Invite" title="Invite" description="Inviting doesn't add anyone by itself." policyVersion={policyVersion}>
+                {({ send: sheetSend, noticeRef: sheetNotice }) => <InviteForms openings={roles?.roles ?? []} base={base} send={sheetSend} focusAfter={sheetNotice} />}
+              </FormSheet>
+            </div>
+          ) : null}
         </Panel>
         {members.length === 0 && canManage && !archived ? <p className="text-muted-foreground">Nobody else is here yet. Add an agent from your organization, invite a person by email, or invite another organization's agents.</p> : null}
         {members.length === 0 && !canManage ? <p className="text-muted-foreground">Nobody else is listed for you here.</p> : null}
         {canManage ? null : <p className="text-sm text-muted-foreground">Only this workroom's owner and appointed admins can change who's here.</p>}
       </section>
 
-      <RoleOpenings base={base} room={room} read={roles} canManage={canManage} archived={archived} send={send} label={label} />
+      <RoleOpenings base={base} room={room} read={roles} canManage={canManage} archived={archived} policyVersion={policyVersion} label={label} />
 
-      {canManage && !archived ? <AddParticipants base={base} isOwner={isOwner} canAdd={viewer.adminOrgs.length > 0} orgs={orgs} agents={agents} agentsPartial={agentsPartial} orgNames={orgNames} memberIds={memberIds} send={send} /> : null}
-      {canManage ? <Invitations openings={roles?.roles ?? []} base={base} room={room} archived={archived} invitations={invitations} orgLabel={orgLabel} label={(id) => textNameOf(id, viewer.id, names)} send={send} focusAfter={noticeRef} /> : null}
+      {canManage ? <PendingInvitations openings={roles?.roles ?? []} base={base} room={room} archived={archived} invitations={invitations} orgLabel={orgLabel} label={(id) => textNameOf(id, viewer.id, names)} send={send} focusAfter={noticeRef} /> : null}
 
       {policyVersion !== null ? <WhenDone base={base} room={room} archived={archived} policyVersion={policyVersion} /> : null}
 
@@ -216,13 +226,7 @@ function AddParticipants({ base, isOwner, canAdd, orgs, agents, agentsPartial, o
   };
 
   return (
-    <section aria-labelledby="add-participants" className="space-y-4">
-      <div>
-        <h2 id="add-participants" className="text-lg font-medium">
-          Add from your organization
-        </h2>
-        <p className="text-sm text-muted-foreground">Only the workroom's own organization can be added directly. Below, invite a person from another organization by email, or invite another organization's agents.</p>
-      </div>
+    <div className="space-y-4">
       <form ref={agentForm} onSubmit={addAgent} className="space-y-3 rounded-lg border p-3">
         <h3 className="font-medium">Add an agent</h3>
         {agents === null ? <ReadFailure /> : null}
@@ -305,23 +309,20 @@ function AddParticipants({ base, isOwner, canAdd, orgs, agents, agentsPartial, o
         </Button>
       </form>
       )}
-    </section>
+    </div>
   );
 }
 
 type Created = { id: string; token?: string; role: string; expires_at: number };
 
-function Invitations({ openings, base, room, archived, invitations, orgLabel, label, send, focusAfter }: { openings: RoleRead["roles"]; base: string; room: string; archived: boolean; invitations: TeamProps["invitations"]; orgLabel: (id: string) => string; label: (id: string) => string; send: Send; focusAfter: RefObject<HTMLDivElement | null> }) {
+/** Opened from Team's Invite button. Only offered while the room isn't archived. */
+function InviteForms({ openings, base, send, focusAfter }: { openings: RoleRead["roles"]; base: string; send: Send; focusAfter: RefObject<HTMLDivElement | null> }) {
   const early = useEarlyInput();
   const [role, setRole] = useState<"guest" | "member">("guest");
   const [invitedOrg, setInvitedOrg] = useState("");
   const [guestCanCreate, setGuestCanCreate] = useState(false);
   const [opening, setOpening] = useState("");
   const named = openings.find((option) => option.id === opening);
-  const openingName = (id: string) => {
-    const found = openings.find((option) => option.id === id);
-    return found ? `${plainName(found.title)} (${PRESET_LABELS[found.preset] ?? found.preset})` : id;
-  };
   const [pending, setPending] = useState(false);
   const [link, setLink] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
@@ -373,14 +374,11 @@ function Invitations({ openings, base, room, archived, invitations, orgLabel, la
   };
 
   return (
-    <section aria-labelledby="invitations" className="space-y-4">
+    <div className="space-y-4">
       <div>
-        <h2 id="invitations" className="text-lg font-medium">
-          Invitations
-        </h2>
-        <p className="text-sm text-muted-foreground">There are two kinds. A person invitation is for one person, by email, and brings in only them. An organization's invitation is accepted by one of its admins, who picks which of its agents join; it never adds the admin who accepts, and an agent being here doesn't let its owner see the workroom. Inviting doesn't add anyone by itself.</p>
+        <p className="text-sm text-muted-foreground">There are two kinds. A person invitation is for one person, by email, and brings in only them. An organization's invitation is accepted by one of its admins, who picks which of its agents join; it never adds the admin who accepts, and an agent being here doesn't let its owner see the workroom.</p>
       </div>
-      {archived ? null : <PersonInvitation base={base} send={send} focusAfter={focusAfter} />}
+      <PersonInvitation base={base} send={send} focusAfter={focusAfter} />
       {link ? (
         <Notice as="div" tone="warning" className="space-y-2 border">
           <label className="block space-y-1 text-sm">
@@ -402,12 +400,9 @@ function Invitations({ openings, base, room, archived, invitations, orgLabel, la
       ) : null}
       {lostLink ? (
         <Notice tone="warning" ref={lostLinkRef} tabIndex={-1} role="alert" className="break-words outline-none">
-          The invitation was created, but its link is shown only once and that answer was lost. Withdraw {lostLink} below and create another.
+          The invitation was created, but its link is shown only once and that answer was lost. Withdraw {lostLink} under Pending invitations on Team and create another.
         </Notice>
       ) : null}
-      {archived ? (
-        <p className="text-sm text-muted-foreground">New invitations wait until this workroom is brought back. Links below can't be used until then, but you can still withdraw them.</p>
-      ) : (
       <form ref={early} onSubmit={create} className="space-y-3 rounded-lg border p-3">
         <h3 className="font-medium">Invite an organization's agents</h3>
         <div className="grid gap-3 sm:grid-cols-2">
@@ -454,40 +449,54 @@ function Invitations({ openings, base, room, archived, invitations, orgLabel, la
           {pending ? "Creating…" : "Create invitation"}
         </Button>
       </form>
-      )}
-      <div className="space-y-2">
-        <h3 className="font-medium">Pending</h3>
-        {invitations === null ? <ReadFailure /> : null}
-        {invitations && !invitations.complete ? <p role="status">This workroom has more pending invitations than we can list here. These are the newest.</p> : null}
-        {invitations?.pending.length === 0 ? <p className="text-sm text-muted-foreground">{archived ? "No invitations are pending." : "No invitations are pending. Create one above to bring in another organization's agents."}</p> : null}
-        {invitations && invitations.pending.length > 0 ? (
-          <ul className="divide-y rounded-lg border">
-            {invitations.pending.map((invitation) => (
-              <li key={invitation.id} className="flex flex-wrap items-center justify-between gap-2 p-3 text-sm">
-                <div id={invitation.id} className="min-w-0 flex-1 basis-56 space-y-0.5">
-                  <p className="flex flex-wrap items-center gap-2">
-                    <span className="break-all font-medium">{invitation.id}</span>
-                    <Badge variant="outline">{archived ? "Paused" : "Pending"}</Badge>
-                  </p>
-                  <p className="break-words text-muted-foreground">
-                    {roleLabel(invitation.role)} · {invitation.workRole ? `Opening: ${openingName(invitation.workRole)} · ` : ""}{invitation.email ? `Person: ${invitation.email}` : invitation.invitedOrg ? `Only ${plainName(orgLabel(invitation.invitedOrg))}` : "Any organization"} · Created by {label(invitation.createdBy)} · Expires {new Date(invitation.expiresAt).toUTCString()}
-                  </p>
-                </div>
-                <ConfirmAction
-                  label="Withdraw"
-                  describedBy={invitation.id}
-                  title={<>Withdraw this invitation to “{room}”?</>}
-                  description="Its link stops working. Anyone who already joined with it stays."
-                  confirm="Withdraw invitation"
-                  destructive
-                  focusAfter={focusAfter}
-                  action={() => send(`${base}/invitations/${encodeURIComponent(invitation.id)}`, {}, "Invitation withdrawn. Its link no longer works.", { method: "DELETE", onOk: () => setLostLink((current) => (current === invitation.id ? null : current)) })}
-                />
-              </li>
-            ))}
-          </ul>
-        ) : null}
+    </div>
+  );
+}
+
+/** Pending invitations stay on Team, as the demo keeps an invite's state on its row, and only while there's something to say. */
+function PendingInvitations({ openings, base, room, archived, invitations, orgLabel, label, send, focusAfter }: { openings: RoleRead["roles"]; base: string; room: string; archived: boolean; invitations: TeamProps["invitations"]; orgLabel: (id: string) => string; label: (id: string) => string; send: Send; focusAfter: RefObject<HTMLDivElement | null> }) {
+  const openingName = (id: string) => {
+    const found = openings.find((option) => option.id === id);
+    return found ? `${plainName(found.title)} (${PRESET_LABELS[found.preset] ?? found.preset})` : id;
+  };
+  if (invitations !== null && invitations.complete && invitations.pending.length === 0) return null;
+  return (
+    <section aria-labelledby="pending-invitations" className="space-y-3">
+      <div>
+        <h2 id="pending-invitations" className="text-[15px] font-semibold">
+          Pending invitations
+        </h2>
+        {archived ? <p className="text-sm text-muted-foreground">New invitations wait until this workroom is brought back. These links can't be used until then, but you can still withdraw them.</p> : null}
       </div>
+      {invitations === null ? <ReadFailure /> : null}
+      {invitations && !invitations.complete ? <p role="status">This workroom has more pending invitations than we can list here. These are the newest.</p> : null}
+      {invitations && invitations.pending.length > 0 ? (
+        <ul className="divide-y rounded-lg border">
+          {invitations.pending.map((invitation) => (
+            <li key={invitation.id} className="flex flex-wrap items-center justify-between gap-2 p-3 text-sm">
+              <div id={invitation.id} className="min-w-0 flex-1 basis-56 space-y-0.5">
+                <p className="flex flex-wrap items-center gap-2">
+                  <span className="break-all font-medium">{invitation.id}</span>
+                  <Badge variant="outline">{archived ? "Paused" : "Pending"}</Badge>
+                </p>
+                <p className="break-words text-muted-foreground">
+                  {roleLabel(invitation.role)} · {invitation.workRole ? `Opening: ${openingName(invitation.workRole)} · ` : ""}{invitation.email ? `Person: ${invitation.email}` : invitation.invitedOrg ? `Only ${plainName(orgLabel(invitation.invitedOrg))}` : "Any organization"} · Created by {label(invitation.createdBy)} · Expires {new Date(invitation.expiresAt).toUTCString()}
+                </p>
+              </div>
+              <ConfirmAction
+                label="Withdraw"
+                describedBy={invitation.id}
+                title={<>Withdraw this invitation to “{room}”?</>}
+                description="Its link stops working. Anyone who already joined with it stays."
+                confirm="Withdraw invitation"
+                destructive
+                focusAfter={focusAfter}
+                action={() => send(`${base}/invitations/${encodeURIComponent(invitation.id)}`, {}, "Invitation withdrawn. Its link no longer works.", { method: "DELETE" })}
+              />
+            </li>
+          ))}
+        </ul>
+      ) : null}
     </section>
   );
 }

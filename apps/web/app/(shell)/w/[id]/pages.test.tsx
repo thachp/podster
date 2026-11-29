@@ -87,41 +87,22 @@ describe("Activity", () => {
     expect(screen.getAllByText("External").length).toBeGreaterThan(0);
   });
 
-  it("starts from an event's own ID, keeping filters, and offers the way back", async () => {
+  it("starts from an event's own ID, and offers the way back", async () => {
     replies.set(path, page([event(9, "per_me", "task.message", "tsk_1")], "evt_9"));
-    render(await Activity({ params, searchParams: Promise.resolve({ task: "tsk_1", actor: "agt_1", before: "evt_20" }) }));
-    expect(seen()[0]).toContain("before=evt_20");
-    expect(seen()[0]).toContain("task=tsk_1");
-    expect(seen()[0]).toContain("actor=agt_1");
+    render(await Activity({ params, searchParams: Promise.resolve({ before: "evt_20" }) }));
+    expect(seen()[0]).toBe(`${path}?order=newest&before=evt_20`);
     expect(screen.getByRole("button", { name: "Load more" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Back to the newest" }).getAttribute("href")).toBe("/w/ws_1/activity?task=tsk_1&actor=agt_1");
-    expect(screen.getByRole("link", { name: "Clear" })).toHaveAttribute("href", "/w/ws_1/activity");
+    expect(screen.getByRole("link", { name: "Back to the newest" }).getAttribute("href")).toBe("/w/ws_1/activity");
   });
 
-  it("offers filters from what the viewer can see, by a form that works with a keyboard", async () => {
-    room.members = [{ principal_id: "agt_1", kind: "agent", org_id: "org_a", role: "member" }];
+  it("has no Participant or Task filter, as the demo has none, and ignores old filter links", async () => {
     replies.set(path, page([]));
-    replies.set("/api/v1/workspaces/ws_1/tasks", { ok: true, data: { tasks: [{ id: "tsk_1", title: "Design the API" }], next_cursor: null } });
-    render(await Activity({ params, searchParams }));
-    expect(within(screen.getByLabelText("Participant")).getByRole("option", { name: "agt_1" })).toBeInTheDocument();
-    expect(within(screen.getByLabelText("Task")).getByRole("option", { name: "Design the API" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Filter" })).toBeInTheDocument();
-  });
-
-  it("labels an agent's chosen name in the Participant filter", async () => {
-    room.members = [{ principal_id: "agt_1", kind: "agent", org_id: "org_a", role: "member" }];
-    replies.set(path, page([]));
-    replies.set("/api/agents", { ok: true, data: { agents: [{ id: "agt_1", name: "Podster Admin" }] } });
-    render(await Activity({ params, searchParams }));
-    expect(within(screen.getByLabelText("Participant")).getByRole("option", { name: /Podster Admin \(name chosen by this agent\)/ })).toBeInTheDocument();
-  });
-
-  it("resets the filter controls when the filters change without a remount", async () => {
-    replies.set(path, page([]));
-    const { rerender } = render(await Activity({ params, searchParams: Promise.resolve({ actor: "per_owner" }) }));
-    expect(screen.getByLabelText("Participant")).toHaveValue("per_owner");
-    rerender(await Activity({ params, searchParams: Promise.resolve({}) }));
-    expect(screen.getByLabelText("Participant")).toHaveValue("");
+    render(await Activity({ params, searchParams: Promise.resolve({ task: "tsk_1", actor: "agt_1" }) }));
+    expect(seen()).toEqual([`${path}?order=newest`]);
+    expect(screen.queryByLabelText("Participant")).toBeNull();
+    expect(screen.queryByLabelText("Task")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Filter" })).toBeNull();
+    expect(screen.getByText("Nothing has happened here yet.")).toBeInTheDocument();
   });
 
   it("never sends a URL's odd values to the API", async () => {
@@ -132,7 +113,6 @@ describe("Activity", () => {
 
   it.each([
     [{}, "Nothing has happened here yet."],
-    [{ task: "tsk_1" }, /Nothing here matches/],
     [{ before: "evt_1" }, "Nothing before this point."],
   ])("says what an empty page means for %j", async (query, text) => {
     replies.set(path, page([]));
@@ -150,9 +130,9 @@ describe("Activity", () => {
 
   it("says a stale cursor isn't available, and offers the newest", async () => {
     replies.set(path, failed(400, "invalid_argument"));
-    render(await Activity({ params, searchParams: Promise.resolve({ before: "evt_gone", task: "tsk_1" }) }));
+    render(await Activity({ params, searchParams: Promise.resolve({ before: "evt_gone" }) }));
     expect(screen.getByText(/That page isn't available/)).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Back to the newest" })).toHaveAttribute("href", "/w/ws_1/activity?task=tsk_1");
+    expect(screen.getByRole("link", { name: "Back to the newest" })).toHaveAttribute("href", "/w/ws_1/activity");
   });
 
   it.each([401, 429, 503])("shows a %i as a failed read", async (status) => {

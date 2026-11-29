@@ -75,7 +75,7 @@ describe("refusals, each saying nothing changed", () => {
     ["not_allowed", /owner and admins, as people/],
     ["previews_off", /switched off/],
     ["preview_in_flight", /still being made/],
-    ["preview_limit", /20 asks for a day/],
+    ["preview_limit", /15 of its 20 asks for a day, where previews stop\. The last 5 are kept for releases and rollbacks/],
     ["commit_not_releasable", /merge confirmed/],
     ["reviewer_rule_changed", /review rule changed/],
     ["release_off", /Release is off in this workroom/],

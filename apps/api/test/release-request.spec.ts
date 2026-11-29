@@ -394,6 +394,32 @@ describe("what may be asked for (podster_core::release_request)", () => {
     await inRoom(r.room, (s) => void s.exec("UPDATE test_release_clock SET now = ?", T + 1));
     expect((await switchedOn(() => ask(r))).status).toBe(200);
   });
+  it("keeps the last 5 of the 20 for production: a request still fits at 15 to 19 asks of previews, and not at 20 (decision 274)", async () => {
+    const r = await room();
+    const churn = (from: number, to: number) => inRoom(r.room, (s) => {
+      s.exec("INSERT OR IGNORE INTO app_label (label, kind, current, created_at) VALUES ('rqpreview', 'preview', NULL, 1)");
+      for (let n = from; n < to; n += 1) {
+        const id = `rel_${n.toString(16).padStart(32, "c")}`;
+        s.exec(`INSERT INTO release (id, commit_sha, task_id, state, label, config_version, release_epoch, requested_by, requested_at, failure_code, finished_at, updated_at) VALUES (?, ?, ?, 'failed', 'rqpreview', 3, 2, ?, ?, 'x', ?, 1)`, id, OTHER_SHA, TASK, r.owner.id, T - 1, T);
+        s.exec("INSERT INTO release_environment (release_id, environment) VALUES (?, 'preview')", id);
+      }
+    });
+    const fail = (id: string) => inRoom(r.room, (s) => void s.exec("UPDATE release SET state = 'failed', failure_code = 'x', finished_at = ? WHERE id = ?", T, id));
+    // Fifteen previews in the day, the most a preview may reach: production's request is still accepted.
+    await churn(0, 15);
+    const sixteenth = await switchedOn(() => ask(r));
+    expect(sixteenth.status, sixteenth.text).toBe(200);
+    await fail(sixteenth.body.id);
+    // Three more previews make nineteen asks: one more request still fits, the room's twentieth.
+    await churn(15, 18);
+    const twentieth = await switchedOn(() => ask(r));
+    expect(twentieth.status, twentieth.text).toBe(200);
+    await fail(twentieth.body.id);
+    // At 20, production is refused as before.
+    const before = await everything(r);
+    expect(refused(await switchedOn(() => ask(r)))).toEqual([429, "release_limit"]);
+    expect(await everything(r)).toBe(before);
+  });
 });
 
 describe("the gate on the release path", () => {

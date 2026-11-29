@@ -1765,6 +1765,36 @@ fn twenty_releases_a_room_in_a_rolling_day() {
 }
 
 #[test]
+fn production_keeps_five_of_the_twenty_that_previews_cannot_use() {
+    let recent = |n: usize| vec![NOW; n];
+    // Production's requests and rollbacks are unaffected by the reserve: 15 to 19 asks still fit, 20 don't.
+    for n in 15..20 {
+        assert_eq!(release_allowed_today(&recent(n), NOW), Ok(()), "{n} asks");
+        assert_eq!(
+            preview_allowed_today(&recent(n), NOW),
+            Err(ReleaseCapRefusal::DailyLimit),
+            "{n} asks"
+        );
+    }
+    assert_eq!(preview_allowed_today(&recent(14), NOW), Ok(()));
+    assert_eq!(
+        release_allowed_today(&recent(20), NOW),
+        Err(ReleaseCapRefusal::DailyLimit)
+    );
+    assert_eq!(
+        preview_allowed_today(&recent(20), NOW),
+        Err(ReleaseCapRefusal::DailyLimit)
+    );
+    // The same rolling window: an ask a day old has left it.
+    let start = window_start(NOW, RELEASE_WINDOW_MS);
+    assert_eq!(preview_allowed_today(&[start - 1; 15], NOW), Ok(()));
+    assert_eq!(
+        preview_allowed_today(&[start; 15], NOW),
+        Err(ReleaseCapRefusal::DailyLimit)
+    );
+}
+
+#[test]
 fn a_release_costs_two_tree_reads_and_one_a_file_within_three_thousand_an_hour() {
     assert_eq!(reads_for_release(300), 302);
     assert_eq!(reads_for_release(0), 2);

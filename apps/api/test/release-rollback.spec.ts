@@ -272,6 +272,30 @@ describe("asking to roll back (M6 step 6, 6h)", () => {
     expect(refused(await rollback(r))).toEqual([429, "release_limit"]);
   });
 
+  it("still fits at 15 to 19 asks of previews, kept for production, and is refused at 20 (decision 274)", async () => {
+    const r = await room();
+    const churn = (from: number, to: number) => inRoom(r.room, (s) => {
+      s.exec("INSERT OR IGNORE INTO app_label (label, kind, current, created_at) VALUES ('rbpreview', 'preview', NULL, 1)");
+      for (let i = from; i < to; i++) {
+        const id = `rel_${i.toString(16).padStart(32, "c")}`;
+        s.exec(`INSERT INTO release (id, commit_sha, state, label, config_version, release_epoch, requested_by, requested_at, failure_code, finished_at, updated_at)
+          VALUES (?, ?, 'failed', 'rbpreview', 3, 2, ?, ?, 'x', ?, ?)`, id, NEW, r.owner.id, T - 1, T, T);
+        s.exec("INSERT INTO release_environment (release_id, environment) VALUES (?, 'preview')", id);
+      }
+    });
+    const fail = (id: string) => inRoom(r.room, (s) => void s.exec("UPDATE release SET state = 'failed', failure_code = 'x', finished_at = ? WHERE id = ?", T, id));
+    // Fifteen previews in the day, where previews stop: a rollback is still accepted.
+    await churn(0, 15);
+    const sixteenth = await rollback(r);
+    expect(sixteenth.status, sixteenth.text).toBe(200);
+    await fail(sixteenth.body.id);
+    await churn(15, 18);
+    const twentieth = await rollback(r);
+    expect(twentieth.status, twentieth.text).toBe(200);
+    await fail(twentieth.body.id);
+    expect(refused(await rollback(r))).toEqual([429, "release_limit"]);
+  });
+
   it("is refused by the gate on the release path before anything is read or written, and isn't there while release is off", async () => {
     const r = await room();
     // The path is complete since 2026-11-23; a test build closes it for this room alone, to show what it refused.

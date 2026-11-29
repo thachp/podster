@@ -17,7 +17,8 @@
 //! asker still in the organization their place here is held in. **What** is production's commit rule exactly
 //! (`podster_core::release::releasable_commit`: decision 250 changes nothing about what is releasable), the room's
 //! reviewer rule as it is now, then core's `preview_request`: no replacement in flight (`preview_in_flight`) and one of
-//! the room's 20 asks a rolling day, shared with releases (`preview_limit`).
+//! the room's 20 asks a rolling day, shared with releases, of which a preview may use only 15 (`preview_limit`;
+//! decision 274 keeps the last 5 for production's requests and rollbacks).
 //!
 //! **What is read outside the room, and when,** before the transaction, as every release command reads it: the release
 //! path's gate, the deployment's two settings, the organization's delegation and release switch (`on_reads`), and the
@@ -271,7 +272,8 @@ pub(super) fn handle(
     .filter_map(|name| ReleaseState::ALL.into_iter().find(|s| s.name() == name))
     .filter(|state| !state.is_final())
     .collect();
-    // Every release and preview the room asked for in the rolling day: previews share the room's 20 (decision 257).
+    // Every release and preview the room asked for in the rolling day: previews share the room's 20 (decision 257), and
+    // core refuses one from 15, keeping 5 for production (decision 274).
     let asked_at: Vec<i64> = rows(
         sql,
         "SELECT requested_at FROM release WHERE requested_at >= ?",

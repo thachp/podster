@@ -12,6 +12,12 @@
 
 /// How many accepted requests count against a room's cap on releases, over a rolling day (ADR 0010, budgets).
 pub const MAX_RELEASES_PER_ROOM_PER_DAY: usize = 20;
+/// How many of those 20 asks only production's release requests and rollbacks may use (decision 274): a preview is
+/// refused once the room's rolling day holds 15 asks of any kind, so preview churn can't spend production's rollback.
+pub const PRODUCTION_RESERVE_PER_ROOM_PER_DAY: usize = 5;
+/// The asks a preview may still be asked for under: fewer than 15 in the rolling day, previews and production's together.
+pub const MAX_PREVIEW_ASKS_PER_ROOM_PER_DAY: usize =
+    MAX_RELEASES_PER_ROOM_PER_DAY - PRODUCTION_RESERVE_PER_ROOM_PER_DAY;
 /// The rolling window that cap counts over.
 pub const RELEASE_WINDOW_MS: i64 = 24 * 60 * 60 * 1000;
 /// The release App's reads across the whole deployment, in a rolling hour: nine full-size releases.
@@ -1682,8 +1688,18 @@ impl ReleaseCapRefusal {
 /// Whether one more release may be asked for in a room, given when its earlier ones were asked for: fewer than 20 in
 /// the rolling day. Every request counts, failed and declined ones included.
 pub fn release_allowed_today(asked_at: &[i64], now: i64) -> Result<(), ReleaseCapRefusal> {
+    asks_allowed_today(asked_at, now, MAX_RELEASES_PER_ROOM_PER_DAY)
+}
+
+/// Whether one more preview may be asked for in a room: fewer than 15 asks of any kind in the rolling day, keeping
+/// [`PRODUCTION_RESERVE_PER_ROOM_PER_DAY`] for production's release requests and rollbacks (decision 274).
+pub fn preview_allowed_today(asked_at: &[i64], now: i64) -> Result<(), ReleaseCapRefusal> {
+    asks_allowed_today(asked_at, now, MAX_PREVIEW_ASKS_PER_ROOM_PER_DAY)
+}
+
+fn asks_allowed_today(asked_at: &[i64], now: i64, limit: usize) -> Result<(), ReleaseCapRefusal> {
     let start = window_start(now, RELEASE_WINDOW_MS);
-    if asked_at.iter().filter(|at| **at >= start).count() >= MAX_RELEASES_PER_ROOM_PER_DAY {
+    if asked_at.iter().filter(|at| **at >= start).count() >= limit {
         Err(ReleaseCapRefusal::DailyLimit)
     } else {
         Ok(())

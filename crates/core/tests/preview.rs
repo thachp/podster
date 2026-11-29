@@ -644,21 +644,31 @@ fn a_request_while_any_preview_release_is_in_flight_or_the_slot_is_deleting_is_r
 }
 
 #[test]
-fn previews_share_the_rooms_twenty_asks_a_day_with_releases() {
+fn previews_share_the_rooms_twenty_asks_a_day_but_stop_at_fifteen() {
+    use podster_core::release::{
+        MAX_PREVIEW_ASKS_PER_ROOM_PER_DAY, MAX_RELEASES_PER_ROOM_PER_DAY,
+        PRODUCTION_RESERVE_PER_ROOM_PER_DAY,
+    };
+    assert_eq!(MAX_RELEASES_PER_ROOM_PER_DAY, 20);
+    assert_eq!(PRODUCTION_RESERVE_PER_ROOM_PER_DAY, 5);
+    assert_eq!(MAX_PREVIEW_ASKS_PER_ROOM_PER_DAY, 15);
     let day = podster_core::release::RELEASE_WINDOW_MS;
-    let nineteen: Vec<i64> = (0..19).map(|i| NOW - i).collect();
+    let asks = |n: i64| -> Vec<i64> { (0..n).map(|i| NOW - i).collect() };
     assert_eq!(
-        preview_request(SlotStatus::Active, &[], &nineteen, NOW),
+        preview_request(SlotStatus::Active, &[], &asks(14), NOW),
         Ok(PreviewRequestPlan::Replace)
     );
-    let twenty: Vec<i64> = (0..20).map(|i| NOW - i).collect();
-    assert_eq!(
-        preview_request(SlotStatus::Active, &[], &twenty, NOW),
-        Err(PreviewRequestRefusal::Limit)
-    );
+    // From 15 asks of any kind, previews are refused: the last 5 are production's (decision 274).
+    for n in 15..=21 {
+        assert_eq!(
+            preview_request(SlotStatus::Active, &[], &asks(n), NOW),
+            Err(PreviewRequestRefusal::Limit),
+            "{n} asks"
+        );
+    }
     assert_eq!(PreviewRequestRefusal::Limit.code(), "preview_limit");
     // An ask a full day old no longer counts.
-    let mut aged = twenty.clone();
+    let mut aged = asks(15);
     aged[0] = NOW - day;
     assert_eq!(
         preview_request(SlotStatus::Active, &[], &aged, NOW),
@@ -666,7 +676,7 @@ fn previews_share_the_rooms_twenty_asks_a_day_with_releases() {
     );
     // In flight is answered before the limit, as the contract orders them.
     assert_eq!(
-        preview_request(SlotStatus::Active, &[ReleaseState::Queued], &twenty, NOW),
+        preview_request(SlotStatus::Active, &[ReleaseState::Queued], &asks(20), NOW),
         Err(PreviewRequestRefusal::InFlight)
     );
 }

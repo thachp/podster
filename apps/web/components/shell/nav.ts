@@ -2,20 +2,32 @@ import { Bot, CalendarCheck, Compass, FileText, History, LayoutGrid, Rocket, Scr
 
 export type NavItem = { href: string; label: string; icon: LucideIcon; match: string[] };
 
+const TODAY: NavItem = { href: "/attention", label: "Today", icon: CalendarCheck, match: ["/attention"] };
+const YOUR_WORKROOMS: NavItem = { href: "/workrooms", label: "Your workrooms", icon: LayoutGrid, match: ["/workrooms", "/organizations/new"] };
+const YOUR_AGENTS: NavItem = { href: "/agents", label: "Your agents", icon: Bot, match: ["/agents", "/oversight"] };
+const EXPLORE: NavItem = { href: "/workrooms/explore", label: "Explore", icon: Compass, match: ["/workrooms/explore"] };
+
 /**
- * The items everyone has, in the order decision 261 gives them. Today is the person's inbox, still at `/attention`: its route
- * is renamed later, in its own change.
+ * The screens everyone has, outside any room, for ⌘K and for working out which one is current. Today is the person's inbox,
+ * still at `/attention`: its route is renamed later, in its own change.
  */
-export const GLOBAL_NAV: NavItem[] = [
-  { href: "/attention", label: "Today", icon: CalendarCheck, match: ["/attention"] },
-  { href: "/workrooms", label: "Your workrooms", icon: LayoutGrid, match: ["/workrooms", "/organizations/new"] },
-  { href: "/agents", label: "Your agents", icon: Bot, match: ["/agents", "/oversight"] },
-  { href: "/workrooms/explore", label: "Explore", icon: Compass, match: ["/workrooms/explore"] },
-];
+export const GLOBAL_NAV: NavItem[] = [TODAY, YOUR_WORKROOMS, YOUR_AGENTS, EXPLORE];
+
+/**
+ * The one Sidebar (decision 261, ordered as the demo's since 2026-11-28): Today first, then the Workroom part, then the
+ * Agents part. Inside a room the Workroom part is the room's card and pages, and the card links to Your workrooms; outside
+ * one it's Your workrooms itself. Spend and Track record are deferred (decision 270), and the start actions that stand in for
+ * an empty part need reads the shell doesn't make (the web README's "Still missing").
+ */
+export const SIDEBAR = {
+  today: TODAY,
+  workroom: { label: "Workroom", outsideRoom: [YOUR_WORKROOMS] },
+  agents: { label: "Agents", items: [YOUR_AGENTS, EXPLORE] },
+} as const;
 
 /**
  * Today inside a room: the same page, `/attention`, scoped by `?room=` (the spec's slice 4; decision 261 keeps the route).
- * Today stays first among the room's pages, as in the demo.
+ * The Sidebar's one Today item leads there while the person is in a room, and the page's own switch widens it to every room.
  */
 export const ROOM_TODAY = { label: "Today", icon: CalendarCheck } as const;
 export const TODAY_ROOM_PARAM = "room";

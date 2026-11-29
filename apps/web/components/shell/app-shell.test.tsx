@@ -30,37 +30,51 @@ const names = (label: string) =>
     .map((link) => link.textContent);
 
 describe("the Sidebar", () => {
-  it("has one set of global items for everyone, with Today first (decision 261)", () => {
+  it("is one Sidebar for everyone: Today, then the Workroom part, then the Agents part (decision 261, the demo since 2026-11-28)", () => {
     shell({ at: null });
-    expect(names("Primary")).toEqual(["Today", "Your workrooms", "Your agents", "Explore"]);
+    const navs = screen.getAllByRole("navigation").filter((nav) => nav.getAttribute("aria-label") !== "Breadcrumb");
+    expect(navs.map((nav) => within(nav).getAllByRole("link").map((link) => link.textContent))).toEqual([["Today"], ["Your workrooms"], ["Your agents", "Explore"]]);
     expect(screen.getByRole("link", { name: "Today" })).toHaveAttribute("href", "/attention");
+    // Each part is named by its visible label.
+    expect(screen.getByText("Workroom")).toHaveAttribute("id", "sidebar-part-workroom");
+    expect(names("Agents")).toEqual(["Your agents", "Explore"]);
   });
 
-  it("outside a room shows no workroom card and no room pages", () => {
+  it("outside a room, the Workroom part is Your workrooms, with no card and no room pages", () => {
     shell({ at: null });
-    expect(screen.queryByRole("navigation", { name: "Workroom" })).toBeNull();
+    expect(names("Workroom")).toEqual(["Your workrooms"]);
     expect(screen.queryByRole("link", { name: /Switch workroom/ })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Brief" })).toBeNull();
+  });
+
+  it("offers no start action, Spend or Track record, which need reads or decisions the web doesn't have", () => {
+    shell({ at: null });
+    for (const name of ["Start a workroom", "Add an agent", "Spend", "Track record"]) expect(screen.queryByRole("link", { name })).toBeNull();
   });
 
   it("inside a room shows its card, linking to Your workrooms, and its pages on today's routes", () => {
     setUrl("/w/ws_1/tasks");
     shell();
     expect(screen.getByRole("link", { name: /^Billing v2,\s*Switch workroom$/ })).toHaveAttribute("href", "/workrooms");
-    expect(names("Workroom")).toEqual(["Today", "Brief", "Board", "Ship", "History", "Team", "Rules"]);
+    expect(names("Workroom")).toEqual(["Brief", "Board", "Ship", "History", "Team", "Rules"]);
     const hrefs = within(screen.getByRole("navigation", { name: "Workroom" }))
       .getAllByRole("link")
       .map((link) => link.getAttribute("href"));
-    expect(hrefs).toEqual(["/attention?room=ws_1", "/w/ws_1/overview", "/w/ws_1/tasks", "/w/ws_1/ship", "/w/ws_1/activity", "/w/ws_1/team", "/w/ws_1/settings"]);
+    expect(hrefs).toEqual(["/w/ws_1/overview", "/w/ws_1/tasks", "/w/ws_1/ship", "/w/ws_1/activity", "/w/ws_1/team", "/w/ws_1/settings"]);
+    // The card stands in for Your workrooms, and Today, still first, opens this room's Today.
+    expect(screen.queryByRole("link", { name: "Your workrooms" })).toBeNull();
+    expect(names("Primary")).toEqual(["Today"]);
+    expect(screen.getByRole("link", { name: "Today" })).toHaveAttribute("href", "/attention?room=ws_1");
+    expect(names("Agents")).toEqual(["Your agents", "Explore"]);
   });
 
-  it("Today scoped to a room is inside it: its card, its Today current, and the global Today not (slice 4)", () => {
+  it("Today scoped to a room is inside it: its card, Today current, and no room page (slice 4)", () => {
     setUrl("/attention?room=ws_1");
     shell();
     expect(screen.getByRole("link", { name: /^Billing v2,\s*Switch workroom$/ })).toBeInTheDocument();
-    const roomToday = within(screen.getByRole("navigation", { name: "Workroom" })).getByRole("link", { name: "Today" });
-    expect(roomToday).toHaveAttribute("aria-current", "page");
-    expect(within(screen.getByRole("navigation", { name: "Primary" })).getByRole("link", { name: "Today" })).not.toHaveAttribute("aria-current");
-    expect(within(screen.getByRole("navigation", { name: "Workroom" })).getByRole("link", { name: "Board" })).not.toHaveAttribute("aria-current");
+    expect(screen.getAllByRole("link", { name: "Today" })).toHaveLength(1);
+    expect(within(screen.getByRole("navigation", { name: "Primary" })).getByRole("link", { name: "Today" })).toHaveAttribute("aria-current", "page");
+    for (const link of within(screen.getByRole("navigation", { name: "Workroom" })).getAllByRole("link")) expect(link).not.toHaveAttribute("aria-current");
     const crumbs = within(screen.getByRole("navigation", { name: "Breadcrumb" }));
     expect(crumbs.getByText("Billing v2")).toBeInTheDocument();
     expect(crumbs.getByText("Today")).toHaveAttribute("aria-current", "page");
@@ -69,7 +83,9 @@ describe("the Sidebar", () => {
   it("Today naming a room no read answered for stays outside any room, so the link shows nothing about it", () => {
     setUrl("/attention?room=ws_9");
     shell();
-    expect(screen.queryByRole("navigation", { name: "Workroom" })).toBeNull();
+    expect(screen.queryByRole("link", { name: /Switch workroom/ })).toBeNull();
+    expect(names("Workroom")).toEqual(["Your workrooms"]);
+    expect(screen.getByRole("link", { name: "Today" })).toHaveAttribute("href", "/attention");
     expect(within(screen.getByRole("navigation", { name: "Primary" })).getByRole("link", { name: "Today" })).toHaveAttribute("aria-current", "page");
   });
 
@@ -131,11 +147,14 @@ describe("the Sidebar", () => {
     ["/w/ws_1/collaboration", "History"],
     ["/w/ws_1/artifacts", "Brief"],
     ["/w/ws_1/settings", "Rules"],
-  ])("at %s marks %s as the current page, and no global item", (path, current) => {
+  ])("at %s marks only %s as the current page", (path, current) => {
     setUrl(path);
     shell();
-    expect(within(screen.getByRole("navigation", { name: "Workroom" })).getByRole("link", { name: current })).toHaveAttribute("aria-current", "page");
-    for (const link of within(screen.getByRole("navigation", { name: "Primary" })).getAllByRole("link")) expect(link).not.toHaveAttribute("aria-current");
+    const marked = screen
+      .getAllByRole("link")
+      .filter((link) => link.getAttribute("aria-current") === "page")
+      .map((link) => link.textContent);
+    expect(marked).toEqual([current]);
   });
 
   it.each([
@@ -148,7 +167,7 @@ describe("the Sidebar", () => {
   ])("at %s marks only %s as current", (path, current) => {
     setUrl(path);
     shell({ at: null });
-    const marked = within(screen.getByRole("navigation", { name: "Primary" }))
+    const marked = screen
       .getAllByRole("link")
       .filter((link) => link.getAttribute("aria-current") === "page")
       .map((link) => link.textContent);

@@ -1686,7 +1686,10 @@ async function keyboardPaths(s) {
     await audit(page, "Finish your review popover");
     await page.keyboard.press("Escape");
     await finish.waitFor({ state: "hidden", timeout: 15_000 });
-    ok(await review.evaluate((el) => el === document.activeElement), `closing the review popover left focus on ${await activeText(page)}`);
+    // Radix gives focus back on the next task, so this waits for it rather than reading it at once (it failed once that way under load).
+    await page.waitForFunction((el) => el === document.activeElement, await review.elementHandle(), { timeout: 5_000 }).catch(async () => {
+      throw new Error(`closing the review popover left focus on ${await activeText(page)}`);
+    });
     ok(await page.getByRole("dialog").first().isVisible(), "Esc in the review popover closed the Sheet too");
     await page.keyboard.press("]");
     await finish.waitFor({ timeout: 15_000 });

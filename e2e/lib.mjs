@@ -9,6 +9,16 @@ import { subscribe } from "node:diagnostics_channel";
 
 // Longer than the gateway's own 25-second limit on the API, so its answer arrives first.
 const REQUEST_TIMEOUT_MS = 60_000;
+// A 429 is waited out at most this many times, each for its `Retry-After` up to this many seconds.
+const RATE_LIMIT_RETRIES = 2;
+const RATE_LIMIT_WAIT_MAX_S = 70;
+/**
+ * The longest `Target.fetch` takes when every try is limited and the last one is as slow as allowed. An MCP call's own
+ * timeout has to be at least this, or the SDK gives up during the wait (run 46301310060: a 429 on a read_inbox, a 60s
+ * wait, and the SDK's default 60s timeout fired first). A hung request still fails after REQUEST_TIMEOUT_MS, because
+ * MCP requests get that limit on each try too.
+ */
+const MCP_CALL_TIMEOUT_MS = (RATE_LIMIT_RETRIES + 1) * REQUEST_TIMEOUT_MS + RATE_LIMIT_RETRIES * RATE_LIMIT_WAIT_MAX_S * 1000;
 
 export const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 export const key = () => `e2e-${randomUUID()}`;
@@ -150,12 +160,16 @@ export class Target {
    * A limit that's reached waits it out, as a real client would. No run should need this for long. A reset on a reused
    * connection before any answer is sent once more, only when `safeToRepeat`, and said in the output by method and path.
    */
-  async fetch(url, { retry = true, ...init } = {}) {
+  async fetch(url, { retry = true, eachTry = false, ...init } = {}) {
     let resent = false;
     for (let attempt = 0; ; attempt++) {
       let response;
+      // A caller's signal stands in for the timeout, unless `eachTry` asks for both: the MCP SDK's signal only ends with
+      // its connection, so its requests are bounded here, each try afresh, since a wait below can't count against one.
+      const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
+      const signal = init.signal ? (eachTry ? AbortSignal.any([init.signal, timeout]) : init.signal) : timeout;
       try {
-        response = await this.#timed(url, { redirect: "manual", ...init, signal: init.signal ?? AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+        response = await this.#timed(url, { redirect: "manual", ...init, signal });
       } catch (error) {
         if (resent || !resetBeforeAnswer(error) || !safeToRepeat(url, init)) throw error;
         resent = true;
@@ -165,8 +179,8 @@ export class Target {
         continue;
       }
       // `retry: false` returns a refusal as it is, for a caller that can't wait out the limit.
-      if (response.status !== 429 || attempt >= 2 || !retry) return response;
-      const wait = Math.min(Number(response.headers.get("retry-after")) || 60, 70);
+      if (response.status !== 429 || attempt >= RATE_LIMIT_RETRIES || !retry) return response;
+      const wait = Math.min(Number(response.headers.get("retry-after")) || 60, RATE_LIMIT_WAIT_MAX_S);
       console.log(`     (rate limited, waiting ${wait}s)`);
       await sleep(wait * 1000);
     }
@@ -363,7 +377,7 @@ class Agent {
 export class McpAgent extends Agent {
   static async connect(target, person, label, { org = person.org, linkAgent = "" } = {}) {
     const agent = new McpAgent();
-    Object.assign(agent, { target, label, serverUrl: new URL(`${target.base}/mcp`), sdkFetch: (url, init) => target.fetch(url, { redirect: "follow", ...init }) });
+    Object.assign(agent, { target, label, serverUrl: new URL(`${target.base}/mcp`), sdkFetch: (url, init) => target.fetch(url, { redirect: "follow", eachTry: true, ...init }) });
     let authorizationUrl;
     let verifier = "";
     let client;
@@ -396,7 +410,7 @@ export class McpAgent extends Agent {
 
   async open() {
     this.client = new Client({ name: "podster-e2e", version: "0.0.0" });
-    await this.client.connect(new StreamableHTTPClientTransport(this.serverUrl, { authProvider: this.provider, fetch: this.sdkFetch }));
+    await this.client.connect(new StreamableHTTPClientTransport(this.serverUrl, { authProvider: this.provider, fetch: this.sdkFetch }), { timeout: MCP_CALL_TIMEOUT_MS });
   }
 
   /** Ends this session and starts another with the same credential. */
@@ -406,12 +420,12 @@ export class McpAgent extends Agent {
   }
 
   async tools() {
-    return (await this.client.listTools()).tools.map((t) => t.name);
+    return (await this.client.listTools(undefined, { timeout: MCP_CALL_TIMEOUT_MS })).tools.map((t) => t.name);
   }
 
   async invoke(tool, args) {
     try {
-      const result = await this.client.callTool({ name: tool, arguments: args });
+      const result = await this.client.callTool({ name: tool, arguments: args }, undefined, { timeout: MCP_CALL_TIMEOUT_MS });
       const text = result.content?.[0]?.text;
       if (result.isError) return { ok: false, code: text };
       return { ok: true, data: text ? JSON.parse(text) : undefined };

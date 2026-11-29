@@ -1,7 +1,7 @@
 import { render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { GatewayResult } from "@/lib/gateway/result";
-import { NotFoundSignal, setUrl } from "@/test/next-navigation";
+import { setUrl } from "@/test/next-navigation";
 
 /** These pages are server components, so each is called and its result rendered. The gateway is the only thing replaced. */
 const replies = new Map<string, GatewayResult<unknown>>();
@@ -172,21 +172,24 @@ describe("Settings", () => {
     replies.set("/api/v1/workspaces/ws_1/audit", audit);
     replies.set("/api/v1/workspaces/ws_1/visibility", failed(503));
     render(await Settings({ params, searchParams }));
-    expect(screen.getByText("Couldn't read it")).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Who can see it" })).toHaveTextContent("Couldn't refresh.");
+    expect(screen.getByRole("region", { name: "Who can see it" })).not.toHaveTextContent("Private");
     expect(screen.queryByRole("button", { name: "Make public" })).toBeNull();
   });
 
   it("points to Brief for who can see the room and its goal, which moved there", async () => {
     replies.set("/api/v1/workspaces/ws_1/audit", audit);
     render(await Settings({ params, searchParams }));
-    expect(screen.getByRole("link", { name: /on Brief/ })).toHaveAttribute("href", "/w/ws_1/overview#brief-visibility");
+    expect(within(screen.getByRole("region", { name: "Who can see it" })).getByRole("link", { name: /on Brief/ })).toHaveAttribute("href", "/w/ws_1/overview#brief-visibility");
     expect(screen.queryByRole("button", { name: "Make public" })).toBeNull();
     expect(screen.queryByLabelText("Goal")).toBeNull();
   });
 
-  it("isn't there for someone who can't manage", async () => {
+  it("shows someone who can't manage the rules read-only (DEMO-TO-WEB slice 11)", async () => {
     room.policy_version = null;
-    await expect(Settings({ params, searchParams })).rejects.toBeInstanceOf(NotFoundSignal);
+    render(await Settings({ params, searchParams }));
+    expect(screen.getByRole("heading", { level: 1, name: "Rules" })).toBeInTheDocument();
+    expect(screen.queryAllByRole("button")).toEqual([]);
   });
 
   it("links the owner to appointing admins", async () => {

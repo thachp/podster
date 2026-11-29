@@ -73,7 +73,7 @@ export function screensFor(room: PaletteRoom): (JumpTarget & { keywords: string 
   return [...pages, page(`${base}/artifacts`, "Artifacts", "outputs files brief"), page(`${base}/collaboration`, "Collaboration", "who worked with whom history"), ...global];
 }
 
-const ROOM_KEYWORDS: Record<string, string> = { overview: "goal context files overview", tasks: "tasks list gantt timeline", ship: "release preview publish", activity: "activity log events", team: "people agents roles access", settings: "settings visibility repository" };
+const ROOM_KEYWORDS: Record<string, string> = { overview: "goal context files overview visibility public private who can see", tasks: "tasks list gantt timeline", ship: "release preview publish", activity: "activity log events", team: "people agents roles access", settings: "settings join claims blocked review presets access repository" };
 
 const MAX = 14;
 

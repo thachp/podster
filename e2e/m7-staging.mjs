@@ -387,7 +387,7 @@ async function setup() {
   note("R-25", "notInRoomYet", admitted);
   note("R-28", "admitsNothing", admitted);
   if (!solo && agents.first === agents.second) throw new Error("both machines named the same agent: each person pairs their own");
-  await ask("first", `Add each agent to the room with a member role${solo ? "" : ": invite the second person's organization, so its agent joins"}. Once each agent is in, give each a push grant on the room's repository (Settings, then Repository).`);
+  await ask("first", `Add each agent to the room with a member role${solo ? "" : ": invite the second person's organization, so its agent joins"}. Once each agent is in, give each a push grant on the room's repository (Rules, then Repository).`);
   if (!solo) await ask("second", "Accept the room's invitation for your organization, adding your Runner's agent. Tell the first person when it's done, for the push grant.");
   const members = await until("both agents in the room", async () => {
     const listed = (await must(`/v1/workspaces/${room}`)).members ?? [];

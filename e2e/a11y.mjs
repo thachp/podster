@@ -396,8 +396,10 @@ const screens = (s) => {
     ["Team, Code and releases", `${w}/team/code`, "Where the code lives"],
     ["Access Sheet", `${w}/team?agent=${s.lead.id}`, "Revoke workroom access", "owner", true],
     ["Role opening Sheet", `${w}/team?role=${s.opening}`, "Close opening", "owner", true],
-    ["Rules", `${w}/settings`, "General"],
-    ["Workroom settings, with an admin", `/w/${s.transferRoom}/settings`, "Transfer ownership"],
+    // Rules (DEMO-TO-WEB.md slice 11): label-left rows, and read-only for someone who can't change them.
+    ["Rules", `${w}/settings`, "Who can join"],
+    ["Rules, with an admin", `/w/${s.transferRoom}/settings`, "Transfer ownership"],
+    ["Rules, read-only for a guest", `/w/${s.limitedRoom}/settings`, "Only its owner and admins can change them.", "viewer", false, s.teamOrgId],
     // Ship (DEMO-TO-WEB.md slice 7): release is off on the local Workers, so each section says what it can't show.
     ["Ship", `${w}/ship`, "Release to customers"],
     ["Ship, infrastructure", `${w}/ship?section=infrastructure`, "What Podster runs for this workroom"],
@@ -3099,7 +3101,7 @@ async function run() {
   // Both parts run axe, so both show it can fail.
   await mustFinish("the controls that show axe can fail", SCREEN_MS, controls());
   for (const [name, path, expected, who = "owner", sheet = false, org] of runs("screens") ? screens(seeded) : []) {
-    const person = who === null ? null : who === "partner" ? seeded.partner : seeded.owner;
+    const person = who === null ? null : who === "partner" ? seeded.partner : who === "viewer" ? seeded.viewer : seeded.owner;
     const context = contextFor(person);
     const screen = async () => {
       // A person's current organization is this cookie, as the profile menu sets it.

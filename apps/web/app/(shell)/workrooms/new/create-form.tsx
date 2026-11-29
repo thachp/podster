@@ -72,7 +72,7 @@ async function addOpening(base: string, role: RoleDraft, key: string): Promise<A
 
 /**
  * Release at setup (M6 step 10(a)), from the organization's release switch the page read. It offers nothing: release is
- * switched on later, in the workroom's Settings, and a new workroom always starts with it off. While release is off for
+ * switched on later, in the workroom's Rules, and a new workroom always starts with it off. While release is off for
  * the deployment it says only that release is unavailable.
  */
 function SetupReleaseState({ release }: { release: SetupRelease }) {
@@ -90,7 +90,7 @@ function SetupReleaseState({ release }: { release: SetupRelease }) {
         <StateBadge label={label} meaning={meaning} />
         <span className="text-sm">{text}</span>
       </div>
-      {release === "not-configured" ? <p className="text-sm text-muted-foreground">The owner or an admin can switch it on in the workroom&apos;s Settings once it&apos;s public and its repository is ready. Each release still needs their approval.</p> : null}
+      {release === "not-configured" ? <p className="text-sm text-muted-foreground">The owner or an admin can switch it on in the workroom&apos;s Rules once it&apos;s public and its repository is ready. Each release still needs their approval.</p> : null}
     </>
   );
 }

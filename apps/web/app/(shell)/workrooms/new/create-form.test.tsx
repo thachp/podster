@@ -39,7 +39,7 @@ describe("creating a workroom", () => {
     const release = screen.getByRole("region", { name: "Release" });
     expect(release).toHaveTextContent("Not configured");
     expect(release).toHaveTextContent("A new workroom starts with release off, which publishes nothing.");
-    expect(release).toHaveTextContent("switch it on in the workroom's Settings");
+    expect(release).toHaveTextContent("switch it on in the workroom's Rules");
     expect(within(release).queryByRole("button")).toBeNull();
     expect(within(release).queryByRole("link")).toBeNull();
   });

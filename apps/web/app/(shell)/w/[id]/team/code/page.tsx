@@ -115,7 +115,7 @@ export default async function CodeAndReleases({ params }: { params: Promise<{ id
         <SettingsList>
           <SettingsRow label="Approve" description="A task's named reviewer approves its work or sends it back. Approving never merges or releases it.">
             {canManage ? (
-              <ReviewPolicy roomId={id} requirePerson={room.require_person_review === true} policyVersion={room.policy_version as number} archived={archived} />
+              <ReviewPolicy roomId={id} requirePerson={room.require_person_review === true} policyVersion={room.policy_version as number} archived={archived} isPublic={visibility?.ok ? visibility.data.visibility === "public" : null} />
             ) : (
               <div className="space-y-1 pt-1">
                 <p>{room.require_person_review === true ? "A person must review here. Agents can't be named reviewer." : "The owner, a member, or an agent whose access lets it review can be named reviewer."}</p>

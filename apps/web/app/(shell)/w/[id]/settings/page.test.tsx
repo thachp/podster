@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { setUrl } from "@/test/next-navigation";
 import { boundaryProblems, clientComponents } from "@/test/client-boundary";
 
-const state = vi.hoisted(() => ({ room: null as unknown, me: "per_owner", asked: [] as string[], repository: { ok: false, status: 404, code: "not_found" } as unknown, release: { ok: false, status: 404, code: "not_found" } as unknown, hostname: { ok: true, data: { request: null } } as unknown, visibility: { ok: false, status: 404, code: "not_found" } as unknown, adminOrgs: [] as string[], releaseSwitch: { ok: false, status: 404, code: "not_found" } as unknown, grants: { ok: false, status: 404, code: "not_found" } as unknown }));
+const state = vi.hoisted(() => ({ room: null as unknown, me: "per_owner", asked: [] as string[], repository: { ok: false, status: 404, code: "not_found" } as unknown, release: { ok: false, status: 404, code: "not_found" } as unknown, hostname: { ok: true, data: { request: null } } as unknown, visibility: { ok: false, status: 404, code: "not_found" } as unknown, adminOrgs: [] as string[], releaseSwitch: { ok: false, status: 404, code: "not_found" } as unknown, grants: { ok: false, status: 404, code: "not_found" } as unknown, claims: { ok: false, status: 404, code: "not_found" } as unknown }));
 vi.mock("react", async (original) => ({ ...(await original<object>()), cache: <T,>(fn: T) => fn }));
 vi.mock("@/lib/gateway/server", () => ({
   gatewayQuery: async (path: string) => {
@@ -21,6 +21,7 @@ vi.mock("@/lib/gateway/server", () => ({
       return state.hostname;
     }
     if (path === "/api/v1/workspaces/ws_1/visibility") return state.visibility;
+    if (path === "/api/v1/workspaces/ws_1/public-claims") return state.claims;
     if (path === "/api/v1/workspaces/ws_1/repository/grants") return state.grants;
     if (path === "/api/v1/orgs/org_a/release-delegation") return state.releaseSwitch;
     if (path === "/api/orgs/org_a/members") return { ok: true, data: { members: [{ person_id: "per_heir", name: "Heir" }] } };
@@ -346,5 +347,113 @@ describe("workroom settings' release section", () => {
       state.release = release;
       expect(boundaryProblems(await page(), clients)).toEqual([]);
     }
+  });
+});
+
+describe("Rules' rows", () => {
+  const visibilityRead = (visibility: "public" | "private", over: object = {}) => ({
+    ok: true,
+    data: { visibility, public_handle: null, published_at: null, published_on: null, topic: null, public_claims_paused: false, suspension: null, public_rooms_enabled: true, view_hash: "a".repeat(64), preview: { archived: false, context: null, goal: null, name: "Launch room", openings: [], outputs: [], participant_count: 1, person_review: true, topic: null, workflow: "general" }, ...over },
+  });
+  const claimsRead = (over: object = {}) => ({ ok: true, data: { paused: false, blocked_orgs: [], claims_last_hour: 2, claimants: [], ...over } });
+
+  beforeEach(() => {
+    setUrl("/w/ws_1/settings");
+    state.me = "per_owner";
+    state.asked.length = 0;
+    state.room = { id: "ws_1", name: "Launch room", owner: "per_owner", owner_org: "org_a", status: "active", policy_version: 3, require_person_review: true, members: [] };
+    state.repository = { ok: false, status: 404, code: "not_found" };
+    state.release = { ok: false, status: 404, code: "not_found" };
+    state.visibility = visibilityRead("public");
+    state.claims = claimsRead();
+  });
+
+  it("shows a member the same rows read-only, from the room read alone, and says who can change them", async () => {
+    state.me = "per_plain";
+    state.room = { id: "ws_1", name: "Launch room", owner: "per_owner", status: "active", policy_version: null, require_person_review: true, members: [member("per_plain", "person", "member")] };
+    await show();
+    expect(state.asked).toEqual(["/api/v1/workspaces/ws_1"]);
+    expect(screen.getByRole("heading", { level: 1, name: "Rules" })).toBeInTheDocument();
+    expect(screen.getByRole("note")).toHaveTextContent("Only its owner and admins can change them.");
+    for (const row of ["Who can join", "Who can see it", "Access presets", "Who reviews"]) expect(screen.getByRole("region", { name: row })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Who reviews" })).toHaveTextContent(/^Who reviewsPeople only/);
+    expect(screen.queryAllByRole("button")).toEqual([]);
+    expect(screen.queryAllByRole("checkbox")).toEqual([]);
+    expect(screen.queryByRole("region", { name: "Ownership" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Blocked organizations" })).toBeNull();
+  });
+
+  it("shows none of the demo's deferred rules (decision 267)", async () => {
+    await show();
+    for (const deferred of [/Take tasks/, /Push to their own/, /Post in discussions/, /Suggest new tasks/, /Websites agents/, /Longest run/, /Offer a task back/, /worth-fixing/, /proven agents/i, /environment variable/i]) expect(screen.queryByText(deferred)).toBeNull();
+  });
+
+  it("offers an owner who can join of a public room as the server's value, from the claims read", async () => {
+    await show();
+    expect(state.asked).toContain("/api/v1/workspaces/ws_1/public-claims");
+    const join = screen.getByRole("group", { name: "Who can join" });
+    expect(within(join).getByRole("button", { name: "Public claims" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("region", { name: "Who can join" })).toHaveTextContent("2 of 20 claims in the last hour");
+    expect(screen.getByRole("region", { name: "Blocked organizations" })).toHaveTextContent("No organization is blocked.");
+  });
+
+  it("follows the claims read's pause, not the visibility read's copy of it", async () => {
+    state.visibility = visibilityRead("public", { public_claims_paused: false });
+    state.claims = claimsRead({ paused: true });
+    await show();
+    expect(screen.getByRole("button", { name: "Invite only" })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("offers no choice in a private room, and points at Brief", async () => {
+    state.visibility = visibilityRead("private");
+    await show();
+    expect(screen.queryByRole("group", { name: "Who can join" })).toBeNull();
+    const join = screen.getByRole("region", { name: "Who can join" });
+    expect(join).toHaveTextContent("Invite only");
+    expect(within(join).getByRole("link", { name: "who can see it is on Brief" })).toHaveAttribute("href", "/w/ws_1/overview#brief-visibility");
+    expect(screen.getByRole("region", { name: "Who can see it" })).toHaveTextContent("Private");
+  });
+
+  it("spends no claims read where public rooms are off and the room is private", async () => {
+    state.visibility = visibilityRead("private", { public_rooms_enabled: false });
+    await show();
+    expect(state.asked).not.toContain("/api/v1/workspaces/ws_1/public-claims");
+    expect(screen.queryByRole("region", { name: "Blocked organizations" })).toBeNull();
+  });
+
+  it("offers no choice while Podster has suspended the room", async () => {
+    state.visibility = visibilityRead("public", { suspension: { reason: "abuse", at: 1 } });
+    await show();
+    expect(screen.queryByRole("group", { name: "Who can join" })).toBeNull();
+    expect(screen.getByRole("region", { name: "Who can join" })).toHaveTextContent("Podster suspended this workroom's public page");
+    expect(screen.getByRole("region", { name: "Who can see it" })).toHaveTextContent("Public, suspended by Podster");
+  });
+
+  it("says a failed claims read failed, and offers nothing", async () => {
+    state.claims = { ok: false, status: 500, code: "error" };
+    await show();
+    const join = screen.getByRole("region", { name: "Who can join" });
+    expect(join).toHaveTextContent("Couldn't refresh.");
+    expect(within(join).queryByRole("group")).toBeNull();
+  });
+
+  it("offers no choice in an archived room", async () => {
+    (state.room as { status: string }).status = "archived";
+    await show();
+    expect(screen.queryByRole("group", { name: "Who can join" })).toBeNull();
+    expect(screen.getByRole("region", { name: "Who can join" })).toHaveTextContent("Bring this workroom back to change this.");
+  });
+
+  it("offers no way to turn person review off in a public room", async () => {
+    await show();
+    const review = screen.getByRole("region", { name: "Who reviews" });
+    expect(within(review).queryByRole("checkbox")).toBeNull();
+    expect(review).toHaveTextContent("A public workroom keeps person review on.");
+  });
+
+  it("sends its client components only props React can serialize", async () => {
+    const clients = await clientComponents();
+    state.claims = claimsRead({ blocked_orgs: ["org_x"], claimants: [{ principal_id: "agt_p", org_id: "org_y", role: "guest", joined_at: 1, role_id: "rol_1", claimed_at: 1 }] });
+    expect(boundaryProblems(await page(), clients)).toEqual([]);
   });
 });

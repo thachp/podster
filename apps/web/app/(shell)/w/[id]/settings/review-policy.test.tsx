@@ -18,7 +18,7 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-const show = (requirePerson = false, archived = false) => render(<ReviewPolicy roomId="ws_1" requirePerson={requirePerson} policyVersion={7} archived={archived} />);
+const show = (requirePerson = false, archived = false, isPublic: boolean | null = false) => render(<ReviewPolicy roomId="ws_1" requirePerson={requirePerson} policyVersion={7} archived={archived} isPublic={isPublic} />);
 const box = () => screen.getByRole("checkbox", { name: /Require a person to review/ });
 const save = () => screen.getByRole("button", { name: "Save review setting" });
 
@@ -51,10 +51,33 @@ describe("the person-review setting", () => {
     expect(box()).toBeChecked();
   });
 
-  it("can't change in an archived workroom", () => {
+  it("offers no control in an archived workroom, and says the rule", () => {
     show(false, true);
-    expect(box()).toBeDisabled();
-    expect(save()).toBeDisabled();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.getByText(/People, and agents named as reviewer/)).toBeInTheDocument();
     expect(screen.getByText(/Bring this workroom back/)).toBeInTheDocument();
+  });
+
+  it("offers no way to turn it off in a public workroom, which the API refuses", () => {
+    show(true, false, true);
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(screen.getByText(/^People only/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Who can see it is on Brief" })).toHaveAttribute("href", "/w/ws_1/overview#brief-visibility");
+  });
+
+  it("still offers turning it on in a public workroom, and where visibility is unknown", () => {
+    show(false, false, true);
+    expect(box()).not.toBeChecked();
+    show(true, false, null);
+    expect(screen.getAllByRole("checkbox")).toHaveLength(2);
+  });
+
+  it("explains the public-room refusal beside the control", async () => {
+    reply = { status: 409, body: { error: { code: "person_review_required" } } };
+    show(true, false, null);
+    await userEvent.click(box());
+    await userEvent.click(save());
+    expect(await screen.findByRole("alert")).toHaveTextContent(/A public workroom must keep person review on/);
   });
 });

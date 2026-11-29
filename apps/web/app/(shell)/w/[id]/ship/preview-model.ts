@@ -195,7 +195,7 @@ export function explainPreviewRefusal(code: string, status = 400): string {
     case "previews_off":
       return "Previews are switched off on this Podster deployment. Nothing changed.";
     case "release_off":
-      return "Release is off in this workroom, and a preview is made through release. The owner or an admin switches it on under Settings. Nothing changed.";
+      return "Release is off in this workroom, and a preview is made through release. The owner or an admin switches it on in Rules. Nothing changed.";
     case "preview_in_flight":
       return "A preview of another commit is still being made. Wait for it to finish or fail, then try again. Nothing changed.";
     case "preview_limit":

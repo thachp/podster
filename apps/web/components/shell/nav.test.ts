@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { crumbsFor, roomPath, todayHref, todayRoomOf, visibleRoomPages } from "./nav";
 
 describe("the room's pages", () => {
-  it("are the demo's, on today's routes, with Rules only for those who may manage", () => {
+  it("are the demo's, on today's routes, with Rules for everyone in the room", () => {
     expect(visibleRoomPages(true).map((page) => [page.label, page.segment])).toEqual([
       ["Brief", "overview"],
       ["Board", "tasks"],
@@ -11,7 +11,7 @@ describe("the room's pages", () => {
       ["Team", "team"],
       ["Rules", "settings"],
     ]);
-    expect(visibleRoomPages(false).map((page) => page.label)).not.toContain("Rules");
+    expect(visibleRoomPages(false).map((page) => page.label)).toContain("Rules");
   });
 
   it("finds the room in a path, and nothing outside one", () => {

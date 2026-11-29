@@ -172,13 +172,6 @@ function fromPreview(preview: Preview | null, tasks: ShipTask[], failedChecks: n
   return { kind: "from-preview", serving: serving as PreviewRelease & { build_id: string }, task: own, included, storage: serving.storage_warning === true };
 }
 
-/** Releases this viewer could go back to: a task's latest release that was served once and has since left. */
-export const rollbackTargets = (tasks: ShipTask[]) =>
-  tasks.flatMap((task) => {
-    const release = releaseOf(task);
-    return release && !release.served && (release.state === "replaced" || release.state === "unpublished") ? [{ task, release }] : [];
-  });
-
 /** What's live now, by the server's own `served` and its address, never inferred from a state. */
 export const liveNow = (tasks: ShipTask[]) =>
   tasks.flatMap((task) => {

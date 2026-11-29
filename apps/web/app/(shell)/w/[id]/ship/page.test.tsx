@@ -165,6 +165,23 @@ describe("Releases, as three steps", () => {
     expect(screen.queryByRole("button", { name: /Release to customers|Go back/ })).toBeNull();
   });
 
+  it("in an archived room, still lists History, with no Go back", async () => {
+    owner({ statuses: { tsk_a: status(SHA_A, 100), tsk_z: status("c".repeat(40), 90, { exists: true, release_id: `rel_${"0e".repeat(16)}`, commit_sha: "c".repeat(40), state: "replaced", observed_at: 1, failure_code: null, served: false, result_url: null, waiting: null }) }, tasks: [task("tsk_a", "Ship the todo app"), task("tsk_z", "Old work")] });
+    state.replies.set("/api/v1/workspaces/ws_1", { ok: true, data: { ...room, status: "archived" } });
+    await show();
+    expect(within(screen.getByRole("list", { name: "Release history" })).getByText(/Old work/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Go back/ })).toBeNull();
+  });
+
+  it("says a failed task list in History as a failure, with no count of tasks read", async () => {
+    owner();
+    state.replies.set("/api/v1/workspaces/ws_1/tasks?*", { ok: false, status: 500, code: "internal_error" });
+    await show();
+    const history = screen.getByRole("region", { name: "History" });
+    expect(within(history).getByRole("alert")).toHaveTextContent("Couldn't refresh.");
+    expect(history).not.toHaveTextContent("tasks Ship read");
+  });
+
   it("a member with a deployment grant in a public room, from the value alone, is offered Release to customers (decision 275)", async () => {
     owner({ visibility: "public" });
     state.replies.set("/api/v1/workspaces/ws_1/release-config", { ok: false, status: 403, code: "not_allowed" });

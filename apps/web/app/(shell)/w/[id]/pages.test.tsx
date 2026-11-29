@@ -143,23 +143,20 @@ describe("Activity", () => {
 });
 
 describe("Settings", () => {
-  const audit = { ok: true as const, data: { audit: [], next_cursor: null } };
   const preview = { archived: false, context: null, goal: null, name: "Launch room", openings: [], outputs: [], participant_count: 1, person_review: false, topic: null, workflow: "general" };
   const visibility = { ok: true as const, data: { visibility: "private", public_handle: null, published_at: null, published_on: null, topic: null, public_claims_paused: false, suspension: null, public_rooms_enabled: false, preview, view_hash: "a".repeat(64) } };
   beforeEach(() => replies.set("/api/v1/workspaces/ws_1/visibility", visibility));
 
   it("says a failed visibility read failed, not that the workroom is private", async () => {
-    replies.set("/api/v1/workspaces/ws_1/audit", audit);
     replies.set("/api/v1/workspaces/ws_1/visibility", failed(503));
-    render(await Settings({ params, searchParams }));
+    render(await Settings({ params }));
     expect(screen.getByRole("region", { name: "Who can see it" })).toHaveTextContent("Couldn't refresh.");
     expect(screen.getByRole("region", { name: "Who can see it" })).not.toHaveTextContent("Private");
     expect(screen.queryByRole("button", { name: "Make public" })).toBeNull();
   });
 
   it("points to Brief for who can see the room and its goal, which moved there", async () => {
-    replies.set("/api/v1/workspaces/ws_1/audit", audit);
-    render(await Settings({ params, searchParams }));
+    render(await Settings({ params }));
     expect(within(screen.getByRole("region", { name: "Who can see it" })).getByRole("link", { name: /on Brief/ })).toHaveAttribute("href", "/w/ws_1/overview#brief-visibility");
     expect(screen.queryByRole("button", { name: "Make public" })).toBeNull();
     expect(screen.queryByLabelText("Goal")).toBeNull();
@@ -167,28 +164,20 @@ describe("Settings", () => {
 
   it("shows someone who can't manage the rules read-only (DEMO-TO-WEB slice 11)", async () => {
     room.policy_version = null;
-    render(await Settings({ params, searchParams }));
+    render(await Settings({ params }));
     expect(screen.getByRole("heading", { level: 1, name: "Rules" })).toBeInTheDocument();
     expect(screen.queryAllByRole("button")).toEqual([]);
   });
 
-  it("links the owner to appointing admins", async () => {
-    replies.set("/api/v1/workspaces/ws_1/audit", audit);
+  it("has no Administrators row since 2026-11-29: admins are appointed on Team", async () => {
     room.owner = "per_me";
-    render(await Settings({ params, searchParams }));
-    expect(screen.getByRole("link", { name: /Appoint or remove admins/ })).toBeInTheDocument();
+    render(await Settings({ params }));
+    expect(screen.queryByRole("region", { name: "Administrators" })).toBeNull();
   });
 
-  it("says so when a failed identity read takes the owner's link away", async () => {
-    replies.set("/api/v1/workspaces/ws_1/audit", audit);
+  it("says so when a failed identity read takes the owner's controls away", async () => {
     identity = failed(503);
-    render(await Settings({ params, searchParams }));
-    expect(screen.getByRole("alert")).toHaveTextContent("Couldn't refresh.");
-  });
-
-  it("shows a failed history read as a failure", async () => {
-    replies.set("/api/v1/workspaces/ws_1/audit", failed(503));
-    render(await Settings({ params, searchParams }));
+    render(await Settings({ params }));
     expect(screen.getByRole("alert")).toHaveTextContent("Couldn't refresh.");
   });
 });

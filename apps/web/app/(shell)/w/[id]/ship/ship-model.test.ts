@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Preview, PreviewRelease } from "./preview-model";
-import { approvedWork, holdsDeployGrant, liveNow, previewPlace, releasePlan, rollbackTargets, sectionOf, shipTaskOf, type PlanInput, type ShipTask } from "./ship-model";
+import { approvedWork, holdsDeployGrant, liveNow, previewPlace, releasePlan, sectionOf, shipTaskOf, type PlanInput, type ShipTask } from "./ship-model";
 
 // Ship's three steps (DEMO-TO-WEB.md slice 7; decision 266), worked out from the server's reads only.
 
@@ -149,13 +149,6 @@ describe("who may ask", () => {
     expect(holdsDeployGrant({ ok: false, status: 404, code: "not_found" }, "per_me")).toBe(false);
     expect(holdsDeployGrant(read([grant()]), null)).toBe(false);
     expect(holdsDeployGrant(null, "per_me")).toBe(false);
-  });
-});
-
-describe("going back", () => {
-  it("offers only a release that was served once and has since left", () => {
-    const tasks = [task("a", "a", 100, released({ state: "replaced", served: false })), task("b", "b", 200, released({ commit_sha: sha("b") })), task("c", "c", 300, released({ commit_sha: sha("c"), state: "failed", served: false })), task("d", "d", 50, released({ commit_sha: sha("d"), state: "unpublished", served: false }))];
-    expect(rollbackTargets(tasks).map((t) => t.task.id)).toEqual(["a", "d"]);
   });
 });
 

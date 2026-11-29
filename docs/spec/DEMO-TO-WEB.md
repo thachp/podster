@@ -394,6 +394,8 @@ On staging (a public test room with a repository and release on; the M8 preview 
 
 **Later contract item:** no read says which commits a preview contains, so the web counts a task as "in the preview" only for the preview's own commit or a merge Podster recorded strictly before both the preview's build was asked for and the preview's own merge, and anything else as not yet in it. Having the server say which commits a preview contains is a later contract item. *Done 2026-11-29:* `PreviewRelease.merges` says which recorded task merges a preview release contains, only where the room knows (its own task; GitHub's compare of the two commits, recorded once by the release job with the release App's existing Contents read and budget; or every request for the merge recorded after the preview was asked for, by the room's event order), and anything else is left as not known. Ship takes that word, says "Not known to be in the preview" for the rest, and keeps the old strict rule only for a server from before the field. Only the owner and admins can read a room's visibility: the web hides release controls when it's known to be private, and otherwise offers what the viewer is entitled to and shows `release_needs_public_room` beside the control. Giving members room visibility in a read they already make is a later contract item. *Update, 2026-11-29:* the owner answered "Yes, members see it" (decision 275). `getRoomVisibility` now answers a person who is a member with `{ visibility }` alone, so Ship reads it for everyone and hides release controls for a member in a private room too; a guest is still refused, and is offered what they're entitled to as above.
 
+**2026-11-29, owner's demo-parity feedback:** Releases now ends with History as the demo shows it, from the release statuses Ship already reads: each checked task's latest release that is live, was live and has been replaced or taken off, failed or was declined, with Go back on the rows that were live and have been replaced or taken off. A full history needs a read listing the room's releases, still a later contract item. Infrastructure's bindings diagram and Settings' environment variables stay deferred by decision 267: Podster refuses `wrangler` files in a release (decision 220) and has no per-app variables, so neither has a read to draw from; the owner's ask is recorded as a proposal for the architect's call.
+
 ### Slice 8. Brief
 
 Goal as one line and the brief as one Markdown body, each edited in place; files agents can read; "Who can see it" with the existing preview-then-confirm visibility flow moved here.
@@ -402,6 +404,8 @@ On staging:
 - Clicking the goal edits it on one line; Enter or ⌘↵ saves; an empty goal can't be saved.
 - An empty brief shows "Click to start with an outline", which fills the outline.
 - Making the room public shows exactly what becomes public before confirming, as today.
+
+*Update, 2026-11-29:* Brief holds only what the demo's Brief shows: the goal and brief, Files agents can read, and Who can see it. The owner called staging's Brief "too cluttered as compared to demo", so its "Expected outputs and artifacts" link and "About this workroom" panel (status, your relationship, lead, person review, workroom ID, participant count) went. Artifacts are still reached from ⌘K; decision 272 put them under Brief, and where the demo reaches them is open.
 
 ### Slice 9. History
 
@@ -432,6 +436,8 @@ On staging:
 - An owner changes "Who can join" and the room's public-claims state follows the server's answer.
 - A member sees the same rows read-only and a sentence saying who can change them. Who can join and Who can see it say only that the owner and admins can see them, because `getPublicClaims` and `getRoomVisibility` answer only the owner and human admins (ACCESS-CONTROL.md). A visibility read members can use is a later contract item, as slice 7 recorded for Ship in the web README's "Still missing" table. *Update, 2026-11-29 (decision 275):* a member now sees Who can see it as Public or Private, read-only, from `getRoomVisibility`'s member answer, `{ visibility }` alone. Who can join still says only the owner and admins can see it, and a guest's Who can see it says only the owner, admins and people who are members can.
 
+*Update, 2026-11-29:* the owner said Rules "has panels that just aren't supposed to be there", naming Access history, Repository and Release. Those went, with the Administrators row, and Reviewing and approving links to Team's Code and releases (slice 10) as the demo's Rules does; the repository, release and deploy grants are there. Archive and Unarchive moved to Team's "When it's done" (PR 693), as the demo has them. Renaming and ownership transfer stay in Rules' Workroom group for now, because no other screen offers them yet.
+
 ### Slice 12. Your workrooms, organizations and the org agent inbox
 
 Your workrooms grouped by Personal and each team organization, with the viewer's role and a Settings link for admins; Create an organization as its own page (name only); Organization settings with People, Workrooms and What happened (wiring the audit route); the org agent page with All, Waiting and Handled tabs over `readAgentInbox`.
@@ -460,6 +466,8 @@ On staging:
 - Pairing follows the demo's numbered steps, and its code still shows once and never again.
 - `/p/<handle>` for a public test room renders in the new look with no script, and its CSP is unchanged.
 - An org admin whose agent was invited to a role sees a quiet, read-only card on Today naming the room and role.
+
+*Update, 2026-11-29:* "Everything your agents are doing" went from Your agents (the owner: "we don't need" it). An agent's workrooms, with the read-only link into each, stay on its Sheet.
 
 ### Later, not sliced
 

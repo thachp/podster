@@ -148,8 +148,9 @@ struct CodeParts {
 
 /// What the room said just before the script's write.
 enum WriteReady {
-    /// Write it, bound to this, or to nothing.
-    Go(Option<Binding>),
+    /// Write it, bound to this store, or to none, and to these plain variables (decision 277), each a name and its text.
+    /// The list lives for this one write and is never stored or logged.
+    Go(Option<Binding>, Vec<(String, String)>),
     /// The command ends with this answer: the recheck ended the release, it is no longer uploading, or it failed here.
     Answer(Value),
 }
@@ -643,7 +644,12 @@ impl Workspace {
                         Ok(_) if !record_script_kind(sql, &id, &script, kind, now)? => {
                             WriteReady::Answer(upload_failed(sql, &id, SCRIPT_KIND_CHANGED, now)?)
                         }
-                        Ok(binding) => WriteReady::Go(binding),
+                        // The app's plain variables for the script's environment, from the room's rows now, which
+                        // the recheck above has just held to the version the release was asked under (decision 277).
+                        Ok(binding) => WriteReady::Go(
+                            binding,
+                            super::app_env::upload_bindings(sql, &id, kind == HostKind::Code)?,
+                        ),
                     }
                 }
             };
@@ -921,12 +927,12 @@ impl Workspace {
             None => (HostKind::Static, false),
             Some(code) => (HostKind::Code, code.wants_store),
         };
-        let binding = match self
+        let (binding, env) = match self
             .write_check(&release_id, &label, &script, reads, form)
             .await?
         {
             WriteReady::Answer(answer) => return Ok(answer),
-            WriteReady::Go(binding) => binding,
+            WriteReady::Go(binding, env) => (binding, env),
         };
         #[cfg(feature = "failpoints")]
         self.test_between_reads().await?;
@@ -950,6 +956,7 @@ impl Workspace {
             main: &code.main,
             modules: &code.modules,
             binding: binding.as_ref(),
+            env: &env,
             boundary: &boundary,
         });
         let written = script_write_outcome(

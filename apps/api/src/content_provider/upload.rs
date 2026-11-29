@@ -224,6 +224,9 @@ pub(crate) struct ScriptCode<'a> {
     pub(crate) modules: &'a [(String, Vec<u8>)],
     /// The store's binding, or none: `podster_core::app_store::bindings_json` writes it.
     pub(crate) binding: Option<&'a podster_core::app_store::Binding>,
+    /// The room's plain variables for the script's environment, each a name and its text, from the room's rows alone
+    /// (decision 277): `podster_core::app_store::script_bindings_json` writes them after the store's.
+    pub(crate) env: &'a [(String, String)],
     /// What separates the parts: drawn at random for each write, since a module's bytes are agent content and may hold
     /// any fixed text.
     pub(crate) boundary: &'a str,
@@ -236,7 +239,8 @@ pub(crate) struct ScriptCode<'a> {
 /// **A static release** (`code` is none) is exactly what it has always been: one `metadata` part, with the fixed
 /// assets configuration, the compatibility date and no flag, and no module, no binding and no store.
 ///
-/// **A release that carries code** adds, in the metadata, `bindings` (exactly none or the one store, by core), and
+/// **A release that carries code** adds, in the metadata, `bindings` (none or the one store, then the room's plain
+/// variables as `plain_text`, by core; decision 277), and
 /// `main_module`; and after it, each module as its own part, named by its name, typed as a JavaScript module. Nothing
 /// else: no migration, no compatibility flag, no other binding, no placement, no limit. `None`, and nothing is sent,
 /// unless every module's name is of core's form, the entry module is one of them, the binding's ID is of its form, and
@@ -268,7 +272,12 @@ pub(crate) fn script_body(
     {
         return None;
     }
-    let bindings = podster_core::app_store::bindings_json(code.binding)?;
+    let env: Vec<podster_core::app_env::EnvBinding<'_>> = code
+        .env
+        .iter()
+        .map(|(name, text)| podster_core::app_env::EnvBinding { name, text })
+        .collect();
+    let bindings = podster_core::app_store::script_bindings_json(code.binding, &env)?;
     let main = Value::from(code.main).to_string();
     let metadata = format!(
         "{{{assets},\"bindings\":{bindings},\"compatibility_date\":\"{COMPATIBILITY_DATE}\",\"compatibility_flags\":[],\"main_module\":{main}}}"

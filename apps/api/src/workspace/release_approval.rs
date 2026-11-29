@@ -370,6 +370,7 @@ pub(super) fn approve(
     let now = release_now(sql);
     // The body's form first: nothing, or `{ build }` alone (M8 step 9).
     let sent = super::release_build::approval_body(body)?;
+    let sent_env = super::release_build::approval_env_version(body)?;
     // Release bookkeeping first, as at the start of every release command: one from before an unpublish is ended.
     end_stale(sql, now)?;
     let caller = &who.caller;
@@ -377,6 +378,9 @@ pub(super) fn approve(
     // **An approval is valid only for its own build** (decision 259): a release made from a preview must be sent back
     // exactly the build it names, never the slot's preview now; any other release takes none.
     super::release_build::approval_build(sql, release_id, sent.as_deref())?;
+    // **An approval names the app variables' version it was shown** (decision 277): exactly the release's own, required
+    // while the room has any variable. Whether it is still the room's is the recheck's, which ends the release.
+    super::app_env::approval_check(sql, release_id, sent_env)?;
     let requester = text(&release["requested_by"]).unwrap_or_default();
     match judge_as(sql, &release, &reads.recheck, Some(&caller.id), now)? {
         // Nothing that was read fails, and something couldn't be read: nothing is written.

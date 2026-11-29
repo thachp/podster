@@ -16,12 +16,20 @@
 //! kind not named here. **An answer the provider gave that is longer than any list Podster could have written is
 //! foreign too** ([`Read::Oversized`]): padding a list must not hide a binding in it.
 //!
+//! **Widened exactly for an app's plain variables** (`docs/spec/APP-ENV.md`, decision 277, stage 1; [`check_with_env`]).
+//! A release records the names it was given and a hash of each value (`crate::app_env::value_hash`), never a value. A
+//! `plain_text` binding is the app's own only when the script's own release recorded that name, once, and its text
+//! hashes to what was recorded; a name it didn't record is [`Foreign::EnvUnrecorded`], a text that doesn't match is
+//! [`Foreign::EnvChanged`], a name bound twice is [`Foreign::EnvTwice`], and a `plain_text` binding with no text read
+//! back can't be judged. **A `secret_text` binding stays [`Foreign::Other`]** until the secret slice records secrets.
+//!
 //! **Unknown decides nothing** (review standard 3), **but only once every readable entry has been judged** (the deep
 //! review of PR #420, item 4). A list that wasn't read is unknown. In a list that was, each entry is judged on its own:
 //! any entry read as foreign makes the script foreign, whatever else the list holds; an entry that can't be judged (not
 //! an object, no `type`, a store binding with no name or an ID not of D1's form, or a room record not of the room's
 //! form) makes it unknown only when nothing foreign was read.
 use crate::app_code::STORE_BINDING_NAME;
+use crate::app_env::{value_hash, PLAIN_TEXT_BINDING_TYPE};
 use crate::app_store::{
     d1_id_form, is_store_name, store_id_form, StoreKind, StoreRecord, D1_BINDING_TYPE,
 };
@@ -69,6 +77,36 @@ pub struct ReadBinding<'a> {
     pub namespace_id: Option<&'a str>,
     /// A Durable Object binding's class.
     pub class_name: Option<&'a str>,
+    /// A `plain_text` binding's text.
+    pub text: Option<&'a str>,
+}
+
+/// One plain variable a release recorded it was given: its name and the hash of its value
+/// (`crate::app_env::value_hash`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RecordedEnv<'a> {
+    pub name: &'a str,
+    pub hash: &'a str,
+}
+
+/// The plain variables the script's own release recorded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OwnEnv<'a> {
+    /// The release's ID and what it recorded; an empty list for a release given none.
+    Recorded {
+        release_id: &'a str,
+        variables: &'a [RecordedEnv<'a>],
+    },
+    /// The record isn't of the form the room writes. A `plain_text` binding can't be judged against it.
+    Unreadable,
+}
+
+impl OwnEnv<'_> {
+    /// A release that recorded nothing, as every release before stage 1.
+    pub const NONE: OwnEnv<'static> = OwnEnv::Recorded {
+        release_id: "",
+        variables: &[],
+    };
 }
 
 /// What the provider's read of a script's bindings gave.
@@ -138,6 +176,12 @@ pub enum Foreign {
     Other,
     /// The read's answer was longer than any list Podster writes.
     Oversized,
+    /// A `plain_text` binding whose name the script's release didn't record.
+    EnvUnrecorded,
+    /// A `plain_text` binding whose text isn't the value the release recorded.
+    EnvChanged,
+    /// One name bound as `plain_text` more than once.
+    EnvTwice,
 }
 
 impl Foreign {
@@ -154,6 +198,9 @@ impl Foreign {
             Foreign::StoreTwice => "store_twice",
             Foreign::Other => "other_binding",
             Foreign::Oversized => "bindings_oversized",
+            Foreign::EnvUnrecorded => "env_unrecorded",
+            Foreign::EnvChanged => "env_changed",
+            Foreign::EnvTwice => "env_twice",
         }
     }
 }
@@ -210,9 +257,44 @@ fn judge(
     }
 }
 
+/// A `plain_text` entry, judged alone against what the script's release recorded: `Ok(name)` for one of its own.
+fn judge_plain<'a>(binding: &ReadBinding<'a>, env: OwnEnv<'_>) -> Result<&'a str, Option<Foreign>> {
+    let Some(name) = binding.name else {
+        return Err(None);
+    };
+    let OwnEnv::Recorded {
+        release_id,
+        variables,
+    } = env
+    else {
+        return Err(None);
+    };
+    let Some(recorded) = variables.iter().find(|v| v.name == name) else {
+        return Err(Some(Foreign::EnvUnrecorded));
+    };
+    let Some(text) = binding.text else {
+        return Err(None);
+    };
+    if value_hash(release_id, name, text) == recorded.hash {
+        Ok(name)
+    } else {
+        Err(Some(Foreign::EnvChanged))
+    }
+}
+
 /// **Rule 3(b).** What a script's bindings say, given the room's record of its label's store and the ID of Podster's
-/// serve-entry namespace, if known. See the module's note.
+/// serve-entry namespace, if known, for a script whose release recorded no variable. See the module's note.
 pub fn check(read: Read<'_>, own: OwnStore<'_>, serve_entries: Option<&str>) -> Verdict {
+    check_with_env(read, own, serve_entries, OwnEnv::NONE)
+}
+
+/// **Rule 3(b), widened exactly** for the plain variables the script's own release recorded (decision 277).
+pub fn check_with_env(
+    read: Read<'_>,
+    own: OwnStore<'_>,
+    serve_entries: Option<&str>,
+    env: OwnEnv<'_>,
+) -> Verdict {
     let bindings = match read {
         Read::List(bindings) => bindings,
         Read::Oversized => return Verdict::Foreign(Foreign::Oversized),
@@ -221,8 +303,20 @@ pub fn check(read: Read<'_>, own: OwnStore<'_>, serve_entries: Option<&str>) -> 
     let mut foreign: Option<Foreign> = None;
     let mut unknown = false;
     let mut own_bound = 0usize;
+    let mut env_bound: Vec<&str> = Vec::new();
     let mut found = |seen: Foreign| foreign = Some(foreign.map_or(seen, |was| was.min(seen)));
     for binding in bindings {
+        if binding.kind == Some(PLAIN_TEXT_BINDING_TYPE)
+            && binding.class_name != Some(WRITE_COUNTER_CLASS)
+        {
+            match judge_plain(binding, env) {
+                Ok(name) if env_bound.contains(&name) => found(Foreign::EnvTwice),
+                Ok(name) => env_bound.push(name),
+                Err(Some(seen)) => found(seen),
+                Err(None) => unknown = true,
+            }
+            continue;
+        }
         match judge(binding, own, serve_entries) {
             Ok(()) => own_bound += 1,
             Err(Some(seen)) => found(seen),

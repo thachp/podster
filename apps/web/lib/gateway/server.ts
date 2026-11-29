@@ -66,7 +66,8 @@ export async function requireSession(next: string) {
 }
 
 export type Identity = { id: string; org_id: string; orgs: string[]; admin_orgs: string[]; inbox_unread: number };
-export type Organization = { id: string; name: string; personal: number; role: string };
+/** `can_delete`: the gateway's mirror of the delete's rule (decision 278), only for what to offer. */
+export type Organization = { id: string; name: string; personal: number; role: string; can_delete?: number };
 
 export const getIdentity = cache(async () => gatewayQuery<Identity>("/api/v1/me"));
 export const getOrganizations = cache(async () => gatewayQuery<{ organizations: Organization[] }>("/api/orgs"));

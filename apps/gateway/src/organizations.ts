@@ -17,6 +17,14 @@ type Membership = { role: string; personal: number };
 const membershipOf = (env: Env, org: string, person: string) =>
   env.DB.prepare(`SELECT m.role, o.personal FROM org_member m JOIN organization o ON o.id = m.org_id WHERE m.org_id = ? AND m.person_id = ?`).bind(org, person).first<Membership>();
 
+/**
+ * Whether no delete holds this organization's lock (decision 278): every statement that changes who's in it, or who
+ * administers it, carries this, so a delete's facts can't change under it.
+ */
+export const NOT_DELETING = (orgColumn: string) => `NOT EXISTS (SELECT 1 FROM org_deletion d WHERE d.org_id = ${orgColumn})`;
+
+const deletingNow = async (env: Env, org: string) => (await env.DB.prepare(`SELECT 1 AS n FROM org_deletion WHERE org_id = ?`).bind(org).first()) !== null;
+
 /** An invitation can be used while it's pending and unexpired. It ends for good when its creator stops being an admin. */
 const LIVE = `i.status = 'pending' AND i.expires_at > ?`;
 
@@ -50,11 +58,14 @@ async function createInvitation(request: Request, env: Env, org: string, person:
   const secret = randomSecret();
   const expiresAt = now + INVITATION_TTL_MS;
   const [created] = await env.DB.batch([
-    env.DB.prepare(`INSERT INTO org_invitation (id, org_id, role, token_hash, expires_at, status, created_by, created_at) SELECT ?, ?, ?, ?, ?, 'pending', ?, ? WHERE (SELECT COUNT(*) FROM org_invitation WHERE org_id = ? AND status = 'pending' AND expires_at > ?) < ? AND EXISTS (SELECT 1 FROM org_member WHERE org_id = ? AND person_id = ? AND role = 'admin')`)
-      .bind(id, org, role, await sha256Hex(secret), expiresAt, person, now, org, now, MAX_PENDING_INVITATIONS, org, person),
+    env.DB.prepare(`INSERT INTO org_invitation (id, org_id, role, token_hash, expires_at, status, created_by, created_at) SELECT ?, ?, ?, ?, ?, 'pending', ?, ? WHERE (SELECT COUNT(*) FROM org_invitation WHERE org_id = ? AND status = 'pending' AND expires_at > ?) < ? AND EXISTS (SELECT 1 FROM org_member WHERE org_id = ? AND person_id = ? AND role = 'admin') AND ${NOT_DELETING("?")}`)
+      .bind(id, org, role, await sha256Hex(secret), expiresAt, person, now, org, now, MAX_PENDING_INVITATIONS, org, person, org),
     env.DB.prepare(`INSERT INTO org_audit (id, org_id, actor_id, action, target_id, role, created_at) SELECT ?, ?, ?, 'invitation.created', id, role, ? FROM org_invitation WHERE id = ?`).bind(newId("oau"), org, person, now, id),
   ]);
-  if (!created.meta.changes) return (await membershipOf(env, org, person))?.role === "admin" ? denied("limit_exceeded", 409) : denied("not_allowed", 403);
+  if (!created.meta.changes) {
+    if (await deletingNow(env, org)) return denied("organization_deleting", 409);
+    return (await membershipOf(env, org, person))?.role === "admin" ? denied("limit_exceeded", 409) : denied("not_allowed", 403);
+  }
   // The token is shown once, and the admin sends the link themselves.
   return json({ id, token: `${id}.${secret}`, role, expires_at: expiresAt });
 }
@@ -73,13 +84,13 @@ const LEAVES_AN_ADMIN = `(m.role <> 'admin' OR (SELECT COUNT(*) FROM org_member 
 
 const MAX_DEPARTURES_RETRIED = 50;
 
-type DepartureRow = { id: string; person_id: string; org_id: string; left_at: number; actor_id: string };
+export type DepartureRow = { id: string; person_id: string; org_id: string; left_at: number; actor_id: string };
 
 /**
  * Tells the API someone left, so their rooms can apply it. Only this assertion carries `departure`, so a dashboard
  * request can't claim one. The row stays until the API has taken it, so an outage can't lose a departure.
  */
-async function deliverDeparture(env: Env, row: DepartureRow) {
+export async function deliverDeparture(env: Env, row: DepartureRow) {
   const identity = { kind: "person" as const, id: row.actor_id, org: row.org_id, orgs: [], adminOrgs: [], orgSince: {}, departure: { person: row.person_id, org: row.org_id, left_at: row.left_at } };
   const response = await callApi(env, identity, { method: "POST", path: "/v1/org-departures", body: "{}" });
   await response.body?.cancel();
@@ -95,7 +106,7 @@ export async function retryDepartures(env: Env) {
 }
 
 async function removeMember(env: Env, org: string, actor: string, target: string) {
-  const where = `m.org_id = ? AND m.person_id = ? AND ${LEAVES_AN_ADMIN}`;
+  const where = `m.org_id = ? AND m.person_id = ? AND ${LEAVES_AN_ADMIN} AND ${NOT_DELETING("m.org_id")}`;
   const now = Date.now();
   const departure = newId("odp");
   const [recorded] = await env.DB.batch([
@@ -109,13 +120,14 @@ async function removeMember(env: Env, org: string, actor: string, target: string
     await deliverDeparture(env, { id: departure, person_id: target, org_id: org, left_at: now, actor_id: actor }).catch(() => console.error("departure not delivered", departure));
     return json({ person_id: target, status: "removed" });
   }
-  return (await membershipOf(env, org, target)) ? denied("last_admin", 409) : denied("not_found", 404);
+  if (!(await membershipOf(env, org, target))) return denied("not_found", 404);
+  return (await deletingNow(env, org)) ? denied("organization_deleting", 409) : denied("last_admin", 409);
 }
 
 async function changeRole(request: Request, env: Env, org: string, actor: string, target: string) {
   const role = (await bodyOf(request))?.role;
   if (typeof role !== "string" || !ROLES.includes(role)) return denied("invalid_argument", 400);
-  const where = `m.org_id = ? AND m.person_id = ? AND m.role <> ? AND (? = 'admin' OR ${LEAVES_AN_ADMIN})`;
+  const where = `m.org_id = ? AND m.person_id = ? AND m.role <> ? AND (? = 'admin' OR ${LEAVES_AN_ADMIN}) AND ${NOT_DELETING("m.org_id")}`;
   const now = Date.now();
   const [audited] = await env.DB.batch([
     env.DB.prepare(`INSERT INTO org_audit (id, org_id, actor_id, action, target_id, role, created_at) SELECT ?, m.org_id, ?, 'member.role_changed', m.person_id, ?, ? FROM org_member m WHERE ${where}`).bind(newId("oau"), actor, role, now, org, target, role, role),
@@ -125,7 +137,8 @@ async function changeRole(request: Request, env: Env, org: string, actor: string
   if (audited.meta.changes) return json({ person_id: target, role });
   const current = await membershipOf(env, org, target);
   if (!current) return denied("not_found", 404);
-  return current.role === role ? json({ person_id: target, role }) : denied("last_admin", 409);
+  if (current.role === role) return json({ person_id: target, role });
+  return (await deletingNow(env, org)) ? denied("organization_deleting", 409) : denied("last_admin", 409);
 }
 
 const listMembers = async (env: Env, org: string) =>
@@ -161,7 +174,7 @@ async function acceptInvitation(request: Request, env: Env, person: string) {
   if (await membershipOf(env, invitation.org_id, person)) return denied("already_member", 409);
   const now = Date.now();
   const [accepted] = await env.DB.batch([
-    env.DB.prepare(`UPDATE org_invitation AS i SET status = 'accepted', accepted_by = ?, accepted_at = ? WHERE i.id = ? AND i.token_hash = ? AND ${LIVE} AND (SELECT COUNT(*) FROM org_member WHERE org_id = i.org_id) < ? AND NOT EXISTS (SELECT 1 FROM org_member x WHERE x.org_id = i.org_id AND x.person_id = ?)`)
+    env.DB.prepare(`UPDATE org_invitation AS i SET status = 'accepted', accepted_by = ?, accepted_at = ? WHERE i.id = ? AND i.token_hash = ? AND ${LIVE} AND (SELECT COUNT(*) FROM org_member WHERE org_id = i.org_id) < ? AND NOT EXISTS (SELECT 1 FROM org_member x WHERE x.org_id = i.org_id AND x.person_id = ?) AND ${NOT_DELETING("i.org_id")}`)
       .bind(person, now, invitation.id, invitation.token_hash, now, MAX_ORG_MEMBERS, person),
     env.DB.prepare(`INSERT OR IGNORE INTO org_member (org_id, person_id, role, created_at) SELECT org_id, ?, role, ? FROM org_invitation WHERE id = ? AND status = 'accepted' AND accepted_by = ? AND accepted_at = ?`).bind(person, now, invitation.id, person, now),
     env.DB.prepare(`INSERT INTO org_audit (id, org_id, actor_id, action, target_id, role, created_at) SELECT ?, org_id, ?, 'member.joined', ?, role, ? FROM org_invitation WHERE id = ? AND status = 'accepted' AND accepted_by = ? AND accepted_at = ?`).bind(newId("oau"), person, person, now, invitation.id, person, now),
@@ -169,6 +182,7 @@ async function acceptInvitation(request: Request, env: Env, person: string) {
   if (accepted.meta.changes) return json({ org_id: invitation.org_id, role: invitation.role });
   // They may have joined by another link just now, which leaves this one unused.
   if (await membershipOf(env, invitation.org_id, person)) return denied("already_member", 409);
+  if (await deletingNow(env, invitation.org_id)) return denied("organization_deleting", 409);
   // Still usable means the organization is full. Otherwise someone else got there first, or it ended meanwhile.
   return (await liveInvitation(env, token)) ? denied("limit_exceeded", 409) : denied("invitation_not_found", 404);
 }

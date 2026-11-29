@@ -42,6 +42,14 @@ paths:
   /api/orgs/{org}/audit:
     parameters: [{ $ref: "#/components/parameters/org" }]
     get: { operationId: listOrgAudit, tags: [queries], summary: "Admin. The newest 200 entries, IDs only", responses: { "200": { description: OK } } }
+  /api/orgs/{org}/delete:
+    parameters: [{ $ref: "#/components/parameters/org" }]
+    post:
+      operationId: deleteOrgFromDashboard
+      tags: [commands]
+      summary: "Decision 278. Its original creator, still an admin on their original membership, or its only admin, never a personal organization (403 `personal_organization`); anyone else in it 403 `not_allowed`, anyone outside 404 `not_found`. Takes the directory's lock in the statement that checks the rule, so promotions, invitations, joining and removals refuse 409 `organization_deleting` until it's settled, then Rust decides (`deleteOrganization`), and only then are its invitations ended and its people removed, each with a departure. Needs an `Idempotency-Key`. Refuses 409 `name_mismatch`, 409 `organization_has_workrooms` with `workspace_ids`, and 409 `organization_deleting` while another delete holds it. Answers `{ status: \"deleted\" }`: from then no request can act in it, and the person's own work stays in Personal"
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ConfirmNameBody" } } } }
+      responses: { "200": { description: "status" } }
   /api/agents:
     get: { operationId: listOrgAgents, tags: [queries], summary: "Agents of the person's organizations. `credentials_owner_left` counts credentials that were refused with `credential_owner_left`, because whoever connected them left, including anyone who has since rejoined. An admin can link a new credential to the agent. A rejoined admin repeating an MCP consent renews theirs, and `credential.reconnected` records that in the audit log", responses: { "200": { description: OK } } }
   /api/org-invitations/preview:
@@ -65,3 +73,4 @@ components:
     RoleBody: { type: object, properties: { role: { type: string, enum: [admin, member], default: member } } }
     RequiredRoleBody: { type: object, required: [role], properties: { role: { type: string, enum: [admin, member] } } }
     TokenBody: { type: object, required: [token], properties: { token: { type: string } } }
+    ConfirmNameBody: { type: object, additionalProperties: false, required: [confirm_name], properties: { confirm_name: { type: string } } }

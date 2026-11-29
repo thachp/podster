@@ -5,7 +5,10 @@ export const KEY_ID_DEFAULT = "gateway-1";
 /** Who the caller is, never what they may do. */
 export type Identity =
   | { kind: "agent"; id: string; org: string; generation: number; spends?: { key: string; expiresAt: number }; linker?: { person: string; since: number } }
-  | { kind: "person"; id: string; org: string; orgs: string[]; adminOrgs: string[]; orgSince: Record<string, number>; targetMember?: { person: string; orgs: Record<string, number> }; departure?: { person: string; org: string; left_at: number }; verifiedEmail?: string };
+  | { kind: "person"; id: string; org: string; orgs: string[]; adminOrgs: string[]; orgSince: Record<string, number>; targetMember?: { person: string; orgs: Record<string, number> }; departure?: { person: string; org: string; left_at: number }; orgDeletion?: OrgDeletionFacts; verifiedEmail?: string };
+
+/** Directory facts for one organization's delete (decision 278). Only the gateway's own delete route sets them. */
+export type OrgDeletionFacts = { org: string; name: string; personal: boolean; caller_is_member: boolean; caller_is_admin: boolean; caller_is_original_creator: boolean; admin_count: number; agents: string[]; check_only?: boolean };
 
 let cached: { source: string; key: CryptoKey | Uint8Array; kid: string } | undefined;
 
@@ -21,7 +24,7 @@ export async function mintAssertion(identity: Identity, jwkJson: string): Promis
   const { key, kid } = await signingKey(jwkJson);
   const claims = identity.kind === "agent"
     ? { kind: "agent", org: identity.org, gen: identity.generation, ...(identity.spends ? { agent_jti: identity.spends.key, agent_jti_exp: identity.spends.expiresAt } : {}), ...(identity.linker ? { linker: identity.linker } : {}) }
-    : { kind: "person", org: identity.org, orgs: identity.orgs, admin_orgs: identity.adminOrgs, org_since: identity.orgSince, ...(identity.targetMember ? { target_member: identity.targetMember } : {}), ...(identity.departure ? { departure: identity.departure } : {}), ...(identity.verifiedEmail ? { verified_email: identity.verifiedEmail } : {}) };
+    : { kind: "person", org: identity.org, orgs: identity.orgs, admin_orgs: identity.adminOrgs, org_since: identity.orgSince, ...(identity.targetMember ? { target_member: identity.targetMember } : {}), ...(identity.departure ? { departure: identity.departure } : {}), ...(identity.orgDeletion ? { org_deletion: identity.orgDeletion } : {}), ...(identity.verifiedEmail ? { verified_email: identity.verifiedEmail } : {}) };
   const now = Math.floor(Date.now() / 1000);
   return new SignJWT(claims)
     .setProtectedHeader({ alg: "EdDSA", kid })

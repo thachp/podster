@@ -180,6 +180,20 @@ export async function settleSession(env: Env, view: Record<string, unknown> | nu
   await env.DB.prepare(`DELETE FROM pairing_host WHERE host_id = ? AND linked_agent_id IS NULL`).bind(hostId).run();
 }
 
+/**
+ * Ends every Runner pairing an agent came from (decision 278, an organization's delete): each plugin host a pairing made
+ * for it is revoked with its unlinked agents, retired if it was still waiting, and its row goes, so the host can't act or
+ * be swept again. The agent's own linked key ends with its credentials, before this. Safe to run again.
+ */
+export async function endPairingsOf(env: Env, agent: string) {
+  const { results } = await env.DB.prepare(`SELECT p.host_id, h.kid FROM pairing_host p LEFT JOIN agentHost h ON h.id = p.host_id WHERE p.agent_id = ?`).bind(agent).all<{ host_id: string; kid: string | null }>();
+  for (const row of results) {
+    if (row.kid) await revokeHost(env, row.host_id, row.kid);
+    await retireHost(env, row.host_id);
+    await env.DB.prepare(`DELETE FROM pairing_host WHERE host_id = ?`).bind(row.host_id).run();
+  }
+}
+
 /** Whether a plugin agent is on a host a pairing made: such a host's agents are linked only by its starter's confirmation. */
 export async function onPairingHost(env: Pick<Env, "DB">, pluginAgent: string) {
   return (await env.DB.prepare(`SELECT 1 AS n FROM pairing_host WHERE host_id = (SELECT hostId FROM agent WHERE id = ?)`).bind(pluginAgent).first()) !== null;

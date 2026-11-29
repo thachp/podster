@@ -19,6 +19,7 @@ pub mod files;
 pub mod hostname_recheck;
 pub mod hostname_requests;
 pub mod hostnames;
+pub mod org_delete;
 pub mod pairing;
 pub mod preview;
 pub mod preview_access;

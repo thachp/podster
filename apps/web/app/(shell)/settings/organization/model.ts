@@ -22,6 +22,8 @@ export function explainOrgRefusal(code: string, status = 400) {
     case "not_found":
       // The gateway answers this for a person who's gone and for a viewer who's no longer in the organization, so it can't say which.
       return "This has changed since the page loaded: they may have left, or you may no longer be in this organization. Refresh to see the latest.";
+    case "organization_deleting":
+      return "This organization is being deleted, so its people can't change now. Nothing changed.";
     case "invitation_not_found":
       return "That invitation is no longer pending. It may have been used, withdrawn or have expired.";
     case "rate_limited":

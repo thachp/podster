@@ -8,6 +8,7 @@ use podster_core::{PrincipalId, Task};
 pub mod files;
 pub mod moderation;
 pub mod nudge;
+pub mod org_delete;
 pub mod outputs;
 pub mod pairing;
 pub mod preview;

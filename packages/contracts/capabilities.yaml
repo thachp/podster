@@ -209,6 +209,11 @@ person_only:
   - deleteWorkspace
   # Decision 276: a Podster operator restores a deleted room within its 7 days.
   - restoreWorkspace
+  # Decision 278 (2026-11-29): deleting an organization is a person's, its original creator or its only admin, from the
+  # gateway's own delete. No capability reaches it.
+  - deleteOrganization
+  # Decision 278: a Podster operator restores a deleted organization within its 7 days.
+  - restoreOrganization
   - listInvitations
   - previewInvitation
   - listAgentRooms

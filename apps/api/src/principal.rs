@@ -1342,12 +1342,16 @@ pub async fn count_preview_access(env: &Env, person: &str) -> R<Option<i64>> {
     })
 }
 
-/// Takes one of an organization's room slots, or refuses at the limit.
-pub async fn reserve_org_room(env: &Env, org: &str, workspace: &str) -> R<()> {
+/// Takes one of an organization's room slots, or refuses at the limit. Answers whether this call took it, rather than
+/// finding the room already holding one.
+pub async fn reserve_org_room(env: &Env, org: &str, workspace: &str) -> R<bool> {
     let body = json!({ "org": org, "workspace": workspace });
-    let response = internal(env, org, "/internal/org-room-reserve", &body).await?;
+    let mut response = internal(env, org, "/internal/org-room-reserve", &body).await?;
     match response.status_code() {
-        200 => Ok(()),
+        200 => Ok(response
+            .json::<Value>()
+            .await
+            .map_or(true, |answer| answer["newly"] != Value::Bool(false))),
         409 => Err(ApiError::limit_exceeded()),
         _ => Err(ApiError::internal("couldn't reserve a room")),
     }
@@ -2013,7 +2017,7 @@ impl Principal {
                 )?
                 .is_empty()
                 {
-                    return Ok(json!({ "reserved": true }));
+                    return Ok(json!({ "reserved": true, "newly": false }));
                 }
                 let held = rows(&sql, "SELECT count(*) AS n FROM org_room", vec![])?
                     .first()
@@ -2026,7 +2030,7 @@ impl Principal {
                     "INSERT OR IGNORE INTO org_room (workspace_id) VALUES (?)",
                     vec![workspace.as_str().into()],
                 )?;
-                return Ok(json!({ "reserved": true }));
+                return Ok(json!({ "reserved": true, "newly": true }));
             }
             // Test builds only: whether a test switched managed repositories on for this organization alone.
             #[cfg(feature = "failpoints")]

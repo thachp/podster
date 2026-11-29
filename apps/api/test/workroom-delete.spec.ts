@@ -302,6 +302,16 @@ describe("restoring a deleted workroom (decision 276)", () => {
   // Listed in the test configuration's OPERATORS.
   const OPERATOR: Who = { id: "per_operator_one", kind: "person", org: "org_podster" };
   const restore = (id: string, who: Who, key?: string) => api(who, "POST", `/v1/moderation/workspaces/${id}/restore`, {}, { key });
+  /** Test builds only: a restore that skips the room's first question, as one that asked before another restore committed. */
+  const lateRestore = async (id: string) => {
+    const res = await SELF.fetch(`https://api.internal/v1/moderation/workspaces/${id}/restore`, {
+      method: "POST",
+      headers: { "x-podster-assertion": await assertion(OPERATOR), "content-type": "application/json", "idempotency-key": `late-${crypto.randomUUID()}`, "x-test-restore-unchecked": ORG },
+      body: "{}",
+    });
+    const text = await res.text();
+    return { status: res.status, code: (text ? JSON.parse(text) : null)?.error?.code as string | undefined };
+  };
   const slots = (org = ORG) => runInDurableObject(BINDINGS.PRINCIPAL.get(BINDINGS.PRINCIPAL.idFromName(org)), (_: any, state: any) =>
     state.storage.sql.exec("SELECT workspace_id FROM org_room").toArray().map((row: any) => row.workspace_id as string));
   /** A deleted room with a task and a message in it, its slot given back and its listing rows gone. */
@@ -347,11 +357,13 @@ describe("restoring a deleted workroom (decision 276)", () => {
     // Everyone else's place stays ended.
     for (const who of [ADMIN, MEMBER, GUEST]) expect((await api(who, "GET", `/v1/workspaces/${id}`)).status, who.id).not.toBe(200);
     expect(await all(id, "SELECT count(*) AS n FROM member WHERE revoked_at IS NULL")).toEqual([{ n: 0 }]);
-    // ID-only, told to the owner, and audited as the operator.
+    // ID-only, told to the owner, and recorded in the room as Podster's act (decision 158): the operator is named only in the
+    // operators' own record.
     const event = await all(id, "SELECT id, actor_id, task_id FROM event WHERE type = 'workspace.restored'");
-    expect(event).toEqual([{ id: expect.any(String), actor_id: OPERATOR.id, task_id: null }]);
+    expect(event).toEqual([{ id: expect.any(String), actor_id: "podster", task_id: null }]);
     expect((await all(id, "SELECT recipient_principal_id AS r FROM outbox WHERE event_id = ?", event[0].id)).map((o: any) => o.r)).toEqual([OWNER.id]);
-    expect(await all(id, "SELECT actor_id, actor_kind FROM audit_event WHERE action = 'workspace.restored'")).toEqual([{ actor_id: OPERATOR.id, actor_kind: "operator" }]);
+    expect(await all(id, "SELECT actor_id, actor_kind FROM audit_event WHERE action = 'workspace.restored'")).toEqual([{ actor_id: "podster", actor_kind: "system" }]);
+    expect(JSON.stringify(await all(id, "SELECT * FROM audit_event")) + JSON.stringify(await all(id, "SELECT * FROM event"))).not.toContain(OPERATOR.id);
     // The organization's slot is held again, and the owner lists it once its row is written.
     expect(await slots()).toContain(id);
     await drain(id);
@@ -379,6 +391,26 @@ describe("restoring a deleted workroom (decision 276)", () => {
     await inRoom(id, (sql) => sql.exec("DROP TABLE test_deletion_now"));
     expect((await restore(id, OPERATOR)).code).toBe("restore_window_closed");
     expect(await all(id, "SELECT status FROM workspace")).toEqual([{ status: "deleted" }]);
+    expect(await slots()).not.toContain(id);
+  });
+
+  it("never gives back the slot a restore that won a race took", async () => {
+    const id = await deleted();
+    expect((await restore(id, OPERATOR)).status).toBe(200);
+    expect(await slots()).toContain(id);
+    // A late restore finds the room already holding its slot, is refused, and takes nothing back.
+    expect(await lateRestore(id)).toEqual({ status: 409, code: "invalid_transition" });
+    expect(await slots()).toContain(id);
+    // One that took the slot first and lost the race doesn't give it back either: the room isn't deleted any more.
+    await runInDurableObject(BINDINGS.PRINCIPAL.get(BINDINGS.PRINCIPAL.idFromName(ORG)), (_: any, state: any) => state.storage.sql.exec("DELETE FROM org_room WHERE workspace_id = ?", id));
+    expect(await lateRestore(id)).toEqual({ status: 409, code: "invalid_transition" });
+    expect(await slots()).toContain(id);
+  });
+
+  it("gives back a slot it took when the room refuses and is still deleted", async () => {
+    const id = await deleted();
+    await inRoom(id, (sql) => sql.exec("UPDATE room_deletion SET erased_at = 1"));
+    expect(await lateRestore(id)).toEqual({ status: 409, code: "restore_window_closed" });
     expect(await slots()).not.toContain(id);
   });
 

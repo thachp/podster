@@ -1340,14 +1340,20 @@ pub async fn recheck_repository(
 
 /// A Podster operator restores a room its owner deleted, within its 7 days (decision 276). Operators only: a person in the
 /// configured list, never an agent, and never by any place in the room. The room is asked first whether it may be
-/// restored, and which organization holds it; then that organization's room slot is taken back, refusing
-/// `limit_exceeded` when it has none free; then the room restores itself, archived and private, in one transaction. A
-/// refusal after the slot was taken gives it back. The operator's retry with the same key gets the first answer.
+/// restored, and which organization holds it; the operator's intent is written to the operators' record; then that
+/// organization's room slot is taken back, refusing `limit_exceeded` when it has none free; then the room restores itself,
+/// archived and private, in one transaction, recording the act as Podster's (decision 158). The slot is given back after a
+/// restore that didn't succeed, refused or with no answer, only if this call took it and the room is still deleted, so a
+/// restore that won a race keeps its slot. The operator's retry with the same key gets the first answer.
+///
+/// `unchecked_org` is test builds' only: a call that skips the first question, as one that asked before another restore
+/// committed would have.
 pub async fn restore_room(
     env: &Env,
     caller: &Caller,
     workspace: &str,
     key: Option<String>,
+    unchecked_org: Option<String>,
 ) -> R<Response> {
     require_operator(env, caller)?;
     let key = key
@@ -1362,47 +1368,93 @@ pub async fn restore_room(
             .id_from_name(workspace)?
             .get_stub()?)
     };
-    let body = json!({ "operator": caller.id, "key": key }).to_string();
-    let mut checked = forward(
-        room()?,
-        crate::workspace::INTERNAL_ROOM_RESTORE_CHECK,
-        "",
-        Headers::new(),
-        Method::Post,
-        Some(body.clone()),
+    let ask = |body: Value, path: &'static str| {
+        let stub = room();
+        async move {
+            forward(
+                stub?,
+                path,
+                "",
+                Headers::new(),
+                Method::Post,
+                Some(body.to_string()),
+            )
+            .await
+        }
+    };
+    let body = json!({ "operator": caller.id, "key": key });
+    let org = match unchecked_org.filter(|_| cfg!(feature = "failpoints")) {
+        Some(org) => org,
+        None => {
+            let mut checked =
+                ask(body.clone(), crate::workspace::INTERNAL_ROOM_RESTORE_CHECK).await?;
+            if checked.status_code() != 200 {
+                return Ok(checked);
+            }
+            let answer: Value = checked.json().await?;
+            if !answer["replay"].is_null() {
+                return Ok(Response::from_json(&answer["replay"])?);
+            }
+            answer["org"].as_str().unwrap_or_default().to_string()
+        }
+    };
+    let seq = begin(
+        env,
+        &caller.id,
+        "workspace",
+        workspace,
+        "workspace_restore",
+        Reason::Other,
     )
     .await?;
-    if checked.status_code() != 200 {
-        return Ok(checked);
-    }
-    let answer: Value = checked.json().await?;
-    if !answer["replay"].is_null() {
-        return Ok(Response::from_json(&answer["replay"])?);
-    }
-    let org = answer["org"].as_str().unwrap_or_default().to_string();
     let counted = crate::room_limit_applies(&org);
-    if counted {
-        principal::reserve_org_room(env, &org, workspace).await?;
-    }
-    let restored = forward(
-        room()?,
-        crate::workspace::INTERNAL_ROOM_RESTORE,
-        "",
-        Headers::new(),
-        Method::Post,
-        Some(body),
-    )
-    .await?;
-    let status = restored.status_code();
-    if counted && (400..500).contains(&status) {
-        if let Err(error) = principal::release_org_room(env, &org, workspace).await {
-            console_error!("couldn't give back a room slot: {:?}", error.code());
+    let newly_reserved = if counted {
+        match principal::reserve_org_room(env, &org, workspace).await {
+            Ok(newly) => newly,
+            Err(refusal) => {
+                finish(env, seq, refusal.code().unwrap_or("internal_error")).await;
+                return Err(refusal);
+            }
+        }
+    } else {
+        false
+    };
+    let restored = ask(body, crate::workspace::INTERNAL_ROOM_RESTORE).await;
+    let status = restored.as_ref().map_or(500, Response::status_code);
+    if status != 200 && newly_reserved {
+        // Only a room still deleted gives the slot back: if another restore committed meanwhile, the slot is its.
+        let still_deleted = match ask(
+            json!({ "probe": true }),
+            crate::workspace::INTERNAL_ROOM_RESTORE_CHECK,
+        )
+        .await
+        {
+            Ok(mut probe) if probe.status_code() == 200 => probe
+                .json::<Value>()
+                .await
+                .is_ok_and(|answer| answer["deleted"] == Value::Bool(true)),
+            _ => false,
+        };
+        if still_deleted {
+            if let Err(error) = principal::release_org_room(env, &org, workspace).await {
+                console_error!("couldn't give back a room slot: {:?}", error.code());
+            }
         }
     }
-    if status == 200 {
-        record_operator_action(env, &caller.id, "workspace", workspace, "workspace_restore").await;
-    }
-    Ok(restored)
+    finish(
+        env,
+        seq,
+        if status == 200 {
+            "done"
+        } else {
+            match &restored {
+                Ok(_) => "refused",
+                Err(_) => "unknown",
+            }
+        },
+    )
+    .await;
+    restored
 }
 
 /// Test builds only: each call of a reconcile pass counted in `test_reconcile_calls`, if a test made it, so a test can

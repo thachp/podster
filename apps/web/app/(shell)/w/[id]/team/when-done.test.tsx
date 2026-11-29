@@ -106,11 +106,11 @@ describe("deleting from Team (decision 276)", () => {
     owned();
     const dialog = await open();
     expect(within(dialog).getByRole("heading")).toHaveTextContent("Delete “Launch room”?");
-    expect(dialog).toHaveTextContent("Your workroom is deleted now, and nothing can read it.");
-    expect(dialog).not.toHaveTextContent("up to 7 days; after that");
+    expect(dialog).toHaveTextContent("Your workroom is deleted now, and nothing can read it. Podster's operators can restore it for 7 days. After that its contents are erased, though Cloudflare keeps a backup of the room's records for up to 30 more days; its files are gone for good.");
+    expect(dialog).not.toHaveTextContent("recoverable copy");
     expect(dialog).toHaveTextContent("live app and preview");
     expect(dialog).toHaveTextContent("Approved work stays on contributors' track records");
-    expect(dialog).toHaveTextContent("recoverable by Podster's operators");
+    expect(dialog).toHaveTextContent("A restore brings it back archived");
     const confirm = within(dialog).getByRole("button", { name: "Delete workroom" });
     const field = within(dialog).getByRole("textbox", { name: /Type Launch room to confirm/ });
     expect(confirm).toBeDisabled();

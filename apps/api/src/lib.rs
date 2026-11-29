@@ -574,7 +574,12 @@ async fn route(
         // Restoring a deleted room within its 7 days (decision 276): operators only.
         ["v1", "moderation", "workspaces", workspace, "restore"] if method == Method::Post => {
             let key = req.headers().get("idempotency-key")?;
-            return moderation::restore_room(&env, &caller, workspace, key).await;
+            let unchecked = if cfg!(feature = "failpoints") {
+                req.headers().get("x-test-restore-unchecked")?
+            } else {
+                None
+            };
+            return moderation::restore_room(&env, &caller, workspace, key, unchecked).await;
         }
         ["v1", "moderation", "repositories", workspace, "recheck"] if method == Method::Post => {
             let key = req.headers().get("idempotency-key")?;

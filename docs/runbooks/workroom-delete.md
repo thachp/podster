@@ -29,7 +29,9 @@ Checked against Cloudflare's documentation on 2026-11-29, and not tried:
 - **The room's file bytes** are in R2. Once the sweep purges them they can't be recovered.
 - **The listing and the public index** are in D1, whose Time Travel keeps 30 days on Workers Paid ([Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/)). They hold IDs and, for the listing, room names.
 
-So the approved sentence "Cloudflare keeps a recoverable copy for up to 7 days; after that it’s gone for good" isn't true of a room, and the delete dialog doesn't show it. The corrected words are the owner's.
+So the 2026-11-17 sentence "Cloudflare keeps a recoverable copy for up to 7 days; after that it’s gone for good" isn't true of a room. For rooms the owner approved these words on 2026-11-29 (decision 276), which the delete dialog shows:
+
+> Your workroom is deleted now, and nothing can read it. Podster's operators can restore it for 7 days. After that its contents are erased, though Cloudflare keeps a backup of the room's records for up to 30 more days; its files are gone for good.
 
 ## Restoring a room
 
@@ -53,7 +55,7 @@ The room's ID comes from the owner (it's in the room's address). A retry with th
 - 403 `not_allowed`: you aren't an operator.
 - 404 `workspace_not_found`: no such room.
 
-**What comes back:** the room, archived and private, with its name, goal, context, tasks, messages, plans and files as they were kept, and its owner's place. Its organization's room slot is taken again, and the owner's listing row is written again. The owner hears `workspace.restored`, and the operator's act is audited in the room and in the operator record.
+**What comes back:** the room, archived and private, with its name, goal, context, tasks, messages, plans and files as they were kept, and its owner's place. Its organization's room slot is taken again, and the owner's listing row is written again. The owner hears `workspace.restored`. The room records the act as Podster's; the operator is named only in the operators' own record.
 
 **What doesn't, and is the owner's to redo:**
 - other people and agents, their claims, invitations and role invites: invite them again;

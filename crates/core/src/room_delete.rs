@@ -10,11 +10,10 @@
 /// it.
 pub const DELETED_ROOM_KEPT_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 
-/// The part of the owner-approved words for deleted data (the owner, 2026-11-17, `crate::app_store::DATA_DELETED_NOTICE`)
-/// that is true of a room, with only the noun changed, as decision 276 directs. Their second sentence, "Cloudflare keeps a
-/// recoverable copy for up to 7 days; after that it’s gone for good", isn't: a room's rows live in its Durable Object, whose
-/// point-in-time recovery reaches 30 days back, past the 7 days Podster keeps them. The corrected sentence is the owner's.
-pub const ROOM_DELETED_NOTICE: &str = "Your workroom is deleted now, and nothing can read it.";
+/// The owner-approved words for a deleted room (the owner, 2026-11-29, "Approve it"; decision 276), exactly. They replace the
+/// 2026-11-17 data wording for rooms only: a room's rows live in its Durable Object, whose point-in-time recovery reaches 30
+/// days back. Anything a person is shown about a deleted room carries them.
+pub const ROOM_DELETED_NOTICE: &str = "Your workroom is deleted now, and nothing can read it. Podster's operators can restore it for 7 days. After that its contents are erased, though Cloudflare keeps a backup of the room's records for up to 30 more days; its files are gone for good.";
 
 /// What the room looks like to a delete, read from its current state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

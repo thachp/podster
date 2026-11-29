@@ -3665,15 +3665,23 @@ impl Workspace {
         // A deleted room's rows go from the listing, every one of them, so nobody lists it and it holds no slot there
         // (decision 276). Nothing can queue a row for it again.
         if room["status"].as_str() == Some(room_delete::DELETED) {
-            // Once its rows are gone, nothing is owed until something queues another, which nothing can.
-            if rows(&sql, "SELECT seq FROM index_outbox LIMIT 1", vec![])?.is_empty() {
+            // Once its rows are gone, nothing is owed until something queues another. Only what was queued before the
+            // delete ran is cleared, so a row queued meanwhile, by a restore, is still written.
+            let Some(upto) = rows(&sql, "SELECT max(seq) AS seq FROM index_outbox", vec![])?
+                .first()
+                .and_then(|row| row["seq"].as_i64())
+            else {
                 return Ok(());
-            }
+            };
             db.prepare("DELETE FROM membership_index WHERE workspace_id = ?")
                 .bind(&[room["id"].as_str().unwrap_or("").into()])?
                 .run()
                 .await?;
-            exec(&sql, "DELETE FROM index_outbox", vec![])?;
+            exec(
+                &sql,
+                "DELETE FROM index_outbox WHERE seq <= ?",
+                vec![upto.into()],
+            )?;
             return Ok(());
         }
         let pending = rows(&sql, "SELECT seq, principal_id, org_id, role, removed FROM index_outbox ORDER BY seq LIMIT 100", vec![])?;

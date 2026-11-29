@@ -11,11 +11,10 @@ import type { Send } from "./commands";
 import { MOBILE_TARGET } from "./field";
 
 /**
- * The part of the owner-approved words for deleted data (2026-11-17) that is true of a room, with only the noun changed
- * (decision 276), as `podster_core::room_delete::ROOM_DELETED_NOTICE` holds it. The second sentence, about Cloudflare's
- * recoverable copy for up to 7 days, isn't true of a room's rows and waits for the owner's corrected words.
+ * The owner-approved words for a deleted room (2026-11-29, decision 276), exactly as
+ * `podster_core::room_delete::ROOM_DELETED_NOTICE` holds them.
  */
-export const ROOM_DELETED_NOTICE = "Your workroom is deleted now, and nothing can read it.";
+export const ROOM_DELETED_NOTICE = "Your workroom is deleted now, and nothing can read it. Podster's operators can restore it for 7 days. After that its contents are erased, though Cloudflare keeps a backup of the room's records for up to 30 more days; its files are gone for good.";
 
 /** What a delete ends, in the demo's list, said as the API does it. */
 const GOES = [
@@ -111,7 +110,7 @@ export function DeleteWorkroom({ base, room, name, send, focusAfter, disabled = 
                 <p>
                   <span className="font-semibold text-foreground">{ROOM_DELETED_NOTICE}</span>
                 </p>
-                <p>In those 7 days it&apos;s recoverable by Podster&apos;s operators. A restore brings it back archived, with only you in it: the live app, the preview and everyone else&apos;s access don&apos;t come back.</p>
+                <p>A restore brings it back archived, with only you in it: the live app, the preview and everyone else&apos;s access don&apos;t come back.</p>
               </div>
             </AlertDialogDescription>
           </AlertDialogHeader>

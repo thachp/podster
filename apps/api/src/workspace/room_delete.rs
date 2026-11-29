@@ -32,8 +32,6 @@ use podster_core::room_delete::{
 pub(crate) const INTERNAL_ROOM_RESTORE_CHECK: &str = "/internal/operator-room-restore-check";
 /// The Worker's call for an operator's restore, once the organization's slot is held again.
 pub(crate) const INTERNAL_ROOM_RESTORE: &str = "/internal/operator-room-restore";
-/// How the audit records a Podster operator who restored the room.
-const OPERATOR_KIND: &str = "operator";
 /// What an operator's restore is kept under, beside the operator's key.
 const RESTORE_HASH: &[u8] = b"POST workspace restore";
 
@@ -358,8 +356,9 @@ fn restorable(sql: &SqlStorage, now: i64) -> R<()> {
 /// the owner is the room's own row. Nothing the delete ended outside those rows comes back: members and agents, their
 /// claims, grants and tokens, invitations, custom hostnames, the app, its label and store are the owner's to redo. The
 /// listing gets the owner's row again; the Worker took the organization's slot back first. `workspace.restored`, IDs only,
-/// goes to the owner, and the audit records the operator.
-fn restore(sql: &SqlStorage, operator: &str, now: i64) -> R<Value> {
+/// goes to the owner. The room records the act as Podster's (decision 158); the operator is named only in the operators'
+/// own record, which the Worker writes.
+fn restore(sql: &SqlStorage, now: i64) -> R<Value> {
     restorable(sql, now)?;
     exec(
         sql,
@@ -383,8 +382,8 @@ fn restore(sql: &SqlStorage, operator: &str, now: i64) -> R<Value> {
     }
     audit_as(
         sql,
-        operator,
-        OPERATOR_KIND,
+        moderation::PODSTER,
+        moderation::PODSTER_KIND,
         "workspace.restored",
         "workspace",
         None,
@@ -394,7 +393,7 @@ fn restore(sql: &SqlStorage, operator: &str, now: i64) -> R<Value> {
     record_event(
         sql,
         "workspace.restored",
-        operator,
+        moderation::PODSTER,
         None,
         &Transition::NONE,
         room_people(sql)?,
@@ -414,6 +413,10 @@ impl Workspace {
         self.migrate_if_needed()?;
         let body: Value =
             serde_json::from_str(&req.text().await?).map_err(|_| ApiError::invalid_argument())?;
+        // The Worker's question, after a restore that didn't succeed, of whether the room is still deleted.
+        if req.path() == INTERNAL_ROOM_RESTORE_CHECK && body["probe"] == Value::Bool(true) {
+            return Ok(json!({ "deleted": is_deleted(&sql)? }));
+        }
         let (Some(operator), Some(key)) = (text(&body["operator"]), text(&body["key"])) else {
             return Err(ApiError::invalid_argument());
         };
@@ -433,7 +436,7 @@ impl Workspace {
             let value = match stored_answer(&store, &operator, &key, &hash, now_ms())? {
                 Some(answer) => answer,
                 None => {
-                    let value = restore(&store, &operator, now)?;
+                    let value = restore(&store, now)?;
                     store_answer(&store, &operator, &key, &hash, &value, now_ms())?;
                     value
                 }
@@ -446,10 +449,7 @@ impl Workspace {
             .first()
             .and_then(|row| text(&row["id"]))
         {
-            console_log!(
-                "{}",
-                json!({ "at": "workspace.restored", "ws": room, "operator": operator_id_of(&body) })
-            );
+            console_log!("{}", json!({ "at": "workspace.restored", "ws": room }));
         }
         value.ok_or_else(|| ApiError::internal("restore produced no result"))
     }
@@ -461,19 +461,8 @@ impl Workspace {
         if !store::is_initialized(&sql)? || store::needs_migration(&sql)? || !is_deleted(&sql)? {
             return Ok(());
         }
-        if let Some((org, room)) = slot_owed(&sql)? {
-            principal::release_org_room(&self.env, &org, &room).await?;
-            let at = now_ms();
-            exec(
-                &sql,
-                "UPDATE room_deletion SET slot_released_at = ? WHERE slot_released_at IS NULL",
-                vec![at.into()],
-            )?;
-            console_log!(
-                "{}",
-                json!({ "at": "workspace.slot_released", "ws": room, "org": org })
-            );
-        }
+        // A slot that won't give back doesn't hold up the erasure; its failure is answered after.
+        let released = self.give_slot_back(&sql).await;
         let erasing = sql.clone();
         let erased = Rc::new(RefCell::new(false));
         let slot = erased.clone();
@@ -485,12 +474,38 @@ impl Workspace {
             let room = objects::room_id(&sql).unwrap_or_default();
             console_log!("{}", json!({ "at": "workspace.erased", "ws": room }));
         }
+        released
+    }
+
+    /// Gives the organization's room slot back for a deleted room, once. The call to the organization's object is awaited,
+    /// so an operator's restore can commit meanwhile: then the room is no longer deleted, and the slot its restore took is
+    /// taken again here, since the release just gave it up.
+    async fn give_slot_back(&self, sql: &SqlStorage) -> R<()> {
+        let Some((org, room)) = slot_owed(sql)? else {
+            return Ok(());
+        };
+        principal::release_org_room(&self.env, &org, &room).await?;
+        if !is_deleted(sql)? {
+            if crate::room_limit_applies(&org) {
+                principal::reserve_org_room(&self.env, &org, &room).await?;
+            }
+            console_log!(
+                "{}",
+                json!({ "at": "workspace.slot_kept_for_restore", "ws": room, "org": org })
+            );
+            return Ok(());
+        }
+        exec(
+            sql,
+            "UPDATE room_deletion SET slot_released_at = ? WHERE slot_released_at IS NULL",
+            vec![now_ms().into()],
+        )?;
+        console_log!(
+            "{}",
+            json!({ "at": "workspace.slot_released", "ws": room, "org": org })
+        );
         Ok(())
     }
-}
-
-fn operator_id_of(body: &Value) -> String {
-    text(&body["operator"]).unwrap_or_default()
 }
 
 /// The clock the erasure and a restore read: now, or in test builds a room's `test_deletion_now (at)`, so a test can stand 7 days on.

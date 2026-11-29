@@ -1124,7 +1124,7 @@ async function keyboardPaths(s) {
       await own.close();
       ok(lost.length === 0, `${path.split("?")[0]} shows what React doesn't hold: ${lost.join(", ")}`);
     }
-    // Team's forms open in Sheets, as the demo's do, so none is on the page before it hydrates (2026-11-29).
+    // Team's forms open in modals from its action menu (owner, 2026-11-29), so none is on the page before it hydrates.
     // Brief's goal and brief are edited in place, so they're never on the page before it hydrates. Its topic is.
     const { own } = await fillEarly(`/w/${s.room}/overview`, s.owner);
     const save = own.getByRole("button", { name: "Save topic" });
@@ -1336,17 +1336,23 @@ async function keyboardPaths(s) {
     await phone.close();
   });
 
-  await keyboardPath("open Team's Invite Sheet by keyboard, and close it back to its button", async () => {
+  await keyboardPath("open Team's Invite modal from its action menu by keyboard, and close it back to the menu button", async () => {
     await page.goto(`${app}/w/${s.room}/team`);
     await hydrated(page);
-    const invite = page.getByRole("button", { name: "Invite", exact: true });
-    await tabTo(page, invite, "Team's Invite button");
+    const menu = page.getByRole("button", { name: "Actions", exact: true });
+    await tabTo(page, menu, "Team's action menu");
+    await page.keyboard.press("Enter");
+    const invite = page.getByRole("menuitem", { name: "Invite", exact: true });
+    await invite.waitFor({ timeout: 15_000 });
+    for (let presses = 0; presses < 5 && !(await invite.evaluate((el) => el === document.activeElement)); presses++) await page.keyboard.press("ArrowDown");
+    ok(await invite.evaluate((el) => el === document.activeElement), `the arrow keys didn't reach Invite: ${await activeText(page)}`);
     await page.keyboard.press("Enter");
     await page.getByRole("dialog", { name: "Invite" }).getByRole("button", { name: "Create invitation" }).waitFor({ timeout: 15_000 });
-    ok(await insideDialog(page), `opening the Invite Sheet left focus on ${await activeText(page)}`);
+    ok(await insideDialog(page), `opening the Invite modal left focus on ${await activeText(page)}`);
     await page.keyboard.press("Escape");
     await page.getByRole("dialog", { name: "Invite" }).waitFor({ state: "detached", timeout: 15_000 });
-    ok(await page.evaluate(() => document.activeElement?.textContent?.trim() === "Invite"), `closing the Invite Sheet left focus on ${await activeText(page)}`);
+    await page.waitForFunction(() => document.activeElement?.textContent?.trim() === "Actions", null, { timeout: 5_000 }).catch(() => {});
+    ok(await page.evaluate(() => document.activeElement?.textContent?.trim() === "Actions"), `closing the Invite modal left focus on ${await activeText(page)}`);
   });
 
   await keyboardPath("Ship's sections by keyboard: the button group switches content without leaving /ship, also at phone width", async () => {

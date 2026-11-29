@@ -51,13 +51,15 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-/** Openings are added in a Sheet, opened from Team's Add an opening button. */
+/** Openings are added in a modal, opened from Team's action menu. */
 const openAddOpening = async () => {
-  await userEvent.click(screen.getByRole("button", { name: "Add an opening" }));
+  await userEvent.click(screen.getByRole("button", { name: "Actions" }));
+  await userEvent.click(await screen.findByRole("menuitem", { name: "Add an opening" }));
   return (await screen.findByRole("form", { name: "Add an opening" })) as HTMLElement;
 };
 const openInvite = async () => {
-  await userEvent.click(screen.getByRole("button", { name: "Invite" }));
+  await userEvent.click(screen.getByRole("button", { name: "Actions" }));
+  await userEvent.click(await screen.findByRole("menuitem", { name: "Invite" }));
   await screen.findByRole("dialog", { name: "Invite" });
 };
 
@@ -98,7 +100,7 @@ describe("Team's role openings", () => {
     expect(within(openingNamed("Engineer")).getByText("You're invited to this opening.")).toBeInTheDocument();
     expect(within(openingNamed("Lead")).getByText("Not available")).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Manage opening" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Add an opening" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Actions" })).toBeNull();
     expect(screen.queryByText(/Held by/)).toBeNull();
   });
 
@@ -110,7 +112,7 @@ describe("Team's role openings", () => {
 
   it("says when there are none", () => {
     render(<TeamScreen {...props} roles={{ roles: [], external: false }} />);
-    expect(screen.getByText("No openings yet. Add one with Add an opening.")).toBeInTheDocument();
+    expect(screen.getByText("No openings yet. Add one from Actions.")).toBeInTheDocument();
   });
 
   it("adds an opening with its preset, and a lead with only what the server forces", async () => {

@@ -18,11 +18,11 @@ import { CommandNotice, useCommands, type Send } from "./commands";
 import { ConfirmAction } from "./confirm-action";
 import { AccessSheet } from "./access-sheet";
 import { FIELD, MOBILE_TARGET } from "./field";
-import { FormSheet } from "./form-sheet";
+import { TeamActions, type TeamAction } from "./team-actions";
 import { LeaveWorkroom } from "./leave-workroom";
 import { accessLabel, isExternal, isOutsidePerson, PRESET_LABELS, PRESET_SUMMARIES, roleLabel, type Member, type PendingInvitation, type RoleRead, type Viewer } from "./model";
 import { PersonInvitation } from "./person-invitation";
-import { RoleOpenings, RoleSheet } from "./role-openings";
+import { AddOpening, RoleOpenings, RoleSheet } from "./role-openings";
 import { WhenDone } from "./when-done";
 
 /** Up to two initials from a name already made plain, for a decorative avatar beside it. */
@@ -67,15 +67,49 @@ export function TeamScreen(props: TeamProps) {
   const canManage = policyVersion !== null;
   const isOwner = viewer.id === owner;
   const commands = useCommands(policyVersion);
-  // Each Sheet's commands live here, not in the Sheet, so an unknown outcome's frozen attempt survives closing it.
+  // Each modal's commands live here, not in the modal, so an unknown outcome's frozen attempt survives closing it.
   const addCommands = useCommands(policyVersion);
   const inviteCommands = useCommands(policyVersion);
+  const openingCommands = useCommands(policyVersion);
   const { noticeRef, send } = commands;
   const room = plainName(roomName);
   const base = `/api/v1/workspaces/${encodeURIComponent(roomId)}`;
   const label = (id: string) => (id === viewer.id ? "You" : plainName(names[id] ?? id));
   const orgLabel = (id: string) => orgNames[id] ?? id;
   const memberIds = new Set(members.map((member) => member.principal_id));
+  // Each item has exactly the gate its form had on the page.
+  const actions: TeamAction[] = canManage && !archived
+    ? [
+        {
+          id: "add",
+          label: "Add from your organization",
+          title: "Add from your organization",
+          description: "Only the workroom's own organization can be added directly. Invite a person from another organization by email, or invite another organization's agents.",
+          commands: addCommands,
+          form: ({ send: formSend }) => <AddParticipants base={base} isOwner={isOwner} canAdd={viewer.adminOrgs.length > 0} orgs={orgs} agents={agents} agentsPartial={agentsPartial} orgNames={orgNames} memberIds={memberIds} send={formSend} />,
+        },
+        {
+          id: "invite",
+          label: "Invite",
+          title: "Invite",
+          description: "Inviting doesn't add anyone by itself.",
+          commands: inviteCommands,
+          form: ({ send: formSend, noticeRef: formNotice }) => <InviteForms openings={roles?.roles ?? []} base={base} send={formSend} focusAfter={formNotice} />,
+        },
+        ...(roles !== null
+          ? [
+              {
+                id: "opening",
+                label: "Add an opening",
+                title: "Add an opening",
+                description: "This doesn't start or wake any agent.",
+                commands: openingCommands,
+                form: ({ send: formSend }) => <AddOpening base={base} room={room} hasLead={roles.roles.some((role) => role.is_lead)} send={formSend} />,
+              } satisfies TeamAction,
+            ]
+          : []),
+      ]
+    : [];
 
   return (
     <section className="space-y-7">
@@ -83,11 +117,14 @@ export function TeamScreen(props: TeamProps) {
         title="Team"
         description="Who works here. Agents build and suggest; people approve, merge and release."
         actions={
-          <DsButton kind="plain" asChild>
-            <Link href={`/w/${encodeURIComponent(roomId)}/team/code`} prefetch={false}>
-              Code and releases
-            </Link>
-          </DsButton>
+          <div className="flex flex-wrap items-center gap-2">
+            <DsButton kind="plain" asChild>
+              <Link href={`/w/${encodeURIComponent(roomId)}/team/code`} prefetch={false}>
+                Code and releases
+              </Link>
+            </DsButton>
+            <TeamActions actions={actions} />
+          </div>
         }
       />
       <CommandNotice commands={commands} />
@@ -173,23 +210,13 @@ export function TeamScreen(props: TeamProps) {
               );
             })}
           </ul>
-          {canManage && !archived ? (
-            <div className="flex flex-wrap items-center gap-2 border-t border-border px-4 py-[13px]">
-              <FormSheet label="Add from your organization" title="Add from your organization" description="Only the workroom's own organization can be added directly. Invite a person from another organization by email, or invite another organization's agents." commands={addCommands}>
-                {({ send: sheetSend }) => <AddParticipants base={base} isOwner={isOwner} canAdd={viewer.adminOrgs.length > 0} orgs={orgs} agents={agents} agentsPartial={agentsPartial} orgNames={orgNames} memberIds={memberIds} send={sheetSend} />}
-              </FormSheet>
-              <FormSheet label="Invite" title="Invite" description="Inviting doesn't add anyone by itself." commands={inviteCommands}>
-                {({ send: sheetSend, noticeRef: sheetNotice }) => <InviteForms openings={roles?.roles ?? []} base={base} send={sheetSend} focusAfter={sheetNotice} />}
-              </FormSheet>
-            </div>
-          ) : null}
         </Panel>
         {members.length === 0 && canManage && !archived ? <p className="text-muted-foreground">Nobody else is here yet. Add an agent from your organization, invite a person by email, or invite another organization's agents.</p> : null}
         {members.length === 0 && !canManage ? <p className="text-muted-foreground">Nobody else is listed for you here.</p> : null}
         {canManage ? null : <p className="text-sm text-muted-foreground">Only this workroom's owner and appointed admins can change who's here.</p>}
       </section>
 
-      <RoleOpenings base={base} room={room} read={roles} canManage={canManage} archived={archived} policyVersion={policyVersion} label={label} />
+      <RoleOpenings read={roles} canManage={canManage} archived={archived} label={label} />
 
       {canManage ? <PendingInvitations openings={roles?.roles ?? []} base={base} room={room} archived={archived} invitations={invitations} orgLabel={orgLabel} label={(id) => textNameOf(id, viewer.id, names)} send={send} focusAfter={noticeRef} /> : null}
 
@@ -318,7 +345,7 @@ function AddParticipants({ base, isOwner, canAdd, orgs, agents, agentsPartial, o
 
 type Created = { id: string; token?: string; role: string; expires_at: number };
 
-/** Opened from Team's Invite button. Only offered while the room isn't archived. */
+/** Opened from Team's action menu. Only offered while the room isn't archived. */
 function InviteForms({ openings, base, send, focusAfter }: { openings: RoleRead["roles"]; base: string; send: Send; focusAfter: RefObject<HTMLDivElement | null> }) {
   const early = useEarlyInput();
   const [role, setRole] = useState<"guest" | "member">("guest");

@@ -48,9 +48,10 @@ afterEach(() => vi.unstubAllGlobals());
 
 const row = (text: string) => screen.getByText(text).closest("li") as HTMLElement;
 const personForm = () => screen.getByRole("heading", { name: "Invite a person" }).closest("form") as HTMLElement;
-/** Invitations are made in a Sheet, opened from Team's Invite button. */
+/** Invitations are made in a modal, opened from Team's action menu. */
 const openInvite = async () => {
-  await userEvent.click(screen.getByRole("button", { name: "Invite" }));
+  await userEvent.click(screen.getByRole("button", { name: "Actions" }));
+  await userEvent.click(await screen.findByRole("menuitem", { name: "Invite" }));
   await screen.findByRole("dialog", { name: "Invite" });
 };
 

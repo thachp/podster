@@ -42,21 +42,41 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 const row = (text: string) => screen.getByText(text).closest("li") as HTMLElement;
-/** Team's forms are in Sheets, each opened from a button, as the demo keeps them off the page. */
+/** Team's forms open in modals from its one action menu, so none sits on the page (owner, 2026-11-29). */
+const menuItems = async () => {
+  await userEvent.click(screen.getByRole("button", { name: "Actions" }));
+  const items = (await screen.findAllByRole("menuitem")).map((item) => item.textContent);
+  await userEvent.keyboard("{Escape}");
+  return items;
+};
 const openSheet = async (name: string) => {
-  await userEvent.click(screen.getByRole("button", { name }));
+  await userEvent.click(screen.getByRole("button", { name: "Actions" }));
+  await userEvent.click(await screen.findByRole("menuitem", { name: name }));
   return within(await screen.findByRole("dialog", { name }));
 };
 
 describe("Team, as the owner", () => {
-  it("keeps its forms off the page, as the demo does, each behind a button that opens a Sheet", async () => {
+  it("keeps its forms off the page, each an item of one action menu that opens it in a modal", async () => {
     render(<TeamScreen {...props} />);
     expect(screen.queryAllByRole("textbox")).toEqual([]);
     expect(screen.queryAllByRole("combobox")).toEqual([]);
-    for (const name of ["Add from your organization", "Invite", "Add an opening"]) expect(screen.getByRole("button", { name })).toBeInTheDocument();
-    const sheet = await openSheet("Invite");
-    expect(sheet.getByRole("heading", { name: "Invite a person" })).toBeInTheDocument();
-    expect(sheet.getByRole("button", { name: "Create invitation" })).toBeInTheDocument();
+    expect(await menuItems()).toEqual(["Add from your organization", "Invite", "Add an opening"]);
+    const dialog = await openSheet("Invite");
+    expect(dialog.getByRole("heading", { name: "Invite a person" })).toBeInTheDocument();
+    expect(dialog.getByRole("button", { name: "Create invitation" })).toBeInTheDocument();
+  });
+
+  it("returns focus to the menu button when a modal closes", async () => {
+    render(<TeamScreen {...props} />);
+    await openSheet("Add an opening");
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Actions" })).toHaveFocus());
+  });
+
+  it("offers Add an opening only when the openings read worked", async () => {
+    render(<TeamScreen {...props} roles={null} />);
+    expect(await menuItems()).toEqual(["Add from your organization", "Invite"]);
   });
 
   it("shows pending invitations only when there are some", () => {
@@ -197,8 +217,7 @@ describe("Team, in an archived room", () => {
   it("offers only what still works: taking people and links out", () => {
     render(<TeamScreen {...archived} />);
     expect(screen.queryByRole("button", { name: "Make admin" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Add from your organization" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Invite" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Actions" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Create invitation" })).not.toBeInTheDocument();
     expect(within(row("per_m")).getByRole("button", { name: "Revoke" })).toBeInTheDocument();
     expect(within(row("ivt_1")).getByRole("button", { name: "Withdraw" })).toBeInTheDocument();
@@ -274,7 +293,7 @@ describe("Team, when a response is lost", () => {
     expect(sent[1]).toEqual(sent[0]);
   });
 
-  it("keeps an unknown outcome through closing the Sheet, so sending again after reopening reuses its key", async () => {
+  it("keeps an unknown outcome through closing the modal, so sending again after reopening reuses its key", async () => {
     reply = { status: 200, body: { id: "ivt_2", token: "inv_ws_1.ivt_2.secret", role: "guest", expires_at: 1 } };
     render(<TeamScreen {...props} />);
     await openSheet("Invite");

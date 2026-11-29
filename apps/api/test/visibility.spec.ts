@@ -85,7 +85,9 @@ describe("the preview", () => {
     expect(read.status, read.text).toBe(200);
     expect(read.body).toMatchObject({ visibility: "private", public_handle: null, published_at: null, published_on: null, topic: null, public_claims_paused: false, public_rooms_enabled: false });
     expect(read.body.view_hash).toMatch(/^[0-9a-f]{64}$/);
-    expect(read.body.preview).toMatchObject({ name: "Billing v2", workflow: "general", person_review: true, archived: false, openings: [], outputs: [] });
+    expect(read.body.preview).toMatchObject({ name: "Billing v2", workflow: "general", person_review: true, archived: false, openings: [] });
+    // Expected outputs left the public view on 2026-11-29, so the preview never has them.
+    expect(read.body.preview).not.toHaveProperty("outputs");
     // The owner, the admin and the member agent.
     expect(read.body.preview.participant_count).toBe(3);
     expect((await preview(id, ADMIN)).body.view_hash).toBe(read.body.view_hash);
@@ -102,8 +104,11 @@ describe("the preview", () => {
     expect((await api(OWNER, "DELETE", `/v1/workspaces/${id}/roles/${closed.body.id}`, { policy_version: await version(id) })).status).toBe(200);
     const output = await api(OWNER, "POST", `/v1/workspaces/${id}/outputs`, { title: "CANARY_removed_output" });
     expect((await api(OWNER, "DELETE", `/v1/workspaces/${id}/outputs/${output.body.id}`)).status).toBe(200);
+    const live = await api(OWNER, "POST", `/v1/workspaces/${id}/outputs`, { title: "CANARY_live_output", description: "CANARY_live_description" });
+    expect(live.status, live.text).toBe(200);
     const text = JSON.stringify((await preview(id)).body.preview);
-    for (const needle of ["CANARY", id, OWNER.id, ADMIN.id, MEMBER.id, ORG, task.body.id, closed.body.id, output.body.id]) {
+    expect(text).not.toContain("outputs");
+    for (const needle of ["CANARY", id, OWNER.id, ADMIN.id, MEMBER.id, ORG, task.body.id, closed.body.id, output.body.id, live.body.id]) {
       expect(text, needle).not.toContain(needle);
     }
   });

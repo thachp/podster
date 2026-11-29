@@ -13,9 +13,8 @@ const CACHE_ORIGIN = "https://public-view.podster.internal";
 /** The contract's `PublicWorkroomView` fields, `packages/contracts/public-workroom-view.schema.json`. A test pins them. */
 export const VIEW_FIELDS = {
   top: ["handle", "published_on", "content"],
-  content: ["name", "goal", "context", "topic", "workflow", "openings", "outputs", "participant_count", "person_review", "archived"],
+  content: ["name", "goal", "context", "topic", "workflow", "openings", "participant_count", "person_review", "archived"],
   opening: ["id", "title", "responsibilities", "capacity", "filled", "preset", "lead", "publicly_claimable"],
-  output: ["title", "description", "ready"],
 } as const;
 
 export type PublicAnswer = { status: 200; view: Record<string, unknown> } | { status: 404 };
@@ -32,7 +31,6 @@ export function contractView(view: any): Record<string, unknown> {
   const top = pick(view, VIEW_FIELDS.top);
   const content = pick(view?.content, VIEW_FIELDS.content);
   content.openings = Array.isArray(view?.content?.openings) ? view.content.openings.map((o: any) => pick(o, VIEW_FIELDS.opening)) : [];
-  content.outputs = Array.isArray(view?.content?.outputs) ? view.content.outputs.map((o: any) => pick(o, VIEW_FIELDS.output)) : [];
   top.content = content;
   return top;
 }

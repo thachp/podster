@@ -52,7 +52,8 @@ export function explainJoinRefusal(code: string, status = 400) {
     case "not_allowed":
       return "Only the workroom's owner or an admin who is a person can change who can join. Nothing changed.";
     case "workspace_not_found":
-      return "This workroom isn't public now, so public claims can't change. Nothing changed.";
+      // These routes never check visibility, so a 404 means the room is gone or the viewer lost access to it.
+      return "This workroom wasn't found. It may have been removed, or you may no longer have access to it. Nothing changed.";
     default:
       return explainRefusal(code, status);
   }

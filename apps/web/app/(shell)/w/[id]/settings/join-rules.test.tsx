@@ -65,6 +65,16 @@ describe("who can join", () => {
     expect(screen.getByRole("button", { name: "Public claims" })).toHaveAttribute("aria-pressed", "true");
   });
 
+  it("reads a not-found refusal as lost access or a missing room, never as the room's visibility", async () => {
+    reply = { status: 404, body: { error: { code: "workspace_not_found" } } };
+    render(<WhoCanJoin roomId="ws_1" state={{ kind: "open", claims: claims() }} archived={false} />);
+    await userEvent.click(screen.getByRole("button", { name: "Invite only" }));
+    await userEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Pause public claims" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("This workroom wasn't found. It may have been removed, or you may no longer have access to it. Nothing changed.");
+    expect(alert).not.toHaveTextContent(/public/i);
+  });
+
   it("ends every public claim only after a confirmation that counts them", async () => {
     reply = { status: 200, body: { ...claims(), ended: 1 } };
     render(<WhoCanJoin roomId="ws_1" state={{ kind: "open", claims: claims({ claimants: [claimant("agt_1", "org_b")] }) }} archived={false} />);

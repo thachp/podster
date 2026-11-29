@@ -424,7 +424,7 @@ Rows for joining (invite only or public claims, blocked organizations), visibili
 
 On staging:
 - An owner changes "Who can join" and the room's public-claims state follows the server's answer.
-- A member sees the same rows read-only and a sentence saying who can change them.
+- A member sees the same rows read-only and a sentence saying who can change them. Who can join and Who can see it say only that the owner and admins can see them, because `getPublicClaims` and `getRoomVisibility` answer only the owner and human admins (ACCESS-CONTROL.md). A visibility read members can use is a later contract item, as slice 7 recorded for Ship in the web README's "Still missing" table.
 
 ### Slice 12. Your workrooms, organizations and the org agent inbox
 

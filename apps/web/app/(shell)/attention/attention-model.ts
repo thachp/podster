@@ -53,7 +53,33 @@ export type ReleaseApproval = {
   preview_replaced?: boolean | null;
   preview_notice?: string | null;
   storage_notice?: string | null;
+  /**
+   * Decision 277: the app variables' version the release was asked under, which approving sends back, and what differs
+   * from the live release by name; a rollback's also names the version it goes back to. Absent from an older answer.
+   */
+  env_version?: number;
+  env_changes?: { added: string[]; changed: string[]; removed: string[] } | null;
+  rollback_env_version?: number | null;
 };
+
+/** What approving sends: the build for a release made from a preview, and the app variables' version where there is one. */
+export function approvalBody(release: ReleaseApproval): { build?: string; env_version?: number } | undefined {
+  const build = approvalBuild(release);
+  const body = { ...(build !== null ? { build } : {}), ...(typeof release.env_version === "number" ? { env_version: release.env_version } : {}) };
+  return Object.keys(body).length > 0 ? body : undefined;
+}
+
+/** The app variables' changes, in words, or null when nothing changes (decision 277). Names only, never a value. */
+export function envChangeWords(release: ReleaseApproval): string | null {
+  const changes = release.env_changes;
+  if (!changes) return null;
+  const parts = [
+    changes.added.length ? `adds ${changes.added.join(", ")}` : null,
+    changes.changed.length ? `changes ${changes.changed.join(", ")}` : null,
+    changes.removed.length ? `removes ${changes.removed.join(", ")}` : null,
+  ].filter(Boolean);
+  return parts.length ? `App variables: this release ${parts.join("; ")}.` : null;
+}
 
 /** The build an approval must send back, only for a release made from a preview. Null means approving takes no body. */
 export const approvalBuild = (release: ReleaseApproval) => (release.from_preview ? (release.build_id ?? null) : null);
@@ -72,6 +98,13 @@ const previewFieldsFine = (r: Record<string, unknown>) =>
   optional(r.preview_replaced, isFlag) &&
   optional(r.preview_notice, isText) &&
   optional(r.storage_notice, isText);
+
+const isNames = (value: unknown) => Array.isArray(value) && value.every((name) => typeof name === "string");
+/** The app variables' fields (decision 277), each absent from an older answer. */
+const envFieldsFine = (r: Record<string, unknown>) =>
+  (r.env_version === undefined || (typeof r.env_version === "number" && Number.isInteger(r.env_version) && r.env_version >= 0)) &&
+  optional(r.env_changes, (value) => typeof value === "object" && value !== null && ["added", "changed", "removed"].every((key) => isNames((value as Record<string, unknown>)[key]))) &&
+  optional(r.rollback_env_version, (value) => typeof value === "number");
 export type ApprovalItem = { workspace: string; workspaceName: string; release: ReleaseApproval };
 
 /** Only the room's owner and admins are answered the list; anyone else would be refused, so isn't asked. Display only: the room decides. */
@@ -89,7 +122,8 @@ const isApproval = (value: unknown): value is ReleaseApproval => {
     r.state === "awaiting_approval" &&
     typeof r.requested_by === "string" &&
     typeof r.requested_at === "number" &&
-    previewFieldsFine(r)
+    previewFieldsFine(r) &&
+    envFieldsFine(r)
   );
 };
 

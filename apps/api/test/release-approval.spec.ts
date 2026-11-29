@@ -67,7 +67,7 @@ type Room = { room: string; owner: Who; admin: Who; requester: Who; org: string;
  * release of it that member asked for, through the route, awaiting approval. Its label isn't in D1's lookup table yet.
  * The room's provider is switched off. `requesterRole` makes the one who asks an admin, to approve their own.
  */
-async function room(opts: { org?: string; admin?: string; requesterRole?: "member" | "admin" } = {}): Promise<Room> {
+async function room(opts: { org?: string; admin?: string; requesterRole?: "member" | "admin"; envVersion?: number } = {}): Promise<Room> {
   const n = ++rooms;
   const org = opts.org ?? `org_ra_${n}`;
   const owner: Who = { id: `per_ra_owner_${n}`, org, adminOrgs: [org] };
@@ -88,6 +88,11 @@ async function room(opts: { org?: string; admin?: string; requesterRole?: "membe
     sql.exec("CREATE TABLE test_content_provider_off (x INTEGER)");
     sql.exec("CREATE TABLE test_release_clock (now INTEGER)");
     sql.exec("INSERT INTO test_release_clock (now) VALUES (?)", T);
+    // The app's plain variables (decision 277), set before the release is asked for, at this version.
+    if (opts.envVersion !== undefined) {
+      sql.exec("INSERT INTO app_env (name, kind, plain_value, preview_mode, change_no, set_by, updated_at) VALUES ('SHOP_TZ', 'plain', 'UTC', 'same', 1, ?, 1)", owner.id);
+      sql.exec("INSERT INTO app_env_state (singleton, version) VALUES (1, ?)", opts.envVersion);
+    }
   });
   // The room's alarms are the test's from here on.
   await manualAlarms(stub(id));
@@ -740,5 +745,52 @@ describe("the gate on the release path", () => {
     const reads = source.slice(source.indexOf("async fn approval_reads"));
     expect(reads.indexOf("self.release_path_open().await?")).toBeGreaterThan(-1);
     expect(reads.indexOf("self.release_path_open().await?")).toBeLessThan(reads.indexOf("self.release_reads_as("));
+  });
+});
+
+describe("the app's variables (decision 277): an approval names their version, and a change ends the release", () => {
+  const approveWith = (r: Room, body: unknown) => switchedOn(() => api(r.owner, "POST", path(r, "approve"), body));
+  const bump = (r: Room) => inRoom(r.room, (s) => void s.exec("UPDATE app_env_state SET version = version + 1"));
+
+  it("records the version a release was asked under, and the dialog shows it with what differs from the live release", async () => {
+    const r = await room({ envVersion: 2 });
+    expect(await all(r.room, "SELECT release_id, env_version, bindings_json FROM release_env")).toEqual([{ release_id: r.release, env_version: 2, bindings_json: null }]);
+    const listed = await switchedOn(() => api(r.owner, "GET", `/v1/workspaces/${r.room}/release-approvals`));
+    expect(listed.body.releases[0]).toMatchObject({
+      id: r.release, env_version: 2, env_changes: { added: ["SHOP_TZ"], changed: [], removed: [] }, rollback_env_version: null,
+    });
+    // Never a value.
+    expect(listed.text).not.toContain("UTC");
+  });
+
+  it("requires the version while the room has any variable, and refuses one that isn't the release's, writing nothing", async () => {
+    const r = await room({ envVersion: 2 });
+    const before = await everything(r);
+    expect(refused(await approveWith(r, {}))).toEqual([400, "invalid_argument"]);
+    expect(refused(await approveWith(r, { env_version: "2" }))).toEqual([400, "invalid_argument"]);
+    expect(refused(await approveWith(r, { env_version: 1 }))).toEqual([409, "release_env_changed"]);
+    expect(await everything(r)).toBe(before);
+    const answer = await approveWith(r, { env_version: 2 });
+    expect([answer.status, answer.body?.state], answer.text).toEqual([200, "queued"]);
+  });
+
+  it("ends the release when the variables change between the ask and the approval, and between the approval and the job", async () => {
+    const asked = await room({ envVersion: 2 });
+    await bump(asked);
+    const answer = await approveWith(asked, { env_version: 2 });
+    expect([answer.status, answer.body?.state, answer.body?.failure_code], answer.text).toEqual([200, "failed", "release_env_changed"]);
+    expect(await recipients(asked, "release.failed")).toEqual([asked.admin.id, asked.requester.id].sort());
+
+    const approved = await room({ envVersion: 2 });
+    expect((await approveWith(approved, { env_version: 2 })).body?.state).toBe("queued");
+    await bump(approved);
+    const pass = await switchedOn(() => stub(approved.room).fetch("https://do/internal/release-recheck", { method: "POST", body: JSON.stringify({ release_id: approved.release }) }).then((res: Response) => res.json()));
+    expect(pass).toMatchObject({ release_id: approved.release, state: "failed", reason: "release_env_changed" });
+  });
+
+  it("takes no version in a room without variables, as before, and the version it was asked under if sent", async () => {
+    const r = await room();
+    expect(await all(r.room, "SELECT env_version FROM release_env")).toEqual([{ env_version: 0 }]);
+    expect((await approveWith(r, { env_version: 0 })).body?.state).toBe("queued");
   });
 });

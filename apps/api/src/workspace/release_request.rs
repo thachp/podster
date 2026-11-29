@@ -614,6 +614,8 @@ pub(super) fn record(
             }),
         ],
     )?;
+    // The app variables' version it is asked under (decision 277): the approval names it, and every pass holds it.
+    super::app_env::record_asked(sql, &id)?;
     let mut trail = json!({ "state": REQUESTED_STATE.name(), "task_id": asked.task_id, "commit_sha": asked.commit_sha });
     if let Some(target) = asked.rollback_to {
         exec(

@@ -351,11 +351,23 @@ for (const [id, params] of Object.entries(previewOperations)) {
   const hasKey = (found.op.parameters ?? []).some((p) => p.$ref?.endsWith("/idempotencyKey"));
   if (found.method !== "get" && hasKey !== (id !== "requestPreviewAccess")) problems.push(`${id}: ${hasKey ? "takes" : "lacks"} an idempotency key`);
 }
-for (const schema of ["RoomPreview", "Preview", "PreviewHostnameView", "PreviewRelease", "RequestPreview", "PreviewAccessRequest", "PreviewAccess", "ApproveRelease", "TaskPreview"]) {
+for (const schema of ["RoomPreview", "Preview", "PreviewHostnameView", "PreviewRelease", "RequestPreview", "PreviewAccessRequest", "PreviewAccess", "TaskPreview"]) {
   const found = api.components.schemas[schema];
   if (found?.additionalProperties !== false) problems.push(`${schema}: isn't closed`);
   if ((found?.required ?? []).slice().sort().join() !== Object.keys(found?.properties ?? {}).sort().join()) problems.push(`${schema}: must require exactly its properties`);
 }
+// `approveRelease`'s body is optional and closed: the build for a release made from a preview (M8 step 9) and the app
+// variables' version while the room has any (decision 277), each required by the room only when it applies, so neither
+// is required by the schema.
+{
+  const found = api.components.schemas.ApproveRelease;
+  if (found?.additionalProperties !== false) problems.push("ApproveRelease: isn't closed");
+  if (Object.keys(found?.properties ?? {}).sort().join() !== "build,env_version" || (found?.required ?? []).length) problems.push("ApproveRelease: must name exactly build and env_version, neither required");
+}
+// Decision 277, stage 1: the app variables are a person's to set and remove, never an agent's; an agent only reads them.
+for (const id of ["setAppEnvVar", "removeAppEnvVar"]) if (!personOnly.includes(id)) problems.push(`${id}: must be person_only`);
+if (capabilities.list_app_env?.operation !== "getAppEnv") problems.push("list_app_env: must reach getAppEnv");
+for (const schema of ["AppEnv", "AppEnvVariable", "SetAppEnvVar", "RemoveAppEnvVar"]) if (api.components.schemas[schema]?.additionalProperties !== false) problems.push(`${schema}: isn't closed`);
 {
   const schemas = api.components.schemas;
   const without = (set) => set.filter((state) => state !== "awaiting_approval" && state !== "declined").join();

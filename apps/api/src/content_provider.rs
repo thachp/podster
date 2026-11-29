@@ -108,8 +108,8 @@ fn escaped(value: &str) -> String {
     }
     out
 }
-/// The longest answer a script's bindings read may give: Podster writes at most one binding, so a list anywhere near
-/// this is not one it wrote. Longer, from a `200`, is [`Bindings::Oversized`].
+/// The longest answer a script's bindings read may give: Podster writes at most the store and 32 plain variables of at
+/// most 64 KiB in all (decision 277), so a list anywhere near this is not one it wrote. Longer, from a `200`, is [`Bindings::Oversized`].
 pub(crate) const MAX_BINDINGS_BYTES: usize = 256 * 1024;
 
 /// What a script's bindings read gave (rule 3(b)).

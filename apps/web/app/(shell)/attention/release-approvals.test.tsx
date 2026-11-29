@@ -228,3 +228,27 @@ describe("approving a release made from a preview", () => {
     expect((await axe.run(await screen.findByRole("alertdialog"), rules)).violations.map((v) => v.id)).toEqual([]);
   });
 });
+
+// Decision 277, stage 1: an approval names the app variables' version the release was asked under, and the card says
+// what the release changes in them, by name only.
+describe("the app's variables on an approval", () => {
+  it("sends the release's env_version, says what it changes by name, and explains release_env_changed", async () => {
+    const user = userEvent.setup();
+    show(read([item({ env_version: 4, env_changes: { added: ["SHOP_TZ"], changed: ["SUPPORT"], removed: [] }, rollback_env_version: null })]));
+    expect(screen.getByText("App variables: this release adds SHOP_TZ; changes SUPPORT.")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Approve release of commit a1b2c3d4e5f6" }));
+    await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(JSON.parse(String(sent[0].body))).toEqual({ env_version: 4 });
+    expect(explainApprovalRefusal("release_env_changed", 409)).toMatch(/variables changed.*Nothing changed\./);
+  });
+
+  it("says nothing of variables when nothing changes, and reads their fields for shape", () => {
+    show(read([item({ env_version: 0, env_changes: { added: [], changed: [], removed: [] } })]));
+    expect(screen.queryByText(/App variables/)).toBeNull();
+    const base = { id: REL, task_id: "tsk_1", commit_sha: SHA, state: "awaiting_approval", requested_by: "per_r", requested_at: 1 };
+    expect(parseApprovals({ releases: [{ ...base, env_version: 2, env_changes: null, rollback_env_version: 1 }], more: false })?.releases).toHaveLength(1);
+    expect(parseApprovals({ releases: [{ ...base, env_version: "2" }], more: false })).toBeNull();
+    expect(parseApprovals({ releases: [{ ...base, env_version: 2, env_changes: { added: [1], changed: [], removed: [] } }], more: false })).toBeNull();
+  });
+});

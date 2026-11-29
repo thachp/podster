@@ -188,8 +188,9 @@ pub fn script_binding(
 
 /// The upload metadata's `bindings`, written out: `[]` for a script bound to nothing, and otherwise exactly one
 /// binding, `{"type":"d1","name":"STORE","id":…}`, under the one fixed name every app's store has
-/// (`crate::app_code::STORE_BINDING_NAME`). **Nothing else is ever a binding:** no outbound Worker (named on the
-/// dispatch, not the script), no secret, variable, service or Durable Object. `None` when the binding's ID isn't of its
+/// (`crate::app_code::STORE_BINDING_NAME`). **Nothing else is ever a binding here:** no outbound Worker (named on the
+/// dispatch, not the script), no secret, service or Durable Object. The room's plain variables are added after it by
+/// [`script_bindings_json`] alone (decision 277). `None` when the binding's ID isn't of its
 /// kind's form, so nothing that isn't an ID goes into the bytes.
 pub fn bindings_json(binding: Option<&Binding>) -> Option<String> {
     let Some(binding) = binding else {
@@ -206,6 +207,27 @@ pub fn bindings_json(binding: Option<&Binding>) -> Option<String> {
         crate::app_code::STORE_BINDING_NAME,
         binding.id
     ))
+}
+
+/// The upload metadata's `bindings` for a script that carries code, **written from the room's rows alone**: the store's
+/// binding as [`bindings_json`] writes it, then each of the room's plain variables for the script's environment as a
+/// `plain_text` binding (`crate::app_env::plain_entries_json`; decision 277, stage 1). `None`, and nothing is sent,
+/// unless the store's ID is of its kind's form and every variable is one the room may have.
+pub fn script_bindings_json(
+    binding: Option<&Binding>,
+    env: &[crate::app_env::EnvBinding<'_>],
+) -> Option<String> {
+    let store = bindings_json(binding)?;
+    if env.is_empty() {
+        return Some(store);
+    }
+    let entries = crate::app_env::plain_entries_json(env)?;
+    let inner = store.trim_start_matches('[').trim_end_matches(']');
+    Some(if inner.is_empty() {
+        format!("[{entries}]")
+    } else {
+        format!("[{inner},{entries}]")
+    })
 }
 
 /// What the provider's envelope said, as the client read it from the body. `success` is `None` unless the field is a

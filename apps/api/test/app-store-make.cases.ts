@@ -595,6 +595,64 @@ export function appCodeUploadCases() {
       expect((await storeState()).calls).toEqual([]);
     });
 
+    // Decision 277, stage 1: the room's plain variables, written by Podster beside STORE from the room's rows alone.
+    const envVar = (r: Room, name: string, value: string, preview?: string) => inRoom(r.room, (sql) => sql.exec(
+      "INSERT INTO app_env (name, kind, plain_value, preview_mode, preview_plain, change_no, set_by, updated_at) VALUES (?, 'plain', ?, ?, ?, 1, ?, 1)",
+      name, value, preview === undefined ? "same" : "different", preview ?? null, OWNER.id));
+    const envRecord = (r: Room, release = REL) => inRoom(r.room, (sql) => sql.exec("SELECT env_version, bindings_json FROM release_env WHERE release_id = ?", release).toArray() as any[]);
+    const sha256 = async (text: string) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)))].map((b) => b.toString(16).padStart(2, "0")).join("");
+    const valueHash = (release: string, name: string, value: string) => sha256(`podster-app-env/1\0${release}\0${name}\0${value}\0`);
+
+    it("binds the room's plain variables after STORE, sorted, escaped, and records their names and hashes, never a value", async () => {
+      await github("/seed", repository(codeApp(true)));
+      const r = await uploading();
+      const id = "0123abcd-4567-89ef-0123-456789abcdef";
+      await madeRecord(r, id);
+      await envVar(r, "SUPPORT", 'help "desk"\n', "test@x.example");
+      await envVar(r, "A_TZ", "UTC");
+      expect(brief(await upload(r.room))).toEqual([200, "uploading", true, null, null]);
+      const written = (await providerState(r.script)).written!;
+      // Production's values, never the preview's, byte for byte.
+      expect(written.metadataText).toBe(codeMetadata(written.metadata.assets.jwt,
+        `[{"type":"d1","name":"STORE","id":"${id}"},{"type":"plain_text","name":"A_TZ","text":"UTC"},{"type":"plain_text","name":"SUPPORT","text":"help \\"desk\\"\\n"}]`));
+      expect(written.metadata.bindings.slice(1)).toEqual([
+        { type: "plain_text", name: "A_TZ", text: "UTC" },
+        { type: "plain_text", name: "SUPPORT", text: 'help "desk"\n' },
+      ]);
+      const [recorded] = await envRecord(r);
+      expect(JSON.parse(recorded.bindings_json)).toEqual([
+        { name: "A_TZ", kind: "plain", hash: await valueHash(REL, "A_TZ", "UTC") },
+        { name: "SUPPORT", kind: "plain", hash: await valueHash(REL, "SUPPORT", 'help "desk"\n') },
+      ]);
+      expect(recorded.bindings_json).not.toContain("UTC");
+      expect(recorded.bindings_json).not.toContain("desk");
+    });
+
+    it("gives a static release none, whatever the room has, and records that it was given none", async () => {
+      await github("/seed", repository(STATIC));
+      const r = await uploading();
+      await envVar(r, "A_TZ", "UTC");
+      expect(brief(await upload(r.room))).toEqual([200, "uploading", true, null, null]);
+      const written = (await providerState(r.script)).written!;
+      expect(written.metadataText).not.toContain("bindings");
+      expect(written.metadataText).not.toContain("UTC");
+      expect(await envRecord(r)).toEqual([{ env_version: 0, bindings_json: "[]" }]);
+    });
+
+    it("fails a release whose variables changed after it was asked for, read just before the write, and writes no script", async () => {
+      await github("/seed", repository(codeApp(false)));
+      const r = await uploading();
+      await envVar(r, "A_TZ", "UTC");
+      // The set's version moves after the files are sent: what was approved isn't what would be uploaded.
+      await beforeCheck(r.room, "INSERT INTO app_env_state (singleton, version) VALUES (1, 1)");
+      const answer = await upload(r.room);
+      expect([answer.status, answer.body.state, answer.body.uploaded]).toEqual([200, "failed", false]);
+      expect(await failure(r.room)).toEqual({ state: "failed", failure_code: "release_env_changed" });
+      const seen = await providerState(r.script);
+      expect(seen.calls.map((call) => call.op)).not.toContain("script");
+      expect(seen.written).toBeNull();
+    });
+
     it("writes a static release exactly as before, recording its kind as static", async () => {
       await github("/seed", repository(STATIC));
       const r = await uploading();

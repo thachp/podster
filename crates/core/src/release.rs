@@ -1483,6 +1483,10 @@ pub struct Recheck<'a> {
     pub domain_stopped: bool,
     pub config_version_now: u64,
     pub config_version_asked: u64,
+    /// The version of the room's app variables now, and the one the release was asked under (decision 277; 0 for a
+    /// room that never set one, and for a release asked before variables existed).
+    pub env_version_now: u64,
+    pub env_version_asked: u64,
     pub requester_may_release_now: bool,
     pub approver_may_approve_now: bool,
     /// The room still requires a person as reviewer, or the release's task wasn't reviewed under that rule.
@@ -1506,6 +1510,8 @@ pub enum RecheckFailure {
     ProvisioningNotDelegated,
     /// `release_config_changed`
     ConfigChanged,
+    /// `release_env_changed`: the room's app variables changed since the release was asked for (decision 277).
+    EnvChanged,
     /// `requester_lost_authority`
     RequesterLostAuthority,
     /// `approver_lost_authority`
@@ -1524,6 +1530,7 @@ impl RecheckFailure {
             RecheckFailure::Trigger(trigger) => trigger.code(),
             RecheckFailure::ProvisioningNotDelegated => "release_not_delegated",
             RecheckFailure::ConfigChanged => "release_config_changed",
+            RecheckFailure::EnvChanged => "release_env_changed",
             RecheckFailure::RequesterLostAuthority => "requester_lost_authority",
             RecheckFailure::ApproverLostAuthority => "approver_lost_authority",
             RecheckFailure::ReviewerRuleChanged => "reviewer_rule_changed",
@@ -1570,7 +1577,7 @@ impl NotDelegatedCause {
 
 /// The whole recheck, in the ADR's order: deployment and stop, the organization (gone, its release switch, then its
 /// provisioning delegation), the room, the repository, the room's
-/// switch and configuration version, the requester, the approver, the reviewer rule, the commit, and the epoch. The
+/// switch and configuration version, its app variables' version, the requester, the approver, the reviewer rule, the commit, and the epoch. The
 /// first that fails is the reason. A room where no one may release is a trigger, so it fails here too.
 pub fn recheck(r: &Recheck) -> Result<(), RecheckFailure> {
     if !r.room.deployment_allows_release {
@@ -1606,6 +1613,9 @@ pub fn recheck(r: &Recheck) -> Result<(), RecheckFailure> {
     }
     if r.config_version_now != r.config_version_asked {
         return Err(RecheckFailure::ConfigChanged);
+    }
+    if r.env_version_now != r.env_version_asked {
+        return Err(RecheckFailure::EnvChanged);
     }
     if !r.requester_may_release_now {
         return Err(RecheckFailure::RequesterLostAuthority);

@@ -2,7 +2,7 @@
 
 import { createContext, useContext, useEffect } from "react";
 
-/** What the shell knows of the room the person is in: its name for the card and breadcrumb, and whether to offer Rules. */
+/** What the shell knows of the room the person is in: its name for the card and breadcrumb, and whether to offer Settings' controls. */
 export type ShellRoom = { id: string; name: string; canManage: boolean };
 
 export const RoomReport = createContext<(room: ShellRoom | null) => void>(() => undefined);

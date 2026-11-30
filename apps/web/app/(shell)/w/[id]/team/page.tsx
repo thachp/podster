@@ -10,7 +10,8 @@ type AgentRow = AgentOption & { revoked_at: number | null };
 
 /**
  * Team (DEMO-TO-WEB.md slice 10, after `apps/demo`'s `team()` at `efda2c06`): who works here, the open roles and the
- * invitations. Repository grants moved to Code and releases, under Team, so this page no longer reads the repository.
+ * invitations. Repository grants are in Settings' Code and releases, so this page doesn't read the repository, and archiving and
+ * deleting the room are in Settings' General.
  */
 export default async function Team({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;

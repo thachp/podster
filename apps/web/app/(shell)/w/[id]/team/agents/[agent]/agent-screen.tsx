@@ -184,7 +184,7 @@ export function AgentScreen({ room, member, me, viewer, names, orgNames, work, p
                 <dt className="font-medium">Push, merge and ask for a release</dt>
                 <dd className="space-y-1">
                   <p className="text-sm text-muted-foreground">Only with a grant, which the owner and admins give and take back.</p>
-                  <Link href={`${base}/team/code`} prefetch={false} className="inline-block text-sm underline">
+                  <Link href={`${base}/settings?section=code`} prefetch={false} className="inline-block text-sm underline">
                     See grants in Code and releases
                   </Link>
                 </dd>

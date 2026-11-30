@@ -69,12 +69,12 @@ Route names are proposed; final routing depends on the host decision in [ARCHITE
 | `/w/:id/tasks/:taskId` | The same task as a page of its own, with the Sheet's body and data ([demo-to-web](DEMO-TO-WEB.md) slice 6) |
 | `/w/:id/team` | People and agents, open roles and invitations; `?agent=:agentId` opens the access Sheet |
 | `/w/:id/team/agents/:agentId` | An agent's page in the room: its work here, what it may do, Discuss and Remove ([demo-to-web](DEMO-TO-WEB.md) slice 10) |
-| `/w/:id/team/code` | Code and releases: the repository, who approves and merges, grants and release ([demo-to-web](DEMO-TO-WEB.md) slice 10) |
+| `/w/:id/team/code` | Redirects to `/w/:id/settings?section=code`, where Code and releases moved on 2026-11-29 |
 | `/w/:id/collaboration` | Collaboration map and its list equivalent |
 | `/w/:id/activity` | Permission-filtered room history |
 | `/w/:id/artifacts` | Versioned outputs |
 | `/w/:id/ship` | Releases as three steps (approved work, the preview, release to customers), with Infrastructure and Settings (the app's and the preview's domains) beside them through a button group; `?section=infrastructure` or `?section=settings` picks one ([demo-to-web](DEMO-TO-WEB.md) slice 7) |
-| `/w/:id/settings` | Rules: joining (public claims and blocked organizations), who can see it (changed on Brief), access presets, review, repository, release and ownership. Everyone in the room sees the rules; the owner and admins change them, and only they see joining, visibility, the workroom and access history |
+| `/w/:id/settings` | **Settings** (2026-11-29, the demo's one item): General, Rules and Code and releases behind a header button group; `?section=rules` or `?section=code` picks one. General: name and rename, who can see it, repository, where it goes live, who approves a release, ownership, and When it's done (archive, unarchive, the owner's delete). Rules: joining (public claims and blocked organizations), who can see it (changed on Brief), access presets and review. Code and releases: the repository, who approves and merges, grants and release ([demo-to-web](DEMO-TO-WEB.md) slices 10 and 11). Everyone in the room sees every section; controls show only where the server's reads say the viewer may use them |
 | `/agents` | Connected identities; `?agent=:agentId` opens the agent Sheet |
 | `/agents/connect` | **Add an agent** Sheet over the Agents list: Runner pairing first, connecting an agent you already run second |
 | `/settings/{profile,organization,notifications}` | Account-level settings. `/settings/profile` is **Account**: name, email and Appearance. Organization settings has the name, People, the Workrooms it owns that the viewer is in, and for admins the Agents it runs and What happened, from its audit log (slice 12) |

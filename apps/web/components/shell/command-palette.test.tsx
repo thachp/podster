@@ -199,7 +199,7 @@ describe("⌘K", () => {
     expect(currentUrl()).toBe("/attention?room=ws_1");
   });
 
-  it("offers Rules to everyone in the room, and finds visibility on Brief, where it's changed", async () => {
+  it("offers Settings and its Rules and Code and releases to everyone in the room, and finds visibility on Brief and Settings", async () => {
     render(
       <AppShell unread={0} account={account} room={{ id: "ws_1", name: "Billing v2", canManage: false }}>
         <Board />
@@ -209,8 +209,11 @@ describe("⌘K", () => {
     await userEvent.keyboard("rules");
     expect(within(dialog).queryAllByRole("option").some((option) => option.textContent?.startsWith("Rules"))).toBe(true);
     await userEvent.clear(screen.getByRole("combobox", { name: "Jump to" }));
+    await userEvent.keyboard("code and");
+    expect(within(dialog).queryAllByRole("option").some((option) => option.textContent?.startsWith("Code and releases"))).toBe(true);
+    await userEvent.clear(screen.getByRole("combobox", { name: "Jump to" }));
     await userEvent.keyboard("visibility");
-    expect(within(dialog).queryAllByRole("option").map((option) => option.textContent?.split(/(?=Page)/)[0])).toEqual(["Brief"]);
+    expect(within(dialog).queryAllByRole("option").map((option) => option.textContent?.split(/(?=Page)/)[0])).toEqual(["Brief", "Settings"]);
   });
 
   it("forgets a page's tasks once the page has gone", async () => {

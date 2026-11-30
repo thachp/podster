@@ -7,6 +7,7 @@ const state = vi.hoisted(() => ({
   asked: [] as string[],
   identity: { ok: true, data: { id: "per_a", org_id: "org_a", orgs: ["org_a"], admin_orgs: ["org_a"], inbox_unread: 0 } } as unknown,
   releaseSwitch: { ok: false, status: 404, code: "not_found" } as unknown,
+  provisioning: { ok: false, status: 404, code: "not_found" } as unknown,
 }));
 vi.mock("react", async (original) => ({ ...(await original<object>()), cache: <T,>(fn: T) => fn }));
 vi.mock("@/lib/gateway/server", () => ({
@@ -16,15 +17,16 @@ vi.mock("@/lib/gateway/server", () => ({
       if (state.releaseSwitch === "throw") throw new Error("connection lost");
       return state.releaseSwitch;
     }
+    if (path.endsWith("/provisioning-delegation")) return state.provisioning;
     return { ok: false, status: 404, code: "not_found" };
   },
   getIdentity: async () => state.identity,
-  getOrganizations: async () => ({ ok: true, data: { organizations: [{ id: "org_a", name: "Acme", personal: 0, role: "admin" }, { id: "org/b c", name: "Odd", personal: 0, role: "admin" }] } }),
+  getOrganizations: async () => ({ ok: true, data: { organizations: [{ id: "org_a", name: "Acme", personal: 0, role: "admin" }, { id: "org/b c", name: "Odd", personal: 0, role: "admin" }, { id: "org_me", name: "Pat", personal: 1, role: "admin" }] } }),
 }));
 
 const { default: NewWorkroom } = await import("./page");
 const show = async () => render((await NewWorkroom()) as ReactElement);
-const release = () => screen.getByRole("region", { name: "Release" });
+const release = () => screen.getByRole("region", { name: "Going live" });
 const identity = (org_id: string, admin_orgs: string[]) => ({ ok: true, data: { id: "per_a", org_id, orgs: [org_id], admin_orgs, inbox_unread: 0 } });
 
 describe("release at workroom setup", () => {
@@ -33,11 +35,12 @@ describe("release at workroom setup", () => {
     state.asked.length = 0;
     state.identity = identity("org_a", ["org_a"]);
     state.releaseSwitch = { ok: false, status: 404, code: "not_found" };
+    state.provisioning = { ok: false, status: 404, code: "not_found" };
   });
 
   it("reads the acting organization's release switch, and shows Unavailable while it answers as a missing route", async () => {
     await show();
-    expect(state.asked).toEqual(["/api/v1/orgs/org_a/release-delegation"]);
+    expect(state.asked).toEqual(["/api/v1/orgs/org_a/release-delegation", "/api/v1/orgs/org_a/provisioning-delegation"]);
     expect(release()).toHaveTextContent("Unavailable");
   });
 
@@ -65,18 +68,64 @@ describe("release at workroom setup", () => {
   it("encodes the organization's ID in the path", async () => {
     state.identity = identity("org/b c", ["org/b c"]);
     await show();
-    expect(state.asked).toEqual(["/api/v1/orgs/org%2Fb%20c/release-delegation"]);
+    expect(state.asked).toEqual(["/api/v1/orgs/org%2Fb%20c/release-delegation", "/api/v1/orgs/org%2Fb%20c/provisioning-delegation"]);
   });
 
   it("reads nothing for someone refused, or whose identity couldn't be read", async () => {
     state.identity = identity("org_a", []);
     const refused = await show();
     expect(state.asked).toEqual([]);
-    expect(screen.queryByRole("region", { name: "Release" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Going live" })).toBeNull();
     refused.unmount();
     state.identity = { ok: false, status: 500, code: "error" };
     await show();
     expect(state.asked).toEqual([]);
     expect(release()).toHaveTextContent("Couldn't check");
+  });
+});
+
+describe("the rest of the page", () => {
+  beforeEach(() => {
+    setUrl("/workrooms/new");
+    state.asked.length = 0;
+    state.identity = identity("org_a", ["org_a"]);
+    state.releaseSwitch = { ok: false, status: 404, code: "not_found" };
+    state.provisioning = { ok: false, status: 404, code: "not_found" };
+  });
+
+  it("names the owning organization as plain text, with no picker", async () => {
+    await show();
+    expect(screen.getByText(/Owned by Acme\. You'll be its owner/)).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "Owned by" })).toBeNull();
+    expect(screen.queryByText(/nobody can take this workroom over/)).toBeNull();
+  });
+
+  it("says a workroom in a personal organization has no successor", async () => {
+    state.identity = identity("org_me", ["org_me"]);
+    await show();
+    expect(screen.getByText(/nobody can take this workroom over/)).toBeInTheDocument();
+  });
+
+  it("offers a new repository only where the provisioning read says the organization holds it", async () => {
+    const first = await show();
+    expect(screen.getByRole("radio", { name: /New repository/ })).toBeDisabled();
+    first.unmount();
+    state.provisioning = { ok: true, data: { provider: "github", granted: true, set_by: null, set_at: null } };
+    const second = await show();
+    expect(screen.getByRole("radio", { name: /New repository/ })).toBeEnabled();
+    second.unmount();
+    state.provisioning = { ok: true, data: { provider: "github", granted: false, set_by: "per_op", set_at: 1 } };
+    await show();
+    expect(screen.getByRole("radio", { name: /New repository/ })).toBeDisabled();
+    expect(screen.getByRole("region", { name: "Code" })).toHaveTextContent("taken managed repositories away");
+  });
+
+  it("offers no Going-live switch, domain or existing repository at creation", async () => {
+    state.releaseSwitch = { ok: true, data: { granted: true, generation: 0, last_take: 0, set_by: null, set_at: null } };
+    await show();
+    expect(screen.queryByRole("switch")).toBeNull();
+    expect(screen.queryByText(/podster\.site|own domain/i)).toBeNull();
+    expect(screen.queryByText(/my GitHub repository/i)).toBeNull();
+    expect(screen.queryByText(/task list first/i)).toBeNull();
   });
 });

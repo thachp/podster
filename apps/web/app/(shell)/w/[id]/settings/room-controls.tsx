@@ -10,8 +10,8 @@ import { MOBILE_TARGET } from "../team/field";
 const MAX_NAME_BYTES = 200;
 
 /**
- * Rename. Shown to those the server says may manage this room, and Rust decides each request. Archive and Unarchive moved
- * to Team's "When it's done" on 2026-11-29 (PR 693), as the demo has them.
+ * Rename. Shown to those the server says may manage this room, and Rust decides each request. Since 2026-11-29 it sits in
+ * Settings' General, beside "When it's done", as the demo has them.
  */
 export function RoomControls({ roomId, name, policyVersion, archived }: { roomId: string; name: string; policyVersion: number; archived: boolean }) {
   const early = useEarlyInput();
@@ -54,7 +54,7 @@ export function RoomControls({ roomId, name, policyVersion, archived }: { roomId
           />
         </label>
         <p id="room-name-help" className="text-sm text-muted-foreground">
-          {archived ? "Unarchive this workroom on Team to rename it." : tooLong ? "That's too long. Names can be up to 200 bytes." : "Everyone in this workroom sees it, including other organizations."}
+          {archived ? "Unarchive this workroom under When it's done to rename it." : tooLong ? "That's too long. Names can be up to 200 bytes." : "Everyone in this workroom sees it, including other organizations."}
         </p>
         <Button type="submit" size="sm" className={MOBILE_TARGET} disabled={pending || retrying || archived || !trimmed || tooLong || trimmed === name}>
           {pending ? "Saving…" : "Save name"}

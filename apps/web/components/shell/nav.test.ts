@@ -2,16 +2,16 @@ import { describe, expect, it } from "vitest";
 import { crumbsFor, roomPath, todayHref, todayRoomOf, visibleRoomPages } from "./nav";
 
 describe("the room's pages", () => {
-  it("are the demo's, on today's routes, with Rules for everyone in the room", () => {
+  it("are the demo's, on today's routes, with Settings for everyone in the room", () => {
     expect(visibleRoomPages(true).map((page) => [page.label, page.segment])).toEqual([
       ["Brief", "overview"],
       ["Board", "tasks"],
       ["Ship", "ship"],
       ["History", "activity"],
       ["Team", "team"],
-      ["Rules", "settings"],
+      ["Settings", "settings"],
     ]);
-    expect(visibleRoomPages(false).map((page) => page.label)).toContain("Rules");
+    expect(visibleRoomPages(false).map((page) => page.label)).toContain("Settings");
   });
 
   it("finds the room in a path, and nothing outside one", () => {
@@ -45,8 +45,8 @@ describe("crumbsFor", () => {
     ["/w/ws_1/tasks", ["Room", "Board"]],
     ["/w/ws_1/activity", ["Room", "History"]],
     ["/w/ws_1/collaboration", ["Room", "History", "Collaboration"]],
-    ["/w/ws_1/settings", ["Room", "Rules"]],
-    ["/w/ws_1/team/code", ["Room", "Team", "Code and releases"]],
+    ["/w/ws_1/settings", ["Room", "Settings"]],
+    ["/w/ws_1/team/code", ["Room", "Team"]],
     ["/w/ws_1/team/agents/agt_1", ["Room", "Team", "Agent"]],
     ["/w/ws_1/team/agents/agt_1/more", ["Room", "Team"]],
     ["/w/ws_1/tasks/tsk_1", ["Room", "Board"]],
@@ -60,7 +60,14 @@ describe("crumbsFor", () => {
   });
 
   it("links a page below Team back to Team", () => {
-    expect(crumbsFor("/w/ws_1/team/code", "Room")[1]).toEqual({ label: "Team", href: "/w/ws_1/team" });
+    expect(crumbsFor("/w/ws_1/team/agents/agt_1", "Room")[1]).toEqual({ label: "Team", href: "/w/ws_1/team" });
+  });
+
+  it("names Settings' Rules and Code and releases below Settings, linked back, and General as Settings alone", () => {
+    expect(crumbsFor("/w/ws_1/settings", "Room", false, "rules")).toEqual([{ label: "Room" }, { label: "Settings", href: "/w/ws_1/settings" }, { label: "Rules" }]);
+    expect(crumbsFor("/w/ws_1/settings", "Room", false, "code").map((crumb) => crumb.label)).toEqual(["Room", "Settings", "Code and releases"]);
+    for (const section of [null, "general", "nope", "constructor", "__proto__"]) expect(crumbsFor("/w/ws_1/settings", "Room", false, section).map((crumb) => crumb.label)).toEqual(["Room", "Settings"]);
+    expect(crumbsFor("/w/ws_1/ship", "Room", false, "code").map((crumb) => crumb.label)).toEqual(["Room", "Ship"]);
   });
 
   it("says Workroom when the room's name isn't known", () => {

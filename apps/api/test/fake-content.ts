@@ -54,6 +54,10 @@ export const CONTENT_PARTITIONS = {
   preview: { namespace: "podster-test-apps-preview", previewNamespace: "podster-test-previews-preview", kvNamespace: "d5".repeat(16), control: "preview.content-fake.example.com" },
   // M8 step 10: a preview's custom hostname, its entry in the preview form beside production's.
   "preview-hostname": { namespace: "podster-test-apps-preview-hostname", previewNamespace: "podster-test-previews-preview-hostname", kvNamespace: "d6".repeat(16), control: "preview-hostname.content-fake.example.com" },
+  // The takedown spec counts every call the stand-in holds, resets it before each test and lists whole namespaces, so
+  // in the default partition it read the calls other spec files' rooms made at the same time (a full run once counted
+  // another file's `entry.get` as its own second pass's), and its resets wiped their state.
+  takedown: { namespace: "podster-test-apps-takedown", previewNamespace: "podster-test-previews-takedown", kvNamespace: "d7".repeat(16), control: "takedown.content-fake.example.com" },
 } as const;
 export type ContentPartition = keyof typeof CONTENT_PARTITIONS;
 
@@ -133,8 +137,9 @@ function takeFault(faults: Fault[], op: Op) {
 // time as base64 parts named by hash, and the script written from the completion token.
 //
 // **Everything here is kept by script name, apart from the scripts and entries above, and `/reset` doesn't touch
-// it.** Spec files run at the same time against this one stand-in: `takedown.spec.ts` resets it and reads its whole
-// state, and an upload's test must neither lose its session to that reset nor show up in that state. So a script
+// it.** Spec files run at the same time against this one stand-in: `takedown.spec.ts` resets its partition and reads
+// that partition's whole state, and an upload's test must neither lose its session to that reset nor show up in that
+// state. So a script
 // written here is not in the set a read, a delete or the list above sees. Each test uploads under a name of its own.
 //
 // **What it answers on an error is an assumption:** no spike saw one. A fault is one thing the provider, or something

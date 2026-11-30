@@ -173,6 +173,9 @@ function focusLauncher(param: string, target: string) {
   const key = launcherKey(param, target);
   const pressed = lastLauncher?.isConnected && lastLauncher.getAttribute("data-sheet-launcher") === key ? lastLauncher : null;
   const launcher = pressed ?? document.querySelector<HTMLElement>(`[data-sheet-launcher="${CSS.escape(key)}"]`);
+  // A list can move the row while its Sheet is open, as Your agents does into its collapsed Disconnected section. A closed
+  // `<details>` can't hold focus, so it opens rather than let focus drop to the page.
+  for (let closed = launcher?.closest("details:not([open])"); closed; closed = closed.parentElement?.closest("details:not([open])")) (closed as HTMLDetailsElement).open = true;
   (launcher ?? document.getElementById("main-content"))?.focus();
 }
 

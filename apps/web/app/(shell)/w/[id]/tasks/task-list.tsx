@@ -8,6 +8,7 @@ import { SheetLink } from "@/components/sheet/target-sheet";
 import { BlockedLine, PrincipalName, TaskStatusBadge } from "./task-bits";
 import { nameOf, type Names, type TaskSummary } from "./task-model";
 import { countText, reviewsForMe, sortTasks, stageOf, type ListSort } from "./task-views";
+import { groupByCycle, type Cycle } from "./cycles-model";
 
 const SORTS: { value: ListSort; label: string }[] = [
   { value: "newest", label: "Task" },
@@ -20,16 +21,17 @@ const SORTS: { value: ListSort; label: string }[] = [
  * demo does, and Task sorts by the order the reads give, which is newest first. It scrolls inside its own region, so the page
  * never scrolls sideways.
  */
-export function TaskList({ blocked = {}, tasks, partial, me, names }: { blocked?: Record<string, string>; tasks: TaskSummary[]; partial: boolean; me: string; names: Names }) {
+export function TaskList({ blocked = {}, tasks, partial, me, names, cycles = null }: { blocked?: Record<string, string>; tasks: TaskSummary[]; partial: boolean; me: string; names: Names; /** Under the Cycle filter's All, rows group by cycle, sorted within each. */ cycles?: Cycle[] | null }) {
   const [sort, setSort] = useState<ListSort>("stage");
   const rows = useMemo(() => sortTasks(tasks, sort, (id) => nameOf(id, me, names)), [tasks, sort, me, names]);
+  const groups = useMemo(() => (cycles ? groupByCycle(rows, cycles) : null), [rows, cycles]);
   if (tasks.length === 0) return null;
   const label = SORTS.find((item) => item.value === sort)!.label;
   return (
     <div role="region" aria-label="Task table" tabIndex={0} className="overflow-x-auto rounded-[14px] border border-border bg-surface outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50">
       <table className="w-full min-w-[40rem] border-collapse text-left text-sm">
         <caption className="sr-only">
-          {countText(tasks.length, partial)} {tasks.length === 1 ? "task" : "tasks"}, sorted by {label.toLowerCase()}
+          {countText(tasks.length, partial)} {tasks.length === 1 ? "task" : "tasks"}, {groups ? "grouped by cycle and " : ""}sorted by {label.toLowerCase()}
         </caption>
         <thead className="text-xs">
           <tr>
@@ -46,11 +48,28 @@ export function TaskList({ blocked = {}, tasks, partial, me, names }: { blocked?
             </th>
           </tr>
         </thead>
-        <tbody>
-          {rows.map((task) => (
-            <TaskRow key={task.id} task={task} blocked={blocked[task.id]} me={me} names={names} />
-          ))}
-        </tbody>
+        {groups ? (
+          groups.map((group) => (
+            <tbody key={group.key || "no-cycle"}>
+              <tr>
+                {/* A cycle's name is whoever wrote it's words, shown as text. */}
+                <th scope="rowgroup" colSpan={4} className="border-b border-border bg-sunk px-4 py-2 text-xs font-semibold break-words">
+                  {group.label}
+                  {group.range ? <span className="font-normal text-muted-foreground"> · {group.range}</span> : null}
+                </th>
+              </tr>
+              {group.tasks.map((task) => (
+                <TaskRow key={task.id} task={task} blocked={blocked[task.id]} me={me} names={names} />
+              ))}
+            </tbody>
+          ))
+        ) : (
+          <tbody>
+            {rows.map((task) => (
+              <TaskRow key={task.id} task={task} blocked={blocked[task.id]} me={me} names={names} />
+            ))}
+          </tbody>
+        )}
       </table>
     </div>
   );

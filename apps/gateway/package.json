@@ -4,6 +4,7 @@
   "license": "MIT",
   "type": "module",
   "scripts": {
+    "postinstall": "node patches/agent-auth-clock-tolerance.mjs",
     "pretest": "node ../../e2e/test-timing-check.mjs && ../../scripts/build-api-worker.mjs --out-dir ../gateway/build/api",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"

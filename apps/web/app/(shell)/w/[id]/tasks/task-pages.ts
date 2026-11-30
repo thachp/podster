@@ -24,8 +24,8 @@ export type TaskPages = {
 };
 
 /** A read that doesn't reach the screen is at most this far from the reader's place. */
-type Held = { generation: number; tasks: TaskSummary[]; firstPageRows: number; laterFrom: string | null; cursor: string | null | undefined; pages: number; announce: { count: number } | null; lost: boolean };
-const nothingHeld = (generation: number): Held => ({ generation, tasks: [], firstPageRows: 0, laterFrom: null, cursor: undefined, pages: 0, announce: null, lost: false });
+type Held = { generation: number; filter: string; tasks: TaskSummary[]; firstPageRows: number; laterFrom: string | null; cursor: string | null | undefined; pages: number; announce: { count: number } | null; lost: boolean };
+const nothingHeld = (generation: number, filter = ""): Held => ({ generation, filter, tasks: [], firstPageRows: 0, laterFrom: null, cursor: undefined, pages: 0, announce: null, lost: false });
 
 /**
  * Keeps what the reader is looking at where it is when rows arrive above it, because a page adds to every group. Chrome and
@@ -53,8 +53,9 @@ export function rememberPlace() {
  * can't be trusted, so it's dropped. A new `firstRead` is the page reading again, which is the way back from a refusal.
  */
 export function useTaskPages(workspace: string, filter: string, start: string | null, generation: number, firstRead: unknown): TaskPages {
-  const [stored, setStored] = useState(() => nothingHeld(generation));
-  const held = stored.generation === generation ? stored : nothingHeld(generation);
+  const [stored, setStored] = useState(() => nothingHeld(generation, filter));
+  // Pages read for another filter, such as another cycle, are another list: their rows and cursor never carry over.
+  const held = stored.generation === generation && stored.filter === filter ? stored : nothingHeld(generation, filter);
   const [status, setStatus] = useState<TaskPages["status"]>("idle");
   const inFlight = useRef<AbortController | null>(null);
   const restore = useRef<(() => void) | null>(null);
@@ -69,9 +70,9 @@ export function useTaskPages(workspace: string, filter: string, start: string | 
   useEffect(() => {
     abort();
     setStatus("idle");
-  }, [abort, generation]);
+  }, [abort, generation, filter]);
   useEffect(() => {
-    setStored((now) => (now.lost ? nothingHeld(now.generation) : now));
+    setStored((now) => (now.lost ? nothingHeld(now.generation, now.filter) : now));
   }, [firstRead]);
   useLayoutEffect(() => {
     restore.current?.();
@@ -93,7 +94,7 @@ export function useTaskPages(workspace: string, filter: string, start: string | 
             restore.current = rememberPlace();
             const next = result.data.next_cursor;
             setStored((before) => {
-              const now = before.generation === generation ? before : nothingHeld(generation);
+              const now = before.generation === generation && before.filter === filter ? before : nothingHeld(generation, filter);
               if (!replace) return { ...now, tasks: [...now.tasks, ...rows], firstPageRows: now.pages === 0 ? rows.length : now.firstPageRows, laterFrom: now.pages === 1 ? from : now.laterFrom, cursor: next, pages: now.pages + 1, announce: { count: rows.length }, lost: false };
               // Later pages stay, as the reader's place, only if the new first page reaches where they start: it holds the task
               // the old first page ended on, where the later pages pick up, or one of theirs. A task joining the list pushes that
@@ -108,7 +109,7 @@ export function useTaskPages(workspace: string, filter: string, start: string | 
           } else if (result.status === 401) {
             goToSignIn();
           } else if (result.status === 403 || result.status === 404) {
-            setStored({ ...nothingHeld(generation), lost: true });
+            setStored({ ...nothingHeld(generation, filter), lost: true });
             setStatus("idle");
           } else {
             setStatus("failed");

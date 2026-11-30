@@ -14,6 +14,8 @@ import { PEOPLE_FAILURE_SLOT, PeopleRows } from "./task-people";
 import { TaskPlan } from "./task-plan";
 import { TaskAssets } from "./task-assets";
 import { TaskChangePanel } from "./task-change";
+import { CYCLE_FAILURE_SLOT, TaskCycleRow } from "./task-cycle";
+import type { CyclesOn } from "./cycles-model";
 import { MergeControl } from "./task-merge";
 import { DeploymentStageRow } from "./task-release-stage";
 import { mayManageAssets } from "@/components/files/model";
@@ -47,6 +49,8 @@ export type TaskSheetProps = {
    * themselves: nothing is sent until they do, and it's plain text the caller made from a name.
    */
   mention?: string;
+  /** The room's cycles while they're on, from the Board's read. Without it, or while a task read has no `cycle_id`, there's no Cycle property. */
+  cycles?: CyclesOn | null;
 };
 
 async function read<T>(path: string, signal: AbortSignal) {
@@ -62,7 +66,7 @@ async function read<T>(path: string, signal: AbortSignal) {
   return null;
 }
 
-export function TaskSheet({ me, names, orgNames = {}, resolve, room, outsideFilter, onTaskRead, needsYou, mention }: TaskSheetProps) {
+export function TaskSheet({ me, names, orgNames = {}, resolve, room, outsideFilter, onTaskRead, needsYou, mention, cycles = null }: TaskSheetProps) {
   return (
     <TargetSheet<LoadedTask>
       param="task"
@@ -80,7 +84,7 @@ export function TaskSheet({ me, names, orgNames = {}, resolve, room, outsideFilt
       description={(data) => `Workroom: ${plainName(data.room.name)}`}
       version={(data) => data.task.version}
     >
-      {(api) => <TaskBody api={api} me={me} names={names} orgNames={orgNames} outside={outsideFilter?.(api.data.task.id) ?? false} onTaskRead={onTaskRead} pageHref={taskPageHref(api.data.workspace, api.data.task.id)} needsYou={needsYou} mention={mention} />}
+      {(api) => <TaskBody api={api} me={me} names={names} orgNames={orgNames} outside={outsideFilter?.(api.data.task.id) ?? false} onTaskRead={onTaskRead} pageHref={taskPageHref(api.data.workspace, api.data.task.id)} needsYou={needsYou} mention={mention} cycles={cycles} />}
     </TargetSheet>
   );
 }
@@ -114,7 +118,7 @@ const isThisTask = (value: unknown, id: string): value is TaskSummary => typeof 
  * The task's body, in the Sheet and on its own page alike: content on the left, properties on the right (SheetColumns), one
  * activity stream of messages and events, oldest first, and a next-step card that says what's next and who acts.
  */
-export function TaskBody({ api, me, names, orgNames, outside, onTaskRead, pageHref, needsYou, mention }: { api: SheetApi<LoadedTask>; me: string; names: Names; orgNames: Names; outside: boolean; onTaskRead?: (task: TaskSummary) => void; pageHref?: string; needsYou?: readonly string[]; mention?: string }) {
+export function TaskBody({ api, me, names, orgNames, outside, onTaskRead, pageHref, needsYou, mention, cycles = null }: { api: SheetApi<LoadedTask>; me: string; names: Names; orgNames: Names; outside: boolean; onTaskRead?: (task: TaskSummary) => void; pageHref?: string; needsYou?: readonly string[]; mention?: string; cycles?: CyclesOn | null }) {
   const { data } = api;
   const { task } = data;
   // Outlives the action controls, which start fresh for each version, so the result stays on screen.
@@ -183,6 +187,8 @@ export function TaskBody({ api, me, names, orgNames, outside, onTaskRead, pageHr
             </dd>
           </>
         ) : null}
+        {/* Only while cycles are on: the task read leaves `cycle_id` out while they're off. */}
+        {cycles && "cycle_id" in task ? <TaskCycleRow key={`${version}:${task.cycle_id ?? ""}`} api={actionsApi} cycles={cycles} archived={archived} onNotice={setNotice} /> : null}
         <dt className="text-muted-foreground">Task</dt>
         <dd className="truncate font-mono text-xs leading-5" title={task.id}>
           {task.id}
@@ -191,6 +197,7 @@ export function TaskBody({ api, me, names, orgNames, outside, onTaskRead, pageHr
         <dd>{task.submission_no > 0 ? task.submission_no : "None yet"}</dd>
       </dl>
       <SheetFailureSlot api={actionsApi} at={PEOPLE_FAILURE_SLOT} />
+      {cycles && "cycle_id" in task ? <SheetFailureSlot api={actionsApi} at={CYCLE_FAILURE_SLOT} /> : null}
       {/* Fresh for each version, like the actions, so a key or a note from before a change can't go out against what's on screen now. */}
       <TaskNextStep
         workspace={data.workspace}

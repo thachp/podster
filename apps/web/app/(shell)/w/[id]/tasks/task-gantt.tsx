@@ -11,7 +11,7 @@ import { isOutage } from "./load-tasks";
 import { BlockedLine, PrincipalName, TaskStatusBadge } from "./task-bits";
 import { GanttForecastPanel } from "./task-gantt-forecast";
 import { estimateText, ganttPlan, ganttPlanNote, slackText, spanText, type GanttPlan, type GanttPlanRow } from "./task-gantt-model";
-import { GanttTimeline } from "./task-gantt-timeline";
+import { GanttTimeline, type TimelineCycles } from "./task-gantt-timeline";
 import { nameOf, type Names, type TaskSummary } from "./task-model";
 import type { PlanRead } from "./task-plan-model";
 import { sortTasks } from "./task-views";
@@ -66,7 +66,7 @@ const FOCUS = "outline-none focus-visible:ring-2 focus-visible:ring-ring";
  * accessible source, and the timeline draws what it says. Every date comes from the server. The table scrolls inside its own
  * region, so the page never scrolls sideways.
  */
-export function TaskGantt({ blocked = {}, tasks, read, selected, me, names, role, archived, workspace, coordinates = false }: { blocked?: Record<string, string>; tasks: TaskSummary[]; read: GanttRead; selected: string | null; me: string; names: Names; role: string | undefined; archived: boolean; workspace: string; coordinates?: boolean }) {
+export function TaskGantt({ blocked = {}, tasks, read, selected, me, names, role, archived, workspace, coordinates = false, cycles = null }: { blocked?: Record<string, string>; tasks: TaskSummary[]; read: GanttRead; selected: string | null; me: string; names: Names; role: string | undefined; archived: boolean; workspace: string; coordinates?: boolean; cycles?: TimelineCycles | null }) {
   const { plan, status, reload } = read;
   const table = useRef<HTMLDivElement>(null);
   const waiting = status === "loading" && !plan ? "Loading" : "Unavailable";
@@ -95,7 +95,7 @@ export function TaskGantt({ blocked = {}, tasks, read, selected, me, names, role
         </Notice>
       ) : null}
       {note ? <p className="text-sm text-muted-foreground">{note}</p> : null}
-      {plan?.forecast && rows.length > 0 ? <GanttTimeline plan={plan} forecast={plan.forecast} rows={rows} tableRef={table} /> : null}
+      {plan?.forecast && rows.length > 0 ? <GanttTimeline plan={plan} forecast={plan.forecast} rows={rows} tableRef={table} cycles={cycles} /> : null}
       {rows.length > 0 ? (
         <div ref={table} role="region" aria-label="Task plan table" tabIndex={0} className={cn("overflow-x-auto rounded-[14px] border border-border bg-surface focus-visible:ring-offset-2 focus-visible:ring-offset-background", FOCUS)}>
           <table className="w-full min-w-[48rem] border-separate border-spacing-0 text-left text-sm">

@@ -158,3 +158,54 @@ describe("General, for someone who doesn't manage the room", () => {
     expect(boundaryProblems(await page(), clients)).toEqual([]);
   });
 });
+
+describe("Planning's Cycles switch (CYCLES.md, ruling 1)", () => {
+  const userEvent = async () => (await import("@testing-library/user-event")).default.setup();
+
+  it("is a switch for the owner, off by default, saying what turning it off keeps", async () => {
+    await show();
+    const cycles = row("Cycles");
+    expect(within(cycles).getByRole("switch", { name: "Cycles" })).toHaveAttribute("aria-checked", "false");
+    expect(cycles).toHaveTextContent("Turning it off hides cycles and keeps each task's cycle");
+    expect(cycles).toHaveTextContent("The owner and room admins can change this.");
+  });
+
+  it("sends the room's policy version and the new value, and changes nothing on screen until the server answers", async () => {
+    const sent: { url: string; method?: string; body: unknown }[] = [];
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      sent.push({ url, method: init?.method, body: JSON.parse(String(init?.body ?? "null")) });
+      return new Response(JSON.stringify({ cycles: true, policy_version: 4 }), { status: 200 });
+    });
+    const user = await userEvent();
+    await show();
+    const toggle = within(row("Cycles")).getByRole("switch", { name: "Cycles" });
+    await user.click(toggle);
+    expect(sent).toEqual([{ url: "/api/v1/workspaces/ws_1/planning", method: "PUT", body: { policy_version: 3, cycles: true } }]);
+    // The page shows the server's value after its refresh, never a guess.
+    expect(toggle).toHaveAttribute("aria-checked", "false");
+    expect(await within(row("Cycles")).findByText("Cycles are on. The Board shows the current cycle.")).toBeInTheDocument();
+  });
+
+  it("says when it's on what the Board does, for an admin too", async () => {
+    state.me = "per_admin";
+    (state.room as { cycles_enabled?: boolean }).cycles_enabled = true;
+    await show();
+    expect(within(row("Cycles")).getByRole("switch", { name: "Cycles" })).toHaveAttribute("aria-checked", "true");
+    expect(row("Cycles")).toHaveTextContent("The Board shows the current cycle, and tasks can be put in one. Turning this off hides cycles and keeps each task's cycle.");
+  });
+
+  it("is read-only, with a sentence, for someone who doesn't manage the room, and in an archived room", async () => {
+    state.me = "per_member";
+    state.room = { id: "ws_1", name: "Launch room", owner: "per_owner", owner_org: "org_a", status: "active", policy_version: null, cycles_enabled: true, members: [{ principal_id: "per_member", kind: "person", org_id: "org_a", role: "member" }] };
+    const member = await show();
+    expect(within(row("Cycles")).queryByRole("switch")).toBeNull();
+    expect(row("Cycles")).toHaveTextContent("On");
+    expect(row("Cycles")).toHaveTextContent("The owner and room admins can change this.");
+    member.unmount();
+    state.me = "per_owner";
+    state.room = { id: "ws_1", name: "Launch room", owner: "per_owner", owner_org: "org_a", status: "archived", policy_version: 3, members: [] };
+    await show();
+    expect(within(row("Cycles")).queryByRole("switch")).toBeNull();
+    expect(row("Cycles")).toHaveTextContent("Bring this workroom back to change this.");
+  });
+});

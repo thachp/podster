@@ -9,6 +9,8 @@ import { membersOf } from "../team/model";
 import { Group, ONLY_MANAGERS, ONLY_MEMBERS, settled } from "./group";
 import { releaseAvailability, type ReleaseConfig } from "./release-model";
 import { availability, type RoomRepository } from "./repository-model";
+import { PlanningSwitch } from "./planning-switch";
+import { planningText } from "./planning-text";
 import { RoomControls } from "./room-controls";
 import { settingsHref } from "./settings-model";
 import { TransferOwnership } from "./transfer-ownership";
@@ -18,7 +20,7 @@ import { WhenDone } from "./when-done";
 const quiet = (text: string) => <p className="pt-1 text-muted-foreground">{text}</p>;
 
 /**
- * Settings · General (after `apps/demo`'s `generalTab()`, 2026-11-29): the workroom at a glance, its name and owner, and
+ * Settings · General (after `apps/demo`'s `generalTab()`, 2026-11-29): the workroom at a glance, its name and owner, Planning's Cycles switch, and
  * "When it's done". Every value comes from a read another screen already makes, and is shown only where that read answers
  * this viewer: who can see it from the visibility read (a member gets the value alone, decision 275; a guest is refused),
  * the repository from its read (refused to anyone who doesn't see the whole room), and where it goes live and who approves a
@@ -132,6 +134,13 @@ export async function generalSection(id: string, room: Workroom): Promise<React.
             </div>
           </SettingsRow>
         ) : null}
+      </Group>
+
+      {/* Cycles (CYCLES.md): off until the owner or a human admin turns them on, and read by everyone else in the room. */}
+      <Group id="general-planning" label="Planning">
+        <SettingsRow label="Cycles" description={planningText(room.cycles_enabled === true)}>
+          <PlanningSwitch roomId={id} on={room.cycles_enabled === true} policyVersion={room.policy_version} manages={manages} archived={archived} />
+        </SettingsRow>
       </Group>
 
       {/* Archive and unarchive go to the owner and admins, whom the server sends a policy version; delete is the owner's alone. */}

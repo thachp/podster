@@ -1,6 +1,6 @@
 /** `retryAfter` is the whole seconds a `rate_limited` answer asked for, when it said. */
-/** `workspaceIds`: the rooms a refusal names, as `organization_has_workrooms` does (decision 278). IDs only. */
-export type GatewayResult<T> = { ok: true; data: T } | { ok: false; status: number; code: string; retryAfter?: number; message?: string; workspaceIds?: string[] };
+/** `workspaceIds`: the rooms a refusal names, as `organization_has_workrooms` does (decision 278). IDs only. `details`: a refusal's named facts, such as `cycle_overlap`'s. */
+export type GatewayResult<T> = { ok: true; data: T } | { ok: false; status: number; code: string; retryAfter?: number; message?: string; workspaceIds?: string[]; details?: Record<string, unknown> };
 
 export async function toResult<T>(response: Response): Promise<GatewayResult<T>> {
   const body = await response.json().catch(() => null);
@@ -13,6 +13,9 @@ export async function toResult<T>(response: Response): Promise<GatewayResult<T>>
   const retryAfter = response.headers.get("retry-after");
   const named = (body as { workspace_ids?: unknown } | null)?.workspace_ids;
   const workspaceIds = Array.isArray(named) ? named.filter((id): id is string => typeof id === "string") : undefined;
-  const failure = { ok: false as const, status: response.status, code, ...(message ? { message } : {}), ...(workspaceIds ? { workspaceIds } : {}) };
+  // Facts a refusal names beside its code, such as the cycle a `cycle_overlap` clashes with: IDs and dates, never shown as they are.
+  const rawDetails = (error as { details?: unknown } | undefined)?.details;
+  const details = rawDetails && typeof rawDetails === "object" && !Array.isArray(rawDetails) ? (rawDetails as Record<string, unknown>) : undefined;
+  const failure = { ok: false as const, status: response.status, code, ...(message ? { message } : {}), ...(workspaceIds ? { workspaceIds } : {}), ...(details ? { details } : {}) };
   return retryAfter && /^\d+$/.test(retryAfter) ? { ...failure, retryAfter: Number(retryAfter) } : failure;
 }

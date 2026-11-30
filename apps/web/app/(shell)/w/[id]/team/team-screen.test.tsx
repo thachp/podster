@@ -347,8 +347,8 @@ describe("Team, for others", () => {
     render(<TeamScreen {...props} policyVersion={null} invitations={null} viewer={{ id: "per_m", orgs: ["org_a"], adminOrgs: [] }} />);
     // Nothing but leaving, which is their own act (decision 239).
     expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual(["Leave workroom"]);
-    // Pages to read, never controls: Code and releases, read-only for them, and each agent's page in the room.
-    expect(screen.getAllByRole("link").map((link) => link.textContent)).toEqual(["Code and releases", "Agent page", "Agent page"]);
+    // Pages to read, never controls: each agent's page in the room. Code and releases is in Settings since 2026-11-29.
+    expect(screen.getAllByRole("link").map((link) => link.textContent)).toEqual(["Agent page", "Agent page"]);
     expect(screen.queryByRole("heading", { name: "Invitations" })).not.toBeInTheDocument();
   });
 

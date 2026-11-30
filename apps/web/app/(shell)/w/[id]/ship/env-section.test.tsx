@@ -92,6 +92,101 @@ describe("the environment section", () => {
     expect(sent[1]).toEqual({ method: "DELETE", url: "/api/v1/workspaces/ws_1/app-env/SHOP_TIMEZONE", body: { expected_version: 3 } });
   });
 
+  it("lists an added, edited and removed variable from the command's answer, without waiting for the page to refresh", async () => {
+    // Staging, 2026-11-30: "Added." above "This app has no variables." until a reload. The test router's refresh never
+    // lands, so the page's read stays where it was: only each command's answer can move the list.
+    const user = userEvent.setup();
+    const added = { name: "API_BASE", kind: "plain" as const, value: "https://api.example", preview: { mode: "same" as const }, set_by: "per_o", updated_at: Date.UTC(2026, 10, 30) };
+    const view = render(<EnvSection roomId="ws_1" read={{ kind: "read", env: { version: 0, variables: [] } }} manages />);
+    expect(screen.getByText("This app has no variables.")).toBeInTheDocument();
+    const list = () => screen.getByRole("list", { name: "Environment variables" });
+
+    reply = { status: 200, body: { version: 1, variables: [added] } };
+    await user.click(screen.getByRole("button", { name: "Add a variable" }));
+    const addForm = screen.getByRole("form", { name: "Add a variable" });
+    await user.type(within(addForm).getByLabelText("Name"), "API_BASE");
+    await user.type(within(addForm).getByLabelText("Value on the live site"), "https://api.example");
+    await user.click(within(addForm).getByRole("button", { name: "Add variable" }));
+    expect(await screen.findByText(/^Added\./)).toBeInTheDocument();
+    expect(screen.queryByText("This app has no variables.")).toBeNull();
+    expect(list()).toHaveTextContent("API_BASE");
+    expect(list()).toHaveTextContent("https://api.example");
+    expect(list()).toHaveTextContent("Previews: same value");
+    expect(sent[0].body).toMatchObject({ expected_version: 0 });
+
+    reply = { status: 200, body: { version: 2, variables: [{ ...added, value: "https://v2.example" }] } };
+    await user.click(screen.getByRole("button", { name: "Edit API_BASE" }));
+    const editForm = screen.getByRole("form", { name: "Edit API_BASE" });
+    const value = within(editForm).getByLabelText("Value on the live site");
+    await user.clear(value);
+    await user.type(value, "https://v2.example");
+    await user.click(within(editForm).getByRole("button", { name: "Save" }));
+    expect(await screen.findByText(/^Saved\./)).toBeInTheDocument();
+    expect(list()).toHaveTextContent("https://v2.example");
+    expect(list()).not.toHaveTextContent("https://api.example");
+    // The edit goes at the version the add answered, not the stale read's, so it isn't refused as a conflict.
+    expect(sent[1].body).toMatchObject({ expected_version: 1 });
+
+    reply = { status: 200, body: { version: 3, variables: [] } };
+    await user.click(screen.getByRole("button", { name: "Remove" }));
+    await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Remove the variable" }));
+    expect(await screen.findByText(/^Removed\./)).toBeInTheDocument();
+    expect(screen.getByText("This app has no variables.")).toBeInTheDocument();
+    expect(list()).not.toHaveTextContent("API_BASE");
+    expect(sent[2]).toEqual({ method: "DELETE", url: "/api/v1/workspaces/ws_1/app-env/API_BASE", body: { expected_version: 2 } });
+
+    // A refresh that lands later at the same version or past it is what shows, and an older read never comes back over it.
+    view.rerender(<EnvSection roomId="ws_1" read={{ kind: "read", env: { version: 1, variables: [added] } }} manages />);
+    expect(screen.getByText("This app has no variables.")).toBeInTheDocument();
+    view.rerender(<EnvSection roomId="ws_1" read={{ kind: "read", env: { version: 4, variables: [{ ...added, name: "TZ", value: "UTC" }] } }} manages />);
+    expect(list()).toHaveTextContent("TZ");
+    expect(screen.queryByText("This app has no variables.")).toBeNull();
+
+    // The next change goes at the version the read that landed holds.
+    reply = { status: 200, body: { version: 5, variables: [] } };
+    await user.click(screen.getByRole("button", { name: "Remove" }));
+    await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Remove the variable" }));
+    await waitFor(() => expect(sent).toHaveLength(4));
+    expect(sent[3]).toEqual({ method: "DELETE", url: "/api/v1/workspaces/ws_1/app-env/TZ", body: { expected_version: 4 } });
+    expect(await screen.findByText("This app has no variables.")).toBeInTheDocument();
+  });
+
+  it("keeps an answered list through a conflict and a refusal after it, and says each", async () => {
+    const user = userEvent.setup();
+    const added = { name: "API_BASE", kind: "plain" as const, value: "https://api.example", preview: { mode: "same" as const }, set_by: "per_o", updated_at: Date.UTC(2026, 10, 30) };
+    render(<EnvSection roomId="ws_1" read={{ kind: "read", env: { version: 0, variables: [] } }} manages />);
+    const list = () => screen.getByRole("list", { name: "Environment variables" });
+
+    reply = { status: 200, body: { version: 1, variables: [added] } };
+    await user.click(screen.getByRole("button", { name: "Add a variable" }));
+    const addForm = screen.getByRole("form", { name: "Add a variable" });
+    await user.type(within(addForm).getByLabelText("Name"), "API_BASE");
+    await user.type(within(addForm).getByLabelText("Value on the live site"), "https://api.example");
+    await user.click(within(addForm).getByRole("button", { name: "Add variable" }));
+    expect(await screen.findByText(/^Added\./)).toBeInTheDocument();
+
+    reply = { status: 409, body: { error: { code: "version_conflict", message: "version_conflict" } } };
+    await user.click(screen.getByRole("button", { name: "Edit API_BASE" }));
+    const editForm = screen.getByRole("form", { name: "Edit API_BASE" });
+    await user.clear(within(editForm).getByLabelText("Value on the live site"));
+    await user.type(within(editForm).getByLabelText("Value on the live site"), "https://v2.example");
+    await user.click(within(editForm).getByRole("button", { name: "Save" }));
+    expect(await screen.findByText(/Someone changed the variables while you were working/)).toBeInTheDocument();
+    expect(sent[1].body).toMatchObject({ expected_version: 1 });
+    await user.click(within(screen.getByRole("form", { name: "Edit API_BASE" })).getByRole("button", { name: "Cancel" }));
+    expect(list()).toHaveTextContent("API_BASE");
+    expect(list()).toHaveTextContent("https://api.example");
+    expect(screen.queryByText("This app has no variables.")).toBeNull();
+
+    reply = { status: 429, body: { error: { code: "env_rate_limited", message: "env_rate_limited" } } };
+    await user.click(screen.getByRole("button", { name: "Remove" }));
+    await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Remove the variable" }));
+    expect(await screen.findByText(/60 times in the last hour/)).toBeInTheDocument();
+    expect(sent[2]).toEqual({ method: "DELETE", url: "/api/v1/workspaces/ws_1/app-env/API_BASE", body: { expected_version: 1 } });
+    expect(list()).toHaveTextContent("API_BASE");
+    expect(screen.queryByText("This app has no variables.")).toBeNull();
+  });
+
   it("says a refusal in words, changing nothing", async () => {
     const user = userEvent.setup();
     reply = { status: 429, body: { error: { code: "env_rate_limited", message: "env_rate_limited" } } };

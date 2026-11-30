@@ -46,6 +46,22 @@ const isVariable = (value: unknown): value is AppEnvVariable => {
   );
 };
 
+/**
+ * The set, checked for shape, as the read and each command give it: `setAppEnvVar` and `removeAppEnvVar` answer the set as
+ * changed. Anything else is null.
+ */
+export function appEnvOf(data: unknown): AppEnv | null {
+  const body = data as { version?: unknown; variables?: unknown } | null;
+  if (
+    !body ||
+    typeof body.version !== "number" ||
+    !Array.isArray(body.variables) ||
+    !body.variables.every(isVariable)
+  )
+    return null;
+  return { version: body.version, variables: body.variables };
+}
+
 /** The read, checked for shape. Anything else is a failed read, never "no variables" (review standard 3). */
 export function appEnvRead(result: GatewayResult<unknown> | null): AppEnvRead {
   if (result === null) return { kind: "off" };
@@ -55,19 +71,16 @@ export function appEnvRead(result: GatewayResult<unknown> | null): AppEnvRead {
       : result.status === 403
         ? { kind: "hidden" }
         : { kind: "failed" };
-  const body = result.data as { version?: unknown; variables?: unknown } | null;
-  if (
-    !body ||
-    typeof body.version !== "number" ||
-    !Array.isArray(body.variables) ||
-    !body.variables.every(isVariable)
-  )
-    return { kind: "failed" };
-  return {
-    kind: "read",
-    env: { version: body.version, variables: body.variables },
-  };
+  const env = appEnvOf(result.data);
+  return env ? { kind: "read", env } : { kind: "failed" };
 }
+
+/**
+ * What the section shows: the page's read, or a command's answer the read hasn't caught up with yet. The set's version rises
+ * on every change, so the higher one is the newer, and a refresh that lands later, at the same version or past it, wins.
+ */
+export const newerEnv = (read: AppEnv, answered: AppEnv | null): AppEnv =>
+  answered !== null && answered.version > read.version ? answered : read;
 
 const bytes = (text: string) => new TextEncoder().encode(text).length;
 

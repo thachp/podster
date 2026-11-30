@@ -17,14 +17,14 @@ import { previewRead, previewState } from "./preview-model";
 import { PreviewSection } from "./preview-section";
 import { AppDomain, PreviewHostname } from "./custom-domain";
 import { ReleaseHistory, ReleaseStep } from "./release-step";
-import { historyRead, releaseNow, type HistoryRead } from "./release-history";
+import { historyRead, NOTHING, releaseNow, type HistoryRead, type ReleaseNow } from "./release-history";
 import { LiveBanner } from "./live-banner";
 import { ReleaseFailed, ReleaseGoing, TakenOff } from "./release-progress";
 import { ApprovedWork, Infrastructure, Step } from "./ship-steps";
 import { ShipSections } from "./ship-sections";
 import { ShareRepository } from "./share-repository";
 import { ShipTaskSheet } from "./ship-task-sheet";
-import { SectionBoundary } from "./section-boundary";
+import { LIVE_FAILED, PartFailed, SectionBoundary } from "./section-boundary";
 import { roomAppRead } from "./room-app";
 import { appEnvRead } from "./env-model";
 import { EnvSection } from "./env-section";
@@ -129,7 +129,9 @@ export default async function Ship({ params }: { params: Promise<{ id: string }>
   const history: HistoryRead | null = releasesRead ? guarded(id, "history", () => historyRead(releasesRead, shipTasks, taskList?.ok === false) ?? { kind: "failed" }, { kind: "failed" }) : null;
   const app = guarded(id, "app", () => roomAppRead(appRead), { kind: "failed" });
   // Where the release stands now (gap item 4, 2026-11-29): the live banner and the panels above the steps, from the same reads.
-  const now = guarded(id, "now", () => releaseNow(history, shipTasks, app), releaseNow(null));
+  // Null where working it out failed: then the banner's place says so, and the rest of Releases draws from nothing live.
+  const nowRead = guarded<ReleaseNow | null>(id, "now", () => releaseNow(history, shipTasks, app), null);
+  const now = nowRead ?? NOTHING;
   // What customers have: the room's live release, or else a checked task's served one, with the preview the server compared.
   const liveCommit = now.live?.release.commitSha ?? liveNow(shipTasks)?.release.commit_sha ?? null;
   const live = liveCommit ? { commitSha: liveCommit, serving } : null;
@@ -145,7 +147,7 @@ export default async function Ship({ params }: { params: Promise<{ id: string }>
     </Step>
   ) : (
     <>
-      <LiveBanner roomId={id} now={now} mayGoBack={mayGoBack} />
+      {nowRead === null ? <PartFailed message={LIVE_FAILED} /> : <LiveBanner roomId={id} now={now} mayGoBack={mayGoBack} />}
       {now.going ? <ReleaseGoing going={now.going} /> : null}
       {now.failed ? <ReleaseFailed release={now.failed} live={now.live?.release ?? null} mayRelease={mayGoBack} fixTaskHref={fixTaskHref} /> : null}
       {now.takenOff ? <TakenOff release={now.takenOff} mayRelease={mayGoBack} fixTaskHref={fixTaskHref} /> : null}

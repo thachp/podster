@@ -28,3 +28,28 @@ describe("a Ship section that throws", () => {
     expect(screen.getByText("Infrastructure stays")).toBeInTheDocument();
   });
 });
+
+describe("Try again on a section that threw", () => {
+  it("renders the section afresh, so it shows again once it works, and reads the page again", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { default: userEvent } = await import("@testing-library/user-event");
+    const { routerCalls } = await import("@/test/next-navigation");
+    const before = routerCalls.refresh;
+    let broken = true;
+    function Flaky() {
+      if (broken) throw new Error("odd answer");
+      return <p>Releases are back</p>;
+    }
+    render(
+      <SectionBoundary>
+        <Flaky />
+      </SectionBoundary>,
+    );
+    expect(screen.getByText(SECTION_FAILED)).toBeInTheDocument();
+    broken = false;
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(screen.getByText("Releases are back")).toBeInTheDocument();
+    expect(screen.queryByText(SECTION_FAILED)).toBeNull();
+    expect(routerCalls.refresh).toBe(before + 1);
+  });
+});

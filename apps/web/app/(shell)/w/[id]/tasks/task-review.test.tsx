@@ -291,13 +291,13 @@ describe("the review popover", () => {
 describe("editing in place", () => {
   const mine = () => json(200, detail({ status: "open", requester: "per_me", reviewer: "per_o", assignee: null }));
 
-  it("opens the brief for editing when the instructions are clicked", async () => {
+  it("edits the instructions in place when they're clicked (735)", async () => {
     answer = mine;
     const user = userEvent.setup();
     await open();
     await user.click(screen.getByText("Write it"));
-    expect(screen.getByRole("form", { name: "Edit task" })).toBeInTheDocument();
-    expect(screen.getByLabelText("Title")).toHaveFocus();
+    expect(screen.getByRole("form", { name: "Edit instructions" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Instructions")).toHaveFocus();
   });
 
   it("saves with ⌘↵ against the version it read", async () => {

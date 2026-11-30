@@ -60,7 +60,10 @@ export function EnvSection({
   if (read.kind === "hidden")
     return <p className="text-sm text-muted-foreground">{ENV_HIDDEN}</p>;
   if (read.kind === "failed") return <ReadFailure />;
-  return <EnvList roomId={roomId} env={read.env} manages={manages} />;
+  // Keyed by the room, so one room's answered set never shows in another's.
+  return (
+    <EnvList key={roomId} roomId={roomId} env={read.env} manages={manages} />
+  );
 }
 
 function EnvList({
@@ -82,7 +85,11 @@ function EnvList({
   const env = newerEnv(read, answered);
   const took = (data: unknown) => {
     const next = appEnvOf(data);
-    if (next) setAnswered(next);
+    // Only ever forward: an answer that comes back late, below one already shown, never moves the list back.
+    if (next)
+      setAnswered((shown) =>
+        shown !== null && shown.version >= next.version ? shown : next,
+      );
   };
   const base = `/api/v1/workspaces/${encodeURIComponent(roomId)}/app-env`;
   const at = (name: string) => `${base}/${encodeURIComponent(name)}`;

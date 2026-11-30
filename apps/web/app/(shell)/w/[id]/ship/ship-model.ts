@@ -3,6 +3,7 @@ import { parseTaskRelease, type ReleaseRead, type TaskRelease } from "../tasks/r
 import type { RepoGrant } from "../settings/repository-model";
 import type { Preview, PreviewRead, PreviewRelease } from "./preview-model";
 import { previewState } from "./preview-model";
+import { envPending, type AppEnvRead, type EnvPending } from "./env-model";
 
 /**
  * Ship's three steps (DEMO-TO-WEB.md slice 7): approved work, the preview, and the release to customers. Everything here
@@ -55,9 +56,32 @@ export function releaseStand(task: ShipTask): ReleaseStand {
   return "not-live";
 }
 
-/** Approved work that isn't live yet: a merged task whose latest release isn't served, newest merge first. */
-export function approvedWork(tasks: ShipTask[]): ShipTask[] {
-  return tasks.filter((task) => task.mergeSha !== null && releaseStand(task) !== "live").toSorted(byNewestMerge);
+/**
+ * What customers have now, for telling which merged work is already in it: the live release's commit, from the room's list
+ * or a checked task's served release, and the preview the server compared, if any.
+ */
+export type LiveNow = { commitSha: string; serving: PreviewRelease | null } | null;
+
+/**
+ * Whether a merged task's work is already live, from reads Ship already made and no new GitHub call. A task is live only
+ * when its own latest release is served, its merge commit is the live commit, or the server compared the preview's commit,
+ * which is the live commit, and listed the merge as included (`PreviewRelease.merges`). Anything else stays shown as not
+ * live: a merge in neither list, one with no compare, and one merged earlier but no longer in the live commit (a revert).
+ * The order merges were recorded in is never taken as ancestry (the architect, 2026-11-30): hiding real unreleased work
+ * is worse than showing a row too many.
+ */
+export function inLive(task: ShipTask, live: LiveNow): boolean {
+  if (task.mergeSha === null) return false;
+  if (releaseStand(task) === "live") return true;
+  if (live === null) return false;
+  if (task.mergeSha === live.commitSha) return true;
+  const serving = live.serving;
+  return serving !== null && serving.commit_sha === live.commitSha && serving.merges !== undefined && listed(task, serving.merges.included);
+}
+
+/** Approved work that isn't live yet: a merged task that isn't in what customers have (`inLive`), newest merge first. */
+export function approvedWork(tasks: ShipTask[], live: LiveNow = null): ShipTask[] {
+  return tasks.filter((task) => task.mergeSha !== null && !inLive(task, live)).toSorted(byNewestMerge);
 }
 
 const byNewestMerge = (a: ShipTask, b: ShipTask) => (b.mergedAt ?? -1) - (a.mergedAt ?? -1);
@@ -112,19 +136,25 @@ export type ReleasePlan =
   | { kind: "unknown" }
   | { kind: "private" }
   | { kind: "archived" }
-  | { kind: "nothing-new" }
+  | { kind: "nothing-new"; staticEnv?: boolean }
   | { kind: "unchecked" }
   | { kind: "make-preview" }
   | { kind: "update-preview"; task: ShipTask }
   | { kind: "wait-preview" }
   | { kind: "waiting"; release: TaskRelease; task: ShipTask; build: string | null }
   | { kind: "going-live"; release: TaskRelease; task: ShipTask }
-  | { kind: "from-preview"; serving: PreviewRelease & { build_id: string }; task: ShipTask | null; included: number; storage: boolean }
-  | { kind: "direct"; task: ShipTask & { mergeSha: string } };
+  | { kind: "from-preview"; serving: PreviewRelease & { build_id: string }; task: ShipTask | null; included: number; storage: boolean; env: EnvPending | null; envOnly: boolean }
+  | { kind: "direct"; task: ShipTask & { mergeSha: string }; env: EnvPending | null; envOnly: boolean };
 
-export type PlanInput = { read: PreviewRead; tasks: ShipTask[]; failedChecks: number; isPublic: boolean | null; archived: boolean };
+/**
+ * `env` is the app variables' read (decision 277). Where the code customers have is already the newest, a release still
+ * carries a change to the variables: the same commit again, under the new version, asked and approved as any release.
+ * `live` is what customers have, so work already in it isn't counted as new.
+ */
+export type PlanInput = { read: PreviewRead; tasks: ShipTask[]; failedChecks: number; isPublic: boolean | null; archived: boolean; env?: AppEnvRead | null; live?: LiveNow };
 
-export function releasePlan({ read, tasks, failedChecks, isPublic, archived }: PlanInput): ReleasePlan {
+export function releasePlan({ read, tasks, failedChecks, isPublic, archived, env = null, live = null }: PlanInput): ReleasePlan {
+  const pending = envPending(env);
   if (read.kind === "unavailable") return { kind: "unavailable" };
   if (read.kind === "failed" || read.kind === "hidden") return { kind: "unknown" };
   // The owner, admins and, since 2026-11-29, members who are people can read visibility (decision 275). Known private hides
@@ -135,9 +165,18 @@ export function releasePlan({ read, tasks, failedChecks, isPublic, archived }: P
   if (read.kind === "off") {
     const newest = newestMerged(tasks);
     if (newest === null || newest.mergeSha === null) return failedChecks > 0 ? { kind: "unchecked" } : { kind: "nothing-new" };
-    return standOf(newest) ?? { kind: "direct", task: newest as ShipTask & { mergeSha: string } };
+    const direct = newest as ShipTask & { mergeSha: string };
+    const stand = standOf(newest);
+    if (stand?.kind === "nothing-new") return pending ? { kind: "direct", task: direct, env: pending, envOnly: true } : withStaticEnv(stand, env);
+    return stand ?? { kind: "direct", task: direct, env: pending, envOnly: false };
   }
-  return fromPreview(read.preview, tasks, failedChecks);
+  return fromPreview(read.preview, tasks, failedChecks, pending, env, live);
+}
+
+/** Nothing new, saying so where the variables changed but the live release is static, which is given none. */
+function withStaticEnv(plan: ReleasePlan, env: AppEnvRead | null): ReleasePlan {
+  const live = env?.kind === "read" ? env.env.live : undefined;
+  return live?.static === true && env?.kind === "read" && env.env.version > live.env_version ? { kind: "nothing-new", staticEnv: true } : plan;
 }
 
 function standOf(task: ShipTask): ReleasePlan | null {
@@ -150,12 +189,12 @@ function standOf(task: ShipTask): ReleasePlan | null {
   return null;
 }
 
-function fromPreview(preview: Preview | null, tasks: ShipTask[], failedChecks: number): ReleasePlan {
+function fromPreview(preview: Preview | null, tasks: ShipTask[], failedChecks: number, pending: EnvPending | null, env: AppEnvRead | null, live: LiveNow): ReleasePlan {
   const newest = newestMerged(tasks);
   const shown = previewState(preview);
   const serving = preview?.serving ?? null;
   if (shown.state === "deleting" || shown.state === "building" || shown.state === "replacing") return { kind: "wait-preview" };
-  if (serving === null) return newest ? { kind: "make-preview" } : failedChecks > 0 ? { kind: "unchecked" } : { kind: "nothing-new" };
+  if (serving === null) return newest ? { kind: "make-preview" } : failedChecks > 0 ? { kind: "unchecked" } : withStaticEnv({ kind: "nothing-new" }, env);
   // The preview's own task, read for when its commit merged and whether its build is already live or asked for. Without it,
   // nothing is offered: not even Update preview, which could then name an older commit than the preview's.
   const own = tasks.find((task) => task.id === serving.task_id && task.mergeSha === serving.commit_sha) ?? null;
@@ -167,9 +206,12 @@ function fromPreview(preview: Preview | null, tasks: ShipTask[], failedChecks: n
   if (serving.build_id === null) return { kind: "unchecked" };
   const stand = standOf(own);
   if (stand?.kind === "waiting") return { ...stand, build: serving.build_id };
+  const current = { serving: serving as PreviewRelease & { build_id: string }, task: own, storage: serving.storage_warning === true, env: pending };
+  // The preview's build is what customers have: only a change to the app's variables is left to release (decision 277).
+  if (stand?.kind === "nothing-new") return pending ? { kind: "from-preview", ...current, included: 0, envOnly: true } : withStaticEnv(stand, env);
   if (stand) return stand;
-  const included = approvedWork(tasks).filter((task) => previewPlace(task, serving, servedAt) === "in-preview").length;
-  return { kind: "from-preview", serving: serving as PreviewRelease & { build_id: string }, task: own, included, storage: serving.storage_warning === true };
+  const included = approvedWork(tasks, live).filter((task) => previewPlace(task, serving, servedAt) === "in-preview").length;
+  return { kind: "from-preview", ...current, included, envOnly: false };
 }
 
 /** What's live now, by the server's own `served` and its address, never inferred from a state. */

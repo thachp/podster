@@ -31,6 +31,7 @@ use podster_core::app_env::{
 };
 use podster_core::preview::Environment;
 use podster_policy::app_env::{app_env_view, authorize_app_env_change, EnvDenial, EnvView};
+use podster_policy::release::{authorize_release_list, lists_release};
 
 /// One variable as the room's row holds it.
 pub(super) struct Row {
@@ -125,11 +126,90 @@ fn shown(sql: &SqlStorage, who: &Participant) -> R<EnvView> {
 
 /// `GET app-env`: names, kinds and, for those who may read them, values. `not_allowed` to anyone who sees nothing.
 /// Nobody's `Principal` is asked for a read, since a read grants nothing.
+///
+/// While a production release is live, the read also says what a release now would carry that it doesn't (`live`), by
+/// name only, so Ship can offer a release that carries only variable changes (decision 277: "changing only a value is a
+/// release of the live commit with the new version"). Only to a caller `listReleases` would list that release to
+/// ([`live_part`]); absent for anyone else, and while nothing is live.
 pub(super) fn read(sql: &SqlStorage, who: &Participant) -> R<Value> {
     match shown(sql, who)? {
         EnvView::Nothing => Err(ApiError::not_allowed()),
-        shown => view(sql, shown),
+        shown => {
+            let mut answer = view(sql, shown)?;
+            if let Some(live) = live_part(sql, who)? {
+                answer["live"] = live;
+            }
+            Ok(answer)
+        }
     }
+}
+
+/// The live production release's part of the read, names only, never a value: the set's version it was asked under
+/// (`env_version`), whether it is known to be static (`static`, null when the room didn't record its kind), and what the
+/// room's variables now would give a release that differs from what it was given (`changes`), compared by its own hash of
+/// each value, as the approval dialog compares them. A static release is given none, so its `changes` name nothing. Null
+/// `changes` when its record can't be read. `None` while nothing is live.
+///
+/// **Who** is exactly who `listReleases` lists the live release to (`authorize_release_list`, then `lists_release` by
+/// its task as the room holds it now): a person in the room who isn't a guest and is shown that task's change. Never an
+/// agent, a guest or anyone here through a public claim; for them the read is the set alone, as before.
+fn live_part(sql: &SqlStorage, who: &Participant) -> R<Option<Value>> {
+    if authorize_release_list(&who.caller).is_err()
+        || public_claims::is_public_participant(sql, &who.caller.id)?
+    {
+        return Ok(None);
+    }
+    let Some(live_id) = live_release(sql)? else {
+        return Ok(None);
+    };
+    let task = match live_task(sql, &live_id)? {
+        Some(id) => load_task(sql, &id)?,
+        None => None,
+    };
+    if !lists_release(&who.caller, task.as_ref()) {
+        return Ok(None);
+    }
+    let env_static = script_kind(sql, &live_id)?.map(|kind| kind == "static");
+    let changes = if env_static == Some(true) {
+        Some(no_changes())
+    } else {
+        changes_since(sql, &live_id, &stored(sql)?)?
+    };
+    Ok(Some(json!({
+        "env_version": asked(sql, &live_id)?,
+        "static": env_static,
+        "changes": changes,
+    })))
+}
+
+fn no_changes() -> Value {
+    json!({ "added": [], "changed": [], "removed": [] })
+}
+
+/// What `rows_now` would give a release that differs from what `release_id` recorded it was given, by that release's own
+/// hash of each value: added, changed and removed names. `None` when its record can't be read.
+fn changes_since(sql: &SqlStorage, release_id: &str, rows_now: &[Row]) -> R<Option<Value>> {
+    Ok(recorded(sql, release_id)?.map(|before| {
+        let after: Vec<(String, String)> = rows_now
+            .iter()
+            .map(|row| {
+                (
+                    row.name.clone(),
+                    value_hash(release_id, &row.name, &row.value),
+                )
+            })
+            .collect();
+        let before: Vec<(&str, &str)> = before
+            .iter()
+            .map(|(n, h)| (n.as_str(), h.as_str()))
+            .collect();
+        let after: Vec<(&str, &str)> = after
+            .iter()
+            .map(|(n, h)| (n.as_str(), h.as_str()))
+            .collect();
+        let diff = env_diff(&before, &after);
+        json!({ "added": diff.added, "changed": diff.changed, "removed": diff.removed })
+    }))
 }
 
 fn denial(denial: EnvDenial) -> ApiError {
@@ -485,30 +565,9 @@ pub(super) fn approval_view(sql: &SqlStorage, release_id: &str) -> R<Value> {
     let target = super::release_rollback::target_of(sql, release_id)?;
     let env_static = known_static(sql, release_id, target.as_deref())?;
     let rows_now = stored(sql)?;
-    let none = || json!({ "added": [], "changed": [], "removed": [] });
     let changes = match (env_static, live_release(sql)?) {
-        (Some(true), _) => Some(none()),
-        (_, Some(live_id)) => recorded(sql, &live_id)?.map(|before| {
-            let after: Vec<(String, String)> = rows_now
-                .iter()
-                .map(|row| {
-                    (
-                        row.name.clone(),
-                        value_hash(&live_id, &row.name, &row.value),
-                    )
-                })
-                .collect();
-            let before: Vec<(&str, &str)> = before
-                .iter()
-                .map(|(n, h)| (n.as_str(), h.as_str()))
-                .collect();
-            let after: Vec<(&str, &str)> = after
-                .iter()
-                .map(|(n, h)| (n.as_str(), h.as_str()))
-                .collect();
-            let diff = env_diff(&before, &after);
-            json!({ "added": diff.added, "changed": diff.changed, "removed": diff.removed })
-        }),
+        (Some(true), _) => Some(no_changes()),
+        (_, Some(live_id)) => changes_since(sql, &live_id, &rows_now)?,
         (_, None) => Some(json!({
             "added": rows_now.iter().map(|row| row.name.clone()).collect::<Vec<_>>(),
             "changed": [],
@@ -552,6 +611,17 @@ pub(super) fn approval_view(sql: &SqlStorage, release_id: &str) -> R<Value> {
         "rollback_env_version": rollback_env_version,
         "rollback_env": rollback_env,
     }))
+}
+
+/// The task a release was asked for, if it names one.
+fn live_task(sql: &SqlStorage, release_id: &str) -> R<Option<String>> {
+    Ok(rows(
+        sql,
+        "SELECT task_id FROM release WHERE id = ?",
+        vec![release_id.into()],
+    )?
+    .first()
+    .and_then(|row| text(&row["task_id"])))
 }
 
 /// The production release the room serves now, if any.

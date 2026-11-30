@@ -10,12 +10,46 @@ import { ShipConfirm } from "./ship-confirm";
 import { Status } from "@/components/design-system/status";
 import { ReadFailure } from "@/components/shell/read-failure";
 import { CommitRef } from "./preview-section";
+import type { EnvPending } from "./env-model";
 import { canGoBack, HISTORY_WORDS, historyAt, historyTime, releaseName, type HistoryRead } from "./release-history";
 
 export const RELEASE_UNAVAILABLE_HERE = "Release isn't available on this Podster deployment, so nothing goes to customers from here.";
 export const PRIVATE_CANT_RELEASE = "Only a public workroom can release. This workroom is private, so nothing in it goes live, and Ship offers no release. Its owner can make it public on Brief.";
 export const RELEASE_NEEDS_GRANT = "Asking for a release needs your own live deployment grant on this workroom's repository, and Podster's grants read doesn't list one for you. The owner or an admin gives grants in Rules.";
 const SAME_BUILD = "Customers get exactly the build the preview shows, so you release what you tried.";
+export const ENV_ONLY = "This release carries only changes to the app's variables. The code customers have stays the same.";
+export const ENV_UNLISTED = "The app's variables changed since the live release. Ship can't list which, so the approval names them.";
+export const STATIC_ENV = "The app's variables changed, but a static site gets none, so there's nothing new to release.";
+
+/**
+ * The app's variables a release would change against what's live (decision 277), by name only, never a value: added,
+ * changed and removed, as `getAppEnv` compared them. Names are a person's, shown as plain text.
+ */
+export function EnvChanges({ env }: { env: EnvPending }) {
+  if (env === "unlisted") return <p className="text-muted-foreground">{ENV_UNLISTED}</p>;
+  const groups = [
+    ["Added", env.added],
+    ["Changed", env.changed],
+    ["Removed", env.removed],
+  ] as const;
+  return (
+    <ul aria-label="Variable changes" className="flex flex-col gap-1">
+      {groups
+        .filter(([, names]) => names.length > 0)
+        .map(([word, names]) => (
+          <li key={word}>
+            <span className="text-muted-foreground">{word}: </span>
+            {names.map((name, i) => (
+              <span key={name}>
+                {i > 0 ? ", " : null}
+                <code className="font-mono">{name}</code>
+              </span>
+            ))}
+          </li>
+        ))}
+    </ul>
+  );
+}
 
 /**
  * Step 3, Release to customers (decision 266). What it says comes from `releasePlan`, worked out from the server's reads,
@@ -48,7 +82,7 @@ export function ReleaseStep({ roomId, plan, mayRelease, managesPreview }: { room
       body = <p className="text-muted-foreground">This workroom is archived, so nothing new can be released from it.</p>;
       break;
     case "nothing-new":
-      body = <p className="text-muted-foreground">Nothing new to release. Customers have everything approved so far.</p>;
+      body = <p className="text-muted-foreground">{plan.staticEnv ? STATIC_ENV : "Nothing new to release. Customers have everything approved so far."}</p>;
       break;
     case "unchecked":
       body = <p className="text-muted-foreground">Ship couldn&apos;t check every finished task&apos;s release just now, so it offers no release. Reload to try again.</p>;
@@ -124,17 +158,28 @@ export function ReleaseStep({ roomId, plan, mayRelease, managesPreview }: { room
       );
       break;
     case "from-preview": {
-      const { serving } = plan;
+      const { serving, env, envOnly } = plan;
       const build = serving.build_id;
       body = (
         <>
-          <p className="text-muted-foreground">
-            Customers get build{" "}
-            <code className="font-mono text-foreground" title={build}>
-              {shortBuild(build)}
-            </code>
-            , exactly what the preview shows{plan.included > 0 ? `: ${plan.included === 1 ? "1 approved change" : `${plan.included} approved changes`}` : ""}.
-          </p>
+          {envOnly ? (
+            <p className="text-muted-foreground">
+              {ENV_ONLY} Customers get build{" "}
+              <code className="font-mono text-foreground" title={build}>
+                {shortBuild(build)}
+              </code>{" "}
+              again, with the app&apos;s variables as they are now.
+            </p>
+          ) : (
+            <p className="text-muted-foreground">
+              Customers get build{" "}
+              <code className="font-mono text-foreground" title={build}>
+                {shortBuild(build)}
+              </code>
+              , exactly what the preview shows{plan.included > 0 ? `: ${plan.included === 1 ? "1 approved change" : `${plan.included} approved changes`}` : ""}.{env ? " It also carries changes to the app's variables." : ""}
+            </p>
+          )}
+          {env ? <EnvChanges env={env} /> : null}
           {mayRelease ? (
             <div>
               <ShipConfirm
@@ -142,12 +187,14 @@ export function ReleaseStep({ roomId, plan, mayRelease, managesPreview }: { room
                 size="lg"
                 label="Release to customers"
                 disabled={retrying}
-                title={`Release build ${shortBuild(build)} to customers?`}
+                title={envOnly ? `Release the app's variable changes to customers?` : `Release build ${shortBuild(build)} to customers?`}
                 description={
                   <>
                     <p>
-                      Once the owner or an admin approves it, Podster puts exactly build <code className="font-mono break-all text-foreground">{build}</code>, commit <code className="font-mono">{shortCommit(serving.commit_sha)}</code>, live. Replacing the preview afterwards doesn&apos;t change what is approved.
+                      Once the owner or an admin approves it, Podster puts exactly build <code className="font-mono break-all text-foreground">{build}</code>, commit <code className="font-mono">{shortCommit(serving.commit_sha)}</code>, live{env ? ", with the app's variables as they are then" : ""}. Replacing the preview afterwards doesn&apos;t change what is approved.
                     </p>
+                    {envOnly ? <p>{ENV_ONLY}</p> : null}
+                    {env ? <p>Changing a variable after you ask ends the release, so you ask again.</p> : null}
                     <p>{PREVIEW_DIFFERENCES}</p>
                     {plan.storage ? <p className="text-foreground">{STORAGE_WARNING}</p> : null}
                     <p>{WHAT_AN_APP_IS}</p>
@@ -168,12 +215,22 @@ export function ReleaseStep({ roomId, plan, mayRelease, managesPreview }: { room
       break;
     }
     case "direct": {
-      const { task } = plan;
+      const { task, env, envOnly } = plan;
       body = (
         <>
           <p className="text-muted-foreground">
-            Previews are switched off on this Podster deployment, so a release goes out without one. Customers get merged commit <code className="font-mono text-foreground">{shortCommit(task.mergeSha)}</code>: <span className="text-foreground">{titleOf(task)}</span>.
+            Previews are switched off on this Podster deployment, so a release goes out without one.{" "}
+            {envOnly ? (
+              <>
+                {ENV_ONLY} Customers get merged commit <code className="font-mono text-foreground">{shortCommit(task.mergeSha)}</code> again, with the app&apos;s variables as they are now.
+              </>
+            ) : (
+              <>
+                Customers get merged commit <code className="font-mono text-foreground">{shortCommit(task.mergeSha)}</code>: <span className="text-foreground">{titleOf(task)}</span>.{env ? " It also carries changes to the app's variables." : ""}
+              </>
+            )}
           </p>
+          {env ? <EnvChanges env={env} /> : null}
           {mayRelease ? (
             <div>
               <ShipConfirm
@@ -181,12 +238,14 @@ export function ReleaseStep({ roomId, plan, mayRelease, managesPreview }: { room
                 size="lg"
                 label="Release to customers"
                 disabled={retrying}
-                title={`Release commit ${shortCommit(task.mergeSha)} to customers?`}
+                title={envOnly ? `Release the app's variable changes to customers?` : `Release commit ${shortCommit(task.mergeSha)} to customers?`}
                 description={
                   <>
                     <p>
-                      Once the owner or an admin approves it, Podster uploads exactly commit <code className="font-mono">{shortCommit(task.mergeSha)}</code> from the workroom&apos;s repository and serves it as the workroom&apos;s app. Nobody tried it in a preview first.
+                      Once the owner or an admin approves it, Podster uploads exactly commit <code className="font-mono">{shortCommit(task.mergeSha)}</code> from the workroom&apos;s repository and serves it as the workroom&apos;s app{env ? ", with the app's variables as they are then" : ""}. Nobody tried it in a preview first.
                     </p>
+                    {envOnly ? <p>{ENV_ONLY}</p> : null}
+                    {env ? <p>Changing a variable after you ask ends the release, so you ask again.</p> : null}
                     <p>{WHAT_AN_APP_IS}</p>
                   </>
                 }

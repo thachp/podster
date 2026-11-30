@@ -4,7 +4,7 @@ import axe from "axe-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setUrl } from "@/test/next-navigation";
 import { PREVIEW_DIFFERENCES, STORAGE_WARNING, type PreviewRelease } from "./preview-model";
-import { PRIVATE_CANT_RELEASE, RELEASE_NEEDS_GRANT, ReleaseHistory, ReleaseStep } from "./release-step";
+import { ENV_ONLY, ENV_UNLISTED, PRIVATE_CANT_RELEASE, RELEASE_NEEDS_GRANT, ReleaseHistory, ReleaseStep, STATIC_ENV } from "./release-step";
 import { historyRead } from "./release-history";
 import { shipTaskOf, type ReleasePlan, type ShipTask } from "./ship-model";
 
@@ -20,7 +20,7 @@ const HOSTILE = '<img src=x onerror=alert(1)>Fix "Release to customers"';
 const shipTask = (id: string, sha: string, title = `Task ${id}`, release: unknown = { exists: false }): ShipTask =>
   shipTaskOf({ id, title }, { ok: true, data: { merge: { state: "succeeded", reason: null, observed_at: 1, sha, requested_by: null }, release } }) as ShipTask;
 const serving: PreviewRelease & { build_id: string } = { id: REL_A, task_id: "tsk_a", commit_sha: SHA_A, state: "served", build_id: BUILD, storage_warning: true, requested_by: "per_o", requested_at: 1, served_at: 2, failure_code: null, finished_at: 2 };
-const fromPreview: ReleasePlan = { kind: "from-preview", serving, task: shipTask("tsk_a", SHA_A), included: 2, storage: true };
+const fromPreview: ReleasePlan = { kind: "from-preview", serving, task: shipTask("tsk_a", SHA_A), included: 2, storage: true, env: null, envOnly: false };
 
 const sent: { method: string; url: string; body: unknown; key: string | null }[] = [];
 let replies: Record<string, { status: number; body: unknown }>;
@@ -108,7 +108,7 @@ describe("decision 266: no release beside the preview's", () => {
 
   it("offers a direct release only while previews are off, naming the commit", async () => {
     replies["POST /api/v1/workspaces/ws_1/releases"] = { status: 200, body: { id: `rel_${"0c".repeat(16)}`, state: "awaiting_approval" } };
-    show({ kind: "direct", task: shipTask("tsk_b", SHA_B) as ShipTask & { mergeSha: string } });
+    show({ kind: "direct", task: shipTask("tsk_b", SHA_B) as ShipTask & { mergeSha: string }, env: null, envOnly: false });
     expect(document.body).toHaveTextContent("Previews are switched off on this Podster deployment");
     const dialog = await open("Release to customers");
     expect(within(dialog).getByRole("heading")).toHaveTextContent("Release commit bbbbbbb to customers?");
@@ -235,5 +235,56 @@ describe("agent text", () => {
     const { container } = show(fromPreview);
     const results = await axe.run(container, { rules: { "color-contrast": { enabled: false } } });
     expect(results.violations).toEqual([]);
+  });
+});
+
+describe("a release that carries only variable changes (decision 277)", () => {
+  const changes = { added: ["SHOP_TZ", "SUPPORT_EMAIL"], changed: ["CURRENCY"], removed: ["OLD_FLAG"] };
+  const envOnly: ReleasePlan = { kind: "from-preview", serving, task: shipTask("tsk_a", SHA_A), included: 0, storage: false, env: changes, envOnly: true };
+
+  it("says it carries only variable changes, lists them by name, and asks for the live commit's build again", async () => {
+    replies["POST /api/v1/workspaces/ws_1/releases"] = { status: 200, body: { id: `rel_${"0c".repeat(16)}`, state: "awaiting_approval" } };
+    show(envOnly);
+    expect(document.body).toHaveTextContent(ENV_ONLY);
+    expect(document.body).not.toHaveTextContent("Nothing new to release");
+    const list = screen.getByRole("list", { name: "Variable changes" });
+    expect(list).toHaveTextContent("Added: SHOP_TZ, SUPPORT_EMAIL");
+    expect(list).toHaveTextContent("Changed: CURRENCY");
+    expect(list).toHaveTextContent("Removed: OLD_FLAG");
+    const dialog = await open("Release to customers");
+    expect(within(dialog).getByRole("heading")).toHaveTextContent("Release the app's variable changes to customers?");
+    expect(dialog).toHaveTextContent(BUILD);
+    expect(dialog).toHaveTextContent(ENV_ONLY);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Ask to release" }));
+    await screen.findByText(/Build bld_1a1a1a1a waits for the owner or an admin/);
+    // The same request as any release from a preview: the room decides it, and the approval names the variables' version.
+    expect(sent.map((s) => s.body)).toEqual([{ task_id: "tsk_a", commit_sha: SHA_A, from_preview: REL_A }]);
+  });
+
+  it("lists only the kinds of change there are, and says so where the server couldn't compare", () => {
+    const { unmount } = show({ ...envOnly, env: { added: [], changed: ["CURRENCY"], removed: [] } } as ReleasePlan);
+    expect(screen.getByRole("list", { name: "Variable changes" }).textContent).toBe("Changed: CURRENCY");
+    unmount();
+    show({ ...envOnly, env: "unlisted" } as ReleasePlan);
+    expect(document.body).toHaveTextContent(ENV_UNLISTED);
+  });
+
+  it("names variable changes beside new code, and offers no control without a grant", () => {
+    const { unmount } = show({ ...fromPreview, env: changes } as ReleasePlan);
+    expect(document.body).toHaveTextContent("It also carries changes to the app's variables.");
+    expect(document.body).not.toHaveTextContent(ENV_ONLY);
+    unmount();
+    show(envOnly, { mayRelease: false });
+    expect(screen.queryByRole("button", { name: "Release to customers" })).toBeNull();
+    expect(document.body).toHaveTextContent(RELEASE_NEEDS_GRANT);
+  });
+
+  it("offers nothing when neither the commit nor the variables changed, and says why for a static site", () => {
+    const { unmount } = show({ kind: "nothing-new" });
+    expect(document.body).toHaveTextContent("Nothing new to release.");
+    expect(screen.queryByRole("button")).toBeNull();
+    unmount();
+    show({ kind: "nothing-new", staticEnv: true });
+    expect(document.body).toHaveTextContent(STATIC_ENV);
   });
 });

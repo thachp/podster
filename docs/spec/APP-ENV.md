@@ -164,7 +164,7 @@ A preview runs merged, reviewed code that no one has approved for customers ([de
 
 | Operation | Route | Who | Notes |
 | --- | --- | --- | --- |
-| `getAppEnv` | `GET /v1/workspaces/{ws}/app-env` | Section 3 | `{ version, variables: [{ name, kind, value?, preview: { mode, value? }, set_by, updated_at }] }`. `value` only for plain variables and only to those who may read plain values. A secret's entry has no value field at all |
+| `getAppEnv` | `GET /v1/workspaces/{ws}/app-env` | Section 3 | `{ version, variables: [{ name, kind, value?, preview: { mode, value? }, set_by, updated_at }] }`. `value` only for plain variables and only to those who may read plain values. A secret's entry has no value field at all. While a production release is live, `live: { env_version, static, changes: { added, changed, removed } }` names, by name only and only to whoever `listReleases` lists the live release to, what a release asked now would carry that it doesn't, so Ship can offer a release of the live commit that carries only variable changes (section 5) |
 | `setAppEnvVar` | `PUT /v1/workspaces/{ws}/app-env/{name}` | Owner, human admins | `{ kind, value?, preview: { mode, value? }, expected_version }`. Adding needs `value`. Changing a secret's preview mode alone may leave `value` out, keeping the stored one |
 | `removeAppEnvVar` | `DELETE /v1/workspaces/{ws}/app-env/{name}` | Owner, human admins | `expected_version` in the body |
 | `requestRelease`, `approveRelease` | existing | existing | The release records `env_version`; approval takes `env_version` ([section 5](#5-releases-binding-approval-and-rollback)) |

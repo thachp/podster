@@ -4,7 +4,7 @@ import axe from "axe-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setUrl } from "@/test/next-navigation";
 import { PREVIEW_DIFFERENCES, STORAGE_WARNING, type PreviewRelease } from "./preview-model";
-import { ENV_ONLY, ENV_UNLISTED, PRIVATE_CANT_RELEASE, RELEASE_NEEDS_GRANT, ReleaseHistory, ReleaseStep, STATIC_ENV } from "./release-step";
+import { ENV_ONLY, ENV_UNLISTED, GIVE_YOURSELF_GRANT, OTHERS_GIVE_GRANT, PRIVATE_CANT_RELEASE, RELEASE_NEEDS_GRANT, ReleaseHistory, ReleaseStep, STATIC_ENV } from "./release-step";
 import { historyRead } from "./release-history";
 import { shipTaskOf, type ReleasePlan, type ShipTask } from "./ship-model";
 
@@ -80,6 +80,20 @@ describe("from a current preview", () => {
     show(fromPreview, { mayRelease: false });
     expect(screen.queryByRole("button")).toBeNull();
     expect(document.body).toHaveTextContent(RELEASE_NEEDS_GRANT);
+  });
+
+  it("tells the owner or an admin to give themselves a grant in Settings' Code and releases, linked there", () => {
+    show(fromPreview, { mayRelease: false, managesPreview: true });
+    expect(screen.getByRole("link", { name: GIVE_YOURSELF_GRANT })).toHaveAttribute("href", "/w/ws_1/settings?section=code");
+    expect(document.body).toHaveTextContent(`${RELEASE_NEEDS_GRANT} Give yourself a deployment grant in Settings → Code and releases.`);
+    expect(document.body).not.toHaveTextContent(/Rules|on Team/);
+  });
+
+  it("tells anyone else the owner or an admin gives one in Settings' Code and releases", () => {
+    show(fromPreview, { mayRelease: false, managesPreview: false });
+    expect(screen.queryByRole("link", { name: GIVE_YOURSELF_GRANT })).toBeNull();
+    expect(document.body).toHaveTextContent(`${RELEASE_NEEDS_GRANT} The owner or an admin gives one in Settings → Code and releases.`);
+    expect(OTHERS_GIVE_GRANT).toBe("The owner or an admin gives one in Settings → Code and releases.");
   });
 });
 

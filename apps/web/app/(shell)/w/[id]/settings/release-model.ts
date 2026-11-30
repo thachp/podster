@@ -135,8 +135,19 @@ export function deployGrants(view: ReleaseView, read: GatewayResult<{ grants: Re
   return { kind: "on", grants: listed.filter((grant) => grant.action === "deploy"), mayGive: linked === true && policyVersion !== null && !archived };
 }
 
-/** Only participant agents not there through a public claim are offered (decision 209). The API refuses anyone else. */
-export const deployCandidates = (members: Member[]) => members.filter((member) => member.kind === "agent" && member.public_claim !== true);
+/** Someone offered a deployment grant: a person, the room's owner among them, or an agent. */
+export type DeployCandidate = { principal_id: string; kind: "person" | "agent"; owner: boolean };
+
+/**
+ * Who is offered a deployment grant: anyone with a role in the room, people and agents alike (decision 200: a person may ask
+ * for a release while holding their own live grant), the owner included, who isn't in the members list, and the viewer
+ * too, since the owner or an admin may give one to themselves. Only someone here through a public claim is left out,
+ * as `may_receive_grant` refuses them. A person from another organization is offered, and the API refuses them.
+ */
+export const deployCandidates = (members: Member[], ownerId: string | null = null): DeployCandidate[] => {
+  const listed = members.filter((member) => member.public_claim !== true && member.principal_id !== ownerId).map((member) => ({ principal_id: member.principal_id, kind: member.kind, owner: false }));
+  return ownerId === null ? listed : [{ principal_id: ownerId, kind: "person", owner: true }, ...listed];
+};
 
 /** Refusals of giving or taking back a deploy grant, in words. Each writes nothing. */
 export function explainDeployGrantRefusal(code: string, status = 400) {

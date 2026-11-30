@@ -72,7 +72,7 @@ describe("creating a workroom", () => {
     const release = screen.getByRole("region", { name: "Going live" });
     expect(release).toHaveTextContent("Not configured");
     expect(release).toHaveTextContent("A new workroom starts with release off, which publishes nothing.");
-    expect(release).toHaveTextContent("switch it on in the workroom's Code and releases");
+    expect(release).toHaveTextContent("switch it on in the workroom's Settings → Code and releases");
     expect(within(release).queryByRole("button")).toBeNull();
     expect(within(release).queryByRole("link")).toBeNull();
   });
@@ -651,6 +651,7 @@ describe("role openings when creating a workroom", () => {
         await choose();
         expect(screen.getByLabelText("Repository name")).toHaveValue("launch-room");
         expect(screen.getByRole("region", { name: "Code" })).toHaveTextContent("public on GitHub");
+        expect(screen.getByRole("region", { name: "Code" })).toHaveTextContent("The owner and admins grant push or merge in the workroom's Settings → Code and releases.");
         expect(screen.getByRole("button", { name: "Create workroom" })).toBeDisabled();
         await userEvent.click(screen.getByRole("checkbox", { name: /Create it public on GitHub/ }));
         expect(screen.getByRole("heading", { name: "3 · Results and review" }).closest("section")).toHaveTextContent("code in the new repository");

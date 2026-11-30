@@ -1,6 +1,8 @@
 "use client";
 
+import Link from "next/link";
 import { useRef } from "react";
+import { settingsHref } from "../settings/settings-model";
 import { plainName } from "@/components/agent-content/text";
 import { CommandNotice, useCommands } from "../team/commands";
 import { WHAT_AN_APP_IS } from "../settings/release-model";
@@ -15,7 +17,31 @@ import { canGoBack, HISTORY_WORDS, historyAt, historyTime, releaseName, type His
 
 export const RELEASE_UNAVAILABLE_HERE = "Release isn't available on this Podster deployment, so nothing goes to customers from here.";
 export const PRIVATE_CANT_RELEASE = "Only a public workroom can release. This workroom is private, so nothing in it goes live, and Ship offers no release. Its owner can make it public on Brief.";
-export const RELEASE_NEEDS_GRANT = "Asking for a release needs your own live deployment grant on this workroom's repository, and Podster's grants read doesn't list one for you. The owner or an admin gives grants in Rules.";
+export const RELEASE_NEEDS_GRANT = "Asking for a release needs your own live deployment grant on this workroom's repository, and Podster's grants read doesn't list one for you.";
+export const OTHERS_GIVE_GRANT = "The owner or an admin gives one in Settings → Code and releases.";
+export const GIVE_YOURSELF_GRANT = "Give yourself a deployment grant in Settings → Code and releases";
+
+/**
+ * Why no release is offered, and where the grant is given: Settings' Code and releases. The owner or an admin, as the
+ * release configuration answered them, may give one to themselves; anyone else is told who gives it. Rust decides again.
+ */
+function NeedsGrant({ roomId, manages }: { roomId: string; manages: boolean }) {
+  return (
+    <p className="text-muted-foreground">
+      {RELEASE_NEEDS_GRANT}{" "}
+      {manages ? (
+        <>
+          <Link href={settingsHref(roomId, "code")} prefetch={false} className="text-primary underline">
+            {GIVE_YOURSELF_GRANT}
+          </Link>
+          .
+        </>
+      ) : (
+        OTHERS_GIVE_GRANT
+      )}
+    </p>
+  );
+}
 const SAME_BUILD = "Customers get exactly the build the preview shows, so you release what you tried.";
 export const ENV_ONLY = "This release carries only changes to the app's variables. The code customers have stays the same.";
 export const ENV_UNLISTED = "The app's variables changed since the live release. Ship can't list which, so the approval names them.";
@@ -208,7 +234,7 @@ export function ReleaseStep({ roomId, plan, mayRelease, managesPreview }: { room
               />
             </div>
           ) : (
-            <p className="text-muted-foreground">{RELEASE_NEEDS_GRANT}</p>
+            <NeedsGrant roomId={roomId} manages={managesPreview} />
           )}
         </>
       );
@@ -255,7 +281,7 @@ export function ReleaseStep({ roomId, plan, mayRelease, managesPreview }: { room
               />
             </div>
           ) : (
-            <p className="text-muted-foreground">{RELEASE_NEEDS_GRANT}</p>
+            <NeedsGrant roomId={roomId} manages={managesPreview} />
           )}
         </>
       );

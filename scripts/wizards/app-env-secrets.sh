@@ -225,15 +225,18 @@ KEY_WORKER="podster-api-staging"
 CONTENT_DOMAIN="podster.site"
 APPENV_REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 APPENV_TMP=""
+APPENV_TOKEN_TMP=""
 STAGING_ACCOUNT=""
 SECOND_ACCOUNT=""
 WRITTEN_FILES=() # files under ~/.podster written this run
 SET_SECRETS=()   # Worker secrets set this run
 
-# The temporary folder, which holds wrangler's error output, goes on every way out.
+# The temporary folder, which holds wrangler's error output, and the token's temporary file go on every way out.
 appenv_cleanup() {
   if [[ -n "$APPENV_TMP" && -d "$APPENV_TMP" ]]; then rm -rf "$APPENV_TMP"; fi
   APPENV_TMP=""
+  if [[ -n "$APPENV_TOKEN_TMP" && -f "$APPENV_TOKEN_TMP" ]]; then rm -f "$APPENV_TOKEN_TMP"; fi
+  APPENV_TOKEN_TMP=""
 }
 trap appenv_cleanup EXIT
 trap 'appenv_cleanup; exit 130' INT TERM HUP
@@ -241,6 +244,12 @@ trap 'appenv_cleanup; exit 130' INT TERM HUP
 # private_file PATH: a regular file, not a link, yours, mode 0600.
 private_file() {
   [[ -f "$1" && ! -L "$1" ]] && [[ -n "$(find "$1" -maxdepth 0 -user "$(id -u)" -perm 0600 2>/dev/null)" ]]
+}
+
+# has_fixed TEXT STRING: whether TEXT contains STRING. STRING reaches grep as a pattern file on a pipe (-f), never as an
+# argument, so an account ID never shows in the process list.
+has_fixed() {
+  grep -qF -f <(printf '%s\n' "$2") <<<"$1"
 }
 
 # account_from FILE: the 32 lowercase hex characters FILE holds, alone, or failure. Never printed by the caller.
@@ -360,6 +369,7 @@ for tool in curl find; do
   command -v "$tool" >/dev/null 2>&1 || { warn "$tool isn't installed."; return 1; }
 done
 mkdir -p -m 700 "$HOME/.podster"
+chmod 700 "$HOME/.podster"
 say "Part 1 makes spike V's token on the second account. Part 2 sets $KEY_SECRET on $KEY_WORKER."
 if confirm "Do part 1, spike V's token, in this run?"; then
   if ! SECOND_ACCOUNT=$(account_from "$SPIKE_ACCOUNT_FILE"); then
@@ -439,7 +449,7 @@ else
     if grep -q '"success":true' <<<"$seen"; then
       a_count=$(grep -o '"total_count":[0-9]*' <<<"$seen" | tail -n1 | cut -d: -f2 || true)
       a_match=no
-      if grep -q "\"id\":\"$SECOND_ACCOUNT\"" <<<"$seen"; then a_match=yes; fi
+      if has_fixed "$seen" "\"id\":\"$SECOND_ACCOUNT\""; then a_match=yes; fi
       seen=""
       if [[ "$a_match" != yes || "${a_count:-}" != 1 ]]; then
         warn "The token sees ${a_count:-an unknown number of} account(s), and the second account among them: $a_match."
@@ -473,10 +483,12 @@ else
     warn "Kept the old file. The token you just made is live: delete it in the dashboard if you won't use it."
   else
     # printf is a builtin, so the token is never an argument of another process. Written beside the file, then moved.
-    tmp_token=$(umask 077 && mktemp "$HOME/.podster/.spike-v.token.XXXXXX")
-    (umask 077 && printf '%s' "$SPIKE_TOKEN" > "$tmp_token")
-    chmod 600 "$tmp_token"
-    mv -f "$tmp_token" "$SPIKE_TOKEN_FILE"
+    # The temporary file is in the cleanup trap until it is moved into place.
+    APPENV_TOKEN_TMP=$(umask 077 && mktemp "$HOME/.podster/.spike-v.token.XXXXXX")
+    (umask 077 && printf '%s' "$SPIKE_TOKEN" > "$APPENV_TOKEN_TMP")
+    chmod 600 "$APPENV_TOKEN_TMP"
+    mv -f "$APPENV_TOKEN_TMP" "$SPIKE_TOKEN_FILE"
+    APPENV_TOKEN_TMP=""
     SPIKE_TOKEN=""
     if private_file "$SPIKE_TOKEN_FILE"; then
       printf '  %s✓ wrote%s the token → %s (mode 0600)\n' "$GREEN" "$RESET" "$SPIKE_TOKEN_FILE"
@@ -526,7 +538,7 @@ if [[ -n "${CLOUDFLARE_ENV:-}" && "$CLOUDFLARE_ENV" != staging ]]; then
 fi
 say "Asking wrangler which accounts it is signed in to (the answer isn't shown)."
 who=$(wr whoami 2>/dev/null || true)
-if ! grep -qF "$STAGING_ACCOUNT" <<<"$who"; then
+if ! has_fixed "$who" "$STAGING_ACCOUNT"; then
   who=""
   warn "wrangler isn't signed in to the staging account. Run: cd apps/api && npx wrangler login, then this wizard again."
   return 1

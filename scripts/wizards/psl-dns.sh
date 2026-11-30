@@ -265,6 +265,7 @@ if (( $# )); then
 fi
 
 mkdir -p -m 700 "$HOME/.podster"
+chmod 700 "$HOME/.podster"
 ENV_FILE="$HOME/.podster/psl-dns.podster-site"
 TOTAL_STAGES=5
 UNTIL="$(years_out)"

@@ -652,6 +652,18 @@ input.in, select.in { height: 38px; padding: 0 12px; }
 .g-head .g-track { height: 36px; background-image: none; }
 .g-day { position: absolute; top: 0; bottom: 0; display: flex; align-items: center; justify-content: center; font-size: 12px; color: var(--faint); }
 .g-bar { position: absolute; top: 12px; height: 20px; border-radius: 6px; margin-left: 2px; display: flex; align-items: center; box-sizing: border-box; }
+.cycle { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; padding: 12px 16px; }
+.cycle-line { display: flex; align-items: center; gap: 12px; font-size: 13.5px; }
+.cprog { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; }
+.cbar { width: 96px; height: 6px; border-radius: 99px; background: var(--sunk); overflow: hidden; display: inline-block; }
+.cbar i { display: block; height: 100%; background: var(--done); border-radius: 99px; }
+.g-cyc { position: absolute; top: 0; bottom: 0; background: var(--sunk); opacity: .45; pointer-events: none; }
+.g-cyc.on { opacity: 1; }
+.g-cycrow { cursor: default; min-height: 32px; }
+.g-cycrow .g-track { height: 32px; background-image: none; }
+.g-cyc-l { position: absolute; top: 6px; height: 20px; line-height: 20px; padding: 0 8px; border-radius: 6px; font-size: 12px; color: var(--muted); background: var(--sunk); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.g-cyc-l.on { color: var(--text); font-weight: 600; }
+.tbl tr.grp th { text-align: left; padding: 14px 12px 6px; font-weight: 600; font-size: 13px; color: var(--text); background: transparent; }
 .g-today { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--need); opacity: .7; }
 
 /* Account menu (slides out from the sidebar's bottom corner) */
@@ -789,6 +801,14 @@ const S = {
   },
   newFiles: 0,
   view: 'board', listF: 'all', sort: 'stage',
+  // Cycles (owner 2026-11-29, Proposed): a time box with a goal. A task is in one cycle or none. Dates are information only.
+  cycles: [
+    { id: 'c1', name: 'Orders basics', goal: 'Take an order and move it to Ready.', start: '2026-11-16', end: '2026-11-20' },
+    { id: 'c2', name: 'Busy Saturdays', goal: 'Get through a 60-order Saturday without the list getting in the way.', start: '2026-11-23', end: '2026-11-27' },
+    { id: 'c3', name: 'Customer texts', goal: 'Tell customers when their order is ready.', start: '2026-11-30', end: '2026-12-04' }
+  ],
+  cycleOf: { 14: 'c1', 15: 'c1', 16: 'c1', 18: 'c2', 19: 'c2', 21: 'c2', 20: 'c2', 22: 'c3' },
+  cyclesOn: false, cycleF: 'current', cycEnd: null, cyc: null,
   threads: {
     18: [['Coding Agent', 'Ready for review. The preview has sample orders so you can try moving them.\n\n- Orders save after a reload\n- Tests are in `tests/orders.test.ts`\n\nSetup notes: [README](https://github.com/podsterdev/customer-order-tracker#readme)', '30 min ago'], ['Planner', 'This matches the plan. Phone testing is #20, once someone fills QA.', '22 min ago']],
     19: [['Coding Agent', 'Starting with today\'s totals above the list. I\'ll add a question if anything is unclear.', '1 hr ago']],
@@ -931,10 +951,10 @@ function orderTracker(interactive) {
 /* ---------- Account menu ---------- */
 function me() { return isK() ? { av: 'SR', name: 'Sam Rivera', email: 'sam@example.com' } : S.as === 'marco' ? { av: 'MD', name: 'Marco Diaz', email: 'marco@bakeryonelm.example' } : { av: 'EL', name: 'Elena Lopez', email: 'elena@bakeryonelm.example' }; }
 const member = () => !isK() && S.as === 'marco';
-const OWNER_ACTS = ['release-ask', 'release-go', 'prev-ask', 'prev-go', 'pub-open', 'prev-host-rm', 'rb-ask', 'rb-go', 'rb-redo', 'pol-toggle', 'pol-set', 'pol-host-rm', 'pol-save', 'repo-toggle', 'repo-ask', 'repo-on', 'repo-sam-no', 'invite-open', 'arch-ask', 'unarchive', 'env-add', 'env-edit', 'env-rm', 'dom-rm', 'dom-check', 'perm-open', 'plan-open', 'org-invite', 'org-role', 'org-edit', 'org-del', 'del-ask'];
+const OWNER_ACTS = ['cycles-toggle', 'cycle-new', 'cycle-edit', 'cycle-end', 'cycle-move', 'release-ask', 'release-go', 'prev-ask', 'prev-go', 'pub-open', 'prev-host-rm', 'rb-ask', 'rb-go', 'rb-redo', 'pol-toggle', 'pol-set', 'pol-host-rm', 'pol-save', 'repo-toggle', 'repo-ask', 'repo-on', 'repo-sam-no', 'invite-open', 'arch-ask', 'unarchive', 'env-add', 'env-edit', 'env-rm', 'dom-rm', 'dom-check', 'perm-open', 'plan-open', 'org-invite', 'org-role', 'org-edit', 'org-del', 'del-ask'];
 function memberView(html, what) {
   if (!member()) return html;
-  html = html.replace(new RegExp('data-act="(' + OWNER_ACTS.join('|') + ')"', 'g'), 'disabled aria-disabled="true" title="Only Elena can do this" data-act="$1"').replace(/data-act-change="(pol-sel)"/g, 'disabled data-act-change="$1"').replace(/<form class="row" data-form="(pol-host|dom-add|prev-host)"/g, '<form class="row" style="display:none" data-form="$1"');
+  html = html.replace(new RegExp('data-act="(' + OWNER_ACTS.join('|') + ')"', 'g'), 'disabled aria-disabled="true" title="Only Elena can do this" data-act="$1"').replace('title="Only Elena can do this" data-act="cycles-toggle"', 'title="Only Elena or a room admin can do this" data-act="cycles-toggle"').replace(/data-act-change="(pol-sel)"/g, 'disabled data-act-change="$1"').replace(/<form class="row" data-form="(pol-host|dom-add|prev-host)"/g, '<form class="row" style="display:none" data-form="$1"');
   return '<div class="confirm" style="flex-direction:row;align-items:center;gap:12px;flex-wrap:wrap"><span class="av" style="width:24px;height:24px;font-size:10px">MD</span><span style="flex:1;min-width:200px">You\'re a member here. Only Elena can ' + what + '.</span><button class="btn ghost" style="height:30px" data-act="toast" data-msg="Message sent to Elena.">Ask Elena</button></div>' + html;
 }
 function userMenu() {
@@ -1127,6 +1147,7 @@ function taskPage(sheet) {
     prop('Assigned to', assignee) +
     prop('Reviewer', reviewerPicker(t)) +
     (t.who === 'Coding Agent' || t.who === 'Planner' ? prop('Run by', 'Sam Rivera') : '') +
+    (S.cyclesOn ? prop('Cycle', cycleSelect('t-cycle', S.cycleOf[t.id] || '', ' data-act-change="task-cycle" aria-label="Cycle"' + (member() ? ' disabled title="Only Elena can change cycles"' : ''))) : '') +
     prop('Estimate', e ? (e[1] === 1 ? '1 day' : e[1] + ' days') : '\u2014') +
     (DEPS[t.id] ? prop('Waits on', '<span class="deps">' + DEPS[t.id].map(depChip).join('') + '</span>') : '') +
     (Object.keys(DEPS).filter((k) => DEPS[k].indexOf(t.id) >= 0 && T(Number(k))).length ? prop('Blocks', '<span class="deps">' + Object.keys(DEPS).filter((k) => DEPS[k].indexOf(t.id) >= 0 && T(Number(k))).map((k) => depChip(Number(k))).join('') + '</span>') : '') +
@@ -1235,35 +1256,80 @@ function home() {
 const EST = { 14: [0, 1], 15: [1, 1], 16: [2, 2], 18: [4, 3], 19: [6, 2], 21: [7, 1], 20: [7, 1], 22: [8, 2], 23: [8, 1], 24: [9, 1] };
 const DAYS = ['Mon 16', 'Tue 17', 'Wed 18', 'Thu 19', 'Fri 20', 'Mon 23', 'Tue 24', 'Wed 25', 'Thu 26', 'Fri 27'];
 const TODAY = 6.6;
+const TODAY_ISO = '2026-11-24';
+const DAYS_ISO = ['2026-11-16', '2026-11-17', '2026-11-18', '2026-11-19', '2026-11-20', '2026-11-23', '2026-11-24', '2026-11-25', '2026-11-26', '2026-11-27'];
+const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const dOf = (iso) => new Date(iso + 'T12:00:00Z');
+const fmtDay = (iso) => { const d = dOf(iso); return ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getUTCDay()] + ' ' + d.getUTCDate() + ' ' + MON[d.getUTCMonth()]; };
+const fmtRange = (a, b) => { const x = fmtDay(a).split(' '), y = fmtDay(b); return (dOf(a).getUTCMonth() === dOf(b).getUTCMonth() ? x[0] + ' ' + x[1] : x.join(' ')) + ' \u2013 ' + y; };
+const workdays = (a, b) => { let n = 0; for (let d = dOf(a); d <= dOf(b); d = new Date(d.getTime() + 864e5)) { const w = d.getUTCDay(); if (w && w < 6) n++; } return n; };
+const CYC = (id) => S.cycles.find((c) => c.id === id);
+const cycState = (c) => c.end < TODAY_ISO ? 'past' : c.start > TODAY_ISO ? 'next' : 'now';
+const curCycle = () => S.cycles.find((c) => cycState(c) === 'now');
+const nextCycle = () => S.cycles.filter((c) => cycState(c) === 'next').sort((a, b) => a.start < b.start ? -1 : 1)[0];
+const cycSel = () => S.cycleF === 'current' ? (curCycle() || {}).id || '' : S.cycleF;
+// Owner 2026-11-29: cycles are off until the room turns them on in Settings.
+const inCyc = (t) => { const f = cycSel(); return !S.cyclesOn || S.cycleF === 'all' || (f === 'none' ? !S.cycleOf[t.id] : S.cycleOf[t.id] === f); };
+function cycleFilter() {
+  if (!S.cyclesOn) return '';
+  const c = curCycle();
+  return showFilter([['current', 'Current' + (c ? ' \u00b7 ' + c.name : '')]].concat(S.cycles.filter((x) => x !== c).map((x) => [x.id, x.name + (cycState(x) === 'past' ? ' (ended)' : '')]), [['none', 'No cycle'], ['all', 'All']]), S.cycleF, 'cycle-f', 'Cycle');
+}
+function cycleStrip() { if (!S.cyclesOn) return ''; const h = cycleStripHtml(); return member() ? h.replace(/data-act="(cycle-[a-z-]+)"/g, 'disabled aria-disabled="true" title="Only Elena can change cycles" data-act="$1"') : h; }
+function cycleStripHtml() {
+  const nc = '<button class="btn ghost" style="height:30px" data-act="cycle-new">New cycle</button>';
+  if (S.cycleF === 'all' || S.cycleF === 'none') return '<div class="cycle-line"><span class="faint" style="flex:1">' + (S.cycleF === 'all' ? 'Every task in every cycle.' + (S.view === 'list' ? ' Grouped by cycle.' : '') : 'Tasks that aren\'t in a cycle.') + '</span>' + nc + '</div>';
+  const c = CYC(cycSel());
+  if (!c) { const nx = nextCycle(); return '<div class="panel cycle"><span style="flex:1;min-width:220px"><b style="font-weight:600">No cycle is running</b><br><span class="muted">' + (nx ? esc(nx.name) + ' starts ' + fmtDay(nx.start) + '.' : 'Start one to give the next week or two a goal.') + '</span></span>' + nc + '</div>'; }
+  const ts = S.tasks.filter((t) => S.cycleOf[t.id] === c.id); const done = ts.filter((t) => t.stage === 'done').length; const open = ts.length - done;
+  const st = cycState(c); const nx = S.cycles.filter((x) => x.id !== c.id && cycState(x) !== 'past').sort((a, b) => a.start < b.start ? -1 : 1)[0];
+  const when = st === 'now' ? workdays(TODAY_ISO, c.end) + ' working days left' : st === 'past' ? 'Ended' : 'Starts in ' + (workdays(TODAY_ISO, c.start) - 1) + ' working days';
+  const offer = (S.cycEnd === c.id || (st === 'past' && open && !c.kept)) && open
+    ? '<div class="confirm" style="flex-basis:100%"><b>' + (st === 'past' ? esc(c.name) + ' ended with ' + open + ' unfinished task' + (open > 1 ? 's' : '') : 'End ' + esc(c.name) + ' today?') + '</b><span class="muted">Nothing moves unless you choose. Agents keep working on the tasks they hold, wherever the task sits.</span><div style="display:flex;gap:8px;flex-wrap:wrap">' +
+      (nx ? '<button class="btn primary" data-act="cycle-move" data-to="' + nx.id + '">Move ' + open + ' to ' + esc(nx.name) + '</button>' : '') + '<button class="btn" data-act="cycle-move" data-to="none">Move ' + open + ' to No cycle</button><button class="btn ghost" data-act="cycle-move" data-to="keep">' + (st === 'past' ? 'Leave them here' : 'End it, leave them here') + '</button>' + (S.cycEnd === c.id ? '<button class="btn ghost" data-act="cycle-end-cancel">Cancel</button>' : '') + '</div></div>' : '';
+  return '<div class="panel cycle"><span style="flex:1;min-width:240px"><b style="font-weight:600">' + esc(c.name) + '</b> <span class="faint">\u00b7 ' + fmtRange(c.start, c.end) + '</span><br><span class="muted">' + esc(c.goal) + '</span></span>' +
+    '<span class="stage"><span class="dot" style="background:' + (st === 'now' ? 'var(--build)' : st === 'past' ? 'var(--faint)' : 'var(--planned)') + '"></span>' + when + '</span>' +
+    '<span class="cprog" title="' + done + ' of ' + ts.length + ' done"><span class="cbar"><i style="width:' + (ts.length ? Math.round(done / ts.length * 100) : 0) + '%"></i></span><span class="faint">' + done + ' of ' + ts.length + ' done</span></span>' +
+    '<span style="display:flex;gap:6px"><button class="btn ghost" style="height:30px" data-act="cycle-edit" data-id="' + c.id + '">Edit</button>' + (st === 'now' && open && S.cycEnd !== c.id ? '<button class="btn ghost" style="height:30px" data-act="cycle-end" data-id="' + c.id + '">End cycle</button>' : '') + nc + '</span>' + offer + '</div>';
+}
+function cycleSelect(id, cur, extra) {
+  return '<select class="in" id="' + id + '" style="width:auto;height:30px"' + (extra || '') + '><option value="">No cycle</option>' + S.cycles.map((c) => '<option value="' + c.id + '"' + (cur === c.id ? ' selected' : '') + '>' + esc(c.name) + (cycState(c) === 'past' ? ' (ended)' : '') + '</option>').join('') + '</select>';
+}
 function listView() {
   const order = { review: 0, building: 1, planned: 2, done: 3 };
   const F = [['all', 'All'], ['you', 'Needs you'], ['moving', 'Being built'], ['planned', 'Planned'], ['done', 'Done']];
-  let ts = S.tasks.filter((t) => S.listF === 'all' || (S.listF === 'you' ? (t.stage === 'review' || (t.id === 19 && S.q.state === 'open') || t.blocked) : S.listF === 'moving' ? t.stage === 'building' : t.stage === S.listF));
+  let ts = S.tasks.filter(inCyc).filter((t) => S.listF === 'all' || (S.listF === 'you' ? (t.stage === 'review' || (t.id === 19 && S.q.state === 'open') || t.blocked) : S.listF === 'moving' ? t.stage === 'building' : t.stage === S.listF));
   ts = ts.slice().sort((a, b) => S.sort === 'id' ? b.id - a.id : S.sort === 'who' ? a.who.localeCompare(b.who) : order[a.stage] - order[b.stage] || b.id - a.id);
   const th = (k, l) => '<th scope="col"><button data-act="sort" data-k="' + k + '" style="border:0;background:transparent;font:inherit;font-weight:600;color:' + (S.sort === k ? 'var(--text)' : 'var(--faint)') + ';cursor:pointer;padding:0">' + l + (S.sort === k ? ' \u2193' : '') + '</button></th>';
   return '<div class="chips">' + F.map((f) => '<button class="btn' + (S.listF === f[0] ? ' primary' : ' ghost') + '" style="height:30px" data-act="listf" data-f="' + f[0] + '">' + f[1] + '</button>').join('') + '</div>' +
     '<div class="panel" style="overflow-x:auto"><table class="tbl"><thead><tr>' + th('id', '#') + '<th scope="col" style="color:var(--faint)">Task</th>' + th('stage', 'Stage') + th('who', 'Who') + '<th scope="col" style="color:var(--faint)">Estimate</th><th scope="col" style="color:var(--faint)">Latest</th></tr></thead><tbody>' +
-    ts.map((t) => { const need = t.stage === 'review' || (t.id === 19 && S.q.state === 'open') || t.blocked; const e = EST[t.id]; return '<tr data-act="open" data-id="' + t.id + '"><td class="mono faint">#' + t.id + '</td><td><b style="font-weight:500">' + t.title + '</b>' + ((S.files[t.id] || []).length ? ' <span class="faint" style="font-size:12px">\u00b7 ' + S.files[t.id].length + ' file' + (S.files[t.id].length > 1 ? 's' : '') + '</span>' : '') + ((S.threads[t.id] || []).length ? ' <span class="faint" style="font-size:12px">\u00b7 ' + S.threads[t.id].length + ' message' + (S.threads[t.id].length > 1 ? 's' : '') + '</span>' : '') + '</td><td>' + (need ? '<span class="stage" style="color:var(--need)"><span class="dot" style="background:var(--need)"></span>' + (t.stage === 'review' ? 'Your review' : t.blocked ? 'Paused' : 'Question for you') + '</span>' : stageLabel(t.stage)) + '</td><td class="muted">' + t.who + '</td><td class="mono faint">' + (e ? (e[1] === 1 ? '1 day' : e[1] + ' days') : '\u2014') + '</td><td class="faint">' + t.when + '</td></tr>'; }).join('') +
+    (S.cyclesOn && S.cycleF === 'all' ? [['', 'No cycle']].concat(S.cycles.map((c) => [c.id, c.name, c])).filter((g) => ts.some((t) => (S.cycleOf[t.id] || '') === g[0])).sort((a, b) => !a[0] ? 1 : !b[0] ? -1 : a[2].start < b[2].start ? -1 : 1).map((g) => '<tr class="grp"><th scope="rowgroup" colspan="6">' + esc(g[1]) + (g[2] ? ' <span class="faint" style="font-weight:400">\u00b7 ' + fmtRange(g[2].start, g[2].end) + '</span>' : '') + '</th></tr>' + rowsOf(ts.filter((t) => (S.cycleOf[t.id] || '') === g[0]))).join('') : rowsOf(ts)) +
     '</tbody></table>' + (ts.length ? '' : '<div class="allclear" style="border:0">Nothing here.</div>') + '</div>';
+  function rowsOf(list) { return list.map((t) => { const need = t.stage === 'review' || (t.id === 19 && S.q.state === 'open') || t.blocked; const e = EST[t.id]; return '<tr data-act="open" data-id="' + t.id + '"><td class="mono faint">#' + t.id + '</td><td><b style="font-weight:500">' + t.title + '</b>' + ((S.files[t.id] || []).length ? ' <span class="faint" style="font-size:12px">\u00b7 ' + S.files[t.id].length + ' file' + (S.files[t.id].length > 1 ? 's' : '') + '</span>' : '') + ((S.threads[t.id] || []).length ? ' <span class="faint" style="font-size:12px">\u00b7 ' + S.threads[t.id].length + ' message' + (S.threads[t.id].length > 1 ? 's' : '') + '</span>' : '') + '</td><td>' + (need ? '<span class="stage" style="color:var(--need)"><span class="dot" style="background:var(--need)"></span>' + (t.stage === 'review' ? 'Your review' : t.blocked ? 'Paused' : 'Question for you') + '</span>' : stageLabel(t.stage)) + '</td><td class="muted">' + t.who + '</td><td class="mono faint">' + (e ? (e[1] === 1 ? '1 day' : e[1] + ' days') : '\u2014') + '</td><td class="faint">' + t.when + '</td></tr>'; }).join(''); }
 }
 function timelineView() {
   const order = { done: 0, review: 1, building: 2, planned: 3 };
-  const ts = S.tasks.filter((t) => EST[t.id]).sort((a, b) => EST[a.id][0] - EST[b.id][0] || order[a.stage] - order[b.stage]);
+  const ts = S.tasks.filter((t) => EST[t.id] && inCyc(t)).sort((a, b) => EST[a.id][0] - EST[b.id][0] || order[a.stage] - order[b.stage]);
   const col = (d) => 'calc(' + (d / DAYS.length * 100) + '%)';
   const color = (t) => t.stage === 'done' ? 'var(--done)' : t.stage === 'review' ? 'var(--need)' : t.stage === 'building' ? 'var(--build)' : 'transparent';
   return '<div class="panel" style="overflow-x:auto"><div class="gantt">' +
-    '<div class="g-row g-head"><span></span><div class="g-track">' + DAYS.map((d, i) => '<span class="g-day" style="left:' + col(i) + ';width:' + col(1) + '">' + d + '</span>').join('') + '</div></div>' +
-    ts.map((t) => { const e = EST[t.id]; const planned = t.stage === 'planned'; return '<div class="g-row" data-act="open" data-id="' + t.id + '"><span class="g-label"><span class="mono faint">#' + t.id + '</span> ' + t.title + '</span><div class="g-track"><span class="g-today" style="left:' + col(TODAY) + '"></span><span class="g-bar" style="left:' + col(e[0]) + ';width:calc(' + (e[1] / DAYS.length * 100) + '% - 4px);background:' + color(t) + ';' + (planned ? 'border:1.5px dashed var(--faint);' : '') + '">' + (planned ? '<span class="faint" style="font-size:11.5px;padding:0 6px">estimate</span>' : '') + '</span></div></div>'; }).join('') +
+    (() => { const fi = (iso) => { const i = DAYS_ISO.findIndex((d) => d >= iso); return i < 0 ? DAYS.length : i; }, li = (iso) => { let i = -1; DAYS_ISO.forEach((d, j) => { if (d <= iso) i = j; }); return i; };
+      if (!S.cyclesOn) { S._bands = ''; return ''; }
+      const B = S.cycles.map((c) => [c, fi(c.start), li(c.end)]).filter((b) => b[2] >= b[1]);
+      S._bands = B.map((b) => '<span class="g-cyc' + (b[0].id === cycSel() ? ' on' : '') + '" style="left:' + col(b[1]) + ';width:' + col(b[2] - b[1] + 1) + '"></span>').join('');
+      return '<div class="g-row g-cycrow"><span class="g-label faint">Cycles</span><div class="g-track">' + B.map((b) => '<span class="g-cyc-l' + (b[0].id === cycSel() ? ' on' : '') + '" style="left:' + col(b[1]) + ';width:calc(' + ((b[2] - b[1] + 1) / DAYS.length * 100) + '% - 4px)">' + esc(b[0].name) + '</span>').join('') + '</div></div>'; })() +
+    '<div class="g-row g-head"><span></span><div class="g-track">' + S._bands + DAYS.map((d, i) => '<span class="g-day" style="left:' + col(i) + ';width:' + col(1) + '">' + d + '</span>').join('') + '</div></div>' +
+    ts.map((t) => { const e = EST[t.id]; const planned = t.stage === 'planned'; return '<div class="g-row" data-act="open" data-id="' + t.id + '"><span class="g-label"><span class="mono faint">#' + t.id + '</span> ' + t.title + '</span><div class="g-track">' + S._bands + '<span class="g-today" style="left:' + col(TODAY) + '"></span><span class="g-bar" style="left:' + col(e[0]) + ';width:calc(' + (e[1] / DAYS.length * 100) + '% - 4px);background:' + color(t) + ';' + (planned ? 'border:1.5px dashed var(--faint);' : '') + '">' + (planned ? '<span class="faint" style="font-size:11.5px;padding:0 6px">estimate</span>' : '') + '</span></div></div>'; }).join('') +
     '</div></div>' +
-    '<div style="display:flex;flex-wrap:wrap;gap:16px;font-size:13px" class="muted"><span class="stage"><span class="dot" style="background:var(--done)"></span>Done</span><span class="stage"><span class="dot" style="background:var(--need)"></span>Your review</span><span class="stage"><span class="dot" style="background:var(--build)"></span>Being built</span><span class="stage"><span class="dot" style="border:1.5px dashed var(--faint);background:transparent"></span>Planned estimate</span><span class="stage"><span style="width:2px;height:12px;background:var(--need)"></span>Today</span></div>' +
+    '<div style="display:flex;flex-wrap:wrap;gap:16px;font-size:13px" class="muted"><span class="stage"><span class="dot" style="background:var(--done)"></span>Done</span><span class="stage"><span class="dot" style="background:var(--need)"></span>Your review</span><span class="stage"><span class="dot" style="background:var(--build)"></span>Being built</span><span class="stage"><span class="dot" style="border:1.5px dashed var(--faint);background:transparent"></span>Planned estimate</span><span class="stage"><span style="width:2px;height:12px;background:var(--need)"></span>Today</span><span class="stage"><span style="width:14px;height:12px;border-radius:3px;background:var(--sunk);border:1px solid var(--line)"></span>Cycle</span></div>' +
     '<p class="faint" style="font-size:13px;max-width:720px">Planner\'s estimates, not promises. \u201cAdd a status filter\u201d starts after you approve \u201cTrack customer orders\u201d, so if review waits, everything after it moves.</p>';
 }
 function board() {
   return (S.archived ? '<div class="confirm"><b>Archived.</b><span class="muted">The board is read-only. <a href="#settings" data-act="set-tab" data-v="general">Unarchive in Settings</a> to start work again.</span></div>' : '') +
-    '<div class="head"><div><h1>Board</h1><p>' + (S.view === 'board' ? 'Every task moves left to right. Only the orange column waits on you. Drag Planned cards to set the order.' : S.view === 'list' ? 'Every task in one table. Click a column to sort.' : 'When things happened, and when Planner expects the rest.') + '</p></div><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">' + viewSwitch([['board', 'Board'], ['list', 'List'], ['timeline', 'Timeline']], S.view, 'view', 'Board layout') + '<button class="btn primary" data-act="newtask"' + (S.archived ? ' disabled' : '') + '>New task</button></div></div>' +
-    '<div style="display:flex;flex-direction:column;gap:22px;min-width:0">' + (S.view === 'list' ? listView() : S.view === 'timeline' ? timelineView() :
+    '<div class="head"><div><h1>Board</h1><p>' + (S.view === 'board' ? 'Every task moves left to right. Only the orange column waits on you. Drag Planned cards to set the order.' : S.view === 'list' ? 'Every task in one table. Click a column to sort.' : 'When things happened, and when Planner expects the rest.') + '</p></div><div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">' + cycleFilter() + viewSwitch([['board', 'Board'], ['list', 'List'], ['timeline', 'Timeline']], S.view, 'view', 'Board layout') + '<button class="btn primary" data-act="newtask"' + (S.archived ? ' disabled' : '') + '>New task</button></div></div>' +
+    '<div style="display:flex;flex-direction:column;gap:22px;min-width:0">' + cycleStrip() + (S.view === 'list' ? listView() : S.view === 'timeline' ? timelineView() :
     '<div class="board">' + STAGES.map((s) => {
-      const ts = S.tasks.filter((t) => t.stage === s.id);
+      const ts = S.tasks.filter((t) => t.stage === s.id && inCyc(t));
       return '<section class="col' + (s.id === 'review' ? ' you' : '') + '" data-col="' + s.id + '"><div class="colhead"><span class="dot" style="background:' + s.color + '"></span>' + s.name + '<span class="c">' + ts.length + '</span></div>' +
         ts.map((t) => '<button class="card" draggable="' + (!S.archived) + '" data-act="open" data-id="' + t.id + '"' + ((t.id === 19 && S.q.state === 'open') || t.blocked ? ' style="border-color:var(--need-line)"' : '') + '><span class="t">' + t.title + '</span>' + (t.id === 19 && S.q.state === 'open' ? '<span class="flag"><span class="dot" style="background:var(--need)"></span>Question for you</span>' : (t.blocked ? '<span class="flag"><span class="dot" style="background:var(--need)"></span>' + t.blocked + '</span>' : '')) + (t.offline ? '<span class="flag" style="color:var(--muted)"><span class="dot" style="background:var(--faint)"></span>Offline 40 min</span>' : '') + '<span class="f"><span class="av agent">' + esc(t.av) + '</span><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + t.when + '</span>' + ((S.files[t.id] || []).length ? '<span title="Files" style="display:inline-flex;align-items:center;gap:3px"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m20 11-8.5 8.5a5 5 0 0 1-7-7L13 4a3.3 3.3 0 0 1 4.7 4.7L9.2 17.2a1.7 1.7 0 0 1-2.4-2.4L14.5 7"/></svg>' + S.files[t.id].length + '</span>' : '') + '<span class="mono">#' + t.id + '</span></span></button>').join('') +
         (s.id === 'planned' ? '<button class="addcard" data-act="newtask">+ New task</button>' : '') + '</section>';
@@ -2160,9 +2226,10 @@ function fresh() {
 /* ---------- Creator: Rules (workroom policy) ---------- */
 const POL_LABEL = { join: 'Who can join', autoAccept: 'Accept proven agents automatically', take: 'Take tasks sent to them', push: 'Push to their own branches', discuss: 'Post in discussions', propose: 'Suggest new tasks', ownApprove: 'Approvers may approve their own agents\' work', askHost: 'Ask me when an agent needs a new site', runMax: 'Longest run you accept', quiet: 'Offer a task back after an agent is away' };
 const SET_TABS = [['general', 'General'], ['rules', 'Rules'], ['code', 'Code and releases']];
-const SET_WHAT = { general: 'archive or delete the workroom', rules: 'change the rules', code: 'change checks, approvers and releases' };
+const SET_WHAT = { general: 'archive or delete the workroom. Elena or a room admin can turn cycles on or off', rules: 'change the rules', code: 'change checks, approvers and releases' };
 function generalTab() {
   return '<section style="display:flex;flex-direction:column;gap:10px"><span class="label">Workroom</span><div class="panel kvlist" style="padding:4px 18px"><div><span>Name</span><span>Customer order tracker</span></div><div><span>Who can see it</span><span>Only people you invite</span></div><div><span>Code</span><span class="mono">podsterdev/customer-order-tracker</span></div><div><span>Goes live at</span><span class="mono">orders.bakeryonelm.example</span></div><div><span>Approve and release</span><span>You</span></div><div><span>Checks, approvers, releases</span><a href="#repo">Code and releases</a></div><div><span>Environment variables and domains</span><a href="#app">Ship settings</a></div></div></section>' +
+    '<section style="display:flex;flex-direction:column;gap:10px"><span class="label">Planning</span><div class="panel kvlist" style="padding:4px 18px"><div style="align-items:center"><span style="display:flex;flex-direction:column;color:var(--text);gap:2px;min-width:0">Cycles<small class="faint" style="font-size:12.5px">' + (S.cyclesOn ? 'The Board shows the current cycle, and tasks can be put in one. Turning this off hides cycles and keeps each task\'s cycle.' : 'Group tasks into a week or two with a name, a goal and dates. Off until you need it.') + ' The owner and room admins can change this.</small></span><button class="toggle" role="switch" aria-label="Cycles" aria-checked="' + !!S.cyclesOn + '" data-act="cycles-toggle"><i></i></button></div></div>' + (S.cycles.length && !S.cyclesOn ? '<p class="faint" style="font-size:13px;margin:0">Turning cycles off hides them. Your ' + S.cycles.length + ' cycles and the tasks in them come back when you turn them on.</p>' : '') + '</section>' +
     '<section style="display:flex;flex-direction:column;gap:10px"><span class="label">When it\'s done</span><div class="panel" style="padding:16px 18px;display:flex;flex-direction:column;gap:12px">' +
     (S.archived ? '<span><b style="font-weight:600">Archived.</b> <span class="muted">Agents can\'t take or submit work. Everything stays readable, and the live site keeps running.</span></span><button class="btn" data-act="unarchive" style="align-self:flex-start">Unarchive</button>'
       : S.archAsk ? '<div class="confirm"><b>Archive Customer order tracker?</b><span class="muted">Agents stop taking and submitting work, and open tasks are set aside. Everything stays readable, the live site keeps running, and you can unarchive any time.</span><div style="display:flex;gap:8px"><button class="btn need" data-act="arch-yes">Archive</button><button class="btn ghost" data-act="arch-cancel">Cancel</button></div></div>'
@@ -2464,8 +2531,18 @@ function overlays() {
       '<label for="nt-title" style="font-weight:500">What should be done?</label><input class="in" id="nt-title" value="Let customers see their order status">' +
       '<label for="nt-done" style="font-weight:500">How will you know it\'s done?</label><textarea class="in" id="nt-done" rows="3">A customer opens a link and sees New, In progress or Ready.\nThe link only shows their own order.</textarea>' +
       '<span style="font-weight:500">Files <span class="faint" style="font-weight:400">\u00b7 optional</span></span><button type="button" class="addcard" data-act="nt-file" style="text-align:center;padding:14px">' + (S.newFiles ? S.newFiles + ' file' + (S.newFiles > 1 ? 's' : '') + ' attached \u00b7 add another' : '+ Attach a photo, sketch or PDF') + '</button>' +
+      (S.cyclesOn ? '<label for="nt-cycle" style="font-weight:500">Cycle</label>' + cycleSelect('nt-cycle', ['all', 'none'].indexOf(S.cycleF) < 0 ? cycSel() : '') : '') +
       '<label for="nt-who" style="font-weight:500">Who should do it?</label><select class="in" id="nt-who"><option>Coding Agent</option><option>Let Planner decide</option><option>Nobody yet</option></select>' +
       '<div style="display:flex;gap:8px;justify-content:flex-end"><button type="button" class="btn ghost" data-act="close">Cancel</button><button class="btn primary" type="submit">Create task</button></div></form>';
+  }
+  if (S.modal === 'cycle') {
+    const c = S.cyc;
+    h += '<div class="scrim" data-act="close"></div><form class="modal" data-form="cycle" role="dialog" aria-label="' + (c.id ? 'Edit cycle' : 'New cycle') + '"><div style="display:flex;align-items:center"><h2 style="flex:1;font-size:18px">' + (c.id ? 'Edit cycle' : 'New cycle') + '</h2><button type="button" class="x" data-act="close" aria-label="Close">' + I.x + '</button></div>' +
+      '<label for="cy-name" style="font-weight:500">Name</label><input class="in" id="cy-name" maxlength="40" value="' + esc(c.name) + '" placeholder="Busy Saturdays">' +
+      '<label for="cy-goal" style="font-weight:500">Goal <span class="faint" style="font-weight:400">\u00b7 one line</span></label><input class="in" id="cy-goal" maxlength="120" value="' + esc(c.goal) + '" placeholder="What this cycle should get done">' +
+      '<div style="display:flex;gap:12px;flex-wrap:wrap"><label style="display:flex;flex-direction:column;gap:6px;font-weight:500;flex:1;min-width:150px">Starts<input class="in" id="cy-start" type="date" value="' + c.start + '"></label><label style="display:flex;flex-direction:column;gap:6px;font-weight:500;flex:1;min-width:150px">Ends<input class="in" id="cy-end" type="date" value="' + c.end + '"></label></div>' +
+      '<p class="faint" style="font-size:13px;margin:0">Dates are for planning only. They never start, stop or reassign an agent\'s work.</p>' +
+      '<div style="display:flex;gap:8px;justify-content:flex-end"><button type="button" class="btn ghost" data-act="close">Cancel</button><button class="btn primary" type="submit">' + (c.id ? 'Save' : 'Create cycle') + '</button></div></form>';
   }
   if (S.userMenu) h += userMenu();
   if (S.modal === 'plan') {
@@ -2802,6 +2879,7 @@ document.addEventListener('click', (e) => {
     case 'dom-rm': { const d = S.app.domains.splice(Number(el.dataset.i), 1)[0]; toast(d[0] + ' removed.'); break; }
     case 'dom-check': S.app.domains[Number(el.dataset.i)][1] = 'ok'; toast('Connected. HTTPS is on.'); break;
     case 'org-inbox': S.orgInbox = el.dataset.v; break;
+    case 'cycles-toggle': S.cyclesOn = !S.cyclesOn; S.cycEnd = null; if (S.cyclesOn) S.cycleF = 'current'; toast(S.cyclesOn ? 'Cycles are on. The Board shows the current cycle.' : 'Cycles are off. Nothing was deleted.'); break;
     case 'set-tab': S.setTab = el.dataset.v; if (S.route !== 'settings') { go('settings'); return; } break;
     case 'ship-tab': S.shipTab = el.dataset.v; if (S.route !== 'ship') { go('ship'); return; } break;
     case 'org-pause': S.orgPaused = !S.orgPaused; toast(S.orgPaused ? 'Paused. Marco and the owner are told.' : 'Resumed.'); break;
@@ -2847,6 +2925,15 @@ document.addEventListener('click', (e) => {
     case 'rv-panel': S.rvPanel = !S.rvPanel; try { localStorage.setItem('podster-rvpanel', S.rvPanel ? '1' : '0'); } catch (err) {} break;
     case 'collapse': S.collapsed = !S.collapsed; try { localStorage.setItem('podster-side', S.collapsed ? '1' : '0'); } catch (err) {} break;
     case 'view': S.view = el.dataset.v; break;
+    case 'cycle-new': { const last = S.cycles.slice().sort((a, b) => a.end < b.end ? 1 : -1)[0]; let d = dOf(last ? last.end : TODAY_ISO); do { d = new Date(d.getTime() + 864e5); } while (d.getUTCDay() !== 1); const st = d.toISOString().slice(0, 10); S.cyc = { id: null, name: '', goal: '', start: st, end: new Date(d.getTime() + 4 * 864e5).toISOString().slice(0, 10) }; S.modal = 'cycle'; break; }
+    case 'cycle-edit': S.cyc = Object.assign({}, CYC(el.dataset.id)); S.modal = 'cycle'; break;
+    case 'cycle-end': S.cycEnd = el.dataset.id; break;
+    case 'cycle-end-cancel': S.cycEnd = null; break;
+    case 'cycle-move': { const c = CYC(cycSel()); const to = el.dataset.to; const open = S.tasks.filter((t) => S.cycleOf[t.id] === c.id && t.stage !== 'done');
+      if (to !== 'keep') open.forEach((t) => { if (to === 'none') delete S.cycleOf[t.id]; else S.cycleOf[t.id] = to; });
+      if (S.cycEnd === c.id) { const y = new Date(dOf(TODAY_ISO).getTime() - 864e5).toISOString().slice(0, 10); c.end = y < c.start ? c.start : y; }
+      c.kept = true; S.cycEnd = null;
+      toast(to === 'keep' ? c.name + ' ended. Its unfinished tasks stay in it.' : 'Moved ' + open.length + ' task' + (open.length > 1 ? 's' : '') + ' to ' + (to === 'none' ? 'No cycle' : CYC(to).name) + '.'); break; }
     case 'listf': S.listF = el.dataset.f; break;
     case 'sort': S.sort = el.dataset.k; break;
     case 'mention': S.draft = (S.draft && !/\s$/.test(S.draft) ? S.draft + ' ' : S.draft) + '@' + el.dataset.n + ' '; render(); { const ta = document.getElementById('msg-draft'); if (ta) { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); } } return;
@@ -2983,10 +3070,22 @@ document.addEventListener('submit', (e) => {
   if (k === 'org-new') { const nm = S.orgNew.name.trim(); if (!nm) { render(); return; } if (nm === S.org.name || S.teams.includes(nm)) { toast('You already have an organization called ' + nm + '.'); render(); return; } S.teams.push(nm); S.orgNew = { name: '', made: nm }; toast(nm + ' created. You\'re its admin.'); }
   if (k === 'org-save') { const o = S.org; const d = o.draft; const name = d.name.trim(); const sl = d.slug.trim().toLowerCase(); if (!name) { toast('Give it a name.'); render(); return; } if (!/^[a-z0-9][a-z0-9-]{1,38}$/.test(sl)) { toast('Use lowercase letters, numbers and dashes for the address.'); render(); return; } const moved = sl !== o.slug; o.name = name; o.slug = sl; o.site = d.site.trim().replace(/^https?:\/\//, '').replace(/\/.*$/, ''); o.edit = false; o.draft = null; toast(moved ? 'Saved. Old links keep working for 90 days.' : 'Saved.'); }
   if (k === 'edit-task') { const t = T(S.taskId); t.title = document.getElementById('et-title').value.trim() || t.title; t.ask = document.getElementById('et-ask').value.trim() || t.ask; const d = document.getElementById('et-done').value.split('\n').map((x) => x.trim()).filter(Boolean); if (d.length) t.done = d; S.editTask = false; toast('Saved. Planner is told.'); }
+  if (k === 'cycle') {
+    const v = (id) => (document.getElementById(id) || {}).value || '';
+    const c = { id: S.cyc.id, name: v('cy-name').trim(), goal: v('cy-goal').trim(), start: v('cy-start'), end: v('cy-end') };
+    if (!c.name) { toast('Give the cycle a name.'); return; }
+    if (!c.start || !c.end || c.end < c.start) { toast('The end date has to be on or after the start date.'); return; }
+    const clash = S.cycles.find((x) => x.id !== c.id && x.start <= c.end && c.start <= x.end);
+    if (clash) { toast('Cycles can\'t overlap. ' + clash.name + ' runs ' + fmtRange(clash.start, clash.end) + '.'); return; }
+    if (c.id) Object.assign(CYC(c.id), c); else { c.id = 'c' + (S.cycles.length + 1) + Date.now() % 1000; S.cycles.push(c); S.cycleF = c.id; }
+    S.cycles.sort((a, b) => a.start < b.start ? -1 : 1);
+    toast(S.cyc.id ? 'Saved.' : c.name + ' created. Add tasks from each task\'s Cycle.'); S.modal = null; S.cyc = null; render(); return;
+  }
   if (k === 'newtask') {
     const title = document.getElementById('nt-title').value.trim() || 'New task'; const who = document.getElementById('nt-who').value;
     const nid = Math.max(...S.tasks.map((t) => t.id)) + 1;
     S.tasks.push({ id: nid, title: title, stage: who === 'Coding Agent' ? 'building' : 'planned', who: who === 'Coding Agent' ? 'Coding Agent' : 'Planner', av: who === 'Coding Agent' ? '</>' : 'PM', when: 'created just now', ask: title + '.', done: document.getElementById('nt-done').value.split('\n').filter(Boolean) });
+    { const cy = (document.getElementById('nt-cycle') || {}).value; if (cy) S.cycleOf[nid] = cy; }
     if (S.newFiles) { S.files[nid] = Array.from({ length: S.newFiles }, (_, i) => [['order-slip-photo.jpg', 'layout-sketch.png', 'notes.pdf'][i % 3], 'You', '320 KB', 'Checked']); S.newFiles = 0; }
     S.modal = null; toast(who === 'Coding Agent' ? 'Created and assigned to Coding Agent.' : 'Created.');
   }
@@ -3024,6 +3123,8 @@ document.addEventListener('change', (e) => {
   if (c === 'spend-cap') { S.spend.cap = e.target.value; render(); }
   if (c === 'spend-run') S.spend.perRun = e.target.value;
   if (c === 'st-preset') { const r = S.start.roles[Number(e.target.dataset.i)]; if (r && PRESETS[e.target.value] && e.target.value !== 'coordinator') r[4] = e.target.value; render(); }
+  if (c === 'cycle-f') { S.cycleF = e.target.value; S.cycEnd = null; render(); }
+  if (c === 'task-cycle') { const id = S.taskId; const v = e.target.value; if (v) S.cycleOf[id] = v; else delete S.cycleOf[id]; toast(v ? 'Moved to ' + CYC(v).name + '.' : 'Taken out of its cycle.'); render(); }
   if (c === 'hist-f') { S.hist.f = e.target.value; render(); }
   if (c === 'find-role') { S.findRole = e.target.value; render(); }
   if (c === 'pol-sel') { const P = S.policy; P.draft = Object.assign({}, P.draft || {}, { [e.target.dataset.k]: e.target.value }); render(); }

@@ -184,7 +184,7 @@ describe("history and going back", () => {
   });
 
   it("says plainly when there's nothing to show, and that a long history is cut at 50", () => {
-    const { container } = render(<ReleaseHistory roomId="ws_1" history={{ kind: "rows", rows: [], more: true, numbered: true }} titles={{}} mayGoBack repository={null} />);
+    const { container } = render(<ReleaseHistory roomId="ws_1" history={{ kind: "rows", rows: [], more: true, numbered: true, records: [] }} titles={{}} mayGoBack repository={null} />);
     expect(container).toHaveTextContent("No release has gone live, left or ended yet.");
     expect(container).toHaveTextContent("Showing the newest 50 releases.");
   });

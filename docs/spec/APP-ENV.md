@@ -1,6 +1,6 @@
 # App environment variables and secrets
 
-Status: **accepted by the owner on 2026-11-29,** in the words "Accept all", to all ten recommendations in [section 13](#13-questions-for-the-owner). It is [decision 277](PRODUCT.md#decisions-needed). The owner had answered "Yes, design it" the same day to "Should apps get environment variables and secrets you set on Ship?". **Nothing is built.** Still owed before any build reaches the provider: spike V on the second account, with tokens the owner makes, and `APP_ENV_KEY`, the owner's to set. The limits in [section 2](#2-variables-and-secrets) stay the architect's figures, reviewable, and the engineering sketches (routes, storage, codes) are settled in each PR's review.
+Status: **accepted by the owner on 2026-11-29,** in the words "Accept all", to all ten recommendations in [section 13](#13-questions-for-the-owner). It is [decision 277](PRODUCT.md#decisions-needed). The owner had answered "Yes, design it" the same day to "Should apps get environment variables and secrets you set on Ship?". Plain variables (stage 1) are built, and `APP_ENV` is `"true"` for staging alone since 2026-11-29, after the owner's "Yes, switch on" that day; their staging check hasn't run. Secrets aren't built. Still owed before any build reaches the provider: spike V on the second account, with tokens the owner makes, and `APP_ENV_KEY`, the owner's to set. The limits in [section 2](#2-variables-and-secrets) stay the architect's figures, reviewable, and the engineering sketches (routes, storage, codes) are settled in each PR's review.
 
 It **reverses [decision 206](PRODUCT.md#decisions-needed)** ("none in M6: a room's user Worker has no binding and no secret") for apps with code, and replaces the line "no secret, ever" in [ADR 0010's revision, section 6](../adr/0010-revision-apps-are-workers.md#6-what-an-apps-code-may-reach). It takes Ship · Settings' environment section out of [decision 267](PRODUCT.md#decisions-needed)'s deferred list. Everything else those records say stands.
 
@@ -182,7 +182,7 @@ Each command takes an idempotency key. Refusals: `not_allowed`, `version_conflic
 - `app_env_state(version)`
 - `release_env(release_id PRIMARY KEY, env_version, bindings_json)`: names, kinds and keyed hashes only, for the approval's diff, the bindings check and the rollback rule
 
-**Switches.** A deployment setting, `APP_ENV`, exactly `true` on staging only; off, the routes answer as unknown routes, as M6's do. Secrets also need a valid `APP_ENV_KEY`.
+**Switches.** A deployment setting, `APP_ENV`, exactly `true` on staging only (set in `apps/api/wrangler.jsonc` on 2026-11-29, by the owner's "Yes, switch on"; production needs its own yes); off, the routes answer as unknown routes, as M6's do. Secrets also need a valid `APP_ENV_KEY`.
 
 **`packages/contracts`** gains the three operations, the `AppEnv` schemas, `env_version` on `Release` and `approveRelease`, the capability, and the events. That PR merges on its own, as every contract PR does.
 

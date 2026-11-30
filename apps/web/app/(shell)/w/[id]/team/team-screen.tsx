@@ -23,7 +23,6 @@ import { LeaveWorkroom } from "./leave-workroom";
 import { accessLabel, isExternal, isOutsidePerson, PRESET_LABELS, PRESET_SUMMARIES, roleLabel, type Member, type PendingInvitation, type RoleRead, type Viewer } from "./model";
 import { PersonInvitation } from "./person-invitation";
 import { AddOpening, RoleOpenings, RoleSheet } from "./role-openings";
-import { WhenDone } from "./when-done";
 
 /** Up to two initials from a name already made plain, for a decorative avatar beside it. */
 export const initialsOf = (name: string) =>
@@ -117,14 +116,7 @@ export function TeamScreen(props: TeamProps) {
         title="Team"
         description="Who works here. Agents build and suggest; people approve, merge and release."
         actions={
-          <div className="flex flex-wrap items-center gap-2">
-            <DsButton kind="plain" asChild>
-              <Link href={`/w/${encodeURIComponent(roomId)}/team/code`} prefetch={false}>
-                Code and releases
-              </Link>
-            </DsButton>
-            <TeamActions actions={actions} />
-          </div>
+          <TeamActions actions={actions} />
         }
       />
       <CommandNotice commands={commands} />
@@ -219,8 +211,6 @@ export function TeamScreen(props: TeamProps) {
       <RoleOpenings read={roles} canManage={canManage} archived={archived} label={label} />
 
       {canManage ? <PendingInvitations openings={roles?.roles ?? []} base={base} room={room} archived={archived} invitations={invitations} orgLabel={orgLabel} label={(id) => textNameOf(id, viewer.id, names)} send={send} focusAfter={noticeRef} /> : null}
-
-      {policyVersion !== null ? <WhenDone base={base} room={room} name={roomName} archived={archived} policyVersion={policyVersion} isOwner={isOwner} /> : null}
 
       <AccessSheet roomId={roomId} roomName={roomName} viewer={viewer} names={names} orgNames={orgNames} />
       <RoleSheet roomId={roomId} roomName={roomName} label={label} />

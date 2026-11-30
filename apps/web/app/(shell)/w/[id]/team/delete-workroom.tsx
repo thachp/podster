@@ -38,7 +38,7 @@ function explainDelete(code: string, status: number) {
 }
 
 /**
- * Deleting the workroom (decision 276, after `apps/demo`'s `deleteBox('room')`): its owner's alone, so Team offers it only to
+ * Deleting the workroom (decision 276, after `apps/demo`'s `deleteBox('room')`): its owner's alone, so Settings' General offers it only to
  * the person the room names as owner, and Rust decides the request (`deleteWorkspace`). The room's name as shown is typed to
  * confirm, and its name as stored is sent as `confirm_name`. Nothing is optimistic: the dialog stays until the server answers, and only then does
  * the page go to Your workrooms. The demo's "Download everything first" has no export behind it, so it isn't offered.

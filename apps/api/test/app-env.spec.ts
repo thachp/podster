@@ -152,6 +152,16 @@ describe("the switch", () => {
     // Someone outside the room learns nothing more while it's on than the room's own answer.
     expect(refused(await read(r, { id: "per_ae_outsider", org: "org_ae_out" }))).toEqual([404, "workspace_not_found"]);
   });
+  it("is switched on for staging alone, to exactly \"true\", by the owner's yes of 2026-11-29", () => {
+    const wrangler: string = BINDINGS.TEST_WRANGLER;
+    const config = JSON.parse(wrangler.replace(/^\s*\/\/.*$/gm, ""));
+    expect(config.env.staging.vars.APP_ENV).toBe("true");
+    expect(Object.keys(config.vars ?? {})).not.toContain("APP_ENV");
+    for (const [name, environment] of Object.entries(config.env) as [string, any][]) if (name !== "staging") expect(Object.keys(environment.vars ?? {}), name).not.toContain("APP_ENV");
+    expect(wrangler.match(/"APP_ENV"\s*:/g)).toHaveLength(1);
+    // The sealing key is a secret, never a variable, and isn't set while the secrets slice isn't built.
+    expect(wrangler).not.toMatch(/"APP_ENV_KEY"\s*:/);
+  });
 });
 
 describe("who may change them", () => {

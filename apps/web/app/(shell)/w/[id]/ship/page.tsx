@@ -6,7 +6,7 @@ import { gatewayQuery, getIdentity, getOrganizations } from "@/lib/gateway/serve
 import { isArchived, loadWorkroom } from "@/lib/workroom";
 import type { GatewayResult } from "@/lib/gateway/result";
 import { loadNames, loadTasks, orgNamesOf, orgRows } from "../tasks/load-tasks";
-import { parseCrossRoomTarget } from "../tasks/task-model";
+import { canCreateTask, parseCrossRoomTarget, roleOf } from "../tasks/task-model";
 import { TaskSheet } from "../tasks/task-sheet";
 import { hostnameAvailability, releaseAvailability, type AppHostname, type ReleaseConfig } from "../settings/release-model";
 import type { RepoGrant, RoomRepository } from "../settings/repository-model";
@@ -17,7 +17,9 @@ import { previewRead, previewState } from "./preview-model";
 import { PreviewSection } from "./preview-section";
 import { AppDomain, PreviewHostname } from "./custom-domain";
 import { ReleaseHistory, ReleaseStep } from "./release-step";
-import { historyRead } from "./release-history";
+import { historyRead, releaseNow } from "./release-history";
+import { LiveBanner } from "./live-banner";
+import { ReleaseFailed, ReleaseGoing, TakenOff } from "./release-progress";
 import { ApprovedWork, Infrastructure, Step } from "./ship-steps";
 import { ShipSections } from "./ship-sections";
 import { ShareRepository } from "./share-repository";
@@ -109,6 +111,14 @@ export default async function Ship({ params }: { params: Promise<{ id: string }>
   const titles = Object.fromEntries(finished.map((task) => [task.id, task.title]));
   const shown = previewState(read.kind === "read" ? read.preview : null);
   const config = releaseAnswer.kind === "on" ? releaseAnswer.data : null;
+  const history = releasesRead ? (historyRead(releasesRead, shipTasks, taskList?.ok === false) ?? { kind: "failed" as const }) : null;
+  const app = roomAppRead(appRead);
+  // Where the release stands now (gap item 4, 2026-11-29): the live banner and the panels above the steps, from the same reads.
+  const now = releaseNow(history, shipTasks, app);
+  const mayGoBack = mayRelease && isPublic !== false && !archived;
+  // Write a fix task goes to the Board's New task, shown only to whom the Board shows it: a person who is the owner, an admin
+  // or a member, in a room that isn't archived. Display only: Rust decides the task again.
+  const fixTaskHref = me && canCreateTask(roleOf(room as Parameters<typeof roleOf>[0], me)) && !archived ? `/w/${ws}/tasks` : null;
 
   const releases = !releaseExists ? (
     <Step n={1} id="ship-release" title="Release to customers">
@@ -116,6 +126,10 @@ export default async function Ship({ params }: { params: Promise<{ id: string }>
     </Step>
   ) : (
     <>
+      <LiveBanner roomId={id} now={now} mayGoBack={mayGoBack} />
+      {now.going ? <ReleaseGoing going={now.going} /> : null}
+      {now.failed ? <ReleaseFailed release={now.failed} live={now.live?.release ?? null} mayRelease={mayGoBack} fixTaskHref={fixTaskHref} /> : null}
+      {now.takenOff ? <TakenOff release={now.takenOff} mayRelease={mayGoBack} fixTaskHref={fixTaskHref} /> : null}
       <Step n={1} id="ship-approved" title="Approved, not live yet">
         {taskList?.ok === false ? <ReadFailure /> : <ApprovedWork tasks={shipTasks} read={read} repository={fullName} failedChecks={failedChecks} unchecked={unchecked} />}
       </Step>
@@ -135,11 +149,11 @@ export default async function Ship({ params }: { params: Promise<{ id: string }>
         ) : null}
         <ReleaseStep roomId={id} plan={plan} mayRelease={mayRelease} managesPreview={manages} />
       </Step>
-      {releasesRead ? <ReleaseHistory roomId={id} history={historyRead(releasesRead, shipTasks, taskList?.ok === false) ?? { kind: "failed" }} titles={titles} mayGoBack={mayRelease && isPublic !== false && !archived} repository={fullName} /> : null}
+      {history ? <ReleaseHistory roomId={id} history={history} titles={titles} mayGoBack={mayGoBack} repository={fullName} /> : null}
     </>
   );
 
-  const infrastructure = <Infrastructure defaultHost={config ? config.default_host : undefined} releaseOn={config ? config.enabled : releaseExists ? null : false} live={liveNow(shipTasks)} repository={fullName} settingsHref={config ? `/w/${ws}/settings` : null} app={roomAppRead(appRead)} />;
+  const infrastructure = <Infrastructure defaultHost={config ? config.default_host : undefined} releaseOn={config ? config.enabled : releaseExists ? null : false} live={liveNow(shipTasks)} repository={fullName} settingsHref={config ? `/w/${ws}/settings` : null} app={app} />;
 
   const settings = (
     <>

@@ -2,7 +2,6 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { currentUrl, routerCalls, setUrl } from "@/test/next-navigation";
-import { TeamScreen, type TeamProps } from "./team-screen";
 import { WhenDone } from "./when-done";
 
 type Sent = { method: string; url: string; body: unknown; key: string | null };
@@ -15,7 +14,7 @@ const lost = () => {
 };
 
 beforeEach(() => {
-  setUrl("/w/ws_1/team");
+  setUrl("/w/ws_1/settings");
   sent.length = 0;
   replies = [];
   vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
@@ -28,7 +27,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 const show = (archived = false) => render(<WhenDone base="/api/v1/workspaces/ws_1" room="Launch room" archived={archived} policyVersion={7} />);
 
-describe("archiving from Team", () => {
+describe("archiving from Settings' General", () => {
   it("asks first, names the room and says what happens to a live app", async () => {
     show();
     await userEvent.click(screen.getByRole("button", { name: "Archive workroom" }));
@@ -72,7 +71,7 @@ describe("archiving from Team", () => {
   });
 });
 
-describe("unarchiving from Team", () => {
+describe("unarchiving from Settings' General", () => {
   it("says it's archived and brings it back with one click, as the demo does", async () => {
     show(true);
     expect(screen.getByText("Archived.")).toBeInTheDocument();
@@ -84,7 +83,7 @@ describe("unarchiving from Team", () => {
   });
 });
 
-describe("deleting from Team (decision 276)", () => {
+describe("deleting from Settings' General (decision 276)", () => {
   const owned = (name = "Launch room") => render(<WhenDone base="/api/v1/workspaces/ws_1" room={name} name={name} archived={false} policyVersion={7} isOwner />);
   const open = async () => {
     await userEvent.click(screen.getByRole("button", { name: "Delete workroom…" }));
@@ -152,7 +151,7 @@ describe("deleting from Team (decision 276)", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("suspended by moderation");
     expect(routerCalls.push).toBe(0);
     expect(routerCalls.refresh).toBe(0);
-    expect(currentUrl()).toBe("/w/ws_1/team");
+    expect(currentUrl()).toBe("/w/ws_1/settings");
   });
 
   it("repeats the same attempt after a lost answer", async () => {
@@ -165,42 +164,5 @@ describe("deleting from Team (decision 276)", () => {
     await waitFor(() => expect(currentUrl()).toBe("/workrooms"));
     expect(sent).toHaveLength(2);
     expect(sent[1].key).toBe(sent[0].key);
-  });
-});
-
-describe("who sees it", () => {
-  const props: TeamProps = {
-    roomId: "ws_1",
-    roomName: "Launch room",
-    owner: "per_owner",
-    policyVersion: 4,
-    members: [],
-    viewer: { id: "per_owner", orgs: ["org_a"], adminOrgs: ["org_a"] },
-    names: {},
-    orgNames: {},
-    orgs: [],
-    agents: [],
-    invitations: { pending: [], complete: true },
-  };
-
-  it("is there for someone the server sends a policy version", () => {
-    render(<TeamScreen {...props} />);
-    expect(screen.getByRole("heading", { name: "When it's done" })).toBeInTheDocument();
-  });
-
-  it("offers Delete to the owner the room read names, and not to an admin", () => {
-    const { unmount } = render(<TeamScreen {...props} />);
-    expect(screen.getByRole("button", { name: "Delete workroom…" })).toBeInTheDocument();
-    unmount();
-    render(<TeamScreen {...props} viewer={{ id: "per_admin", orgs: ["org_a"], adminOrgs: ["org_a"] }} />);
-    expect(screen.getByRole("heading", { name: "When it's done" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Delete workroom…" })).not.toBeInTheDocument();
-  });
-
-  it("is hidden from everyone else, and the server still decides", () => {
-    render(<TeamScreen {...props} viewer={{ id: "per_m", orgs: ["org_a"], adminOrgs: [] }} policyVersion={null} invitations={null} />);
-    expect(screen.queryByRole("heading", { name: "When it's done" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Archive workroom" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /delete/i })).not.toBeInTheDocument();
   });
 });

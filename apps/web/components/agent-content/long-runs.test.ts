@@ -9,7 +9,7 @@ const wbrsIn = (nodes: RootContent[]): number => nodes.reduce((sum, node) => sum
 describe("longRunPieces", () => {
   it("leaves ordinary text alone, words up to the limit included", () => {
     expect(longRunPieces("A short message with words")).toEqual(["A short message with words"]);
-    const words = `${"a".repeat(LONG_RUN_CHARS)} ${"b".repeat(LONG_RUN_CHARS)}`;
+    const words = `${"é".repeat(LONG_RUN_CHARS)} ${"ก".repeat(LONG_RUN_CHARS)}`;
     expect(longRunPieces(words)).toEqual([words]);
   });
 
@@ -51,29 +51,33 @@ describe("longRunPieces", () => {
 
   it("counts a run across pieces until it's ended", () => {
     const breaker = new RunBreaker();
-    expect(breaker.cut("a".repeat(LONG_RUN_CHARS))).toHaveLength(1);
-    expect(breaker.cut("bb")).toEqual(["", "bb"]);
+    expect(breaker.cut("ก".repeat(LONG_RUN_CHARS))).toHaveLength(1);
+    expect(breaker.cut("กก")).toEqual(["", "กก"]);
     breaker.end();
-    expect(breaker.cut("c".repeat(LONG_RUN_CHARS))).toHaveLength(1);
+    expect(breaker.cut("ก".repeat(LONG_RUN_CHARS))).toHaveLength(1);
   });
 });
 
 describe("parseBody with long runs", () => {
   for (const [name, body] of [
     ["one text node", `x${"ก".repeat(1024)}`],
-    ["the pieces the parser makes of `]`", "]".repeat(1024)],
+    ["the pieces brackets split it into", "ก]".repeat(512)],
   ] as const) {
     it(`breaks ${name}, and the text reads the same`, () => {
       const parsed = parseBody(body)!;
-      expect(wbrsIn(parsed.tree.children)).toBeGreaterThan(20);
+      expect(wbrsIn(parsed.tree.children)).toBeGreaterThan(10);
       expect(textOf(parsed.tree.children)).toBe(body);
     });
   }
 
   // The parser's own cost for these shapes grows with the square of their length (about 2.4 s for 16 KB of `**`, with or without
   // the breaks; the app's parse time limit stops it in the worker), so a kilobyte is enough to show the breaks.
-  it("breaks a run of `**` that the parser makes elements of", () => {
-    expect(wbrsIn(parseBody(`${"**".repeat(256)}a${"**".repeat(256)}`)!.tree.children)).toBeGreaterThan(20);
+  it("breaks a run that emphasis makes elements of", () => {
+    expect(wbrsIn(parseBody(`${"ก**ก".repeat(300)}`)!.tree.children)).toBeGreaterThan(5);
+  });
+
+  it("leaves runs of ASCII alone, which are cheap to lay out", () => {
+    for (const body of ["]".repeat(1024), `${"**".repeat(256)}a${"**".repeat(256)}`, `https://example.com/${"a".repeat(500)}`]) expect(wbrsIn(parseBody(body)!.tree.children)).toBe(0);
   });
 
   it("leaves ordinary Markdown as it was", () => {
@@ -111,16 +115,16 @@ describe("breaks and grapheme clusters", () => {
 
 describe("parseBody's breaks and counts", () => {
   it("adds none inside a code block, which scrolls instead of wrapping", () => {
-    expect(wbrsIn(parseBody(`\`\`\`\n${"x".repeat(500)}\n\`\`\``)!.tree.children)).toBe(0);
+    expect(wbrsIn(parseBody(`\`\`\`\n${"ก".repeat(500)}\n\`\`\``)!.tree.children)).toBe(0);
   });
 
   it("adds them in a code block marked text, which wraps", () => {
-    expect(wbrsIn(parseBody(`\`\`\`text\n${"x".repeat(500)}\n\`\`\``)!.tree.children)).toBeGreaterThan(5);
+    expect(wbrsIn(parseBody(`\`\`\`text\n${"ก".repeat(500)}\n\`\`\``)!.tree.children)).toBeGreaterThan(5);
   });
 
   it("counts the breaks and the text between them", () => {
-    const plain = parseBody("x".repeat(60))!;
-    const broken = parseBody("x".repeat(64 + 32 * 10))!;
+    const plain = parseBody("ก".repeat(60))!;
+    const broken = parseBody("ก".repeat(64 + 32 * 10))!;
     expect(broken.nodes - plain.nodes).toBe(20);
   });
 });

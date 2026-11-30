@@ -1554,16 +1554,20 @@ async function keyboardPaths(s) {
     await hydrated(page);
     const add = page.getByRole("button", { name: "Add an opening" });
     await tabTo(page, add, "Add an opening");
+    // The form starts from a team preset, so the opening this adds is the last one, after those already there.
+    const openings = page.getByRole("group", { name: /^Opening \d+$/ });
+    const before = await openings.count();
     await page.keyboard.press("Enter");
-    const group = page.getByRole("group", { name: "Opening 1" });
+    const group = page.getByRole("group", { name: `Opening ${before + 1}`, exact: true });
     await group.waitFor({ timeout: 15_000 });
     await tabTo(page, group.getByLabel("Title"), "the opening's title");
     const phone = await browser.newContext({ reducedMotion: "reduce", viewport: { width: 375, height: 800 }, storageState: await contextFor(s.owner).storageState() });
     const small = await phone.newPage();
     await small.goto(`${app}/workrooms/new`);
     await hydrated(small);
+    const smallBefore = await small.getByRole("group", { name: /^Opening \d+$/ }).count();
     await small.getByRole("button", { name: "Add an opening" }).click();
-    await small.getByRole("group", { name: "Opening 1" }).waitFor({ timeout: 15_000 });
+    await small.getByRole("group", { name: `Opening ${smallBefore + 1}`, exact: true }).waitFor({ timeout: 15_000 });
     const overflow = await small.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     ok(overflow <= 0, `the create form scrolls sideways by ${overflow}px at 375px`);
     for (const [section, control] of [["", "Archive workroom"], ["?section=rules", "Save review setting"], ["?section=code", "Save review setting"]]) {

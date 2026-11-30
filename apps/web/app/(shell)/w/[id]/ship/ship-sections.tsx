@@ -18,7 +18,7 @@ export function ShipSections({ description, sections }: { description: string; s
   const search = useSearchParams();
   const value = sectionOf(search.get("section") ?? undefined);
   return (
-    <div className="flex max-w-4xl flex-col gap-7">
+    <div className="flex flex-col gap-7">
       <PageHeader
         title="Ship"
         description={description}

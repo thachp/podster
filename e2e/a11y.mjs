@@ -2394,7 +2394,7 @@ async function keyboardPaths(s) {
     // The box may be the plain textarea or, once loaded, the formatting editor.
     const written = await page.evaluate(() => {
       const field = document.getElementById("thread-message");
-      return field instanceof HTMLTextAreaElement ? field.value : (field?.textContent ?? "");
+      return field?.tagName === "TEXTAREA" ? field.value : (field?.textContent ?? "");
     });
     ok(written.startsWith("@"), `Discuss left the message box without a mention: ${JSON.stringify(written)}`);
     await page.keyboard.press("Escape");
@@ -2941,10 +2941,10 @@ async function keyboardPaths(s) {
     await own.waitForFunction(() => document.activeElement?.getAttribute("data-slot") === "rich-editor", null, { timeout: 5_000 });
     // A paste takes only its plain text, so HTML never reaches the box.
     await editor.evaluate((box) => {
-      const data = new DataTransfer();
+      const data = new window.DataTransfer();
       data.setData("text/plain", " pasted");
       data.setData("text/html", '<img src=x onerror="window.pwned=1"><b>other</b>');
-      box.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+      box.dispatchEvent(new window.ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
     });
     await editor.getByText("pasted", { exact: false }).waitFor({ timeout: 5_000 });
     ok((await editor.locator("img").count()) === 0 && (await editor.getByText("other").count()) === 0, "a paste's HTML reached the editor");

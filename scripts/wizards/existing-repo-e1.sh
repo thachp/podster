@@ -281,6 +281,9 @@ bad()  { printf '  %s✗%s %s\n' "$YELLOW" "$RESET" "$1"; }
 # key_ok FILE: the file is an RSA private key openssl can read. Prints nothing about the key.
 key_ok() { openssl pkey -in "$1" -noout >/dev/null 2>&1; }
 
+# file_mode FILE: the file's permission bits in octal, on macOS or Linux.
+file_mode() { stat -f '%Lp' "$1" 2>/dev/null || stat -c '%a' "$1" 2>/dev/null; }
+
 # check_app: the App's public page (reachable unauthenticated, so the App is public), its owner, ID and exact
 # permissions, and no events. Returns 1 on any mismatch.
 check_app() {
@@ -448,9 +451,16 @@ while [[ "$key_saved" != yes ]]; do
     warn "That isn't a private key openssl can read. Try again."
     continue
   fi
-  (umask 077 && mv -f "$pem" "$E1_KEY_FILE")
-  chmod 600 "$E1_KEY_FILE"
-  ok "moved the key to $E1_KEY_FILE (mode 0600); the download is gone"
+  # install creates the copy at mode 0600 (under umask 077 too), so the key is never readable by others, even briefly.
+  rm -f "$E1_KEY_FILE"
+  (umask 077 && install -m 600 "$pem" "$E1_KEY_FILE") || { warn "Couldn't copy the key to $E1_KEY_FILE."; return 1; }
+  if [[ "$(file_mode "$E1_KEY_FILE")" != 600 ]] || ! key_ok "$E1_KEY_FILE"; then
+    rm -f "$E1_KEY_FILE"
+    warn "The saved copy isn't a private key at mode 0600; removed it. Try again."
+    continue
+  fi
+  rm -f "$pem"
+  ok "saved the key to $E1_KEY_FILE (mode 0600) and removed the download"
   if check_key; then
     key_saved=yes
   else

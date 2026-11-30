@@ -23,7 +23,21 @@ Tokens, made at the start of each run and held in memory:
 - **T_src:** an installation token for the test account, from `POST /app/installations/{E1_TEST_INSTALLATION_ID}/access_tokens`.
 - **Fixture:** the owner's `gh` sign-in, only for what stands in for other actors: a commit on the source (the user working), a branch on the fork (the merge App, which in the design creates `podster/pr/*`), and removing what the spike made. It's never used for a call whose answer the spike is measuring.
 
-**Guard.** The runner refuses any request that isn't a `GET`, unless it's one of: the two `access_tokens` calls above; `POST …/forks` on `E1_PUBLIC_REPO` or `E1_PRIVATE_REPO`; `POST …/merge-upstream` or `DELETE` on `podsterdev/e1-fork-*`; `POST` or `PATCH …/pulls` on the two sources. Every line it writes goes through a redactor (the key, JWTs, `ghs_` tokens). Logs keep IDs, statuses and the `X-Accepted-GitHub-Permissions` header, never file contents.
+**Guard.** The runner refuses any request that isn't a `GET`, unless it's exactly one of these, where `{source}` is `E1_PUBLIC_REPO` or `E1_PRIVATE_REPO` and `{fork}` is `podsterdev/e1-fork-public-<date>` or `podsterdev/e1-fork-private-<date>`:
+
+| Who | Method and path | Step |
+| --- | --- | --- |
+| App (JWT) | `POST /app/installations/{E1_PODSTERDEV_INSTALLATION_ID}/access_tokens`, `POST /app/installations/{E1_TEST_INSTALLATION_ID}/access_tokens` | Tokens |
+| App | `POST /repos/{source}/forks` | 1 |
+| App, then fixture | `POST /repos/{fork}/merge-upstream` | 3.2 |
+| App | `POST /repos/{source}/pulls`, `PATCH /repos/{source}/pulls/{number}` with only `{"state": "closed"}` | 4.2, 4.4 |
+| App, then fixture | `DELETE /repos/{fork}` | 5, cleanup |
+| Fixture | `PUT /repos/{source}/contents/e1-upstream-<n>.md` on the default branch | 3.1 |
+| Fixture | `POST /repos/{fork}/git/refs` for `refs/heads/podster/pr/e1-<n>` only | 4.1 |
+| Fixture | `PUT /repos/{fork}/contents/e1-change-<n>.md` on `podster/pr/e1-<n>` only | 4.1 |
+| Fixture | `PATCH /repos/{source}/pulls/{number}` with only `{"state": "closed"}`, for a pull request this run opened | Cleanup |
+
+Nothing else is written: no other repository, file, branch or setting, on either account. Every line it writes goes through a redactor (the key, JWTs, `ghs_` tokens). Logs keep IDs, statuses and the `X-Accepted-GitHub-Permissions` header, never file contents.
 
 ## The calls, for each source
 

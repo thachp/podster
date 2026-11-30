@@ -2,7 +2,7 @@
 
 import { Bot, ExternalLink, User } from "lucide-react";
 import { toJsxRuntime, type Components } from "hast-util-to-jsx-runtime";
-import { Component, memo, useEffect, useRef, useState, type ReactNode } from "react";
+import { Children, Component, isValidElement, memo, useEffect, useRef, useState, type ReactNode } from "react";
 import { Fragment, jsx, jsxs } from "react/jsx-runtime";
 import { Badge } from "@/components/ui/badge";
 import { revealWhenIdle } from "./layout-reveal";
@@ -43,14 +43,25 @@ function TableScroller({ children }: { children: React.ReactNode }) {
 function InertLink({ href, children }: { href?: string; children?: ReactNode }) {
   const url = safeLinkUrl(href);
   if (!url) return <>{children}</>;
-  // An autolink's text is its address already, and saying it twice reads as two things.
-  const same = typeof children === "string" && (children === href || children === url);
+  // An autolink's text is its address already, and saying it twice reads as two things. A long one comes with breaks in it.
+  const text = plainTextOf(children);
+  const same = text !== null && (text === href || text === url);
   return (
     <span data-slot="link-address">
       {same ? null : <>{children} </>}
       <span className="font-mono text-[0.92em] break-all text-muted-foreground">{same ? url : `(${url})`}</span>
     </span>
   );
+}
+
+/** The text of children that are only text and the breaks long-runs.ts adds, or null when there's anything else. */
+function plainTextOf(children: ReactNode): string | null {
+  let text = "";
+  for (const child of Children.toArray(children)) {
+    if (typeof child === "string") text += child;
+    else if (!(isValidElement(child) && child.type === "wbr")) return null;
+  }
+  return text;
 }
 
 /** A link in the viewer's own text, such as a brief they wrote: it's followed in a new tab, with its real host beside it. */

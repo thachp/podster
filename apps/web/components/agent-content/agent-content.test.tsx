@@ -450,10 +450,18 @@ Not a task: [x] here`);
   });
 
   it("gives a long unbroken run places to wrap, adding no text", () => {
-    const body = "ع".repeat(8000);
+    const body = "ع".repeat(8000) + "ก".repeat(8000);
     const text = show(body).querySelector("article > div");
     expect(text?.querySelectorAll("wbr").length).toBeGreaterThan(100);
     expect(text?.textContent).toBe(body);
+  });
+
+  it("shows a long autolink's address once", () => {
+    const url = "https://github.com/thachp/podster/pull/726/files#diff-0123456789abcdef0123456789abcdef01234567";
+    expect(url.length).toBeGreaterThan(78);
+    const container = show(`See ${url} please`);
+    expect(container.textContent?.split(url).length).toBe(2);
+    expect(container.querySelector('[data-slot="link-address"]')?.textContent).toBe(url);
   });
 
   it("says when text was shortened", () => {

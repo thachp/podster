@@ -610,20 +610,29 @@ pub(super) fn task_filter(sql: &SqlStorage, url: &Url) -> R<Option<String>> {
 /// `cycle_id` and `can_set_cycle` on each task a read returns, while cycles are on, and nothing while they're off.
 fn add_to_tasks(sql: &SqlStorage, caller: &Caller, tasks: &mut [Value]) -> R<()> {
     let ids: Vec<&str> = tasks.iter().filter_map(|t| t["id"].as_str()).collect();
+    let ids = json!(ids).to_string();
     let held: HashMap<String, String> = rows(
         sql,
         "SELECT task_id, cycle_id FROM task_cycle WHERE task_id IN (SELECT value FROM json_each(?))",
-        vec![json!(ids).to_string().as_str().into()],
+        vec![ids.as_str().into()],
     )?
     .iter()
     .filter_map(|row| Some((text(&row["task_id"])?, text(&row["cycle_id"])?)))
     .collect();
+    // Who may set each one's cycle, from the room's own rows, read once for the page.
+    let mut may_set: HashMap<String, bool> = HashMap::new();
+    for row in &rows(
+        sql,
+        "SELECT * FROM task WHERE id IN (SELECT value FROM json_each(?))",
+        vec![ids.as_str().into()],
+    )? {
+        let found = store::task_from_row(row)?;
+        let allowed = authorize_task(caller, &found, TaskAction::SetPlan) == Verdict::Allow;
+        may_set.insert(found.id, allowed);
+    }
     for task in tasks.iter_mut() {
         let id = task["id"].as_str().unwrap_or_default().to_string();
-        let may = match store::load_task(sql, &id)? {
-            Some(found) => authorize_task(caller, &found, TaskAction::SetPlan) == Verdict::Allow,
-            None => false,
-        };
+        let may = may_set.get(&id).copied().unwrap_or(false);
         task["cycle_id"] = held.get(&id).map_or(Value::Null, |c| json!(c));
         task["can_set_cycle"] = json!(may);
     }

@@ -63,8 +63,9 @@ export function PreviewFields({ preview }: { preview: PublicPreview }) {
 }
 
 /**
- * Who can see it, on Brief (M4 step 11(a), ADR 0008; moved from Workroom Settings in DEMO-TO-WEB slice 8): what's public, what would be, and going public or private. Going public
- * names the hash of exactly the preview shown, so a change since refuses it. Rust decides every request.
+ * Who can see it (M4 step 11(a), ADR 0008): what's public, what would be, and going public or private. It was on Brief from
+ * DEMO-TO-WEB slice 8, and since issue 739 it's behind Settings → General's "Who can see it" row; Brief shows the value alone.
+ * Going public names the hash of exactly the preview shown, so a change since refuses it. Rust decides every request.
  */
 export function VisibilityControls({ roomId, state, isOwner, archived }: { roomId: string; state: RoomVisibility; isOwner: boolean; archived: boolean }) {
   const early = useEarlyInput<HTMLDivElement>();

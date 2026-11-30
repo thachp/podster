@@ -7,9 +7,11 @@ import type { FilePage } from "@/components/files/model";
 import { mayManageAssets } from "@/components/files/model";
 import { loadNames, loadTasks, orgRows } from "../tasks/load-tasks";
 import { kindOf, nameOf, roleOf, type Room } from "../tasks/task-model";
-import { VisibilityControls } from "../settings/visibility-controls";
-import type { RoomVisibility } from "../settings/visibility-model";
-import { BriefBodyEditor, GoalEditor } from "./brief-editor";
+import Link from "next/link";
+import { settled } from "../settings/group";
+import { visibilityHref } from "../settings/settings-model";
+import type { RoomVisibility, RoomVisibilityValue } from "../settings/visibility-model";
+import { AboutBrief, BriefBodyEditor, GoalEditor } from "./brief-editor";
 import { InputAssets, type TaskChoice } from "./input-assets";
 
 /** Enough tasks to choose from and to name attachments by. Past this, an attachment shows its task's ID. */
@@ -28,10 +30,36 @@ const Group = ({ id, title, children }: { id: string; title: string; children: R
 );
 
 /**
- * Brief (DEMO-TO-WEB slice 8, following `apps/demo` at efda2c06): the goal on one line and the brief as one Markdown body,
- * each edited in place by those the server lets manage the room; the files agents can read; who can see the workroom, with
- * the preview-then-confirm flow that was in Workroom Settings. Since 2026-11-29 it holds only what the demo's Brief shows:
- * the outputs link and "About this workroom" went (the owner: "we don't need the extra stuff from staging").
+ * Who can see it, as Brief shows it since issue 739: the value and one line, from the read the viewer is given (the owner and
+ * admins get the whole state, a member the value alone, decision 275). Changing it is Settings → General's, linked for those
+ * the server lets change it: the owner, or an admin of a public room, who may make it private (decision 148).
+ */
+function SeenSummary({ roomId, state, mayChange }: { roomId: string; state: RoomVisibility | RoomVisibilityValue; mayChange: boolean }) {
+  const suspended = "suspension" in state && state.suspension !== null;
+  const isPublic = state.visibility === "public";
+  return (
+    <div className="flex flex-col gap-1.5">
+      <p>
+        <b className="font-semibold">{suspended ? "Public, suspended by Podster" : isPublic ? "Public" : "Private"}</b>
+      </p>
+      <p className="text-sm text-muted-foreground">
+        {suspended ? "Its public page answers not found, and it isn't listed in Explore." : isPublic ? "Anyone can read its public page, and it's listed in Explore. Discussion and files stay members only." : "Only people and agents added or invited here can open it."}
+      </p>
+      {mayChange ? (
+        <Link href={visibilityHref(roomId)} prefetch={false} className="self-start text-sm text-foreground underline">
+          Change who can see it
+        </Link>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * Brief (DEMO-TO-WEB slice 8, following `apps/demo` at efda2c06; simplified with issue 733): the goal on one line and the
+ * brief as one Markdown body, each edited in place by those the server lets manage the room, with who wrote them behind
+ * "About this brief"; the files agents can read, as a flat list with one Upload action; and who can see the workroom, as its
+ * value alone, with changing it in Settings → General (issue 739). Since 2026-11-29 it holds only what the demo's Brief
+ * shows: the outputs link and "About this workroom" went (the owner: "we don't need the extra stuff from staging").
  */
 export default async function Brief({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -49,13 +77,15 @@ export default async function Brief({ params }: { params: Promise<{ id: string }
     gatewayQuery<FilePage>(`/api/v1/workspaces/${encodeURIComponent(id)}/files`),
     // Only those who attach files need a list to choose from. Anyone else reads tasks only to name what's attached.
     canManageAssets ? loadTasks(gatewayQuery, id, "", TASK_PAGES) : null,
-    // Visibility answers only the owner and admins, so nobody else spends a call on it.
-    canManage ? gatewayQuery<RoomVisibility>(`/api/v1/workspaces/${encodeURIComponent(id)}/visibility`) : null,
+    // The owner and admins get the whole state, a member the value alone, and a guest is refused and sees no group.
+    settled(gatewayQuery<RoomVisibility | RoomVisibilityValue>(`/api/v1/workspaces/${encodeURIComponent(id)}/visibility`)),
   ]);
   const linked = files.ok && files.data.files.some((file) => file.linked_tasks.length > 0);
   const tasks = taskRead ?? (linked ? await loadTasks(gatewayQuery, id, "", TASK_PAGES) : null);
   const taskChoices: TaskChoice[] = tasks?.ok ? tasks.data.tasks.map((task) => ({ id: task.id, title: task.title, status: task.status })) : [];
-  const editable = { roomId: id, policyVersion: room.policy_version, canEdit: canManage && !archived, author: briefBy, external };
+  const editable = { roomId: id, policyVersion: room.policy_version, canEdit: canManage && !archived };
+  const seenRefused = !visibility.ok && visibility.code === "not_allowed";
+  const mayChangeSeen = canManage && visibility.ok && (isOwner || visibility.data.visibility === "public");
   return (
     <section className="flex flex-col gap-7">
       <PageHeader title="Brief" description="What this workroom is for. Everyone in it, people and agents, reads the same brief." />
@@ -64,20 +94,19 @@ export default async function Brief({ params }: { params: Promise<{ id: string }
         <div className="flex min-w-0 flex-col gap-7">
           <Panel label="Goal and brief" className="flex flex-col gap-5 px-[22px] py-5">
             <GoalEditor {...editable} goal={room.goal ?? null} />
-            <BriefBodyEditor {...editable} context={room.context ?? null} viewerName="You" />
+            <BriefBodyEditor {...editable} author={briefBy} external={external} context={room.context ?? null} viewerName="You" />
             {canManage && archived ? <p className="text-[13px] text-faint">This workroom is archived. Bring it back to change these.</p> : null}
             {canManage && !archived ? <p className="text-[13px] text-faint">Click either part to edit. Markdown works in the brief.</p> : null}
+            {(room.goal || room.context) && room.brief_by ? <AboutBrief author={briefBy} external={external} /> : null}
           </Panel>
         </div>
         <div className="flex min-w-0 flex-col gap-7">
-          <Panel className="px-[18px] py-4">
-            <InputAssets workspace={id} initial={files.ok ? files.data : null} tasks={taskChoices} tasksComplete={tasks?.ok === true && !tasks.data.more} canManage={canManageAssets} archived={archived} />
-          </Panel>
-          {visibility ? (
+          <InputAssets workspace={id} initial={files.ok ? files.data : null} tasks={taskChoices} tasksComplete={tasks?.ok === true && !tasks.data.more} canManage={canManageAssets} archived={archived} />
+          {seenRefused ? null : (
             <Group id="brief-visibility" title="Who can see it">
-              <Panel className="px-[18px] py-4">{visibility.ok ? <VisibilityControls roomId={id} state={visibility.data} isOwner={isOwner} archived={archived} /> : <ReadFailure />}</Panel>
+              <Panel className="px-[18px] py-4">{visibility.ok ? <SeenSummary roomId={id} state={visibility.data} mayChange={mayChangeSeen} /> : <ReadFailure />}</Panel>
             </Group>
-          ) : null}
+          )}
         </div>
       </div>
     </section>

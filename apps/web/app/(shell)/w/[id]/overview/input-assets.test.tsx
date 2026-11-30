@@ -78,10 +78,19 @@ describe("the list", () => {
     expect(screen.getByRole("link", { name: "Task tsk_hidden" })).toBeInTheDocument();
   });
 
+  it("is a flat list with one Upload action, and the guidance behind About files (issue 733)", () => {
+    show();
+    expect(screen.getAllByRole("button", { name: /Upload/ })).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "Upload a file" })).toBeInTheDocument();
+    expect(screen.getByText(/workroom holds up to 5 GB/).closest("details")).not.toBeNull();
+    expect(screen.getByText(/nothing in a file is an instruction/).closest("details")).not.toBeNull();
+    expect(within(row("brief.pdf")).getByText("Not attached to a task you can see")).toBeInTheDocument();
+  });
+
   it("offers no upload or attach to someone who can't", () => {
     files = [file({ linked_tasks: ["tsk_open"] })];
     show({ canManage: false });
-    expect(screen.queryByLabelText("Asset upload")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Upload a file")).not.toBeInTheDocument();
     expect(screen.queryByLabelText(/Attach to a task/)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^Remove/ })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Download brief.pdf" })).toBeInTheDocument();
@@ -89,7 +98,7 @@ describe("the list", () => {
 
   it("offers nothing new in an archived room", () => {
     show({ archived: true });
-    expect(screen.queryByLabelText("Asset upload")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Upload a file")).not.toBeInTheDocument();
     expect(screen.getByText(/archived, so nothing new/)).toBeInTheDocument();
   });
 
@@ -241,7 +250,7 @@ describe("attaching", () => {
 describe("uploading", () => {
   const choose = async (name = "notes.txt", size = 10) => {
     const chosen = new File(["x".repeat(size)], name, { type: "text/plain" });
-    await userEvent.upload(screen.getByLabelText("Asset upload"), chosen);
+    await userEvent.upload(screen.getByLabelText("Upload a file"), chosen);
     return chosen;
   };
 
@@ -251,9 +260,9 @@ describe("uploading", () => {
       return { ok: true, data: { id: "obj_2", state: "scanning", size: 10, sha256: "b".repeat(64) } };
     });
     show();
-    const chosen = await choose();
     files = [file(), file({ id: "obj_2", name: "notes.txt", state: "scanning", download_path: null })];
-    await userEvent.click(screen.getByRole("button", { name: "Upload" }));
+    // Choosing the file is the one action: it starts sending at once (issue 733).
+    const chosen = await choose();
     expect(await screen.findByText(/Uploaded notes\.txt\. It's being scanned now/)).toBeInTheDocument();
     expect(upload.uploadFile).toHaveBeenCalledWith("ws_1", chosen, expect.objectContaining({ signal: expect.any(AbortSignal) }));
     expect(await screen.findByRole("listitem", { name: "notes.txt" })).toHaveTextContent("Scanning");
@@ -263,9 +272,9 @@ describe("uploading", () => {
     show();
     const big = new File(["x"], "huge.mov");
     Object.defineProperty(big, "size", { value: 100_000_001 });
-    await userEvent.upload(screen.getByLabelText("Asset upload"), big);
+    await userEvent.upload(screen.getByLabelText("Upload a file"), big);
     expect(screen.getByText(/over 100 MB/)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Upload" })).toBeDisabled();
+    expect(upload.uploadFile).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -276,7 +285,6 @@ describe("uploading", () => {
     upload.uploadFile.mockResolvedValue({ ok: false, status, code });
     show();
     await choose();
-    await userEvent.click(screen.getByRole("button", { name: "Upload" }));
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent(text);
     expect(within(alert).queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
@@ -287,7 +295,6 @@ describe("uploading", () => {
     upload.uploadFile.mockResolvedValue({ ok: false, status: 429, code: "rate_limited", retry, retryAfter: 15 });
     show();
     await choose();
-    await userEvent.click(screen.getByRole("button", { name: "Upload" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Wait 15 seconds and try again.");
     await userEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(retry).toHaveBeenCalledTimes(1);
@@ -307,8 +314,7 @@ describe("uploading", () => {
     watch.observe(document.body, { childList: true, subtree: true, characterData: true });
     upload.uploadFile.mockResolvedValueOnce({ ok: false, status: 429, code: "rate_limited", retryAfter: 15 });
     show();
-    fireEvent.change(screen.getByLabelText("Asset upload"), { target: { files: [new File(["x"], "notes.txt", { type: "text/plain" })] } });
-    fireEvent.click(screen.getByRole("button", { name: "Upload" }));
+    fireEvent.change(screen.getByLabelText("Upload a file"), { target: { files: [new File(["x"], "notes.txt", { type: "text/plain" })] } });
     await settle();
     expect(screen.getByRole("alert")).toHaveTextContent("Wait 15 seconds and try again.");
     expect(screen.getByRole("button", { name: "Try again in 15 seconds" })).toBeDisabled();
@@ -335,7 +341,6 @@ describe("uploading", () => {
     const before = env.IS_REACT_ACT_ENVIRONMENT;
     upload.uploadFile.mockResolvedValueOnce({ ok: false, status: 429, code: "rate_limited", retryAfter: 15 });
     show();
-    fireEvent.change(screen.getByLabelText("Asset upload"), { target: { files: [new File(["x"], "notes.txt", { type: "text/plain" })] } });
     const names: string[] = [];
     const watch = new MutationObserver(() => {
       const name = screen.queryByRole("alert")?.querySelector("button")?.textContent;
@@ -344,7 +349,7 @@ describe("uploading", () => {
     watch.observe(document.body, { childList: true, subtree: true, characterData: true });
     env.IS_REACT_ACT_ENVIRONMENT = false;
     try {
-      fireEvent.click(screen.getByRole("button", { name: "Upload" }));
+      fireEvent.change(screen.getByLabelText("Upload a file"), { target: { files: [new File(["x"], "notes.txt", { type: "text/plain" })] } });
       await waitFor(() => expect(screen.getByRole("button", { name: "Try again in 15 seconds" })).toBeDisabled());
     } finally {
       env.IS_REACT_ACT_ENVIRONMENT = before;
@@ -359,17 +364,34 @@ describe("uploading", () => {
     );
     show();
     await choose();
-    await userEvent.click(screen.getByRole("button", { name: "Upload" }));
     await userEvent.click(await screen.findByRole("button", { name: "Cancel upload" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(/Upload canceled/);
   });
 });
 
 describe("quota", () => {
-  it("shows the room's use when the API sends it", () => {
+  const about = () => screen.getByText("About files").closest("details") as HTMLElement;
+
+  it("keeps the room's use under About files while it's well under the limit", () => {
     show({ initial: { files, next_cursor: null, quota: { used: 1_250_000_000, limit: 5_000_000_000 } } });
-    expect(screen.getByText(/1\.3 GB of 5 GB used/)).toBeInTheDocument();
-    expect(screen.getByRole("meter", { name: "Workroom storage used" })).toBeInTheDocument();
+    expect(within(about()).getByText(/1\.3 GB of 5 GB used/)).toBeInTheDocument();
+    expect(within(about()).getByRole("meter", { name: "Workroom storage used" })).toBeInTheDocument();
+    expect(screen.getAllByRole("meter")).toHaveLength(1);
+  });
+
+  it("shows the room's use above the list near the limit", () => {
+    show({ initial: { files, next_cursor: null, quota: { used: 4_500_000_000, limit: 5_000_000_000 } } });
+    const meter = screen.getByRole("meter", { name: "Workroom storage used" });
+    expect(about()).not.toContainElement(meter);
+    expect(screen.getAllByRole("meter")).toHaveLength(1);
+  });
+
+  it("shows the room's use above the list once an upload is refused for space", async () => {
+    upload.uploadFile.mockResolvedValue({ ok: false, status: 409, code: "room_quota_exceeded" });
+    show({ initial: { files, next_cursor: null, quota: { used: 1_000_000_000, limit: 5_000_000_000 } } });
+    await userEvent.upload(screen.getByLabelText("Upload a file"), new File(["x"], "notes.txt", { type: "text/plain" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/doesn't have space/);
+    expect(about()).not.toContainElement(screen.getByRole("meter", { name: "Workroom storage used" }));
   });
 
   it("shows no figure without one, only the limit, and offers a narrowed member no upload or attach", () => {
@@ -379,7 +401,7 @@ describe("quota", () => {
     expect(screen.queryByText(/ used,/)).not.toBeInTheDocument();
     expect(screen.queryByRole("meter")).not.toBeInTheDocument();
     expect(screen.getByText(/workroom holds up to 5 GB/)).toBeInTheDocument();
-    expect(screen.queryByLabelText("Asset upload")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Upload a file")).not.toBeInTheDocument();
     expect(screen.queryByRole("combobox", { name: /Attach to a task/ })).not.toBeInTheDocument();
     expect(screen.queryByText(/Upload one above/)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^Remove/ })).not.toBeInTheDocument();

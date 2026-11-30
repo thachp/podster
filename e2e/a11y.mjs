@@ -333,8 +333,8 @@ const screens = (s) => {
     // DEMO-TO-WEB.md slice 12: Create an organization on its own page, and an agent the organization owns, with its inbox as IDs.
     ["Create an organization", "/organizations/new", "Its first admin"],
     ["Organization, an agent's inbox", `/organizations/${s.owner.org}/agents/${s.lead.id}`, "You can see everything this agent receives"],
-    // Who can see it moved here from Settings (DEMO-TO-WEB slice 8), with the preview to confirm.
-    ["Brief", `${w}/overview`, "What would be public"],
+    // Brief shows who can see it as a summary, and links to General to change it (issue 739).
+    ["Brief", `${w}/overview`, "Change who can see it"],
     // From the input asset fixture: a row in each scan state, and the attach picker.
     ["Brief, files agents can read", `${w}/overview`, "Scan failed"],
     ["Task Sheet, attached files", `${w}/tasks?task=${s.reviewScreen.id}`, "No known malware found.", "owner", true],
@@ -365,7 +365,9 @@ const screens = (s) => {
     // Settings (2026-11-29, the demo's one item where Rules was): General with When it's done, Rules (DEMO-TO-WEB.md slice 11),
     // read-only for someone who can't change it, and Code and releases (slice 10), whose old link under Team lands there.
     ["Settings, General", `${w}/settings`, "When it's done"],
-    ["Settings, General with an admin to transfer to", `/w/${s.transferRoom}/settings`, "Transfer ownership"],
+    // Who can see it, opened by the hash Brief's link carries, with the preview to confirm (issue 739).
+    ["Settings, General, who can see it", `${w}/settings#general-visibility`, "What would be public"],
+    ["Settings, General with an admin to transfer to", `/w/${s.transferRoom}/settings#general-ownership`, "Transfer ownership"],
     ["Settings, General read-only for a guest", `/w/${s.limitedRoom}/settings`, "Only the workroom's owner and admins can see this.", "viewer", false, s.teamOrgId],
     ["Settings, Rules", `${w}/settings?section=rules`, "Who can join"],
     ["Settings, Rules read-only for a guest", `/w/${s.limitedRoom}/settings?section=rules`, "Only its owner and admins can change them.", "viewer", false, s.teamOrgId],
@@ -1101,19 +1103,8 @@ async function keyboardPaths(s) {
       ok(lost.length === 0, `${path.split("?")[0]} shows what React doesn't hold: ${lost.join(", ")}`);
     }
     // Team's forms open in modals from its action menu (owner, 2026-11-29), so none is on the page before it hydrates.
-    // Brief's goal and brief are edited in place, so they're never on the page before it hydrates. Its topic is.
-    const { own } = await fillEarly(`/w/${s.room}/overview`, s.owner);
-    const save = own.getByRole("button", { name: "Save topic" });
-    ok(await save.isEnabled(), "Save topic stayed disabled for a topic chosen early");
-    // The browser restores fields on coming back, which can land after the form has hydrated.
-    await own.goto(`${app}/agents`);
-    await own.goBack();
-    await hydrated(own);
-    await own.waitForTimeout(500);
-    const topic = await own.getByLabel("Topic").inputValue();
-    console.log(`     coming back, the browser ${topic ? "restored" : "didn't restore"} the topic`);
-    ok(!topic || (await save.isEnabled()), "a restored topic left Save topic disabled");
-    await own.close();
+    // Brief's goal and brief are edited in place, and General's rename, transfer and who-can-see controls open behind their
+    // row's button (issue 739), so none of those is on the page before it hydrates either.
   });
 
   await keyboardPath("a filter ticked before the page is ready is applied, once", async () => {
@@ -3171,7 +3162,12 @@ async function keyboardPaths(s) {
   await keyboardPath("transfer ownership", async () => {
     await page.goto(`${app}/w/${s.transferRoom}/settings`);
     await hydrated(page);
+    // Transferring is behind the Ownership row's one button (issue 739).
+    const open = page.getByRole("region", { name: "Ownership" }).getByRole("button", { name: "Transfer" });
+    await tabTo(page, open, "Transfer");
+    await page.keyboard.press("Enter");
     const select = page.getByLabel("New owner");
+    await select.waitFor({ timeout: 15_000 });
     await tabTo(page, select, "New owner");
     // Keys inside a native select differ by platform, so the browser's own control isn't what's tested here.
     await select.selectOption({ index: 1 });

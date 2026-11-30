@@ -1,0 +1,29 @@
+token verify {"status":200,"token_status":"active"}
+list before {"status":200,"spike_v_scripts":[],"total_in_namespace":3}
+Q1 write A (plain+secret, strict) {"status":200,"success":true,"names_script":true,"errors":"","buckets":1,"metadata_bytes":675}
+Q2 bindings A {"status":200,"bytes":245,"entries":[{"name":"SPIKE_PLAIN","type":"plain_text","keys":["name","text","type"],"text_matches_sent":true},{"name":"SPIKE_SECRET","type":"secret_text","keys":["name","type"],"has_text":false}]}
+Q2 settings A {"status":200,"entries":[{"name":"SPIKE_PLAIN","type":"plain_text","keys":["name","text","type"]},{"name":"SPIKE_SECRET","type":"secret_text","keys":["name","type"]}]}
+Q3 write A (other plain only, strict) {"status":200,"success":true,"names_script":true,"errors":"","buckets":0,"metadata_bytes":588}
+Q3 bindings A {"status":200,"bytes":247,"entries":[{"name":"SPIKE_PLAIN_B","type":"plain_text","keys":["name","text","type"],"text_matches_sent":true},{"name":"SPIKE_SECRET","type":"secret_text","keys":["name","type"],"has_text":false}]}
+Q3b write A (no strict, plain C only) {"status":200,"success":true,"names_script":true,"errors":"","buckets":0,"metadata_bytes":576}
+Q3b bindings A {"status":200,"bytes":235,"entries":[{"name":"SPIKE_PLAIN_C","type":"plain_text","keys":["name","text","type"],"text_matches_sent":true},{"name":"SPIKE_SECRET","type":"secret_text","keys":["name","type"],"has_text":false}]}
+Q3c write A (inherit SPIKE_GONE, strict) {"status":200,"success":true,"names_script":true,"errors":"","buckets":0,"metadata_bytes":559}
+Q3c write A (inherit SPIKE_GONE, no strict) {"status":200,"success":true,"names_script":true,"errors":"","buckets":0,"metadata_bytes":559}
+Q3c bindings A {"status":200,"bytes":145,"entries":[{"name":"SPIKE_SECRET","type":"secret_text","keys":["name","type"],"has_text":false}]}
+Q3d secrets API put {"status":201,"success":true,"errors":""}
+Q3d bindings A {"status":200,"bytes":220,"entries":[{"name":"SPIKE_SECRET","type":"secret_text","keys":["name","type"],"has_text":false},{"name":"SPIKE_SECRET_API","type":"secret_text","keys":["name","type"],"has_text":false}]}
+Q3d write A (plain D only, strict) {"status":200,"success":true,"names_script":true,"errors":"","buckets":0,"metadata_bytes":576}
+Q3d bindings A {"status":200,"bytes":310,"entries":[{"name":"SPIKE_PLAIN_D","type":"plain_text","keys":["name","text","type"],"text_matches_sent":true},{"name":"SPIKE_SECRET","type":"secret_text","keys":["name","type"],"has_text":false},{"name":"SPIKE_SECRET_API","type":"secret_text","keys":["name","type"],"has_text":false}]}
+Q4 plain 5000 B {"status":200,"success":true,"errors":""}
+Q4 plain 5120 B {"status":200,"success":true,"errors":""}
+Q4 plain 5121 B {"status":400,"success":false,"errors":"10054: Text binding 'SPIKE_BIG' is too large, its size of 5.1 kB exceeds the limit of 5.1 kB. Please use a smaller value and try again."}
+Q4 secret 5120 B {"status":200,"success":true,"errors":""}
+Q4 secret 5121 B {"status":400,"success":false,"errors":"10054: Text binding 'SPIKE_BIG' is too large, its size of 5.1 kB exceeds the limit of 5.1 kB. Please use a smaller value and try again."}
+Q4 plain 2560 x 2-byte chars (5120 B) {"status":200,"success":true,"errors":""}
+Q4 plain 2561 x 2-byte chars (5122 B) {"status":400,"success":false,"errors":"10054: Text binding 'SPIKE_BIG' is too large, its size of 5.1 kB exceeds the limit of 5.1 kB. Please use a smaller value and try again."}
+Q4 count 128 (half secret) {"status":400,"success":false,"errors":"10055: This deployment includes 128 variables, which exceeds the Workers Free limit of 64 variables per Worker (secrets + text). Upgrade to Workers Paid to increase this limit to 128: https://dash.cloudflare.com/<account>/workers/plans"}
+Q4 count 129 (half secret) {"status":400,"success":false,"errors":"10055: Too many text bindings, found a total of 129, they exceed the limit of 64. Please use fewer bindings and try again."}
+Q4 128 x 5120 B plain {"status":400,"success":false,"errors":"10055: This deployment includes 128 variables, which exceeds the Workers Free limit of 64 variables per Worker (secrets + text). Upgrade to Workers Paid to increase this limit to 128: https://dash.cloudflare.com/<account>/workers/plans","metadata_bytes":662554}
+delete spike-v-a {"delete":200,"success":true,"errors":"","read_after":404,"read_errors":"10007: This Worker does not exist on your account."}
+delete spike-v-b {"delete":200,"success":true,"errors":"","read_after":404,"read_errors":"10007: This Worker does not exist on your account."}
+list after cleanup {"status":200,"spike_v_scripts":[],"total_in_namespace":3}

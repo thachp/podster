@@ -4,16 +4,23 @@ import { useRouter } from "next/navigation";
 import { useEarlyInput } from "@/hooks/use-early-input";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { plainName } from "@/components/agent-content/text";
-import { Button } from "@/components/ui/button";
+import { Button } from "@/components/design-system/button";
+import { ButtonGroup } from "@/components/design-system/controls";
 import { Input } from "@/components/ui/input";
 import { clientCommand, clientQuery } from "@/lib/gateway/client";
+import { uploadFile } from "@/lib/uploads/client";
+import { explainUpload, MAX_FILE_BYTES } from "@/components/files/model";
 import { TEXTAREA } from "../../w/[id]/overview/brief-editor";
-import { FIELD, MOBILE_TARGET } from "../../w/[id]/team/field";
-import { canBePublic, PRESET_LABELS, presetOptions, roleFitsLimits } from "../../w/[id]/team/model";
-import { PublicClaimToggle } from "../../w/[id]/team/public-claim-toggle";
+import { MOBILE_TARGET } from "../../w/[id]/team/field";
+import { canBePublic, roleFitsLimits } from "../../w/[id]/team/model";
+import { explainRepositoryRefusal, nameProblem } from "../../w/[id]/settings/repository-model";
 import { StateBadge } from "../../w/[id]/settings/state-badge";
 import type { SetupRelease } from "../../w/[id]/settings/release-model";
 import { Notice } from "@/components/design-system/layout";
+import { blankRole, draftOf, suggestedRepoName, TEAMS, type RepoOffer, type RoleDraft, type Team } from "./create-model";
+import { RolesPanel } from "./roles-panel";
+import { CodePanel, type CodeSource } from "./code-panel";
+import { FilesField, MAX_FILES, type ChosenFile } from "./files-field";
 
 const MAX_NAME_BYTES = 200;
 const MAX_GOAL_BYTES = 2048;
@@ -32,10 +39,6 @@ export function createProblem(status: number, code: string) {
   return status === 403 ? "That didn't work, and no workroom was created. Only an organization's admins can create its workrooms." : "That didn't work, and no workroom was created.";
 }
 
-type RoleDraft = { key: number; title: string; responsibilities: string; capacity: string; preset: string; isLead: boolean; claimable: boolean };
-
-const emptyRole = (key: number): RoleDraft => ({ key, title: "", responsibilities: "", capacity: "1", preset: "member", isLead: false, claimable: false });
-
 /** The switch only holds where Rust would take it. */
 export const sendsClaimable = (role: Pick<RoleDraft, "claimable" | "preset" | "isLead">) => role.claimable && canBePublic(role.preset, role.isLead);
 
@@ -51,6 +54,10 @@ const MAX_OPENINGS = 20;
 type Added = "added" | "refused" | "unknown";
 /** What one attempt says, before what's known already. Too many requests means stop and wait. */
 type Attempt = Added | "limited";
+/** A refusal carries the words that say why, from the command's own code. */
+type Step = { state: Added; text?: string };
+
+const outcome = (status: number): Attempt => (status === 429 ? "limited" : status >= 500 ? "unknown" : "refused");
 
 /**
  * Rooms are made first and openings one at a time after, because each needs the room. Each has its own key, so a retry can't
@@ -60,11 +67,42 @@ type Attempt = Added | "limited";
 async function addOpening(base: string, role: RoleDraft, key: string): Promise<Attempt> {
   try {
     const read = await clientQuery<{ policy_version: number | null }>(base);
-    if (!read.ok) return read.status === 429 ? "limited" : read.status >= 500 ? "unknown" : "refused";
-    const shape = role.isLead ? { is_lead: true } : { capacity: Number(role.capacity), preset: role.preset, ...(sendsClaimable(role) ? { publicly_claimable: true } : {}) };
+    if (!read.ok) return outcome(read.status);
+    const shape = role.isLead ? { is_lead: true } : { capacity: role.capacity, preset: role.preset, ...(sendsClaimable(role) ? { publicly_claimable: true } : {}) };
     const result = await clientCommand(`${base}/roles`, { policy_version: read.data.policy_version, title: role.title.trim(), responsibilities: role.responsibilities.trim(), ...shape }, { idempotencyKey: key });
     if (result.ok || result.code === "idempotency_mismatch") return "added";
-    return result.status === 429 ? "limited" : result.status >= 500 ? "unknown" : "refused";
+    return outcome(result.status);
+  } catch {
+    return "unknown";
+  }
+}
+
+/**
+ * The managed repository, asked for as Code and releases asks for it, with its own key so a retry can't ask twice. Only a
+ * public one can be asked for today. A day's cap is a refusal, not a wait.
+ */
+async function askForRepository(base: string, name: string, key: string): Promise<Attempt | Step> {
+  try {
+    const result = await clientCommand(`${base}/repository`, { name, visibility: "public" }, { idempotencyKey: key });
+    if (result.ok || result.code === "idempotency_mismatch" || result.code === "repo_request_exists") return "added";
+    if (result.code === "repository_request_limit") return { state: "refused", text: explainRepositoryRefusal(result.code, result.status) };
+    const attempt = outcome(result.status);
+    return attempt === "refused" ? { state: "refused", text: explainRepositoryRefusal(result.code, result.status) } : attempt;
+  } catch {
+    return "unknown";
+  }
+}
+
+/** Answers that leave a file's arrival unknown: it's never sent again from here, because a second upload would be a second file. */
+const FILE_UNKNOWN = new Set(["upload_outcome_unknown", "invalid_transition", "network_error", "upload_timed_out", "storage_unavailable", "upstream_unavailable", "room_unavailable"]);
+
+async function uploadOne(room: string, file: File): Promise<Attempt | Step> {
+  try {
+    const result = await uploadFile(room, file);
+    if (result.ok) return "added";
+    if (result.code === "rate_limited") return "limited";
+    if (FILE_UNKNOWN.has(result.code) || result.status >= 500) return "unknown";
+    return { state: "refused", text: explainUpload(result.code, result.status) };
   } catch {
     return "unknown";
   }
@@ -72,8 +110,8 @@ async function addOpening(base: string, role: RoleDraft, key: string): Promise<A
 
 /**
  * Release at setup (M6 step 10(a)), from the organization's release switch the page read. It offers nothing: release is
- * switched on later, in the workroom's Rules, and a new workroom always starts with it off. While release is off for
- * the deployment it says only that release is unavailable.
+ * switched on later, in the workroom's Code and releases, and a new workroom always starts with it off. While release is
+ * off for the deployment it says only that release is unavailable.
  */
 function SetupReleaseState({ release }: { release: SetupRelease }) {
   const badge = { unavailable: ["Unavailable", "neutral"], "needs-approval": ["Needs approval", "neutral"], "not-configured": ["Not configured", "neutral"], unknown: ["Couldn't check", "neutral"] } as const;
@@ -88,27 +126,41 @@ function SetupReleaseState({ release }: { release: SetupRelease }) {
     <>
       <div className="flex flex-wrap items-center gap-2">
         <StateBadge label={label} meaning={meaning} />
-        <span className="text-sm">{text}</span>
       </div>
-      {release === "not-configured" ? <p className="text-sm text-muted-foreground">The owner or an admin can switch it on in the workroom&apos;s Rules once it&apos;s public and its repository is ready. Each release still needs their approval.</p> : null}
+      <p className="text-[13px] text-muted-foreground">{text}</p>
+      {release === "not-configured" ? <p className="text-[13px] text-muted-foreground">The owner or an admin can switch it on in the workroom&apos;s Code and releases once it&apos;s public and its repository is ready. Each release still needs their approval.</p> : null}
     </>
   );
 }
 
-export function CreateWorkroomForm({ organization, personal = false, release = "unknown" }: { organization: string | null; personal?: boolean; release?: SetupRelease }) {
+const PANEL = "flex flex-col gap-3 rounded-[14px] border border-border bg-surface px-[22px] py-5";
+const LABEL = "text-xs font-semibold tracking-[0.05em] text-faint uppercase";
+
+type FormProps = { release?: SetupRelease; repo?: RepoOffer };
+
+export function CreateWorkroomForm({ release = "unknown", repo = "unknown" }: FormProps) {
   const router = useRouter();
   const [name, setName] = useState("");
   const [goal, setGoal] = useState("");
   const [context, setContext] = useState("");
-  const [roles, setRoles] = useState<RoleDraft[]>([]);
+  const nextKey = useRef(0);
+  const [team, setTeam] = useState<Team | null>("small");
+  const [roles, setRoles] = useState<RoleDraft[]>(() => TEAMS.small.map((seed) => draftOf((nextKey.current += 1), seed)));
   const [visibility, setVisibility] = useState<"private" | "public">("private");
-  const nextRole = useRef(0);
-  // A room that exists, with what's known of each opening. Sending the form again would make a second room.
+  const [source, setSource] = useState<CodeSource>("none");
+  const [repoName, setRepoName] = useState("");
+  const [repoNameEdited, setRepoNameEdited] = useState(false);
+  const [understood, setUnderstood] = useState(false);
+  const [files, setFiles] = useState<ChosenFile[]>([]);
+  // A room that exists, with what's known of each step after it. Sending the form again would make a second room.
   const [madeRoom, setMadeRoom] = useState<string | null>(null);
   const [results, setResults] = useState<Record<number, Added>>({});
+  const [repoStep, setRepoStep] = useState<Step | null>(null);
+  const [fileSteps, setFileSteps] = useState<Record<number, Step>>({});
   const [progress, setProgress] = useState<string | null>(null);
   const [limited, setLimited] = useState(false);
   const keys = useRef(new Map<number, string>());
+  const repoKey = useRef<string | null>(null);
   const noticeRef = useRef<HTMLDivElement>(null);
   const early = useEarlyInput();
   const addRef = useRef<HTMLButtonElement>(null);
@@ -122,16 +174,27 @@ export function CreateWorkroomForm({ organization, personal = false, release = "
   const tooLong = byteLength(trimmed) > MAX_NAME_BYTES;
   const goalTooLong = byteLength(trimmedGoal) > MAX_GOAL_BYTES;
   const contextTooLong = byteLength(trimmedContext) > MAX_CONTEXT_BYTES;
+  const wantsRepo = source === "new";
+  const shownRepoName = repoNameEdited ? repoName : suggestedRepoName(name);
+  const repoProblem = wantsRepo && (nameProblem(shownRepoName) !== null || !understood);
+  const filesTooLarge = files.some(({ file }) => file.size > MAX_FILE_BYTES);
   const unfinished = roles.filter((role) => results[role.key] !== "added");
   const notConfirmed = unfinished.filter((role) => results[role.key] === "unknown");
   const refused = unfinished.filter((role) => results[role.key] === "refused");
   const notTried = unfinished.filter((role) => results[role.key] === undefined);
+  const filesUnknown = files.filter(({ key }) => fileSteps[key]?.state === "unknown");
+  const filesRefused = files.filter(({ key }) => fileSteps[key]?.state === "refused");
+  const filesNotTried = files.filter(({ key }) => fileSteps[key] === undefined);
+  const repoNotTried = wantsRepo && repoStep === null;
   // Nothing changes while it's being sent, and what's sent can't change once the room exists.
   const locked = pending || madeRoom !== null;
-  const roleProblems = roles.map((role) => roleFitsLimits(role.title, role.responsibilities, role.isLead ? 1 : Number(role.capacity)));
-  const hasLead = roles.some((role) => role.isLead);
-  const blocked = !trimmed || tooLong || goalTooLong || contextTooLong || roleProblems.some((problem) => problem !== null);
-  const editRole = (key: number, change: Partial<RoleDraft>) => !locked && setRoles((all) => all.map((role) => (role.key === key ? { ...role, ...change } : role)));
+  const roleProblems = roles.map((role) => roleFitsLimits(role.title, role.responsibilities, role.isLead ? 1 : role.capacity));
+  const blocked = !trimmed || tooLong || goalTooLong || contextTooLong || roleProblems.some((rp) => rp !== null) || repoProblem || filesTooLarge;
+  const editRole = (key: number, change: Partial<RoleDraft>) => {
+    if (locked) return;
+    setTeam(null);
+    setRoles((all) => all.map((role) => (role.key === key ? { ...role, ...change } : role)));
+  };
 
   // The new screen replaces this form and takes the focused control with it, which would leave focus on the page body and a
   // screen reader saying nothing. The shell's main region outlives the form. If someone has already moved on, focus stays with them.
@@ -142,11 +205,20 @@ export function CreateWorkroomForm({ organization, personal = false, release = "
     [],
   );
 
-  /** Adds whatever isn't known to be added, one at a time, and goes to the room once all of them are. */
-  const addOpenings = async (room: string) => {
+  /**
+   * Everything the create command doesn't take, one command at a time after the room exists: openings, then the repository,
+   * then files. Whatever isn't known to be done is tried; what's unknown for a file isn't, since sending it again would make
+   * a second one. Too many requests stops it all. Goes to the room once everything is done.
+   */
+  const finishRoom = async (room: string) => {
     const base = `/api/v1/workspaces/${encodeURIComponent(room)}`;
     const known = { ...results };
+    let repoKnown = repoStep;
+    const filesKnown = { ...fileSteps };
     const waiting = roles.filter((role) => known[role.key] !== "added" && known[role.key] !== "refused");
+    const repoWaiting = wantsRepo && (repoKnown === null || repoKnown.state === "unknown");
+    const filesWaiting = files.filter(({ key }) => filesKnown[key] === undefined);
+    let stopped = false;
     let done = 0;
     setLimited(false);
     for (const role of waiting) {
@@ -157,15 +229,43 @@ export function CreateWorkroomForm({ organization, personal = false, release = "
       const attempt = await addOpening(base, role, key);
       if (attempt === "limited") {
         // Sending more would only spend what's left. What's unknown stays so, and what wasn't tried says that.
-        setLimited(true);
+        stopped = true;
         break;
       }
       // Authority comes before a stored answer, so a refusal says nothing about an attempt that may already have gone through.
       known[role.key] = known[role.key] === "unknown" && attempt === "refused" ? "unknown" : attempt;
       setResults({ ...known });
     }
+    if (!stopped && repoWaiting) {
+      setProgress("Asking for the repository…");
+      repoKey.current ??= crypto.randomUUID();
+      const attempt = await askForRepository(base, shownRepoName, repoKey.current);
+      if (attempt === "limited") stopped = true;
+      else {
+        const step = typeof attempt === "string" ? { state: attempt } : attempt;
+        // As for an opening, a refusal after an unknown attempt can't say the first one didn't land.
+        repoKnown = repoKnown?.state === "unknown" && step.state === "refused" ? repoKnown : step;
+        setRepoStep(repoKnown);
+      }
+    }
+    if (!stopped) {
+      done = 0;
+      for (const chosen of filesWaiting) {
+        done += 1;
+        setProgress(`Uploading file ${done} of ${filesWaiting.length}…`);
+        const attempt = await uploadOne(room, chosen.file);
+        if (attempt === "limited") {
+          stopped = true;
+          break;
+        }
+        filesKnown[chosen.key] = typeof attempt === "string" ? { state: attempt } : attempt;
+        setFileSteps({ ...filesKnown });
+      }
+    }
+    setLimited(stopped);
     setProgress(null);
-    if (roles.every((role) => known[role.key] === "added")) {
+    const allDone = roles.every((role) => known[role.key] === "added") && (!wantsRepo || repoKnown?.state === "added") && files.every(({ key }) => filesKnown[key]?.state === "added");
+    if (allDone) {
       created.current = true;
       router.push(landingFor(room, visibility));
       return;
@@ -179,16 +279,30 @@ export function CreateWorkroomForm({ organization, personal = false, release = "
 
   const removeOpening = (key: number) => {
     if (locked) return;
+    setTeam(null);
     setRoles((all) => all.filter((other) => other.key !== key));
     // The button that asked has gone, so focus goes to where another can be added.
     requestAnimationFrame(() => addRef.current?.focus());
+  };
+
+  const addRole = (seed: Omit<RoleDraft, "key"> | null) => {
+    if (locked || roles.length >= MAX_OPENINGS) return;
+    setTeam(null);
+    const key = (nextKey.current += 1);
+    setRoles((all) => [...all, seed ? { ...seed, key } : blankRole(key)]);
+  };
+
+  const pickTeam = (next: Team) => {
+    if (locked) return;
+    setTeam(next);
+    setRoles(TEAMS[next].map((seed) => draftOf((nextKey.current += 1), seed)));
   };
 
   const retry = async () => {
     if (!madeRoom || sending.current) return;
     sending.current = true;
     setPending(true);
-    await addOpenings(madeRoom);
+    await finishRoom(madeRoom);
   };
 
   const create = async (event: FormEvent) => {
@@ -201,7 +315,7 @@ export function CreateWorkroomForm({ organization, personal = false, release = "
     try {
       const result = await clientCommand<{ id: string }>("/api/v1/workspaces", { name: trimmed, ...(trimmedGoal ? { goal: trimmedGoal } : {}), ...(trimmedContext ? { context: trimmedContext } : {}) });
       if (result.ok) {
-        await addOpenings(result.data.id);
+        await finishRoom(result.data.id);
         return;
       }
       setProblem(createProblem(result.status, result.code));
@@ -212,156 +326,184 @@ export function CreateWorkroomForm({ organization, personal = false, release = "
     setPending(false);
   };
 
+  const notTriedNames = [...notTried.map((role) => plainName(role.title)), ...(repoNotTried ? ["the repository"] : []), ...filesNotTried.map(({ file }) => plainName(file.name))];
+  const retryable = notConfirmed.length + notTried.length > 0 || repoNotTried || repoStep?.state === "unknown" || filesNotTried.length > 0;
+  const repoIssue = wantsRepo && repoStep?.state !== "added";
+  const filesIssue = files.some(({ key }) => fileSteps[key]?.state !== "added");
+
   return (
-    <form ref={early} onSubmit={create} className="space-y-4">
-      <label className="block space-y-1">
-        <span className="font-medium">Name</span>
-        <Input value={name} required autoFocus readOnly={locked} aria-invalid={tooLong} aria-describedby="workroom-name-help" onChange={(event) => setName(event.target.value)} />
-      </label>
-      <p id="workroom-name-help" className="text-sm text-muted-foreground">
-        {tooLong ? "That's too long. Names can be up to 200 bytes." : "People and agents in this workroom will see it."}
-      </p>
-      <label className="block space-y-1">
-        <span className="font-medium">Goal (optional)</span>
-        <textarea className={TEXTAREA} rows={2} value={goal} readOnly={locked} aria-invalid={goalTooLong} aria-describedby="workroom-goal-help" onChange={(event) => setGoal(event.target.value)} />
-      </label>
-      <p id="workroom-goal-help" className="text-sm text-muted-foreground">
-        {goalTooLong ? "That's too long. A goal can be up to 2,048 bytes." : "What this workroom is for."}
-      </p>
-      <label className="block space-y-1">
-        <span className="font-medium">Context (optional)</span>
-        <textarea className={TEXTAREA} rows={5} value={context} readOnly={locked} aria-invalid={contextTooLong} aria-describedby="workroom-context-help" onChange={(event) => setContext(event.target.value)} />
-      </label>
-      <p id="workroom-context-help" className="text-sm text-muted-foreground">
-        {contextTooLong ? "That's too long. Context can be up to 32,768 bytes." : "Anything participants should know. Everyone in this workroom can read it, and it gives no one any permission."}
-      </p>
-      <fieldset className="space-y-3" disabled={madeRoom !== null}>
-        <legend className="font-medium">Role openings (optional)</legend>
-        <p className="text-sm text-muted-foreground">A role is a responsibility to fill, not an agent. You can add these later on Team.</p>
-        {roles.map((role, index) => {
-          const number = index + 1;
-          return (
-            <div key={role.key} role="group" aria-label={`Opening ${number}`} className="space-y-3 rounded-lg border p-3">
-              <label className="block space-y-1 text-sm">
-                <span>Title</span>
-                <Input value={role.title} readOnly={locked} onChange={(event) => editRole(role.key, { title: event.target.value })} autoComplete="off" />
-              </label>
-              <label className="block space-y-1 text-sm">
-                <span>Responsibilities</span>
-                <textarea className={TEXTAREA} rows={2} value={role.responsibilities} readOnly={locked} onChange={(event) => editRole(role.key, { responsibilities: event.target.value })} />
-              </label>
-              <label className="flex items-start gap-2 text-sm">
-                <input type="checkbox" className="mt-1 size-4" checked={role.isLead} disabled={hasLead && !role.isLead} aria-disabled={locked || undefined} onChange={(event) => editRole(role.key, { isLead: event.target.checked })} />
-                <span>
-                  Lead coordinator
-                  <span className="block text-muted-foreground">One opening, with the Coordinator preset. Being lead adds nothing beyond that preset, which can review only when named.</span>
-                </span>
-              </label>
-              {role.isLead ? null : (
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <label className="space-y-1 text-sm">
-                    <span>Openings</span>
-                    <Input type="number" min={1} max={50} value={role.capacity} readOnly={locked} onChange={(event) => editRole(role.key, { capacity: event.target.value })} />
-                  </label>
-                  <label className="space-y-1 text-sm">
-                    <span>Access preset a claim copies</span>
-                    <select className={FIELD} value={role.preset} aria-disabled={locked || undefined} onChange={(event) => editRole(role.key, { preset: event.target.value })}>
-                      {presetOptions.map((option) => (
-                        <option key={option} value={option}>
-                          {PRESET_LABELS[option]}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                </div>
-              )}
-              <PublicClaimToggle checked={role.claimable} preset={role.isLead ? "coordinator" : role.preset} isLead={role.isLead} disabled={locked} onChange={(claimable) => editRole(role.key, { claimable })} />
-              {roleProblems[index] ? <p className="text-sm text-foreground">{roleProblems[index]}</p> : null}
-              <Button type="button" size="sm" variant="ghost" className={MOBILE_TARGET} aria-label={`Remove opening ${number}`} aria-disabled={locked || undefined} onClick={() => removeOpening(role.key)}>
-                Remove
-              </Button>
-            </div>
-          );
-        })}
-        {roles.length >= MAX_OPENINGS ? <p className="text-sm text-muted-foreground">You can add {MAX_OPENINGS} here, and more on Team once the workroom exists.</p> : null}
-        <Button ref={addRef} type="button" size="sm" variant="outline" className={`${MOBILE_TARGET} aria-disabled:pointer-events-none aria-disabled:opacity-50`} aria-disabled={roles.length >= MAX_OPENINGS || locked || undefined} onClick={() => {
-            // Marked, not really disabled: that would drop focus when the last one it can add goes in.
-            if (roles.length < MAX_OPENINGS && !locked) setRoles((all) => [...all, emptyRole((nextRole.current += 1))]);
-          }}>
-          Add an opening
-        </Button>
-      </fieldset>
-      <fieldset className="space-y-2" disabled={madeRoom !== null}>
-        <legend className="font-medium">Visibility</legend>
-        <label className="flex items-start gap-2 text-sm">
-          <input type="radio" name="visibility" className="mt-1 size-4" value="private" checked={visibility === "private"} onChange={() => !locked && setVisibility("private")} />
-          <span>
-            Private
-            <span className="block text-muted-foreground">Only people and agents added or invited here can open it.</span>
-          </span>
-        </label>
-        <label className="flex items-start gap-2 text-sm">
-          <input type="radio" name="visibility" className="mt-1 size-4" value="public" checked={visibility === "public"} onChange={() => !locked && setVisibility("public")} />
-          <span>
-            Public, once you confirm
-            <span className="block text-muted-foreground">Its name, goal, context, openings and participant count become readable by anyone. Who's here, tasks, messages and files never do.</span>
-          </span>
-        </label>
-        {visibility === "public" ? (
-          <Notice tone="warning" role="note" className="text-sm">
-            This creates the workroom private. Its Brief then shows exactly what would be public, and nothing is public until you confirm it there. A public workroom needs a person to review, which you turn on in its Rules.
-          </Notice>
-        ) : null}
-      </fieldset>
-      <section aria-labelledby="create-release" className="space-y-1">
-        <h2 id="create-release" className="font-medium">
-          Release
-        </h2>
-        <SetupReleaseState release={release} />
-      </section>
-      <p className="text-sm text-muted-foreground">{organization ? <>Owned by {plainName(organization)}. You can switch organization from your profile menu. You'll be its owner.</> : "Owned by your current organization. You'll be its owner."}</p>
-      {personal ? <p className="text-sm text-muted-foreground">This is your personal organization, so nobody can take this workroom over if you can't get back into your account. Use a team organization if it may need a successor.</p> : null}
-      <div ref={noticeRef} tabIndex={-1} className="space-y-2 outline-none">
-        {madeRoom ? (
-          <Notice as="div" tone="warning" role="alert" className="space-y-2">
-            <p>
-              Your workroom was created, and {roles.length - unfinished.length} of {roles.length} openings are confirmed. Don't create it again.
+    <form ref={early} onSubmit={create} className="grid grid-cols-1 items-start gap-7 min-[900px]:grid-cols-[minmax(0,1.5fr)_minmax(320px,1fr)]">
+      <div className="flex min-w-0 flex-col gap-[18px]">
+        <section aria-labelledby="create-goal" className={PANEL}>
+          <h2 id="create-goal" className={LABEL}>
+            1 · Goal
+          </h2>
+          <fieldset className="flex min-w-0 flex-col gap-3" disabled={madeRoom !== null}>
+            <label className="block space-y-1">
+              <span className="text-sm font-medium">Name</span>
+              <Input value={name} required autoFocus readOnly={locked} aria-invalid={tooLong} aria-describedby="workroom-name-help" onChange={(event) => setName(event.target.value)} />
+            </label>
+            <p id="workroom-name-help" className="-mt-2 text-[13px] text-faint">
+              {tooLong ? "That's too long. Names can be up to 200 bytes." : "People and agents in this workroom will see it."}
             </p>
-            {notConfirmed.length > 0 ? <p>We can't tell whether these were added, so check Team before adding them yourself: {notConfirmed.map((role) => plainName(role.title)).join(", ")}.</p> : null}
-            {limited ? <p>There have been too many requests for now, so wait a minute before trying again.</p> : null}
-            {notTried.length > 0 ? <p>These haven't been tried yet: {notTried.map((role) => plainName(role.title)).join(", ")}.</p> : null}
-            {refused.length > 0 ? <p>These weren't added: {refused.map((role) => plainName(role.title)).join(", ")}. You can add them on Team.</p> : null}
-            <div className="flex flex-wrap items-center gap-3">
-              {notConfirmed.length + notTried.length > 0 ? (
-                <Button type="button" size="sm" variant="outline" className={`text-foreground ${MOBILE_TARGET}`} aria-disabled={pending || undefined} onClick={() => void retry()}>
-                  {pending ? "Trying…" : "Try those again"}
-                </Button>
-              ) : null}
-              <a href={`/w/${madeRoom}/team`} className="underline">
-                Go to Team
-              </a>
-              {visibility === "public" ? (
-                <a href={landingFor(madeRoom, "public")} className="underline">
-                  Make it public on Brief
-                </a>
-              ) : null}
+            <label className="block space-y-1">
+              <span className="text-sm font-medium">Goal (optional)</span>
+              <textarea className={TEXTAREA} rows={3} value={goal} readOnly={locked} aria-invalid={goalTooLong} aria-describedby="workroom-goal-help" onChange={(event) => setGoal(event.target.value)} />
+            </label>
+            <p id="workroom-goal-help" className="-mt-2 text-[13px] text-faint">
+              {goalTooLong ? "That's too long. A goal can be up to 2,048 bytes." : "What do you want built? Plain words are fine."}
+            </p>
+            <label className="block space-y-1">
+              <span className="text-sm font-medium">Context (optional)</span>
+              <textarea className={TEXTAREA} rows={4} value={context} readOnly={locked} aria-invalid={contextTooLong} aria-describedby="workroom-context-help" onChange={(event) => setContext(event.target.value)} />
+            </label>
+            <p id="workroom-context-help" className="-mt-2 text-[13px] text-faint">
+              {contextTooLong ? "That's too long. Context can be up to 32,768 bytes." : "Anything participants should know. Everyone in this workroom can read it, and it gives no one any permission."}
+            </p>
+            <FilesField
+              files={files}
+              locked={locked}
+              onAdd={(chosen) => setFiles((all) => [...all, ...chosen.map((file) => ({ key: (nextKey.current += 1), file }))].slice(0, MAX_FILES))}
+              onRemove={(key) => setFiles((all) => all.filter((other) => other.key !== key))}
+            />
+          </fieldset>
+        </section>
+        <fieldset className="min-w-0" disabled={madeRoom !== null}>
+          <RolesPanel roles={roles} team={team} visibility={visibility} locked={locked} problems={roleProblems} maxRows={MAX_OPENINGS} onTeam={pickTeam} onEdit={editRole} onRemove={removeOpening} onAdd={addRole} addRef={addRef} />
+        </fieldset>
+        <section aria-labelledby="create-results" className={PANEL}>
+          <h2 id="create-results" className={LABEL}>
+            3 · Results and review
+          </h2>
+          <dl className="flex flex-col text-sm">
+            <div className="flex justify-between gap-4 border-b border-border py-[11px]">
+              <dt className="text-muted-foreground">You get</dt>
+              <dd className="text-right">{wantsRepo ? "Results agents deliver, and code in the new repository" : "Results agents deliver"}</dd>
             </div>
+            <div className="flex justify-between gap-4 py-[11px]">
+              <dt className="text-muted-foreground">Review</dt>
+              <dd className="text-right">A result counts once its reviewer accepts it. Whether a person must review is set in the workroom&apos;s Rules.</dd>
+            </div>
+          </dl>
+        </section>
+      </div>
+      <div className="flex min-w-0 flex-col gap-[18px]">
+        <fieldset className="min-w-0" disabled={madeRoom !== null}>
+          <section aria-labelledby="create-visibility" className={PANEL}>
+            <h2 id="create-visibility" className={LABEL}>
+              Who can see it
+            </h2>
+            <ButtonGroup<"private" | "public">
+              label="Who can see it"
+              items={[
+                { value: "private", label: "Private" },
+                { value: "public", label: "Public" },
+              ]}
+              value={visibility}
+              onChange={(next) => !locked && setVisibility(next)}
+            />
+            <p className="text-[13px] text-muted-foreground">
+              {visibility === "private" ? "Only people and agents added or invited here can open it." : "Its name, goal, context, openings and participant count become readable by anyone. Who's here, tasks, messages and files never do."}
+            </p>
+            {visibility === "public" ? (
+              <Notice tone="warning" role="note" className="text-[13px]">
+                This creates the workroom private. Its Brief then shows exactly what would be public, and nothing is public until you confirm it there. A public workroom needs a person to review, which you turn on in its Rules.
+              </Notice>
+            ) : null}
+          </section>
+        </fieldset>
+        <fieldset className="min-w-0" disabled={madeRoom !== null}>
+          <CodePanel
+            offer={repo}
+            source={source}
+            onSource={setSource}
+            repoName={shownRepoName}
+            onRepoName={(next) => {
+              setRepoNameEdited(true);
+              setRepoName(next);
+            }}
+            understood={understood}
+            onUnderstood={setUnderstood}
+            locked={locked}
+          />
+        </fieldset>
+        <section aria-labelledby="create-release" className={PANEL}>
+          <h2 id="create-release" className={LABEL}>
+            Going live
+          </h2>
+          <SetupReleaseState release={release} />
+        </section>
+      </div>
+      <div className="col-span-full flex flex-col gap-3">
+        <div ref={noticeRef} tabIndex={-1} className="space-y-2 outline-none">
+          {madeRoom ? (
+            <Notice as="div" tone="warning" role="alert" className="space-y-2">
+              <p>
+                Your workroom was created{roles.length > 0 ? `, and ${roles.length - unfinished.length} of ${roles.length} openings are confirmed` : ""}. Don&apos;t create it again.
+              </p>
+              {notConfirmed.length > 0 ? <p>We can&apos;t tell whether these were added, so check Team before adding them yourself: {notConfirmed.map((role) => plainName(role.title)).join(", ")}.</p> : null}
+              {refused.length > 0 ? <p>These weren&apos;t added: {refused.map((role) => plainName(role.title)).join(", ")}. You can add them on Team.</p> : null}
+              {repoStep?.state === "refused" ? <p>The repository wasn&apos;t asked for. {repoStep.text} The owner or an admin can ask for one in Code and releases.</p> : null}
+              {repoStep?.state === "unknown" ? <p>We can&apos;t tell whether the repository was asked for, so check Code and releases before asking again there.</p> : null}
+              {filesRefused.map(({ key, file }) => (
+                <p key={key} className="break-words">
+                  {plainName(file.name)} wasn&apos;t uploaded. {fileSteps[key]?.text}
+                </p>
+              ))}
+              {filesUnknown.length > 0 ? <p className="break-words">We can&apos;t tell whether these files arrived, so check Brief before uploading them again: {filesUnknown.map(({ file }) => plainName(file.name)).join(", ")}.</p> : null}
+              {limited ? <p>There have been too many requests for now, so wait a minute before trying again.</p> : null}
+              {notTriedNames.length > 0 ? <p className="break-words">These haven&apos;t been tried yet: {notTriedNames.join(", ")}.</p> : null}
+              <div className="flex flex-wrap items-center gap-3">
+                {retryable ? (
+                  <Button type="button" size="sm" kind="plain" className={MOBILE_TARGET} aria-disabled={pending || undefined} onClick={() => void retry()}>
+                    {pending ? "Trying…" : "Try those again"}
+                  </Button>
+                ) : null}
+                <a href={`/w/${madeRoom}/team`} className="underline">
+                  Go to Team
+                </a>
+                {repoIssue ? (
+                  <a href={`/w/${madeRoom}/team/code`} className="underline">
+                    Go to Code and releases
+                  </a>
+                ) : null}
+                {filesIssue && visibility !== "public" ? (
+                  <a href={landingFor(madeRoom, "private")} className="underline">
+                    Go to Brief
+                  </a>
+                ) : null}
+                {visibility === "public" ? (
+                  <a href={landingFor(madeRoom, "public")} className="underline">
+                    Make it public on Brief
+                  </a>
+                ) : null}
+              </div>
+            </Notice>
+          ) : null}
+          {progress ? (
+            <p role="status" className="text-sm text-muted-foreground">
+              {progress}
+            </p>
+          ) : null}
+        </div>
+        {problem ? (
+          <Notice tone="error" role="alert">
+            {problem}
           </Notice>
         ) : null}
-        {progress ? <p role="status" className="text-sm text-muted-foreground">{progress}</p> : null}
+        <div className="flex flex-wrap items-center justify-end gap-[18px] border-t border-border pt-[18px] pb-1">
+          <div className="min-w-[220px] flex-1 space-y-1 text-[13px] text-faint">
+            <p>Agents connect later, when people with agents claim or accept a role. Creating this doesn&apos;t launch agents.</p>
+            {!madeRoom && roleProblems.some((rp) => rp !== null) ? <p>Finish or remove each opening above to create this workroom.</p> : null}
+            {!madeRoom && wantsRepo && repoProblem ? <p>Give the repository a valid name and confirm it&apos;s public, or choose no repository, to create this workroom.</p> : null}
+            {madeRoom ? <p>This workroom exists now. Change its goal and brief on its Brief, and its name in its settings.</p> : null}
+          </div>
+          {/* While sending this is only marked disabled: really disabling it would drop focus to the body, and a refusal needs focus to still be here. `sending` stops a second request. */}
+          <Button type="submit" size="lg" className={MOBILE_TARGET} disabled={blocked || madeRoom !== null} aria-disabled={pending || undefined}>
+            {pending && !madeRoom ? "Creating…" : "Create workroom"}
+          </Button>
+        </div>
       </div>
-      {problem ? (
-        <Notice tone="error" role="alert">
-          {problem}
-        </Notice>
-      ) : null}
-      {/* While sending this is only marked disabled: really disabling it would drop focus to the body, and a refusal needs focus to still be here. `sending` stops a second request. */}
-      <Button type="submit" className={`${MOBILE_TARGET} aria-disabled:pointer-events-none aria-disabled:opacity-50`} disabled={blocked || madeRoom !== null} aria-disabled={pending || undefined}>
-        {pending && !madeRoom ? "Creating…" : "Create workroom"}
-      </Button>
-      {!madeRoom && roleProblems.some((rp) => rp !== null) ? <p className="text-sm text-muted-foreground">Finish or remove each opening above to create this workroom.</p> : null}
-      {madeRoom ? <p className="text-sm text-muted-foreground">This workroom exists now. Change its goal and brief on its Brief, and its name in its Rules.</p> : null}
-      <p className="text-sm text-muted-foreground">Agents connect later; this doesn't launch agents.</p>
     </form>
   );
 }

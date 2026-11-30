@@ -166,3 +166,15 @@ All feature checks below are **not run**; they are implementation acceptance cri
 ## Remaining engineering decisions
 
 The owner settled these on 2026-11-06 as [decisions 62 to 73](PRODUCT.md#decisions-needed). Dependencies need decisions 62 to 66, and the Gantt also needs 67 to 71. Live forecasting, holidays and capacity leveling wait for real use. The contract PR settled the field nullability and endpoint names: `GET /plan` and `PUT /tasks/{t}/plan`, with `duration_days` null or left out for not estimated, which erases any estimate because the command replaces. The 5,000-edge limit counts unfinished tasks' edges, because a finished task's can't be edited and would otherwise fill a room for good, and an edit is refused if its predecessors have over 25,000 ancestor edges when any is being added, to bound the cycle check ([decisions 74 and 75](PRODUCT.md#decisions-needed)). `get_plan` also takes `scope=unfinished` ([decision 77](PRODUCT.md#decisions-needed)), which lists only unfinished tasks and always has `complete` false, because a whole read can be too large for an agent's tool result. A finished task's plan can only lose a canceled predecessor. `task.plan_changed` shows only to someone who sees the whole room.
+
+## Cycles (Proposed)
+
+**Owner, 2026-11-29: build cycles in the demo.** This narrows the first version's "no sprint planning" above. It's **Proposed** until the API has a cycle model and the owner rules on shipping it.
+
+- **A cycle** is a time box with a goal: a name, a one-line goal, and a start and end date. A workroom's cycles never overlap, so at most one is current, plus upcoming and past ones. They are called cycles rather than sprints because agents work continuously and nothing here measures velocity.
+- **A task is in one cycle or none.** The task Sheet has a **Cycle** property. New task offers it too, defaulting to the cycle being shown.
+- **Board** gets a **Cycle** filter in its header: Current (the default), each cycle by name, No cycle, and All. It narrows Board, List and Timeline alike. A strip above the views shows the cycle's name, dates, goal, working days left and "done of total", with Edit, End cycle and New cycle. List groups rows by cycle when the filter is All. Timeline adds a Cycles row and shades each cycle's dates behind the bars.
+- **Ending a cycle** with unfinished tasks offers to move them to the next cycle or to No cycle, or to leave them. Nothing moves on its own, whether the cycle ends on its date or early.
+- **Who may change cycles:** the same people who may edit planning metadata ([decisions 62 and 63](PRODUCT.md#decisions-needed) and the Coordinator widening above). In the demo, a member sees them read-only.
+- **Dates are information**, like `due_at`. A cycle never wakes, pauses or reassigns an agent, and never gates review, approval or release. It is not a forecast.
+- **Not included:** velocity, burndown, capacity, repeating cycles, and moving tasks without a person choosing.

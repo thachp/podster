@@ -253,5 +253,18 @@ console.log('AUTH-OK');
   if (html.indexOf('<h1>Settings</h1>') < 0 || html.indexOf('data-act="arch-ask"') < 0 || html.indexOf('href="#app"') < 0) throw new Error('settings general');
   location.hash = '#repo'; __t.fromHash(); if (html.indexOf('id="setseg-code" data-act="set-tab" data-v="code" aria-pressed="true"') < 0 || html.indexOf('<h1>Code and releases</h1>') >= 0 || html.indexOf('href="#settings" aria-current="page"') < 0) throw new Error('settings code');
   console.log('SETTINGS-OK');
+  // Cycles: filter, strip, list grouping, timeline bands, task property, end-of-cycle move.
+  const S = __t.S; S.view = 'board'; S.cycleF = 'current'; location.hash = '#board'; __t.fromHash();
+  if (html.indexOf('Busy Saturdays') < 0 || html.indexOf('data-act-change="cycle-f"') < 0 || html.indexOf('3 working days left') < 0 && html.indexOf('4 working days left') < 0) throw new Error('cycle strip');
+  if (html.indexOf('Set up the order list') >= 0) throw new Error('cycle filter keeps other cycles out');
+  S.cycleF = 'all'; S.view = 'list'; __t.render(); if (html.indexOf('<tr class="grp">') < 0 || html.indexOf('Orders basics') < 0) throw new Error('list grouping');
+  S.view = 'timeline'; __t.render(); if (html.indexOf('class="g-cyc-l') < 0) throw new Error('timeline bands');
+  S.view = 'board'; S.cycleF = 'current'; __t.render();
+  if ((html.match(/data-act="cycle-end"/) || []).length !== 1) throw new Error('end cycle');
+  S.cycEnd = 'c2'; __t.render(); if (html.indexOf('data-act="cycle-move" data-to="c3"') < 0) throw new Error('move offer');
+  const t = S.tasks.find((x) => x.id === 21); S.cycEnd = null;
+  S.drawer = 21; __t.render(); if (html.indexOf('data-act-change="task-cycle"') < 0) throw new Error('task cycle prop'); S.drawer = null;
+  S.view = 'board'; S.cycleF = 'current'; __t.render();
+  console.log('CYCLES-OK');
 }
 process.exit(0);

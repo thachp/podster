@@ -63,29 +63,25 @@ export function releaseStand(task: ShipTask): ReleaseStand {
 export type LiveNow = { commitSha: string; serving: PreviewRelease | null } | null;
 
 /**
- * Whether a merged task's work is already live, from reads Ship already made and no new GitHub call. A task is live when:
- * its own latest release is served; its merge commit is the live commit; the server compared the preview's commit, which
- * is the live commit, and listed the merge as included (`PreviewRelease.merges`); or Podster recorded its merge before the
- * live commit's own merge, since Podster's merges land on the default branch in the order it records them. A merge the
- * preview of the live commit lists as excluded is never live.
+ * Whether a merged task's work is already live, from reads Ship already made and no new GitHub call. A task is live only
+ * when its own latest release is served, its merge commit is the live commit, or the server compared the preview's commit,
+ * which is the live commit, and listed the merge as included (`PreviewRelease.merges`). Anything else stays shown as not
+ * live: a merge in neither list, one with no compare, and one merged earlier but no longer in the live commit (a revert).
+ * The order merges were recorded in is never taken as ancestry (the architect, 2026-11-30): hiding real unreleased work
+ * is worse than showing a row too many.
  */
-export function inLive(task: ShipTask, live: LiveNow, tasks: ShipTask[]): boolean {
+export function inLive(task: ShipTask, live: LiveNow): boolean {
   if (task.mergeSha === null) return false;
   if (releaseStand(task) === "live") return true;
   if (live === null) return false;
   if (task.mergeSha === live.commitSha) return true;
   const serving = live.serving;
-  if (serving && serving.commit_sha === live.commitSha && serving.merges) {
-    if (listed(task, serving.merges.included)) return true;
-    if (listed(task, serving.merges.excluded)) return false;
-  }
-  const liveMergedAt = tasks.find((candidate) => candidate.mergeSha === live.commitSha)?.mergedAt ?? null;
-  return liveMergedAt !== null && task.mergedAt !== null && task.mergedAt < liveMergedAt;
+  return serving !== null && serving.commit_sha === live.commitSha && serving.merges !== undefined && listed(task, serving.merges.included);
 }
 
 /** Approved work that isn't live yet: a merged task that isn't in what customers have (`inLive`), newest merge first. */
 export function approvedWork(tasks: ShipTask[], live: LiveNow = null): ShipTask[] {
-  return tasks.filter((task) => task.mergeSha !== null && !inLive(task, live, tasks)).toSorted(byNewestMerge);
+  return tasks.filter((task) => task.mergeSha !== null && !inLive(task, live)).toSorted(byNewestMerge);
 }
 
 const byNewestMerge = (a: ShipTask, b: ShipTask) => (b.mergedAt ?? -1) - (a.mergedAt ?? -1);

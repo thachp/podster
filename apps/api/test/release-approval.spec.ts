@@ -51,6 +51,13 @@ async function switchedOn<T>(run: () => Promise<T>): Promise<T> {
 
 /** An agent, registered once: it never approves, refused by its kind before the room is asked. */
 const AGENT: Who = { id: "agt_ra_agent", org: "org_ra_agents", kind: "agent" };
+/** Agents placed in a room to read its app variables: a member with the Member preset, one with the Guest preset, an admin, and one here through a public claim. */
+const ENV_AGENTS = {
+  member: { id: "agt_ra_env_member", org: AGENT.org, kind: "agent" } as Who,
+  guestPreset: { id: "agt_ra_env_guestp", org: AGENT.org, kind: "agent" } as Who,
+  admin: { id: "agt_ra_env_admin", org: AGENT.org, kind: "agent" } as Who,
+  claimed: { id: "agt_ra_env_claim", org: AGENT.org, kind: "agent" } as Who,
+};
 
 const SHA = "a7".repeat(20);
 const REPO_ID = 987650306;
@@ -135,8 +142,10 @@ beforeAll(async () => {
   key = await importJWK(JSON.parse(BINDINGS.TEST_SIGNING_JWK), "EdDSA");
   for (const statement of BINDINGS.TEST_D1_SCHEMA.split(";").map((x: string) => x.trim()).filter(Boolean)) await BINDINGS.DB.prepare(statement).run();
   const registrar: Who = { id: "per_ra_registrar", org: AGENT.org, adminOrgs: [AGENT.org] };
-  const res = await SELF.fetch(`https://api.internal/v1/agents/${AGENT.id}`, { method: "PUT", headers: { "x-podster-assertion": await assertion(registrar) }, body: JSON.stringify({ org_id: AGENT.org, name: AGENT.id }) });
-  if (res.status !== 200) throw new Error(`register ${AGENT.id}: ${res.status}`);
+  for (const agent of [AGENT, ...Object.values(ENV_AGENTS)]) {
+    const res = await SELF.fetch(`https://api.internal/v1/agents/${agent.id}`, { method: "PUT", headers: { "x-podster-assertion": await assertion(registrar) }, body: JSON.stringify({ org_id: AGENT.org, name: agent.id }) });
+    if (res.status !== 200) throw new Error(`register ${agent.id}: ${res.status}`);
+  }
 });
 
 describe("approving a release (M6 step 6, 6f)", () => {
@@ -845,9 +854,9 @@ describe("the app's variables (decision 277): an approval names their version, a
       },
     });
   }
-  const readEnv = (r: Room) => switchedOn(async () => {
+  const readEnv = (r: Room, who: Who = r.owner) => switchedOn(async () => {
     await BINDINGS.DB.prepare("CREATE TABLE test_app_env_on (x INTEGER)").run();
-    try { return await api(r.owner, "GET", `/v1/workspaces/${r.room}/app-env`); } finally { await BINDINGS.DB.prepare("DROP TABLE test_app_env_on").run(); }
+    try { return await api(who, "GET", `/v1/workspaces/${r.room}/app-env`); } finally { await BINDINGS.DB.prepare("DROP TABLE test_app_env_on").run(); }
   });
 
   it("lets a release of the live commit carry only variable changes: the read names them, the commit is asked again, and approval queues it", async () => {
@@ -867,6 +876,60 @@ describe("the app's variables (decision 277): an approval names their version, a
     expect((await readEnv(r)).body.live).toEqual({ env_version: 2, static: null, changes: { added: [], changed: [], removed: [] } });
     const changed = await liveFirst(1, { SHOP_TZ: "Europe/Paris", OLD: "x" });
     expect((await readEnv(changed)).body.live).toEqual({ env_version: 1, static: null, changes: { added: [], changed: ["SHOP_TZ"], removed: ["OLD"] } });
+  });
+
+  it("gives `live` only to whoever listReleases lists the live release to: the owner and a member person shown its task", async () => {
+    const r = await liveFirst(0, {});
+    const guest: Who = { id: `per_ra_env_guest_${r.room.slice(-6)}`, org: r.org };
+    const claimedPerson: Who = { id: `per_ra_env_claim_${r.room.slice(-6)}`, org: r.org };
+    const hiddenMember: Who = { id: `per_ra_env_own_${r.room.slice(-6)}`, org: r.org };
+    await inRoom(r.room, (s) => {
+      const add = (who: Who, kind: string, role: string, joinedVia: string | null = null) =>
+        s.exec("INSERT INTO member (principal_id, kind, org_id, role, added_by, added_at, joined_via) VALUES (?, ?, ?, ?, ?, 1, ?)", who.id, kind, who.org, role, r.owner.id, joinedVia);
+      const grant = (who: Who, tasks: string, artifacts: string, conversations: string, review: string) =>
+        s.exec("INSERT INTO access_grant (principal_id, tasks, artifacts, conversations, review, granted_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1)", who.id, tasks, artifacts, conversations, review, r.owner.id);
+      add(ENV_AGENTS.member, "agent", "member");
+      grant(ENV_AGENTS.member, "all_create", "all", "all", "when_named");
+      add(ENV_AGENTS.guestPreset, "agent", "member");
+      grant(ENV_AGENTS.guestPreset, "own", "own", "own", "when_named");
+      add(ENV_AGENTS.admin, "agent", "admin");
+      add(ENV_AGENTS.claimed, "agent", "guest", "public_claim");
+      grant(ENV_AGENTS.claimed, "own", "shared", "own", "none");
+      add(guest, "person", "guest");
+      grant(guest, "own", "own", "own", "when_named");
+      add(claimedPerson, "person", "guest", "public_claim");
+      grant(claimedPerson, "own", "shared", "own", "none");
+      add(hiddenMember, "person", "member");
+      grant(hiddenMember, "own", "own", "own", "when_named");
+    });
+    for (const who of [r.owner, r.admin, r.requester]) {
+      const answer = await readEnv(r, who);
+      expect([answer.status, answer.body?.live?.changes], `${who.id} ${answer.text}`).toEqual([200, { added: ["SHOP_TZ"], changed: [], removed: [] }]);
+    }
+    // Agents of every kind, a guest, a public claim, and a member person not shown the live release's task: the set alone,
+    // or the read's own refusal, and never `live`.
+    for (const who of [ENV_AGENTS.member, ENV_AGENTS.guestPreset, ENV_AGENTS.admin, ENV_AGENTS.claimed, guest, claimedPerson, hiddenMember]) {
+      const answer = await readEnv(r, who);
+      expect([answer.status === 200 || answer.status === 403, answer.text.includes("live")], `${who.id} ${answer.status} ${answer.text}`).toEqual([true, false]);
+    }
+  });
+
+  it("says whether the live release is static, and names nothing for one that is", async () => {
+    const r = await liveFirst(0, {});
+    await inRoom(r.room, (s) => void s.exec("INSERT INTO release_script_kind (release_id, script_name, kind, recorded_at) VALUES (?, ?, 'static', 1)", LIVE, `liveapp.${LIVE}`));
+    expect((await readEnv(r)).body.live).toEqual({ env_version: 0, static: true, changes: { added: [], changed: [], removed: [] } });
+    const code = await liveFirst(0, {});
+    await inRoom(code.room, (s) => void s.exec("INSERT INTO release_script_kind (release_id, script_name, kind, recorded_at) VALUES (?, ?, 'code', 1)", LIVE, `liveapp.${LIVE}`));
+    expect((await readEnv(code)).body.live).toEqual({ env_version: 0, static: false, changes: { added: ["SHOP_TZ"], changed: [], removed: [] } });
+  });
+
+  it("refuses a second variables-only ask of the live commit while one is pending, and ends a pending one when the variables change", async () => {
+    const r = await liveFirst(0, {});
+    const again = await switchedOn(() => api(r.requester, "POST", `/v1/workspaces/${r.room}/releases`, { task_id: TASK, commit_sha: SHA }));
+    expect(refused(again)).toEqual([409, "release_pending"]);
+    await bump(r);
+    const answer = await approveWith(r, { env_version: 2 });
+    expect([answer.status, answer.body?.state, answer.body?.failure_code], answer.text).toEqual([200, "failed", "release_env_changed"]);
   });
 
   it("leaves `live` out of the read while nothing is live", async () => {

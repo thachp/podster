@@ -167,15 +167,15 @@ export const ENV_HIDDEN =
 /**
  * What a release asked for now would change in the app's variables, against what's live (decision 277), from `getAppEnv`'s
  * `live`: the names, or "unlisted" where the server couldn't compare them. Null where nothing would change: no read, nothing
- * live, a static live release (which is given no variables), a version no newer than the live release's, or no name that
- * differs. Display only: the room decides the release, and its approval names the version again.
+ * live, a live release that is static (given no variables) or not known to carry code (`static: null`, which Ship
+ * doesn't guess at), a version no newer than the live release's, or no name that differs. Display only: the room decides the release, and its approval names the version again.
  */
 export type EnvPending = EnvChanges | "unlisted";
 
 export function envPending(read: AppEnvRead | null | undefined): EnvPending | null {
   if (!read || read.kind !== "read" || !read.env.live) return null;
   const { live } = read.env;
-  if (live.static === true || read.env.version <= live.env_version) return null;
+  if (live.static !== false || read.env.version <= live.env_version) return null;
   if (live.changes === null) return "unlisted";
   const { added, changed, removed } = live.changes;
   return added.length + changed.length + removed.length > 0 ? live.changes : null;

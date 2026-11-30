@@ -31,6 +31,7 @@ use podster_core::app_env::{
 };
 use podster_core::preview::Environment;
 use podster_policy::app_env::{app_env_view, authorize_app_env_change, EnvDenial, EnvView};
+use podster_policy::release::{authorize_release_list, lists_release};
 
 /// One variable as the room's row holds it.
 pub(super) struct Row {
@@ -128,13 +129,14 @@ fn shown(sql: &SqlStorage, who: &Participant) -> R<EnvView> {
 ///
 /// While a production release is live, the read also says what a release now would carry that it doesn't (`live`), by
 /// name only, so Ship can offer a release that carries only variable changes (decision 277: "changing only a value is a
-/// release of the live commit with the new version"). Absent while nothing is live.
+/// release of the live commit with the new version"). Only to a caller `listReleases` would list that release to
+/// ([`live_part`]); absent for anyone else, and while nothing is live.
 pub(super) fn read(sql: &SqlStorage, who: &Participant) -> R<Value> {
     match shown(sql, who)? {
         EnvView::Nothing => Err(ApiError::not_allowed()),
         shown => {
             let mut answer = view(sql, shown)?;
-            if let Some(live) = live_part(sql)? {
+            if let Some(live) = live_part(sql, who)? {
                 answer["live"] = live;
             }
             Ok(answer)
@@ -147,10 +149,26 @@ pub(super) fn read(sql: &SqlStorage, who: &Participant) -> R<Value> {
 /// room's variables now would give a release that differs from what it was given (`changes`), compared by its own hash of
 /// each value, as the approval dialog compares them. A static release is given none, so its `changes` name nothing. Null
 /// `changes` when its record can't be read. `None` while nothing is live.
-fn live_part(sql: &SqlStorage) -> R<Option<Value>> {
+///
+/// **Who** is exactly who `listReleases` lists the live release to (`authorize_release_list`, then `lists_release` by
+/// its task as the room holds it now): a person in the room who isn't a guest and is shown that task's change. Never an
+/// agent, a guest or anyone here through a public claim; for them the read is the set alone, as before.
+fn live_part(sql: &SqlStorage, who: &Participant) -> R<Option<Value>> {
+    if authorize_release_list(&who.caller).is_err()
+        || public_claims::is_public_participant(sql, &who.caller.id)?
+    {
+        return Ok(None);
+    }
     let Some(live_id) = live_release(sql)? else {
         return Ok(None);
     };
+    let task = match live_task(sql, &live_id)? {
+        Some(id) => load_task(sql, &id)?,
+        None => None,
+    };
+    if !lists_release(&who.caller, task.as_ref()) {
+        return Ok(None);
+    }
     let env_static = script_kind(sql, &live_id)?.map(|kind| kind == "static");
     let changes = if env_static == Some(true) {
         Some(no_changes())
@@ -593,6 +611,17 @@ pub(super) fn approval_view(sql: &SqlStorage, release_id: &str) -> R<Value> {
         "rollback_env_version": rollback_env_version,
         "rollback_env": rollback_env,
     }))
+}
+
+/// The task a release was asked for, if it names one.
+fn live_task(sql: &SqlStorage, release_id: &str) -> R<Option<String>> {
+    Ok(rows(
+        sql,
+        "SELECT task_id FROM release WHERE id = ?",
+        vec![release_id.into()],
+    )?
+    .first()
+    .and_then(|row| text(&row["task_id"])))
 }
 
 /// The production release the room serves now, if any.

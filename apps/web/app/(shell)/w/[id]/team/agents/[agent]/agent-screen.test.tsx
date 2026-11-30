@@ -124,7 +124,7 @@ describe("an agent's page in the room", () => {
     expect(screen.queryByRole("button", { name: "Remove from this workroom" })).toBeNull();
     expect(screen.queryByRole("link", { name: /access on Team/ })).toBeNull();
     expect(screen.getByText(/exact access shows only to the owner, admins and the agent itself/)).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "See grants in Code and releases" })).toHaveAttribute("href", "/w/ws_1/team/code");
+    expect(screen.getByRole("link", { name: "See grants in Code and releases" })).toHaveAttribute("href", "/w/ws_1/settings?section=code");
   });
 
   it("removes the agent only once confirmed, says what the server answered, and leads back to Team", async () => {

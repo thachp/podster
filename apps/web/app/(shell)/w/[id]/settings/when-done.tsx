@@ -3,13 +3,13 @@
 import { useState } from "react";
 import { Panel } from "@/components/design-system/layout";
 import { Button } from "@/components/ui/button";
-import { CommandNotice, useCommands } from "./commands";
-import { ConfirmAction } from "./confirm-action";
-import { DeleteWorkroom } from "./delete-workroom";
-import { MOBILE_TARGET } from "./field";
+import { CommandNotice, useCommands } from "../team/commands";
+import { ConfirmAction } from "../team/confirm-action";
+import { DeleteWorkroom } from "../team/delete-workroom";
+import { MOBILE_TARGET } from "../team/field";
 
 /**
- * When it's done (after `apps/demo`'s `team()`): archive the workroom or bring it back. Shown only to those the server sends a
+ * When it's done (after `apps/demo`'s `generalTab()`, in Settings' General since 2026-11-29; on Team before): archive the workroom or bring it back. Shown only to those the server sends a
  * policy version, its owner and human admins; Rust decides each request (`archiveWorkspace`, `unarchiveWorkspace`). The demo
  * says the live site keeps running; the API unpublishes a room's app when it's archived (ADR 0010), so the words say that.
  * Deleting it (`deleteWorkspace`, decision 276) is the owner's alone, so it's offered only to the person the room read names as

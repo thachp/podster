@@ -67,7 +67,8 @@ const { default: Activity } = await import("./w/[id]/activity/page");
 const { default: Attention } = await import("./attention/page");
 const { default: Team } = await import("./w/[id]/team/page");
 const { default: AgentInRoom } = await import("./w/[id]/team/agents/[agent]/page");
-const { default: CodeAndReleases } = await import("./w/[id]/team/code/page");
+const { default: Settings } = await import("./w/[id]/settings/page");
+const settingsAt = (section?: string) => Settings({ params, searchParams: Promise.resolve({ section }) });
 const { default: YourWorkrooms } = await import("./workrooms/page");
 const { default: OrganizationSettings } = await import("./settings/organization/page");
 const { default: NewOrganization } = await import("./organizations/new/page");
@@ -239,7 +240,7 @@ describe("gateway calls per page render", () => {
   });
 
   it("Code and releases, for the owner with repositories and release off: the repository, release and visibility, and no grants or names", async () => {
-    await inRoom(() => CodeAndReleases({ params }));
+    await inRoom(() => settingsAt("code"));
     expect(calls.toSorted()).toEqual(["/api/orgs", "/api/v1/me", "/api/v1/workspaces/ws_1", "/api/v1/workspaces/ws_1/release-config", "/api/v1/workspaces/ws_1/repository", "/api/v1/workspaces/ws_1/visibility"].toSorted());
     expect(spent()).toBe(6);
   });
@@ -247,15 +248,32 @@ describe("gateway calls per page render", () => {
   it("Code and releases, for the owner with a repository and a grant: the grants and names too", async () => {
     replies.set("/api/v1/workspaces/ws_1/repository", { ok: true, data: { request: null, repository: null } });
     replies.set("/api/v1/workspaces/ws_1/repository/grants", { ok: true, data: { grants: [{ id: "pg_1", principal_id: "agt_1", action: "push", delegated_by: "per_me", created_at: 1, expires_at: null, revoked_at: null, state: "live" }] } });
-    await inRoom(() => CodeAndReleases({ params }));
+    await inRoom(() => settingsAt("code"));
     expect(calls).toContain("/api/v1/workspaces/ws_1/repository/grants");
     expect(spent()).toBe(9);
   });
 
   it("Code and releases, for a member: no release configuration or visibility, which answer only the owner and admins", async () => {
     room = { ...room, policy_version: null };
-    await inRoom(() => CodeAndReleases({ params }));
+    await inRoom(() => settingsAt("code"));
     expect(calls.toSorted()).toEqual(["/api/orgs", "/api/v1/me", "/api/v1/workspaces/ws_1", "/api/v1/workspaces/ws_1/repository"].toSorted());
+  });
+
+  it("Settings' General, for the owner: the visibility, repository and release reads it shows, and nothing else", async () => {
+    await inRoom(() => settingsAt());
+    expect(calls.toSorted()).toEqual(["/api/orgs", "/api/v1/me", "/api/v1/workspaces/ws_1", "/api/v1/workspaces/ws_1/release-config", "/api/v1/workspaces/ws_1/repository", "/api/v1/workspaces/ws_1/visibility"].toSorted());
+  });
+
+  it("Settings' General, for a member: no release configuration, which answers only the owner and admins", async () => {
+    room = { ...room, policy_version: null };
+    await inRoom(() => settingsAt());
+    expect(calls.toSorted()).toEqual(["/api/orgs", "/api/v1/me", "/api/v1/workspaces/ws_1", "/api/v1/workspaces/ws_1/repository", "/api/v1/workspaces/ws_1/visibility"].toSorted());
+  });
+
+  it("Settings' Rules, for a member: only the visibility value, as Rules spent before it became a section", async () => {
+    room = { ...room, policy_version: null };
+    await inRoom(() => settingsAt("rules"));
+    expect(calls.toSorted()).toEqual(["/api/orgs", "/api/v1/me", "/api/v1/workspaces/ws_1", "/api/v1/workspaces/ws_1/visibility"].toSorted());
   });
 
   it("Your workrooms: one page of cards, grouped by the shell's own organizations read, and nothing per group", async () => {

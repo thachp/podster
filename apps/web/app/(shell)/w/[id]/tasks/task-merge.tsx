@@ -44,7 +44,7 @@ export function explainMergeRefusal(code: string, status = 400): string {
     case "task_not_linked":
       return "This task isn't linked to the workroom's repository, so there's nothing to merge.";
     case "repo_not_ready":
-      return "The workroom's repository isn't ready: it may be degraded or suspended. Nothing was asked for. Its owner can see why in Rules.";
+      return "The workroom's repository isn't ready: it may be degraded or suspended. Nothing was asked for. Its owner can see why in Settings, under Code and releases.";
     case "not_approved":
       return "This task has no approved submission yet, so there's nothing to merge.";
     case "submission_mismatch":

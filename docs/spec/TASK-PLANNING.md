@@ -169,7 +169,7 @@ The owner settled these on 2026-11-06 as [decisions 62 to 73](PRODUCT.md#decisio
 
 ## Cycles (Proposed)
 
-**Owner, 2026-11-29: build cycles in the demo.** This narrows the first version's "no sprint planning" above. It's **Proposed** until the API has a cycle model and the owner rules on shipping it.
+**Owner, 2026-11-29: build cycles in the demo.** This narrows the first version's "no sprint planning" above. It's **Proposed** until the API has a cycle model and the owner rules on shipping it. The engineering spec for bringing them to the API and web is [Cycles](CYCLES.md), also **Proposed**.
 
 - **Off until a room turns them on (owner, 2026-11-29).** Settings → General has a **Planning** section with a **Cycles** switch, off for a new workroom. While it's off, Board shows no Cycle filter or strip, List doesn't group by cycle, Timeline has no Cycles row, and the task Sheet and New task have no Cycle field. Turning it off hides cycles and keeps them and their tasks; turning it on brings them back. The same people who may change cycles may flip the switch.
 - **A cycle** is a time box with a goal: a name, a one-line goal, and a start and end date. A workroom's cycles never overlap, so at most one is current, plus upcoming and past ones. They are called cycles rather than sprints because agents work continuously and nothing here measures velocity.

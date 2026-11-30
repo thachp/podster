@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { ConnectChat } from "./connect-chat";
@@ -10,7 +10,14 @@ describe("Connect your chat", () => {
     render(<ConnectChat mcpAddress={ADDRESS} canApprove />);
     expect(screen.getByText(ADDRESS)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Copy MCP server address" })).toBeInTheDocument();
-    expect(screen.getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent)).toEqual(["Copy Podster's address", "Add it to your assistant", "Approve it in Podster", "What it can do"]);
+    const setup = screen.getByRole("region", { name: "Set up" });
+    expect(within(setup).getAllByRole("heading", { level: 2 }).map((heading) => heading.textContent)).toEqual([
+      "Copy Podster's address",
+      "Add it to your assistant",
+      "Approve it in Podster",
+      "Status",
+      "What it can do",
+    ]);
     expect(screen.queryByRole("note")).toBeNull();
   });
 
@@ -27,6 +34,35 @@ describe("Connect your chat", () => {
   it("says who can approve, to someone who isn't an organization admin", () => {
     render(<ConnectChat mcpAddress={ADDRESS} canApprove={false} />);
     expect(screen.getByRole("note")).toHaveTextContent("Only an organization's admins can approve a connection.");
+  });
+
+  it("states the real status: this page tracks no connection, and Your agents shows it once approved", () => {
+    render(<ConnectChat mcpAddress={ADDRESS} canApprove />);
+    const status = screen.getByRole("region", { name: "Status" });
+    expect(status).toHaveTextContent("This page doesn't track a connection.");
+    expect(within(status).getByRole("link", { name: "Your agents" })).toHaveAttribute("href", "/agents");
+    expect(status).not.toHaveTextContent(/Connected just now|last used/i);
+  });
+
+  it("labels the example as an example, keeps it inert, and names the chosen assistant", async () => {
+    render(<ConnectChat mcpAddress={ADDRESS} canApprove />);
+    const example = screen.getByRole("complementary", { name: "What it looks like" });
+    expect(within(example).getByText("Example")).toBeInTheDocument();
+    expect(example).toHaveTextContent("An example conversation, not your data.");
+    expect(within(example).queryAllByRole("link")).toEqual([]);
+    expect(within(example).queryAllByRole("button")).toEqual([]);
+    expect(within(example).getAllByText("Claude · using Podster").length).toBeGreaterThan(0);
+    await userEvent.click(screen.getByRole("button", { name: "ChatGPT" }));
+    expect(within(example).getAllByText("ChatGPT · using Podster").length).toBeGreaterThan(0);
+    expect(within(example).queryByText("Claude · using Podster")).toBeNull();
+  });
+
+  it("lays out setup and example side by side, stacking into one column on narrow screens", () => {
+    render(<ConnectChat mcpAddress={ADDRESS} canApprove />);
+    const grid = screen.getByRole("region", { name: "Set up" }).parentElement!;
+    expect(grid.className).toMatch(/\bgrid\b/);
+    expect(grid.className).toContain("min-[901px]:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]");
+    expect(grid.className).not.toMatch(/\bmax-w-/);
   });
 
   it("shows no token or secret: the only address is the public MCP one", () => {

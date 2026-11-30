@@ -12,7 +12,6 @@ const ALLOWED: Record<string, string> = {
   "organizations/new/create-organization.tsx": "A form, at the demo's .form width of 640px",
   "organizations/new/page.tsx": "Create an organization: a form page, as the demo lays it out",
   "report/page.tsx": "Report a public workroom: a short form with prose, kept at a reading width",
-  "account/connect/connect-chat.tsx": "Connect your chat: steps of prose, as the demo's 720px block",
 };
 
 /** Pages the owner asked to fill the width (2026-11-29, and six more on 2026-11-30), which must never be allowed a cap. */

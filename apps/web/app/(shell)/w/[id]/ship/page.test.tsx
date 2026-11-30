@@ -1,6 +1,7 @@
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactElement } from "react";
+import axe from "axe-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { routerCalls, setUrl } from "@/test/next-navigation";
 
@@ -223,6 +224,132 @@ describe("Releases, as three steps", () => {
     expect(state.asked.toSorted()).toEqual(["/api/v1/workspaces/ws_1", "/api/v1/workspaces/ws_1/preview", "/api/v1/workspaces/ws_1/release-config"]);
     expect(document.body).toHaveTextContent("Release isn't available on this Podster deployment");
     expect(screen.queryByRole("button", { name: /Release to customers/ })).toBeNull();
+  });
+});
+
+describe("where the release stands now (gap item 4)", () => {
+  const ID = (n: number) => `rel_${n.toString(16).padStart(32, "0")}`;
+  const rec = (n: number, state: string, served = false, extra: Record<string, unknown> = {}) => ({ id: ID(n), number: n, task_id: "tsk_z", commit_sha: String(n % 10).repeat(40), state, served, requested_at: n, approved_at: null, finished_at: null, rollback_to: null, failure_code: null, ...extra });
+  const releases = (...rows: unknown[]) => state.replies.set("/api/v1/workspaces/ws_1/releases", { ok: true, data: { releases: rows, next_cursor: null } });
+
+  it("shows the live banner with its host, Open live site and Go back to the newest replaced release, which asks for a rollback", async () => {
+    owner();
+    releases(rec(4, "awaiting_confirmation", true, { finished_at: Date.UTC(2026, 10, 24, 9, 0) }), rec(3, "replaced"));
+    state.replies.set("/api/v1/workspaces/ws_1/app", { ok: true, data: { live: true, release_id: ID(4), kind: "static", store: { exists: false, state: null }, hosts: [{ host: "k3v9q2.apps.example", kind: "default" }] } });
+    await show();
+    const banner = screen.getByRole("region", { name: "Release 4 is live" });
+    expect(banner).toHaveTextContent("k3v9q2.apps.example · since Nov 24, 9:00 AM UTC");
+    expect(within(banner).getByRole("link", { name: "Open live site" })).toHaveAttribute("href", "https://k3v9q2.apps.example/");
+    const sent: string[] = [];
+    vi.stubGlobal("fetch", async (url: string) => {
+      sent.push(url);
+      return new Response(JSON.stringify({ id: ID(5), state: "awaiting_approval" }), { status: 200 });
+    });
+    await userEvent.click(within(banner).getByRole("button", { name: "Something wrong? Go back…" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog).toHaveTextContent("Go back to release 3?");
+    expect(dialog).toHaveTextContent("It needs approval by the owner or an admin");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Ask to go back" }));
+    expect(await within(banner).findByText(/Going back to commit 3333333 waits for the owner or an admin/)).toBeInTheDocument();
+    expect(sent).toEqual([`/api/v1/workspaces/ws_1/releases/${ID(3)}/rollback`]);
+    vi.unstubAllGlobals();
+  });
+
+  it("offers no Go back without the viewer's own deployment grant, in a private room or in an archived one", async () => {
+    for (const setup of [
+      () => state.replies.set("/api/v1/workspaces/ws_1/repository/grants", { ok: true, data: { grants: [] } }),
+      () => state.replies.set("/api/v1/workspaces/ws_1/visibility", { ok: true, data: { visibility: "private" } }),
+      () => state.replies.set("/api/v1/workspaces/ws_1", { ok: true, data: { ...room, status: "archived" } }),
+    ]) {
+      state.replies.clear();
+      owner();
+      releases(rec(4, "served", true), rec(3, "replaced"));
+      setup();
+      const { unmount } = await show();
+      expect(screen.getByRole("region", { name: "Release 4 is live" })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /Go back/ })).toBeNull();
+      unmount();
+    }
+  });
+
+  it("says a release on its way with its steps, and offers no Go back meanwhile", async () => {
+    owner();
+    releases(rec(5, "uploading"), rec(4, "served", true), rec(3, "replaced"));
+    await show();
+    const going = screen.getByRole("region", { name: "Releasing…" });
+    const steps = within(going).getAllByRole("listitem").map((item) => item.textContent);
+    expect(steps).toEqual(["Build, done", "Upload, under way", "Switch customers over, not yet", "Health check, not yet"]);
+    expect(screen.queryByRole("button", { name: "Something wrong? Go back…" })).toBeNull();
+  });
+
+  it("says a failed release's reason in words and as its code, what customers kept, Try again to step 3 and Write a fix task to the Board", async () => {
+    owner();
+    releases(rec(5, "failed", false, { failure_code: "release_marker_missing" }), rec(4, "served", true));
+    await show();
+    const failed = screen.getByRole("region", { name: "The release didn't go live" });
+    expect(failed).toHaveTextContent("Release 5 stopped: the new version didn't answer on the app's address in time. Customers were kept on release 4. Nothing changed for them. Reason code: release_marker_missing.");
+    expect(within(failed).getAllByRole("listitem").map((item) => item.textContent)).toEqual(["Build, done", "Upload, done", "Switch customers over, done", "!Health check, stopped here"]);
+    expect(within(failed).getByRole("link", { name: "Try again" })).toHaveAttribute("href", "#ship-release");
+    expect(within(failed).getByRole("link", { name: "Write a fix task" })).toHaveAttribute("href", "/w/ws_1/tasks");
+    expect(within(failed).queryByRole("button")).toBeNull();
+  });
+
+  describe("each gate on Try again and Write a fix task, alone", () => {
+    const failedPanel = async (setup: () => void) => {
+      owner();
+      releases(rec(5, "failed", false, { failure_code: "release_too_large" }));
+      setup();
+      await show();
+      const failed = screen.getByRole("region", { name: "The release didn't go live" });
+      return { tryAgain: within(failed).queryByRole("link", { name: "Try again" }), fixTask: within(failed).queryByRole("link", { name: "Write a fix task" }), failed };
+    };
+
+    it("hides Write a fix task in an archived room", async () => {
+      const { fixTask } = await failedPanel(() => state.replies.set("/api/v1/workspaces/ws_1", { ok: true, data: { ...room, status: "archived" } }));
+      expect(fixTask).toBeNull();
+    });
+
+    it("hides Write a fix task from a guest, who keeps Try again with their own deployment grant", async () => {
+      const { fixTask, tryAgain } = await failedPanel(() => state.replies.set("/api/v1/workspaces/ws_1", { ok: true, data: { ...room, owner: "per_other", members: [{ principal_id: "per_owner", role: "guest" }] } }));
+      expect(fixTask).toBeNull();
+      expect(tryAgain).toHaveAttribute("href", "#ship-release");
+    });
+
+    it("shows Write a fix task to a member without a deployment grant, who isn't offered Try again", async () => {
+      const { fixTask, tryAgain, failed } = await failedPanel(() => {
+        state.replies.set("/api/v1/workspaces/ws_1", { ok: true, data: { ...room, owner: "per_other", members: [{ principal_id: "per_owner", role: "member" }] } });
+        state.replies.set("/api/v1/workspaces/ws_1/repository/grants", { ok: true, data: { grants: [] } });
+      });
+      expect(fixTask).toHaveAttribute("href", "/w/ws_1/tasks");
+      expect(tryAgain).toBeNull();
+      expect(failed).toHaveTextContent("Nothing changed for customers.");
+    });
+
+    it("hides Try again in a private room, and keeps Write a fix task", async () => {
+      const { fixTask, tryAgain } = await failedPanel(() => state.replies.set("/api/v1/workspaces/ws_1/visibility", { ok: true, data: { visibility: "private" } }));
+      expect(tryAgain).toBeNull();
+      expect(fixTask).toHaveAttribute("href", "/w/ws_1/tasks");
+    });
+  });
+
+  it("after a go-back, says which release is live again and which is off the live site, with Release it again going through step 3", async () => {
+    owner();
+    releases(rec(5, "served", true, { rollback_to: ID(3) }), rec(4, "replaced"), rec(3, "replaced"));
+    await show();
+    expect(screen.getByRole("region", { name: "Release 3 is live again" })).toHaveTextContent("put back as release 5");
+    const off = screen.getByRole("region", { name: "Release 4" });
+    expect(off).toHaveTextContent("Off the live site");
+    expect(within(off).getByRole("link", { name: "Release 4 again" })).toHaveAttribute("href", "#ship-release");
+    expect(within(off).getByRole("link", { name: "Write a fix task" })).toHaveAttribute("href", "/w/ws_1/tasks");
+    expect(screen.queryByRole("button", { name: "Something wrong? Go back…" })).toBeNull();
+  });
+
+  it("passes axe with the banner and a failed release on the page", async () => {
+    owner();
+    releases(rec(5, "failed", false, { failure_code: "release_marker_missing" }), rec(4, "served", true), rec(3, "replaced"));
+    const { container } = await show();
+    const results = await axe.run(container, { rules: { "color-contrast": { enabled: false } } });
+    expect(results.violations.map((violation) => violation.id)).toEqual([]);
   });
 });
 

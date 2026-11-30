@@ -1,6 +1,7 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { isForwardable } from "@/lib/gateway/forward";
 import { currentUrl, routerCalls, setUrl } from "@/test/next-navigation";
 import { DeleteOrganization, ORG_DELETED_NOTICE, type DeleteOrganizationProps } from "./delete-organization";
 
@@ -60,6 +61,8 @@ describe("deleting an organization", () => {
     await waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0]).toMatchObject({ method: "POST", url: "/api/orgs/org_a/delete", body: { confirm_name: "Acme Studio" } });
     expect(sent[0].key).toBeTruthy();
+    // This host's /api forwards only what it lists, so the dialog's request has to be one of them (issue 742).
+    expect(isForwardable(new URL(sent[0].url, "https://app.test").pathname)).toBe(true);
   });
 
   it("compares against the name as shown, and sends it as stored", async () => {

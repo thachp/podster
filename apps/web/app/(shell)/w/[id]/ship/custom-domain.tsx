@@ -11,7 +11,7 @@ import { ConfirmAction } from "../team/confirm-action";
 import { FIELD, MOBILE_TARGET } from "../team/field";
 import { type AppHostname, checkable, CUSTOM_DOMAIN_UNAVAILABLE, dayOf, describeCheck, describeHostname, DNS_DELAY_NOTE, explainReleaseRefusal, holdsName, hostnameProblem, timeOf, type HostnameRead, type HostnameRequest } from "../settings/release-model";
 import { StateBadge } from "../settings/state-badge";
-import { hostLink, HOSTNAME_SETUP_WORDS, PREVIEW_HIDDEN, PREVIEW_HOSTNAME_PENDING, PREVIEW_UNAVAILABLE, PREVIEWS_OFF, type PreviewRead } from "./preview-model";
+import { describePreviewCheck, describePreviewHostname, dnsAndTls, explainPreviewHostnameRefusal, hostLink, HOSTNAME_SETUP_WORDS, OPENING_NEEDS_ACCESS, PREVIEW_HIDDEN, PREVIEW_UNAVAILABLE, PREVIEWS_OFF, type PreviewHostnameRead, type PreviewRead } from "./preview-model";
 
 /** A day, and who, only where they can be named. */
 const byWhom = (day: string, who: string | null) => (who ? `${day} by ${who}` : day);
@@ -119,36 +119,137 @@ export function AppDomain({ roomId, hostname, controls, requestedByName }: { roo
   return <CustomDomain roomId={roomId} request={hostname.request} controls={controls} requestedByName={requestedByName} />;
 }
 
-/** The preview's custom hostname, only as `getPreview` gives it: linked once active, and only if it's a plain DNS name. */
-export function PreviewHostname({ read, manages }: { read: PreviewRead; manages: boolean }) {
+export function CustomDomain({ roomId, request, controls, requestedByName }: { roomId: string; request: HostnameRequest | null; controls: boolean; requestedByName: string | null }) {
+  return <HostnameControls role={APP_ROLE} base={`/api/v1/workspaces/${encodeURIComponent(roomId)}/app-hostname`} request={request} controls={controls} removable={controls} connectable requestedByName={requestedByName} />;
+}
+
+/** What a hostname's role says and asks: production's custom domain, or the preview's custom hostname. */
+type HostnameRole = {
+  explain: (code: string, status?: number) => string;
+  describe: typeof describeHostname;
+  check: typeof describeCheck;
+  none: string;
+  field: string;
+  hint: string;
+  ask: { label: string; title: string; description: string; confirm: string; done: string };
+  remove: { label: string; title: string; description: string; confirm: string; done: string };
+  /** The demo's DNS and TLS chips, and a link to open the name once Cloudflare reads it active: the preview's only. */
+  chips: boolean;
+};
+
+const ASKED = "Asked for the name. Publish the two records shown here; nothing is held until Podster reads the TXT record.";
+
+const APP_ROLE: HostnameRole = {
+  explain: explainReleaseRefusal,
+  describe: describeHostname,
+  check: describeCheck,
+  none: "This workroom has no custom domain. It can have one, once you prove you control it.",
+  field: "Hostname",
+  hint: "One hostname you control, such as app.example.com. Podster's own domains can't be used.",
+  ask: {
+    label: "Ask for this domain",
+    title: "Ask to use this hostname?",
+    description: "Podster gives you a TXT record and a CNAME record to publish at your DNS provider. Nothing is held until Podster reads the TXT record, and the request ends after 72 hours. This maps no address by itself: the app is served there only while release is on and a release is served.",
+    confirm: "Ask for the record",
+    done: ASKED,
+  },
+  remove: {
+    label: "Remove this domain",
+    title: "Remove this custom domain?",
+    description: "The app stops being served on this name first, then Podster removes it. A claim never moves on: claiming it again, by anyone, needs a new record.",
+    confirm: "Remove the domain",
+    done: "This workroom has stopped using the name. Podster is removing it.",
+  },
+  chips: false,
+};
+
+/** The preview's custom hostname (M8 step 10), in the demo's words: Connect and Disconnect, with DNS and TLS apart. */
+const PREVIEW_ROLE: HostnameRole = {
+  explain: explainPreviewHostnameRefusal,
+  describe: describePreviewHostname,
+  check: describePreviewCheck,
+  none: "None. It would be separate from the app's own custom domain, and the same name can't be both.",
+  field: "Custom preview hostname",
+  hint: "One hostname you control, such as preview.example.com. It can't be the app's own domain, or one of Podster's.",
+  ask: {
+    label: "Connect",
+    title: "Connect this hostname to the preview?",
+    description: "Podster gives you a TXT record and a CNAME record to publish at your DNS provider. Nothing is held until Podster reads the TXT record, and the request ends after 72 hours. Once Cloudflare reports it active, the preview answers there too, and opening it still needs access to this room.",
+    confirm: "Ask for the record",
+    done: ASKED,
+  },
+  remove: {
+    label: "Disconnect",
+    title: "Disconnect this preview hostname?",
+    description: "The preview stops answering on this name first, then Podster removes it. The app's own custom domain isn't touched. A claim never moves on: claiming it again, by anyone, needs a new record.",
+    confirm: "Disconnect",
+    done: "The preview stops answering on that name. Podster is removing it.",
+  },
+  chips: true,
+};
+
+/**
+ * The preview's custom hostname. Its owner and admins, whom `getPreviewHostname` answers (`hostname`), get the whole request
+ * with Connect, Check now and Disconnect; anyone else, or anyone that read refused, gets the name and setup status only, as
+ * `getPreview` gives every viewer. `controls` is whether to offer asking and checking, `removable` disconnecting, which an
+ * archived room still allows. Rust decides each command again, and a private room's access stays the API's.
+ */
+export function PreviewHostname({ roomId, read, hostname = null, controls = false, removable = false, requestedByName = null }: { roomId: string; read: PreviewRead; hostname?: PreviewHostnameRead | null; controls?: boolean; removable?: boolean; requestedByName?: string | null }) {
   if (read.kind === "failed") return <ReadFailure />;
   if (read.kind === "unavailable" || read.kind === "off" || read.kind === "hidden") return <p className="text-sm text-muted-foreground">{read.kind === "unavailable" ? PREVIEW_UNAVAILABLE : read.kind === "off" ? PREVIEWS_OFF : PREVIEW_HIDDEN}</p>;
+  const hasPreview = read.preview !== null && read.preview.state === "active";
+  if (hostname?.kind === "read") {
+    if (!hasPreview && hostname.request === null) return <p className="text-sm text-muted-foreground">This workroom has no preview, so it has no preview hostname. Make a preview first, then connect one.</p>;
+    return <HostnameControls role={PREVIEW_ROLE} base={`/api/v1/workspaces/${encodeURIComponent(roomId)}/preview-hostname`} request={hostname.request} controls={controls} removable={removable} connectable={hasPreview} requestedByName={requestedByName} />;
+  }
+  if (hostname?.kind === "failed")
+    return (
+      <div className="space-y-2">
+        <ReadFailure />
+        <PreviewHostnameView read={read} />
+      </div>
+    );
+  return <PreviewHostnameView read={read} />;
+}
+
+/** The preview's custom hostname, only as `getPreview` gives it: linked once active, and only if it's a plain DNS name. */
+function PreviewHostnameView({ read }: { read: Extract<PreviewRead, { kind: "read" }> }) {
   if (read.preview === null || read.preview.state !== "active") return <p className="text-sm text-muted-foreground">This workroom has no preview, so it has no preview hostname.</p>;
   const custom = read.preview.custom_host;
   const link = custom?.setup_status === "active" ? hostLink(custom.hostname) : null;
+  if (!custom) return <p className="text-sm text-muted-foreground">{PREVIEW_ROLE.none}</p>;
   return (
-    <div className="space-y-1">
-      {custom ? (
-        <p className="text-sm">
-          {link ? (
-            <a href={link} target="_blank" rel="noopener noreferrer" className="font-mono break-all text-primary underline">
-              {visibleText(custom.hostname)}
-            </a>
-          ) : (
-            <code className="font-mono break-all">{visibleText(custom.hostname)}</code>
-          )}{" "}
-          · {HOSTNAME_SETUP_WORDS[custom.setup_status]}
-        </p>
+    <p className="text-sm">
+      {link ? (
+        <a href={link} target="_blank" rel="noopener noreferrer" className="font-mono break-all text-primary underline">
+          {visibleText(custom.hostname)}
+        </a>
       ) : (
-        <p className="text-sm text-muted-foreground">None. It would be separate from the app&apos;s own custom domain, and the same name can&apos;t be both.</p>
-      )}
-      {/* M8 step 10: Connect, Check now and Disconnect go here, on getPreviewHostname and its commands, once they're built. */}
-      {manages ? <p className="text-sm text-muted-foreground">{PREVIEW_HOSTNAME_PENDING}</p> : null}
+        <code className="font-mono break-all">{visibleText(custom.hostname)}</code>
+      )}{" "}
+      · {HOSTNAME_SETUP_WORDS[custom.setup_status]}
+    </p>
+  );
+}
+
+/** DNS proof and TLS, apart, as the demo shows a preview hostname's. */
+function DnsTlsChips({ request }: { request: HostnameRequest }) {
+  const chips = dnsAndTls(request);
+  if (!chips) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-2" aria-label="DNS and TLS">
+      <StateBadge label={chips.dns === "proved" ? "DNS proved" : "DNS waiting"} meaning={chips.dns === "proved" ? "done" : "building"} />
+      <StateBadge label={chips.tls === "active" ? "TLS active" : "TLS waiting"} meaning={chips.tls === "active" ? "done" : "building"} />
     </div>
   );
 }
 
-export function CustomDomain({ roomId, request, controls, requestedByName }: { roomId: string; request: HostnameRequest | null; controls: boolean; requestedByName: string | null }) {
+/**
+ * A room's custom hostname of one role, as its read answered the room's owner or an admin: its state, the records to
+ * publish, Check now, removal and a field to ask for a name. `connectable` is false where asking would be refused for a
+ * reason the page already read (no preview), so no field is offered; the API decides again either way.
+ */
+function HostnameControls({ role, base, request, controls, removable, connectable, requestedByName }: { role: HostnameRole; base: string; request: HostnameRequest | null; controls: boolean; removable: boolean; connectable: boolean; requestedByName: string | null }) {
   const commands = useCommands(null);
   const { send, clear, retrying } = commands;
   const after = useRef<HTMLDivElement>(null);
@@ -158,34 +259,35 @@ export function CustomDomain({ roomId, request, controls, requestedByName }: { r
   // What the last "Check now" found, shown beside the button until another command is sent.
   const [found, setFound] = useState<ReturnType<typeof describeCheck> | null>(null);
   const [checking, setChecking] = useState(false);
-  const base = `/api/v1/workspaces/${encodeURIComponent(roomId)}/app-hostname`;
   const problem = hostnameProblem(name);
   const held = holdsName(request);
-  const shown = request ? describeHostname(request) : null;
+  const shown = request ? role.describe(request) : null;
+  const open = role.chips && request?.state === "claimed" && request.setup_status === "active" ? hostLink(request.hostname) : null;
 
-  const ask = () => send(base, { hostname: name.trim() }, "Asked for the name. Publish the two records shown here; nothing is held until Podster reads the TXT record.", { method: "PUT", explain: explainReleaseRefusal, onOk: () => setName("") });
+  const ask = () => send(base, { hostname: name.trim() }, role.ask.done, { method: "PUT", explain: role.explain, onOk: () => setName("") });
   const checkNow = async () => {
     clear();
     setFound(null);
     setChecking(true);
     const before = request?.setup_status;
-    await send<AppHostname>(`${base}/check`, {}, () => null, { explain: explainReleaseRefusal, onOk: (data) => setFound(describeCheck(data.request, before)) });
+    await send<AppHostname>(`${base}/check`, {}, () => null, { explain: role.explain, onOk: (data) => setFound(role.check(data.request, before)) });
     setChecking(false);
   };
-  const remove = () => send(base, {}, request?.state === "pending" ? "The request is dropped." : "This workroom has stopped using the name. Podster is removing it.", { method: "DELETE", explain: explainReleaseRefusal });
+  const remove = () => send(base, {}, request?.state === "pending" ? "The request is dropped." : role.remove.done, { method: "DELETE", explain: role.explain });
 
   return (
     <div className="space-y-3">
       <div ref={after} tabIndex={-1} className="outline-none">
         <CommandNotice commands={commands} />
       </div>
-      {!request ? <p className="text-sm">This workroom has no custom domain. It can have one, once you prove you control it.</p> : null}
+      {!request ? <p className="text-sm">{role.none}</p> : null}
       {request && shown ? (
         <>
           <div className="flex flex-wrap items-center gap-2">
             <StateBadge label={shown.label} meaning={shown.meaning} />
             <span className="text-sm">{shown.text}</span>
           </div>
+          {role.chips ? <DnsTlsChips request={request} /> : null}
           <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-sm">
             <Row term="Hostname" mono>
               {visibleText(request.hostname)}
@@ -195,6 +297,14 @@ export function CustomDomain({ roomId, request, controls, requestedByName }: { r
             {checkable(request) && request.next_check_at !== null ? <Row term="Next check">{timeOf(request.next_check_at)}</Row> : null}
             <Row term="Asked on">{byWhom(dayOf(request.requested_at), requestedByName)}</Row>
           </dl>
+          {open ? (
+            <p className="flex flex-col gap-1 text-sm">
+              <a href={open} target="_blank" rel="noopener noreferrer" className="text-primary underline">
+                Open the preview
+              </a>
+              <span className="text-muted-foreground">{OPENING_NEEDS_ACCESS}</span>
+            </p>
+          ) : null}
           {request.state === "pending" || request.state === "claimed" ? <DnsRecords request={request} /> : null}
         </>
       ) : null}
@@ -210,29 +320,25 @@ export function CustomDomain({ roomId, request, controls, requestedByName }: { r
         {found?.notFound ? <p className="text-muted-foreground">{DNS_DELAY_NOTE}</p> : null}
       </div>
 
-      {controls && request && (request.state === "pending" || request.state === "claimed") ? (
+      {removable && request && (request.state === "pending" || request.state === "claimed") ? (
         <ConfirmAction
-          label={request.state === "pending" ? "Drop this request" : "Remove this domain"}
+          label={request.state === "pending" ? "Drop this request" : role.remove.label}
           variant="outline"
           destructive={request.state === "claimed"}
           disabled={retrying}
-          title={request.state === "pending" ? "Drop this hostname request?" : "Remove this custom domain?"}
-          description={
-            request.state === "pending"
-              ? "The record stops counting. Asking again gives a new record."
-              : "The app stops being served on this name first, then Podster removes it. A claim never moves on: claiming it again, by anyone, needs a new record."
-          }
-          confirm={request.state === "pending" ? "Drop the request" : "Remove the domain"}
+          title={request.state === "pending" ? "Drop this hostname request?" : role.remove.title}
+          description={request.state === "pending" ? "The record stops counting. Asking again gives a new record." : role.remove.description}
+          confirm={request.state === "pending" ? "Drop the request" : role.remove.confirm}
           action={remove}
           focusAfter={after}
         />
       ) : null}
 
-      {controls && !held ? (
+      {controls && connectable && !held ? (
         <div className="space-y-2">
           <div className="space-y-1">
             <label htmlFor={ids.name} className="text-sm font-medium">
-              Hostname
+              {role.field}
             </label>
             <input
               id={ids.name}
@@ -253,18 +359,10 @@ export function CustomDomain({ roomId, request, controls, requestedByName }: { r
               onBlur={() => setTouched(true)}
             />
             <p id={ids.problem} aria-live="polite" className={cn("text-sm", touched && problem ? "text-foreground" : "text-muted-foreground")}>
-              {touched && problem ? problem : "One hostname you control, such as app.example.com. Podster's own domains can't be used."}
+              {touched && problem ? problem : role.hint}
             </p>
           </div>
-          <ConfirmAction
-            label="Ask for this domain"
-            disabled={retrying || problem !== null}
-            title="Ask to use this hostname?"
-            description="Podster gives you a TXT record and a CNAME record to publish at your DNS provider. Nothing is held until Podster reads the TXT record, and the request ends after 72 hours. This maps no address by itself: the app is served there only while release is on and a release is served."
-            confirm="Ask for the record"
-            action={ask}
-            focusAfter={after}
-          />
+          <ConfirmAction label={role.ask.label} disabled={retrying || problem !== null} title={role.ask.title} description={role.ask.description} confirm={role.ask.confirm} action={ask} focusAfter={after} />
         </div>
       ) : null}
     </div>

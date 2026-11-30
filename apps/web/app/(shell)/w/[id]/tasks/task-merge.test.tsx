@@ -262,7 +262,7 @@ describe("the read's hint that this viewer can't merge", () => {
   });
 
   it("sends someone without a merge grant to Settings' Code and releases, where grants are given", () => {
-    expect(explainMergeRefusal("grant_required", 403)).toBe("You don't hold a merge grant for this workroom's repository. Its owner grants one in Settings → Code and releases. Nothing was asked for.");
+    expect(explainMergeRefusal("grant_required", 403)).toBe("You don't hold a merge grant for this workroom's repository. The owner or an admin grants one in Settings → Code and releases. Nothing was asked for.");
   });
 
   it("names no decision numbers in anything the page shows", () => {

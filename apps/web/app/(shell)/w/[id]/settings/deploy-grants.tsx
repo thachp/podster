@@ -8,7 +8,7 @@ import { CommandNotice, useCommands } from "../team/commands";
 import { ConfirmAction } from "../team/confirm-action";
 import { FIELD, MOBILE_TARGET } from "../team/field";
 import type { Member } from "../team/model";
-import { deployCandidates, explainDeployGrantRefusal, type DeployGrants as DeployGrantsRead } from "./release-model";
+import { deployCandidates, explainDeployGrantRefusal, shortIds, type DeployGrants as DeployGrantsRead } from "./release-model";
 import { dayOf, expiryFromDay, GRANT_STATE_LABELS } from "./repository-model";
 import { StateBadge } from "./state-badge";
 
@@ -21,6 +21,8 @@ export type DeployGrantsProps = {
   members: Member[];
   /** The room's owner, who isn't in the members list, or null when they're offered nothing (they left their organization). */
   ownerId?: string | null;
+  /** The room's organization: a person from another one is refused any repository grant, so isn't offered one. */
+  roomOrg?: string | null;
   /** Names the server resolved, by principal ID. Anyone not named shows as their ID. */
   names: Record<string, string>;
 };
@@ -31,7 +33,7 @@ export type DeployGrantsProps = {
  * only while its giver still is one. Everything here is what the server's reads said, and the form is offered only where
  * they say this viewer manages it. Rust decides each grant again, and checks it again at every release.
  */
-export function DeployGrants({ roomId, read, policyVersion, viewerId, members, ownerId = null, names }: DeployGrantsProps) {
+export function DeployGrants({ roomId, read, policyVersion, viewerId, members, ownerId = null, roomOrg = null, names }: DeployGrantsProps) {
   const commands = useCommands(policyVersion);
   const { send, clear } = commands;
   const ids = { title: useId(), who: useId(), expiry: useId(), expiryHint: useId() };
@@ -42,7 +44,8 @@ export function DeployGrants({ roomId, read, policyVersion, viewerId, members, o
   const label = (id: string) => (id === viewerId ? "You" : plainName(names[id] ?? id));
   const base = `/api/v1/workspaces/${encodeURIComponent(roomId)}/repository/grants`;
   const expiry = expiryFromDay(day, Date.now());
-  const candidates = deployCandidates(members, ownerId);
+  const candidates = deployCandidates(members, ownerId, roomOrg);
+  const short = shortIds(candidates.filter((candidate) => candidate.kind === "person").map((candidate) => candidate.principal_id));
 
   const give = async () => {
     if (pending || !who || expiry.problem) return;
@@ -141,8 +144,8 @@ export function DeployGrants({ roomId, read, policyVersion, viewerId, members, o
                   <option value="">Choose a participant</option>
                   {candidates.map((member) => (
                     <option key={member.principal_id} value={member.principal_id}>
-                      {/* A person shows by name and as a person, never as an agent's ID. */}
-                      {member.kind === "agent" ? `${member.principal_id} · ${label(member.principal_id)} (agent)` : `${label(member.principal_id)} (${member.owner ? "owner" : "person"})`}
+                      {/* A person shows as a person, by name and a short ID, so two of one name are told apart. */}
+                      {member.kind === "agent" ? `${member.principal_id} · ${label(member.principal_id)} (agent)` : `${short[member.principal_id]} · ${label(member.principal_id)} (${member.owner ? "owner" : "person"})`}
                     </option>
                   ))}
                 </select>

@@ -145,7 +145,7 @@ export async function codeSection(id: string, room: Workroom): Promise<React.Rea
                 mayConfigure={mayConfigure}
                 archived={archived}
                 setByName={release.state === "unavailable" || release.state === "failed" ? null : nameOf(release.config.set_by)}
-                grants={release.state === "unavailable" || release.state === "failed" ? null : { read: deploy, policyVersion: room.policy_version, viewerId, members, ownerId: typeof room.owner_left_at === "number" ? null : room.owner, names }}
+                grants={release.state === "unavailable" || release.state === "failed" ? null : { read: deploy, policyVersion: room.policy_version, viewerId, members, ownerId: typeof room.owner_left_at === "number" ? null : room.owner, roomOrg: room.owner_org ?? null, names }}
               />
             )}
           </SettingsRow>

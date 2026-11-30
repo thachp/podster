@@ -22,7 +22,7 @@ export function explainMergeRefusal(code: string, status = 400): string {
     case "standing_unknown":
       return "Podster couldn't confirm the workroom owner's standing, so nothing was asked for. Try again in a minute.";
     case "grant_required":
-      return "You don't hold a merge grant for this workroom's repository. Its owner grants one in Settings → Code and releases. Nothing was asked for.";
+      return "You don't hold a merge grant for this workroom's repository. The owner or an admin grants one in Settings → Code and releases. Nothing was asked for.";
     case "grant_expired":
       return "Your merge grant has expired. The workroom's owner can grant it again. Nothing was asked for.";
     case "grant_stale":

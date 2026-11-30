@@ -76,6 +76,18 @@ describe("Brief", () => {
     expect(screen.getAllByText("External")).toHaveLength(1);
   });
 
+  it("marks another organization's brief even when the server names no author", async () => {
+    room.goal = "Ship";
+    room.context = "Notes";
+    delete room.brief_by;
+    room.brief_external = true;
+    room.policy_version = null;
+    render(await Brief({ params }));
+    const about = screen.getByText("About this brief").closest("details") as HTMLElement;
+    expect(within(about.querySelector("summary") as HTMLElement).getByText("External")).toBeInTheDocument();
+    expect(screen.queryByText("Unknown")).toBeNull();
+  });
+
   it("keeps the links in a brief the viewer wrote clickable, by the server's brief_by", async () => {
     room.goal = "Ship";
     room.context = "[spec](https://example.com/spec)";

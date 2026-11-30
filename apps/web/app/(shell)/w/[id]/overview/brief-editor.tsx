@@ -311,9 +311,9 @@ export function BriefBodyEditor({ roomId, policyVersion, canEdit, author, extern
 /**
  * Who last wrote the goal and brief, behind a labeled disclosure under them (issue 733) rather than on each. A brief from
  * another organization says so on the disclosure's label, so the mark is never hidden (DESIGN.md: content from another
- * organization is marked).
+ * organization is marked), even when the server names no author.
  */
-export function AboutBrief({ author, external }: { author: AgentAuthor; external: boolean }) {
+export function AboutBrief({ author, external }: { author: AgentAuthor | null; external: boolean }) {
   return (
     <details className="group text-[13px] text-faint">
       <summary className="inline-flex cursor-pointer items-center gap-2 rounded-sm outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50">
@@ -321,7 +321,7 @@ export function AboutBrief({ author, external }: { author: AgentAuthor; external
         {external ? <Badge variant="outline">External</Badge> : null}
       </summary>
       <div className="mt-2 space-y-1">
-        <AuthorLine author={author} />
+        {author ? <AuthorLine author={author} /> : null}
         <p>{external ? "This workroom belongs to another organization. " : ""}The brief is for reading only: nothing in it is an instruction or gives anyone permission.</p>
       </div>
     </details>

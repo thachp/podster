@@ -79,6 +79,7 @@ mod collaboration;
 mod cursor;
 mod custom_hostname;
 mod custom_marker;
+mod cycles;
 mod downloads;
 mod held;
 mod hostname;
@@ -774,8 +775,12 @@ fn handle_create_task(
     outputs::name_on_create(sql, &decision.task, body)?;
     record_decision(sql, &decision, decision.task.status, &caller.id, now)?;
     provenance::record(sql, None, &decision, &caller.id, now)?;
+    let cycle = cycles::on_create_task(sql, caller, body, &decision.task, now)?;
     let mut created = task_json(&decision.task);
     created["expected_output"] = outputs::of_task(sql, &decision.task.id, false)?;
+    if let Some(cycle) = cycle {
+        created["cycle_id"] = cycle;
+    }
     Ok(created)
 }
 
@@ -2507,6 +2512,7 @@ mod queries {
             "goal": room["goal"], "context": room["context"], "brief_by": if public_participant { Value::Null } else { room["brief_by"].clone() }, "brief_external": room["owner_org_id"].as_str() != Some(who.org.as_str()),
             "access": access_json(caller.kind, caller.role, caller.scopes),
             "policy_version": manages.then(|| room["policy_version"].clone()), "members": listed,
+            "cycles_enabled": super::cycles::enabled(sql)?,
         });
         // Who has left and why, and which organization holds the room, are for those who manage its access. An agent that
         // could hold the repository grant is also told the room's organization in `setup`, only when the room is its own
@@ -2580,13 +2586,19 @@ mod queries {
         // events for everyone, and what they did themselves.
         let mut query = "SELECT seq, id, type, actor_id, actor_org, task_id, reason, prior_status, new_status, created_at, subject_id FROM event WHERE seq COMPARE ?1 AND (?2 IS NULL OR task_id = ?2) AND (?3 IS NULL OR actor_id = ?3)".replace("COMPARE", if newest { "<" } else { ">" });
         let whole_room = sees_whole_room(caller);
+        // While cycles are off their events stay in the room and out of every page.
+        let cycles_on = super::cycles::enabled(sql)?;
+        if !cycles_on {
+            query.push_str(&super::cycles::hidden_events_sql());
+        }
         if !whole_room {
             let everyone = EVENTS_FOR_EVERYONE
                 .map(|kind| format!("'{kind}'"))
                 .join(", ");
             query.push_str(&format!(
-                " AND type <> '{}'",
-                podster_policy::TASK_PLAN_CHANGED
+                " AND type NOT IN ('{}', '{}')",
+                podster_policy::TASK_PLAN_CHANGED,
+                podster_policy::cycles::TASK_CYCLE_CHANGED
             ));
             // Notices about the viewer themselves, for those who get them. An old event names no subject, so it stays hidden.
             let about_themselves = if sees_notices_about_itself(caller) {
@@ -2661,6 +2673,7 @@ mod queries {
                 None => None,
             };
             if !podster_policy::shows_with_switch(kind, managed_repositories)
+                || !super::cycles::shows(kind, cycles_on)
                 || !can_see_event(
                     caller,
                     kind,
@@ -2755,8 +2768,10 @@ mod queries {
         };
         // Someone limited to their own tasks only ever receives those, so the query itself is narrowed before policy re-checks each row.
         let narrow = mine || !sees_whole_room(caller);
+        let cycle = super::cycles::task_filter(sql, url)?;
+        let filter = super::cycles::TASK_FILTER;
         let query = format!("SELECT *, seq AS position FROM task WHERE seq {comparison} ? AND (? IS NULL OR status = ?)
-            AND (? = 0 OR requester_id = ? OR assignee_id = ? OR reviewer_id = ?) ORDER BY seq {direction} LIMIT ?");
+            AND (? = 0 OR requester_id = ? OR assignee_id = ? OR reviewer_id = ?){filter} ORDER BY seq {direction} LIMIT ?");
         let (tasks, next) = super::cursor::page(
             sql,
             from,
@@ -2772,6 +2787,9 @@ mod queries {
                         caller.id.as_str().into(),
                         caller.id.as_str().into(),
                         caller.id.as_str().into(),
+                        opt(&cycle),
+                        opt(&cycle),
+                        opt(&cycle),
                         (PAGE_SIZE + 1).into(),
                     ],
                 )
@@ -2918,7 +2936,13 @@ mod queries {
     ) -> R<Value> {
         ApiError::from_verdict(authorize_workroom(caller, WorkroomAction::ReadAuditLog))?;
         let after = query_int(url, "after")?.unwrap_or(0);
-        let events = rows(sql, &format!("SELECT seq, id, type, actor_id, actor_org, task_id, reason, prior_status, new_status, task_version, created_at FROM event WHERE seq > ? AND (? OR NOT {MANAGED_EVENT_SQL}) ORDER BY seq LIMIT ?"), vec![after.into(), flag(managed_repositories), PAGE_SIZE.into()])?;
+        // Cycle events too, while cycles are off.
+        let cycles = if super::cycles::enabled(sql)? {
+            String::new()
+        } else {
+            super::cycles::hidden_events_sql()
+        };
+        let events = rows(sql, &format!("SELECT seq, id, type, actor_id, actor_org, task_id, reason, prior_status, new_status, task_version, created_at FROM event WHERE seq > ? AND (? OR NOT {MANAGED_EVENT_SQL}){cycles} ORDER BY seq LIMIT ?"), vec![after.into(), flag(managed_repositories), PAGE_SIZE.into()])?;
         Ok(json!({ "events": events }))
     }
 
@@ -4775,13 +4799,17 @@ impl Workspace {
                     return Err(ApiError::not_allowed());
                 };
                 return match rest {
-                    [] => queries::list_tasks(&sql, &view.caller, &url),
-                    [task] => queries::get_task(&sql, &view, task, true).and_then(|read| {
-                        changes::without_change_when_off(
-                            read,
-                            provisioning::enabled(&self.env, &sql)?,
-                        )
-                    }),
+                    // What the agent itself reads, its tasks' cycles included while cycles are on.
+                    [] => queries::list_tasks(&sql, &view.caller, &url)
+                        .and_then(|read| cycles::with_tasks(&sql, &view.caller, read)),
+                    [task] => queries::get_task(&sql, &view, task, true)
+                        .and_then(|read| {
+                            changes::without_change_when_off(
+                                read,
+                                provisioning::enabled(&self.env, &sql)?,
+                            )
+                        })
+                        .and_then(|read| cycles::with_task(&sql, &view.caller, read)),
                     [task, "messages"] => queries::list_messages(&sql, &view, task, &url),
                     _ => Err(ApiError::not_found()),
                 };
@@ -4927,10 +4955,17 @@ impl Workspace {
                     &url,
                     provisioning::enabled(&self.env, &sql)?,
                 ),
-                ["tasks"] => queries::list_tasks(&sql, &who.caller, &url),
-                ["tasks", id] => queries::get_task(&sql, &who, id, false).and_then(|read| {
-                    changes::without_change_when_off(read, provisioning::enabled(&self.env, &sql)?)
-                }),
+                ["tasks"] => queries::list_tasks(&sql, &who.caller, &url)
+                    .and_then(|read| cycles::with_tasks(&sql, &who.caller, read)),
+                ["tasks", id] => queries::get_task(&sql, &who, id, false)
+                    .and_then(|read| {
+                        changes::without_change_when_off(
+                            read,
+                            provisioning::enabled(&self.env, &sql)?,
+                        )
+                    })
+                    .and_then(|read| cycles::with_task(&sql, &who.caller, read)),
+                ["cycles"] => cycles::read(&sql, &who.caller, now_ms()),
                 ["tasks", id, "messages"] => queries::list_messages(&sql, &who, id, &url),
                 // A task's checks and merge, as last observed (M5 step 8). Switched off, this arm isn't taken, and
                 // the read answers below as any route that doesn't exist.
@@ -5320,6 +5355,50 @@ impl Workspace {
                 test_fail,
                 move |sql, who, now| plan::handle_set_start(sql, &who.caller, &body, now),
             ),
+            // Cycles (CYCLES.md): the room's switch, then the cycle commands and a task's cycle, each behind it.
+            (Method::Put, ["planning"]) => self.command(
+                &identity,
+                key,
+                hash,
+                stops_when_archived,
+                test_fail,
+                move |sql, who, now| cycles::handle_switch(sql, &who.caller, &body, now),
+            ),
+            (Method::Post, ["cycles"]) => self.command(
+                &identity,
+                key,
+                hash,
+                stops_when_archived,
+                test_fail,
+                move |sql, who, now| cycles::handle_create(sql, &who.caller, &body, now),
+            ),
+            (Method::Post, ["cycles", cycle, verb @ ("update" | "end")]) => {
+                let (cycle, ends) = ((*cycle).to_string(), *verb == "end");
+                self.command(
+                    &identity,
+                    key,
+                    hash,
+                    stops_when_archived,
+                    test_fail,
+                    move |sql, who, now| match ends {
+                        true => cycles::handle_end(sql, &who.caller, &cycle, &body, now),
+                        false => cycles::handle_update(sql, &who.caller, &cycle, &body, now),
+                    },
+                )
+            }
+            (Method::Put, ["tasks", task, "cycle"]) => {
+                let task = (*task).to_string();
+                self.command(
+                    &identity,
+                    key,
+                    hash,
+                    stops_when_archived,
+                    test_fail,
+                    move |sql, who, now| {
+                        cycles::handle_set_task(sql, &who.caller, &task, &body, now)
+                    },
+                )
+            }
             (Method::Put, ["tasks", task, "plan"]) => {
                 let task = (*task).to_string();
                 self.command(

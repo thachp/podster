@@ -35,8 +35,8 @@ pub const BASELINE_ASSUMPTIONS: [&str; 4] = [
 pub const MAX_CRITICAL_PATHS: usize = 20;
 /// How many task IDs those paths hold between them, since one path can run through every task in a room.
 pub const MAX_CRITICAL_PATH_IDS: usize = 10_000;
-const EARLIEST_START: &str = "2000-01-01";
-const LATEST_START: &str = "2100-12-31";
+pub(crate) const EARLIEST_START: &str = "2000-01-01";
+pub(crate) const LATEST_START: &str = "2100-12-31";
 const MAX_TIMEZONE_BYTES: usize = 64;
 
 /// A local calendar date, with no time and no timezone. A room's start date is one of these, so it can't shift across midnight.
@@ -67,6 +67,25 @@ impl CalendarDate {
         Some(CalendarDate {
             days: days_from_civil(year, month, day),
         })
+    }
+
+    /// The date `days` calendar days after this one, or before it for a negative count.
+    pub fn plus_days(self, days: i64) -> CalendarDate {
+        CalendarDate {
+            days: self.days + days,
+        }
+    }
+
+    /// Calendar days from this date to `later`, negative if `later` comes first.
+    pub fn days_until(self, later: CalendarDate) -> i64 {
+        later.days - self.days
+    }
+
+    /// The UTC date of a moment, given as milliseconds since 1970-01-01T00:00:00Z.
+    pub fn from_unix_ms(ms: i64) -> CalendarDate {
+        CalendarDate {
+            days: ms.div_euclid(86_400_000),
+        }
     }
 
     /// Monday is 0.

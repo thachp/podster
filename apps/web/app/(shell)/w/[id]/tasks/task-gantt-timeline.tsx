@@ -9,6 +9,10 @@ import { Button } from "@/components/ui/button";
 import { arrowPath, dateText, dayNumber, MAX_TIMELINE_DAYS, shortDateText, slackText, spanText, timelineDays, todayIn, type GanttForecast, type GanttPlan } from "./task-gantt-model";
 import type { TaskSummary } from "./task-model";
 import type { ForecastTask } from "./task-plan-model";
+import { bandOf, cycleName, type Cycle } from "./cycles-model";
+
+/** The room's cycles while they're on, and the one the Cycle filter shows, for the Cycles row and the shading behind the bars. */
+export type TimelineCycles = { list: Cycle[]; selected: string | null };
 
 const DAY = 24;
 const ROW = 40;
@@ -40,7 +44,7 @@ function useClock() {
  * stays the accessible source, so the drawing itself is hidden from a screen reader and only the bars, which are real links, are
  * not. It scrolls inside its own region, and starts closed on a phone, where the table is the better view.
  */
-export function GanttTimeline({ plan, forecast, rows, tableRef }: { plan: GanttPlan; forecast: GanttForecast; rows: TaskSummary[]; tableRef: RefObject<HTMLDivElement | null> }) {
+export function GanttTimeline({ plan, forecast, rows, tableRef, cycles = null }: { plan: GanttPlan; forecast: GanttForecast; rows: TaskSummary[]; tableRef: RefObject<HTMLDivElement | null>; cycles?: TimelineCycles | null }) {
   const [open, setOpen] = useState(() => window.innerWidth >= 768);
   const now = useClock();
   const days = timelineDays(forecast);
@@ -59,6 +63,7 @@ export function GanttTimeline({ plan, forecast, rows, tableRef }: { plan: GanttP
         <p>
           Bars run from earliest start to earliest finish. A filled bar with a lightning icon is critical. The columns marked Sa and Su are weekends, which the plan skips. Arrows join a task to the one that follows it, between the rows loaded here.
           {today ? <> Today is {dateText(today)} in {forecast.timezone}{todayShown ? ", marked with a dashed line" : ", outside this plan's dates"}.</> : null}
+          {cycles ? " The Cycles row names each cycle over its dates, which are shaded behind the bars, darker for the cycle shown." : null}
         </p>
         <Button type="button" variant="link" className="h-auto p-0" onClick={skip}>
           Skip to the table
@@ -69,8 +74,9 @@ export function GanttTimeline({ plan, forecast, rows, tableRef }: { plan: GanttP
               <div className="sticky left-0 z-10 flex items-end border-r border-b bg-surface p-2 font-medium">Task</div>
               <Scale days={days} first={first} todayAt={todayShown ? todayAt : null} />
             </div>
+            {cycles ? <CyclesRow cycles={cycles} first={first} days={days} width={width} /> : null}
             <div className="relative">
-              <Calendar days={days} first={first} rows={rows} plan={plan} todayAt={todayShown ? todayAt : null} />
+              <Calendar days={days} first={first} rows={rows} plan={plan} todayAt={todayShown ? todayAt : null} cycles={cycles} />
               <ul className="relative">
                 {rows.map((task) => (
                   <TimelineRow key={task.id} task={task} scheduled={plan.rows[task.id]?.scheduled} first={first} width={width} />
@@ -104,7 +110,28 @@ function Scale({ days, first, todayAt }: { days: number; first: number; todayAt:
   );
 }
 
-function Calendar({ days, first, rows, plan, todayAt }: { days: number; first: number; rows: TaskSummary[]; plan: GanttPlan; todayAt: number | null }) {
+/** The demo's Cycles row: each cycle's name over its dates. A drawing, like the rest; the strip and the filter say the same in words. */
+function CyclesRow({ cycles, first, days, width }: { cycles: TimelineCycles; first: number; days: number; width: number }) {
+  return (
+    <div aria-hidden className="grid" style={{ gridTemplateColumns: `${LABEL}px ${width}px`, height: 28 }}>
+      <div className="sticky left-0 z-20 flex items-center border-r border-b bg-surface px-2 text-faint">Cycles</div>
+      <div className="relative border-b">
+        {cycles.list.map((cycle) => {
+          const band = bandOf(cycle, first, days);
+          if (!band) return null;
+          const name = cycleName(cycle);
+          return (
+            <span key={cycle.id} title={name} className={cn("absolute top-1 bottom-1 truncate rounded-sm border px-1.5 leading-[18px]", cycle.id === cycles.selected ? "border-build bg-sunk font-medium text-foreground" : "border-border bg-surface text-muted-foreground")} style={{ left: band.from * DAY + 2, width: band.length * DAY - 4 }}>
+              {name}
+            </span>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function Calendar({ days, first, rows, plan, todayAt, cycles }: { days: number; first: number; rows: TaskSummary[]; plan: GanttPlan; todayAt: number | null; cycles: TimelineCycles | null }) {
   const height = rows.length * ROW;
   const rowOf = new Map(rows.map((task, index) => [task.id, index]));
   return (
@@ -114,6 +141,10 @@ function Calendar({ days, first, rows, plan, todayAt }: { days: number; first: n
           <path d="M0 0L6 3L0 6Z" className="fill-muted-foreground" />
         </marker>
       </defs>
+      {cycles?.list.map((cycle) => {
+        const band = bandOf(cycle, first, days);
+        return band ? <rect key={cycle.id} x={band.from * DAY} width={band.length * DAY} height={height} className={cycle.id === cycles.selected ? "fill-build/15" : "fill-sunk"} /> : null;
+      })}
       {Array.from({ length: days }, (_, index) => (weekdayOf(first + index) % 6 === 0 ? <rect key={index} x={index * DAY} width={DAY} height={height} className="fill-muted" /> : null))}
       {todayAt !== null ? <line x1={todayAt * DAY + DAY / 2} x2={todayAt * DAY + DAY / 2} y1={0} y2={height} strokeDasharray="4 3" className="stroke-foreground" /> : null}
       {plan.links.map(([from, to]) => {

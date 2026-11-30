@@ -13,6 +13,7 @@ import { clientCommand } from "@/lib/gateway/client";
 import { FIELD_CLASS } from "./task-bits";
 import { createProblem, textNameOf, UNKNOWN_CREATE, reviewerChoices, type Names, type Room, type Task, type TaskSummary } from "./task-model";
 import { Notice } from "@/components/design-system/layout";
+import { optionLabel, type CyclesOn } from "./cycles-model";
 
 const PRIMARY = "min-h-11 sm:min-h-9";
 
@@ -22,7 +23,7 @@ export type Created = { id: string; message: string };
  * The demo's centred modal, opened from the page's main button. Cancel and Esc save nothing, and focus goes back to the
  * button. What the server did is said on the page, by `onCreated`, after the modal has closed.
  */
-export function NewTask({ room, me, names, onTask, onCreated }: { room: Room; me: string; names: Names; onTask?: (task: TaskSummary) => void; onCreated?: (created: Created | null) => void }) {
+export function NewTask({ room, me, names, onTask, onCreated, cycles = null, defaultCycle = "" }: { room: Room; me: string; names: Names; onTask?: (task: TaskSummary) => void; onCreated?: (created: Created | null) => void; /** While the room's cycles are on and the viewer sees the whole room. */ cycles?: CyclesOn | null; /** The cycle being shown, which the Cycle field starts on. */ defaultCycle?: string }) {
   const [open, setOpen] = useState(false);
   return (
     <Dialog.Root
@@ -55,6 +56,8 @@ export function NewTask({ room, me, names, onTask, onCreated }: { room: Room; me
             room={room}
             me={me}
             names={names}
+            cycles={cycles}
+            defaultCycle={defaultCycle}
             onCancel={() => setOpen(false)}
             onTask={onTask}
             onCreated={(result) => {
@@ -84,13 +87,14 @@ export function CreatedNote({ created }: { created: Created | null }) {
   );
 }
 
-function NewTaskForm({ room, me, names, onCancel, onTask, onCreated }: { room: Room; me: string; names: Names; onCancel: () => void; onTask?: (task: TaskSummary) => void; onCreated: (result: Created) => void }) {
+function NewTaskForm({ room, me, names, cycles, defaultCycle, onCancel, onTask, onCreated }: { room: Room; me: string; names: Names; cycles: CyclesOn | null; defaultCycle: string; onCancel: () => void; onTask?: (task: TaskSummary) => void; onCreated: (result: Created) => void }) {
   const router = useRouter();
   const [title, setTitle] = useState("");
   const [instructions, setInstructions] = useState("");
   const [criteria, setCriteria] = useState("");
   const [assignee, setAssignee] = useState("");
   const [reviewer, setReviewer] = useState(me);
+  const [cycle, setCycle] = useState(() => (cycles?.cycles.some((known) => known.id === defaultCycle) ? defaultCycle : ""));
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const titleRef = useRef<HTMLInputElement>(null);
@@ -98,7 +102,7 @@ function NewTaskForm({ room, me, names, onCancel, onTask, onCreated }: { room: R
   useEffect(() => titleRef.current?.focus(), []);
 
   // The same form sent twice is one intent, so a retry after a lost response can't make a second task.
-  const body = JSON.stringify({ title: title.trim(), instructions: instructions.trim(), acceptance_criteria: criteria.trim() || undefined, assignee: assignee || undefined, reviewer });
+  const body = JSON.stringify({ title: title.trim(), instructions: instructions.trim(), acceptance_criteria: criteria.trim() || undefined, assignee: assignee || undefined, reviewer, cycle_id: cycles && cycle ? cycle : undefined });
   const intent = useRef({ body, key: crypto.randomUUID() });
   if (intent.current.body !== body) intent.current = { body, key: crypto.randomUUID() };
 
@@ -148,6 +152,19 @@ function NewTaskForm({ room, me, names, onCancel, onTask, onCreated }: { room: R
         <Label htmlFor="task-criteria">Acceptance criteria (optional)</Label>
         <textarea id="task-criteria" rows={3} className={FIELD_CLASS} value={criteria} onChange={(event) => setCriteria(event.target.value)} />
       </div>
+      {cycles ? (
+        <div className="space-y-1 sm:max-w-[50%] sm:pr-1.5">
+          <Label htmlFor="task-cycle-new">Cycle</Label>
+          <select id="task-cycle-new" className={FIELD_CLASS} value={cycle} onChange={(event) => setCycle(event.target.value)}>
+            <option value="">No cycle</option>
+            {cycles.cycles.map((known) => (
+              <option key={known.id} value={known.id}>
+                {optionLabel(known)}
+              </option>
+            ))}
+          </select>
+        </div>
+      ) : null}
       <div className="grid gap-3 sm:grid-cols-2">
         <div className="min-w-0 space-y-1">
           <Label htmlFor="task-assignee">Offer to</Label>

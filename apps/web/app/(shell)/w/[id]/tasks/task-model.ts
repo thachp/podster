@@ -23,6 +23,10 @@ export type Task = {
   /** The submission a reviewer approved, or null if none has been. The Sheet reads it, and lists never need it. */
   approved_submission_no?: number | null;
   needs_attention: boolean;
+  /** Only while the room's cycles are on (CYCLES.md section 5): the task's cycle, or null for No cycle. Absent while off. */
+  cycle_id?: string | null;
+  /** Whether the server would let this viewer change the task's cycle. Absent while cycles are off. */
+  can_set_cycle?: boolean;
 };
 
 /**
@@ -58,7 +62,7 @@ export type TaskDetail = { task: Task; change?: PullRequestChange | null; submis
 
 export type Member = { principal_id: string; kind: string; org_id: string; role: string; access?: { review: string; artifacts: string } };
 /** `access` is the viewer's own effective access, as the room read gives it. */
-export type Room = { id: string; name: string; owner: string; status?: string; require_person_review?: boolean; owner_left_at?: number | null; members?: Member[]; access?: { tasks?: string } };
+export type Room = { id: string; name: string; owner: string; status?: string; require_person_review?: boolean; owner_left_at?: number | null; members?: Member[]; access?: { tasks?: string }; /** The room's Planning switch, as the room read gives it. */ cycles_enabled?: boolean };
 
 /**
  * Whether the viewer coordinates the room's plan: a member whose effective task scope is the Coordinator's, as crates/policy's
@@ -379,6 +383,8 @@ export function createProblem(status: number, code: string) {
   if (code === "invalid_argument") return `${nothingChanged} Check the fields. The title and instructions are required, and the reviewer and assignee must still be in this workroom.`;
   if (code === "limit_exceeded") return `${nothingChanged} This workroom has too many open tasks. Finish or cancel some first.`;
   if (code === "workspace_archived") return `${nothingChanged} This workroom is archived, so nothing new can happen in it. Its owner or an admin can bring it back.`;
+  if (code === "cycles_off") return `${nothingChanged} Cycles are off in this workroom now, so choose No cycle and create it again.`;
+  if (code === "cycle_not_found") return `${nothingChanged} That cycle isn't in this workroom any more, so choose another, or No cycle.`;
   // Stays general, because anything more may say something about access.
   return `${nothingChanged} You may no longer be allowed to do this.`;
 }

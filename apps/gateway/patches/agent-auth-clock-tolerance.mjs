@@ -43,4 +43,6 @@ if (source.includes(MARKER)) {
   process.exit(0);
 }
 if (source.split(BEFORE).length !== 2) fail("verifyJWT's block was not found exactly once");
-writeFileSync(file, source.replace(BEFORE, AFTER));
+// A function, so a `$` in the replacement is never read as a replacement pattern.
+writeFileSync(file, source.replace(BEFORE, () => AFTER));
+if (readFileSync(file, "utf8").split(AFTER).length !== 2) fail("the patched block was not written exactly once");

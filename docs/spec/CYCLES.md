@@ -14,7 +14,7 @@ What the demo shows, which this spec must serve:
 
 | Demo surface | Behaviour |
 | --- | --- |
-| Settings → General → Planning | A **Cycles** switch, off by default. While cycles exist and the switch is off, a note says they come back when it's turned on. In the demo only the owner may flip it. |
+| Settings → General → Planning | A **Cycles** switch, off by default. While cycles exist and the switch is off, a note says they come back when it's turned on. The demo says the owner and room admins may flip it (PR 717, 2026-11-29). |
 | Board header | A **Cycle** filter: Current (the default), each cycle by name, "(ended)" after past ones, No cycle, All. It narrows Board, List and Timeline alike. |
 | Cycle strip | Name, dates, goal, "N working days left", "Starts in N working days" or "Ended", "done of total" with a bar, and Edit, End cycle and New cycle. With no current cycle it says "No cycle is running" and when the next one starts. |
 | Ending | End cycle on the current cycle, or a past cycle that still has unfinished tasks and nobody has chosen, shows an offer: "Move N to {next}", "Move N to No cycle", or "Leave them here" ("End it, leave them here" when ending early). Ending early sets the end date to yesterday. |
@@ -116,13 +116,13 @@ A guest never coordinates and an agent stored as owner or admin holds a guest's 
 
 Three sources give three answers:
 
-1. **The demo:** the owner only (`OWNER_ACTS` includes `cycles-toggle`, and Settings says only the owner may "turn cycles on or off").
+1. **The demo,** before PR 717: the owner only (`OWNER_ACTS` includes `cycles-toggle`, and Settings said only the owner may "turn cycles on or off"). Since PR 717 (2026-11-29) it says the owner and room admins may.
 2. **TASK-PLANNING.md's cycles section:** "The same people who may change cycles may flip the switch", which would include coordinator members and coordinator agents.
 3. **The existing rule for changing room settings:** `ManageRoom`, the owner and human admins, people only.
 
 The demo doesn't decide authority, so the owner-only switch is a design question, not a requirement. **Ruled by the architect on 2026-11-29** (ruling 1): the switch follows rule 3, `ManageRoom`, the owner and human admins, people only. It sits in Settings → General beside other room settings, it changes what everyone in the room sees, and no room setting today is an agent's to change. It's wider than the demo by human admins and narrower than TASK-PLANNING.md's earlier sentence by coordinators. TASK-PLANNING.md is amended to match in this PR.
 
-**Design gap to raise with the demo session:** the demo's switch is owner-only (`OWNER_ACTS` includes `cycles-toggle`), while the web follows `ManageRoom` and lets human admins flip it too. The demo yields to the specs here. The demo session should either let human admins use the switch or say why not.
+**Design gap, closed on 2026-11-29:** the demo's switch was owner-only (`OWNER_ACTS` includes `cycles-toggle`), while the web follows `ManageRoom` and lets human admins flip it too. PR 717 closed the gap on 2026-11-29: the demo now says the owner and room admins may turn cycles on or off. It has no admin persona, so it shows the owner able to flip the switch and a member not.
 
 ### The demo's read-only member
 
@@ -260,7 +260,7 @@ PRs 3 to 6 can be built in parallel once PR 2 merges. Each web PR checks the dem
 
 The architect accepted all ten recommendations on 2026-11-29. Each item below is **Ruled by the architect on 2026-11-29** as recommended.
 
-1. **Who flips the switch?** The demo says the owner only; TASK-PLANNING.md says whoever may change cycles, coordinators and coordinator agents included; the existing room-settings rule (`ManageRoom`) says the owner and human admins. **Ruled: `ManageRoom`, people only**, and TASK-PLANNING.md's sentence is amended to match. The demo's owner-only switch yields to the specs.
+1. **Who flips the switch?** The demo says the owner only; TASK-PLANNING.md says whoever may change cycles, coordinators and coordinator agents included; the existing room-settings rule (`ManageRoom`) says the owner and human admins. **Ruled: `ManageRoom`, people only**, and TASK-PLANNING.md's sentence is amended to match. The demo's switch was owner-only then; PR 717 closed that gap on 2026-11-29, and the demo now says the owner and room admins may flip it.
 2. **While off: hide reads, refuse writes, or both?** **Ruled: both.** Reads omit cycles and `cycle_id`, and every cycle write answers 409 `cycles_off`. Accepting hidden writes would let a room come back changed.
 3. **Should setting a task's cycle need the whole room, as `SetPlan` does?** That requirement exists so refusing a dependency loop can't reveal a hidden link, which cycles can't do. **Ruled: keep `SetPlan` unchanged** anyway: one planning rule is easier to reason about, and nobody limited to their own tasks is in the demo's flow. Widen later if real use asks.
 4. **Can a cycle be deleted?** The demo has no delete. **Ruled: no delete in the first version**; a wrong cycle can be renamed and redated, and the 200 limit is years of weekly cycles. Add delete (only with no tasks in it) if anyone hits it.

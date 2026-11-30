@@ -23,6 +23,10 @@ export type Task = {
   /** The submission a reviewer approved, or null if none has been. The Sheet reads it, and lists never need it. */
   approved_submission_no?: number | null;
   needs_attention: boolean;
+  /** Only while the room's cycles are on (CYCLES.md section 5): the task's cycle, or null for No cycle. Absent while off. */
+  cycle_id?: string | null;
+  /** Whether the server would let this viewer change the task's cycle. Absent while cycles are off. */
+  can_set_cycle?: boolean;
 };
 
 /**
@@ -58,7 +62,7 @@ export type TaskDetail = { task: Task; change?: PullRequestChange | null; submis
 
 export type Member = { principal_id: string; kind: string; org_id: string; role: string; access?: { review: string; artifacts: string } };
 /** `access` is the viewer's own effective access, as the room read gives it. */
-export type Room = { id: string; name: string; owner: string; status?: string; require_person_review?: boolean; owner_left_at?: number | null; members?: Member[]; access?: { tasks?: string } };
+export type Room = { id: string; name: string; owner: string; status?: string; require_person_review?: boolean; owner_left_at?: number | null; members?: Member[]; access?: { tasks?: string }; /** The room's Planning switch, as the room read gives it. */ cycles_enabled?: boolean };
 
 /**
  * Whether the viewer coordinates the room's plan: a member whose effective task scope is the Coordinator's, as crates/policy's
@@ -350,6 +354,8 @@ export function changeProblem(change: TaskChange, code: string, status: number) 
   if (status === 401) return `${nothingChanged} Your session has ended. Copy anything you want to keep, then sign in again.`;
   if (status === 429) return `${nothingChanged} Too many requests, so wait a minute and try again.`;
   if (code === "workspace_archived") return `${nothingChanged} This workroom is archived, so nothing new can happen in it. Its owner or an admin can bring it back.`;
+  if (code === "cycles_off") return `${nothingChanged} Cycles are off in this workroom now, so choose No cycle. The owner or an admin can turn them on in Settings.`;
+  if (code === "cycle_not_found") return `${nothingChanged} That cycle isn't in this workroom any more, so choose another.`;
   return `${nothingChanged} ${REFUSED[change][code] ?? "You may no longer be allowed to do this."}`;
 }
 

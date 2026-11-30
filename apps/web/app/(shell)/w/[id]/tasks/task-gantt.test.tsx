@@ -672,3 +672,32 @@ describe("setting the room's start", () => {
     expect(screen.queryByRole("heading", { name: "Baseline plan" })).toBeNull();
   });
 });
+
+describe("cycles on the Timeline (CYCLES.md)", () => {
+  const cycle = (id: string, start_date: string, end_date: string) => ({ id, name: `Cycle ${id}`, goal: "", start_date, end_date, state: "past" as const, ended_at: null, unsettled: false, version: 1, counts: { tasks: 0, completed: 0, unfinished: 0 } });
+  const cycles = { enabled: true as const, today: "2026-11-30", timezone: "UTC", complete: true, can: { manage: false, switch: false }, cycles: [cycle("c1", "2026-11-02", "2026-11-06"), cycle("c2", "2026-11-09", "2026-11-13")] };
+
+  it("adds a Cycles row over each cycle's dates and shades them, darker for the cycle shown", async () => {
+    setUrl("/w/ws_1/tasks?view=gantt&cycle=all");
+    await planned({}, {}, { cycles });
+    const region = screen.getByRole("region", { name: "Timeline" });
+    expect(within(region).getByText("Cycles")).toBeInTheDocument();
+    expect(within(region).getByTitle("Cycle c1")).toBeInTheDocument();
+    expect(within(region).getByTitle("Cycle c2")).toBeInTheDocument();
+    expect(region.querySelectorAll("rect.fill-sunk")).toHaveLength(2);
+    expect(screen.getByText(/The Cycles row names each cycle over its dates/)).toBeInTheDocument();
+  });
+
+  it("highlights the cycle the filter shows", async () => {
+    setUrl("/w/ws_1/tasks?view=gantt&cycle=c2");
+    await planned({}, {}, { tasks: threeTasks.map((t) => ({ ...t, cycle_id: "c2" })), cycles });
+    const region = screen.getByRole("region", { name: "Timeline" });
+    expect(region.querySelectorAll("rect.fill-sunk")).toHaveLength(1);
+    expect(region.querySelectorAll('rect[class="fill-build/15"]')).toHaveLength(1);
+  });
+
+  it("has no Cycles row while cycles are off", async () => {
+    await planned({}, {}, { cycles: { enabled: false } });
+    expect(within(screen.getByRole("region", { name: "Timeline" })).queryByText("Cycles")).toBeNull();
+  });
+});

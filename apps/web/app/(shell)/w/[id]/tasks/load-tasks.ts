@@ -1,5 +1,6 @@
 import type { GatewayResult } from "@/lib/gateway/result";
 import type { PlanRead } from "./plan-summary";
+import type { CyclesRead } from "./cycles-model";
 import type { Names, Task } from "./task-model";
 
 type Query = <T>(path: string) => Promise<GatewayResult<T>>;
@@ -25,6 +26,16 @@ export async function loadTasks(query: Query, workspace: string, filter = "", ma
  * the page: a failure leaves the counts of what's loaded, labeled partial. It decides nothing about access.
  */
 export const loadPlan = (query: Query, workspace: string) => query<PlanRead>(`/api/v1/workspaces/${encodeURIComponent(workspace)}/plan`);
+
+/**
+ * The room's cycles (CYCLES.md section 6), only when the room read says they're on, so a room that never turned them on spends
+ * no read. While off the answer is `{ enabled: false }`. A failure leaves the page without cycles, and says nothing about access.
+ */
+export const loadCycles = async (query: Query, workspace: string, enabled: boolean | undefined): Promise<CyclesRead | null> => {
+  if (!enabled) return { enabled: false };
+  const result = await query<CyclesRead>(`/api/v1/workspaces/${encodeURIComponent(workspace)}/cycles`).catch(() => null);
+  return result?.ok ? result.data : null;
+};
 
 /** Whether a failed read says nothing about access. A success doesn't either, for checking several reads at once. */
 export const isOutage = (result: GatewayResult<unknown>) => result.ok || result.status >= 500 || result.status === 429;

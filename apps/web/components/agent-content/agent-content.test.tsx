@@ -449,6 +449,13 @@ Not a task: [x] here`);
     for (const tag of ["strong", "em", "code", "li", "blockquote"]) expect(container.querySelector(tag), tag).not.toBeNull();
   });
 
+  it("gives a long unbroken run places to wrap, adding no text", () => {
+    const body = "ع".repeat(8000);
+    const text = show(body).querySelector("article > div");
+    expect(text?.querySelectorAll("wbr").length).toBeGreaterThan(100);
+    expect(text?.textContent).toBe(body);
+  });
+
   it("says when text was shortened", () => {
     render(<AgentContent author={author} body={"x".repeat(50)} maxLength={10} />);
     expect(screen.getByText("Shortened for display.")).toBeInTheDocument();

@@ -2581,8 +2581,8 @@ async function keyboardPaths(s) {
   // Tabbing back lays out again only what stayed laid out. With few bodies kept it has nothing to measure, and passes
   // whatever the cost would be. The worst-case paths below (16 KB of unbroken text a body) keep few or none on a slow
   // runner by the app's design, so their tab-back is measured when they keep enough and is otherwise a counted SKIP,
-  // never a pass. "Unbroken Arabic" keeps none anywhere: each body takes about 90 ms to lay out on a fast Mac, over the
-  // 50 ms step. The "stay laid out" paths are the evidence for the bound: every body in them stays laid out on any runner,
+  // never a pass. "Unbroken Arabic" kept none while each body took about 90 ms to lay out on a fast Mac; since the app puts
+  // a break opportunity in long runs (long-runs.ts), most of its bodies stay laid out. The "stay laid out" paths are the evidence for the bound: every body in them stays laid out on any runner,
   // and one that doesn't fails the run.
   const MIN_STAYED_SCRIPTS = { sheet: 5, oversight: 6 };
   const ALL_STAY = "all";

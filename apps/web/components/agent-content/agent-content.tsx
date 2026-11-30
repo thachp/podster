@@ -6,6 +6,7 @@ import { Component, memo, useEffect, useRef, useState, type ReactNode } from "re
 import { Fragment, jsx, jsxs } from "react/jsx-runtime";
 import { Badge } from "@/components/ui/badge";
 import { revealWhenIdle } from "./layout-reveal";
+import { longRunPieces } from "./long-runs";
 import { CANT_FORMAT_NOTE, NOTE_CLASS, PARSE_AT_ONCE_CHARS, PLAIN_TEXT_CLASS } from "./limits";
 import { useParsedBody, type BodyState } from "./use-parsed-body";
 import { authoritySoundingName, chosenNameLabel, destinationHost, plainName, safeLinkUrl, truncate } from "./text";
@@ -120,11 +121,25 @@ function skippedLayout(text: string) {
   return { style: { contentVisibility: "auto", containIntrinsicSize: `auto ${Math.ceil(text.length / 50) * 20}px` } } as const;
 }
 
+/** Text that can't be formatted, with the break opportunities long-runs.ts adds, as the formatted tree has. */
+function Breakable({ text }: { text: string }) {
+  const pieces = longRunPieces(text);
+  if (pieces.length === 1) return <>{text}</>;
+  return pieces.map((piece, index) => (
+    <Fragment key={index}>
+      {index > 0 ? <wbr /> : null}
+      {piece}
+    </Fragment>
+  ));
+}
+
 function PlainText({ text }: { text: string }) {
   return (
     <>
       <p className={NOTE_CLASS}>{CANT_FORMAT_NOTE}</p>
-      <p className={PLAIN_TEXT_CLASS}>{text}</p>
+      <p className={PLAIN_TEXT_CLASS}>
+        <Breakable text={text} />
+      </p>
     </>
   );
 }
@@ -146,6 +161,8 @@ const Formatted = memo(function Formatted({ tree, own }: { tree: Extract<BodySta
 });
 
 function Body({ text, state, own }: { text: string; state: BodyState; own: boolean }) {
+  // Not broken up while pending: that would build a thousand elements a body as a long thread hydrates. It's laid out only if
+  // it's in view before its parse lands, which takes milliseconds.
   if (state.kind === "pending") return <p className={PLAIN_TEXT_CLASS}>{text}</p>;
   if (state.kind === "failed") return <PlainText text={text} />;
   return (

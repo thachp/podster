@@ -26,7 +26,8 @@ export const switcherPlacement = (isMobile: boolean) => (isMobile ? ({ side: "bo
 const ITEM = "flex min-h-9 w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm text-foreground outline-none focus:bg-sunk focus:text-foreground data-[highlighted]:bg-sunk";
 
 /**
- * The Sidebar's workroom card and its menu (the demo's `.room` and `roomMenu()`). The menu only links: each room opens at its
+ * The Sidebar's workroom card and its menu (the demo's `.room` and `roomMenu()`). All workrooms, Create an organization and
+ * Start a workroom come first and stay put while the groups below them scroll (issue 743). The menu only links: each room opens at its
  * own URL, so nothing switches a target in place (AC-21), and each room still decides what it shows. Its list is the one ⌘K
  * reads, on open and kept for a minute; the card never reads.
  */
@@ -65,12 +66,23 @@ export function WorkroomSwitcher({ card, orgs, currentRoom, currentOrg }: { card
               <ChevronsUpDown className="ml-auto size-4 text-faint" aria-hidden />
             </SidebarMenuButton>
           </DropdownMenuTrigger>
-          <DropdownMenuContent aria-label="Workrooms" aria-labelledby={undefined} {...switcherPlacement(isMobile)} collisionPadding={16} className="w-[min(280px,calc(100vw-32px))] rounded-[12px] border-border p-1 shadow-raised">
-            <MenuBody list={list} orgs={orgs} currentRoom={currentRoom} currentOrg={currentOrg} />
-            <DropdownMenuSeparator className="-mx-1" />
-            <MenuLink href="/workrooms" icon={<LayoutGrid aria-hidden className="size-4 text-muted-foreground" />} label="All workrooms" />
-            <MenuLink href="/organizations/new" icon={<Building2 aria-hidden className="size-4 text-muted-foreground" />} label="Create an organization" />
-            <MenuLink href="/workrooms/new" icon={<Plus aria-hidden className="size-4 text-muted-foreground" />} label="Start a workroom" />
+          <DropdownMenuContent
+            aria-label="Workrooms"
+            aria-labelledby={undefined}
+            {...switcherPlacement(isMobile)}
+            collisionPadding={16}
+            // Only the rooms scroll, so the actions above them stay in view however long the list is (issue 743).
+            className="flex w-[min(280px,calc(100vw-32px))] flex-col overflow-hidden rounded-[12px] border-border p-0 shadow-raised"
+          >
+            <div data-slot="switcher-actions" className="flex flex-none flex-col p-1">
+              <MenuLink href="/workrooms" icon={<LayoutGrid aria-hidden className="size-4 text-muted-foreground" />} label="All workrooms" />
+              <MenuLink href="/organizations/new" icon={<Building2 aria-hidden className="size-4 text-muted-foreground" />} label="Create an organization" />
+              <MenuLink href="/workrooms/new" icon={<Plus aria-hidden className="size-4 text-muted-foreground" />} label="Start a workroom" />
+            </div>
+            <DropdownMenuSeparator className="mx-0 my-0 flex-none" />
+            <div data-slot="switcher-rooms" className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-1">
+              <MenuBody list={list} orgs={orgs} currentRoom={currentRoom} currentOrg={currentOrg} />
+            </div>
           </DropdownMenuContent>
         </DropdownMenu>
       </SidebarMenuItem>

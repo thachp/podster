@@ -1,6 +1,7 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { isForwardable } from "@/lib/gateway/forward";
 import { currentUrl, routerCalls, setUrl } from "@/test/next-navigation";
 import { DeleteOrganization, ORG_DELETED_NOTICE, type DeleteOrganizationProps } from "./delete-organization";
 
@@ -17,7 +18,7 @@ let reply: { status: number; body: unknown };
 let release: (() => void) | null = null;
 
 beforeEach(() => {
-  setUrl("/settings/organization?org=org_a");
+  setUrl("/organization?org=org_a");
   sent.length = 0;
   reply = { status: 200, body: { status: "deleted" } };
   release = null;
@@ -60,6 +61,8 @@ describe("deleting an organization", () => {
     await waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0]).toMatchObject({ method: "POST", url: "/api/orgs/org_a/delete", body: { confirm_name: "Acme Studio" } });
     expect(sent[0].key).toBeTruthy();
+    // This host's /api forwards only what it lists, so the dialog's request has to be one of them (issue 742).
+    expect(isForwardable(new URL(sent[0].url, "https://app.test").pathname)).toBe(true);
   });
 
   it("compares against the name as shown, and sends it as stored", async () => {
@@ -81,7 +84,7 @@ describe("deleting an organization", () => {
     expect(currentUrl()).toContain("org=org_a");
     expect(document.cookie).toContain("podster-org=org_a");
     release!();
-    await waitFor(() => expect(currentUrl()).toContain("/settings/organization?deleted=1"));
+    await waitFor(() => expect(currentUrl()).toContain("/organization?deleted=1"));
     expect(document.cookie).toContain("podster-org=org_personal");
     expect(routerCalls.refresh).toBeGreaterThan(0);
   });

@@ -89,7 +89,7 @@ export default async function OrganizationAgent({ params }: { params: Promise<{ 
 function OrgLink({ org, name }: { org: string; name: string }) {
   return (
     <>
-      <Link href={`/settings/organization?org=${encodeURIComponent(org)}`} prefetch={false} className="underline-offset-4 hover:underline">
+      <Link href={`/organization?org=${encodeURIComponent(org)}`} prefetch={false} className="underline-offset-4 hover:underline">
         {name}
       </Link>{" "}
       / Agents

@@ -125,8 +125,8 @@ describe("UnderlineLinks", () => {
       <UnderlineLinks
         label="Settings"
         items={[
-          { href: "/settings/profile", label: "Profile", current: true },
-          { href: "/settings/organization", label: "Organization", current: false },
+          { href: "/account", label: "Profile", current: true },
+          { href: "/organization", label: "Organization", current: false },
         ]}
       />,
     );

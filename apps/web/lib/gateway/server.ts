@@ -71,4 +71,9 @@ export type Organization = { id: string; name: string; personal: number; role: s
 
 export const getIdentity = cache(async () => gatewayQuery<Identity>("/api/v1/me"));
 export const getOrganizations = cache(async () => gatewayQuery<{ organizations: Organization[] }>("/api/orgs"));
+/**
+ * The rooms the person is in, from the listing read model: the Sidebar's card outside a room and Today's rooms share it for
+ * the render. The listing can lag, and each room still decides what it shows.
+ */
+export const getRoomList = cache(async () => gatewayQuery<{ workspaces: { workspace_id: string; workspace_name: string; role: string; status?: string | null; org_id?: string }[] }>("/api/v1/workspaces"));
 export const currentOrgCookie = async () => (await cookies()).get("podster-org")?.value ?? null;

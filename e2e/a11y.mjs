@@ -3249,8 +3249,9 @@ async function run() {
         await hydrated(page);
         if ((name === "Not found") === response.ok()) throw new Error(`HTTP ${response.status()}`);
         // Inside the page's main region, because the shell's Sidebar and breadcrumb name the room, the person and the page
-        // too, and finding them there would pass before the screen had rendered. A Sheet's text is in its own dialog.
-        const where = sheet || (await page.locator("#main-content").count()) === 0 ? page : page.locator("#main-content");
+        // too, and finding them there would pass before the screen had rendered. A Sheet's text is looked for in its own dialog,
+        // since the list behind it can hold the same name out of sight, as Your agents' collapsed Disconnected section does.
+        const where = sheet ? page.getByRole("dialog") : (await page.locator("#main-content").count()) === 0 ? page : page.locator("#main-content");
         await where.getByText(expected).first().waitFor({ timeout: 15_000 });
         // A failed read would pass axe while hiding the screen.
         if (await page.getByText("Couldn't refresh").count()) throw new Error("the screen's read failed");

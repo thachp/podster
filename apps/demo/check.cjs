@@ -70,9 +70,9 @@ location.hash = '#k-home'; __t.fromHash(); if (html.indexOf('A test failed') < 0
 console.log('K-OK');
 // Rules page
 __t.S.palette = false; __t.S.modal = null; location.hash = '#rules'; __t.fromHash();
-if (html.indexOf('Websites agents can reach') < 0 || html.indexOf('data-act="pol-host-rm" data-i="1"') < 0 || html.indexOf('href="#rules"') < 0) throw new Error('rules');
+if (html.indexOf('Websites agents can reach') < 0 || html.indexOf('data-act="pol-host-rm" data-i="1"') < 0 || html.indexOf('href="#settings" aria-current="page"') < 0 || html.indexOf('id="setseg-rules" data-act="set-tab" data-v="rules" aria-pressed="true"') < 0 || html.indexOf('<h1>Rules</h1>') >= 0) throw new Error('rules');
 __t.S.policy.draft = { join: 'ask', propose: true }; __t.render(); if (html.indexOf('savebar') < 0 || html.indexOf('Save 2 changes') < 0 || html.indexOf('Accept proven agents') < 0 || html.indexOf('Not available in public rooms') < 0) throw new Error('rules draft');
-__t.S.policy.draft = null; location.hash = '#team'; __t.fromHash(); { const hd = html.slice(html.indexOf('<h1>Team</h1>')); if (html.indexOf('<h1>Team</h1>') < 0 || hd.slice(0, hd.indexOf('</div></div>')).indexOf('href="#rules"') >= 0 || html.indexOf('href="#rules"') < 0) throw new Error('team: no Rules button, sidebar keeps it'); }
+__t.S.policy.draft = null; location.hash = '#team'; __t.fromHash(); { const hd = html.slice(html.indexOf('<h1>Team</h1>')); if (html.indexOf('<h1>Team</h1>') < 0 || hd.slice(0, hd.indexOf('</div></div>')).indexOf('href="#rules"') >= 0 || html.indexOf('href="#settings"') < 0 || html.indexOf('arch-ask') >= 0) throw new Error('team: no Settings button or archive, sidebar keeps Settings'); }
 console.log('RULES-OK');
 __t.S.runFailed = false; __t.S.agentSel = 'coder'; location.hash = '#k-agent'; __t.fromHash(); if (html.indexOf('Check before sending') < 0) throw new Error('check-first setting');
 console.log('AR-OK');
@@ -88,7 +88,7 @@ location.hash = '#ship'; __t.fromHash(); if (html.indexOf('>App settings</button
 for (const i of [0, 1, 2, 3, 4]) { __t.S.mailSel = i; location.hash = '#mail'; __t.fromHash(); if (html.indexOf('data-act="mail-go"') < 0) throw new Error('mail ' + i); }
 __t.S.mailSel = 4; __t.render(); if (html.indexOf('Your sign-in link') < 0) throw new Error('signin mail');
 __t.S.as = 'marco'; location.hash = '#ship'; __t.fromHash(); if (html.indexOf('Only Elena can release') < 0) throw new Error('marco ship');
-for (const r of ['rules', 'team', 'repo', 'app', 'org']) { location.hash = '#' + r; __t.fromHash(); if (html.indexOf('You\'re a member here') < 0 && html.indexOf('You\\\'re a member here') < 0) throw new Error('marco ' + r); }
+for (const r of ['rules', 'team', 'repo', 'app', 'org', 'settings']) { location.hash = '#' + r; __t.fromHash(); if (html.indexOf('You\'re a member here') < 0 && html.indexOf('You\\\'re a member here') < 0) throw new Error('marco ' + r); }
 location.hash = '#rules'; __t.fromHash(); if (/<button class="toggle"[^>]*data-act="pol-toggle"/.test(html) && html.indexOf('disabled aria-disabled="true" title="Only Elena can do this" data-act="pol-toggle"') < 0) throw new Error('marco toggles locked');
 location.hash = '#home'; __t.fromHash(); if (html.indexOf('Review plan') >= 0) throw new Error('marco sees plan');
 __t.S.as = 'elena';
@@ -124,7 +124,7 @@ __t.S.palette = false; __t.S.modal = null; __t.S.drawer = null; __t.S.tasks.find
 __t.S.rv.view = 'code'; location.hash = '#review'; __t.fromHash(); if (html.indexOf('class="difft"') < 0 || html.indexOf('class="inote') < 0 || html.indexOf('data-act="note-add"') < 0) throw new Error('code view');
 __t.S.rv.file = 'tests/orders.test.ts'; __t.render(); if (html.indexOf('adds an order') < 0) throw new Error('file switch');
 __t.S.rv.view = 'preview'; __t.render(); if (html.indexOf('class="stagewrap"') < 0) throw new Error('preview back');
-__t.S.delAsk = 'room'; location.hash = '#team'; __t.fromHash(); if (html.indexOf('recoverable copy for up to 7 days') < 0 || html.indexOf('data-act="del-yes" disabled') < 0) throw new Error('room delete');
+__t.S.delAsk = 'room'; __t.S.setTab = 'general'; location.hash = '#settings'; __t.fromHash(); if (html.indexOf('recoverable copy for up to 7 days') < 0 || html.indexOf('data-act="del-yes" disabled') < 0) throw new Error('room delete');
 __t.S.delText = 'Customer order tracker'; __t.render(); if (html.indexOf('data-act="del-yes" disabled') >= 0) throw new Error('delete enable');
 __t.S.delAsk = 'account'; __t.S.delText = ''; location.hash = '#me'; __t.fromHash(); if (html.indexOf('delete my account') < 0 || html.indexOf('Appearance') < 0) throw new Error('account delete');
 __t.S.delAsk = null; __t.S.roomGone = true; location.hash = '#rooms'; __t.fromHash(); if (html.indexOf('was deleted') < 0 || html.indexOf('href="#home"') >= 0 && html.indexOf('roomrow" href="#home"') >= 0) throw new Error('room gone'); __t.S.roomGone = false;
@@ -238,7 +238,7 @@ console.log('AUTH-OK');
   const side = () => html.slice(html.indexOf('<aside class="side">'), html.indexOf('</aside>'));
   const order = (s, keys) => { let at = -1; for (const k of keys) { const i = s.indexOf(k); if (i <= at) throw new Error('sidebar order at ' + k); at = i; } };
   __t.S.as = 'elena'; location.hash = '#home'; __t.fromHash(); let sd = side();
-  order(sd, ['href="#home"', '>Workroom<', 'class="room"', 'href="#brief"', 'href="#rules"', '>Agents<', 'href="#add-agent"', 'href="#explore"']);
+  order(sd, ['href="#home"', '>Workroom<', 'class="room"', 'href="#brief"', 'href="#settings"', '>Agents<', 'href="#add-agent"', 'href="#explore"']);
   if (sd.indexOf('#k-agents') >= 0 || sd.indexOf('#k-start') >= 0) throw new Error('owner sidebar has contributor items');
   location.hash = '#k-home'; __t.fromHash(); sd = side();
   order(sd, ['href="#k-home"', '>Workroom<', 'href="#k-start"', '>Agents<', 'href="#k-agents"', 'href="#k-spend"', 'href="#k-record"', 'href="#k-explore"']);
@@ -248,5 +248,10 @@ console.log('AUTH-OK');
   location.hash = '#add-agent'; __t.fromHash(); if (html.indexOf('data-act="add-agent-go"') < 0) throw new Error('add agent');
   location.hash = '#k-start'; __t.fromHash(); if (html.indexOf('data-act="k-start-go"') < 0 || html.indexOf('Sam Rivera') < 0) throw new Error('k start');
   console.log('SIDEBAR-OK');
+  // Settings: General, Rules, Code and releases in one page.
+  location.hash = '#settings'; __t.S.setTab = 'general'; __t.fromHash();
+  if (html.indexOf('<h1>Settings</h1>') < 0 || html.indexOf('data-act="arch-ask"') < 0 || html.indexOf('href="#app"') < 0) throw new Error('settings general');
+  location.hash = '#repo'; __t.fromHash(); if (html.indexOf('id="setseg-code" data-act="set-tab" data-v="code" aria-pressed="true"') < 0 || html.indexOf('<h1>Code and releases</h1>') >= 0 || html.indexOf('href="#settings" aria-current="page"') < 0) throw new Error('settings code');
+  console.log('SETTINGS-OK');
 }
 process.exit(0);

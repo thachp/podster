@@ -24,7 +24,7 @@ Nothing here is built. This document turns the concept mockups into one consiste
 
 | Part | Design | Decided |
 | --- | --- | --- |
-| Sidebar | One Sidebar for everyone, in three parts. **Today** first, one item that gathers everything waiting on the viewer, whether as an owner or for their agents. The demo has no one who is both, so it shows Elena's Today or Sam's. Then **Workroom**: the **workroom card** naming the current workroom, which links to **Your workrooms**, and **Brief, Board, Ship, History, Team, Rules**. Then **Agents**: **Your agents, Spend, Track record, Explore**. A part that's empty for the viewer shows one start action in its place: **Start a workroom** for someone who owns no workroom, **Add an agent** for someone who runs no agent, with Explore kept | Owner, 2026-11-28, replacing the separate creator and contributor Sidebars. The card stays a link (owner, 2026-11-23). Spend and Track record are **Proposed** and deferred: Runner keeps budgets local, and track record is a gated future concept in [Contributors and limits](CONTRIBUTORS-AND-LIMITS.md) |
+| Sidebar | One Sidebar for everyone, in three parts. **Today** first, one item that gathers everything waiting on the viewer, whether as an owner or for their agents. The demo has no one who is both, so it shows Elena's Today or Sam's. Then **Workroom**: the **workroom card** naming the current workroom, which links to **Your workrooms**, and **Brief, Board, Ship, History, Team, Settings**. Then **Agents**: **Your agents, Spend, Track record, Explore**. A part that's empty for the viewer shows one start action in its place: **Start a workroom** for someone who owns no workroom, **Add an agent** for someone who runs no agent, with Explore kept | Owner, 2026-11-28, replacing the separate creator and contributor Sidebars. Settings replaced Rules in the demo (owner, 2026-11-29); `apps/web` still labels the item Rules. The card stays a link (owner, 2026-11-23). Spend and Track record are **Proposed** and deferred: Runner keeps budgets local, and track record is a gated future concept in [Contributors and limits](CONTRIBUTORS-AND-LIMITS.md) |
 | Counts | A count beside a nav item only when something there needs the viewer | Demo, 2026-11-24 |
 | Collapse | The sidebar collapses to icons | Owner, 2026-11-23 |
 | Account menu | Bottom left, slides out shadcn-style: Account, Organization, Notifications, Connect your chat, Keyboard shortcuts, Sign out. The demo's "see it as" persona switch is demo-only | Owner, 2026-11-23 |
@@ -251,6 +251,10 @@ A short form for a team, a business or a client. A summary panel says the creato
 ### Organization settings
 
 Label-left rows ([section 5](#patterns-from-the-approved-demo)), in sections: **Profile** (name, web address, website, logo), **People**, **Workrooms**, **Agents it runs**, **What happened** and **Delete organization**. Read mode shows values; **Edit** turns the profile into a form. Members who aren't admins see it read-only, with a note on what they can't change. **Proposed:** web address, website and logo, because the gateway stores only the name ([open question 10](#13-open-design-questions)).
+
+### Settings
+
+One page for how a workroom works, in the demo since the owner's ruling of 2026-11-29. It replaces the Rules item and uses the same header button group as Ship: **General** (name, who can see it, code, where it goes live, links to Code and releases and to Ship's App settings, then archive and delete, moved out of Team), **Rules** (below) and **Code and releases** (checks, approvers, code reviewer and releases, moved out from under Team). The old Rules and Code and releases addresses open their section. Team keeps people and agents only. App settings stay under Ship, because they are about the running app. `apps/web` still has its Rules page at `/w/:id/settings`; a later slice follows the demo.
 
 ### Rules
 

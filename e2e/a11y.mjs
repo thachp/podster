@@ -2965,7 +2965,7 @@ async function keyboardPaths(s) {
     await own.waitForFunction(() => document.activeElement?.id === "thread-message", null, { timeout: 5_000 });
     ok((await editor.innerText()).trim() === "", "the box wasn't cleared after posting");
     // The thread renders it as it always has, inert.
-    const posted = sheet.getByRole("list", { name: "Messages" }).locator("li").last();
+    const posted = sheet.getByRole("list", { name: "Messages" }).locator(":scope > li").last();
     await posted.locator("ul li").nth(1).waitFor({ timeout: 15_000 });
     ok((await posted.locator("img, script, iframe").count()) === 0, "the posted message holds elements it shouldn't");
     ok(refused.length === 0, `the policy refused something: ${refused[0]}`);

@@ -23,7 +23,7 @@ export function SettingsSections({ section, description, children }: { section: 
     startTransition(() => router.push(next === "general" ? pathname : `${pathname}?section=${next}`, { scroll: false }));
   };
   return (
-    <div className="flex max-w-4xl flex-col gap-7">
+    <div className="flex flex-col gap-7">
       <PageHeader title="Settings" description={description} view={<ButtonGroup label="Settings section" items={SETTINGS_SECTIONS} value={shown} onChange={pick} size="lg" />} />
       <div role="region" aria-label={settingsSectionLabel(section)} className="flex min-w-0 flex-col gap-7">
         {children}

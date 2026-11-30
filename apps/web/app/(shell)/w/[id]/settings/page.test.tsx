@@ -26,12 +26,14 @@ vi.mock("@/lib/gateway/server", () => ({
 }));
 
 const { default: Settings } = await import("./page");
-const page = () => Settings({ params: Promise.resolve({ id: "ws_1" }) });
+let section: string | undefined;
+const page = () => Settings({ params: Promise.resolve({ id: "ws_1" }), searchParams: Promise.resolve({ section }) });
 const show = async () => render((await page()) as ReactElement);
 const member = (principal_id: string, kind: string, role: string, org_id = "org_a") => ({ principal_id, kind, role, org_id });
 
-describe("workroom settings' ownership section", () => {
+describe("General's ownership row, moved from Rules on 2026-11-29", () => {
   beforeEach(() => {
+    section = undefined;
     setUrl("/w/ws_1/settings");
     state.me = "per_owner";
     state.asked.length = 0;
@@ -77,7 +79,8 @@ describe("workroom settings' ownership section", () => {
 
 describe("what Rules no longer holds (2026-11-29)", () => {
   beforeEach(() => {
-    setUrl("/w/ws_1/settings");
+    section = "rules";
+    setUrl("/w/ws_1/settings?section=rules");
     state.me = "per_owner";
     state.asked.length = 0;
     state.adminOrgs = ["org_a"];
@@ -86,19 +89,26 @@ describe("what Rules no longer holds (2026-11-29)", () => {
     state.release = { ok: true, data: { enabled: true, approval_policy: "person", environments: ["production"], default_host: null, custom_host: null, version: 2, set_by: null, updated_at: null } };
   });
 
-  it("shows no repository, release or access history, and spends none of their reads: they're on Team's Code and releases", async () => {
+  it("shows no repository, release or access history, and spends none of their reads: they're in Code and releases", async () => {
     await show();
     for (const gone of ["Repository", "Release", "Repository and release", "Access history", "Administrators"]) expect(screen.queryByRole("region", { name: gone })).toBeNull();
     expect(screen.queryByText("Access history")).toBeNull();
     for (const path of ["/repository", "/release-config", "/release-delegation", "/audit", "/grants"]) expect(state.asked.some((asked) => asked.includes(path))).toBe(false);
-    expect(screen.getByRole("link", { name: "Code and releases" })).toHaveAttribute("href", "/w/ws_1/team/code");
+    expect(screen.getByRole("link", { name: "Code and releases" })).toHaveAttribute("href", "/w/ws_1/settings?section=code");
   });
 
   it("links a member to Code and releases too", async () => {
     state.me = "per_plain";
     state.room = { id: "ws_1", name: "Launch room", owner: "per_owner", status: "active", policy_version: null, members: [member("per_plain", "person", "member")] };
     await show();
-    expect(screen.getByRole("link", { name: "Code and releases" })).toHaveAttribute("href", "/w/ws_1/team/code");
+    expect(screen.getByRole("link", { name: "Code and releases" })).toHaveAttribute("href", "/w/ws_1/settings?section=code");
+  });
+
+  it("holds no name, ownership or archive controls: those are in General", async () => {
+    await show();
+    expect(screen.queryByRole("region", { name: "Ownership" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Save name" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "When it's done" })).toBeNull();
   });
 });
 
@@ -110,7 +120,8 @@ describe("Rules' rows", () => {
   const claimsRead = (over: object = {}) => ({ ok: true, data: { paused: false, blocked_orgs: [], claims_last_hour: 2, claimants: [], ...over } });
 
   beforeEach(() => {
-    setUrl("/w/ws_1/settings");
+    section = "rules";
+    setUrl("/w/ws_1/settings?section=rules");
     state.me = "per_owner";
     state.asked.length = 0;
     state.room = { id: "ws_1", name: "Launch room", owner: "per_owner", owner_org: "org_a", status: "active", policy_version: 3, require_person_review: true, members: [] };
@@ -126,11 +137,12 @@ describe("Rules' rows", () => {
     state.visibility = { ok: true, data: { visibility: "private" } };
     await show();
     expect(state.asked).toEqual(["/api/v1/workspaces/ws_1", "/api/v1/workspaces/ws_1/visibility"]);
-    expect(screen.getByRole("heading", { level: 1, name: "Rules" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "Settings" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Rules" })).toBeInTheDocument();
     expect(screen.getByRole("note")).toHaveTextContent("Only its owner and admins can change them.");
     for (const row of ["Who can join", "Who can see it", "Access presets", "Who reviews"]) expect(screen.getByRole("region", { name: row })).toBeInTheDocument();
     expect(screen.getByRole("region", { name: "Who reviews" })).toHaveTextContent(/^Who reviewsPeople only/);
-    expect(screen.queryAllByRole("button")).toEqual([]);
+    expect(within(screen.getByRole("region", { name: "Rules" })).queryAllByRole("button")).toEqual([]);
     expect(screen.queryAllByRole("checkbox")).toEqual([]);
     expect(screen.queryByRole("region", { name: "Ownership" })).toBeNull();
     expect(screen.queryByRole("region", { name: "Blocked organizations" })).toBeNull();
@@ -148,7 +160,7 @@ describe("Rules' rows", () => {
       expect(within(seen).queryByRole("link")).toBeNull();
       expect(screen.getByRole("region", { name: "Who can join" })).toHaveTextContent("Only the workroom's owner and admins can see this.");
       expect(state.asked).not.toContain("/api/v1/workspaces/ws_1/public-claims");
-      expect(screen.queryAllByRole("button")).toEqual([]);
+      expect(within(screen.getByRole("region", { name: "Rules" })).queryAllByRole("button")).toEqual([]);
       unmount();
     }
   });

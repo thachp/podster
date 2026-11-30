@@ -32,11 +32,14 @@ describe("Team's page", () => {
     state.room = { id: "ws_1", name: "Launch room", owner: "per_owner", owner_org: "org_a", status: "active", policy_version: 3, members: [{ principal_id: "agt_1", kind: "agent", org_id: "org_a", role: "member" }] };
   });
 
-  it("reads no repository: its grants are on Code and releases, which Team links to", async () => {
+  it("reads no repository, and holds neither Code and releases nor When it's done: both are in Settings since 2026-11-29", async () => {
     await show();
     expect(state.asked.filter((path) => path.includes("/repository"))).toEqual([]);
     expect(screen.queryByText("Repository access")).toBeNull();
-    expect(screen.getByRole("link", { name: "Code and releases" })).toHaveAttribute("href", "/w/ws_1/team/code");
+    expect(screen.queryByRole("link", { name: "Code and releases" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "When it's done" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Archive workroom" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Delete workroom…" })).toBeNull();
   });
 
   it("opens an agent's page in the room from its row", async () => {

@@ -92,8 +92,8 @@ export function AppShell({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
-  // The room in the URL decides which room's pages show. Its name and Rules come from the server's read only when it's
-  // that room's read, so a stale one can never name another room or offer its Rules.
+  // The room in the URL decides which room's pages show. Its name and Settings come from the server's read only when it's
+  // that room's read, so a stale one can never name another room or offer its Settings.
   // The room's layout reports the room after each navigation; the shell's own read is for the first paint of a full load.
   const [reported, setReported] = useState<ShellRoom | null>(null);
   // Today scoped to a room (`/attention?room=`) is inside that room only once a read of it answered, so a link naming a
@@ -259,8 +259,9 @@ function PartLabel({ id, children }: { id: string; children: React.ReactNode }) 
 
 function TopBar({ roomName, todayInRoom, onPalette }: { roomName: string | null; todayInRoom: boolean; onPalette: () => void }) {
   const pathname = usePathname();
+  const search = useSearchParams();
   const { toggleSidebar, isMobile, open } = useSidebar();
-  const crumbs = crumbsFor(pathname, roomName === null ? null : plainName(roomName), todayInRoom);
+  const crumbs = crumbsFor(pathname, roomName === null ? null : plainName(roomName), todayInRoom, search.get("section"));
   const toggle = isMobile ? "Open menu" : open ? "Collapse sidebar" : "Expand sidebar";
   return (
     <header className="sticky top-0 z-20 flex h-[52px] items-center gap-3 border-b border-border bg-background px-4 md:px-5">

@@ -164,9 +164,9 @@ describe("Settings", () => {
 
   it("shows someone who can't manage the rules read-only (DEMO-TO-WEB slice 11)", async () => {
     room.policy_version = null;
-    render(await Settings({ params }));
-    expect(screen.getByRole("heading", { level: 1, name: "Rules" })).toBeInTheDocument();
-    expect(screen.queryAllByRole("button")).toEqual([]);
+    render(await Settings({ params, searchParams: Promise.resolve({ section: "rules" }) }));
+    expect(screen.getByRole("heading", { level: 1, name: "Settings" })).toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: "Rules" })).queryAllByRole("button")).toEqual([]);
   });
 
   it("has no Administrators row since 2026-11-29: admins are appointed on Team", async () => {
@@ -238,11 +238,11 @@ describe("who's offered creating a workroom", () => {
 describe("an archived room", () => {
   const Layout = import("./layout").then((module) => module.default);
 
-  it("says so on every page, and points those who manage it to Rules", async () => {
+  it("says so on every page, and points those who manage it to Settings, where it's unarchived", async () => {
     room.status = "archived";
     render(await (await Layout)({ params, children: null }));
     expect(screen.getByText(/This workroom is archived/)).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Bring it back in Rules" })).toHaveAttribute("href", "/w/ws_1/settings");
+    expect(screen.getByRole("link", { name: "Unarchive in Settings" })).toHaveAttribute("href", "/w/ws_1/settings");
   });
 
   it("tells everyone else who can bring it back", async () => {
@@ -250,7 +250,7 @@ describe("an archived room", () => {
     room.policy_version = null;
     render(await (await Layout)({ params, children: null }));
     expect(screen.getByText(/Its owner or an admin can bring it back/)).toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: "Bring it back in Rules" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Unarchive in Settings" })).not.toBeInTheDocument();
   });
 
   it("says nothing on an active room", async () => {

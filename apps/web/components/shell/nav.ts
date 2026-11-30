@@ -1,4 +1,4 @@
-import { Bot, CalendarCheck, Compass, FileText, History, LayoutGrid, Plus, Rocket, ScrollText, SquareKanban, Users, type LucideIcon } from "lucide-react";
+import { Bot, CalendarCheck, Compass, FileText, History, LayoutGrid, Plus, Rocket, Settings, SquareKanban, Users, type LucideIcon } from "lucide-react";
 
 export type NavItem = { href: string; label: string; icon: LucideIcon; match: string[] };
 
@@ -44,6 +44,9 @@ export function todayRoomOf(pathname: string, search: Pick<URLSearchParams, "get
   return id !== null && ROOM_ID.test(id) ? id : null;
 }
 
+/** Settings' sections after General, by `?section=`, which the breadcrumb names below Settings, as the demo's does. */
+const SETTINGS_SECTION_CRUMBS: Record<string, string> = { rules: "Rules", code: "Code and releases" };
+
 /** Exact, or a page below it. A prefix ending in `/` matches anything under it. */
 const under = (prefix: string, pathname: string) => (prefix.endsWith("/") ? pathname.startsWith(prefix) : pathname === prefix || pathname.startsWith(`${prefix}/`));
 
@@ -66,12 +69,13 @@ export const ROOM_PAGES: RoomPage[] = [
   { segment: "ship", label: "Ship", icon: Rocket },
   { segment: "activity", label: "History", icon: History, also: ["collaboration"] },
   { segment: "team", label: "Team", icon: Users },
-  { segment: "settings", label: "Rules", icon: ScrollText },
+  { segment: "settings", label: "Settings", icon: Settings },
 ];
 
 /**
- * Every page shows to everyone in the room. Rules is read-only for those the server doesn't let manage it (DEMO-TO-WEB slice
- * 11), so nothing is `manageOnly` today; the flag stays for a page that is.
+ * Every page shows to everyone in the room. Settings, which took Rules' place on 2026-11-29 with General, Rules and Code and
+ * releases as its sections, is read-only for those the server doesn't let manage it, so nothing is `manageOnly` today; the
+ * flag stays for a page that is.
  */
 export const visibleRoomPages = (canManage: boolean) => ROOM_PAGES.filter((page) => !page.manageOnly || canManage);
 
@@ -90,9 +94,8 @@ export type Crumb = { label: string; href?: string };
 
 const SUB_PAGES: Record<string, string> = { collaboration: "Collaboration" };
 
-/** Pages below a room page, by the path after it, such as Team's Code and releases and an agent's page in the room. */
+/** Pages below a room page, by the path after it, such as an agent's page in the room. */
 const NESTED_PAGES: { segment: string; pattern: RegExp; label: string }[] = [
-  { segment: "team", pattern: /^\/code$/, label: "Code and releases" },
   { segment: "team", pattern: /^\/agents\/[\w-]{1,128}$/, label: "Agent" },
 ];
 
@@ -119,9 +122,9 @@ const PAGES: { path: string; crumbs: Crumb[] }[] = [
 /**
  * Where the person is, for the top bar. Inside a room the first crumb is the room's name, which is data and shown as plain
  * text; `roomName` is null when the shell doesn't know it, and then the crumb says "Workroom". `todayInRoom` is Today scoped
- * to the room, which has no room path of its own.
+ * to the room, which has no room path of its own. `section` is the page's `?section=`, which only Settings names.
  */
-export function crumbsFor(pathname: string, roomName: string | null, todayInRoom = false): Crumb[] {
+export function crumbsFor(pathname: string, roomName: string | null, todayInRoom = false, section: string | null = null): Crumb[] {
   if (todayInRoom) return [{ label: roomName ?? "Workroom" }, { label: ROOM_TODAY.label }];
   const room = roomPath(pathname);
   if (room) {
@@ -130,7 +133,8 @@ export function crumbsFor(pathname: string, roomName: string | null, todayInRoom
     if (!page) return crumbs;
     const rest = pathname.slice(`/w/${room.id}/${room.segment}`.length).replace(/\/$/, "");
     const nested = rest ? NESTED_PAGES.find((entry) => entry.segment === room.segment && entry.pattern.test(rest))?.label : undefined;
-    const sub = nested ?? (room.segment ? SUB_PAGES[room.segment] : undefined);
+    const settingsSection = room.segment === "settings" && !rest && section !== null && Object.hasOwn(SETTINGS_SECTION_CRUMBS, section) ? SETTINGS_SECTION_CRUMBS[section] : undefined;
+    const sub = nested ?? settingsSection ?? (room.segment ? SUB_PAGES[room.segment] : undefined);
     if (sub) return [...crumbs, { label: page.label, href: `/w/${room.id}/${page.segment}` }, { label: sub }];
     return [...crumbs, { label: page.label }];
   }

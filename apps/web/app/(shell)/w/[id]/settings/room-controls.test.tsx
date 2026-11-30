@@ -165,7 +165,7 @@ describe("archiving", () => {
     cleanup();
     show(true);
     expect(screen.getByLabelText("Name")).toBeDisabled();
-    expect(screen.getByText("Unarchive this workroom on Team to rename it.")).toBeInTheDocument();
+    expect(screen.getByText("Unarchive this workroom under When it's done to rename it.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Bring back" })).toBeNull();
   });
 });

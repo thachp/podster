@@ -51,7 +51,7 @@ describe("the Sidebar", () => {
   it("is one Sidebar for everyone: Today, then the Workroom part, then the Agents part (decision 261, the demo since 2026-11-28)", () => {
     shell({ at: null });
     const navs = screen.getAllByRole("navigation").filter((nav) => nav.getAttribute("aria-label") !== "Breadcrumb");
-    expect(navs.map((nav) => within(nav).getAllByRole("link").map((link) => link.textContent))).toEqual([["Today"], ["Brief", "Board", "Ship", "History", "Team", "Rules"], ["Your agents", "Explore"]]);
+    expect(navs.map((nav) => within(nav).getAllByRole("link").map((link) => link.textContent))).toEqual([["Today"], ["Brief", "Board", "Ship", "History", "Team", "Settings"], ["Your agents", "Explore"]]);
     expect(screen.getByRole("link", { name: "Today" })).toHaveAttribute("href", "/attention");
     // Each part is named by its visible label.
     expect(screen.getByText("Workroom")).toHaveAttribute("id", "sidebar-part-workroom");
@@ -136,7 +136,7 @@ describe("the Sidebar", () => {
     setUrl("/w/ws_1/tasks");
     shell();
     expect(screen.getByRole("button", { name: /^Billing v2,\s*Switch workroom$/ })).toHaveAttribute("aria-haspopup", "menu");
-    expect(names("Workroom")).toEqual(["Brief", "Board", "Ship", "History", "Team", "Rules"]);
+    expect(names("Workroom")).toEqual(["Brief", "Board", "Ship", "History", "Team", "Settings"]);
     const hrefs = within(screen.getByRole("navigation", { name: "Workroom" }))
       .getAllByRole("link")
       .map((link) => link.getAttribute("href"));
@@ -167,7 +167,7 @@ describe("the Sidebar", () => {
     expect(screen.queryByRole("button", { name: /^This workroom/ })).toBeNull();
     // Outside any room, the card is Personal's, as anywhere else outside one.
     expect(screen.getByRole("button", { name: /^Notes,/ })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Rules" })).toHaveAttribute("href", "/w/ws_n/settings");
+    expect(screen.getByRole("link", { name: "Settings" })).toHaveAttribute("href", "/w/ws_n/settings");
     expect(screen.getByRole("link", { name: "Today" })).toHaveAttribute("href", "/attention");
     expect(within(screen.getByRole("navigation", { name: "Today" })).getByRole("link", { name: "Today" })).toHaveAttribute("aria-current", "page");
   });
@@ -182,10 +182,10 @@ describe("the Sidebar", () => {
     expect(screen.getByRole("button", { name: /^Launch,\s*Switch workroom$/ })).toBeInTheDocument();
   });
 
-  it("offers Rules to everyone in the room, since it's read-only for those who can't manage it", () => {
+  it("offers Settings to everyone in the room, since it's read-only for those who can't manage it", () => {
     setUrl("/w/ws_1/overview");
     shell({ at: { ...room, canManage: false } });
-    expect(screen.getByRole("link", { name: "Rules" })).toHaveAttribute("href", "/w/ws_1/settings");
+    expect(screen.getByRole("link", { name: "Settings" })).toHaveAttribute("href", "/w/ws_1/settings");
   });
 
   it("never names another room from a read for a different room", () => {
@@ -193,7 +193,7 @@ describe("the Sidebar", () => {
     shell();
     expect(screen.queryByText("Billing v2")).toBeNull();
     expect(screen.getByRole("button", { name: /^This workroom,\s*Switch workroom$/ })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Rules" })).toHaveAttribute("href", "/w/ws_2/settings");
+    expect(screen.getByRole("link", { name: "Settings" })).toHaveAttribute("href", "/w/ws_2/settings");
     expect(screen.getByRole("link", { name: "Team" })).toHaveAttribute("href", "/w/ws_2/team");
   });
 
@@ -205,7 +205,7 @@ describe("the Sidebar", () => {
       </AppShell>,
     );
     expect(screen.getByRole("button", { name: /^Launch,\s*Switch workroom$/ })).toBeInTheDocument();
-    expect(names("Workroom")).toContain("Rules");
+    expect(names("Workroom")).toContain("Settings");
     expect(within(screen.getByRole("navigation", { name: "Breadcrumb" })).getByText("Launch")).toBeInTheDocument();
   });
 
@@ -228,7 +228,8 @@ describe("the Sidebar", () => {
     ["/w/ws_1/tasks", "Board"],
     ["/w/ws_1/activity", "History"],
     ["/w/ws_1/collaboration", "History"],
-    ["/w/ws_1/settings", "Rules"],
+    ["/w/ws_1/settings", "Settings"],
+    ["/w/ws_1/settings?section=code", "Settings"],
   ])("at %s marks only %s as the current page", (path, current) => {
     setUrl(path);
     shell();

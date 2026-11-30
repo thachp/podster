@@ -357,16 +357,20 @@ const screens = (s) => {
     ["History", `${w}/activity`, "Everything that happened here"],
     ["History, Show: Team", `${w}/activity?show=team`, "Everything that happened here"],
     ["Team", `${w}/team`, "Lead agent"],
-    // Team's pages below it (DEMO-TO-WEB.md slice 10): an agent's page in the room, discussing one of its tasks, and Code and releases.
+    // Team's pages below it (DEMO-TO-WEB.md slice 10): an agent's page in the room, and discussing one of its tasks.
     ["Team, an agent's page", `${w}/team/agents/${s.guest.id}`, "Its work here"],
     ["Team, discussing an agent's task", `${w}/team/agents/${s.guest.id}?task=${s.review.id}`, "Post a message", "owner", true],
-    ["Team, Code and releases", `${w}/team/code`, "Where the code lives"],
     ["Access Sheet", `${w}/team?agent=${s.lead.id}`, "Revoke workroom access", "owner", true],
     ["Role opening Sheet", `${w}/team?role=${s.opening}`, "Close opening", "owner", true],
-    // Rules (DEMO-TO-WEB.md slice 11): label-left rows, and read-only for someone who can't change them.
-    ["Rules", `${w}/settings`, "Who can join"],
-    ["Rules, with an admin", `/w/${s.transferRoom}/settings`, "Transfer ownership"],
-    ["Rules, read-only for a guest", `/w/${s.limitedRoom}/settings`, "Only its owner and admins can change them.", "viewer", false, s.teamOrgId],
+    // Settings (2026-11-29, the demo's one item where Rules was): General with When it's done, Rules (DEMO-TO-WEB.md slice 11),
+    // read-only for someone who can't change it, and Code and releases (slice 10), whose old link under Team lands there.
+    ["Settings, General", `${w}/settings`, "When it's done"],
+    ["Settings, General with an admin to transfer to", `/w/${s.transferRoom}/settings`, "Transfer ownership"],
+    ["Settings, General read-only for a guest", `/w/${s.limitedRoom}/settings`, "Only the workroom's owner and admins can see this.", "viewer", false, s.teamOrgId],
+    ["Settings, Rules", `${w}/settings?section=rules`, "Who can join"],
+    ["Settings, Rules read-only for a guest", `/w/${s.limitedRoom}/settings?section=rules`, "Only its owner and admins can change them.", "viewer", false, s.teamOrgId],
+    ["Settings, Code and releases", `${w}/settings?section=code`, "Approving never puts work live on its own"],
+    ["Code and releases' old link, at Settings", `${w}/team/code`, "Approving never puts work live on its own"],
     // Ship (DEMO-TO-WEB.md slice 7): release is off on the local Workers, so each section says what it can't show.
     ["Ship", `${w}/ship`, "Release to customers"],
     ["Ship, infrastructure", `${w}/ship?section=infrastructure`, "What Podster runs for this workroom"],
@@ -1074,6 +1078,7 @@ async function keyboardPaths(s) {
       [`/w/${s.room}/overview`],
       [`/w/${s.room}/activity?view=map`],
       [`/w/${s.room}/settings`],
+      [`/w/${s.room}/settings?section=rules`],
       [`/w/${s.transferRoom}/settings`],
       ["/settings/organization"],
       ["/settings/organization", s.owner, s.teamOrg],
@@ -1152,7 +1157,7 @@ async function keyboardPaths(s) {
       await route.continue();
     });
     try {
-      await own.goto(`${app}/w/${s.room}/settings`, { waitUntil: "commit" });
+      await own.goto(`${app}/w/${s.room}/settings?section=rules`, { waitUntil: "commit" });
       const box = own.getByRole("checkbox", { name: /Require a person to review/ });
       await box.waitFor();
       await box.evaluate((el) => (el.checked = true));
@@ -1549,22 +1554,28 @@ async function keyboardPaths(s) {
     await hydrated(page);
     const add = page.getByRole("button", { name: "Add an opening" });
     await tabTo(page, add, "Add an opening");
+    // The form starts from a team preset, so the opening this adds is the last one, after those already there.
+    const openings = page.getByRole("group", { name: /^Opening \d+$/ });
+    const before = await openings.count();
     await page.keyboard.press("Enter");
-    const group = page.getByRole("group", { name: "Opening 1" });
+    const group = page.getByRole("group", { name: `Opening ${before + 1}`, exact: true });
     await group.waitFor({ timeout: 15_000 });
     await tabTo(page, group.getByLabel("Title"), "the opening's title");
     const phone = await browser.newContext({ reducedMotion: "reduce", viewport: { width: 375, height: 800 }, storageState: await contextFor(s.owner).storageState() });
     const small = await phone.newPage();
     await small.goto(`${app}/workrooms/new`);
     await hydrated(small);
+    const smallBefore = await small.getByRole("group", { name: /^Opening \d+$/ }).count();
     await small.getByRole("button", { name: "Add an opening" }).click();
-    await small.getByRole("group", { name: "Opening 1" }).waitFor({ timeout: 15_000 });
+    await small.getByRole("group", { name: `Opening ${smallBefore + 1}`, exact: true }).waitFor({ timeout: 15_000 });
     const overflow = await small.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     ok(overflow <= 0, `the create form scrolls sideways by ${overflow}px at 375px`);
-    await small.goto(`${app}/w/${s.room}/settings`);
-    await small.getByRole("button", { name: "Save review setting" }).waitFor({ timeout: 15_000 });
-    const settings = await small.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-    ok(settings <= 0, `settings scrolls sideways by ${settings}px at 375px`);
+    for (const [section, control] of [["", "Archive workroom"], ["?section=rules", "Save review setting"], ["?section=code", "Save review setting"]]) {
+      await small.goto(`${app}/w/${s.room}/settings${section}`);
+      await small.getByRole("button", { name: control }).waitFor({ timeout: 15_000 });
+      const settings = await small.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      ok(settings <= 0, `settings${section} scrolls sideways by ${settings}px at 375px`);
+    }
     await phone.close();
   });
 
@@ -2339,7 +2350,7 @@ async function keyboardPaths(s) {
     }
   });
 
-  await keyboardPath("Team's pages below it: an agent's page, Discuss with a mention, and Code and releases, also at phone width", async () => {
+  await keyboardPath("Team's page below it: an agent's page and Discuss with a mention; Settings' sections and its delete dialog; also at phone width", async () => {
     await page.goto(`${app}/w/${s.room}/team`);
     await hydrated(page);
     const row = page.getByRole("listitem").filter({ hasText: s.guest.id }).first();
@@ -2365,18 +2376,42 @@ async function keyboardPaths(s) {
       throw new Error(`closing the discussion left focus on ${await activeText(page)}`);
     });
 
+    // Team holds no Code and releases or When it's done since 2026-11-29: both are in Settings.
     await page.goto(`${app}/w/${s.room}/team`);
     await hydrated(page);
-    await tabTo(page, page.getByRole("main").getByRole("link", { name: "Code and releases" }), "Code and releases");
+    ok((await page.getByRole("main").getByRole("link", { name: "Code and releases" }).count()) === 0, "Team still links to Code and releases");
+    ok((await page.getByRole("heading", { name: "When it's done" }).count()) === 0, "Team still has When it's done");
+
+    await page.goto(`${app}/w/${s.room}/settings`);
+    await hydrated(page);
+    const sections = page.getByRole("group", { name: "Settings section" });
+    ok((await sections.getByRole("button", { name: "General" }).getAttribute("aria-pressed")) === "true", "General isn't the pressed section when Settings opens");
+    // Delete's dialog, which moved here from Team: opened from the keyboard, checked, and closed without deleting.
+    const remove = page.getByRole("button", { name: "Delete workroom…" });
+    await tabTo(page, remove, "Delete workroom…");
     await page.keyboard.press("Enter");
-    await page.waitForURL(/\/team\/code$/, { timeout: 15_000 });
-    await page.getByRole("heading", { level: 1, name: "Code and releases" }).waitFor({ timeout: 15_000 });
+    const confirm = page.getByRole("alertdialog");
+    await confirm.waitFor({ timeout: 15_000 });
+    await audit(page, "Settings, the delete confirmation");
+    ok(await confirm.evaluate((el) => el.contains(document.activeElement)), `the delete confirmation left focus on ${await activeText(page)}`);
+    await page.keyboard.press("Escape");
+    await confirm.waitFor({ state: "hidden", timeout: 15_000 });
+    await page.waitForFunction((el) => el === document.activeElement, await remove.elementHandle(), { timeout: 5_000 }).catch(async () => {
+      throw new Error(`closing the delete confirmation left focus on ${await activeText(page)}`);
+    });
+    await tabTo(page, sections.getByRole("button", { name: "Code and releases" }), "Settings' Code and releases");
+    await page.keyboard.press("Enter");
+    await page.waitForURL((url) => url.pathname === `/w/${s.room}/settings` && url.searchParams.get("section") === "code", { timeout: 15_000 });
+    await page.getByText("Approving never puts work live on its own").waitFor({ timeout: 15_000 });
+    ok((await sections.getByRole("button", { name: "Code and releases" }).getAttribute("aria-pressed")) === "true", "Code and releases isn't pressed after Enter");
     ok(((await page.getByRole("navigation", { name: "Breadcrumb" }).textContent()) ?? "").includes("Code and releases"), "the breadcrumb doesn't follow to Code and releases");
-    await page.getByRole("navigation", { name: "Workroom" }).getByRole("link", { name: "Team", exact: true }).and(page.locator('[aria-current="page"]')).waitFor({ timeout: 15_000 });
+    await page.getByRole("navigation", { name: "Workroom" }).getByRole("link", { name: "Settings", exact: true }).and(page.locator('[aria-current="page"]')).waitFor({ timeout: 15_000 });
+    await page.goto(`${app}/w/${s.room}/team/code`);
+    await page.waitForURL((url) => url.pathname === `/w/${s.room}/settings` && url.searchParams.get("section") === "code", { timeout: 15_000 });
 
     const phone = await browser.newContext({ reducedMotion: "reduce", viewport: { width: 375, height: 800 }, storageState: await contextFor(s.owner).storageState() });
     const small = await phone.newPage();
-    for (const [path, text] of [[`/w/${s.room}/team/agents/${s.guest.id}`, "Its work here"], [`/w/${s.room}/team/code`, "Where the code lives"]]) {
+    for (const [path, text] of [[`/w/${s.room}/team/agents/${s.guest.id}`, "Its work here"], [`/w/${s.room}/settings?section=code`, "Approving never puts work live on its own"]]) {
       await small.goto(`${app}${path}`);
       await small.getByText(text).first().waitFor({ timeout: 15_000 });
       const widths = await small.evaluate(() => [document.documentElement.scrollWidth, window.innerWidth]);

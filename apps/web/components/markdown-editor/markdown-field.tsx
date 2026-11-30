@@ -15,6 +15,7 @@ export const NOTES = {
   unavailable: "Formatting isn't available right now. You can still write Markdown here.",
   wouldChange: "This text uses Markdown the formatting view could change, or is too long for it, so it stays as plain Markdown. What you see is exactly what's saved.",
   largePaste: "That paste was too large for the formatting view, so it went in here, at the end, as plain Markdown.",
+  unfaithful: "The formatting view can't show this exactly as it would read, so it's here as plain Markdown. What you see is exactly what's saved.",
 } as const;
 
 class Boundary extends Component<{ onFailed: () => void; children: ReactNode }, { failed: boolean }> {
@@ -45,6 +46,7 @@ export type MarkdownFieldProps = {
   /** ⌘↵ or Ctrl+↵, in either view. */
   onSubmit?: () => void;
   invalid?: boolean;
+  required?: boolean;
   handle?: Ref<FieldHandle>;
 };
 
@@ -55,7 +57,7 @@ export type MarkdownFieldProps = {
  * editor can't load, when the text wouldn't come back exactly, and when the person picks Markdown to see and edit what's
  * saved. A note says which, when it wasn't their choice.
  */
-export function MarkdownField({ id, value, onChange, readOnly = false, labelledBy, label, describedBy, rows = 3, autoFocus = false, onSubmit, invalid, handle }: MarkdownFieldProps) {
+export function MarkdownField({ id, value, onChange, readOnly = false, labelledBy, label, describedBy, rows = 3, autoFocus = false, onSubmit, invalid, required, handle }: MarkdownFieldProps) {
   const [rich, setRich] = useState<Rich | null>(null);
   const [mode, setMode] = useState<"plain" | "rich">("plain");
   const [note, setNote] = useState<keyof typeof NOTES | null>(null);
@@ -128,10 +130,16 @@ export function MarkdownField({ id, value, onChange, readOnly = false, labelledB
             labelledBy={labelledBy}
             label={label}
             describedBy={described}
+            required={required}
             autoFocus={focusRich}
             className={cn(rows > 4 ? "min-h-40" : "min-h-20", invalid && "border-foreground ring-foreground/20")}
             onSubmit={onSubmit}
             onFailed={fellBack}
+            onUnfaithful={() => {
+              setMode("plain");
+              setNote("unfaithful");
+              requestAnimationFrame(() => textarea.current?.focus());
+            }}
             onLargePaste={(pasted) => {
               onChange(latest.current + pasted);
               setMode("plain");
@@ -151,6 +159,7 @@ export function MarkdownField({ id, value, onChange, readOnly = false, labelledB
           aria-label={labelledBy ? undefined : label}
           aria-describedby={described}
           aria-invalid={invalid || undefined}
+          required={required}
           className={FIELD}
           value={value}
           onFocus={load}

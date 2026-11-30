@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
+import { linesOfMarkdown } from "./lines";
 import { MarkdownField, NOTES } from "./markdown-field";
 
 // This file tests the real editor, which test/setup.ts keeps out of other component tests.
@@ -74,9 +75,38 @@ describe("the Markdown field", () => {
     await rich();
     const editor = screen.getByRole("textbox", { name: "Post a message" });
     paste(editor, "_id ~/foo C:\\Users\\me **x**");
-    await waitFor(() => expect(latest).toBe("_id ~/foo C:\\Users\\me **x**"));
+    // Read back as the renderer reads it, it's exactly what was pasted: `**x**` is escaped so it doesn't turn bold.
+    await waitFor(() => expect(linesOfMarkdown(latest).flatMap((line) => line.runs.map((run) => run.text)).join("")).toBe("_id ~/foo C:\\Users\\me **x**"));
+    expect(linesOfMarkdown(latest)[0].runs.every((run) => !run.bold)).toBe(true);
     expect(editor.querySelector("img, b[onclick]")).toBeNull();
     expect((window as { pwned?: number }).pwned).toBeUndefined();
+  });
+
+  it.each(["insertReplacementText", "insertFromPaste", "insertFromDrop", "insertFromYank"])("takes only the plain text of a %s input, so the HTML importer never runs", async (inputType) => {
+    render(<Field autoFocus />);
+    await rich();
+    const editor = screen.getByRole("textbox", { name: "Post a message" });
+    const event = new Event("beforeinput", { bubbles: true, cancelable: true });
+    Object.assign(event, {
+      inputType,
+      dataTransfer: { getData: (type: string) => (type === "text/plain" ? "plain words" : type === "text/html" ? '<img src=x onerror="window.pwned=3"><b>other</b>' : ""), types: ["text/plain", "text/html"], files: [] },
+      getTargetRanges: () => [],
+    });
+    fireEvent(editor, event);
+    expect(event.defaultPrevented).toBe(true);
+    await waitFor(() => expect(latest).toBe("plain words"));
+    expect(editor.querySelector("img, b")).toBeNull();
+    expect(editor).not.toHaveTextContent("other");
+    expect((window as { pwned?: number }).pwned).toBeUndefined();
+  });
+
+  it("says it's required, in either box", async () => {
+    render(
+      <MarkdownField id="req" label="Instructions" required autoFocus value="x" onChange={() => undefined} />,
+    );
+    expect(screen.getByRole("textbox", { name: "Instructions" })).toBeRequired();
+    await rich();
+    expect(screen.getByRole("textbox", { name: "Instructions" })).toHaveAttribute("aria-required", "true");
   });
 
   it("puts a paste too large for the editor in the plain box, at the end, and says so", async () => {

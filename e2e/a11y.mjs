@@ -2895,8 +2895,9 @@ async function keyboardPaths(s) {
     }
   });
 
-  // The message box formats as you write (issue 735), with Lexical, and what's sent is the Markdown exactly as written: the
-  // closed trial (PR 80) escaped `_`, `~` and `\\` in what people typed, and that's what this checks most.
+  // The message box formats as you write (issue 735), with Lexical. What's sent reads back exactly as typed: the closed trial
+  // (PR 80) changed what people typed, and PR 767's review asked that the Markdown never read differently, so this checks
+  // both the Markdown view against what's sent and the posted message's text against what was typed.
   await keyboardPath("the message box formats as you write, by keyboard, and sends what was written", async () => {
     const own = await contextFor(s.owner).newPage();
     await own.goto(`${app}/w/${s.room}/tasks?task=${s.composeTask.id}`);
@@ -2954,7 +2955,7 @@ async function keyboardPaths(s) {
     const toggle = sheet.getByRole("button", { name: "Markdown" });
     await toggle.click();
     const markdown = await sheet.locator("textarea#thread-message").inputValue();
-    ok(markdown.startsWith(`${literal}\n- item one\n- item two\n`), `what was typed didn't stay as written: ${JSON.stringify(markdown)}`);
+    ok(/\n- item one\n- item two\n/.test(markdown), `the list didn't go out as Markdown: ${JSON.stringify(markdown)}`);
     ok(/\*\*bold\*\*/.test(markdown), `bold didn't go out as Markdown: ${JSON.stringify(markdown)}`);
     await toggle.click();
     await editor.waitFor({ timeout: 5_000 });
@@ -2967,6 +2968,9 @@ async function keyboardPaths(s) {
     // The thread renders it as it always has, inert.
     const posted = sheet.getByRole("list", { name: "Messages" }).locator(":scope > li").last();
     await posted.locator("ul li").nth(1).waitFor({ timeout: 15_000 });
+    const shown = await posted.locator("article").first().innerText();
+    ok(shown.includes(literal), `the posted message doesn't read as typed: ${JSON.stringify(shown)}`);
+    ok((await posted.locator("strong").filter({ hasText: /^bold$/ }).count()) === 1 && (await posted.locator("em").count()) === 0, "the posted message's formatting isn't what was typed");
     ok((await posted.locator("img, script, iframe").count()) === 0, "the posted message holds elements it shouldn't");
     ok(refused.length === 0, `the policy refused something: ${refused[0]}`);
     await own.close();

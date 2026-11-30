@@ -3,7 +3,7 @@ import { $createQuoteNode } from "@lexical/rich-text";
 import { $createParagraphNode, $createTextNode, $getRoot, type TextFormatType } from "lexical";
 import { describe, expect, it } from "vitest";
 import { fitsRich, pasteFitsRich, RICH_MAX_CHARS } from "./limits";
-import { $toMarkdown, newEditor, roundTrips, throughEditor } from "./markdown";
+import { $toMarkdown, linesOfMarkdown, newEditor, roundTrips, throughEditor } from "./markdown";
 
 /** What the editor writes for text typed or pasted into it, as one text node after "a ". */
 function written(text: string, format?: TextFormatType) {
@@ -34,7 +34,6 @@ describe("existing Markdown comes back exactly", () => {
     "trail  ",
     "a  \nb",
     "_id",
-    "_i_ stays as written",
     "file_name and snake_case_word",
     "~/foo",
     "C:\\Users\\me",
@@ -42,7 +41,6 @@ describe("existing Markdown comes back exactly", () => {
     "**x**",
     "*i*",
     "**b** and *i* and ~~s~~",
-    "**bold with _under_ score**",
     "`code`",
     "text with `a_b` code",
     "```js\nconst a = 1;\n```",
@@ -53,24 +51,21 @@ describe("existing Markdown comes back exactly", () => {
     "1. a\n2. b",
     "- a\n    - b",
     "1. a\n    1. b",
-    "- [ ] t\n- [x] u",
-    "| a | b |\n| - | - |\n| 1 | 2 |",
     "[x](https://e.com)",
     "[file_name](https://e.com/a_b)",
     "https://ex.com/~me/_x?a=*b",
     "<b>x</b>",
     "<script>alert(1)</script>",
-    "![i](https://a.test/x.png)",
     "@Architect can you look?",
     "שלום",
   ])("%j", (text) => {
-    expect(throughEditor(text)).toBe(text);
+    expect(throughEditor(text)?.markdown).toBe(text);
     expect(roundTrips(text)).toBe(true);
   });
 });
 
 describe("Markdown the editor would change stays out of it", () => {
-  it.each(["\\_esc", "&amp; &#91;", "- a\n  - b", "\uE000 a private-use character"])("%j", (text) => {
+  it.each(["_i_ is literal in the editor but italic when rendered", "**bold with _under_ score**", "- [ ] t\n- [x] u", "| a | b |\n| - | - |\n| 1 | 2 |", "![i](https://a.test/x.png)", "\\_esc", "&amp; &#91;", "- a\n  - b", "\uE000 a private-use character"])("%j", (text) => {
     expect(roundTrips(text)).toBe(false);
   });
 
@@ -85,12 +80,18 @@ describe("Markdown the editor would change stays out of it", () => {
   });
 });
 
-describe("what's typed or pasted goes out as written (the closed trial's fault, PR 80)", () => {
-  it.each(["_id", "**x**", "~/foo", "C:\\Users\\me", "def __init__(self, *args):", "https://ex.com/~me/_x?a=*b", "`tick`", "a\\_b"])("%j", (text) => {
+describe("what's typed or pasted goes out as written where nothing in it would format (the closed trial's fault, PR 80)", () => {
+  it.each(["_id", "~/foo", "C:\\Users\\me", "https://ex.com/~me/_x?a=*b", "file_name"])("%j", (text) => {
     expect(written(text)).toBe(`a ${text}`);
   });
 
-  it("and formatting the person applied gets its markers, around their text as written", () => {
+  it.each(["**x**", "def __init__(self, *args):", "`tick`", "a\\_b"])("and is escaped where it would, so it reads as typed: %j", (text) => {
+    const markdown = written(text);
+    expect(markdown).not.toBe(`a ${text}`);
+    expect(linesOfMarkdown(markdown)).toEqual([{ kind: "p", runs: [{ text: `a ${text}`, bold: false, italic: false, strike: false, code: false, link: null }] }]);
+  });
+
+  it("and formatting the person applied gets its markers, around their text", () => {
     expect(written("a_b", "bold")).toBe("a **a_b**");
     expect(written("x", "italic")).toBe("a *x*");
     expect(written("`tick`", "code")).toBe("a `` `tick` ``");

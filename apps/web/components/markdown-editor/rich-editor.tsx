@@ -8,14 +8,14 @@ import { registerMarkdownShortcuts } from "@lexical/markdown";
 import { registerRichText } from "@lexical/rich-text";
 import { $setBlocksType } from "@lexical/selection";
 import { $findMatchingParent, mergeRegister } from "@lexical/utils";
-import { $createParagraphNode, $createTextNode, $getRoot, $getSelection, $isRangeSelection, $setSelection, COMMAND_PRIORITY_CRITICAL, DROP_COMMAND, FORMAT_TEXT_COMMAND, KEY_ENTER_COMMAND, PASTE_COMMAND, type BaseSelection, type LexicalEditor, type TextFormatType } from "lexical";
+import { $createParagraphNode, $createRangeSelectionFromDom, $createTextNode, $getRoot, $getSelection, $isRangeSelection, $setSelection, COMMAND_PRIORITY_CRITICAL, DROP_COMMAND, FORMAT_TEXT_COMMAND, KEY_ENTER_COMMAND, PASTE_COMMAND, type BaseSelection, type LexicalEditor, type TextFormatType } from "lexical";
 import { BoldIcon, CodeIcon, ItalicIcon, LinkIcon, ListIcon, ListOrderedIcon, SquareCodeIcon } from "lucide-react";
 import { useEffect, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from "react";
 import { cn } from "cn";
 import { safeLinkUrl } from "@/components/agent-content/text";
 import { Button } from "@/components/ui/button";
 import { pasteFitsRich } from "./limits";
-import { $fromMarkdown, $toMarkdown, newEditor, TRANSFORMERS } from "./markdown";
+import { $exportMarkdown, $fromMarkdown, newEditor, TRANSFORMERS } from "./markdown";
 
 export type FieldHandle = { focus: () => void };
 
@@ -28,12 +28,15 @@ export type RichEditorProps = {
   labelledBy?: string;
   label?: string;
   describedBy?: string;
+  required?: boolean;
   autoFocus: boolean;
   className?: string;
   /** ⌘↵ or Ctrl+↵. */
   onSubmit?: () => void;
   /** A paste too large for the editor, which the field puts in its plain box instead. */
   onLargePaste: (pasted: string) => void;
+  /** The editor holds something its Markdown wouldn't read back as, which the field shows in its plain box instead. */
+  onUnfaithful: (markdown: string) => void;
   onFailed: () => void;
   handle: Ref<FieldHandle>;
 };
@@ -65,15 +68,15 @@ function $active(): Active {
  * What it takes in is inert: paste and drop take plain text only, so no HTML reaches it, and a link in it never navigates
  * from inside the box. A link added here must be a web address, as the renderer's link policy allows.
  */
-export function RichEditor({ id, value, onChange, readOnly, labelledBy, label, describedBy, autoFocus, className, onSubmit, onLargePaste, onFailed, handle }: RichEditorProps) {
+export function RichEditor({ id, value, onChange, readOnly, labelledBy, label, describedBy, required, autoFocus, className, onSubmit, onLargePaste, onUnfaithful, onFailed, handle }: RichEditorProps) {
   const root = useRef<HTMLDivElement>(null);
   const [editor, setEditor] = useState<LexicalEditor | null>(null);
   const [active, setActive] = useState<Active>(NONE);
   const [linking, setLinking] = useState<{ selection: BaseSelection | null; url: string; problem: string | null } | null>(null);
   const linkField = useRef<HTMLInputElement>(null);
   const written = useRef(value);
-  const callbacks = useRef({ onChange, onSubmit, onLargePaste, onFailed });
-  callbacks.current = { onChange, onSubmit, onLargePaste, onFailed };
+  const callbacks = useRef({ onChange, onSubmit, onLargePaste, onUnfaithful, onFailed });
+  callbacks.current = { onChange, onSubmit, onLargePaste, onUnfaithful, onFailed };
 
   useImperativeHandle(handle, () => ({ focus: () => editor?.focus(undefined, { defaultSelection: "rootEnd" }) }), [editor]);
 
@@ -84,17 +87,40 @@ export function RichEditor({ id, value, onChange, readOnly, labelledBy, label, d
       console.error(error);
       callbacks.current.onFailed();
     });
-    const insertPlain = (text: string) => {
+    const insertPlain = (text: string, at?: StaticRange) => {
       if (!pasteFitsRich(text, written.current)) {
         callbacks.current.onLargePaste(text);
         return;
       }
       next.update(() => {
+        // Where the browser said it would go, such as the word a spelling fix replaces.
+        if (at) {
+          const range = document.createRange();
+          range.setStart(at.startContainer, at.startOffset);
+          range.setEnd(at.endContainer, at.endOffset);
+          const dom = window.getSelection();
+          dom?.removeAllRanges();
+          dom?.addRange(range);
+          const target = $createRangeSelectionFromDom(dom, next);
+          if (target) $setSelection(target);
+        }
         // Without a caret yet, it goes at the end.
         const selection = $getSelection();
         ($isRangeSelection(selection) ? selection : $getRoot().selectEnd()).insertRawText(text);
       });
     };
+    // Input that carries a clipboard or a drag can hold HTML, and Lexical would import it. Paste and drop arrive as their own
+    // commands below; these are the same data through `beforeinput`, such as a spelling fix, a drop or the editor's yank. Only
+    // their plain text goes in, in the place the browser named.
+    const CARRIES_DATA = new Set(["insertReplacementText", "insertFromPaste", "insertFromDrop", "insertFromYank"]);
+    const plainOnly = (event: InputEvent) => {
+      if (!CARRIES_DATA.has(event.inputType) || !event.dataTransfer) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      const text = event.dataTransfer.getData("text/plain");
+      if (text) insertPlain(text, event.getTargetRanges()[0]);
+    };
+    element.addEventListener("beforeinput", plainOnly, true);
     // A link inside the box is text being edited, not somewhere to go.
     const stay = (event: MouseEvent) => {
       if (event.target instanceof Element && event.target.closest("a")) event.preventDefault();
@@ -144,10 +170,12 @@ export function RichEditor({ id, value, onChange, readOnly, labelledBy, label, d
         editorState.read(() => {
           setActive($active());
           if (dirtyElements.size === 0 && dirtyLeaves.size === 0) return;
-          const markdown = $toMarkdown();
-          if (markdown === written.current) return;
-          written.current = markdown;
-          callbacks.current.onChange(markdown);
+          const { markdown, faithful } = $exportMarkdown();
+          if (markdown !== written.current) {
+            written.current = markdown;
+            callbacks.current.onChange(markdown);
+          }
+          if (!faithful) callbacks.current.onUnfaithful(markdown);
         });
       }),
     );
@@ -157,6 +185,7 @@ export function RichEditor({ id, value, onChange, readOnly, labelledBy, label, d
     if (autoFocus) next.focus(undefined, { defaultSelection: "rootEnd" });
     return () => {
       unregister();
+      element.removeEventListener("beforeinput", plainOnly, true);
       element.removeEventListener("click", stay, true);
       element.removeEventListener("auxclick", stay, true);
       next.setRootElement(null);
@@ -299,6 +328,7 @@ export function RichEditor({ id, value, onChange, readOnly, labelledBy, label, d
         aria-label={labelledBy ? undefined : label}
         aria-describedby={describedBy}
         aria-readonly={readOnly || undefined}
+        aria-required={required || undefined}
         contentEditable={!readOnly}
         tabIndex={0}
         suppressContentEditableWarning

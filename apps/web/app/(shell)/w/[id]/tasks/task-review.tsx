@@ -4,7 +4,7 @@ import { X } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { AgentContent, AuthorLine, type AgentAuthor } from "@/components/agent-content/agent-content";
-import { plainLine } from "@/components/agent-content/text";
+import { plainLine, truncate } from "@/components/agent-content/text";
 import { Kbd } from "@/components/design-system/bits";
 import { Button } from "@/components/design-system/button";
 import { Notice } from "@/components/design-system/layout";
@@ -49,10 +49,12 @@ export function criteriaChecklist(criteria: string | null): string[] | null {
   if (lines.length === 0 || lines.length > MAX_CHECKS) return null;
   const items: string[] = [];
   for (const line of lines) {
-    const match = /^(?:[-*+]|\d{1,3}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?(.*)$/.exec(line);
+    const match = /^(?:[-*+]|\d{1,3}[.)])[ \t]+(?:\[[ xX]\](?:[ \t]+|$))?(.*)$/.exec(line);
     const text = match ? plainLine(match[1]) : "";
+    // An item with nothing after its marker, such as a bare `- [x]`, isn't a criterion: the list stays formatted text.
     if (!text) return null;
-    items.push(text.length > MAX_CHECK_CHARS ? `${text.slice(0, MAX_CHECK_CHARS - 1)}…` : text);
+    const cut = truncate(text, MAX_CHECK_CHARS);
+    items.push(cut.truncated ? `${cut.text}…` : cut.text);
   }
   return items;
 }

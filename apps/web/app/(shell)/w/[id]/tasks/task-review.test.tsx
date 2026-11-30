@@ -340,7 +340,19 @@ describe("the criteria checklist", () => {
     expect(criteriaChecklist("")).toBeNull();
     expect(criteriaChecklist(null)).toBeNull();
     expect(criteriaChecklist(Array.from({ length: 21 }, (_, i) => `- ${i}`).join("\n"))).toBeNull();
-    expect(criteriaChecklist(`- ${"x".repeat(400)}`)![0]).toHaveLength(300);
+    const long = criteriaChecklist(`- ${"x".repeat(400)}`)![0];
+    expect(long.length).toBeLessThanOrEqual(300);
+    expect(long.endsWith("…")).toBe(true);
+    // Cut on whole characters: no half of an emoji's surrogate pair is left behind.
+    const emoji = criteriaChecklist(`- ${"😀".repeat(200)}`)![0];
+    expect(emoji.length).toBeLessThanOrEqual(300);
+    expect(emoji).toMatch(/^(?:😀)+…$/u);
+  });
+
+  it("gives a bare task-list marker no label, and leaves such a list as formatted text", () => {
+    expect(criteriaChecklist("- [x]")).toBeNull();
+    expect(criteriaChecklist("- [ ]\n- Has tests")).toBeNull();
+    expect(criteriaChecklist("- [x]Has tests")).toEqual(["[x]Has tests"]);
   });
 });
 

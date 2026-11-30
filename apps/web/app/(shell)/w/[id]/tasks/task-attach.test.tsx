@@ -104,6 +104,42 @@ describe("adding files to a task (735)", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("This kind of file isn't accepted.");
   });
 
+  it("while a file is uploading, still keeps a dropped file from opening in the tab, takes nothing more, and says it's busy", async () => {
+    let finish!: (result: UploadResult) => void;
+    uploads.answer = () => new Promise((resolve) => (finish = resolve));
+    show();
+    await screen.findByRole("button", { name: "Browse files" });
+    drop([new File(["a"], "first.txt")]);
+    await screen.findByText(/first.txt: /);
+    const dataTransfer = { types: ["Files"], files: [new File(["b"], "second.txt")], dropEffect: "copy" };
+    const over = createEvent.dragOver(dropZone());
+    Object.defineProperty(over, "dataTransfer", { value: dataTransfer });
+    fireEvent(dropZone(), over);
+    expect(over.defaultPrevented).toBe(true);
+    expect(dataTransfer.dropEffect).toBe("none");
+    expect(dropZone()).toHaveTextContent("Busy uploading. Drop more once it's done.");
+    const dropped = createEvent.drop(dropZone());
+    Object.defineProperty(dropped, "dataTransfer", { value: dataTransfer });
+    fireEvent(dropZone(), dropped);
+    expect(dropped.defaultPrevented).toBe(true);
+    finish({ ok: true, data: { id: "obj_new", state: "scanning", size: 1, sha256: "c".repeat(64) } });
+    await waitFor(() => expect(links()).toHaveLength(1));
+    expect(uploads.calls.map((call) => call.name)).toEqual(["first.txt"]);
+  });
+
+  it("gives each uploader its own hint, so two on a page don't share an ID", async () => {
+    render(
+      <>
+        <TaskAssets workspace="ws_1" taskId="tsk_1" canManage archived={false} />
+        <TaskAssets workspace="ws_1" taskId="tsk_2" canManage archived={false} />
+      </>,
+    );
+    const [one, two] = await screen.findAllByRole("button", { name: "Browse files" });
+    expect(one.getAttribute("aria-describedby")).not.toBe(two.getAttribute("aria-describedby"));
+    expect(one).toHaveAccessibleDescription(/Up to 100 MB each/);
+    expect(two).toHaveAccessibleDescription(/Up to 100 MB each/);
+  });
+
   it.each([
     ["someone who can't attach", false, false, false],
     ["an archived room", true, true, false],

@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { cn } from "cn";
 import { plainName } from "@/components/agent-content/text";
 import { Notice } from "@/components/design-system/layout";
@@ -35,6 +35,7 @@ export function TaskAttachUpload({ workspace, attach, onSettled }: { workspace: 
   const [current, setCurrent] = useState<{ name: string; progress: UploadProgress; left: number } | null>(null);
   const [outcomes, setOutcomes] = useState<Outcome[]>([]);
   const busy = current !== null;
+  const hintId = useId();
 
   const settle = async (file: File, result: UploadResult, key: string) => {
     const name = plainName(file.name);
@@ -88,15 +89,17 @@ export function TaskAttachUpload({ workspace, attach, onSettled }: { workspace: 
         data-slot="attach-drop"
         data-over={over || undefined}
         className={cn("flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-dashed p-3 text-sm text-muted-foreground transition-colors", over && "border-foreground bg-muted/60 text-foreground")}
+        // While busy, a file is still taken off the browser, which would otherwise open it in this tab, but not uploaded.
         onDragEnter={(event) => {
-          if (!hasFiles(event) || busy) return;
+          if (!hasFiles(event)) return;
           event.preventDefault();
           setOver(true);
         }}
         onDragOver={(event) => {
-          if (!hasFiles(event) || busy) return;
+          if (!hasFiles(event)) return;
           event.preventDefault();
-          event.dataTransfer.dropEffect = "copy";
+          event.dataTransfer.dropEffect = busy ? "none" : "copy";
+          setOver(true);
         }}
         onDragLeave={(event) => {
           if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setOver(false);
@@ -105,15 +108,15 @@ export function TaskAttachUpload({ workspace, attach, onSettled }: { workspace: 
           if (!hasFiles(event)) return;
           event.preventDefault();
           setOver(false);
-          void send([...event.dataTransfer.files]);
+          if (!busy) void send([...event.dataTransfer.files]);
         }}
       >
-        <span>{over ? "Drop to attach to this task" : "Drag files here to attach them, or"}</span>
-        <Button type="button" variant="outline" size="sm" className="min-h-11 sm:min-h-8" disabled={busy} aria-describedby="task-attach-hint" onClick={() => input.current?.click()}>
+        <span>{over && busy ? "Busy uploading. Drop more once it's done." : over ? "Drop to attach to this task" : "Drag files here to attach them, or"}</span>
+        <Button type="button" variant="outline" size="sm" className="min-h-11 sm:min-h-8" disabled={busy} aria-describedby={hintId} onClick={() => input.current?.click()}>
           Browse files
         </Button>
         <input ref={input} type="file" multiple hidden tabIndex={-1} aria-hidden data-testid="task-attach-input" onChange={(event) => void send([...(event.target.files ?? [])])} />
-        <p id="task-attach-hint" className="w-full text-xs">
+        <p id={hintId} className="w-full text-xs">
           Up to 100 MB each. Programs, installers and password-protected files aren&apos;t accepted. Files are uploaded to this workroom, scanned, and attached here.
         </p>
       </div>

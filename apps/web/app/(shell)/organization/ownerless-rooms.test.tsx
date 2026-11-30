@@ -17,7 +17,7 @@ const room: OwnerlessRoom = { workspace_id: "ws_1", workspace_name: "Launch room
 const groups = [{ orgId: "org_a", org: "Acme", people: [{ id: "per_me", name: "Pat" }, { id: "per_sam", name: "Sam" }, { id: "per_noname", name: null }] }];
 
 beforeEach(() => {
-  setUrl("/settings/organization");
+  setUrl("/organization");
   sent.length = 0;
   replies = [];
   vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {

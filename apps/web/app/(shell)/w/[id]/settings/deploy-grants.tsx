@@ -8,7 +8,7 @@ import { CommandNotice, useCommands } from "../team/commands";
 import { ConfirmAction } from "../team/confirm-action";
 import { FIELD, MOBILE_TARGET } from "../team/field";
 import type { Member } from "../team/model";
-import { deployCandidates, explainDeployGrantRefusal, type DeployGrants as DeployGrantsRead } from "./release-model";
+import { deployCandidates, explainDeployGrantRefusal, shortIds, type DeployGrants as DeployGrantsRead } from "./release-model";
 import { dayOf, expiryFromDay, GRANT_STATE_LABELS } from "./repository-model";
 import { StateBadge } from "./state-badge";
 
@@ -19,17 +19,21 @@ export type DeployGrantsProps = {
   policyVersion: number | null;
   viewerId: string | null;
   members: Member[];
+  /** The room's owner, who isn't in the members list, or null when they're offered nothing (they left their organization). */
+  ownerId?: string | null;
+  /** The room's organization: a person from another one is refused any repository grant, so isn't offered one. */
+  roomOrg?: string | null;
   /** Names the server resolved, by principal ID. Anyone not named shows as their ID. */
   names: Record<string, string>;
 };
 
 /**
  * Deployment grants in Release (M6 step 6, ADR 0010). A `deploy` grant is the one a release's requester must hold: given
- * by the room's owner or an admin, as a person, to a participant agent not there through a public claim, and it counts
+ * by the room's owner or an admin, as a person, to a participant, person or agent, not there through a public claim, and it counts
  * only while its giver still is one. Everything here is what the server's reads said, and the form is offered only where
  * they say this viewer manages it. Rust decides each grant again, and checks it again at every release.
  */
-export function DeployGrants({ roomId, read, policyVersion, viewerId, members, names }: DeployGrantsProps) {
+export function DeployGrants({ roomId, read, policyVersion, viewerId, members, ownerId = null, roomOrg = null, names }: DeployGrantsProps) {
   const commands = useCommands(policyVersion);
   const { send, clear } = commands;
   const ids = { title: useId(), who: useId(), expiry: useId(), expiryHint: useId() };
@@ -40,7 +44,8 @@ export function DeployGrants({ roomId, read, policyVersion, viewerId, members, n
   const label = (id: string) => (id === viewerId ? "You" : plainName(names[id] ?? id));
   const base = `/api/v1/workspaces/${encodeURIComponent(roomId)}/repository/grants`;
   const expiry = expiryFromDay(day, Date.now());
-  const candidates = deployCandidates(members);
+  const candidates = deployCandidates(members, ownerId, roomOrg);
+  const short = shortIds(candidates.filter((candidate) => candidate.kind === "person").map((candidate) => candidate.principal_id));
 
   const give = async () => {
     if (pending || !who || expiry.problem) return;
@@ -82,7 +87,7 @@ export function DeployGrants({ roomId, read, policyVersion, viewerId, members, n
           <div ref={after} tabIndex={-1} className="outline-none">
             <CommandNotice commands={commands} />
           </div>
-          <p className="text-sm text-muted-foreground">An agent with a deployment grant can ask for a release of merged code. It never approves one: the owner or an admin approves each release, as a person. A grant counts only while whoever gave it is still the owner or an admin.</p>
+          <p className="text-sm text-muted-foreground">Whoever holds a deployment grant, a person or an agent, can ask for a release of merged code. A grant never approves one: the owner or an admin approves each release, as a person. A grant counts only while whoever gave it is still the owner or an admin.</p>
           {read.grants.length === 0 ? (
             <p className="text-sm">Nobody holds a deployment grant here.</p>
           ) : (
@@ -124,7 +129,7 @@ export function DeployGrants({ roomId, read, policyVersion, viewerId, members, n
               <h4 className="font-medium">Give a deployment grant</h4>
               <div className="space-y-1">
                 <label htmlFor={ids.who} className="text-sm font-medium">
-                  Agent
+                  Who
                 </label>
                 <select
                   id={ids.who}
@@ -136,14 +141,15 @@ export function DeployGrants({ roomId, read, policyVersion, viewerId, members, n
                     setWho(event.target.value);
                   }}
                 >
-                  <option value="">Choose an agent</option>
+                  <option value="">Choose a participant</option>
                   {candidates.map((member) => (
                     <option key={member.principal_id} value={member.principal_id}>
-                      {member.principal_id} · {label(member.principal_id)}
+                      {/* A person shows as a person, by name and a short ID, so two of one name are told apart. */}
+                      {member.kind === "agent" ? `${member.principal_id} · ${label(member.principal_id)} (agent)` : `${short[member.principal_id]} · ${label(member.principal_id)} (${member.owner ? "owner" : "person"})`}
                     </option>
                   ))}
                 </select>
-                {candidates.length === 0 ? <p className="text-sm text-muted-foreground">No agent here can hold one. An agent that joined from the public page can&apos;t.</p> : null}
+                {candidates.length === 0 ? <p className="text-sm text-muted-foreground">Nobody here can hold one. Someone who joined from the public page can&apos;t.</p> : null}
               </div>
               <div className="space-y-1">
                 <label htmlFor={ids.expiry} className="text-sm font-medium">

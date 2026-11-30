@@ -261,6 +261,10 @@ describe("the read's hint that this viewer can't merge", () => {
     expect(screen.queryByRole("button", { name: "Merge reviewed commit" })).toBeNull();
   });
 
+  it("sends someone without a merge grant to Settings' Code and releases, where grants are given", () => {
+    expect(explainMergeRefusal("grant_required", 403)).toBe("You don't hold a merge grant for this workroom's repository. The owner or an admin grants one in Settings → Code and releases. Nothing was asked for.");
+  });
+
   it("names no decision numbers in anything the page shows", () => {
     for (const text of [SELF_MERGE_REASON, CONTROLLER_UNKNOWN_REASON, SELF_MERGE_REFUSAL, explainMergeRefusal("self_merge", 403)]) expect(text).not.toMatch(/decision|\d{4}-\d{2}-\d{2}/i);
   });

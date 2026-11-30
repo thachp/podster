@@ -47,6 +47,12 @@ describe("each state, in words", () => {
     expect(screen.getByText("Only this workroom's owner and admins can create its repository.")).toBeInTheDocument();
   });
 
+  it("says grants are given under Who can approve and merge, on this same page, not on Team", () => {
+    show({ request: null, repository: null });
+    expect(screen.getByText(/The owner and admins grant push or merge to each participant under Who can approve and merge,/)).toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent(/on Team/);
+  });
+
   it("an owner or admin the deployment doesn't let ask is told so in a sentence, and is offered neither the form nor a retry", () => {
     const sentence = "Creating a repository isn't available to your account on this Podster deployment yet, so one can't be created or set up again from here.";
     const first = show({ request: null, repository: null, delegated: true, may_request: false });

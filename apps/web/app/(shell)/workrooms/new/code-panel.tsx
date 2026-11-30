@@ -84,7 +84,7 @@ export function CodePanel({ offer, source, onSource, repoName, onRepoName, under
             {publicWarning(null).map((line) => (
               <p key={line}>{line}</p>
             ))}
-            <p>Creating a repository grants nobody access to it. The owner and admins grant push or merge on Team.</p>
+            <p>Creating a repository grants nobody access to it. The owner and admins grant push or merge in the workroom&apos;s Settings → Code and releases.</p>
           </Notice>
           <label className="flex items-start gap-2 text-sm">
             <input type="checkbox" className="mt-1 size-4" checked={understood} aria-describedby={ids.warning} aria-disabled={locked || undefined} onChange={(event) => !locked && onUnderstood(event.target.checked)} />

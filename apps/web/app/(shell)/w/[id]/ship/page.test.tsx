@@ -1,8 +1,8 @@
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactElement } from "react";
+import { isValidElement, type ReactElement } from "react";
 import axe from "axe-core";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { routerCalls, setUrl } from "@/test/next-navigation";
 
 // Ship (DEMO-TO-WEB.md slice 7), rendered from mocked gateway reads: the header's button group, the three steps, and which
@@ -14,7 +14,24 @@ const BUILD = `bld_${"1a".repeat(16)}`;
 const REL_A = `rel_${"0a".repeat(16)}`;
 const notFound = { ok: false, status: 404, code: "not_found" };
 
-const state = vi.hoisted(() => ({ asked: [] as string[], replies: new Map<string, unknown>() }));
+const state = vi.hoisted(() => ({ asked: [] as string[], replies: new Map<string, unknown>(), breaks: new Set<string>() }));
+/** Each of Ship's derived parts, made to throw on demand: a test adds its name to `state.breaks`. */
+const breakable = vi.hoisted(() => <M extends Record<string, unknown>>(module: M, names: string[]) =>
+  Object.fromEntries(
+    Object.entries(module).map(([name, value]) => [
+      name,
+      names.includes(name) && typeof value === "function"
+        ? (...args: unknown[]) => {
+            if (state.breaks.has(name)) throw new TypeError("odd answer");
+            return (value as (...args: unknown[]) => unknown)(...args);
+          }
+        : value,
+    ]),
+  ) as M,
+);
+vi.mock("./release-history", async (original) => breakable(await original<Record<string, unknown>>(), ["historyRead", "releaseNow"]));
+vi.mock("./room-app", async (original) => breakable(await original<Record<string, unknown>>(), ["roomAppRead"]));
+vi.mock("./ship-model", async (original) => breakable(await original<Record<string, unknown>>(), ["releasePlan"]));
 vi.mock("react", async (original) => ({ ...(await original<object>()), cache: <T,>(fn: T) => fn }));
 vi.mock("@/lib/gateway/server", () => ({
   gatewayQuery: async (path: string) => {
@@ -30,6 +47,7 @@ vi.mock("@/lib/gateway/server", () => ({
 }));
 
 const { default: Ship } = await import("./page");
+const { LIVE_FAILED } = await import("./section-boundary");
 const show = async (section?: string) => {
   setUrl(section ? `/w/ws_1/ship?section=${section}` : "/w/ws_1/ship");
   return render((await Ship({ params: Promise.resolve({ id: "ws_1" }) })) as ReactElement);
@@ -62,6 +80,7 @@ function owner({ visibility = "public", tasks = [task("tsk_a", "Ship the todo ap
 beforeEach(() => {
   state.asked.length = 0;
   state.replies.clear();
+  state.breaks.clear();
 });
 
 describe("the header", () => {
@@ -404,4 +423,108 @@ describe("Infrastructure", () => {
     expect(state.asked).not.toContain("/api/v1/workspaces/ws_1/app");
     expect(screen.queryByRole("img")).toBeNull();
   });
+});
+
+/**
+ * Ship's own server components: every export of the files in this folder without "use client". `functionsIn` renders these
+ * and walks what they return, as the server would. It can't see into server components from other folders (the design
+ * system's, the shell's), which it walks the props of but doesn't render; none of those takes a function from Ship today.
+ */
+const SERVER_FILES = ["ship-steps.tsx", "release-progress.tsx", "app-diagram.tsx"];
+const serverComponents = new Set<unknown>();
+for (const file of SERVER_FILES) {
+  const module = (await import(/* @vite-ignore */ `./${file}`)) as Record<string, unknown>;
+  for (const value of Object.values(module)) if (typeof value === "function") serverComponents.add(value);
+}
+
+/**
+ * Every function a server page puts in the tree it returns, or that Ship's own server components return: a prop, a child, or
+ * anything nested in either. React can't send a function from a server component to a client component, and the server
+ * render throws (staging, 2026-11-30); jsdom renders it happily, so this walks the tree instead.
+ */
+function functionsIn(node: unknown, path = "page", seen = new Set<unknown>()): string[] {
+  if (typeof node === "function") return [path];
+  if (typeof node !== "object" || node === null || seen.has(node)) return [];
+  seen.add(node);
+  if (Array.isArray(node)) return node.flatMap((child, i) => functionsIn(child, `${path}[${i}]`, seen));
+  if (isValidElement(node)) {
+    const type = node.type as string | ((props: unknown) => unknown) | { name?: string; displayName?: string };
+    const name = typeof type === "string" ? type : ((type as { displayName?: string }).displayName ?? (type as { name?: string }).name ?? "component");
+    const props = Object.entries(node.props as Record<string, unknown>).flatMap(([key, value]) => functionsIn(value, `${path} > ${name}.${key}`, seen));
+    const rendered = serverComponents.has(type) ? functionsIn((type as (props: unknown) => unknown)(node.props), `${path} > ${name}()`, seen) : [];
+    return [...props, ...rendered];
+  }
+  if (Object.getPrototypeOf(node) !== Object.prototype) return [];
+  return Object.entries(node).flatMap(([key, value]) => functionsIn(value, `${path}.${key}`, seen));
+}
+
+describe("a release waiting for approval of the live commit, with only a variable added (staging, 2026-11-30)", () => {
+  const ID = (n: number) => `rel_${n.toString(16).padStart(32, "0")}`;
+  // r4 is live at commit A; r5 asks for commit A again because SHOP_TZ was added (PR 731's variables-only release).
+  const live = { id: ID(4), number: 4, task_id: "tsk_a", commit_sha: SHA_A, state: "served", served: true, requested_at: 400, approved_at: 410, finished_at: 420, rollback_to: null, failure_code: null };
+  const pending = { ...live, id: ID(5), number: 5, state: "awaiting_approval", served: false, requested_at: 500, approved_at: null, finished_at: null };
+  // getTaskReleaseStatus names the commit's latest attempt, r5, and says the commit is served (core's release_report).
+  const taskStatus = { exists: true, release_id: ID(5), commit_sha: SHA_A, state: "awaiting_approval", observed_at: 500, failure_code: null, served: true, result_url: "https://k3v9q2.apps.example/", waiting: null };
+  const approval = { id: ID(5), task_id: "tsk_a", commit_sha: SHA_A, state: "awaiting_approval", requested_by: "per_owner", requested_at: 500, from_preview: REL_A, build_id: BUILD, preview_served_at: 160, storage_warning: false, preview_replaced: false, preview_notice: null, storage_notice: null, env_version: 2, env_changes: { added: ["SHOP_TZ"], changed: [], removed: [] }, env_static: false };
+
+  function staging() {
+    owner({ statuses: { tsk_a: status(SHA_A, 100, taskStatus) } });
+    state.replies.set("/api/v1/workspaces/ws_1/releases", { ok: true, data: { releases: [pending, live], next_cursor: null } });
+    state.replies.set("/api/v1/workspaces/ws_1/release-approvals", { ok: true, data: { releases: [approval], more: false } });
+    state.replies.set("/api/v1/workspaces/ws_1/app", { ok: true, data: { live: true, release_id: ID(4), kind: "code", store: { exists: false, state: null }, hosts: [{ host: "k3v9q2.apps.example", kind: "default" }] } });
+    state.replies.set("/api/v1/workspaces/ws_1/app-env", { ok: true, data: { version: 2, variables: [{ name: "SHOP_TZ", kind: "plain", value: "UTC", preview: { mode: "same" }, set_by: "per_owner", updated_at: 450 }], live: { env_version: 1, static: false, changes: { added: ["SHOP_TZ"], changed: [], removed: [] } } } });
+  }
+
+  it("hands only data to the components it renders, so the server render doesn't throw", async () => {
+    staging();
+    setUrl("/w/ws_1/ship");
+    const tree = await Ship({ params: Promise.resolve({ id: "ws_1" }) });
+    expect(functionsIn(tree)).toEqual([]);
+  });
+
+  it("shows r4 live, the waiting release, its variable change and History's r4", async () => {
+    staging();
+    await show();
+    expect(screen.getByRole("region", { name: "Release 4 is live" })).toBeInTheDocument();
+    const waiting = screen.getByRole("list", { name: "Releases waiting for approval" });
+    expect(waiting).toHaveTextContent("App variables: this release adds SHOP_TZ.");
+    expect(within(screen.getByRole("region", { name: "History" })).getByText("Live")).toBeInTheDocument();
+  });
+});
+
+describe("one derived part that throws (2026-11-30)", () => {
+  function brokenBy(part: string) {
+    owner();
+    state.replies.set("/api/v1/workspaces/ws_1/releases", { ok: true, data: { releases: [{ ...replacedZ, id: `rel_${"0f".repeat(16)}`, number: 2, task_id: "tsk_a", commit_sha: SHA_A, state: "served", served: true }, replacedZ], next_cursor: null } });
+    state.replies.set("/api/v1/workspaces/ws_1/app", { ok: true, data: { live: true, release_id: REL_A, kind: "code", store: { exists: false, state: null }, hosts: [{ host: "k3v9q2.apps.example", kind: "default" }] } });
+    state.breaks.add(part);
+    return vi.spyOn(console, "error").mockImplementation(() => {});
+  }
+
+  afterEach(() => vi.restoreAllMocks());
+
+  for (const [part, logged, shows] of [
+    ["historyRead", "history", () => expect(within(screen.getByRole("region", { name: "History" })).getByText(/Couldn.t refresh/)).toBeInTheDocument()],
+    ["roomAppRead", "app", async () => {
+      await userEvent.click(within(screen.getByRole("group", { name: "Ship" })).getByRole("button", { name: "Infrastructure" }));
+      expect(within(screen.getByRole("region", { name: "What Podster runs for this workroom" })).getByText(/Couldn.t refresh/)).toBeInTheDocument();
+    }],
+    ["releaseNow", "now", () => {
+      expect(screen.getByText(LIVE_FAILED)).toBeInTheDocument();
+      expect(screen.queryByRole("region", { name: /is live/ })).toBeNull();
+    }],
+    ["releasePlan", "plan", () => {
+      expect(within(screen.getByRole("region", { name: "Release to customers" })).getByText(/Ship can.t tell whether this workroom has a preview to release from/)).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Release to customers" })).toBeNull();
+    }],
+  ] as const) {
+    it(`says so where ${part} would have drawn, renders the rest, and logs only the room, the part and the error's name`, async () => {
+      const log = brokenBy(part);
+      await show();
+      await shows();
+      expect(screen.getByRole("heading", { name: "Approved, not live yet", hidden: true })).toBeInTheDocument();
+      const calls = log.mock.calls.filter(([first]) => first === "ship_part_failed");
+      expect(calls).toEqual([["ship_part_failed", { workspace: "ws_1", part: logged, error: "TypeError" }]]);
+    });
+  }
 });

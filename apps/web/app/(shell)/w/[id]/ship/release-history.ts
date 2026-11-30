@@ -166,7 +166,8 @@ export type ReleaseNow = {
 };
 
 const ON_ITS_WAY = new Set<TaskRelease["state"]>(["queued", "uploading", "uncertain", "awaiting_confirmation"]);
-const NOTHING: ReleaseNow = { live: null, going: null, failed: null, takenOff: null, goBackTo: null };
+/** Nothing live, on its way, failed or taken off: what Ship draws where there is nothing to say. */
+export const NOTHING: ReleaseNow = { live: null, going: null, failed: null, takenOff: null, goBackTo: null };
 
 const httpsUrl = (url: string | null) => {
   if (!url) return null;

@@ -6,8 +6,7 @@ import { gatewayQuery, getIdentity, getOrganizations } from "@/lib/gateway/serve
 import { isArchived, loadWorkroom } from "@/lib/workroom";
 import type { GatewayResult } from "@/lib/gateway/result";
 import { loadNames, loadTasks, orgNamesOf, orgRows } from "../tasks/load-tasks";
-import { canCreateTask, parseCrossRoomTarget, roleOf } from "../tasks/task-model";
-import { TaskSheet } from "../tasks/task-sheet";
+import { canCreateTask, roleOf } from "../tasks/task-model";
 import { hostnameAvailability, releaseAvailability, type AppHostname, type ReleaseConfig } from "../settings/release-model";
 import type { RepoGrant, RoomRepository } from "../settings/repository-model";
 import type { RoomVisibilityValue } from "../settings/visibility-model";
@@ -18,12 +17,14 @@ import { previewRead, previewState } from "./preview-model";
 import { PreviewSection } from "./preview-section";
 import { AppDomain, PreviewHostname } from "./custom-domain";
 import { ReleaseHistory, ReleaseStep } from "./release-step";
-import { historyRead, releaseNow } from "./release-history";
+import { historyRead, NOTHING, releaseNow, type HistoryRead, type ReleaseNow } from "./release-history";
 import { LiveBanner } from "./live-banner";
 import { ReleaseFailed, ReleaseGoing, TakenOff } from "./release-progress";
 import { ApprovedWork, Infrastructure, Step } from "./ship-steps";
 import { ShipSections } from "./ship-sections";
 import { ShareRepository } from "./share-repository";
+import { ShipTaskSheet } from "./ship-task-sheet";
+import { LIVE_FAILED, PartFailed, SectionBoundary } from "./section-boundary";
 import { roomAppRead } from "./room-app";
 import { appEnvRead } from "./env-model";
 import { EnvSection } from "./env-section";
@@ -31,6 +32,19 @@ import { holdsDeployGrant, liveNow, MAX_TASK_CHECKS, releasePlan, shipTaskOf, ty
 
 /** A read that threw, such as a lost connection, is a failed read: its section says so, and the page still renders. */
 const settled = <T,>(read: Promise<GatewayResult<T>>) => read.catch((): GatewayResult<T> => ({ ok: false, status: 0, code: "read_failed" }));
+
+/**
+ * Works out one part of the page from reads already made. If that throws on an answer it didn't expect, the part shows as a
+ * failed read and the rest of Ship renders. The error is logged with the room's ID and the part's name only, never a body.
+ */
+function guarded<T>(workspace: string, part: string, work: () => T, fallback: T): T {
+  try {
+    return work();
+  } catch (error) {
+    console.error("ship_part_failed", { workspace, part, error: error instanceof Error ? error.name : "unknown" });
+    return fallback;
+  }
+}
 
 /** Enough finished tasks to choose a preview from. Past this, the newest are offered. */
 const TASK_PAGES = 2;
@@ -112,14 +126,16 @@ export default async function Ship({ params }: { params: Promise<{ id: string }>
   const titles = Object.fromEntries(finished.map((task) => [task.id, task.title]));
   const shown = previewState(read.kind === "read" ? read.preview : null);
   const config = releaseAnswer.kind === "on" ? releaseAnswer.data : null;
-  const history = releasesRead ? (historyRead(releasesRead, shipTasks, taskList?.ok === false) ?? { kind: "failed" as const }) : null;
-  const app = roomAppRead(appRead);
+  const history: HistoryRead | null = releasesRead ? guarded(id, "history", () => historyRead(releasesRead, shipTasks, taskList?.ok === false) ?? { kind: "failed" }, { kind: "failed" }) : null;
+  const app = guarded(id, "app", () => roomAppRead(appRead), { kind: "failed" });
   // Where the release stands now (gap item 4, 2026-11-29): the live banner and the panels above the steps, from the same reads.
-  const now = releaseNow(history, shipTasks, app);
+  // Null where working it out failed: then the banner's place says so, and the rest of Releases draws from nothing live.
+  const nowRead = guarded<ReleaseNow | null>(id, "now", () => releaseNow(history, shipTasks, app), null);
+  const now = nowRead ?? NOTHING;
   // What customers have: the room's live release, or else a checked task's served one, with the preview the server compared.
   const liveCommit = now.live?.release.commitSha ?? liveNow(shipTasks)?.release.commit_sha ?? null;
   const live = liveCommit ? { commitSha: liveCommit, serving } : null;
-  const plan = releasePlan({ read, tasks: shipTasks, failedChecks: taskList?.ok === false ? failedChecks + 1 : failedChecks, isPublic, archived, env: envRead, live });
+  const plan = guarded(id, "plan", () => releasePlan({ read, tasks: shipTasks, failedChecks: taskList?.ok === false ? failedChecks + 1 : failedChecks, isPublic, archived, env: envRead, live }), { kind: "unknown" });
   const mayGoBack = mayRelease && isPublic !== false && !archived;
   // Write a fix task goes to the Board's New task, shown only to whom the Board shows it: a person who is the owner, an admin
   // or a member, in a room that isn't archived. Display only: Rust decides the task again.
@@ -131,7 +147,7 @@ export default async function Ship({ params }: { params: Promise<{ id: string }>
     </Step>
   ) : (
     <>
-      <LiveBanner roomId={id} now={now} mayGoBack={mayGoBack} />
+      {nowRead === null ? <PartFailed message={LIVE_FAILED} /> : <LiveBanner roomId={id} now={now} mayGoBack={mayGoBack} />}
       {now.going ? <ReleaseGoing going={now.going} /> : null}
       {now.failed ? <ReleaseFailed release={now.failed} live={now.live?.release ?? null} mayRelease={mayGoBack} fixTaskHref={fixTaskHref} /> : null}
       {now.takenOff ? <TakenOff release={now.takenOff} mayRelease={mayGoBack} fixTaskHref={fixTaskHref} /> : null}
@@ -182,9 +198,12 @@ export default async function Ship({ params }: { params: Promise<{ id: string }>
 
   return (
     <>
-      <ShipSections description="Approved work goes to customers through the preview, so you release what you tried." sections={{ releases, infrastructure, settings }} />
+      <ShipSections
+        description="Approved work goes to customers through the preview, so you release what you tried."
+        sections={{ releases: <SectionBoundary>{releases}</SectionBoundary>, infrastructure: <SectionBoundary>{infrastructure}</SectionBoundary>, settings: <SectionBoundary>{settings}</SectionBoundary> }}
+      />
       {repository?.ok ? <ShareRepository workspace={id} repository={repository.data} /> : null}
-      {approvals.length > 0 && me ? <TaskSheet me={me} names={names} orgNames={orgNamesOf(orgs)} resolve={parseCrossRoomTarget} /> : null}
+      {approvals.length > 0 && me ? <ShipTaskSheet me={me} names={names} orgNames={orgNamesOf(orgs)} /> : null}
     </>
   );
 }

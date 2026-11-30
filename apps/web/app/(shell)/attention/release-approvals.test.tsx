@@ -78,6 +78,15 @@ describe("release approvals on Today", () => {
     expect(sent[0].key).toMatch(/^[0-9a-f-]{36}$/);
   });
 
+  it("says the variables a release changes in the approval dialog too, not only on the card (staging, 2026-11-30)", async () => {
+    const user = userEvent.setup();
+    show(read([item({ env_version: 2, env_changes: { added: ["SHOP_TZ"], changed: [], removed: [] }, env_static: false })]));
+    const words = "App variables: this release adds SHOP_TZ.";
+    expect(screen.getByRole("article", { name: "Release of commit a1b2c3d4e5f6" })).toHaveTextContent(words);
+    await user.click(screen.getByRole("button", { name: "Approve release of commit a1b2c3d4e5f6" }));
+    expect(await screen.findByRole("alertdialog")).toHaveTextContent(words);
+  });
+
   it("declines through its own route, and the confirmation says nothing is uploaded", async () => {
     const user = userEvent.setup();
     show(read([item()]));

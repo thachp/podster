@@ -98,6 +98,8 @@ export function ApprovalCard({ item, me, names, taskTitle }: { item: ApprovalIte
   const commit = shortSha(release.commit_sha);
   const room = plainName(workspaceName);
   const build = approvalBuild(release);
+  // The card's words about the app's variables, said again in the approval dialog, which is what the approver reads last.
+  const envWords = envChangeWords(release);
 
   const decide = async (verb: Verb) => {
     setSaving(true);
@@ -146,7 +148,7 @@ export function ApprovalCard({ item, me, names, taskTitle }: { item: ApprovalIte
               {release.preview_replaced ? " · the preview now shows a different build" : null}
             </p>
           ) : null}
-          {envChangeWords(release) ? <p className="break-words">{envChangeWords(release)}</p> : null}
+          {envWords ? <p className="break-words">{envWords}</p> : null}
           {problem ? (
             <p role="alert" className="text-foreground">
               {problem}
@@ -182,13 +184,16 @@ export function ApprovalCard({ item, me, names, taskTitle }: { item: ApprovalIte
             trigger={`Approve release of commit ${commit}`}
             title={`Approve the release of commit ${commit}?`}
             description={
-              build ? (
-                <FromPreview release={release} build={build} commit={commit} room={room} who={textNameOf(release.requested_by, me, names)} />
-              ) : (
-                <>
-                  Podster uploads exactly commit <code className="font-mono">{commit}</code> from {room}&apos;s repository and serves it as the workroom&apos;s app, once it has checked again that release is allowed. {WHAT_AN_APP_IS}
-                </>
-              )
+              <>
+                {build ? (
+                  <FromPreview release={release} build={build} commit={commit} room={room} who={textNameOf(release.requested_by, me, names)} />
+                ) : (
+                  <>
+                    Podster uploads exactly commit <code className="font-mono">{commit}</code> from {room}&apos;s repository and serves it as the workroom&apos;s app, once it has checked again that release is allowed. {WHAT_AN_APP_IS}
+                  </>
+                )}
+                {envWords ? <span className="mt-2 block break-words">{envWords}</span> : null}
+              </>
             }
           />
         </>

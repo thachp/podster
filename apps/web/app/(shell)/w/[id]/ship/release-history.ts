@@ -185,9 +185,12 @@ function liveAddress(release: ReleaseRecord, tasks: ShipTask[], app: RoomAppRead
     if (link) return { link, host: new URL(link).hostname };
   }
   if (app?.kind === "app" && app.app.live && app.app.releaseId === release.id) {
-    const host = (app.app.hosts.find((entry) => entry.kind === "custom") ?? app.app.hosts.find((entry) => entry.kind === "default"))?.host ?? null;
-    const link = hostLink(host);
-    if (link) return { link, host };
+    // Custom domain first; a host that isn't a plain DNS name falls back to the next.
+    for (const kind of ["custom", "default"] as const) {
+      const host = app.app.hosts.find((entry) => entry.kind === kind)?.host ?? null;
+      const link = hostLink(host);
+      if (link) return { link, host };
+    }
   }
   return { link: null, host: null };
 }
@@ -203,7 +206,10 @@ export function releaseNow(history: HistoryRead | null, tasks: ShipTask[] = [], 
   const live = liveRecord ? { release: liveRecord, againOf: liveRecord.rollbackTo ? (byId.get(liveRecord.rollbackTo) ?? null) : null, ...liveAddress(liveRecord, tasks, app) } : null;
   let takenOff: ReleaseRecord | null = null;
   if (history.kind === "rows" && liveRecord?.rollbackTo && latest === liveRecord) {
-    takenOff = records.slice(records.indexOf(liveRecord) + 1).find((record) => record.state === "replaced" && !record.served) ?? null;
+    // The release live just before the go-back: the first older one that left the live site. Only a replaced one, and never
+    // the go-back's own target, was taken off by it; one taken off when release was switched off wasn't.
+    const before = records.slice(records.indexOf(liveRecord) + 1).find((record) => !record.served && (record.state === "replaced" || record.state === "unpublished")) ?? null;
+    takenOff = before && before.state === "replaced" && before.id !== liveRecord.rollbackTo ? before : null;
   }
   const goBackTo = liveRecord && !liveRecord.rollbackTo && !going ? (history.rows.find((row) => canGoBack(row) && row.release.commitSha !== liveRecord.commitSha)?.release ?? null) : null;
   return { live, going, failed, takenOff, goBackTo };

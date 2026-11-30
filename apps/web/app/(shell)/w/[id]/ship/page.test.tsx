@@ -294,15 +294,42 @@ describe("where the release stands now (gap item 4)", () => {
     expect(within(failed).queryByRole("button")).toBeNull();
   });
 
-  it("offers neither Try again nor Write a fix task to a viewer who could use neither", async () => {
-    owner();
-    releases(rec(5, "failed", false, { failure_code: "release_too_large" }));
-    state.replies.set("/api/v1/workspaces/ws_1/repository/grants", { ok: true, data: { grants: [] } });
-    state.replies.set("/api/v1/workspaces/ws_1", { ok: true, data: { ...room, owner: "per_other" } });
-    await show();
-    const failed = screen.getByRole("region", { name: "The release didn't go live" });
-    expect(failed).toHaveTextContent("Nothing changed for customers.");
-    expect(within(failed).queryByRole("link")).toBeNull();
+  describe("each gate on Try again and Write a fix task, alone", () => {
+    const failedPanel = async (setup: () => void) => {
+      owner();
+      releases(rec(5, "failed", false, { failure_code: "release_too_large" }));
+      setup();
+      await show();
+      const failed = screen.getByRole("region", { name: "The release didn't go live" });
+      return { tryAgain: within(failed).queryByRole("link", { name: "Try again" }), fixTask: within(failed).queryByRole("link", { name: "Write a fix task" }), failed };
+    };
+
+    it("hides Write a fix task in an archived room", async () => {
+      const { fixTask } = await failedPanel(() => state.replies.set("/api/v1/workspaces/ws_1", { ok: true, data: { ...room, status: "archived" } }));
+      expect(fixTask).toBeNull();
+    });
+
+    it("hides Write a fix task from a guest, who keeps Try again with their own deployment grant", async () => {
+      const { fixTask, tryAgain } = await failedPanel(() => state.replies.set("/api/v1/workspaces/ws_1", { ok: true, data: { ...room, owner: "per_other", members: [{ principal_id: "per_owner", role: "guest" }] } }));
+      expect(fixTask).toBeNull();
+      expect(tryAgain).toHaveAttribute("href", "#ship-release");
+    });
+
+    it("shows Write a fix task to a member without a deployment grant, who isn't offered Try again", async () => {
+      const { fixTask, tryAgain, failed } = await failedPanel(() => {
+        state.replies.set("/api/v1/workspaces/ws_1", { ok: true, data: { ...room, owner: "per_other", members: [{ principal_id: "per_owner", role: "member" }] } });
+        state.replies.set("/api/v1/workspaces/ws_1/repository/grants", { ok: true, data: { grants: [] } });
+      });
+      expect(fixTask).toHaveAttribute("href", "/w/ws_1/tasks");
+      expect(tryAgain).toBeNull();
+      expect(failed).toHaveTextContent("Nothing changed for customers.");
+    });
+
+    it("hides Try again in a private room, and keeps Write a fix task", async () => {
+      const { fixTask, tryAgain } = await failedPanel(() => state.replies.set("/api/v1/workspaces/ws_1/visibility", { ok: true, data: { visibility: "private" } }));
+      expect(tryAgain).toBeNull();
+      expect(fixTask).toHaveAttribute("href", "/w/ws_1/tasks");
+    });
   });
 
   it("after a go-back, says which release is live again and which is off the live site, with Release it again going through step 3", async () => {

@@ -128,6 +128,24 @@ describe("releaseNow, the top of Releases", () => {
     expect(releaseNow(list(wire(6, "failed"), wire(5, "served", true, { rollback_to: ID(3) }), wire(4, "replaced"))).takenOff).toBeNull();
   });
 
+  it("never says the go-back's own target, or a release taken off when release was switched off, is off the live site", () => {
+    // r3 replaced by r4, r4 taken off, then a go-back to r3 serves r5.
+    const toThree = releaseNow(list(wire(5, "served", true, { rollback_to: ID(3) }), wire(4, "unpublished"), wire(3, "replaced")));
+    expect(liveHeading(toThree.live!)).toBe("Release 3 is live again");
+    expect(toThree.takenOff).toBeNull();
+    // The same history, going back to r2 instead: r4 left by being taken off, not by the go-back.
+    const toTwo = releaseNow(list(wire(5, "served", true, { rollback_to: ID(2) }), wire(4, "unpublished"), wire(3, "replaced"), wire(2, "replaced")));
+    expect(liveHeading(toTwo.live!)).toBe("Release 2 is live again");
+    expect(toTwo.takenOff).toBeNull();
+    // The target as the newest replaced record.
+    expect(releaseNow(list(wire(5, "served", true, { rollback_to: ID(4) }), wire(4, "replaced"), wire(3, "replaced"))).takenOff).toBeNull();
+  });
+
+  it("falls back to the default host where the custom one isn't a plain DNS name", () => {
+    const now = releaseNow(list(wire(4, "served", true)), [], app(ID(4), [{ host: "Bad Host!", kind: "custom" }, { host: "k3.apps.example", kind: "default" }]));
+    expect(now.live).toMatchObject({ link: "https://k3.apps.example/", host: "k3.apps.example" });
+  });
+
   it("names a release by its commit where the server gives no numbers, and shows nothing for a failed or missing read", () => {
     const now = releaseNow(list(wire(1, "served", true, { number: null })));
     expect(liveHeading(now.live!)).toBe("Commit bbbbbbb is live");

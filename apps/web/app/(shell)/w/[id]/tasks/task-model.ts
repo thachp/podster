@@ -354,8 +354,6 @@ export function changeProblem(change: TaskChange, code: string, status: number) 
   if (status === 401) return `${nothingChanged} Your session has ended. Copy anything you want to keep, then sign in again.`;
   if (status === 429) return `${nothingChanged} Too many requests, so wait a minute and try again.`;
   if (code === "workspace_archived") return `${nothingChanged} This workroom is archived, so nothing new can happen in it. Its owner or an admin can bring it back.`;
-  if (code === "cycles_off") return `${nothingChanged} Cycles are off in this workroom now, so choose No cycle. The owner or an admin can turn them on in Settings.`;
-  if (code === "cycle_not_found") return `${nothingChanged} That cycle isn't in this workroom any more, so choose another.`;
   return `${nothingChanged} ${REFUSED[change][code] ?? "You may no longer be allowed to do this."}`;
 }
 
@@ -385,6 +383,8 @@ export function createProblem(status: number, code: string) {
   if (code === "invalid_argument") return `${nothingChanged} Check the fields. The title and instructions are required, and the reviewer and assignee must still be in this workroom.`;
   if (code === "limit_exceeded") return `${nothingChanged} This workroom has too many open tasks. Finish or cancel some first.`;
   if (code === "workspace_archived") return `${nothingChanged} This workroom is archived, so nothing new can happen in it. Its owner or an admin can bring it back.`;
+  if (code === "cycles_off") return `${nothingChanged} Cycles are off in this workroom now, so choose No cycle and create it again.`;
+  if (code === "cycle_not_found") return `${nothingChanged} That cycle isn't in this workroom any more, so choose another, or No cycle.`;
   // Stays general, because anything more may say something about access.
   return `${nothingChanged} You may no longer be allowed to do this.`;
 }

@@ -99,7 +99,7 @@ export function CycleStrip({ workspace, read, selection, view, archived, onCreat
     if (!sent.ok) return say("error", sent.text);
     setOffering(null);
     const moved = sent.data.moved;
-    say("ok", choice === "leave" ? `${cycleName(cycle)} ended. Its unfinished tasks stay in it.` : `${cycleName(cycle)} ended. Moved ${tasksText(moved)} to ${to ? cycleName(to) : "No cycle"}.`);
+    say("ok", choice === "leave" ? (cycle.counts.unfinished > 0 ? `${cycleName(cycle)} ended. Its unfinished tasks stay in it.` : `${cycleName(cycle)} ended.`) : `${cycleName(cycle)} ended. Moved ${tasksText(moved)} to ${to ? cycleName(to) : "No cycle"}.`);
   };
 
   let body: React.ReactNode;
@@ -152,8 +152,9 @@ export function CycleStrip({ workspace, read, selection, view, archived, onCreat
             <Button kind="ghost" size="sm" className={BUTTON} onClick={() => setEditing({ mode: "edit", cycle })}>
               Edit
             </Button>
-            {early && unfinished > 0 && offering !== cycle.id ? (
-              <Button ref={endButton} kind="ghost" size="sm" className={BUTTON} onClick={() => setOffering(cycle.id)}>
+            {/* Any running cycle can end early (ruling, 2026-11-29). With nothing unfinished there's nothing to choose, so it just ends. */}
+            {early && offering !== cycle.id ? (
+              <Button ref={endButton} kind="ghost" size="sm" className={BUTTON} disabled={pending} onClick={() => (unfinished > 0 ? setOffering(cycle.id) : void end(cycle, "leave"))}>
                 End cycle
               </Button>
             ) : null}

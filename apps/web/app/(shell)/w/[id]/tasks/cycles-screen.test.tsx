@@ -270,3 +270,71 @@ describe("the task Sheet's Cycle", () => {
     expect(screen.queryByText("Cycle", { selector: "dt" })).toBeNull();
   });
 });
+
+describe("review fixes", () => {
+  it("words a create refused for cycles in plain words that suggest No cycle", async () => {
+    const { createProblem } = await import("./task-model");
+    expect(createProblem(409, "cycles_off")).toBe("That didn't save, and nothing changed. Cycles are off in this workroom now, so choose No cycle and create it again.");
+    expect(createProblem(404, "cycle_not_found")).toBe("That didn't save, and nothing changed. That cycle isn't in this workroom any more, so choose another, or No cycle.");
+    const user = userEvent.setup();
+    reply = (url, init) => (url.endsWith("/tasks") && init?.method === "POST" ? new Response(JSON.stringify({ error: { code: "cycles_off", message: "cycles_off" } }), { status: 409 }) : undefined);
+    show();
+    await user.click(screen.getByRole("button", { name: "New task" }));
+    const dialog = screen.getByRole("dialog", { name: "New task" });
+    await user.type(within(dialog).getByLabelText("Title"), "T");
+    await user.type(within(dialog).getByLabelText("Instructions"), "I");
+    await user.click(within(dialog).getByRole("button", { name: "Create task" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("Cycles are off in this workroom now, so choose No cycle");
+  });
+
+  it("offers End cycle on a running cycle with every task done, and it just ends, with no offer", async () => {
+    const user = userEvent.setup();
+    const allDone = { ...running, counts: { tasks: 2, completed: 2, unfinished: 0 } };
+    reply = (url) => (url.endsWith("/cycles/c2/end") ? new Response(JSON.stringify({ cycle: { ...allDone, state: "past" }, moved: 0 }), { status: 200 }) : undefined);
+    show({ cycles: cyclesRead({ cycles: [past, allDone, next] }) });
+    await user.click(screen.getByRole("button", { name: "End cycle" }));
+    expect(screen.queryByRole("group", { name: /End Cycle c2/ })).toBeNull();
+    expect(sent).toEqual([{ url: "/api/v1/workspaces/ws_1/cycles/c2/end", method: "POST", body: { version: 2, unfinished: "leave" } }]);
+    await waitFor(() => expect(screen.getByText("Cycle c2 ended.")).toBeInTheDocument());
+  });
+
+  it("while off, never asks for cycles or narrows by one, even with ?cycle= in the URL and more than one page", async () => {
+    const user = userEvent.setup();
+    setUrl("/w/ws_1/tasks?cycle=c2");
+    reply = (url) => (url.includes("/tasks?") ? new Response(JSON.stringify({ tasks: [task("z", null)], next_cursor: "z" }), { status: 200 }) : undefined);
+    show({ cycles: { enabled: false }, room: { ...room(), cycles_enabled: false }, cursor: "d" });
+    expect(titles()).toHaveLength(4);
+    await user.click(screen.getByRole("button", { name: "Load more" }));
+    await waitFor(() => expect(urls.some((url) => url.includes("/tasks?"))).toBe(true));
+    expect(urls.filter((url) => url.includes("/cycles") || url.includes("cycle="))).toEqual([]);
+  });
+
+  it("loadCycles skips getCycles while off, and reads it while on", async () => {
+    const { loadCycles } = await import("./load-tasks");
+    const query = vi.fn(async () => ({ ok: true as const, data: cyclesRead() }));
+    expect(await loadCycles(query as never, "ws_1", false)).toEqual({ enabled: false });
+    expect(await loadCycles(query as never, "ws_1", undefined)).toEqual({ enabled: false });
+    expect(query).not.toHaveBeenCalled();
+    expect(await loadCycles(query as never, "ws_1", true)).toMatchObject({ enabled: true });
+    expect(query).toHaveBeenCalledWith("/api/v1/workspaces/ws_1/cycles");
+  });
+
+  it("drops a filter's kept pages and cursor when the Cycle filter changes", async () => {
+    const { renderHook, act } = await import("@testing-library/react");
+    const { useTaskPages } = await import("./task-pages");
+    reply = (url) => (url.includes("/tasks?") ? new Response(JSON.stringify({ tasks: [task(url.includes("cycle=c2") ? "p" : "q", "c2")], next_cursor: url.includes("cycle=c2") ? "p" : "q" }), { status: 200 }) : undefined);
+    const firstRead = {};
+    const { result, rerender } = renderHook(({ filter }) => useTaskPages("ws_1", filter, "", 0, firstRead), { initialProps: { filter: "&order=newest&cycle=c2" } });
+    act(() => result.current.load());
+    await waitFor(() => expect(result.current.cursor).toBe("p"));
+    expect(result.current.tasks.map((t) => t.id)).toEqual(["p"]);
+    rerender({ filter: "&order=newest&cycle=c3" });
+    // Nothing from c2 carries over: no rows, and the next read starts at the beginning, not at c2's cursor.
+    expect(result.current.tasks).toEqual([]);
+    expect(result.current.cursor).toBe("");
+    urls.length = 0;
+    act(() => result.current.load());
+    await waitFor(() => expect(result.current.cursor).toBe("q"));
+    expect(urls).toEqual(["/api/v1/workspaces/ws_1/tasks?cursor=&order=newest&cycle=c3"]);
+  });
+});

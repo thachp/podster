@@ -67,7 +67,7 @@ type Room = { room: string; owner: Who; admin: Who; requester: Who; org: string;
  * release of it that member asked for, through the route, awaiting approval. Its label isn't in D1's lookup table yet.
  * The room's provider is switched off. `requesterRole` makes the one who asks an admin, to approve their own.
  */
-async function room(opts: { org?: string; admin?: string; requesterRole?: "member" | "admin"; envVersion?: number } = {}): Promise<Room> {
+async function room(opts: { org?: string; admin?: string; requesterRole?: "member" | "admin"; envVersion?: number; before?: (sql: any) => void } = {}): Promise<Room> {
   const n = ++rooms;
   const org = opts.org ?? `org_ra_${n}`;
   const owner: Who = { id: `per_ra_owner_${n}`, org, adminOrgs: [org] };
@@ -93,6 +93,7 @@ async function room(opts: { org?: string; admin?: string; requesterRole?: "membe
       sql.exec("INSERT INTO app_env (name, kind, plain_value, preview_mode, change_no, set_by, updated_at) VALUES ('SHOP_TZ', 'plain', 'UTC', 'same', 1, ?, 1)", owner.id);
       sql.exec("INSERT INTO app_env_state (singleton, version) VALUES (1, ?)", opts.envVersion);
     }
+    opts.before?.(sql);
   });
   // The room's alarms are the test's from here on.
   await manualAlarms(stub(id));
@@ -825,6 +826,53 @@ describe("the app's variables (decision 277): an approval names their version, a
       env_changes: { added: [], changed: [], removed: [] },
       rollback_env: { names: [], changed_since: [], removed_since: [], added_since: ["SHOP_TZ"] },
     });
+  });
+
+  /**
+   * A room whose task's commit is already live, as release `LIVE`, which was asked under `liveVersion` and given `given`,
+   * and then a variable change: SHOP_TZ = UTC at version 2. The room's request asks for that same commit again.
+   */
+  const LIVE = `rel_${"5e".repeat(16)}`;
+  async function liveFirst(liveVersion: number, given: Record<string, string>) {
+    const recorded = await Promise.all(Object.entries(given).map(async ([name, value]) => ({ name, kind: "plain", hash: await valueHash(LIVE, name, value) })));
+    return room({
+      envVersion: 2,
+      before: (s) => {
+        s.exec("INSERT INTO app_label (label, current, created_at) VALUES ('liveapp', 1, 1)");
+        s.exec(`INSERT INTO release (id, commit_sha, state, label, config_version, release_epoch, task_id, script_name, script_release_id, requested_by, requested_at, approved_by, approved_at, served_at, updated_at)
+                  VALUES (?, ?, 'served', 'liveapp', 3, 2, ?, ?, ?, 'per_ra_earlier', 1, 'per_ra_earlier', 1, 1, 1)`, LIVE, SHA, TASK, `liveapp.${LIVE}`, LIVE);
+        s.exec("INSERT INTO release_env (release_id, env_version, bindings_json) VALUES (?, ?, ?)", LIVE, liveVersion, JSON.stringify(recorded));
+      },
+    });
+  }
+  const readEnv = (r: Room) => switchedOn(async () => {
+    await BINDINGS.DB.prepare("CREATE TABLE test_app_env_on (x INTEGER)").run();
+    try { return await api(r.owner, "GET", `/v1/workspaces/${r.room}/app-env`); } finally { await BINDINGS.DB.prepare("DROP TABLE test_app_env_on").run(); }
+  });
+
+  it("lets a release of the live commit carry only variable changes: the read names them, the commit is asked again, and approval queues it", async () => {
+    const r = await liveFirst(0, {});
+    const env = await readEnv(r);
+    expect([env.status, env.body.live], env.text).toEqual([200, { env_version: 0, static: null, changes: { added: ["SHOP_TZ"], changed: [], removed: [] } }]);
+    // The read names, never values.
+    expect(JSON.stringify(env.body.live)).not.toContain("UTC");
+    // The same commit was asked for again (in `room`), and the dialog names the same difference and the version.
+    expect(await listedOne(r)).toMatchObject({ id: r.release, commit_sha: SHA, env_version: 2, env_changes: { added: ["SHOP_TZ"], changed: [], removed: [] } });
+    const answer = await approveWith(r, { env_version: 2 });
+    expect([answer.status, answer.body?.state], answer.text).toEqual([200, "queued"]);
+  });
+
+  it("says nothing differs once the live release was given the room's variables as they are", async () => {
+    const r = await liveFirst(2, { SHOP_TZ: "UTC" });
+    expect((await readEnv(r)).body.live).toEqual({ env_version: 2, static: null, changes: { added: [], changed: [], removed: [] } });
+    const changed = await liveFirst(1, { SHOP_TZ: "Europe/Paris", OLD: "x" });
+    expect((await readEnv(changed)).body.live).toEqual({ env_version: 1, static: null, changes: { added: [], changed: ["SHOP_TZ"], removed: ["OLD"] } });
+  });
+
+  it("leaves `live` out of the read while nothing is live", async () => {
+    const r = await room({ envVersion: 2 });
+    const env = await readEnv(r);
+    expect([env.status, "live" in env.body], env.text).toEqual([200, false]);
   });
 
   it("takes no version in a room without variables, as before, and the version it was asked under if sent", async () => {

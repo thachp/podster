@@ -12,7 +12,15 @@ export type AppEnvVariable = {
   set_by: string | null;
   updated_at: number;
 };
-export type AppEnv = { version: number; variables: AppEnvVariable[] };
+/** Names only: what a release now would carry that the live one doesn't, as the server compared them. */
+export type EnvChanges = { added: string[]; changed: string[]; removed: string[] };
+/**
+ * The live production release's part of `getAppEnv` (decision 277), only while one is live: the variables' version it
+ * was asked under, whether it's static (which is given none), and what differs by name, or null where the server couldn't
+ * read its record.
+ */
+export type AppEnvLive = { env_version: number; static: boolean | null; changes: EnvChanges | null };
+export type AppEnv = { version: number; variables: AppEnvVariable[]; live?: AppEnvLive };
 
 /** What the read said: the set; nothing for this viewer; not on this deployment; or a read that failed. */
 export type AppEnvRead =
@@ -46,20 +54,33 @@ const isVariable = (value: unknown): value is AppEnvVariable => {
   );
 };
 
+const isNames = (value: unknown) => Array.isArray(value) && value.every((name) => typeof name === "string" && NAME_PATTERN.test(name));
+const isChanges = (value: unknown): value is EnvChanges => {
+  if (typeof value !== "object" || value === null) return false;
+  const v = value as Record<string, unknown>;
+  return isNames(v.added) && isNames(v.changed) && isNames(v.removed);
+};
+const isLive = (value: unknown): value is AppEnvLive => {
+  if (typeof value !== "object" || value === null) return false;
+  const v = value as Record<string, unknown>;
+  return typeof v.env_version === "number" && (v.static === null || typeof v.static === "boolean") && (v.changes === null || isChanges(v.changes));
+};
+
 /**
  * The set, checked for shape, as the read and each command give it: `setAppEnvVar` and `removeAppEnvVar` answer the set as
- * changed. Anything else is null.
+ * changed. The read may add `live`, also checked for shape. Anything else is null.
  */
 export function appEnvOf(data: unknown): AppEnv | null {
-  const body = data as { version?: unknown; variables?: unknown } | null;
+  const body = data as { version?: unknown; variables?: unknown; live?: unknown } | null;
   if (
     !body ||
     typeof body.version !== "number" ||
     !Array.isArray(body.variables) ||
-    !body.variables.every(isVariable)
+    !body.variables.every(isVariable) ||
+    (body.live !== undefined && !isLive(body.live))
   )
     return null;
-  return { version: body.version, variables: body.variables };
+  return { version: body.version, variables: body.variables, ...(body.live !== undefined ? { live: body.live as AppEnvLive } : {}) };
 }
 
 /** The read, checked for shape. Anything else is a failed read, never "no variables" (review standard 3). */
@@ -142,3 +163,20 @@ export const ENV_OFF =
   "App variables aren't available on this Podster deployment yet.";
 export const ENV_HIDDEN =
   "Only people in this workroom, and its member agents, see the app's variables.";
+
+/**
+ * What a release asked for now would change in the app's variables, against what's live (decision 277), from `getAppEnv`'s
+ * `live`: the names, or "unlisted" where the server couldn't compare them. Null where nothing would change: no read, nothing
+ * live, a static live release (which is given no variables), a version no newer than the live release's, or no name that
+ * differs. Display only: the room decides the release, and its approval names the version again.
+ */
+export type EnvPending = EnvChanges | "unlisted";
+
+export function envPending(read: AppEnvRead | null | undefined): EnvPending | null {
+  if (!read || read.kind !== "read" || !read.env.live) return null;
+  const { live } = read.env;
+  if (live.static === true || read.env.version <= live.env_version) return null;
+  if (live.changes === null) return "unlisted";
+  const { added, changed, removed } = live.changes;
+  return added.length + changed.length + removed.length > 0 ? live.changes : null;
+}

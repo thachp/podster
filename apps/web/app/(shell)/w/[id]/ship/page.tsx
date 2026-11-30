@@ -98,7 +98,7 @@ export default async function Ship({ params }: { params: Promise<{ id: string }>
   const unchecked = Math.max(0, finished.length - MAX_TASK_CHECKS);
 
   const mayRelease = holdsDeployGrant(grantsRead, me);
-  const plan = releasePlan({ read, tasks: shipTasks, failedChecks: taskList?.ok === false ? failedChecks + 1 : failedChecks, isPublic, archived });
+  const envRead = appEnvRead(envAnswer);
   const parsedApprovals = approvalsRead?.ok ? parseApprovals(approvalsRead.data) : null;
   const approvals: ApprovalItem[] = (parsedApprovals?.releases ?? []).map((release) => ({ workspace: id, workspaceName: room.name, release }));
   const hostname = hostnameRead ? hostnameAvailability(hostnameRead) : null;
@@ -115,6 +115,10 @@ export default async function Ship({ params }: { params: Promise<{ id: string }>
   const app = roomAppRead(appRead);
   // Where the release stands now (gap item 4, 2026-11-29): the live banner and the panels above the steps, from the same reads.
   const now = releaseNow(history, shipTasks, app);
+  // What customers have: the room's live release, or else a checked task's served one, with the preview the server compared.
+  const liveCommit = now.live?.release.commitSha ?? liveNow(shipTasks)?.release.commit_sha ?? null;
+  const live = liveCommit ? { commitSha: liveCommit, serving } : null;
+  const plan = releasePlan({ read, tasks: shipTasks, failedChecks: taskList?.ok === false ? failedChecks + 1 : failedChecks, isPublic, archived, env: envRead, live });
   const mayGoBack = mayRelease && isPublic !== false && !archived;
   // Write a fix task goes to the Board's New task, shown only to whom the Board shows it: a person who is the owner, an admin
   // or a member, in a room that isn't archived. Display only: Rust decides the task again.
@@ -131,7 +135,7 @@ export default async function Ship({ params }: { params: Promise<{ id: string }>
       {now.failed ? <ReleaseFailed release={now.failed} live={now.live?.release ?? null} mayRelease={mayGoBack} fixTaskHref={fixTaskHref} /> : null}
       {now.takenOff ? <TakenOff release={now.takenOff} mayRelease={mayGoBack} fixTaskHref={fixTaskHref} /> : null}
       <Step n={1} id="ship-approved" title="Approved, not live yet">
-        {taskList?.ok === false ? <ReadFailure /> : <ApprovedWork tasks={shipTasks} read={read} repository={fullName} failedChecks={failedChecks} unchecked={unchecked} />}
+        {taskList?.ok === false ? <ReadFailure /> : <ApprovedWork tasks={shipTasks} read={read} repository={fullName} failedChecks={failedChecks} unchecked={unchecked} live={live} />}
       </Step>
       <Step n={2} id="ship-preview" title="Preview" chip={read.kind === "read" ? <Status meaning={shown.meaning}>{shown.label}</Status> : undefined}>
         <PreviewSection roomId={id} read={read} manages={manages} archived={archived} repository={fullName} tasks={finished.map((task) => ({ id: task.id, title: task.title }))} taskTitles={titles} />
@@ -160,7 +164,7 @@ export default async function Ship({ params }: { params: Promise<{ id: string }>
       <section aria-label="Environment variables" data-slot="panel" className="flex flex-col gap-3 rounded-[14px] border border-border bg-surface px-5 py-4">
         <h2 className="text-sm font-semibold">Environment variables</h2>
         <p className="text-sm text-muted-foreground">What the app needs to run, on the live site and in previews.</p>
-        <EnvSection roomId={id} read={appEnvRead(envAnswer)} manages={manages && !archived} />
+        <EnvSection roomId={id} read={envRead} manages={manages && !archived} />
       </section>
       <section aria-label="Domains" data-slot="panel" className="rounded-[14px] border border-border bg-surface px-5 py-2">
         <SettingsList>

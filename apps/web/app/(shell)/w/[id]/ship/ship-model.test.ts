@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Preview, PreviewRelease } from "./preview-model";
-import { approvedWork, holdsDeployGrant, liveNow, previewPlace, releasePlan, sectionOf, shipTaskOf, type PlanInput, type ShipTask } from "./ship-model";
+import { approvedWork, holdsDeployGrant, inLive, liveNow, previewPlace, releasePlan, sectionOf, shipTaskOf, type PlanInput, type ShipTask } from "./ship-model";
+import { appEnvRead, envPending } from "./env-model";
 
 // Ship's three steps (DEMO-TO-WEB.md slice 7; decision 266), worked out from the server's reads only.
 
@@ -155,5 +156,77 @@ describe("who may ask", () => {
 describe("the section in the URL", () => {
   it("is Releases unless it names another", () => {
     expect([sectionOf(undefined), sectionOf("settings"), sectionOf("infrastructure"), sectionOf("x"), sectionOf(["settings"])]).toEqual(["releases", "settings", "infrastructure", "releases", "releases"]);
+  });
+});
+
+describe("a release that carries only variable changes (decision 277)", () => {
+  // The preview serves the live commit: task a's, whose release is served. The room's variables are at version 3.
+  const env = (live: unknown, version = 3) => appEnvRead({ ok: true, data: { version, variables: [], live } });
+  const liveTasks = [task("a", "a", 100, released())];
+  const changes = { added: ["SHOP_TZ"], changed: ["SUPPORT"], removed: ["OLD"] };
+
+  it("offers Release to customers for the live commit's preview when the variables are newer than the live release's", () => {
+    expect(plan({ tasks: liveTasks, env: env({ env_version: 1, static: false, changes }) })).toMatchObject({ kind: "from-preview", serving: { build_id: BUILD }, envOnly: true, env: changes, included: 0 });
+    // Previews off: the same commit again, directly.
+    expect(plan({ read: { kind: "off" }, tasks: liveTasks, env: env({ env_version: 1, static: null, changes }) })).toMatchObject({ kind: "direct", task: { id: "a" }, envOnly: true, env: changes });
+    // A record the server couldn't compare still offers it, saying it can't list them.
+    expect(plan({ tasks: liveTasks, env: env({ env_version: 1, static: null, changes: null }) })).toMatchObject({ kind: "from-preview", envOnly: true, env: "unlisted" });
+  });
+
+  it("offers nothing new when neither the commit nor the variables changed", () => {
+    expect(plan({ tasks: liveTasks, env: env({ env_version: 3, static: false, changes: { added: [], changed: [], removed: [] } }) })).toEqual({ kind: "nothing-new" });
+    // A version that moved and came back to what's live, an older server, an unread or hidden read: nothing new.
+    expect(plan({ tasks: liveTasks, env: env({ env_version: 1, static: false, changes: { added: [], changed: [], removed: [] } }) })).toEqual({ kind: "nothing-new" });
+    expect(plan({ tasks: liveTasks, env: appEnvRead({ ok: true, data: { version: 3, variables: [] } }) })).toEqual({ kind: "nothing-new" });
+    expect(plan({ tasks: liveTasks, env: { kind: "failed" } })).toEqual({ kind: "nothing-new" });
+    expect(plan({ tasks: liveTasks, env: { kind: "hidden" } })).toEqual({ kind: "nothing-new" });
+  });
+
+  it("says a static live site gets no variables, so there's still nothing to release", () => {
+    expect(plan({ tasks: liveTasks, env: env({ env_version: 1, static: true, changes: { added: [], changed: [], removed: [] } }) })).toEqual({ kind: "nothing-new", staticEnv: true });
+  });
+
+  it("names the variable changes beside new code too, and keeps every other rule as it was", () => {
+    expect(plan({ tasks: [task("a", "a", 100)], env: env({ env_version: 1, static: false, changes }) })).toMatchObject({ kind: "from-preview", envOnly: false, env: changes });
+    // Newer merged work still asks for Update preview first (decision 266), and a waiting release is never asked twice.
+    expect(plan({ tasks: [...liveTasks, task("b", "b", 200)], env: env({ env_version: 1, static: false, changes }) })).toMatchObject({ kind: "update-preview" });
+    expect(plan({ tasks: [task("a", "a", 100, released({ state: "awaiting_approval", served: false, result_url: null }))], env: env({ env_version: 1, static: false, changes }) })).toMatchObject({ kind: "waiting" });
+    expect(plan({ isPublic: false, tasks: liveTasks, env: env({ env_version: 1, static: false, changes }) })).toEqual({ kind: "private" });
+  });
+
+  it("reads `live` for shape: odd is a failed read, absent is none", () => {
+    expect(env({ env_version: "1", static: false, changes })).toEqual({ kind: "failed" });
+    expect(env({ env_version: 1, static: false, changes: { added: ["lower"], changed: [], removed: [] } })).toEqual({ kind: "failed" });
+    expect(envPending(appEnvRead({ ok: true, data: { version: 3, variables: [] } }))).toBeNull();
+  });
+});
+
+describe("step 1: work already in what customers have isn't listed as not live", () => {
+  // r4 at commit d is live, from task d. Tasks a, b and c merged before it; a's and b's own releases were replaced.
+  const replaced = (c: string) => released({ commit_sha: sha(c), state: "replaced", served: false, result_url: null });
+  const tasks = [task("d", "d", 400, released({ commit_sha: sha("d") })), task("a", "a", 100, replaced("a")), task("b", "b", 200, replaced("b")), task("c", "c", 300)];
+
+  it("leaves out merges recorded before the live commit's own, and the live commit itself", () => {
+    const live = { commitSha: sha("d"), serving: null };
+    expect(approvedWork(tasks, live).map((t) => t.id)).toEqual([]);
+    expect(approvedWork([...tasks, task("e", "e", 500)], live).map((t) => t.id)).toEqual(["e"]);
+    // Without knowing what's live, the old rule: only a task's own served release.
+    expect(approvedWork(tasks).map((t) => t.id)).toEqual(["c", "b", "a"]);
+  });
+
+  it("takes the server's compare of the live commit's preview over the order merges were recorded", () => {
+    const compared = serving({ commit_sha: sha("d"), task_id: "d", merges: { included: [{ task_id: "e", merge_sha: sha("e") }], excluded: [{ task_id: "c", merge_sha: sha("c") }] } });
+    const live = { commitSha: sha("d"), serving: compared };
+    expect(inLive(task("e", "e", 500), live, tasks)).toBe(true);
+    expect(inLive(task("c", "c", 300), live, tasks)).toBe(false);
+    // A preview of another commit says nothing about what's live.
+    expect(inLive(task("e", "e", 500), { commitSha: sha("d"), serving: serving({ commit_sha: sha("f"), merges: compared.merges }) }, tasks)).toBe(false);
+  });
+
+  it("never counts an unmerged task, or one with no recorded time, as live by order", () => {
+    const live = { commitSha: sha("d"), serving: null };
+    expect(inLive({ ...task("x", "c", 10), mergeSha: null }, live, tasks)).toBe(false);
+    expect(inLive({ ...task("x", "c", 10), mergedAt: null }, live, tasks)).toBe(false);
+    expect(inLive(task("x", "c", 10), { commitSha: sha("f"), serving: null }, tasks)).toBe(false);
   });
 });

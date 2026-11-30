@@ -3,7 +3,7 @@ import { plainName } from "@/components/agent-content/text";
 import { Status } from "@/components/design-system/status";
 import { visibleText } from "@/lib/public/visible-text";
 import { CommitRef } from "./preview-section";
-import { approvedWork, MAX_TASK_CHECKS, previewPlace, releaseStand, servingMergedAt, type PreviewPlace, type ReleaseStand, type ShipTask } from "./ship-model";
+import { approvedWork, MAX_TASK_CHECKS, previewPlace, releaseStand, servingMergedAt, type LiveNow, type PreviewPlace, type ReleaseStand, type ShipTask } from "./ship-model";
 import type { PreviewRead } from "./preview-model";
 import type { TaskRelease } from "../tasks/release-stage";
 import { ReadFailure } from "@/components/shell/read-failure";
@@ -42,11 +42,12 @@ const STAND: Partial<Record<ReleaseStand, { word: string; meaning: "building" | 
 
 /**
  * Step 1: approved work that isn't live yet, each merged task with whether the preview includes it (decision 266's
- * "in the preview"), by `previewPlace`. Neutral throughout: no answer here says this viewer must act, so nothing is orange.
+ * "in the preview"), by `previewPlace`. Work already in what customers have (`inLive`) isn't listed, even where its own
+ * release was replaced by a later one. Neutral throughout: no answer here says this viewer must act, so nothing is orange.
  * Titles are agent- or person-written and shown as plain text.
  */
-export function ApprovedWork({ tasks, read, repository, failedChecks, unchecked }: { tasks: ShipTask[]; read: PreviewRead; repository: string | null; failedChecks: number; unchecked: number }) {
-  const work = approvedWork(tasks);
+export function ApprovedWork({ tasks, read, repository, failedChecks, unchecked, live = null }: { tasks: ShipTask[]; read: PreviewRead; repository: string | null; failedChecks: number; unchecked: number; live?: LiveNow }) {
+  const work = approvedWork(tasks, live);
   const serving = read.kind === "read" ? (read.preview?.serving ?? null) : null;
   const servedAt = servingMergedAt(tasks, serving);
   const previews = read.kind === "read";

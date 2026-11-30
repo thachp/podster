@@ -159,10 +159,13 @@ export class Target {
   /**
    * A limit that's reached waits it out, as a real client would. No run should need this for long. A reset on a reused
    * connection before any answer is sent once more, only when `safeToRepeat`, and said in the output by method and path.
+   * `headers` may be a function, called afresh for each try, for a header that can't be sent twice: an Agent Auth JWT
+   * expires in 60s and its `jti` is single-use, so a try after a wait needs a newly signed one.
    */
-  async fetch(url, { retry = true, eachTry = false, ...init } = {}) {
+  async fetch(url, { retry = true, eachTry = false, ...given } = {}) {
     let resent = false;
     for (let attempt = 0; ; attempt++) {
+      const init = typeof given.headers === "function" ? { ...given, headers: await given.headers() } : given;
       let response;
       // A caller's signal stands in for the timeout, unless `eachTry` asks for both: the MCP SDK's signal only ends with
       // its connection, so its requests are bounded here, each try afresh, since a wait below can't count against one.
@@ -190,8 +193,11 @@ export class Target {
     return this.fetch(this.base + path, init);
   }
 
+  /** `headers` may be a function, called for each try as in `fetch`. */
   post(path, body, headers = {}) {
-    return this.http(path, { method: "POST", body: JSON.stringify(body), headers: { "content-type": "application/json", origin: this.base, ...headers } });
+    const fixed = { "content-type": "application/json", origin: this.base };
+    const merged = typeof headers === "function" ? async () => ({ ...fixed, ...(await headers()) }) : { ...fixed, ...headers };
+    return this.http(path, { method: "POST", body: JSON.stringify(body), headers: merged });
   }
 }
 
@@ -444,8 +450,9 @@ export class AuthAgent extends Agent {
   static async register(target, label) {
     const agent = new AuthAgent();
     Object.assign(agent, { target, label, host: await generateKeypair(), keypair: await generateKeypair() });
-    const jwt = await signHostJWT({ hostKeypair: agent.host, audience: target.base, agentPublicKey: agent.keypair.publicKey, hostName: "podster-e2e" });
-    const res = await target.post("/api/auth/agent/register", { name: label, mode: "delegated", capabilities: ALL_CAPABILITIES, preferred_method: "device_authorization" }, { authorization: `Bearer ${jwt}` });
+    // Signed for each try: a retry after a rate limit's wait would otherwise send an expired or replayed token.
+    const hostAuth = async () => ({ authorization: `Bearer ${await signHostJWT({ hostKeypair: agent.host, audience: target.base, agentPublicKey: agent.keypair.publicKey, hostName: "podster-e2e" })}` });
+    const res = await target.post("/api/auth/agent/register", { name: label, mode: "delegated", capabilities: ALL_CAPABILITIES, preferred_method: "device_authorization" }, hostAuth);
     const registered = await res.json();
     ok(res.ok && registered.approval?.user_code, `registering ${label}: HTTP ${res.status} ${registered?.message ?? registered?.error?.code ?? ""}`);
     Object.assign(agent, { pluginId: registered.agent_id, userCode: registered.approval.user_code, status: registered.status });
@@ -467,8 +474,13 @@ export class AuthAgent extends Agent {
     return signAgentJWT({ agentKeypair: this.keypair, agentId: this.pluginId, audience: this.target.base, capabilities: [capability], ...overrides });
   }
 
+  /**
+   * Without `jwt`, a token is signed for each try, so a retry after a rate limit's wait isn't refused as expired or
+   * replayed. A given `jwt`, such as a forged or expired one, is sent exactly as given, and never swapped for a new one.
+   */
   async execute(capability, args, jwt) {
-    const res = await this.target.post("/api/auth/capability/execute", { capability, arguments: args }, { authorization: `Bearer ${jwt ?? (await this.token(capability))}` });
+    const headers = jwt ? { authorization: `Bearer ${jwt}` } : async () => ({ authorization: `Bearer ${await this.token(capability)}` });
+    const res = await this.target.post("/api/auth/capability/execute", { capability, arguments: args }, headers);
     const parsed = await res.json().catch(() => null);
     return res.ok ? { ok: true, status: res.status, data: parsed?.data ?? parsed } : { ok: false, status: res.status, code: parsed?.code ?? parsed?.message ?? parsed?.error };
   }

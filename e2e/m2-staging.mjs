@@ -284,7 +284,7 @@ async function run() {
     await owner.addAgent(room, agent);
     const link = await agent.execute("get_asset_link", { workspace_id: room, file_id: cleanId });
     check(link.ok && link.data?.download_path === `/v1/files/${room}/${cleanId}`, "an agent's get_asset_link gives the download path", link.ok ? String(link.data?.download_path) : `${link.status} ${link.code}`);
-    const res = await target.http(`/v1/files/${room}/${cleanId}`, { headers: { authorization: `Bearer ${await agent.token("get_asset_link")}` } });
+    const res = await target.http(`/v1/files/${room}/${cleanId}`, { headers: async () => ({ authorization: `Bearer ${await agent.token("get_asset_link")}` }) });
     await checkServed(res, clean, "an agent, with its own credential");
   });
 
@@ -338,7 +338,7 @@ function agentFile(agent, room, id) {
   return agent.execute("get_asset_link", { workspace_id: room, file_id: id });
 }
 async function agentDownload(agent, room, id) {
-  return target.http(`/v1/files/${room}/${id}`, { headers: { authorization: `Bearer ${await agent.token("get_asset_link")}` } });
+  return target.http(`/v1/files/${room}/${id}`, { headers: async () => ({ authorization: `Bearer ${await agent.token("get_asset_link")}` }) });
 }
 
 /** Uploads a file for a task's submission as its assignee, through `create_upload`, and waits for its scan as that agent sees it. */

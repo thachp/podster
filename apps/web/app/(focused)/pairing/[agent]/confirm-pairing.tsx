@@ -99,7 +99,7 @@ export function ConfirmPairing({ initial }: { initial: PairingView }) {
       <div role="status" className="space-y-3">
         <p>{ENDED[view.status]}</p>
         <Button kind="plain" asChild>
-          <Link href="/pairing/new" prefetch={false}>
+          <Link href="/agents/connect" prefetch={false}>
             Start a new pairing
           </Link>
         </Button>

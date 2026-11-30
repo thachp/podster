@@ -4,12 +4,12 @@ import { PageHeader } from "@/components/design-system/layout";
 import { Step } from "@/components/design-system/steps";
 
 /**
- * Add an agent's four steps, as the demo numbers them, across its two pages: naming and starting on `/pairing/new`, then
+ * Add an agent's four steps, with the demo's titles for the ones Podster has a part in, across two places: naming and starting in the Add an agent Sheet (`/agents/connect`), then
  * confirming on `/pairing/{agent}`. Runner's own setup comes last and is described, not offered: the model key, how runs
  * start and their limits are Runner-local (RUNNER.md, decisions 29 and 226), so they're what Runner will ask, not Podster
  * settings.
  */
-export const STEP_TITLES = ["Name it", "Run Runner and give it the code", "Check the fingerprint and confirm", "Set up runs on that machine"] as const;
+export const STEP_TITLES = ["Choose the agent", "Start Podster Runner", "Connect it", "Add your model key"] as const;
 
 /** The steps not reached yet, from `from` on, each with its title only. */
 export function LaterSteps({ from }: { from: number }) {

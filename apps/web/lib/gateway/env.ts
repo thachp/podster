@@ -9,6 +9,8 @@ export type WebEnv = {
   GATEWAY_URL: string;
   SIGN_IN_PROVIDERS: string;
   LOCAL_PASSWORD_SIGNIN: string;
+  /** The agent SDKs Add an agent offers for Runner, as `runnerProviders` reads it. Unset is Claude alone. */
+  RUNNER_PROVIDERS?: string;
   /** The gateway's PublicReads entrypoint, the public room page's one way to its view (M4 step 7). */
   PUBLIC_READS?: { getWorkroom(handle: string): Promise<{ status: 200; view: Record<string, unknown> } | { status: 404 }> };
   /** Per client address: the signed-out room page, and Explore, where one request reads up to 20 rooms (M4 step 11(b)). */

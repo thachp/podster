@@ -21,8 +21,10 @@
     { "name": "PUBLIC_PAGE_LIMIT", "namespace_id": "73111", "simple": { "limit": 120, "period": 60 } },
     { "name": "EXPLORE_LIMIT", "namespace_id": "73112", "simple": { "limit": 6, "period": 60 } }
   ],
+  // RUNNER_PROVIDERS: the agent SDKs Add an agent offers for Runner, `claude` and `openai`. OpenAI stays out until Runner's
+  // adapter is verified for support (RUNNER.md, R-11).
   // Local run only. Password sign-in also needs ENABLE_PASSWORD_SIGNIN on the gateway, which refuses it on a real hostname.
-  "vars": { "APP_URL": "http://app.localhost:3000", "GATEWAY_URL": "http://localhost:8787", "SIGN_IN_PROVIDERS": "", "LOCAL_PASSWORD_SIGNIN": "true" },
+  "vars": { "APP_URL": "http://app.localhost:3000", "GATEWAY_URL": "http://localhost:8787", "SIGN_IN_PROVIDERS": "", "LOCAL_PASSWORD_SIGNIN": "true", "RUNNER_PROVIDERS": "claude" },
   "env": {
     "staging": {
       "workers_dev": false,
@@ -33,7 +35,7 @@
         { "name": "PUBLIC_PAGE_LIMIT", "namespace_id": "73211", "simple": { "limit": 120, "period": 60 } },
         { "name": "EXPLORE_LIMIT", "namespace_id": "73212", "simple": { "limit": 6, "period": 60 } }
       ],
-      "vars": { "APP_URL": "https://app-staging.podster.dev", "GATEWAY_URL": "https://gateway-staging.podster.dev", "SIGN_IN_PROVIDERS": "github,email", "LOCAL_PASSWORD_SIGNIN": "false" }
+      "vars": { "APP_URL": "https://app-staging.podster.dev", "GATEWAY_URL": "https://gateway-staging.podster.dev", "SIGN_IN_PROVIDERS": "github,email", "LOCAL_PASSWORD_SIGNIN": "false", "RUNNER_PROVIDERS": "claude" }
     }
   }
 }

@@ -133,9 +133,7 @@ function skippedLayout(text: string) {
 }
 
 /** Text that can't be formatted, with the break opportunities long-runs.ts adds, as the formatted tree has. */
-function Breakable({ text }: { text: string }) {
-  const pieces = longRunPieces(text);
-  if (pieces.length === 1) return <>{text}</>;
+function breakable(pieces: string[]) {
   return pieces.map((piece, index) => (
     <Fragment key={index}>
       {index > 0 ? <wbr /> : null}
@@ -145,12 +143,13 @@ function Breakable({ text }: { text: string }) {
 }
 
 function PlainText({ text }: { text: string }) {
+  const pieces = longRunPieces(text);
   return (
     <>
       <p className={NOTE_CLASS}>{CANT_FORMAT_NOTE}</p>
-      <p className={PLAIN_TEXT_CLASS}>
-        <Breakable text={text} />
-      </p>
+      {/* Text with nothing to break stays the paragraph's only child, a string, as it was: wrapping it in a component made reopening
+          the Task Sheet's heavy thread block for 210 ms instead of 85, throttled fourfold. */}
+      <p className={PLAIN_TEXT_CLASS}>{pieces.length === 1 ? text : breakable(pieces)}</p>
     </>
   );
 }

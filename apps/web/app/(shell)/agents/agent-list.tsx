@@ -23,45 +23,67 @@ export type AgentRow = {
 /** Connection state takes one read per row, so a long list can't spend the person's rate limit. */
 export const MAX_STATUS_READS = 12;
 
+/** A read's answer, with the directory's `revoked_at` the row had when it was asked, or `sheet` for a Sheet's own newer read. */
+type Read = { status: ConnectionStatus | null; under: number | null | "sheet" };
+
 /**
  * Connection state, read once per agent. It's here rather than in the layout because the layout runs again on every
- * navigation, Sheets included. It's never guessed from the directory, whose `revoked_at` is set before a disconnect finishes.
- * That field only orders the reads: an agent it marks is read first, because only a read can move it out of the main list.
+ * navigation, Sheets included. The badge is never guessed from the directory, whose `revoked_at` is set before a disconnect
+ * finishes. The capped reads go to agents the directory doesn't mark first, since those are the ones still in the main list.
+ *
+ * Answers a row's state: `undefined` while it's being read, `null` when there's no read to go on. A read from before the
+ * directory's `revoked_at` changed (a disconnect or reconnect from somewhere else, picked up by a refresh) is stale, so it
+ * counts as none and the directory places the row.
  */
 function useStatuses(rows: AgentRow[]) {
-  const [statuses, setStatuses] = useState<Record<string, ConnectionStatus | null>>({});
+  const [reads, setReads] = useState<Record<string, Read>>({});
   const asked = useRef(new Set<string>());
   const openable = rows.filter((row) => row.canOpen);
-  const ids = [...openable.filter((row) => row.agent.revoked_at !== null), ...openable.filter((row) => row.agent.revoked_at === null)].map((row) => row.agent.id);
-  const key = ids.join();
+  const ordered = [...openable.filter((row) => row.agent.revoked_at === null), ...openable.filter((row) => row.agent.revoked_at !== null)];
+  const key = ordered.map((row) => row.agent.id).join();
 
   useEffect(() => {
-    for (const id of ids) {
+    for (const { agent } of ordered) {
+      const { id, revoked_at: under } = agent;
       if (asked.current.has(id)) continue;
       if (asked.current.size >= MAX_STATUS_READS) {
-        setStatuses((previous) => (id in previous ? previous : { ...previous, [id]: null }));
+        setReads((previous) => (id in previous ? previous : { ...previous, [id]: { status: null, under } }));
         continue;
       }
       asked.current.add(id);
       void clientQuery<AgentConnection>(`/api/agents/${encodeURIComponent(id)}`)
         .catch(() => null)
-        .then((result) => setStatuses((previous) => (previous[id] ? previous : { ...previous, [id]: result?.ok ? result.data.status : null })));
+        .then((result) => setReads((previous) => (previous[id]?.status ? previous : { ...previous, [id]: { status: result?.ok ? result.data.status : null, under } })));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
 
-  useEffect(() => onStatusAnnounced((id, status) => setStatuses((previous) => ({ ...previous, [id]: status }))), []);
-  return statuses;
+  useEffect(() => onStatusAnnounced((id, status) => setReads((previous) => ({ ...previous, [id]: { status, under: "sheet" } }))), []);
+  return (row: AgentRow): ConnectionStatus | null | undefined => {
+    const read = reads[row.agent.id];
+    if (!read) return row.canOpen ? undefined : null;
+    return read.under === "sheet" || read.under === row.agent.revoked_at ? read.status : null;
+  };
+}
+
+/**
+ * Which panel a row goes in, so each agent is in exactly one. A read decides when there is one: only `active` is connected,
+ * and a disconnect that has started is no longer connected. Without one (not read yet, past the cap, failed, stale, or not
+ * this viewer's to read) the directory's `revoked_at` decides, which every member's listing already carries and which the
+ * gateway itself refuses credentials on. It says a disconnect started, so the badge still waits for a read.
+ */
+export function isDisconnected(row: AgentRow, status: ConnectionStatus | null | undefined) {
+  return status ? status !== "active" : row.agent.revoked_at !== null;
 }
 
 export function AgentList({ rows, truncated, canConnect }: { rows: AgentRow[]; truncated: boolean; canConnect: boolean }) {
-  const statuses = useStatuses(rows);
+  const statusOf = useStatuses(rows);
   if (rows.length === 0) {
     return <EmptyState>{canConnect ? "Your organizations have no agents yet. Add one to give it an identity here." : "Your organizations have no agents yet. An organization admin can add one."}</EmptyState>;
   }
-  // Only a read that said disconnected moves a row. One whose state isn't known stays in the main list.
-  const disconnected = rows.filter((row) => statuses[row.agent.id] === "disconnected");
-  const listed = rows.filter((row) => statuses[row.agent.id] !== "disconnected");
+  const statuses = Object.fromEntries(rows.map((row) => [row.agent.id, statusOf(row)]));
+  const disconnected = rows.filter((row) => isDisconnected(row, statuses[row.agent.id]));
+  const listed = rows.filter((row) => !isDisconnected(row, statuses[row.agent.id]));
   return (
     <>
       {listed.length > 0 ? (
@@ -94,7 +116,7 @@ export function initialsOf(name: string) {
  * The demo's agent cards as rows: the agent's square, its name and organization, what it says about itself, and its state in
  * words. Only an admin of its organization opens it, and only a read says its state: the directory never guesses it.
  */
-function Rows({ rows, statuses, className }: { rows: AgentRow[]; statuses: Record<string, ConnectionStatus | null>; className?: string }) {
+function Rows({ rows, statuses, className }: { rows: AgentRow[]; statuses: Record<string, ConnectionStatus | null | undefined>; className?: string }) {
   return (
     <ul className={className}>
       {rows.map(({ agent, organization, canOpen }) => {

@@ -42,7 +42,7 @@ describe("the agent list", () => {
   it("a non-admin gets no link and no guessed status, even with revoked_at set", () => {
     render(<AgentList rows={[row({ canOpen: false, agent: { ...row().agent, revoked_at: 5 } })]} truncated={false} canConnect={false} />);
     expect(screen.queryByRole("link")).toBeNull();
-    expect(screen.queryByText(/^Disconnect/)).toBeNull();
+    expect(screen.queryByText(/^(Connected|Disconnecting|Disconnected)$/)).toBeNull();
     expect(reads).not.toHaveBeenCalled();
     expect(screen.getByText("Details are for this organization's admins")).toBeInTheDocument();
   });
@@ -61,20 +61,82 @@ describe("the agent list", () => {
     const main = () => screen.getAllByRole("list")[0];
     const section = () => screen.getByText(/^Disconnected \(\d+\)$/).closest("details") as HTMLDetailsElement;
 
-    it("keeps connected, disconnecting and unknown agents in the main list, and tucks disconnected ones into a closed section with a count", async () => {
+    const listed = () => within(main()).queryAllByRole("listitem").map((item) => item.textContent ?? "");
+    const tucked = () => within(section()).getAllByRole("listitem").map((item) => item.textContent ?? "");
+
+    it("keeps connected agents and ones never disconnected in the main list, and puts disconnecting and disconnected ones in a closed section with a count", async () => {
       render(<AgentList rows={[named("agt_on", "Gigi"), named("agt_going", "Rex", 3), named("agt_unknown", "Ivy"), named("agt_old", "Gigi", 2)]} truncated={false} canConnect />);
-      expect(await screen.findByText("Disconnected (1)")).toBeInTheDocument();
+      expect(await screen.findByText("Disconnected (2)")).toBeInTheDocument();
       expect(section().open).toBe(false);
-      expect(within(main()).getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual(["/agents?agent=agt_on", "/agents?agent=agt_going", "/agents?agent=agt_unknown"]);
-      expect(within(main()).getByText("Open for status")).toBeInTheDocument();
-      expect(within(section()).getByRole("link", { name: /Gigi/ })).toHaveAttribute("href", "/agents?agent=agt_old");
+      await waitFor(() => expect(within(main()).getByText("Open for status")).toBeInTheDocument());
+      expect(within(main()).getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual(["/agents?agent=agt_on", "/agents?agent=agt_unknown"]);
+      expect(within(section()).getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual(["/agents?agent=agt_going", "/agents?agent=agt_old"]);
+      expect(await within(section()).findByText("Disconnecting")).toBeInTheDocument();
       expect(within(section()).getByText("Disconnected")).toBeInTheDocument();
     });
 
-    it("never hides an agent before its status is read, nor one a non-admin can't open", () => {
-      render(<AgentList rows={[named("agt_old", "Gigi", 2), row({ canOpen: false, agent: { ...row().agent, id: "agt_other", revoked_at: 2 } })]} truncated={false} canConnect />);
-      expect(within(main()).getAllByRole("listitem")).toHaveLength(2);
-      expect(screen.queryByText(/^Disconnected \(/)).toBeNull();
+    it("puts an agent the directory marks under Disconnected before its read answers, and never guesses its badge", () => {
+      render(<AgentList rows={[named("agt_on", "Gigi"), named("agt_old", "Old", 2)]} truncated={false} canConnect />);
+      expect(screen.getByText("Disconnected (1)")).toBeInTheDocument();
+      expect(listed()).toHaveLength(1);
+      expect(tucked()).toHaveLength(1);
+      expect(within(section()).queryByText("Disconnected")).toBeNull();
+    });
+
+    it("a disconnected agent a non-admin can't open still goes under Disconnected, with no link, status or read", () => {
+      render(<AgentList rows={[row({ canOpen: false, agent: { ...row().agent, id: "agt_other", name: "Theirs", revoked_at: 2 } }), row({ canOpen: false, agent: { ...row().agent, id: "agt_live", name: "Live" } })]} truncated={false} canConnect={false} />);
+      expect(screen.getByText("Disconnected (1)")).toBeInTheDocument();
+      expect(listed()).toEqual([expect.stringContaining("Live")]);
+      expect(tucked()).toEqual([expect.stringContaining("Theirs")]);
+      expect(screen.queryByRole("link")).toBeNull();
+      expect(byStatus).not.toHaveBeenCalled();
+      expect(within(section()).getByText("Details are for this organization's admins")).toBeInTheDocument();
+    });
+
+    it("a disconnected agent whose read failed still goes under Disconnected, and says how to find out", async () => {
+      render(<AgentList rows={[named("agt_fails", "Gone", 2)]} truncated={false} canConnect />);
+      expect(await within(section()).findByText("Open for status")).toBeInTheDocument();
+      expect(screen.queryAllByRole("list")).toHaveLength(1);
+    });
+
+    it("spends the capped reads on the main list first, and a disconnected agent past the cap still goes under Disconnected", async () => {
+      const newer = Array.from({ length: MAX_STATUS_READS }, (_, index) => named(`agt_new${index}`, `New ${index}`));
+      render(<AgentList rows={[named("agt_old", "Gigi", 2), ...newer]} truncated={false} canConnect />);
+      expect(screen.getByText("Disconnected (1)")).toBeInTheDocument();
+      await waitFor(() => expect(within(section()).getByText("Open for status")).toBeInTheDocument());
+      expect(byStatus).toHaveBeenCalledTimes(MAX_STATUS_READS);
+      expect(byStatus.mock.calls.some(([url]) => /agt_old$/.test(url))).toBe(false);
+      expect(listed()).toHaveLength(MAX_STATUS_READS);
+    });
+
+    it("follows the API's read over the directory: a disconnect the directory missed moves, a reconnect it missed stays", async () => {
+      answers.agt_missed = "disconnected";
+      answers.agt_back = "active";
+      render(<AgentList rows={[named("agt_missed", "Missed"), named("agt_back", "Back", 2)]} truncated={false} canConnect />);
+      await waitFor(() => expect(tucked()).toEqual([expect.stringContaining("Missed")]));
+      expect(listed()).toEqual([expect.stringContaining("Back")]);
+      expect(within(main()).getByText("Connected")).toBeInTheDocument();
+      delete answers.agt_missed;
+      delete answers.agt_back;
+    });
+
+    it("a read from before the directory changed is stale, so a refreshed list moves the row and doesn't show the old badge", async () => {
+      const { rerender } = render(<AgentList rows={[named("agt_on", "Gigi")]} truncated={false} canConnect />);
+      await screen.findByText("Connected");
+      rerender(<AgentList rows={[named("agt_on", "Gigi", 9)]} truncated={false} canConnect />);
+      expect(screen.getByText("Disconnected (1)")).toBeInTheDocument();
+      expect(screen.queryByText("Connected")).toBeNull();
+      expect(within(section()).getByText("Open for status")).toBeInTheDocument();
+      expect(screen.queryAllByRole("list")).toHaveLength(1);
+    });
+
+    it("keeps a Sheet's own answer across the refresh that follows it", async () => {
+      const { rerender } = render(<AgentList rows={[named("agt_on", "Gigi")]} truncated={false} canConnect />);
+      await screen.findByText("Connected");
+      act(() => announceStatus("agt_on", "disconnecting"));
+      expect(screen.getByText("Disconnected (1)")).toBeInTheDocument();
+      rerender(<AgentList rows={[named("agt_on", "Gigi", 9)]} truncated={false} canConnect />);
+      expect(within(section()).getByText("Disconnecting")).toBeInTheDocument();
     });
 
     it("counts every disconnected agent, and a Sheet's newer answer moves a row either way", async () => {
@@ -87,14 +149,6 @@ describe("the agent list", () => {
       act(() => announceStatus("agt_on", "disconnected"));
       expect(screen.getByText("Disconnected (2)")).toBeInTheDocument();
       delete answers.agt_old2;
-    });
-
-    it("spends the capped reads on agents the directory marks first, so an old disconnected one still moves", async () => {
-      const newer = Array.from({ length: MAX_STATUS_READS }, (_, index) => named(`agt_new${index}`, `New ${index}`));
-      render(<AgentList rows={[...newer, named("agt_old", "Gigi", 2)]} truncated={false} canConnect />);
-      expect(await screen.findByText("Disconnected (1)")).toBeInTheDocument();
-      expect(byStatus).toHaveBeenCalledTimes(MAX_STATUS_READS);
-      expect(byStatus.mock.calls[0][0]).toMatch(/agt_old$/);
     });
   });
 

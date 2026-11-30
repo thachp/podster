@@ -6,7 +6,8 @@ import { setUrl } from "@/test/next-navigation";
  * The gateway allows a person 600 calls a minute (`RL_PERSON`, 120 under `RL_ACCOUNT` until 2026-11-29), and every server
  * render of a page spends some. These pin
  * how many one render of the busiest pages costs, so a new read, or a read repeated per row, fails here first. The shell's
- * `/api/v1/me` and `/api/orgs` and the room's own read are cached for the render, so each counts once however many layouts
+ * `/api/v1/me` and `/api/orgs`, its room list outside a room (`/api/v1/workspaces`, since 2026-11-29, which Today shares) and
+ * the room's own read are cached for the render, so each counts once however many layouts
  * and pages ask. The session read isn't counted by the gateway's person limit.
  *
  * The viewer here is in one shared organization besides their personal one, in a room with one page of tasks. Each shared
@@ -30,6 +31,8 @@ vi.mock("@/lib/gateway/server", () => ({
     calls.push(path);
     return replies.get(path.split("?")[0]) ?? { ok: false, status: 404, code: "not_found" };
   },
+  // The room listing, which the shell reads outside a room and Today shares, is cached for the render the same way.
+  getRoomList: async () => (once("/api/v1/workspaces"), replies.get("/api/v1/workspaces") ?? { ok: true, data: { workspaces: [] } }),
   getIdentity: async () => (once("/api/v1/me"), { ok: true, data: { id: "per_me", org_id: "org_p", orgs: ["org_a", "org_p"], admin_orgs: [], inbox_unread: 1 } }),
   getOrganizations: async () => (
     once("/api/orgs"),
@@ -106,10 +109,22 @@ describe("gateway calls per page render", () => {
     expect(calls.toSorted()).toEqual(["/api/orgs", "/api/v1/me", "/api/v1/workspaces/ws_1"]);
   });
 
-  it("a page outside a room: only the shell's identity and organizations, and no room read for the Sidebar", async () => {
-    path.current = "/attention";
+  it("a page outside a room: the shell's identity and organizations, and the room list for the Sidebar's Personal card (2026-11-29), and no room read", async () => {
+    path.current = "/agents";
     await ShellLayout({ children: null });
-    expect(calls.toSorted()).toEqual(["/api/orgs", "/api/v1/me"]);
+    expect(calls.toSorted()).toEqual(["/api/orgs", "/api/v1/me", "/api/v1/workspaces"]);
+  });
+
+  it("Today, the landing page, shares the Sidebar's room list, so its own listing read costs nothing more", async () => {
+    replies.set("/api/v1/inbox", { ok: true, data: { events: [], acked_seq: 0, unread: 0, dropped: 0 } });
+    path.current = "/attention";
+    await withShell(() => Attention());
+    expect(calls.filter((call) => call === "/api/v1/workspaces")).toHaveLength(1);
+  });
+
+  it("inside a room the Sidebar reads no room list: its card is the room, and the switcher reads only when it opens", async () => {
+    await inRoom(async () => undefined);
+    expect(calls).not.toContain("/api/v1/workspaces");
   });
 
   it("the Sidebar's room card, room pages and breadcrumb, and ⌘K, add nothing: moving through three room pages costs the shell 3 each", async () => {
@@ -123,10 +138,10 @@ describe("gateway calls per page render", () => {
     }
   });
 
-  it("an odd room ID in the path asks the gateway nothing for the Sidebar", async () => {
+  it("an odd room ID in the path asks the gateway for no room, only the room list any page outside a room reads", async () => {
     path.current = "/w/../../v1/me/tasks";
     await ShellLayout({ children: null });
-    expect(calls.toSorted()).toEqual(["/api/orgs", "/api/v1/me"]);
+    expect(calls.toSorted()).toEqual(["/api/orgs", "/api/v1/me", "/api/v1/workspaces"]);
   });
 
   it("Tasks: shell 2, room 1, one page of tasks, the plan, agent names and one organization's people", async () => {
@@ -247,25 +262,25 @@ describe("gateway calls per page render", () => {
     replies.set("/api/v1/workspaces/cards", { ok: true, data: { workspaces: [{ workspace_id: "ws_1", workspace_name: "Hello World", role: "owner", org_id: "org_p", card: null }] } });
     path.current = "/workrooms";
     await withShell(() => YourWorkrooms());
-    expect(calls.toSorted()).toEqual(["/api/orgs", "/api/v1/me", "/api/v1/workspaces/cards"]);
+    expect(calls.toSorted()).toEqual(["/api/orgs", "/api/v1/me", "/api/v1/workspaces", "/api/v1/workspaces/cards"]);
   });
 
   it("Create an organization: only the shell's reads", async () => {
     path.current = "/organizations/new";
     await withShell(async () => NewOrganization());
-    expect(calls.toSorted()).toEqual(["/api/orgs", "/api/v1/me"]);
+    expect(calls.toSorted()).toEqual(["/api/orgs", "/api/v1/me", "/api/v1/workspaces"]);
   });
 
   it("Organization settings, for an admin: members, agents, one page of cards and the audit log", async () => {
     path.current = "/settings/organization";
     await withShell(() => OrganizationSettings({ searchParams: Promise.resolve({}) }));
-    expect(calls.toSorted()).toEqual(["/api/agents", "/api/orgs", "/api/orgs/org_p/audit", "/api/orgs/org_p/members", "/api/v1/me", "/api/v1/workspaces/cards"]);
+    expect(calls.toSorted()).toEqual(["/api/agents", "/api/orgs", "/api/orgs/org_p/audit", "/api/orgs/org_p/members", "/api/v1/me", "/api/v1/workspaces", "/api/v1/workspaces/cards"]);
   });
 
   it("Organization settings, for a member: members and cards, and no agents or audit log, which answer only admins", async () => {
     path.current = "/settings/organization";
     await withShell(() => OrganizationSettings({ searchParams: Promise.resolve({ org: "org_a" }) }));
-    expect(calls.toSorted()).toEqual(["/api/orgs", "/api/orgs/org_a/members", "/api/v1/me", "/api/v1/workspaces/cards"]);
+    expect(calls.toSorted()).toEqual(["/api/orgs", "/api/orgs/org_a/members", "/api/v1/me", "/api/v1/workspaces", "/api/v1/workspaces/cards"]);
   });
 
   it("An organization's agent: the agent, one page of its inbox and its workrooms", async () => {
@@ -274,7 +289,7 @@ describe("gateway calls per page render", () => {
     replies.set("/api/v1/agents/agt_1/rooms", { ok: true, data: { rooms: [], truncated: false } });
     path.current = "/organizations/org_p/agents/agt_1";
     await withShell(() => OrganizationAgent({ params: Promise.resolve({ org: "org_p", agent: "agt_1" }) }));
-    expect(calls.toSorted()).toEqual(["/api/agents/agt_1", "/api/orgs", "/api/v1/agents/agt_1/inbox?order=newest&limit=20", "/api/v1/agents/agt_1/rooms", "/api/v1/me"]);
+    expect(calls.toSorted()).toEqual(["/api/agents/agt_1", "/api/orgs", "/api/v1/agents/agt_1/inbox?order=newest&limit=20", "/api/v1/agents/agt_1/rooms", "/api/v1/me", "/api/v1/workspaces"]);
   });
 
   it("names ask one read per shared organization, never one per row", async () => {

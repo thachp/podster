@@ -892,9 +892,23 @@ async function keyboardPaths(s) {
     const pages = page.getByRole("navigation", { name: "Workroom" });
     const here = (name) => pages.getByRole("link", { name, exact: true }).and(page.locator('[aria-current="page"]')).waitFor({ timeout: 15_000 });
     await here("Board");
-    const card = page.getByRole("link", { name: /Switch workroom/ });
+    // The workroom card is a switcher (2026-11-29): its menu lists the person's rooms by organization and links to All
+    // workrooms. Enter opens it on its first room, Esc closes it and gives focus back.
+    const card = page.getByRole("button", { name: /Switch workroom/ });
     ok(((await card.textContent()) ?? "").includes("Billing v2"), "the Sidebar's workroom card doesn't name the room");
-    ok((await card.getAttribute("href")) === "/workrooms", "the workroom card doesn't link to Your workrooms");
+    await tabTo(page, card, "the workroom switcher");
+    await page.keyboard.press("Enter");
+    const switcher = page.getByRole("menu", { name: "Workrooms" });
+    await switcher.waitFor({ timeout: 5_000 });
+    await switcher.getByRole("menuitem", { name: /Billing v2/ }).waitFor({ timeout: 15_000 });
+    ok((await switcher.getByRole("menuitem", { name: "All workrooms" }).getAttribute("href")) === "/workrooms", "the switcher doesn't link to All workrooms");
+    ok((await switcher.getByRole("menuitem", { name: /Billing v2/ }).getAttribute("aria-current")) === "page", "the switcher doesn't mark the room the person is in");
+    await audit(page, "Workroom switcher");
+    await page.keyboard.press("Escape");
+    await switcher.waitFor({ state: "hidden", timeout: 5_000 });
+    await page.waitForFunction((el) => el === document.activeElement, await card.elementHandle(), { timeout: 5_000 }).catch(async () => {
+      throw new Error(`closing the workroom switcher left focus on ${await activeText(page)}`);
+    });
     // A client navigation to another of the room's pages: the Sidebar follows it.
     await tabTo(page, pages.getByRole("link", { name: "Team", exact: true }), "the Sidebar's Team");
     await page.keyboard.press("Enter");
@@ -935,7 +949,7 @@ async function keyboardPaths(s) {
     ok(active !== null && ((await page.locator(`[id="${active}"]`).textContent()) ?? "").includes("Empty room"), "↑ and ↓ didn't come back to the room");
     await page.keyboard.press("Enter");
     await page.waitForURL(new RegExp(`/w/${s.emptyRoom}/overview`), { timeout: 15_000 });
-    await page.getByRole("link", { name: /Switch workroom/ }).filter({ hasText: "Empty room" }).waitFor({ timeout: 15_000 });
+    await page.getByRole("button", { name: /Switch workroom/ }).filter({ hasText: "Empty room" }).waitFor({ timeout: 15_000 });
 
     // A typed decision only links: "approve" opens a review, and nothing is approved.
     await page.goto(`${app}/w/${s.room}/tasks`);

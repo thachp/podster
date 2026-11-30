@@ -7,52 +7,33 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { cn } from "cn";
 import { Kbd } from "@/components/design-system/bits";
 import { plainLine } from "@/components/agent-content/text";
-import { clientQuery } from "@/lib/gateway/client";
 import { type JumpTarget, useJumpTargetList } from "./jump-targets";
 import { useReturnFocus } from "./return-focus";
 import { GLOBAL_NAV, todayHref, visibleRoomPages } from "./nav";
+import { readRooms } from "./room-list";
+
+export { forgetRoomList } from "./room-list";
 
 export type PaletteRoom = { id: string; name: string; canManage: boolean } | null;
 
-type Listed = { workspace_id: string; workspace_name?: string; status?: string };
-type RoomList = { ok: true; rooms: JumpTarget[] } | { ok: false };
+type RoomTargets = { ok: true; rooms: JumpTarget[] } | { ok: false };
 
-/**
- * The room list, read when ⌘K opens and kept for a minute, so opening it again and again doesn't spend the person's gateway
- * rate limit. It's the palette's only read, and it never happens on a page render. Switching organization forgets it, and so
- * does a minute passing, so a room the person left or was taken out of doesn't stay listed.
- */
-const ROOM_LIST_MS = 60_000;
-let roomList: { at: number; list: Promise<RoomList> } | null = null;
-/** For an organization switch, for tests, and for a list that failed: the next open asks again. */
-export const forgetRoomList = () => {
-  roomList = null;
-};
-
-function readRooms(now = Date.now()): Promise<RoomList> {
-  if (roomList && now - roomList.at < ROOM_LIST_MS) return roomList.list;
-  const list = clientQuery<{ workspaces: Listed[] }>("/api/v1/workspaces")
-    .then((result): RoomList => {
-      if (!result.ok) return { ok: false };
-      return {
-        ok: true,
-        rooms: result.data.workspaces.map((room) => ({
-          id: `room:${room.workspace_id}`,
-          // A room's name is data, shown as plain text.
-          label: plainLine(room.workspace_name ?? "") || room.workspace_id,
-          kind: room.status === "archived" ? "Workroom, archived" : "Workroom",
-          href: `/w/${encodeURIComponent(room.workspace_id)}/overview`,
-        })),
-      };
-    })
-    .catch((): RoomList => ({ ok: false }));
-  const held = { at: now, list };
-  roomList = held;
-  void list.then((read) => {
-    if (!read.ok && roomList === held) roomList = null;
-  });
-  return list;
-}
+/** The room list, shared with the Sidebar's switcher (`room-list.ts`): read when ⌘K opens, kept for a minute, never on a page render. */
+const roomTargets = (): Promise<RoomTargets> =>
+  readRooms().then((read) =>
+    read.ok
+      ? {
+          ok: true,
+          rooms: read.rows.map((room) => ({
+            id: `room:${room.workspace_id}`,
+            // A room's name is data, shown as plain text.
+            label: plainLine(room.workspace_name ?? "") || room.workspace_id,
+            kind: room.status === "archived" ? "Workroom, archived" : "Workroom",
+            href: `/w/${encodeURIComponent(room.workspace_id)}/overview`,
+          })),
+        }
+      : { ok: false },
+  );
 
 const page = (href: string, label: string, keywords = ""): JumpTarget & { keywords: string } => ({ id: `page:${href}:${label}`, label, kind: "Page", href, keywords });
 
@@ -123,7 +104,7 @@ export function CommandPalette({ open, onOpenChange, room }: { open: boolean; on
   const targets = useJumpTargetList();
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState(0);
-  const [rooms, setRooms] = useState<RoomList | null>(null);
+  const [rooms, setRooms] = useState<RoomTargets | null>(null);
   const listId = useId();
   const listRef = useRef<HTMLUListElement>(null);
   const focus = useReturnFocus();
@@ -133,7 +114,7 @@ export function CommandPalette({ open, onOpenChange, room }: { open: boolean; on
     setQuery("");
     setSelected(0);
     let live = true;
-    void readRooms().then((list) => live && setRooms(list));
+    void roomTargets().then((list) => live && setRooms(list));
     return () => {
       live = false;
     };

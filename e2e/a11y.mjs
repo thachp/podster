@@ -2978,6 +2978,32 @@ async function keyboardPaths(s) {
     await own.close();
   });
 
+  // Attachments (issue 735): Browse files is a real button, so a keyboard opens the file picker, and at phone width it's a
+  // full-size target. Nothing is chosen here: uploads run in their own job (run-upload-browser.mjs).
+  await keyboardPath("a task's Browse files opens the file picker by keyboard, and fits a phone", async () => {
+    const own = await contextFor(s.owner).newPage();
+    await own.goto(`${app}/w/${s.room}/tasks?task=${s.composeTask.id}`);
+    const sheet = own.getByRole("dialog");
+    const browse = sheet.getByRole("button", { name: "Browse files" });
+    await browse.waitFor({ timeout: 15_000 });
+    await hydrated(own);
+    await tabTo(own, browse, "Browse files");
+    const chooser = own.waitForEvent("filechooser", { timeout: 5_000 });
+    await own.keyboard.press("Enter");
+    ok((await chooser).isMultiple(), "Browse files doesn't take more than one file");
+    await audit(own, "Task Sheet, attachments");
+    await own.close();
+    const phone = await browser.newContext({ reducedMotion: "reduce", viewport: { width: 375, height: 800 }, storageState: await contextFor(s.owner).storageState() });
+    const small = await phone.newPage();
+    await small.goto(`${app}/w/${s.room}/tasks?task=${s.composeTask.id}`);
+    const button = small.getByRole("dialog").getByRole("button", { name: "Browse files" });
+    await button.waitFor({ timeout: 15_000 });
+    ok(((await button.boundingBox())?.height ?? 0) >= 44, "Browse files is under 44px tall at 375px");
+    const sideways = await small.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    ok(sideways <= 0, `the task Sheet scrolls sideways by ${sideways}px at 375px`);
+    await phone.close();
+  });
+
   await keyboardPath("the message box's editor at phone width", async () => {
     const phone = await browser.newContext({ reducedMotion: "reduce", viewport: { width: 375, height: 800 }, storageState: await contextFor(s.owner).storageState() });
     const own = await phone.newPage();

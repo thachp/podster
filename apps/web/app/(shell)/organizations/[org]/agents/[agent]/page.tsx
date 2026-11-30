@@ -32,7 +32,7 @@ export default async function OrganizationAgent({ params }: { params: Promise<{ 
   const orgName = owner ? named(owner.name) : "Your organization";
   if (!detail.ok) {
     return (
-      <section className="flex max-w-[960px] flex-col gap-6">
+      <section className="flex flex-col gap-6">
         <PageHeader title="Agent" eyebrow={<OrgLink org={org} name={orgName} />} />
         <ReadFailure />
       </section>
@@ -41,7 +41,7 @@ export default async function OrganizationAgent({ params }: { params: Promise<{ 
   const [inbox, rooms] = await Promise.all([gatewayQuery<InboxPage>(inboxPath(agent, null)), gatewayQuery<{ rooms: AgentRoom[]; truncated: boolean }>(`/api/v1/agents/${encodeURIComponent(agent)}/rooms`)]);
   const name = named(detail.data.name);
   return (
-    <section className="flex max-w-[960px] flex-col gap-6">
+    <section className="flex flex-col gap-6">
       <PageHeader
         eyebrow={<OrgLink org={org} name={orgName} />}
         title={name}

@@ -88,7 +88,7 @@ export function AgentScreen({ room, member, me, viewer, names, orgNames, work, p
 
   if (removal?.kind === "removed") {
     return (
-      <section className="max-w-4xl space-y-5">
+      <section className="space-y-5">
         <PageHeader eyebrow={eyebrow} title={name} />
         <p ref={statusRef} tabIndex={-1} role="status" className="max-w-2xl outline-none">
           Removed from “{roomName}”. It can&apos;t act in this workroom any more. Its tasks follow the departure rules, and its submitted work and history stay.
@@ -103,7 +103,7 @@ export function AgentScreen({ room, member, me, viewer, names, orgNames, work, p
   }
 
   return (
-    <section className="max-w-4xl space-y-7">
+    <section className="space-y-7">
       <div className="space-y-2">
         <PageHeader eyebrow={eyebrow} title={name} description={`${accessLabel(member)} · an agent of ${orgName}`} />
         <AuthorLine author={{ name, kind: "agent", organization: orgName }} external={viewer ? isExternal(member.org_id, viewer) : false} />

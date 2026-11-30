@@ -23,46 +23,83 @@ export type AgentRow = {
 /** Connection state takes one read per row, so a long list can't spend the person's rate limit. */
 export const MAX_STATUS_READS = 12;
 
-/** A read's answer, with the directory's `revoked_at` the row had when it was asked, or `sheet` for a Sheet's own newer read. */
-type Read = { status: ConnectionStatus | null; under: number | null | "sheet" };
+/** A read's answer, fetched here or announced by a Sheet, with the directory's `revoked_at` the row had when it came. */
+type Read = { status: ConnectionStatus | null; under: number | null };
+
+/**
+ * A read still counts while the directory's `revoked_at` is what it was when the read came. Once that changes (a disconnect
+ * or reconnect, from here or somewhere else, picked up by a refresh), it counts only if it agrees with the new value: `active`
+ * with `revoked_at` unset, or not `active` with it set. So a Sheet's own "Disconnecting" survives the refresh its disconnect
+ * causes, and a read the change contradicts is stale and counts as none.
+ */
+function current(read: Read, revokedAt: number | null) {
+  if (read.under === revokedAt) return read.status;
+  return read.status !== null && (read.status === "active") === (revokedAt === null) ? read.status : null;
+}
 
 /**
  * Connection state, read once per agent. It's here rather than in the layout because the layout runs again on every
  * navigation, Sheets included. The badge is never guessed from the directory, whose `revoked_at` is set before a disconnect
- * finishes. The capped reads go to agents the directory doesn't mark first, since those are the ones still in the main list.
+ * finishes. The capped reads go to agents the directory doesn't mark first, since those are the ones still in the main list,
+ * and a stale read is asked again while any are left. Only the newest ask or Sheet answer for an agent is kept.
  *
- * Answers a row's state: `undefined` while it's being read, `null` when there's no read to go on. A read from before the
- * directory's `revoked_at` changed (a disconnect or reconnect from somewhere else, picked up by a refresh) is stale, so it
- * counts as none and the directory places the row.
+ * Answers a row's state: `undefined` while it's being read, `null` when there's no read to go on.
  */
 function useStatuses(rows: AgentRow[]) {
   const [reads, setReads] = useState<Record<string, Read>>({});
-  const asked = useRef(new Set<string>());
+  const readsRef = useRef(reads);
+  readsRef.current = reads;
+  const revokedRef = useRef(new Map<string, number | null>());
+  revokedRef.current = new Map(rows.map((row) => [row.agent.id, row.agent.revoked_at]));
+  const spent = useRef(0);
+  const askedUnder = useRef(new Map<string, number | null>());
+  const latest = useRef(new Map<string, number>());
   const openable = rows.filter((row) => row.canOpen);
   const ordered = [...openable.filter((row) => row.agent.revoked_at === null), ...openable.filter((row) => row.agent.revoked_at !== null)];
-  const key = ordered.map((row) => row.agent.id).join();
+  const key = ordered.map((row) => `${row.agent.id}@${row.agent.revoked_at ?? ""}`).join();
 
   useEffect(() => {
     for (const { agent } of ordered) {
       const { id, revoked_at: under } = agent;
-      if (asked.current.has(id)) continue;
-      if (asked.current.size >= MAX_STATUS_READS) {
+      const read = readsRef.current[id];
+      if (read && read.under !== under && current(read, under) !== null) {
+        // It agrees with the change, so it's taken as read under the new value: a later change back makes it stale.
+        setReads((previous) => (previous[id] === read ? { ...previous, [id]: { ...read, under } } : previous));
+        continue;
+      }
+      // Read under this value already, or being read under it. Anything else (never asked, or a stale read) is asked again.
+      if (read ? read.under === under : askedUnder.current.get(id) === under) continue;
+      if (spent.current >= MAX_STATUS_READS) {
         setReads((previous) => (id in previous ? previous : { ...previous, [id]: { status: null, under } }));
         continue;
       }
-      asked.current.add(id);
+      spent.current += 1;
+      askedUnder.current.set(id, under);
+      const ask = (latest.current.get(id) ?? 0) + 1;
+      latest.current.set(id, ask);
       void clientQuery<AgentConnection>(`/api/agents/${encodeURIComponent(id)}`)
         .catch(() => null)
-        .then((result) => setReads((previous) => (previous[id]?.status ? previous : { ...previous, [id]: { status: result?.ok ? result.data.status : null, under } })));
+        .then((result) => {
+          // A newer ask, or a Sheet's answer since, wins over this one.
+          if (latest.current.get(id) !== ask) return;
+          setReads((previous) => ({ ...previous, [id]: { status: result?.ok ? result.data.status : null, under } }));
+        });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
 
-  useEffect(() => onStatusAnnounced((id, status) => setReads((previous) => ({ ...previous, [id]: { status, under: "sheet" } }))), []);
+  useEffect(
+    () =>
+      onStatusAnnounced((id, status) => {
+        latest.current.set(id, (latest.current.get(id) ?? 0) + 1);
+        setReads((previous) => ({ ...previous, [id]: { status, under: revokedRef.current.get(id) ?? null } }));
+      }),
+    [],
+  );
   return (row: AgentRow): ConnectionStatus | null | undefined => {
     const read = reads[row.agent.id];
     if (!read) return row.canOpen ? undefined : null;
-    return read.under === "sheet" || read.under === row.agent.revoked_at ? read.status : null;
+    return current(read, row.agent.revoked_at);
   };
 }
 

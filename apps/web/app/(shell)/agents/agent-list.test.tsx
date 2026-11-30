@@ -1,5 +1,5 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setUrl } from "@/test/next-navigation";
 import { AgentList, MAX_STATUS_READS, type AgentRow } from "./agent-list";
 import { announceStatus } from "./model";
@@ -49,7 +49,8 @@ describe("the agent list", () => {
 
   describe("disconnected agents", () => {
     const named = (id: string, name: string, revoked_at: number | null = null) => row({ agent: { ...row().agent, id, name, revoked_at } });
-    const answers: Record<string, string> = { agt_on: "active", agt_old: "disconnected", agt_going: "disconnecting" };
+    const initial = { agt_on: "active", agt_old: "disconnected", agt_going: "disconnecting" };
+    let answers: Record<string, string> = { ...initial };
     const byStatus = vi.fn(async (url: string) => {
       const id = decodeURIComponent(url.split("/").pop() ?? "");
       return answers[id] ? Response.json({ id, status: answers[id] }) : Response.json({ error: { code: "x" } }, { status: 503 });
@@ -57,6 +58,9 @@ describe("the agent list", () => {
     beforeEach(() => {
       byStatus.mockClear();
       vi.stubGlobal("fetch", byStatus);
+    });
+    afterEach(() => {
+      answers = { ...initial };
     });
     const main = () => screen.getAllByRole("list")[0];
     const section = () => screen.getByText(/^Disconnected \(\d+\)$/).closest("details") as HTMLDetailsElement;
@@ -116,18 +120,81 @@ describe("the agent list", () => {
       await waitFor(() => expect(tucked()).toEqual([expect.stringContaining("Missed")]));
       expect(listed()).toEqual([expect.stringContaining("Back")]);
       expect(within(main()).getByText("Connected")).toBeInTheDocument();
-      delete answers.agt_missed;
-      delete answers.agt_back;
     });
 
-    it("a read from before the directory changed is stale, so a refreshed list moves the row and doesn't show the old badge", async () => {
+    it("a read the directory's change contradicts is stale: the row moves at once, drops the old badge and is read again", async () => {
       const { rerender } = render(<AgentList rows={[named("agt_on", "Gigi")]} truncated={false} canConnect />);
       await screen.findByText("Connected");
+      answers.agt_on = "disconnecting";
       rerender(<AgentList rows={[named("agt_on", "Gigi", 9)]} truncated={false} canConnect />);
       expect(screen.getByText("Disconnected (1)")).toBeInTheDocument();
       expect(screen.queryByText("Connected")).toBeNull();
-      expect(within(section()).getByText("Open for status")).toBeInTheDocument();
       expect(screen.queryAllByRole("list")).toHaveLength(1);
+      expect(await within(section()).findByText("Disconnecting")).toBeInTheDocument();
+      expect(byStatus).toHaveBeenCalledTimes(2);
+    });
+
+    it("a stale disconnected read after a reconnect elsewhere moves the row back and is read again", async () => {
+      const { rerender } = render(<AgentList rows={[named("agt_old", "Old", 2)]} truncated={false} canConnect />);
+      expect(await within(section()).findByText("Disconnected")).toBeInTheDocument();
+      answers.agt_old = "active";
+      rerender(<AgentList rows={[named("agt_old", "Old")]} truncated={false} canConnect />);
+      expect(screen.queryByText(/^Disconnected/)).toBeNull();
+      expect(listed()).toEqual([expect.stringContaining("Old")]);
+      expect(await within(main()).findByText("Connected")).toBeInTheDocument();
+    });
+
+    it("a stale read past the cap says how to find out, rather than keep the old badge", async () => {
+      const newer = Array.from({ length: MAX_STATUS_READS - 1 }, (_, index) => named(`agt_new${index}`, `New ${index}`));
+      const { rerender } = render(<AgentList rows={[named("agt_on", "Gigi"), ...newer]} truncated={false} canConnect />);
+      await screen.findByText("Connected");
+      rerender(<AgentList rows={[named("agt_on", "Gigi", 9), ...newer]} truncated={false} canConnect />);
+      expect(within(section()).getByText("Open for status")).toBeInTheDocument();
+      await waitFor(() => expect(byStatus).toHaveBeenCalledTimes(MAX_STATUS_READS));
+    });
+
+    it("a disconnect the directory hasn't recorded yet goes under Disconnected from the read alone", async () => {
+      answers.agt_going = "disconnecting";
+      render(<AgentList rows={[named("agt_going", "Rex")]} truncated={false} canConnect />);
+      await waitFor(() => expect(within(section()).getByText("Disconnecting")).toBeInTheDocument());
+      expect(screen.queryAllByRole("list")).toHaveLength(1);
+    });
+
+    it("a read still in flight when the directory changes is replaced by the read asked after it", async () => {
+      let release: (value: Response) => void = () => undefined;
+      byStatus.mockImplementationOnce(() => new Promise<Response>((resolve) => (release = resolve)));
+      answers.agt_on = "disconnected";
+      const { rerender } = render(<AgentList rows={[named("agt_on", "Gigi")]} truncated={false} canConnect />);
+      rerender(<AgentList rows={[named("agt_on", "Gigi", 9)]} truncated={false} canConnect />);
+      expect(await within(section()).findByText("Disconnected")).toBeInTheDocument();
+      await act(async () => release(Response.json({ id: "agt_on", status: "active" })));
+      expect(within(section()).getByText("Disconnected")).toBeInTheDocument();
+      expect(screen.queryByText("Connected")).toBeNull();
+      expect(byStatus).toHaveBeenCalledTimes(2);
+    });
+
+    it("a Sheet's answer of active goes stale when the agent is disconnected elsewhere", async () => {
+      const { rerender } = render(<AgentList rows={[named("agt_old", "Old", 2)]} truncated={false} canConnect />);
+      await within(section()).findByText("Disconnected");
+      act(() => announceStatus("agt_old", "active"));
+      expect(within(main()).getByText("Connected")).toBeInTheDocument();
+      rerender(<AgentList rows={[named("agt_old", "Old")]} truncated={false} canConnect />);
+      answers.agt_old = "disconnecting";
+      rerender(<AgentList rows={[named("agt_old", "Old", 7)]} truncated={false} canConnect />);
+      expect(screen.getByText("Disconnected (1)")).toBeInTheDocument();
+      expect(screen.queryByText("Connected")).toBeNull();
+      expect(await within(section()).findByText("Disconnecting")).toBeInTheDocument();
+    });
+
+    it("a Sheet's answer of disconnected goes stale when the agent is reconnected elsewhere", async () => {
+      const { rerender } = render(<AgentList rows={[named("agt_on", "Gigi")]} truncated={false} canConnect />);
+      await screen.findByText("Connected");
+      act(() => announceStatus("agt_on", "disconnected"));
+      rerender(<AgentList rows={[named("agt_on", "Gigi", 3)]} truncated={false} canConnect />);
+      expect(within(section()).getByText("Disconnected")).toBeInTheDocument();
+      rerender(<AgentList rows={[named("agt_on", "Gigi")]} truncated={false} canConnect />);
+      expect(screen.queryByText(/^Disconnected/)).toBeNull();
+      expect(await within(main()).findByText("Connected")).toBeInTheDocument();
     });
 
     it("keeps a Sheet's own answer across the refresh that follows it", async () => {
@@ -148,7 +215,6 @@ describe("the agent list", () => {
       expect(within(main()).getAllByRole("link").map((link) => link.getAttribute("href"))).toContain("/agents?agent=agt_old");
       act(() => announceStatus("agt_on", "disconnected"));
       expect(screen.getByText("Disconnected (2)")).toBeInTheDocument();
-      delete answers.agt_old2;
     });
   });
 

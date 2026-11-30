@@ -362,6 +362,28 @@ describe("TargetSheet", () => {
       await waitFor(() => expect(screen.getByRole("link", { name: "Open B" })).toHaveFocus());
     });
 
+    it("opens a collapsed section the launcher has moved into, so focus can reach it", async () => {
+      const Moving = ({ tucked }: { tucked: boolean }) => (
+        <>
+          {tucked ? null : <SheetLink param="agent" target="b">Open B</SheetLink>}
+          <details>
+            <summary>Disconnected</summary>
+            {tucked ? <SheetLink param="agent" target="b">Open B</SheetLink> : null}
+          </details>
+          <TargetSheet<Item> param="agent" load={resolved} title={(item) => item.title} description={() => "Room"}>
+            {() => null}
+          </TargetSheet>
+        </>
+      );
+      const { rerender, container } = render(<Moving tucked={false} />);
+      await userEvent.click(screen.getByRole("link", { name: "Open B" }));
+      await title("Agent B");
+      rerender(<Moving tucked />);
+      await userEvent.keyboard("{Escape}");
+      await waitFor(() => expect(screen.getByRole("link", { name: "Open B" })).toHaveFocus());
+      expect(container.querySelector("details")?.open).toBe(true);
+    });
+
     it("falls back to the main content when the launcher has gone", async () => {
       setUrl("/agents?agent=a");
       render(

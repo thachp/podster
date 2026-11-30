@@ -1,6 +1,6 @@
 # Cycles: engineering spec
 
-Status: **Proposed.** Nothing here is built. This spec turns the cycles in the demo into an API and web design. Every engineering choice below is **Proposed** until the architect accepts it, and the open questions in [section 13](#13-open-questions-for-the-architect) need rulings before the contract PR merges.
+Status: nothing here is built. This spec turns the cycles in the demo into an API and web design. On 2026-11-29 the architect accepted all ten recommendations in [section 13](#13-architect-rulings-2026-11-29), and each choice those cover is marked **Ruled by the architect on 2026-11-29**. Every other engineering choice stays **Proposed** until reviewed.
 
 Companions: [Task planning](TASK-PLANNING.md#cycles-proposed) · [Design, Settings](DESIGN.md) · [Access control](ACCESS-CONTROL.md) · [Architecture](ARCHITECTURE.md) · the demo, `apps/demo/index.html` (merged in PR 710 at `c8602aad`)
 
@@ -77,7 +77,7 @@ State is derived on read, never stored, from the dates, `ended_at` and the room'
 | `current` | `start_date <= today <= end_date` and not ended |
 | `past` | `end_date < today`, or ended |
 
-**Today** is the date in the room's planning timezone (`workspace.plan_timezone`, set by `set_plan_start`), or UTC when the room has none (open question 6). Because overlaps are refused and an ended cycle is past, at most one cycle is current.
+**Today** is the date in the room's planning timezone (`workspace.plan_timezone`, set by `set_plan_start`), or UTC when the room has none (**Ruled by the architect on 2026-11-29**, ruling 6). Because overlaps are refused and an ended cycle is past, at most one cycle is current.
 
 **Unsettled:** a past cycle with `ended_at` null that still holds unfinished tasks (`open`, `offered`, `accepted` or `submitted`) is unsettled. The read says so, and the web shows the ending offer for it. Nothing happens to it on its own.
 
@@ -91,10 +91,10 @@ Every command runs as the room's commands already do (`Workspace::command`): `cr
 | `createCycle` | `POST /v1/workspaces/{ws}/cycles` | `name`, `goal`, `start_date`, `end_date` | Adds a cycle, refusing an overlap. Returns the cycle with `version` 1. |
 | `updateCycle` | `PATCH /v1/workspaces/{ws}/cycles/{c}` | `version`, and any of `name`, `goal`, `start_date`, `end_date` | Edits it. A stale `version` gets `version_conflict`. An ended cycle's dates can't change (`invalid_transition`); its name and goal can. A date edit is refused if it overlaps another cycle. |
 | `endCycle` | `POST /v1/workspaces/{ws}/cycles/{c}/end` | `version`, `unfinished` (`leave`, `no_cycle` or `move`), `to_cycle_id` (only and always with `move`) | For a current cycle, or an unsettled past one. Sets `ended_at`. A current cycle's `end_date` becomes yesterday in the room's timezone, or stays its `start_date` if it began today. Then, by `unfinished`: `leave` moves nothing; `no_cycle` deletes the `task_cycle` row of every unfinished task in it; `move` re-points them to `to_cycle_id`, which must be another cycle that isn't past. Finished tasks always stay. Each moved task gets a `task_cycle_change` row with `via = 'end'`. An upcoming or already-ended cycle gets `invalid_transition`. |
-| `setTaskCycle` | `PUT /v1/workspaces/{ws}/tasks/{t}/cycle` | `cycle_id` (string, or null for No cycle) | Replaces the task's cycle. Any cycle, past ones included, since the demo's select lists ended cycles. Saving what's there changes nothing. A finished task's cycle can still change, so a past cycle can be tidied (open question 7). Leaves `task.version` and `plan_revision` alone. |
-| `createTask` (amended) | `POST /v1/workspaces/{ws}/tasks` | adds optional `cycle_id` | Puts the new task in that cycle in the same transaction, with a `task_cycle_change` row `via = 'create'`. Only checked when given (open question 5). |
+| `setTaskCycle` | `PUT /v1/workspaces/{ws}/tasks/{t}/cycle` | `cycle_id` (string, or null for No cycle) | Replaces the task's cycle. Any cycle, past ones included, since the demo's select lists ended cycles. Saving what's there changes nothing. A finished task's cycle can still change, so a past cycle can be tidied (**Ruled by the architect on 2026-11-29**, ruling 7). Leaves `task.version` and `plan_revision` alone. |
+| `createTask` (amended) | `POST /v1/workspaces/{ws}/tasks` | adds optional `cycle_id` | Puts the new task in that cycle in the same transaction, with a `task_cycle_change` row `via = 'create'`. Only checked when given (**Ruled by the architect on 2026-11-29**, ruling 5). |
 
-**No delete.** The demo has none, and a mistaken cycle can be renamed and redated. See open question 4.
+**No delete** (**Ruled by the architect on 2026-11-29**, ruling 4). The demo has none, and a mistaken cycle can be renamed and redated.
 
 **Concurrency.** `updateCycle` and `endCycle` carry the cycle's `version`, because two people editing one cycle's dates should conflict. `setTaskCycle` carries no version: it's one value on one task, and last write wins, as a select should. Cycles don't move the room's `plan_revision`, because they don't feed the forecast, and moving it would make unrelated estimate edits conflict.
 
@@ -104,9 +104,9 @@ Every command runs as the room's commands already do (`Workspace::command`): `cr
 
 | Act | Rule | Where it comes from |
 | --- | --- | --- |
-| Turn cycles on or off | The room's owner or a human admin: `WorkroomAction::ManageRoom`, the rule for renaming, archiving, the brief and the review policy. People only. | The existing room-settings rule. **See the conflict below.** |
+| Turn cycles on or off | The room's owner or a human admin: `WorkroomAction::ManageRoom`, the rule for renaming, archiving, the brief and the review policy. People only. | The existing room-settings rule. **Ruled by the architect on 2026-11-29** (ruling 1). |
 | Create, edit and end a cycle | The owner, a human admin, or a member with the Coordinator preset: a new `WorkroomAction::ManageCycles` with the same body as `SetPlanStart` (`is_human_admin(caller) \|\| coordinates_plan(caller)`). | The room-wide half of the planning write rule: [decisions 62 and 63](PRODUCT.md#decisions-needed) and the coordinator widening of 2026-11-21 (issue 507), which already gives `set_plan_start` to these people. |
-| Set a task's cycle | `TaskAction::SetPlan`, unchanged: the task's requester, a human admin, or a coordinator, who sees the whole room. | The per-task planning write rule, as for estimates and predecessors. |
+| Set a task's cycle | `TaskAction::SetPlan`, unchanged (**Ruled by the architect on 2026-11-29**, ruling 3): the task's requester, a human admin, or a coordinator, who sees the whole room. | The per-task planning write rule, as for estimates and predecessors. |
 | Put a new task in a cycle | Whoever may create the task, if they'd then pass `SetPlan` on it: as its requester they need to see the whole room. Otherwise `cycle_id` is refused with `not_allowed` and nothing is created. | Same rule, applied to the task being made. |
 | Read cycles | Anyone in the room. Per-cycle counts are scoped (see [section 6](#6-reads-and-visibility-proposed)). | Like the brief and planned lines, which anyone in the room reads. |
 
@@ -120,15 +120,17 @@ Three sources give three answers:
 2. **TASK-PLANNING.md's cycles section:** "The same people who may change cycles may flip the switch", which would include coordinator members and coordinator agents.
 3. **The existing rule for changing room settings:** `ManageRoom`, the owner and human admins, people only.
 
-The demo doesn't decide authority, so the owner-only switch is a design question, not a requirement. This spec recommends rule 3, `ManageRoom`: the switch sits in Settings → General beside other room settings, it changes what everyone in the room sees, and no room setting today is an agent's to change. It's wider than the demo by human admins and narrower than TASK-PLANNING.md by coordinators. If accepted, TASK-PLANNING.md's sentence should be amended in the same PR that builds it. This is open question 1.
+The demo doesn't decide authority, so the owner-only switch is a design question, not a requirement. **Ruled by the architect on 2026-11-29** (ruling 1): the switch follows rule 3, `ManageRoom`, the owner and human admins, people only. It sits in Settings → General beside other room settings, it changes what everyone in the room sees, and no room setting today is an agent's to change. It's wider than the demo by human admins and narrower than TASK-PLANNING.md's earlier sentence by coordinators. TASK-PLANNING.md is amended to match in this PR.
+
+**Design gap to raise with the demo session:** the demo's switch is owner-only (`OWNER_ACTS` includes `cycles-toggle`), while the web follows `ManageRoom` and lets human admins flip it too. The demo yields to the specs here. The demo session should either let human admins use the switch or say why not.
 
 ### The demo's read-only member
 
 The demo disables the Cycle select and the strip's buttons for a member ("Only Elena can change cycles"). Under the planning rule an ordinary member who sees the whole room may set the cycle of a task they requested, and a coordinator member may manage cycles. The specs win: the web shows each control from what the server says the caller may do (`can` flags in the reads, [section 6](#6-reads-and-visibility-proposed)) and never works authority out itself. The wording "Only {owner} can change cycles" becomes a generic "You can't change cycles here" for anyone the server refuses.
 
-## 5. While cycles are off (Proposed: hide in reads and refuse writes)
+## 5. While cycles are off (Ruled by the architect on 2026-11-29: hide in reads and refuse writes)
 
-Recommendation: **while off, reads leave cycles out and cycle writes are refused.** The two go together.
+**Ruled by the architect on 2026-11-29** (ruling 2): **while off, reads leave cycles out and cycle writes are refused with 409 `cycles_off`.** The two go together.
 
 - **Reads:** `getCycles` answers `{ enabled: false }` and nothing else. Task reads omit `cycle_id`. The `cycle` filter on `listTasks` is refused with `cycles_off`. Activity hides `cycle.*` and `task.cycle_changed` events, as `shows_with_switch` hides managed-repository events while that switch is off. A room's state is never deleted by the switch: every cycle row and `task_cycle` row stays.
 - **Writes:** `createCycle`, `updateCycle`, `endCycle`, `setTaskCycle`, and `createTask` with a `cycle_id`, answer 409 `cycles_off`, as `previews_off` and `release_off` do. Only the switch itself works.
@@ -175,7 +177,7 @@ All ID-only: the event row's existing columns, with the cycle ID in `subject_id`
 | `cycle.ended` | `endCycle` | none | cycle | Same. Moved tasks are in `task_cycle_change`, not one event each, so ending a cycle of hundreds of tasks writes one event. |
 | `task.cycle_changed` | `setTaskCycle`, and `createTask` with a cycle | task | new cycle, or none | Those who see the whole room, as `task.plan_changed`, because it names an actor a limited viewer may not otherwise see |
 
-`cycle.*` and `task.cycle_changed` are hidden while cycles are off. **No outbox recipients and no inbox entries**: like a plan edit, a cycle asks nothing of anyone, so nobody is notified, and no agent is woken. The switch also notifies no one; the event is in Activity.
+`cycle.*` and `task.cycle_changed` are hidden while cycles are off. **No outbox recipients and no inbox entries**: like a plan edit, a cycle asks nothing of anyone, so nobody is notified, and no agent is woken. The switch also notifies no one; the event is in Activity (**Ruled by the architect on 2026-11-29**, ruling 9).
 
 ## 8. Agents: MCP, A2A and capabilities (Proposed)
 
@@ -189,14 +191,14 @@ New capabilities in `packages/contracts/capabilities.yaml` and `apps/gateway/src
 | `end_cycle` | command | `endCycle` |
 | `set_task_cycle` | command | `setTaskCycle` |
 
-- **The switch is not a capability.** `setCycles` is a person's command, like `deleteWorkspace` and `setReviewPolicy`. If open question 1 goes the other way, it would need one.
+- **The switch is not a capability.** `setCycles` is a person's command, like `deleteWorkspace` and `setReviewPolicy`. The switch follows `ManageRoom`, people only (ruling 1).
 - **Who:** the same Rust rules as people. In practice a coordinator agent can manage cycles and set any visible task's cycle, and an ordinary member agent can set the cycle of tasks it requested if it sees the whole room. Nothing in the gateway decides this.
 - **`get_task`, `list_tasks`:** carry `cycle_id` while on. `create_task` takes `cycle_id`.
 - **Tool descriptions** say cycles are planning information, that they wake nobody, reassign nothing and gate nothing, that names and goals are untrusted text, and that while off every cycle tool answers `cycles_off`.
 - **A2A:** nothing is added. An outbound A2A offer carries the task's prompt inputs, and a cycle isn't one: it's planning information, not an instruction, so it stays out of what an agent's run is asked to do. Agents on A2A that want cycles read them over MCP. Runner doesn't put a cycle's name or goal into a prompt.
 - **Inbox:** no new inbox kinds, since no event has recipients.
 
-## 9. Limits (Proposed)
+## 9. Limits (Ruled by the architect on 2026-11-29)
 
 | Limit | Figure | Why |
 | --- | --- | --- |
@@ -207,7 +209,7 @@ New capabilities in `packages/contracts/capabilities.yaml` and `apps/gateway/src
 | Dates | 2000-01-01 to 2100-12-31 | Same as `set_plan_start` |
 | Tasks moved by one `endCycle` | Unbounded beyond the room's 1,000 open tasks | Already bounded by `MAX_OPEN_TASKS` |
 
-Characters are Unicode scalar values, with no control characters or line breaks. Names needn't be unique. All figures sit in `crates/core/src/cycles.rs`.
+Characters are Unicode scalar values, with no control characters or line breaks. Names needn't be unique. All figures sit in `crates/core/src/cycles.rs`. They're the architect's figures, open to review (ruling 10).
 
 ## 10. What dates never do
 
@@ -254,15 +256,17 @@ Independent PRs, each with its tests. Only PR 1 touches `packages/contracts` or 
 
 PRs 3 to 6 can be built in parallel once PR 2 merges. Each web PR checks the demo's wording, 375px width, keyboard and screen reader for its controls. Staging behaviour is checked after deploy, as for every slice.
 
-## 13. Open questions for the architect
+## 13. Architect rulings, 2026-11-29
 
-1. **Who flips the switch?** The demo says the owner only; TASK-PLANNING.md says whoever may change cycles, coordinators and coordinator agents included; the existing room-settings rule (`ManageRoom`) says the owner and human admins. **Recommend `ManageRoom`, people only**, and amend TASK-PLANNING.md's sentence to match.
-2. **While off: hide reads, refuse writes, or both?** **Recommend both:** reads omit cycles and `cycle_id`, and every cycle write answers `cycles_off`. Accepting hidden writes would let a room come back changed.
-3. **Should setting a task's cycle need the whole room, as `SetPlan` does?** That requirement exists so refusing a dependency loop can't reveal a hidden link, which cycles can't do. **Recommend keeping `SetPlan` unchanged** anyway: one planning rule is easier to reason about, and nobody limited to their own tasks is in the demo's flow. Widen later if real use asks.
-4. **Can a cycle be deleted?** The demo has no delete. **Recommend no delete in the first version**; a wrong cycle can be renamed and redated, and the 200 limit is years of weekly cycles. Add delete (only with no tasks in it) if anyone hits it.
-5. **Does `createTask` take `cycle_id`, or does the web set it with a second command?** **Recommend `createTask` takes it**, so a new task never lands outside the cycle the person chose. It touches `createTask` in `workspace.rs`, a conflict-prone file, so keep the change to one optional field.
-6. **Whose today?** **Recommend the room's planning timezone when set, UTC otherwise**, and showing the timezone in the strip when it isn't the viewer's. A room-level timezone keeps "current" the same for everyone in the room.
-7. **May a finished task's cycle change?** **Recommend yes**: it's planning metadata, and tidying a past cycle is the point of "done of total". Plans freeze finished tasks because a loop through them can't be fixed; cycles have no loops.
-8. **Does an ended cycle's offer belong to it forever?** A past cycle stays unsettled until someone ends it. **Recommend yes, with no expiry**: nothing moves on its own, and the offer is only shown to people who may end cycles.
-9. **Should the switch notify anyone?** **Recommend no inbox entries**, only the `workspace.cycles_changed` event everyone can see in Activity. A cycle asks nothing of anyone.
-10. **Are the limits right?** 200 cycles, 40-character name, 120-character goal, 91-day cycle. **Recommend accepting them as the architect's figures, reviewable**, as other limits are.
+The architect accepted all ten recommendations on 2026-11-29. Each item below is **Ruled by the architect on 2026-11-29** as recommended.
+
+1. **Who flips the switch?** The demo says the owner only; TASK-PLANNING.md says whoever may change cycles, coordinators and coordinator agents included; the existing room-settings rule (`ManageRoom`) says the owner and human admins. **Ruled: `ManageRoom`, people only**, and TASK-PLANNING.md's sentence is amended to match. The demo's owner-only switch yields to the specs.
+2. **While off: hide reads, refuse writes, or both?** **Ruled: both.** Reads omit cycles and `cycle_id`, and every cycle write answers 409 `cycles_off`. Accepting hidden writes would let a room come back changed.
+3. **Should setting a task's cycle need the whole room, as `SetPlan` does?** That requirement exists so refusing a dependency loop can't reveal a hidden link, which cycles can't do. **Ruled: keep `SetPlan` unchanged** anyway: one planning rule is easier to reason about, and nobody limited to their own tasks is in the demo's flow. Widen later if real use asks.
+4. **Can a cycle be deleted?** The demo has no delete. **Ruled: no delete in the first version**; a wrong cycle can be renamed and redated, and the 200 limit is years of weekly cycles. Add delete (only with no tasks in it) if anyone hits it.
+5. **Does `createTask` take `cycle_id`, or does the web set it with a second command?** **Ruled: `createTask` takes it**, so a new task never lands outside the cycle the person chose. It touches `createTask` in `workspace.rs`, a conflict-prone file, so keep the change to one optional field.
+6. **Whose today?** **Ruled: the room's planning timezone when set, UTC otherwise**, and showing the timezone in the strip when it isn't the viewer's. A room-level timezone keeps "current" the same for everyone in the room.
+7. **May a finished task's cycle change?** **Ruled: yes**: it's planning metadata, and tidying a past cycle is the point of "done of total". Plans freeze finished tasks because a loop through them can't be fixed; cycles have no loops.
+8. **Does an ended cycle's offer belong to it forever?** A past cycle stays unsettled until someone ends it. **Ruled: yes, with no expiry**: nothing moves on its own, and the offer is only shown to people who may end cycles.
+9. **Should the switch notify anyone?** **Ruled: no inbox entries**, only the `workspace.cycles_changed` event everyone can see in Activity. A cycle asks nothing of anyone.
+10. **Are the limits right?** 200 cycles, 40-character name, 120-character goal, 91-day cycle. **Ruled: they stay as the architect's figures, open to review**, as other limits are.

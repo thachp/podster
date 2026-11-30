@@ -35,7 +35,7 @@ export default async function ShellLayout({ children }: { children: React.ReactN
       account={{
         name: session.user.name,
         email: session.user.email,
-        organizations: organizations.ok ? organizations.data.organizations.map(({ id, name }) => ({ id, name })) : [],
+        organizations: organizations.ok ? organizations.data.organizations.map(({ id, name, personal }) => ({ id, name, personal: Boolean(personal) })) : [],
         currentOrg: identity.ok ? identity.data.org_id : currentOrg,
       }}
     >

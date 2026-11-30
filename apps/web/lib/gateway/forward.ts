@@ -7,7 +7,9 @@ const PAIRING = [/^\/api\/pairing$/, /^\/api\/pairing\/[A-Za-z0-9_-]{1,128}(\/(c
 
 /** The session paths a browser may use through this host. Agent Auth, capabilities and MCP stay on the gateway's host. */
 const PERSON_AUTH = [/^\/api\/auth\/sign-in\/(social|email|magic-link)$/, /^\/api\/auth\/magic-link\/verify$/, /^\/api\/auth\/sign-up\/email$/, /^\/api\/auth\/sign-out$/, /^\/api\/auth\/callback\/[\w-]+$/, /^\/api\/auth\/get-session$/, /^\/api\/auth\/error$/];
-const DASHBOARD = [/^\/api\/v1\//, /^\/api\/orgs$/, /^\/api\/orgs\/org_[\w-]+\/(members|invitations)(\/[\w-]+)?$/, /^\/api\/org-invitations\/(preview|accept)$/, /^\/api\/agents(\/|$)/, /^\/api\/consent$/, /^\/api\/claim$/, ...PAIRING];
+// An organization's delete (decision 278) is listed on its own: without it the delete dialog's request was refused here
+// with `not_found` and never reached the gateway (issue 742). The gateway takes its lock, and Rust decides.
+const DASHBOARD = [/^\/api\/v1\//, /^\/api\/orgs$/, /^\/api\/orgs\/org_[\w-]+\/(members|invitations)(\/[\w-]+)?$/, /^\/api\/orgs\/org_[\w-]+\/delete$/, /^\/api\/org-invitations\/(preview|accept)$/, /^\/api\/agents(\/|$)/, /^\/api\/consent$/, /^\/api\/claim$/, ...PAIRING];
 
 export function isForwardable(path: string) {
   // A collapsed slash or dot segment could reach something the gateway's prefix checks didn't look at.

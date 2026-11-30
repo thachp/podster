@@ -1,7 +1,14 @@
+import { plainName } from "@/components/agent-content/text";
 import type { ListedRoomRow } from "./room-list";
 
 /** An organization the person is in, from the shell's own `/api/orgs` read. */
 export type MenuOrg = { id: string; name: string; personal: boolean; role?: string };
+
+/**
+ * What Working in and the Organization page call an organization: Personal for the person's own (issue 743), whatever the gateway names it, and each
+ * team by its real name, which is data and shown as plain text.
+ */
+export const scopeName = (org: { name: string; personal: boolean }) => (org.personal ? "Personal" : plainName(org.name) || "Unnamed");
 
 export type MenuGroup =
   /** Rooms counted under one of the person's organizations: Personal first, then each team in the gateway's order. */

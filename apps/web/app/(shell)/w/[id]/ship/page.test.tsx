@@ -161,7 +161,7 @@ describe("Releases, as three steps", () => {
     state.replies.set("/api/v1/workspaces/ws_1/release-config", { ok: false, status: 403, code: "not_allowed" });
     state.replies.set("/api/v1/workspaces/ws_1/repository/grants", { ok: true, data: { grants: [] } });
     await show();
-    for (const path of ["/api/v1/workspaces/ws_1/release-approvals", "/api/v1/workspaces/ws_1/app-hostname", "/api/v1/workspaces/ws_1/app"]) expect(state.asked).not.toContain(path);
+    for (const path of ["/api/v1/workspaces/ws_1/release-approvals", "/api/v1/workspaces/ws_1/app-hostname", "/api/v1/workspaces/ws_1/app", "/api/v1/workspaces/ws_1/preview-hostname"]) expect(state.asked).not.toContain(path);
     expect(screen.queryByRole("button", { name: /Delete preview|Update preview|Release to customers/ })).toBeNull();
   });
 
@@ -225,7 +225,7 @@ describe("Releases, as three steps", () => {
     state.replies.set("/api/v1/workspaces/ws_1/release-config", { ok: false, status: 403, code: "not_allowed" });
     await show();
     expect(screen.getByRole("button", { name: "Release to customers" })).toBeInTheDocument();
-    for (const path of ["/api/v1/workspaces/ws_1/release-approvals", "/api/v1/workspaces/ws_1/app-hostname", "/api/v1/workspaces/ws_1/app"]) expect(state.asked).not.toContain(path);
+    for (const path of ["/api/v1/workspaces/ws_1/release-approvals", "/api/v1/workspaces/ws_1/app-hostname", "/api/v1/workspaces/ws_1/app", "/api/v1/workspaces/ws_1/preview-hostname"]) expect(state.asked).not.toContain(path);
   });
 
   it("a public room's owner whose visibility read fails is offered release, for the server to decide", async () => {
@@ -565,5 +565,49 @@ describe("while a release of the live commit is switching customers over (the ar
     await show();
     expect(screen.queryByRole("list", { name: "Approved, not live yet" })).toBeNull();
     expect(document.body).toHaveTextContent("Nothing approved and merged waits to go live.");
+  });
+});
+
+describe("the preview's custom hostname, in Settings (M8 step 10)", () => {
+  const PATH = "/api/v1/workspaces/ws_1/preview-hostname";
+  const pending = { id: "hr_1", hostname: "preview.example.com", state: "pending", setup_status: "proof_pending", challenge_name: "_podster-challenge.preview.example.com", challenge_value: "c2b1f0e9d8", cname_target: "fallback.apps.example", requested_by: "per_owner", requested_at: Date.UTC(2026, 10, 12), expires_at: Date.UTC(2026, 10, 15), end_reason: null, checked_at: null, next_check_at: null, provider_status: null };
+
+  it("the owner gets getPreviewHostname's request whole, with its records and controls, named as asked by them", async () => {
+    owner();
+    state.replies.set(PATH, { ok: true, data: { request: pending } });
+    await show("settings");
+    expect(state.asked).toContain(PATH);
+    expect(screen.getByText("DNS waiting")).toBeInTheDocument();
+    expect(screen.getByText("c2b1f0e9d8")).toBeInTheDocument();
+    expect(screen.getByText("2026-11-12 by you")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Check now" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Drop this request" })).toBeInTheDocument();
+  });
+
+  it("with none, offers Connect to the owner", async () => {
+    owner();
+    state.replies.set(PATH, { ok: true, data: { request: null } });
+    await show("settings");
+    expect(screen.getByLabelText("Custom preview hostname")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Connect" })).toBeInTheDocument();
+  });
+
+  it("where the read refuses the viewer, shows the name read-only, as the preview read gives it", async () => {
+    owner();
+    state.replies.set("/api/v1/workspaces/ws_1/preview", { ok: true, data: { preview: { state: "active", serving: served, replacement: null, default_host: "p-7f3k2q9m.podster.site", custom_host: { hostname: "preview.example.com", setup_status: "proof_pending" } } } });
+    state.replies.set(PATH, { ok: false, status: 403, code: "not_allowed" });
+    await show("settings");
+    expect(document.body).toHaveTextContent("preview.example.com · Waiting for proof");
+    expect(screen.queryByLabelText("Custom preview hostname")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Connect|Disconnect|Check now/ })).toBeNull();
+  });
+
+  it("in an archived room, offers only Disconnect", async () => {
+    owner();
+    state.replies.set("/api/v1/workspaces/ws_1", { ok: true, data: { ...room, status: "archived" } });
+    state.replies.set(PATH, { ok: true, data: { request: { ...pending, state: "claimed", setup_status: "active" } } });
+    await show("settings");
+    expect(screen.getByRole("button", { name: "Disconnect" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Check now" })).toBeNull();
   });
 });

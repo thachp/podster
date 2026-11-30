@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setUrl } from "@/test/next-navigation";
 import { AppDomain, PreviewHostname } from "./custom-domain";
 import { CUSTOM_DOMAIN_UNAVAILABLE, describeCheck, explainReleaseRefusal, DNS_DELAY_NOTE, hostnameAvailability, type HostnameRead, type HostnameRequest } from "../settings/release-model";
-import { PREVIEW_HOSTNAME_PENDING, type Preview } from "./preview-model";
+import { OPENING_NEEDS_ACCESS, type Preview, type PreviewHostnameRead } from "./preview-model";
 
 // The app's custom domain moved from Workroom Settings to Ship, under Settings (DEMO-TO-WEB.md slice 7), with its tests.
 
@@ -280,29 +280,130 @@ describe("who asked", () => {
 
 describe("the preview's custom hostname", () => {
   const preview = (over: Partial<Preview> = {}): Preview => ({ state: "active", serving: null, replacement: null, default_host: "p-7f3k2q9m.podster.site", custom_host: null, ...over });
+  const previewRequest = (over: Partial<HostnameRequest> = {}) => request({ hostname: "preview.example.com", challenge_name: "_podster-challenge.preview.example.com", ...over });
+  const PATH = "/api/v1/workspaces/ws_1/preview-hostname";
+  const manage = ({ hostname = { kind: "read", request: null } as PreviewHostnameRead, room = preview() as Preview | null, controls = true, removable = true, requestedByName = null as string | null } = {}) =>
+    render(<PreviewHostname roomId="ws_1" read={{ kind: "read", preview: room }} hostname={hostname} controls={controls} removable={removable} requestedByName={requestedByName} />);
 
-  it("shows it only as the read gives it, links it only once active, and marks where its controls go", () => {
-    const { unmount } = render(<PreviewHostname read={{ kind: "read", preview: preview({ custom_host: { hostname: "preview.example.com", setup_status: "proof_pending" } }) }} manages />);
+  it("to anyone getPreviewHostname doesn't answer, shows only the name and status the preview read gives, with no control", () => {
+    const { unmount } = render(<PreviewHostname roomId="ws_1" read={{ kind: "read", preview: preview({ custom_host: { hostname: "preview.example.com", setup_status: "proof_pending" } }) }} />);
     expect(document.body).toHaveTextContent("preview.example.com · Waiting for proof");
     expect(screen.queryByRole("link")).toBeNull();
-    expect(document.body).toHaveTextContent(PREVIEW_HOSTNAME_PENDING);
+    expect(screen.queryAllByRole("button")).toEqual([]);
+    expect(screen.queryByRole("textbox")).toBeNull();
     unmount();
-    render(<PreviewHostname read={{ kind: "read", preview: preview({ custom_host: { hostname: "preview.example.com", setup_status: "active" } }) }} manages={false} />);
+    // A refusal of the whole read is the same read-only view, never a field.
+    render(<PreviewHostname roomId="ws_1" read={{ kind: "read", preview: preview({ custom_host: { hostname: "preview.example.com", setup_status: "active" } }) }} hostname={{ kind: "refused" }} controls removable />);
     expect(screen.getByRole("link", { name: "preview.example.com" })).toHaveAttribute("href", "https://preview.example.com/");
-    expect(document.body).not.toHaveTextContent(PREVIEW_HOSTNAME_PENDING);
+    expect(screen.queryAllByRole("button")).toEqual([]);
+    expect(screen.queryByRole("textbox")).toBeNull();
+  });
+
+  it("with none, Connect asks for the name, confirmed, on the preview's route", async () => {
+    reply = { status: 200, body: { request: previewRequest() } };
+    manage();
+    expect(document.body).toHaveTextContent("separate from the app's own custom domain");
+    await userEvent.type(screen.getByLabelText("Custom preview hostname"), "preview.example.com");
+    await userEvent.click(screen.getByRole("button", { name: "Connect" }));
+    expect(await screen.findByRole("alertdialog")).toHaveTextContent("opening it still needs access to this room");
+    await userEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Ask for the record" }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toMatchObject({ method: "PUT", url: PATH, body: { hostname: "preview.example.com" } });
+    expect(sent[0]?.key).toMatch(/^[0-9a-f-]{36}$/);
+  });
+
+  it("says each refusal in the preview's own words", async () => {
+    reply = { status: 409, body: { error: { code: "hostname_unavailable", message: "x" } } };
+    manage();
+    await userEvent.type(screen.getByLabelText("Custom preview hostname"), "app.example.com");
+    await confirm("Connect", "Ask for the record");
+    expect(await screen.findByRole("alert")).toHaveTextContent("It may be this workroom's app's own domain, and one name can't be both. Nothing changed.");
+  });
+
+  it("with no preview, offers no field and says a preview comes first", () => {
+    manage({ room: null });
+    expect(document.body).toHaveTextContent("Make a preview first");
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.queryAllByRole("button")).toEqual([]);
+  });
+
+  it("pending: shows DNS and TLS waiting, the records to publish, Check now and Drop on the preview's routes", async () => {
+    manage({ hostname: { kind: "read", request: previewRequest() }, requestedByName: "you" });
+    expect(screen.getByText("Waiting for proof")).toBeInTheDocument();
+    expect(screen.getByText("DNS waiting")).toBeInTheDocument();
+    expect(screen.getByText("TLS waiting")).toBeInTheDocument();
+    expect(screen.getByText("2026-11-12 by you")).toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: "TXT record" })).getByText("_podster-challenge.preview.example.com")).toBeInTheDocument();
+    expect(within(screen.getByRole("region", { name: "CNAME record" })).getByText("fallback.apps.example")).toBeInTheDocument();
+    expect(screen.queryByRole("link")).toBeNull();
+    expect(screen.queryByRole("textbox")).toBeNull();
+    reply = { status: 200, body: { request: previewRequest({ checked_at: 1 }) } };
+    await userEvent.click(screen.getByRole("button", { name: "Check now" }));
+    expect(await screen.findByText(/didn't find your TXT record yet/)).toBeInTheDocument();
+    expect(sent[0]).toMatchObject({ method: "POST", url: `${PATH}/check`, body: {} });
+    await confirm("Drop this request", "Drop the request");
+    await waitFor(() => expect(sent).toHaveLength(2));
+    expect(sent[1]).toMatchObject({ method: "DELETE", url: PATH });
+  });
+
+  it("Check now's refusal is explained, and Cloudflare going active is said of the preview", async () => {
+    const waiting = previewRequest({ state: "claimed", setup_status: "provider_pending" });
+    manage({ hostname: { kind: "read", request: waiting } });
+    expect(screen.getByText("DNS proved")).toBeInTheDocument();
+    expect(screen.getByText("TLS waiting")).toBeInTheDocument();
+    reply = { status: 409, body: { error: { code: "preview_none", message: "x" } } };
+    await userEvent.click(screen.getByRole("button", { name: "Check now" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("This workroom has no preview yet");
+    reply = { status: 200, body: { request: { ...waiting, setup_status: "active" } } };
+    await userEvent.click(screen.getByRole("button", { name: "Check now" }));
+    expect(await screen.findByText("Cloudflare reports the name active. The preview answers here, to people with access to this room.")).toBeInTheDocument();
+  });
+
+  it("active: DNS proved, TLS active, Open the preview, and Disconnect says the preview stops answering first", async () => {
+    manage({ hostname: { kind: "read", request: previewRequest({ state: "claimed", setup_status: "active" }) } });
+    expect(screen.getByText("DNS proved")).toBeInTheDocument();
+    expect(screen.getByText("TLS active")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Open the preview" })).toHaveAttribute("href", "https://preview.example.com/");
+    expect(screen.getByText(OPENING_NEEDS_ACCESS)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Check now" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Disconnect" }));
+    expect(await screen.findByRole("alertdialog")).toHaveTextContent("The preview stops answering on this name first");
+    await userEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Disconnect" }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toMatchObject({ method: "DELETE", url: PATH });
+  });
+
+  it("in an archived room offers only Disconnect, which still works there", () => {
+    const first = manage({ hostname: { kind: "read", request: previewRequest({ state: "claimed", setup_status: "provider_pending" }) }, controls: false });
+    expect(screen.getByRole("button", { name: "Disconnect" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Check now" })).toBeNull();
+    first.unmount();
+    manage({ hostname: { kind: "read", request: null }, controls: false });
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.queryAllByRole("button")).toEqual([]);
   });
 
   it("renders a hostile hostname as text, never as markup or a link", () => {
-    const { container } = render(<PreviewHostname read={{ kind: "read", preview: preview({ custom_host: { hostname: "<img src=x onerror=alert(1)>.example.com", setup_status: "active" } }) }} manages />);
+    const hostile = "<img src=x onerror=alert(1)>.example.com";
+    const first = render(<PreviewHostname roomId="ws_1" read={{ kind: "read", preview: preview({ custom_host: { hostname: hostile, setup_status: "active" } }) }} />);
+    expect(first.container.querySelector("img")).toBeNull();
+    expect(screen.queryByRole("link")).toBeNull();
+    first.unmount();
+    const { container } = manage({ hostname: { kind: "read", request: previewRequest({ hostname: hostile, state: "claimed", setup_status: "active" }) } });
     expect(container.querySelector("img")).toBeNull();
     expect(screen.queryByRole("link")).toBeNull();
   });
 
-  it("says there's none without a preview, and fails only itself on a failed read", () => {
-    const { unmount } = render(<PreviewHostname read={{ kind: "read", preview: null }} manages />);
+  it("says there's none without a preview, and a failed read fails only itself, never as none", () => {
+    const { unmount } = render(<PreviewHostname roomId="ws_1" read={{ kind: "read", preview: null }} />);
     expect(document.body).toHaveTextContent("no preview");
     unmount();
-    render(<PreviewHostname read={{ kind: "failed" }} manages />);
+    const second = render(<PreviewHostname roomId="ws_1" read={{ kind: "failed" }} />);
     expect(screen.getByRole("alert")).toHaveTextContent("Couldn't refresh.");
+    second.unmount();
+    manage({ hostname: { kind: "failed" } });
+    expect(screen.getByRole("alert")).toHaveTextContent("Couldn't refresh.");
+    expect(screen.queryByRole("textbox")).toBeNull();
+    for (const name of ["Connect", "Check now", "Disconnect", "Drop this request"]) expect(screen.queryByRole("button", { name })).toBeNull();
   });
 });

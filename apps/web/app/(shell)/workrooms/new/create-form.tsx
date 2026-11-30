@@ -39,8 +39,11 @@ export function createProblem(status: number, code: string) {
   return status === 403 ? "That didn't work, and no workroom was created. Only an organization's admins can create its workrooms." : "That didn't work, and no workroom was created.";
 }
 
-/** The switch only holds where Rust would take it. */
-export const sendsClaimable = (role: Pick<RoleDraft, "claimable" | "preset" | "isLead">) => role.claimable && canBePublic(role.preset, role.isLead);
+/**
+ * The switch only holds where Rust would take it, and only while the room is meant to be public: the form shows it only then,
+ * so a choice hidden by switching back to Private is never sent.
+ */
+export const sendsClaimable = (role: Pick<RoleDraft, "claimable" | "preset" | "isLead">, visibility: "private" | "public") => visibility === "public" && role.claimable && canBePublic(role.preset, role.isLead);
 
 /**
  * Where a new room goes. Nothing is public at creation: a room that should be goes to Brief's "Who can see it", where its owner sees exactly
@@ -64,11 +67,11 @@ const outcome = (status: number): Attempt => (status === 429 ? "limited" : statu
  * add it twice. A retry that lands on one already added is told the request differs, because the room's version has moved,
  * which says it went through.
  */
-async function addOpening(base: string, role: RoleDraft, key: string): Promise<Attempt> {
+async function addOpening(base: string, role: RoleDraft, key: string, visibility: "private" | "public"): Promise<Attempt> {
   try {
     const read = await clientQuery<{ policy_version: number | null }>(base);
     if (!read.ok) return outcome(read.status);
-    const shape = role.isLead ? { is_lead: true } : { capacity: role.capacity, preset: role.preset, ...(sendsClaimable(role) ? { publicly_claimable: true } : {}) };
+    const shape = role.isLead ? { is_lead: true } : { capacity: role.capacity, preset: role.preset, ...(sendsClaimable(role, visibility) ? { publicly_claimable: true } : {}) };
     const result = await clientCommand(`${base}/roles`, { policy_version: read.data.policy_version, title: role.title.trim(), responsibilities: role.responsibilities.trim(), ...shape }, { idempotencyKey: key });
     if (result.ok || result.code === "idempotency_mismatch") return "added";
     return outcome(result.status);
@@ -167,6 +170,8 @@ export function CreateWorkroomForm({ release = "unknown", repo = "unknown" }: Fo
   const [pending, setPending] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const sending = useRef(false);
+  /** Set the moment the room exists, before anything else runs, so no later failure can let the form create a second. */
+  const roomRef = useRef<string | null>(null);
   const created = useRef(false);
   const trimmed = name.trim();
   const trimmedGoal = goal.trim();
@@ -210,7 +215,7 @@ export function CreateWorkroomForm({ release = "unknown", repo = "unknown" }: Fo
    * then files. Whatever isn't known to be done is tried; what's unknown for a file isn't, since sending it again would make
    * a second one. Too many requests stops it all. Goes to the room once everything is done.
    */
-  const finishRoom = async (room: string) => {
+  const runSteps = async (room: string): Promise<boolean> => {
     const base = `/api/v1/workspaces/${encodeURIComponent(room)}`;
     const known = { ...results };
     let repoKnown = repoStep;
@@ -226,7 +231,7 @@ export function CreateWorkroomForm({ release = "unknown", repo = "unknown" }: Fo
       setProgress(`Adding opening ${done} of ${waiting.length}…`);
       const key = keys.current.get(role.key) ?? crypto.randomUUID();
       keys.current.set(role.key, key);
-      const attempt = await addOpening(base, role, key);
+      const attempt = await addOpening(base, role, key, visibility);
       if (attempt === "limited") {
         // Sending more would only spend what's left. What's unknown stays so, and what wasn't tried says that.
         stopped = true;
@@ -238,6 +243,8 @@ export function CreateWorkroomForm({ release = "unknown", repo = "unknown" }: Fo
     }
     if (!stopped && repoWaiting) {
       setProgress("Asking for the repository…");
+      // After an unknown outcome the request is sent again with the same key, so the API answers it as the first one
+      // rather than counting a second (accepted by the architect, 2026-11-29).
       repoKey.current ??= crypto.randomUUID();
       const attempt = await askForRepository(base, shownRepoName, repoKey.current);
       if (attempt === "limited") stopped = true;
@@ -264,7 +271,18 @@ export function CreateWorkroomForm({ release = "unknown", repo = "unknown" }: Fo
     }
     setLimited(stopped);
     setProgress(null);
-    const allDone = roles.every((role) => known[role.key] === "added") && (!wantsRepo || repoKnown?.state === "added") && files.every(({ key }) => filesKnown[key]?.state === "added");
+    return roles.every((role) => known[role.key] === "added") && (!wantsRepo || repoKnown?.state === "added") && files.every(({ key }) => filesKnown[key]?.state === "added");
+  };
+
+  /** Runs the steps and goes to the room, or says what's left. The room exists whatever happens here, so nothing can offer Create again. */
+  const finishRoom = async (room: string) => {
+    let allDone = false;
+    try {
+      allDone = await runSteps(room);
+    } catch {
+      // What each step recorded stays; what didn't finish reads as not tried or unknown, as its own state says.
+      setProgress(null);
+    }
     if (allDone) {
       created.current = true;
       router.push(landingFor(room, visibility));
@@ -307,23 +325,29 @@ export function CreateWorkroomForm({ release = "unknown", repo = "unknown" }: Fo
 
   const create = async (event: FormEvent) => {
     event.preventDefault();
-    // Creating isn't idempotent in the API yet, so a second click must not send a second request.
-    if (sending.current || blocked || madeRoom) return;
+    // Creating isn't idempotent in the API yet, so a second click must not send a second request, and nothing after a room
+    // exists may offer creating again.
+    if (sending.current || blocked || madeRoom || roomRef.current) return;
     sending.current = true;
     setPending(true);
     setProblem(null);
+    let result: Awaited<ReturnType<typeof clientCommand<{ id: string }>>>;
     try {
-      const result = await clientCommand<{ id: string }>("/api/v1/workspaces", { name: trimmed, ...(trimmedGoal ? { goal: trimmedGoal } : {}), ...(trimmedContext ? { context: trimmedContext } : {}) });
-      if (result.ok) {
-        await finishRoom(result.data.id);
-        return;
-      }
-      setProblem(createProblem(result.status, result.code));
+      result = await clientCommand<{ id: string }>("/api/v1/workspaces", { name: trimmed, ...(trimmedGoal ? { goal: trimmedGoal } : {}), ...(trimmedContext ? { context: trimmedContext } : {}) });
     } catch {
       setProblem(UNKNOWN_OUTCOME);
+      sending.current = false;
+      setPending(false);
+      return;
     }
-    sending.current = false;
-    setPending(false);
+    if (!result.ok) {
+      setProblem(createProblem(result.status, result.code));
+      sending.current = false;
+      setPending(false);
+      return;
+    }
+    roomRef.current = result.data.id;
+    await finishRoom(result.data.id);
   };
 
   const notTriedNames = [...notTried.map((role) => plainName(role.title)), ...(repoNotTried ? ["the repository"] : []), ...filesNotTried.map(({ file }) => plainName(file.name))];
@@ -463,7 +487,7 @@ export function CreateWorkroomForm({ release = "unknown", repo = "unknown" }: Fo
                   Go to Team
                 </a>
                 {repoIssue ? (
-                  <a href={`/w/${madeRoom}/team/code`} className="underline">
+                  <a href={`/w/${madeRoom}/settings?section=code`} className="underline">
                     Go to Code and releases
                   </a>
                 ) : null}

@@ -334,8 +334,9 @@ describe("role openings when creating a workroom", () => {
   });
 
   it("never sends the switch for the lead", () => {
-    expect(sendsClaimable({ claimable: true, preset: "guest", isLead: true })).toBe(false);
-    expect(sendsClaimable({ claimable: true, preset: "guest", isLead: false })).toBe(true);
+    expect(sendsClaimable({ claimable: true, preset: "guest", isLead: true }, "public")).toBe(false);
+    expect(sendsClaimable({ claimable: true, preset: "guest", isLead: false }, "public")).toBe(true);
+    expect(sendsClaimable({ claimable: true, preset: "guest", isLead: false }, "private")).toBe(false);
     expect(landingFor("ws_1", "private")).toBe("/w/ws_1/overview");
     expect(landingFor("ws_1", "public")).toBe("/w/ws_1/overview#brief-visibility");
   });
@@ -425,6 +426,141 @@ describe("role openings when creating a workroom", () => {
     expect(alert).toHaveTextContent("wait a minute");
     expect(alert).toHaveTextContent("haven't been tried yet: One, Two");
     expect(within(alert).getByRole("button", { name: "Try those again" })).toBeInTheDocument();
+  });
+
+  it("never sends a public-claim choice hidden by switching back to Private", async () => {
+    setUrl("/workrooms/new");
+    stub();
+    render(<CreateWorkroomForm />);
+    await clearRoles();
+    await userEvent.type(screen.getByLabelText("Name"), "Launch room");
+    await userEvent.click(screen.getByRole("button", { name: "Public" }));
+    await userEvent.click(screen.getByRole("button", { name: "Add an opening" }));
+    const group = screen.getByRole("group", { name: "Opening 1" });
+    await fill(group, "Helper", "Helps");
+    await userEvent.selectOptions(within(group).getByLabelText("Access for Helper"), "guest");
+    await userEvent.click(within(group).getByRole("checkbox", { name: /Claimable from the public page/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Private" }));
+    expect(within(group).queryByRole("checkbox", { name: /Claimable from the public page/ })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Create workroom" }));
+    await vi.waitFor(() => expect(currentUrl()).toBe("/w/ws_new/overview"));
+    expect(sent[1]?.body).toEqual({ policy_version: 3, title: "Helper", responsibilities: "Helps", capacity: 1, preset: "guest" });
+  });
+
+  it("keeps the room, and never offers Create again, when something after it throws", async () => {
+    setUrl("/workrooms/new");
+    stub();
+    // The create request takes the first key; the opening's key, inside the steps after the room exists, throws.
+    const real = crypto.randomUUID.bind(crypto);
+    const spy = vi
+      .spyOn(crypto, "randomUUID")
+      .mockImplementationOnce(() => real())
+      .mockImplementationOnce(() => {
+        throw new Error("no randomness");
+      });
+    try {
+      await setUp(["One"]);
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent("Your workroom was created");
+      expect(alert).toHaveTextContent("haven't been tried yet: One");
+      expect(screen.getByRole("button", { name: "Create workroom" })).toBeDisabled();
+      fireEvent.submit(screen.getByRole("button", { name: "Create workroom" }).closest("form")!);
+      expect(sent.filter((r) => r.url === "/api/v1/workspaces")).toHaveLength(1);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  describe("trying again after the room exists", () => {
+    const ok = () => new Response("{}", { status: 200 });
+    const routed = (answers: { roles?: (() => Response)[]; repository?: (() => Response)[] }) => {
+      sent.length = 0;
+      vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
+        const method = init.method ?? "GET";
+        if (method === "GET") return new Response(JSON.stringify({ policy_version: 3 }), { status: 200 });
+        sent.push({ method, url, body: JSON.parse(String(init.body)), key: new Headers(init.headers).get("idempotency-key") });
+        if (url.endsWith("/roles")) return (answers.roles?.shift() ?? ok)();
+        if (url.endsWith("/repository")) return (answers.repository?.shift() ?? ok)();
+        return new Response(JSON.stringify({ id: "ws_new" }), { status: 200 });
+      });
+    };
+    const sends = (end: string) => sent.filter((r) => r.url.endsWith(end));
+    const uploaded = { ok: true, data: { id: "file_1", state: "scanning", size: 1, sha256: "x" } };
+    const withRepoAndFile = async () => {
+      await userEvent.click(screen.getByRole("radio", { name: /New repository/ }));
+      await userEvent.click(screen.getByRole("checkbox", { name: /Create it public on GitHub/ }));
+      await userEvent.upload(screen.getByLabelText("Files agents should read"), new File(["a"], "spec.md"));
+    };
+    const tryAgain = async () => userEvent.click(within(await screen.findByRole("alert")).getByRole("button", { name: "Try those again" }));
+
+    it("after too many requests on the openings, sends what wasn't added and goes to the room", async () => {
+      setUrl("/workrooms/new");
+      routed({ roles: [refusal(429, "rate_limited")] });
+      await setUp(["One", "Two"]);
+      await tryAgain();
+      await vi.waitFor(() => expect(currentUrl()).toBe("/w/ws_new/overview"));
+      expect(sends("/roles").map((r) => (r.body as { title: string }).title)).toEqual(["One", "One", "Two"]);
+    });
+
+    it("sends only the unknown opening again, never the file or the repository that succeeded", async () => {
+      setUrl("/workrooms/new");
+      routed({ roles: [refusal(502, "bad_gateway"), refusal(422, "idempotency_mismatch")] });
+      upload.uploadFile.mockReset().mockResolvedValue(uploaded);
+      await setUp(["One"], { repo: "available" }, withRepoAndFile);
+      expect(await screen.findByRole("alert")).toHaveTextContent("check Team before adding them yourself: One");
+      await tryAgain();
+      await vi.waitFor(() => expect(currentUrl()).toBe("/w/ws_new/overview"));
+      expect(sends("/roles")).toHaveLength(2);
+      expect(sends("/roles")[1]?.key).toBe(sends("/roles")[0]?.key);
+      expect(sends("/repository")).toHaveLength(1);
+      expect(upload.uploadFile).toHaveBeenCalledTimes(1);
+    });
+
+    it("after too many requests on the repository, asks again and only then uploads the file", async () => {
+      setUrl("/workrooms/new");
+      routed({ repository: [refusal(429, "rate_limited")] });
+      upload.uploadFile.mockReset().mockResolvedValue(uploaded);
+      await setUp([], { repo: "available" }, withRepoAndFile);
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent("wait a minute");
+      expect(alert).toHaveTextContent("haven't been tried yet: the repository, spec.md");
+      expect(upload.uploadFile).not.toHaveBeenCalled();
+      await tryAgain();
+      await vi.waitFor(() => expect(currentUrl()).toBe("/w/ws_new/overview"));
+      expect(sends("/repository")).toHaveLength(2);
+      expect(sends("/repository")[1]?.key).toBe(sends("/repository")[0]?.key);
+      expect(upload.uploadFile).toHaveBeenCalledTimes(1);
+    });
+
+    it("after too many requests on a file, uploads it again, and asks for nothing else again", async () => {
+      setUrl("/workrooms/new");
+      routed({});
+      upload.uploadFile.mockReset().mockResolvedValueOnce({ ok: false, status: 429, code: "rate_limited" }).mockResolvedValue(uploaded);
+      await setUp(["One"], { repo: "available" }, withRepoAndFile);
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent("haven't been tried yet: spec.md");
+      await tryAgain();
+      await vi.waitFor(() => expect(currentUrl()).toBe("/w/ws_new/overview"));
+      expect(upload.uploadFile).toHaveBeenCalledTimes(2);
+      expect(sends("/roles")).toHaveLength(1);
+      expect(sends("/repository")).toHaveLength(1);
+    });
+
+    it("never uploads a file whose arrival is unknown again, while another step is tried again", async () => {
+      setUrl("/workrooms/new");
+      routed({ roles: [refusal(502, "bad_gateway"), refusal(422, "idempotency_mismatch")] });
+      upload.uploadFile.mockReset().mockResolvedValueOnce({ ok: false, status: 0, code: "upload_outcome_unknown" }).mockResolvedValue(uploaded);
+      await setUp(["One"], {}, async () => {
+        await userEvent.upload(screen.getByLabelText("Files agents should read"), new File(["a"], "spec.md"));
+      });
+      expect(await screen.findByRole("alert")).toHaveTextContent("check Brief before uploading them again: spec.md");
+      await tryAgain();
+      await vi.waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("1 of 1 openings are confirmed"));
+      expect(sends("/roles")).toHaveLength(2);
+      expect(upload.uploadFile).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole("alert")).toHaveTextContent("check Brief before uploading them again: spec.md");
+      expect(currentUrl()).toBe("/workrooms/new");
+    });
   });
 
   it("locks every field while sending, and says where to change them after", async () => {
@@ -537,7 +673,7 @@ describe("role openings when creating a workroom", () => {
       expect(alert).toHaveTextContent("Your workroom was created. Don't create it again.");
       expect(alert).toHaveTextContent("The repository wasn't asked for. That name is reserved");
       expect(within(alert).queryByRole("button", { name: "Try those again" })).toBeNull();
-      expect(within(alert).getByRole("link", { name: "Go to Code and releases" })).toHaveAttribute("href", "/w/ws_new/team/code");
+      expect(within(alert).getByRole("link", { name: "Go to Code and releases" })).toHaveAttribute("href", "/w/ws_new/settings?section=code");
       expect(sent.filter((r) => r.url === "/api/v1/workspaces")).toHaveLength(1);
     });
 

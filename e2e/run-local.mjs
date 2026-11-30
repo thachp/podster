@@ -20,6 +20,7 @@ import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "no
 import { request as httpsRequest } from "node:https";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseJsonc } from "./jsonc.mjs";
 import { localCertificate } from "./local-cert.mjs";
 import { freePort, groupGone, local, prepareStack, repo, run, startGateway } from "./stack.mjs";
 
@@ -44,6 +45,30 @@ const passOn = flags.filter((f) => !["--skip-build", "--rehearse-cookies", "--re
 
 const { gateway, apiConfig, persist, privateKey, kid } = prepareStack({ skipBuild });
 
+/**
+ * The gateway's own config, with only RL_GENERAL raised. It counts every request by client address, and here every
+ * request comes from this machine, so the journey's many people share one budget a deployment gives each of them. The
+ * journey waits out a 429, but the probe that follows it mustn't: on PR 722 (run 46377544882) the journey left the probe
+ * too little of the minute, and it got 429s where it checks for a 404 or a 401. The limits per person, per credential
+ * and on sensitive actions stay the gateway's own. Written again after each prepareStack, which empties e2e/.local.
+ */
+function writeGatewayConfig() {
+  const config = join(local, "gateway.wrangler.jsonc");
+  const { env: _env, ...base } = parseJsonc(readFileSync(join(gateway, "wrangler.jsonc"), "utf8"));
+  if (!base.ratelimits.some((limit) => limit.name === "RL_GENERAL")) throw new Error("the gateway has no RL_GENERAL to raise");
+  writeFileSync(
+    config,
+    JSON.stringify({
+      ...base,
+      main: join(gateway, base.main),
+      d1_databases: base.d1_databases.map((db) => ({ ...db, migrations_dir: join(gateway, db.migrations_dir) })),
+      ratelimits: base.ratelimits.map((limit) => (limit.name === "RL_GENERAL" ? { ...limit, simple: { ...limit.simple, limit: 100_000 } } : limit)),
+    }),
+  );
+  return config;
+}
+const gatewayConfig = writeGatewayConfig();
+
 const port = await freePort();
 // A worker only sees staging's HTTPS URLs if the local stack is on HTTPS too.
 const base = `${testPeople ? "https" : "http"}://localhost:${port}`;
@@ -67,7 +92,7 @@ if (testPeople) {
   Object.assign(vars, { BASE_URL: `https://${STAGING_HOST}`, APP_URL: "https://app-staging.podster.dev", ENABLE_E2E_SIGNUP: "true", E2E_SIGNUP_SECRET: signupSecret });
 }
 
-let { stack, log, stop } = startGateway({ gateway, apiConfig, persist, vars, port, extraArgs: testPeople ? ["--local-upstream", STAGING_HOST, "--local-protocol", "https", "--https-key-path", tls.key, "--https-cert-path", tls.cert] : [], inspectorPort: await freePort() });
+let { stack, log, stop } = startGateway({ gateway, apiConfig, persist, vars, port, gatewayConfig, extraArgs: testPeople ? ["--local-upstream", STAGING_HOST, "--local-protocol", "https", "--https-key-path", tls.key, "--https-cert-path", tls.cert] : [], inspectorPort: await freePort() });
 
 /** Whether the HTTPS stack answers at all, with its certificate checked against the one made above. */
 function answersOverTls(base) {
@@ -189,6 +214,7 @@ try {
     // has just emptied. apps/api/build is never touched, so a later run or a deploy can only find the plain build there.
     const rehearsalBuild = join(local, "api-rehearsal");
     const on = prepareStack({ skipBuild: true, apiVars, apiBuild: rehearsalBuild });
+    const onGatewayConfig = writeGatewayConfig();
     // worker-build's own options come before --features, which it hands on to cargo with what follows.
     run("worker-build", ["--release", "--out-dir", relative(join(repo, "apps/api"), rehearsalBuild), "--features", "rehearsal"], join(repo, "apps/api"), { PODSTER_REHEARSAL_GITHUB_URL: github });
     const onPort = await freePort();
@@ -196,7 +222,7 @@ try {
     // Its own assertion key pair too, which prepareStack just made: the API checks against the new public half.
     const onVars = { ...vars, ASSERTION_SIGNING_JWK: JSON.stringify({ ...on.privateKey.export({ format: "jwk" }), kid: on.kid }), BASE_URL: onBase, MANAGED_REPOSITORIES: "true" };
     const start = async () => {
-      ({ stack, log, stop } = startGateway({ ...on, vars: onVars, port: onPort, inspectorPort: await freePort() }));
+      ({ stack, log, stop } = startGateway({ ...on, vars: onVars, port: onPort, gatewayConfig: onGatewayConfig, inspectorPort: await freePort() }));
       await waitForStack(onBase);
     };
     await start();

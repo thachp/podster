@@ -1,6 +1,8 @@
 import type { GatewayResult } from "@/lib/gateway/result";
 import type { TaskRelease } from "../tasks/release-stage";
 import type { ShipTask } from "./ship-model";
+import type { RoomAppRead } from "./room-app";
+import { failureWords, hostLink, shortCommit } from "./preview-model";
 
 /**
  * Releases' History, as the demo shows it under the release step (owner, 2026-11-29), from `listReleases` (the architect's
@@ -25,6 +27,8 @@ export type ReleaseRecord = {
   approvedAt: number | null;
   finishedAt: number | null;
   rollbackTo: string | null;
+  /** A reason code while `failed`, as the server gave it; never a provider's text. Null in every other state. */
+  failureCode: string | null;
 };
 
 export type HistoryKind = "live" | "replaced" | "unpublished" | "failed" | "declined";
@@ -33,13 +37,14 @@ export type HistoryRow = { release: ReleaseRecord; kind: HistoryKind };
 
 /** What Ship drew: the room's list, the checked tasks' latest releases where the list isn't answered, or a failed read. */
 export type HistoryRead =
-  | { kind: "rows"; rows: HistoryRow[]; more: boolean; numbered: boolean }
-  | { kind: "tasks"; rows: HistoryRow[]; checked: number; failed: boolean }
+  | { kind: "rows"; rows: HistoryRow[]; more: boolean; numbered: boolean; records: ReleaseRecord[] }
+  | { kind: "tasks"; rows: HistoryRow[]; checked: number; failed: boolean; records: ReleaseRecord[] }
   | { kind: "failed" };
 
 const STATES = new Set<string>(["awaiting_approval", "queued", "uploading", "uncertain", "awaiting_confirmation", "served", "replaced", "unpublished", "declined", "failed"]);
 const RELEASE_ID = /^rel_[0-9a-f]{32}$/;
 const SHA = /^[0-9a-f]{40}$/;
+const CODE = /^[a-z0-9_]{1,64}$/;
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const intOrNull = (value: unknown): number | null | undefined => (value === null ? null : typeof value === "number" && Number.isInteger(value) ? value : undefined);
 
@@ -51,8 +56,11 @@ function recordOf(value: unknown): ReleaseRecord | null {
   const finishedAt = intOrNull(value.finished_at);
   const taskId = typeof value.task_id === "string" ? value.task_id : value.task_id === null ? null : undefined;
   const rollbackTo = typeof value.rollback_to === "string" && RELEASE_ID.test(value.rollback_to) ? value.rollback_to : value.rollback_to === null ? null : undefined;
+  // Only a failed release has a reason, and only a code in the server's own character set is kept; a server from before the
+  // field leaves it out.
+  const failureCode = value.state === "failed" && typeof value.failure_code === "string" && CODE.test(value.failure_code) ? value.failure_code : null;
   if (number === undefined || (number !== null && number < 1) || approvedAt === undefined || finishedAt === undefined || taskId === undefined || rollbackTo === undefined) return null;
-  return { id: value.id, number, taskId, commitSha: value.commit_sha, state: value.state as TaskRelease["state"], served: value.served, requestedAt: value.requested_at, approvedAt, finishedAt, rollbackTo };
+  return { id: value.id, number, taskId, commitSha: value.commit_sha, state: value.state as TaskRelease["state"], served: value.served, requestedAt: value.requested_at, approvedAt, finishedAt, rollbackTo, failureCode };
 }
 
 /** One page of `listReleases`, for shape. Any odd record makes the page a failed read, never a shorter history. */
@@ -84,14 +92,16 @@ export function releaseHistory(releases: ReleaseRecord[]): HistoryRow[] {
 function taskRecord(task: ShipTask): ReleaseRecord | null {
   if (task.release.kind !== "release") return null;
   const release = task.release.release;
-  return { id: release.release_id, number: null, taskId: task.id, commitSha: release.commit_sha, state: release.state, served: release.served, requestedAt: release.observed_at, approvedAt: null, finishedAt: null, rollbackTo: null };
+  return { id: release.release_id, number: null, taskId: task.id, commitSha: release.commit_sha, state: release.state, served: release.served, requestedAt: release.observed_at, approvedAt: null, finishedAt: null, rollbackTo: null, failureCode: release.state === "failed" && release.failure_code !== null && CODE.test(release.failure_code) ? release.failure_code : null };
 }
 
 /** PR 694's History: each checked task's latest release that went live, left, failed or was declined, live first then newest. */
 export function taskHistory(tasks: ShipTask[]): HistoryRow[] {
-  const records = tasks.flatMap((task) => taskRecord(task) ?? []).toSorted((a, b) => b.requestedAt - a.requestedAt);
-  return releaseHistory(records);
+  return releaseHistory(taskRecords(tasks));
 }
+
+/** The checked tasks' latest releases as records, newest recorded first. */
+export const taskRecords = (tasks: ShipTask[]) => tasks.flatMap((task) => taskRecord(task) ?? []).toSorted((a, b) => b.requestedAt - a.requestedAt);
 
 /**
  * The read, for History. `null` when it wasn't asked: release is off for the deployment. A refusal (403, a guest) or a
@@ -99,10 +109,14 @@ export function taskHistory(tasks: ShipTask[]): HistoryRow[] {
  */
 export function historyRead(result: GatewayResult<unknown> | null, tasks: ShipTask[] = [], tasksFailed = false): HistoryRead | null {
   if (result === null) return null;
-  if (!result.ok) return result.status === 403 || result.status === 404 ? { kind: "tasks", rows: tasksFailed ? [] : taskHistory(tasks), checked: tasks.length, failed: tasksFailed } : { kind: "failed" };
+  if (!result.ok) {
+    if (result.status !== 403 && result.status !== 404) return { kind: "failed" };
+    const records = tasksFailed ? [] : taskRecords(tasks);
+    return { kind: "tasks", rows: releaseHistory(records), checked: tasks.length, failed: tasksFailed, records };
+  }
   const page = parseReleaseList(result.data);
   if (!page) return { kind: "failed" };
-  return { kind: "rows", rows: releaseHistory(page.releases), more: page.more, numbered: page.releases.some((release) => release.number !== null) };
+  return { kind: "rows", rows: releaseHistory(page.releases), more: page.more, numbered: page.releases.some((release) => release.number !== null), records: page.releases };
 }
 
 /** Only a release that was live and has been replaced or taken off can be gone back to (`rollbackRelease`). */
@@ -127,3 +141,122 @@ export const HISTORY_WORDS: Record<HistoryKind, { word: string; meaning: "done" 
   failed: { word: "Didn't go live", meaning: "failed" },
   declined: { word: "Declined", meaning: "neutral" },
 };
+
+/**
+ * Where the room's release stands now, for the top of Releases as the demo shows it (gap item 4, 2026-11-29): what is live,
+ * a release on its way, the newest release that didn't go live, and the release a go-back took off the live site. All of it
+ * from the reads History already made, by the server's own `served`, states and codes. Nothing here decides anything.
+ *
+ * - **Live** is the newest record the server says is served. "Again" only where it is a go-back whose target this viewer is
+ *   listed. Its address is the task read's https `result_url` for that release, or else the host `getRoomApp` says serves
+ *   that same release (the owner's and admins' read), custom domain first.
+ * - **On its way** and **didn't go live** are the newest record that moved (anything but waiting for approval or declined),
+ *   while it is queued, uploading or switching and not yet served, or while it failed.
+ * - **Taken off** is the release a go-back replaced: only from the room's own list, where the order is the room's, and only
+ *   while that go-back is still the newest release that moved.
+ * - **Go back** names the newest release that was live and has been replaced or taken off, as History's rows offer it, and
+ *   only while nothing is on its way and the live release isn't itself a go-back.
+ */
+export type ReleaseNow = {
+  live: { release: ReleaseRecord; againOf: ReleaseRecord | null; link: string | null; host: string | null } | null;
+  going: { release: ReleaseRecord; backTo: ReleaseRecord | null } | null;
+  failed: ReleaseRecord | null;
+  takenOff: ReleaseRecord | null;
+  goBackTo: ReleaseRecord | null;
+};
+
+const ON_ITS_WAY = new Set<TaskRelease["state"]>(["queued", "uploading", "uncertain", "awaiting_confirmation"]);
+const NOTHING: ReleaseNow = { live: null, going: null, failed: null, takenOff: null, goBackTo: null };
+
+const httpsUrl = (url: string | null) => {
+  if (!url) return null;
+  try {
+    return new URL(url).protocol === "https:" ? url : null;
+  } catch {
+    return null;
+  }
+};
+
+/** The live release's address: its task read's https address, or the host `getRoomApp` says serves exactly that release. */
+function liveAddress(release: ReleaseRecord, tasks: ShipTask[], app: RoomAppRead | null): { link: string | null; host: string | null } {
+  for (const task of tasks) {
+    if (task.release.kind !== "release" || task.release.release.release_id !== release.id || !task.release.release.served) continue;
+    const link = httpsUrl(task.release.release.result_url);
+    if (link) return { link, host: new URL(link).hostname };
+  }
+  if (app?.kind === "app" && app.app.live && app.app.releaseId === release.id) {
+    const host = (app.app.hosts.find((entry) => entry.kind === "custom") ?? app.app.hosts.find((entry) => entry.kind === "default"))?.host ?? null;
+    const link = hostLink(host);
+    if (link) return { link, host };
+  }
+  return { link: null, host: null };
+}
+
+export function releaseNow(history: HistoryRead | null, tasks: ShipTask[] = [], app: RoomAppRead | null = null): ReleaseNow {
+  if (history === null || history.kind === "failed") return NOTHING;
+  const { records } = history;
+  const byId = new Map(records.map((record) => [record.id, record]));
+  const liveRecord = records.find((record) => record.served) ?? null;
+  const latest = records.find((record) => record.state !== "awaiting_approval" && record.state !== "declined") ?? null;
+  const going = latest && !latest.served && ON_ITS_WAY.has(latest.state) ? { release: latest, backTo: latest.rollbackTo ? (byId.get(latest.rollbackTo) ?? null) : null } : null;
+  const failed = latest && !latest.served && latest.state === "failed" ? latest : null;
+  const live = liveRecord ? { release: liveRecord, againOf: liveRecord.rollbackTo ? (byId.get(liveRecord.rollbackTo) ?? null) : null, ...liveAddress(liveRecord, tasks, app) } : null;
+  let takenOff: ReleaseRecord | null = null;
+  if (history.kind === "rows" && liveRecord?.rollbackTo && latest === liveRecord) {
+    takenOff = records.slice(records.indexOf(liveRecord) + 1).find((record) => record.state === "replaced" && !record.served) ?? null;
+  }
+  const goBackTo = liveRecord && !liveRecord.rollbackTo && !going ? (history.rows.find((row) => canGoBack(row) && row.release.commitSha !== liveRecord.commitSha)?.release ?? null) : null;
+  return { live, going, failed, takenOff, goBackTo };
+}
+
+/** Releasing's steps, as the demo names them, and going back's. */
+export const RELEASE_STEPS = ["Build", "Upload", "Switch customers over", "Health check"] as const;
+export const GO_BACK_STEPS = ["Switch customers back", "Health check"] as const;
+
+/**
+ * Which step a release on its way is at, from its state alone. Approximate: the room records no timing per step, so queued is
+ * read as building, uploading (or not yet sure how an upload ended) as uploading, and switched-but-not-yet-seen-served as the
+ * health check. A go-back has two steps: switching back, then the check.
+ */
+export function stepAt(release: ReleaseRecord): number {
+  const check = release.state === "awaiting_confirmation";
+  if (release.rollbackTo) return check ? 1 : 0;
+  if (check) return 3;
+  return release.state === "queued" ? 0 : 1;
+}
+
+/** Codes a production release fails with whose words differ from a preview's. Anything else is said as `failureWords` says it. */
+const PRODUCTION_FAILURES: Record<string, string> = {
+  release_marker_missing: "the new version didn't answer on the app's address in time",
+  release_env_changed: "the app's environment variables changed after the release was asked for",
+};
+
+export const releaseFailureWords = (code: string | null) => (code !== null && PRODUCTION_FAILURES[code] ? PRODUCTION_FAILURES[code] : failureWords(code));
+
+/**
+ * Which step a failed release stopped at, only where its code says so; null where it doesn't, and then no step is drawn.
+ * Never a guess from the time it took.
+ */
+const FAILED_AT: Record<string, number> = {
+  release_directory_missing: 0,
+  release_too_large: 0,
+  release_too_many_files: 0,
+  release_file_too_large: 0,
+  release_upload_attempts: 1,
+  release_attempts_exhausted: 1,
+  release_marker_missing: 3,
+};
+
+export const failedStep = (code: string | null): number | null => (code !== null && code in FAILED_AT ? FAILED_AT[code] : null);
+
+/** A release in Ship's words: its number where the server gave this viewer numbers, and otherwise its commit. */
+export const releaseLabel = (release: ReleaseRecord) => (release.number !== null ? `Release ${release.number}` : `The release of commit ${shortCommit(release.commitSha)}`);
+
+/** The same, inside a sentence. */
+export const releaseInSentence = (release: ReleaseRecord) => (release.number !== null ? `release ${release.number}` : `the release of commit ${shortCommit(release.commitSha)}`);
+
+/** The live heading: "Release 4 is live", "Release 3 is live again" after a go-back, or the commit where there's no number. */
+export function liveHeading(live: NonNullable<ReleaseNow["live"]>): string {
+  if (live.againOf) return `${releaseLabel(live.againOf)} is live again`;
+  return live.release.number !== null ? `Release ${live.release.number} is live` : `Commit ${shortCommit(live.release.commitSha)} is live`;
+}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { canGoBack, historyAt, historyRead, historyTime, parseReleaseList, releaseHistory, taskHistory, type ReleaseRecord } from "./release-history";
+import { canGoBack, failedStep, historyAt, historyRead, historyTime, liveHeading, parseReleaseList, releaseFailureWords, releaseHistory, releaseNow, stepAt, taskHistory, type ReleaseRecord } from "./release-history";
 import { shipTaskOf, type ShipTask } from "./ship-model";
 
 // `listReleases` (2026-11-29), read for shape, and History's rows from it.
@@ -12,7 +12,7 @@ const records = (...rows: ReturnType<typeof wire>[]) => parseReleaseList({ relea
 describe("listReleases, read", () => {
   it("takes each record as the server gave it", () => {
     expect(parseReleaseList({ releases: [wire(2, "served", true, { approved_at: 5, rollback_to: ID(1) })], next_cursor: ID(2) })).toEqual({
-      releases: [{ id: ID(2), number: 2, taskId: "tsk_a", commitSha: SHA("b"), state: "served", served: true, requestedAt: 2, approvedAt: 5, finishedAt: null, rollbackTo: ID(1) }],
+      releases: [{ id: ID(2), number: 2, taskId: "tsk_a", commitSha: SHA("b"), state: "served", served: true, requestedAt: 2, approvedAt: 5, finishedAt: null, rollbackTo: ID(1), failureCode: null }],
       more: true,
     });
     expect(parseReleaseList({ releases: [wire(1, "failed", false, { number: null, task_id: null })], next_cursor: null })?.releases[0]).toMatchObject({ number: null, taskId: null });
@@ -25,8 +25,8 @@ describe("listReleases, read", () => {
     expect(parseReleaseList({ releases: "none", next_cursor: null })).toBeNull();
     expect(parseReleaseList({ releases: [] })).toBeNull();
     expect(historyRead({ ok: true, data: { releases: [{}], next_cursor: null } })).toEqual({ kind: "failed" });
-    expect(historyRead({ ok: false, status: 403, code: "not_allowed" })).toEqual({ kind: "tasks", rows: [], checked: 0, failed: false });
-    expect(historyRead({ ok: false, status: 404, code: "not_found" }, [], true)).toEqual({ kind: "tasks", rows: [], checked: 0, failed: true });
+    expect(historyRead({ ok: false, status: 403, code: "not_allowed" })).toEqual({ kind: "tasks", rows: [], checked: 0, failed: false, records: [] });
+    expect(historyRead({ ok: false, status: 404, code: "not_found" }, [], true)).toEqual({ kind: "tasks", rows: [], checked: 0, failed: true, records: [] });
     expect(historyRead({ ok: false, status: 500, code: "internal_error" })).toEqual({ kind: "failed" });
     expect(historyRead(null)).toBeNull();
   });
@@ -72,5 +72,73 @@ describe("taskHistory, where the list isn't answered", () => {
     ]);
     expect(rows.filter(canGoBack).map((row) => row.release.taskId)).toEqual(["off", "old"]);
     expect(historyAt(rows[3].release)).toBe(10);
+  });
+});
+
+describe("releaseNow, the top of Releases", () => {
+  const list = (...rows: ReturnType<typeof wire>[]) => historyRead({ ok: true, data: { releases: rows, next_cursor: null } });
+  const app = (releaseId: string | null, hosts: { host: string; kind: "default" | "custom" }[]) => ({ kind: "app" as const, app: { live: releaseId !== null, releaseId, kind: releaseId ? ("static" as const) : null, store: { exists: false, state: null }, hosts } });
+
+  it("names the served release live, its host from getRoomApp only for that same release, custom domain first, and Go back to the newest one replaced", () => {
+    const now = releaseNow(list(wire(4, "awaiting_confirmation", true, { finished_at: 40 }), wire(3, "replaced", false, { commit_sha: SHA("c") }), wire(2, "replaced", false, { commit_sha: SHA("d") })), [], app(ID(4), [{ host: "k3.apps.example", kind: "default" }, { host: "shop.example.com", kind: "custom" }]));
+    expect(now.live).toMatchObject({ release: { number: 4 }, againOf: null, link: "https://shop.example.com/", host: "shop.example.com" });
+    expect(liveHeading(now.live!)).toBe("Release 4 is live");
+    expect(now.goBackTo?.number).toBe(3);
+    expect([now.going, now.failed, now.takenOff]).toEqual([null, null, null]);
+    expect(releaseNow(list(wire(4, "awaiting_confirmation", true)), [], app(ID(9), [{ host: "k3.apps.example", kind: "default" }])).live).toMatchObject({ link: null, host: null });
+  });
+
+  it("takes the live address from the task read's https result_url for that release, and never another scheme", () => {
+    const task = (url: string) =>
+      shipTaskOf({ id: "tsk_a", title: "A" }, { ok: true, data: { merge: { state: "succeeded", sha: SHA("b"), observed_at: 1 }, release: { exists: true, release_id: ID(1), commit_sha: SHA("b"), state: "served", observed_at: 1, failure_code: null, served: true, result_url: url, waiting: null } } }) as ShipTask;
+    expect(releaseNow(list(wire(1, "served", true)), [task("https://k3.apps.example/")]).live).toMatchObject({ link: "https://k3.apps.example/", host: "k3.apps.example" });
+    expect(releaseNow(list(wire(1, "served", true)), [task("javascript:alert(1)")]).live).toMatchObject({ link: null, host: null });
+  });
+
+  it("says a release on its way, at the step its state says, and offers no Go back meanwhile", () => {
+    const now = releaseNow(list(wire(5, "uploading"), wire(4, "served", true), wire(3, "replaced", false, { commit_sha: SHA("c") })));
+    expect(now.going?.release.number).toBe(5);
+    expect(now.goBackTo).toBeNull();
+    const at = (state: string, extra: Record<string, unknown> = {}) => stepAt(records(wire(1, state, false, extra))[0]);
+    expect([at("queued"), at("uploading"), at("uncertain"), at("awaiting_confirmation")]).toEqual([0, 1, 1, 3]);
+    expect([at("uploading", { rollback_to: ID(2) }), at("awaiting_confirmation", { rollback_to: ID(2) })]).toEqual([0, 1]);
+    // Waiting for approval or declined isn't a release that moved.
+    expect(releaseNow(list(wire(6, "awaiting_approval"), wire(5, "declined"), wire(4, "served", true))).going).toBeNull();
+  });
+
+  it("says the newest release that moved didn't go live, with its code in words, and only then", () => {
+    const now = releaseNow(list(wire(5, "failed", false, { failure_code: "release_marker_missing" }), wire(4, "served", true)));
+    expect(now.failed).toMatchObject({ number: 5, failureCode: "release_marker_missing" });
+    expect(releaseFailureWords("release_marker_missing")).toBe("the new version didn't answer on the app's address in time");
+    expect(releaseFailureWords("release_too_large")).toBe("the app is larger than Podster serves");
+    expect(releaseFailureWords("some_new_code")).toBe("reason code some_new_code");
+    expect([failedStep("release_marker_missing"), failedStep("release_upload_attempts"), failedStep("some_new_code"), failedStep(null)]).toEqual([3, 1, null, null]);
+    expect(releaseNow(list(wire(6, "served", true), wire(5, "failed"))).failed).toBeNull();
+    // A code outside the server's character set is dropped, never shown.
+    expect(records(wire(1, "failed", false, { failure_code: "<b>x</b>" }))[0].failureCode).toBeNull();
+    expect(records(wire(1, "replaced", false, { failure_code: "release_too_large" }))[0].failureCode).toBeNull();
+  });
+
+  it("after a go-back, says the release put back is live again and the one it replaced is off the live site, with no Go back", () => {
+    const now = releaseNow(list(wire(5, "served", true, { rollback_to: ID(3), commit_sha: SHA("c") }), wire(4, "replaced"), wire(3, "replaced", false, { commit_sha: SHA("c") })));
+    expect(liveHeading(now.live!)).toBe("Release 3 is live again");
+    expect(now.takenOff?.number).toBe(4);
+    expect(now.goBackTo).toBeNull();
+    // Not once something newer moved.
+    expect(releaseNow(list(wire(6, "failed"), wire(5, "served", true, { rollback_to: ID(3) }), wire(4, "replaced"))).takenOff).toBeNull();
+  });
+
+  it("names a release by its commit where the server gives no numbers, and shows nothing for a failed or missing read", () => {
+    const now = releaseNow(list(wire(1, "served", true, { number: null })));
+    expect(liveHeading(now.live!)).toBe("Commit bbbbbbb is live");
+    expect(releaseNow({ kind: "failed" })).toEqual({ live: null, going: null, failed: null, takenOff: null, goBackTo: null });
+    expect(releaseNow(null).live).toBeNull();
+  });
+
+  it("where the list isn't answered, works from the checked tasks' releases, but never claims a go-back took one off", () => {
+    const task = shipTaskOf({ id: "tsk_a", title: "A" }, { ok: true, data: { merge: { state: "succeeded", sha: SHA("b"), observed_at: 1 }, release: { exists: true, release_id: ID(1), commit_sha: SHA("b"), state: "failed", observed_at: 9, failure_code: "release_too_large", served: false, result_url: null, waiting: null } } }) as ShipTask;
+    const now = releaseNow(historyRead({ ok: false, status: 403, code: "not_allowed" }, [task]), [task]);
+    expect(now.failed).toMatchObject({ number: null, failureCode: "release_too_large" });
+    expect(now.takenOff).toBeNull();
   });
 });

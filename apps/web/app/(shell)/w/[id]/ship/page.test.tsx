@@ -1,6 +1,6 @@
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactElement } from "react";
+import { isValidElement, type ReactElement } from "react";
 import axe from "axe-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { routerCalls, setUrl } from "@/test/next-navigation";
@@ -403,5 +403,58 @@ describe("Infrastructure", () => {
     await show("infrastructure");
     expect(state.asked).not.toContain("/api/v1/workspaces/ws_1/app");
     expect(screen.queryByRole("img")).toBeNull();
+  });
+});
+
+/**
+ * Every function a server page puts in the tree it returns: a prop, a child, or anything nested in either. React can't send a
+ * function from a server component to a client component, and the server render throws (staging, 2026-11-30); jsdom renders
+ * it happily, so this walks the tree Ship returns instead.
+ */
+function functionsIn(node: unknown, path = "page", seen = new Set<unknown>()): string[] {
+  if (typeof node === "function") return [path];
+  if (typeof node !== "object" || node === null || seen.has(node)) return [];
+  seen.add(node);
+  if (Array.isArray(node)) return node.flatMap((child, i) => functionsIn(child, `${path}[${i}]`, seen));
+  if (isValidElement(node)) {
+    const type = node.type as string | { name?: string; displayName?: string };
+    const name = typeof type === "string" ? type : (type.displayName ?? type.name ?? "component");
+    return Object.entries(node.props as Record<string, unknown>).flatMap(([key, value]) => functionsIn(value, `${path} > ${name}.${key}`, seen));
+  }
+  if (Object.getPrototypeOf(node) !== Object.prototype) return [];
+  return Object.entries(node).flatMap(([key, value]) => functionsIn(value, `${path}.${key}`, seen));
+}
+
+describe("a release waiting for approval of the live commit, with only a variable added (staging, 2026-11-30)", () => {
+  const ID = (n: number) => `rel_${n.toString(16).padStart(32, "0")}`;
+  // r4 is live at commit A; r5 asks for commit A again because SHOP_TZ was added (PR 731's variables-only release).
+  const live = { id: ID(4), number: 4, task_id: "tsk_a", commit_sha: SHA_A, state: "served", served: true, requested_at: 400, approved_at: 410, finished_at: 420, rollback_to: null, failure_code: null };
+  const pending = { ...live, id: ID(5), number: 5, state: "awaiting_approval", served: false, requested_at: 500, approved_at: null, finished_at: null };
+  // getTaskReleaseStatus names the commit's latest attempt, r5, and says the commit is served (core's release_report).
+  const taskStatus = { exists: true, release_id: ID(5), commit_sha: SHA_A, state: "awaiting_approval", observed_at: 500, failure_code: null, served: true, result_url: "https://k3v9q2.apps.example/", waiting: null };
+  const approval = { id: ID(5), task_id: "tsk_a", commit_sha: SHA_A, state: "awaiting_approval", requested_by: "per_owner", requested_at: 500, from_preview: REL_A, build_id: BUILD, preview_served_at: 160, storage_warning: false, preview_replaced: false, preview_notice: null, storage_notice: null, env_version: 2, env_changes: { added: ["SHOP_TZ"], changed: [], removed: [] }, env_static: false };
+
+  function staging() {
+    owner({ statuses: { tsk_a: status(SHA_A, 100, taskStatus) } });
+    state.replies.set("/api/v1/workspaces/ws_1/releases", { ok: true, data: { releases: [pending, live], next_cursor: null } });
+    state.replies.set("/api/v1/workspaces/ws_1/release-approvals", { ok: true, data: { releases: [approval], more: false } });
+    state.replies.set("/api/v1/workspaces/ws_1/app", { ok: true, data: { live: true, release_id: ID(4), kind: "code", store: { exists: false, state: null }, hosts: [{ host: "k3v9q2.apps.example", kind: "default" }] } });
+    state.replies.set("/api/v1/workspaces/ws_1/app-env", { ok: true, data: { version: 2, variables: [{ name: "SHOP_TZ", kind: "plain", value: "UTC", preview: { mode: "same" }, set_by: "per_owner", updated_at: 450 }], live: { env_version: 1, static: false, changes: { added: ["SHOP_TZ"], changed: [], removed: [] } } } });
+  }
+
+  it("hands only data to the components it renders, so the server render doesn't throw", async () => {
+    staging();
+    setUrl("/w/ws_1/ship");
+    const tree = await Ship({ params: Promise.resolve({ id: "ws_1" }) });
+    expect(functionsIn(tree)).toEqual([]);
+  });
+
+  it("shows r4 live, the waiting release, its variable change and History's r4", async () => {
+    staging();
+    await show();
+    expect(screen.getByRole("region", { name: "Release 4 is live" })).toBeInTheDocument();
+    const waiting = screen.getByRole("list", { name: "Releases waiting for approval" });
+    expect(waiting).toHaveTextContent("App variables: this release adds SHOP_TZ.");
+    expect(within(screen.getByRole("region", { name: "History" })).getByText("Live")).toBeInTheDocument();
   });
 });

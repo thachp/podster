@@ -252,7 +252,7 @@ Label-left rows ([section 5](#patterns-from-the-approved-demo)), in sections: **
 
 ### Settings
 
-One page for how a workroom works, in the demo since the owner's ruling of 2026-11-29. It replaces the Rules item and uses the same header button group as Ship: **General** (name, who can see it, code, where it goes live, links to Code and releases and to Ship's App settings, then archive and delete, moved out of Team), **Rules** (below) and **Code and releases** (checks, approvers, code reviewer and releases, moved out from under Team). The old Rules and Code and releases addresses open their section. Team keeps people and agents only. App settings stay under Ship, because they are about the running app. `apps/web` still has its Rules page at `/w/:id/settings`; a later slice follows the demo.
+One page for how a workroom works, in the demo since the owner's ruling of 2026-11-29. It replaces the Rules item and uses the same header button group as Ship: **General** (name, who can see it, code, where it goes live, links to Code and releases and to Ship's App settings, a **Planning** section with the Cycles switch (off by default; see [Task planning](TASK-PLANNING.md#cycles-proposed)), then archive and delete, moved out of Team), **Rules** (below) and **Code and releases** (checks, approvers, code reviewer and releases, moved out from under Team). The old Rules and Code and releases addresses open their section. Team keeps people and agents only. App settings stay under Ship, because they are about the running app. `apps/web` still has its Rules page at `/w/:id/settings`; a later slice follows the demo.
 
 ### Rules
 

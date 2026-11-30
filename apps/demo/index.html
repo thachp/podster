@@ -808,7 +808,7 @@ const S = {
     { id: 'c3', name: 'Customer texts', goal: 'Tell customers when their order is ready.', start: '2026-11-30', end: '2026-12-04' }
   ],
   cycleOf: { 14: 'c1', 15: 'c1', 16: 'c1', 18: 'c2', 19: 'c2', 21: 'c2', 20: 'c2', 22: 'c3' },
-  cycleF: 'current', cycEnd: null, cyc: null,
+  cyclesOn: false, cycleF: 'current', cycEnd: null, cyc: null,
   threads: {
     18: [['Coding Agent', 'Ready for review. The preview has sample orders so you can try moving them.\n\n- Orders save after a reload\n- Tests are in `tests/orders.test.ts`\n\nSetup notes: [README](https://github.com/podsterdev/customer-order-tracker#readme)', '30 min ago'], ['Planner', 'This matches the plan. Phone testing is #20, once someone fills QA.', '22 min ago']],
     19: [['Coding Agent', 'Starting with today\'s totals above the list. I\'ll add a question if anything is unclear.', '1 hr ago']],
@@ -951,7 +951,7 @@ function orderTracker(interactive) {
 /* ---------- Account menu ---------- */
 function me() { return isK() ? { av: 'SR', name: 'Sam Rivera', email: 'sam@example.com' } : S.as === 'marco' ? { av: 'MD', name: 'Marco Diaz', email: 'marco@bakeryonelm.example' } : { av: 'EL', name: 'Elena Lopez', email: 'elena@bakeryonelm.example' }; }
 const member = () => !isK() && S.as === 'marco';
-const OWNER_ACTS = ['cycle-new', 'cycle-edit', 'cycle-end', 'cycle-move', 'release-ask', 'release-go', 'prev-ask', 'prev-go', 'pub-open', 'prev-host-rm', 'rb-ask', 'rb-go', 'rb-redo', 'pol-toggle', 'pol-set', 'pol-host-rm', 'pol-save', 'repo-toggle', 'repo-ask', 'repo-on', 'repo-sam-no', 'invite-open', 'arch-ask', 'unarchive', 'env-add', 'env-edit', 'env-rm', 'dom-rm', 'dom-check', 'perm-open', 'plan-open', 'org-invite', 'org-role', 'org-edit', 'org-del', 'del-ask'];
+const OWNER_ACTS = ['cycles-toggle', 'cycle-new', 'cycle-edit', 'cycle-end', 'cycle-move', 'release-ask', 'release-go', 'prev-ask', 'prev-go', 'pub-open', 'prev-host-rm', 'rb-ask', 'rb-go', 'rb-redo', 'pol-toggle', 'pol-set', 'pol-host-rm', 'pol-save', 'repo-toggle', 'repo-ask', 'repo-on', 'repo-sam-no', 'invite-open', 'arch-ask', 'unarchive', 'env-add', 'env-edit', 'env-rm', 'dom-rm', 'dom-check', 'perm-open', 'plan-open', 'org-invite', 'org-role', 'org-edit', 'org-del', 'del-ask'];
 function memberView(html, what) {
   if (!member()) return html;
   html = html.replace(new RegExp('data-act="(' + OWNER_ACTS.join('|') + ')"', 'g'), 'disabled aria-disabled="true" title="Only Elena can do this" data-act="$1"').replace(/data-act-change="(pol-sel)"/g, 'disabled data-act-change="$1"').replace(/<form class="row" data-form="(pol-host|dom-add|prev-host)"/g, '<form class="row" style="display:none" data-form="$1"');
@@ -1147,7 +1147,7 @@ function taskPage(sheet) {
     prop('Assigned to', assignee) +
     prop('Reviewer', reviewerPicker(t)) +
     (t.who === 'Coding Agent' || t.who === 'Planner' ? prop('Run by', 'Sam Rivera') : '') +
-    prop('Cycle', cycleSelect('t-cycle', S.cycleOf[t.id] || '', ' data-act-change="task-cycle" aria-label="Cycle"' + (member() ? ' disabled title="Only Elena can change cycles"' : ''))) +
+    (S.cyclesOn ? prop('Cycle', cycleSelect('t-cycle', S.cycleOf[t.id] || '', ' data-act-change="task-cycle" aria-label="Cycle"' + (member() ? ' disabled title="Only Elena can change cycles"' : ''))) : '') +
     prop('Estimate', e ? (e[1] === 1 ? '1 day' : e[1] + ' days') : '\u2014') +
     (DEPS[t.id] ? prop('Waits on', '<span class="deps">' + DEPS[t.id].map(depChip).join('') + '</span>') : '') +
     (Object.keys(DEPS).filter((k) => DEPS[k].indexOf(t.id) >= 0 && T(Number(k))).length ? prop('Blocks', '<span class="deps">' + Object.keys(DEPS).filter((k) => DEPS[k].indexOf(t.id) >= 0 && T(Number(k))).map((k) => depChip(Number(k))).join('') + '</span>') : '') +
@@ -1268,12 +1268,14 @@ const cycState = (c) => c.end < TODAY_ISO ? 'past' : c.start > TODAY_ISO ? 'next
 const curCycle = () => S.cycles.find((c) => cycState(c) === 'now');
 const nextCycle = () => S.cycles.filter((c) => cycState(c) === 'next').sort((a, b) => a.start < b.start ? -1 : 1)[0];
 const cycSel = () => S.cycleF === 'current' ? (curCycle() || {}).id || '' : S.cycleF;
-const inCyc = (t) => { const f = cycSel(); return S.cycleF === 'all' || (f === 'none' ? !S.cycleOf[t.id] : S.cycleOf[t.id] === f); };
+// Owner 2026-11-29: cycles are off until the room turns them on in Settings.
+const inCyc = (t) => { const f = cycSel(); return !S.cyclesOn || S.cycleF === 'all' || (f === 'none' ? !S.cycleOf[t.id] : S.cycleOf[t.id] === f); };
 function cycleFilter() {
+  if (!S.cyclesOn) return '';
   const c = curCycle();
   return showFilter([['current', 'Current' + (c ? ' \u00b7 ' + c.name : '')]].concat(S.cycles.filter((x) => x !== c).map((x) => [x.id, x.name + (cycState(x) === 'past' ? ' (ended)' : '')]), [['none', 'No cycle'], ['all', 'All']]), S.cycleF, 'cycle-f', 'Cycle');
 }
-function cycleStrip() { const h = cycleStripHtml(); return member() ? h.replace(/data-act="(cycle-[a-z-]+)"/g, 'disabled aria-disabled="true" title="Only Elena can change cycles" data-act="$1"') : h; }
+function cycleStrip() { if (!S.cyclesOn) return ''; const h = cycleStripHtml(); return member() ? h.replace(/data-act="(cycle-[a-z-]+)"/g, 'disabled aria-disabled="true" title="Only Elena can change cycles" data-act="$1"') : h; }
 function cycleStripHtml() {
   const nc = '<button class="btn ghost" style="height:30px" data-act="cycle-new">New cycle</button>';
   if (S.cycleF === 'all' || S.cycleF === 'none') return '<div class="cycle-line"><span class="faint" style="flex:1">' + (S.cycleF === 'all' ? 'Every task in every cycle.' + (S.view === 'list' ? ' Grouped by cycle.' : '') : 'Tasks that aren\'t in a cycle.') + '</span>' + nc + '</div>';
@@ -1301,7 +1303,7 @@ function listView() {
   const th = (k, l) => '<th scope="col"><button data-act="sort" data-k="' + k + '" style="border:0;background:transparent;font:inherit;font-weight:600;color:' + (S.sort === k ? 'var(--text)' : 'var(--faint)') + ';cursor:pointer;padding:0">' + l + (S.sort === k ? ' \u2193' : '') + '</button></th>';
   return '<div class="chips">' + F.map((f) => '<button class="btn' + (S.listF === f[0] ? ' primary' : ' ghost') + '" style="height:30px" data-act="listf" data-f="' + f[0] + '">' + f[1] + '</button>').join('') + '</div>' +
     '<div class="panel" style="overflow-x:auto"><table class="tbl"><thead><tr>' + th('id', '#') + '<th scope="col" style="color:var(--faint)">Task</th>' + th('stage', 'Stage') + th('who', 'Who') + '<th scope="col" style="color:var(--faint)">Estimate</th><th scope="col" style="color:var(--faint)">Latest</th></tr></thead><tbody>' +
-    (S.cycleF === 'all' ? [['', 'No cycle']].concat(S.cycles.map((c) => [c.id, c.name, c])).filter((g) => ts.some((t) => (S.cycleOf[t.id] || '') === g[0])).sort((a, b) => !a[0] ? 1 : !b[0] ? -1 : a[2].start < b[2].start ? -1 : 1).map((g) => '<tr class="grp"><th scope="rowgroup" colspan="6">' + esc(g[1]) + (g[2] ? ' <span class="faint" style="font-weight:400">\u00b7 ' + fmtRange(g[2].start, g[2].end) + '</span>' : '') + '</th></tr>' + rowsOf(ts.filter((t) => (S.cycleOf[t.id] || '') === g[0]))).join('') : rowsOf(ts)) +
+    (S.cyclesOn && S.cycleF === 'all' ? [['', 'No cycle']].concat(S.cycles.map((c) => [c.id, c.name, c])).filter((g) => ts.some((t) => (S.cycleOf[t.id] || '') === g[0])).sort((a, b) => !a[0] ? 1 : !b[0] ? -1 : a[2].start < b[2].start ? -1 : 1).map((g) => '<tr class="grp"><th scope="rowgroup" colspan="6">' + esc(g[1]) + (g[2] ? ' <span class="faint" style="font-weight:400">\u00b7 ' + fmtRange(g[2].start, g[2].end) + '</span>' : '') + '</th></tr>' + rowsOf(ts.filter((t) => (S.cycleOf[t.id] || '') === g[0]))).join('') : rowsOf(ts)) +
     '</tbody></table>' + (ts.length ? '' : '<div class="allclear" style="border:0">Nothing here.</div>') + '</div>';
   function rowsOf(list) { return list.map((t) => { const need = t.stage === 'review' || (t.id === 19 && S.q.state === 'open') || t.blocked; const e = EST[t.id]; return '<tr data-act="open" data-id="' + t.id + '"><td class="mono faint">#' + t.id + '</td><td><b style="font-weight:500">' + t.title + '</b>' + ((S.files[t.id] || []).length ? ' <span class="faint" style="font-size:12px">\u00b7 ' + S.files[t.id].length + ' file' + (S.files[t.id].length > 1 ? 's' : '') + '</span>' : '') + ((S.threads[t.id] || []).length ? ' <span class="faint" style="font-size:12px">\u00b7 ' + S.threads[t.id].length + ' message' + (S.threads[t.id].length > 1 ? 's' : '') + '</span>' : '') + '</td><td>' + (need ? '<span class="stage" style="color:var(--need)"><span class="dot" style="background:var(--need)"></span>' + (t.stage === 'review' ? 'Your review' : t.blocked ? 'Paused' : 'Question for you') + '</span>' : stageLabel(t.stage)) + '</td><td class="muted">' + t.who + '</td><td class="mono faint">' + (e ? (e[1] === 1 ? '1 day' : e[1] + ' days') : '\u2014') + '</td><td class="faint">' + t.when + '</td></tr>'; }).join(''); }
 }
@@ -1312,6 +1314,7 @@ function timelineView() {
   const color = (t) => t.stage === 'done' ? 'var(--done)' : t.stage === 'review' ? 'var(--need)' : t.stage === 'building' ? 'var(--build)' : 'transparent';
   return '<div class="panel" style="overflow-x:auto"><div class="gantt">' +
     (() => { const fi = (iso) => { const i = DAYS_ISO.findIndex((d) => d >= iso); return i < 0 ? DAYS.length : i; }, li = (iso) => { let i = -1; DAYS_ISO.forEach((d, j) => { if (d <= iso) i = j; }); return i; };
+      if (!S.cyclesOn) { S._bands = ''; return ''; }
       const B = S.cycles.map((c) => [c, fi(c.start), li(c.end)]).filter((b) => b[2] >= b[1]);
       S._bands = B.map((b) => '<span class="g-cyc' + (b[0].id === cycSel() ? ' on' : '') + '" style="left:' + col(b[1]) + ';width:' + col(b[2] - b[1] + 1) + '"></span>').join('');
       return '<div class="g-row g-cycrow"><span class="g-label faint">Cycles</span><div class="g-track">' + B.map((b) => '<span class="g-cyc-l' + (b[0].id === cycSel() ? ' on' : '') + '" style="left:' + col(b[1]) + ';width:calc(' + ((b[2] - b[1] + 1) / DAYS.length * 100) + '% - 4px)">' + esc(b[0].name) + '</span>').join('') + '</div></div>'; })() +
@@ -2226,6 +2229,7 @@ const SET_TABS = [['general', 'General'], ['rules', 'Rules'], ['code', 'Code and
 const SET_WHAT = { general: 'archive or delete the workroom', rules: 'change the rules', code: 'change checks, approvers and releases' };
 function generalTab() {
   return '<section style="display:flex;flex-direction:column;gap:10px"><span class="label">Workroom</span><div class="panel kvlist" style="padding:4px 18px"><div><span>Name</span><span>Customer order tracker</span></div><div><span>Who can see it</span><span>Only people you invite</span></div><div><span>Code</span><span class="mono">podsterdev/customer-order-tracker</span></div><div><span>Goes live at</span><span class="mono">orders.bakeryonelm.example</span></div><div><span>Approve and release</span><span>You</span></div><div><span>Checks, approvers, releases</span><a href="#repo">Code and releases</a></div><div><span>Environment variables and domains</span><a href="#app">Ship settings</a></div></div></section>' +
+    '<section style="display:flex;flex-direction:column;gap:10px"><span class="label">Planning</span><div class="panel kvlist" style="padding:4px 18px"><div style="align-items:center"><span style="display:flex;flex-direction:column;color:var(--text);gap:2px;min-width:0">Cycles<small class="faint" style="font-size:12.5px">' + (S.cyclesOn ? 'The Board shows the current cycle, and tasks can be put in one.' : 'Group tasks into a week or two with a name, a goal and dates. Off until you need it.') + '</small></span><button class="toggle" role="switch" aria-label="Cycles" aria-checked="' + !!S.cyclesOn + '" data-act="cycles-toggle"><i></i></button></div></div>' + (S.cycles.length && !S.cyclesOn ? '<p class="faint" style="font-size:13px;margin:0">Turning cycles off hides them. Your ' + S.cycles.length + ' cycles and the tasks in them come back when you turn them on.</p>' : '') + '</section>' +
     '<section style="display:flex;flex-direction:column;gap:10px"><span class="label">When it\'s done</span><div class="panel" style="padding:16px 18px;display:flex;flex-direction:column;gap:12px">' +
     (S.archived ? '<span><b style="font-weight:600">Archived.</b> <span class="muted">Agents can\'t take or submit work. Everything stays readable, and the live site keeps running.</span></span><button class="btn" data-act="unarchive" style="align-self:flex-start">Unarchive</button>'
       : S.archAsk ? '<div class="confirm"><b>Archive Customer order tracker?</b><span class="muted">Agents stop taking and submitting work, and open tasks are set aside. Everything stays readable, the live site keeps running, and you can unarchive any time.</span><div style="display:flex;gap:8px"><button class="btn need" data-act="arch-yes">Archive</button><button class="btn ghost" data-act="arch-cancel">Cancel</button></div></div>'
@@ -2527,7 +2531,7 @@ function overlays() {
       '<label for="nt-title" style="font-weight:500">What should be done?</label><input class="in" id="nt-title" value="Let customers see their order status">' +
       '<label for="nt-done" style="font-weight:500">How will you know it\'s done?</label><textarea class="in" id="nt-done" rows="3">A customer opens a link and sees New, In progress or Ready.\nThe link only shows their own order.</textarea>' +
       '<span style="font-weight:500">Files <span class="faint" style="font-weight:400">\u00b7 optional</span></span><button type="button" class="addcard" data-act="nt-file" style="text-align:center;padding:14px">' + (S.newFiles ? S.newFiles + ' file' + (S.newFiles > 1 ? 's' : '') + ' attached \u00b7 add another' : '+ Attach a photo, sketch or PDF') + '</button>' +
-      '<label for="nt-cycle" style="font-weight:500">Cycle</label>' + cycleSelect('nt-cycle', ['all', 'none'].indexOf(S.cycleF) < 0 ? cycSel() : '') +
+      (S.cyclesOn ? '<label for="nt-cycle" style="font-weight:500">Cycle</label>' + cycleSelect('nt-cycle', ['all', 'none'].indexOf(S.cycleF) < 0 ? cycSel() : '') : '') +
       '<label for="nt-who" style="font-weight:500">Who should do it?</label><select class="in" id="nt-who"><option>Coding Agent</option><option>Let Planner decide</option><option>Nobody yet</option></select>' +
       '<div style="display:flex;gap:8px;justify-content:flex-end"><button type="button" class="btn ghost" data-act="close">Cancel</button><button class="btn primary" type="submit">Create task</button></div></form>';
   }
@@ -2875,6 +2879,7 @@ document.addEventListener('click', (e) => {
     case 'dom-rm': { const d = S.app.domains.splice(Number(el.dataset.i), 1)[0]; toast(d[0] + ' removed.'); break; }
     case 'dom-check': S.app.domains[Number(el.dataset.i)][1] = 'ok'; toast('Connected. HTTPS is on.'); break;
     case 'org-inbox': S.orgInbox = el.dataset.v; break;
+    case 'cycles-toggle': S.cyclesOn = !S.cyclesOn; if (S.cyclesOn) S.cycleF = 'current'; toast(S.cyclesOn ? 'Cycles are on. The Board shows the current cycle.' : 'Cycles are off. Nothing was deleted.'); break;
     case 'set-tab': S.setTab = el.dataset.v; if (S.route !== 'settings') { go('settings'); return; } break;
     case 'ship-tab': S.shipTab = el.dataset.v; if (S.route !== 'ship') { go('ship'); return; } break;
     case 'org-pause': S.orgPaused = !S.orgPaused; toast(S.orgPaused ? 'Paused. Marco and the owner are told.' : 'Resumed.'); break;

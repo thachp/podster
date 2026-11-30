@@ -11,6 +11,7 @@ import { TaskSheet } from "../tasks/task-sheet";
 import { hostnameAvailability, releaseAvailability, type AppHostname, type ReleaseConfig } from "../settings/release-model";
 import type { RepoGrant, RoomRepository } from "../settings/repository-model";
 import type { RoomVisibilityValue } from "../settings/visibility-model";
+import { settingsHref } from "../settings/settings-model";
 import { ApprovalCard } from "../../../attention/release-approvals";
 import { parseApprovals, type ApprovalItem } from "../../../attention/attention-model";
 import { previewRead, previewState } from "./preview-model";
@@ -157,7 +158,7 @@ export default async function Ship({ params }: { params: Promise<{ id: string }>
     </>
   );
 
-  const infrastructure = <Infrastructure defaultHost={config ? config.default_host : undefined} releaseOn={config ? config.enabled : releaseExists ? null : false} live={liveNow(shipTasks)} repository={fullName} settingsHref={config ? `/w/${ws}/settings` : null} app={app} />;
+  const infrastructure = <Infrastructure defaultHost={config ? config.default_host : undefined} releaseOn={config ? config.enabled : releaseExists ? null : false} live={liveNow(shipTasks)} repository={fullName} settingsHref={config ? settingsHref(id, "code") : null} app={app} />;
 
   const settings = (
     <>

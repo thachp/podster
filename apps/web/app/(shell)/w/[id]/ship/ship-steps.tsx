@@ -117,7 +117,7 @@ export function Infrastructure({ defaultHost, releaseOn, live, repository, setti
               {" "}
               ·{" "}
               <Link href={settingsHref} prefetch={false} className="text-primary underline">
-                Switched under Rules
+                Switched in Settings → Code and releases
               </Link>
             </>
           ) : null}

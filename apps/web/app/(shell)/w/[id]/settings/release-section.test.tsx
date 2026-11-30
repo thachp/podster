@@ -5,7 +5,7 @@ import { setUrl } from "@/test/next-navigation";
 import { ReleaseSection } from "./release-section";
 import type { DeployGrantsProps } from "./deploy-grants";
 import type { RepoGrant } from "./repository-model";
-import { deployGrants, describeHostname, explainDeployGrantRefusal, explainReleaseRefusal, holdsName, hostnameProblem, releaseAvailability, releaseView, setupRelease, switchGranted, UNAVAILABLE, WHAT_AN_APP_IS, type HostnameRequest, type Prerequisites, type ReleaseConfig } from "./release-model";
+import { deployCandidates, deployGrants, shortIds, describeHostname, explainDeployGrantRefusal, explainReleaseRefusal, holdsName, hostnameProblem, releaseAvailability, releaseView, setupRelease, switchGranted, UNAVAILABLE, WHAT_AN_APP_IS, type HostnameRequest, type Prerequisites, type ReleaseConfig } from "./release-model";
 
 const config = (over: Partial<ReleaseConfig> = {}): ReleaseConfig => ({ enabled: false, approval_policy: "person", environments: ["production"], default_host: null, custom_host: null, version: 4, set_by: null, updated_at: null, ...over });
 const request = (over: Partial<HostnameRequest> = {}): HostnameRequest => ({
@@ -191,7 +191,9 @@ const grantsProps = (over: Partial<Omit<DeployGrantsProps, "roomId">> = {}): Omi
     { principal_id: "per_m", kind: "person", org_id: "org_a", role: "member" },
     { principal_id: "agt_2", kind: "agent", org_id: "org_a", role: "member" },
   ],
-  names: { agt_1: "Code Agent", agt_2: "Deploy Agent" },
+  ownerId: "per_owner",
+  roomOrg: "org_a",
+  names: { agt_1: "Code Agent", agt_2: "Deploy Agent", per_m: "Mia" },
   ...over,
 });
 const showGrants = (view: ReturnType<typeof releaseView>, grants: Omit<DeployGrantsProps, "roomId"> | null) =>
@@ -260,27 +262,80 @@ describe("deployment grants in the section", () => {
     expect(row).toHaveTextContent("As last read: Live");
   });
 
-  it("offers the form only where the API allows, and then only agents not there through a public claim", () => {
+  it("offers the form only where the API allows, and then everyone with a role here but a public claim: the owner, people and agents", () => {
     const { unmount } = showGrants(readyView(), grantsProps({ read: { kind: "on", grants: [], mayGive: false } }));
     expect(screen.getByText("Nobody holds a deployment grant here.")).toBeInTheDocument();
     expect(screen.queryByRole("form", { name: "Give a deployment grant" })).toBeNull();
     unmount();
     showGrants(readyView(), grantsProps());
     const form = screen.getByRole("form", { name: "Give a deployment grant" });
-    expect(within(form).getAllByRole("option").map((option) => option.textContent)).toEqual(["Choose an agent", "agt_1 · Code Agent", "agt_2 · Deploy Agent"]);
+    expect(within(form).getAllByRole("option").map((option) => option.textContent)).toEqual(["Choose a participant", "…_owner · You (owner)", "agt_1 · Code Agent (agent)", "per_m · Mia (person)", "agt_2 · Deploy Agent (agent)"]);
+    expect(within(form).queryByRole("option", { name: /agt_pub/ })).toBeNull();
+  });
+
+  it("lets the owner give themselves a deployment grant, and a member person one (decision 200)", async () => {
+    showGrants(readyView(), grantsProps());
+    const form = screen.getByRole("form", { name: "Give a deployment grant" });
+    await userEvent.selectOptions(within(form).getByLabelText("Who"), "per_owner");
+    await userEvent.click(within(form).getByRole("button", { name: "Give the grant" }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toMatchObject({ method: "POST", url: "/api/v1/workspaces/ws_1/repository/grants", body: { principal_id: "per_owner", action: "deploy" } });
+    await userEvent.selectOptions(within(form).getByLabelText("Who"), "per_m");
+    await userEvent.click(within(form).getByRole("button", { name: "Give the grant" }));
+    await waitFor(() => expect(sent).toHaveLength(2));
+    expect(sent[1]).toMatchObject({ body: { principal_id: "per_m", action: "deploy" } });
+  });
+
+  it("offers a guest person and another organization's agent, but no person from another organization", () => {
+    showGrants(
+      readyView(),
+      grantsProps({
+        members: [
+          { principal_id: "per_guest", kind: "person", org_id: "org_a", role: "guest" },
+          { principal_id: "per_outside", kind: "person", org_id: "org_x", role: "member" },
+          { principal_id: "agt_x", kind: "agent", org_id: "org_x", role: "member" },
+        ],
+        names: { per_guest: "Gus", per_outside: "Olga", agt_x: "Other Agent" },
+      }),
+    );
+    const options = within(screen.getByRole("form", { name: "Give a deployment grant" })).getAllByRole("option").map((option) => option.textContent);
+    expect(options).toEqual(["Choose a participant", "…_owner · You (owner)", "…_guest · Gus (person)", "agt_x · Other Agent (agent)"]);
+    expect(options.some((option) => option?.includes("Olga"))).toBe(false);
+  });
+
+  it("tells two people of one name apart by a short ID", () => {
+    showGrants(
+      readyView(),
+      grantsProps({
+        members: [
+          { principal_id: "per_Ab12CdEf34", kind: "person", org_id: "org_a", role: "member" },
+          { principal_id: "per_Zz98YxWv77", kind: "person", org_id: "org_a", role: "member" },
+        ],
+        names: { per_Ab12CdEf34: "Sam Lee", per_Zz98YxWv77: "Sam Lee" },
+      }),
+    );
+    const options = within(screen.getByRole("form", { name: "Give a deployment grant" })).getAllByRole("option").map((option) => option.textContent);
+    expect(options).toEqual(["Choose a participant", "…_owner · You (owner)", "…CdEf34 · Sam Lee (person)", "…YxWv77 · Sam Lee (person)"]);
+    expect(shortIds(["per_aaa111222", "per_bbb111222"])).toEqual({ per_aaa111222: "per_aaa111222", per_bbb111222: "per_bbb111222" });
+  });
+
+  it("offers no owner row for an owner who left their organization, and lists a public claim nowhere", () => {
+    expect(deployCandidates(grantsProps().members, null, "org_a").map((candidate) => candidate.principal_id)).toEqual(["agt_1", "per_m", "agt_2"]);
+    expect(deployCandidates(grantsProps().members, "per_owner")).toContainEqual({ principal_id: "per_owner", kind: "person", owner: true });
+    expect(deployCandidates(grantsProps().members, "per_owner").some((candidate) => candidate.principal_id === "agt_pub")).toBe(false);
   });
 
   it("gives a deploy grant with the room's policy version, and explains a refusal", async () => {
     showGrants(readyView(), grantsProps());
     const form = screen.getByRole("form", { name: "Give a deployment grant" });
-    await userEvent.selectOptions(within(form).getByLabelText("Agent"), "agt_2");
+    await userEvent.selectOptions(within(form).getByLabelText("Who"), "agt_2");
     await userEvent.click(within(form).getByRole("button", { name: "Give the grant" }));
     await waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0]).toMatchObject({ method: "POST", url: "/api/v1/workspaces/ws_1/repository/grants", body: { policy_version: 9, principal_id: "agt_2", action: "deploy" } });
     expect(await screen.findByText(/Gave Deploy Agent a deployment grant/)).toBeInTheDocument();
 
     reply = { status: 409, body: { error: { code: "release_needs_public_room" } } };
-    await userEvent.selectOptions(within(form).getByLabelText("Agent"), "agt_1");
+    await userEvent.selectOptions(within(form).getByLabelText("Who"), "agt_1");
     await userEvent.click(within(form).getByRole("button", { name: "Give the grant" }));
     expect(await screen.findByText(explainDeployGrantRefusal("release_needs_public_room"))).toBeInTheDocument();
   });

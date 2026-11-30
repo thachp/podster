@@ -363,6 +363,14 @@ describe("Infrastructure", () => {
     expect(panel).not.toHaveTextContent(/\brows?\b/);
   });
 
+  it("sends the owner to Settings' Code and releases, where release is switched (since 2026-11-29)", async () => {
+    owner();
+    await show("infrastructure");
+    const panel = screen.getByRole("region", { name: "What Podster runs for this workroom" });
+    expect(within(panel).getByRole("link", { name: "Switched in Settings → Code and releases" })).toHaveAttribute("href", "/w/ws_1/settings?section=code");
+    expect(panel).not.toHaveTextContent(/Rules/);
+  });
+
   it("draws the owner what Podster bound to the live release, and nothing it didn't (2026-11-29)", async () => {
     owner();
     state.replies.set("/api/v1/workspaces/ws_1/app", { ok: true, data: { live: true, release_id: REL_A, kind: "code", store: { exists: true, state: "ready" }, hosts: [{ host: "k3v9q2.apps.example", kind: "default" }, { host: "shop.example.com", kind: "custom" }] } });

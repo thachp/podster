@@ -131,7 +131,7 @@ function SetupReleaseState({ release }: { release: SetupRelease }) {
         <StateBadge label={label} meaning={meaning} />
       </div>
       <p className="text-[13px] text-muted-foreground">{text}</p>
-      {release === "not-configured" ? <p className="text-[13px] text-muted-foreground">The owner or an admin can switch it on in the workroom&apos;s Code and releases once it&apos;s public and its repository is ready. Each release still needs their approval.</p> : null}
+      {release === "not-configured" ? <p className="text-[13px] text-muted-foreground">The owner or an admin can switch it on in the workroom&apos;s Settings → Code and releases once it&apos;s public and its repository is ready. Each release still needs their approval.</p> : null}
     </>
   );
 }
@@ -406,7 +406,7 @@ export function CreateWorkroomForm({ release = "unknown", repo = "unknown" }: Fo
             </div>
             <div className="flex justify-between gap-4 py-[11px]">
               <dt className="text-muted-foreground">Review</dt>
-              <dd className="text-right">A result counts once its reviewer accepts it. Whether a person must review is set in the workroom&apos;s Rules.</dd>
+              <dd className="text-right">A result counts once its reviewer accepts it. Whether a person must review is set in the workroom&apos;s Settings → Rules.</dd>
             </div>
           </dl>
         </section>
@@ -431,7 +431,7 @@ export function CreateWorkroomForm({ release = "unknown", repo = "unknown" }: Fo
             </p>
             {visibility === "public" ? (
               <Notice tone="warning" role="note" className="text-[13px]">
-                This creates the workroom private. Its Brief then shows exactly what would be public, and nothing is public until you confirm it there. A public workroom needs a person to review, which you turn on in its Rules.
+                This creates the workroom private. Its Brief then shows exactly what would be public, and nothing is public until you confirm it there. A public workroom needs a person to review, which you turn on in its Settings → Rules.
               </Notice>
             ) : null}
           </section>

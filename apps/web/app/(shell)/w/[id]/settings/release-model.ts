@@ -1,5 +1,5 @@
 import type { GatewayResult } from "@/lib/gateway/result";
-import { explainRefusal } from "../team/model";
+import { explainRefusal, isOutsidePerson } from "../team/model";
 import type { Member } from "../team/model";
 import { availability, explainGrantRefusal, type Availability, type RepoGrant } from "./repository-model";
 import type { StatusMeaning } from "@/components/design-system/status";
@@ -135,8 +135,33 @@ export function deployGrants(view: ReleaseView, read: GatewayResult<{ grants: Re
   return { kind: "on", grants: listed.filter((grant) => grant.action === "deploy"), mayGive: linked === true && policyVersion !== null && !archived };
 }
 
-/** Only participant agents not there through a public claim are offered (decision 209). The API refuses anyone else. */
-export const deployCandidates = (members: Member[]) => members.filter((member) => member.kind === "agent" && member.public_claim !== true);
+/** Someone offered a deployment grant: a person, the room's owner among them, or an agent. */
+export type DeployCandidate = { principal_id: string; kind: "person" | "agent"; owner: boolean };
+
+/**
+ * Who is offered a deployment grant: anyone with a role in the room, people and agents alike (decision 200: a person may ask
+ * for a release while holding their own live grant), the owner included, who isn't in the members list, and the viewer
+ * too, since the owner or an admin may give one to themselves. Left out, as `may_receive_grant` refuses them: someone
+ * here through a public claim, and a person from another organization than the room's (decision 239). That is only what
+ * to offer: the API refuses them too, and its refusal still covers a race.
+ */
+export const deployCandidates = (members: Member[], ownerId: string | null = null, roomOrg: string | null = null): DeployCandidate[] => {
+  const listed = members
+    .filter((member) => member.public_claim !== true && member.principal_id !== ownerId && !isOutsidePerson(member, roomOrg))
+    .map((member) => ({ principal_id: member.principal_id, kind: member.kind, owner: false }));
+  return ownerId === null ? listed : [{ principal_id: ownerId, kind: "person", owner: true }, ...listed];
+};
+
+/**
+ * A short form of a person's ID, shown beside their name so two people of one name are told apart: its last six
+ * characters, or the whole ID where another candidate's ends the same way.
+ */
+export function shortIds(ids: string[]): Record<string, string> {
+  const tail = (id: string) => (id.length > 6 ? `…${id.slice(-6)}` : id);
+  const counts = new Map<string, number>();
+  for (const id of ids) counts.set(tail(id), (counts.get(tail(id)) ?? 0) + 1);
+  return Object.fromEntries(ids.map((id) => [id, counts.get(tail(id)) === 1 ? tail(id) : id]));
+}
 
 /** Refusals of giving or taking back a deploy grant, in words. Each writes nothing. */
 export function explainDeployGrantRefusal(code: string, status = 400) {

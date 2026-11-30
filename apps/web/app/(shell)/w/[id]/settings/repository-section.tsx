@@ -162,7 +162,7 @@ export function RepositorySection({ roomId, state, runsRepository, archived }: {
       {runsRepository && archived && !request && !repository ? <p className="text-sm text-muted-foreground">This workroom is archived, so a repository can&apos;t be created for it.</p> : null}
       {!runsRepository && !request && !repository ? <p className="text-sm text-muted-foreground">Only this workroom&apos;s owner and admins can create its repository.</p> : null}
 
-      <p className="text-sm text-muted-foreground">Creating a repository grants nobody access to it. The owner and admins grant push or merge to each participant on Team, and Podster doesn&apos;t delete repositories.</p>
+      <p className="text-sm text-muted-foreground">Creating a repository grants nobody access to it. The owner and admins grant push or merge to each participant under Who can approve and merge, and Podster doesn&apos;t delete repositories.</p>
     </div>
   );
 }

@@ -87,7 +87,7 @@ describe("refusals, each saying nothing changed", () => {
     ["preview_limit", /15 of its 20 asks for a day, where previews stop\. The last 5 are kept for releases and rollbacks/],
     ["commit_not_releasable", /merge confirmed/],
     ["reviewer_rule_changed", /review rule changed/],
-    ["release_off", /Release is off in this workroom/],
+    ["release_off", /Release is off in this workroom, and a preview is made through release\. The owner or an admin switches it on in Settings → Code and releases\./],
     ["workspace_archived", /archived/],
     ["standing_unknown", /couldn't check/],
     ["access_revoked", /place in this workroom has ended/],

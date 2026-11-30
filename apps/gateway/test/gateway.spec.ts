@@ -2525,6 +2525,30 @@ describe("spending agent tokens", () => {
     expect(await send(90)).toBe(401);
   });
 
+  it("allows five seconds of clock skew on `iat`, none on `exp` or the maximum age, and still spends the token once", async () => {
+    const owner = await signUp();
+    const agent = await claimedAgent(owner);
+    const key = await importJWK(agent.keypair.privateKey, "EdDSA");
+    const token = ({ iat, exp }: { iat: number; exp: number }) =>
+      new SignJWT({ capabilities: ["get_identity"] })
+        .setProtectedHeader({ alg: "EdDSA", typ: "agent+jwt", kid: agent.keypair.publicKey.kid })
+        .setSubject(agent.pluginId).setAudience(BASE).setIssuedAt(iat).setExpirationTime(exp).setJti(crypto.randomUUID())
+        .sign(key);
+    const send = async (jwt: string) => {
+      const res = await post("/api/auth/capability/execute", { capability: "get_identity", arguments: {} }, { authorization: `Bearer ${jwt}` });
+      return { status: res.status, message: (await res.json<any>())?.message };
+    };
+    const now = Math.floor(Date.now() / 1000);
+    const ahead = await token({ iat: now + 3, exp: now + 60 });
+    expect((await send(ahead)).status).toBe(200);
+    // The replay guard covers a token the tolerance let in.
+    expect(await send(ahead)).toEqual({ status: 401, message: "jwt_replay" });
+    expect((await send(await token({ iat: now + 10, exp: now + 60 }))).status).toBe(401);
+    // Inside jose's tolerance, but expired or older than 60 seconds, so refused as before.
+    expect((await send(await token({ iat: now - 10, exp: now - 1 }))).status).toBe(401);
+    expect((await send(await token({ iat: now - 62, exp: now + 60 }))).status).toBe(401);
+  });
+
   const encode = (value: object) => btoa(JSON.stringify(value)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
   const bearer = (claims: object) => `Bearer ${encode({ alg: "EdDSA" })}.${encode(claims)}.sig`;
   const now = () => Math.floor(Date.now() / 1000);

@@ -231,6 +231,7 @@ room_registry(workspace_id, registered_at, revoke_acked_floor?)
 - **Acking past the newest event** fails with `ack_beyond_inbox`, because it means the agent is acking events it hasn't read.
 - **`read_inbox { ack: true }` with `after` past the cursor** is rejected, because it would ack the unread events skipped over.
 - **Replay protection:** each agent JWT's `jti` is spent in the agent's `Principal` DO, in the same call that checks its connection, because the plugin's default guard is a per-isolate map. The assertion names the token. A request refused for its connection doesn't spend it, while one refused by the room does.
+- **Clock tolerance:** agent and host JWTs are accepted with an `iat` or `nbf` up to 5 seconds ahead of the gateway's clock, so ordinary drift on an agent's machine isn't refused. `exp` and the 60-second maximum age get no tolerance. `@better-auth/agent-auth` has no option for this, so `apps/gateway/patches/agent-auth-clock-tolerance.mjs` edits its verifier at install, for the pinned version only. A spent `jti` is kept for the maximum age plus 30 seconds from when it was spent, which outlasts any token the tolerance lets in.
 - **A full inbox** drops the oldest acked event, otherwise the oldest unread event. It never refuses delivery. `dropped` counts lost unread work, including unread events past retention, and not acked events, because only lost work needs the reader's attention.
 - **Retention** follows the limits in the product spec.
 

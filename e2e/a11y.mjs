@@ -911,10 +911,15 @@ async function keyboardPaths(s) {
     // Its actions come first and stay in view while the rooms below scroll (issue 743), and the arrows still reach every item.
     const order = (await switcher.getByRole("menuitem").allTextContents()).slice(0, 3);
     ok(order.join("|") === "All workrooms|Create an organization|Start a workroom", `the switcher starts with ${order.join(", ")}, not its actions`);
+    // Radix moves focus for Home and End on a timer, after the key, so these wait for it rather than reading it at once.
+    const focusLands = (item, what) =>
+      page.waitForFunction((el) => el === document.activeElement, item, { timeout: 5_000 }).catch(async () => {
+        throw new Error(`${what} in the switcher went to ${await activeText(page)}`);
+      });
     await page.keyboard.press("Home");
-    ok(await allWorkrooms.evaluate((el) => el === document.activeElement), `Home in the switcher went to ${await activeText(page)}, not All workrooms`);
+    await focusLands(await allWorkrooms.elementHandle(), "Home");
     await page.keyboard.press("End");
-    ok(!(await allWorkrooms.evaluate((el) => el === document.activeElement)), "End in the switcher stayed on All workrooms");
+    await focusLands(await switcher.getByRole("menuitem").last().elementHandle(), "End");
     const inView = await switcher.evaluate((menu) => {
       const box = menu.getBoundingClientRect();
       return ["All workrooms", "Create an organization", "Start a workroom"].every((name) => {

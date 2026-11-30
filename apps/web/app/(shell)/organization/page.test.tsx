@@ -2,7 +2,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactElement } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { currentUrl, setUrl } from "@/test/next-navigation";
+import { currentUrl, routerCalls, setUrl } from "@/test/next-navigation";
 
 const state = vi.hoisted(() => ({ working: "org_personal", orgs: [] as unknown[], ownerless: null as unknown, asked: [] as string[], agents: [] as unknown[], audit: { ok: true, data: { entries: [] } } as unknown, cards: [] as unknown[] }));
 vi.mock("react", async (original) => ({ ...(await original<object>()), cache: <T,>(fn: T) => fn }));
@@ -181,6 +181,8 @@ describe("the organization's own sections", () => {
     await userEvent.click(screen.getByRole("button", { name: "Switch to Acme" }));
     expect(document.cookie).toContain("podster-org=org_a");
     expect(currentUrl()).toBe("/organization");
+    // A refresh, not only a navigation, so the shell's account menu renders again and names the organization switched to.
+    expect(routerCalls.refresh).toBe(1);
     document.cookie = "podster-org=; max-age=0; path=/";
   });
 

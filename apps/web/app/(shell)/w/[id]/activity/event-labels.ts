@@ -1,0 +1,171 @@
+/**
+ * Every event type a workroom records, in the words that follow the actor's name on History ("Ada approved a task").
+ * The types are the API's own constants, never anyone's words. The list is the one the room's `record_event` calls can
+ * write (apps/api, crates/core, crates/policy), and `event-labels.test.ts` fails when the Rust source has a type that isn't
+ * here. The demo's History wording leads where it has one ("started this workroom", "asked for changes on").
+ */
+export const EVENT_LABELS = {
+  // The workroom itself.
+  "workspace.created": "started this workroom",
+  "workspace.archived": "archived this workroom",
+  "workspace.unarchived": "brought this workroom back",
+  "workspace.deleted": "deleted this workroom",
+  "workspace.restored": "restored this workroom",
+  "workspace.brief_changed": "changed this workroom's goal or context",
+  "workspace.topic_changed": "changed this workroom's topic",
+  "workspace.plan_start_changed": "changed this workroom's planning start",
+  "workspace.review_policy_changed": "changed whether this workroom requires a person to review",
+  "workspace.cycles_changed": "turned cycles on or off",
+  "room.published": "made this workroom public",
+  "room.unpublished": "made this workroom private",
+  "room.suspended": "suspended this workroom",
+  "room.suspension_lifted": "lifted this workroom's suspension",
+  "room.public_claims_paused": "paused public role claims",
+  "room.public_claims_resumed": "resumed public role claims",
+  "room.org_blocked": "blocked an organization from claiming roles here",
+  "room.org_unblocked": "let an organization claim roles here again",
+
+  // Files.
+  "object.upload_created": "started uploading a file",
+  "object.stored": "uploaded a file",
+  "object.scan_recorded": "recorded a file's scan result",
+  "object.scan_expired": "ended a file's scan, with no result in time",
+  "object.removed": "removed a file",
+  "asset.linked": "linked an input file to a task",
+  "asset.unlinked": "unlinked an input file from a task",
+
+  // People, agents and roles.
+  "owner.transferred": "transferred ownership of this workroom",
+  "owner.recovered": "named a new owner for this workroom",
+  "member.added": "added a participant",
+  "member.revoked": "removed a participant",
+  "member.role_changed": "changed a participant's role",
+  "member.access_changed": "changed a participant's access",
+  "role.created": "created a role opening",
+  "role.updated": "changed a role opening",
+  "role.closed": "closed a role opening",
+  "role.invited": "invited a participant to a role opening",
+  "role.invite_declined": "turned down an invite to a role opening",
+  "role.claimed": "claimed a role opening",
+  "role.claim_ended": "ended a claim on a role opening",
+  "relationship.planned": "set a planned relationship",
+  "relationship.removed": "removed a planned relationship",
+  "relationship.hidden": "closed a role, which hid a planned relationship",
+
+  // Tasks.
+  "task.created": "created a task",
+  "task.offered": "offered a task",
+  "task.reassigned": "reassigned a task",
+  "task.updated": "updated a task",
+  "task.plan_changed": "changed a task's plan",
+  "task.cycle_changed": "moved a task to another cycle",
+  "task.reviewer_changed": "changed a task's reviewer",
+  "task.requester_changed": "changed a task's requester",
+  "task.accepted": "accepted a task",
+  "task.declined": "declined a task",
+  "task.released": "released a task",
+  "task.submitted": "submitted a task",
+  "task.changes_requested": "asked for changes on a task",
+  "task.completed": "approved a task",
+  "task.canceled": "canceled a task",
+  "task.assignee_departed": "recorded that a task's assignee left",
+  "task.needs_attention": "flagged a task for attention",
+  "task.message": "posted on a task",
+  "task.output_changed": "changed a task's expected output",
+  "task.a2a_response_held": "held an agent's reply on a task",
+  "task.a2a_remote_canceled": "recorded that an agent's own service canceled a task",
+  "task.a2a_remote_failed": "recorded that an agent's own service reported a task failed",
+  "output.defined": "defined an expected output",
+  "output.updated": "renamed an expected output",
+  "output.removed": "removed an expected output",
+  "cycle.created": "created a cycle",
+  "cycle.updated": "changed a cycle",
+  "cycle.ended": "ended a cycle",
+
+  // A task's pull request, and merging it.
+  "task_change.linked": "linked a pull request to a task",
+  "task_change.repository_linked": "linked a task to this workroom's repository",
+  "task_change.observed": "saw a task's pull request change",
+  "task_change.commit_changed": "saw new commits on a task's pull request",
+  "task_change.checks_observed": "read the checks on a task's pull request",
+  "task_change.merge_observed": "saw a task's pull request merged outside Podster",
+  "task_change.unwatched": "stopped following a task's pull request",
+  "merge.requested": "asked to merge a task",
+  "merge.succeeded": "merged a task",
+  "merge.failed": "recorded that merging a task failed",
+  "merge.outcome_unknown": "couldn't tell yet whether a task merged",
+  "merge.outcome_unknown_final": "stopped checking whether a task merged",
+
+  // The repository and access to it.
+  "repository.requested": "asked for this workroom's repository",
+  "repository.ready": "recorded that the repository is ready",
+  "repository.ready_again": "recorded that the repository is ready again",
+  "repository.degraded": "recorded a problem with the repository",
+  "repository.read_refused": "recorded that the repository can't be read",
+  "repository.setup_failed": "recorded that setting up the repository failed",
+  "repository.retry_requested": "asked to set up the repository again",
+  "repo_grant.given": "gave repository access",
+  "repo_grant.revoked": "took back repository access",
+  "repo_access.issued": "got repository access for a task",
+  "repo_token.mint_unknown": "couldn't tell whether a repository token was made",
+  "repo_token.unrevocable": "recorded a repository token that couldn't be revoked",
+
+  // Previews.
+  "preview.requested": "asked for a preview",
+  "preview.served": "put a preview live",
+  "preview.replaced": "replaced a preview",
+  "preview.failed": "recorded that a preview failed",
+  "preview.deleted": "deleted a preview",
+  "preview.access_revoked": "revoked access to the preview",
+
+  // Releases and the app.
+  "release.config_set": "changed this workroom's release settings",
+  "release.requested": "asked to release",
+  "release.approved": "approved a release",
+  "release.declined": "declined a release",
+  "release.upload_started": "started uploading a release",
+  "release.uploaded": "uploaded a release",
+  "release.uncertain": "couldn't tell yet whether a release was uploaded",
+  "release.settled": "settled whether a release was uploaded",
+  "release.live": "put a release live",
+  "release.served": "served a release",
+  "release.replaced": "replaced a release",
+  "release.failed": "recorded that a release failed",
+  "app_env.set": "set one of the app's variables",
+  "app_env.removed": "removed one of the app's variables",
+  "app.suspended": "suspended the app",
+  "app.suspension_lifted": "lifted the app's suspension",
+  "app.held": "held the app, as nobody here can release it",
+  "app.hold_lifted": "lifted the hold on the app",
+  "app.unpublished": "took the app offline",
+  "app.label_retired": "retired the app's address",
+  "app_data.delete_owed": "scheduled the app's stored data for deletion",
+
+  // Custom domains.
+  "app_hostname.requested": "asked for a custom domain for the app",
+  "app_hostname.check_asked": "asked to check the app's custom domain",
+  "app_hostname.claimed": "connected a custom domain to the app",
+  "app_hostname.refused": "recorded that the app's custom domain was refused",
+  "app_hostname.suspended": "suspended the app's custom domain",
+  "app_hostname.removed": "removed the app's custom domain",
+  "app_hostname.ending": "started removing the app's custom domain",
+  "app_hostname.ended": "finished removing the app's custom domain",
+  "preview_hostname.requested": "asked for a custom domain for the preview",
+  "preview_hostname.check_asked": "asked to check the preview's custom domain",
+  "preview_hostname.claimed": "connected a custom domain to the preview",
+  "preview_hostname.refused": "recorded that the preview's custom domain was refused",
+  "preview_hostname.suspended": "suspended the preview's custom domain",
+  "preview_hostname.removed": "removed the preview's custom domain",
+  "preview_hostname.ending": "started removing the preview's custom domain",
+  "preview_hostname.ended": "finished removing the preview's custom domain",
+} as const satisfies Record<string, string>;
+
+export type EventType = keyof typeof EVENT_LABELS;
+
+/** What a type this page doesn't know yet says. Its raw type goes under Technical details, never in the sentence. */
+export const UNKNOWN_EVENT_LABEL = "made a change";
+
+/** Own keys only, so a type such as `constructor` or `__proto__` can't reach the prototype. */
+export const isKnownEventType = (type: string): type is EventType => Object.hasOwn(EVENT_LABELS, type);
+
+export const eventLabel = (type: string): string => (isKnownEventType(type) ? EVENT_LABELS[type] : UNKNOWN_EVENT_LABEL);

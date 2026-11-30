@@ -369,3 +369,36 @@ describe("History's feed", () => {
     expect(screen.getByText("2 task events in 3 events loaded so far. There are more.")).toBeInTheDocument();
   });
 });
+
+describe("History's event words (issue 738)", () => {
+  const row = (type: string) => {
+    render(<ActivityList roomId="ws_1" filters="" first={[event("a", { type, task_id: null, task_title: null })]} nextBefore={null} newest="/w/ws_1/activity" fromOlder={false} me="per_me" names={{ agt_1: "Builder" }} orgNames={{}} now={2} />);
+    return screen.getByRole("listitem");
+  };
+
+  it.each([
+    ["preview.requested", "asked for a preview"],
+    ["workspace.deleted", "deleted this workroom"],
+    ["task_change.linked", "linked a pull request to a task"],
+  ])("says %s in plain words, with no technical details", (type, words) => {
+    const item = row(type);
+    expect(item).toHaveTextContent(words);
+    expect(item).not.toHaveTextContent(type);
+    expect(within(item).queryByText("Technical details")).toBeNull();
+  });
+
+  it("says a type it doesn't know in plain words, and keeps the raw type under Technical details", () => {
+    const item = row("task.brand_new");
+    const sentence = within(item).getByText("made a change");
+    expect(sentence.textContent).not.toContain("task.brand_new");
+    const details = within(item).getByText("Technical details").closest("details")!;
+    expect(details).not.toHaveAttribute("open");
+    expect(within(details).getByText("task.brand_new").tagName).toBe("CODE");
+  });
+
+  it("renders a type that looks like markup as text", () => {
+    const item = row("<img src=x onerror=alert(1)>");
+    expect(item.querySelector("img")).toBeNull();
+    expect(within(item).getByText("<img src=x onerror=alert(1)>")).toBeInTheDocument();
+  });
+});

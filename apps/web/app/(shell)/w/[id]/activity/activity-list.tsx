@@ -13,6 +13,7 @@ import { goToSignIn } from "../tasks/go-to-sign-in";
 import { useLoadOnScroll } from "../tasks/task-pages";
 import { isSelfReviewedMerge, kindOf, nameOf, textNameOf } from "../tasks/task-model";
 import { byDay, dayLabel, eventsText, eventVerb, historyShowOf, inShow, SHOW_NOUN, showText } from "./model";
+import { isKnownEventType } from "./event-labels";
 import { Time } from "./time";
 
 export type RoomEvent = { id: string; type: string; from: { id: string; org?: string | null }; external: boolean; task_id: string | null; task_title: string | null; reason: string | null; created_at: number };
@@ -149,6 +150,15 @@ export function ActivityList({ roomId, filters, first, nextBefore, newest, fromO
                     </p>
                     {/* Podster's own code, not anyone's words: decision 186 as amended 2026-11-20. */}
                     {isSelfReviewedMerge(event) ? <p className="text-foreground">Self-reviewed: nobody else reviewed it.</p> : event.reason ? <AgentContent author={author} external={event.external} body={event.reason} /> : null}
+                    {/* A type this page has no words for yet. The API's own constant, as text, out of the sentence. */}
+                    {isKnownEventType(event.type) ? null : (
+                      <details className="text-xs text-muted-foreground">
+                        <summary className="cursor-pointer">Technical details</summary>
+                        <p className="mt-1 break-all">
+                          Event type: <code className="font-mono">{event.type}</code>
+                        </p>
+                      </details>
+                    )}
                   </div>
                   <p className="flex-none text-faint">
                     <Time at={event.created_at} now={now} />

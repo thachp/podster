@@ -334,7 +334,7 @@ export function ReleaseHistory({ roomId, history, titles, mayGoBack, repository 
           <ul aria-label="Release history" className="flex flex-col">
             {rows.map((row) => {
               const commit = shortCommit(row.release.commitSha);
-              const words = HISTORY_WORDS[row.kind];
+              const words = row.kind === "going" ? null : HISTORY_WORDS[row.kind];
               const name = names[row.release.id];
               const at = historyAt(row.release);
               const title = row.release.taskId ? titles[row.release.taskId] : undefined;
@@ -350,7 +350,7 @@ export function ReleaseHistory({ roomId, history, titles, mayGoBack, repository 
                     {title ? <span className="text-muted-foreground"> · {plainName(title)}</span> : null}
                     {row.release.rollbackTo ? <span className="text-muted-foreground"> · went back to {back ?? "an earlier release"}</span> : null}
                   </span>
-                  <Status meaning={words.meaning}>{words.word}</Status>
+                  {words ? <Status meaning={words.meaning}>{words.word}</Status> : null}
                   {mayGoBack && canGoBack(row) ? (
                     <ShipConfirm
                       kind="ghost"

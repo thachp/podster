@@ -8,8 +8,10 @@ import { failureWords, hostLink, shortCommit } from "./preview-model";
  * Releases' History, as the demo shows it under the release step (owner, 2026-11-29), from `listReleases` (the architect's
  * ruling of 2026-11-29): the room's own release records, newest first, 50 a page. The server lists each release only to
  * whoever is shown its task's change, and gives release numbers (r1, r2…) only to whoever sees the whole room; a guest is
- * refused. Live is `served` alone. Releases still waiting for approval or on their way are step 3's, so they aren't
- * repeated here. Times are the server's own. Nothing here decides anything: Rust decides a rollback again.
+ * refused. Live is `served`, and, while a newer release is on its way, the release customers had until then (`stillLive`).
+ * A release on its way is listed, with no word beside it, as the demo draws it; one waiting for approval is step 3's, so it
+ * isn't repeated here. Times are the
+ * server's own. Nothing here decides anything: Rust decides a rollback again.
  *
  * **Where the list isn't answered** (a guest, whom it refuses, or a deployment that doesn't have it), History falls back
  * to what PR 694 drew: each checked task's latest release, from the `getTaskReleaseStatus` reads Ship already makes, so a
@@ -31,7 +33,7 @@ export type ReleaseRecord = {
   failureCode: string | null;
 };
 
-export type HistoryKind = "live" | "replaced" | "unpublished" | "failed" | "declined";
+export type HistoryKind = "live" | "going" | "replaced" | "unpublished" | "failed" | "declined";
 
 export type HistoryRow = { release: ReleaseRecord; kind: HistoryKind };
 
@@ -75,14 +77,39 @@ export function parseReleaseList(data: unknown): { releases: ReleaseRecord[]; mo
   return { releases, more: data.next_cursor !== null };
 }
 
-const KIND: Partial<Record<TaskRelease["state"], HistoryKind>> = { replaced: "replaced", unpublished: "unpublished", failed: "failed", declined: "declined" };
+const KIND: Partial<Record<TaskRelease["state"], HistoryKind>> = { replaced: "replaced", unpublished: "unpublished", failed: "failed", declined: "declined", queued: "going", uploading: "going", uncertain: "going", awaiting_confirmation: "going" };
 
-const kindOf = (release: ReleaseRecord): HistoryKind | null => (release.served ? "live" : (KIND[release.state] ?? null));
+const kindOf = (release: ReleaseRecord, stillLiveId: string | null): HistoryKind | null => (release.served || release.id === stillLiveId ? "live" : (KIND[release.state] ?? null));
 
-/** Live first, then the server's own order, newest first. */
-export function releaseHistory(releases: ReleaseRecord[]): HistoryRow[] {
+/** The newest release that moved: anything but waiting for approval or declined. */
+const latestMoved = (records: ReleaseRecord[]) => records.find((record) => record.state !== "awaiting_approval" && record.state !== "declined") ?? null;
+
+/**
+ * The release customers still get while a newer one is on its way (the architect, 2026-11-30): until Podster has seen the
+ * new release served, the one before it stays live on screen. The server's `served` turns false for every release as soon
+ * as the host is switched to the new release's script, before its marker comes back, so this reads it as: nothing is
+ * served, the newest release that moved is on its way, and an older release is still recorded `served` (its state, not
+ * the flag). That one is shown live.
+ *
+ * A room made private, a suspended app and a takedown aren't mistaken for this: unpublishing turns every served record into
+ * `unpublished`, so no record is left in state `served`. The known gap is an app hold (`no_releaser`) or the content
+ * domain's stop while a release is on its way: `served` is false for every release then too, the list can't tell that
+ * from a switch, and everyone, owners included, sees the release before it as live until the marker step sets the new
+ * release back. `getRoomApp` can't tell either: its `live` holds whenever the default host has a script. A member whose
+ * list leaves out the release in flight (another person's task) sees nothing live meanwhile, never the wrong release.
+ * Display only: nothing here decides anything.
+ */
+export function stillLive(records: ReleaseRecord[]): ReleaseRecord | null {
+  if (records.some((record) => record.served)) return null;
+  const latest = latestMoved(records);
+  if (!latest || !ON_ITS_WAY.has(latest.state)) return null;
+  return records.slice(records.indexOf(latest) + 1).find((record) => record.state === "served") ?? null;
+}
+
+/** Live first, then the server's own order, newest first. `stillLiveId` is `stillLive`'s release, shown live too. */
+export function releaseHistory(releases: ReleaseRecord[], stillLiveId: string | null = null): HistoryRow[] {
   const rows = releases.flatMap((release) => {
-    const kind = kindOf(release);
+    const kind = kindOf(release, stillLiveId);
     return kind ? [{ release, kind }] : [];
   });
   return rows.toSorted((a, b) => Number(b.kind === "live") - Number(a.kind === "live"));
@@ -112,11 +139,11 @@ export function historyRead(result: GatewayResult<unknown> | null, tasks: ShipTa
   if (!result.ok) {
     if (result.status !== 403 && result.status !== 404) return { kind: "failed" };
     const records = tasksFailed ? [] : taskRecords(tasks);
-    return { kind: "tasks", rows: releaseHistory(records), checked: tasks.length, failed: tasksFailed, records };
+    return { kind: "tasks", rows: releaseHistory(records, stillLive(records)?.id ?? null), checked: tasks.length, failed: tasksFailed, records };
   }
   const page = parseReleaseList(result.data);
   if (!page) return { kind: "failed" };
-  return { kind: "rows", rows: releaseHistory(page.releases), more: page.more, numbered: page.releases.some((release) => release.number !== null), records: page.releases };
+  return { kind: "rows", rows: releaseHistory(page.releases, stillLive(page.releases)?.id ?? null), more: page.more, numbered: page.releases.some((release) => release.number !== null), records: page.releases };
 }
 
 /** Only a release that was live and has been replaced or taken off can be gone back to (`rollbackRelease`). */
@@ -134,7 +161,8 @@ const WHEN = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", 
 export const historyTime = (at: number) => `${WHEN.format(at)} UTC`;
 
 /** What each row says of its release, in Ship's words. Never a server's text. */
-export const HISTORY_WORDS: Record<HistoryKind, { word: string; meaning: "done" | "neutral" | "failed" }> = {
+/** A release on its way has no word: the demo lists it bare, and the Releasing… panel above says where it is. */
+export const HISTORY_WORDS: Record<Exclude<HistoryKind, "going">, { word: string; meaning: "done" | "neutral" | "failed" }> = {
   live: { word: "Live", meaning: "done" },
   replaced: { word: "Replaced by a later release · changes kept", meaning: "neutral" },
   unpublished: { word: "Taken off when release was switched off · changes kept", meaning: "neutral" },
@@ -147,7 +175,8 @@ export const HISTORY_WORDS: Record<HistoryKind, { word: string; meaning: "done" 
  * a release on its way, the newest release that didn't go live, and the release a go-back took off the live site. All of it
  * from the reads History already made, by the server's own `served`, states and codes. Nothing here decides anything.
  *
- * - **Live** is the newest record the server says is served. "Again" only where it is a go-back whose target this viewer is
+ * - **Live** is the newest record the server says is served or, while a newer release is on its way, the one customers
+ *   still get (`stillLive`). "Again" only where it is a go-back whose target this viewer is
  *   listed. Its address is the task read's https `result_url` for that release, or else the host `getRoomApp` says serves
  *   that same release (the owner's and admins' read), custom domain first.
  * - **On its way** and **didn't go live** are the newest record that moved (anything but waiting for approval or declined),
@@ -200,8 +229,8 @@ export function releaseNow(history: HistoryRead | null, tasks: ShipTask[] = [], 
   if (history === null || history.kind === "failed") return NOTHING;
   const { records } = history;
   const byId = new Map(records.map((record) => [record.id, record]));
-  const liveRecord = records.find((record) => record.served) ?? null;
-  const latest = records.find((record) => record.state !== "awaiting_approval" && record.state !== "declined") ?? null;
+  const liveRecord = records.find((record) => record.served) ?? stillLive(records);
+  const latest = latestMoved(records);
   const going = latest && !latest.served && ON_ITS_WAY.has(latest.state) ? { release: latest, backTo: latest.rollbackTo ? (byId.get(latest.rollbackTo) ?? null) : null } : null;
   const failed = latest && !latest.served && latest.state === "failed" ? latest : null;
   const live = liveRecord ? { release: liveRecord, againOf: liveRecord.rollbackTo ? (byId.get(liveRecord.rollbackTo) ?? null) : null, ...liveAddress(liveRecord, tasks, app) } : null;

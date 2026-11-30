@@ -528,3 +528,42 @@ describe("one derived part that throws (2026-11-30)", () => {
     });
   }
 });
+
+describe("while a release of the live commit is switching customers over (the architect, 2026-11-30)", () => {
+  const ID = (n: number) => `rel_${n.toString(16).padStart(32, "0")}`;
+  const SHA_C = "c".repeat(40);
+  // r4 served commit A, which holds tsk_a and tsk_c. r5 is commit A again, switched but not yet seen served, so the server
+  // says nothing is served.
+  const r4 = { id: ID(4), number: 4, task_id: "tsk_a", commit_sha: SHA_A, state: "served", served: false, requested_at: 400, approved_at: 410, finished_at: 420, rollback_to: null, failure_code: null };
+  const r5 = { ...r4, id: ID(5), number: 5, state: "awaiting_confirmation", requested_at: 500, approved_at: 510, finished_at: null };
+  const r3 = { ...r4, id: ID(3), number: 3, task_id: "tsk_c", commit_sha: SHA_C, state: "replaced", requested_at: 300, approved_at: 310, finished_at: 320 };
+  const own = { exists: true, release_id: ID(5), commit_sha: SHA_A, state: "awaiting_confirmation", observed_at: 510, failure_code: null, served: false, result_url: null, waiting: null };
+  const old = { exists: true, release_id: ID(3), commit_sha: SHA_C, state: "replaced", observed_at: 320, failure_code: null, served: false, result_url: null, waiting: null };
+
+  function switching() {
+    owner({ tasks: [task("tsk_a", "Khmer"), task("tsk_c", "Earlier work")], statuses: { tsk_a: status(SHA_A, 100, own), tsk_c: status(SHA_C, 90, old) } });
+    state.replies.set("/api/v1/workspaces/ws_1/preview", { ok: true, data: { preview: { state: "active", serving: { ...served, merges: { included: [{ task_id: "tsk_a", merge_sha: SHA_A }, { task_id: "tsk_c", merge_sha: SHA_C }], excluded: [] } }, replacement: null, default_host: "p-7f3k2q9m.podster.site", custom_host: null } } });
+    state.replies.set("/api/v1/workspaces/ws_1/releases", { ok: true, data: { releases: [r5, r4, r3], next_cursor: null } });
+    state.replies.set("/api/v1/workspaces/ws_1/app", { ok: true, data: { live: true, release_id: ID(5), kind: "code", store: { exists: false, state: null }, hosts: [{ host: "k3v9q2.apps.example", kind: "default" }] } });
+  }
+
+  it("keeps release 4 live in the banner above Releasing…, and in History, with release 5 listed bare as the demo does", async () => {
+    switching();
+    await show();
+    expect(screen.getByRole("region", { name: "Release 4 is live" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Releasing…" })).toBeInTheDocument();
+    const rows = within(screen.getByRole("list", { name: "Release history" })).getAllByRole("listitem");
+    expect(rows.map((row) => [row.textContent?.slice(0, 2), within(row).queryByText(/^(Live|Replaced)/)?.textContent ?? null])).toEqual([
+      ["r4", "Live"],
+      ["r5", null],
+      ["r3", "Replaced by a later release · changes kept"],
+    ]);
+  });
+
+  it("doesn't list release 4's tasks again in Approved, not live yet", async () => {
+    switching();
+    await show();
+    expect(screen.queryByRole("list", { name: "Approved, not live yet" })).toBeNull();
+    expect(document.body).toHaveTextContent("Nothing approved and merged waits to go live.");
+  });
+});

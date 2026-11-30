@@ -14,6 +14,7 @@ import { AccountMenu, type AccountMenuProps } from "./account-menu";
 import { CommandPalette } from "./command-palette";
 import { JumpTargetsProvider } from "./jump-targets";
 import { crumbsFor, currentItem, GLOBAL_NAV, roomPageOf, roomPath, SIDEBAR, todayRoomOf, visibleRoomPages } from "./nav";
+import { FOOTER_LINKS } from "./footer-links";
 import { forgetRoomList, readRooms, seedRoomList, type RoomList } from "./room-list";
 import { RoomReport, type ShellRoom } from "./shell-room";
 import { ShortcutsDialog } from "./shortcuts-dialog";
@@ -314,19 +315,24 @@ function TopBar({ roomName, todayInRoom, onPalette }: { roomName: string | null;
 }
 
 /**
- * The small footer on every signed-in page. Terms, Privacy and Status pages don't exist yet, so they aren't linked: each
- * joins when its page does.
+ * The small footer on every signed-in page. It links only pages that exist (`footer-links.ts`); Terms, Privacy, Security,
+ * Status, Docs, Contact and Cookie preferences join when each is published.
  */
 function Footer({ onShortcuts }: { onShortcuts: () => void }) {
   return (
     <footer className="flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-border px-4 py-5 text-xs text-faint md:px-7">
       <span className="flex items-center gap-2">
         <BrandMark />
-        <span>© 2026 Podster</span>
+        <span suppressHydrationWarning>© {new Date().getFullYear()} Open Network LLC</span>
       </span>
       <button type="button" onClick={onShortcuts} className="rounded-sm underline-offset-4 outline-none hover:text-foreground hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/50">
         Keyboard shortcuts
       </button>
+      {FOOTER_LINKS.map((link) => (
+        <Link key={link.href} href={link.href} prefetch={false} className="rounded-sm underline-offset-4 outline-none hover:text-foreground hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/50">
+          {link.label}
+        </Link>
+      ))}
     </footer>
   );
 }

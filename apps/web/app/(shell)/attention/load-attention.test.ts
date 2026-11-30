@@ -145,6 +145,13 @@ describe("inbox wording", () => {
     expect(describeEvent(event({ actor_id: "per_me", type: "task.canceled" }), "per_me", {})).toBe("You canceled a task");
     expect(describeEvent(event({ type: "task.future", actor_id: null }), "per_me", {})).toBe("Someone made a change");
   });
+  it("never shows an ID it has no name for as the name, and words other types as History does (issue 738)", () => {
+    expect(describeEvent(event({ actor_id: "per_zHIAq7", type: "task.future" }), "per_me", {})).toBe("Someone made a change");
+    expect(describeEvent(event({ actor_id: "agt_unknown", type: "task.canceled" }), "per_me", {})).toBe("An agent canceled a task");
+    expect(describeEvent(event({ actor_id: "per_zHIAq7", type: "workspace.created" }), "per_me", {})).toBe("Someone started this workroom");
+    expect(describeEvent(event({ actor_id: "podster", type: "release.live" }), "per_me", {})).toBe("Podster put a release live");
+    expect(describeEvent(event({ actor_id: "agt_a", type: "constructor" }), "per_me", { agt_a: "Architect" })).toBe("Architect made a change");
+  });
 });
 
 describe("release approvals (M6 step 10(b))", () => {

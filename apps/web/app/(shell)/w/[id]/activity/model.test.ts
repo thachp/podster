@@ -9,8 +9,8 @@ describe("activity", () => {
     expect(auditAction("role.invite_declined")).toBe("Turned down a role invite:");
     expect(auditAction("role.invite_withdrawn")).toBe("Withdrew a role invite from");
   });
-  it("shows an unknown type as the server named it", () => {
-    expect(eventVerb("task.new_thing")).toBe("task.new_thing");
+  it("says an unknown type in plain words, never as the server named it (issue 738)", () => {
+    expect(eventVerb("task.new_thing")).toBe("made a change");
     expect(auditAction("new.thing")).toBe("new.thing");
   });
   it.each([[undefined, 0], ["12", 12], ["-1", 0], ["1e3", 0], [["1", "2"], 0], ["99999999999999999999", 0]])("reads the page %s as %s", (value, expected) => expect(pageAfter(value)).toBe(expected));
@@ -42,6 +42,10 @@ describe("History", () => {
     ["member.added", "team"],
     ["role.claimed", "team"],
     ["relationship.planned", "team"],
+    ["task_change.linked", "tasks"],
+    ["app_hostname.claimed", "releases"],
+    ["preview_hostname.requested", "releases"],
+    ["app_env.set", "releases"],
   ] as const)("puts %s under %s and nowhere else but Everything", (type, show) => {
     expect(inShow(type, show)).toBe(true);
     expect(inShow(type, "all")).toBe(true);

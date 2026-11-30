@@ -66,7 +66,7 @@ export function CreateOrganization() {
         <Panel>
           <Row>
             <span className="min-w-0 flex-1">
-              <Link href={`/settings/organization?org=${encodeURIComponent(created.id)}`} prefetch={false} className="font-semibold underline-offset-4 hover:underline">
+              <Link href={`/organization?org=${encodeURIComponent(created.id)}`} prefetch={false} className="font-semibold underline-offset-4 hover:underline">
                 Add people
               </Link>
               <span className="block text-sm text-faint">Create invitation links in its settings. Admins can manage it with you.</span>

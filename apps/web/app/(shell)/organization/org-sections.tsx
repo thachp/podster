@@ -4,9 +4,9 @@ import { EmptyState, Panel, Row } from "@/components/design-system/layout";
 import { Status } from "@/components/design-system/status";
 import { ReadFailure } from "@/components/shell/read-failure";
 import type { GatewayResult } from "@/lib/gateway/result";
-import { roleLabel } from "../../w/[id]/team/model";
-import type { ListedRoom } from "../../workrooms/groups";
-import { whenText } from "../../organizations/[org]/agents/[agent]/inbox-model";
+import { roleLabel } from "../w/[id]/team/model";
+import type { ListedRoom } from "../workrooms/groups";
+import { whenText } from "../organizations/[org]/agents/[agent]/inbox-model";
 import { auditLabel, AUDIT_SHOWN, type AuditEntry } from "./audit-model";
 import type { OrgMember } from "./model";
 

@@ -134,7 +134,7 @@ describe("⌘K", () => {
 
   it("forgets the room list when the person switches organization", async () => {
     render(
-      <AppShell unread={0} account={{ ...account, organizations: [{ id: "org_1", name: "Acme" }, { id: "org_2", name: "Beta" }], currentOrg: "org_1" }}>
+      <AppShell unread={0} account={{ ...account, organizations: [{ id: "org_1", name: "Acme", personal: false }, { id: "org_2", name: "Beta", personal: false }], currentOrg: "org_1" }}>
         <Board />
       </AppShell>,
     );

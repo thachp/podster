@@ -13,7 +13,7 @@ import type { RoomVisibilityValue } from "../settings/visibility-model";
 import { settingsHref } from "../settings/settings-model";
 import { ApprovalCard } from "../../../attention/release-approvals";
 import { parseApprovals, type ApprovalItem } from "../../../attention/attention-model";
-import { previewRead, previewState } from "./preview-model";
+import { previewHostnameRead, previewRead, previewState } from "./preview-model";
 import { PreviewSection } from "./preview-section";
 import { AppDomain, PreviewHostname } from "./custom-domain";
 import { ReleaseHistory, ReleaseStep } from "./release-step";
@@ -57,8 +57,8 @@ const TASK_PAGES = 2;
  * is. Rust decides every command again.
  *
  * Reads, at most: the room, the preview, the release configuration, visibility, the repository, two task pages, the
- * grants, the approvals, the custom domain, what the app is bound to, the room's releases, the app's variables, and the release status of the 8
- * newest finished tasks and the preview's own: 22, plus names and the agents list only where an approval or a domain request names someone.
+ * grants, the approvals, the custom domain, the preview's custom hostname, what the app is bound to, the room's releases, the app's variables,
+ * and the release status of the 8 newest finished tasks and the preview's own: 23, plus names and the agents list only where an approval or a domain request names someone.
  */
 export default async function Ship({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -73,7 +73,7 @@ export default async function Ship({ params }: { params: Promise<{ id: string }>
   // Release off for the deployment: its routes answer as missing to everyone, and there is nothing further to read.
   const releaseExists = !(releaseAnswer.kind === "off" && read.kind === "unavailable");
 
-  const [visibility, repository, taskList, grantsRead, approvalsRead, hostnameRead, appRead, releasesRead, envAnswer] = releaseExists
+  const [visibility, repository, taskList, grantsRead, approvalsRead, hostnameRead, appRead, releasesRead, envAnswer, previewHostAnswer] = releaseExists
     ? await Promise.all([
         // The owner and admins read all of it, a person who is a member only the value (decision 275), and a guest nothing.
         settled(gatewayQuery<RoomVisibilityValue>(`/api/v1/workspaces/${ws}/visibility`)),
@@ -88,8 +88,11 @@ export default async function Ship({ params }: { params: Promise<{ id: string }>
         settled(gatewayQuery<unknown>(`/api/v1/workspaces/${ws}/releases`)),
         // The app's variables (decision 277): names, kinds and values for people in the room; a missing route while off.
         settled(gatewayQuery<unknown>(`/api/v1/workspaces/${ws}/app-env`)),
+        // The preview's custom hostname, whole (M8 step 10): the owner's and admins' only, while previews are on, as its
+        // read answers them. Everyone else sees its name and status on the preview read.
+        manages && (read.kind === "read" || read.kind === "failed") ? settled(gatewayQuery<unknown>(`/api/v1/workspaces/${ws}/preview-hostname`)) : null,
       ])
-    : [null, null, null, null, null, null, null, null, null];
+    : [null, null, null, null, null, null, null, null, null, null];
 
   const isPublic = visibility?.ok ? visibility.data.visibility === "public" : null;
   const fullName = repository?.ok ? (repository.data.repository?.full_name ?? null) : null;
@@ -118,11 +121,15 @@ export default async function Ship({ params }: { params: Promise<{ id: string }>
   const approvals: ApprovalItem[] = (parsedApprovals?.releases ?? []).map((release) => ({ workspace: id, workspaceName: room.name, release }));
   const hostname = hostnameRead ? hostnameAvailability(hostnameRead) : null;
   const domainRequest = hostname !== null && typeof hostname === "object" ? hostname.request : null;
+  const previewHost = previewHostAnswer ? previewHostnameRead(previewHostAnswer) : null;
+  const previewHostRequest = previewHost?.kind === "read" ? previewHost.request : null;
 
   // Names only where something on the page names a person or an agent.
-  const orgs = approvals.length > 0 || domainRequest ? orgRows(await getOrganizations()) : [];
-  const names = approvals.length > 0 || domainRequest ? await loadNames(gatewayQuery, orgs) : {};
-  const requestedByName = domainRequest ? (domainRequest.requested_by === me ? "you" : names[domainRequest.requested_by] ? plainName(names[domainRequest.requested_by]) : null) : null;
+  const named = approvals.length > 0 || domainRequest !== null || previewHostRequest !== null;
+  const orgs = named ? orgRows(await getOrganizations()) : [];
+  const names = named ? await loadNames(gatewayQuery, orgs) : {};
+  const nameOf = (who: string) => (who === me ? "you" : names[who] ? plainName(names[who]) : null);
+  const requestedByName = domainRequest ? nameOf(domainRequest.requested_by) : null;
   const titles = Object.fromEntries(finished.map((task) => [task.id, task.title]));
   const shown = previewState(read.kind === "read" ? read.preview : null);
   const config = releaseAnswer.kind === "on" ? releaseAnswer.data : null;
@@ -189,7 +196,7 @@ export default async function Ship({ params }: { params: Promise<{ id: string }>
             <AppDomain roomId={id} hostname={hostname} controls={manages && !archived} requestedByName={requestedByName} />
           </SettingsRow>
           <SettingsRow label="Preview's custom hostname" description="Separate from the app's domain. Opening it needs access to this room.">
-            <PreviewHostname read={read} manages={manages} />
+            <PreviewHostname roomId={id} read={read} hostname={previewHost} controls={manages && !archived} removable={manages} requestedByName={previewHostRequest ? nameOf(previewHostRequest.requested_by) : null} />
           </SettingsRow>
         </SettingsList>
       </section>

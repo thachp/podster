@@ -1,5 +1,5 @@
-import { redirect } from "next/navigation";
+import { moved } from "./moved";
 
-export default function Settings() {
-  redirect("/settings/profile");
+export default function Settings({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
+  return moved("/settings", searchParams);
 }

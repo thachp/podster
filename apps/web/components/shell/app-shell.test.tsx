@@ -605,7 +605,8 @@ describe("the account menu", () => {
 describe("the footer and the ? list", () => {
   it("has a small footer on every page", () => {
     shell({ at: null });
-    expect(screen.getByRole("contentinfo")).toHaveTextContent("© 2026 Podster");
+    expect(screen.getByRole("contentinfo")).toHaveTextContent(`© ${new Date().getFullYear()} Open Network LLC`);
+    expect(within(screen.getByRole("contentinfo")).getByRole("button", { name: "Keyboard shortcuts" })).toBeInTheDocument();
   });
 
   it("? opens the shortcuts list, Esc closes it, and focus comes back", async () => {

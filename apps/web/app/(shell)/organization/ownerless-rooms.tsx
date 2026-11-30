@@ -5,10 +5,10 @@ import { useEarlyInput } from "@/hooks/use-early-input";
 import { useEffect, useState } from "react";
 import { plainName } from "@/components/agent-content/text";
 import { ReadFailure } from "@/components/shell/read-failure";
-import { CommandNotice, useCommands } from "../../w/[id]/team/commands";
-import { ConfirmAction } from "../../w/[id]/team/confirm-action";
-import { FIELD } from "../../w/[id]/team/field";
-import { explainRefusal, personChoice } from "../../w/[id]/team/model";
+import { CommandNotice, useCommands } from "../w/[id]/team/commands";
+import { ConfirmAction } from "../w/[id]/team/confirm-action";
+import { FIELD } from "../w/[id]/team/field";
+import { explainRefusal, personChoice } from "../w/[id]/team/model";
 
 /** Exactly what decision 40 lets an organization's admins see. Nothing else about the room reaches this screen. */
 export type OwnerlessRoom = { workspace_id: string; workspace_name: string; owner: string; left_at: number };

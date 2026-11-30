@@ -77,8 +77,8 @@ describe("Your workrooms", () => {
     expect(within(group("Org A")).getByRole("link", { name: "Launch" })).toHaveAttribute("href", "/w/Launch/overview");
     expect(within(group("Org A")).getByText("Owner")).toBeInTheDocument();
     expect(within(group("Org A")).queryByRole("link", { name: /Settings/ })).toBeNull();
-    expect(within(group("Personal")).getByRole("link", { name: "Settings for Personal" })).toHaveAttribute("href", "/settings/organization?org=org_p");
-    expect(within(group("Bakery")).getByRole("link", { name: "Settings for Bakery" })).toHaveAttribute("href", "/settings/organization?org=org_b");
+    expect(within(group("Personal")).getByRole("link", { name: "Settings for Personal" })).toHaveAttribute("href", "/organization?org=org_p");
+    expect(within(group("Bakery")).getByRole("link", { name: "Settings for Bakery" })).toHaveAttribute("href", "/organization?org=org_b");
   });
 
   it("says what goes in an empty group, and offers Start one only where a new room would go", async () => {

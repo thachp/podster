@@ -1,6 +1,6 @@
 import type { GatewayResult } from "@/lib/gateway/result";
 import { repositoryUrl } from "../settings/repository-model";
-import { explainReleaseRefusal } from "../settings/release-model";
+import { describeCheck, describeHostname, explainReleaseRefusal, type HostnameRequest } from "../settings/release-model";
 import type { StatusMeaning } from "@/components/design-system/status";
 
 /**
@@ -184,8 +184,6 @@ export const OPENING_NEEDS_ACCESS = "Opening this address needs access to this r
 export const PREVIEW_UNAVAILABLE = "Previews aren't available on this Podster deployment, so this workroom has none.";
 export const PREVIEWS_OFF = "Previews are switched off on this Podster deployment, so this workroom has none. Production isn't affected.";
 export const PREVIEW_HIDDEN = "This workroom's preview is shown only to people with a role in it.";
-/** Where step 10's controls go, until its routes are built. The name and status shown come from `getPreview` alone. */
-export const PREVIEW_HOSTNAME_PENDING = "Connecting a custom preview hostname isn't available on this Podster deployment yet.";
 export const PRIVATE_CANT_PUBLISH = "Only a public workroom can publish. This workroom is private, so its preview can't go live. Its owner can make it public on Brief.";
 
 export const HOSTNAME_SETUP_WORDS: Record<HostnameSetup, string> = {
@@ -276,4 +274,114 @@ export function mergedCommit(body: unknown): string | null {
   if (!isObject(body) || !isObject(body.change)) return null;
   const { merge_state, merge_sha } = body.change;
   return merge_state === "succeeded" && typeof merge_sha === "string" && SHA.test(merge_sha) ? merge_sha : null;
+}
+
+/**
+ * The room's custom preview hostname (M8 step 10, the plan's section 7), as `getPreviewHostname` gives it. That read answers
+ * only the room's owner and admins, as people, while previews are on; everyone else in the room is refused, and sees the
+ * name and its setup status on `getPreview` alone. Who may connect, check or disconnect is Rust's, on every command:
+ * - unavailable: release is off for the deployment, so the route answers as one that doesn't exist.
+ * - off: previews are off (`previews_off`).
+ * - refused: the read answered this viewer `not_allowed`, so the page shows the name read-only, as any viewer sees it.
+ * - failed: no answer, or one of a shape this page doesn't know, which is never taken as "none".
+ * - read: the room's request, or null for none.
+ */
+export type PreviewHostnameRead = { kind: "unavailable" } | { kind: "off" } | { kind: "refused" } | { kind: "failed" } | { kind: "read"; request: HostnameRequest | null };
+
+const REQUEST_STATES: readonly unknown[] = ["pending", "claimed", "ending", "refused", "expired", "ended"];
+
+function isHostnameRequest(value: unknown): value is HostnameRequest {
+  if (!isObject(value)) return false;
+  return (
+    typeof value.id === "string" &&
+    typeof value.hostname === "string" &&
+    REQUEST_STATES.includes(value.state) &&
+    SETUPS.includes(value.setup_status) &&
+    typeof value.challenge_name === "string" &&
+    typeof value.challenge_value === "string" &&
+    nullOr(value.cname_target, isString) &&
+    typeof value.requested_by === "string" &&
+    typeof value.requested_at === "number" &&
+    typeof value.expires_at === "number" &&
+    nullOr(value.end_reason, isString) &&
+    nullOr(value.checked_at, isNumber) &&
+    nullOr(value.next_check_at, isNumber) &&
+    nullOr(value.provider_status, isString)
+  );
+}
+
+export function previewHostnameRead(result: GatewayResult<unknown>): PreviewHostnameRead {
+  if (result.ok) {
+    const body = result.data;
+    if (!isObject(body) || !("request" in body)) return { kind: "failed" };
+    if (body.request === null) return { kind: "read", request: null };
+    return isHostnameRequest(body.request) ? { kind: "read", request: body.request } : { kind: "failed" };
+  }
+  if (result.status === 404 && result.code === "not_found") return { kind: "unavailable" };
+  if (result.status === 409 && result.code === "previews_off") return { kind: "off" };
+  if (result.status === 403 && (result.code === "not_allowed" || result.code === "not_a_participant")) return { kind: "refused" };
+  return { kind: "failed" };
+}
+
+/**
+ * The demo's two chips for a custom preview hostname: DNS proof (Podster read the TXT record, so the room holds the name)
+ * and TLS (Cloudflare reads the custom hostname active). Only while the request waits for or holds the name. Display only.
+ */
+export function dnsAndTls(request: HostnameRequest): { dns: "proved" | "waiting"; tls: "active" | "waiting" } | null {
+  if (request.state === "pending") return { dns: "waiting", tls: "waiting" };
+  if (request.state === "claimed") return { dns: "proved", tls: request.setup_status === "active" ? "active" : "waiting" };
+  return null;
+}
+
+/** A preview hostname request's state, in words: production's, except where those speak of the app. */
+export function describePreviewHostname(request: HostnameRequest): ReturnType<typeof describeHostname> {
+  const shown = describeHostname(request);
+  if (request.state === "claimed" && request.setup_status === "active")
+    return { ...shown, text: "This workroom holds the name, and Cloudflare reports it active. The preview answers here, and opening it needs access to this room. Keep both records published: Podster checks the TXT record every day." };
+  if (request.state === "ending") return { ...shown, text: "This workroom has stopped using the name for its preview, and Podster is removing it. It still counts as this workroom's one preview hostname until that's done." };
+  return shown;
+}
+
+/** What "Check now" found for a preview hostname: production's words, except where those speak of the app. */
+export function describePreviewCheck(after: HostnameRequest | null, before?: HostnameRequest["setup_status"]): ReturnType<typeof describeCheck> {
+  const found = describeCheck(after, before);
+  if (before === "provider_pending" && after?.setup_status === "active") return { ...found, text: "Cloudflare reports the name active. The preview answers here, to people with access to this room." };
+  return found;
+}
+
+/**
+ * Refusals of `requestPreviewHostname`, `checkPreviewHostname` and `removePreviewHostname`, in words. Each writes nothing.
+ * A private room may ask (decision 251), so a public room is never what's missing. Anything not listed is a hostname rule's
+ * or release's, as production's custom domain says it.
+ */
+export function explainPreviewHostnameRefusal(code: string, status = 400): string {
+  switch (code) {
+    case "not_allowed":
+    case "not_a_participant":
+      return "Only this workroom's owner and admins, as people, can change its preview hostname. Nothing changed.";
+    case "preview_none":
+      return "This workroom has no preview yet, and a preview hostname needs one. Make a preview first. Nothing changed.";
+    case "previews_off":
+      return "Previews are switched off on this Podster deployment, so no preview hostname can be connected. Nothing changed.";
+    case "hostname_unavailable":
+      return "Podster can't use that name for the preview. It may be this workroom's app's own domain, and one name can't be both. Nothing changed.";
+    case "hostname_limit":
+      return "This workroom already has its one preview hostname. Disconnect it first. Nothing changed.";
+    case "release_off":
+      return "Release is off in this workroom, and a preview hostname needs it, as the preview does. The owner or an admin switches it on in Settings → Code and releases. Nothing changed.";
+    case "workspace_archived":
+      return "This workroom is archived, so its preview hostname can't be connected or checked. Disconnecting still works. Nothing changed.";
+    case "app_suspended":
+      return "A Podster operator has suspended this workroom's app, so its preview hostname can't be connected or checked. Nothing changed.";
+    case "public_surface_suspended":
+      return "A Podster operator has suspended this workroom's public page, so its preview hostname can't be connected or checked. Nothing changed.";
+    case "organization_deleted":
+      return "This workroom's organization has been deleted, so its preview hostname can't be connected or checked. Nothing changed.";
+    case "access_revoked":
+      return "Your place in this workroom has ended, so you can't change its preview hostname. Nothing changed.";
+    case "requester_lost_authority":
+      return "You no longer hold what this needs in this workroom's organization. Nothing changed.";
+    default:
+      return explainReleaseRefusal(code, status);
+  }
 }

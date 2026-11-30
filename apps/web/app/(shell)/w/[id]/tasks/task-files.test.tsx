@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SheetLink } from "@/components/sheet/target-sheet";
@@ -79,6 +79,8 @@ const open = async (me = "per_me") => {
     </>,
   );
   await screen.findByRole("heading", { name: "Design the API" });
+  // A submission's files are in the Submissions tab.
+  fireEvent.click(screen.getByRole("tab", { name: "Submissions" }));
 };
 
 describe("the submission file rules", () => {

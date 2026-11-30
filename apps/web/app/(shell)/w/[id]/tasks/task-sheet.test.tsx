@@ -70,8 +70,21 @@ const askForChanges = async (user: User, reason: string) => {
   await user.type(within(popover).getByLabelText("Notes"), reason);
   await user.click(within(popover).getByRole("button", { name: "Request changes" }));
 };
-/** Messages and events, in one stream. */
-const stream = () => screen.getByRole("list", { name: "Messages and events" });
+/** The Discussion tab's messages. Discussion is the tab a task opens on. */
+const stream = () => screen.getByRole("list", { name: "Messages" });
+/** Shows one of the task's tabs. */
+const showTab = (name: "Discussion" | "Submissions" | "Activity" | "Release") => fireEvent.click(screen.getByRole("tab", { name }));
+/** The Activity tab's events, after showing it. */
+const events = () => {
+  showTab("Activity");
+  return screen.getByRole("list", { name: "Events" });
+};
+/** Cancel task is in the header's overflow menu. */
+const openCancel = async (user: User) => {
+  await user.click(screen.getByRole("button", { name: "More task actions" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Cancel task" }));
+  return (await screen.findByRole("alertdialog")) as HTMLElement;
+};
 /** The Requester, Assignee and Reviewer rows are menus for a viewer who may change them (owner, 2026-11-29). */
 const peopleMenu = async (user: User, row: "Requester" | "Assignee" | "Reviewer") => {
   await user.click(screen.getByRole("button", { name: new RegExp(`^${row}: `) }));
@@ -142,6 +155,7 @@ describe("what the Sheet shows", () => {
     await open();
     expect(screen.getByText("Write it")).toBeInTheDocument();
     expect(screen.getByText("It works")).toBeInTheDocument();
+    showTab("Submissions");
     expect(screen.getByText("First try")).toBeInTheDocument();
     expect(screen.getByText("Second try")).toBeInTheDocument();
     const link = screen.getByRole("link", { name: /The design/ });
@@ -176,7 +190,7 @@ describe("what the Sheet shows", () => {
         <TaskSheet me="per_me" names={{ agt_a: "Architect" }} orgNames={{ org_a: "Acme" }} room={ROOM} resolve={(target) => ({ workspace: ROOM.id, task: target })} />
       </>,
     );
-    const panel = await screen.findByRole("list", { name: "Messages and events" });
+    const panel = await screen.findByRole("list", { name: "Messages" });
     const hello = within(panel).getByText("Hello").closest("li")!;
     expect(within(hello).getByText("Acme")).toBeInTheDocument();
     expect(within(panel).queryByText("org_a")).toBeNull();
@@ -224,7 +238,7 @@ describe("what the Sheet shows", () => {
     await open();
     const thread = stream();
     expect(within(thread).getAllByText(/Reported through the agent's A2A endpoint/)).toHaveLength(1);
-    const activity = stream();
+    const activity = events();
     expect(within(activity).getByText(/held, not submitted/)).toBeInTheDocument();
     expect(within(activity).getByText("· through its A2A endpoint")).toBeInTheDocument();
     expect(within(activity).getByText(/isn't a submission and needs no review/)).toBeInTheDocument();
@@ -233,21 +247,45 @@ describe("what the Sheet shows", () => {
   it("uses the design's verbs in the history", async () => {
     const user = userEvent.setup();
     await open();
-    const panel = stream();
+    const panel = events();
     expect(within(panel).getByText(/^submitted/)).toBeInTheDocument();
     expect(within(panel).getByText(/^offered this task/)).toBeInTheDocument();
   });
 
-  it("lays out content beside a named properties column, with no tabs to switch", async () => {
+  it("lays out content beside a rail of properties, next step and Plan that stays in view", async () => {
     await open();
-    expect(screen.queryByRole("tablist")).toBeNull();
     const properties = screen.getByRole("complementary", { name: "Task properties" });
+    expect(properties).toHaveAttribute("data-sticky", "sheet");
     expect(within(properties).getByText("Awaiting review")).toBeInTheDocument();
     expect(within(properties).getByRole("region", { name: "Next step: Ready for your review" })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Activity" })).toBeInTheDocument();
+    expect(within(properties).getByRole("heading", { name: "Plan" })).toBeInTheDocument();
   });
 
-  it("shows messages and events in one stream, oldest first", async () => {
+  it("has Discussion, Submissions, Activity and Release tabs in that order, opening on Discussion (735)", async () => {
+    await open();
+    const tabs = within(screen.getByRole("tablist", { name: "Task" })).getAllByRole("tab");
+    expect(tabs.map((tab) => tab.textContent)).toEqual(["Discussion", "Submissions", "Activity", "Release"]);
+    expect(tabs[0]).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tabpanel")).toContainElement(stream());
+    expect(screen.queryByText("First try")).not.toBeVisible();
+  });
+
+  it("moves between tabs by arrow keys, and only the chosen tab is a tab stop", async () => {
+    const user = userEvent.setup();
+    await open();
+    const discussion = screen.getByRole("tab", { name: "Discussion" });
+    discussion.focus();
+    await user.keyboard("{ArrowRight}");
+    expect(screen.getByRole("tab", { name: "Submissions" })).toHaveFocus();
+    expect(screen.getByRole("tab", { name: "Submissions" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByText("First try")).toBeVisible();
+    await user.keyboard("{End}");
+    expect(screen.getByRole("tab", { name: "Release" })).toHaveFocus();
+    expect(screen.getByText(/No pull request is linked to this task/)).toBeVisible();
+    expect(discussion).toHaveAttribute("tabindex", "-1");
+  });
+
+  it("shows messages oldest first in Discussion, and events in Activity", async () => {
     answer = () =>
       json(200, detail({}, {
         messages: [
@@ -258,10 +296,10 @@ describe("what the Sheet shows", () => {
       }));
     await open();
     const items = within(stream()).getAllByRole("listitem").map((item) => item.textContent ?? "");
-    expect(items).toHaveLength(3);
+    expect(items).toHaveLength(2);
     expect(items[0]).toContain("First, a message");
-    expect(items[1]).toMatch(/submitted/);
-    expect(items[2]).toContain("Third, a message");
+    expect(items[1]).toContain("Third, a message");
+    expect(within(events()).getByText(/^submitted/)).toBeInTheDocument();
   });
 
   it("links to the task's own page", async () => {
@@ -333,19 +371,19 @@ describe("who sees what (AC-20, UI-05)", () => {
     await open({ me: "per_other" });
     expect(screen.queryByRole("button", { name: /Approve/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /Request changes/ })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Cancel task" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "More task actions" })).toBeNull();
     expect(screen.getByText(/Waiting for per_me to review submission 2/)).toBeInTheDocument();
   });
 
   it("a person who is owner but not the reviewer can't approve either", async () => {
     await open({ me: "per_o", room: { ...ROOM, members: [{ principal_id: "per_o", kind: "person", org_id: "org_a", role: "owner" }] } });
     expect(screen.queryByRole("button", { name: /Approve/ })).toBeNull();
-    expect(screen.getByRole("button", { name: "Cancel task" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "More task actions" })).toBeInTheDocument();
   });
 
   it("the room's owner counts as one, though the API lists them apart from members", async () => {
     await open({ me: "per_o" });
-    expect(screen.getByRole("button", { name: "Cancel task" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "More task actions" })).toBeInTheDocument();
   });
 
   it("a completed task has no actions for anyone", async () => {
@@ -513,7 +551,8 @@ describe("reviewing", () => {
 });
 
 // Seen on staging 2026-11-27 for a merge: a refusal shown only at the Sheet's top lands far above the button pressed. The
-// review and cancel controls sit at the Sheet's foot, so their refusals show beside them too, and stay.
+// review controls show their refusals beside them too, and stay. Cancel is in the header's menu, so its refusal shows at the
+// top of the Sheet, just under that header.
 describe("a refused decision, beside its buttons", () => {
   const owner: Room = { ...ROOM, members: [{ principal_id: "per_me", kind: "person", org_id: "org_a", role: "owner" }, ...ROOM.members!.slice(1)] };
   // The review's controls and its slot share the review block; the cancel button and its slot share theirs.
@@ -541,12 +580,11 @@ describe("a refused decision, beside its buttons", () => {
     const user = userEvent.setup();
     answer = (_, method) => (method === "POST" ? refused(403, "not_allowed") : json(200, detail({ requester: "per_me", reviewer: "agt_b" })));
     await open({ room: owner });
-    await user.click(screen.getByRole("button", { name: "Cancel task" }));
-    const dialog = screen.getByRole("alertdialog");
+    const dialog = await openCancel(user);
     await user.type(within(dialog).getByLabelText("Reason"), "No longer needed");
     await user.click(within(dialog).getByRole("button", { name: "Cancel task" }));
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
-    expect(await within(nextTo("Cancel task", "div.space-y-2")).findByRole("alert")).toHaveTextContent(/Podster refused this: not_allowed/);
+    await waitFor(() => expect(within(screen.getByRole("dialog")).getAllByRole("alert").some((one) => one.textContent?.includes("Podster refused this: not_allowed"))).toBe(true));
     expect(screen.getAllByRole("alert").filter((one) => one.textContent?.includes("not_allowed"))).toHaveLength(1);
   });
 });
@@ -648,8 +686,7 @@ describe("offering and canceling", () => {
     const user = userEvent.setup();
     answer = (_, method) => (method === "POST" ? json(200, task({ status: "canceled" })) : json(200, detail({ requester: "per_me", reviewer: "agt_b" })));
     await open({ room: owner });
-    await user.click(screen.getByRole("button", { name: "Cancel task" }));
-    const dialog = screen.getByRole("alertdialog");
+    const dialog = await openCancel(user);
     expect(within(dialog).getByRole("heading")).toHaveTextContent("Cancel “Design the API” in “Billing”?");
     expect(within(dialog).getByRole("button", { name: "Cancel task" })).toBeDisabled();
     await user.type(within(dialog).getByLabelText("Reason"), "No longer needed");
@@ -661,9 +698,24 @@ describe("offering and canceling", () => {
     const user = userEvent.setup();
     answer = () => json(200, detail({ requester: "per_me", reviewer: "agt_b" }));
     await open({ room: owner });
-    await user.click(screen.getByRole("button", { name: "Cancel task" }));
+    await openCancel(user);
     await user.click(screen.getByRole("button", { name: "Keep task" }));
     expect(commands()).toHaveLength(0);
+    // Focus goes back to the menu button that opened it.
+    await waitFor(() => expect(screen.getByRole("button", { name: "More task actions" })).toHaveFocus());
+  });
+
+  it("puts Cancel task in the header's overflow menu, beside the title, and offers it by keyboard", async () => {
+    const user = userEvent.setup();
+    answer = () => json(200, detail({ requester: "per_me", reviewer: "agt_b" }));
+    await open({ room: owner });
+    const more = screen.getByRole("button", { name: "More task actions" });
+    expect(more.closest('[data-slot="sheet-header-actions"]')).not.toBeNull();
+    more.focus();
+    await user.keyboard("{Enter}");
+    expect(await screen.findByRole("menuitem", { name: "Cancel task" })).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(await screen.findByRole("alertdialog")).toBeInTheDocument();
   });
 });
 
@@ -1481,13 +1533,14 @@ describe("attached files", () => {
     answer = (url) => (url.includes("/files?") ? json(200, attached) : json(200, detail()));
   });
 
-  it("sit between the criteria and the submissions, with a download for a ready file only, and Remove for whoever may attach", async () => {
+  it("sit between the criteria and the tabs, with a download for a ready file only, and Remove for whoever may attach", async () => {
     await open();
     const list = await screen.findByRole("list", { name: "Attached files" });
     expect(calls.some((call) => call.url === "/api/v1/workspaces/ws_1/files?task_id=tsk_1&cursor=")).toBe(true);
     const headings = screen.getAllByRole("heading", { level: 3 }).map((heading) => heading.textContent);
     expect(headings.indexOf("Attached files")).toBe(headings.indexOf("Acceptance criteria") + 1);
-    expect(headings.indexOf("Submissions")).toBe(headings.indexOf("Attached files") + 1);
+    // The submissions are in their own tab, after the files.
+    expect(screen.getByRole("list", { name: "Attached files" }).compareDocumentPosition(screen.getByRole("tab", { name: "Submissions" })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(within(list).getByRole("button", { name: "Download spec.pdf" })).toBeInTheDocument();
     expect(within(list).queryByRole("button", { name: "Download notes.txt" })).not.toBeInTheDocument();
     expect(within(list).getByText("Scanning")).toBeInTheDocument();

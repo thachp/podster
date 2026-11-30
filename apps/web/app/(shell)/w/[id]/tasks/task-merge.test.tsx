@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import axe from "axe-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -54,6 +54,8 @@ const open = async (me = "per_me") => {
     </>,
   );
   await screen.findByRole("heading", { name: "Design the API" });
+  // The merge control is in the Release tab.
+  fireEvent.click(screen.getByRole("tab", { name: "Release" }));
 };
 const repositoryReads = () => calls.filter((call) => call.url.includes("/repository"));
 

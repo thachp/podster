@@ -83,7 +83,7 @@ export function DeleteOrganization({ org, personalOrg, people, agents, roomNames
       if (result.ok) {
         workInPersonal(personalOrg);
         setOpen(false);
-        router.replace("/settings/organization?deleted=1");
+        router.replace("/organization?deleted=1");
         router.refresh();
         return;
       }

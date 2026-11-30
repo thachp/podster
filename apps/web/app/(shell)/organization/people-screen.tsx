@@ -11,9 +11,9 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { clientCommand } from "@/lib/gateway/client";
 import type { GatewayResult } from "@/lib/gateway/result";
-import { textNameOf } from "../../w/[id]/tasks/task-model";
-import { ConfirmAction } from "../../w/[id]/team/confirm-action";
-import { FIELD, MOBILE_TARGET } from "../../w/[id]/team/field";
+import { textNameOf } from "../w/[id]/tasks/task-model";
+import { ConfirmAction } from "../w/[id]/team/confirm-action";
+import { FIELD, MOBILE_TARGET } from "../w/[id]/team/field";
 import { explainOrgRefusal, joinLink, orgRoleLabel, type LostCredentials, type OrgInvitation, type OrgMember } from "./model";
 import { Notice } from "@/components/design-system/layout";
 
@@ -155,7 +155,7 @@ export function PeopleScreen({ org, me, members, invitations, lostCredentials, l
                         focusAfter={noticeRef}
                         action={async () => {
                           const result = await send(memberPath(member.person_id), undefined, "You left this organization.", "DELETE");
-                          if (result?.ok) router.replace("/settings/organization?left=1");
+                          if (result?.ok) router.replace("/organization?left=1");
                         }}
                       />
                     ) : canManage ? (

@@ -80,6 +80,17 @@ window.history.pushState = (_data, _unused, next) => {
   if (next) later(() => navigate(String(next)));
 };
 
+// vinext patches this too: it changes the address in place, reads nothing, and drops a pending navigation, as `pushState` does.
+const browserReplaceState = window.history.replaceState.bind(window.history);
+window.history.replaceState = (data, unused, next) => {
+  browserReplaceState(data, unused, next);
+  pendingRefreshes = 0;
+  if (next) {
+    url = new URL(String(next), url);
+    notify();
+  }
+};
+
 export const currentUrl = () => url.pathname + url.search;
 
 const later = (apply: () => void) => (holdNavigation ? void held.push(apply) : apply());

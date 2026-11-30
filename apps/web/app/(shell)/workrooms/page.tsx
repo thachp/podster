@@ -88,7 +88,7 @@ function Group({ group, current, access }: { group: RoomGroup; current: string |
           {title} <span className="font-normal text-faint">· {groupNote(group)}</span>
         </h2>
         {group.kind === "org" && group.org.role === "admin" ? (
-          <Link href={`/settings/organization?org=${encodeURIComponent(group.org.id)}`} prefetch={false} aria-label={`Settings for ${title}`} className="text-sm text-muted-foreground underline underline-offset-4 hover:text-foreground">
+          <Link href={`/organization?org=${encodeURIComponent(group.org.id)}`} prefetch={false} aria-label={`Settings for ${title}`} className="text-sm text-muted-foreground underline underline-offset-4 hover:text-foreground">
             Settings
           </Link>
         ) : null}

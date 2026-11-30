@@ -6,7 +6,7 @@ const root = process.cwd();
 const app = join(root, "app");
 
 /** Every route in docs/spec/DESIGN.md section 2. */
-const SHELL = ["attention", "workrooms", "workrooms/explore", "workrooms/new", "w/[id]/overview", "w/[id]/tasks", "w/[id]/tasks/[task]", "w/[id]/team", "w/[id]/team/code", "w/[id]/team/agents/[agent]", "w/[id]/collaboration", "w/[id]/activity", "w/[id]/artifacts", "w/[id]/ship", "w/[id]/settings", "agents", "agents/connect", "settings/profile", "settings/organization", "settings/notifications", "settings/connect", "organizations/new", "organizations/[org]/agents/[agent]"];
+const SHELL = ["attention", "workrooms", "workrooms/explore", "workrooms/new", "w/[id]/overview", "w/[id]/tasks", "w/[id]/tasks/[task]", "w/[id]/team", "w/[id]/team/code", "w/[id]/team/agents/[agent]", "w/[id]/collaboration", "w/[id]/activity", "w/[id]/artifacts", "w/[id]/ship", "w/[id]/settings", "agents", "agents/connect", "account", "organization", "notifications", "account/connect", "organizations/new", "organizations/[org]/agents/[agent]"];
 const FOCUSED = ["invitations/[token]", "claim", "oauth/consent", "pairing/new", "pairing/[agent]"];
 
 const files = (dir: string): string[] => readdirSync(dir).flatMap((name) => (statSync(join(dir, name)).isDirectory() ? files(join(dir, name)) : [join(dir, name)]));

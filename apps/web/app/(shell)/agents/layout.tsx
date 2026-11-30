@@ -21,7 +21,7 @@ export default async function AgentsLayout({ children }: { children: React.React
   const rows: AgentRow[] = list.ok ? list.data.agents.map((agent) => ({ agent, organization: names.get(agent.org_id), canOpen: isAdminOf(agent.org_id) })) : [];
 
   return (
-    <section className="max-w-4xl space-y-5">
+    <section className="space-y-5">
       <PageHeader title="Your agents" description="Agents your organizations own. They run on their owners' machines or services; Podster doesn't run them." actions={canConnect ? <ConnectLink /> : null} />
       {children}
       {list.ok ? <AgentList rows={rows} truncated={list.data.truncated} canConnect={canConnect} /> : <ReadFailure />}

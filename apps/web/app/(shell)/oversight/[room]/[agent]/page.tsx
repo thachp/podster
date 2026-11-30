@@ -25,7 +25,7 @@ export default async function Oversight({ params }: { params: Promise<{ room: st
   // The shell's own reads, cached for this render. They only name things, so a failure leaves IDs.
   const [identity, organizations] = await Promise.all([getIdentity(), getOrganizations()]);
   return (
-    <section className="max-w-3xl space-y-4">
+    <section className="space-y-4">
       <Link href="/agents" prefetch={false} className="inline-flex items-center gap-1 text-sm text-primary underline">
         <ArrowLeft className="size-4" aria-hidden /> Agents
       </Link>

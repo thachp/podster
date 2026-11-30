@@ -170,7 +170,7 @@ export function AttentionScreen({ attention, me, names, orgNames, room = null }:
   const roomName = room ? plainName(room.name) : null;
 
   return (
-    <div className="flex max-w-6xl flex-col gap-7">
+    <div className="flex flex-col gap-7">
       <PageHeader
         eyebrow={complete ? "Today" : undefined}
         title={complete ? headingFor(ordered.filter((card) => card.needsYou).length) : "Today"}

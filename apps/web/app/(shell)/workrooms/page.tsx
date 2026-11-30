@@ -121,7 +121,7 @@ export default async function YourWorkrooms({ searchParams }: { searchParams?: P
   const firstPageIsAll = rooms.ok && !(Number(offset) > 0) && !rooms.data.next_offset;
   const groups = rooms.ok ? groupRooms(rooms.data.workspaces, organizations.ok ? organizations.data.organizations : [], !firstPageIsAll) : [];
   return (
-    <section className="flex max-w-[860px] flex-col gap-7">
+    <section className="flex flex-col gap-7">
       <PageHeader
         title="Your workrooms"
         description="Grouped by who owns them."

@@ -21,9 +21,9 @@ export default async function Moderation({ searchParams }: { searchParams?: Prom
   // Apps' reports only reach the page while release is switched on; until one does, the page reads exactly as in M4.
   const hasApp = read.data.reports.some((report) => viewOf(report).kind === "app");
   return (
-    <section className="max-w-3xl space-y-4">
+    <section className="space-y-4">
       <h1 className="text-2xl font-semibold">Reports</h1>
-      <p className="text-sm text-muted-foreground">
+      <p className="max-w-3xl text-sm text-muted-foreground">
         {hasApp
           ? "Newest first. Suspending hides a workroom's public page, stops an agent's public claims, or stops an app host serving. "
           : "Newest first. Suspending hides a workroom's public page or stops an agent's public claims. "}

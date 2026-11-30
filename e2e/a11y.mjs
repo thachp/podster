@@ -2918,8 +2918,10 @@ async function keyboardPaths(s) {
     await editor.waitFor({ timeout: 15_000 });
     await own.waitForFunction(() => document.activeElement?.getAttribute("data-slot") === "rich-editor", null, { timeout: 15_000 });
     ok((await editor.getAttribute("role")) === "textbox" && (await editor.getAttribute("aria-multiline")) === "true", "the editor isn't a multiline textbox");
-    const literal = "_id ~/foo C:\\Users\\me def __init__(self, *args): https://ex.com/~me/_x?a=*b";
+    // No single `*` pair here: the editor's shortcut would rightly make that italic as it's typed.
+    const literal = "_id ~/foo C:\\Users\\me def __init__(self, **kwargs): https://ex.com/~me/_x?a=1";
     await own.keyboard.type(literal);
+    ok((await sheet.locator('[data-slot="markdown-field"]').getAttribute("data-mode")) === "rich", "typing ordinary text moved the box to plain Markdown");
     await own.keyboard.press("Enter");
     // Markdown shortcuts: a list, then bold, as they're typed.
     await own.keyboard.type("- item one");

@@ -210,7 +210,11 @@ describe("what a delete commits", () => {
     await registerAgent("org_limit_od_elsewhere", elsewhere);
     // An agent the facts list that belongs to another organization is left alone, and its row settles.
     expect((await del(org, creator, facts({ agents: [agent, elsewhere, "agt_od_never_registered"] }))).status).toBe(200);
-    expect((await api({ id: agent, org }, "GET", `/v1/agents/${agent}`)).status).toBe(200);
+    // The delete arms the organization's alarm due at once, and the runtime runs an organization's alarm on its own
+    // (only rooms take `manualAlarms`), so by now the agent may already be disconnected. The pass below waits out such
+    // a run and then runs alone, so what follows doesn't depend on which of them got there first.
+    const before = await api({ id: agent, org }, "GET", `/v1/agents/${agent}`);
+    expect([[200, undefined], [403, "agent_disconnected"]]).toContainEqual([before.status, before.code]);
     await alarmPass(principal(org));
     const rowsAfter = await allIn(org, "SELECT agent_id, done_at IS NOT NULL AS done FROM org_agent_disconnect ORDER BY agent_id");
     expect(rowsAfter.every((row: any) => row.done === 1)).toBe(true);

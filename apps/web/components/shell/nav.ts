@@ -54,11 +54,11 @@ export function currentItem(items: NavItem[], pathname: string): NavItem | null 
 export type RoomPage = { segment: string; label: string; icon: LucideIcon; /** Other segments that are this page's, such as History's second layout. */ also?: string[]; manageOnly?: boolean };
 
 /**
- * A room's pages in the Sidebar, under its card, mapped onto today's routes. Artifacts are reached from Brief (decision 272)
- * and Collaboration from History, so neither has an item; their crumbs say where they belong.
+ * A room's pages in the Sidebar, under its card, mapped onto today's routes. Collaboration is reached from History, so it has
+ * no item; its crumb says where it belongs. Artifacts went on 2026-11-29, and its old link redirects to the Board.
  */
 export const ROOM_PAGES: RoomPage[] = [
-  { segment: "overview", label: "Brief", icon: FileText, also: ["artifacts"] },
+  { segment: "overview", label: "Brief", icon: FileText },
   { segment: "tasks", label: "Board", icon: SquareKanban },
   { segment: "ship", label: "Ship", icon: Rocket },
   { segment: "activity", label: "History", icon: History, also: ["collaboration"] },
@@ -85,7 +85,7 @@ export const roomPageOf = (segment: string | null) => ROOM_PAGES.find((page) => 
 
 export type Crumb = { label: string; href?: string };
 
-const SUB_PAGES: Record<string, string> = { artifacts: "Artifacts", collaboration: "Collaboration" };
+const SUB_PAGES: Record<string, string> = { collaboration: "Collaboration" };
 
 /** Pages below a room page, by the path after it, such as Team's Code and releases and an agent's page in the room. */
 const NESTED_PAGES: { segment: string; pattern: RegExp; label: string }[] = [

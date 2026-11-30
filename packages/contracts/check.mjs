@@ -164,7 +164,7 @@ for (const schema of ["RepoRequest", "RepoLink", "RoomRepository", "RepoGrant", 
 // agent's list (AC-17).
 const AGENT_RELEASE = { capability: "deploy_release", operation: "requestRelease" };
 const releaseOperations = {
-  getReleaseConfig: "ws", setReleaseConfig: "ws", listReleaseApprovals: "ws", requestRelease: "ws", approveRelease: "ws,release", declineRelease: "ws,release", rollbackRelease: "ws,release", getAppHostname: "ws", requestAppHostname: "ws", removeAppHostname: "ws", checkAppHostname: "ws",
+  getReleaseConfig: "ws", setReleaseConfig: "ws", listReleaseApprovals: "ws", listReleases: "ws", getRoomApp: "ws", requestRelease: "ws", approveRelease: "ws,release", declineRelease: "ws,release", rollbackRelease: "ws,release", getAppHostname: "ws", requestAppHostname: "ws", removeAppHostname: "ws", checkAppHostname: "ws",
   deleteAppData: "ws,label", deleteAppDataAsOperator: "label", retireAppLabel: "label",
   createAppReport: "", suspendApp: "label", liftAppSuspension: "label", suspendAppHost: "host", liftAppHostSuspension: "host", stopContentDomain: "", resumeContentDomain: "", listTakedownFindings: "",
   getReleaseDelegation: "org", setReleaseDelegation: "org",
@@ -183,12 +183,13 @@ for (const [id, params] of Object.entries(releaseOperations)) {
     // Step 6 built the room's release configuration, read and set, which the room itself answers.
     // Step 8's first PR built the room's custom hostname, read, asked for and removed, which the room itself answers.
     // Step 10(b) built the room's list of releases awaiting approval, which the room itself answers.
+    // 2026-11-29 built the room's release history and what its live release is bound to, which the room itself answers.
     // "Check now" on a pending custom hostname (2026-11-27), which the room itself answers.
     // Step 6 built a person's request for a release, which the room itself answers.
     // Step 6's 6f built approving and declining one, and 6h asking to roll back, which the room itself answers.
     // S4 of the store plan built deleting an app's data, the owner's (which the room itself answers) and an operator's.
     // Step 6's 6f built an operator's retirement of a room's label another room's lookup row holds, behind the gate.
-    const built = ["requestRelease", "approveRelease", "declineRelease", "rollbackRelease", "listReleaseApprovals", "suspendApp", "liftAppSuspension", "stopContentDomain", "resumeContentDomain", "listTakedownFindings", "createAppReport", "getReleaseDelegation", "setReleaseDelegation", "getReleaseConfig", "setReleaseConfig", "getAppHostname", "requestAppHostname", "removeAppHostname", "checkAppHostname", "deleteAppData", "deleteAppDataAsOperator", "retireAppLabel"].includes(id);
+    const built = ["requestRelease", "approveRelease", "declineRelease", "rollbackRelease", "listReleaseApprovals", "listReleases", "getRoomApp", "suspendApp", "liftAppSuspension", "stopContentDomain", "resumeContentDomain", "listTakedownFindings", "createAppReport", "getReleaseDelegation", "setReleaseDelegation", "getReleaseConfig", "setReleaseConfig", "getAppHostname", "requestAppHostname", "removeAppHostname", "checkAppHostname", "deleteAppData", "deleteAppDataAsOperator", "retireAppLabel"].includes(id);
     if (!found.op.summary?.includes("`not_found`")) problems.push(`${id}: its summary must say what it answers while release is switched off`);
     // Asking for a custom hostname is built but gated: while the release path isn't complete, a deployment with release
     // and a content provider answers it `release_not_available`, and its summary must say exactly when. So is asking for a
@@ -350,11 +351,23 @@ for (const [id, params] of Object.entries(previewOperations)) {
   const hasKey = (found.op.parameters ?? []).some((p) => p.$ref?.endsWith("/idempotencyKey"));
   if (found.method !== "get" && hasKey !== (id !== "requestPreviewAccess")) problems.push(`${id}: ${hasKey ? "takes" : "lacks"} an idempotency key`);
 }
-for (const schema of ["RoomPreview", "Preview", "PreviewHostnameView", "PreviewRelease", "RequestPreview", "PreviewAccessRequest", "PreviewAccess", "ApproveRelease", "TaskPreview"]) {
+for (const schema of ["RoomPreview", "Preview", "PreviewHostnameView", "PreviewRelease", "RequestPreview", "PreviewAccessRequest", "PreviewAccess", "TaskPreview"]) {
   const found = api.components.schemas[schema];
   if (found?.additionalProperties !== false) problems.push(`${schema}: isn't closed`);
   if ((found?.required ?? []).slice().sort().join() !== Object.keys(found?.properties ?? {}).sort().join()) problems.push(`${schema}: must require exactly its properties`);
 }
+// `approveRelease`'s body is optional and closed: the build for a release made from a preview (M8 step 9) and the app
+// variables' version while the room has any (decision 277), each required by the room only when it applies, so neither
+// is required by the schema.
+{
+  const found = api.components.schemas.ApproveRelease;
+  if (found?.additionalProperties !== false) problems.push("ApproveRelease: isn't closed");
+  if (Object.keys(found?.properties ?? {}).sort().join() !== "build,env_version" || (found?.required ?? []).length) problems.push("ApproveRelease: must name exactly build and env_version, neither required");
+}
+// Decision 277, stage 1: the app variables are a person's to set and remove, never an agent's; an agent only reads them.
+for (const id of ["setAppEnvVar", "removeAppEnvVar"]) if (!personOnly.includes(id)) problems.push(`${id}: must be person_only`);
+if (capabilities.list_app_env?.operation !== "getAppEnv") problems.push("list_app_env: must reach getAppEnv");
+for (const schema of ["AppEnv", "AppEnvVariable", "SetAppEnvVar", "RemoveAppEnvVar"]) if (api.components.schemas[schema]?.additionalProperties !== false) problems.push(`${schema}: isn't closed`);
 {
   const schemas = api.components.schemas;
   const without = (set) => set.filter((state) => state !== "awaiting_approval" && state !== "declined").join();
@@ -459,6 +472,17 @@ const errorCodes = new Set(api.components.schemas.Error?.properties?.error?.prop
 const found = collectErrorCodes(readSources(new URL("../../", import.meta.url).pathname), EXCLUDED_SURFACES);
 problems.push(...found.problems, ...compareWithEnum(errorCodes, found, INTERNAL_ONLY), ...compareExcluded(EXCLUDED_SURFACES, found));
 const apart = [...found.excluded.keys()].filter((code) => !found.codes.has(code));
+
+// Decision 276: the owner-approved words for a deleted room live once, as `podster_core::room_delete::ROOM_DELETED_NOTICE`.
+// The contract's `deleteWorkspace` summary and the web's dialog carry exact copies, which may not drift from it.
+const roomRoot = new URL("../../", import.meta.url);
+const roomNotice = readFileSync(new URL("crates/core/src/room_delete.rs", roomRoot), "utf8").match(/pub const ROOM_DELETED_NOTICE: &str = "([^"]+)";/)?.[1];
+if (!roomNotice) problems.push("room_delete.rs: no ROOM_DELETED_NOTICE");
+else {
+  if (!operations.get("deleteWorkspace")?.op.summary?.includes(roomNotice)) problems.push("deleteWorkspace: its summary doesn't carry ROOM_DELETED_NOTICE exactly");
+  const web = readFileSync(new URL("apps/web/app/(shell)/w/[id]/team/delete-workroom.tsx", roomRoot), "utf8").match(/export const ROOM_DELETED_NOTICE = "([^"]+)";/)?.[1];
+  if (web !== roomNotice) problems.push("delete-workroom.tsx: ROOM_DELETED_NOTICE isn't core's exactly");
+}
 
 if (problems.length) { console.error(problems.join("\n")); process.exit(1); }
 console.log(`${Object.keys(capabilities).length} capabilities match ${operations.size} operations; Error.code lists the ${errorCodes.size} codes the scan found in the REST error body (not OAuth's, MCP's, JSON-RPC's, A2A's or Agent Auth's, and not codes built at run time; error-codes.mjs lists what the scan can't see); ${Object.keys(INTERNAL_ONLY).length} internal-only codes, each at its pinned sites, and ${apart.length} answered only on excluded surfaces (${apart.join(", ")}) are left out, and each excluded surface answers exactly its pinned codes`);

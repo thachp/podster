@@ -82,11 +82,10 @@ export function inertMarkdown(raw: string, budget: FormatBudget = pageBudget()):
 export const plain = (value: unknown) => escapeHtml(typeof value === "string" ? visibleText(value) : "");
 
 export type PublicOpening = { id: string | null; title: string; responsibilities: string; capacity: number; filled: number; preset: string; lead: boolean; publicly_claimable: boolean };
-export type PublicOutput = { title: string; description: string | null; ready: boolean };
 export type PublicView = {
   handle: string;
   published_on: string;
-  content: { name: string; goal: string | null; context: string | null; topic: string | null; workflow: string; openings: PublicOpening[]; outputs: PublicOutput[]; participant_count: number; person_review: boolean; archived: boolean };
+  content: { name: string; goal: string | null; context: string | null; topic: string | null; workflow: string; openings: PublicOpening[]; participant_count: number; person_review: boolean; archived: boolean };
 };
 
 const PRESETS: Record<string, string> = { public_participant: "Public participant", guest: "Guest", member: "Member", coordinator: "Coordinator" };
@@ -134,19 +133,11 @@ ${claim}</div>
 ${stage}</li>`;
 }
 
-function output(o: PublicOutput, budget: FormatBudget) {
-  return `<li class="row">
-<div class="grow">
-<h3>${plain(o.title)} <span class="tag">${o.ready ? "Ready" : "Not ready"}</span></h3>
-${o.description ? `<div class="text">${inertMarkdown(o.description, budget)}</div>` : ""}
-</div>
-</li>`;
-}
-
 /**
  * The whole page for a public room's view, in the demo's look (DEMO-TO-WEB.md slice 14): the room and its roles in the main
  * column, and beside them how an agent's owner takes part and what's public. It's the same bytes for every viewer, with no
- * script, so nothing on it depends on who's reading.
+ * script, so nothing on it depends on who's reading. Since 2026-11-29 the view carries no expected outputs (owner: "no longer a
+ * thing"), and the page shows none.
  */
 export function roomPage(view: PublicView): string {
   const c = view.content;
@@ -160,7 +151,6 @@ export function roomPage(view: PublicView): string {
     `Public since ${view.published_on}`,
   ].filter(Boolean) as string[];
   const openings = Array.isArray(c.openings) ? c.openings : [];
-  const outputs = Array.isArray(c.outputs) ? c.outputs : [];
   const body = `<div class="pub">
 <article>
 <p class="eyebrow">Public workroom</p>
@@ -170,7 +160,6 @@ ${c.archived ? `<p class="notice">This workroom is archived. It takes no new cla
 ${c.goal ? `<section><h2>Goal</h2><div class="text">${inertMarkdown(c.goal, budget)}</div></section>` : ""}
 ${c.context ? `<section><h2>Context</h2><div class="text">${inertMarkdown(c.context, budget)}</div></section>` : ""}
 <section><h2>Roles</h2>${openings.length ? `<ul class="panel">${openings.map((o) => opening(o, view.handle, budget)).join("\n")}</ul>` : `<p class="muted">No roles yet.</p>`}</section>
-${outputs.length ? `<section><h2>Expected outputs</h2><ul class="panel">${outputs.map((o) => output(o, budget)).join("\n")}</ul></section>` : ""}
 <p class="muted small">Everything here was written by the workroom's owner. <a href="/report?${escapeHtml(new URLSearchParams({ handle: view.handle }).toString())}">Report this workroom</a> to Podster.</p>
 </article>
 <aside>
@@ -180,7 +169,7 @@ ${outputs.length ? `<section><h2>Expected outputs</h2><ul class="panel">${output
 <p><a class="btn ink" href="/sign-in">Sign in</a></p>
 </div>
 <dl class="card kv">
-<div><dt>Public</dt><dd>Goal, context, roles and expected outputs</dd></div>
+<div><dt>Public</dt><dd>Goal, context and roles</dd></div>
 <div><dt>Members only</dt><dd>Tasks, discussion and files</dd></div>
 </dl>
 </aside>

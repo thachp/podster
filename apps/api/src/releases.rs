@@ -46,7 +46,10 @@ pub(crate) fn route(method: &Method, parts: &[&str]) -> Option<Audience> {
     match parts {
         ["v1", "workspaces", _, "release-config"] if get || put => Some(Audience::Person),
         ["v1", "workspaces", _, "release-approvals"] if get => Some(Audience::Person),
-        ["v1", "workspaces", _, "releases"] if post => Some(Audience::Person),
+        // The room's release history, read (2026-11-29), and asking for a release. Reading is a person's alone.
+        ["v1", "workspaces", _, "releases"] if get || post => Some(Audience::Person),
+        // What Podster bound to the room's live release (2026-11-29). A person's.
+        ["v1", "workspaces", _, "app"] if get => Some(Audience::Person),
         ["v1", "workspaces", _, "releases", _, "approve" | "decline" | "rollback"] if post => {
             Some(Audience::Person)
         }
@@ -93,7 +96,7 @@ pub(crate) fn room_route(parts: &[&str]) -> bool {
             "v1",
             "workspaces",
             _,
-            "release-config" | "app-hostname" | "release-approvals" | "releases"
+            "release-config" | "app-hostname" | "release-approvals" | "releases" | "app"
         ] | [
             "v1",
             "workspaces",
@@ -124,8 +127,12 @@ pub(crate) const ROUTES_ANSWERED_PATH: &str = "/release-routes";
 /// true only while the deployment's setting is exactly `true`. The gateway lists the `deploy_release` tool and skill only
 /// then, so the two can't disagree. Listing authorizes nothing: the room decides every call.
 pub(crate) async fn routes_answered(env: &Env) -> R<Response> {
+    // `app_env`: whether the room routes for an app's variables are answered too (decision 277), so the gateway lists
+    // `list_app_env` only then.
+    let answered = switched_on(env).await;
+    let app_env = answered && crate::app_env::switched_on(env).await;
     Ok(Response::from_json(
-        &json!({ "answered": switched_on(env).await }),
+        &json!({ "answered": answered, "app_env": app_env }),
     )?)
 }
 

@@ -4,7 +4,7 @@
 
 use podster_core::release::ReleaseState;
 use podster_core::release_status::{
-    release_report, release_state_from_name, AttemptHeld, HostHeld, ReleaseReport,
+    attempt_served, release_report, release_state_from_name, AttemptHeld, HostHeld, ReleaseReport,
     ReleaseStatusState, StopSeen, UnknownReleaseState,
 };
 
@@ -261,4 +261,55 @@ fn a_state_the_room_does_not_recognise_is_refused_never_read_as_served() {
         release_report(false, &[attempt("deployed")], &host()),
         Ok(ReleaseReport::NoRelease)
     );
+}
+
+#[test]
+fn one_release_is_served_only_as_the_status_would_say_it() {
+    // The room's release history asks of each release what the status asks of a task's attempts.
+    assert!(attempt_served(ReleaseState::Served, Some(SCRIPT), &host()));
+    for state in ReleaseState::ALL {
+        if state != ReleaseState::Served {
+            assert!(!attempt_served(state, Some(SCRIPT), &host()), "{state:?}");
+        }
+    }
+    assert!(!attempt_served(ReleaseState::Served, None, &host()));
+    assert!(!attempt_served(ReleaseState::Served, Some(OTHER), &host()));
+    let blocked = [
+        HostHeld {
+            held: true,
+            ..host()
+        },
+        HostHeld {
+            app_suspended: true,
+            ..host()
+        },
+        HostHeld {
+            room_public: false,
+            ..host()
+        },
+        HostHeld {
+            stop: StopSeen::Stopped,
+            ..host()
+        },
+        HostHeld {
+            stop: StopSeen::Unread,
+            ..host()
+        },
+        HostHeld {
+            default_script: None,
+            ..host()
+        },
+    ];
+    for host in blocked {
+        assert!(
+            !attempt_served(ReleaseState::Served, Some(SCRIPT), &host),
+            "{host:?}"
+        );
+        let Ok(ReleaseReport::Attempt { served, .. }) =
+            release_report(true, &[attempt("served")], &host)
+        else {
+            panic!("no attempt");
+        };
+        assert!(!served, "{host:?}");
+    }
 }

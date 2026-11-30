@@ -27,7 +27,6 @@ const base = (): RoomVisibility => ({
       { capacity: 2, filled: 1, id: "rol_1", lead: false, preset: "public_participant", publicly_claimable: true, responsibilities: "Writes tests", title: "Tester" },
       { capacity: 1, filled: 0, id: null, lead: true, preset: "coordinator", publicly_claimable: false, responsibilities: "Runs it", title: "Lead" },
     ],
-    outputs: [{ description: "The plan", ready: true, title: "Plan" }],
     participant_count: 3,
     person_review: true,
     topic: null,
@@ -70,6 +69,17 @@ describe("visibility in Settings", () => {
     expect(screen.getAllByText("Claimable from the public page")).toHaveLength(1);
     expect(screen.getByText("3, as a number only")).toBeInTheDocument();
     expect(screen.getByText(/Never public: who's in the workroom/)).toBeInTheDocument();
+  });
+
+  it("shows no expected outputs, which left the public view and its hash on 2026-11-29", () => {
+    show();
+    expect(screen.queryByText(/outputs/i)).toBeNull();
+    // A preview from before the change could still carry some. They aren't shown: they're not public.
+    const old = base();
+    (old.preview as Record<string, unknown>).outputs = [{ description: "The plan", ready: true, title: "Plan" }];
+    show(old);
+    expect(screen.queryByText(/Plan/)).toBeNull();
+    expect(screen.queryByText(/outputs/i)).toBeNull();
   });
 
   it("publishes naming the hash of the preview shown, with no policy version", async () => {
@@ -130,14 +140,13 @@ describe("visibility in Settings", () => {
 
   it("shows the same visible text as the public page, with the same invisible characters removed", () => {
     const hidden = (text: string) => `${text}\u202E\u200B\u{E0041}\u{E0001}`;
-    const seeds = { name: hidden("Reef survey"), goal: `Count${"\u200B"} the ${"\u202E"}fish`, context: `Line one\nLine ${"\u202E"}two${"\u{E0067}"}`, title: hidden("Diver"), responsibilities: `Dive${"\u200B"} daily`, outputTitle: hidden("Fish count"), description: `Per ${"\u202E"}reef` };
+    const seeds = { name: hidden("Reef survey"), goal: `Count${"\u200B"} the ${"\u202E"}fish`, context: `Line one\nLine ${"\u202E"}two${"\u{E0067}"}`, title: hidden("Diver"), responsibilities: `Dive${"\u200B"} daily` };
     const preview = {
       ...base().preview,
       name: seeds.name,
       goal: seeds.goal,
       context: seeds.context,
       openings: [{ capacity: 2, filled: 0, id: "rol_1", lead: false, preset: "guest", publicly_claimable: true, responsibilities: seeds.responsibilities, title: seeds.title }],
-      outputs: [{ description: seeds.description, ready: false, title: seeds.outputTitle }],
     };
     const { container } = render(<PreviewFields preview={preview} />);
     const page = new DOMParser().parseFromString(roomPage({ handle: `pub_${"1".repeat(32)}`, published_on: "2026-11-09", content: preview }), "text/html");

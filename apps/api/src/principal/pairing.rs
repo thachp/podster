@@ -152,6 +152,10 @@ pub async fn start(env: &Env, caller: &Caller, body: Option<&str>) -> R<Response
     if !policy::may_start(&person_of(caller, org)) {
         return Err(ApiError::not_allowed());
     }
+    // No agent is made for an organization that is deleted (decision 278).
+    if crate::org_delete::is_deleted(env, org).await? {
+        return Err(ApiError::api(409, "organization_deleted"));
+    }
     let agent = format!(
         "{}{}",
         crate::AGENT_ID_PREFIX,
@@ -664,6 +668,15 @@ impl Principal {
                     text(&body["key_thumbprint"]).ok_or_else(ApiError::invalid_argument)?;
                 let facts = plugin_facts(&body["plugin"]).ok_or_else(ApiError::invalid_argument)?;
                 let started_at = int(&row["created_at"]);
+                // Its connection is made here, so not for an organization that is deleted since it started (decision 278).
+                if crate::org_delete::is_deleted(
+                    &self.env,
+                    row["org_id"].as_str().unwrap_or_default(),
+                )
+                .await?
+                {
+                    return Err(ApiError::api(409, "organization_deleted"));
+                }
                 let may = policy::may_activate(&person, &starter, started_at);
                 let store = sql.clone();
                 let actor = caller.id.clone();

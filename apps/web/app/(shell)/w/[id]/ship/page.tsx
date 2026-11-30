@@ -17,10 +17,13 @@ import { previewRead, previewState } from "./preview-model";
 import { PreviewSection } from "./preview-section";
 import { AppDomain, PreviewHostname } from "./custom-domain";
 import { ReleaseHistory, ReleaseStep } from "./release-step";
-import { releaseHistory } from "./release-history";
+import { historyRead } from "./release-history";
 import { ApprovedWork, Infrastructure, Step } from "./ship-steps";
 import { ShipSections } from "./ship-sections";
 import { ShareRepository } from "./share-repository";
+import { roomAppRead } from "./room-app";
+import { appEnvRead } from "./env-model";
+import { EnvSection } from "./env-section";
 import { holdsDeployGrant, liveNow, MAX_TASK_CHECKS, releasePlan, shipTaskOf, type ShipTask } from "./ship-model";
 
 /** A read that threw, such as a lost connection, is a failed read: its section says so, and the page still renders. */
@@ -37,8 +40,8 @@ const TASK_PAGES = 2;
  * is. Rust decides every command again.
  *
  * Reads, at most: the room, the preview, the release configuration, visibility, the repository, two task pages, the
- * grants, the approvals, the custom domain, and the release status of the 8 newest finished tasks and the preview's own:
- * 19, plus names and the agents list only where an approval or a domain request names someone.
+ * grants, the approvals, the custom domain, what the app is bound to, the room's releases, the app's variables, and the release status of the 8
+ * newest finished tasks and the preview's own: 22, plus names and the agents list only where an approval or a domain request names someone.
  */
 export default async function Ship({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -53,7 +56,7 @@ export default async function Ship({ params }: { params: Promise<{ id: string }>
   // Release off for the deployment: its routes answer as missing to everyone, and there is nothing further to read.
   const releaseExists = !(releaseAnswer.kind === "off" && read.kind === "unavailable");
 
-  const [visibility, repository, taskList, grantsRead, approvalsRead, hostnameRead] = releaseExists
+  const [visibility, repository, taskList, grantsRead, approvalsRead, hostnameRead, appRead, releasesRead, envAnswer] = releaseExists
     ? await Promise.all([
         // The owner and admins read all of it, a person who is a member only the value (decision 275), and a guest nothing.
         settled(gatewayQuery<RoomVisibilityValue>(`/api/v1/workspaces/${ws}/visibility`)),
@@ -62,8 +65,14 @@ export default async function Ship({ params }: { params: Promise<{ id: string }>
         settled(gatewayQuery<{ grants: RepoGrant[] }>(`/api/v1/workspaces/${ws}/repository/grants`)),
         manages ? settled(gatewayQuery<unknown>(`/api/v1/workspaces/${ws}/release-approvals`)) : null,
         manages && releaseAnswer.kind === "on" ? settled(gatewayQuery<AppHostname>(`/api/v1/workspaces/${ws}/app-hostname`)) : null,
+        // What Podster bound to the live release (2026-11-29): the owner's and admins', as the configuration is.
+        manages && releaseAnswer.kind === "on" ? settled(gatewayQuery<unknown>(`/api/v1/workspaces/${ws}/app`)) : null,
+        // The room's release history (2026-11-29): each release the server lets this viewer see; a guest is refused.
+        settled(gatewayQuery<unknown>(`/api/v1/workspaces/${ws}/releases`)),
+        // The app's variables (decision 277): names, kinds and values for people in the room; a missing route while off.
+        settled(gatewayQuery<unknown>(`/api/v1/workspaces/${ws}/app-env`)),
       ])
-    : [null, null, null, null, null, null];
+    : [null, null, null, null, null, null, null, null, null];
 
   const isPublic = visibility?.ok ? visibility.data.visibility === "public" : null;
   const fullName = repository?.ok ? (repository.data.repository?.full_name ?? null) : null;
@@ -126,23 +135,30 @@ export default async function Ship({ params }: { params: Promise<{ id: string }>
         ) : null}
         <ReleaseStep roomId={id} plan={plan} mayRelease={mayRelease} managesPreview={manages} />
       </Step>
-      <ReleaseHistory roomId={id} rows={releaseHistory(shipTasks)} mayGoBack={mayRelease && isPublic !== false && !archived} repository={fullName} checked={shipTasks.length} failed={taskList?.ok === false} />
+      {releasesRead ? <ReleaseHistory roomId={id} history={historyRead(releasesRead, shipTasks, taskList?.ok === false) ?? { kind: "failed" }} titles={titles} mayGoBack={mayRelease && isPublic !== false && !archived} repository={fullName} /> : null}
     </>
   );
 
-  const infrastructure = <Infrastructure defaultHost={config ? config.default_host : undefined} releaseOn={config ? config.enabled : releaseExists ? null : false} live={liveNow(shipTasks)} repository={fullName} settingsHref={config ? `/w/${ws}/settings` : null} />;
+  const infrastructure = <Infrastructure defaultHost={config ? config.default_host : undefined} releaseOn={config ? config.enabled : releaseExists ? null : false} live={liveNow(shipTasks)} repository={fullName} settingsHref={config ? `/w/${ws}/settings` : null} app={roomAppRead(appRead)} />;
 
   const settings = (
-    <section aria-label="Domains" data-slot="panel" className="rounded-[14px] border border-border bg-surface px-5 py-2">
-      <SettingsList>
-        <SettingsRow label="App's custom domain" description="A name you control, mapped to the released app. Customers reach it there once a release is served.">
-          <AppDomain roomId={id} hostname={hostname} controls={manages && !archived} requestedByName={requestedByName} />
-        </SettingsRow>
-        <SettingsRow label="Preview's custom hostname" description="Separate from the app's domain. Opening it needs access to this room.">
-          <PreviewHostname read={read} manages={manages} />
-        </SettingsRow>
-      </SettingsList>
-    </section>
+    <>
+      <section aria-label="Environment variables" data-slot="panel" className="flex flex-col gap-3 rounded-[14px] border border-border bg-surface px-5 py-4">
+        <h2 className="text-sm font-semibold">Environment variables</h2>
+        <p className="text-sm text-muted-foreground">What the app needs to run, on the live site and in previews.</p>
+        <EnvSection roomId={id} read={appEnvRead(envAnswer)} manages={manages && !archived} />
+      </section>
+      <section aria-label="Domains" data-slot="panel" className="rounded-[14px] border border-border bg-surface px-5 py-2">
+        <SettingsList>
+          <SettingsRow label="App's custom domain" description="A name you control, mapped to the released app. Customers reach it there once a release is served.">
+            <AppDomain roomId={id} hostname={hostname} controls={manages && !archived} requestedByName={requestedByName} />
+          </SettingsRow>
+          <SettingsRow label="Preview's custom hostname" description="Separate from the app's domain. Opening it needs access to this room.">
+            <PreviewHostname read={read} manages={manages} />
+          </SettingsRow>
+        </SettingsList>
+      </section>
+    </>
   );
 
   return (

@@ -597,6 +597,37 @@ describe("the release job with an environment (M8 step 6, the plan's 3.2 and 3.4
   });
 });
 
+describe("a preview's plain variables (decision 277, stage 1)", () => {
+  /** COMMIT_A's directory, as an app that carries code and asks for no store. */
+  function codeRepository() {
+    const blobs: Record<string, string> = {};
+    const top = { tree: [{ path: "README.md", mode: "100644", type: "blob", sha: sha(1), size: 10 }, { path: "site", mode: "040000", type: "tree", sha: DIR_A }] };
+    const files = tree({ "index.html": "<p>code</p>\n", "podster-app.json": '{"main":"index.js","store":false}', "worker/index.js": "export default {};\n" }, blobs);
+    files.push({ path: "worker", mode: "040000", type: "tree", sha: sha(0xf001), size: 0 } as any);
+    return { repo: REPO, trees: { [COMMIT_A]: top, [DIR_A]: { tree: files } }, blobs };
+  }
+
+  it("gives the preview's script its own value where it has one, the live value where it doesn't, never production's own", async () => {
+    await github("/reset", {});
+    await github("/seed", codeRepository());
+    const r = await room();
+    await inRoom(r.id, (sql) => {
+      sql.exec("INSERT INTO app_env (name, kind, plain_value, preview_mode, preview_plain, change_no, set_by, updated_at) VALUES ('SUPPORT', 'plain', 'help@live.example', 'different', 'test@preview.example', 1, ?, 1)", OWNER.id);
+      sql.exec("INSERT INTO app_env (name, kind, plain_value, preview_mode, change_no, set_by, updated_at) VALUES ('A_TZ', 'plain', 'UTC', 'same', 1, ?, 1)", OWNER.id);
+    });
+    const preview = await live(r);
+    const written = (await uploadState(preview.script)).written as any;
+    expect(written.metadata.bindings).toEqual([
+      { type: "plain_text", name: "A_TZ", text: "UTC" },
+      { type: "plain_text", name: "SUPPORT", text: "test@preview.example" },
+    ]);
+    expect(written.metadataText).not.toContain("help@live.example");
+    const [recorded] = await inRoom(r.id, (sql) => sql.exec("SELECT env_version, bindings_json FROM release_env WHERE release_id = ?", preview.id).toArray() as any[]);
+    expect(JSON.parse(recorded.bindings_json).map((b: any) => b.name)).toEqual(["A_TZ", "SUPPORT"]);
+    expect(recorded.bindings_json).not.toContain("preview.example");
+  });
+});
+
 describe("deleting a preview (M8 step 6, the plan's 3.2 and 3.3)", () => {
   it("takes every preview host down, retires the label, deletes its scripts from the preview namespace, and leaves production alone", async () => {
     const r = await room();
@@ -860,6 +891,7 @@ describe("publishing from a preview (M8 step 9, the plan's 4.3)", () => {
       id: asked.body.id, task_id: TASK_B, commit_sha: COMMIT_B, state: "awaiting_approval", requested_by: OWNER.id, requested_at: T,
       from_preview: b.id, build_id: build, preview_served_at: T, storage_warning: true, preview_replaced: false,
       preview_notice: PREVIEW_NOTICE, storage_notice: STORAGE_NOTICE,
+      env_version: 0, env_static: true, env_changes: { added: [], changed: [], removed: [] }, rollback_env_version: null, rollback_env: null,
     });
     // The body: required for a release made from a preview, exactly its build, and nothing else. Each refusal writes nothing.
     expect((await approve(r, asked.body.id)).code).toBe("invalid_argument");

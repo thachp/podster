@@ -48,21 +48,6 @@ export function PreviewFields({ preview }: { preview: PublicPreview }) {
           </ul>
         )}
       </dd>
-      <dt className="text-muted-foreground">Expected outputs</dt>
-      <dd className="min-w-0">
-        {preview.outputs.length === 0 ? (
-          <span className="text-muted-foreground">None</span>
-        ) : (
-          <ul className="space-y-1">
-            {preview.outputs.map((output, index) => (
-              <li key={`${output.title}-${index}`} className="break-words">
-                {visibleText(output.title)} · {output.ready ? "Ready" : "Not ready"}
-                {output.description ? <span className={`block text-muted-foreground ${text}`}>{visibleText(output.description)}</span> : null}
-              </li>
-            ))}
-          </ul>
-        )}
-      </dd>
       <dt className="text-muted-foreground">Participants</dt>
       <dd>{preview.participant_count === 1 ? "1, as a number only" : `${preview.participant_count}, as a number only`}</dd>
       <dt className="text-muted-foreground">Review</dt>

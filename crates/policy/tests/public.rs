@@ -43,6 +43,7 @@ fn public_room() -> RoomState {
             policy_version: 3,
             created_at: 1,
             archived: false,
+            deleted: false,
             workflow: Workflow::Engineering,
             topic: Some(Topic::Engineering),
             require_person_review: true,
@@ -53,16 +54,6 @@ fn public_room() -> RoomState {
             public_claims_paused: false,
         },
         openings: vec![opening("role_pub", Preset::PublicParticipant, true)],
-        outputs: vec![OutputRow {
-            id: "out_1".into(),
-            title: "Spec".into(),
-            description: None,
-            ready: false,
-            created_by: "per_owner".into(),
-            removed_at: None,
-            current_task_id: None,
-            current_submission_no: None,
-        }],
         members: vec![MemberRow {
             principal_id: "per_owner".into(),
             kind: PrincipalKind::Person,
@@ -105,7 +96,6 @@ fn keys(value: &serde_json::Value, path: &str, out: &mut BTreeSet<String>) {
 fn the_view_has_exactly_the_allowlisted_fields() {
     let mut state = public_room();
     state.room.goal = None;
-    state.outputs[0].description = Some("d".into());
     let json: serde_json::Value = serde_json::from_str(&page(&state).unwrap().to_json()).unwrap();
     let mut found = BTreeSet::new();
     keys(&json, "", &mut found);
@@ -124,10 +114,6 @@ fn the_view_has_exactly_the_allowlisted_fields() {
         "content.openings.[].publicly_claimable",
         "content.openings.[].responsibilities",
         "content.openings.[].title",
-        "content.outputs",
-        "content.outputs.[].description",
-        "content.outputs.[].ready",
-        "content.outputs.[].title",
         "content.participant_count",
         "content.person_review",
         "content.topic",
@@ -162,7 +148,7 @@ fn strings_are_escaped() {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// The canary test: a sentinel in every field that isn't public, including closed openings and removed outputs.
+// The canary test: a sentinel in every field that isn't public, including closed openings.
 
 #[test]
 fn no_private_value_reaches_the_view() {
@@ -197,28 +183,6 @@ fn no_private_value_reaches_the_view() {
     closed.active_holders = vec![canary("closed_holder")];
     state.openings = vec![public, invited, lead, member_preset, closed];
 
-    state.outputs = vec![
-        OutputRow {
-            id: canary("output_id"),
-            title: "Spec".into(),
-            description: Some("Shown".into()),
-            ready: true,
-            created_by: canary("output_created_by"),
-            removed_at: None,
-            current_task_id: Some(canary("current_task")),
-            current_submission_no: Some(543_219_876),
-        },
-        OutputRow {
-            id: canary("removed_output_id"),
-            title: canary("removed_output_title"),
-            description: Some(canary("removed_output_description")),
-            ready: true,
-            created_by: canary("removed_output_created_by"),
-            removed_at: Some(9),
-            current_task_id: Some(canary("removed_output_task")),
-            current_submission_no: Some(1),
-        },
-    ];
     state.members = vec![
         MemberRow {
             principal_id: canary("member_person"),
@@ -242,14 +206,7 @@ fn no_private_value_reaches_the_view() {
 
     let view = page(&state).unwrap();
     let json = view.to_json();
-    for needle in [
-        "CANARY",
-        "987654321",
-        "876543219",
-        "765432198",
-        "654321987",
-        "543219876",
-    ] {
+    for needle in ["CANARY", "987654321", "876543219", "765432198", "654321987"] {
         assert!(!json.contains(needle), "{needle} leaked: {json}");
     }
 
@@ -262,7 +219,6 @@ fn no_private_value_reaches_the_view() {
     assert_eq!(claimable[0].filled, 2);
     assert!(rest.iter().all(|o| !o.publicly_claimable));
     assert_eq!(rest.iter().filter(|o| o.lead).count(), 1);
-    assert_eq!(c.outputs.len(), 1);
     assert_eq!(c.participant_count, 2);
 }
 
@@ -296,6 +252,13 @@ fn only_a_public_room_under_its_current_handle_is_shown() {
     let mut suspended = public_room();
     suspended.room.suspended = true;
     assert!(page(&suspended).is_none());
+
+    // A room its owner deleted (decision 276), archived or not, answers as a missing room.
+    let mut deleted = public_room();
+    deleted.room.deleted = true;
+    assert!(page(&deleted).is_none());
+    deleted.room.archived = true;
+    assert!(page(&deleted).is_none());
 
     let mut no_handle = public_room();
     no_handle.room.public_handle = None;
@@ -479,6 +442,90 @@ fn publishing_names_the_previewed_content() {
         Err(PublishRefusal::Suspended)
     );
     let public = public_room();
+    assert_eq!(
+        decide_publish(true, &public, &content_hash(&public_content(&public))),
+        Ok(PublishOutcome::AlreadyPublic)
+    );
+}
+
+// Expected outputs left the public view on 2026-11-29 (owner: "no longer a thing"). The hash is never stored, so the change
+// needs no migration: a public room is served in the new shape, and a preview read before the change is refused once.
+
+/// The content's JSON as it was before outputs left it: an `outputs` key between `openings` and `participant_count`.
+fn json_with_outputs(content: &PublicContent, outputs: &str) -> String {
+    let json = content.to_json();
+    let at = json.find(",\"participant_count\":").unwrap();
+    format!("{},\"outputs\":{outputs}{}", &json[..at], &json[at..])
+}
+
+fn sha256_hex(s: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(s.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+#[test]
+fn the_view_and_its_hash_have_no_outputs() {
+    let content = public_content(&public_room());
+    let json = content.to_json();
+    assert!(!json.contains("output"), "{json}");
+    assert_eq!(content_hash(&content), sha256_hex(&json));
+    // The view the page serves carries none either.
+    assert!(!page(&public_room()).unwrap().to_json().contains("output"));
+}
+
+#[test]
+fn a_preview_hashed_with_outputs_is_stale_and_a_fresh_one_publishes() {
+    let state = private_room();
+    let content = public_content(&state);
+    // Before the change, a room with no outputs hashed `"outputs":[]` and one with outputs hashed them too. Neither matches.
+    for old in [
+        json_with_outputs(&content, "[]"),
+        json_with_outputs(
+            &content,
+            r#"[{"description":null,"ready":false,"title":"Spec"}]"#,
+        ),
+    ] {
+        let old_hash = sha256_hex(&old);
+        assert_ne!(old_hash, content_hash(&content));
+        assert_eq!(
+            decide_publish(true, &state, &old_hash),
+            Err(PublishRefusal::StalePreview)
+        );
+        assert_eq!(PublishRefusal::StalePreview.code(), "version_conflict");
+    }
+    assert_eq!(
+        decide_publish(true, &state, &content_hash(&content)),
+        Ok(PublishOutcome::Publish)
+    );
+}
+
+#[test]
+fn a_room_public_before_the_change_stays_public_and_served() {
+    let public = public_room();
+    let old_hash = sha256_hex(&json_with_outputs(&public_content(&public), "[]"));
+    // A stale confirm on a public room is refused and changes nothing: there is no unpublish in it.
+    let owner = caller(PrincipalKind::Person, Role::Owner);
+    assert_eq!(
+        decide_set_visibility(
+            &owner,
+            true,
+            &public,
+            &VisibilityRequest::Publish {
+                view_hash: old_hash
+            }
+        ),
+        Err(VisibilityRefusal::Publish(PublishRefusal::StalePreview))
+    );
+    // Its page is built from the room now, so it keeps answering, without outputs, and the index still lists it.
+    let view = page(&public).unwrap();
+    assert_eq!(view.handle, HANDLE);
+    assert!(!view.to_json().contains("output"));
+    let row = index_row(&public, None);
+    assert!(row.resolvable && row.listed);
+    // Its current hash is the no-outputs one, so a fresh preview confirms as already public.
     assert_eq!(
         decide_publish(true, &public, &content_hash(&public_content(&public))),
         Ok(PublishOutcome::AlreadyPublic)
@@ -697,14 +744,8 @@ fn row_order_doesnt_change_the_view_or_its_hash() {
     let mut same_time = opening("role_a", Preset::Guest, false);
     same_time.created_at = 2;
     state.openings.extend([later, same_time]);
-    state.outputs.push(OutputRow {
-        id: "out_0".into(),
-        title: "Plan".into(),
-        ..state.outputs[0].clone()
-    });
     let mut shuffled = state.clone();
     shuffled.openings.reverse();
-    shuffled.outputs.reverse();
 
     let a = public_content(&state);
     let b = public_content(&shuffled);
@@ -717,7 +758,6 @@ fn row_order_doesnt_change_the_view_or_its_hash() {
     );
     assert_eq!(a.openings[1].id, None, "role_a sorts before role_b");
     assert_eq!(a.openings[2].id.as_deref(), Some("role_b"));
-    assert_eq!(a.outputs[0].title, "Plan");
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -948,7 +988,7 @@ fn an_archived_public_room_resolves_but_isnt_listed() {
 }
 
 #[test]
-fn a_private_suspended_or_undated_room_is_a_blank_tombstone() {
+fn a_private_suspended_deleted_or_undated_room_is_a_blank_tombstone() {
     let blank = PublicIndexRow {
         resolvable: false,
         listed: false,
@@ -964,7 +1004,15 @@ fn a_private_suspended_or_undated_room_is_a_blank_tombstone() {
     suspended_archived.room.archived = true;
     let mut no_time = public_room();
     no_time.room.published_at = None;
-    for state in [private_room(), suspended, suspended_archived, no_time] {
+    let mut deleted = public_room();
+    deleted.room.deleted = true;
+    for state in [
+        private_room(),
+        suspended,
+        suspended_archived,
+        no_time,
+        deleted,
+    ] {
         assert_eq!(index_row(&state, None), blank);
         // A tombstone keeps the last handle it's given, never the room's current one.
         let tombstone = index_row(&state, Some("pub_00000000000000000000000000000001"));

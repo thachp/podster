@@ -53,7 +53,53 @@ export type ReleaseApproval = {
   preview_replaced?: boolean | null;
   preview_notice?: string | null;
   storage_notice?: string | null;
+  /**
+   * Decision 277: the app variables' version the release was asked under, which approving sends back, and what differs
+   * from the live release by name; a rollback's also names the version it goes back to. Absent from an older answer.
+   */
+  env_version?: number;
+  env_static?: boolean | null;
+  env_changes?: { added: string[]; changed: string[]; removed: string[] } | null;
+  rollback_env_version?: number | null;
+  rollback_env?: { names: string[]; changed_since: string[]; removed_since: string[]; added_since: string[] } | null;
 };
+
+/** What approving sends: the build for a release made from a preview, and the app variables' version where there is one. */
+export function approvalBody(release: ReleaseApproval): { build?: string; env_version?: number } | undefined {
+  const build = approvalBuild(release);
+  const body = { ...(build !== null ? { build } : {}), ...(typeof release.env_version === "number" ? { env_version: release.env_version } : {}) };
+  return Object.keys(body).length > 0 ? body : undefined;
+}
+
+const list = (names: string[]) => names.join(", ");
+
+/**
+ * What the release's app variables will be, in words, or null when there's nothing to say (decision 277). Names only,
+ * never a value. A release known to be static gets none. A rollback that switches to the kept script serves the values
+ * that release had, so it is described by those; one that uploads again gets today's, as any release does.
+ */
+export function envChangeWords(release: ReleaseApproval): string | null {
+  if (release.env_static === true) return "App variables: none. A static site gets no variables.";
+  const kept = release.rollback_env;
+  if (kept) {
+    const since = [
+      kept.changed_since.length ? `${list(kept.changed_since)} changed since` : null,
+      kept.removed_since.length ? `${list(kept.removed_since)} removed since` : null,
+      kept.added_since.length ? `${list(kept.added_since)} added since, which it won't get` : null,
+    ].filter(Boolean);
+    const had = kept.names.length ? `the variables that release had: ${list(kept.names)}` : "that release's variables, which were none";
+    return `App variables: going back restores ${had}${since.length ? ` (${since.join("; ")})` : ""}. If Podster has to upload it again, it gets today's variables instead.`;
+  }
+  const changes = release.env_changes;
+  if (!changes) return null;
+  const parts = [
+    changes.added.length ? `adds ${list(changes.added)}` : null,
+    changes.changed.length ? `changes ${list(changes.changed)}` : null,
+    changes.removed.length ? `removes ${list(changes.removed)}` : null,
+  ].filter(Boolean);
+  if (!parts.length) return null;
+  return `App variables: this release ${parts.join("; ")}${release.env_static === false ? "" : ", if it carries code; a static site gets none"}.`;
+}
 
 /** The build an approval must send back, only for a release made from a preview. Null means approving takes no body. */
 export const approvalBuild = (release: ReleaseApproval) => (release.from_preview ? (release.build_id ?? null) : null);
@@ -72,6 +118,15 @@ const previewFieldsFine = (r: Record<string, unknown>) =>
   optional(r.preview_replaced, isFlag) &&
   optional(r.preview_notice, isText) &&
   optional(r.storage_notice, isText);
+
+const isNames = (value: unknown) => Array.isArray(value) && value.every((name) => typeof name === "string");
+/** The app variables' fields (decision 277), each absent from an older answer. */
+const envFieldsFine = (r: Record<string, unknown>) =>
+  (r.env_version === undefined || (typeof r.env_version === "number" && Number.isInteger(r.env_version) && r.env_version >= 0)) &&
+  optional(r.env_changes, (value) => typeof value === "object" && value !== null && ["added", "changed", "removed"].every((key) => isNames((value as Record<string, unknown>)[key]))) &&
+  optional(r.rollback_env_version, (value) => typeof value === "number") &&
+  optional(r.env_static, isFlag) &&
+  optional(r.rollback_env, (value) => typeof value === "object" && value !== null && ["names", "changed_since", "removed_since", "added_since"].every((key) => isNames((value as Record<string, unknown>)[key])));
 export type ApprovalItem = { workspace: string; workspaceName: string; release: ReleaseApproval };
 
 /** Only the room's owner and admins are answered the list; anyone else would be refused, so isn't asked. Display only: the room decides. */
@@ -89,7 +144,8 @@ const isApproval = (value: unknown): value is ReleaseApproval => {
     r.state === "awaiting_approval" &&
     typeof r.requested_by === "string" &&
     typeof r.requested_at === "number" &&
-    previewFieldsFine(r)
+    previewFieldsFine(r) &&
+    envFieldsFine(r)
   );
 };
 

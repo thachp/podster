@@ -194,7 +194,7 @@ Each command takes an idempotency key. Refusals: `not_allowed`, `version_conflic
 | Release switched off, or any other unpublish ([decision 204](PRODUCT.md#decisions-needed)) | Scripts are deleted as today, and their Cloudflare copies with them. **The variable set is kept,** as release configuration is, so switching on again needs nothing re-entered |
 | The preview is deleted | Its scripts go; preview values stay with the variables |
 | The room is archived | Kept, sealed. Nothing is uploaded while archived |
-| The room is deleted (being built) | Every `app_env` and `release_env` row goes in the room's deletion, and the scripts go through decision 204's room-deleted trigger. The owner's approved data-deletion wording applies: deleted now, with Cloudflare keeping a recoverable copy up to 7 days. The sealed values are in that copy, unopenable without `APP_ENV_KEY` |
+| The room is deleted | Every `app_env`, `app_env_state`, `app_env_change` and `release_env` row is kept through the 7 days an operator may restore the room, and goes at its erasure (`room_delete::erase_if_due`, *built 2026-11-29*), and the scripts go through decision 204's room-deleted trigger. The owner's approved room-deletion wording ([decision 276](PRODUCT.md#decisions-needed), 2026-11-29) applies: "Your workroom is deleted now, and nothing can read it. Podster's operators can restore it for 7 days. After that its contents are erased, though Cloudflare keeps a backup of the room's records for up to 30 more days; its files are gone for good." The sealed values are in that backup, unopenable without `APP_ENV_KEY` |
 | The person who set a value leaves | Nothing: the value is the room's |
 | App data (the store) | Unchanged: its own deletion under [decision 220](PRODUCT.md#decisions-needed) (7) |
 
@@ -232,6 +232,10 @@ An owner or admin may remove every variable at once; it's one command with one v
 5. **The web:** Ship · Settings' environment section as the demo shows it, within section 3's visibility.
 6. **An independent security review** of the sealing, the fingerprint, the upload, the preview split and the bindings check, then a full staging run and the owner's gate.
 7. **Later, if accepted:** agents asking for a name (Q4).
+
+**Before secrets** (*2026-11-29*, the security review of PR 700, which built step 3 with step 5 for plain variables): two things that are fine for plain values, which the room's people read anyway, must change before the secret slice hashes or stores any secret:
+1. **The stored replay answer.** `setAppEnvVar` answers the whole set, and `command_checked` keeps that answer in the idempotency record, plain values included. A secret's entry must carry no value there, and its value must be left out of the request's fingerprint (rule 4), so neither the record nor a replay ever holds one.
+2. **The value hash.** A release records each plain value as an unkeyed SHA-256 over the release's ID, the name and the value (`podster_core::app_env::value_hash`). It must become an HMAC under a subkey of `APP_ENV_KEY` before any secret is hashed, as rule 4 says, so a kept hash can't confirm a guessed low-entropy secret.
 
 **Acceptance tests,** run against staging, none passed yet:
 

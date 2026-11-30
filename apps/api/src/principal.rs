@@ -15,6 +15,7 @@ use worker::*;
 type R<T> = std::result::Result<T, ApiError>;
 
 mod a2a_endpoint;
+mod org_delete;
 pub mod pairing;
 mod participation;
 mod public_claims;
@@ -86,6 +87,8 @@ CREATE TABLE IF NOT EXISTS org_room_seeded (id INTEGER PRIMARY KEY CHECK (id = 1
 const MAX_ROOMS_PER_ORG: i64 = 20;
 const AGENT_ROOMS_LISTED: i32 = 200;
 const REMOVAL_NOTICE: &str = "member.revoked";
+/// A room's deletion (decision 276) ends every place in it, so it's a removal notice too: the one event left from that room.
+const DELETION_NOTICE: &str = "workspace.deleted";
 const INBOX_CAPACITY: i64 = 10_000;
 const UNREAD_KEPT_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 const ACKED_KEPT_MS: i64 = 7 * 24 * 60 * 60 * 1000;
@@ -346,7 +349,7 @@ fn expire_inbox(sql: &SqlStorage, now: i64) -> R<()> {
 }
 
 /// Stores one event, once, in the caller's transaction, so a failure leaves nothing behind and the retry starts clean.
-/// A removal notice first clears
+/// A removal notice, or a room's deletion, first clears
 /// everything from that room, read or not, so the notice is all that remains. It also sets a floor in the room's own
 /// event order, because a send that timed out can still arrive afterward, and the clearing makes it look new.
 fn deliver(sql: &SqlStorage, body: &Value, now: i64) -> R<Value> {
@@ -386,7 +389,7 @@ fn deliver(sql: &SqlStorage, body: &Value, now: i64) -> R<Value> {
         return Ok(json!({ "delivered": false }));
     }
     expire_inbox(sql, now)?;
-    if kind == REMOVAL_NOTICE {
+    if kind == REMOVAL_NOTICE || kind == DELETION_NOTICE {
         exec(
             sql,
             "INSERT OR REPLACE INTO inbox_floor (workspace_id, event_seq) VALUES (?, ?)",
@@ -1154,6 +1157,9 @@ pub async fn release_delegation(
     let mut response = internal(env, org, "/internal/org-release-switch-set", &change).await?;
     match response.status_code() {
         200 => {}
+        409 if refused_as_deleted(&mut response).await => {
+            return Err(ApiError::api(409, "organization_deleted"))
+        }
         404 => return Err(ApiError::api(404, "organization_not_found")),
         _ => return Err(ApiError::internal("couldn't set the release switch")),
     }
@@ -1291,6 +1297,9 @@ pub async fn provisioning_delegation(
     let mut response = internal(env, org, "/internal/org-delegation-set", &change).await?;
     match response.status_code() {
         200 => {}
+        409 if refused_as_deleted(&mut response).await => {
+            return Err(ApiError::api(409, "organization_deleted"))
+        }
         // The organization's own object has never held a room for it.
         404 => return Err(ApiError::api(404, "organization_not_found")),
         _ => return Err(ApiError::internal("couldn't set the delegation")),
@@ -1340,15 +1349,31 @@ pub async fn count_preview_access(env: &Env, person: &str) -> R<Option<i64>> {
     })
 }
 
-/// Takes one of an organization's room slots, or refuses at the limit.
-pub async fn reserve_org_room(env: &Env, org: &str, workspace: &str) -> R<()> {
+/// Takes one of an organization's room slots, or refuses at the limit. Answers whether this call took it, rather than
+/// finding the room already holding one.
+pub async fn reserve_org_room(env: &Env, org: &str, workspace: &str) -> R<bool> {
     let body = json!({ "org": org, "workspace": workspace });
-    let response = internal(env, org, "/internal/org-room-reserve", &body).await?;
+    let mut response = internal(env, org, "/internal/org-room-reserve", &body).await?;
     match response.status_code() {
-        200 => Ok(()),
+        200 => Ok(response
+            .json::<Value>()
+            .await
+            .map_or(true, |answer| answer["newly"] != Value::Bool(false))),
+        // A deleted organization makes no room and takes none back (decision 278).
+        409 if refused_as_deleted(&mut response).await => {
+            Err(ApiError::api(409, "organization_deleted"))
+        }
         409 => Err(ApiError::limit_exceeded()),
         _ => Err(ApiError::internal("couldn't reserve a room")),
     }
+}
+
+/// Whether an organization's object refused because the organization is deleted.
+async fn refused_as_deleted(response: &mut Response) -> bool {
+    response
+        .json::<Value>()
+        .await
+        .is_ok_and(|body| body["error"]["code"].as_str() == Some("organization_deleted"))
 }
 
 /// Gives a slot back when the room wasn't created.
@@ -1366,6 +1391,23 @@ pub async fn record_org_departure(
 ) -> R<Response> {
     let body = json!({ "person": departure.person, "org": departure.org, "left_at": departure.left_at, "actor": actor });
     internal(env, &departure.person, "/internal/org-departure", &body).await
+}
+
+/// Starts a disconnect: the generation rises, so every assertion minted before it stops working, and the wake URL, the A2A
+/// endpoint and the consent to public claims go, as its credentials do. The fan-out to its rooms follows.
+fn begin_disconnect(sql: &SqlStorage) -> R<()> {
+    exec(
+        sql,
+        "UPDATE connection SET status = ?, generation = generation + 1",
+        vec![DISCONNECTING.into()],
+    )?;
+    // A reconnect starts over, like its credentials: a leaked URL and secret shouldn't come back.
+    delete_wake(sql, now_ms())?;
+    // So does the A2A endpoint, with its signing secret and token (ADR 0007).
+    a2a_endpoint::delete(sql)?;
+    // And the owner's consent to public claims, which was given for this connection (decision 159).
+    participation::reset(sql, now_ms())?;
+    Ok(())
 }
 
 async fn internal(env: &Env, agent: &str, path: &str, body: &Value) -> R<Response> {
@@ -1810,6 +1852,7 @@ impl Principal {
     /// Sets the alarm for whichever departure or release switch notice is due first, or clears it when none are left.
     async fn arm_next_sweep(&self) -> R<()> {
         let sql = self.state.storage().sql();
+        exec(&sql, DEPARTURE_SCHEMA, vec![])?;
         let mut due = vec![rows(
             &sql,
             "SELECT MIN(next_sweep_at) AS next FROM org_departure",
@@ -1825,6 +1868,7 @@ impl Principal {
         let next = due
             .iter()
             .filter_map(|found| found.first().and_then(|row| row["next"].as_i64()))
+            .chain(org_delete::next_due(&sql)?)
             .min();
         let Some(next) = next else {
             self.state.storage().delete_alarm().await?;
@@ -1998,11 +2042,108 @@ impl Principal {
             return self.pairing(&path, req).await;
         }
         match path.as_str() {
+            // Deleting this organization (decision 278): the decision and its one transaction, from the Worker's route.
+            "/internal/org-delete" => {
+                let body: Value = req.json().await?;
+                let org = body["org"].as_str().unwrap_or_default().to_string();
+                // Rooms from before this object kept its list are counted in first, so a delete can't miss one.
+                seed_org_rooms(&self.env, &sql, &org).await?;
+                let field = |name: &str| body[name].as_str().unwrap_or_default().to_string();
+                let (actor, key, confirm_name, name) = (
+                    field("actor"),
+                    field("key"),
+                    field("confirm_name"),
+                    field("name"),
+                );
+                let kind = if body["kind"].as_str() == Some("person") {
+                    podster_policy::PrincipalKind::Person
+                } else {
+                    podster_policy::PrincipalKind::Agent
+                };
+                let flag = |name: &str| body[name].as_bool() == Some(true);
+                let facts = podster_policy::org_delete::OrgDeleteFacts {
+                    personal: flag("personal"),
+                    caller_is_member: flag("caller_is_member"),
+                    caller_is_admin: flag("caller_is_admin"),
+                    caller_is_original_creator: flag("caller_is_original_creator"),
+                    admin_count: body["admin_count"]
+                        .as_u64()
+                        .and_then(|n| u32::try_from(n).ok())
+                        .unwrap_or(0),
+                };
+                let agents: Vec<String> = body["agents"]
+                    .as_array()
+                    .map(|list| list.iter().filter_map(text).collect())
+                    .unwrap_or_default();
+                let store = sql.clone();
+                let answer = self.in_transaction(move || {
+                    org_delete::delete(
+                        &store,
+                        &org_delete::DeleteAsk {
+                            org: &org,
+                            actor: &actor,
+                            kind,
+                            key: &key,
+                            confirm_name: &confirm_name,
+                            name: &name,
+                            facts,
+                            agents,
+                        },
+                        org_delete::org_now(&store),
+                    )
+                })?;
+                // The disconnects go from the alarm, straight away; the erasure is armed for 7 days on.
+                self.arm_next_sweep().await?;
+                return Ok(answer);
+            }
+            "/internal/org-delete-check" => {
+                let body: Value = req.json().await?;
+                return org_delete::check(
+                    &sql,
+                    body["actor"].as_str().unwrap_or_default(),
+                    body["key"].as_str().unwrap_or_default(),
+                );
+            }
+            "/internal/org-restore" => {
+                let body: Value = req.json().await?;
+                let operator = body["operator"].as_str().unwrap_or_default().to_string();
+                let key = body["key"].as_str().unwrap_or_default().to_string();
+                let store = sql.clone();
+                let answer = self.in_transaction(move || {
+                    let now = org_delete::org_now(&store);
+                    org_delete::restore(&store, &operator, &key, now)
+                })?;
+                self.arm_next_sweep().await?;
+                return Ok(answer);
+            }
+            // Whether this organization is deleted: a deleted room's restore asks, and refuses while it is.
+            "/internal/org-status" => {
+                return Ok(json!({ "deleted": org_delete::is_deleted(&sql)? }));
+            }
+            // An agent's own object, from its deleted organization's upkeep.
+            "/internal/org-disconnect" => {
+                let body: Value = req.json().await?;
+                return self
+                    .disconnect_for_deleted_org(body["org"].as_str().unwrap_or_default())
+                    .await;
+            }
             "/internal/org-room-reserve" => {
                 let body: Value = req.json().await?;
                 let org = body["org"].as_str().unwrap_or_default().to_string();
                 let workspace = body["workspace"].as_str().unwrap_or_default().to_string();
+                // No new room, and no restored one, for a deleted organization.
+                org_delete::refuse_if_deleted(&sql)?;
                 seed_org_rooms(&self.env, &sql, &org).await?;
+                // A room that already holds its slot keeps it: a restore's retry, or one before the slot was given back.
+                if !rows(
+                    &sql,
+                    "SELECT workspace_id FROM org_room WHERE workspace_id = ?",
+                    vec![workspace.as_str().into()],
+                )?
+                .is_empty()
+                {
+                    return Ok(json!({ "reserved": true, "newly": false }));
+                }
                 let held = rows(&sql, "SELECT count(*) AS n FROM org_room", vec![])?
                     .first()
                     .map_or(0, |row| int(&row["n"]));
@@ -2014,7 +2155,7 @@ impl Principal {
                     "INSERT OR IGNORE INTO org_room (workspace_id) VALUES (?)",
                     vec![workspace.as_str().into()],
                 )?;
-                return Ok(json!({ "reserved": true }));
+                return Ok(json!({ "reserved": true, "newly": true }));
             }
             // Test builds only: whether a test switched managed repositories on for this organization alone.
             #[cfg(feature = "failpoints")]
@@ -2072,6 +2213,7 @@ impl Principal {
                 if path == "/internal/org-release-switch-set" {
                     let body: Value = req.json().await?;
                     let org = body["org"].as_str().unwrap_or_default().to_string();
+                    org_delete::refuse_if_deleted(&sql)?;
                     if !org_known(&self.env, &sql, &org).await? {
                         return Err(ApiError::api(404, "organization_not_found"));
                     }
@@ -2140,6 +2282,7 @@ impl Principal {
                 }
                 exec(&sql, ORG_DELEGATION_SCHEMA, vec![])?;
                 if path == "/internal/org-delegation-set" {
+                    org_delete::refuse_if_deleted(&sql)?;
                     // An organization the API has never seen a room of isn't one to delegate to. This object records
                     // each room as it's made. Rooms from before it kept that record are in the listing, which here
                     // only says whether the organization is known.
@@ -2233,7 +2376,10 @@ impl Principal {
                 // The delegation, the count and the room's place in one transaction, by this object's own clock: so
                 // two rooms asking at once can't both take the last place.
                 transaction_sync(&self.state, move || {
-                    let granted = if delegation {
+                    // A deleted organization holds nothing to ask a repository under (decision 278).
+                    let granted = if delegation && org_delete::is_deleted(&state)? {
+                        false
+                    } else if delegation {
                         exec(&state, ORG_DELEGATION_SCHEMA, vec![])?;
                         let recorded = rows(
                             &state,
@@ -2700,6 +2846,10 @@ impl Principal {
                 }
                 return Ok(connection_json(&existing));
             }
+            // A new agent is never registered for an organization that is deleted, so none can exist unlisted (decision 278).
+            if crate::org_delete::is_deleted(&self.env, &org).await? {
+                return Err(ApiError::api(409, "organization_deleted"));
+            }
             let (store, id, created) = (sql.clone(), agent_id.clone(), now_ms());
             // Together, because a schema with no connection row could never be registered again.
             return self.in_transaction(move || {
@@ -2826,17 +2976,7 @@ impl Principal {
                             vec![key.into()],
                         )?;
                     }
-                    exec(
-                        &sql,
-                        "UPDATE connection SET status = ?, generation = generation + 1",
-                        vec![DISCONNECTING.into()],
-                    )?;
-                    // A reconnect starts over, like its credentials: a leaked URL and secret shouldn't come back.
-                    delete_wake(&sql, now_ms())?;
-                    // So does the A2A endpoint, with its signing secret and token (ADR 0007).
-                    a2a_endpoint::delete(&sql)?;
-                    // And the owner's consent to public claims, which was given for this connection (decision 159).
-                    participation::reset(&sql, now_ms())?;
+                    begin_disconnect(&sql)?;
                 }
                 self.fan_out().await?;
                 Ok(connection_json(
@@ -2902,8 +3042,12 @@ impl DurableObject for Principal {
         } else {
             // An organization's object has release switch notices and no departures; a person's, the reverse. Each
             // runs whatever it has, and the last arms for whichever of both is due first.
+            // A deleted organization's object also has its agents' disconnects and its erasure (decision 278).
             match self.sweep_departures().await {
-                Ok(()) => self.send_release_notices().await,
+                Ok(()) => match self.org_delete_upkeep().await {
+                    Ok(()) => self.send_release_notices().await,
+                    Err(error) => Err(error),
+                },
                 Err(error) => Err(error),
             }
         };

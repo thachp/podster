@@ -34,6 +34,28 @@ pub struct Departure {
     pub left_at: i64,
 }
 
+/// Facts from the gateway's directory for one organization's delete (decision 278), read from its current rows while it
+/// holds the delete's lock. Only the gateway's own delete route sets it, never the dashboard's forwarding, and it grants
+/// nothing by itself: Rust decides from it (`podster_policy::org_delete`).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct OrgDeletion {
+    pub org: String,
+    /// The organization's name as the directory holds it, which the typed name must match exactly.
+    pub name: String,
+    pub personal: bool,
+    pub caller_is_member: bool,
+    pub caller_is_admin: bool,
+    /// The caller created it, on their original membership, still an admin.
+    pub caller_is_original_creator: bool,
+    pub admin_count: u32,
+    /// The organization's agents, to disconnect.
+    #[serde(default)]
+    pub agents: Vec<String>,
+    /// The gateway's recovery question for a lock it still holds: is it deleted, and by this key? Decides nothing.
+    #[serde(default)]
+    pub check_only: bool,
+}
+
 /// A fact from the gateway's directory: who linked an agent's credential, and when, in milliseconds. A send to the agent's A2A
 /// endpoint stops once that person has left the organization since then (ADR 0007). It grants nothing by itself.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -70,6 +92,9 @@ pub struct Identity {
     /// Present only when the gateway reports that someone left an organization.
     #[serde(default)]
     pub departure: Option<Departure>,
+    /// Present only on the gateway's own organization delete (decision 278).
+    #[serde(default)]
+    pub org_deletion: Option<OrgDeletion>,
     /// For an agent, who linked the credential this request came with.
     #[serde(default)]
     pub linker: Option<Linker>,

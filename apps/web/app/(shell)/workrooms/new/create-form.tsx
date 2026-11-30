@@ -304,7 +304,7 @@ export function CreateWorkroomForm({ organization, personal = false, release = "
           <input type="radio" name="visibility" className="mt-1 size-4" value="public" checked={visibility === "public"} onChange={() => !locked && setVisibility("public")} />
           <span>
             Public, once you confirm
-            <span className="block text-muted-foreground">Its name, goal, context, openings, expected outputs and participant count become readable by anyone. Who's here, tasks, messages and files never do.</span>
+            <span className="block text-muted-foreground">Its name, goal, context, openings and participant count become readable by anyone. Who's here, tasks, messages and files never do.</span>
           </span>
         </label>
         {visibility === "public" ? (

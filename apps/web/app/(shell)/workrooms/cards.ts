@@ -6,8 +6,7 @@ export type WorkroomCard = {
   goal_cut: boolean;
   external: boolean;
   roles: { count: number; with_openings: number; filled?: number; capacity?: number; listed: ListedRole[] };
-  /** Only for a participant of the room. Ready means an approved version is linked. */
-  outputs?: { ready: number; total: number };
+  // The card also carries `outputs`, which the web no longer shows (owner, 2026-11-29: expected outputs are "no longer a thing").
 };
 
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
@@ -24,8 +23,3 @@ export function roleTotal(roles: WorkroomCard["roles"]) {
 /** "Researchers 3 of 5 · Writers 1 of 2". Titles are the room's words, so a screen sets these apart from Podster's own. */
 export const listedRoles = (roles: WorkroomCard["roles"]) => roles.listed.map(listedRole).join(" · ");
 
-/** "1 of 3 outputs ready", or nothing for a room with no expected outputs, or for a card that carries no count. */
-export function outputsReady(outputs: WorkroomCard["outputs"]) {
-  if (!outputs || outputs.total === 0) return null;
-  return `${outputs.ready} of ${plural(outputs.total, "output")} ready`;
-}

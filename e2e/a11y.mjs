@@ -15,7 +15,6 @@
 // naming a screen or path that no longer exists fails only a run of all of it. Results go to results/a11y-<time>.json.
 import AxeBuilder from "@axe-core/playwright";
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -46,50 +45,18 @@ const CANT_FORMAT = "This text can't be formatted";
 
 
 /**
- * Screen 9c's second block: an output whose task's submission carries a file. Before the Workers restart, the agent uploads
- * the file for its task, and it ends in `scanning`. After the runner marks it Ready, `approveThenRemove` submits it, approves
- * it, which makes the output Ready, and removes the file, which leaves the output Ready with `files_available` false.
+ * A room of its own with one approved task, for Artifacts' old link, which lands on the Board with that task's Sheet open.
+ * Expected outputs went from the web on 2026-11-29 (owner: "no longer a thing"), so none is defined here.
  */
-async function uploadOutputFile({ gatewayBase, owner, agent, room }) {
-  const base = `/v1/workspaces/${room}`;
-  const output = await owner.must("POST", `${base}/outputs`, { title: "Signed contract", description: "Its approved file was removed after approval." });
-  const task = await owner.must("POST", `${base}/tasks`, { title: "Send the signed contract", instructions: "Ordinary", assignee: agent.id, expected_output_id: output.id });
+async function seedArtifactsRoom(owner, agent) {
+  const room = await owner.createRoom("Artifacts room");
+  await owner.addAgent(room, agent);
+  const task = await owner.must("POST", `/v1/workspaces/${room}/tasks`, { title: "Write the design doc", instructions: "Ordinary", assignee: agent.id });
   const at = { workspace_id: room, task_id: task.id };
   const taken = await agent.must("accept_task", { ...at, version: task.version });
-  const bytes = Buffer.from("Removed output file fixture\nPlain text for the accessibility run.\n");
-  const upload = await agent.must("create_upload", { ...at, name: "Signed contract.txt", size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") });
-  const sent = await fetch(`${gatewayBase}${upload.upload_path}`, { method: "PUT", headers: { authorization: `Bearer ${upload.token}` }, body: bytes });
-  const answer = await sent.json().catch(() => null);
-  ok(sent.ok && answer?.state === "scanning", `uploading the output's file answered ${sent.status} ${answer?.error?.code ?? answer?.state ?? ""}`);
-  return {
-    fileId: upload.id,
-    approveThenRemove: async () => {
-      const submitted = await agent.must("submit_task", { ...at, version: taken.version, note: "Signed", files: [{ id: upload.id }] });
-      await owner.must("POST", `${base}/tasks/${task.id}/verify`, { submission_no: submitted.submission_no });
-      await owner.must("POST", `${base}/files/${upload.id}/remove`);
-    },
-  };
-}
-
-/** Screen 9c's block: outputs Not started, In review and Ready, with a description that has markup in it, kept as text. */
-async function seedOutputs(owner, agent) {
-  const outputsRoom = await owner.createRoom("Outputs room");
-  await owner.addAgent(outputsRoom, agent);
-  const base = `/v1/workspaces/${outputsRoom}`;
-  const define = (title, description) => owner.must("POST", `${base}/outputs`, { title, ...(description ? { description } : {}) });
-  await define("Pricing page", "Not started yet, with <b>markup</b> that stays text.");
-  const inReview = await define("Launch plan");
-  const ready = await define("Design doc", "The API's design, as **one** document.");
-  const work = async (title, output) => {
-    const task = await owner.must("POST", `${base}/tasks`, { title, instructions: "Ordinary", assignee: agent.id, expected_output_id: output.id });
-    const at = { workspace_id: outputsRoom, task_id: task.id };
-    const taken = await agent.must("accept_task", { ...at, version: task.version });
-    return agent.must("submit_task", { ...at, version: taken.version, note: "Ready", artifacts: [{ uri: "https://example.com/design", label: "Design" }] });
-  };
-  await work("Write the launch plan", inReview);
-  const approved = await work("Write the design doc", ready);
-  await owner.must("POST", `${base}/tasks/${approved.id}/verify`, { submission_no: approved.submission_no });
-  return { room: outputsRoom, readyTask: approved.id };
+  const approved = await agent.must("submit_task", { ...at, version: taken.version, note: "Ready", artifacts: [{ uri: "https://example.com/design", label: "Design" }] });
+  await owner.must("POST", `/v1/workspaces/${room}/tasks/${approved.id}/verify`, { submission_no: approved.submission_no });
+  return { room, readyTask: approved.id };
 }
 
 /** What the screens need to show every state: each task status, an agent's text, an external author, and a pending link. */
@@ -276,9 +243,8 @@ async function seed() {
   };
   const secretTask = await worked(otherWorker, SECRET.title, owner.id, SECRET);
   const viewerTask = await worked(narrowed, "Gia reviews this", viewer.id);
-  // Screen 9c: expected outputs in each state, in a room of their own so other screens' counts don't move. Decision 138's
-  // note, a Ready output whose file was removed after approval, is added there by the REMOVED OUTPUT FILE FIXTURE below.
-  const outputs = await seedOutputs(owner, lead);
+  // Artifacts' old link, in a room of its own so other screens' counts don't move.
+  const artifacts = await seedArtifactsRoom(owner, lead);
   const plan = await owner.must("GET", `${inLimited}/plan`, undefined, inTeam);
   await owner.must("PUT", `${inLimited}/tasks/${viewerTask.id}/plan`, { plan_revision: plan.plan_revision, predecessors: [secretTask.id] }, inTeam);
   const client = await (await target.post("/oauth/register", { redirect_uris: ["https://e2e-client.invalid/cb"], client_name: "A11y client", token_endpoint_auth_method: "none" })).json();
@@ -336,14 +302,7 @@ async function seed() {
   await askRunner({ type: "set-file-states", changes: inputAssets.changes });
   // END INPUT ASSET FIXTURE
 
-  // REMOVED OUTPUT FILE FIXTURE (screen 9c). After 9a's block, and through the same runner, for decision 138's note: a Ready
-  // output whose approved file was later removed. Only the scan verdict is written by hand, as 9a's are. The submission, the
-  // approval and the removal go through the real routes.
-  const removedFile = await uploadOutputFile({ gatewayBase, owner, agent: lead, room: outputs.room });
-  await askRunner({ type: "set-file-states", changes: [{ id: removedFile.fileId, state: "ready" }] });
-  await removedFile.approveThenRemove();
-  // END REMOVED OUTPUT FILE FIXTURE
-  return { pairingWaiting, pairingKeySent, outputs, done, plannedRoom, viewer, narrowed, otherWorker, limitedRoom, secretTask, viewerTask, SECRET, teamOrgId: teamOrg, longRoom, shortListRoom, lastReview, LONG_TASKS, opening, plannedTo, owner, partner, room, emptyRoom, lead, guest, revokee, review, reviewScreen, oversized, heavyThread, shortThread, scriptThread, arabicThread, hebrewLatinThread, keptThread, keptArabicThread, tallThread, linkThread, longBrief, slowBrief, numberedBrief, composeTask, hostileRoom, hostile, off, pending, roomInvite, orgInvite, teamOrg, consent, heir, transferRoom, ownerlessRoom };
+  return { pairingWaiting, pairingKeySent, artifacts, done, plannedRoom, viewer, narrowed, otherWorker, limitedRoom, secretTask, viewerTask, SECRET, teamOrgId: teamOrg, longRoom, shortListRoom, lastReview, LONG_TASKS, opening, plannedTo, owner, partner, room, emptyRoom, lead, guest, revokee, review, reviewScreen, oversized, heavyThread, shortThread, scriptThread, arabicThread, hebrewLatinThread, keptThread, keptArabicThread, tallThread, linkThread, longBrief, slowBrief, numberedBrief, composeTask, hostileRoom, hostile, off, pending, roomInvite, orgInvite, teamOrg, consent, heir, transferRoom, ownerlessRoom };
 }
 
 const screens = (s) => {
@@ -414,9 +373,8 @@ const screens = (s) => {
     ["Ship, settings", `${w}/ship?section=settings`, "Preview's custom hostname"],
     ["History, who works with whom", `${w}/activity?view=map`, "Each number counts"],
     ["Collaboration's old link, at History's map", `${w}/collaboration`, "Who has worked with whom"],
-    ["Artifacts", `${w}/artifacts`, "Artifacts"],
-    ["Artifacts, outputs in each state", `/w/${s.outputs.room}/artifacts`, "has since been blocked or removed"],
-    ["Task Sheet over Artifacts", `/w/${s.outputs.room}/artifacts?task=${s.outputs.readyTask}`, "Expected output", "owner", true],
+    // Artifacts went on 2026-11-29 (owner: expected outputs are "no longer a thing"). Its old link lands on the Board, with the Sheet it named open.
+    ["Artifacts' old link, at the Board with its task Sheet", `/w/${s.artifacts.room}/artifacts?task=${s.artifacts.readyTask}`, "Open as a page", "owner", true],
     ["Claim", `/claim?agent_id=${s.pending.pluginId}&code=${s.pending.userCode}`, "Confirm ownership"],
     ["MCP consent", `/oauth/consent?${s.consent}`, "Connect an agent to Podster"],
     // Add an agent's numbered steps (DEMO-TO-WEB.md slice 14): naming and starting, then Runner's key, then the fingerprint.
@@ -1117,7 +1075,6 @@ async function keyboardPaths(s) {
       ["/settings/notifications"],
       ["/workrooms/explore"],
       [`/w/${s.room}/tasks?task=${s.review.id}`],
-      [`/w/${s.room}/artifacts`],
     ];
     for (const [path, person = s.owner, org] of screensToFill) {
       const { own, lost } = await fillEarly(path, person, org);
@@ -1344,7 +1301,15 @@ async function keyboardPaths(s) {
     await page.keyboard.press("Enter");
     const invite = page.getByRole("menuitem", { name: "Invite", exact: true });
     await invite.waitFor({ timeout: 15_000 });
-    for (let presses = 0; presses < 5 && !(await invite.evaluate((el) => el === document.activeElement)); presses++) await page.keyboard.press("ArrowDown");
+    // The items show before Radix moves focus into the open menu, and an arrow key sent before then lands on the button and
+    // does nothing. So wait for a menu item to hold focus, and after each press for focus to move, before the next.
+    const focusedItem = () => page.evaluate(() => (document.activeElement?.getAttribute("role") === "menuitem" ? document.activeElement.textContent?.trim() : null));
+    await page.waitForFunction(() => document.activeElement?.getAttribute("role") === "menuitem", null, { timeout: 15_000 });
+    for (let presses = 0; presses < 5 && (await focusedItem()) !== "Invite"; presses++) {
+      const before = await focusedItem();
+      await page.keyboard.press("ArrowDown");
+      await page.waitForFunction((was) => document.activeElement?.getAttribute("role") === "menuitem" && document.activeElement.textContent?.trim() !== was, before, { timeout: 5_000 });
+    }
     ok(await invite.evaluate((el) => el === document.activeElement), `the arrow keys didn't reach Invite: ${await activeText(page)}`);
     await page.keyboard.press("Enter");
     await page.getByRole("dialog", { name: "Invite" }).getByRole("button", { name: "Create invitation" }).waitFor({ timeout: 15_000 });
@@ -1662,6 +1627,31 @@ async function keyboardPaths(s) {
     ok(overflow <= 0, `the plan form scrolls sideways by ${overflow}px at 375px`);
     await audit(small, "Task plan form, phone");
     await phone.close();
+  });
+
+  // The Requester, Assignee and Reviewer rows are menus for someone who may change them (owner, 2026-11-29). This opens one
+  // and closes it without choosing, so the task stays as the review path below needs it.
+  await keyboardPath("a task's Reviewer row opens as a menu by keyboard, and Esc gives focus back", async () => {
+    await page.goto(`${app}/w/${s.room}/tasks`);
+    await hydrated(page);
+    await tabTo(page, page.getByRole("link", { name: "Task for keyboard review" }), "the task's link");
+    await page.keyboard.press("Enter");
+    const row = page.getByRole("button", { name: /^Reviewer: / });
+    await row.waitFor({ timeout: 15_000 });
+    await tabTo(page, row, "the Reviewer row");
+    await page.keyboard.press("Enter");
+    const menu = page.getByRole("menu");
+    await menu.waitFor({ timeout: 15_000 });
+    await menu.getByText("Change reviewer").waitFor({ timeout: 15_000 });
+    await audit(page, "Task Sheet, Reviewer menu");
+    await page.keyboard.press("Escape");
+    await menu.waitFor({ state: "hidden", timeout: 15_000 });
+    await page.waitForFunction((el) => el === document.activeElement, await row.elementHandle(), { timeout: 5_000 }).catch(async () => {
+      throw new Error(`closing the Reviewer menu left focus on ${await activeText(page)}`);
+    });
+    ok(await page.getByRole("dialog").first().isVisible(), "Esc in the Reviewer menu closed the Sheet too");
+    await page.keyboard.press("Escape");
+    await page.getByRole("dialog").waitFor({ state: "hidden", timeout: 15_000 });
   });
 
   await keyboardPath("review a task", async () => {

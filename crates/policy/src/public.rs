@@ -141,6 +141,8 @@ pub struct RoomRow {
     pub policy_version: u64,
     pub created_at: i64,
     pub archived: bool,
+    /// Deleted by its owner (decision 276). A deleted room's handle stops answering at once, for everyone.
+    pub deleted: bool,
     pub workflow: Workflow,
     pub topic: Option<Topic>,
     pub require_person_review: bool,
@@ -172,20 +174,6 @@ pub struct OpeningRow {
     pub active_holders: Vec<PrincipalId>,
 }
 
-/// One expected output, removed ones included (decision 136 keeps their rows).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OutputRow {
-    pub id: String,
-    pub title: String,
-    pub description: Option<String>,
-    pub ready: bool,
-    pub created_by: PrincipalId,
-    pub removed_at: Option<i64>,
-    /// The task whose approved submission is the current version. Never public.
-    pub current_task_id: Option<String>,
-    pub current_submission_no: Option<u32>,
-}
-
 /// One participant row. Only the count of current ones is public.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MemberRow {
@@ -195,12 +183,12 @@ pub struct MemberRow {
     pub revoked_at: Option<i64>,
 }
 
-/// Everything the room passes in to answer a public read.
+/// Everything the room passes in to answer a public read. A room's expected outputs aren't part of it: they left the
+/// public view on 2026-11-29 (owner: "no longer a thing"), so they can't reach it or its hash.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoomState {
     pub room: RoomRow,
     pub openings: Vec<OpeningRow>,
-    pub outputs: Vec<OutputRow>,
     pub members: Vec<MemberRow>,
 }
 
@@ -225,7 +213,6 @@ pub struct PublicContent {
     pub topic: Option<Topic>,
     pub workflow: Workflow,
     pub openings: Vec<PublicOpening>,
-    pub outputs: Vec<PublicOutput>,
     pub participant_count: u32,
     pub person_review: bool,
     pub archived: bool,
@@ -244,13 +231,6 @@ pub struct PublicOpening {
     pub publicly_claimable: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PublicOutput {
-    pub title: String,
-    pub description: Option<String>,
-    pub ready: bool,
-}
-
 /// Whether an opening's setting can take effect: never the lead (decision 153), and only the Public participant or Guest
 /// preset (decision 154).
 pub fn opening_publicly_claimable(opening: &OpeningRow) -> bool {
@@ -265,17 +245,15 @@ fn count(n: usize) -> u32 {
 }
 
 /// The public content of a room, field by field, as if it were public. The preview and the served page both come from
-/// here, so they can't drift. Closed openings and removed outputs are left out.
+/// here, so they can't drift. Closed openings are left out, and expected outputs aren't public at all.
 ///
-/// Openings are ordered by when they were made, then by ID, and outputs by ID, whatever order the rows came in. So the
+/// Openings are ordered by when they were made, then by ID, whatever order the rows came in. So the
 /// room's query order can't change the hash, and a preview and a publish of the same rows always agree.
 pub fn public_content(state: &RoomState) -> PublicContent {
     let room = &state.room;
     let takes_claims = !room.archived;
     let mut openings: Vec<&OpeningRow> = state.openings.iter().collect();
     openings.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
-    let mut outputs: Vec<&OutputRow> = state.outputs.iter().collect();
-    outputs.sort_by(|a, b| a.id.cmp(&b.id));
     PublicContent {
         name: room.name.clone(),
         goal: room.goal.clone(),
@@ -299,15 +277,6 @@ pub fn public_content(state: &RoomState) -> PublicContent {
                 }
             })
             .collect(),
-        outputs: outputs
-            .into_iter()
-            .filter(|o| o.removed_at.is_none())
-            .map(|o| PublicOutput {
-                title: o.title.clone(),
-                description: o.description.clone(),
-                ready: o.ready,
-            })
-            .collect(),
         participant_count: count(
             state
                 .members
@@ -321,7 +290,8 @@ pub fn public_content(state: &RoomState) -> PublicContent {
 }
 
 /// The room's public view under `handle`, or `None` for the same not-found as a missing room. It's public only if the
-/// feature is on, the room is public under exactly this handle with a publish time, and no operator suspended it. Who's
+/// feature is on, the room is public under exactly this handle with a publish time, no operator suspended it and its owner
+/// hasn't deleted it. Who's
 /// reading doesn't change the answer, so a cached copy suits everyone.
 pub fn room_page(
     _reader: &RoomPageReader,
@@ -334,6 +304,7 @@ pub fn room_page(
     if !public_rooms_enabled
         || room.visibility != Visibility::Public
         || room.suspended
+        || room.deleted
         || !is_public_handle(handle)
         || current != handle
     {
@@ -405,13 +376,6 @@ impl PublicContent {
             }
             o.write_json(out);
         }
-        out.push_str("],\"outputs\":[");
-        for (i, o) in self.outputs.iter().enumerate() {
-            if i > 0 {
-                out.push(',');
-            }
-            o.write_json(out);
-        }
         out.push_str("],\"participant_count\":");
         out.push_str(&self.participant_count.to_string());
         out.push_str(",\"person_review\":");
@@ -440,18 +404,6 @@ impl PublicOpening {
         write_bool(out, self.publicly_claimable);
         out.push_str(",\"responsibilities\":");
         write_str(out, &self.responsibilities);
-        out.push_str(",\"title\":");
-        write_str(out, &self.title);
-        out.push('}');
-    }
-}
-
-impl PublicOutput {
-    fn write_json(&self, out: &mut String) {
-        out.push_str("{\"description\":");
-        write_opt_str(out, self.description.as_deref());
-        out.push_str(",\"ready\":");
-        write_bool(out, self.ready);
         out.push_str(",\"title\":");
         write_str(out, &self.title);
         out.push('}');
@@ -487,7 +439,10 @@ fn write_str(out: &mut String, s: &str) {
     out.push('"');
 }
 
-/// The SHA-256 of the content's canonical JSON, as 64 lowercase hex digits. Publishing names it.
+/// The SHA-256 of the content's canonical JSON, as 64 lowercase hex digits. Publishing names it, and nothing stores it: a
+/// publish compares it with the room's content now, and a public room's page is built fresh on each read. So when the view's
+/// shape changes, as it did when expected outputs left it on 2026-11-29, a room that's already public keeps being served in
+/// the new shape, and only a preview read before the change is refused, with `version_conflict`, until it's read again.
 pub fn content_hash(content: &PublicContent) -> String {
     Sha256::digest(content.to_json().as_bytes())
         .iter()
@@ -1014,7 +969,8 @@ pub fn index_row(state: &RoomState, last_published_handle: Option<&str>) -> Publ
     let resolvable = room.visibility == Visibility::Public
         && room.public_handle.is_some()
         && room.published_at.is_some()
-        && !room.suspended;
+        && !room.suspended
+        && !room.deleted;
     if !resolvable {
         return PublicIndexRow {
             resolvable: false,

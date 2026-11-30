@@ -40,7 +40,7 @@ const SYSTEM_REMOVALS_PER_PASS: i64 = 100;
 /// The longest a sweep that keeps failing waits before its next try.
 const MAX_BACKOFF_MS: i64 = 5 * 60 * 1000;
 /// Who removes a file by the rules, rather than by a person's choice (decisions 94 and 98).
-const SYSTEM: Remover<'static> = Remover {
+pub(super) const SYSTEM: Remover<'static> = Remover {
     id: "podster",
     kind: "system",
 };

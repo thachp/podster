@@ -1143,6 +1143,8 @@ fn open_recheck<'a>(commit: &'a CommitRecord<'a>) -> Recheck<'a> {
         domain_stopped: false,
         config_version_now: 3,
         config_version_asked: 3,
+        env_version_now: 5,
+        env_version_asked: 5,
         requester_may_release_now: true,
         approver_may_approve_now: true,
         reviewer_rule_holds: true,
@@ -1158,7 +1160,7 @@ fn open_recheck<'a>(commit: &'a CommitRecord<'a>) -> Recheck<'a> {
 fn the_recheck_passes_only_when_everything_still_holds() {
     let commit = MERGED;
     assert_eq!(recheck(&open_recheck(&commit)), Ok(()));
-    let cases: [(RecheckChange, RecheckFailure); 19] = [
+    let cases: [(RecheckChange, RecheckFailure); 20] = [
         (
             |r| r.room.deployment_allows_release = false,
             RecheckFailure::Trigger(UnpublishTrigger::ReleaseOffForDeployment),
@@ -1205,6 +1207,7 @@ fn the_recheck_passes_only_when_everything_still_holds() {
             RecheckFailure::Trigger(UnpublishTrigger::ReleaseOffInRoom),
         ),
         (|r| r.config_version_now = 4, RecheckFailure::ConfigChanged),
+        (|r| r.env_version_now = 6, RecheckFailure::EnvChanged),
         (
             |r| r.requester_may_release_now = false,
             RecheckFailure::RequesterLostAuthority,

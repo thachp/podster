@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SheetLink } from "@/components/sheet/target-sheet";
 import { setUrl } from "@/test/next-navigation";
-import { AgentSheet } from "./agent-sheet";
+import { AgentSheet } from "./agent-details-sheet";
 import { endpointLabel, endpointUrlProblem } from "./model";
 
 // M3 step 15: an agent's A2A endpoint on its Sheet, for its organization's admin (decision 119).

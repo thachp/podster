@@ -323,6 +323,8 @@ const screens = (s) => {
     ["Your agents", "/agents", "Lead agent"],
     ["Agent Sheet", `/agents?agent=${s.lead.id}`, "Lead agent", "owner", true],
     ["Disconnected agent Sheet", `/agents?agent=${s.off.id}`, "Disconnected agent", "owner", true],
+    // The agent Sheet's "Open as page" (issue 737): an agent's own page, from the directory alone.
+    ["Agent's own page", `/profiles/agents/${s.lead.id}`, "Contribution history"],
     ["Add an agent Sheet", "/agents/connect", "Pair with Runner", "owner", true],
     ["Account", "/settings/profile", "Ada Owner"],
     ["Notifications", "/settings/notifications", "Notifications"],
@@ -360,7 +362,7 @@ const screens = (s) => {
     // Team's pages below it (DEMO-TO-WEB.md slice 10): an agent's page in the room, and discussing one of its tasks.
     ["Team, an agent's page", `${w}/team/agents/${s.guest.id}`, "Its work here"],
     ["Team, discussing an agent's task", `${w}/team/agents/${s.guest.id}?task=${s.review.id}`, "Post a message", "owner", true],
-    ["Access Sheet", `${w}/team?agent=${s.lead.id}`, "Revoke workroom access", "owner", true],
+    ["Access Sheet", `${w}/team?agent=${s.lead.id}`, "Who can manage this access", "owner", true],
     ["Role opening Sheet", `${w}/team?role=${s.opening}`, "Close opening", "owner", true],
     // Settings (2026-11-29, the demo's one item where Rules was): General with When it's done, Rules (DEMO-TO-WEB.md slice 11),
     // read-only for someone who can't change it, and Code and releases (slice 10), whose old link under Team lands there.
@@ -2494,10 +2496,15 @@ async function keyboardPaths(s) {
     const row = page.getByRole("listitem").filter({ hasText: "Revokee agent" });
     await tabTo(page, row.getByRole("link", { name: "Manage access" }), "Manage access");
     await page.keyboard.press("Enter");
-    const revoke = page.getByRole("button", { name: "Revoke workroom access" });
-    await revoke.waitFor({ timeout: 15_000 });
+    // Revoke is in the overflow menu beside Close (issue 737), with Withdraw and Disconnect where the viewer may use them.
+    const more = page.getByRole("button", { name: "More actions" });
+    await more.waitFor({ timeout: 15_000 });
     ok(await insideDialog(page), `opening the Sheet left focus on ${await activeText(page)}`);
-    await tabTo(page, revoke, "Revoke workroom access");
+    await tabTo(page, more, "More actions");
+    await page.keyboard.press("Enter");
+    const revoke = page.getByRole("menuitem", { name: "Revoke workroom access" });
+    await revoke.waitFor({ timeout: 15_000 });
+    ok(await revoke.evaluate((el) => el === document.activeElement), `opening the menu left focus on ${await activeText(page)}`);
     await page.keyboard.press("Enter");
     const dialog = page.getByRole("alertdialog");
     await dialog.waitFor({ timeout: 15_000 });

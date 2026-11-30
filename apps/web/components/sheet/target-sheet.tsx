@@ -43,6 +43,11 @@ export type SheetApi<T> = {
   /** Reloads the list behind the Sheet, for a command outside `run` whose result the list can show. */
   refreshList: () => void;
   close: () => void;
+  /**
+   * With `headerActions`, the place in the Sheet's header, beside Close, where the body can put its own controls through a
+   * portal. Null until it's on screen, and always null on a page, where the body shows them itself.
+   */
+  headerSlot?: HTMLElement | null;
 };
 
 export type TargetSheetProps<T> = {
@@ -57,6 +62,8 @@ export type TargetSheetProps<T> = {
   /** Names its workroom. */
   description: (data: T) => string;
   version?: (data: T) => number | null;
+  /** Gives the body a place beside Close for its own controls, as `headerSlot`. */
+  headerActions?: boolean;
   /** The wording on a conflict, such as "task". */
   noun?: string;
   children: (api: SheetApi<T>) => ReactNode;
@@ -308,8 +315,9 @@ type BoundProps<T> = TargetSheetProps<T> & {
 
 type Loaded<T> = { phase: "loading" } | { phase: "ready"; data: T; refreshFailed: boolean } | { phase: "failed" };
 
-function BoundSheet<T>({ param, size = "default", load, title, description, version, noun = "item", children, target, selected, onBusyChange, onGone, onClose, onStay, onRefreshList, frame = "sheet", back }: BoundProps<T>) {
+function BoundSheet<T>({ param, size = "default", load, title, description, version, headerActions = false, noun = "item", children, target, selected, onBusyChange, onGone, onClose, onStay, onRefreshList, frame = "sheet", back }: BoundProps<T>) {
   const [loaded, setLoaded] = useState<Loaded<T>>({ phase: "loading" });
+  const [headerSlot, setHeaderSlot] = useState<HTMLElement | null>(null);
   const [reloads, setReloads] = useState(0);
   const [dirty, setDirtyState] = useState(false);
   const [unsaved, setUnsaved] = useState(false);
@@ -595,7 +603,7 @@ function BoundSheet<T>({ param, size = "default", load, title, description, vers
         <div ref={failureRef} className="scroll-mt-4 space-y-4 empty:hidden">
           {inline ? null : failureBlock}
         </div>
-        {data !== null ? children({ data, binding, dirty, setDirty, setUnsaved, setSending, saving: inFlight || settling, run, failure: inline && failureAt !== null ? { at: failureAt, seq: failureSeq, node: failureBlock } : null, claimFailureSlot, refreshList: onRefreshList, refresh: () => setReloads((count) => count + 1), close: requestClose }) : null}
+        {data !== null ? children({ data, binding, dirty, setDirty, setUnsaved, setSending, saving: inFlight || settling, run, failure: inline && failureAt !== null ? { at: failureAt, seq: failureSeq, node: failureBlock } : null, claimFailureSlot, refreshList: onRefreshList, refresh: () => setReloads((count) => count + 1), close: requestClose, headerSlot: frame === "sheet" ? headerSlot : null }) : null}
       </div>
     </>
   );
@@ -660,6 +668,8 @@ function BoundSheet<T>({ param, size = "default", load, title, description, vers
           }}
         >
           <SheetHeader>
+            {/* Beside Close, which sits at the header's top right. Empty, it takes no room. */}
+            {headerActions ? <div ref={setHeaderSlot} className="-mt-1 flex min-h-0 flex-wrap items-center justify-end gap-2 pr-12 empty:hidden sm:-mt-2 sm:pr-8" /> : null}
             <SheetTitle ref={titleRef} tabIndex={-1} className="pr-8 break-words outline-none">
               {heading}
             </SheetTitle>

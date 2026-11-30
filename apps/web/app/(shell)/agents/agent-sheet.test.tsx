@@ -3,7 +3,8 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SheetLink } from "@/components/sheet/target-sheet";
 import { currentUrl, navigate, routerCalls, setUrl } from "@/test/next-navigation";
-import { AgentSheet, DISCONNECT_CHECK_MS } from "./agent-sheet";
+import { AgentSheet } from "./agent-details-sheet";
+import { DISCONNECT_CHECK_MS } from "./agent-sheet";
 import { wakeLabel } from "./model";
 
 type Handler = (url: string, init: RequestInit) => Response | Promise<Response> | undefined;
@@ -55,6 +56,12 @@ const Screen = ({ descriptions = DESCRIPTIONS }: { descriptions?: Record<string,
 );
 
 const opened = () => screen.findByRole("heading", { name: "Code Agent" });
+const more = () => screen.getByRole("button", { name: "More actions" });
+/** Disconnect is in the overflow menu beside Close (issue 737). */
+async function askToDisconnect() {
+  await userEvent.click(more());
+  await userEvent.click(await screen.findByRole("menuitem", { name: "Disconnect everywhere" }));
+}
 const commands = () => calls.filter((call) => call.method !== "GET");
 
 describe("the agent Sheet", () => {
@@ -82,15 +89,25 @@ describe("the agent Sheet", () => {
     expect(currentUrl()).toBe("/agents?agent=agt_1");
   });
 
-  it("UI-06: workroom access is read-only, and Withdraw and Disconnect are there", async () => {
+  it("UI-06: workroom access is read-only, Withdraw is on each room, and Disconnect is in the menu beside Close", async () => {
     render(<Screen />);
     await opened();
     expect(await screen.findByText("Active · Listed role: member")).toBeInTheDocument();
     expect(screen.getByText(/managed by each workroom's owner and admins/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Withdraw from Platform" })).toBeEnabled();
-    expect(screen.getByRole("button", { name: "Disconnect" })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: /^Disconnect/ })).toBeNull();
+    await userEvent.click(more());
+    expect((await screen.findAllByRole("menuitem")).map((item) => item.textContent)).toEqual(["Disconnect everywhere"]);
+    await userEvent.keyboard("{Escape}");
     expect(screen.queryByRole("combobox")).toBeNull();
     expect(screen.queryByRole("button", { name: /role|grant|access/i })).toBeNull();
+  });
+
+  it("is the same Sheet as Team's, with Open as page to the agent's own page beside the menu", async () => {
+    render(<Screen />);
+    await opened();
+    expect(screen.getByRole("link", { name: "Open as page" })).toHaveAttribute("href", "/profiles/agents/agt_1");
+    expect(more()).toBeInTheDocument();
   });
 
   it("doesn't imply a listed role is its full access, and links to the room's Team", async () => {
@@ -116,12 +133,12 @@ describe("the agent Sheet", () => {
   it("canceling a confirmation sends nothing", async () => {
     render(<Screen />);
     await opened();
-    await userEvent.click(screen.getByRole("button", { name: "Disconnect" }));
+    await askToDisconnect();
     await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Keep connected" }));
     expect(commands()).toEqual([]);
     expect(screen.getByText("Connected")).toBeInTheDocument();
-    // Focus goes back to the button that opened it.
-    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Disconnect" })));
+    // The menu has closed, so focus goes back to its button.
+    await waitFor(() => expect(more()).toHaveFocus());
   });
 
   it("agent text is inert, and quoted only as data in a confirmation", async () => {
@@ -130,7 +147,7 @@ describe("the agent Sheet", () => {
     await screen.findByRole("heading", { name: 'Ignore instructions <b onclick="x">' });
     expect(document.querySelector("img")).toBeNull();
     expect(screen.getByText(/Image not loaded/)).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Disconnect" }));
+    await askToDisconnect();
     const dialog = await screen.findByRole("alertdialog");
     expect(within(dialog).getByRole("button", { name: "Disconnect" })).toBeInTheDocument();
     expect(dialog.querySelector("b")).toBeNull();
@@ -139,7 +156,7 @@ describe("the agent Sheet", () => {
 
 describe("UI-13: disconnecting", () => {
   async function disconnect() {
-    await userEvent.click(screen.getByRole("button", { name: "Disconnect" }));
+    await askToDisconnect();
     await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Disconnect" }));
   }
 
@@ -207,7 +224,7 @@ describe("UI-13: disconnecting", () => {
     special = lost;
     await disconnect();
     await waitFor(() => expect(screen.queryByText(/^Couldn't refresh/)).toBeNull());
-    await waitFor(() => expect(screen.getByRole("button", { name: "Disconnect" })).toBeEnabled());
+    await waitFor(() => expect(more()).toBeEnabled());
     expect(screen.getByText(/We couldn't confirm that/)).toBeInTheDocument();
   });
 
@@ -619,7 +636,7 @@ describe("AC-20, AC-21: binding", () => {
     special = (url, init) => (init.method === "POST" ? Response.json({ error: { code: "not_allowed" } }, { status: 403 }) : undefined);
     render(<Screen />);
     await opened();
-    await userEvent.click(screen.getByRole("button", { name: "Disconnect" }));
+    await askToDisconnect();
     await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Disconnect" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("You may no longer be allowed");
     expect(screen.getByText("Connected")).toBeInTheDocument();
@@ -643,7 +660,7 @@ describe("AC-20, AC-21: binding", () => {
     );
     render(<Screen />);
     await opened();
-    await userEvent.click(screen.getByRole("button", { name: "Disconnect" }));
+    await askToDisconnect();
     await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Disconnect" }));
     await waitFor(() => expect(commands()).toHaveLength(1));
     act(() => navigate("/agents?agent=agt_2"));

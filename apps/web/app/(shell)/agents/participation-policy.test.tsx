@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SheetLink } from "@/components/sheet/target-sheet";
 import { setUrl } from "@/test/next-navigation";
-import { AgentSheet } from "./agent-sheet";
+import { AgentSheet } from "./agent-details-sheet";
 
 // M4 step 11(a): the participation policy on the agent Sheet, for its organization's admins (decision 159).
 

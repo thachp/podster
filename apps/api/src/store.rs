@@ -830,6 +830,39 @@ CREATE TABLE IF NOT EXISTS app_env_change (seq INTEGER PRIMARY KEY, at INTEGER N
 CREATE TABLE IF NOT EXISTS release_env (release_id TEXT PRIMARY KEY REFERENCES release (id),
   env_version INTEGER NOT NULL CHECK (typeof(env_version) = 'integer' AND env_version >= 0),
   bindings_json TEXT CHECK (bindings_json IS NULL OR json_valid(bindings_json))) WITHOUT ROWID;
+",
+// Step 71 (docs/spec/CYCLES.md, section 2.1): a room's cycles. `cycle_settings` is the room's one switch; a room with no row
+// has cycles off, so no room needs a backfill. `cycle` keeps a cycle's name and goal as text, its dates as calendar dates
+// and `ended_at` once someone chose what happens to its unfinished tasks; `version` moves on every edit and on ending. That
+// cycles never overlap is `podster_core::cycles`'s rule, since SQLite can't hold it. `task_cycle` is a task's cycle, no row
+// for No cycle, apart from `task` so setting one never moves `task.version`. `task_cycle_change` is the per-task record, IDs
+// only. New tables, so the step runs again safely.
+"
+CREATE TABLE IF NOT EXISTS cycle_settings (singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+  enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+  changed_by TEXT NOT NULL CHECK (length(changed_by) BETWEEN 1 AND 128),
+  changed_at INTEGER NOT NULL CHECK (typeof(changed_at) = 'integer'));
+CREATE TABLE IF NOT EXISTS cycle (id TEXT PRIMARY KEY CHECK (length(id) BETWEEN 1 AND 128),
+  name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 40),
+  goal TEXT NOT NULL CHECK (length(goal) <= 120),
+  start_date TEXT NOT NULL CHECK (start_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]'),
+  end_date TEXT NOT NULL CHECK (end_date GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]' AND end_date >= start_date),
+  ended_at INTEGER CHECK (ended_at IS NULL OR typeof(ended_at) = 'integer'),
+  ended_by TEXT CHECK (ended_by IS NULL OR length(ended_by) BETWEEN 1 AND 128),
+  version INTEGER NOT NULL CHECK (typeof(version) = 'integer' AND version >= 1),
+  created_by TEXT NOT NULL CHECK (length(created_by) BETWEEN 1 AND 128),
+  created_at INTEGER NOT NULL CHECK (typeof(created_at) = 'integer'),
+  updated_at INTEGER NOT NULL CHECK (typeof(updated_at) = 'integer'),
+  CHECK ((ended_at IS NULL) = (ended_by IS NULL))) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS cycle_start ON cycle (start_date);
+CREATE TABLE IF NOT EXISTS task_cycle (task_id TEXT PRIMARY KEY REFERENCES task (id),
+  cycle_id TEXT NOT NULL REFERENCES cycle (id),
+  set_by TEXT NOT NULL CHECK (length(set_by) BETWEEN 1 AND 128),
+  set_at INTEGER NOT NULL CHECK (typeof(set_at) = 'integer')) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS task_cycle_by_cycle ON task_cycle (cycle_id);
+CREATE TABLE IF NOT EXISTS task_cycle_change (seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id TEXT NOT NULL, actor_id TEXT NOT NULL, old_cycle_id TEXT, new_cycle_id TEXT,
+  via TEXT NOT NULL CHECK (via IN ('set', 'create', 'end')), created_at INTEGER NOT NULL);
 "];
 
 /// An alarm time as the moment itself, for the objects outside the room. A wait would be counted from a clock the

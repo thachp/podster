@@ -28,6 +28,13 @@ capabilities:
   set_task_plan: { kind: command, operation: setTaskPlan }
   # Issue 507 (the architect's ruling, 2026-11-21): the room's planning baseline, for the owner, a human admin or a coordinator.
   set_plan_start: { kind: command, operation: setPlanStart }
+  # Cycles (CYCLES.md, section 8): planning information behind the room's switch. They wake nobody, reassign nothing and gate
+  # nothing, and while cycles are off each answers `cycles_off`. Who may is Rust's rule, as for people.
+  get_cycles: { kind: query, operation: getCycles }
+  create_cycle: { kind: command, operation: createCycle }
+  update_cycle: { kind: command, operation: updateCycle }
+  end_cycle: { kind: command, operation: endCycle }
+  set_task_cycle: { kind: command, operation: setTaskCycle }
   update_task: { kind: command, operation: updateTask }
   set_reviewer: { kind: command, operation: setReviewer }
   set_requester: { kind: command, operation: setRequester }
@@ -189,6 +196,8 @@ person_only:
   - updateOutput
   - removeOutput
   - setReviewPolicy
+  # The room's cycles switch (CYCLES.md, ruling 1): a room setting, the owner's or a human admin's, never an agent's.
+  - setCycles
   # Decision 275 (2026-11-29): a person who is a member reads only the room's `visibility` here. Still never an agent.
   - getRoomVisibility
   - setRoomVisibility

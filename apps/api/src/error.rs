@@ -21,6 +21,13 @@ pub enum ApiError {
         code: &'static str,
         retry_after_secs: i64,
     },
+    /// A refusal with facts the contract names beside its code, under `error.details`: IDs and dates, never anything a
+    /// caller wrote. Only `cycle_overlap` carries any, the cycle it clashes with.
+    Detailed {
+        status: u16,
+        code: &'static str,
+        details: serde_json::Value,
+    },
     Internal(String),
 }
 
@@ -44,6 +51,19 @@ impl ApiError {
                     status,
                     code,
                     retry_after_secs: seconds.max(1),
+                }
+            }
+            other => other,
+        }
+    }
+    /// The same refusal, with `details` beside its code. Only a refusal with a code carries them.
+    pub fn with_details(self, details: serde_json::Value) -> ApiError {
+        match self {
+            ApiError::Api { status, code } | ApiError::Explained { status, code, .. } => {
+                ApiError::Detailed {
+                    status,
+                    code,
+                    details,
                 }
             }
             other => other,
@@ -170,7 +190,8 @@ impl ApiError {
         match self {
             ApiError::Api { status, code }
             | ApiError::Explained { status, code, .. }
-            | ApiError::Later { status, code, .. } => (*status, code),
+            | ApiError::Later { status, code, .. }
+            | ApiError::Detailed { status, code, .. } => (*status, code),
             ApiError::Internal(_) => (500, "internal_error"),
         }
     }
@@ -181,7 +202,8 @@ impl ApiError {
         match self {
             ApiError::Api { code, .. }
             | ApiError::Explained { code, .. }
-            | ApiError::Later { code, .. } => Some(code),
+            | ApiError::Later { code, .. }
+            | ApiError::Detailed { code, .. } => Some(code),
             ApiError::Internal(_) => None,
         }
     }
@@ -195,10 +217,11 @@ impl ApiError {
             ApiError::Explained { message, .. } => message,
             _ => code,
         };
-        let mut response = Response::from_json(
-            &serde_json::json!({ "error": { "code": code, "message": message } }),
-        )?
-        .with_status(status);
+        let mut body = serde_json::json!({ "error": { "code": code, "message": message } });
+        if let ApiError::Detailed { details, .. } = &self {
+            body["error"]["details"] = details.clone();
+        }
+        let mut response = Response::from_json(&body)?.with_status(status);
         if let ApiError::Later {
             retry_after_secs, ..
         } = &self

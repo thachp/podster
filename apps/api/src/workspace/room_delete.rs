@@ -74,6 +74,11 @@ const ERASED: &[&str] = &[
     "invitation",
     "idempotency",
     "denial",
+    // A room's cycles (CYCLES.md, section 2.1): each task's first, since it names a cycle and a task.
+    "task_cycle_change",
+    "task_cycle",
+    "cycle",
+    "cycle_settings",
     "task",
 ];
 

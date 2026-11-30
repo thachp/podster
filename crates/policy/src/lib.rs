@@ -6,6 +6,7 @@
 use podster_core::{PrincipalId, Task};
 
 pub mod app_env;
+pub mod cycles;
 pub mod files;
 pub mod moderation;
 pub mod nudge;
@@ -351,6 +352,9 @@ pub enum WorkroomAction {
     /// The room's planning start date and timezone (decision 70), for a person who runs the room or a member coordinating its
     /// plan (the architect's ruling on issue 507, 2026-11-21).
     SetPlanStart,
+    /// Creating, editing and ending the room's cycles (CYCLES.md, section 4): the same people as the planning start date. Turning
+    /// cycles on or off is `ManageRoom`, people only (the architect's ruling 1 of 2026-11-29).
+    ManageCycles,
     /// Leaving the room on one's own (decision 239, CROSS-ORG-PEOPLE.md): a person who holds a place here, other than its
     /// owner, who transfers ownership first (the architect's ruling, 2026-11-22). An agent leaves through its owner's
     /// withdrawal instead, whatever role is stored for it.
@@ -429,6 +433,11 @@ pub fn denied_change_name(method: &str, route: &[&str]) -> Option<&'static str> 
         ("PUT", ["outputs", _]) => "output.update",
         ("DELETE", ["outputs", _]) => "output.remove",
         ("PUT", ["plan", "start"]) => "room.set_plan_start",
+        ("PUT", ["planning"]) => "room.set_cycles",
+        ("POST", ["cycles"]) => "room.create_cycle",
+        ("POST", ["cycles", _, "update"]) => "room.update_cycle",
+        ("POST", ["cycles", _, "end"]) => "room.end_cycle",
+        ("PUT", ["tasks", _, "cycle"]) => "task.set_cycle",
         ("POST", ["uploads"]) => "upload.create",
         ("POST", ["members"]) => "member.add",
         ("POST", ["members", _, "role"]) => "member.change_role",
@@ -557,7 +566,9 @@ pub fn authorize_workroom(caller: &Caller, action: WorkroomAction) -> Verdict {
         | WorkroomAction::ReadAuditLog
         | WorkroomAction::ManageRoom
         | WorkroomAction::PlanRelationship => is_human_admin(caller),
-        WorkroomAction::SetPlanStart => is_human_admin(caller) || coordinates_plan(caller),
+        WorkroomAction::SetPlanStart | WorkroomAction::ManageCycles => {
+            is_human_admin(caller) || coordinates_plan(caller)
+        }
         WorkroomAction::LeaveRoom => {
             caller.kind == PrincipalKind::Person && caller.role != Role::Owner
         }
@@ -775,7 +786,7 @@ pub fn may_decide_review(kind: PrincipalKind, room_requires_person: bool) -> boo
 
 /// Room events anyone in the room can see, whatever their scope: what they can already read in the room's brief and
 /// openings. Everything else about the room, such as who joined or left, follows what they can see of its participants.
-pub const EVENTS_FOR_EVERYONE: [&str; 16] = [
+pub const EVENTS_FOR_EVERYONE: [&str; 17] = [
     "workspace.created",
     "workspace.archived",
     "workspace.unarchived",
@@ -785,6 +796,8 @@ pub const EVENTS_FOR_EVERYONE: [&str; 16] = [
     "workspace.restored",
     "workspace.brief_changed",
     "workspace.review_policy_changed",
+    // Cycles turned on or off change what everyone in the room sees (CYCLES.md, section 7). Which way is in the audit log.
+    cycles::CYCLES_CHANGED,
     // Everyone in a room should know when what it says becomes public, or stops being (ADR 0008). IDs only.
     "room.published",
     "room.unpublished",
@@ -878,7 +891,10 @@ pub fn can_see_event(
             && repositories::sees_grant(caller, actor);
     }
     match task {
-        Some(_) if kind == TASK_PLAN_CHANGED => sees_whole_room(caller),
+        // A task's cycle change names an actor someone limited may not otherwise see, so it goes as a plan edit does.
+        Some(_) if kind == TASK_PLAN_CHANGED || kind == cycles::TASK_CYCLE_CHANGED => {
+            sees_whole_room(caller)
+        }
         // What Podster saw of a task's pull request is shown to fewer than may read the task.
         Some(task) if is_task_change_event(kind) => repositories::sees_task_change(caller, task),
         // A merge's events: those shown the task's change, and whoever asked for the merge, as actor or as subject,

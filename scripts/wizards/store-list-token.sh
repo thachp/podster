@@ -228,9 +228,11 @@ set_env_secret() {
 }
 
 # cf_get URL_PATH TOKEN prints Cloudflare's answer to a GET. The token and the URL go to curl as a config on standard
-# input (-K -), so neither is on a command line.
+# input (-K -), so neither is on a command line. Some endpoints (the Workers ones) pretty-print their JSON, so the
+# spaces around each key's colon are removed: the callers match compact text such as "success":true.
 cf_get() {
-  printf 'header = "Authorization: Bearer %s"\nurl = "https://api.cloudflare.com/client/v4/%s"\nsilent\nmax-time = 20\n' "$2" "$1" | curl -K - 2>/dev/null || true
+  { printf 'header = "Authorization: Bearer %s"\nurl = "https://api.cloudflare.com/client/v4/%s"\nsilent\nmax-time = 20\n' "$2" "$1" | curl -K - 2>/dev/null || true; } \
+    | sed -E 's/"[[:space:]]*:[[:space:]]*/":/g'
 }
 
 # ninety_days_out prints the date 90 days from today, on macOS or Linux.

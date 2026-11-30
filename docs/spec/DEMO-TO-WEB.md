@@ -370,7 +370,7 @@ On staging:
 - Moving a Planned card with the keyboard changes its order through `setTaskPlan`; a stale `plan_revision` shows the conflict, and no key or drag moves a card to another stage.
 - The 60-task load-more and "Loaded tasks only · partial" labels still show.
 
-*Update, 2026-11-29 (owner):* the Board, List and Timeline fill the page's width, as the demo's `.content` does, rather than stopping at a 72rem column with empty space on the right. Room pages have no shared width cap; each page sets its own, and Board, History and Team now set none.
+*Update, 2026-11-29 (owner):* the Board, List and Timeline fill the page's width, as the demo's `.content` does, rather than stopping at a 72rem column with empty space on the right. Room pages have no shared width cap; each page sets its own, and Board, History and Team now set none. Ship, Settings, Your agents and Explore set none either (owner, 2026-11-29: "it should take the entire width of the page"); only a prose block, such as Explore's claim help, keeps a reading width.
 
 ### Slice 6. Task Sheet, full task page and review
 

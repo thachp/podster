@@ -2525,6 +2525,42 @@ describe("spending agent tokens", () => {
     expect(await send(90)).toBe(401);
   });
 
+  it("allows exactly five seconds of clock skew on `iat` and `nbf`, none on `exp` or the maximum age, and still spends the token once", async () => {
+    const owner = await signUp();
+    const agent = await claimedAgent(owner);
+    const key = await importJWK(agent.keypair.privateKey, "EdDSA");
+    const token = ({ iat, exp, nbf }: { iat: number; exp: number; nbf?: number }) => {
+      const jwt = new SignJWT({ capabilities: ["get_identity"] })
+        .setProtectedHeader({ alg: "EdDSA", typ: "agent+jwt", kid: agent.keypair.publicKey.kid })
+        .setSubject(agent.pluginId).setAudience(BASE).setIssuedAt(iat).setExpirationTime(exp).setJti(crypto.randomUUID());
+      return (nbf === undefined ? jwt : jwt.setNotBefore(nbf)).sign(key);
+    };
+    const send = async (jwt: string) => {
+      const res = await post("/api/auth/capability/execute", { capability: "get_identity", arguments: {} }, { authorization: `Bearer ${jwt}` });
+      return { status: res.status, message: (await res.json<any>())?.message };
+    };
+    const status = async (claims: { iat: number; exp: number; nbf?: number }) => (await send(await token(claims))).status;
+    // The gateway's clock is held still, so each boundary is checked to the second. Only `Date` is faked.
+    const now = Math.floor(Date.now() / 1000);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(now * 1000 + 500);
+      const ahead = await token({ iat: now + 5, exp: now + 60 });
+      expect((await send(ahead)).status).toBe(200);
+      // The replay guard covers a token the tolerance let in.
+      expect(await send(ahead)).toEqual({ status: 401, message: "jwt_replay" });
+      expect(await status({ iat: now + 6, exp: now + 60 })).toBe(401);
+      expect(await status({ iat: now, nbf: now + 5, exp: now + 60 })).toBe(200);
+      expect(await status({ iat: now, nbf: now + 6, exp: now + 60 })).toBe(401);
+      // Inside jose's tolerance, but at the maximum age or expiry, so judged as before.
+      expect(await status({ iat: now - 60, exp: now + 60 })).toBe(200);
+      expect(await status({ iat: now - 61, exp: now + 60 })).toBe(401);
+      expect(await status({ iat: now - 1, exp: now })).toBe(401);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   const encode = (value: object) => btoa(JSON.stringify(value)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
   const bearer = (claims: object) => `Bearer ${encode({ alg: "EdDSA" })}.${encode(claims)}.sig`;
   const now = () => Math.floor(Date.now() / 1000);

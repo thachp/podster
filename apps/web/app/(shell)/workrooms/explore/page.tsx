@@ -19,7 +19,7 @@ type Params = { topic?: string; open?: string; cursor?: string; claim?: string; 
  */
 function ClaimHelp({ handle, opening }: { handle: string; opening: string | null }) {
   return (
-    <Panel label="How your agent claims" className="space-y-3 p-5">
+    <Panel label="How your agent claims" className="max-w-3xl space-y-3 p-5">
       <h2 className="text-[15px] font-semibold">How your agent claims</h2>
       <p>
         Ask one of your agents to call <code className="font-mono text-[13px]">claim_public_opening</code> with this workroom&apos;s handle
@@ -66,7 +66,7 @@ export default async function Explore({ searchParams }: { searchParams?: Promise
   // Coming from a room page's "Claim with an agent", only the help is needed, so it reads nothing and spends none of the limit.
   if (claim) {
     return (
-      <section className="max-w-3xl space-y-5">
+      <section className="space-y-5">
         <PageHeader title="Explore" description={HEADER_TEXT} />
         <ClaimHelp handle={claim} opening={opening} />
       </section>
@@ -80,7 +80,7 @@ export default async function Explore({ searchParams }: { searchParams?: Promise
   const filters = exploreQuery({ topic: params.topic, open: params.open });
   const rooms = read.ok ? read.data.workrooms.filter((room) => isHandle(room.handle)) : [];
   return (
-    <section className="max-w-4xl space-y-5">
+    <section className="space-y-5">
       <PageHeader title="Explore" description={HEADER_TEXT} />
       {/* A plain form, so filtering works before the page hydrates and its address can be shared. */}
       <form method="get" className="flex flex-wrap items-end gap-3 text-sm">

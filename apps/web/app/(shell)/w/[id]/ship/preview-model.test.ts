@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { commitUrl, explainPreviewRefusal, explainPublishRefusal, failureWords, hostLink, mergedCommit, parsePreview, previewRead, previewState, shortBuild, type Preview, type PreviewRelease } from "./preview-model";
+import type { HostnameRequest } from "../settings/release-model";
+import { commitUrl, describePreviewCheck, describePreviewHostname, dnsAndTls, explainPreviewHostnameRefusal, explainPreviewRefusal, explainPublishRefusal, failureWords, hostLink, mergedCommit, parsePreview, previewHostnameRead, previewRead, previewState, shortBuild, type Preview, type PreviewRelease } from "./preview-model";
 
 // M8 step 11: the preview read, its states and refusals, as the Ship panel says them.
 
@@ -113,5 +114,85 @@ describe("refusals, each saying nothing changed", () => {
   ])("publish %s", (code, words) => {
     expect(explainPublishRefusal(code, 409)).toMatch(words);
     expect(explainPublishRefusal(code, 409)).toMatch(/Nothing (new )?was asked for\.$/);
+  });
+});
+
+// M8 step 10: the preview's custom hostname, as `getPreviewHostname` answers its owner and admins, and its refusals.
+const hostRequest = (over: Partial<HostnameRequest> = {}): HostnameRequest => ({
+  id: "hr_1",
+  hostname: "preview.example.com",
+  state: "pending",
+  setup_status: "proof_pending",
+  challenge_name: "_podster-challenge.preview.example.com",
+  challenge_value: "c2b1f0e9d8",
+  cname_target: "fallback.apps.example",
+  requested_by: "per_o",
+  requested_at: 1,
+  expires_at: 2,
+  end_reason: null,
+  checked_at: null,
+  next_check_at: null,
+  provider_status: null,
+  ...over,
+});
+
+describe("the preview hostname read", () => {
+  it("reads each answer by its code: a refusal is read-only, and a failure or odd shape is never none", () => {
+    expect(previewHostnameRead({ ok: true, data: { request: null } })).toEqual({ kind: "read", request: null });
+    expect(previewHostnameRead({ ok: true, data: { request: hostRequest() } })).toEqual({ kind: "read", request: hostRequest() });
+    expect(previewHostnameRead({ ok: false, status: 404, code: "not_found" })).toEqual({ kind: "unavailable" });
+    expect(previewHostnameRead({ ok: false, status: 409, code: "previews_off" })).toEqual({ kind: "off" });
+    expect(previewHostnameRead({ ok: false, status: 403, code: "not_allowed" })).toEqual({ kind: "refused" });
+    expect(previewHostnameRead({ ok: false, status: 403, code: "not_a_participant" })).toEqual({ kind: "refused" });
+    for (const failure of [{ status: 404, code: "workspace_not_found" }, { status: 403, code: "access_revoked" }, { status: 0, code: "read_failed" }, { status: 503, code: "standing_unknown" }])
+      expect(previewHostnameRead({ ok: false, ...failure })).toEqual({ kind: "failed" });
+    for (const body of [{}, { request: "x" }, { request: { ...hostRequest(), state: "live" } }, { request: { ...hostRequest(), setup_status: "live" } }, { request: { ...hostRequest(), challenge_value: 1 } }])
+      expect(previewHostnameRead({ ok: true, data: body })).toEqual({ kind: "failed" });
+  });
+
+  it("says DNS proof and TLS apart, only for a request that holds or waits for the name", () => {
+    expect(dnsAndTls(hostRequest())).toEqual({ dns: "waiting", tls: "waiting" });
+    expect(dnsAndTls(hostRequest({ state: "claimed", setup_status: "provider_pending" }))).toEqual({ dns: "proved", tls: "waiting" });
+    expect(dnsAndTls(hostRequest({ state: "claimed", setup_status: "active" }))).toEqual({ dns: "proved", tls: "active" });
+    expect(dnsAndTls(hostRequest({ state: "ending", setup_status: "ended" }))).toBeNull();
+    expect(dnsAndTls(hostRequest({ state: "refused", setup_status: "failed" }))).toBeNull();
+  });
+
+  it("speaks of the preview, not the app, once the name is active or being removed", () => {
+    const active = describePreviewHostname(hostRequest({ state: "claimed", setup_status: "active" }));
+    expect(active).toMatchObject({ label: "Active", meaning: "done" });
+    expect(active.text).toMatch(/preview answers here/);
+    expect(active.text).not.toMatch(/app/);
+    expect(describePreviewHostname(hostRequest({ state: "ending" })).text).toMatch(/one preview hostname/);
+    expect(describePreviewHostname(hostRequest()).label).toBe("Waiting for proof");
+    const check = describePreviewCheck(hostRequest({ state: "claimed", setup_status: "active" }), "provider_pending");
+    expect(check.text).toBe("Cloudflare reports the name active. The preview answers here, to people with access to this room.");
+    expect(describePreviewCheck(hostRequest()).notFound).toBe(true);
+  });
+
+  it("explains each refusal of its commands plainly, saying nothing changed", () => {
+    const cases: Record<string, RegExp> = {
+      not_allowed: /Only this workroom's owner and admins, as people, can change its preview hostname/,
+      not_a_participant: /Only this workroom's owner and admins/,
+      preview_none: /no preview yet/,
+      previews_off: /Previews are switched off/,
+      hostname_unavailable: /app's own domain/,
+      hostname_limit: /already has its one preview hostname/,
+      release_off: /Release is off in this workroom/,
+      workspace_archived: /archived.*Disconnecting still works/,
+      app_suspended: /suspended this workroom's app/,
+      hostname_suspended: /suspended that name/,
+      hostname_check_too_soon: /less than 30 seconds ago/,
+      hostname_not_pending: /isn't waiting for proof/,
+      standing_unknown: /couldn't check/,
+    };
+    for (const [code, words] of Object.entries(cases)) {
+      const said = explainPreviewHostnameRefusal(code, 409);
+      expect(said).toMatch(words);
+      expect(said).toMatch(/Nothing changed\./);
+      expect(said).not.toMatch(/switched on\./);
+    }
+    // Never "release_needs_public_room": a private room may have one (decision 251). Any other code still reads plainly.
+    expect(explainPreviewHostnameRefusal("hostname_reserved")).toMatch(/Podster's own domains/);
   });
 });

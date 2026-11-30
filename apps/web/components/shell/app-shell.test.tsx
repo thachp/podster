@@ -8,7 +8,16 @@ import { forgetRoomList, type RoomList } from "./room-list";
 import type { MenuOrg } from "./workroom-menu";
 import { ReportRoom } from "./shell-room";
 
-const account = { name: "Pat Lee", email: "pat@example.test", organizations: [{ id: "org_1", name: "Acme" }, { id: "org_2", name: "Beta" }], currentOrg: "org_2" };
+const account = {
+  name: "Pat Lee",
+  email: "pat@example.test",
+  organizations: [
+    { id: "org_1", name: "Acme", personal: false },
+    { id: "org_p", name: "Pat Lee", personal: true },
+    { id: "org_2", name: "Beta", personal: false },
+  ],
+  currentOrg: "org_2",
+};
 const room: ShellRoom = { id: "ws_1", name: "Billing v2", canManage: true };
 const orgs: MenuOrg[] = [
   { id: "org_1", name: "Acme", personal: false, role: "member" },
@@ -312,7 +321,7 @@ describe("the workroom switcher", () => {
   };
   const groupNames = (menu: HTMLElement) => within(menu).getAllByRole("group").map((group) => group.getAttribute("aria-labelledby") && document.getElementById(group.getAttribute("aria-labelledby")!)?.textContent);
 
-  it("lists rooms as the demo's menu does: Personal first, then each organization, then All workrooms and the start actions", async () => {
+  it("lists All workrooms and the start actions first, then rooms as the demo's menu groups them: Personal, then each organization (issue 743)", async () => {
     shell({ at: null });
     const menu = await openSwitcher(/^Notes,/);
     expect(groupNames(menu)).toEqual(["Personal", "Acme", "Beta"]);
@@ -320,14 +329,14 @@ describe("the workroom switcher", () => {
       .getAllByRole("menuitem")
       .map((item) => [item.textContent, item.getAttribute("href")]);
     expect(items).toEqual([
+      ["All workrooms", "/workrooms"],
+      ["Create an organization", "/organizations/new"],
+      ["Start a workroom", "/workrooms/new"],
       ["NNotes, Owner", "/w/ws_n/overview"],
       ["RRecipes, Owner", "/w/ws_r/overview"],
       ["ANo workrooms yet, Switch to it to start one", "/workrooms"],
       ["AAlpha, Member", "/w/ws_a/overview"],
       ["BVBilling v2, Owner", "/w/ws_1/overview"],
-      ["All workrooms", "/workrooms"],
-      ["Create an organization", "/organizations/new"],
-      ["Start a workroom", "/workrooms/new"],
     ]);
     // Outside a room no row is the current one.
     for (const item of within(menu).getAllByRole("menuitem")) expect(item).not.toHaveAttribute("aria-current");
@@ -403,6 +412,36 @@ describe("the workroom switcher", () => {
     await openSwitcher(/^Billing v2,/);
     expect(fetchMock.mock.calls.filter(([url]) => url === "/api/v1/workspaces")).toHaveLength(1);
     fetchMock.mockImplementation(async () => new Response("null"));
+  });
+
+  it("keeps the actions out of the part that scrolls, so a long list never hides them", async () => {
+    shell({ at: null });
+    const menu = await openSwitcher(/^Notes,/);
+    const actions = menu.querySelector('[data-slot="switcher-actions"]')!;
+    const rooms = menu.querySelector('[data-slot="switcher-rooms"]')!;
+    expect(rooms.className).toContain("overflow-y-auto");
+    expect(menu.className).toContain("overflow-hidden");
+    expect(actions.className).not.toContain("overflow");
+    for (const name of ["All workrooms", "Create an organization", "Start a workroom"]) {
+      expect(actions).toContainElement(within(menu).getByRole("menuitem", { name }));
+      expect(rooms).not.toContainElement(within(menu).getByRole("menuitem", { name }));
+    }
+    expect(rooms).toContainElement(within(menu).getByRole("menuitem", { name: /Notes/ }));
+    expect(actions.compareDocumentPosition(rooms) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("moves through the actions and on into the rooms with the arrow keys", async () => {
+    shell({ at: null });
+    await userEvent.click(screen.getByRole("button", { name: /^Notes,/ }));
+    const menu = await screen.findByRole("menu", { name: "Workrooms" });
+    await userEvent.keyboard("{ArrowDown}");
+    expect(within(menu).getByRole("menuitem", { name: "All workrooms" })).toHaveFocus();
+    await userEvent.keyboard("{ArrowDown}{ArrowDown}{ArrowDown}");
+    expect(within(menu).getByRole("menuitem", { name: /Notes/ })).toHaveFocus();
+    await userEvent.keyboard("{End}");
+    expect(within(menu).getByRole("menuitem", { name: /Billing v2/ })).toHaveFocus();
+    await userEvent.keyboard("{Home}");
+    expect(within(menu).getByRole("menuitem", { name: "All workrooms" })).toHaveFocus();
   });
 
   it("says when the list couldn't be read, and still links to All workrooms", async () => {
@@ -494,10 +533,10 @@ describe("the account menu", () => {
     const menu = await openMenu();
     const items = [...menu.querySelectorAll("a, button")]
       .map((item) => item.textContent?.trim())
-      .filter((text) => text !== "Acme" && text !== "BetaCurrent");
+      .filter((text) => text !== "Acme" && text !== "Personal" && text !== "BetaCurrent");
     expect(items).toEqual(["Account", "Organization", "Notifications", "Connect your chat", "Keyboard shortcuts", "Sign out"]);
     expect(within(menu).queryByText("Billing")).toBeNull();
-    expect(within(menu).getByRole("link", { name: "Connect your chat" })).toHaveAttribute("href", "/settings/connect");
+    expect(within(menu).getByRole("link", { name: "Connect your chat" })).toHaveAttribute("href", "/account/connect");
   });
 
   it("marks the organization the person is working in", async () => {
@@ -505,6 +544,24 @@ describe("the account menu", () => {
     const menu = await openMenu();
     expect(within(menu).getByRole("button", { name: /Beta/ })).toHaveAttribute("aria-pressed", "true");
     expect(within(menu).getByRole("button", { name: /Acme/ })).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("calls the person's own organization Personal in Working in, first, and each team by its real name (issue 743)", async () => {
+    shell();
+    const menu = await openMenu();
+    const scopes = within(within(menu).getByRole("group", { name: "Working in" }))
+      .getAllByRole("button")
+      .map((button) => button.textContent);
+    expect(scopes).toEqual(["Personal", "Acme", "BetaCurrent"]);
+    expect(within(menu).queryByRole("button", { name: /Pat Lee/ })).toBeNull();
+  });
+
+  it("names Personal on its button while working there, and the team's real name otherwise", () => {
+    const { unmount } = shell({ currentOrg: "org_p" });
+    expect(screen.getByRole("button", { name: /^Account menu:/ })).toHaveTextContent("Personal");
+    unmount();
+    shell({ currentOrg: "org_1" });
+    expect(screen.getByRole("button", { name: /^Account menu:/ })).toHaveTextContent("Acme");
   });
 
   it("switching organization only sets a selector, and reads again", async () => {

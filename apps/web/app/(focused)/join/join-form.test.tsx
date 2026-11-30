@@ -43,7 +43,7 @@ describe("joining from a link", () => {
     expect(await screen.findByRole("status")).toHaveTextContent("You joined Acme as a member.");
     expect(calls[1]).toEqual({ url: "/api/org-invitations/accept", body: { token: "oin_1.secret" } });
     expect(sessionStorage.length).toBe(0);
-    expect(screen.getByRole("link", { name: "See its people" })).toHaveAttribute("href", "/settings/organization?org=org_a");
+    expect(screen.getByRole("link", { name: "See its people" })).toHaveAttribute("href", "/organization?org=org_a");
   });
 
   it("keeps the token through sign-in, without putting it in the URL", async () => {

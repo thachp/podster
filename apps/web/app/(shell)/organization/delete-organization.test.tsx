@@ -17,7 +17,7 @@ let reply: { status: number; body: unknown };
 let release: (() => void) | null = null;
 
 beforeEach(() => {
-  setUrl("/settings/organization?org=org_a");
+  setUrl("/organization?org=org_a");
   sent.length = 0;
   reply = { status: 200, body: { status: "deleted" } };
   release = null;
@@ -81,7 +81,7 @@ describe("deleting an organization", () => {
     expect(currentUrl()).toContain("org=org_a");
     expect(document.cookie).toContain("podster-org=org_a");
     release!();
-    await waitFor(() => expect(currentUrl()).toContain("/settings/organization?deleted=1"));
+    await waitFor(() => expect(currentUrl()).toContain("/organization?deleted=1"));
     expect(document.cookie).toContain("podster-org=org_personal");
     expect(routerCalls.refresh).toBeGreaterThan(0);
   });

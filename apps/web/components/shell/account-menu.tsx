@@ -2,24 +2,22 @@
 
 import { Bell, Building2, ChevronsUpDown, Keyboard, LogOut, MessagesSquare, User } from "lucide-react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { Avatar } from "@/components/design-system/bits";
 import { Popover, PopoverClose } from "@/components/design-system/popover";
 import { plainName } from "@/components/agent-content/text";
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
-import { ORG_COOKIE } from "@/lib/gateway/forward";
 import { forgetToken } from "@/lib/join-token";
-import { forgetRoomList } from "./room-list";
+import { useSwitchOrg } from "./switch-org";
+import { scopeName } from "./workroom-menu";
 
 export type AccountMenuProps = {
   name: string;
   email: string;
-  organizations: { id: string; name: string }[];
+  /** The person's organizations from the shell's `/api/orgs` read, with which one is Personal. */
+  organizations: { id: string; name: string; personal: boolean }[];
   currentOrg: string | null;
 };
-
-const YEAR_SECONDS = 60 * 60 * 24 * 365;
 
 /** Up to two letters from a name, for the avatar. */
 export const initialsOf = (name: string) =>
@@ -45,19 +43,15 @@ export const accountMenuPlacement = (isMobile: boolean) =>
  * click close it, and focus goes back to the button. Billing joins it only when billing exists.
  */
 export function AccountMenu({ name, email, organizations, currentOrg, onShortcuts }: AccountMenuProps & { onShortcuts: () => void }) {
-  const router = useRouter();
+  const switchTo = useSwitchOrg();
   const { isMobile } = useSidebar();
   const [open, setOpen] = useState(false);
   const [leaving, setLeaving] = useState(false);
 
   function switchOrg(id: string) {
-    // Only a selector: the gateway checks it against the person's memberships on every request.
-    const secure = location.protocol === "https:" ? "; secure" : "";
-    document.cookie = `${ORG_COOKIE}=${encodeURIComponent(id)}; path=/; max-age=${YEAR_SECONDS}; samesite=lax${secure}`;
     setOpen(false);
-    // Another organization has other rooms, so ⌘K asks again.
-    forgetRoomList();
-    router.refresh();
+    // The page reads again under it, so Organization shows the one switched to.
+    switchTo(id);
   }
 
   async function signOut() {
@@ -95,7 +89,7 @@ export function AccountMenu({ name, email, organizations, currentOrg, onShortcut
               <span className="sr-only">Account menu: </span>
               <span className="grid min-w-0 flex-1 text-left leading-tight">
                 <span className="truncate font-medium">{shown}</span>
-                <span className="truncate text-xs text-muted-foreground">{current ? plainName(current.name) : email}</span>
+                <span className="truncate text-xs text-muted-foreground">{current ? scopeName(current) : email}</span>
               </span>
               <ChevronsUpDown className="ml-auto size-4" aria-hidden />
             </SidebarMenuButton>
@@ -114,19 +108,20 @@ export function AccountMenu({ name, email, organizations, currentOrg, onShortcut
                 <p id="account-menu-orgs" className="px-2.5 py-1 text-xs font-medium tracking-wide text-faint uppercase">
                   Working in
                 </p>
-                {organizations.map((org) => (
+                {/* Personal first, then each team in the gateway's order, as the workroom switcher lists them. */}
+                {[...organizations.filter((org) => org.personal), ...organizations.filter((org) => !org.personal)].map((org) => (
                   <button key={org.id} type="button" className={ITEM} aria-pressed={org.id === current?.id} onClick={() => org.id !== current?.id && switchOrg(org.id)}>
-                    <span className="min-w-0 flex-1 truncate">{plainName(org.name)}</span>
+                    <span className="min-w-0 flex-1 truncate">{scopeName(org)}</span>
                     {org.id === current?.id ? <span className="text-xs text-muted-foreground">Current</span> : null}
                   </button>
                 ))}
               </div>
             ) : null}
             <div className="flex flex-col gap-0.5 border-t border-border pt-1.5">
-              <MenuLink href="/settings/profile" icon={<User aria-hidden />} label="Account" />
-              <MenuLink href="/settings/organization" icon={<Building2 aria-hidden />} label="Organization" />
-              <MenuLink href="/settings/notifications" icon={<Bell aria-hidden />} label="Notifications" />
-              <MenuLink href="/settings/connect" icon={<MessagesSquare aria-hidden />} label="Connect your chat" />
+              <MenuLink href="/account" icon={<User aria-hidden />} label="Account" />
+              <MenuLink href="/organization" icon={<Building2 aria-hidden />} label="Organization" />
+              <MenuLink href="/notifications" icon={<Bell aria-hidden />} label="Notifications" />
+              <MenuLink href="/account/connect" icon={<MessagesSquare aria-hidden />} label="Connect your chat" />
             </div>
             <button type="button" className={ITEM} onClick={shortcuts}>
               <Keyboard aria-hidden /> Keyboard shortcuts

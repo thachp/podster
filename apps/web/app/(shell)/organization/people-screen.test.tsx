@@ -21,7 +21,7 @@ const sent: { method: string; url: string; body: unknown }[] = [];
 let reply: { status: number; body: unknown };
 
 beforeEach(() => {
-  setUrl("/settings/organization");
+  setUrl("/organization");
   sent.length = 0;
   reply = { status: 200, body: {} };
   vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
@@ -110,7 +110,7 @@ describe("people in an organization", () => {
     const dialog = await screen.findByRole("alertdialog");
     expect(dialog).toHaveTextContent("A workroom you own stays on record as yours");
     await user.click(within(dialog).getByRole("button", { name: "Leave organization" }));
-    await waitFor(() => expect(currentUrl()).toBe("/settings/organization?left=1"));
+    await waitFor(() => expect(currentUrl()).toBe("/organization?left=1"));
   });
 
   it("offers nothing in a personal organization", () => {

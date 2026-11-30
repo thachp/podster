@@ -14,6 +14,8 @@ import { setUrl } from "@/test/next-navigation";
  * organization named adds one read, up to `MAX_NAMED_ORGS`.
  */
 const calls = vi.hoisted(() => [] as string[]);
+/** The organization the person is working in, which Organization shows (issue 740). */
+const working = vi.hoisted(() => ({ org: "org_p" }));
 const cached = vi.hoisted(() => new Set<string>());
 const replies = new Map<string, GatewayResult<unknown>>();
 let room: Record<string, unknown>;
@@ -33,7 +35,7 @@ vi.mock("@/lib/gateway/server", () => ({
   },
   // The room listing, which the shell reads outside a room and Today shares, is cached for the render the same way.
   getRoomList: async () => (once("/api/v1/workspaces"), replies.get("/api/v1/workspaces") ?? { ok: true, data: { workspaces: [] } }),
-  getIdentity: async () => (once("/api/v1/me"), { ok: true, data: { id: "per_me", org_id: "org_p", orgs: ["org_a", "org_p"], admin_orgs: [], inbox_unread: 1 } }),
+  getIdentity: async () => (once("/api/v1/me"), { ok: true, data: { id: "per_me", org_id: working.org, orgs: ["org_a", "org_p"], admin_orgs: [], inbox_unread: 1 } }),
   getOrganizations: async () => (
     once("/api/orgs"),
     {
@@ -70,7 +72,7 @@ const { default: AgentInRoom } = await import("./w/[id]/team/agents/[agent]/page
 const { default: Settings } = await import("./w/[id]/settings/page");
 const settingsAt = (section?: string) => Settings({ params, searchParams: Promise.resolve({ section }) });
 const { default: YourWorkrooms } = await import("./workrooms/page");
-const { default: OrganizationSettings } = await import("./settings/organization/page");
+const { default: OrganizationSettings } = await import("./organization/page");
 const { default: NewOrganization } = await import("./organizations/new/page");
 const { default: OrganizationAgent } = await import("./organizations/[org]/agents/[agent]/page");
 
@@ -82,6 +84,7 @@ beforeEach(() => {
   setUrl("/w/ws_1/tasks");
   path.current = "/w/ws_1/tasks";
   calls.length = 0;
+  working.org = "org_p";
   cached.clear();
   replies.clear();
   room = { id: "ws_1", name: "Hello World", owner: "per_me", status: "active", policy_version: 3, goal: "Say hello", brief_by: "per_me", members: [{ principal_id: "agt_1", kind: "agent", org_id: "org_p", role: "member" }] };
@@ -290,14 +293,15 @@ describe("gateway calls per page render", () => {
   });
 
   it("Organization settings, for an admin: members, agents, one page of cards and the audit log", async () => {
-    path.current = "/settings/organization";
+    path.current = "/organization";
     await withShell(() => OrganizationSettings({ searchParams: Promise.resolve({}) }));
     expect(calls.toSorted()).toEqual(["/api/agents", "/api/orgs", "/api/orgs/org_p/audit", "/api/orgs/org_p/members", "/api/v1/me", "/api/v1/workspaces", "/api/v1/workspaces/cards"]);
   });
 
   it("Organization settings, for a member: members and cards, and no agents or audit log, which answer only admins", async () => {
-    path.current = "/settings/organization";
-    await withShell(() => OrganizationSettings({ searchParams: Promise.resolve({ org: "org_a" }) }));
+    path.current = "/organization";
+    working.org = "org_a";
+    await withShell(() => OrganizationSettings({ searchParams: Promise.resolve({}) }));
     expect(calls.toSorted()).toEqual(["/api/orgs", "/api/orgs/org_a/members", "/api/v1/me", "/api/v1/workspaces", "/api/v1/workspaces/cards"]);
   });
 

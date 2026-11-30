@@ -9,20 +9,14 @@ import { describe, expect, it } from "vitest";
  * top-level wrapper, so it isn't caught.
  */
 const ALLOWED: Record<string, string> = {
-  "attention/attention-screen.tsx": "Needs you: not part of the 2026-11-29 widening; its width is still to be ruled",
-  "moderation/page.tsx": "Reports: an operator's queue, not part of the 2026-11-29 widening; its width is still to be ruled",
-  "organizations/[org]/agents/[agent]/page.tsx": "An organization's agent: not part of the 2026-11-29 widening; its width is still to be ruled",
   "organizations/new/create-organization.tsx": "A form, at the demo's .form width of 640px",
   "organizations/new/page.tsx": "Create an organization: a form page, as the demo lays it out",
-  "oversight/[room]/[agent]/page.tsx": "Oversight: not part of the 2026-11-29 widening; its width is still to be ruled",
   "report/page.tsx": "Report a public workroom: a short form with prose, kept at a reading width",
   "settings/connect/connect-chat.tsx": "Connect your chat: steps of prose, as the demo's 720px block",
   "settings/layout.tsx": "Account settings: the demo's panels stop at 640px",
-  "w/[id]/team/agents/[agent]/agent-screen.tsx": "An agent's page in a room: not part of the 2026-11-29 widening; its width is still to be ruled",
-  "workrooms/page.tsx": "Your workrooms: not part of the 2026-11-29 widening; its width is still to be ruled",
 };
 
-/** Pages the owner asked to fill the width, which must never be allowed a cap. */
+/** Pages the owner asked to fill the width (2026-11-29, and six more on 2026-11-30), which must never be allowed a cap. */
 const FULL_WIDTH = [
   "w/[id]/activity/page.tsx",
   "w/[id]/team/page.tsx",
@@ -32,6 +26,12 @@ const FULL_WIDTH = [
   "w/[id]/settings/settings-sections.tsx",
   "agents/layout.tsx",
   "workrooms/explore/page.tsx",
+  "attention/attention-screen.tsx",
+  "workrooms/page.tsx",
+  "moderation/page.tsx",
+  "oversight/[room]/[agent]/page.tsx",
+  "organizations/[org]/agents/[agent]/page.tsx",
+  "w/[id]/team/agents/[agent]/agent-screen.tsx",
 ];
 
 const root = join(process.cwd(), "app", "(shell)");

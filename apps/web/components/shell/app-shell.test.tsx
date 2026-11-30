@@ -4,14 +4,31 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { routerCalls, setUrl } from "@/test/next-navigation";
 import { accountMenuPlacement } from "./account-menu";
 import { AppShell, type ShellRoom } from "./app-shell";
-import { forgetRoomList } from "./command-palette";
+import { forgetRoomList, type RoomList } from "./room-list";
+import type { MenuOrg } from "./workroom-menu";
 import { ReportRoom } from "./shell-room";
 
 const account = { name: "Pat Lee", email: "pat@example.test", organizations: [{ id: "org_1", name: "Acme" }, { id: "org_2", name: "Beta" }], currentOrg: "org_2" };
 const room: ShellRoom = { id: "ws_1", name: "Billing v2", canManage: true };
-const shell = ({ unread = 0, at = room as ShellRoom | null, open = true }: { unread?: number | null; at?: ShellRoom | null; open?: boolean } = {}) =>
+const orgs: MenuOrg[] = [
+  { id: "org_1", name: "Acme", personal: false, role: "member" },
+  { id: "org_p", name: "Pat Lee", personal: true, role: "admin" },
+  { id: "org_2", name: "Beta", personal: false, role: "admin" },
+];
+/** The listing, by name as the API orders it. `org_id` is the organization the person's membership counts under. */
+const listed: RoomList = {
+  ok: true,
+  rows: [
+    { workspace_id: "ws_a", workspace_name: "Alpha", role: "member", status: "active", org_id: "org_2" },
+    { workspace_id: "ws_1", workspace_name: "Billing v2", role: "owner", status: "active", org_id: "org_2" },
+    { workspace_id: "ws_n", workspace_name: "Notes", role: "owner", status: "active", org_id: "org_p" },
+    { workspace_id: "ws_r", workspace_name: "Recipes", role: "owner", status: "active", org_id: "org_p" },
+  ],
+};
+type ShellOptions = { unread?: number | null; at?: ShellRoom | null; open?: boolean; rooms?: RoomList | null; menuOrgs?: MenuOrg[] | null; lastRoom?: string | null; currentOrg?: string };
+const shell = ({ unread = 0, at = room as ShellRoom | null, open = true, rooms = listed, menuOrgs = orgs, lastRoom = null, currentOrg = account.currentOrg }: ShellOptions = {}) =>
   render(
-    <AppShell unread={unread} account={account} room={at} sidebarOpen={open}>
+    <AppShell unread={unread} account={{ ...account, currentOrg }} room={at} sidebarOpen={open} rooms={rooms} orgs={menuOrgs} lastRoom={lastRoom}>
       content
     </AppShell>,
   );
@@ -34,35 +51,97 @@ describe("the Sidebar", () => {
   it("is one Sidebar for everyone: Today, then the Workroom part, then the Agents part (decision 261, the demo since 2026-11-28)", () => {
     shell({ at: null });
     const navs = screen.getAllByRole("navigation").filter((nav) => nav.getAttribute("aria-label") !== "Breadcrumb");
-    expect(navs.map((nav) => within(nav).getAllByRole("link").map((link) => link.textContent))).toEqual([["Today"], ["Your workrooms"], ["Your agents", "Explore"]]);
+    expect(navs.map((nav) => within(nav).getAllByRole("link").map((link) => link.textContent))).toEqual([["Today"], ["Brief", "Board", "Ship", "History", "Team", "Rules"], ["Your agents", "Explore"]]);
     expect(screen.getByRole("link", { name: "Today" })).toHaveAttribute("href", "/attention");
     // Each part is named by its visible label.
     expect(screen.getByText("Workroom")).toHaveAttribute("id", "sidebar-part-workroom");
     expect(names("Agents")).toEqual(["Your agents", "Explore"]);
   });
 
-  it("outside a room, the Workroom part is Your workrooms, with no card and no room pages", () => {
+  it("outside a room keeps the workroom card and a Personal room's pages, not a Your workrooms link (owner, 2026-11-29)", () => {
     shell({ at: null });
-    expect(names("Workroom")).toEqual(["Your workrooms"]);
-    expect(screen.queryByRole("link", { name: /Switch workroom/ })).toBeNull();
+    expect(screen.getByRole("button", { name: /^Notes,\s*Switch workroom$/ })).toHaveAttribute("aria-haspopup", "menu");
+    expect(screen.queryByRole("link", { name: "Your workrooms" })).toBeNull();
+    const hrefs = within(screen.getByRole("navigation", { name: "Workroom" }))
+      .getAllByRole("link")
+      .map((link) => link.getAttribute("href"));
+    expect(hrefs).toEqual(["/w/ws_n/overview", "/w/ws_n/tasks", "/w/ws_n/ship", "/w/ws_n/activity", "/w/ws_n/team", "/w/ws_n/settings"]);
+    // None of them is the page the person is on.
+    for (const link of within(screen.getByRole("navigation", { name: "Workroom" })).getAllByRole("link")) expect(link).not.toHaveAttribute("aria-current");
+  });
+
+  it("outside a room stays on Personal whichever organization is active, so its pages don't change meaning", () => {
+    for (const currentOrg of ["org_2", "org_1", "org_p"]) {
+      const { unmount } = shell({ at: null, currentOrg });
+      expect(screen.getByRole("button", { name: /^Notes,/ })).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /^(Alpha|Billing v2),/ })).toBeNull();
+      unmount();
+    }
+  });
+
+  it("outside a room shows the last room the person was in when it's Personal's, and never another organization's", () => {
+    const first = shell({ at: null, lastRoom: "ws_r" });
+    expect(screen.getByRole("button", { name: /^Recipes,/ })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Board" })).toHaveAttribute("href", "/w/ws_r/tasks");
+    first.unmount();
+    shell({ at: null, lastRoom: "ws_1" });
+    expect(screen.getByRole("button", { name: /^Notes,/ })).toBeInTheDocument();
+  });
+
+  it("prefers an active Personal room to an archived one", () => {
+    shell({ at: null, rooms: { ok: true, rows: [{ workspace_id: "ws_old", workspace_name: "Archive", role: "owner", status: "archived", org_id: "org_p" }, { workspace_id: "ws_new", workspace_name: "Zeta", role: "owner", status: "active", org_id: "org_p" }] } });
+    expect(screen.getByRole("button", { name: /^Zeta,/ })).toBeInTheDocument();
+  });
+
+  it("with no Personal rooms, shows the demo's empty Personal card, and Start a workroom only while acting in Personal", () => {
+    const empty: RoomList = { ok: true, rows: listed.ok ? listed.rows.filter((row) => row.org_id !== "org_p") : [] };
+    const first = shell({ at: null, rooms: empty, currentOrg: "org_p" });
+    expect(screen.getByRole("button", { name: /^Pat Lee,\s*No workrooms yet · start one$/ })).toBeInTheDocument();
+    expect(names("Workroom")).toEqual(["Start a workroom"]);
+    expect(screen.getByRole("link", { name: "Start a workroom" })).toHaveAttribute("href", "/workrooms/new");
+    expect(screen.queryByRole("link", { name: "Brief" })).toBeNull();
+    first.unmount();
+    // A room goes to the organization the person is acting in, so from another one starting here would land elsewhere.
+    shell({ at: null, rooms: empty, currentOrg: "org_2" });
+    expect(screen.getByRole("button", { name: /^Pat Lee,\s*No workrooms yet$/ })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Start a workroom" })).toBeNull();
+    expect(screen.queryByRole("navigation", { name: "Workroom" })).toBeNull();
+  });
+
+  it("without the organizations or the list, names no room and offers no room's pages", () => {
+    const first = shell({ at: null, menuOrgs: null });
+    expect(screen.getByRole("button", { name: /^Workrooms,\s*Switch workroom$/ })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Brief" })).toBeNull();
+    first.unmount();
+    shell({ at: null, rooms: { ok: false } });
+    expect(screen.getByRole("button", { name: /^Workrooms,\s*Switch workroom$/ })).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Brief" })).toBeNull();
   });
 
-  it("offers no start action, Spend or Track record, which need reads or decisions the web doesn't have", () => {
-    shell({ at: null });
-    for (const name of ["Start a workroom", "Add an agent", "Spend", "Track record"]) expect(screen.queryByRole("link", { name })).toBeNull();
+  it("after a client navigation out of a room, whose render read no list, asks the list ⌘K shares, once", async () => {
+    fetchMock.mockImplementation(async () => new Response(JSON.stringify({ workspaces: listed.ok ? listed.rows : [] }), { headers: { "content-type": "application/json" } }));
+    shell({ at: null, rooms: null });
+    expect(screen.getByRole("button", { name: /Loading workrooms/ })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: /^Notes,/ })).toBeInTheDocument();
+    expect(fetchMock.mock.calls.filter(([url]) => url === "/api/v1/workspaces")).toHaveLength(1);
+    fetchMock.mockImplementation(async () => new Response("null"));
   });
 
-  it("inside a room shows its card, linking to Your workrooms, and its pages on today's routes", () => {
+  it("offers no Add an agent, Spend or Track record, which need reads or decisions the web doesn't have", () => {
+    shell({ at: null });
+    for (const name of ["Add an agent", "Spend", "Track record"]) expect(screen.queryByRole("link", { name })).toBeNull();
+  });
+
+  it("inside a room shows its card, the switcher, and its pages on today's routes", () => {
     setUrl("/w/ws_1/tasks");
     shell();
-    expect(screen.getByRole("link", { name: /^Billing v2,\s*Switch workroom$/ })).toHaveAttribute("href", "/workrooms");
+    expect(screen.getByRole("button", { name: /^Billing v2,\s*Switch workroom$/ })).toHaveAttribute("aria-haspopup", "menu");
     expect(names("Workroom")).toEqual(["Brief", "Board", "Ship", "History", "Team", "Rules"]);
     const hrefs = within(screen.getByRole("navigation", { name: "Workroom" }))
       .getAllByRole("link")
       .map((link) => link.getAttribute("href"));
     expect(hrefs).toEqual(["/w/ws_1/overview", "/w/ws_1/tasks", "/w/ws_1/ship", "/w/ws_1/activity", "/w/ws_1/team", "/w/ws_1/settings"]);
-    // The card stands in for Your workrooms, and Today, still first, opens every room's Today, as its count counts.
+    // Your workrooms is in the card's menu, and Today, still first, opens every room's Today, as its count counts.
     expect(screen.queryByRole("link", { name: "Your workrooms" })).toBeNull();
     expect(names("Today")).toEqual(["Today"]);
     expect(screen.getByRole("link", { name: "Today" })).toHaveAttribute("href", "/attention");
@@ -72,7 +151,7 @@ describe("the Sidebar", () => {
   it("Today scoped to a room is inside it: its card, Today current, and no room page (slice 4)", () => {
     setUrl("/attention?room=ws_1");
     shell();
-    expect(screen.getByRole("link", { name: /^Billing v2,\s*Switch workroom$/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Billing v2,\s*Switch workroom$/ })).toBeInTheDocument();
     expect(screen.getAllByRole("link", { name: "Today" })).toHaveLength(1);
     expect(screen.getByRole("link", { name: "Today" })).toHaveAttribute("href", "/attention");
     expect(within(screen.getByRole("navigation", { name: "Today" })).getByRole("link", { name: "Today" })).toHaveAttribute("aria-current", "page");
@@ -85,8 +164,10 @@ describe("the Sidebar", () => {
   it("Today naming a room no read answered for stays outside any room, so the link shows nothing about it", () => {
     setUrl("/attention?room=ws_9");
     shell();
-    expect(screen.queryByRole("link", { name: /Switch workroom/ })).toBeNull();
-    expect(names("Workroom")).toEqual(["Your workrooms"]);
+    expect(screen.queryByRole("button", { name: /^This workroom/ })).toBeNull();
+    // Outside any room, the card is Personal's, as anywhere else outside one.
+    expect(screen.getByRole("button", { name: /^Notes,/ })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Rules" })).toHaveAttribute("href", "/w/ws_n/settings");
     expect(screen.getByRole("link", { name: "Today" })).toHaveAttribute("href", "/attention");
     expect(within(screen.getByRole("navigation", { name: "Today" })).getByRole("link", { name: "Today" })).toHaveAttribute("aria-current", "page");
   });
@@ -98,7 +179,7 @@ describe("the Sidebar", () => {
         <ReportRoom id="ws_2" name="Launch" canManage={false} />
       </AppShell>,
     );
-    expect(screen.getByRole("link", { name: /^Launch,\s*Switch workroom$/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Launch,\s*Switch workroom$/ })).toBeInTheDocument();
   });
 
   it("offers Rules to everyone in the room, since it's read-only for those who can't manage it", () => {
@@ -111,7 +192,7 @@ describe("the Sidebar", () => {
     setUrl("/w/ws_2/team");
     shell();
     expect(screen.queryByText("Billing v2")).toBeNull();
-    expect(screen.getByRole("link", { name: /^This workroom,\s*Switch workroom$/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^This workroom,\s*Switch workroom$/ })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Rules" })).toHaveAttribute("href", "/w/ws_2/settings");
     expect(screen.getByRole("link", { name: "Team" })).toHaveAttribute("href", "/w/ws_2/team");
   });
@@ -123,7 +204,7 @@ describe("the Sidebar", () => {
         <ReportRoom id="ws_2" name="Launch" canManage />
       </AppShell>,
     );
-    expect(screen.getByRole("link", { name: /^Launch,\s*Switch workroom$/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Launch,\s*Switch workroom$/ })).toBeInTheDocument();
     expect(names("Workroom")).toContain("Rules");
     expect(within(screen.getByRole("navigation", { name: "Breadcrumb" })).getByText("Launch")).toBeInTheDocument();
   });
@@ -160,8 +241,6 @@ describe("the Sidebar", () => {
 
   it.each([
     ["/attention", "Today"],
-    ["/workrooms", "Your workrooms"],
-    ["/workrooms/new", "Your workrooms"],
     ["/workrooms/explore", "Explore"],
     ["/agents/connect", "Your agents"],
     ["/oversight/ws_1/agt_1", "Your agents"],
@@ -222,6 +301,135 @@ describe("the Sidebar", () => {
     shell();
     expect(screen.getByRole("link", { name: "Skip to content" })).toHaveAttribute("href", "#main-content");
     expect(screen.getByRole("main")).toHaveAttribute("id", "main-content");
+  });
+});
+
+describe("the workroom switcher", () => {
+  const openSwitcher = async (name: RegExp) => {
+    await userEvent.click(screen.getByRole("button", { name }));
+    return screen.findByRole("menu", { name: "Workrooms" });
+  };
+  const groupNames = (menu: HTMLElement) => within(menu).getAllByRole("group").map((group) => group.getAttribute("aria-labelledby") && document.getElementById(group.getAttribute("aria-labelledby")!)?.textContent);
+
+  it("lists rooms as the demo's menu does: Personal first, then each organization, then All workrooms and the start actions", async () => {
+    shell({ at: null });
+    const menu = await openSwitcher(/^Notes,/);
+    expect(groupNames(menu)).toEqual(["Personal", "Acme", "Beta"]);
+    const items = within(menu)
+      .getAllByRole("menuitem")
+      .map((item) => [item.textContent, item.getAttribute("href")]);
+    expect(items).toEqual([
+      ["NNotes, Owner", "/w/ws_n/overview"],
+      ["RRecipes, Owner", "/w/ws_r/overview"],
+      ["ANo workrooms yet, Switch to it to start one", "/workrooms"],
+      ["AAlpha, Member", "/w/ws_a/overview"],
+      ["BVBilling v2, Owner", "/w/ws_1/overview"],
+      ["All workrooms", "/workrooms"],
+      ["Create an organization", "/organizations/new"],
+      ["Start a workroom", "/workrooms/new"],
+    ]);
+    // Outside a room no row is the current one.
+    for (const item of within(menu).getAllByRole("menuitem")) expect(item).not.toHaveAttribute("aria-current");
+    // The shell's own list seeded the one ⌘K shares, so opening asks nothing.
+    expect(fetchMock.mock.calls.filter(([url]) => url === "/api/v1/workspaces")).toHaveLength(0);
+  });
+
+  it("lists apart, under Other organizations, a room counted under Personal that the person doesn't own, and never shows it as Personal's", async () => {
+    const withShared: RoomList = { ok: true, rows: [{ workspace_id: "ws_s", workspace_name: "Aardvark", role: "member", status: "active", org_id: "org_p" }, ...(listed.ok ? listed.rows : [])] };
+    shell({ at: null, rooms: withShared, lastRoom: "ws_s" });
+    // Their last room, and first by name, but another organization's: the card stays on a room Personal owns.
+    expect(screen.getByRole("button", { name: /^Notes,/ })).toBeInTheDocument();
+    const menu = await openSwitcher(/^Notes,/);
+    expect(groupNames(menu)).toEqual(["Personal", "Acme", "Beta", "Other organizations"]);
+    const groups = within(menu).getAllByRole("group");
+    expect(within(groups[0]).queryByText("Aardvark")).toBeNull();
+    expect(within(groups[3]).getByRole("menuitem", { name: /Aardvark/ })).toHaveAttribute("href", "/w/ws_s/overview");
+  });
+
+  it("with only invited rooms counted under Personal, shows Personal's empty card", () => {
+    shell({ at: null, rooms: { ok: true, rows: [{ workspace_id: "ws_s", workspace_name: "Shared", role: "member", status: "active", org_id: "org_p" }] }, currentOrg: "org_p" });
+    expect(screen.getByRole("button", { name: /^Pat Lee,\s*No workrooms yet · start one$/ })).toBeInTheDocument();
+  });
+
+  it("asks for the list again on coming out of a room once the shell's own read is past ⌘K's minute", async () => {
+    let now = 1_000_000;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    fetchMock.mockImplementation(async () => new Response(JSON.stringify({ workspaces: [{ workspace_id: "ws_z", workspace_name: "Zebra", role: "owner", status: "active", org_id: "org_p" }] }), { headers: { "content-type": "application/json" } }));
+    const view = (path: string) => (
+      <AppShell unread={0} account={account} room={null} rooms={listed} orgs={orgs}>
+        {path}
+      </AppShell>
+    );
+    setUrl("/agents");
+    const { rerender } = render(view("/agents"));
+    expect(screen.getByRole("button", { name: /^Notes,/ })).toBeInTheDocument();
+    // Into a room and out again within the minute: the seed still answers, and nothing is asked.
+    setUrl("/w/ws_1/tasks");
+    rerender(view("/w/ws_1/tasks"));
+    setUrl("/agents");
+    rerender(view("/agents"));
+    expect(fetchMock.mock.calls.filter(([url]) => url === "/api/v1/workspaces")).toHaveLength(0);
+    // Out again after it: the layout's `rooms` is the first render's, so the list is asked again and the card follows it.
+    setUrl("/w/ws_1/tasks");
+    rerender(view("/w/ws_1/tasks"));
+    now += 61_000;
+    setUrl("/workrooms");
+    rerender(view("/workrooms"));
+    expect(await screen.findByRole("button", { name: /^Zebra,/ })).toBeInTheDocument();
+    expect(fetchMock.mock.calls.filter(([url]) => url === "/api/v1/workspaces")).toHaveLength(1);
+    clock.mockRestore();
+    fetchMock.mockImplementation(async () => new Response("null"));
+  });
+
+  it("offers to start one in an empty organization only while acting in it", async () => {
+    shell({ at: null, currentOrg: "org_1" });
+    const menu = await openSwitcher(/^Notes,/);
+    expect(within(menu).getByRole("menuitem", { name: /No workrooms yet,\s*Start one/ })).toHaveAttribute("href", "/workrooms/new");
+  });
+
+  it("inside a room marks it, reads the list only when opened, and keeps it for the next open", async () => {
+    fetchMock.mockImplementation(async () => new Response(JSON.stringify({ workspaces: listed.ok ? listed.rows : [] }), { headers: { "content-type": "application/json" } }));
+    setUrl("/w/ws_1/tasks");
+    shell({ rooms: null });
+    expect(fetchMock.mock.calls.filter(([url]) => url === "/api/v1/workspaces")).toHaveLength(0);
+    const menu = await openSwitcher(/^Billing v2,/);
+    const current = await within(menu).findByRole("menuitem", { name: /Billing v2/ });
+    expect(current).toHaveAttribute("aria-current", "page");
+    // aria-current says it once; no hidden words repeat it.
+    expect(current).not.toHaveTextContent("current");
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.getByRole("button", { name: /^Billing v2,/ })).toHaveFocus());
+    await openSwitcher(/^Billing v2,/);
+    expect(fetchMock.mock.calls.filter(([url]) => url === "/api/v1/workspaces")).toHaveLength(1);
+    fetchMock.mockImplementation(async () => new Response("null"));
+  });
+
+  it("says when the list couldn't be read, and still links to All workrooms", async () => {
+    setUrl("/w/ws_1/tasks");
+    shell({ rooms: null });
+    const menu = await openSwitcher(/^Billing v2,/);
+    expect(await within(menu).findByText("Your workrooms couldn't be listed just now.")).toBeInTheDocument();
+    expect(within(menu).getByRole("menuitem", { name: "All workrooms" })).toHaveAttribute("href", "/workrooms");
+  });
+
+  it("shows room names as plain text", async () => {
+    shell({ at: null, rooms: { ok: true, rows: [{ workspace_id: "ws_n", workspace_name: "\u202eNotes", role: "owner", status: "active", org_id: "org_p" }] } });
+    expect(screen.getByRole("button", { name: /^Notes,/ })).toBeInTheDocument();
+    const menu = await openSwitcher(/^Notes,/);
+    expect(within(menu).getByRole("menuitem", { name: /^Notes/ }).textContent).not.toContain("\u202e");
+  });
+
+  it("remembers the room the person is in, in their own cookie, only to show it first later", () => {
+    setUrl("/w/ws_1/tasks");
+    shell();
+    expect(document.cookie).toContain("podster-last-room=ws_1");
+    document.cookie = "podster-last-room=; max-age=0; path=/";
+  });
+
+  it("at Your workrooms marks nothing in the Sidebar as current, as the demo does", () => {
+    setUrl("/workrooms");
+    shell({ at: null });
+    expect(screen.getAllByRole("link").filter((link) => link.getAttribute("aria-current") === "page")).toEqual([]);
   });
 });
 

@@ -34,6 +34,8 @@ Nothing here is built. This document turns the concept mockups into one consiste
 
 The workroom card is a link, not a selector, so it doesn't bring back the in-place target switch that AC-21 guards against.
 
+*Update, 2026-11-29 (owner, PR 708):* the card became a selector, after the demo's `roomMenu()`: a menu of the person's rooms by organization. Each row only links to its room's own URL, so it still switches no target in place (AC-21). Details in [DEMO-TO-WEB.md](DEMO-TO-WEB.md) slice 2.
+
 **Built in `apps/web` (demo-to-web slice 3, following `apps/demo` at `efda2c06`).** [Decision 261](PRODUCT.md#decisions-needed) makes it one Sidebar for everyone; the demo's creator and contributor split and its persona switch aren't ported. Since 2026-11-28 the demo has dropped that split too (it keeps the persona switch, as a demo device), ordered Today, the workroom, then agents, and `apps/web` follows that order, following `apps/demo` at `ca075466`.
 
 | Part | In `apps/web` |

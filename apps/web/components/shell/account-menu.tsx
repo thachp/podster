@@ -10,7 +10,7 @@ import { plainName } from "@/components/agent-content/text";
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
 import { ORG_COOKIE } from "@/lib/gateway/forward";
 import { forgetToken } from "@/lib/join-token";
-import { forgetRoomList } from "./command-palette";
+import { forgetRoomList } from "./room-list";
 
 export type AccountMenuProps = {
   name: string;

@@ -2391,7 +2391,12 @@ async function keyboardPaths(s) {
     const box = page.getByRole("dialog").getByLabel("Post a message");
     await box.waitFor({ timeout: 15_000 });
     await page.waitForFunction(() => document.activeElement?.id === "thread-message", null, { timeout: 15_000 });
-    ok((await box.inputValue()).startsWith("@"), `Discuss left the message box without a mention: ${JSON.stringify(await box.inputValue())}`);
+    // The box may be the plain textarea or, once loaded, the formatting editor.
+    const written = await page.evaluate(() => {
+      const field = document.getElementById("thread-message");
+      return field instanceof HTMLTextAreaElement ? field.value : (field?.textContent ?? "");
+    });
+    ok(written.startsWith("@"), `Discuss left the message box without a mention: ${JSON.stringify(written)}`);
     await page.keyboard.press("Escape");
     await page.getByRole("dialog").waitFor({ state: "hidden", timeout: 15_000 });
     // Radix gives focus back on the next task, so this waits for it rather than reading it at once.
@@ -2890,7 +2895,9 @@ async function keyboardPaths(s) {
     }
   });
 
-  await keyboardPath("the message box's preview works by keyboard, and changes nothing that's sent", async () => {
+  // The message box formats as you write (issue 735), with Lexical, and what's sent is the Markdown exactly as written: the
+  // closed trial (PR 80) escaped `_`, `~` and `\\` in what people typed, and that's what this checks most.
+  await keyboardPath("the message box formats as you write, by keyboard, and sends what was written", async () => {
     const own = await contextFor(s.owner).newPage();
     await own.goto(`${app}/w/${s.room}/tasks?task=${s.composeTask.id}`);
     const sheet = own.getByRole("dialog");
@@ -2904,59 +2911,85 @@ async function keyboardPaths(s) {
     own.on("request", (request) => {
       if (request.method() === "POST" && /\/messages$/.test(new URL(request.url()).pathname)) sent.push(request.postDataJSON().body);
     });
-    const written = "_id ~/foo C:\\Users\\me **bold** `a\\_b`\n\ndef __init__(self, *args):\n\nhttps://ex.com/~me/_x?a=*b <img src=x onerror=\"window.pwned=1\"> [x](javascript:window.pwned=2)";
-    const box = sheet.getByLabel("Post a message");
-    await box.fill(written);
-    const toggle = sheet.getByRole("button", { name: /^(Preview|Edit)$/ });
-    await tabTo(own, sheet.getByRole("button", { name: "Post message" }), "the post button");
-    await toggle.focus();
+    // A plain box until it's focused, then the editor, with focus moved into it.
+    await tabTo(own, sheet.getByLabel("Post a message"), "the message box");
+    const editor = sheet.locator('[data-slot="rich-editor"]');
+    await editor.waitFor({ timeout: 15_000 });
+    await own.waitForFunction(() => document.activeElement?.getAttribute("data-slot") === "rich-editor", null, { timeout: 15_000 });
+    ok((await editor.getAttribute("role")) === "textbox" && (await editor.getAttribute("aria-multiline")) === "true", "the editor isn't a multiline textbox");
+    const literal = "_id ~/foo C:\\Users\\me def __init__(self, *args): https://ex.com/~me/_x?a=*b";
+    await own.keyboard.type(literal);
     await own.keyboard.press("Enter");
-    const preview = sheet.getByRole("region", { name: "Preview of your message" });
-    await preview.locator("strong").first().waitFor({ timeout: 15_000 });
-    ok((await toggle.innerText()).trim() === "Edit", "the toggle doesn't say how to get back");
-    ok((await preview.getByText("Not posted yet", { exact: false }).count()) === 2, "the preview doesn't say it isn't posted, before and after the card");
-    ok(await toggle.evaluate((el) => el === document.activeElement), "focus left the toggle");
-    ok((await preview.locator("img, script, iframe, a[href^='javascript']").count()) === 0, "hostile text became elements in the preview");
-    ok((await own.evaluate(() => window.pwned)) === undefined, "hostile text ran in the preview");
-    await audit(own, "Message preview");
+    // Markdown shortcuts: a list, then bold, as they're typed.
+    await own.keyboard.type("- item one");
     await own.keyboard.press("Enter");
-    await box.waitFor({ timeout: 5_000 });
-    ok((await box.inputValue()) === written, "closing the preview changed the text");
-    ok((await toggle.innerText()).trim() === "Preview", "the toggle didn't go back");
-    await toggle.focus();
+    await own.keyboard.type("item two");
     await own.keyboard.press("Enter");
+    await own.keyboard.press("Enter");
+    await own.keyboard.type("**bold** done");
+    ok((await editor.locator("ul > li").count()) === 2, "typing - didn't make a list");
+    ok((await editor.locator("strong, .font-semibold").filter({ hasText: "bold" }).count()) >= 1, "typing **bold** didn't make it bold");
+    // The toolbar is one tab stop before the box, and arrow keys move along it.
+    await own.keyboard.press(SHIFT_TAB);
+    const toolbar = sheet.getByRole("toolbar", { name: "Formatting" });
+    ok(await toolbar.evaluate((bar) => bar.contains(document.activeElement)), "Shift+Tab from the box didn't reach the formatting toolbar");
+    const first = await own.evaluate(() => document.activeElement?.getAttribute("aria-label"));
+    await own.keyboard.press("ArrowRight");
+    const second = await own.evaluate(() => document.activeElement?.getAttribute("aria-label"));
+    ok(first !== second && second !== null, `arrow keys didn't move along the toolbar: ${first} then ${second}`);
+    await own.keyboard.press("Tab");
+    await own.waitForFunction(() => document.activeElement?.getAttribute("data-slot") === "rich-editor", null, { timeout: 5_000 });
+    // A paste takes only its plain text, so HTML never reaches the box.
+    await editor.evaluate((box) => {
+      const data = new DataTransfer();
+      data.setData("text/plain", " pasted");
+      data.setData("text/html", '<img src=x onerror="window.pwned=1"><b>other</b>');
+      box.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+    });
+    await editor.getByText("pasted", { exact: false }).waitFor({ timeout: 5_000 });
+    ok((await editor.locator("img").count()) === 0 && (await editor.getByText("other").count()) === 0, "a paste's HTML reached the editor");
+    ok((await own.evaluate(() => window.pwned)) === undefined, "a paste ran something");
+    await audit(own, "Message box, formatting");
+    // Markdown shows exactly what will be sent.
+    const toggle = sheet.getByRole("button", { name: "Markdown" });
+    await toggle.click();
+    const markdown = await sheet.locator("textarea#thread-message").inputValue();
+    ok(markdown.startsWith(`${literal}\n- item one\n- item two\n`), `what was typed didn't stay as written: ${JSON.stringify(markdown)}`);
+    ok(/\*\*bold\*\*/.test(markdown), `bold didn't go out as Markdown: ${JSON.stringify(markdown)}`);
+    await toggle.click();
+    await editor.waitFor({ timeout: 5_000 });
     await tabTo(own, sheet.getByRole("button", { name: "Post message" }), "the post button");
     await own.keyboard.press("Enter");
     await sheet.getByText("Posted.").waitFor({ timeout: 15_000 });
-    ok(sent[0] === written, `previewing changed what's sent: ${JSON.stringify(sent[0])}`);
-    ok(await box.evaluate((el) => el === document.activeElement), "focus didn't return to the box");
-    await box.fill(written);
-    await sheet.getByRole("button", { name: "Post message" }).click();
-    await own.waitForFunction(() => document.querySelector("#thread-message")?.value === "", null, { timeout: 15_000 });
-    ok(sent[1] === sent[0], "the body differs with and without previewing");
+    ok(sent[0] === markdown.trim(), `what was sent isn't what the Markdown view showed: ${JSON.stringify(sent[0])}`);
+    await own.waitForFunction(() => document.activeElement?.id === "thread-message", null, { timeout: 5_000 });
+    ok((await editor.innerText()).trim() === "", "the box wasn't cleared after posting");
+    // The thread renders it as it always has, inert.
+    const posted = sheet.getByRole("list", { name: "Messages" }).locator("li").last();
+    await posted.locator("ul li").nth(1).waitFor({ timeout: 15_000 });
+    ok((await posted.locator("img, script, iframe").count()) === 0, "the posted message holds elements it shouldn't");
     ok(refused.length === 0, `the policy refused something: ${refused[0]}`);
     await own.close();
   });
 
-  await keyboardPath("the message box's preview at phone width", async () => {
+  await keyboardPath("the message box's editor at phone width", async () => {
     const phone = await browser.newContext({ reducedMotion: "reduce", viewport: { width: 375, height: 800 }, storageState: await contextFor(s.owner).storageState() });
     const own = await phone.newPage();
     await own.goto(`${app}/w/${s.room}/tasks?task=${s.composeTask.id}`);
     const sheet = own.getByRole("dialog");
     await sheet.getByLabel("Post a message").waitFor({ timeout: 15_000 });
     await hydrated(own);
-    await sheet.getByLabel("Post a message").fill(`A wide one: ${"unbroken".repeat(60)}\n\n| a | b |\n| - | - |\n| ${"wide".repeat(60)} | c |`);
-    const toggle = sheet.getByRole("button", { name: /^(Preview|Edit)$/ });
-    ok(((await toggle.boundingBox())?.height ?? 0) >= 44, "the toggle is under 44px tall at 375px");
-    await toggle.click();
-    await sheet.getByRole("region", { name: "Preview of your message" }).locator("table").waitFor({ timeout: 15_000 });
+    await sheet.getByLabel("Post a message").focus();
+    const editor = sheet.locator('[data-slot="rich-editor"]');
+    await editor.waitFor({ timeout: 15_000 });
+    await own.keyboard.type(`A wide one: ${"unbroken".repeat(60)}`);
+    for (const button of await sheet.getByRole("toolbar", { name: "Formatting" }).getByRole("button").all()) {
+      ok(((await button.boundingBox())?.height ?? 0) >= 44, `${await button.getAttribute("aria-label")} is under 44px tall at 375px`);
+    }
+    ok(((await sheet.getByRole("button", { name: "Markdown" }).boundingBox())?.height ?? 0) >= 44, "Markdown is under 44px tall at 375px");
     const sizes = await sheet.evaluate((dialog) => ({ page: document.documentElement.scrollWidth - window.innerWidth, sheet: dialog.scrollWidth - dialog.clientWidth }));
-    ok(sizes.page <= 0 && sizes.sheet <= 0, `the preview scrolls sideways at 375px: ${JSON.stringify(sizes)}`);
-    // A result too large to apply out of view still formats here, because the preview is in view.
-    await toggle.click();
-    await sheet.getByLabel("Post a message").fill("- item\n".repeat(600).trim());
-    await toggle.click();
-    await sheet.getByRole("region", { name: "Preview of your message" }).locator("li").nth(599).waitFor({ state: "attached", timeout: 15_000 });
+    ok(sizes.page <= 0 && sizes.sheet <= 0, `the editor scrolls sideways at 375px: ${JSON.stringify(sizes)}`);
+    await audit(own, "Message box, formatting, phone");
     await phone.close();
   });
 

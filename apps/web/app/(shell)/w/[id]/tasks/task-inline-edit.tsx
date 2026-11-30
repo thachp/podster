@@ -6,7 +6,7 @@ import { Notice } from "@/components/design-system/layout";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { clientCommand } from "@/lib/gateway/client";
-import { FIELD_CLASS } from "./task-bits";
+import { MarkdownField } from "@/components/markdown-editor/markdown-field";
 import { ConfirmDiscard, taskPath, useIntentKey } from "./task-actions";
 import { asConflict, changeProblem, draftOf, LIMITS, reoffers, taskPatch, textNameOf, tooLong, type Names, type Task } from "./task-model";
 import type { LoadedTask } from "./task-sheet";
@@ -44,11 +44,12 @@ export function InlineTaskEdit({ api, field, me, names, onDone, onNotice }: { ap
   const key = useIntentKey(`update:${task.version}:${JSON.stringify(patch)}`);
   const backToOffered = reoffers(task, patch);
   const formRef = useRef<HTMLFormElement>(null);
-  const fieldRef = useRef<HTMLInputElement & HTMLTextAreaElement>(null);
+  const fieldRef = useRef<HTMLInputElement>(null);
   const at = inlineFailureSlot(field);
   const id = `inline-${field}`;
 
   useEffect(() => {
+    // The title's text is selected, to type over. The instructions' field focuses itself, at the end.
     fieldRef.current?.focus();
     fieldRef.current?.select();
   }, []);
@@ -73,7 +74,9 @@ export function InlineTaskEdit({ api, field, me, names, onDone, onNotice }: { ap
   // reaches first, and only for a key from inside this form. A confirmation above it keeps its own Esc.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || !(event.target instanceof Node) || !formRef.current?.contains(event.target)) return;
+      if (event.key !== "Escape" || !(event.target instanceof Element) || !formRef.current?.contains(event.target)) return;
+      // A form inside this one, such as the editor's link address, has its own Esc.
+      if (event.target.closest("[data-own-escape]")) return;
       event.stopPropagation();
       event.preventDefault();
       if (!savingRef.current) cancelRef.current();
@@ -103,12 +106,6 @@ export function InlineTaskEdit({ api, field, me, names, onDone, onNotice }: { ap
       aria-label={`Edit ${copy.label.toLowerCase()}`}
       data-slot="inline-edit"
       className="space-y-2"
-      onKeyDown={(event) => {
-        if (field !== "title" && event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.nativeEvent.isComposing) {
-          event.preventDefault();
-          formRef.current?.requestSubmit();
-        }
-      }}
     >
       {field === "instructions" && backToOffered ? (
         <Notice tone="warning" className="text-sm">
@@ -118,7 +115,8 @@ export function InlineTaskEdit({ api, field, me, names, onDone, onNotice }: { ap
       {field === "title" ? (
         <Input ref={fieldRef} id={id} aria-label={copy.label} aria-describedby={`${id}-hint`} aria-invalid={problem ? true : undefined} required readOnly={saving} value={value} onChange={(event) => !saving && setValue(event.target.value)} className="h-auto py-1.5 text-lg font-semibold" />
       ) : (
-        <textarea ref={fieldRef} id={id} aria-label={copy.label} aria-describedby={`${id}-hint`} aria-invalid={problem ? true : undefined} required rows={8} readOnly={saving} className={FIELD_CLASS} value={value} onChange={(event) => !saving && setValue(event.target.value)} />
+        // Markdown, with formatting: what's saved is the Markdown, exactly as written.
+        <MarkdownField id={id} label={copy.label} describedBy={`${id}-hint`} invalid={problem !== null} rows={8} readOnly={saving} autoFocus value={value} onChange={(next) => !saving && setValue(next)} onSubmit={() => formRef.current?.requestSubmit()} />
       )}
       {problem ? <p className="text-sm text-foreground">{problem}</p> : null}
       <SheetFailureSlot api={api} at={at} />

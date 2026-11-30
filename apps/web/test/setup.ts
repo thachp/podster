@@ -16,6 +16,10 @@ vi.mock("@/components/agent-content/use-parsed-body", async () => {
   };
 });
 
+// jsdom can't really edit a contenteditable, so component tests keep a Markdown field's plain box. markdown.test.ts and
+// markdown-field.test.tsx test the editor's Markdown and its loading, and the browser run in e2e/a11y.mjs tests the editor.
+vi.mock("@/components/markdown-editor/rich-loader", () => ({ loadRich: () => new Promise(() => undefined) }));
+
 // jsdom has neither, and the Sidebar and Radix ask for them.
 vi.stubGlobal("matchMedia", (query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} }));
 vi.stubGlobal(

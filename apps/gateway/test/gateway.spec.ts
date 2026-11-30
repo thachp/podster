@@ -2690,6 +2690,45 @@ describe("kernel journey across two organizations", () => {
     expect(forecast.critical_paths).toEqual([[build, qa, demo]]);
   });
 
+  it("lets a coordinator agent manage cycles and an ordinary agent only read them, behind the room's switch (CYCLES.md)", async () => {
+    const { personA, lead, architect, room, version } = await setup();
+    const owned = (await dash(personA, "POST", `/v1/workspaces/${room}/tasks`, { title: "Implementation", instructions: "x" })).body.id as string;
+    const body = { workspace_id: room, name: "Cycle 1", goal: "Ship billing", start_date: "2026-11-23", end_date: "2026-11-27" };
+    // Off by default: the read says only that, and a write answers who may first.
+    expect((await lead.tool("get_cycles", { workspace_id: room })).data).toEqual({ enabled: false });
+    expect((await lead.tool("create_cycle", { ...body, idempotency_key: "cy-off" })).code).toBe("not_allowed");
+    // The switch is a person's: no agent tool reaches it, and the room's owner turns it on.
+    expect(capabilitiesFor({}).map((c) => c.name).filter((n) => n.includes("cycle"))).toEqual(["get_cycles", "create_cycle", "update_cycle", "end_cycle", "set_task_cycle"]);
+    expect((await dash(personA, "PUT", `/v1/workspaces/${room}/planning`, { cycles: true, policy_version: await version() })).status).toBe(200);
+    // An ordinary member agent reads, and is refused the rest; a guest on Agent Auth reads; an outsider sees no room.
+    expect((await lead.tool("get_cycles", { workspace_id: room })).data).toMatchObject({ enabled: true, can: { manage: false, switch: false }, cycles: [] });
+    expect((await lead.tool("create_cycle", { ...body, idempotency_key: "cy-member" })).code).toBe("not_allowed");
+    expect((await execute(architect, "get_cycles", { workspace_id: room })).data).toMatchObject({ enabled: true, complete: false });
+    expect((await execute(architect, "create_cycle", { ...body, idempotency_key: "cy-guest" })).code).toBe("not_allowed");
+    const outsider = await mcpAgent(await signUp());
+    expect((await outsider.tool("get_cycles", { workspace_id: room })).code).toBe("workspace_not_found");
+    // With the Coordinator preset the same agent creates, edits and puts the owner's task in a cycle.
+    expect((await dash(personA, "PUT", `/v1/workspaces/${room}/members/${lead.id}/access`, { preset: "coordinator", policy_version: await version() })).status).toBe(200);
+    const made = (await lead.tool("create_cycle", { ...body, idempotency_key: "cy-coordinator" })).data;
+    expect(made).toMatchObject({ name: "Cycle 1", goal: "Ship billing", version: 1 });
+    const clash = await lead.tool("create_cycle", { ...body, name: "Again", idempotency_key: "cy-clash" });
+    expect(clash.code).toBe("cycle_overlap");
+    const renamed = (await lead.tool("update_cycle", { workspace_id: room, cycle_id: made.id, version: 1, name: "Cycle one", idempotency_key: "cy-rename" })).data;
+    expect(renamed).toMatchObject({ name: "Cycle one", version: 2 });
+    const taskVersion = (await lead.tool("get_task", { workspace_id: room, task_id: owned })).data.task.version;
+    expect((await lead.tool("set_task_cycle", { workspace_id: room, task_id: owned, cycle_id: made.id, idempotency_key: "cy-set" })).data).toEqual({ task_id: owned, cycle_id: made.id });
+    expect((await lead.tool("get_task", { workspace_id: room, task_id: owned })).data.task).toMatchObject({ cycle_id: made.id, version: taskVersion });
+    expect((await lead.tool("list_tasks", { workspace_id: room, cycle: made.id })).data.tasks.map((t: any) => t.id)).toEqual([owned]);
+    // Null takes it out again, on the nullable field.
+    expect((await lead.tool("set_task_cycle", { workspace_id: room, task_id: owned, cycle_id: null, idempotency_key: "cy-clear" })).data.cycle_id).toBeNull();
+    const created = (await lead.tool("create_task", { workspace_id: room, title: "QA", instructions: "x", cycle_id: made.id, idempotency_key: "cy-create" })).data;
+    expect(created.cycle_id).toBe(made.id);
+    // Off again, and every tool answers so.
+    expect((await dash(personA, "PUT", `/v1/workspaces/${room}/planning`, { cycles: false, policy_version: await version() })).status).toBe(200);
+    expect((await lead.tool("end_cycle", { workspace_id: room, cycle_id: made.id, version: 2, unfinished: "leave", idempotency_key: "cy-end-off" })).code).toBe("cycles_off");
+    expect((await lead.tool("get_cycles", { workspace_id: room })).data).toEqual({ enabled: false });
+  });
+
   it("passes list_activity's order and cursor through to the API, over both connection methods", async () => {
     const { personA, lead, architect, room, version } = await setup();
     await dash(personA, "PUT", `/v1/workspaces/${room}/brief`, { goal: "Ship", policy_version: await version() });

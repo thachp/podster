@@ -749,6 +749,9 @@ jobs:
       # The shared client's one resend: a reset on a reused connection before any answer, only for a request safe to repeat.
       - run: node target-reset-selftest.mjs
         working-directory: e2e
+      # Agent Auth tokens are signed for each try: a retry after a rate limit's wait carries a new one, a given one as given.
+      - run: node agent-jwt-retry-selftest.mjs
+        working-directory: e2e
       # The staging run's tail reader, fed wrangler's real multi-line JSON shape.
       - run: node tail-stream-selftest.mjs
         working-directory: e2e

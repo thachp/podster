@@ -13,12 +13,14 @@ import {
   type AppEnv,
   type AppEnvRead,
   type AppEnvVariable,
+  appEnvOf,
   ENV_FOOTNOTE,
   ENV_HIDDEN,
   ENV_OFF,
   explainEnvRefusal,
   MAX_VARIABLES,
   nameProblem,
+  newerEnv,
   valueProblem,
 } from "./env-model";
 
@@ -63,7 +65,7 @@ export function EnvSection({
 
 function EnvList({
   roomId,
-  env,
+  env: read,
   manages,
 }: {
   roomId: string;
@@ -74,6 +76,14 @@ function EnvList({
   const { send, clear, retrying } = commands;
   const after = useRef<HTMLDivElement>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
+  // Each command answers the set as changed. Ship's refresh renders the whole page again, which takes a while, and is
+  // dropped if the section is switched before it lands, so the list shows that answer until the page's read catches up.
+  const [answered, setAnswered] = useState<AppEnv | null>(null);
+  const env = newerEnv(read, answered);
+  const took = (data: unknown) => {
+    const next = appEnvOf(data);
+    if (next) setAnswered(next);
+  };
   const base = `/api/v1/workspaces/${encodeURIComponent(roomId)}/app-env`;
   const at = (name: string) => `${base}/${encodeURIComponent(name)}`;
 
@@ -96,7 +106,10 @@ function EnvList({
         explain: explainEnvRefusal,
         conflict:
           "Someone changed the variables while you were working. Reload, then try again.",
-        onOk: () => setDraft(null),
+        onOk: (data: unknown) => {
+          took(data);
+          setDraft(null);
+        },
       },
     );
   const remove = (name: string) =>
@@ -109,6 +122,7 @@ function EnvList({
         explain: explainEnvRefusal,
         conflict:
           "Someone changed the variables while you were working. Reload, then try again.",
+        onOk: took,
       },
     );
 

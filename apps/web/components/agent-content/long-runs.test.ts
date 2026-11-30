@@ -60,18 +60,20 @@ describe("longRunPieces", () => {
 
 describe("parseBody with long runs", () => {
   for (const [name, body] of [
-    ["one text node", `x${"ก".repeat(8190)}`],
-    ["the pieces the parser makes of `]`", "]".repeat(8190)],
+    ["one text node", `x${"ก".repeat(1024)}`],
+    ["the pieces the parser makes of `]`", "]".repeat(1024)],
   ] as const) {
     it(`breaks ${name}, and the text reads the same`, () => {
       const parsed = parseBody(body)!;
-      expect(wbrsIn(parsed.tree.children)).toBeGreaterThan(100);
+      expect(wbrsIn(parsed.tree.children)).toBeGreaterThan(20);
       expect(textOf(parsed.tree.children)).toBe(body);
     });
   }
 
+  // The parser's own cost for these shapes grows with the square of their length (about 2.4 s for 16 KB of `**`, with or without
+  // the breaks; the app's parse time limit stops it in the worker), so a kilobyte is enough to show the breaks.
   it("breaks a run of `**` that the parser makes elements of", () => {
-    expect(wbrsIn(parseBody(`${"**".repeat(4095)}a${"**".repeat(4095)}`)!.tree.children)).toBeGreaterThan(100);
+    expect(wbrsIn(parseBody(`${"**".repeat(256)}a${"**".repeat(256)}`)!.tree.children)).toBeGreaterThan(20);
   });
 
   it("leaves ordinary Markdown as it was", () => {

@@ -1147,7 +1147,7 @@ function taskPage(sheet) {
     prop('Assigned to', assignee) +
     prop('Reviewer', reviewerPicker(t)) +
     (t.who === 'Coding Agent' || t.who === 'Planner' ? prop('Run by', 'Sam Rivera') : '') +
-    prop('Cycle', cycleSelect('t-cycle', S.cycleOf[t.id] || '', ' data-act-change="task-cycle" aria-label="Cycle"')) +
+    prop('Cycle', cycleSelect('t-cycle', S.cycleOf[t.id] || '', ' data-act-change="task-cycle" aria-label="Cycle"' + (member() ? ' disabled title="Only Elena can change cycles"' : ''))) +
     prop('Estimate', e ? (e[1] === 1 ? '1 day' : e[1] + ' days') : '\u2014') +
     (DEPS[t.id] ? prop('Waits on', '<span class="deps">' + DEPS[t.id].map(depChip).join('') + '</span>') : '') +
     (Object.keys(DEPS).filter((k) => DEPS[k].indexOf(t.id) >= 0 && T(Number(k))).length ? prop('Blocks', '<span class="deps">' + Object.keys(DEPS).filter((k) => DEPS[k].indexOf(t.id) >= 0 && T(Number(k))).map((k) => depChip(Number(k))).join('') + '</span>') : '') +
@@ -1273,14 +1273,15 @@ function cycleFilter() {
   const c = curCycle();
   return showFilter([['current', 'Current' + (c ? ' \u00b7 ' + c.name : '')]].concat(S.cycles.filter((x) => x !== c).map((x) => [x.id, x.name + (cycState(x) === 'past' ? ' (ended)' : '')]), [['none', 'No cycle'], ['all', 'All']]), S.cycleF, 'cycle-f', 'Cycle');
 }
-function cycleStrip() {
+function cycleStrip() { const h = cycleStripHtml(); return member() ? h.replace(/data-act="(cycle-[a-z-]+)"/g, 'disabled aria-disabled="true" title="Only Elena can change cycles" data-act="$1"') : h; }
+function cycleStripHtml() {
   const nc = '<button class="btn ghost" style="height:30px" data-act="cycle-new">New cycle</button>';
   if (S.cycleF === 'all' || S.cycleF === 'none') return '<div class="cycle-line"><span class="faint" style="flex:1">' + (S.cycleF === 'all' ? 'Every task in every cycle.' + (S.view === 'list' ? ' Grouped by cycle.' : '') : 'Tasks that aren\'t in a cycle.') + '</span>' + nc + '</div>';
   const c = CYC(cycSel());
   if (!c) { const nx = nextCycle(); return '<div class="panel cycle"><span style="flex:1;min-width:220px"><b style="font-weight:600">No cycle is running</b><br><span class="muted">' + (nx ? esc(nx.name) + ' starts ' + fmtDay(nx.start) + '.' : 'Start one to give the next week or two a goal.') + '</span></span>' + nc + '</div>'; }
   const ts = S.tasks.filter((t) => S.cycleOf[t.id] === c.id); const done = ts.filter((t) => t.stage === 'done').length; const open = ts.length - done;
   const st = cycState(c); const nx = S.cycles.filter((x) => x.id !== c.id && cycState(x) !== 'past').sort((a, b) => a.start < b.start ? -1 : 1)[0];
-  const when = st === 'now' ? workdays(TODAY_ISO, c.end) + ' working days left' : st === 'past' ? 'Ended' : 'Starts in ' + workdays(TODAY_ISO, c.start) + ' working days';
+  const when = st === 'now' ? workdays(TODAY_ISO, c.end) + ' working days left' : st === 'past' ? 'Ended' : 'Starts in ' + (workdays(TODAY_ISO, c.start) - 1) + ' working days';
   const offer = (S.cycEnd === c.id || (st === 'past' && open && !c.kept)) && open
     ? '<div class="confirm" style="flex-basis:100%"><b>' + (st === 'past' ? esc(c.name) + ' ended with ' + open + ' unfinished task' + (open > 1 ? 's' : '') : 'End ' + esc(c.name) + ' today?') + '</b><span class="muted">Nothing moves unless you choose. Agents keep working on the tasks they hold, wherever the task sits.</span><div style="display:flex;gap:8px;flex-wrap:wrap">' +
       (nx ? '<button class="btn primary" data-act="cycle-move" data-to="' + nx.id + '">Move ' + open + ' to ' + esc(nx.name) + '</button>' : '') + '<button class="btn" data-act="cycle-move" data-to="none">Move ' + open + ' to No cycle</button><button class="btn ghost" data-act="cycle-move" data-to="keep">' + (st === 'past' ? 'Leave them here' : 'End it, leave them here') + '</button>' + (S.cycEnd === c.id ? '<button class="btn ghost" data-act="cycle-end-cancel">Cancel</button>' : '') + '</div></div>' : '';
@@ -2925,7 +2926,8 @@ document.addEventListener('click', (e) => {
     case 'cycle-end-cancel': S.cycEnd = null; break;
     case 'cycle-move': { const c = CYC(cycSel()); const to = el.dataset.to; const open = S.tasks.filter((t) => S.cycleOf[t.id] === c.id && t.stage !== 'done');
       if (to !== 'keep') open.forEach((t) => { if (to === 'none') delete S.cycleOf[t.id]; else S.cycleOf[t.id] = to; });
-      if (S.cycEnd === c.id) c.end = '2026-11-23'; c.kept = true; S.cycEnd = null;
+      if (S.cycEnd === c.id) { const y = new Date(dOf(TODAY_ISO).getTime() - 864e5).toISOString().slice(0, 10); c.end = y < c.start ? c.start : y; }
+      c.kept = true; S.cycEnd = null;
       toast(to === 'keep' ? c.name + ' ended. Its unfinished tasks stay in it.' : 'Moved ' + open.length + ' task' + (open.length > 1 ? 's' : '') + ' to ' + (to === 'none' ? 'No cycle' : CYC(to).name) + '.'); break; }
     case 'listf': S.listF = el.dataset.f; break;
     case 'sort': S.sort = el.dataset.k; break;

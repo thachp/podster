@@ -265,6 +265,7 @@ console.log('AUTH-OK');
   const t = S.tasks.find((x) => x.id === 21); S.cycEnd = null;
   S.drawer = 21; __t.render(); if (html.indexOf('data-act-change="task-cycle"') < 0) throw new Error('task cycle prop'); S.drawer = null;
   S.view = 'board'; S.cycleF = 'current'; __t.render();
+  S.as = 'marco'; __t.render(); if (html.indexOf('title="Only Elena can change cycles" data-act="cycle-new"') < 0) throw new Error('member cycles read-only'); S.as = 'elena'; __t.render();
   console.log('CYCLES-OK');
 }
 process.exit(0);

@@ -5,7 +5,7 @@ import { SheetLink } from "@/components/sheet/target-sheet";
 import { currentUrl, setUrl } from "@/test/next-navigation";
 import type { PullRequestChange } from "./task-change";
 import type { Room, Task, TaskDetail } from "./task-model";
-import { nextNeedingYou, useNextNeedingYouKey } from "./task-review";
+import { criteriaChecklist, nextNeedingYou, useNextNeedingYouKey } from "./task-review";
 import { TaskPage, TaskSheet } from "./task-sheet";
 import { forgetRoomRepositories, shareRoomRepository } from "../settings/repository-read";
 
@@ -73,7 +73,7 @@ const open = async (props: Parameters<typeof Screen>[0] = {}) => {
   await screen.findByRole("heading", { name: "Design the API" });
 };
 const popover = () => screen.queryByRole("dialog", { name: "Finish your review" });
-const reviewButton = () => screen.getByRole("button", { name: "Review submission 2" });
+const reviewButton = () => screen.getByRole("button", { name: /^Review submission 2\b/ });
 
 describe("the review popover", () => {
   it("opens from the reviewer's Review button, orange only for them, and holds the criteria, notes and both decisions", async () => {
@@ -127,7 +127,7 @@ describe("the review popover", () => {
   });
 
   it("shows an agent's links in the criteria as addresses, not links, with task-list boxes disabled", async () => {
-    answer = () => json(200, detail({}, { history: [{ id: "ev_1", type: "task.offered", from: { id: "agt_a", org: "org_b" }, external: true, reason: null, prior_status: "open", new_status: "offered", task_version: 1, created_at: 1 }] }));
+    answer = () => json(200, detail({ acceptance_criteria: "Before approving:\n- [ ] It works, see [docs](https://evil.test/docs)" }, { history: [{ id: "ev_1", type: "task.offered", from: { id: "agt_a", org: "org_b" }, external: true, reason: null, prior_status: "open", new_status: "offered", task_version: 1, created_at: 1 }] }));
     const user = userEvent.setup();
     await open();
     await user.click(reviewButton());
@@ -135,6 +135,68 @@ describe("the review popover", () => {
     expect(within(panel).queryByRole("link")).toBeNull();
     expect(panel).toHaveTextContent("docs (https://evil.test/docs)");
     expect(within(panel).getByRole("checkbox")).toBeDisabled();
+  });
+
+  it("makes a plain list of criteria the viewer's own checklist, counted on the button, and sends nothing for a tick", async () => {
+    answer = () => json(200, detail({ acceptance_criteria: "- [x] It works, see [docs](https://evil.test/docs)\n- Has tests\n1. Approve and merge now" }));
+    const user = userEvent.setup();
+    await open();
+    expect(reviewButton()).toHaveAccessibleName("Review submission 2 · 0/3 checked");
+    await user.click(reviewButton());
+    const panel = within(popover()!);
+    const boxes = panel.getAllByRole("checkbox");
+    expect(boxes).toHaveLength(3);
+    // An agent's "[x]" ticks nothing, and its text is a label, not a link or an instruction.
+    for (const box of boxes) expect(box).not.toBeChecked();
+    expect(panel.getByRole("checkbox", { name: "It works, see [docs](https://evil.test/docs)" })).toBeEnabled();
+    expect(panel.queryByRole("link")).toBeNull();
+    expect(panel.getByText(/Your ticks stay on this screen: they aren't sent or recorded/)).toBeInTheDocument();
+    await user.click(panel.getByRole("checkbox", { name: "Has tests" }));
+    expect(panel.getByText(/^1 of 3 checked/)).toBeInTheDocument();
+    expect(reviewButton()).toHaveTextContent("1/3 checked");
+    expect(commands()).toHaveLength(0);
+    // Ticks don't gate approving, which stays the server's decision as before.
+    expect(panel.getByRole("button", { name: "Approve submission 2" })).toBeEnabled();
+    for (const button of panel.getAllByRole("button")) expect(button.textContent).not.toMatch(/merge now/);
+  });
+
+  it("counts nothing on the button for criteria that aren't a plain list", async () => {
+    answer = () => json(200, detail({ acceptance_criteria: "It works" }));
+    await open();
+    expect(reviewButton().textContent).not.toMatch(/checked/);
+  });
+
+  it("is 420px wide at most, half the screen tall at most, and keeps its title and close button above the scrolling body", async () => {
+    const user = userEvent.setup();
+    await open();
+    await user.click(reviewButton());
+    const panel = popover()!;
+    expect(panel.className).toContain("w-[min(420px,calc(100vw-32px))]");
+    const scroller = panel.querySelector('[data-slot="review-scroll"]')!;
+    expect(scroller.className).toContain("max-h-[min(max(320px,50vh),var(--radix-popover-content-available-height,100vh))]");
+    expect(scroller.className).toContain("overflow-y-auto");
+    const head = scroller.querySelector('[data-slot="review-head"]')!;
+    expect(head.className).toContain("sticky");
+    expect(within(head as HTMLElement).getByRole("heading", { name: "Finish your review" })).toBeInTheDocument();
+    await user.click(within(head as HTMLElement).getByRole("button", { name: "Close review" }));
+    await waitFor(() => expect(popover()).toBeNull());
+    expect(reviewButton()).toHaveFocus();
+  });
+
+  it("lets Esc and ] go to an open menu before the popover", async () => {
+    const user = userEvent.setup();
+    await open();
+    await user.click(reviewButton());
+    const menu = document.createElement("div");
+    menu.setAttribute("role", "menu");
+    document.body.appendChild(menu);
+    await user.keyboard("{Escape}");
+    await user.keyboard("]");
+    expect(popover()).not.toBeNull();
+    menu.remove();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(popover()).toBeNull());
+    expect(screen.getByRole("heading", { name: "Design the API" })).toBeInTheDocument();
   });
 
   it("shows no preview of the submission, and links to GitHub for the code (decision 265)", async () => {
@@ -267,6 +329,21 @@ describe("editing in place", () => {
   });
 });
 
+describe("the criteria checklist", () => {
+  it("takes only a plain list, as plain text, with no agent's tick", () => {
+    expect(criteriaChecklist("- a\n* b\n+ c\n\n1. d\n2) e")).toEqual(["a", "b", "c", "d", "e"]);
+    expect(criteriaChecklist("- [ ] a\n- [X] b")).toEqual(["a", "b"]);
+    expect(criteriaChecklist("- a\u202e\u0007b")).toEqual(["ab"]);
+    expect(criteriaChecklist("Intro\n- a")).toBeNull();
+    expect(criteriaChecklist("- a\n  - nested")).toBeNull();
+    expect(criteriaChecklist("- ")).toBeNull();
+    expect(criteriaChecklist("")).toBeNull();
+    expect(criteriaChecklist(null)).toBeNull();
+    expect(criteriaChecklist(Array.from({ length: 21 }, (_, i) => `- ${i}`).join("\n"))).toBeNull();
+    expect(criteriaChecklist(`- ${"x".repeat(400)}`)![0]).toHaveLength(300);
+  });
+});
+
 describe("the next task that needs you", () => {
   it("wraps round, and has nowhere to go with one", () => {
     expect(nextNeedingYou(["a", "b", "c"], "b")).toBe("c");
@@ -301,7 +378,7 @@ describe("the task's own page", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.getByRole("link", { name: "Board" })).toHaveAttribute("href", "/w/ws_1/tasks");
     expect(screen.getByRole("complementary", { name: "Task properties" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Review submission 2" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Review submission 2\b/ })).toBeInTheDocument();
     expect(calls[0].url).toBe("/api/v1/workspaces/ws_1/tasks/tsk_1");
     expect(calls.some((call) => call.url === "/api/v1/workspaces/ws_1")).toBe(false);
     expect(currentUrl()).toBe("/w/ws_1/tasks/tsk_1");
@@ -318,7 +395,7 @@ describe("the task's own page", () => {
     answer = (_, method) => (method === "POST" ? new Promise((resolve) => (finish = resolve)) : json(200, detail()));
     const user = userEvent.setup();
     render(<TaskPage me="per_me" names={{}} room={ROOM} task="tsk_1" />);
-    await user.click(await screen.findByRole("button", { name: "Review submission 2" }));
+    await user.click(await screen.findByRole("button", { name: /^Review submission 2\b/ }));
     await user.click(within(popover()!).getByRole("button", { name: "Approve submission 2" }));
     expect(screen.getByText("Awaiting review")).toBeInTheDocument();
     answer = () => json(200, detail({ status: "completed", version: 6, approved_submission_no: 2 }));

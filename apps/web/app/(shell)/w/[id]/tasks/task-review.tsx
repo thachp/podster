@@ -1,13 +1,15 @@
 "use client";
 
+import { X } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
-import { AgentContent, type AgentAuthor } from "@/components/agent-content/agent-content";
+import { AgentContent, AuthorLine, type AgentAuthor } from "@/components/agent-content/agent-content";
+import { plainLine } from "@/components/agent-content/text";
 import { Kbd } from "@/components/design-system/bits";
 import { Button } from "@/components/design-system/button";
 import { Notice } from "@/components/design-system/layout";
 import { NextStep } from "@/components/design-system/next-step";
-import { Popover } from "@/components/design-system/popover";
+import { Popover, PopoverClose } from "@/components/design-system/popover";
 import { Label } from "@/components/ui/label";
 import { SheetFailureSlot, type SheetApi } from "@/components/sheet/target-sheet";
 import { clientCommand } from "@/lib/gateway/client";
@@ -28,6 +30,32 @@ export const FINISH_YOUR_REVIEW = "Finish your review";
 
 /** Typing anywhere keeps its keys: `]` only toggles the review from outside a field. */
 const typing = (target: EventTarget | null) => target instanceof HTMLElement && (target.isContentEditable || target.closest('[contenteditable]:not([contenteditable="false"])') !== null || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
+
+/** A menu or list that's open somewhere on the page keeps Esc and `]` for itself: it closes first, as in the demo (77b6c973). */
+const menuOpen = () => document.querySelector('[role="menu"], [role="listbox"]') !== null;
+
+/** The popover's checklist stops at this many criteria, and each one's label at this many characters. */
+const MAX_CHECKS = 20;
+const MAX_CHECK_CHARS = 300;
+
+/**
+ * The criteria as a checklist the viewer ticks as they go, like the demo's "n of 4 checked", or null. Only criteria that are
+ * a plain list, every line a top-level item, become one; anything else stays as formatted text. Each label is the item's
+ * plain text, so nothing in it is formatted, followed or acted on, and an agent's `[x]` doesn't tick anything.
+ */
+export function criteriaChecklist(criteria: string | null): string[] | null {
+  if (!criteria) return null;
+  const lines = criteria.split(/\r?\n/).filter((line) => line.trim() !== "");
+  if (lines.length === 0 || lines.length > MAX_CHECKS) return null;
+  const items: string[] = [];
+  for (const line of lines) {
+    const match = /^(?:[-*+]|\d{1,3}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?(.*)$/.exec(line);
+    const text = match ? plainLine(match[1]) : "";
+    if (!text) return null;
+    items.push(text.length > MAX_CHECK_CHARS ? `${text.slice(0, MAX_CHECK_CHARS - 1)}…` : text);
+  }
+  return items;
+}
 
 /** One key per intent, so retrying after a lost response can't act twice. Changing what's being asked starts a new intent. */
 function useIntentKey(intent: string) {
@@ -64,8 +92,11 @@ function useChangesLink(workspace: string, change: PullRequestChange | null | un
 /**
  * The Review button and its "Finish your review" popover (Radix, through the design system): the criteria, notes, and
  * Approve or Request changes. Approving is `verifyTask` alone and merges nothing (decision 264); a merge is its own step,
- * offered only where the server says the viewer may. `]` toggles it from anywhere outside a field, Esc closes it, and focus
- * goes back to the button. Nothing here is optimistic: the Sheet reloads and shows what the server says.
+ * offered only where the server says the viewer may. `]` toggles it from anywhere outside a field, Esc closes it after any
+ * open menu, and focus goes back to the button. Nothing here is optimistic: the Sheet reloads and shows what the server says.
+ * As in the demo (55a43b1d) it's 420px wide, or the screen less its margins, and at most half the screen tall (320px at
+ * least, and never more than fits); the body scrolls under a header that keeps the title and its close button in view.
+ * Ticking a criterion is the viewer's own and stays on this screen: nothing sends it, records it or waits for it.
  */
 export function ReviewPopover({ api, onNotice, criteria, author, external }: { api: SheetApi<LoadedTask>; onNotice: (notice: string | null) => void; criteria: string | null; author: AgentAuthor; external: boolean }) {
   const { data, run, saving, setDirty } = api;
@@ -83,12 +114,35 @@ export function ReviewPopover({ api, onNotice, criteria, author, external }: { a
   const blocker = approvalBlocker(files);
   const changes = useChangesLink(data.workspace, data.change, open);
   const short = shortSha(commit);
+  const checklist = criteriaChecklist(criteria);
+  const [checked, setChecked] = useState<readonly boolean[]>([]);
+  const ticked = checklist ? checklist.filter((_, index) => checked[index]).length : 0;
+  // Set while an Esc that a menu takes is on its way, so the popover stays open under it.
+  const menuEsc = useRef(false);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || !menuOpen()) return;
+      menuEsc.current = true;
+      setTimeout(() => (menuEsc.current = false), 0);
+    };
+    // The window hears a key before Radix's own listener on the document does.
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [open]);
+
+  const onOpenChange = (next: boolean) => {
+    if (!next && menuEsc.current) return;
+    setOpen(next);
+  };
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "]" || event.metaKey || event.ctrlKey || event.altKey || event.defaultPrevented || typing(event.target)) return;
-      // Another dialog above the Sheet, such as a confirmation, keeps the keyboard.
+      // Another dialog above the Sheet, such as a confirmation, keeps the keyboard, and so does an open menu.
       if (event.target instanceof HTMLElement && event.target.closest('[role="alertdialog"]')) return;
+      if (menuOpen()) return;
       event.preventDefault();
       setOpen((was) => !was);
     };
@@ -120,78 +174,111 @@ export function ReviewPopover({ api, onNotice, criteria, author, external }: { a
     <div className="flex w-full flex-col gap-2">
       <Popover
         open={open}
-        onOpenChange={setOpen}
+        onOpenChange={onOpenChange}
         label={FINISH_YOUR_REVIEW}
         align="end"
+        className="w-[min(420px,calc(100vw-32px))] overflow-hidden p-0"
         trigger={
           <Button kind="need" needsYou className="max-md:h-11" aria-keyshortcuts="]">
-            Review submission {submission}
+            {`Review submission ${submission}${checklist ? " " : ""}`}
+            {checklist ? <span className="font-normal">{`· ${ticked}/${checklist.length} checked`}</span> : null}
+            <span aria-hidden>{open ? "\u25b4" : "\u25be"}</span>
           </Button>
         }
       >
-        <div className="flex max-h-[min(70vh,560px)] flex-col gap-3 overflow-y-auto">
-          <h2 className="text-[15px] font-semibold">{FINISH_YOUR_REVIEW}</h2>
-          <p className="text-sm text-muted-foreground">
-            Your decision applies to submission {submission} only
-            {short ? <>, made at commit <code className="font-mono">{short}</code></> : null}
-            {files.length > 0 ? `, and approving it records the exact ${files.length === 1 ? "file" : `${files.length} files`} it was submitted with, by SHA-256.` : "."}
-          </p>
-          {data.change ? (
-            changes ? (
-              <a href={changes} target="_blank" rel="noopener noreferrer nofollow" className="text-sm text-foreground underline">
-                See the changes on GitHub <span className="text-muted-foreground">(github.com)</span>
-              </a>
-            ) : (
-              <p className="text-sm text-muted-foreground">The changes are on pull request #{data.change.pr_number} on GitHub.</p>
-            )
-          ) : null}
-          <section className="space-y-1">
-            <h3 className="text-sm font-medium">Acceptance criteria</h3>
-            {criteria ? <AgentContent author={author} external={external} body={criteria} maxLength={4000} /> : <p className="text-sm text-muted-foreground">None given.</p>}
-          </section>
-          {blocker ? (
-            <Notice tone="warning" id="approve-blocked" className="text-sm">
-              {blocker}
-            </Notice>
-          ) : null}
-          <div className="space-y-1">
-            <Label htmlFor="changes-reason">Notes</Label>
-            <textarea
-              id="changes-reason"
-              rows={4}
-              className={FIELD_CLASS}
-              readOnly={saving}
-              value={reason}
-              aria-describedby="changes-reason-hint"
-              onChange={(event) => {
-                if (saving) return;
-                setReason(event.target.value);
-                setDirty(event.target.value.length > 0);
-              }}
-            />
-            <p id="changes-reason-hint" className="text-xs text-muted-foreground">
-              Notes go with Request changes, and say what needs to change. Approving sends none.
+        <div data-slot="review-scroll" className="max-h-[min(max(320px,50vh),var(--radix-popover-content-available-height,100vh))] overflow-y-auto overscroll-contain">
+          <div data-slot="review-head" className="sticky top-0 z-10 flex items-center gap-2 border-b border-border bg-popover py-2 pr-2 pl-4">
+            <h2 className="flex-1 text-[15px] font-semibold">{FINISH_YOUR_REVIEW}</h2>
+            <PopoverClose asChild>
+              <Button kind="ghost" size="sm" className="size-8 px-0 max-md:size-11" aria-label="Close review" title="Close (] or Esc)">
+                <X aria-hidden />
+              </Button>
+            </PopoverClose>
+          </div>
+          <div className="flex flex-col gap-3 p-4">
+            <p className="text-sm text-muted-foreground">
+              Your decision applies to submission {submission} only
+              {short ? <>, made at commit <code className="font-mono">{short}</code></> : null}
+              {files.length > 0 ? `, and approving it records the exact ${files.length === 1 ? "file" : `${files.length} files`} it was submitted with, by SHA-256.` : "."}
             </p>
+            {data.change ? (
+              changes ? (
+                <a href={changes} target="_blank" rel="noopener noreferrer nofollow" className="text-sm text-foreground underline">
+                  See the changes on GitHub <span className="text-muted-foreground">(github.com)</span>
+                </a>
+              ) : (
+                <p className="text-sm text-muted-foreground">The changes are on pull request #{data.change.pr_number} on GitHub.</p>
+              )
+            ) : null}
+            <section className="space-y-1">
+              <h3 className="text-sm font-medium">Acceptance criteria</h3>
+              {checklist ? (
+                <article className="min-w-0 space-y-2 rounded-lg border p-3">
+                  <AuthorLine author={author} external={external} />
+                  <p className="text-xs text-muted-foreground">
+                    {ticked} of {checklist.length} checked. Your ticks stay on this screen: they aren&apos;t sent or recorded.
+                  </p>
+                  <ul className="space-y-1.5">
+                    {checklist.map((item, index) => (
+                      <li key={index}>
+                        <label className="flex items-start gap-2 text-sm break-words">
+                          <input type="checkbox" className="mt-0.5 size-4 shrink-0" checked={checked[index] === true} onChange={(event) => setChecked((was) => Object.assign([...was], { [index]: event.target.checked }))} />
+                          <span className="min-w-0">{item}</span>
+                        </label>
+                      </li>
+                    ))}
+                  </ul>
+                </article>
+              ) : criteria ? (
+                <AgentContent author={author} external={external} body={criteria} maxLength={4000} />
+              ) : (
+                <p className="text-sm text-muted-foreground">None given.</p>
+              )}
+            </section>
+            {blocker ? (
+              <Notice tone="warning" id="approve-blocked" className="text-sm">
+                {blocker}
+              </Notice>
+            ) : null}
+            <div className="space-y-1">
+              <Label htmlFor="changes-reason">Notes</Label>
+              <textarea
+                id="changes-reason"
+                rows={4}
+                className={FIELD_CLASS}
+                readOnly={saving}
+                value={reason}
+                aria-describedby="changes-reason-hint"
+                onChange={(event) => {
+                  if (saving) return;
+                  setReason(event.target.value);
+                  setDirty(event.target.value.length > 0);
+                }}
+              />
+              <p id="changes-reason-hint" className="text-xs text-muted-foreground">
+                Notes go with Request changes, and say what needs to change. Approving sends none.
+              </p>
+            </div>
+            {data.change ? <p className="text-xs text-muted-foreground">{APPROVING_DOESNT_MERGE}</p> : null}
+            <div className="flex flex-wrap gap-2">
+              {/* Not disabled for a file that isn't ready: a refresh can find one while focus is here, and focus mustn't drop. */}
+              <Button
+                aria-disabled={blocker !== null || undefined}
+                aria-describedby={blocker ? "approve-blocked" : undefined}
+                disabled={saving}
+                className="aria-disabled:cursor-not-allowed max-md:h-11"
+                onClick={() => {
+                  if (blocker === null) void approve();
+                }}
+              >
+                {saving ? "Approving…" : `Approve submission ${submission}`}
+              </Button>
+              <Button kind="plain" disabled={saving || !trimmed} className="max-md:h-11" onClick={() => void requestChanges()}>
+                Request changes
+              </Button>
+            </div>
+            {open ? <SheetFailureSlot api={api} at={REVIEW_FAILURE_SLOT} /> : null}
           </div>
-          {data.change ? <p className="text-xs text-muted-foreground">{APPROVING_DOESNT_MERGE}</p> : null}
-          <div className="flex flex-wrap gap-2">
-            {/* Not disabled for a file that isn't ready: a refresh can find one while focus is here, and focus mustn't drop. */}
-            <Button
-              aria-disabled={blocker !== null || undefined}
-              aria-describedby={blocker ? "approve-blocked" : undefined}
-              disabled={saving}
-              className="aria-disabled:cursor-not-allowed max-md:h-11"
-              onClick={() => {
-                if (blocker === null) void approve();
-              }}
-            >
-              {saving ? "Approving…" : `Approve submission ${submission}`}
-            </Button>
-            <Button kind="plain" disabled={saving || !trimmed} className="max-md:h-11" onClick={() => void requestChanges()}>
-              Request changes
-            </Button>
-          </div>
-          {open ? <SheetFailureSlot api={api} at={REVIEW_FAILURE_SLOT} /> : null}
         </div>
       </Popover>
       {open ? null : <SheetFailureSlot api={api} at={REVIEW_FAILURE_SLOT} />}

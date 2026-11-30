@@ -95,6 +95,22 @@ export const kindOf = (principal: string) => (principal.startsWith("agt_") ? ("a
 /** People and agents choose their own names, so these never go on screen unsanitized. An ID comes from the server, and costs nothing to treat the same. */
 export const nameOf = (id: string, me: string, names: Names) => (id === me ? "You" : plainName(names[id] ?? id));
 
+/** The room records its own acts, such as a release going live, as this actor (apps/api's `moderation::PODSTER`). */
+export const PODSTER_ACTOR = "podster";
+
+/** Whether `id` has a name someone chose, as opposed to "You" or a fallback. */
+export const hasChosenName = (id: string, me: string, names: Names) => id !== me && Object.hasOwn(names, id);
+
+/**
+ * Who did something, for a sentence or an author line (issue 738): as `nameOf`, but an ID this page has no name for is
+ * "Podster", "An agent" or "Someone", never the raw ID, which stays in titles and technical details. Pickers keep `nameOf`,
+ * where two unnamed people must still be told apart.
+ */
+export const actorNameOf = (id: string, me: string, names: Names) => (id === me || Object.hasOwn(names, id) ? nameOf(id, me, names) : id === PODSTER_ACTOR ? "Podster" : kindOf(id) === "agent" ? "An agent" : "Someone");
+
+/** `actorNameOf` for places that take text only, with the chosen-name label `textNameOf` adds. A fallback is ours, so it gets none. */
+export const actorTextOf = (id: string, me: string, names: Names) => (hasChosenName(id, me, names) ? textNameOf(id, me, names) : actorNameOf(id, me, names));
+
 /** Whether a name could pass for Podster, the room's authority or the viewer. "You" for the viewer is ours, and nobody chose it. */
 export const isChosenName = (id: string, name: string, me: string) => id !== me && authoritySoundingName(name);
 

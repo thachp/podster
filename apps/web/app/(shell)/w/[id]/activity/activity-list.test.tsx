@@ -396,6 +396,15 @@ describe("History's event words (issue 738)", () => {
     expect(within(details).getByText("task.brand_new").tagName).toBe("CODE");
   });
 
+  it("names an actor it can't name in words, never by ID, and gives Podster no chosen-name badge", () => {
+    render(<ActivityList roomId="ws_1" filters="" first={[event("a", { from: { id: "per_zHIAq7" } }), event("b", { type: "release.live", from: { id: "podster" }, task_id: null, task_title: null })]} nextBefore={null} newest="/w/ws_1/activity" fromOlder={false} me="per_me" names={{}} orgNames={{}} now={2} />);
+    const [person, podster] = screen.getAllByRole("listitem");
+    expect(within(person).getByTitle("per_zHIAq7")).toHaveTextContent("Someone");
+    expect(person.textContent).not.toContain("per_zHIAq7");
+    expect(within(podster).getByTitle("podster")).toHaveTextContent("Podster");
+    expect(within(podster).queryByText(/Name chosen/)).toBeNull();
+  });
+
   it("renders a type that looks like markup as text", () => {
     const item = row("<img src=x onerror=alert(1)>");
     expect(item.querySelector("img")).toBeNull();

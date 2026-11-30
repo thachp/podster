@@ -1,5 +1,5 @@
 import { eventLabel } from "../w/[id]/activity/event-labels";
-import { kindOf, textNameOf, type Names, type Task } from "../w/[id]/tasks/task-model";
+import { actorTextOf, type Names, type Task } from "../w/[id]/tasks/task-model";
 
 export type InboxEvent = { seq: number; event_id: string; workspace_id: string; type: string; task_id: string | null; actor_id: string | null; created_at: number };
 export type Inbox = { events: InboxEvent[]; acked_seq: number; unread: number; dropped: number };
@@ -28,23 +28,13 @@ const SENTENCES: Record<string, string> = {
   "task.message": "posted a message",
 };
 
-/** The room records its own acts, such as a release going live, as this actor (apps/api's `moderation::PODSTER`). */
-const PODSTER_ACTOR = "podster";
-
-/** Who acted, in words. An ID this page has no name for is never shown as the name (issue 738): it's someone, or an agent. */
-function actorText(actor: string | null, me: string, names: Names) {
-  if (!actor) return "Someone";
-  if (actor === me || Object.hasOwn(names, actor)) return textNameOf(actor, me, names);
-  if (actor === PODSTER_ACTOR) return "Podster";
-  return kindOf(actor) === "agent" ? "An agent" : "Someone";
-}
-
 /**
- * System wording around IDs only. Inbox events carry no agent text, and none goes in here. Today's own words come first;
- * any other type gets History's (`event-labels.ts`), which says "made a change" for one it doesn't know.
+ * System wording around IDs only. Inbox events carry no agent text, and none goes in here. An actor this page has no name for is
+ * "Someone", "An agent" or "Podster", never its ID (`actorTextOf`). Today's own words come first; any other type gets History's
+ * (`event-labels.ts`), which says "made a change" for one it doesn't know.
  */
 export function describeEvent(event: Pick<InboxEvent, "type" | "actor_id">, me: string, names: Names) {
-  return `${actorText(event.actor_id, me, names)} ${Object.hasOwn(SENTENCES, event.type) ? SENTENCES[event.type] : eventLabel(event.type)}`;
+  return `${event.actor_id ? actorTextOf(event.actor_id, me, names) : "Someone"} ${Object.hasOwn(SENTENCES, event.type) ? SENTENCES[event.type] : eventLabel(event.type)}`;
 }
 
 /**

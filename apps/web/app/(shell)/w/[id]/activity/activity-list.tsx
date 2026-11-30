@@ -11,7 +11,7 @@ import { initialsOf } from "@/components/shell/account-menu";
 import { clientQuery } from "@/lib/gateway/client";
 import { goToSignIn } from "../tasks/go-to-sign-in";
 import { useLoadOnScroll } from "../tasks/task-pages";
-import { isSelfReviewedMerge, kindOf, nameOf, textNameOf } from "../tasks/task-model";
+import { actorNameOf, actorTextOf, hasChosenName, isSelfReviewedMerge, kindOf } from "../tasks/task-model";
 import { byDay, dayLabel, eventsText, eventVerb, historyShowOf, inShow, SHOW_NOUN, showText } from "./model";
 import { isKnownEventType } from "./event-labels";
 import { Time } from "./time";
@@ -127,8 +127,9 @@ export function ActivityList({ roomId, filters, first, nextBefore, newest, fromO
           </h2>
           <ol className="rounded-[14px] border border-border bg-surface">
             {events.map((event) => {
-              const author = { name: nameOf(event.from.id, me, names), kind: kindOf(event.from.id), organization: event.from.org ? (orgNames[event.from.org] ?? event.from.org) : undefined, viewer: event.from.id === me };
-              const shownName = textNameOf(event.from.id, me, names);
+              // A fallback name ("Someone", "Podster") is ours, as "You" is, so it gets no chosen-name badge. No `ownText` is passed below, so this changes nothing else.
+              const author = { name: actorNameOf(event.from.id, me, names), kind: kindOf(event.from.id), organization: event.from.org ? (orgNames[event.from.org] ?? event.from.org) : undefined, viewer: event.from.id === me || !hasChosenName(event.from.id, me, names) };
+              const shownName = actorTextOf(event.from.id, me, names);
               return (
                 <li key={event.id} className="flex gap-3.5 border-b border-border px-4 py-[13px] text-sm last:border-b-0">
                   <Avatar name={shownName} initials={initialsOf(shownName)} agent={author.kind === "agent"} size="sm" decorative />

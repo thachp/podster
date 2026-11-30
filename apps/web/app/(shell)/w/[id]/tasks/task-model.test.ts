@@ -340,3 +340,17 @@ describe("who can be named reviewer", () => {
     expect(flagged(task, room, "admin")).toEqual({ requester: false, reviewer: true });
   });
 });
+
+describe("actorNameOf (issue 738)", () => {
+  it("never shows an ID it has no name for, and keeps chosen names and You", async () => {
+    const { actorNameOf, actorTextOf } = await import("./task-model");
+    expect(actorNameOf("per_zHIAq7", "per_me", {})).toBe("Someone");
+    expect(actorNameOf("agt_x", "per_me", {})).toBe("An agent");
+    expect(actorNameOf("podster", "per_me", {})).toBe("Podster");
+    expect(actorTextOf("podster", "per_me", {})).toBe("Podster");
+    expect(actorNameOf("per_me", "per_me", {})).toBe("You");
+    expect(actorNameOf("agt_x", "per_me", { agt_x: "Builder" })).toBe("Builder");
+    expect(actorTextOf("agt_x", "per_me", { agt_x: "Podster" })).toBe("Podster (name chosen by this agent)");
+    expect(actorNameOf("constructor", "per_me", {})).toBe("Someone");
+  });
+});

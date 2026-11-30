@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { canGoBack, failedStep, historyAt, historyRead, historyTime, liveHeading, parseReleaseList, releaseFailureWords, releaseHistory, releaseNow, stepAt, taskHistory, type ReleaseRecord } from "./release-history";
+import { canGoBack, failedStep, historyAt, historyRead, historyTime, liveHeading, parseReleaseList, releaseFailureWords, releaseHistory, releaseNow, stepAt, stillLive, taskHistory, type ReleaseRecord } from "./release-history";
 import { shipTaskOf, type ShipTask } from "./ship-model";
 
 // `listReleases` (2026-11-29), read for shape, and History's rows from it.
@@ -33,11 +33,13 @@ describe("listReleases, read", () => {
 });
 
 describe("releaseHistory", () => {
-  it("keeps what went live, left, failed or was declined, live first then the server's order; nothing waiting or under way", () => {
+  it("keeps what went live, is on its way, left, failed or was declined, live first then the server's order; nothing waiting for approval", () => {
     const rows = releaseHistory(records(wire(8, "declined"), wire(7, "awaiting_approval"), wire(6, "uploading"), wire(5, "awaiting_confirmation"), wire(4, "failed"), wire(3, "unpublished"), wire(2, "served", true), wire(1, "replaced")));
     expect(rows.map((row) => [row.release.number, row.kind])).toEqual([
       [2, "live"],
       [8, "declined"],
+      [6, "going"],
+      [5, "going"],
       [4, "failed"],
       [3, "unpublished"],
       [1, "replaced"],
@@ -158,5 +160,63 @@ describe("releaseNow, the top of Releases", () => {
     const now = releaseNow(historyRead({ ok: false, status: 403, code: "not_allowed" }, [task]), [task]);
     expect(now.failed).toMatchObject({ number: null, failureCode: "release_too_large" });
     expect(now.takenOff).toBeNull();
+  });
+});
+
+describe("while a newer release is on its way (the architect, 2026-11-30)", () => {
+  // The host is switched to r5's script before r5's marker comes back, so the server says nothing is served.
+  const switching = () => records(wire(5, "awaiting_confirmation"), wire(4, "served"), wire(3, "replaced"));
+
+  it("keeps the release customers had live in History, with the new one on its way", () => {
+    const list = switching();
+    expect(stillLive(list)?.id).toBe(ID(4));
+    const read = historyRead({ ok: true, data: { releases: [wire(5, "awaiting_confirmation"), wire(4, "served"), wire(3, "replaced")], next_cursor: null } });
+    expect(read?.kind === "rows" && read.rows.map((row) => [row.release.number, row.kind])).toEqual([
+      [4, "live"],
+      [5, "going"],
+      [3, "replaced"],
+    ]);
+  });
+
+  it("keeps the banner on it, shows the release on its way, and offers no Go back meanwhile", () => {
+    const list = switching();
+    const now = releaseNow({ kind: "rows", rows: releaseHistory(list, ID(4)), more: false, numbered: true, records: list });
+    expect(now.live?.release.id).toBe(ID(4));
+    expect(now.going?.release.id).toBe(ID(5));
+    expect(now.goBackTo).toBeNull();
+  });
+
+  it("shows nothing kept live where something is served, or nothing is on its way", () => {
+    expect(stillLive(records(wire(5, "awaiting_confirmation"), wire(4, "served", true)))).toBeNull();
+    expect(stillLive(records(wire(5, "failed"), wire(4, "served")))).toBeNull();
+    expect(stillLive(records(wire(5, "awaiting_approval"), wire(4, "served")))).toBeNull();
+    // Unpublishing (private room, suspension, takedown) leaves no record in state served, so nothing is kept live.
+    expect(stillLive(records(wire(5, "queued"), wire(4, "unpublished")))).toBeNull();
+  });
+
+  it("known gap: a held app (no_releaser) or a content stop with a release on its way still shows the one before it live", () => {
+    // The list reads exactly as a switch does: nothing served, r5 on its way, r4 recorded served. Until the marker step sets
+    // r5 back, everyone sees r4 as live.
+    expect(stillLive(records(wire(5, "queued"), wire(4, "served"), wire(3, "replaced")))?.id).toBe(ID(4));
+  });
+
+  it("for a member whose list leaves out the release in flight, shows nothing live rather than a wrong one", () => {
+    // r5 is another person's task, so the member's list has r4 alone, no longer served by the flag.
+    const list = records(wire(4, "served"), wire(3, "replaced"));
+    expect(stillLive(list)).toBeNull();
+    const now = releaseNow({ kind: "rows", rows: releaseHistory(list), more: false, numbered: false, records: list });
+    expect(now.live).toBeNull();
+    expect(now.going).toBeNull();
+    expect(releaseHistory(list).map((row) => [row.release.number, row.kind])).toEqual([[3, "replaced"]]);
+  });
+
+  it("keeps the live release live while a go-back is on its way, going back to the release it names", () => {
+    const list = records(wire(6, "awaiting_confirmation", false, { rollback_to: ID(3) }), wire(5, "served"), wire(3, "replaced"));
+    expect(stillLive(list)?.id).toBe(ID(5));
+    const now = releaseNow({ kind: "rows", rows: releaseHistory(list, ID(5)), more: false, numbered: true, records: list });
+    expect(now.live?.release.id).toBe(ID(5));
+    expect(now.going).toMatchObject({ release: { id: ID(6) }, backTo: { id: ID(3) } });
+    expect(now.takenOff).toBeNull();
+    expect(now.goBackTo).toBeNull();
   });
 });

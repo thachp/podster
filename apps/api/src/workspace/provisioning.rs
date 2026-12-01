@@ -130,6 +130,24 @@ impl Requesters {
         authorize_repository_request(caller, &self.list, &parse_operators(&self.operators))
     }
 
+    /// Whether the caller may link an existing repository (issue 741): the room's rule, then the gateway's claim of both
+    /// IDs, then the list (`podster_policy::repositories::authorize_link_existing`).
+    pub(super) fn authorize_link(
+        &self,
+        caller: &Caller,
+        claim: Option<podster_policy::repositories::UpstreamPick>,
+        pick: podster_policy::repositories::UpstreamPick,
+    ) -> R<()> {
+        podster_policy::repositories::authorize_link_existing(
+            caller,
+            claim,
+            pick,
+            &self.list,
+            &parse_operators(&self.operators),
+        )
+        .map_err(repositories::denied)
+    }
+
     /// Whether this person may ask, as far as the list goes: for the job, about the person who asked, whose place in
     /// the room it checks for itself.
     fn allows(&self, person: &str) -> bool {
@@ -226,6 +244,7 @@ pub(super) fn is_managed_route(tail: &[&str]) -> bool {
         tail,
         ["repository"]
             | ["repository", "retry"]
+            | ["repository", "link"]
             | ["repository", "grants"]
             | ["repository", "grants", _]
     )
@@ -593,24 +612,24 @@ fn set_attempt(sql: &SqlStorage, request_id: &str, attempt: i64, outcome: &str, 
 }
 
 /// How one run of the job ended, for the log.
-struct Ended {
-    state: RequestState,
-    reason: &'static str,
+pub(super) struct Ended {
+    pub(super) state: RequestState,
+    pub(super) reason: &'static str,
     /// The provider's HTTP status, when one decided it.
-    status: u16,
+    pub(super) status: u16,
     /// GitHub rate-limited this run, and said to wait this long. The run is given back and the request stays pending,
     /// for up to `core::RATE_LIMITED_FOR_MS` from its first limit.
-    limited: Option<i64>,
+    pub(super) limited: Option<i64>,
     /// The limit was only a spent-limit `403` (`core::rate_limit::primary_403`). If one comes again after the last
     /// limit's wait is over, it's a refusal, and the run ends as `otherwise`.
-    primary_403: bool,
+    pub(super) primary_403: bool,
     /// The reason this run ends with if what looked like a limit is a refusal.
-    otherwise: &'static str,
+    pub(super) otherwise: &'static str,
     /// A repository this run created read back as not there. Setup waits and reads again, and never fails on that alone.
-    gone_wait: bool,
+    pub(super) gone_wait: bool,
 }
 
-fn failed(reason: &'static str, status: u16) -> Ended {
+pub(super) fn failed(reason: &'static str, status: u16) -> Ended {
     Ended {
         state: RequestState::Failed,
         reason,
@@ -623,7 +642,7 @@ fn failed(reason: &'static str, status: u16) -> Ended {
 }
 
 /// How a run ends when a call to GitHub failed: a rate limit waits, anything else is `reason`.
-fn failed_call(reason: &'static str, failure: Failure) -> Ended {
+pub(super) fn failed_call(reason: &'static str, failure: Failure) -> Ended {
     match failure.rate_limit_wait_ms() {
         Some(wait_ms) => Ended {
             limited: Some(wait_ms),
@@ -636,7 +655,7 @@ fn failed_call(reason: &'static str, failure: Failure) -> Ended {
 }
 
 /// How a run ends when a repository it holds read back as not there: it waits and reads again.
-fn gone_at_setup() -> Ended {
+pub(super) fn gone_at_setup() -> Ended {
     Ended {
         gone_wait: true,
         ..failed("read_back_failed", 404)
@@ -710,6 +729,19 @@ impl Workspace {
         identity: &Identity,
         body: &Value,
     ) -> R<(bool, Option<Counted>)> {
+        self.count_request(identity, |sql, who, requesters| {
+            worth_counting(sql, who, body, requesters)
+        })
+        .await
+    }
+
+    /// The same count, for a request `worth` says the room would record. Linking an existing repository (issue 741) shares
+    /// it, and both counters, with a new repository.
+    pub(super) async fn count_request(
+        &self,
+        identity: &Identity,
+        worth: impl FnOnce(&SqlStorage, &Participant, &Requesters) -> R<bool>,
+    ) -> R<(bool, Option<Counted>)> {
         let sql = self.state.storage().sql();
         // Whoever the command would refuse costs no count. The command refuses them itself, in its transaction.
         let Ok(who) = resolve_caller(&sql, identity) else {
@@ -717,7 +749,7 @@ impl Workspace {
         };
         // That includes someone this deployment doesn't let ask: no place is taken for them, in either object.
         let requesters = requesters(&self.env, &sql)?;
-        if !matches!(worth_counting(&sql, &who, body, &requesters), Ok(true)) {
+        if !matches!(worth(&sql, &who, &requesters), Ok(true)) {
             let delegated = self.org_delegated().await == Some(true);
             // A test holds this call here, after it decided not to count, to change the room before its transaction.
             #[cfg(feature = "failpoints")]
@@ -975,6 +1007,10 @@ impl Workspace {
                     "{}",
                     json!({ "at": "provision", "room": room, "request": request_id, "outcome": state, "reason": reason, "status": ended.status })
                 );
+                // A working copy that a failed link made is deleted at once (issue 741, question 6).
+                if state == RequestState::Failed.name() {
+                    self.discard_failed_copy(&request_id, &room).await;
+                }
                 Ok(())
             }
             Err(error) => {
@@ -1041,6 +1077,21 @@ impl Workspace {
         let Some(config) = Config::from_env(&self.env) else {
             return Ok(Some(failed("provisioning_not_configured", 0)));
         };
+        // A working copy of a person's own repository (issue 741) is forked, not created, and nothing is seeded in it.
+        if let Some(source) = upstream_link::source(&sql, request_id)? {
+            let provider = GitHubApp::new(config);
+            let outcome = self
+                .link_upstream(&provider, source, request, request_id)
+                .await;
+            let unrevoked = provider.release().await;
+            if unrevoked > 0 {
+                console_error!(
+                    "{}",
+                    json!({ "at": "provision.token_not_revoked", "room": room, "request": request_id, "count": unrevoked })
+                );
+            }
+            return outcome;
+        }
         // The merge App seeds a new repository's default `.gitignore`, the one setup step that writes contents, which
         // the provisioning App can't. Without it nothing is created: a repository it can't seed couldn't merge either.
         let Some(merge_config) = self.merge_config(&sql) else {
@@ -1225,6 +1276,7 @@ impl Workspace {
             org_id: config.org_id,
             merge_app_id: config.merge_app_id,
             public,
+            upstream: false,
         };
         let (observed, _) = match provider.read_back(repo_id).await {
             Ok(read) => read,

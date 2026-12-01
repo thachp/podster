@@ -158,13 +158,13 @@ for (const schema of ["RepoRequest", "RepoLink", "RoomRepository", "RepoGrant", 
   if (api.components.schemas[schema]?.additionalProperties !== false) problems.push(`${schema}: isn't closed`);
 }
 
-// Existing repositories (issue 741, EXISTING-REPO.md section 9): slice E4 built the gateway's routes; the room's side waits
-// on E5 to E8. The room's link command is a person's, shaped like the room's other repository commands, with a key; the
+// Existing repositories (issue 741, EXISTING-REPO.md section 9): slice E4 built the gateway's routes and slice E5 the room's
+// link command and its job; sync, send and revoke wait on E6 to E8. The room's link command is a person's, shaped like the room's other repository commands, with a key; the
 // gateway's five routes are its own, on the person's session, and only the link route reaches the API, whose passthrough
 // refuses the command's path. Each says whether it's built and that it sits behind EXISTING_REPOSITORIES, answering
 // `not_found` while that's off. The reasons each name a place in the contract now and join `Error.code` only with the PR
 // that first answers them, which the scan above enforces.
-const NOT_BUILT_741 = "**Not built (issue 741";
+const BUILT_E5_741 = "**Built in the room (issue 741, slice E5)";
 const BUILT_E4_741 = "**Built on the gateway (issue 741, slice E4)";
 const SWITCH_741 = "`EXISTING_REPOSITORIES`";
 {
@@ -173,7 +173,9 @@ const SWITCH_741 = "`EXISTING_REPOSITORIES`";
   else {
     if (link.method !== "post" || link.path !== "/v1/workspaces/{ws}/repository/link") problems.push("linkExistingRepository: must be POST /v1/workspaces/{ws}/repository/link");
     if (!(link.op.parameters ?? []).some((p) => p.$ref?.endsWith("/idempotencyKey"))) problems.push("linkExistingRepository: needs an idempotency key");
-    if (!link.op.summary?.includes(NOT_BUILT_741) || !link.op.summary?.includes(SWITCH_741) || !link.op.summary?.includes("`not_found`")) problems.push("linkExistingRepository: its summary must say it isn't built, and that it answers `not_found` behind EXISTING_REPOSITORIES");
+    if (!link.op.summary?.includes(BUILT_E5_741) || link.op.summary?.includes("Not built") || !link.op.summary?.includes(SWITCH_741) || !link.op.summary?.includes("`not_found`")) problems.push("linkExistingRepository: its summary must say the room built it, and that it answers `not_found` behind EXISTING_REPOSITORIES");
+    // Which App forks is the owner's open question 2: the summary names the setting that chooses it, and what happens unset.
+    if (!link.op.summary?.includes("`FORK_APP`") || !link.op.summary?.includes("`fork_app_not_configured`")) problems.push("linkExistingRepository: its summary must name FORK_APP and `fork_app_not_configured`");
     // The architect's ruling of 2026-12-01: the verified IDs travel in the assertion, so the passthrough can never link.
     if (!link.op.summary?.includes("`upstream_link`") || !link.op.summary?.includes("`upstream_link_unverified`")) problems.push("linkExistingRepository: its summary must say the assertion's `upstream_link` is required, or `upstream_link_unverified`");
     if (link.op.requestBody?.content?.["application/json"]?.schema?.$ref !== "#/components/schemas/LinkExistingRepository") problems.push("linkExistingRepository: its body must be LinkExistingRepository");
@@ -218,7 +220,7 @@ const SWITCH_741 = "`EXISTING_REPOSITORIES`";
   for (const handler of ["handleUpstreamApi", "handleUpstreamCallback"]) if (!calls(gatewayIndex, handler)) problems.push(`apps/gateway/src/index.ts: ${handler} isn't called`);
   // Section 9's reasons, and the owner's public-first refusal of 2026-12-01, each named in the contract.
   const text = readFileSync(new URL("openapi.yaml", import.meta.url), "utf8") + readFileSync(new URL("existing-repositories.yaml", import.meta.url), "utf8");
-  for (const reason of ["installation_not_yours", "fork_not_allowed", "upstream_access_lost", "upstream_gone", "upstream_archived", "network_changed", "sync_diverged", "private_upstream_public_room", "repository_too_large", "private_upstream_not_supported", "upstream_link_unverified", "upstream_authorization_required", "upstream_is_fork", "upstream_empty"]) {
+  for (const reason of ["installation_not_yours", "fork_not_allowed", "upstream_access_lost", "upstream_gone", "upstream_archived", "network_changed", "sync_diverged", "private_upstream_public_room", "repository_too_large", "private_upstream_not_supported", "upstream_link_unverified", "upstream_authorization_required", "upstream_is_fork", "upstream_empty", "fork_exists", "fork_app_not_configured", "existing_repositories_off"]) {
     if (!text.includes(`\`${reason}\``)) problems.push(`${reason}: issue 741's reason isn't named in the contract`);
   }
 }
@@ -377,8 +379,8 @@ if (api.components.parameters.appLabel?.schema?.pattern !== `^[a-z0-9]{1,${core.
 // M8 step 3 named fields that later steps build. Each is in its schema's properties and not yet required, so the contract
 // never says the API answers a field it doesn't; the step that builds one takes it off this list and makes it required.
 // M8 step 9 built ReleaseApproval's, the last of them. Issue 741's E2 named the existing-repository fields, which slices
-// E5 to E7 build.
-const PENDING = { RepoRequest: ["source"], RepoLink: ["source", "upstream_full_name", "upstream_visibility", "synced_at"], RoomRepository: ["upstream_pull_requests"] };
+// E5 to E7 build: E5 built `source`, `upstream_full_name` and `upstream_visibility`.
+const PENDING = { RepoLink: ["synced_at"], RoomRepository: ["upstream_pull_requests"] };
 for (const [schema, names] of Object.entries(PENDING)) {
   const found = api.components.schemas[schema];
   for (const name of names) {

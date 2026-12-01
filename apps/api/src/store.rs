@@ -907,6 +907,18 @@ CREATE TABLE IF NOT EXISTS upstream_pr (task_id TEXT PRIMARY KEY REFERENCES task
 CREATE TABLE IF NOT EXISTS task_base (task_id TEXT PRIMARY KEY REFERENCES task (id),
   base_sha TEXT NOT NULL CHECK (length(base_sha) IN (40, 64) AND base_sha NOT GLOB '*[^0-9a-f]*'),
   recorded_at INTEGER NOT NULL CHECK (typeof(recorded_at) = 'integer')) WITHOUT ROWID;
+",
+// Step 73 (issue 741, slice E5): what a request to link a person's own GitHub repository names, one row a request, from
+// the link command until its job ends. Step 72 keyed the upstream's facts by the link, which a request has none of until
+// it's ready, so a pending request held nowhere to keep the two IDs the gateway verified. A request with no row is a
+// managed repository's, as every request before it is. The upstream's ID and its installation's, from the command, and its
+// `owner/name` as the job last read it with the upstream App's token, for display only: a name never identifies it, and
+// the room's link read shows it beside the copy. IDs and a display name only. A new table, so the step runs again safely.
+"
+CREATE TABLE IF NOT EXISTS repo_request_source (request_id TEXT PRIMARY KEY REFERENCES repo_request (id),
+  upstream_repo_id INTEGER NOT NULL CHECK (typeof(upstream_repo_id) = 'integer' AND upstream_repo_id > 0),
+  upstream_installation_id INTEGER NOT NULL CHECK (typeof(upstream_installation_id) = 'integer' AND upstream_installation_id > 0),
+  upstream_full_name TEXT CHECK (upstream_full_name IS NULL OR length(upstream_full_name) BETWEEN 3 AND 140)) WITHOUT ROWID;
 "];
 
 /// An alarm time as the moment itself, for the objects outside the room. A wait would be counted from a clock the

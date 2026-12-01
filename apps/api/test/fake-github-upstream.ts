@@ -1,0 +1,218 @@
+// A stand-in for GitHub's side of linking a person's own repository (issue 741, slice E5): the upstream App, which reads
+// the picked repository, and the forks the fork App makes in Podster's organization, which the provisioning App then sets
+// up, reads back and, on a failure, deletes. It runs in the test runner as the Workers' outbound service, asked before
+// test/fake-github.ts, so nothing reaches GitHub. It takes only what is its own: the upstream App's JWT, the provisioning
+// App's token requests for a fork (which ask for Contents) or narrowed to a fork it made, and the tokens it issued. Each
+// test registers upstreams of its own, by ID, so spec files running at once never share state. Tokens are made-up values
+// and stay out of what it reports.
+import { createVerify, generateKeyPairSync } from "node:crypto";
+import { appJwtValid, FAKE_GITHUB } from "./fake-github.ts";
+
+export const FAKE_UPSTREAM = { appId: 777010 };
+const pair = generateKeyPairSync("rsa", { modulusLength: 2048 });
+/** As GitHub hands an App's key out: PKCS#1 PEM. */
+export const FAKE_UPSTREAM_KEY_PEM = pair.privateKey.export({ type: "pkcs1", format: "pem" }) as string;
+
+/** How the fork side behaves for one upstream. */
+type ForkScript = {
+  /** ok; existing (answers with a fork already there, under another name); not_allowed (422); refused (403); lost (makes it, answers 500). */
+  fork?: string;
+  /** How many reads of the fork's default branch answer 404 before its commit shows. */
+  readyAfter?: number;
+  /** The `parent` the fork reads back with, if not the upstream. */
+  parent?: number | null;
+  /** The fork's visibility, if not the upstream's. */
+  private?: boolean;
+  /** A status for creating a ruleset on the fork, if not 201. */
+  ruleset?: number;
+  /** A status for deleting the fork, if not 204. */
+  remove?: number;
+};
+type Upstream = {
+  id: number; name: string; ownerId: number; installation: number; private: boolean; archived: boolean; fork: boolean; size: number; hasCommit: boolean;
+  /** The installation is gone (404) or suspended (403), or doesn't reach this repository (422). */
+  access?: number;
+  script: ForkScript;
+};
+type Fork = {
+  id: number; name: string; upstream: number; private: boolean; parent: number | null; reads: number; actionsEnabled: boolean;
+  settings: Record<string, boolean>; workflow: { default_workflow_permissions: string; can_approve_pull_request_reviews: boolean };
+  rulesets: any[]; deleted: boolean;
+};
+type Call = { method: string; path: string; body: unknown; who: "upstream" | "fork" | "setup" };
+
+const upstreams = new Map<number, Upstream>();
+const forks = new Map<number, Fork>();
+/** Each token this stand-in issued: what it's for, and for which upstream's test. */
+const tokens = new Map<string, { kind: "upstream" | "fork" | "setup"; upstream: number; repos: number[]; permissions: Record<string, string>; live: boolean }>();
+const calls = new Map<number, Call[]>();
+let nextFork = 600_000;
+let nextRuleset = 7_000;
+
+const json = (body: unknown, status = 200) => new Response(body === null ? null : JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+const decode = (part: string) => JSON.parse(Buffer.from(part, "base64url").toString("utf8"));
+
+/** Whether `bearer` is the upstream App's own JWT, signed with its key, naming it and living under ten minutes. */
+function upstreamJwt(bearer: string): boolean {
+  const [header, claims, signature] = bearer.split(".");
+  if (!header || !claims || !signature) return false;
+  try {
+    const { alg } = decode(header);
+    const { iss, iat, exp } = decode(claims);
+    const now = Math.floor(Date.now() / 1000);
+    if (alg !== "RS256" || iss !== String(FAKE_UPSTREAM.appId) || exp - iat > 600 || iat > now || exp < now) return false;
+    return createVerify("RSA-SHA256").update(`${header}.${claims}`).verify(pair.publicKey, Buffer.from(signature, "base64url"));
+  } catch {
+    return false;
+  }
+}
+
+const mint = (kind: "upstream" | "fork" | "setup", upstream: number, repos: number[], permissions: Record<string, string>) => {
+  const token = `ghs_upfake_${crypto.randomUUID().replaceAll("-", "")}`;
+  tokens.set(token, { kind, upstream, repos, permissions, live: true });
+  return json({ token, expires_at: new Date(Date.now() + 3_600_000).toISOString(), permissions, repository_selection: repos.length ? "selected" : "all", ...(repos.length ? { repositories: repos.map((id) => ({ id })) } : {}) }, 201);
+};
+
+const log = (upstream: number, call: Call) => calls.set(upstream, [...(calls.get(upstream) ?? []), call]);
+
+const forkView = (f: Fork) => ({
+  id: f.id, name: f.name, full_name: `${FAKE_GITHUB.orgLogin}/${f.name}`, private: f.private, archived: false, fork: true, default_branch: "main",
+  owner: { id: FAKE_GITHUB.orgId, login: FAKE_GITHUB.orgLogin }, ...(f.parent === null ? {} : { parent: { id: f.parent, full_name: "someone/else" } }), ...f.settings,
+});
+
+/** Answers a request that is this stand-in's, or returns null. */
+export async function fakeGithubUpstream(request: Request): Promise<Response | null> {
+  const url = new URL(request.url);
+  if (url.hostname === "github-upstream-fake.example.com") {
+    if (url.pathname === "/upstream") {
+      const { script, ...rest } = (await request.json()) as Partial<Upstream> & { id: number; installation: number };
+      upstreams.set(rest.id, { name: `app-${rest.id}`, ownerId: 31_337, private: false, archived: false, fork: false, size: 2048, hasCommit: true, ...upstreams.get(rest.id), ...rest, script: { ...(upstreams.get(rest.id)?.script ?? {}), ...(script ?? {}) } } as Upstream);
+      return json({ ok: true });
+    }
+    if (url.pathname === "/state") {
+      const id = Number(url.searchParams.get("upstream"));
+      const own = [...forks.values()].filter((f) => f.upstream === id);
+      return json({
+        calls: calls.get(id) ?? [],
+        forks: own.map(({ rulesets, ...f }) => ({ ...f, rulesets: rulesets.map((r) => r.name) })),
+        live: [...tokens.values()].filter((t) => t.upstream === id && t.live).map((t) => t.kind),
+      });
+    }
+    return json({ message: "no" }, 404);
+  }
+  if (url.hostname !== "api.github.com") return null;
+  const bearer = request.headers.get("authorization")?.replace(/^Bearer /, "") ?? "";
+  const path = url.pathname;
+  const tokenRoute = path.match(/^\/app\/installations\/(\d+)\/access_tokens$/);
+
+  if (tokenRoute && request.method === "POST") {
+    // The upstream App: a token for one installation of a person's, narrowed to what's asked.
+    if (upstreamJwt(bearer)) {
+      const body = (await request.clone().json()) as any;
+      const installation = Number(tokenRoute[1]);
+      const wanted: number[] = Array.isArray(body?.repository_ids) ? body.repository_ids : [];
+      const target = upstreams.get(wanted[0]);
+      const mine = [...upstreams.values()].filter((u) => u.installation === installation);
+      if (!mine.length) return json({ message: "Not Found" }, 404);
+      if (!target || target.installation !== installation || wanted.length !== 1) return json({ message: "no such repository" }, 422);
+      log(target.id, { method: "POST", path: "/app/installations/:id/access_tokens", body, who: "upstream" });
+      if (target.access) return json({ message: "SECRET-PROVIDER-TEXT" }, target.access);
+      return mint("upstream", target.id, wanted, body?.permissions ?? {});
+    }
+    // The provisioning App, as the fork App (asking for Contents), or for a fork this stand-in made.
+    if (appJwtValid(bearer, tokenRoute[1]) !== "provision") return null;
+    const body = (await request.clone().json()) as any;
+    const wanted: number[] = Array.isArray(body?.repository_ids) ? body.repository_ids : [];
+    if (!wanted.length && body?.permissions?.contents) return mint("fork", 0, [], body.permissions);
+    if (wanted.length === 1 && forks.has(wanted[0])) {
+      const fork = forks.get(wanted[0])!;
+      log(fork.upstream, { method: "POST", path: "/app/installations/:id/access_tokens", body, who: "setup" });
+      if (fork.deleted) return json({ message: "no such repository" }, 422);
+      return mint("setup", fork.upstream, wanted, body?.permissions ?? {});
+    }
+    return null;
+  }
+  const held = tokens.get(bearer);
+  if (!held) return null;
+  const text = request.method === "GET" ? "" : await request.text();
+  const body = text ? JSON.parse(text) : null;
+  if (path === "/installation/token" && request.method === "DELETE") {
+    held.live = false;
+    return json(null, 204);
+  }
+  if (!held.live) return json({ message: "Bad credentials" }, 401);
+  const scoped = path.match(/^\/repositories\/(\d+)(\/.*)?$/);
+  if (!scoped) return json({ message: "Not Found" }, 404);
+  const repoId = Number(scoped[1]);
+  const rest = scoped[2] ?? "";
+
+  if (held.kind === "upstream") {
+    const up = upstreams.get(repoId);
+    if (!up || !held.repos.includes(repoId)) return json({ message: "Not Found" }, 404);
+    log(up.id, { method: request.method, path: `/repositories/:upstream${rest}`, body, who: "upstream" });
+    if (rest === "" && request.method === "GET") return json({ id: up.id, name: up.name, full_name: `someone/${up.name}`, private: up.private, archived: up.archived, fork: up.fork, size: up.size, default_branch: "main", owner: { id: up.ownerId, login: "someone" } });
+    if (rest === "/branches/main" && request.method === "GET") return up.hasCommit ? json({ name: "main", commit: { sha: "ab".repeat(20) } }) : json({ message: "Branch not found" }, 404);
+    return json({ message: "not the upstream App's" }, 403);
+  }
+
+  if (held.kind === "fork") {
+    const up = upstreams.get(repoId);
+    if (!up || rest !== "/forks" || request.method !== "POST") return json({ message: "Not Found" }, 404);
+    log(up.id, { method: "POST", path: "/repositories/:upstream/forks", body, who: "fork" });
+    const mode = up.script.fork ?? "ok";
+    if (mode === "not_allowed") return json({ message: "SECRET-PROVIDER-TEXT" }, 422);
+    if (mode === "refused") return json({ message: "SECRET-PROVIDER-TEXT" }, 403);
+    const fork: Fork = {
+      id: nextFork++, name: mode === "existing" ? `${body?.name}-already` : body?.name, upstream: up.id, private: up.script.private ?? up.private,
+      parent: up.script.parent === undefined ? up.id : up.script.parent, reads: 0, actionsEnabled: true,
+      settings: { has_issues: false, has_wiki: true, has_projects: true, has_discussions: false, allow_auto_merge: false, delete_branch_on_merge: false },
+      workflow: { default_workflow_permissions: "write", can_approve_pull_request_reviews: false }, rulesets: [], deleted: false,
+    };
+    forks.set(fork.id, fork);
+    if (mode === "lost") return json({ message: "SECRET-PROVIDER-TEXT" }, 500);
+    return json(forkView(fork), 202);
+  }
+
+  // The provisioning App's token, narrowed to one fork: setup, the read-back and the delete.
+  const fork = forks.get(repoId);
+  if (!fork || !held.repos.includes(repoId) || fork.deleted) return json({ message: "Not Found" }, 404);
+  const up = upstreams.get(fork.upstream)!;
+  log(fork.upstream, { method: request.method, path: `/repositories/:fork${rest}`, body, who: "setup" });
+  if (rest === "" && request.method === "GET") return json(forkView(fork));
+  if (rest === "" && request.method === "DELETE") {
+    if (up.script.remove && up.script.remove !== 204) return json({ message: "no" }, up.script.remove);
+    fork.deleted = true;
+    return json(null, 204);
+  }
+  if (rest === "" && request.method === "PATCH") {
+    for (const name of Object.keys(fork.settings)) if (typeof body?.[name] === "boolean") fork.settings[name] = body[name];
+    return json(forkView(fork));
+  }
+  if (rest === "/branches/main" && request.method === "GET") {
+    fork.reads += 1;
+    return fork.reads > (up.script.readyAfter ?? 0) ? json({ name: "main", commit: { sha: "ab".repeat(20) } }) : json({ message: "Branch not found" }, 404);
+  }
+  if (rest === "/actions/permissions" && request.method === "GET") return json({ enabled: fork.actionsEnabled });
+  if (rest === "/actions/permissions" && request.method === "PUT") {
+    fork.actionsEnabled = body?.enabled !== false;
+    return json(null, 204);
+  }
+  if (rest === "/actions/permissions/workflow" && request.method === "GET") return json(fork.workflow);
+  if (rest === "/actions/permissions/workflow" && request.method === "PUT") {
+    fork.workflow = { default_workflow_permissions: body?.default_workflow_permissions, can_approve_pull_request_reviews: body?.can_approve_pull_request_reviews };
+    return json(null, 204);
+  }
+  if (rest === "/rulesets" && request.method === "GET") return json(fork.rulesets.map((r) => ({ id: r.id, name: r.name })));
+  if (rest === "/rulesets" && request.method === "POST") {
+    if (up.script.ruleset && up.script.ruleset !== 201) return json({ message: "no" }, up.script.ruleset);
+    const made = { ...body, id: nextRuleset++, source_type: "Repository" };
+    fork.rulesets.push(made);
+    return json(made, 201);
+  }
+  const one = rest.match(/^\/rulesets\/(\d+)$/);
+  if (one && request.method === "GET") {
+    const found = fork.rulesets.find((r) => r.id === Number(one[1]));
+    return found ? json(found) : json({ message: "Not Found" }, 404);
+  }
+  return json({ message: "Not Found" }, 404);
+}

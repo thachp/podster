@@ -8,9 +8,9 @@ import { registerMarkdownShortcuts } from "@lexical/markdown";
 import { registerRichText } from "@lexical/rich-text";
 import { $setBlocksType } from "@lexical/selection";
 import { $findMatchingParent, mergeRegister } from "@lexical/utils";
-import { $createParagraphNode, $createRangeSelectionFromDom, $createTextNode, $getRoot, $getSelection, $isRangeSelection, $setSelection, COMMAND_PRIORITY_CRITICAL, DROP_COMMAND, FORMAT_TEXT_COMMAND, KEY_ENTER_COMMAND, PASTE_COMMAND, type BaseSelection, type LexicalEditor, type TextFormatType } from "lexical";
+import { SKIP_DOM_SELECTION_TAG, SKIP_SCROLL_INTO_VIEW_TAG, $createParagraphNode, $createRangeSelectionFromDom, $createTextNode, $getRoot, $getSelection, $isRangeSelection, $setSelection, COMMAND_PRIORITY_CRITICAL, DROP_COMMAND, FORMAT_TEXT_COMMAND, KEY_ENTER_COMMAND, PASTE_COMMAND, type BaseSelection, type LexicalEditor, type TextFormatType } from "lexical";
 import { BoldIcon, CodeIcon, ItalicIcon, LinkIcon, ListIcon, ListOrderedIcon, SquareCodeIcon } from "lucide-react";
-import { useEffect, useImperativeHandle, useRef, useState, type ReactNode, type Ref } from "react";
+import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { cn } from "cn";
 import { safeLinkUrl } from "@/components/agent-content/text";
 import { Button } from "@/components/ui/button";
@@ -29,7 +29,8 @@ export type RichEditorProps = {
   label?: string;
   describedBy?: string;
   required?: boolean;
-  autoFocus: boolean;
+  /** "free": take focus only while nothing else has it. "always": take it regardless, for a person's own switch to this view. */
+  autoFocus: "none" | "free" | "always";
   className?: string;
   /** ⌘↵ or Ctrl+↵. */
   onSubmit?: () => void;
@@ -78,9 +79,11 @@ export function RichEditor({ id, value, onChange, readOnly, labelledBy, label, d
   const callbacks = useRef({ onChange, onSubmit, onLargePaste, onUnfaithful, onFailed });
   callbacks.current = { onChange, onSubmit, onLargePaste, onUnfaithful, onFailed };
 
-  useImperativeHandle(handle, () => ({ focus: () => editor?.focus(undefined, { defaultSelection: "rootEnd" }) }), [editor]);
+  useImperativeHandle(handle, () => ({ focus: () => editor && root.current && focusNow(editor, root.current) }), [editor]);
 
-  useEffect(() => {
+  // A layout effect, so the editor is made, and takes focus, in the same commit that removed the plain box: there's no moment
+  // with focus on nothing, when the Sheet would take it, or the keyboard could move on before the editor pulled it back.
+  useLayoutEffect(() => {
     const element = root.current;
     if (!element) return;
     const next = newEditor(`markdown-${id}`, (error) => {
@@ -182,7 +185,10 @@ export function RichEditor({ id, value, onChange, readOnly, labelledBy, label, d
     next.update(() => $fromMarkdown(written.current), { discrete: true });
     next.setEditable(!readOnly);
     setEditor(next);
-    if (autoFocus) next.focus(undefined, { defaultSelection: "rootEnd" });
+    // The editor takes the place of the plain box that had focus, so focus follows it, but only while nothing else has it.
+    // Lexical's own focus lands a moment later, and by then the keyboard may have moved on (CI run 46551900138).
+    const free = document.activeElement === null || document.activeElement === document.body || element.contains(document.activeElement);
+    if (autoFocus === "always" || (autoFocus === "free" && free)) focusNow(next, element);
     return () => {
       unregister();
       element.removeEventListener("beforeinput", plainOnly, true);
@@ -197,14 +203,22 @@ export function RichEditor({ id, value, onChange, readOnly, labelledBy, label, d
   useEffect(() => {
     if (!editor || value === written.current) return;
     written.current = value;
-    editor.update(() => $fromMarkdown(value));
+    // Text set from outside, such as clearing it after posting, mustn't move focus into the box: whoever wants it there says so.
+    const focused = root.current?.contains(document.activeElement) ?? false;
+    editor.update(
+      () => {
+        $fromMarkdown(value);
+        if (!focused) $setSelection(null);
+      },
+      focused ? undefined : { tag: SKIP_DOM_SELECTION_TAG },
+    );
   }, [editor, value]);
 
   useEffect(() => {
     if (!editor) return;
     const hadFocus = root.current?.contains(document.activeElement);
     editor.setEditable(!readOnly);
-    if (!readOnly && hadFocus) editor.focus();
+    if (!readOnly && hadFocus && root.current) focusNow(editor, root.current);
   }, [editor, readOnly]);
 
   const endLinkRef = useRef(() => {});
@@ -257,11 +271,11 @@ export function RichEditor({ id, value, onChange, readOnly, labelledBy, label, d
       $toggleLink(url);
     });
     setLinking(null);
-    editor.focus();
+    if (root.current) focusNow(editor, root.current);
   };
   const endLink = () => {
     setLinking(null);
-    editor?.focus();
+    if (editor && root.current) focusNow(editor, root.current);
   };
   endLinkRef.current = endLink;
 
@@ -337,6 +351,21 @@ export function RichEditor({ id, value, onChange, readOnly, labelledBy, label, d
         className={cn("w-full min-w-0 rounded-md border border-input bg-transparent px-3 py-2 text-base break-words whitespace-pre-wrap shadow-xs outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 md:text-sm dark:bg-input/30", className)}
       />
     </div>
+  );
+}
+
+/**
+ * Focuses the box now, with the caret where it was or at the end. Not `editor.focus()`, which focuses a moment later, after
+ * the keyboard may have gone somewhere else: this is all synchronous, so nothing can move focus in between.
+ */
+function focusNow(editor: LexicalEditor, element: HTMLElement) {
+  element.focus({ preventScroll: true });
+  editor.update(
+    () => {
+      if (!$isRangeSelection($getSelection())) $getRoot().selectEnd();
+    },
+    // As `preventScroll` above: the page stays where the person put it.
+    { discrete: true, tag: SKIP_SCROLL_INTO_VIEW_TAG },
   );
 }
 

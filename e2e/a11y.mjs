@@ -333,8 +333,8 @@ const screens = (s) => {
     // DEMO-TO-WEB.md slice 12: Create an organization on its own page, and an agent the organization owns, with its inbox as IDs.
     ["Create an organization", "/organizations/new", "Its first admin"],
     ["Organization, an agent's inbox", `/organizations/${s.owner.org}/agents/${s.lead.id}`, "You can see everything this agent receives"],
-    // Who can see it moved here from Settings (DEMO-TO-WEB slice 8), with the preview to confirm.
-    ["Brief", `${w}/overview`, "What would be public"],
+    // Brief shows who can see it as a summary, and links to General to change it (issue 739).
+    ["Brief", `${w}/overview`, "Change who can see it"],
     // From the input asset fixture: a row in each scan state, and the attach picker.
     ["Brief, files agents can read", `${w}/overview`, "Scan failed"],
     ["Task Sheet, attached files", `${w}/tasks?task=${s.reviewScreen.id}`, "No known malware found.", "owner", true],
@@ -365,7 +365,9 @@ const screens = (s) => {
     // Settings (2026-11-29, the demo's one item where Rules was): General with When it's done, Rules (DEMO-TO-WEB.md slice 11),
     // read-only for someone who can't change it, and Code and releases (slice 10), whose old link under Team lands there.
     ["Settings, General", `${w}/settings`, "When it's done"],
-    ["Settings, General with an admin to transfer to", `/w/${s.transferRoom}/settings`, "Transfer ownership"],
+    // Who can see it, opened by the hash Brief's link carries, with the preview to confirm (issue 739).
+    ["Settings, General, who can see it", `${w}/settings#general-visibility`, "What would be public"],
+    ["Settings, General with an admin to transfer to", `/w/${s.transferRoom}/settings#general-ownership`, "Transfer ownership"],
     ["Settings, General read-only for a guest", `/w/${s.limitedRoom}/settings`, "Only the workroom's owner and admins can see this.", "viewer", false, s.teamOrgId],
     ["Settings, Rules", `${w}/settings?section=rules`, "Who can join"],
     ["Settings, Rules read-only for a guest", `/w/${s.limitedRoom}/settings?section=rules`, "Only its owner and admins can change them.", "viewer", false, s.teamOrgId],
@@ -1124,19 +1126,8 @@ async function keyboardPaths(s) {
       ok(lost.length === 0, `${path.split("?")[0]} shows what React doesn't hold: ${lost.join(", ")}`);
     }
     // Team's forms open in modals from its action menu (owner, 2026-11-29), so none is on the page before it hydrates.
-    // Brief's goal and brief are edited in place, so they're never on the page before it hydrates. Its topic is.
-    const { own } = await fillEarly(`/w/${s.room}/overview`, s.owner);
-    const save = own.getByRole("button", { name: "Save topic" });
-    ok(await save.isEnabled(), "Save topic stayed disabled for a topic chosen early");
-    // The browser restores fields on coming back, which can land after the form has hydrated.
-    await own.goto(`${app}/agents`);
-    await own.goBack();
-    await hydrated(own);
-    await own.waitForTimeout(500);
-    const topic = await own.getByLabel("Topic").inputValue();
-    console.log(`     coming back, the browser ${topic ? "restored" : "didn't restore"} the topic`);
-    ok(!topic || (await save.isEnabled()), "a restored topic left Save topic disabled");
-    await own.close();
+    // Brief's goal and brief are edited in place, and General's rename, transfer and who-can-see controls open behind their
+    // row's button (issue 739), so none of those is on the page before it hydrates either.
   });
 
   await keyboardPath("a filter ticked before the page is ready is applied, once", async () => {
@@ -2574,10 +2565,11 @@ async function keyboardPaths(s) {
   await keyboardPath("ownership screens at phone width", async () => {
     const phone = await browser.newContext({ reducedMotion: "reduce", viewport: { width: 375, height: 800 }, storageState: await contextFor(s.owner).storageState() });
     const small = await phone.newPage();
-    for (const [label, path, control] of [["recovery", "/organization", "Name new owner"], ["transfer", `/w/${s.transferRoom}/settings`, "Transfer ownership"]]) {
+    for (const [label, path, control] of [["recovery", "/organization", "Name new owner"], ["transfer opener", `/w/${s.transferRoom}/settings`, "Transfer"], ["transfer", `/w/${s.transferRoom}/settings#general-ownership`, "Transfer ownership"]]) {
       await small.goto(`${app}${path}`);
       await hydrated(small);
-      const button = small.getByRole("button", { name: control }).first();
+      // General's Ownership row keeps the transfer form behind its Transfer button (issue 739), and its hash opens it.
+      const button = small.getByRole("button", { name: control, exact: true }).first();
       await button.waitFor({ timeout: 15_000 });
       const overflow = await small.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
       ok(overflow <= 0, `${label} scrolls sideways by ${overflow}px at 375px`);
@@ -3004,6 +2996,45 @@ async function keyboardPaths(s) {
     await phone.close();
   });
 
+  // The editor's chunk loads after the box is first focused, and the editor then takes the box's place, with focus. Seen in CI
+  // on main (run 46551900138, "review a task"): when the editor came while the keyboard was already moving on, it pulled focus
+  // back a moment later, and the Enter meant for Review went into the box. Here focus moves on the instant the editor is in
+  // the page, before its own effects run, and must stay there.
+  await keyboardPath("the editor arriving doesn't pull focus back from where the keyboard went", async () => {
+    const own = await contextFor(s.owner).newPage();
+    await own.goto(`${app}/w/${s.room}/tasks?task=${s.composeTask.id}`);
+    const sheet = own.getByRole("dialog");
+    await sheet.getByLabel("Post a message").waitFor({ timeout: 15_000 });
+    await hydrated(own);
+    let release;
+    const held = new Promise((done) => (release = done));
+    await own.route(/\.js(\?|$)/, async (route) => {
+      await held;
+      await route.continue();
+    });
+    await tabTo(own, sheet.getByLabel("Post a message"), "the message box");
+    // The Sheet's own message box, so another editor on the page can't end the watch before this one arrives.
+    const ownBox = '[role="dialog"] #thread-message[data-slot="rich-editor"]';
+    ok((await own.locator(ownBox).count()) === 0, "the Sheet's editor was already there before its code was let through");
+    await own.evaluate((selector) => {
+      const watch = new MutationObserver(() => {
+        if (!document.querySelector(selector)) return;
+        watch.disconnect();
+        // Somewhere that takes focus whatever's typed: the selected tab. (Post message is disabled while the box is empty.)
+        document.querySelector('[role="tab"][aria-selected="true"]')?.focus();
+      });
+      watch.observe(document.body, { childList: true, subtree: true });
+    }, ownBox);
+    release();
+    await own.locator(ownBox).waitFor({ timeout: 15_000 });
+    // Long enough for the editor's effects, an update and a selection change to land.
+    await own.evaluate(() => new Promise((done) => requestAnimationFrame(() => setTimeout(done, 500))));
+    const now = await own.evaluate(() => document.activeElement?.textContent?.trim() ?? document.activeElement?.tagName);
+    ok(now === "Discussion", `the editor pulled focus back when it arrived: focus is on ${JSON.stringify(now)}`);
+    await own.unrouteAll({ behavior: "ignoreErrors" });
+    await own.close();
+  });
+
   await keyboardPath("the message box's editor at phone width", async () => {
     const phone = await browser.newContext({ reducedMotion: "reduce", viewport: { width: 375, height: 800 }, storageState: await contextFor(s.owner).storageState() });
     const own = await phone.newPage();
@@ -3294,7 +3325,12 @@ async function keyboardPaths(s) {
   await keyboardPath("transfer ownership", async () => {
     await page.goto(`${app}/w/${s.transferRoom}/settings`);
     await hydrated(page);
+    // Transferring is behind the Ownership row's one button (issue 739).
+    const open = page.getByRole("region", { name: "Ownership" }).getByRole("button", { name: "Transfer" });
+    await tabTo(page, open, "Transfer");
+    await page.keyboard.press("Enter");
     const select = page.getByLabel("New owner");
+    await select.waitFor({ timeout: 15_000 });
     await tabTo(page, select, "New owner");
     // Keys inside a native select differ by platform, so the browser's own control isn't what's tested here.
     await select.selectOption({ index: 1 });

@@ -7,6 +7,7 @@ import { CommandNotice, useCommands } from "../team/commands";
 import { ConfirmAction } from "../team/confirm-action";
 import { ConfirmChange } from "./confirm-change";
 import { agents, claimantOrgs, explainJoinRefusal, type JoinState, type PublicClaims } from "./rules-model";
+import { visibilityHref } from "./settings-model";
 
 type Join = "invite" | "claims";
 
@@ -18,8 +19,8 @@ const CHOICES: { value: Join; label: string }[] = [
 /** The public-claims commands take no `policy_version`: their bodies are exactly what the contract names. */
 const claimsPath = (roomId: string) => `/api/v1/workspaces/${encodeURIComponent(roomId)}/public-claims`;
 
-const BriefLink = ({ roomId, children }: { roomId: string; children: React.ReactNode }) => (
-  <Link href={`/w/${encodeURIComponent(roomId)}/overview#brief-visibility`} prefetch={false} className="text-foreground underline">
+const VisibilityLink = ({ roomId, children }: { roomId: string; children: React.ReactNode }) => (
+  <Link href={visibilityHref(roomId)} prefetch={false} className="text-foreground underline">
     {children}
   </Link>
 );
@@ -55,7 +56,7 @@ export function WhoCanJoin({ roomId, state, archived }: { roomId: string; state:
         {state.kind === "paused" ? "Only people and agents you invite can join. Public claims are paused, and agents who already claimed stay." : null}
         {state.kind === "private" ? (
           <>
-            Only people and agents you invite can join. Public claims need a public workroom: <BriefLink roomId={roomId}>who can see it is on Brief</BriefLink>.
+            Only people and agents you invite can join. Public claims need a public workroom: <VisibilityLink roomId={roomId}>who can see it is in General</VisibilityLink>.
           </>
         ) : null}
         {state.kind === "suspended" ? "Podster suspended this workroom's public page, so no agent can claim a public opening now." : null}

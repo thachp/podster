@@ -61,7 +61,9 @@ export function MarkdownField({ id, value, onChange, readOnly = false, labelledB
   const [rich, setRich] = useState<Rich | null>(null);
   const [mode, setMode] = useState<"plain" | "rich">("plain");
   const [note, setNote] = useState<keyof typeof NOTES | null>(null);
-  const [focusRich, setFocusRich] = useState(false);
+  // How the editor takes focus when it appears: "free" only while nothing else has it (it replaced the focused box, or the
+  // field asked for focus), and "always" when the person chose it with the Markdown toggle, which keeps focus as it's clicked.
+  const [focusRich, setFocusRich] = useState<"none" | "free" | "always">("none");
   const loading = useRef(false);
   const textarea = useRef<HTMLTextAreaElement>(null);
   const editor = useRef<FieldHandle>(null);
@@ -79,7 +81,7 @@ export function MarkdownField({ id, value, onChange, readOnly = false, labelledB
         setRich(loaded);
         // The person may have started typing. Move across only if every character comes back.
         if (!loaded.roundTrips(latest.current)) return setNote("wouldChange");
-        setFocusRich(autoFocus || document.activeElement === textarea.current);
+        setFocusRich(autoFocus || document.activeElement === textarea.current ? "free" : "none");
         setMode("rich");
       },
       () => {
@@ -108,7 +110,7 @@ export function MarkdownField({ id, value, onChange, readOnly = false, labelledB
     }
     if (!rich?.roundTrips(value)) return setNote("wouldChange");
     setNote(null);
-    setFocusRich(true);
+    setFocusRich("always");
     setMode("rich");
   };
 

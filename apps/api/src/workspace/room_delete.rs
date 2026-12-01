@@ -87,6 +87,9 @@ const ERASED: &[&str] = &[
     "repo_request_source",
     // The room's tags (issue 782): words its owner or admins wrote.
     "room_tag",
+    // A room's task keys (issue 793): each number names a task, so it goes before the task, with the board's prefix.
+    "task_key",
+    "task_key_board",
     "task",
 ];
 

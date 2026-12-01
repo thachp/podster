@@ -27,6 +27,7 @@ mod releases;
 mod repo_ceiling;
 mod store;
 mod store_reconcile;
+mod task_keys;
 #[cfg(feature = "failpoints")]
 mod test_clock;
 mod wake;

@@ -51,6 +51,7 @@ pub mod submission_files;
 pub mod tags;
 pub mod task_change;
 pub mod task_inputs;
+pub mod task_key;
 pub mod upstream_link;
 pub mod write_budget;
 

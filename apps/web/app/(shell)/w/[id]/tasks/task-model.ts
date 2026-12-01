@@ -9,6 +9,11 @@ export type TaskStatus = (typeof TASK_STATUSES)[number];
 
 export type Task = {
   id: string;
+  /**
+   * The task's board key, such as `CE-42` (issue 793): a label people can say and type, fixed for good. Links and commands
+   * still use `id`. Absent from a read made before keys, so every place that shows it falls back to `id`.
+   */
+  key?: string | null;
   title: string;
   instructions: string;
   acceptance_criteria: string | null;
@@ -28,6 +33,11 @@ export type Task = {
   /** Whether the server would let this viewer change the task's cycle. Absent while cycles are off. */
   can_set_cycle?: boolean;
 };
+
+/** What a task is called where its ID would otherwise show: its board key, or its ID if it has none. */
+export function keyOf(task: { id: string; key?: string | null }): string {
+  return task.key ?? task.id;
+}
 
 /**
  * A task as a list holds it. Rows don't show instructions or criteria, the Sheet reads its own, and at 64 KB of instructions

@@ -378,7 +378,7 @@ describe("the dependency picker (issue 791)", () => {
     await openEditor();
     expect(finder()).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByRole("option")).toBeNull();
-    expect(screen.getByText(/Type part of a title or a task ID/)).toBeInTheDocument();
+    expect(screen.getByText(/Type part of a title, a key such as CE-4, or a task ID/)).toBeInTheDocument();
   });
 
   it("finds a task by its ID as well as its title", async () => {

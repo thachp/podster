@@ -466,12 +466,18 @@ fn alarm_at(ms: i64) -> ScheduledTime {
     ScheduledTime::new(js_sys::Date::new(&JsValue::from_f64(ms as f64)))
 }
 
-fn task_json(t: &Task) -> Value {
+/// A task as reads and commands answer it. `key` is its board key (issue 793), a label only.
+fn task_json(t: &Task, key: Option<String>) -> Value {
     json!({
-        "id": t.id, "title": t.title, "instructions": t.instructions, "acceptance_criteria": t.acceptance_criteria,
+        "id": t.id, "key": key, "title": t.title, "instructions": t.instructions, "acceptance_criteria": t.acceptance_criteria,
         "requester": t.requester, "assignee": t.assignee, "reviewer": t.reviewer, "status": t.status.name(), "version": t.version,
         "due_at": t.due_at, "follow_up_of": t.follow_up_of, "submission_no": t.submission_no, "approved_submission_no": t.approved_submission_no, "needs_attention": t.needs_attention(),
     })
+}
+
+/// A task as reads and commands answer it, with its key read from the room.
+fn task_json_in(sql: &SqlStorage, t: &Task) -> R<Value> {
+    Ok(task_json(t, crate::task_keys::of_task(sql, &t.id)?))
 }
 
 /// An optional string. A present field of the wrong type is an error, never silently ignored.
@@ -735,7 +741,7 @@ fn handle_task_command_with(
     }
     record_decision(sql, &decision, task.status, &caller.id, now)?;
     provenance::record(sql, Some(&task), &decision, &caller.id, now)?;
-    Ok(task_json(&decision.task))
+    task_json_in(sql, &decision.task)
 }
 
 fn handle_create_task(
@@ -773,12 +779,12 @@ fn handle_create_task(
     }
     require_eligible_reviewer(sql, new.reviewer.as_deref().unwrap_or(&caller.id))?;
     let decision = decide_create(&caller.id, new).map_err(|e| ApiError::from_core(&e))?;
-    store::insert_task(sql, &decision.task, now)?;
+    let key = store::insert_task(sql, &decision.task, now)?;
     outputs::name_on_create(sql, &decision.task, body)?;
     record_decision(sql, &decision, decision.task.status, &caller.id, now)?;
     provenance::record(sql, None, &decision, &caller.id, now)?;
     let cycle = cycles::on_create_task(sql, caller, body, &decision.task, now)?;
-    let mut created = task_json(&decision.task);
+    let mut created = task_json(&decision.task, Some(key));
     created["expected_output"] = outputs::of_task(sql, &decision.task.id, false)?;
     if let Some(cycle) = cycle {
         created["cycle_id"] = cycle;
@@ -2775,7 +2781,9 @@ mod queries {
         let narrow = mine || !sees_whole_room(caller);
         let cycle = super::cycles::task_filter(sql, url)?;
         let filter = super::cycles::TASK_FILTER;
-        let query = format!("SELECT *, seq AS position FROM task WHERE seq {comparison} ? AND (? IS NULL OR status = ?)
+        let key_number = crate::task_keys::NUMBER_COLUMN;
+        let prefix = crate::task_keys::prefix(sql)?;
+        let query = format!("SELECT *, seq AS position, {key_number} FROM task WHERE seq {comparison} ? AND (? IS NULL OR status = ?)
             AND (? = 0 OR requester_id = ? OR assignee_id = ? OR reviewer_id = ?){filter} ORDER BY seq {direction} LIMIT ?");
         let (tasks, next) = super::cursor::page(
             sql,
@@ -2801,7 +2809,8 @@ mod queries {
             },
             |row| {
                 let task = store::task_from_row(row)?;
-                Ok(can_see_task(caller, &task).then(|| task_json(&task)))
+                Ok(can_see_task(caller, &task)
+                    .then(|| task_json(&task, crate::task_keys::from_row(prefix.as_deref(), row))))
             },
         )?;
         Ok(json!({ "tasks": tasks, "next_cursor": next }))
@@ -2894,7 +2903,7 @@ mod queries {
             Value::Null
         };
         Ok(json!({
-            "task": task_json(&task), "provenance": super::provenance::of_task(sql, who, &task)?, "expected_output": super::outputs::of_task(sql, &task.id, oversight)?, "change": change, "submissions": submissions, "artifacts": artifacts, "files": files, "messages": messages, "history": history,
+            "task": task_json_in(sql, &task)?, "provenance": super::provenance::of_task(sql, who, &task)?, "expected_output": super::outputs::of_task(sql, &task.id, oversight)?, "change": change, "submissions": submissions, "artifacts": artifacts, "files": files, "messages": messages, "history": history,
             // Says what's limited, so empty lists and null reasons aren't read as "none exist".
             "visible": { "submissions": if view.artifacts == ArtifactView::All { "all" } else { "own" }, "conversation": view.conversation },
         }))

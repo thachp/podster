@@ -22,7 +22,7 @@ type Saved = { plan_revision: number; plan_changed_at: number | null; duration_d
  * A task's estimate and what it comes after and before. It's read as soon as the task opens (issue 791), so Plan shows without
  * asking. It sits outside the tabs so an edit survives a look at another tab, and holds the Sheet open like a draft. It answers to
  * the room's plan revision and not the task's version, so it stays out of the Sheet's `run`, and a plan edit can't get in the way
- * of one. A predecessor is found by typing its title or ID and picked from a list the arrow keys move through.
+ * of one. A predecessor is found by typing its title, key or ID and picked from a list the arrow keys move through.
  */
 export function TaskPlan({ api, me, role }: { api: SheetApi<LoadedTask>; me: string; role: string | undefined }) {
   const { data, setUnsaved, setSending, refresh, refreshList } = api;
@@ -383,7 +383,7 @@ export function TaskPlan({ api, me, role }: { api: SheetApi<LoadedTask>; me: str
                 {full
                   ? `A task can come after ${MAX_PREDECESSORS} others at most. Remove one to add another.`
                   : !searching
-                    ? "Type part of a title or a task ID, then choose with the arrow keys and Enter."
+                    ? "Type part of a title, a key such as CE-4, or a task ID, then choose with the arrow keys and Enter."
                     : `${found.total === 0 ? "No tasks match." : found.total > found.shown.length ? `Showing ${found.shown.length} of ${found.total}. Type more to narrow them.` : `${found.total} ${found.total === 1 ? "task matches" : "tasks match"}.`}${found.looping > 0 ? ` ${found.looping === 1 ? "1 task that waits on this one isn't" : `${found.looping} tasks that wait on this one aren't`} offered, because that would make a loop.` : ""}`}
               </p>
               <ul id="plan-find-results" role="listbox" aria-label="Tasks to come first" hidden={listed.length === 0} className="max-h-64 overflow-y-auto rounded-md border bg-surface py-1">

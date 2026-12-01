@@ -14,7 +14,7 @@ import { PlanningSwitch } from "./planning-switch";
 import { planningText } from "./planning-text";
 import { RoomControls } from "./room-controls";
 import { settingsHref } from "./settings-model";
-import { TransferOwnership } from "./transfer-ownership";
+import { OwnershipRow } from "./transfer-ownership";
 import { VisibilityControls } from "./visibility-controls";
 import type { RoomVisibility, RoomVisibilityValue } from "./visibility-model";
 import { WhenDone } from "./when-done";
@@ -121,11 +121,15 @@ export async function generalSection(id: string, room: Workroom): Promise<React.
           </Link>
         </CompactRow>
         {manages ? (
-          <CompactRow
+          <OwnershipRow
             id="general-ownership"
-            label="Ownership"
             description={isOwner ? "The owner alone makes the workroom public and appoints admins." : "The owner alone makes the workroom public and appoints admins. Only this workroom's owner can transfer it."}
-            action={isOwner ? { label: "Transfer", content: <TransferOwnership roomId={id} name={room.name} policyVersion={room.policy_version as number} archived={archived} isOwner={isOwner} candidates={candidates} /> } : undefined}
+            roomId={id}
+            name={room.name}
+            policyVersion={room.policy_version as number}
+            archived={archived}
+            isOwner={isOwner}
+            candidates={candidates}
             note={
               typeof room.owner_left_at === "number" ? (
                 <Notice tone="warning">
@@ -135,7 +139,7 @@ export async function generalSection(id: string, room: Workroom): Promise<React.
             }
           >
             <span className="break-all">{isOwner ? "You own this workroom." : room.owner}</span>
-          </CompactRow>
+          </OwnershipRow>
         ) : null}
       </Group>
 

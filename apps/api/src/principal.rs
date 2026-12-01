@@ -17,6 +17,7 @@ type R<T> = std::result::Result<T, ApiError>;
 mod a2a_endpoint;
 mod archive;
 pub mod host_tokens;
+mod notices;
 mod org_delete;
 pub mod pairing;
 mod participation;
@@ -432,6 +433,8 @@ fn deliver(sql: &SqlStorage, body: &Value, now: i64) -> R<Value> {
         body["created_at"].as_i64().unwrap_or(now).into(),
     ])?;
     exec(sql, "UPDATE inbox_state SET last_seq = ?", vec![seq.into()])?;
+    // A mention, review request or approval is also kept as this person's notification (issue 790).
+    notices::store(sql, body, now)?;
     Ok(json!({ "delivered": true, "seq": seq }))
 }
 
@@ -2807,6 +2810,20 @@ impl Principal {
                 return self.verify_endpoint(&caller).await;
             }
             (["v1", "inbox", ..], _) => return Err(ApiError::not_found()),
+            // A person's own notifications (issue 790). The Worker addresses this object by the verified caller.
+            (["v1", "notifications"], Method::Get) if caller.kind == "person" => {
+                let page = notices::parse_page(&req.url()?)?;
+                let (store, now) = (sql.clone(), now_ms());
+                return self.in_transaction(move || notices::list(&store, &page, now));
+            }
+            (["v1", "notifications", "mark"], Method::Post) if caller.kind == "person" => {
+                let key = req.headers().get("idempotency-key")?;
+                let raw = req.text().await?;
+                let (store, now) = (sql.clone(), now_ms());
+                return self
+                    .in_transaction(move || notices::mark(&store, key.as_deref(), &raw, now));
+            }
+            (["v1", "notifications", ..], _) => return Err(ApiError::not_found()),
             _ => {}
         }
         let (agent_id, verb) = match segments.as_slice() {

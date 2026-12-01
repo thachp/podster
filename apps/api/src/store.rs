@@ -986,6 +986,15 @@ CREATE TABLE IF NOT EXISTS decision_status_change (seq INTEGER PRIMARY KEY AUTOI
   old_status TEXT NOT NULL, new_status TEXT NOT NULL, superseded_by TEXT,
   created_at INTEGER NOT NULL CHECK (typeof(created_at) = 'integer'));
 CREATE INDEX IF NOT EXISTS decision_status_change_by_decision ON decision_status_change (decision_id, seq);
+",
+// Step 77 (issue 790): the personal notification an event makes for one person it's delivered to, decided in the
+// transaction that commits the event and carried to that person's Principal with it. One row beside the outbox row it
+// rides on, and gone with it; IDs and the kind only. A new table, so the step runs again safely. Kept by the room's
+// erasure, as the outbox is.
+"
+CREATE TABLE IF NOT EXISTS outbox_notice (event_id TEXT NOT NULL, recipient_principal_id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('mention', 'review_request', 'approval')),
+  PRIMARY KEY (event_id, recipient_principal_id)) WITHOUT ROWID;
 "];
 
 /// An alarm time as the moment itself, for the objects outside the room. A wait would be counted from a clock the
@@ -1395,8 +1404,28 @@ pub fn principal_org(sql: &SqlStorage, id: &str) -> R<Option<String>> {
     })
 }
 
+/// The personal notifications an event can make (issue 790). Which one, and for whom, is the room's decision.
+pub const NOTICE_MENTION: &str = "mention";
+pub const NOTICE_REVIEW_REQUEST: &str = "review_request";
+pub const NOTICE_APPROVAL: &str = "approval";
+
+/// Makes this recipient's delivery of the event also a personal notification of `notice`, in the caller's transaction.
+/// Only a person has a notification store, and only a recipient the event already goes to gets one, so this never widens
+/// who hears of an event.
+pub fn mark_notice(sql: &SqlStorage, event_id: &str, recipient: &str, notice: &str) -> R<()> {
+    if recipient.starts_with(crate::AGENT_ID_PREFIX) {
+        return Ok(());
+    }
+    exec(
+        sql,
+        "INSERT OR REPLACE INTO outbox_notice (event_id, recipient_principal_id, kind)
+           SELECT event_id, recipient_principal_id, ? FROM outbox WHERE event_id = ? AND recipient_principal_id = ?",
+        vec![notice.into(), event_id.into(), recipient.into()],
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
-fn record_event_with_id(
+pub fn record_event_with_id(
     sql: &SqlStorage,
     kind: &str,
     actor: &str,
@@ -1483,6 +1512,12 @@ pub fn record_decision(
             .flatten()
             .filter(|to| to.starts_with(crate::AGENT_ID_PREFIX) && current.iter().any(|r| r == to))
             .map(str::to_string);
+        // A review request (issue 790): work submitted to its reviewer, or a submitted task handed to a new reviewer.
+        let review_request = (draft.kind == EventKind::TaskSubmitted
+            || (draft.kind == EventKind::TaskReviewerChanged
+                && decision.task.status == TaskStatus::Submitted))
+            .then(|| decision.task.reviewer.clone())
+            .filter(|reviewer| current.iter().any(|r| r == reviewer));
         let event_id = record_event_with_id(
             sql,
             draft.kind.name(),
@@ -1493,6 +1528,9 @@ pub fn record_decision(
             current,
             now,
         )?;
+        if let Some(reviewer) = review_request {
+            mark_notice(sql, &event_id, &reviewer, NOTICE_REVIEW_REQUEST)?;
+        }
         if let Some(agent) = offered_to {
             record_offer_attempt(sql, &decision.task.id, &agent, &event_id, now)?;
         }

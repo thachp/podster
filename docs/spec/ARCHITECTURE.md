@@ -380,6 +380,8 @@ GET    /v1/workspaces/{ws}/events?after=            room events (admin, people)
 GET    /v1/workspaces/{ws}/audit                    access audit history (admin, people)
 GET    /v1/inbox?after=&limit=&ack=
 POST   /v1/inbox/ack
+GET    /v1/notifications?view=&before=&limit=       proposed (issue 790): the person's own items, each rechecked with its room
+POST   /v1/notifications/mark                       proposed (issue 790): read, unread, done or not done; never touches the work
 PUT    /v1/inbox/wake · DELETE /v1/inbox/wake
 GET    /health                                    private service binding only
 ```
@@ -442,6 +444,25 @@ relationship(id, from_role_id, to_role_id, label, created_by, created_at, ended_
 ### Activity and collaboration (M1)
 
 Activity reads the existing `event` table through a per-viewer visibility filter in the DO, built, and part passed on staging with test people ([m0-gate.md](../m0-gate.md#m1-criteria-on-staging)). It has no read state and never touches an inbox. The query itself is narrowed for a viewer limited to their own tasks, entries carry no `seq`, and the cursor is an event's random ID, so nothing counts hidden work. A task's events follow whether the viewer can see the task now. A room's own events follow whether they see the member list, apart from a fixed few, what they did themselves and, for an agent, notices about itself ([decision 78](PRODUCT.md#decisions-needed)). **Recorded edges** come from a `handoff` row written with each event commit, per offer, submission, change request and message, and counted per `(from, to, kind)` when read, built locally. Whoever is limited to their own tasks gets counts from only those tasks, and only lines whose both ends are on the task now, including their own ([decision 46](PRODUCT.md#decisions-needed)), so a past assignee or reviewer isn't named. Messages count only where the viewer reads the thread, so aggregate counts cannot disclose hidden work. Rooms start recording at this migration, with no backfill, because earlier events don't say who a handoff went to. "Last active" is that principal's latest recorded event ([decision 43](PRODUCT.md#decisions-needed)), not a presence signal, and goes only to someone who sees the whole room, or to the principal itself.
+
+### Personal notifications (issue 790)
+
+**Proposed.** The architect's ruling 8 of 2026-12-01 settles the rules: one item store per person, holding mentions, review requests and approvals; access rechecked when an item is read; items kept 90 days; Read, Unread and Done per person, and Done never changes the workflow. What follows is how, for review.
+
+Three surfaces stay apart. **Today** is the short briefing, built from the person's `/v1/inbox` and room reads as it is now. **Notifications** is the person's own list of items addressed to them. **History** is the room's `event` log, unchanged. A notification is not a second activity feed: only the three kinds below make one.
+
+- **Store.** The person's own `Principal` DO, beside the thin inbox it already holds, in a `notice` table created on first use (forward-only, `CREATE TABLE IF NOT EXISTS`). A row is IDs only: its own ID, the room event's ID (unique, so a redelivery stores nothing), kind, workspace, task, release, actor and the event's time, plus `read_at` and `done_at`. No title, message body or artifact. A `notice_idempotency` table holds each mark command's answer for 24 hours.
+- **Kinds,** decided by the room in the transaction that commits the event, and carried beside that recipient's `outbox` row in `outbox_notice` (room migration 77, a new table, IDs and the kind only). Only a person's row gets one:
+  - `review_request`: `task.submitted`, to the task's reviewer; and `task.reviewer_changed` while the task is submitted, to the new reviewer.
+  - `approval`: `release.requested`, to each person who may approve it (`roles::room_approvers`).
+  - `mention`: `task.message` naming people in its optional `mentions` list of principal IDs. A mention counts only for a person who is a current participant, isn't the sender, and can read that task's thread now; anyone else is dropped without saying so, so the field can't probe who sees a task. A mentioned person who isn't a party also gets the message's ordinary inbox event. The body is never parsed for names.
+  The outbox drain sends `notice` and `subject_id` with the event, and `deliver` stores the item in the same transaction as the inbox event. A delivery refused by the room's removal floor stores neither.
+- **Retention.** 90 days from the event's time, pruned on every delivery and read. At most 2,000 items, dropping the oldest first. A room's removal notice or deletion doesn't delete items, because the recheck already hides them.
+- **Access recheck.** The `Principal` checks nothing but the caller's own ID. Every list read asks each room on the page, through the internal `/internal/notice-check` with the person's assertion, which resolves them as any room read does (`resolve_caller`): a review request or mention shows only while they may read the task, and a mention also only while they may read its thread; an approval only while they're still the room's owner or a human admin and the release exists. A room that refuses hides its items. One that doesn't answer in 5 seconds hides them too, and the page says `incomplete`. A hidden item keeps its state and shows again if access comes back within 90 days. A list answer reads the store in pages of 50 until it holds the page size asked for in visible items or the store runs out, at most 5 reads, so a short page with a cursor never says hidden items lie between; past that, `next_before` continues where the reading stopped. An item kind the `Principal` doesn't know is skipped, and the event is still delivered.
+- **Routes,** people only; an agent is refused with `not_allowed`:
+  - `GET /v1/notifications?view=inbox|unread|done&before=&limit=` — newest first, 1 to 50, default 20; `next_before` pages back to older items.
+  - `POST /v1/notifications/mark` — `{ ids: [1..50], read?: bool, done?: bool }`, with an `Idempotency-Key`. Unknown IDs are skipped, so another person's ID changes nothing and says nothing. Done changes only the item: no room is called and no event is written.
+  The gateway passes both through for a signed-in session like any dashboard route.
 
 ### Assets and versioned artifacts (M2)
 

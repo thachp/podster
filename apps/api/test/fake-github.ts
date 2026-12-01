@@ -177,7 +177,7 @@ const json = (body: unknown, status = 200) => new Response(body === null ? null 
 const decode = (part: string) => JSON.parse(Buffer.from(part, "base64url").toString("utf8"));
 
 /** Which App signed a valid JWT for its own installation, or null. Each App's key and installation are its own. */
-function appJwtValid(bearer: string, installation: string): "provision" | "agent" | "merge" | null {
+export function appJwtValid(bearer: string, installation: string): "provision" | "agent" | "merge" | null {
   const [header, claims, signature] = bearer.split(".");
   if (!header || !claims || !signature) return null;
   try {

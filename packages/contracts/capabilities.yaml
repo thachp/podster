@@ -104,7 +104,7 @@ person_only:
   # 2026-11-11). No agent asks for, retries or delegates anything.
   - requestRepository
   - retryRepositorySetup
-  # Issue 741 (EXISTING-REPO.md section 9; not built until slice E5, behind EXISTING_REPOSITORIES): link_existing_repository,
+  # Issue 741 (EXISTING-REPO.md section 9; built in slice E5, behind EXISTING_REPOSITORIES): link_existing_repository,
   # by the same people as requestRepository, reached only through the gateway's link route in existing-repositories.yaml.
   # No agent links a repository.
   - linkExistingRepository

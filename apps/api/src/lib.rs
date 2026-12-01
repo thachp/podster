@@ -86,6 +86,10 @@ pub struct Caller {
     /// For an agent, who linked the credential this request came with. Recorded when it sets an A2A endpoint.
     #[serde(default)]
     pub linker: Option<podster_assertion::Linker>,
+    /// For a person only, and only on the gateway's own link of an existing repository (issue 741): the GitHub IDs the
+    /// gateway just read with the person's token. It grants nothing; the room compares it with the link's body.
+    #[serde(default)]
+    pub upstream_link: Option<podster_assertion::UpstreamLink>,
     #[serde(default)]
     pub workspace_id: String,
 }
@@ -479,6 +483,8 @@ async fn route(
         gen: identity.gen,
         // Only an agent's credential has a linker.
         linker: identity.linker.filter(|_| is_agent),
+        // Only a person links a repository.
+        upstream_link: identity.upstream_link.filter(|_| !is_agent),
         workspace_id: String::new(),
     };
 

@@ -10,6 +10,10 @@
 pub const STATUS_CONTEXT: &str = "podster/review";
 /// A ruleset's condition for the default branch, as the provider writes it.
 pub const DEFAULT_BRANCH_REF: &str = "~DEFAULT_BRANCH";
+/// The branches a working copy of a person's own repository sends its pull requests from (issue 741, EXISTING-REPO.md
+/// section 5), as a ruleset's condition. A third ruleset keeps them to the merge App, so the pull request a person sees
+/// shows the reviewed commit and nothing an agent pushed after it.
+pub const PR_BRANCHES_REF: &str = "refs/heads/podster/pr/*";
 /// How many hex digits the server adds to a name on a retry.
 pub const RETRY_SUFFIX_DIGITS: usize = 6;
 
@@ -307,6 +311,10 @@ pub struct Expected {
     /// The merge App's ID: the one bypass actor of the update ruleset, and the only source of the required status.
     pub merge_app_id: i64,
     pub public: bool,
+    /// A working copy of a person's own repository (issue 741), not a repository Podster made. Its settings are set by
+    /// setup rather than at creation, nothing is committed to it, and it carries a third ruleset, on
+    /// [`PR_BRANCHES_REF`]. False for every managed repository.
+    pub upstream: bool,
 }
 
 /// One actor on a ruleset's bypass list, as read back.
@@ -508,12 +516,20 @@ pub enum SetupStep {
     CreateReviewRuleset,
     /// No update of the default branch, with the merge App as the only bypass actor.
     CreateUpdateRuleset,
+    /// A working copy's settings, as [`RepoSettings::EXPECTED`]: a fork takes GitHub's defaults and the upstream's, not
+    /// what a creation call asks for, so setup sets them once. Only for [`Expected::upstream`]: a managed repository's
+    /// settings are set at creation, and one that differs is refused, never edited.
+    ApplySettings,
+    /// No creation, update or deletion of [`PR_BRANCHES_REF`], with the merge App as the only bypass actor. Only for
+    /// [`Expected::upstream`].
+    CreatePrRuleset,
 }
 
 #[derive(PartialEq, Eq)]
 enum Kind {
     Review,
     Update,
+    PrBranches,
 }
 
 fn kind(ruleset: &Ruleset) -> Option<Kind> {
@@ -522,6 +538,7 @@ fn kind(ruleset: &Ruleset) -> Option<Kind> {
     match types.as_slice() {
         ["pull_request", "required_status_checks"] => Some(Kind::Review),
         ["update"] => Some(Kind::Update),
+        ["creation", "deletion", "update"] => Some(Kind::PrBranches),
         _ => None,
     }
 }
@@ -531,9 +548,14 @@ fn check_ruleset(ruleset: &Ruleset, kind: &Kind, expected: &Expected) -> Result<
     if ruleset.enforcement != "active" {
         return Err(NotReady::RulesetInactive);
     }
+    let branch = if *kind == Kind::PrBranches {
+        PR_BRANCHES_REF
+    } else {
+        DEFAULT_BRANCH_REF
+    };
     if ruleset.target != "branch"
         || ruleset.include.len() != 1
-        || ruleset.include.first().map(String::as_str) != Some(DEFAULT_BRANCH_REF)
+        || ruleset.include.first().map(String::as_str) != Some(branch)
         || !ruleset.exclude.is_empty()
     {
         return Err(NotReady::RulesetDiffers);
@@ -552,7 +574,7 @@ fn check_ruleset(ruleset: &Ruleset, kind: &Kind, expected: &Expected) -> Result<
                 return Err(NotReady::BypassDiffers);
             }
         }
-        Kind::Update => {
+        Kind::Update | Kind::PrBranches => {
             let only_merge_app = bypass.len() == 1
                 && bypass.first().is_some_and(|actor| {
                     actor.actor_id == Some(expected.merge_app_id)
@@ -702,14 +724,19 @@ pub fn missing_steps(expected: &Expected, observed: &Observed) -> Result<Vec<Set
     if !observed.default_branch_has_commit {
         return Err(NotReady::NoInitialCommit);
     }
-    // Creation asked for these. One that differs was changed by someone with admin rights, or GitHub didn't take it,
-    // and setup never edits a repository's settings to paper over either.
-    if !observed.settings.as_expected() {
-        return Err(NotReady::SettingsDiffer);
-    }
     let mut steps = vec![];
-    // First, while nothing guards the default branch yet: the rulesets below are what would refuse it.
-    if observed.rulesets.is_empty() {
+    // Creation asked for these. One that differs was changed by someone with admin rights, or GitHub didn't take it,
+    // and setup never edits a repository's settings to paper over either. A working copy wasn't made by a creation
+    // call, so setup sets them on it, and the read-back judges them as for any other.
+    if !observed.settings.as_expected() {
+        if !expected.upstream {
+            return Err(NotReady::SettingsDiffer);
+        }
+        steps.push(SetupStep::ApplySettings);
+    }
+    // First, while nothing guards the default branch yet: the rulesets below are what would refuse it. Never on a working
+    // copy: its default branch is the person's code, kept a fast-forward of theirs.
+    if observed.rulesets.is_empty() && !expected.upstream {
         steps.push(SetupStep::SeedDefaultIgnore);
     }
     match observed.actions_enabled {
@@ -723,11 +750,15 @@ pub fn missing_steps(expected: &Expected, observed: &Observed) -> Result<Vec<Set
     }
     let mut review = false;
     let mut update = false;
+    let mut pr_branches = false;
     for ruleset in &observed.rulesets {
         let found = kind(ruleset).ok_or(NotReady::UnexpectedRuleset)?;
         let seen = match found {
             Kind::Review => &mut review,
             Kind::Update => &mut update,
+            // Only a working copy has one. On a managed repository it's one Podster didn't make.
+            Kind::PrBranches if !expected.upstream => return Err(NotReady::UnexpectedRuleset),
+            Kind::PrBranches => &mut pr_branches,
         };
         // A second ruleset of a kind is one Podster didn't make.
         if *seen {
@@ -741,6 +772,9 @@ pub fn missing_steps(expected: &Expected, observed: &Observed) -> Result<Vec<Set
     }
     if !update {
         steps.push(SetupStep::CreateUpdateRuleset);
+    }
+    if expected.upstream && !pr_branches {
+        steps.push(SetupStep::CreatePrRuleset);
     }
     Ok(steps)
 }
@@ -758,9 +792,12 @@ pub fn verify_ready(expected: &Expected, observed: &Observed) -> Result<(), NotR
         Some(SetupStep::SeedDefaultIgnore) => Ok(()),
         Some(SetupStep::DisableActions) => Err(NotReady::ActionsEnabled),
         Some(SetupStep::RestrictWorkflowPermissions) => Err(NotReady::WorkflowPermissionsDiffer),
-        Some(SetupStep::CreateReviewRuleset | SetupStep::CreateUpdateRuleset) => {
-            Err(NotReady::RulesetMissing)
-        }
+        Some(SetupStep::ApplySettings) => Err(NotReady::SettingsDiffer),
+        Some(
+            SetupStep::CreateReviewRuleset
+            | SetupStep::CreateUpdateRuleset
+            | SetupStep::CreatePrRuleset,
+        ) => Err(NotReady::RulesetMissing),
     }
 }
 
@@ -774,6 +811,7 @@ mod tests {
         org_id: 4242,
         merge_app_id: 7,
         public: true,
+        upstream: false,
     };
 
     fn ruleset(types: &[&str]) -> Ruleset {
@@ -826,6 +864,147 @@ mod tests {
             },
             rulesets: vec![review(), update()],
         }
+    }
+
+    /// A working copy of a person's own repository (issue 741).
+    const COPY: Expected = Expected {
+        upstream: true,
+        ..EXPECTED
+    };
+
+    fn pr_branches() -> Ruleset {
+        Ruleset {
+            include: vec![PR_BRANCHES_REF.to_string()],
+            bypass: Some(vec![merge_app()]),
+            ..ruleset(&["creation", "update", "deletion"])
+        }
+    }
+
+    /// A fork as GitHub makes it: Actions on, issues off, wiki and projects on, no rulesets.
+    fn fresh_fork() -> Observed {
+        Observed {
+            actions_enabled: Some(true),
+            settings: RepoSettings {
+                has_wiki: true,
+                has_projects: true,
+                ..RepoSettings::EXPECTED
+            },
+            rulesets: vec![],
+            ..ready()
+        }
+    }
+
+    #[test]
+    fn a_working_copy_has_its_settings_set_and_three_rulesets_and_nothing_committed() {
+        assert_eq!(
+            missing_steps(&COPY, &fresh_fork()),
+            Ok(vec![
+                SetupStep::ApplySettings,
+                SetupStep::DisableActions,
+                SetupStep::CreateReviewRuleset,
+                SetupStep::CreateUpdateRuleset,
+                SetupStep::CreatePrRuleset,
+            ])
+        );
+        let set_up = Observed {
+            rulesets: vec![review(), update(), pr_branches()],
+            ..ready()
+        };
+        assert_eq!(missing_steps(&COPY, &set_up), Ok(vec![]));
+        assert_eq!(verify_ready(&COPY, &set_up), Ok(()));
+        // Without its third ruleset it isn't ready, and with settings someone changed it isn't either.
+        assert_eq!(verify_ready(&COPY, &ready()), Err(NotReady::RulesetMissing));
+        let drifted = Observed {
+            settings: RepoSettings {
+                has_issues: true,
+                ..RepoSettings::EXPECTED
+            },
+            ..set_up.clone()
+        };
+        assert_eq!(verify_ready(&COPY, &drifted), Err(NotReady::SettingsDiffer));
+    }
+
+    #[test]
+    fn a_managed_repository_keeps_its_rules_and_never_takes_a_working_copys() {
+        // Settings that differ are still refused, never set, and the third ruleset is one Podster didn't make there.
+        assert_eq!(
+            missing_steps(&EXPECTED, &fresh_fork()),
+            Err(NotReady::SettingsDiffer)
+        );
+        let with_third = Observed {
+            rulesets: vec![review(), update(), pr_branches()],
+            ..ready()
+        };
+        assert_eq!(
+            verify_ready(&EXPECTED, &with_third),
+            Err(NotReady::UnexpectedRuleset)
+        );
+        // A managed repository with no rulesets is still seeded; a working copy never is.
+        let bare = Observed {
+            rulesets: vec![],
+            ..ready()
+        };
+        assert!(missing_steps(&EXPECTED, &bare)
+            .is_ok_and(|steps| steps.contains(&SetupStep::SeedDefaultIgnore)));
+        assert!(missing_steps(&COPY, &bare)
+            .is_ok_and(|steps| !steps.contains(&SetupStep::SeedDefaultIgnore)));
+    }
+
+    #[test]
+    fn the_pr_branch_ruleset_must_be_exactly_as_setup_makes_it() {
+        let with = |third: Ruleset| Observed {
+            rulesets: vec![review(), update(), third],
+            ..ready()
+        };
+        let cases: [(Ruleset, NotReady); 5] = [
+            (
+                Ruleset {
+                    include: vec![DEFAULT_BRANCH_REF.to_string()],
+                    ..pr_branches()
+                },
+                NotReady::RulesetDiffers,
+            ),
+            (
+                Ruleset {
+                    include: vec!["refs/heads/*".to_string()],
+                    ..pr_branches()
+                },
+                NotReady::RulesetDiffers,
+            ),
+            (
+                Ruleset {
+                    bypass: Some(vec![]),
+                    ..pr_branches()
+                },
+                NotReady::BypassDiffers,
+            ),
+            (
+                Ruleset {
+                    bypass: None,
+                    ..pr_branches()
+                },
+                NotReady::BypassDiffers,
+            ),
+            (
+                Ruleset {
+                    enforcement: "evaluate".to_string(),
+                    ..pr_branches()
+                },
+                NotReady::RulesetInactive,
+            ),
+        ];
+        for (third, expected) in cases {
+            assert_eq!(verify_ready(&COPY, &with(third)), Err(expected));
+        }
+        // A second one of it is one Podster didn't make.
+        let twice = Observed {
+            rulesets: vec![review(), update(), pr_branches(), pr_branches()],
+            ..ready()
+        };
+        assert_eq!(
+            verify_ready(&COPY, &twice),
+            Err(NotReady::UnexpectedRuleset)
+        );
     }
 
     #[test]

@@ -2139,6 +2139,13 @@ async function keyboardPaths(s) {
       ok(await row.getByRole("cell", { name: "3 working days", exact: true }).count() === 1, "the estimate didn't show with its units");
       ok(await row.getByRole("cell", { name: "Unavailable", exact: true }).count() === 1, "planned dates should be unavailable");
       await shownOnce(own, "Forecast unavailable");
+      // The details sit behind one button (issue 794), and open by keyboard.
+      ok((await own.getByText("No capacity/resource leveling").filter({ visible: true }).count()) === 0, "the forecast's details should start hidden");
+      const details = own.getByRole("button", { name: "Plan details" });
+      await hydrated(own);
+      await tabTo(own, details, "Plan details");
+      await own.keyboard.press("Enter");
+      ok((await details.getAttribute("aria-expanded")) === "true", "Plan details didn't say it opened");
       await shownOnce(own, "No capacity/resource leveling");
       const link = row.getByRole("link", { name: "Long task 319", exact: true });
       await hydrated(own);
@@ -2187,7 +2194,13 @@ async function keyboardPaths(s) {
       await own.goto(url);
       await hydrated(own);
       await shownOnce(own, "Baseline plan");
+      // A start that moved is a warning, so it shows while the details are closed (issue 794).
       await shownOnce(own, "The start date, Saturday, Nov 7, 2026, isn't a working day, so the plan begins on Monday, Nov 9, 2026.");
+      ok((await own.getByRole("button", { name: "Change start date" }).count()) === 0, "the start form should wait behind Plan details");
+      const details = own.getByRole("button", { name: "Plan details" });
+      await hydrated(own);
+      await tabTo(own, details, "Plan details");
+      await own.keyboard.press("Enter");
       await shownOnce(own, "Left out of this plan: 1 completed task with no estimate");
       const panel = own.locator('section[aria-labelledby="gantt-forecast"]');
       await panel.getByText("Finished with no estimate").waitFor({ timeout: 5000 });
@@ -2243,6 +2256,8 @@ async function keyboardPaths(s) {
     await small.getByText("Timeline", { exact: true }).click();
     await closed.waitFor({ timeout: 5000 });
     ok(await closed.evaluate((el) => el.scrollWidth > el.clientWidth), "the timeline should scroll inside its region at 375px");
+    await small.getByRole("button", { name: "Plan details" }).click();
+    await shownOnce(small, "Left out of this plan: 1 completed task with no estimate");
     const overflow = await small.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     ok(overflow <= 0, `the baseline plan scrolls the page sideways by ${overflow}px at 375px`);
     await audit(small, "Tasks, Gantt, baseline plan, phone, open");

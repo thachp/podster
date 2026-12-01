@@ -14,7 +14,7 @@ import { A2aEndpointSection } from "./a2a-endpoint";
 import { ConnectionBadge } from "./connection-badge";
 import { InboxOversight, readInbox } from "./inbox-oversight";
 import { ParticipationPolicySection } from "./participation-policy";
-import { announceStatus, oversightPath, wakeHost, wakeLabel, type AgentConnection, type AgentRoom, type InboxPage } from "./model";
+import { announceStatus, isArchived, oversightPath, wakeHost, wakeLabel, type AgentConnection, type AgentRoom, type InboxPage } from "./model";
 import { Notice } from "@/components/design-system/layout";
 
 /** The server keeps retrying unreachable rooms on its own, so this only notices when it's finished. */
@@ -62,7 +62,7 @@ export async function withOwnerReads(agent: AgentConnection, signal: AbortSignal
   };
 }
 
-type Confirming = { kind: "disconnect" } | { kind: "withdraw"; room: AgentRoom };
+type Confirming = { kind: "disconnect" } | { kind: "archive" } | { kind: "withdraw"; room: AgentRoom };
 
 const roomLabel = (room: Pick<AgentRoom, "workspace_name">) => plainName(room.workspace_name);
 
@@ -113,9 +113,10 @@ export function AgentDetails({ api, agent, organization, description, menuSlot }
     void reload();
   }
 
+  const archived = isArchived(agent);
   useEffect(() => {
-    announceStatus(agent.id, agent.status);
-  }, [agent.id, agent.status]);
+    announceStatus(agent.id, agent.status, archived);
+  }, [agent.id, agent.status, archived]);
 
   useEffect(() => {
     if (agent.status !== "disconnecting") return;
@@ -154,6 +155,8 @@ export function AgentDetails({ api, agent, organization, description, menuSlot }
   }
 
   const connection = (verb: "disconnect" | "reconnect") => attempt((target) => `/api/agents/${encodeURIComponent(target)}/${verb}`);
+  // A hide from the list only (issue 783): it stays disconnected, and keeps its workrooms, tasks and history.
+  const archiving = (verb: "archive" | "restore") => attempt((target) => `/api/agents/${encodeURIComponent(target)}/${verb}`);
 
   async function withdraw(room: AgentRoom) {
     const left = () => setWithdrawn((previous) => [...previous, room.workspace_id]);
@@ -169,7 +172,18 @@ export function AgentDetails({ api, agent, organization, description, menuSlot }
   return (
     <>
       {/* The menu that opened it has closed by the time the confirmation shows, so focus goes back to its button. */}
-      <AgentActionsMenu items={active ? [{ id: "disconnect", label: "Disconnect everywhere", destructive: true, onSelect: () => setConfirming({ kind: "disconnect" }, menuTrigger.current) }] : []} disabled={saving} triggerRef={menuTrigger} slot={menuSlot} />
+      <AgentActionsMenu
+        items={
+          active
+            ? [{ id: "disconnect", label: "Disconnect everywhere", destructive: true, onSelect: () => setConfirming({ kind: "disconnect" }, menuTrigger.current) }]
+            : agent.status === "disconnected" && !archived
+              ? [{ id: "archive", label: "Archive", onSelect: () => setConfirming({ kind: "archive" }, menuTrigger.current) }]
+              : []
+        }
+        disabled={saving}
+        triggerRef={menuTrigger}
+        slot={menuSlot}
+      />
       {notice ? <p role="status">{notice}</p> : null}
       {unconfirmed ? (
         <Notice tone="warning" role="alert" className="text-sm">
@@ -210,6 +224,14 @@ export function AgentDetails({ api, agent, organization, description, menuSlot }
               Try now
             </Button>
           </Notice>
+        ) : null}
+        {archived ? (
+          <div className="space-y-2">
+            <p className="text-sm text-muted-foreground">Archived, so it's under Archived in your agents list. Its workrooms, tasks and history are kept. Restoring puts it back in the list without reconnecting it.</p>
+            <Button variant="outline" className="min-h-11 sm:min-h-9" disabled={saving} onClick={() => void archiving("restore")}>
+              Restore
+            </Button>
+          </div>
         ) : null}
         {agent.status === "disconnected" ? (
           <div className="space-y-2">
@@ -339,6 +361,24 @@ export function AgentDetails({ api, agent, organization, description, menuSlot }
                   }}
                 >
                   Disconnect
+                </AlertDialogAction>
+              </AlertDialogFooter>
+            </>
+          ) : confirming?.kind === "archive" ? (
+            <>
+              <AlertDialogHeader>
+                <AlertDialogTitle className="break-words">Archive “{name}”?</AlertDialogTitle>
+                <AlertDialogDescription>It moves to Archived in your agents list and stays disconnected. Its workrooms, tasks and history are kept, and you can restore it any time.</AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel onClick={() => setConfirming(null)}>Keep in list</AlertDialogCancel>
+                <AlertDialogAction
+                  onClick={() => {
+                    setConfirming(null);
+                    void archiving("archive");
+                  }}
+                >
+                  Archive
                 </AlertDialogAction>
               </AlertDialogFooter>
             </>

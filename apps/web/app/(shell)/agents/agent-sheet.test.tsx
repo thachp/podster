@@ -20,7 +20,7 @@ const ROOMS = [
 ];
 
 const calls: { url: string; method: string }[] = [];
-let agent = { ...AGENT };
+let agent: typeof AGENT & { archived_at?: number | null } = { ...AGENT };
 let special: Handler = () => undefined;
 
 function server(url: string, init: RequestInit = {}) {
@@ -315,6 +315,67 @@ describe("UI-13: disconnecting", () => {
     await userEvent.click(screen.getByRole("button", { name: "Reconnect" }));
     expect(await screen.findByText("Connected")).toBeInTheDocument();
     expect(commands()).toEqual([{ url: "/api/agents/agt_1/reconnect", method: "POST" }]);
+  });
+});
+
+describe("archiving (issue 783)", () => {
+  it("is in the menu only for a disconnected agent, confirmed, and keeps it disconnected", async () => {
+    agent = { ...AGENT, status: "disconnected", archived_at: null };
+    special = (url, init) => {
+      if (url.endsWith("/archive") && init.method === "POST") {
+        agent = { ...agent, archived_at: 5 };
+        return Response.json(agent);
+      }
+      return undefined;
+    };
+    render(<Screen />);
+    await opened();
+    await userEvent.click(more());
+    expect((await screen.findAllByRole("menuitem")).map((item) => item.textContent)).toEqual(["Archive"]);
+    await userEvent.click(screen.getByRole("menuitem", { name: "Archive" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog).toHaveTextContent("Archive “Code Agent”?");
+    expect(dialog).toHaveTextContent(/stays disconnected/);
+    expect(dialog).toHaveTextContent(/history are kept/);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Keep in list" }));
+    expect(commands()).toEqual([]);
+    await userEvent.click(more());
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Archive" }));
+    await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Archive" }));
+    expect(await screen.findByRole("button", { name: "Restore" })).toBeEnabled();
+    expect(commands()).toEqual([{ url: "/api/agents/agt_1/archive", method: "POST" }]);
+    expect(screen.getByText("Disconnected")).toBeInTheDocument();
+    // Archived: nothing more in the menu, and Reconnect is still there.
+    expect(screen.queryByRole("button", { name: "More actions" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Reconnect" })).toBeEnabled();
+  });
+
+  it("isn't offered for a connected or disconnecting agent", async () => {
+    agent = { ...AGENT, status: "disconnecting" };
+    render(<Screen />);
+    await opened();
+    expect(screen.queryByRole("button", { name: "More actions" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Restore" })).toBeNull();
+  });
+
+  it("restore puts it back without reconnecting it", async () => {
+    agent = { ...AGENT, status: "disconnected", archived_at: 5 };
+    special = (url, init) => {
+      if (url.endsWith("/restore") && init.method === "POST") {
+        agent = { ...agent, archived_at: null };
+        return Response.json(agent);
+      }
+      return undefined;
+    };
+    render(<Screen />);
+    await opened();
+    expect(screen.getByText(/without reconnecting it/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Restore" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Restore" })).toBeNull());
+    expect(commands()).toEqual([{ url: "/api/agents/agt_1/restore", method: "POST" }]);
+    expect(screen.getByText("Disconnected")).toBeInTheDocument();
+    await userEvent.click(more());
+    expect((await screen.findAllByRole("menuitem")).map((item) => item.textContent)).toEqual(["Archive"]);
   });
 });
 

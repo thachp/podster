@@ -455,6 +455,33 @@ describe("gateway refusals that don't rely on the API", () => {
     expect((await agent.tool("get_identity")).data).toMatchObject({ participation_policy: "public_claims" });
   });
 
+  it("lets only the agent's organization's admins archive a disconnected agent, and restore it, with a key", async () => {
+    const [a, b] = [await signUp(), await signUp()];
+    const agent = await claimedAgent(a);
+    // Connected: it stays in the list.
+    expect((await dash(a, "POST", `/agents/${agent.id}/archive`)).code).toBe("invalid_transition");
+    expect((await dash(a, "POST", `/agents/${agent.id}/disconnect`)).body.status).toBe("disconnected");
+    expect((await dash(b, "POST", `/agents/${agent.id}/archive`)).status).toBe(404);
+    const key = unique("k");
+    const first = await dashboard(a, "POST", `/agents/${agent.id}/archive`, {}, { "idempotency-key": key });
+    expect(first.status).toBe(200);
+    const archived = await first.json<any>();
+    expect(archived).toMatchObject({ id: agent.id, status: "disconnected" });
+    expect(typeof archived.archived_at).toBe("number");
+    // The key reaches the agent's Principal, so a retry gets the first answer and the other command is refused.
+    expect(await (await dashboard(a, "POST", `/agents/${agent.id}/archive`, {}, { "idempotency-key": key })).json()).toEqual(archived);
+    expect((await (await dashboard(a, "POST", `/agents/${agent.id}/restore`, {}, { "idempotency-key": key })).json<any>()).error.code).toBe("idempotency_mismatch");
+    expect((await dash(a, "GET", `/agents/${agent.id}`)).body.archived_at).toBe(archived.archived_at);
+    // Still listed in the directory, which never hides it: the owner's list does, from the agent's own read.
+    expect((await dash(a, "GET", "/agents")).body.agents.map((x: any) => x.id)).toContain(agent.id);
+    // Only POST, and a cross-site form can't.
+    expect((await dash(a, "GET", `/agents/${agent.id}/archive`)).status).toBe(404);
+    expect((await call(`/api/agents/${agent.id}/restore`, { method: "POST", headers: { cookie: a.cookie, origin: "https://evil.example", "content-type": "application/json" }, body: "{}" })).status).toBe(403);
+    const back = await dash(a, "POST", `/agents/${agent.id}/restore`);
+    expect(back.status).toBe(200);
+    expect(back.body).toMatchObject({ archived_at: null, status: "disconnected" });
+  });
+
   it("shows an owner what would be public, and refuses publishing while public rooms are off", async () => {
     const [a, b] = [await signUp(), await signUp()];
     const room = (await dash(a, "POST", "/v1/workspaces", { name: "Billing v2" })).body.id as string;

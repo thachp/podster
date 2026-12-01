@@ -158,12 +158,14 @@ for (const schema of ["RepoRequest", "RepoLink", "RoomRepository", "RepoGrant", 
   if (api.components.schemas[schema]?.additionalProperties !== false) problems.push(`${schema}: isn't closed`);
 }
 
-// Existing repositories (issue 741, EXISTING-REPO.md section 9): the contract only, until slices E4 to E8 build it. The
-// room's link command is a person's, shaped like the room's other repository commands, with a key; the gateway's three
-// routes are its own, on the person's session, and only the link route reaches the API. Each says it isn't built and that
-// it sits behind EXISTING_REPOSITORIES, answering `not_found` while that's off. The reasons each name a place in the
-// contract now and join `Error.code` only with the PR that first answers them, which the scan above enforces.
+// Existing repositories (issue 741, EXISTING-REPO.md section 9): slice E4 built the gateway's routes; the room's side waits
+// on E5 to E8. The room's link command is a person's, shaped like the room's other repository commands, with a key; the
+// gateway's four routes are its own, on the person's session, and only the link route reaches the API, whose passthrough
+// refuses the command's path. Each says whether it's built and that it sits behind EXISTING_REPOSITORIES, answering
+// `not_found` while that's off. The reasons each name a place in the contract now and join `Error.code` only with the PR
+// that first answers them, which the scan above enforces.
 const NOT_BUILT_741 = "**Not built (issue 741";
+const BUILT_E4_741 = "**Built on the gateway (issue 741, slice E4)";
 const SWITCH_741 = "`EXISTING_REPOSITORIES`";
 {
   const link = operations.get("linkExistingRepository");
@@ -191,7 +193,7 @@ const SWITCH_741 = "`EXISTING_REPOSITORIES`";
   }
   if (api.components.schemas.UpstreamPullRequest?.properties?.state?.enum?.join() !== "open,merged,closed") problems.push("UpstreamPullRequest.state: must be exactly open,merged,closed");
   const gateway = parse(readFileSync(new URL("existing-repositories.yaml", import.meta.url), "utf8"));
-  const routes = { gatewayUpstreamCallback: "get /github/upstream/callback", gatewayListUpstreamRepositories: "get /api/github/upstream/repositories", gatewayLinkExistingRepository: "post /api/workspaces/{ws}/repository/link" };
+  const routes = { gatewayStartUpstreamInstall: "post /api/github/upstream/install", gatewayUpstreamCallback: "get /github/upstream/callback", gatewayListUpstreamRepositories: "get /api/github/upstream/repositories", gatewayLinkExistingRepository: "post /api/workspaces/{ws}/repository/link" };
   const seen = [];
   for (const [path, item] of Object.entries(gateway.paths)) {
     for (const method of ["get", "post", "put", "delete"]) {
@@ -201,7 +203,7 @@ const SWITCH_741 = "`EXISTING_REPOSITORIES`";
       if (routes[op.operationId] !== `${method} ${path}`) problems.push(`existing-repositories.yaml: ${op.operationId} at ${method.toUpperCase()} ${path} isn't one of its routes`);
       if (operations.has(op.operationId)) problems.push(`existing-repositories.yaml: ${op.operationId} is also an API operation`);
       if ((op.security ?? []).flatMap((r) => Object.keys(r)).join() !== "session") problems.push(`existing-repositories.yaml: ${op.operationId} must list only session`);
-      if (!op.summary?.includes(NOT_BUILT_741) || !op.summary?.includes(SWITCH_741) || !op.summary?.includes("`not_found`")) problems.push(`existing-repositories.yaml: ${op.operationId}'s summary must say it isn't built, and that it answers \`not_found\` behind EXISTING_REPOSITORIES`);
+      if (!op.summary?.includes(BUILT_E4_741) || !op.summary?.includes(SWITCH_741) || !op.summary?.includes("`not_found`")) problems.push(`existing-repositories.yaml: ${op.operationId}'s summary must say the gateway built it, and that it answers \`not_found\` behind EXISTING_REPOSITORIES`);
       // Only the link route reaches the API, and only the link command.
       const target = op["x-api-operation"];
       if (op.operationId === "gatewayLinkExistingRepository" ? target !== "linkExistingRepository" || operations.get(target)?.method !== method : target !== undefined) problems.push(`existing-repositories.yaml: ${op.operationId} reaches ${target ?? "nothing"}`);
@@ -209,7 +211,11 @@ const SWITCH_741 = "`EXISTING_REPOSITORIES`";
       if (schema && (schema.additionalProperties !== false || Object.keys(schema.properties ?? {}).sort().join() !== "installation_id,upstream_repo_id")) problems.push(`existing-repositories.yaml: ${op.operationId}'s body must be closed and take only the two IDs`);
     }
   }
-  if (seen.slice().sort().join() !== Object.keys(routes).sort().join()) problems.push(`existing-repositories.yaml: has ${seen.join()}, not exactly its three routes`);
+  if (seen.slice().sort().join() !== Object.keys(routes).sort().join()) problems.push(`existing-repositories.yaml: has ${seen.join()}, not exactly its four routes`);
+  // The second layer (architect's ruling of 2026-12-01): the dashboard's passthrough never reaches the link command, and
+  // the gateway's own handlers are really called.
+  if (!passthroughRefuses(gatewayIndex, "/v1/workspaces/{ws}/repository/link")) problems.push("apps/gateway/src/index.ts: the passthrough must refuse /v1/workspaces/{ws}/repository/link");
+  for (const handler of ["handleUpstreamApi", "handleUpstreamCallback"]) if (!calls(gatewayIndex, handler)) problems.push(`apps/gateway/src/index.ts: ${handler} isn't called`);
   // Section 9's reasons, and the owner's public-first refusal of 2026-12-01, each named in the contract.
   const text = readFileSync(new URL("openapi.yaml", import.meta.url), "utf8") + readFileSync(new URL("existing-repositories.yaml", import.meta.url), "utf8");
   for (const reason of ["installation_not_yours", "fork_not_allowed", "upstream_access_lost", "upstream_gone", "upstream_archived", "network_changed", "sync_diverged", "private_upstream_public_room", "repository_too_large", "private_upstream_not_supported", "upstream_link_unverified", "upstream_authorization_required", "upstream_is_fork", "upstream_empty"]) {

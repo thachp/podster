@@ -71,6 +71,8 @@ function log(obj) {
 // ---------- guard ----------
 const opened = new Set();
 let createdHere = false; // the run cleans up only what it created
+let prPosts = 0; // T_src may try exactly one pull request
+const SOURCE_DESCRIPTION = "Spike E1c throwaway. Safe to delete.";
 const closedOnly = (b) => b && Object.keys(b).length === 1 && b.state === "closed";
 function guard(who, method, path, body) {
   if (method === "GET") return;
@@ -96,9 +98,9 @@ function guard(who, method, path, body) {
     }
     if (who === "dest") return method === "POST" && path === `/repos/${SOURCE}/forks`;
     if (who === "src") {
-      if (method === "POST" && path === `/repos/${SOURCE}/pulls`) return true;
+      if (method === "POST" && path === `/repos/${SOURCE}/pulls`) return prPosts++ === 0;
       const pm = path.match(/^\/repos\/([^/]+)\/([^/]+)\/pulls\/(\d+)$/);
-      return method === "PATCH" && pm && `${pm[1]}/${pm[2]}` === SOURCE && closedOnly(body);
+      return method === "PATCH" && pm && `${pm[1]}/${pm[2]}` === SOURCE && closedOnly(body) && opened.has(pm[3]);
     }
     return false;
   })();
@@ -164,19 +166,51 @@ async function tokensAndPreflight() {
   fixtureLogin = (await call("fixture", "GET", "/user")).json?.login ?? null;
 }
 
+// Is this the e1c source this tool makes: right owner and name, public, not a fork,
+// our description, created on DATE (UTC, or the next UTC day for a late local run)?
+function isOurSource(j) {
+  if (!j) return false;
+  const created = (j.created_at ?? "").slice(0, 10).replaceAll("-", "");
+  const next = new Date(`${DATE.slice(0, 4)}-${DATE.slice(4, 6)}-${DATE.slice(6)}T00:00:00Z`);
+  next.setUTCDate(next.getUTCDate() + 1);
+  const nextDay = next.toISOString().slice(0, 10).replaceAll("-", "");
+  return (
+    j.full_name === SOURCE &&
+    j.fork === false &&
+    j.private === false &&
+    j.description === SOURCE_DESCRIPTION &&
+    (created === DATE || created === nextDay)
+  );
+}
+
+// Deletes only repositories this tool made: the fork only when its parent is our source
+// by ID, and the source only when isOurSource holds. Anything else is left and reported.
 async function cleanup() {
-  for (const [label, repo] of [
-    ["fork", FORK],
-    ["source", SOURCE],
-  ]) {
-    let r = await call("fixture", "GET", `/repos/${repo}`);
-    rec(`cleanup.${label}.before`, "fixture", "GET", `/repos/${repo}`, r);
-    if (r.status === 200) {
-      r = await call("fixture", "DELETE", `/repos/${repo}`);
-      rec(`cleanup.${label}.delete`, "fixture", "DELETE", `/repos/${repo}`, r);
+  const src = await call("fixture", "GET", `/repos/${SOURCE}`);
+  rec("cleanup.source.before", "fixture", "GET", `/repos/${SOURCE}`, src);
+  const sourceOk = src.status === 200 && isOurSource(src.json);
+  const sourceId = sourceOk ? src.json.id : null;
+  if (src.status === 200 && !sourceOk) log({ step: "cleanup.source", refused: "not a repository this tool made" });
+
+  let r = await call("fixture", "GET", `/repos/${FORK}`);
+  rec("cleanup.fork.before", "fixture", "GET", `/repos/${FORK}`, r);
+  if (r.status === 200) {
+    const f = r.json;
+    if (sourceId !== null && f.fork === true && f.parent?.id === sourceId && f.owner?.login === ORG) {
+      r = await call("fixture", "DELETE", `/repos/${FORK}`);
+      rec("cleanup.fork.delete", "fixture", "DELETE", `/repos/${FORK}`, r);
+    } else {
+      log({ step: "cleanup.fork", refused: "parent is not this tool's source by ID; left for a person" });
     }
-    r = await call("fixture", "GET", `/repos/${repo}`);
-    rec(`cleanup.${label}.after`, "fixture", "GET", `/repos/${repo}`, r);
+    r = await call("fixture", "GET", `/repos/${FORK}`);
+    rec("cleanup.fork.after", "fixture", "GET", `/repos/${FORK}`, r);
+  }
+
+  if (sourceOk) {
+    r = await call("fixture", "DELETE", `/repos/${SOURCE}`);
+    rec("cleanup.source.delete", "fixture", "DELETE", `/repos/${SOURCE}`, r);
+    r = await call("fixture", "GET", `/repos/${SOURCE}`);
+    rec("cleanup.source.after", "fixture", "GET", `/repos/${SOURCE}`, r);
   }
 }
 
@@ -193,7 +227,7 @@ async function run() {
     name: SOURCE_NAME,
     private: false,
     auto_init: true,
-    description: "Spike E1c throwaway. Safe to delete.",
+    description: SOURCE_DESCRIPTION,
   });
   rec("1.create-source", "fixture", "POST", `/orgs/${OWNER}/repos`, r, { private: r.json?.private });
   if (r.status !== 201) throw new Error("source not created");

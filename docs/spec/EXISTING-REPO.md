@@ -182,11 +182,13 @@ Podster never writes to, archives or deletes the user's repository, and never cl
 - Sync job at `accept_task` and on the daily alarm.
 - The room's repository read gains `source`, the upstream's display name and visibility, last sync time, and each task's `upstream_pr` state.
 
-**Contracts.** `openapi.yaml`: the callback, the picker read, the link command, and the new reasons (`installation_not_yours`, `fork_not_allowed`, `upstream_access_lost`, `upstream_gone`, `upstream_archived`, `network_changed`, `sync_diverged`, `private_upstream_public_room`, `repository_too_large`). `capabilities.yaml`: `merge_task`'s description says it opens a pull request upstream in such a room. Agents' `get_repo_access` is unchanged. **One contracts PR, merged on its own.**
+**The link's assertion claim** (architect's ruling of 2026-12-01, on PR 776). The link command must not depend on the passthrough refusing it. The gateway's link handler, and nothing else, adds `upstream_link`, `{ installation_id, upstream_repo_id }`, to the person's signed assertion: the GitHub IDs it just verified with the person's token, as facts from its own read, the way `target_member` carries facts from the gateway's directory (`withTargetMember` in `apps/gateway/src/index.ts`, `TargetMember` in `crates/assertion`). E4 adds it on the gateway as `upstreamLink`, and to `crates/assertion` as an optional `UpstreamLink`, read and optional as `target_member` is. E5's command refuses `upstream_link_unverified` (403), recording nothing, when the claim is missing or either ID differs from the body. So the dashboard's `/api/v1/…` passthrough, which never adds the claim, can never link anything. The passthrough refusing the path stays as a second layer.
+
+**Contracts.** `openapi.yaml` and `existing-repositories.yaml` (the gateway's own routes): the callback, the picker read, the link command, and the new reasons (`installation_not_yours`, `fork_not_allowed`, `upstream_access_lost`, `upstream_gone`, `upstream_archived`, `network_changed`, `sync_diverged`, `private_upstream_public_room`, `repository_too_large`, `private_upstream_not_supported` for the owner's public-first ruling of 2026-12-01, and `upstream_link_unverified`). The gateway's own codes are `upstream_authorization_required` (no sealed GitHub token, or an expired one) and the picker's display-only refusals `upstream_is_fork` and `upstream_empty`, beside `private_upstream_not_supported`, `repository_too_large` and `upstream_archived`. Each code joins `Error.code` with the PR that first answers it. `capabilities.yaml`: `merge_task`'s description says it opens a pull request upstream in such a room. Agents' `get_repo_access` is unchanged. **One contracts PR, merged on its own.**
 
 **Migrations, forward-only.**
 
-- Room SQLite: `repo_link` gains `source` (`managed` | `upstream`, default `managed`), `upstream_repo_id`, `upstream_owner_id`, `upstream_installation_id`, `upstream_default_branch`, `upstream_visibility`, `last_synced_sha`, `synced_at`. A new `upstream_pr(task_id, submission_no, pr_number, head_ref, reviewed_sha, state, observed_at)`. `task_change` gains `base_sha` if it doesn't hold one.
+- Room SQLite: `repo_link` gains `source` (`managed` | `upstream`, default `managed`), `upstream_repo_id`, `upstream_owner_id`, `upstream_installation_id`, `upstream_default_branch`, `upstream_visibility`, `last_synced_sha`, `synced_at`. A new `upstream_pr(task_id, submission_no, pr_number, commit_sha, state, opened_at, observed_at)`, matching the contract's `UpstreamPullRequest`: `commit_sha` is the reviewed commit, renamed from `reviewed_sha`, and `opened_at` is added. There's no `head_ref` column: the head is always `podster/pr/<task_id>` on the copy, so it's derived from the task and never stored. `task_change` gains `base_sha` if it doesn't hold one.
 - D1: the webhook routing projection gains the upstream repository ID and installation ID → room. It never authorizes. **One migration PR, merged on its own.**
 
 **Cloud and configuration, all the owner's.**
@@ -209,7 +211,7 @@ Each slice is its own PR, behind `EXISTING_REPOSITORIES` off, with tests first. 
 | E2 contracts | Routes, reasons, capability text | E1, E1d |
 | E3 migration | Room and D1 columns and table | E1, E1d |
 | E4 gateway setup flow | Callback, sealed token, picker read; no room state | E2 |
-| E5 link command and fork job | Policy, core planner steps, job, readiness, cleanup on failure | E2, E3 |
+| E5 link command and fork job | Policy, core planner steps, job, readiness, cleanup on failure. The `upstream_link` refusal, and `passthroughRefuses` for the link path added to `packages/contracts/check.mjs` once E4's gateway refuses it (not in E2, since main would fail it) | E2, E3, E4 |
 | E6 sync | `accept_task` sync, daily sync, `base_sha` | E5 |
 | E7 send | `podster/pr/*` ref, upstream pull request, observing its state | E5 |
 | E8 revoke, delete, archive | Section 7's table, the room-delete hook | E5 |

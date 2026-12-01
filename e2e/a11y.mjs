@@ -3360,6 +3360,9 @@ async function keyboardPaths(s) {
     await tabTo(page, dialog.getByRole("button", { name: "Transfer ownership" }), "the confirmation's Transfer ownership");
     await page.keyboard.press("Enter");
     await dialog.waitFor({ state: "hidden", timeout: 15_000 });
+    // The refresh after transferring takes the Transfer button and its panel away from the former owner. The answer is
+    // looked for only after that, so it's checked where it has to outlive them, not in the moment before the refresh lands.
+    await page.getByRole("region", { name: "Ownership" }).getByRole("button", { name: "Transfer", exact: true }).waitFor({ state: "detached", timeout: 15_000 });
     await page.getByText("Transferred.").waitFor({ timeout: 15_000 });
     const status = await page.evaluate(() => (document.activeElement?.closest('[role="status"], [role="alert"]') ? document.activeElement.textContent : null));
     ok(status !== null, `after transferring, focus is on ${await activeText(page)}, not on a status that says what happened`);

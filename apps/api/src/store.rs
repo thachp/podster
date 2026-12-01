@@ -926,7 +926,68 @@ CREATE TABLE IF NOT EXISTS repo_request_source (request_id TEXT PRIMARY KEY REFE
   delete_attempts INTEGER NOT NULL DEFAULT 0 CHECK (typeof(delete_attempts) = 'integer' AND delete_attempts >= 0),
   delete_next_at INTEGER CHECK (delete_next_at IS NULL OR typeof(delete_next_at) = 'integer')) WITHOUT ROWID;
 ",
-// Step 74 (issue 790): the personal notification an event makes for one person it's delivered to, decided in the
+// Step 74 (issue 793; the architect's ruling 7 of 2026-12-01): task keys such as `CE-42` (`crate::task_keys`).
+// `task_key_board` is the room's one row: its prefix, fixed once written, and the counter the next key's number comes from,
+// moved on in the transaction that makes a task. `task_key` is each task's number, never given twice in the room. Every
+// task already in the room is numbered here in the order it was made, from 1; the prefix for them is worked out from the
+// room's name as it is now, after the steps run (`task_keys::settle_after_migration`), since SQL can't. New tables, so the
+// step runs again safely, numbering only tasks without one, after the highest number given. The room's erasure empties both.
+"
+CREATE TABLE IF NOT EXISTS task_key_board (id INTEGER PRIMARY KEY CHECK (id = 1),
+  prefix TEXT NOT NULL CHECK (length(prefix) BETWEEN 2 AND 5 AND prefix GLOB '[A-Z]*' AND prefix NOT GLOB '*[^A-Z0-9]*'),
+  next_number INTEGER NOT NULL CHECK (typeof(next_number) = 'integer' AND next_number >= 1));
+CREATE TRIGGER IF NOT EXISTS task_key_prefix_fixed BEFORE UPDATE OF prefix ON task_key_board WHEN NEW.prefix IS NOT OLD.prefix
+  BEGIN SELECT RAISE(ABORT, 'task key prefix is fixed'); END;
+CREATE TABLE IF NOT EXISTS task_key (task_id TEXT PRIMARY KEY REFERENCES task (id),
+  number INTEGER NOT NULL UNIQUE CHECK (typeof(number) = 'integer' AND number >= 1)) WITHOUT ROWID;
+INSERT INTO task_key (task_id, number)
+  SELECT id, (SELECT coalesce(max(number), 0) FROM task_key) + row_number() OVER (ORDER BY seq)
+  FROM task WHERE id NOT IN (SELECT task_id FROM task_key);
+",
+// Step 75 (issue 782; the architect's ruling 3 of 2026-12-01): the room's tags, free-text keywords beside its brief, one row
+// a tag, in the order they were given. `podster_core::tags` trims and lowercases each and caps it at 32 characters; the
+// table holds that too, and at most 10, by `position`. They're for those who read the brief and never in any public read.
+// A new table, so the step runs again safely; forward-only, and every room before it has no tags. The room's erasure
+// empties it.
+"
+CREATE TABLE IF NOT EXISTS room_tag (tag TEXT PRIMARY KEY CHECK (length(tag) BETWEEN 1 AND 32 AND tag = lower(trim(tag))),
+  position INTEGER NOT NULL UNIQUE CHECK (typeof(position) = 'integer' AND position BETWEEN 0 AND 9)) WITHOUT ROWID;
+",
+// Step 76 (docs/spec/DECISIONS.md, issue 797; the architect's rulings 1 and 9 of 2026-12-01): the room's decision log.
+// `decision` is one row a record: its category, fixed since its `number`
+// counts per category and makes its key, such as `ADR-0001`; its title; its status; its Markdown fields, empty when not
+// written; its decider labels, linked task IDs and reference URLs as JSON arrays, which `podster_core::decisions` cleans;
+// the record that superseded it, in this room, exactly while it's superseded; and who proposed it. `version` moves on every
+// edit and status change. `decision_status_change` keeps who moved each record's status and when, IDs only. Nothing
+// deletes either but the room's erasure. New tables, so the step runs again safely.
+"
+CREATE TABLE IF NOT EXISTS decision (id TEXT PRIMARY KEY CHECK (length(id) BETWEEN 1 AND 128),
+  category TEXT NOT NULL CHECK (category IN ('architecture', 'product', 'delivery')),
+  number INTEGER NOT NULL CHECK (typeof(number) = 'integer' AND number >= 1),
+  title TEXT NOT NULL CHECK (length(title) BETWEEN 1 AND 120),
+  status TEXT NOT NULL CHECK (status IN ('proposed', 'accepted', 'rejected', 'deprecated', 'superseded')),
+  context TEXT NOT NULL, drivers TEXT NOT NULL, options TEXT NOT NULL,
+  outcome TEXT NOT NULL, rationale TEXT NOT NULL, consequences TEXT NOT NULL,
+  deciders_json TEXT NOT NULL CHECK (json_valid(deciders_json) AND json_type(deciders_json) = 'array'),
+  task_ids_json TEXT NOT NULL CHECK (json_valid(task_ids_json) AND json_type(task_ids_json) = 'array'),
+  references_json TEXT NOT NULL CHECK (json_valid(references_json) AND json_type(references_json) = 'array'),
+  superseded_by TEXT REFERENCES decision (id),
+  author_id TEXT NOT NULL CHECK (length(author_id) BETWEEN 1 AND 128),
+  version INTEGER NOT NULL CHECK (typeof(version) = 'integer' AND version >= 1),
+  created_at INTEGER NOT NULL CHECK (typeof(created_at) = 'integer'),
+  updated_at INTEGER NOT NULL CHECK (typeof(updated_at) = 'integer'),
+  UNIQUE (category, number),
+  CHECK ((status = 'superseded') = (superseded_by IS NOT NULL)),
+  CHECK (superseded_by IS NULL OR superseded_by <> id)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS decision_by_replacement ON decision (superseded_by);
+CREATE TABLE IF NOT EXISTS decision_status_change (seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  decision_id TEXT NOT NULL REFERENCES decision (id),
+  actor_id TEXT NOT NULL CHECK (length(actor_id) BETWEEN 1 AND 128),
+  old_status TEXT NOT NULL, new_status TEXT NOT NULL, superseded_by TEXT,
+  created_at INTEGER NOT NULL CHECK (typeof(created_at) = 'integer'));
+CREATE INDEX IF NOT EXISTS decision_status_change_by_decision ON decision_status_change (decision_id, seq);
+",
+// Step 77 (issue 790): the personal notification an event makes for one person it's delivered to, decided in the
 // transaction that commits the event and carried to that person's Principal with it. One row beside the outbox row it
 // rides on, and gone with it; IDs and the kind only. A new table, so the step runs again safely. Kept by the room's
 // erasure, as the outbox is.
@@ -1025,6 +1086,7 @@ pub fn migrate(sql: &SqlStorage) -> R<()> {
         for migration in MIGRATIONS.iter().skip(current) {
             exec(sql, migration, vec![])?;
         }
+        crate::task_keys::settle_after_migration(sql)?;
         // Test builds only: a room holding this table leaves a reference the room can't satisfy, under deferred checking,
         // as a broken rebuild would, which is how a test shows the check below.
         #[cfg(feature = "failpoints")]
@@ -1225,13 +1287,15 @@ pub fn load_task(sql: &SqlStorage, id: &str) -> R<Option<Task>> {
         .transpose()
 }
 
-pub fn insert_task(sql: &SqlStorage, t: &Task, now: i64) -> R<()> {
+/// Inserts a new task and gives it its key in the same transaction, answering the key.
+pub fn insert_task(sql: &SqlStorage, t: &Task, now: i64) -> R<String> {
     exec(sql, "INSERT INTO task (id, title, instructions, acceptance_criteria, requester_id, assignee_id, reviewer_id, status, version, due_at, follow_up_of, has_linked_repository, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", vec![
         t.id.as_str().into(), t.title.as_str().into(), t.instructions.as_str().into(), opt(&t.acceptance_criteria), t.requester.as_str().into(),
         opt(&t.assignee), t.reviewer.as_str().into(), t.status.name().into(), (t.version as i64).into(), opt_int(t.due_at), opt(&t.follow_up_of),
         flag(t.has_linked_repository), now.into(), now.into(),
-    ])
+    ])?;
+    crate::task_keys::assign(sql, &t.id)
 }
 
 /// Every change to a task's status goes through here. `left_accepted_at` is when it last moved out of `accepted`, and is cleared

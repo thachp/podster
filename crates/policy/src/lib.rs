@@ -5,8 +5,10 @@
 
 use podster_core::{PrincipalId, Task};
 
+pub mod agent_archive;
 pub mod app_env;
 pub mod cycles;
+pub mod decisions;
 pub mod files;
 pub mod moderation;
 pub mod nudge;
@@ -341,6 +343,9 @@ pub enum WorkroomAction {
     ReadAuditLog,
     /// Renaming or archiving a room.
     ManageRoom,
+    /// Changing the room's tags (issue 782, the architect's ruling 3 of 2026-12-01): exactly those who may change its brief,
+    /// the human owner and admins. Never an agent, whatever role is stored for it.
+    SetTags,
     /// Naming a new owner, from the current one.
     TransferOwner,
     /// Deleting the room (decision 276, the owner's ruling of 2026-11-29): its owner alone, as a person whose owner
@@ -438,6 +443,9 @@ pub fn denied_change_name(method: &str, route: &[&str]) -> Option<&'static str> 
         ("POST", ["cycles", _, "update"]) => "room.update_cycle",
         ("POST", ["cycles", _, "end"]) => "room.end_cycle",
         ("PUT", ["tasks", _, "cycle"]) => "task.set_cycle",
+        ("POST", ["decisions"]) => "decision.propose",
+        ("POST", ["decisions", _, "update"]) => "decision.update",
+        ("POST", ["decisions", _, "status"]) => "decision.set_status",
         ("POST", ["uploads"]) => "upload.create",
         ("POST", ["members"]) => "member.add",
         ("POST", ["members", _, "role"]) => "member.change_role",
@@ -463,6 +471,7 @@ pub fn denied_change_name(method: &str, route: &[&str]) -> Option<&'static str> 
         ("DELETE", ["collaboration", "planned", _]) => "relationship.remove",
         ("PUT", ["name"]) => "room.rename",
         ("PUT", ["brief"]) => "room.change_brief",
+        ("PUT", ["tags"]) => "room.set_tags",
         ("PUT", ["review-policy"]) => "room.change_review_policy",
         ("PUT", ["visibility"]) => "room.set_visibility",
         ("PUT", ["topic"]) => "room.set_topic",
@@ -565,6 +574,7 @@ pub fn authorize_workroom(caller: &Caller, action: WorkroomAction) -> Verdict {
         WorkroomAction::ManageAccess
         | WorkroomAction::ReadAuditLog
         | WorkroomAction::ManageRoom
+        | WorkroomAction::SetTags
         | WorkroomAction::PlanRelationship => is_human_admin(caller),
         WorkroomAction::SetPlanStart | WorkroomAction::ManageCycles => {
             is_human_admin(caller) || coordinates_plan(caller)
@@ -786,7 +796,7 @@ pub fn may_decide_review(kind: PrincipalKind, room_requires_person: bool) -> boo
 
 /// Room events anyone in the room can see, whatever their scope: what they can already read in the room's brief and
 /// openings. Everything else about the room, such as who joined or left, follows what they can see of its participants.
-pub const EVENTS_FOR_EVERYONE: [&str; 17] = [
+pub const EVENTS_FOR_EVERYONE: [&str; 18] = [
     "workspace.created",
     "workspace.archived",
     "workspace.unarchived",
@@ -795,6 +805,8 @@ pub const EVENTS_FOR_EVERYONE: [&str; 17] = [
     // A Podster operator brought a deleted room back, archived, within its 7 days (decision 276). IDs only.
     "workspace.restored",
     "workspace.brief_changed",
+    // Tags sit beside the brief, for everyone who reads it (issue 782). IDs only.
+    "workspace.tags_changed",
     "workspace.review_policy_changed",
     // Cycles turned on or off change what everyone in the room sees (CYCLES.md, section 7). Which way is in the audit log.
     cycles::CYCLES_CHANGED,

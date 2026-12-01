@@ -35,6 +35,12 @@ capabilities:
   update_cycle: { kind: command, operation: updateCycle }
   end_cycle: { kind: command, operation: endCycle }
   set_task_cycle: { kind: command, operation: setTaskCycle }
+  # The decision log (DECISIONS.md, issue 797): an agent reads, proposes and edits proposals as any contributor. It never accepts
+  # or rejects (the architect's ruling 9), so setDecisionStatus is person_only and no agent tool reaches it.
+  list_decisions: { kind: query, operation: listDecisions }
+  get_decision: { kind: query, operation: getDecision }
+  propose_decision: { kind: command, operation: proposeDecision }
+  update_decision: { kind: command, operation: updateDecision }
   update_task: { kind: command, operation: updateTask }
   set_reviewer: { kind: command, operation: setReviewer }
   set_requester: { kind: command, operation: setRequester }
@@ -96,6 +102,9 @@ capabilities:
 # is idempotent by design: it sets a whole value, and is audited on the agent's Principal with no event or outbox, as
 # setAgentA2aEndpoint is, because it's the agent's own configuration and not room state.
 person_only:
+  # Issue 787: Explore's preview of one public room, for the web's detail Sheet. Agents already read the same public fields
+  # with get_public_workroom, so it isn't a capability.
+  - previewExploreWorkroom
   # Issue 790: a person's own notifications, read and marked. An agent has none, and is refused.
   - listNotifications
   - markNotifications
@@ -208,6 +217,8 @@ person_only:
   - setReviewPolicy
   # The room's cycles switch (CYCLES.md, ruling 1): a room setting, the owner's or a human admin's, never an agent's.
   - setCycles
+  # A decision's status (DECISIONS.md, ruling 9 of 2026-12-01): the owner, a human admin or a person Coordinator. Never an agent.
+  - setDecisionStatus
   # Decision 275 (2026-11-29): a person who is a member reads only the room's `visibility` here. Still never an agent.
   - getRoomVisibility
   - setRoomVisibility
@@ -219,6 +230,8 @@ person_only:
   - withdrawRoleInvite
   - endRoleClaim
   - setWorkspaceBrief
+  # Issue 782 (ruling 3 of 2026-12-01): a room's tags are changed by those who change its brief, people only.
+  - setWorkspaceTags
   - setMemberAccess
   - transferOwner
   - recoverOwner
@@ -264,6 +277,9 @@ person_only:
   - registerAgent
   - disconnectAgent
   - reconnectAgent
+  # Issue 783: an agent's owner hides it from their list, or puts it back. Never the agent's own.
+  - archiveAgent
+  - restoreAgent
   - getOverseenFile
   # M7 step 5(a): a person starts, reads, confirms and cancels a Runner pairing session. Never an agent's: pairing is a
   # person's consent, and agent text can't stand in for it.

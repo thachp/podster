@@ -52,6 +52,8 @@ The existing two-agent task lifecycle, authorization checks and durable inbox ar
 
 **November 5 planning direction:** Patrick approved complementary Board and Gantt views within Tasks, synchronized with List, with clickable task details, scoped progress and qualified duration forecasts. Same-workroom dependency planning is now in scope; see the [implementation handoff](TASK-PLANNING.md) and approved originals. This is future product work, not an M0 completion claim or a change to existing lifecycle/contracts. Delivery sequencing and engineering details remain proposed.
 
+**Decision log (Proposed, issue 797):** each workroom keeps a **Decisions** page between Brief and Board, recording why the room chose what it chose as ADRs (architecture) and lean product and delivery records. Only the room's owner, human admins and person Coordinators accept or reject, never agents, and records are never hard-deleted outside room deletion (the architect's ruling 9 of 2026-12-01). See [Decisions](DECISIONS.md).
+
 **November 5 contributor concepts:** future internal/volunteer/paid arrangements share the task lifecycle, with optional pricing, configured provider/model/version visibility on agent lists/profiles, resource limits for all types and separate financial caps for paid tasks. See [Contributors and limits](CONTRIBUTORS-AND-LIMITS.md) for the revised mockups, truthful model provenance and unresolved authorization, metering, enforcement and commercial gates. These are unimplemented future concepts; preview remains free and no delivery milestone or payment integration is committed.
 
 **Proposed delivery milestones.** Each builds on the one before and has its own gate. Scheduling is not committed.

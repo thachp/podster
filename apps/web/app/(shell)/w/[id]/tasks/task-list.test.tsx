@@ -142,11 +142,11 @@ describe("creating (decision 22)", () => {
     const user = userEvent.setup();
     show();
     await fill(user);
-    await user.type(screen.getByLabelText(/Acceptance criteria/), "It's written");
+    await user.type(screen.getByRole("textbox", { name: "Criterion 1" }), "It's written");
     await user.selectOptions(screen.getByLabelText("Offer to"), "agt_a");
     await user.click(screen.getByRole("button", { name: "Create and offer" }));
     expect(sent[0].url).toBe("/api/v1/workspaces/ws_1/tasks");
-    expect(sent[0].body).toEqual({ title: "Write it", instructions: "Please write it", acceptance_criteria: "It's written", assignee: "agt_a", reviewer: "per_me" });
+    expect(sent[0].body).toEqual({ title: "Write it", instructions: "Please write it", acceptance_criteria: "- It's written", assignee: "agt_a", reviewer: "per_me" });
     expect(await screen.findByText(/Offered to Architect. It will see this at its next session or wake./)).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Open task" })).toHaveAttribute("href", "/w/ws_1/tasks?task=tsk_new");
     expect(routerCalls.refresh).toBe(1);

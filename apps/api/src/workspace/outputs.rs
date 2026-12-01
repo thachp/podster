@@ -309,7 +309,7 @@ pub(super) fn handle_set_task_output(
 }
 
 fn task_with_output(sql: &SqlStorage, task: &Task) -> R<Value> {
-    let mut out = task_json(task);
+    let mut out = task_json_in(sql, task)?;
     out["expected_output"] = of_task(sql, &task.id, false)?;
     Ok(out)
 }

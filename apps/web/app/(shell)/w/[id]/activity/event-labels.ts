@@ -12,6 +12,7 @@ export const EVENT_LABELS = {
   "workspace.deleted": "deleted this workroom",
   "workspace.restored": "restored this workroom",
   "workspace.brief_changed": "changed this workroom's goal or context",
+  "workspace.tags_changed": "changed this workroom's tags",
   "workspace.topic_changed": "changed this workroom's topic",
   "workspace.plan_start_changed": "changed this workroom's planning start",
   "workspace.review_policy_changed": "changed whether this workroom requires a person to review",

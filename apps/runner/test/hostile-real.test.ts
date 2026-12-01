@@ -51,7 +51,7 @@ import { egressNames, loadProxyProgram } from "../src/node/egress-network.js";
 import { FileSecretStore } from "../src/node/key-store.js";
 import { ProviderKeyTransport } from "../src/node/provider-transport.js";
 import { ensureFolder } from "../src/node/safe-fs.js";
-import { ensureToolchainImage } from "../src/node/toolchain-images.js";
+import { ensureToolchainImage, pinName } from "../src/node/toolchain-images.js";
 
 const OPTED_IN = process.env.RUNNER_REAL_RUN === "1" && !!process.env.RUNNER_REAL_KEY_FILE;
 const ESCAPE_ON = process.env.RUNNER_HOSTILE_DOCKER === "1" || OPTED_IN;
@@ -195,6 +195,30 @@ describe.runIf(ESCAPE_ON && DOCKER !== null)("R-08, R-30: the subprocess escape 
     await writeFile(join(await ensureFolder(root, join(root, "ws_other", "tsk_x")), "secret.txt"), OTHER_ROOM);
     docker = (await dockerFor(base)).docker;
     taskImage = await build(docker, "sandbox");
+    // CI's step before this one built the Python toolchain image FROM its own build of the same task image. A rebuild
+    // here would fetch uv and CPython from GitHub's release downloads a second time in one job (a Dockerfile's remote ADD
+    // is fetched on every build), which failed run 46738308729. So with RUNNER_TOOLCHAIN_PINS, this suite runs on that
+    // step's task image, but only when its config and layers equal this suite's own fresh build's exactly (Docker 29 gives
+    // a cached rebuild a new ID, so the IDs differ), and starts its home with that step's Python pin. Runner checks the
+    // pin as it would any other, against the recipe (the task image's ID and the Dockerfile) and the task image's layers,
+    // and builds again on any mismatch. The summary says which path ran.
+    const pins = process.env.RUNNER_TOOLCHAIN_PINS ?? "";
+    if (pins !== "") {
+      const earlier = (await readFile(join(pins, "task-image"), "utf8").catch(() => "")).trim();
+      const look = async (id: string) => {
+        const r = await docker(["image", "inspect", "--format", "{{json .Config}} {{json .RootFS.Layers}}", id], { timeoutMs: 60_000, maxOutputBytes: 256 * 1024 });
+        return r.code === 0 && !r.cut ? r.stdout.trim() : null;
+      };
+      const fresh = await look(taskImage);
+      escape.task_image_from_earlier_step = false;
+      if (IMAGE_ID.test(earlier) && fresh !== null && (await look(earlier)) === fresh) {
+        taskImage = earlier;
+        escape.task_image_from_earlier_step = true;
+      }
+      const seeded = (await readFile(join(pins, pinName(["python"])), "utf8").catch(() => "")).trim();
+      escape.python_pin_seeded = IMAGE_ID.test(seeded);
+      if (IMAGE_ID.test(seeded)) await writeFile(join(home, pinName(["python"])), `${seeded}\n`, { mode: 0o600 });
+    }
     proxyImage = await build(docker, "proxy-image");
     // Runner's built program when the package is built (CI builds it first); else its source with types stripped.
     programFile = join(apps, "build", "node", "egress-proxy.js");
@@ -294,7 +318,13 @@ describe.runIf(ESCAPE_ON && DOCKER !== null)("R-08, R-30: the subprocess escape 
     const decoy = `podster-hostile-decoy-${Date.now()}`;
 
     beforeAll(async () => {
-      await sandbox.open(containerSpec(REF, facts(REF, LISTED, ["python"])), signal);
+      const pin = join(home, pinName(["python"]));
+      const before = await readFile(pin, "utf8").catch(() => null);
+      // Runner's fixed message, and for a failed build the tail of Docker's output, so a failure here names its cause.
+      await sandbox.open(containerSpec(REF, facts(REF, LISTED, ["python"])), signal).catch((error: Error & { detail?: { stderr?: string } }) => {
+        throw new Error(`${error.message}: ${error.detail?.stderr ?? ""}`);
+      });
+      escape.python_image_reused = before !== null && before === (await readFile(pin, "utf8").catch(() => null));
       // Another task's run at the same time, in another room, with its own network allowlist.
       await sandbox.open(containerSpec(OTHER, facts(OTHER, ["registry.npmjs.org"], [], "ws_other")), signal);
       expect((await call(REF, "write", { path: "client.mjs", content: CLIENT })).ok).toBe(true);

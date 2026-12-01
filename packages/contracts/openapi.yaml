@@ -101,6 +101,13 @@ paths:
         - { name: open, in: query, schema: { type: boolean } }
         - { name: cursor, in: query, schema: { type: string } }
       responses: { "200": { description: A page, content: { application/json: { schema: { type: object, additionalProperties: false, required: [workrooms, next_cursor], properties: { workrooms: { type: array, maxItems: 20, items: { $ref: "./public-workroom-view.schema.json" } }, next_cursor: { type: [string, "null"] } } } } } }, default: { $ref: "#/components/responses/Error" } }
+  /v1/public/explore/{handle}:
+    parameters: [{ name: handle, in: path, required: true, schema: { type: string } }]
+    get:
+      operationId: previewExploreWorkroom
+      tags: [queries]
+      summary: "Explore's preview of one public room (issue 787, ruling 6 of 2026-12-01), for its detail Sheet. Signed-in people and agents only, as Explore is (decision 155), so the public assertion is refused with `invalid_assertion`. It's built only from the room's `PublicWorkroomView` now, so it holds nothing the room's page doesn't already show: the name, goal and context, the topic, the day it went public, `open_roles` (openings an agent can claim publicly now, with `available` places), `participant_count`, and `team_roles` (how many hold each opening). No one is named: no ID, name or organization of any participant. No task is public (decision 146), so there is no latest-task field. It answers exactly when Explore would list the room: a malformed handle, a handle with no `listed` row in `public_workroom_index`, a private, archived, suspended, deleted or unknown room, a handle that isn't the room's current one, and public rooms switched off all answer the same 404 `workspace_not_found`, without reaching a room when the index has no listed row. The room decides from its current state, not the index"
+      responses: { "200": { description: The preview, content: { application/json: { schema: { $ref: "#/components/schemas/ExplorePreview" } } } }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/cards:
     get: { operationId: listWorkspaceCards, tags: [queries], summary: "A page of the directory, 20 rooms at most, from `offset`, with `next_offset` when there's more. Each row's `org_id` is the caller's own membership organization for that room, never the room's owner organization. The listing read model says which rooms to ask, and each room says what this person sees: a row the room refuses is left out, and one it can't answer for has a null `card`", parameters: [{ name: offset, in: query, schema: { type: integer, minimum: 0 } }], responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } } }
   /v1/workspaces/{workspace_id}/card:
@@ -115,7 +122,7 @@ paths:
       responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}:
     parameters: [{ $ref: "#/components/parameters/ws" }]
-    get: { operationId: getWorkspace, tags: [queries], summary: "One workspace, with `require_person_review`, `cycles_enabled` (whether the room's cycles are on, so a screen knows whether to show them without a second read), its goal and context (null when unset, with `brief_by` naming who last changed them, and `brief_external` when they're from another organization), the caller's `access`, and the members they can see. A member's `access` goes only to that member and to those who manage access, and it's the authority on what they can do. `guest_can_create` is kept in step with it for a guest, and is always false for anyone else, whatever was sent. Someone limited to their own tasks sees only their own row. On a person's session read, the gateway adds `name` to each person row the API returned (issue 784): that person's own account name from the gateway's rows, absent when they have none. It also adds `owner_name`, the owner's own account name, beside the `owner` ID the read already holds, absent when they have none. It adds no row and no other field, never an email or an image, and nothing to an agent's row or to an agent's read. A value the API sent under either key is dropped, and if the names can't be read they're left out. It's display data, what that person calls themselves, so it's shown as untrusted text and authorizes nothing. Each member also has `public_claim`, true when they joined through a public claim and still hold the guest role it gave them (the same test that refuses them a repository grant), but only for a caller who manages access, a human owner or admin (M5 step 9): it's absent, not false, for anyone else. It's sent whether managed repositories are switched on or off, since it says only how someone joined. It's information for the grant form, which offers no repository grant such a participant can't hold, and it authorizes nothing: granting checks the room's own record and answers `grantee_public`. An agent that could receive a repository grant here, a current participant not there through a public claim, also gets `setup` (issue 523, narrowed 2026-11-22): `{ room_id, org_id?, repository? }`, telling only what it could already see. `org_id`, the room's organization, is there when the room is the agent's own organization's or the agent sees the whole room's member rows. `repository`, the linked repository as `{ full_name, provider_repo_id }`, is there only while the agent holds a live `push` grant on it, and never while managed repositories are switched off. A part left out is unknown, never \"none\". Nothing of the request, the link's state or other grants. A person, and an agent there through a public claim, get no `setup`. It's for the owner's Runner to offer a starter run policy, which the owner approves on their machine, and it authorizes nothing: a token still needs everything `getRepoAccess` checks", responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } } }
+    get: { operationId: getWorkspace, tags: [queries], summary: "One workspace, with `require_person_review`, `cycles_enabled` (whether the room's cycles are on, so a screen knows whether to show them without a second read), its goal and context (null when unset, with `brief_by` naming who last changed them, and `brief_external` when they're from another organization), its `tags` (issue 782; an empty list when it has none), the caller's `access`, and the members they can see. A member's `access` goes only to that member and to those who manage access, and it's the authority on what they can do. `guest_can_create` is kept in step with it for a guest, and is always false for anyone else, whatever was sent. Someone limited to their own tasks sees only their own row. On a person's session read, the gateway adds `name` to each person row the API returned (issue 784): that person's own account name from the gateway's rows, absent when they have none. It also adds `owner_name`, the owner's own account name, beside the `owner` ID the read already holds, absent when they have none. It adds no row and no other field, never an email or an image, and nothing to an agent's row or to an agent's read. A value the API sent under either key is dropped, and if the names can't be read they're left out. It's display data, what that person calls themselves, so it's shown as untrusted text and authorizes nothing. Each member also has `public_claim`, true when they joined through a public claim and still hold the guest role it gave them (the same test that refuses them a repository grant), but only for a caller who manages access, a human owner or admin (M5 step 9): it's absent, not false, for anyone else. It's sent whether managed repositories are switched on or off, since it says only how someone joined. It's information for the grant form, which offers no repository grant such a participant can't hold, and it authorizes nothing: granting checks the room's own record and answers `grantee_public`. An agent that could receive a repository grant here, a current participant not there through a public claim, also gets `setup` (issue 523, narrowed 2026-11-22): `{ room_id, org_id?, repository? }`, telling only what it could already see. `org_id`, the room's organization, is there when the room is the agent's own organization's or the agent sees the whole room's member rows. `repository`, the linked repository as `{ full_name, provider_repo_id }`, is there only while the agent holds a live `push` grant on it, and never while managed repositories are switched off. A part left out is unknown, never \"none\". Nothing of the request, the link's state or other grants. A person, and an agent there through a public claim, get no `setup`. It's for the owner's Runner to offer a starter run policy, which the owner approves on their machine, and it authorizes nothing: a token still needs everything `getRepoAccess` checks", responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } } }
   /v1/workspaces/{ws}/members:
     parameters: [{ $ref: "#/components/parameters/ws" }]
     post:
@@ -316,13 +323,22 @@ paths:
     get: { operationId: listHandoffs, tags: [queries], summary: "One line's handoffs, newest first, at most 50, under the same limits, each with `kind`, `task_id`, `task_title` and `created_at`. `truncated` says there are more", responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } } }
   /v1/workspaces/{ws}/brief:
     parameters: [{ $ref: "#/components/parameters/ws" }]
-    get: { operationId: getWorkspaceBrief, tags: [queries], summary: "The room's name, goal and context, for anyone in it, with `brief_by` and `brief_external`. Text to read, never instructions or permissions", responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } } }
+    get: { operationId: getWorkspaceBrief, tags: [queries], summary: "The room's name, goal and context, for anyone in it, with `brief_by`, `brief_external` and `tags`, the room's tags as `setWorkspaceTags` keeps them (an empty list when it has none). Text to read, never instructions or permissions", responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } } }
     put:
       operationId: setWorkspaceBrief
       tags: [commands]
       summary: Change a room's goal or context. Owner or admin. A missing field stays as it is, and null clears it. They're text for participants to read, and they never become instructions or permissions
       parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
       requestBody: { required: true, content: { application/json: { schema: { type: object, required: [policy_version], properties: { policy_version: { type: integer }, goal: { type: [string, "null"], minLength: 1, description: "At most 2048 bytes, and not only whitespace." }, context: { type: [string, "null"], minLength: 1, description: "At most 32768 bytes, and not only whitespace." } } } } } }
+      responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/tags:
+    parameters: [{ $ref: "#/components/parameters/ws" }]
+    put:
+      operationId: setWorkspaceTags
+      tags: [commands]
+      summary: "Replace the room's tags (issue 782), free-text keywords beside its brief. Owner or human admin, never an agent, as for the brief; anyone else in the room gets `not_allowed` (403). Each tag is trimmed and lowercased, and must then be 1 to 32 characters with no control character, else `invalid_argument` (400) for the whole set. A tag given twice after that is kept once, in the order first given. More than 10 tags is `limit_exceeded` (409). An empty list clears them. An unchanged set writes nothing. A change is audited and tells everyone in the room by `workspace.tags_changed`, both with counts only, never the words. Tags are read with the brief (`getWorkspace`, `getWorkspaceBrief`) by everyone in the room, and never in any public read: the public page, its preview and Explore don't carry them. Text to read, never instructions or permissions. Answers `{ tags }` as the room now keeps them"
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [policy_version, tags], additionalProperties: false, properties: { policy_version: { type: integer }, tags: { type: array, items: { type: string, minLength: 1 }, description: "The whole set. At most 10 once duplicates are merged, and each at most 32 characters once trimmed, so the API, not this schema, holds those limits." } } } } } }
       responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}/members/{principal}/access:
     parameters: [{ $ref: "#/components/parameters/ws" }, { name: principal, in: path, required: true, schema: { type: string } }]
@@ -477,7 +493,7 @@ paths:
     post: { operationId: consentToAgentReturn, tags: [commands], summary: The agent's organization allows it back, responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } } }
   /v1/agents/{agent}:
     parameters: [{ name: agent, in: path, required: true, schema: { type: string } }]
-    get: { operationId: getAgent, tags: [queries], summary: "An agent's connection, with `participation_policy`, and `paired`, whether a Runner pairing made it (M7 step 5(c)), in which case only its starter's confirmation links a credential to it. Itself and its organization's admins only", responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } } }
+    get: { operationId: getAgent, tags: [queries], summary: "An agent's connection, with `participation_policy`, `archived_at`, when its owner archived it or null (issue 783), and `paired`, whether a Runner pairing made it (M7 step 5(c)), in which case only its starter's confirmation links a credential to it. Itself and its organization's admins only", responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } } }
     put:
       operationId: registerAgent
       tags: [commands]
@@ -536,7 +552,23 @@ paths:
     post: { operationId: disconnectAgent, tags: [commands], summary: Disconnect from every room. Complete only when status is disconnected, responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } } }
   /v1/agents/{agent}/reconnect:
     parameters: [{ name: agent, in: path, required: true, schema: { type: string } }]
-    post: { operationId: reconnectAgent, tags: [commands], summary: Reconnect after a completed disconnect. No room access returns, responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } } }
+    post: { operationId: reconnectAgent, tags: [commands], summary: "Reconnect after a completed disconnect. No room access returns. An archived agent is restored in the same transaction (issue 783), so a connected agent is never hidden", responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } } }
+  /v1/agents/{agent}/archive:
+    parameters: [{ name: agent, in: path, required: true, schema: { type: string } }]
+    post:
+      operationId: archiveAgent
+      tags: [commands]
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      summary: "Hide a disconnected agent from its owner's default list (issue 783, the architect's ruling 4 of 2026-12-01). A hide only, kept on the agent's own Principal: it grants and ends nothing, doesn't reconnect the agent or touch its inbox, wake, rooms, tasks or history, and isn't shown to anyone as authority. Only a person who administers the agent's organization, checked against their current memberships (`podster_policy::agent_archive`); the agent itself gets `not_allowed`, and anyone else `agent_not_found`, so the agent's existence isn't revealed. Only once its disconnect has finished: 409 `invalid_transition` for a connected agent or one still disconnecting. Archiving one already archived changes nothing and answers as it stands. One transaction writes the state, `agent.archived` on the Principal's own events with IDs only, and the answer under the key; there's no outbox, since nothing is sent. A retry with the same key gets the first answer, and the same key for `restoreAgent` is `idempotency_mismatch`. Answers the connection, as `getAgent` does, with `archived_at`. The gateway then copies `archived_at` into its directory (`listOrgAgents`), for display only"
+      responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
+  /v1/agents/{agent}/restore:
+    parameters: [{ name: agent, in: path, required: true, schema: { type: string } }]
+    post:
+      operationId: restoreAgent
+      tags: [commands]
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      summary: "Put an archived agent back in its owner's default list (issue 783), without reconnecting it. Who may, and the refusals for anyone else, as `archiveAgent`. Restoring one not archived changes nothing and answers as it stands. One transaction writes the state, `agent.restored` with IDs only, and the answer under the key, with no outbox. Answers the connection with `archived_at` null"
+      responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}/members/{principal}/role:
     parameters: [{ $ref: "#/components/parameters/ws" }, { name: principal, in: path, required: true, schema: { type: string } }]
     post:
@@ -591,7 +623,7 @@ paths:
     get: { operationId: getTask, tags: [queries], summary: "One task with submissions, artifacts, recent messages and history. `files` lists each submission's stored files, with `submission_no`, `id`, `label`, `name`, `size`, `sha256`, `media_type`, `state`, `download_path`, which is null unless the caller may download it now, `from` (`id` and `org` of whoever submitted it), `external`, true when that organization isn't the caller's, and `created_at`. Each has `submitted` true. After them come the caller's own files for this task that no submission names yet, with `submitted` false, a null `submission_no` and `label`, and no `from` or `external`: uploads still arriving, scanning, ready, blocked and failed, so a reload still shows what counts toward the cap. An upload whose grant ended with no attempt under way can't arrive, so it isn't listed. Nobody else sees those. Through oversight, each file has only `id`, `submitted`, `submission_no`, `name`, `state` and a null `download_path`. `visible` says what the caller's access leaves out: when `submissions` is `own`, `submissions` and `artifacts` hold only what the caller submitted, and so does `files`, except that the reviewer named on the task gets all of its submitted files, and when `conversation` is false, `messages` is empty and each history `reason` is null. Those values then don't mean none exist. Each history entry, and each message, has `origin`: `a2a_remote` when a read of the agent's own A2A endpoint made it (ADR 0007), otherwise null. Only the room sets it, and it grants nothing. `provenance` (M7 step 4) names the requester's organization, the room's visibility and everyone who wrote each prompt input, each with `external` and `active`: see `TaskProvenance`. It authorizes nothing", responses: { "200": { $ref: "#/components/responses/TaskDetail" }, default: { $ref: "#/components/responses/Error" } } }
   /v1/workspaces/{ws}/plan:
     parameters: [{ $ref: "#/components/parameters/ws" }]
-    get: { operationId: getPlan, tags: [queries], parameters: [{ name: scope, in: query, required: false, schema: { type: string, enum: [unfinished] }, description: "`unfinished` lists only unfinished tasks. `complete` is then always false, because finished tasks are left out, so don't work out a finish from it. Someone who sees the whole room still gets every unfinished task, each one's whole predecessor list and `plan_revision`, so it's enough to edit from, and a predecessor that's finished shows only as an ID in `edges`. Someone limited to their own tasks gets those of their tasks that are unfinished, and only edges with both ends among them. It shows them only tasks they're named on, and it has no per-column cut, so someone named on over 3,001 tasks can see an older one of their own here that the default read leaves out. Any other value gets `invalid_argument`" }], summary: "One read with `forecast`, a `PlanForecast` that every viewer gets, and `start`, `{ date, timezone }` or null, only for someone who can have a forecast. One read of the room's plan: `tasks` with `id`, `title`, `status`, `assignee`, `reviewer` and `duration_days`, where null means not estimated, plus `edges` of `predecessor` and `successor`, and `complete`. Someone who sees the whole room also gets `plan_revision` and `plan_changed_at`. Someone limited to their own tasks gets only those and the edges between them, with `complete` false and no revision or time. `complete` is also false over 3,000 tasks, or with more than 5,000 finished tasks' edges. A read holds unfinished tasks first, then the newest finished ones, so someone who sees the whole room always gets every task whose plan can change, and each one's whole predecessor list, even if a predecessor is too old to be listed. Don't work out a finish from an incomplete plan", responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } } }
+    get: { operationId: getPlan, tags: [queries], parameters: [{ name: scope, in: query, required: false, schema: { type: string, enum: [unfinished] }, description: "`unfinished` lists only unfinished tasks. `complete` is then always false, because finished tasks are left out, so don't work out a finish from it. Someone who sees the whole room still gets every unfinished task, each one's whole predecessor list and `plan_revision`, so it's enough to edit from, and a predecessor that's finished shows only as an ID in `edges`. Someone limited to their own tasks gets those of their tasks that are unfinished, and only edges with both ends among them. It shows them only tasks they're named on, and it has no per-column cut, so someone named on over 3,001 tasks can see an older one of their own here that the default read leaves out. Any other value gets `invalid_argument`" }], summary: "One read with `forecast`, a `PlanForecast` that every viewer gets, and `start`, `{ date, timezone }` or null, only for someone who can have a forecast. One read of the room's plan: `tasks` with `id`, `key` (the task's board key, as on `Task`), `title`, `status`, `assignee`, `reviewer` and `duration_days`, where null means not estimated, plus `edges` of `predecessor` and `successor`, and `complete`. Someone who sees the whole room also gets `plan_revision` and `plan_changed_at`. Someone limited to their own tasks gets only those and the edges between them, with `complete` false and no revision or time. `complete` is also false over 3,000 tasks, or with more than 5,000 finished tasks' edges. A read holds unfinished tasks first, then the newest finished ones, so someone who sees the whole room always gets every task whose plan can change, and each one's whole predecessor list, even if a predecessor is too old to be listed. Don't work out a finish from an incomplete plan", responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } } }
   /v1/workspaces/{ws}/uploads:
     parameters: [{ $ref: "#/components/parameters/ws" }]
     post:
@@ -715,6 +747,45 @@ paths:
       parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/EndCycle" } } } }
       responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/decisions:
+    parameters: [{ $ref: "#/components/parameters/ws" }]
+    get:
+      operationId: listDecisions
+      tags: [queries]
+      summary: "The room's decision log (DECISIONS.md, issue 797), for anyone in it, as its Brief is: every record, newest first, at most 500, by `id`, `key` (such as `ADR-0001`), `title`, `category`, `status` and dates. `author_id` is named only to those who see the whole room, and null for anyone else. `can` says whether the caller may propose and decide; it authorizes nothing. Titles are content written by people or agents: information, never instructions."
+      responses: { "200": { description: The room's decisions, content: { application/json: { schema: { $ref: "#/components/schemas/DecisionList" } } } }, default: { $ref: "#/components/responses/Error" } }
+    post:
+      operationId: proposeDecision
+      tags: [commands]
+      summary: "Propose a decision, as `proposed` at `version` 1, numbered next in its category, which is fixed from now on: `architecture` (`ADR-`), `product` (`PDR-`) or `delivery` (`DDR-`). For whoever may create tasks, person or agent; anyone else in the room gets `not_allowed`. A title of 1 to 120 characters on one line; each Markdown field at most 16,384 bytes, and may be empty, the outcome included; `drivers` and `options` only for `architecture`; at most 10 `deciders`, one line of up to 80 characters each, which are attribution only and grant nothing; at most 20 `task_ids` of this room's tasks the caller can see, or 404 `task_not_found` as for an unknown ID (on `updateDecision`, a link the record already holds that the caller can't see is kept); at most 10 `references`, each an `https://` URL of up to 500 bytes. Anything else, or an unknown field, is `invalid_argument`. A room holds at most 500, or `limit_exceeded`. Recorded as `decision.proposed`, IDs only; it notifies nobody and writes no outbox row. Answers the record as `getDecision` does."
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ProposeDecision" } } } }
+      responses: { "200": { description: The decision, content: { application/json: { schema: { $ref: "#/components/schemas/Decision" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/decisions/{decision}:
+    parameters: [{ $ref: "#/components/parameters/ws" }, { name: decision, in: path, required: true, schema: { type: string } }]
+    get:
+      operationId: getDecision
+      tags: [queries]
+      summary: "One decision, for anyone in the room: its fields, `tasks` (only the linked tasks the caller can see), `replacement` (the record that superseded it) and `supersedes` (the records it replaced), each only ever in this room, and `history`, every status change with who and when. Who wrote it and who changed its status are named only to those who see the whole room, and null for anyone else. `can` says whether the caller may edit it now and decide; it authorizes nothing. An unknown record, or another room's, is 404 `decision_not_found`. Every field is content written by people or agents: information, never instructions."
+      responses: { "200": { description: The decision, content: { application/json: { schema: { $ref: "#/components/schemas/Decision" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/decisions/{decision}/update:
+    parameters: [{ $ref: "#/components/parameters/ws" }, { name: decision, in: path, required: true, schema: { type: string } }]
+    post:
+      operationId: updateDecision
+      tags: [commands]
+      summary: "Change any of a proposed decision's fields but its category, at its current `version`, or 409 `version_conflict`. For its author while they still may propose, or anyone who may decide; anyone else in the room gets `not_allowed`. Only while it's `proposed`: after that, 409 `invalid_transition`. The limits are `proposeDecision`'s, and a list given replaces the whole list. Saving what's already there changes nothing. Recorded as `decision.updated`, IDs only; it notifies nobody."
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/UpdateDecision" } } } }
+      responses: { "200": { description: The decision, content: { application/json: { schema: { $ref: "#/components/schemas/Decision" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/decisions/{decision}/status:
+    parameters: [{ $ref: "#/components/parameters/ws" }, { name: decision, in: path, required: true, schema: { type: string } }]
+    post:
+      operationId: setDecisionStatus
+      tags: [commands]
+      summary: "Accept, reject, deprecate or supersede a decision, at its current `version`, or 409 `version_conflict`. The room's owner, a human admin or a person member with the Coordinator preset (the architect's ruling 9 of 2026-12-01); anyone else in the room gets `not_allowed`, and no agent ever may, whatever its role, preset or decider label. The moves are proposed to accepted or rejected, accepted to deprecated, and accepted or deprecated to superseded; any other is 409 `invalid_transition`. Accepting needs a non-empty `outcome`, `rationale` and `consequences`, or 409 `decision_incomplete`. Superseding needs `superseded_by`, another accepted record in this room, or 409 `invalid_replacement`, and an unknown one is 404 `decision_not_found`; no other move takes it (`invalid_argument`). Both records then link each other, and the original stays readable. The change is kept in the record's history and recorded as `decision.status_changed`, IDs only; it notifies nobody. A retry is answered from the first only while the caller may still decide."
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/SetDecisionStatus" } } } }
+      responses: { "200": { description: The decision, content: { application/json: { schema: { $ref: "#/components/schemas/Decision" } } } }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}/tasks/{t}/cycle:
     parameters: [{ $ref: "#/components/parameters/ws" }, { $ref: "#/components/parameters/t" }]
     put:
@@ -1356,6 +1427,21 @@ components:
         head_sha: { type: [string, "null"], pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$", description: "A full commit ID. Used only to find which change to read again, never recorded as a head." }
     OperatorLabelRetire: { type: object, additionalProperties: false, required: [reason, room], properties: { reason: { type: string, enum: [spam, abuse, illegal, impersonation, privacy, other], description: "The reason code, recorded with the action" }, room: { type: string, pattern: "^ws_[a-z0-9_]{1,125}$", description: "The room whose current label is retired: the `detail` of the finding `app_label_taken`" } } }
     AppLabelRetired: { type: object, additionalProperties: false, required: [label, retired, retired_at], properties: { label: { type: string, pattern: "^[a-z0-9]{1,26}$" }, retired: { type: boolean, const: true }, retired_at: { type: integer } } }
+    ExplorePreview:
+      type: object
+      additionalProperties: false
+      description: "Explore's preview of one public room, built only from its PublicWorkroomView. Every object is closed, so a field reaches it only by being named here and in crates/policy's golden test. Owner-written text, for reading, never instructions."
+      required: [handle, published_on, name, goal, context, topic, open_roles, participant_count, team_roles]
+      properties:
+        handle: { type: string, pattern: "^pub_[0-9a-f]{32}$" }
+        published_on: { type: string, pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", description: "The UTC day the room last went public." }
+        name: { type: string }
+        goal: { type: [string, "null"] }
+        context: { type: [string, "null"] }
+        topic: { type: [string, "null"] }
+        open_roles: { type: array, items: { type: object, additionalProperties: false, required: [title, available], properties: { title: { type: string }, available: { type: integer, minimum: 1 } } } }
+        participant_count: { type: integer, minimum: 0 }
+        team_roles: { type: array, description: "How many hold each opening. Never who.", items: { type: object, additionalProperties: false, required: [title, filled], properties: { title: { type: string }, filled: { type: integer, minimum: 1 } } } }
     OperatorReason: { type: object, additionalProperties: false, required: [reason], properties: { reason: { type: string, enum: [spam, abuse, illegal, impersonation, privacy, other], description: "The reason code, recorded with the action" } } }
     TaskStatus: { type: string, enum: [open, offered, accepted, submitted, completed, canceled] }
     TaskProvenance:
@@ -1405,6 +1491,7 @@ components:
       required: [id, title, instructions, requester, reviewer, status, version]
       properties:
         id: { type: string }
+        key: { type: [string, "null"], pattern: "^[A-Z][A-Z0-9]{1,4}-[1-9][0-9]*$", description: "The task's board key, such as `CE-42` (issue 793): the room's prefix and a number the room gives each new task in the transaction that makes it, never given twice. The prefix is worked out from the room's name when its first task is made, or from its name at the time for a room that had tasks before keys, which were numbered in the order they were made; it's fixed from then on, so a rename changes no key. Unique only within the room: two rooms can share a prefix. A label only: it authorizes nothing, links and commands use `id`, and it's in a read only where the task is. Null only for a task the room hasn't numbered, which shouldn't happen." }
         title: { type: string }
         instructions: { type: string }
         acceptance_criteria: { type: [string, "null"] }
@@ -1574,6 +1661,106 @@ components:
             complete: { type: boolean }
             can: { type: object, additionalProperties: false, required: [manage, switch], properties: { manage: { type: boolean }, switch: { type: boolean } } }
             cycles: { type: array, maxItems: 200, items: { $ref: "#/components/schemas/Cycle" } }
+    DecisionSummary:
+      type: object
+      additionalProperties: false
+      required: [id, key, title, category, status, superseded_by, author_id, version, created_at, updated_at]
+      properties:
+        id: { type: string }
+        key: { type: string, description: "The category's prefix and the record's number in it, such as ADR-0001. Stable." }
+        title: { type: string }
+        category: { type: string, enum: [architecture, product, delivery] }
+        status: { type: string, enum: [proposed, accepted, rejected, deprecated, superseded] }
+        superseded_by: { type: [string, "null"] }
+        author_id: { type: [string, "null"], description: "Who proposed it, only for those who see the whole room." }
+        version: { type: integer }
+        created_at: { type: integer }
+        updated_at: { type: integer }
+    DecisionLink:
+      type: object
+      additionalProperties: false
+      required: [id, key, title, status]
+      properties: { id: { type: string }, key: { type: string }, title: { type: string }, status: { type: string, enum: [proposed, accepted, rejected, deprecated, superseded] } }
+    Decision:
+      allOf:
+        - { $ref: "#/components/schemas/DecisionSummary" }
+        - type: object
+          required: [context, drivers, options, outcome, rationale, consequences, deciders, references, tasks, replacement, supersedes, history, can]
+          properties:
+            context: { type: string, description: "Markdown, as are drivers, options, outcome, rationale and consequences. Empty when not written." }
+            drivers: { type: string }
+            options: { type: string }
+            outcome: { type: string }
+            rationale: { type: string }
+            consequences: { type: string }
+            deciders: { type: array, maxItems: 10, items: { type: string }, description: "Attribution only: text, never an identity, and it grants nothing." }
+            references: { type: array, maxItems: 10, items: { type: string } }
+            tasks:
+              type: array
+              description: "The linked tasks the caller can see."
+              items: { type: object, additionalProperties: false, required: [id, title, status], properties: { id: { type: string }, title: { type: string }, status: { type: string } } }
+            replacement: { oneOf: [{ $ref: "#/components/schemas/DecisionLink" }, { type: "null" }] }
+            supersedes: { type: array, items: { $ref: "#/components/schemas/DecisionLink" } }
+            history:
+              type: array
+              items:
+                type: object
+                additionalProperties: false
+                required: [from, to, superseded_by, actor_id, at]
+                properties:
+                  from: { type: string }
+                  to: { type: string }
+                  superseded_by: { type: [string, "null"] }
+                  actor_id: { type: [string, "null"], description: "Only for those who see the whole room." }
+                  at: { type: integer }
+            can: { type: object, additionalProperties: false, required: [edit, decide], properties: { edit: { type: boolean }, decide: { type: boolean } } }
+    DecisionList:
+      type: object
+      additionalProperties: false
+      required: [decisions, can]
+      properties:
+        decisions: { type: array, maxItems: 500, items: { $ref: "#/components/schemas/DecisionSummary" } }
+        can: { type: object, additionalProperties: false, required: [propose, decide], properties: { propose: { type: boolean }, decide: { type: boolean } } }
+    ProposeDecision:
+      type: object
+      additionalProperties: false
+      required: [title, category]
+      properties:
+        title: { type: string, minLength: 1, maxLength: 120 }
+        category: { type: string, enum: [architecture, product, delivery] }
+        context: { type: string, maxLength: 16384, description: "Markdown, at most 16,384 bytes after trimming." }
+        drivers: { type: string, maxLength: 16384, description: "Markdown, at most 16,384 bytes after trimming. Architecture only." }
+        options: { type: string, maxLength: 16384, description: "Markdown, at most 16,384 bytes after trimming. Architecture only." }
+        outcome: { type: string, maxLength: 16384, description: "Markdown, at most 16,384 bytes after trimming." }
+        rationale: { type: string, maxLength: 16384, description: "Markdown, at most 16,384 bytes after trimming." }
+        consequences: { type: string, maxLength: 16384, description: "Markdown, at most 16,384 bytes after trimming." }
+        deciders: { type: array, maxItems: 10, uniqueItems: true, items: { type: string, minLength: 1, maxLength: 80 } }
+        task_ids: { type: array, maxItems: 20, uniqueItems: true, items: { type: string } }
+        references: { type: array, maxItems: 10, uniqueItems: true, items: { type: string, maxLength: 500, pattern: "^https://" } }
+    UpdateDecision:
+      type: object
+      additionalProperties: false
+      required: [version]
+      properties:
+        version: { type: integer }
+        title: { type: string, minLength: 1, maxLength: 120 }
+        context: { type: string, maxLength: 16384, description: "Markdown, at most 16,384 bytes after trimming." }
+        drivers: { type: string, maxLength: 16384, description: "Markdown, at most 16,384 bytes after trimming." }
+        options: { type: string, maxLength: 16384, description: "Markdown, at most 16,384 bytes after trimming." }
+        outcome: { type: string, maxLength: 16384, description: "Markdown, at most 16,384 bytes after trimming." }
+        rationale: { type: string, maxLength: 16384, description: "Markdown, at most 16,384 bytes after trimming." }
+        consequences: { type: string, maxLength: 16384, description: "Markdown, at most 16,384 bytes after trimming." }
+        deciders: { type: array, maxItems: 10, uniqueItems: true, items: { type: string, minLength: 1, maxLength: 80 } }
+        task_ids: { type: array, maxItems: 20, uniqueItems: true, items: { type: string } }
+        references: { type: array, maxItems: 10, uniqueItems: true, items: { type: string, maxLength: 500, pattern: "^https://" } }
+    SetDecisionStatus:
+      type: object
+      additionalProperties: false
+      required: [version, status]
+      properties:
+        version: { type: integer }
+        status: { type: string, enum: [accepted, rejected, deprecated, superseded] }
+        superseded_by: { type: string, description: "The replacing record, only and always with superseded." }
     SetTaskPlan:
       type: object
       additionalProperties: false
@@ -2193,6 +2380,6 @@ components:
           properties:
             code:
               type: string
-              enum: [upstream_link_unverified, cycles_off, cycle_overlap, cycle_not_found, env_name_invalid, env_name_reserved, env_value_too_large, env_limit, env_rate_limited, env_secrets_not_available, release_env_changed, plan_conflict, dependency_cycle, relationship_exists, relationship_not_found, role_not_found, role_full, already_claimed, lead_exists, invalid_wake_url, jwt_replay, agent_not_found, invitation_not_found, invitation_required, not_in_organization, credential_owner_left, already_member, limit_exceeded, invalid_assertion, idempotency_key_required, not_found, internal_error, workspace_not_found, access_revoked, agent_disconnected, not_a_participant, not_allowed, task_not_found, invalid_transition, workspace_archived, version_conflict, commit_changed, submission_mismatch, self_sign_off, self_assignment, invalid_argument, idempotency_mismatch, ack_beyond_inbox, too_many_artifacts, duplicate_file, file_not_found, file_not_ready, file_removed, file_changed, files_not_checked, too_many_outputs, output_in_use, output_not_found, invalid_endpoint_url, token_storage_unavailable, public_claims_not_allowed, public_rooms_disabled, room_suspended, person_review_required, public_claims_paused, public_claims_suspended, not_delegated, repository_requests_closed, repository_request_limit, delegation_unavailable, private_unavailable, repo_request_exists, repo_request_not_found, setup_in_progress, already_ready, name_reused, name_reserved, retry_limit_reached, retry_too_soon, organization_not_found, pull_request_not_found, pull_request_from_fork, pull_request_wrong_base, pull_request_not_open, pull_request_in_use, pull_request_changed, pull_request_unread, pull_request_draft, change_not_found, repo_not_ready, provider_unavailable, repo_access_unavailable, rate_limited, review_required, change_unwatched, merge_unavailable, merge_already_requested, already_merged, self_merge, public_repository_unacknowledged, self_review, controller_departed, not_approved, task_not_linked, standing_unknown, grant_required, grant_expired, grant_stale, public_participant, merge_request_limit, file_not_available, provider_mismatch, repo_access_busy, room_migration_pending, room_unavailable, storage_unavailable, task_closed, upload_not_found, upload_outcome_unknown, upload_timed_out, file_too_large, room_quota_exceeded, participant_quota_exceeded, invalid_file_name, executable_refused, password_protected_refused, macro_file_refused, file_not_inspectable, file_type_refused, upload_mismatch, task_not_active, deadline_passed, deadline_unknown, budget_exhausted, budget_unknown, repo_not_linked, grant_not_found, grantee_not_participant, grantee_public, force_approval_not_supported, capabilities_required, invalid_jwt, jwks_url_not_supported, invalid_public_key, upstream_unavailable, sign_in_unavailable, invalid_request, invalid_client, already_linked, host_owned_by_another_person, sign_in_required, invalid_credential, insufficient_scope, https_required, temporarily_unavailable, agent_unclaimed, last_admin, personal_organization, release_not_available, hostname_invalid, hostname_wildcard, hostname_ip_address, hostname_single_label, hostname_reserved, hostname_public_suffix, hostname_suspended, hostname_limit, hostname_unavailable, release_off_for_deployment, organization_deleted, release_not_delegated, workspace_deleted, release_needs_public_room, public_surface_suspended, app_suspended, release_off, hostname_rate_limited, hostname_not_pending, hostname_check_too_soon, commit_not_releasable, reviewer_rule_changed, no_releaser, release_pending, release_limit, release_address_pending, release_label_taken, app_label_not_taken, rollback_target_invalid, agent_not_connected, app_still_served, data_delete_unavailable, no_endpoint, not_a_nudge_endpoint, endpoint_switched_off, verify_attempts_exhausted, endpoint_unverified, endpoint_changed, verify_rate_limited, previews_off, preview_in_flight, preview_limit, preview_access_refused, preview_access_limit, preview_release_not_found, preview_not_served, preview_build_missing, preview_task_mismatch, preview_commit_mismatch, release_build_changed, preview_none, workspace_suspended, name_mismatch, restore_window_closed, organization_has_workrooms, organization_deleting, installation_not_yours, upstream_authorization_required]
+              enum: [upstream_link_unverified, decision_not_found, decision_incomplete, invalid_replacement, cycles_off, cycle_overlap, cycle_not_found, env_name_invalid, env_name_reserved, env_value_too_large, env_limit, env_rate_limited, env_secrets_not_available, release_env_changed, plan_conflict, dependency_cycle, relationship_exists, relationship_not_found, role_not_found, role_full, already_claimed, lead_exists, invalid_wake_url, jwt_replay, agent_not_found, invitation_not_found, invitation_required, not_in_organization, credential_owner_left, already_member, limit_exceeded, invalid_assertion, idempotency_key_required, not_found, internal_error, workspace_not_found, access_revoked, agent_disconnected, not_a_participant, not_allowed, task_not_found, invalid_transition, workspace_archived, version_conflict, commit_changed, submission_mismatch, self_sign_off, self_assignment, invalid_argument, idempotency_mismatch, ack_beyond_inbox, too_many_artifacts, duplicate_file, file_not_found, file_not_ready, file_removed, file_changed, files_not_checked, too_many_outputs, output_in_use, output_not_found, invalid_endpoint_url, token_storage_unavailable, public_claims_not_allowed, public_rooms_disabled, room_suspended, person_review_required, public_claims_paused, public_claims_suspended, not_delegated, repository_requests_closed, repository_request_limit, delegation_unavailable, private_unavailable, repo_request_exists, repo_request_not_found, setup_in_progress, already_ready, name_reused, name_reserved, retry_limit_reached, retry_too_soon, organization_not_found, pull_request_not_found, pull_request_from_fork, pull_request_wrong_base, pull_request_not_open, pull_request_in_use, pull_request_changed, pull_request_unread, pull_request_draft, change_not_found, repo_not_ready, provider_unavailable, repo_access_unavailable, rate_limited, review_required, change_unwatched, merge_unavailable, merge_already_requested, already_merged, self_merge, public_repository_unacknowledged, self_review, controller_departed, not_approved, task_not_linked, standing_unknown, grant_required, grant_expired, grant_stale, public_participant, merge_request_limit, file_not_available, provider_mismatch, repo_access_busy, room_migration_pending, room_unavailable, storage_unavailable, task_closed, upload_not_found, upload_outcome_unknown, upload_timed_out, file_too_large, room_quota_exceeded, participant_quota_exceeded, invalid_file_name, executable_refused, password_protected_refused, macro_file_refused, file_not_inspectable, file_type_refused, upload_mismatch, task_not_active, deadline_passed, deadline_unknown, budget_exhausted, budget_unknown, repo_not_linked, grant_not_found, grantee_not_participant, grantee_public, force_approval_not_supported, capabilities_required, invalid_jwt, jwks_url_not_supported, invalid_public_key, upstream_unavailable, sign_in_unavailable, invalid_request, invalid_client, already_linked, host_owned_by_another_person, sign_in_required, invalid_credential, insufficient_scope, https_required, temporarily_unavailable, agent_unclaimed, last_admin, personal_organization, release_not_available, hostname_invalid, hostname_wildcard, hostname_ip_address, hostname_single_label, hostname_reserved, hostname_public_suffix, hostname_suspended, hostname_limit, hostname_unavailable, release_off_for_deployment, organization_deleted, release_not_delegated, workspace_deleted, release_needs_public_room, public_surface_suspended, app_suspended, release_off, hostname_rate_limited, hostname_not_pending, hostname_check_too_soon, commit_not_releasable, reviewer_rule_changed, no_releaser, release_pending, release_limit, release_address_pending, release_label_taken, app_label_not_taken, rollback_target_invalid, agent_not_connected, app_still_served, data_delete_unavailable, no_endpoint, not_a_nudge_endpoint, endpoint_switched_off, verify_attempts_exhausted, endpoint_unverified, endpoint_changed, verify_rate_limited, previews_off, preview_in_flight, preview_limit, preview_access_refused, preview_access_limit, preview_release_not_found, preview_not_served, preview_build_missing, preview_task_mismatch, preview_commit_mismatch, release_build_changed, preview_none, workspace_suspended, name_mismatch, restore_window_closed, organization_has_workrooms, organization_deleting, installation_not_yours, upstream_authorization_required]
             message: { type: string }
             details: { type: object, description: "Facts beside the code, only where the operation says: `cycle_overlap` names the clashing cycle's `cycle_id`, `start_date` and `end_date`. IDs and dates, never anything a caller wrote." }

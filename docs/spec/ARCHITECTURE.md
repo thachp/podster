@@ -334,6 +334,7 @@ POST   /v1/workspaces                               person only, admin of the or
 GET    /v1/workspaces/{ws}
 PUT    /v1/workspaces/{ws}/name                     rename (owner or admin)
 GET    /v1/workspaces/{ws}/brief · PUT              name, goal and context, for anyone in the room; change them (owner or admin); text for reading, never instructions
+PUT    /v1/workspaces/{ws}/tags                     the room's whole tag set, trimmed and lowercased, 10 at most, 32 characters each (owner or human admin, as for the brief); read with the brief, never in a public read (issue 782)
 PUT    /v1/workspaces/{ws}/review-policy            whether a person must review (owner or admin)
 GET    /v1/workspaces/{ws}/collaboration · /collaboration/handoffs?from=&to=   lines and one line's handoffs, filtered per viewer
 GET    /v1/workspaces/{ws}/activity?after=&order=newest&before=&limit=&task=&actor=   history filtered per viewer, for anyone in the room
@@ -451,7 +452,7 @@ Activity reads the existing `event` table through a per-viewer visibility filter
 Three surfaces stay apart. **Today** is the short briefing, built from the person's `/v1/inbox` and room reads as it is now. **Notifications** is the person's own list of items addressed to them. **History** is the room's `event` log, unchanged. A notification is not a second activity feed: only the three kinds below make one.
 
 - **Store.** The person's own `Principal` DO, beside the thin inbox it already holds, in a `notice` table created on first use (forward-only, `CREATE TABLE IF NOT EXISTS`). A row is IDs only: its own ID, the room event's ID (unique, so a redelivery stores nothing), kind, workspace, task, release, actor and the event's time, plus `read_at` and `done_at`. No title, message body or artifact. A `notice_idempotency` table holds each mark command's answer for 24 hours.
-- **Kinds,** decided by the room in the transaction that commits the event, and carried beside that recipient's `outbox` row in `outbox_notice` (room migration 74, a new table, IDs and the kind only). Only a person's row gets one:
+- **Kinds,** decided by the room in the transaction that commits the event, and carried beside that recipient's `outbox` row in `outbox_notice` (room migration 77, a new table, IDs and the kind only). Only a person's row gets one:
   - `review_request`: `task.submitted`, to the task's reviewer; and `task.reviewer_changed` while the task is submitted, to the new reviewer.
   - `approval`: `release.requested`, to each person who may approve it (`roles::room_approvers`).
   - `mention`: `task.message` naming people in its optional `mentions` list of principal IDs. A mention counts only for a person who is a current participant, isn't the sender, and can read that task's thread now; anyone else is dropped without saying so, so the field can't probe who sees a task. A mentioned person who isn't a party also gets the message's ordinary inbox event. The body is never parsed for names.

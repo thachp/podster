@@ -10,7 +10,8 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 export type AgentMenuItem = { id: string; label: string; destructive?: boolean; onSelect: () => void };
 
 /**
- * The agent Sheet's overflow menu, beside Close (issue 737): the actions that end something, each confirmed on its own.
+ * The agent Sheet's overflow menu, beside Close (issue 737): the actions that end or hide something, each confirmed on its
+ * own. Disconnect for a connected agent; Archive for a disconnected one (issue 783), which only hides it from the list.
  * Nothing is drawn without an item. `slot` is the header's place for it, and without one it shows where it's rendered.
  */
 export function AgentActionsMenu({ items, disabled, triggerRef, slot }: { items: AgentMenuItem[]; disabled: boolean; triggerRef: RefObject<HTMLButtonElement | null>; slot: HTMLElement | null }) {

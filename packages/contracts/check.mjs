@@ -123,17 +123,30 @@ for (const handler of ["handlePairing", "handlePairingRedeem"]) if (!calls(gatew
 
 // The public view (ADR 0008) is closed at every level, so a field reaches the public surface only by being named here.
 const view = JSON.parse(readFileSync(new URL("public-workroom-view.schema.json", import.meta.url), "utf8"));
-const closed = (schema, at) => {
+const closed = (schema, at, file = "public-workroom-view.schema.json") => {
+  if (!schema) return problems.push(`${file}: ${at} is missing`);
   if (schema.type === "object" || schema.properties) {
-    if (schema.additionalProperties !== false) problems.push(`public-workroom-view.schema.json: ${at} isn't closed`);
+    if (schema.additionalProperties !== false) problems.push(`${file}: ${at} isn't closed`);
     const names = Object.keys(schema.properties ?? {});
-    if ((schema.required ?? []).slice().sort().join() !== names.slice().sort().join()) problems.push(`public-workroom-view.schema.json: ${at} must require exactly its properties`);
-    for (const [name, child] of Object.entries(schema.properties ?? {})) closed(child, `${at}.${name}`);
+    if ((schema.required ?? []).slice().sort().join() !== names.slice().sort().join()) problems.push(`${file}: ${at} must require exactly its properties`);
+    for (const [name, child] of Object.entries(schema.properties ?? {})) closed(child, `${at}.${name}`, file);
   }
-  if (schema.items) closed(schema.items, `${at}[]`);
+  if (schema.items) closed(schema.items, `${at}[]`, file);
 };
 closed(view, "view");
-for (const id of ["getPublicWorkroom", "explorePublicWorkrooms"]) if (!operations.has(id)) problems.push(`${id}: the public read's operation is missing`);
+// Explore's room preview (issue 787) is held to the same rule.
+closed(api.components?.schemas?.ExplorePreview, "ExplorePreview", "openapi.yaml");
+// The gateway copies exactly these fields, as its second filter.
+{
+  const preview = api.components?.schemas?.ExplorePreview;
+  const reads = readFileSync(new URL("../../apps/gateway/src/public/reads.ts", import.meta.url), "utf8");
+  const listed = (key) => (reads.match(new RegExp(`PREVIEW_FIELDS = \\{[\\s\\S]*?\\b${key}: \\[([^\\]]*)\\]`))?.[1] ?? "").split(",").map((f) => f.trim().replace(/"/g, "")).filter(Boolean).sort().join();
+  const names = (schema) => Object.keys(schema?.properties ?? {}).sort().join();
+  if (listed("top") !== names(preview)) problems.push("apps/gateway/src/public/reads.ts: PREVIEW_FIELDS.top isn't ExplorePreview's fields");
+  if (listed("open_role") !== names(preview?.properties?.open_roles?.items)) problems.push("apps/gateway/src/public/reads.ts: PREVIEW_FIELDS.open_role isn't ExplorePreview's");
+  if (listed("team_role") !== names(preview?.properties?.team_roles?.items)) problems.push("apps/gateway/src/public/reads.ts: PREVIEW_FIELDS.team_role isn't ExplorePreview's");
+}
+for (const id of ["getPublicWorkroom", "explorePublicWorkrooms", "previewExploreWorkroom"]) if (!operations.has(id)) problems.push(`${id}: the public read's operation is missing`);
 
 // Managed repositories (M5, ADR 0009): the room's read names only the room, and its states are exactly the ADR's. A token,
 // merge or status capability isn't in the contract until the step that builds it, so no agent sees a merge tool before then.
@@ -153,6 +166,8 @@ for (const [id, params] of [["listRepositoryGrants", "ws"], ["grantRepositoryAct
   else if ([...found.path.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).join() !== params) problems.push(`${id}: its path may name only ${params}`);
   if (!personOnly.includes(id)) problems.push(`${id}: must be person_only`);
 }
+// The decision log (DECISIONS.md, the architect's ruling 9 of 2026-12-01): only people decide, so no agent tool reaches a status change.
+if (!personOnly.includes("setDecisionStatus")) problems.push("setDecisionStatus: must be person_only");
 // M6 step 6 added `deploy`, given by the same people on the same route, behind RELEASES. The request takes exactly what
 // the answer names.
 if (api.components.schemas.RepoGrant?.properties?.action?.enum?.join() !== "push,merge,deploy") problems.push("RepoGrant.action: must be exactly push,merge,deploy");

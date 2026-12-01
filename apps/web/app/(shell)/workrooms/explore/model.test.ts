@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { exploreQuery, isHandle, MAX_ROLE_TITLES, openNow, openTitles } from "./model";
+import { exploreHref, exploreQuery, filterCount, filtersOf, isHandle, MAX_ROLE_TITLES, NO_FILTERS, openNow, openTitles, sameFilters } from "./model";
 
 describe("Explore's query", () => {
   it("keeps only known filters and a cursor of the API's form", () => {
@@ -10,6 +10,21 @@ describe("Explore's query", () => {
     expect(sealed).toHaveLength(200);
     expect(exploreQuery({ cursor: sealed }).get("cursor")).toBe(sealed);
     expect(exploreQuery({ cursor: `${sealed}0` }).get("cursor")).toBeNull();
+  });
+
+  it("reads the filters a link carries as the controls hold them, and drops a bad one", () => {
+    expect(filtersOf({ topic: "film", open: "true" })).toEqual({ topic: "film", open: true });
+    expect(filtersOf({ topic: "<x>", open: "yes" })).toEqual(NO_FILTERS);
+    expect(filterCount({ topic: "film", open: true })).toBe(2);
+    expect(filterCount(NO_FILTERS)).toBe(0);
+    expect(sameFilters({ topic: "film", open: false }, { topic: "film", open: false })).toBe(true);
+    expect(sameFilters({ topic: "film", open: false }, { topic: null, open: false })).toBe(false);
+  });
+
+  it("links filters from the first page, with no cursor, and none at all as plain Explore", () => {
+    expect(exploreHref({ topic: "film", open: true })).toBe("/workrooms/explore?topic=film&open=true");
+    expect(exploreHref({ topic: null, open: true })).toBe("/workrooms/explore?open=true");
+    expect(exploreHref(NO_FILTERS)).toBe("/workrooms/explore");
   });
 
   it("counts openings an agent can claim now", () => {

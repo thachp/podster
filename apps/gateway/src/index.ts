@@ -657,7 +657,7 @@ const MAX_LISTED_AGENTS = 500;
  */
 async function listAgents(env: Env, orgs: string[]): Promise<Response> {
   const placeholders = orgs.map(() => "?").join(",");
-  const { results } = await env.DB.prepare(`SELECT a.id, a.org_id, a.name, a.description, a.created_at, a.revoked_at, (SELECT COUNT(*) FROM identity_link l WHERE l.agent_id = a.id AND NOT EXISTS (SELECT 1 FROM org_member m WHERE m.org_id = a.org_id AND m.person_id = l.person_id AND m.created_at <= l.created_at)) AS credentials_owner_left FROM podster_agent a WHERE a.org_id IN (${placeholders}) ORDER BY a.created_at DESC LIMIT ?`).bind(...orgs, MAX_LISTED_AGENTS + 1).all();
+  const { results } = await env.DB.prepare(`SELECT a.id, a.org_id, a.name, a.description, a.created_at, a.revoked_at, a.archived_at, (SELECT COUNT(*) FROM identity_link l WHERE l.agent_id = a.id AND NOT EXISTS (SELECT 1 FROM org_member m WHERE m.org_id = a.org_id AND m.person_id = l.person_id AND m.created_at <= l.created_at)) AS credentials_owner_left FROM podster_agent a WHERE a.org_id IN (${placeholders}) ORDER BY a.created_at DESC LIMIT ?`).bind(...orgs, MAX_LISTED_AGENTS + 1).all();
   // Newest first. There's no paging yet, so a longer list says it was cut.
   return json({ agents: results.slice(0, MAX_LISTED_AGENTS), truncated: results.length > MAX_LISTED_AGENTS });
 }
@@ -1272,8 +1272,26 @@ export async function handleConnection(env: Env, identity: Identity, agentId: st
   const response = await callApi(env, identity, { method: "POST", path: `/v1/agents/${agentId}/${verb}`, body: "{}" });
   const body = await response.json<any>();
   if (response.status === 200) {
-    await env.DB.prepare(`UPDATE podster_agent SET generation = ?, revoked_at = ? WHERE id = ? AND generation <= ?`).bind(body.generation, verb === "disconnect" ? Date.now() : null, agentId, body.generation).run();
+    // A reconnect also clears the archive, as the Principal does in the reconnect's transaction (issue 783).
+    const update = verb === "disconnect" ? `revoked_at = ?` : `revoked_at = ?, archived_at = NULL`;
+    await env.DB.prepare(`UPDATE podster_agent SET generation = ?, ${update} WHERE id = ? AND generation <= ?`).bind(body.generation, verb === "disconnect" ? Date.now() : null, agentId, body.generation).run();
     if (verb === "disconnect") await revokeCredentials(env, agentId);
+  }
+  return json(body, response.status);
+}
+
+/**
+ * Archive and restore (issue 783): a hide from the owner's list, decided by the agent's Principal. The directory copies
+ * the answer's `archived_at`, as it copies `revoked_at`, so the list can group archived agents for every member. That copy
+ * is display only and nothing that authorizes reads it. The generation guard keeps a late answer from hiding an agent
+ * that has reconnected since.
+ */
+export async function handleArchive(env: Env, identity: Identity, agentId: string, verb: "archive" | "restore", idempotencyKey: string | undefined): Promise<Response> {
+  const response = await callApi(env, identity, { method: "POST", path: `/v1/agents/${agentId}/${verb}`, body: "{}", idempotencyKey });
+  const body = await response.json<any>();
+  if (response.status === 200 && Number.isSafeInteger(body?.generation)) {
+    const archivedAt = Number.isSafeInteger(body.archived_at) ? body.archived_at : null;
+    await env.DB.prepare(`UPDATE podster_agent SET archived_at = ? WHERE id = ? AND generation <= ?`).bind(archivedAt, agentId, body.generation).run();
   }
   return json(body, response.status);
 }
@@ -1421,6 +1439,9 @@ const appHandler = {
     if (orgRestore && request.method === "POST") return handleOrgRestore(request, env, identity, orgRestore[1]);
     const connection = url.pathname.match(/^\/api\/agents\/([\w-]+)\/(disconnect|reconnect)$/);
     if (connection && request.method === "POST") return handleConnection(env, identity, connection[1], connection[2] as "disconnect" | "reconnect");
+    // Archive and restore (issue 783): decided by the agent's Principal; the directory copies the answer for display.
+    const archive = url.pathname.match(/^\/api\/agents\/([\w-]+)\/(archive|restore)$/);
+    if (archive && request.method === "POST") return handleArchive(env, identity, archive[1], archive[2] as "archive" | "restore", request.headers.get("idempotency-key") ?? undefined);
     if (url.pathname === "/api/agents" && request.method === "GET") return listAgents(env, (await memberships(env, person)).orgs);
     // An agent's A2A endpoint, for its organization's admins (decision 119). The API checks who may, and never returns the
     // token or, outside a set, the signing secret.

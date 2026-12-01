@@ -37,6 +37,14 @@ const openDetails = () => fireEvent.click(screen.getByRole("button", { name: "Pl
 const threeTasks = [task("c", "open", { assignee: null }), task("a", "completed"), task("b", "accepted")];
 
 describe("the Gantt table", () => {
+  it("names each task by its board key, its ID kept as the title (issue 793)", async () => {
+    show([task("a", "open", { key: "CE-3" }), task("b", "open")]);
+    expect(await screen.findByRole("table")).toBeInTheDocument();
+    expect(within(rowOf("Title a")).getByText("CE-3")).toHaveAttribute("title", "a");
+    expect(within(rowOf("Title b")).getByText("b")).toHaveAttribute("title", "b");
+    await waitFor(() => expect(planReads).toBe(1));
+  });
+
   it("is a real table, with a text state, assignee, estimate with units and predecessor names", async () => {
     show(threeTasks);
     expect(await screen.findByRole("table")).toBeInTheDocument();

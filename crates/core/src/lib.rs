@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 pub mod a2a;
+pub mod agent_archive;
 pub mod app_bindings;
 pub mod app_code;
 pub mod app_env;
@@ -16,6 +17,7 @@ pub mod asset_links;
 pub mod baseline;
 pub mod custom_marker;
 pub mod cycles;
+pub mod decisions;
 pub mod expected_outputs;
 pub mod files;
 pub mod hostname_recheck;
@@ -48,8 +50,10 @@ pub mod room_delete;
 pub mod serve_entry;
 pub mod store_reconcile;
 pub mod submission_files;
+pub mod tags;
 pub mod task_change;
 pub mod task_inputs;
+pub mod task_key;
 pub mod upstream_link;
 pub mod write_budget;
 

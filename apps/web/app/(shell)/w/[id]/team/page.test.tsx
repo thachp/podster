@@ -42,9 +42,9 @@ describe("Team's page", () => {
     expect(screen.queryByRole("button", { name: "Delete workroom…" })).toBeNull();
   });
 
-  it("opens an agent's page in the room from its row", async () => {
+  it("opens the agent's one profile from its row (issue 784)", async () => {
     await show();
-    expect(screen.getByRole("link", { name: "Agent page" })).toHaveAttribute("href", "/w/ws_1/team/agents/agt_1");
+    expect(screen.getByRole("link", { name: "Agent page" })).toHaveAttribute("href", "/profiles/agents/agt_1?room=ws_1");
   });
 
   it("names an external member from the room's own read, with no other read", async () => {

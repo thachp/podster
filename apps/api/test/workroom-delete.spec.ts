@@ -304,7 +304,7 @@ describe("a deleted workroom", () => {
       sql.exec("INSERT INTO cycle (id, name, goal, start_date, end_date, version, created_by, created_at, updated_at) VALUES ('cyc_del_1', 'SECRET name', 'SECRET goal', '2026-11-23', '2026-11-27', 1, ?, 1, 1)", OWNER.id);
       sql.exec("INSERT INTO task_cycle (task_id, cycle_id, set_by, set_at) VALUES ('tsk_del_kept', 'cyc_del_1', ?, 1)", OWNER.id);
       sql.exec("INSERT INTO task_cycle_change (task_id, actor_id, old_cycle_id, new_cycle_id, via, created_at) VALUES ('tsk_del_kept', ?, NULL, 'cyc_del_1', 'set', 1)", OWNER.id);
-      sql.exec("INSERT INTO upstream_pr (task_id, submission_no, pr_number, head_ref, reviewed_sha, state, observed_at) VALUES ('tsk_del_kept', 1, 12, 'podster/pr/tsk_del_kept', ?, 'open', 1)", "a".repeat(40));
+      sql.exec("INSERT INTO upstream_pr (task_id, submission_no, pr_number, commit_sha, state, opened_at, observed_at) VALUES ('tsk_del_kept', 1, 12, ?, 'open', 1, 1)", "a".repeat(40));
       sql.exec("INSERT INTO task_base (task_id, base_sha, recorded_at) VALUES ('tsk_del_kept', ?, 1)", "b".repeat(40));
     });
     expect((await del(id, OWNER)).status).toBe(200);

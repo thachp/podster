@@ -118,7 +118,7 @@ describe("room schema step 72 (EXISTING-REPO.md, section 9)", () => {
     // A row in each, then the step again: every row is kept whole.
     const rows = await inRoom(id, (sql) => {
       upstreamLink(sql, { last_synced_sha: SHA, synced_at: 5 });
-      sql.exec("INSERT INTO upstream_pr (task_id, submission_no, pr_number, head_ref, reviewed_sha, state, observed_at) VALUES (?, 1, 42, ?, ?, 'open', 6)", TASK, `podster/pr/${TASK}`, SHA);
+      sql.exec("INSERT INTO upstream_pr (task_id, submission_no, pr_number, commit_sha, state, opened_at, observed_at) VALUES (?, 1, 42, ?, 'open', 6, 6)", TASK, SHA);
       sql.exec("INSERT INTO task_base (task_id, base_sha, recorded_at) VALUES (?, ?, 4)", TASK, SHA);
       return TABLES.map((t) => sql.exec(`SELECT * FROM ${t}`).toArray());
     });
@@ -165,34 +165,35 @@ describe("room schema step 72 (EXISTING-REPO.md, section 9)", () => {
     });
   });
 
-  it("keeps one upstream pull request a task, on the task's own branch, at a commit, in one of three states", async () => {
+  it("keeps one upstream pull request a task, at a commit, in one of three states, seen no earlier than it was opened", async () => {
     const id = await room();
     const result = await inRoom(id, (sql) => {
       seed(sql);
       const pr = (extra: Record<string, unknown> = {}) => {
         const row: Record<string, unknown> = {
-          task_id: TASK, submission_no: 1, pr_number: 42, head_ref: `podster/pr/${TASK}`, reviewed_sha: SHA, state: "open", observed_at: 1, ...extra,
+          task_id: TASK, submission_no: 1, pr_number: 42, commit_sha: SHA, state: "open", opened_at: 1, observed_at: 1, ...extra,
         };
         const columns = Object.keys(row);
         sql.exec(`INSERT INTO upstream_pr (${columns.join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`, ...Object.values(row));
       };
       const tries = {
-        otherTasksBranch: refuses(() => pr({ head_ref: `podster/pr/${OTHER_TASK}` })),
-        plainBranch: refuses(() => pr({ head_ref: "main" })),
         badState: refuses(() => pr({ state: "draft" })),
         upperState: refuses(() => pr({ state: "Merged" })),
         noSubmission: refuses(() => pr({ submission_no: 0 })),
         noNumber: refuses(() => pr({ pr_number: 0 })),
-        shortSha: refuses(() => pr({ reviewed_sha: "abc" })),
+        shortSha: refuses(() => pr({ commit_sha: "abc" })),
+        upperSha: refuses(() => pr({ commit_sha: "A".repeat(40) })),
+        noOpening: refuses(() => pr({ opened_at: null })),
         noObservation: refuses(() => pr({ observed_at: null })),
-        unknownTask: refuses(() => pr({ task_id: "tsk_er_missing", head_ref: "podster/pr/tsk_er_missing" })),
+        seenBeforeOpened: refuses(() => pr({ opened_at: 5, observed_at: 4 })),
+        unknownTask: refuses(() => pr({ task_id: "tsk_er_missing" })),
       };
       const leftover = sql.exec("SELECT count(*) AS n FROM upstream_pr").one().n;
       pr();
       const merged = !refuses(() => sql.exec("UPDATE upstream_pr SET state = 'merged', observed_at = 2 WHERE task_id = ?", TASK));
       const secondForTask = refuses(() => pr({ pr_number: 43, submission_no: 2 }));
-      const numberTwice = refuses(() => pr({ task_id: OTHER_TASK, head_ref: `podster/pr/${OTHER_TASK}` }));
-      pr({ task_id: OTHER_TASK, head_ref: `podster/pr/${OTHER_TASK}`, pr_number: 43, state: "closed" });
+      const numberTwice = refuses(() => pr({ task_id: OTHER_TASK }));
+      pr({ task_id: OTHER_TASK, pr_number: 43, state: "closed" });
       return { tries, leftover, merged, secondForTask, numberTwice, states: sql.exec("SELECT task_id, state FROM upstream_pr ORDER BY task_id").toArray() };
     });
     expect(result).toEqual({

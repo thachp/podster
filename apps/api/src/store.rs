@@ -876,8 +876,9 @@ CREATE TABLE IF NOT EXISTS task_cycle_change (seq INTEGER PRIMARY KEY AUTOINCREM
 // recorded, together. A `managed` row carries none of them. IDs, a branch name and a commit ID only.
 //
 // `upstream_pr` is the pull request a task's send opened on the person's repository, one row a task: a closed one is
-// final for its task, and a follow-up task sends again under its own branch. The submission it sent, its number, its
-// head `podster/pr/<task_id>` on the copy, the reviewed commit it was opened at, and what Podster's own read last saw.
+// final for its task, and a follow-up task sends again under its own branch. The submission it sent, its number, the
+// reviewed commit it was opened at, when it was opened, and what Podster's own read last saw and when. Its head is always
+// `podster/pr/<task_id>` on the copy, so it is worked out from the task and never stored.
 //
 // `task_base` is the copy's head a task's work started from, the sync's result at `accept_task`, one row a task. It is
 // apart from `task_change`, which only holds a row once a pull request is observed, after the base is known.
@@ -899,10 +900,10 @@ CREATE TABLE IF NOT EXISTS repo_link_source (link_id TEXT PRIMARY KEY REFERENCES
 CREATE TABLE IF NOT EXISTS upstream_pr (task_id TEXT PRIMARY KEY REFERENCES task (id),
   submission_no INTEGER NOT NULL CHECK (typeof(submission_no) = 'integer' AND submission_no >= 1),
   pr_number INTEGER NOT NULL UNIQUE CHECK (typeof(pr_number) = 'integer' AND pr_number >= 1),
-  head_ref TEXT NOT NULL CHECK (head_ref = 'podster/pr/' || task_id),
-  reviewed_sha TEXT NOT NULL CHECK (length(reviewed_sha) IN (40, 64) AND reviewed_sha NOT GLOB '*[^0-9a-f]*'),
+  commit_sha TEXT NOT NULL CHECK (length(commit_sha) IN (40, 64) AND commit_sha NOT GLOB '*[^0-9a-f]*'),
   state TEXT NOT NULL CHECK (state IN ('open', 'closed', 'merged')),
-  observed_at INTEGER NOT NULL CHECK (typeof(observed_at) = 'integer')) WITHOUT ROWID;
+  opened_at INTEGER NOT NULL CHECK (typeof(opened_at) = 'integer'),
+  observed_at INTEGER NOT NULL CHECK (typeof(observed_at) = 'integer' AND observed_at >= opened_at)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS task_base (task_id TEXT PRIMARY KEY REFERENCES task (id),
   base_sha TEXT NOT NULL CHECK (length(base_sha) IN (40, 64) AND base_sha NOT GLOB '*[^0-9a-f]*'),
   recorded_at INTEGER NOT NULL CHECK (typeof(recorded_at) = 'integer')) WITHOUT ROWID;

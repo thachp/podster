@@ -3,7 +3,7 @@ import { ReadFailure } from "@/components/shell/read-failure";
 import { getIdentity, getOrganizations, gatewayQuery } from "@/lib/gateway/server";
 import { canManageWorkroom, isArchived, loadWorkroom } from "@/lib/workroom";
 import { loadPeopleNames } from "../tasks/load-tasks";
-import { addableAgents, memberNamesOf, membersOf, toPending, type InvitationRow, type RoleRead } from "./model";
+import { addableAgents, membersOf, roomPeopleNamesOf, toPending, type InvitationRow, type RoleRead } from "./model";
 import { TeamScreen, type AgentOption } from "./team-screen";
 
 type AgentRow = AgentOption & { revoked_at: number | null; description?: string | null };
@@ -37,9 +37,9 @@ export default async function Team({ params }: { params: Promise<{ id: string }>
   const people = await loadPeopleNames(gatewayQuery, orgs);
   const roomOrg = room.owner_org ?? null;
   const members = membersOf(room);
-  // People are named by the room's own read, which names every person row it sends, external members included; the
-  // viewer's organizations' member reads fill in anyone else. Agents are named from the directory.
-  const names = { ...people, ...memberNamesOf(members), ...Object.fromEntries(agentRows.map((agent) => [agent.id, agent.name])) };
+  // People are named by the room's own read, which names its owner and every person row it sends, external members
+  // included; the viewer's organizations' member reads fill in anyone else. Agents are named from the directory.
+  const names = { ...people, ...roomPeopleNamesOf(room), ...Object.fromEntries(agentRows.map((agent) => [agent.id, agent.name])) };
   return (
     <TeamScreen
       roomId={id}

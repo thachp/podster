@@ -1,8 +1,9 @@
 /**
  * People's display names on a room's members read (issue 784). The API decides which member rows a person may see, and
  * it holds no names. On a successful `GET /v1/workspaces/{ws}` the gateway adds `name`, the person's own account name
- * from Better Auth's rows, to each person row the API already returned. It adds no row and no other field: never an
- * email or an image, and nothing on an agent's row. A person with no name, or no account row, gets no `name`.
+ * from Better Auth's rows, to each person row the API already returned, and `owner_name` for the `owner` ID the read
+ * already holds. It adds no row and no other field: never an email or an image, and nothing on an agent's row. A person
+ * with no name, or no account row, gets no `name` (or `owner_name`).
  *
  * It's display data. It's what that person calls themselves, so screens show it as untrusted text, and nothing decides
  * anything from it. Only a person's session read gets it; agents' reads are unchanged.
@@ -37,20 +38,28 @@ export async function personNames(db: D1Database, people: string[]): Promise<Map
   return names;
 }
 
-/** The room read's body with names on its person rows, or the body unchanged when it has no member list. */
+/**
+ * The room read's body with names on its person rows, and `owner_name` beside an `owner` ID it already holds. Nothing
+ * else changes. A body that isn't an object is left as it was.
+ */
 export async function withMemberNames(db: D1Database, body: unknown): Promise<unknown> {
-  if (!body || typeof body !== "object" || !Array.isArray((body as { members?: unknown }).members)) return body;
-  const members = (body as { members: unknown[] }).members;
+  if (!body || typeof body !== "object" || Array.isArray(body)) return body;
+  const read = body as { members?: unknown; owner?: unknown; owner_name?: unknown };
+  // Never a value the API sent under these keys: only the gateway's own rows name anyone.
+  delete read.owner_name;
   const isPerson = (row: unknown): row is { principal_id: string; kind: "person"; name?: string } =>
     !!row && typeof row === "object" && (row as { kind?: unknown }).kind === "person" && typeof (row as { principal_id?: unknown }).principal_id === "string";
-  const people = members.filter(isPerson);
-  if (!people.length) return body;
-  const names = await personNames(db, people.map((row) => row.principal_id)).catch(() => new Map<string, string>());
+  const people = Array.isArray(read.members) ? read.members.filter(isPerson) : [];
+  for (const row of people) delete row.name;
+  const owner = typeof read.owner === "string" && PERSON_ID.test(read.owner) ? read.owner : null;
+  if (!people.length && !owner) return body;
+  const ids = [...people.map((row) => row.principal_id), ...(owner ? [owner] : [])];
+  const names = await personNames(db, ids).catch(() => new Map<string, string>());
   for (const row of people) {
-    // Never a value the API sent under this key: only the gateway's own rows name anyone.
-    delete row.name;
     const name = names.get(row.principal_id);
     if (name) row.name = name;
   }
+  const ownerName = owner ? names.get(owner) : undefined;
+  if (ownerName) read.owner_name = ownerName;
   return body;
 }

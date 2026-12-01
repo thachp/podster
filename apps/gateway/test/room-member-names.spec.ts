@@ -52,26 +52,29 @@ describe("people's names on a room's members read", () => {
     const [owner, guest, outsider] = [await signUp("Ada Owner"), await signUp("Long External"), await signUp("Nobody Outside")];
     const room = await roomWithExternalGuest(owner, guest);
 
-    // The owner sees the external member's row, from another organization, with that person's own name. The owner is the
-    // read's `owner` ID, not a member row, so it gets no name: nothing is added beside the rows.
+    // The owner sees the external member's row, from another organization, with that person's own name, and the owner's
+    // own name beside the `owner` ID the read holds.
     const owned = await dash(owner, "GET", `/v1/workspaces/${room}`);
     expect(owned.status, owned.text).toBe(200);
     const rows = owned.body.members as Record<string, unknown>[];
     expect(rows.map((row) => [row.principal_id, row.name])).toEqual([[guest.id, "Long External"]]);
-    expect(owned.body.owner).toBe(owner.id);
-    expect(owned.text).not.toContain("Ada Owner");
+    expect([owned.body.owner, owned.body.owner_name]).toEqual([owner.id, "Ada Owner"]);
     expect(rows.find((row) => row.principal_id === guest.id)?.org_id).toBe(guest.personal);
 
     // The guest sees only their own row, as the API decides, and so only their own name: the owner's isn't added.
     const seen = await dash(guest, "GET", `/v1/workspaces/${room}`);
     expect(seen.status, seen.text).toBe(200);
     expect((seen.body.members as Record<string, unknown>[]).map((row) => [row.principal_id, row.name])).toEqual([[guest.id, "Long External"]]);
-    expect(seen.text).not.toContain("Ada Owner");
+    // Their read already names the owner by ID, so it names them too: the owner's name only, nothing more of theirs.
+    expect([seen.body.owner, seen.body.owner_name]).toEqual([owner.id, "Ada Owner"]);
 
     // Someone outside gets the same not-found as before, with no name in it.
     const outside = await dash(outsider, "GET", `/v1/workspaces/${room}`);
     expect(outside.status).toBe(404);
     expect(outside.text).not.toMatch(/Ada Owner|Long External/);
+    expect(outside.body).not.toHaveProperty("owner_name");
+    expect(outside.body).not.toHaveProperty("members");
+    expect(Object.keys(outside.body)).toEqual(["error"]);
 
     // Nothing else of anyone's account: no email, no image.
     for (const read of [owned, seen]) {
@@ -80,7 +83,7 @@ describe("people's names on a room's members read", () => {
     }
   });
 
-  it("adds only `name`, only to person rows, only from its own rows, and never a row", async () => {
+  it("adds only `name` on person rows and `owner_name`, only from its own rows, and never a row", async () => {
     const named = await signUp("Grace Named");
     const unnamed = await signUp("Blank");
     await e.DB.prepare(`UPDATE "user" SET name = '  ' WHERE id = ?`).bind(unnamed.id.slice("per_".length)).run();
@@ -99,6 +102,7 @@ describe("people's names on a room's members read", () => {
     const out = (await withMemberNames(e.DB, structuredClone(body))) as typeof body;
     expect(out).toEqual({
       ...body,
+      owner_name: "Grace Named",
       members: [
         { ...body.members[0], name: "Grace Named" },
         body.members[1],
@@ -106,7 +110,13 @@ describe("people's names on a room's members read", () => {
         body.members[3],
       ],
     });
-    // A body with no member list is left as it was.
+    // A body with no member list or owner is left as it was.
     expect(await withMemberNames(e.DB, { id: "ws_x" })).toEqual({ id: "ws_x" });
+    // An `owner_name` the API sent is dropped; an owner with no account row or a blank name gets none.
+    expect(await withMemberNames(e.DB, { id: "ws_x", owner: "per_nosuchperson", owner_name: "Spoofed" })).toEqual({ id: "ws_x", owner: "per_nosuchperson" });
+    expect(await withMemberNames(e.DB, { id: "ws_x", owner: unnamed.id, members: [] })).toEqual({ id: "ws_x", owner: unnamed.id, members: [] });
+    // A failed lookup leaves both names out, and the rest of the read as it was.
+    const failing = { prepare: () => { throw new Error("d1 down"); } } as unknown as D1Database;
+    expect(await withMemberNames(failing, { id: "ws_x", owner: named.id, owner_name: "Spoofed", members: [{ principal_id: named.id, kind: "person", name: "Spoofed" }] })).toEqual({ id: "ws_x", owner: named.id, members: [{ principal_id: named.id, kind: "person" }] });
   });
 });

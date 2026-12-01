@@ -143,6 +143,12 @@ export const membersOf = (room: Pick<Workroom, "members">) => (room.members ?? [
 export const memberNamesOf = (members: Pick<Member, "principal_id" | "kind" | "name">[]): Record<string, string> =>
   Object.fromEntries(members.flatMap((member) => (member.kind === "person" && typeof member.name === "string" && member.name.trim() ? [[member.principal_id, member.name]] : [])));
 
+/** The people the room's own read names: its person rows, and its owner by `owner_name`. Display only. */
+export const roomPeopleNamesOf = (room: Pick<Workroom, "owner" | "owner_name" | "members">): Record<string, string> => ({
+  ...memberNamesOf(membersOf(room)),
+  ...(typeof room.owner_name === "string" && room.owner_name.trim() && room.owner.startsWith("per_") ? { [room.owner]: room.owner_name } : {}),
+});
+
 /** A row of the invitation list. Pending only, and it never holds a token. */
 export type InvitationRow = { id: string; invited_org_id: string | null; work_role_id?: string | null; role: string; created_by: string; created_at: number; expires_at: number; invitee_kind?: "organization" | "person"; invitee_email?: string | null };
 

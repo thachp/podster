@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addableAgents, explainRefusal, isExternal, memberNamesOf, relationship, toPending } from "./model";
+import { addableAgents, explainRefusal, isExternal, memberNamesOf, relationship, roomPeopleNamesOf, toPending } from "./model";
 
 describe("agents that can be added directly", () => {
   const agent = (id: string, org_id: string, revoked_at: number | null = null) => ({ id, name: id, org_id, revoked_at });
@@ -50,5 +50,13 @@ describe("memberNamesOf", () => {
         { principal_id: "agt_1", kind: "agent", name: "Spoofed" },
       ]),
     ).toEqual({ per_a: "Ada" });
+  });
+});
+
+describe("roomPeopleNamesOf", () => {
+  it("names the owner from owner_name and the person rows, and nothing else", () => {
+    expect(roomPeopleNamesOf({ owner: "per_o", owner_name: "Owner Ada", members: [{ principal_id: "per_a", kind: "person", org_id: "org_a", role: "guest", name: "Long" }] })).toEqual({ per_o: "Owner Ada", per_a: "Long" });
+    expect(roomPeopleNamesOf({ owner: "per_o", owner_name: " ", members: [] })).toEqual({});
+    expect(roomPeopleNamesOf({ owner: "per_o", members: [] })).toEqual({});
   });
 });

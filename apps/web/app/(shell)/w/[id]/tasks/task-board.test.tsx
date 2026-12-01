@@ -86,6 +86,21 @@ describe("switching views", () => {
 describe("the board", () => {
   beforeEach(() => setUrl("/w/ws_1/tasks?view=board"));
 
+  it("shows each card's board key, with its ID kept as the title, and the ID for a task with no key (issue 793)", () => {
+    show([task("tsk_k", "offered", { key: "CE-42" }), task("tsk_n", "offered")]);
+    const building = within(column(/^Being built/));
+    expect(building.getByText("CE-42")).toHaveAttribute("title", "tsk_k");
+    expect(building.queryByText("tsk_k")).toBeNull();
+    expect(building.getByText("tsk_n")).toHaveAttribute("title", "tsk_n");
+  });
+
+  it("shows the board key on the list too (issue 793)", async () => {
+    const user = userEvent.setup();
+    show([task("tsk_k", "open", { key: "CE-7" })]);
+    await user.click(layout("List"));
+    expect(screen.getByText("CE-7")).toHaveAttribute("title", "tsk_k");
+  });
+
   it("has the four stages in order, empty ones too, over the kernel's states, and hides canceled by default", () => {
     show([task("o", "offered"), task("a", "accepted"), task("s", "submitted", { reviewer: "per_x" }), task("c", "canceled")]);
     expect(screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent)).toEqual(["Planned 0", "Being built 2", "Your review 1", "Done 0"]);

@@ -18,7 +18,7 @@ Three categories, fixed when a record is made:
 
 ## 2. The record (Proposed)
 
-A decision lives in the room's `Workspace` Durable Object, beside its tasks, in table `decision` (migration step 74 on `main` at the time of writing, renumbered on merge behind task keys and tags). Nothing goes to D1, and no read model authorizes.
+A decision lives in the room's `Workspace` Durable Object, beside its tasks, in table `decision` (migration step 76, after task keys and tags). Nothing goes to D1, and no read model authorizes.
 
 | Field | What it holds |
 | --- | --- |
@@ -34,8 +34,8 @@ A decision lives in the room's `Workspace` Durable Object, beside its tasks, in 
 | `rationale` | Why it wins (against the drivers, for an ADR). Markdown. |
 | `consequences` | Good, bad (the trade-offs) and neutral. Markdown. |
 | `deciders` | Up to 10 one-line labels of up to 80 characters: the people, agents or roles involved. Attribution only: a label is text, never an identity, and grants nothing. |
-| `task_ids` | Up to 20 tasks in this room. Each must exist here when saved. A reader is shown only those they can see. |
-| `references` | Up to 10 `https://` URLs of up to 500 characters: pull requests, repository ADRs, documents. No import, no sync, nothing written to a repository. |
+| `task_ids` | Up to 20 tasks in this room. Each one newly linked must be a task the caller can see, or it answers `task_not_found` as an unknown ID does. A link already on the record that the caller can't see is kept when they edit it. A reader is shown only those they can see. |
+| `references` | Up to 10 `https://` URLs of up to 500 characters: pull requests, repository ADRs, documents. Shown as text, never as links. No import, no sync, nothing written to a repository. |
 | `superseded_by` | The record that replaced this one, in the same room, once superseded. The replacement's read lists what it `supersedes`. |
 | `author_id`, `created_at`, `updated_at`, `version` | Who proposed it and when; `version` moves on every edit and status change. |
 

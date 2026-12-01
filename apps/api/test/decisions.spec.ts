@@ -261,6 +261,25 @@ describe("reads and other rooms", () => {
     expect((await list(r, r.guest)).body.decisions[0].author_id).toBeNull();
   });
 
+  it("refuses linking a task the caller can't see as it refuses an unknown one, and keeps hidden links on an edit", async () => {
+    const r = await room();
+    // A guest who may create sees only its own tasks.
+    await inRoom(r.id, (sql) => sql.exec("INSERT INTO access_grant (principal_id, tasks, artifacts, conversations, review, granted_by, updated_at) VALUES (?, 'own_create', 'all', 'all', 'when_named', ?, 1)", r.guest.id, r.owner.id));
+    const hidden = await api(r.owner, "POST", path(r, "/tasks"), { title: "Owner's task", instructions: "x" });
+    const own = await api(r.guest, "POST", path(r, "/tasks"), { title: "Guest's task", instructions: "x" });
+    expect([hidden.status, own.status]).toEqual([200, 200]);
+    expect(refused(await propose(r, { title: "x", category: "product", task_ids: [hidden.body.id] }, r.guest))).toEqual([404, "task_not_found"]);
+    const mine = await propose(r, { title: "x", category: "product", task_ids: [own.body.id] }, r.guest);
+    expect(mine.status, mine.text).toBe(200);
+    // The owner links its own task too; the guest's edit, sending only what it sees, keeps it.
+    const linked = await update(r, mine.body.id, { version: 1, task_ids: [own.body.id, hidden.body.id] });
+    expect(linked.status, linked.text).toBe(200);
+    const edited = await update(r, mine.body.id, { version: 2, title: "y", task_ids: [own.body.id] }, r.guest);
+    expect(edited.status, edited.text).toBe(200);
+    expect(edited.body.tasks.map((t: any) => t.id)).toEqual([own.body.id]);
+    expect(await all(r.id, "SELECT task_ids_json FROM decision WHERE id = ?", mine.body.id)).toEqual([{ task_ids_json: JSON.stringify([own.body.id, hidden.body.id]) }]);
+  });
+
   it("keeps a record, its links and its replacement inside its own room", async () => {
     const a = await room();
     const b = await room();

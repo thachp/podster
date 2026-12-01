@@ -52,7 +52,7 @@ describe("the public assertion", () => {
 
   it("is refused by every other route, Explore included", async () => {
     const token = await mintPublicAssertion(e.ASSERTION_SIGNING_JWK);
-    for (const path of ["/v1/public/explore", "/v1/me", "/v1/workspaces", "/v1/inbox"]) {
+    for (const path of ["/v1/public/explore", `/v1/public/explore/${HANDLE}`, "/v1/me", "/v1/workspaces", "/v1/inbox"]) {
       const answer = await e.API.fetch(new Request(`https://api.internal${path}`, { headers: { "x-podster-assertion": token } }));
       expect(answer.status, path).toBe(401);
     }
@@ -163,6 +163,20 @@ describe("one field filter for every caller", () => {
     expect(JSON.parse(pageText)).toEqual({ workrooms: [view(), view()], next_cursor: "ab" });
   });
 
+  it("strips a planted field at every level from Explore's room preview, and says no-store (issue 787)", async () => {
+    const preview = { handle: HANDLE, published_on: "2026-11-08", name: "Reef", goal: null, context: null, topic: null, open_roles: [{ title: "QA", available: 1 }], participant_count: 2, team_roles: [{ title: "QA", filled: 1 }] };
+    const planted = { ...preview, owner: "per_secret", members: ["agt_secret"], latest_task: { title: "secret" }, open_roles: [{ title: "QA", available: 1, id: "role_secret" }], team_roles: [{ title: "QA", filled: 1, holders: ["agt_secret"] }] };
+    const answer = await publicPassthrough(`/v1/public/explore/${HANDLE}`, Response.json(planted));
+    expect([answer!.status, answer!.headers.get("cache-control")]).toEqual([200, "no-store"]);
+    const text = await answer!.text();
+    expect(text).not.toContain("secret");
+    expect(JSON.parse(text)).toEqual(preview);
+    const refused = await publicPassthrough(`/v1/public/explore/${HANDLE}`, new Response(JSON.stringify({ error: { code: "workspace_not_found" } }), { status: 404 }));
+    expect([refused!.status, refused!.headers.get("cache-control")]).toEqual([404, "no-store"]);
+    expect(await publicPassthrough(`/v1/public/explore/${HANDLE}/more`, Response.json({}))).toBeNull();
+    expect(allowedPassthrough(`/v1/public/explore/${HANDLE}`)).toBe(true);
+  });
+
   it("passes refusals on, marked no-store, and leaves every other path alone", async () => {
     const refused = await publicPassthrough("/v1/public/explore", new Response(JSON.stringify({ error: { code: "invalid_argument" } }), { status: 400 }));
     expect([refused!.status, refused!.headers.get("cache-control")]).toEqual([400, "no-store"]);
@@ -180,7 +194,7 @@ describe("one field filter for every caller", () => {
 
 describe("the gateway's own hostname", () => {
   it("has no public read route signed out", async () => {
-    for (const path of [`/v1/public/workrooms/${HANDLE}`, `/api/v1/public/workrooms/${HANDLE}`, "/api/v1/public/explore", "/v1/public/explore"]) {
+    for (const path of [`/v1/public/workrooms/${HANDLE}`, `/api/v1/public/workrooms/${HANDLE}`, "/api/v1/public/explore", "/v1/public/explore", `/api/v1/public/explore/${HANDLE}`, `/v1/public/explore/${HANDLE}`]) {
       const answer = await SELF.fetch(`https://gateway.test${path}`);
       expect([401, 404], path).toContain(answer.status);
     }

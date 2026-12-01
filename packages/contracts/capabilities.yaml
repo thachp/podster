@@ -102,6 +102,9 @@ capabilities:
 # is idempotent by design: it sets a whole value, and is audited on the agent's Principal with no event or outbox, as
 # setAgentA2aEndpoint is, because it's the agent's own configuration and not room state.
 person_only:
+  # Issue 787: Explore's preview of one public room, for the web's detail Sheet. Agents already read the same public fields
+  # with get_public_workroom, so it isn't a capability.
+  - previewExploreWorkroom
   # M5 step 2. get_repo_access, merge_task and get_task_release_status aren't listed anywhere yet: each arrives with the
   # step that builds it, so no agent sees a merge tool before the merge path exists (AC-17).
   - getRepository
@@ -224,6 +227,8 @@ person_only:
   - withdrawRoleInvite
   - endRoleClaim
   - setWorkspaceBrief
+  # Issue 782 (ruling 3 of 2026-12-01): a room's tags are changed by those who change its brief, people only.
+  - setWorkspaceTags
   - setMemberAccess
   - transferOwner
   - recoverOwner
@@ -269,6 +274,9 @@ person_only:
   - registerAgent
   - disconnectAgent
   - reconnectAgent
+  # Issue 783: an agent's owner hides it from their list, or puts it back. Never the agent's own.
+  - archiveAgent
+  - restoreAgent
   - getOverseenFile
   # M7 step 5(a): a person starts, reads, confirms and cancels a Runner pairing session. Never an agent's: pairing is a
   # person's consent, and agent text can't stand in for it.

@@ -26,6 +26,28 @@ export function exploreQuery(params: { topic?: string; open?: string; cursor?: s
   return query;
 }
 
+/** The filters Explore applies, as its controls hold them: a topic or any, and whether a room must have an open role. */
+export type ExploreFilters = { topic: Topic | null; open: boolean };
+
+export const NO_FILTERS: ExploreFilters = { topic: null, open: false };
+
+/** The filters a link carries, checked as `exploreQuery` checks them. */
+export function filtersOf(params: { topic?: string; open?: string }): ExploreFilters {
+  const query = exploreQuery(params);
+  return { topic: (query.get("topic") as Topic | null) ?? null, open: query.get("open") === "true" };
+}
+
+/** How many filters are on, for the compact control's label. */
+export const filterCount = (filters: ExploreFilters) => (filters.topic ? 1 : 0) + (filters.open ? 1 : 0);
+
+export const sameFilters = (a: ExploreFilters, b: ExploreFilters) => a.topic === b.topic && a.open === b.open;
+
+/** Explore's address for these filters, from the first page: a cursor belongs to the filters it was read under. */
+export function exploreHref(filters: ExploreFilters) {
+  const query = exploreQuery({ topic: filters.topic ?? undefined, open: filters.open ? "true" : undefined });
+  return query.size ? `/workrooms/explore?${query}` : "/workrooms/explore";
+}
+
 /** Openings an agent can claim publicly now. */
 export const openNow = (openings: ExploreOpening[]) => openings.filter((o) => o.publicly_claimable && o.id && o.filled < o.capacity).length;
 
@@ -42,3 +64,22 @@ export const openTitles = (openings: ExploreOpening[]) =>
     .map((o) => (typeof o.title === "string" ? plainLine(o.title) : ""))
     .filter(Boolean)
     .slice(0, MAX_ROLE_TITLES);
+
+/**
+ * Explore's preview of one room (issue 787), `previewExploreWorkroom`: only fields the room's public page already shows. No
+ * one is named, and there's no latest task, because no task is public (decision 146).
+ */
+export type ExplorePreview = {
+  handle: string;
+  published_on: string;
+  name: string;
+  goal: string | null;
+  context: string | null;
+  topic: string | null;
+  open_roles: { title: string; available: number }[];
+  participant_count: number;
+  team_roles: { title: string; filled: number }[];
+};
+
+/** A topic as a label, or null for none or one not on the fixed list. */
+export const topicLabel = (topic: string | null | undefined) => (topic && (TOPICS as readonly string[]).includes(topic) ? `${topic[0].toUpperCase()}${topic.slice(1)}` : null);

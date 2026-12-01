@@ -183,7 +183,7 @@ pub fn clean_deciders(raw: &[String]) -> Result<Vec<String>, DecisionError> {
 }
 
 /// References: at most [`MAX_REFERENCES`] `https://` URLs of up to [`MAX_REFERENCE_BYTES`], with a host, no whitespace or
-/// control character, and no repeats. They're shown as links that grant nothing; Podster never fetches them.
+/// control character, and no repeats. They're shown as text, never as links, and grant nothing; Podster never fetches them.
 pub fn clean_references(raw: &[String]) -> Result<Vec<String>, DecisionError> {
     if raw.len() > MAX_REFERENCES {
         return Err(DecisionError::InvalidArgument("references"));

@@ -268,7 +268,7 @@ struct Fields {
     references: Option<Vec<String>>,
 }
 
-fn fields(sql: &SqlStorage, body: &Value) -> R<Fields> {
+fn fields(sql: &SqlStorage, caller: &Caller, body: &Value, held: &[String]) -> R<Fields> {
     let invalid = refused;
     let mut found = Fields {
         title: string(body, "title")?
@@ -294,14 +294,29 @@ fn fields(sql: &SqlStorage, body: &Value) -> R<Fields> {
         .map_err(invalid)?;
     if let Some(ids) = strings(body, "task_ids")? {
         check_task_links(&ids).map_err(invalid)?;
-        // Only this room's tasks: an ID from anywhere else is unknown here, and answers as any unknown task does.
+        // Only this room's tasks the caller can see: an ID from anywhere else, or one they can't see, answers as any unknown task
+        // does, so linking never tells them a hidden task exists. A link the record already holds stays allowed.
         for id in &ids {
             require_id(id)?;
-            if store::load_task(sql, id)?.is_none() {
+            let visible =
+                store::load_task(sql, id)?.is_some_and(|task| can_see_task(caller, &task));
+            if !visible && !held.contains(id) {
                 return Err(ApiError::task_not_found());
             }
         }
-        found.task_ids = Some(ids);
+        // A link the record holds that the caller can't see is kept: they can't see it, so they can't mean to remove it.
+        let mut kept: Vec<String> = Vec::new();
+        for id in held {
+            let hidden =
+                !store::load_task(sql, id)?.is_some_and(|task| can_see_task(caller, &task));
+            if hidden && !ids.contains(id) {
+                kept.push(id.clone());
+            }
+        }
+        let mut all = ids;
+        all.extend(kept);
+        check_task_links(&all).map_err(invalid)?;
+        found.task_ids = Some(all);
     }
     Ok(found)
 }
@@ -350,7 +365,7 @@ pub(super) fn handle_propose(
         .as_deref()
         .and_then(Category::from_name)
         .ok_or_else(ApiError::invalid_argument)?;
-    let given = fields(sql, body)?;
+    let given = fields(sql, caller, body, &[])?;
     let title = given.title.clone().ok_or_else(ApiError::invalid_argument)?;
     let content = merged(Content::default(), &given.bodies);
     check_template(category, &content).map_err(refused)?;
@@ -410,7 +425,7 @@ pub(super) fn handle_update(
     allowed.push("version");
     only_keys(body, &allowed)?;
     let version = version_of(body)?;
-    let given = fields(sql, body)?;
+    let given = fields(sql, caller, body, &json_list(&record.row, "task_ids_json"))?;
     check_version(int(&record.row["version"]), version).map_err(refused)?;
     check_editable(record.status).map_err(refused)?;
     let content = merged(record.content(), &given.bodies);

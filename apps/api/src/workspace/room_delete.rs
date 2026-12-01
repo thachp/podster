@@ -85,6 +85,11 @@ const ERASED: &[&str] = &[
     // A link request's upstream (slice E5): it names a person's own repository by `owner/name`. It names a request, which
     // is kept, so it can go at any point. The requests and links themselves are still kept; their erasure is E8's.
     "repo_request_source",
+    // The room's tags (issue 782): words its owner or admins wrote.
+    "room_tag",
+    // A room's task keys (issue 793): each number names a task, so it goes before the task, with the board's prefix.
+    "task_key",
+    "task_key_board",
     // A room's decision log (DECISIONS.md, section 6): each status change names a record, so it goes first. A record links
     // tasks only by ID inside its own row, so it can go before or after them.
     "decision_status_change",

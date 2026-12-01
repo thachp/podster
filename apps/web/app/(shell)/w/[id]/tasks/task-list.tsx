@@ -6,7 +6,7 @@ import { plainName } from "@/components/agent-content/text";
 import { Status } from "@/components/design-system/status";
 import { SheetLink } from "@/components/sheet/target-sheet";
 import { BlockedLine, PrincipalName, TaskStatusBadge } from "./task-bits";
-import { nameOf, type Names, type TaskSummary } from "./task-model";
+import { keyOf, nameOf, type Names, type TaskSummary } from "./task-model";
 import { countText, reviewsForMe, sortTasks, stageOf, type ListSort } from "./task-views";
 import { groupByCycle, type Cycle } from "./cycles-model";
 
@@ -101,7 +101,7 @@ const TaskRow = memo(function TaskRow({ task, blocked, me, names }: { task: Task
           {plainName(task.title)}
         </SheetLink>
         <p className="truncate font-mono text-xs text-faint" title={task.id}>
-          {task.id}
+          {keyOf(task)}
         </p>
         {task.needs_attention ? <p className="text-xs text-foreground">Needs a new reviewer or requester</p> : null}
         <BlockedLine status={task.status} words={blocked} />

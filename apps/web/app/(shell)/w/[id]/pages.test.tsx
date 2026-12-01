@@ -158,9 +158,9 @@ describe("Settings", () => {
     expect(screen.queryByRole("button", { name: "Make public" })).toBeNull();
   });
 
-  it("points to Brief for who can see the room and its goal, which moved there", async () => {
+  it("keeps who can see the room behind its General row (issue 739), and the goal on Brief", async () => {
     render(await Settings({ params }));
-    expect(within(screen.getByRole("region", { name: "Who can see it" })).getByRole("link", { name: /on Brief/ })).toHaveAttribute("href", "/w/ws_1/overview#brief-visibility");
+    expect(within(screen.getByRole("region", { name: "Who can see it" })).getByRole("button", { name: "Details" })).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByRole("button", { name: "Make public" })).toBeNull();
     expect(screen.queryByLabelText("Goal")).toBeNull();
   });

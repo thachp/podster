@@ -8,6 +8,7 @@ import { fileName } from "@/components/files/model";
 import { fileSize, fileState } from "@/lib/files/files";
 import { useFileList, useLinkCommands, useScanWatch } from "@/components/files/use-files";
 import { Button } from "@/components/ui/button";
+import { TaskAttachUpload } from "./task-attach";
 
 type Props = {
   workspace: string;
@@ -19,7 +20,8 @@ type Props = {
 
 /**
  * The input assets attached to one task, read when the Sheet opens. The task's assignee reads them while they stay attached, and
- * each is downloaded only once it's ready. Attaching happens on the Overview, beside the upload.
+ * each is downloaded only once it's ready. Whoever may attach files can add them here too, by dropping them or with Browse files
+ * (issue 735), as well as on the Overview.
  */
 export function TaskAssets({ workspace, taskId, canManage, archived }: Props) {
   const list = useFileList(workspace, null, taskId);
@@ -31,6 +33,7 @@ export function TaskAssets({ workspace, taskId, canManage, archived }: Props) {
   return (
     <section className="space-y-2">
       <h3 className="font-medium">Attached files</h3>
+      {manage ? <TaskAttachUpload workspace={workspace} attach={(fileId, name) => links.attach(fileId, taskId, `Attached ${name} to this task. Its assignee can read it while it stays attached.`)} onSettled={list.reload} /> : null}
       <LinkNoticeView notice={links.notice} noticeRef={links.noticeRef} busy={links.busy} tryAgain={links.tryAgain} />
       <p role="status" className="sr-only">
         {announcement}

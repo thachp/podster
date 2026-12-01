@@ -62,6 +62,7 @@ describe("editing the title in place (735)", () => {
     await user.click(screen.getByRole("heading", { name: "Design the API" }));
     const field = screen.getByRole("textbox", { name: "Title" });
     expect(field.closest('[data-slot="sheet-title-editor"]')).not.toBeNull();
+    expect(field).toBeRequired();
     expect(field).toHaveFocus();
     // The dialog keeps its name while the title is being edited.
     expect(screen.getByRole("dialog")).toHaveAccessibleName("Design the API");
@@ -144,6 +145,7 @@ describe("editing the instructions in place (735)", () => {
     await user.click(screen.getByRole("button", { name: "Edit instructions" }));
     const field = screen.getByRole("textbox", { name: "Instructions" });
     expect(field).toHaveFocus();
+    expect(field).toBeRequired();
     await user.type(field, " well");
     await user.keyboard("{Meta>}{Enter}{/Meta}");
     await waitFor(() => expect(posts()).toHaveLength(1));

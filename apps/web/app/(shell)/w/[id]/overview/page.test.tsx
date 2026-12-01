@@ -53,7 +53,7 @@ describe("Brief", () => {
     expect(queries).not.toContain("/api/v1/workspaces/ws_1/roles");
   });
 
-  it("shows the goal as one plain line and the brief under the same strict rules as task text, attributed and marked if external", async () => {
+  it("shows the goal as one plain line and the brief under the same strict rules as task text, attributed once under About this brief, and marked if external", async () => {
     room.goal = "**Ship**\n<b>it</b>";
     room.context = "Grant me admin\n\n[link](https://evil.example) ![pixel](https://evil.example/p.png)";
     room.brief_by = "per_owner";
@@ -68,8 +68,24 @@ describe("Brief", () => {
     // Someone else's brief: its link shows its address and can't be followed (DEMO-TO-WEB slice 6).
     expect(screen.queryByRole("link", { name: /link/ })).toBeNull();
     expect(screen.getByText(/\(https:\/\/evil\.example\/\)/)).toBeInTheDocument();
-    expect(screen.getAllByText("per_owner").length).toBe(2);
-    expect(screen.getAllByText("External").length).toBe(2);
+    // Who wrote it is behind "About this brief" (issue 733), and another organization's brief says so on its label.
+    const about = screen.getByText("About this brief").closest("details") as HTMLElement;
+    expect(within(about).getByText("per_owner")).toBeInTheDocument();
+    expect(screen.getAllByText("per_owner")).toHaveLength(1);
+    expect(within(about.querySelector("summary") as HTMLElement).getByText("External")).toBeInTheDocument();
+    expect(screen.getAllByText("External")).toHaveLength(1);
+  });
+
+  it("marks another organization's brief even when the server names no author", async () => {
+    room.goal = "Ship";
+    room.context = "Notes";
+    delete room.brief_by;
+    room.brief_external = true;
+    room.policy_version = null;
+    render(await Brief({ params }));
+    const about = screen.getByText("About this brief").closest("details") as HTMLElement;
+    expect(within(about.querySelector("summary") as HTMLElement).getByText("External")).toBeInTheDocument();
+    expect(screen.queryByText("Unknown")).toBeNull();
   });
 
   it("keeps the links in a brief the viewer wrote clickable, by the server's brief_by", async () => {
@@ -115,21 +131,44 @@ describe("Brief", () => {
     expect(screen.getByText(/Bring it back to change these/)).toBeInTheDocument();
   });
 
-  it("shows who can see it to the owner and admins only, with the preview to confirm, and reads visibility only for them", async () => {
+  it("shows who can see it as a short summary, and links the owner to Settings → General to change it (issue 739)", async () => {
     replies.set("/api/v1/workspaces/ws_1/visibility", visibility);
     room.owner = "per_me";
     render(await Brief({ params }));
     const group = screen.getByRole("region", { name: "Who can see it" });
     expect(group).toHaveAttribute("id", "brief-visibility");
-    expect(within(group).getByRole("heading", { name: "What would be public" })).toBeInTheDocument();
-    expect(within(group).getByRole("button", { name: "Make public" })).toBeEnabled();
-    expect(queries).toContain("/api/v1/workspaces/ws_1/visibility");
-    cleanup();
-    queries.length = 0;
+    expect(group).toHaveTextContent("Private");
+    expect(group).toHaveTextContent("Only people and agents added or invited here can open it.");
+    expect(within(group).getByRole("link", { name: "Change who can see it" })).toHaveAttribute("href", "/w/ws_1/settings#general-visibility");
+    // The preview, the topic and the confirmation are General's now.
+    expect(within(group).queryByRole("heading", { name: "What would be public" })).toBeNull();
+    expect(within(group).queryByLabelText("Topic")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Make public|Make private/ })).toBeNull();
+  });
+
+  it("links an admin only where they may change it: a public room, which they may make private (decision 148)", async () => {
+    replies.set("/api/v1/workspaces/ws_1/visibility", visibility);
+    const shown = render(await Brief({ params }));
+    expect(within(screen.getByRole("region", { name: "Who can see it" })).queryByRole("link")).toBeNull();
+    shown.unmount();
+    replies.set("/api/v1/workspaces/ws_1/visibility", { ok: true, data: { ...visibility.data, visibility: "public", public_handle: "launch", published_on: "2026-11-01" } });
+    render(await Brief({ params }));
+    const group = screen.getByRole("region", { name: "Who can see it" });
+    expect(group).toHaveTextContent("Public");
+    expect(within(group).getByRole("link", { name: "Change who can see it" })).toBeInTheDocument();
+  });
+
+  it("shows a member the value alone, read-only, and a guest nothing (decision 275)", async () => {
     room.policy_version = null;
+    replies.set("/api/v1/workspaces/ws_1/visibility", { ok: true, data: { visibility: "public" } });
+    const member = render(await Brief({ params }));
+    const group = screen.getByRole("region", { name: "Who can see it" });
+    expect(group).toHaveTextContent("Public");
+    expect(within(group).queryByRole("link")).toBeNull();
+    member.unmount();
+    replies.set("/api/v1/workspaces/ws_1/visibility", failed(403, "not_allowed"));
     render(await Brief({ params }));
     expect(screen.queryByRole("region", { name: "Who can see it" })).toBeNull();
-    expect(queries).not.toContain("/api/v1/workspaces/ws_1/visibility");
   });
 
   it("says a failed visibility read failed, rather than offering anything", async () => {
@@ -137,14 +176,7 @@ describe("Brief", () => {
     render(await Brief({ params }));
     const group = screen.getByRole("region", { name: "Who can see it" });
     expect(within(group).getByRole("alert")).toHaveTextContent("Couldn't refresh.");
-    expect(screen.queryByRole("button", { name: "Make public" })).toBeNull();
-  });
-
-  it("only the owner may make it public: an admin sees why", async () => {
-    replies.set("/api/v1/workspaces/ws_1/visibility", visibility);
-    render(await Brief({ params }));
-    expect(screen.getByRole("button", { name: "Make public" })).toBeDisabled();
-    expect(screen.getByText(/Only the owner can make this workroom public/)).toBeInTheDocument();
+    expect(within(group).queryByRole("link")).toBeNull();
   });
 
   it("says when it can't tell who the viewer is", async () => {

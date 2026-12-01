@@ -63,7 +63,7 @@ describe("the person-review setting", () => {
     show(true, false, true);
     expect(screen.queryByRole("checkbox")).toBeNull();
     expect(screen.getByText(/^People only/)).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Who can see it is on Brief" })).toHaveAttribute("href", "/w/ws_1/overview#brief-visibility");
+    expect(screen.getByRole("link", { name: "Who can see it is in General" })).toHaveAttribute("href", "/w/ws_1/settings#general-visibility");
   });
 
   it("still offers turning it on in a public workroom, and where visibility is unknown", () => {

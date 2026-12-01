@@ -300,7 +300,7 @@ describe("role openings when creating a workroom", () => {
     expect(sent[2]?.body).toEqual({ policy_version: 4, title: "Engineer", responsibilities: "Builds it", capacity: 1, preset: "member" });
   });
 
-  it("offers the public-claim switch only for a public room and a preset that can take it, and goes to Brief to publish", async () => {
+  it("offers the public-claim switch only for a public room and a preset that can take it, and goes to Settings, General to publish", async () => {
     setUrl("/workrooms/new");
     stub();
     render(<CreateWorkroomForm />);
@@ -326,7 +326,7 @@ describe("role openings when creating a workroom", () => {
     expect(claimable(second)).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Create workroom" }));
     // The test router keeps no hash; `landingFor` below checks it.
-    await vi.waitFor(() => expect(currentUrl()).toBe("/w/ws_new/overview"));
+    await vi.waitFor(() => expect(currentUrl()).toBe("/w/ws_new/settings"));
     // Creating sends nothing about visibility: the room starts private.
     expect(sent[0]?.body).toEqual({ name: "Launch room" });
     expect(sent[1]?.body).toEqual({ policy_version: 3, title: "Helper", responsibilities: "Helps", capacity: 1, preset: "public_participant", publicly_claimable: true });
@@ -338,7 +338,7 @@ describe("role openings when creating a workroom", () => {
     expect(sendsClaimable({ claimable: true, preset: "guest", isLead: false }, "public")).toBe(true);
     expect(sendsClaimable({ claimable: true, preset: "guest", isLead: false }, "private")).toBe(false);
     expect(landingFor("ws_1", "private")).toBe("/w/ws_1/overview");
-    expect(landingFor("ws_1", "public")).toBe("/w/ws_1/overview#brief-visibility");
+    expect(landingFor("ws_1", "public")).toBe("/w/ws_1/settings#general-visibility");
   });
 
   const setUp = async (titles: string[], props: Parameters<typeof CreateWorkroomForm>[0] = {}, before?: () => Promise<void>) => {

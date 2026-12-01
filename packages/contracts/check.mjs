@@ -158,6 +158,63 @@ for (const schema of ["RepoRequest", "RepoLink", "RoomRepository", "RepoGrant", 
   if (api.components.schemas[schema]?.additionalProperties !== false) problems.push(`${schema}: isn't closed`);
 }
 
+// Existing repositories (issue 741, EXISTING-REPO.md section 9): the contract only, until slices E4 to E8 build it. The
+// room's link command is a person's, shaped like the room's other repository commands, with a key; the gateway's three
+// routes are its own, on the person's session, and only the link route reaches the API. Each says it isn't built and that
+// it sits behind EXISTING_REPOSITORIES, answering `not_found` while that's off. The reasons each name a place in the
+// contract now and join `Error.code` only with the PR that first answers them, which the scan above enforces.
+const NOT_BUILT_741 = "**Not built (issue 741";
+const SWITCH_741 = "`EXISTING_REPOSITORIES`";
+{
+  const link = operations.get("linkExistingRepository");
+  if (!link) problems.push("linkExistingRepository: the link command is missing");
+  else {
+    if (link.method !== "post" || link.path !== "/v1/workspaces/{ws}/repository/link") problems.push("linkExistingRepository: must be POST /v1/workspaces/{ws}/repository/link");
+    if (!(link.op.parameters ?? []).some((p) => p.$ref?.endsWith("/idempotencyKey"))) problems.push("linkExistingRepository: needs an idempotency key");
+    if (!link.op.summary?.includes(NOT_BUILT_741) || !link.op.summary?.includes(SWITCH_741) || !link.op.summary?.includes("`not_found`")) problems.push("linkExistingRepository: its summary must say it isn't built, and that it answers `not_found` behind EXISTING_REPOSITORIES");
+    if (link.op.requestBody?.content?.["application/json"]?.schema?.$ref !== "#/components/schemas/LinkExistingRepository") problems.push("linkExistingRepository: its body must be LinkExistingRepository");
+    if (link.op.responses?.["200"]?.content?.["application/json"]?.schema?.$ref !== "#/components/schemas/RoomRepository") problems.push("linkExistingRepository: must answer as the read does");
+  }
+  if (!personOnly.includes("linkExistingRepository")) problems.push("linkExistingRepository: must be person_only");
+  const body = api.components.schemas.LinkExistingRepository;
+  if (Object.keys(body?.properties ?? {}).sort().join() !== "installation_id,upstream_repo_id" || Object.values(body?.properties ?? {}).some((p) => p.type !== "integer")) problems.push("LinkExistingRepository: takes exactly upstream_repo_id and installation_id, GitHub's integer IDs");
+  for (const schema of ["LinkExistingRepository", "UpstreamPullRequest"]) {
+    const found = api.components.schemas[schema];
+    if (found?.additionalProperties !== false) problems.push(`${schema}: isn't closed`);
+    if ((found?.required ?? []).slice().sort().join() !== Object.keys(found?.properties ?? {}).sort().join()) problems.push(`${schema}: must require exactly its properties`);
+  }
+  for (const at of ["RepoRequest.source", "RepoLink.source"]) {
+    const [schema, field] = at.split(".");
+    if (api.components.schemas[schema]?.properties?.[field]?.enum?.join() !== "managed,upstream") problems.push(`${at}: must be exactly managed,upstream`);
+  }
+  if (api.components.schemas.UpstreamPullRequest?.properties?.state?.enum?.join() !== "open,merged,closed") problems.push("UpstreamPullRequest.state: must be exactly open,merged,closed");
+  const gateway = parse(readFileSync(new URL("existing-repositories.yaml", import.meta.url), "utf8"));
+  const routes = { gatewayUpstreamCallback: "get /github/upstream/callback", gatewayListUpstreamRepositories: "get /api/github/upstream/repositories", gatewayLinkExistingRepository: "post /api/workspaces/{ws}/repository/link" };
+  const seen = [];
+  for (const [path, item] of Object.entries(gateway.paths)) {
+    for (const method of ["get", "post", "put", "delete"]) {
+      const op = item[method];
+      if (!op) continue;
+      seen.push(op.operationId);
+      if (routes[op.operationId] !== `${method} ${path}`) problems.push(`existing-repositories.yaml: ${op.operationId} at ${method.toUpperCase()} ${path} isn't one of its routes`);
+      if (operations.has(op.operationId)) problems.push(`existing-repositories.yaml: ${op.operationId} is also an API operation`);
+      if ((op.security ?? []).flatMap((r) => Object.keys(r)).join() !== "session") problems.push(`existing-repositories.yaml: ${op.operationId} must list only session`);
+      if (!op.summary?.includes(NOT_BUILT_741) || !op.summary?.includes(SWITCH_741) || !op.summary?.includes("`not_found`")) problems.push(`existing-repositories.yaml: ${op.operationId}'s summary must say it isn't built, and that it answers \`not_found\` behind EXISTING_REPOSITORIES`);
+      // Only the link route reaches the API, and only the link command.
+      const target = op["x-api-operation"];
+      if (op.operationId === "gatewayLinkExistingRepository" ? target !== "linkExistingRepository" || operations.get(target)?.method !== method : target !== undefined) problems.push(`existing-repositories.yaml: ${op.operationId} reaches ${target ?? "nothing"}`);
+      const schema = op.requestBody?.content?.["application/json"]?.schema;
+      if (schema && (schema.additionalProperties !== false || Object.keys(schema.properties ?? {}).sort().join() !== "installation_id,upstream_repo_id")) problems.push(`existing-repositories.yaml: ${op.operationId}'s body must be closed and take only the two IDs`);
+    }
+  }
+  if (seen.slice().sort().join() !== Object.keys(routes).sort().join()) problems.push(`existing-repositories.yaml: has ${seen.join()}, not exactly its three routes`);
+  // Section 9's reasons, and the owner's public-first refusal of 2026-12-01, each named in the contract.
+  const text = readFileSync(new URL("openapi.yaml", import.meta.url), "utf8") + readFileSync(new URL("existing-repositories.yaml", import.meta.url), "utf8");
+  for (const reason of ["installation_not_yours", "fork_not_allowed", "upstream_access_lost", "upstream_gone", "upstream_archived", "network_changed", "sync_diverged", "private_upstream_public_room", "repository_too_large", "private_upstream_not_supported"]) {
+    if (!text.includes(`\`${reason}\``)) problems.push(`${reason}: issue 741's reason isn't named in the contract`);
+  }
+}
+
 // Release (M6 step 2, ADR 0010): the contract and the state only. Every operation is a person's or an operator's, and
 // names only what its path may. One capability reaches one, since 6g: `deploy_release`, an agent's request for a
 // release, reaches `requestRelease` and nothing else. Anything else that names a release or a deployment is in no
@@ -237,7 +294,7 @@ if (provenance?.properties?.room_visibility?.enum?.join() !== "private,public") 
 if (api.components.responses.TaskDetail?.content?.["application/json"]?.schema?.properties?.provenance?.$ref !== "#/components/schemas/TaskProvenance") problems.push("TaskDetail.provenance: must be the TaskProvenance schema");
 // Every schema in each contract file keeps its shape: no keyword slipped under `properties` and no `items` left null, the
 // marks of a mis-indented YAML block (TaskProvenance, #443). schema-shape.test.mjs shows it finds both.
-for (const file of ["openapi.yaml", "capabilities.yaml", "organizations.yaml", "pairing.yaml", "public-workroom-view.schema.json"]) {
+for (const file of ["openapi.yaml", "capabilities.yaml", "organizations.yaml", "pairing.yaml", "existing-repositories.yaml", "public-workroom-view.schema.json"]) {
   const text = readFileSync(new URL(file, import.meta.url), "utf8");
   const doc = file.endsWith(".json") ? JSON.parse(text) : parse(text);
   problems.push(...schemaShapeProblems(doc).map((problem) => `${file} ${problem}`));
@@ -311,8 +368,9 @@ for (const id of ["approveRelease", "declineRelease"]) {
 if (api.components.parameters.appLabel?.schema?.pattern !== `^[a-z0-9]{1,${core.maxLabelLen}}$`) problems.push(`appLabel: must be at most ${core.maxLabelLen} lower-case letters and digits`);
 // M8 step 3 named fields that later steps build. Each is in its schema's properties and not yet required, so the contract
 // never says the API answers a field it doesn't; the step that builds one takes it off this list and makes it required.
-// M8 step 9 built ReleaseApproval's, the last of them, so none is pending now.
-const PENDING = {};
+// M8 step 9 built ReleaseApproval's, the last of them. Issue 741's E2 named the existing-repository fields, which slices
+// E5 to E7 build.
+const PENDING = { RepoRequest: ["source"], RepoLink: ["source", "upstream_full_name", "upstream_visibility", "synced_at"], RoomRepository: ["upstream_pull_requests"] };
 for (const [schema, names] of Object.entries(PENDING)) {
   const found = api.components.schemas[schema];
   for (const name of names) {

@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { SheetApi } from "@/components/sheet/target-sheet";
@@ -415,6 +415,16 @@ describe("the dependency picker (issue 791)", () => {
     // Enter with nothing listed sends nothing either.
     await userEvent.keyboard("{Enter}");
     expect(saves()).toEqual([]);
+  });
+
+  it("leaves Enter to an input method while it's composing, and adds nothing", async () => {
+    await openEditor();
+    await userEvent.type(finder(), "Second");
+    fireEvent.keyDown(finder(), { key: "Enter", isComposing: true });
+    expect(screen.queryByRole("button", { name: "Remove Second step" })).toBeNull();
+    expect(finder()).toHaveValue("Second");
+    fireEvent.keyDown(finder(), { key: "Enter" });
+    expect(screen.getByRole("button", { name: "Remove Second step" })).toBeInTheDocument();
   });
 
   it("clears the search with Escape, without letting the key close the Sheet", async () => {

@@ -236,7 +236,8 @@ export function TaskPlan({ api, me, role }: { api: SheetApi<LoadedTask>; me: str
       event.preventDefault();
       setActive((current + (event.key === "ArrowDown" ? 1 : listed.length - 1)) % listed.length);
     } else if (event.key === "Enter") {
-      // Enter in the search adds, and never sends the form.
+      // Enter in the search adds, and never sends the form. While an input method is composing, Enter is its own, to confirm the text.
+      if (event.nativeEvent.isComposing) return;
       event.preventDefault();
       if (listed.length > 0) add(listed[current]);
     }

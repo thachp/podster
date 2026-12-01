@@ -2197,8 +2197,9 @@ async function keyboardPaths(s) {
       await own.goto(url);
       await hydrated(own);
       await shownOnce(own, "Baseline plan");
-      // A start that moved is a warning, so it shows while the details are closed (issue 794).
+      // A start that moved is a warning, and the tasks left out keep the finish from being misread, so both show while the details are closed (issue 794).
       await shownOnce(own, "The start date, Saturday, Nov 7, 2026, isn't a working day, so the plan begins on Monday, Nov 9, 2026.");
+      await shownOnce(own, "Left out of this plan: 1 completed task with no estimate");
       ok((await own.getByRole("button", { name: "Change start date" }).count()) === 0, "the start form should wait behind Plan details");
       const details = own.getByRole("button", { name: "Plan details" });
       await hydrated(own);

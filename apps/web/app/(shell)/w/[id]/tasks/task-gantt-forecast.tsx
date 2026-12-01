@@ -20,8 +20,8 @@ const OPEN_LIST_UP_TO = 5;
  * stays in Rust. A read that hasn't answered says nothing here, so a room with a forecast never flashes "unavailable".
  *
  * Compact by default (issue 794): one line names the plan and its finish, or says it's unavailable and why, and the rest, with
- * the start-date form, sits behind "Plan details". What needs attention stays outside it: why there's no forecast, and a start
- * that moved off a weekend.
+ * the start-date form, sits behind "Plan details". What needs attention stays outside it: why there's no forecast, a start
+ * that moved off a weekend, and the tasks left out of the plan, so the finish date isn't misread as covering them.
  */
 export function GanttForecastPanel({ plan, failed, workspace, role, archived, reload, coordinates = false }: { plan: GanttPlan | null; failed: boolean; workspace: string; role: string | undefined; archived: boolean; reload: () => void; coordinates?: boolean }) {
   const [open, setOpen] = useState(false);
@@ -51,6 +51,7 @@ export function GanttForecastPanel({ plan, failed, workspace, role, archived, re
           {shift}
         </Notice>
       ) : null}
+      {forecast && forecast.leftOut.length > 0 ? <LeftOut names={forecast.leftOut} /> : null}
       <div id="gantt-forecast-details" hidden={!open} className={cn("border-t border-border pt-3", forecast ? "space-y-2" : "space-y-1")}>
         {forecast ? <AvailableDetails forecast={forecast} /> : <UnavailableDetails plan={plan} />}
         {form}
@@ -94,7 +95,6 @@ function AvailableDetails({ forecast }: { forecast: GanttForecast }) {
           <li key={index}>{assumption}</li>
         ))}
       </ul>
-      {forecast.leftOut.length > 0 ? <LeftOut names={forecast.leftOut} /> : null}
       {forecast.paths.length > 0 ? <CriticalPaths paths={forecast.paths} cut={forecast.critical_paths_cut} /> : null}
     </>
   );

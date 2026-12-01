@@ -96,6 +96,7 @@ const SOURCES = [E.E1_PUBLIC_REPO, E.E1_PRIVATE_REPO];
 const FORKS = [`${ORG}/e1-fork-public-${DATE}`, `${ORG}/e1-fork-private-${DATE}`];
 const openedPrs = new Set(); // "source#number" opened by this run
 const defaultBranches = {}; // source -> default branch, read in preflight
+const reEscape = (x) => x.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
 const isClosedOnly = (b) => b && Object.keys(b).length === 1 && b.state === "closed";
 
 function guard(who, method, path, body) {
@@ -112,12 +113,12 @@ function guard(who, method, path, body) {
     for (const s of SOURCES) {
       if (app && method === "POST" && path === `/repos/${s}/forks`) return true;
       if (app && method === "POST" && path === `/repos/${s}/pulls`) return true;
-      const pm = path.match(new RegExp(`^/repos/${s.replace("/", "\\/")}/pulls/(\\d+)$`));
+      const pm = path.match(new RegExp(`^/repos/${reEscape(s)}/pulls/(\\d+)$`));
       if (pm && method === "PATCH" && isClosedOnly(body)) {
         if (app) return true;
         if (who === "fixture") return openedPrs.has(`${s}#${pm[1]}`);
       }
-      const cm = path.match(new RegExp(`^/repos/${s.replace("/", "\\/")}/contents/e1-upstream-(\\d+)\\.md$`));
+      const cm = path.match(new RegExp(`^/repos/${reEscape(s)}/contents/e1-upstream-(\\d+)\\.md$`));
       if (cm && who === "fixture" && method === "PUT" && body?.branch && defaultBranches[s] === body.branch)
         return true;
     }
@@ -126,7 +127,7 @@ function guard(who, method, path, body) {
       if ((app || who === "fixture") && method === "DELETE" && path === `/repos/${f}`) return true;
       if (who === "fixture" && method === "POST" && path === `/repos/${f}/git/refs`)
         return /^refs\/heads\/podster\/pr\/e1-\d+$/.test(body?.ref ?? "");
-      const cm = path.match(new RegExp(`^/repos/${f.replace("/", "\\/")}/contents/e1-change-(\\d+)\\.md$`));
+      const cm = path.match(new RegExp(`^/repos/${reEscape(f)}/contents/e1-change-(\\d+)\\.md$`));
       if (cm && who === "fixture" && method === "PUT") return body?.branch === `podster/pr/e1-${cm[1]}`;
     }
     return false;

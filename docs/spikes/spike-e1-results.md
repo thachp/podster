@@ -1,14 +1,19 @@
 # Spike E1 results: forking a user's repository by App
 
-**Run 2026-11-30** (16:00 Pacific; the log's UTC times read 2026-12-01 00:00), against `main` at `f95a68f15285b88dab19a43f6993cd6fe9cdb879`, following [spike-e1-plan.md](spike-e1-plan.md) for [Use an existing GitHub repository](../spec/EXISTING-REPO.md) (issue 741). The runner is [`spikes/spike-e1/run.mjs`](../../spikes/spike-e1/run.mjs); it holds no IDs or names and reads them from the wizard's `~/.podster/existing-repo-e1/`.
+**Run 2026-11-30 to 2026-12-01** (first run 16:00 Pacific on 2026-11-30; third rerun 02:57 Pacific on 2026-12-01), against `main` at `f95a68f15285b88dab19a43f6993cd6fe9cdb879`, following [spike-e1-plan.md](spike-e1-plan.md) for [Use an existing GitHub repository](../spec/EXISTING-REPO.md) (issue 741). The runner is [`spikes/spike-e1/run.mjs`](../../spikes/spike-e1/run.mjs); it holds no IDs or names and reads them from the wizard's `~/.podster/existing-repo-e1/`.
 
-**First run: stop at step 1 of the public run.** **Reruns 1 and 2 (2026-11-30, 2026-12-01): stop at preflight. Rerun 3 (2026-12-01): public passes with Contents read + Repository creation write, using T_dest for the fork; private stops at step 1** (403 with T_src, 404 with T_dest) ([below](#rerun-2026-11-30-with-repository-creation-write)). The App with Metadata read, Contents read and Pull requests write can't fork. GitHub refused the fork call with both installation tokens and named the permissions it would accept: **`administration=write,contents=read`** or **`contents=read,repository_creation=write`**. Under the plan's stop rule ("the fork needs more"), the run stopped there, nothing was created, and the private run wasn't started, since the plan runs it only after the public run passes. No permission or token was widened to get past it.
+**Final result (third rerun, 2026-12-01, with Contents read, Metadata read, Pull requests write and Repository creation write, no Administration):**
+
+- **Public source: pass.** **T_dest**, the `podsterdev` installation's token, makes the fork (`202`); T_src is refused (`403`). **T_src** opens the cross-fork pull request (`201`) as the App's bot, and closes it.
+- **Private source: stop at step 1.** The fork call fails with both tokens: T_src gets `403`, and T_dest gets `404`. Nothing was created.
+
+How it got there: the first run (2026-11-30), with only the three planned permissions, stopped at step 1 of the public run. Both tokens were refused, and GitHub named `administration=write,contents=read` or `contents=read,repository_creation=write`. The owner added Repository creation write. Reruns 1 and 2 stopped at preflight because the test account's installation hadn't taken the new permission yet. Rerun 3 is the [final result](#third-rerun-2026-12-01-public-passes-private-stops). No permission or token was widened beyond what the owner approved.
 
 Names are redacted: the test account is `<test-owner>`, the sources `<public>` and `<private>`, and installation IDs are left out.
 
-## The calls
+## First run, 2026-11-30: the calls
 
-All from the public run, in order. "Accepted" is GitHub's `X-Accepted-GitHub-Permissions` response header.
+This table comes from an **earlier version of the runner that expected only the three planned permissions** (Contents read, Metadata read, Pull requests write). All the calls are from the first public run, in order. "Accepted" is GitHub's `X-Accepted-GitHub-Permissions` response header.
 
 | Step | Call | Token | Status | Accepted | What it showed |
 | --- | --- | --- | --- | --- | --- |
@@ -26,7 +31,7 @@ Body sent both times, as the plan gives it: `{"organization": "podsterdev", "nam
 
 Steps 2 to 5 weren't reached, so merge-upstream, the cross-fork pull request, `maintainer_can_modify` on an organization-owned fork and the App's delete were not tested. The fixture made no writes.
 
-## Against the plan
+## First run against the plan
 
 | Plan item | Result |
 | --- | --- |
@@ -36,7 +41,7 @@ Steps 2 to 5 weren't reached, so merge-upstream, the cross-fork pull request, `m
 | Private run | Not run: the plan runs it only after the public run passes. `podsterdev` does read `team`, so the plan's precondition for it holds |
 | Clean-up leaves nothing behind | Pass: nothing was made (checked below) |
 
-## What it means for EXISTING-REPO.md
+## What the first run meant for EXISTING-REPO.md
 
 - **Section 6's table isn't valid.** Forking by App needs, besides Contents read, one of two permissions GitHub names: **Administration write**, or **Repository creation write** (`repository_creation`). Repository creation is a repository permission that lets an App create repositories in the account it's installed on, and gives nothing over existing repositories ([permissions required for GitHub Apps](https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps)). It's much narrower than Administration write, but it's still beyond the three, and an App's permissions are the same on every installation, so each user would be asked for it too. Section 6's "nothing else" no longer holds, and the change came back to the owner, as section 4, section 6 and [question 3](../spec/EXISTING-REPO.md#11-questions-for-the-owner) say. The owner added it on 2026-11-30; see the rerun below.
 - **The minimum App permissions for forking**, as GitHub reports them for this call: `contents=read` plus `administration=write`, or `contents=read` plus `repository_creation=write`. Pull requests write wasn't reached, so whether it alone opens the cross-fork pull request is still open.
@@ -112,14 +117,14 @@ Under the plan's stop rule ("the fork needs more"), the private run stopped here
 - **Public repositories: forking works with Contents read and Repository creation write, and no Administration.** **T_dest**, the `podsterdev` installation's token, makes the call. T_src gets a 403 even though it holds the same permissions. Opening the cross-fork pull request works with **T_src** and Pull requests write alone, and it's authored by the App's bot.
 - **Private repositories: no installation token can make the call.** T_src can read the source but can't create in `podsterdev`, so it gets a 403. T_dest can create in `podsterdev`, but its installation doesn't reach a private repository in another account, so it gets a 404. For the public source the 404 didn't arise, because anyone can read a public repository. This reading fits the statuses, but it's inferred and wasn't tested further. What might work isn't tested and isn't allowed by this plan: a user-to-server token, which acts as a person who can read the source and create in `podsterdev`, or the Administration write fallback. Either goes back to the owner ([question 3](../spec/EXISTING-REPO.md#11-questions-for-the-owner)).
 - **For EXISTING-REPO.md section 6:** the upstream App needs **Repository creation write** in addition to the three permissions, and the fork call is made with the `podsterdev` installation's token. Whether the user's installation also needs Repository creation wasn't isolated, because the plan required matching installations. As tested, the user would be asked for it too.
-- **Sync and delete** need Contents write and Administration write respectively, as the design already gives them to the merge App and to an existing `podsterdev` App.
+- **Sync and delete** need Contents write and Administration write respectively, according to the `X-Accepted-GitHub-Permissions` header on their `403`s. Those permissions weren't tested, since the App doesn't hold them. The design already gives them to the merge App and to an existing `podsterdev` App.
 - **The private case on Team is unproven.** The plan reads `team`, but the fork wasn't made, so section 2's private-fork facts and private-fork visibility remain untested.
 
 The fixture's upstream commit, a one-line file `e1-upstream-<n>.md`, stays on `<public>`'s default branch. That repository is throwaway and is the owner's to delete.
 
 ## Clean-up
 
-Checked after the third rerun, with `GET`:
+Checked after the third rerun, by hand, with read-only `gh api` GETs under the owner's `gh` sign-in, not with `run.mjs`. The calls were `GET /repos/podsterdev/e1-fork-<kind>-<date>`, the `podsterdev` repository list, and each source's `pulls?state=all` and `forks`:
 
 - `podsterdev/e1-fork-public-<date>` and `podsterdev/e1-fork-private-<date>`: both `404`. The public fork was deleted by the fixture with `204`.
 - No repository in `podsterdev` named `e1-fork-*`.
@@ -132,4 +137,5 @@ The test App, its two installations and the two test repositories stay for the o
 
 - The plan says results go in `spikes/existing-repo-e1/`; the builder's brief put them here and the runner in `spikes/spike-e1/`.
 - The test account is an organization, not a personal account; the plan allows "the two throwaway repositories or the test organization".
-- Nothing else: no guard refusal, no unexpected status before step 1.
+- Reruns 1 and 2 stopped at preflight on the test account's installation, as described above.
+- No guard refusal in any run.

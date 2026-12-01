@@ -93,6 +93,15 @@ describe("deleting an organization", () => {
     expect(routerCalls.refreshed).toBe(1);
   });
 
+  it("moves to Personal when the selected organization's cookie isn't valid encoding, rather than failing after the delete", async () => {
+    document.cookie = "podster-org=%E0%A4%A; path=/";
+    const { user, dialog } = await openDialog();
+    await user.type(within(dialog).getByRole("textbox"), "Acme Studio");
+    await user.click(within(dialog).getByRole("button", { name: "Delete organization" }));
+    await waitFor(() => expect(currentUrl()).toContain("/organization?deleted=1"));
+    expect(document.cookie).toContain("podster-org=org_personal");
+  });
+
   it("reads the Sidebar's rooms again after the delete, and keeps another organization the person chose (issue 792)", async () => {
     document.cookie = "podster-org=org_b; path=/";
     seedRoomList([{ workspace_id: "ws_old", workspace_name: "Old" }]);

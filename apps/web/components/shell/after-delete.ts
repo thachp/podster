@@ -6,6 +6,15 @@ import { forgetDeletedRoom, forgetRoomList } from "./room-list";
 import { LAST_ROOM_COOKIE } from "./workroom-menu";
 
 const YEAR_SECONDS = 60 * 60 * 24 * 365;
+
+/** A cookie's value decoded, or null where it isn't valid percent-encoding, which names no organization the person is in. */
+function decodedOrNull(value: string) {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return null;
+  }
+}
 const cookieAttributes = () => `; path=/; samesite=lax${location.protocol === "https:" ? "; secure" : ""}`;
 
 /**
@@ -45,7 +54,7 @@ export function useAfterOrgDeleted() {
   const reload = useReloadShell();
   return (orgId: string, personalOrg: string | null, to: string) => {
     const active = readCookie(document.cookie, ORG_COOKIE);
-    if (active === null || decodeURIComponent(active) === orgId) {
+    if (active === null || decodedOrNull(active) === orgId || decodedOrNull(active) === null) {
       document.cookie = personalOrg ? `${ORG_COOKIE}=${encodeURIComponent(personalOrg)}; max-age=${YEAR_SECONDS}${cookieAttributes()}` : `${ORG_COOKIE}=; max-age=0${cookieAttributes()}`;
     }
     forgetRoomList();

@@ -60,7 +60,7 @@ export function DeleteWorkroom({ base, room, name, send, focusAfter, disabled = 
     if (!matches || pending) return;
     setPending(true);
     try {
-      await send(`${base}/delete`, { confirm_name: name }, ROOM_DELETED_NOTICE, { explain: explainDelete, onOk: () => afterDeleted(roomId) });
+      await send(`${base}/delete`, { confirm_name: name }, ROOM_DELETED_NOTICE, { explain: explainDelete, onOk: () => afterDeleted(roomId), refresh: false });
     } finally {
       setPending(false);
       setActed(true);

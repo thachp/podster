@@ -137,7 +137,9 @@ describe("deleting from Settings' General (decision 276)", () => {
     // keep the shell, and vinext skips a refresh asked for while a push is scheduled.
     expect(routerCalls.push).toBe(0);
     landRefreshes();
-    expect(routerCalls.refreshed).toBeGreaterThan(0);
+    // One refresh: the command's own is skipped, since the delete renders the shell again itself.
+    expect(routerCalls.refresh).toBe(1);
+    expect(routerCalls.refreshed).toBe(1);
   });
 
   it("drops the deleted room from the Sidebar's list and the last-room cookie at once, keeping every other room (issue 792)", async () => {

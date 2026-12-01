@@ -3329,10 +3329,12 @@ async function keyboardPaths(s) {
     const brief = page.getByRole("button", { name: /^Edit brief$|Click to start with an outline/ });
     await tabTo(page, brief, "the brief");
     await page.keyboard.press("Enter");
-    const body = page.getByRole("textbox", { name: "Brief" });
-    await body.waitFor({ timeout: 15_000 });
-    ok(await body.evaluate((el) => el === document.activeElement), `opening the brief left focus on ${await activeText(page)}`);
-    ok(await page.getByRole("group", { name: "Write or preview" }).getByRole("button", { name: "Write", exact: true }).getAttribute("aria-pressed") === "true", "Write isn't the pressed choice when the brief opens");
+    // The Markdown field with formatting (issue 782): its plain box takes focus on open, and the formatting view, when the text
+    // comes back from it exactly, takes over with focus. Either way focus is on the field named Brief.
+    const field = page.locator('form[aria-label="Edit brief"] [data-slot="markdown-field"]');
+    await field.getByRole("textbox", { name: "Brief" }).waitFor({ timeout: 15_000 });
+    await page.waitForFunction(() => document.activeElement?.closest('form[aria-label="Edit brief"] [data-slot="markdown-field"]') && document.activeElement.getAttribute("aria-label") === "Brief", undefined, { timeout: 15_000 }).catch(() => {});
+    ok(await field.evaluate((el) => el.contains(document.activeElement) && document.activeElement.getAttribute("aria-label") === "Brief"), `opening the brief left focus on ${await activeText(page)}`);
     await audit(page, "Brief, editing the brief");
     await page.keyboard.press("Escape");
     await brief.waitFor({ timeout: 15_000 });

@@ -104,8 +104,16 @@ export function RunnerPairing({ gateway, providers, onStarted }: { gateway: stri
     if (lastStage.current === stage) return;
     lastStage.current = stage;
     nowRef.current?.focus();
-    if (stage === 4) router.refresh();
-  }, [stage, router]);
+  }, [stage]);
+
+  /**
+   * Shows an answer from the gateway. One that says the agent is now paired also refreshes Your agents behind the Sheet,
+   * here with the answer rather than in an effect after it renders, so the refresh never waits on React's effect timing.
+   */
+  function land(next: PairingView) {
+    setStarted((now) => (now && now.view.agent_id === next.agent_id ? { ...now, view: next } : now));
+    if (next.status === "activated" && next.connected !== false && !next.link_problem) router.refresh();
+  }
 
   useEffect(() => {
     if (!waiting || !agentId) return;
@@ -113,7 +121,7 @@ export function RunnerPairing({ gateway, providers, onStarted }: { gateway: stri
     const timer = setInterval(async () => {
       if (document.visibilityState === "hidden") return;
       const result = await clientQuery<PairingView>(`/api/pairing/${agentId}`, { signal: controller.signal }).catch(() => null);
-      if (result?.ok) setStarted((now) => (now && now.view.agent_id === result.data.agent_id ? { ...now, view: result.data } : now));
+      if (result?.ok) land(result.data);
     }, LOOK_EVERY_MS);
     return () => {
       clearInterval(timer);
@@ -137,7 +145,7 @@ export function RunnerPairing({ gateway, providers, onStarted }: { gateway: stri
   async function reread() {
     if (!started) return;
     const result = await clientQuery<PairingView>(`/api/pairing/${started.view.agent_id}`).catch(() => null);
-    if (result?.ok) setStarted({ ...started, view: result.data });
+    if (result?.ok) land(result.data);
     else setFailure(result ? pairingFailure(result.status, result.code) : pairingFailure(500, "error"));
   }
 
@@ -148,7 +156,7 @@ export function RunnerPairing({ gateway, providers, onStarted }: { gateway: stri
     const { view } = started;
     const body = path === "activate" ? { key_thumbprint: view.key_thumbprint } : {};
     const result = await clientCommand<PairingView>(`/api/pairing/${view.agent_id}/${path}`, body).catch(() => null);
-    if (result?.ok) setStarted({ ...started, view: result.data });
+    if (result?.ok) land(result.data);
     else if (result && result.code === "already_linked") setStarted({ ...started, view: { ...view, status: "activated", link_problem: "already_linked" } });
     else if (result?.code === "invalid_transition") await reread();
     else setFailure(result ? pairingFailure(result.status, result.code) : pairingFailure(500, "error"));

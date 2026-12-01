@@ -3,8 +3,8 @@ import { plainName } from "@/components/agent-content/text";
 export const MAX_DURATION_DAYS = 260;
 export const MAX_PREDECESSORS = 50;
 
-/** `key` is a board-prefixed display key (issue 793). The read doesn't send one yet, and the picker finds a task without it. */
-type PlanTask = { id: string; title: string; status: string; assignee: string | null; reviewer: string; duration_days: number | null; key?: string };
+/** `key` is the task's board key (issue 793), such as `CE-42`. A read from before keys has none, and the picker finds a task without it. */
+type PlanTask = { id: string; title: string; status: string; assignee: string | null; reviewer: string; duration_days: number | null; key?: string | null };
 type PlanEdge = { predecessor: string; successor: string };
 
 /** One task in a baseline. Dates are local calendar dates, and a finish is the span's last working day. */

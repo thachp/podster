@@ -12,7 +12,7 @@ import { BlockedLine, PrincipalName, TaskStatusBadge } from "./task-bits";
 import { GanttForecastPanel } from "./task-gantt-forecast";
 import { estimateText, ganttPlan, ganttPlanNote, slackText, spanText, type GanttPlan, type GanttPlanRow } from "./task-gantt-model";
 import { GanttTimeline, type TimelineCycles } from "./task-gantt-timeline";
-import { nameOf, type Names, type TaskSummary } from "./task-model";
+import { keyOf, nameOf, type Names, type TaskSummary } from "./task-model";
 import type { PlanRead } from "./task-plan-model";
 import { sortTasks } from "./task-views";
 import { Notice } from "@/components/design-system/layout";
@@ -134,7 +134,7 @@ const GanttRow = memo(function GanttRow({ task, blocked, planRow, waiting, compl
         {/* Set on the content, because a long unbroken ID would widen the cell, and this column stays on screen as the table scrolls. */}
         <div className="w-32 sm:w-64">
           <p className="truncate font-mono text-xs text-faint" title={task.id}>
-            {task.id}
+            {keyOf(task)}
           </p>
           {/* A title is whatever its author wrote, so it's plain text and wraps. */}
           <SheetLink param="task" target={task.id} className={cn("block min-h-6 rounded-sm font-medium break-words text-foreground underline-offset-2 hover:underline", FOCUS)}>

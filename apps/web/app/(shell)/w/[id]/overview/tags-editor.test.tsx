@@ -90,6 +90,40 @@ describe("the Tags section", () => {
     expect(sent[0]?.body).toEqual({ policy_version: 7, tags: ten.slice(1) });
   });
 
+  it("names why a draft can't be added in a live region the field is described by", async () => {
+    editor(["rust"]);
+    const field = screen.getByRole("textbox", { name: "New tag" });
+    await userEvent.type(field, "RUST");
+    const reason = screen.getByText("This workroom already has that tag.");
+    expect(reason).toHaveAttribute("aria-live", "polite");
+    expect(field).toHaveAccessibleDescription(expect.stringContaining("This workroom already has that tag."));
+    expect(field).toHaveAttribute("aria-invalid", "true");
+    await userEvent.clear(field);
+    expect(field).toHaveAccessibleDescription(expect.not.stringContaining("already has"));
+    expect(field).toHaveAttribute("aria-invalid", "false");
+  });
+
+  it("moves focus to the next chip once a removal is drawn, and to the field after the last one", async () => {
+    const view = editor(["rust", "api", "web"]);
+    const rerender = (tags: string[]) => view.rerender(<TagsEditor roomId="ws_1" policyVersion={7} canEdit tags={tags} />);
+    await userEvent.click(screen.getByRole("button", { name: "Remove tag api" }));
+    await screen.findByText(/Removed the tag/);
+    rerender(["rust", "web"]);
+    await vi.waitFor(() => expect(screen.getByRole("button", { name: "Remove tag web" })).toHaveFocus());
+    await userEvent.click(screen.getByRole("button", { name: "Remove tag web" }));
+    await vi.waitFor(() => expect(sent).toHaveLength(2));
+    rerender(["rust"]);
+    await vi.waitFor(() => expect(screen.getByRole("textbox", { name: "New tag" })).toHaveFocus());
+  });
+
+  it("keeps focus on the chip when the removal is refused", async () => {
+    reply = () => new Response(JSON.stringify({ error: { code: "not_allowed" } }), { status: 403 });
+    editor(["rust", "api"]);
+    await userEvent.click(screen.getByRole("button", { name: "Remove tag rust" }));
+    await screen.findByRole("alert");
+    await vi.waitFor(() => expect(screen.getByRole("button", { name: "Remove tag rust" })).toHaveFocus());
+  });
+
   it("says plainly when the server refuses", async () => {
     reply = () => new Response(JSON.stringify({ error: { code: "limit_exceeded" } }), { status: 409 });
     editor(["rust"]);

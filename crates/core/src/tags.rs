@@ -30,18 +30,22 @@ pub fn normalize_tag(given: &str) -> Result<String, TagError> {
 }
 
 /// A whole set of tags as the room keeps it, in the order given, each once. An empty set clears the room's tags.
+///
+/// It stops at the first distinct tag past [`MAX_TAGS`], so a long list costs at most `MAX_TAGS` comparisons a tag and
+/// is never deduplicated whole. A bad tag before that point refuses the set as `InvalidArgument`; one after it isn't
+/// looked at, and the set is refused as `LimitExceeded`.
 pub fn normalize_tags<'a>(
     given: impl IntoIterator<Item = &'a str>,
 ) -> Result<Vec<String>, TagError> {
-    let mut kept: Vec<String> = Vec::new();
+    let mut kept: Vec<String> = Vec::with_capacity(MAX_TAGS);
     for raw in given {
         let tag = normalize_tag(raw)?;
         if !kept.contains(&tag) {
+            if kept.len() == MAX_TAGS {
+                return Err(TagError::LimitExceeded);
+            }
             kept.push(tag);
         }
-    }
-    if kept.len() > MAX_TAGS {
-        return Err(TagError::LimitExceeded);
     }
     Ok(kept)
 }

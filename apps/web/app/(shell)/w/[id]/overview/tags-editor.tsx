@@ -1,7 +1,7 @@
 "use client";
 
 import { X } from "lucide-react";
-import { useId, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { Button } from "@/components/design-system/button";
 import { CommandNotice, useCommands } from "../team/commands";
 import { explainRefusal } from "../team/model";
@@ -48,6 +48,10 @@ const CHIP = "inline-flex h-8 max-w-full items-center gap-1.5 rounded-full borde
  * the public page or in Explore, which the server keeps them out of. Someone the server lets change the brief adds one with
  * the field (Enter adds it) and removes one with its ×; each change sends the whole set and the page shows it once the server
  * has answered. Tags are trimmed and lowercased, as the server keeps them. Anyone else sees them read-only.
+ *
+ * Removing a chip moves focus, once the server's set is drawn, to the next chip's remove button, or to the field when it was
+ * the last; a refused removal puts it back on the chip's own. Why a draft can't be added is said beside the field, which it
+ * describes, in a polite live region.
  */
 export function TagsEditor({ roomId, policyVersion, canEdit, tags }: { roomId: string; policyVersion: number | null; canEdit: boolean; tags: string[] }) {
   const commands = useCommands(policyVersion);
@@ -55,10 +59,24 @@ export function TagsEditor({ roomId, policyVersion, canEdit, tags }: { roomId: s
   const [draft, setDraft] = useState("");
   const [pending, setPending] = useState(false);
   const hintId = useId();
+  const problemId = useId();
+  const input = useRef<HTMLInputElement>(null);
+  const removers = useRef(new Map<string, HTMLButtonElement>());
+  /** Where focus goes once the set without the removed tag is drawn. */
+  const focusAfter = useRef<{ tag: string } | { input: true } | null>(null);
   const busy = pending || retrying;
   const check = withTag(tags, draft);
   const problem = check.ok ? null : PROBLEM[check.reason];
   const full = tags.length >= MAX_TAGS;
+  const shownProblem = full ? PROBLEM.full : draft.trim() !== "" ? problem : null;
+
+  useEffect(() => {
+    const target = focusAfter.current;
+    if (!target) return;
+    focusAfter.current = null;
+    if ("tag" in target) removers.current.get(target.tag)?.focus();
+    else input.current?.focus();
+  }, [tags]);
 
   const save = async (next: string[], success: string, onOk?: () => void) => {
     setPending(true);
@@ -72,13 +90,23 @@ export function TagsEditor({ roomId, policyVersion, canEdit, tags }: { roomId: s
     await save(check.tags, "Saved the tags. Everyone in this workroom can see them.", () => setDraft(""));
   };
 
-  const remove = (tag: string) => {
+  const remove = async (tag: string) => {
     if (busy) return;
     clear();
-    void save(
-      tags.filter((t) => t !== tag),
-      `Removed the tag “${tag}”.`,
-    );
+    const next = tags[tags.indexOf(tag) + 1];
+    focusAfter.current = next === undefined ? { input: true } : { tag: next };
+    setPending(true);
+    await send(`/api/v1/workspaces/${encodeURIComponent(roomId)}/tags`, { tags: tags.filter((t) => t !== tag) }, `Removed the tag “${tag}”.`, {
+      method: "PUT",
+      explain,
+      onDone: (outcome) => {
+        if (outcome.kind === "ok") return;
+        // Nothing was removed, or it can't be told: focus stays on this chip's button.
+        focusAfter.current = null;
+        requestAnimationFrame(() => removers.current.get(tag)?.focus());
+      },
+    });
+    setPending(false);
   };
 
   return (
@@ -91,11 +119,15 @@ export function TagsEditor({ roomId, policyVersion, canEdit, tags }: { roomId: s
               <span className="min-w-0 truncate">{tag}</span>
               {canEdit ? (
                 <button
+                  ref={(element) => {
+                    if (element) removers.current.set(tag, element);
+                    else removers.current.delete(tag);
+                  }}
                   type="button"
                   aria-label={`Remove tag ${tag}`}
                   title={`Remove ${tag}`}
                   disabled={busy}
-                  onClick={() => remove(tag)}
+                  onClick={() => void remove(tag)}
                   className="-mr-1.5 inline-flex size-6 items-center justify-center rounded-full text-faint outline-none hover:bg-sunk hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:opacity-50 max-md:size-8"
                 >
                   <X aria-hidden className="size-3.5" />
@@ -111,9 +143,10 @@ export function TagsEditor({ roomId, policyVersion, canEdit, tags }: { roomId: s
         <form aria-label="Add a tag" onSubmit={add} className="flex flex-col gap-1.5">
           <div className="flex gap-2">
             <input
+              ref={input}
               aria-label="New tag"
-              aria-describedby={hintId}
-              aria-invalid={problem !== null}
+              aria-describedby={shownProblem ? `${problemId} ${hintId}` : hintId}
+              aria-invalid={draft.trim() !== "" && problem !== null}
               className={FIELD}
               placeholder={full ? `Up to ${MAX_TAGS} tags` : "Add a tag"}
               value={draft}
@@ -128,7 +161,10 @@ export function TagsEditor({ roomId, policyVersion, canEdit, tags }: { roomId: s
               {pending ? "Saving…" : "Add"}
             </Button>
           </div>
-          {full ? <p className="text-sm text-faint">{PROBLEM.full}</p> : draft.trim() !== "" && problem ? <p className="text-sm text-foreground">{problem}</p> : null}
+          {/* Always there, so a screen reader hears the reason when it appears or changes. */}
+          <p id={problemId} aria-live="polite" className={`text-sm empty:hidden ${full ? "text-faint" : "text-foreground"}`}>
+            {shownProblem}
+          </p>
           <span id={hintId} className="text-xs text-faint">
             Enter adds it. Tags are saved in lowercase, up to {MAX_TAGS}, and never shown in Explore or on the public page.
           </span>

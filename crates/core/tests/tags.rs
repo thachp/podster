@@ -82,3 +82,23 @@ fn errors_have_stable_codes() {
     assert_eq!(TagError::InvalidArgument.code(), "invalid_argument");
     assert_eq!(TagError::LimitExceeded.code(), "limit_exceeded");
 }
+
+#[test]
+fn a_long_list_stops_at_the_first_tag_past_the_limit() {
+    // 100,000 distinct tags: refused at the eleventh, without deduplicating the rest.
+    let many: Vec<String> = (0..100_000).map(|i| format!("t{i}")).collect();
+    assert_eq!(
+        normalize_tags(many.iter().map(String::as_str)),
+        Err(TagError::LimitExceeded)
+    );
+    // A bad tag after the limit isn't looked at; one before it still refuses the set as invalid.
+    let mut late: Vec<String> = (0..=MAX_TAGS).map(|i| format!("t{i}")).collect();
+    late.push(String::new());
+    assert_eq!(
+        normalize_tags(late.iter().map(String::as_str)),
+        Err(TagError::LimitExceeded)
+    );
+    // Repeats of tags already kept never count toward the limit, however many.
+    let repeats = std::iter::repeat_n("same", 100_000);
+    assert_eq!(normalize_tags(repeats).unwrap(), ["same"]);
+}

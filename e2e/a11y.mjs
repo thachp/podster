@@ -2560,10 +2560,11 @@ async function keyboardPaths(s) {
   await keyboardPath("ownership screens at phone width", async () => {
     const phone = await browser.newContext({ reducedMotion: "reduce", viewport: { width: 375, height: 800 }, storageState: await contextFor(s.owner).storageState() });
     const small = await phone.newPage();
-    for (const [label, path, control] of [["recovery", "/organization", "Name new owner"], ["transfer", `/w/${s.transferRoom}/settings`, "Transfer ownership"]]) {
+    for (const [label, path, control] of [["recovery", "/organization", "Name new owner"], ["transfer opener", `/w/${s.transferRoom}/settings`, "Transfer"], ["transfer", `/w/${s.transferRoom}/settings#general-ownership`, "Transfer ownership"]]) {
       await small.goto(`${app}${path}`);
       await hydrated(small);
-      const button = small.getByRole("button", { name: control }).first();
+      // General's Ownership row keeps the transfer form behind its Transfer button (issue 739), and its hash opens it.
+      const button = small.getByRole("button", { name: control, exact: true }).first();
       await button.waitFor({ timeout: 15_000 });
       const overflow = await small.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
       ok(overflow <= 0, `${label} scrolls sideways by ${overflow}px at 375px`);

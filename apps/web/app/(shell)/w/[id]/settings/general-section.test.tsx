@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import type { ReactElement } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { setUrl } from "@/test/next-navigation";
@@ -104,6 +104,20 @@ describe("General, for the owner", () => {
     await user.click(within(seen).getByRole("button", { name: "Change" }));
     expect(within(seen).getByRole("heading", { name: "What would be public" })).toBeInTheDocument();
     expect(within(seen).getByRole("button", { name: "Make public" })).toBeEnabled();
+  });
+
+  it("opens a row when the hash changes to it on the same page", async () => {
+    await show();
+    expect(within(row("Ownership")).getByRole("button", { name: "Transfer" })).toHaveAttribute("aria-expanded", "false");
+    try {
+      await act(async () => {
+        window.location.hash = "#general-ownership";
+        window.dispatchEvent(new HashChangeEvent("hashchange"));
+      });
+      expect(within(row("Ownership")).getByRole("button", { name: "Transfer" })).toHaveAttribute("aria-expanded", "true");
+    } finally {
+      window.location.hash = "";
+    }
   });
 
   it("opens who can see it at once when the link from Brief names its row", async () => {

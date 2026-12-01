@@ -17,8 +17,15 @@ export function CompactRow({ id, label, description, children, action, note }: {
   const [open, setOpen] = useState(false);
   const opens = action !== undefined;
 
+  // On arriving with the row's hash, and when the hash changes to it on this page, as a link to it from General itself does.
   useEffect(() => {
-    if (opens && id && window.location.hash === `#${id}`) setOpen(true);
+    if (!opens || !id) return;
+    const follow = () => {
+      if (window.location.hash === `#${id}`) setOpen(true);
+    };
+    follow();
+    window.addEventListener("hashchange", follow);
+    return () => window.removeEventListener("hashchange", follow);
   }, [opens, id]);
 
   return (

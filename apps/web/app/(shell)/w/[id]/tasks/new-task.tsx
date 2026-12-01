@@ -9,9 +9,12 @@ import { SheetLink } from "@/components/sheet/target-sheet";
 import { Button } from "@/components/design-system/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { MarkdownField } from "@/components/markdown-editor/markdown-field";
 import { clientCommand } from "@/lib/gateway/client";
 import { FIELD_CLASS } from "./task-bits";
-import { createProblem, textNameOf, UNKNOWN_CREATE, reviewerChoices, type Names, type Room, type Task, type TaskSummary } from "./task-model";
+import { createProblem, LIMITS, textNameOf, tooLong, UNKNOWN_CREATE, reviewerChoices, type Names, type Room, type Task, type TaskSummary } from "./task-model";
+import { CriteriaField, criterionRow } from "./criteria-field";
+import { criteriaMarkdown } from "./criteria-rows";
 import { Notice } from "@/components/design-system/layout";
 import { optionLabel, type CyclesOn } from "./cycles-model";
 
@@ -91,18 +94,21 @@ function NewTaskForm({ room, me, names, cycles, defaultCycle, onCancel, onTask, 
   const router = useRouter();
   const [title, setTitle] = useState("");
   const [instructions, setInstructions] = useState("");
-  const [criteria, setCriteria] = useState("");
+  const [criteria, setCriteria] = useState(() => [criterionRow()]);
   const [assignee, setAssignee] = useState("");
   const [reviewer, setReviewer] = useState(me);
   const [cycle, setCycle] = useState(() => (cycles?.cycles.some((known) => known.id === defaultCycle) ? defaultCycle : ""));
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const titleRef = useRef<HTMLInputElement>(null);
+  const formRef = useRef<HTMLFormElement>(null);
 
   useEffect(() => titleRef.current?.focus(), []);
 
   // The same form sent twice is one intent, so a retry after a lost response can't make a second task.
-  const body = JSON.stringify({ title: title.trim(), instructions: instructions.trim(), acceptance_criteria: criteria.trim() || undefined, assignee: assignee || undefined, reviewer, cycle_id: cycles && cycle ? cycle : undefined });
+  // Instructions are Markdown, exactly as written. Criteria rows go out as one Markdown list, in their order, empty rows left out.
+  const criteriaText = criteriaMarkdown(criteria.map((row) => row.text));
+  const body = JSON.stringify({ title: title.trim(), instructions: instructions.trim(), acceptance_criteria: criteriaText || undefined, assignee: assignee || undefined, reviewer, cycle_id: cycles && cycle ? cycle : undefined });
   const intent = useRef({ body, key: crypto.randomUUID() });
   if (intent.current.body !== body) intent.current = { body, key: crypto.randomUUID() };
 
@@ -110,7 +116,9 @@ function NewTaskForm({ room, me, names, cycles, defaultCycle, onCancel, onTask, 
   const agents = members.filter((member) => member.kind === "agent" && member.principal_id !== reviewer);
   // Never the assignee: the server refuses a self sign-off, so it isn't offered.
   const reviewers = reviewerChoices(room, assignee);
-  const ready = title.trim() !== "" && instructions.trim() !== "";
+  const instructionsTooLong = tooLong(instructions, LIMITS.instructions);
+  const criteriaTooLong = tooLong(criteriaText, LIMITS.criteria);
+  const ready = title.trim() !== "" && instructions.trim() !== "" && !instructionsTooLong && !criteriaTooLong;
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -139,18 +147,41 @@ function NewTaskForm({ room, me, names, cycles, defaultCycle, onCancel, onTask, 
   };
 
   return (
-    <form onSubmit={submit} aria-label="New task" className="space-y-3">
+    <form ref={formRef} onSubmit={submit} aria-label="New task" className="space-y-3">
       <div className="space-y-1">
         <Label htmlFor="task-title">Title</Label>
         <Input ref={titleRef} id="task-title" required maxLength={500} value={title} onChange={(event) => setTitle(event.target.value)} />
       </div>
       <div className="space-y-1">
-        <Label htmlFor="task-instructions">Instructions</Label>
-        <textarea id="task-instructions" required rows={5} className={FIELD_CLASS} value={instructions} onChange={(event) => setInstructions(event.target.value)} />
+        <Label id="task-instructions-label" htmlFor="task-instructions">
+          Instructions
+        </Label>
+        {/* Markdown, with formatting, as in the task's own Instructions: what's saved is the Markdown, exactly as written. */}
+        <MarkdownField
+          id="task-instructions"
+          labelledBy="task-instructions-label"
+          describedBy={instructionsTooLong ? "task-instructions-long" : undefined}
+          required
+          rows={5}
+          readOnly={saving}
+          invalid={instructionsTooLong}
+          value={instructions}
+          onChange={setInstructions}
+          onSubmit={() => formRef.current?.requestSubmit()}
+        />
+        {instructionsTooLong ? (
+          <p id="task-instructions-long" className="text-sm text-foreground">
+            That's too long. Instructions can be at most 64 KB.
+          </p>
+        ) : null}
       </div>
       <div className="space-y-1">
-        <Label htmlFor="task-criteria">Acceptance criteria (optional)</Label>
-        <textarea id="task-criteria" rows={3} className={FIELD_CLASS} value={criteria} onChange={(event) => setCriteria(event.target.value)} />
+        <CriteriaField id="task-criteria" rows={criteria} onChange={setCriteria} readOnly={saving} invalid={criteriaTooLong} describedBy={criteriaTooLong ? "task-criteria-long" : undefined} />
+        {criteriaTooLong ? (
+          <p id="task-criteria-long" className="text-sm text-foreground">
+            That's too long. Acceptance criteria can be at most 16 KB in all, so shorten or remove a criterion.
+          </p>
+        ) : null}
       </div>
       {cycles ? (
         <div className="space-y-1 sm:max-w-[50%] sm:pr-1.5">

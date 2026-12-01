@@ -2,7 +2,7 @@
 
 **Run 2026-11-30** (16:00 Pacific; the log's UTC times read 2026-12-01 00:00), against `main` at `f95a68f15285b88dab19a43f6993cd6fe9cdb879`, following [spike-e1-plan.md](spike-e1-plan.md) for [Use an existing GitHub repository](../spec/EXISTING-REPO.md) (issue 741). The runner is [`spikes/spike-e1/run.mjs`](../../spikes/spike-e1/run.mjs); it holds no IDs or names and reads them from the wizard's `~/.podster/existing-repo-e1/`.
 
-**Result: stop at step 1 of the public run.** The App with Metadata read, Contents read and Pull requests write can't fork. GitHub refused the fork call with both installation tokens and named the permissions it would accept: **`administration=write,contents=read`** or **`contents=read,repository_creation=write`**. Under the plan's stop rule ("the fork needs more"), the run stopped there, nothing was created, and the private run wasn't started, since the plan runs it only after the public run passes. No permission or token was widened to get past it.
+**First run: stop at step 1 of the public run.** **Rerun: stop at preflight** ([below](#rerun-2026-11-30-with-repository-creation-write)). The App with Metadata read, Contents read and Pull requests write can't fork. GitHub refused the fork call with both installation tokens and named the permissions it would accept: **`administration=write,contents=read`** or **`contents=read,repository_creation=write`**. Under the plan's stop rule ("the fork needs more"), the run stopped there, nothing was created, and the private run wasn't started, since the plan runs it only after the public run passes. No permission or token was widened to get past it.
 
 Names are redacted: the test account is `<test-owner>`, the sources `<public>` and `<private>`, and installation IDs are left out.
 
@@ -38,15 +38,28 @@ Steps 2 to 5 weren't reached, so merge-upstream, the cross-fork pull request, `m
 
 ## What it means for EXISTING-REPO.md
 
-- **Section 6's table isn't valid.** Forking by App needs, besides Contents read, one of two permissions GitHub names: **Administration write** (repository), or **`repository_creation` write**. The header lists them as alternatives separated by `;`, each paired with `contents=read`. GitHub's App permission list wasn't checked here for what `repository_creation` is or where it's set; read literally it's a permission to create repositories, which on `podsterdev` is the point of the call, but an App's permissions are the same on every installation, so the user would be asked for it too. Either way, section 6's "nothing else" no longer holds, and the design has to go back to the owner, as section 4, section 6 and [question 3](../spec/EXISTING-REPO.md#11-questions-for-the-owner) say.
+- **Section 6's table isn't valid.** Forking by App needs, besides Contents read, one of two permissions GitHub names: **Administration write**, or **Repository creation write** (`repository_creation`). Repository creation is a repository permission that lets an App create repositories in the account it's installed on, and gives nothing over existing repositories ([permissions required for GitHub Apps](https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps)). It's much narrower than Administration write, but it's still beyond the three, and an App's permissions are the same on every installation, so each user would be asked for it too. Section 6's "nothing else" no longer holds, and the change came back to the owner, as section 4, section 6 and [question 3](../spec/EXISTING-REPO.md#11-questions-for-the-owner) say. The owner added it on 2026-11-30; see the rerun below.
 - **The minimum App permissions for forking**, as GitHub reports them for this call: `contents=read` plus `administration=write`, or `contents=read` plus `repository_creation=write`. Pull requests write wasn't reached, so whether it alone opens the cross-fork pull request is still open.
 - **Both installation tokens get the same answer,** so which side's token makes the fork call doesn't change the permission needed.
 - **Private forks on Team: not tested.** `podsterdev` reads `team`, but the private run was correctly not started after the public stop. Section 2's private-fork facts remain docs-only.
 - **Options for the owner, for the architect to frame:** (a) give the fork to an App that lives only on `podsterdev` and already holds Administration write there, if a fork by an App installed only on the destination is possible (the docs say both sides are needed; untested); (b) ask users for the wider permission; (c) [question 3](../spec/EXISTING-REPO.md#11-questions-for-the-owner)'s machine-user fallback; (d) not building it. A second spike that tries any of these needs the owner's approval, because it changes the App's permissions, which this spike was told not to do.
 
+## Rerun 2026-11-30, with Repository creation write
+
+The owner added **Repository creation: write** to the test App on 2026-11-30, left Administration at No access, and reported accepting the update on both installations. The runner's preflight now requires the App, both installations and both installation tokens to hold exactly Contents read, Metadata read, Pull requests write and Repository creation write, and stops on anything else.
+
+| Step | Call | Token | Status | Accepted | What it showed |
+| --- | --- | --- | --- | --- | --- |
+| 0 | `GET /app` | JWT | 200 | — | `id` matches; permissions exactly the four expected, no Administration |
+| 0 | `GET /app/installations` | JWT | 200 | — | `podsterdev` (`all`): the four. **The test account (`selected`): still only `contents: read, metadata: read, pull_requests: write`**, without `repository_creation` |
+
+**Stop at preflight, public run.** The test account's installation hasn't accepted the new permission, so the App doesn't hold the same permissions on both sides. A second check a minute later gave the same answer (16:10 and 16:11 Pacific). No token was minted after the check, no write was made, and the private run wasn't started.
+
+To go on, the test account's owner accepts the pending permission request on that installation in its GitHub settings, and the run is started again. Whether the fork needs Repository creation on the source side at all, or only on `podsterdev`, is something the rerun would show, but the plan doesn't allow running with mismatched installations, so it wasn't tried.
+
 ## Clean-up
 
-Nothing was created: both fork calls were refused, and the fixture made no writes. Checked after the run, with `GET`:
+Nothing was created in either run: the first run's fork calls were refused, the rerun stopped before any write, and the fixture made no writes. Checked after the rerun, with `GET`:
 
 - `podsterdev/e1-fork-public-<date>` and `podsterdev/e1-fork-private-<date>`: both `404`;
 - no repository in `podsterdev` named `e1-fork-*`;

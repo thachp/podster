@@ -31,6 +31,13 @@ function loadEnv() {
 }
 
 const E = loadEnv();
+// The App's permissions the run expects, exactly. Rerun 2026-11-30: the owner added
+// Repository creation write after the first run's stop; Administration stays off.
+const EXPECTED_PERMS = { contents: "read", metadata: "read", pull_requests: "write", repository_creation: "write" };
+const samePerms = (p) =>
+  !!p &&
+  Object.keys(p).length === Object.keys(EXPECTED_PERMS).length &&
+  Object.entries(EXPECTED_PERMS).every(([k, v]) => p[k] === v);
 const KEY = readFileSync(join(DIR, "app.pem"), "utf8");
 const [mode, logFile] = process.argv.slice(2);
 if (!["public", "private", "cleanup"].includes(mode) || !logFile) {
@@ -166,7 +173,7 @@ const rec = (step, r, extra = {}) => {
   (results.steps[step] ??= []).push({ ...r.entry, ...extra });
 };
 
-async function mintTokens() {
+async function mintTokens(strict = true) {
   for (const [name, id] of [
     ["dest", E.E1_PODSTERDEV_INSTALLATION_ID],
     ["src", E.E1_TEST_INSTALLATION_ID],
@@ -174,6 +181,7 @@ async function mintTokens() {
     const r = await call("jwt", "POST", `/app/installations/${id}/access_tokens`);
     rec(`tokens.${name}`, r, { permissions: r.json?.permissions, repository_selection: r.json?.repository_selection });
     if (r.status !== 201) throw new Error(`token ${name} ${r.status}`);
+    if (strict && !samePerms(r.json?.permissions)) throw new Error(`token ${name} permissions differ; stop`);
     tokens[name] = r.json.token;
     secrets.add(r.json.token);
   }
@@ -204,6 +212,7 @@ async function run(kind) {
   // 0. preflight
   let r = await call("jwt", "GET", "/app");
   rec("0.app", r, { idMatches: String(r.json?.id) === E.E1_APP_ID, permissions: r.json?.permissions });
+  if (!samePerms(r.json?.permissions)) throw new Error("App permissions differ from expected; stop");
   r = await call("jwt", "GET", "/app/installations");
   rec("0.installations", r, {
     installations: (r.json ?? []).map((i) => ({
@@ -214,6 +223,8 @@ async function run(kind) {
       permissions: i.permissions,
     })),
   });
+  if (!(r.json ?? []).every((i) => samePerms(i.permissions)))
+    throw new Error("an installation's permissions differ from expected; stop");
   await mintTokens();
   r = await call("src", "GET", `/repos/${source}`);
   const SOURCE_ID = r.json?.id;
@@ -254,7 +265,9 @@ async function run(kind) {
   let readable = false;
   while (Date.now() - t0 < 5 * 60 * 1000) {
     const a = await call("dest", "GET", `/repos/${fork}`);
+    rec("1.poll", a);
     const b = a.status === 200 ? await call("dest", "GET", `/repos/${fork}/branches/${defaultBranch}`) : null;
+    if (b) rec("1.poll-branch", b);
     if (a.status === 200 && b?.status === 200) {
       readable = true;
       rec("1.readable", a, { seconds: Math.round((Date.now() - t0) / 1000), branchStatus: b.status });
@@ -370,7 +383,7 @@ async function run(kind) {
 
 try {
   if (mode === "cleanup") {
-    await mintTokens();
+    await mintTokens(false); // clean-up only reads and deletes forks with the fixture
     for (const k of ["public", "private"]) await cleanup(k);
   } else {
     const out = await run(mode);

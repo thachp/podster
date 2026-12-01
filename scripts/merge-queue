@@ -20,7 +20,8 @@ For each item, in order:
      REVIEWED_SHA, `git rebase --onto origin/main OLD_BASE_SHA`, `gh pr edit --base main`, then
      `git push --force-with-lease` against REVIEWED_SHA. The base is changed before the push,
      because code scanning only analyses a push to a pull request based on main. While its base is
-     still another branch, that branch must have a merged pull request. A stacked item whose head
+     still another branch, that branch must have a pull request merged into main, whose merge
+     commit is on origin/main. A stacked item whose head
      has already moved (a run that stopped after rebasing) must already target main, and is then
      brought up to date like a plain one.
   2. Check the pull request's own diff is the reviewed one: the +/- lines of
@@ -43,7 +44,10 @@ For each item, in order:
      deploy-staging needs (rustup on it).
 
 An item whose pull request is already merged has its merge skipped, and is still deployed if it
-says `deploy`, so a queue that stopped at a deploy can be resumed at that item.
+says `deploy`, so a queue that stopped at a deploy can be resumed at that item. Only when it merged
+into main, its merge commit is on origin/main, and it merged at REVIEWED_SHA or a commit after it
+(for a stacked item, or at a head whose own diff from the merge commit's first parent is the
+reviewed one from OLD_BASE_SHA). Otherwise the queue stops there, and nothing is deployed.
 
 --from <pr>          Start at that item, skipping the ones before it. A stopped run prints the
                      command to resume with.
@@ -54,7 +58,8 @@ says `deploy`, so a queue that stopped at a deploy can be resumed at that item.
 
 One queue at a time: it holds a lock in this clone's git directory (podster-merge-queue.lock),
 shared by every worktree, and refuses to start while another queue that is still running holds it.
-A lock left by a queue that is no longer running is taken over, and says so.
+A lock left by a queue that is no longer running is taken over, and says so. Only one starter takes
+it over: the one that makes podster-merge-queue.lock.takeover, which reads the pid again first.
 
 Output is one line per step, with pull request numbers, shas and run IDs only. merge-gate's and
 deploy-staging's whole output goes to log files under $TMPDIR/podster-merge-queue/, named in the
@@ -146,6 +151,7 @@ fetch() { # fetch [ARGS...]: git fetch from origin, five tries for a flaky netwo
 current=-1
 current_step=
 finish_lock=false
+taking_over=false
 lock=
 work=
 worktrees=()
@@ -154,6 +160,7 @@ cleanup() {
   for w in "${worktrees[@]+"${worktrees[@]}"}"; do g worktree remove --force "$w" > /dev/null 2>&1 || true; done
   [ "${#worktrees[@]}" -eq 0 ] || g worktree prune > /dev/null 2>&1 || true
   if [ "$finish_lock" = true ]; then rm -rf "$lock"; fi
+  if [ "$taking_over" = true ]; then rmdir "$lock.takeover" 2> /dev/null || true; fi
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
@@ -222,14 +229,28 @@ if ! mkdir "$lock" 2> /dev/null; then
     echo "merge-queue: refused: another merge queue is running (pid $holder, lock $lock)" >&2
     exit 3
   fi
-  # A lock left by a queue that died. Moving it aside is atomic, so only one starter takes it over.
-  if mv "$lock" "$lock.stale.$$" 2> /dev/null && mkdir "$lock" 2> /dev/null; then
-    rm -rf "$lock.stale.$$"
-    say "took over a lock left by pid $holder, which is no longer running"
-  else
+  # A lock left by a queue that died. Only one starter may take it over: the one that makes $lock.takeover. It reads
+  # the pid again under that marker, so a queue that took the lock over meanwhile (or took a fresh one) is seen, and
+  # the lock is replaced only while it still holds the dead pid.
+  if ! mkdir "$lock.takeover" 2> /dev/null; then
+    echo "merge-queue: refused: another queue is taking over the lock ($lock.takeover). Remove that if no queue runs." >&2
+    exit 3
+  fi
+  taking_over=true
+  if [ "$(lock_holder || true)" != "$holder" ]; then
     echo "merge-queue: refused: another queue took the lock at the same moment" >&2
     exit 3
   fi
+  rm -rf "$lock"
+  if ! mkdir "$lock" 2> /dev/null; then
+    echo "merge-queue: refused: another queue took the lock at the same moment" >&2
+    exit 3
+  fi
+  finish_lock=true
+  echo $$ > "$lock/pid"
+  rmdir "$lock.takeover"
+  taking_over=false
+  say "took over a lock left by pid $holder, which is no longer running"
 fi
 finish_lock=true
 echo $$ > "$lock/pid"
@@ -305,10 +326,15 @@ wait_main_ci() { # wait_main_ci TIP: ci.yml's push run on main at TIP, succeeded
 }
 
 stacked_rebase() { # stacked_rebase PR SHA OLD BRANCH: rebases onto main, retargets, force-pushes; sets head
-  local pr=$1 sha=$2 old=$3 br=$4 w="$work/rebase-$1" merged
+  local pr=$1 sha=$2 old=$3 br=$4 w="$work/rebase-$1" merged commit into_main=false
   if [ "$base" != main ]; then
-    merged=$(gh pr list --state merged --head "$base" --json number --jq 'length' 2> /dev/null) || merged=
-    [[ "$merged" =~ ^[1-9] ]] || stop "it targets $base, which has no merged pull request: queue that one first"
+    # Its parent must have merged into main: a pull request from $base, based on main, whose merge commit is on main.
+    merged=$(gh pr list --state merged --base main --head "$base" --json mergeCommit \
+      --jq '.[] | .mergeCommit.oid // empty' 2> /dev/null) || merged=
+    for commit in $merged; do
+      if [[ "$commit" =~ ^[0-9a-f]{40}$ ]] && g merge-base --is-ancestor "$commit" origin/main 2> /dev/null; then into_main=true; fi
+    done
+    [ "$into_main" = true ] || stop "it targets $base, whose pull request hasn't merged into main: queue that one first"
   fi
   g merge-base --is-ancestor "$old" "$sha" 2> /dev/null || stop "$old is not an ancestor of the reviewed $sha"
   g worktree add -q --detach "$w" "$sha" > /dev/null 2>&1 || stop "could not make a worktree at $sha"
@@ -353,13 +379,40 @@ update_branch() { # update_branch PR: brings a pull request based on main up to 
   say "#$pr update: head now $head"
 }
 
+check_merged() { # an item already merged: into main, at its reviewed sha or after it, with its merge commit on main
+  local pr=${prs[$current]} sha=${reviewed[$current]} old=${olds[$current]} out mbase mhead commit parent_base
+  current_step="merged"
+  out=$(gh pr view "$pr" --json baseRefName,headRefOid,mergeCommit \
+    --jq '[.baseRefName, .headRefOid, (.mergeCommit.oid // "")] | @tsv') || stop "could not read the merged pull request"
+  IFS=$tab read -r mbase mhead commit <<< "$out" || true
+  [ "$mbase" = main ] || stop "it merged into $mbase, not main"
+  [[ "$commit" =~ ^[0-9a-f]{40}$ && "$mhead" =~ ^[0-9a-f]{40}$ ]] || stop "its merge commit or merged head can't be read"
+  g merge-base --is-ancestor "$commit" origin/main 2> /dev/null || stop "its merge commit $commit is not on origin/main"
+  if [ "$mhead" = "$sha" ]; then
+    :
+  elif { g cat-file -e "$sha^{commit}" 2> /dev/null || fetch "$sha"; } && g merge-base --is-ancestor "$sha" "$mhead" 2> /dev/null; then
+    :
+  elif [ -n "$old" ]; then
+    # A stacked item a stopped run rebased: its merged head isn't after the reviewed sha, so its own diff, from the
+    # merge commit's first parent, must be the reviewed one from the old base.
+    parent_base=$(g merge-base "$commit^1" "$mhead") || stop "no merge base for $mhead"
+    own_diff "$old" "$sha" "$work/diff-$pr-reviewed" || stop "could not diff the reviewed $sha"
+    own_diff "$parent_base" "$mhead" "$work/diff-$pr-head" || stop "could not diff $mhead"
+    [ -s "$work/diff-$pr-reviewed" ] || stop "the reviewed $sha changes nothing against $old"
+    cmp -s "$work/diff-$pr-reviewed" "$work/diff-$pr-head" || stop "its own diff at $mhead differs from the reviewed $sha"
+  else
+    stop "it merged at $mhead, which is neither the reviewed $sha nor after it"
+  fi
+  say "#$pr already merged at $mhead as $commit, which is on main; merge skipped"
+}
+
 merge_item() {
   local pr=${prs[$current]} sha=${reviewed[$current]} old=${olds[$current]} attempt reviewed_base code out log
   for attempt in 1 2 3; do
     current_step="update"
     fetch || stop "could not fetch origin"
     read_pr "$pr" || stop "could not read the pull request"
-    if [ "$state" = MERGED ]; then say "#$pr already merged at $head; merge skipped"; return 0; fi
+    if [ "$state" = MERGED ]; then check_merged; return 0; fi
     [ "$state" = OPEN ] || stop "it is $state"
     g cat-file -e "$sha^{commit}" 2> /dev/null || fetch "$sha" || stop "the reviewed $sha can't be fetched"
     if [ -n "$old" ] && [ "$head" = "$sha" ]; then

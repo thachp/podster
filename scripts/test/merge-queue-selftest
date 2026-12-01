@@ -29,6 +29,18 @@ stub sleep <<'EOF'
 #!/usr/bin/env bash
 EOF
 
+# mkdir, but when $fix/race-pid exists, another queue (that pid) takes the stale lock over just before this one's
+# takeover starts: the race two queues starting together over a dead queue's lock can run.
+stub mkdir <<'EOF'
+#!/usr/bin/env bash
+fix="$(dirname "$0")/../fix"
+last=${*: -1}
+if [ -f "$fix/race-pid" ] && [[ "$last" == *.takeover ]]; then
+  rm -rf "${last%.takeover}"; /bin/mkdir "${last%.takeover}"; cp "$fix/race-pid" "${last%.takeover}/pid"
+fi
+exec /bin/mkdir "$@"
+EOF
+
 # The next line of a file each time, repeating its last.
 cat > "$tools/next.sh" <<'EOF'
 next() {
@@ -56,7 +68,9 @@ case "$*" in
   "pr view "*" --json headRefOid,statusCheckRollup "*) printf '%s\t0\t5\n' "$(p $3 head)" ;;
   "pr update-branch "*) next "$fix/pr/$3/updates" > "$fix/pr/$3/head" ;;
   "pr edit "*" --base main") echo main > "$fix/pr/$3/base" ;;
-  "pr list --state merged --head "*) cat "$fix/merged-$6" 2> /dev/null || echo 0 ;;
+  "pr list --state merged --base main --head "*) cat "$fix/merged-${8//\//-}" 2> /dev/null || true ;;
+  "pr view "*" --json baseRefName,headRefOid,mergeCommit "*)
+    printf '%s\t%s\t%s\n' "$(p $3 base)" "$(p $3 head)" "$(cat "$fix/pr/$3/merge-commit" 2> /dev/null)" ;;
   "run list --workflow ci.yml --commit "*" --event pull_request "*)
     if [ -f "$fix/ci-$6" ]; then cat "$fix/ci-$6"; else printf '11\tcompleted\tsuccess\n'; fi ;;
   "run list --workflow ci.yml --branch main --event push "*)
@@ -85,7 +99,7 @@ case "$1" in
       *) exit 1 ;;
     esac ;;
   merge-base)
-    if [ "$2" = --is-ancestor ]; then grep -q -x -F "$(resolve "$3") $4" "$fix/ancestors" 2> /dev/null; exit; fi
+    if [ "$2" = --is-ancestor ]; then grep -q -x -F "$(resolve "$3") $(resolve "$4")" "$fix/ancestors" 2> /dev/null; exit; fi
     echo "base-of-$3" ;;
   diff) last=${*: -1}; [ -f "$fix/diff-$last" ] || exit 1; cat "$fix/diff-$last" ;;
   worktree)
@@ -287,12 +301,12 @@ check "  merge-gate never runs and nothing is rerun" never_called "^merge-gate|r
 reset
 old=$(s e) rebased=$(s f)
 pr 401 "$(s a)" feat/parent feat/child
-mkdir -p "$fix/merged-feat"; echo 1 > "$fix/merged-feat/parent"
+echo "$(s c)" > "$fix/merged-feat-parent"; current "$(s c)" "$main0"
 echo "$old $(s a)" >> "$fix/ancestors"
 diff_of "$(s a)" "+child"; diff_of "$rebased" "+child"
 q "401 $(s a) stacked $old"
 check "a stacked item is rebased, retargeted, pushed and merged" run 0 "$queue" "$tmp/queue"
-check "  its base branch's merged pull request is checked" called "^gh pr list --state merged --head feat/parent "
+check "  its base branch's pull request into main is checked" called "^gh pr list --state merged --base main --head feat/parent "
 check "  it rebases onto origin/main from the old base" called "^git -C .*rebase-401 rebase -q --onto origin/main $old$"
 check "  it pushes with a lease on the reviewed sha" called "^git -C .*rebase-401 push -q --force-with-lease=refs/heads/feat/child:$(s a) origin HEAD:refs/heads/feat/child$"
 check "  it retargets to main before the push" test "$(grep -n -E '^gh pr edit 401 --base main$' "$fix/calls" | cut -d: -f1)" -lt "$(grep -n -E ' push ' "$fix/calls" | cut -d: -f1)"
@@ -304,7 +318,7 @@ check "  the rebase worktree is removed" called "worktree remove --force .*rebas
 reset
 pr 402 "$(s a)" feat/parent feat/child; pr 403 "$(s b)"
 echo "$old $(s a)" >> "$fix/ancestors"; touch "$fix/rebase-conflict"
-mkdir -p "$fix/merged-feat"; echo 1 > "$fix/merged-feat/parent"
+echo "$(s c)" > "$fix/merged-feat-parent"; current "$(s c)" "$main0"
 q "402 $(s a) stacked $old" "403 $(s b)"
 check "a stacked rebase that conflicts stops the queue" run 1 "$queue" "$tmp/queue"
 check "  it aborts the rebase" called "rebase --abort$"
@@ -317,7 +331,14 @@ pr 404 "$(s a)" feat/parent feat/child; echo "$old $(s a)" >> "$fix/ancestors"
 q "404 $(s a) stacked $old"
 check "a stacked item whose base branch hasn't merged stops" run 1 "$queue" "$tmp/queue"
 check "  before any rebase" never_called "rebase|pr edit| push "
-check "  and says to queue the base first" said "STOP    #404 update: it targets feat/parent, which has no merged pull request"
+check "  and says to queue the base first" said "STOP    #404 update: it targets feat/parent, whose pull request hasn't merged into main"
+reset
+pr 409 "$(s a)" feat/parent feat/child; echo "$old $(s a)" >> "$fix/ancestors"
+echo "$(s c)" > "$fix/merged-feat-parent" # merged, but its merge commit isn't on main
+q "409 $(s a) stacked $old"
+check "a stacked item whose parent's merge commit isn't on main stops" run 1 "$queue" "$tmp/queue"
+check "  before any rebase" never_called "rebase|pr edit| push "
+check "  and says so" said "STOP    #409 update: it targets feat/parent, whose pull request hasn't merged into main"
 
 reset
 pr 405 "$(s a)" main feat/child; echo "$old $(s a)" >> "$fix/ancestors"; touch "$fix/push-refused"
@@ -363,6 +384,16 @@ bash -c 'echo $$' > "$lock/pid" # a process that has finished
 check "a lock left by a queue that died is taken over" run 0 "$queue" "$tmp/queue"
 check "  and says so" said "took over a lock left by pid"
 check "  and is gone after" test ! -e "$lock"
+rm -rf "$lock"; mkdir -p "$lock"; bash -c 'echo $$' > "$lock/pid"; echo $$ > "$fix/race-pid"; : > "$fix/calls"
+check "two queues racing over a dead queue's lock: the one that loses refuses with exit 3" run 3 "$queue" "$tmp/queue"
+check "  and says the lock was taken" said "another queue took the lock"
+check "  the winner's lock is left as it is" test "$(cat "$lock/pid")" = "$$"
+check "  the takeover marker is gone" test ! -e "$lock.takeover"
+check "  the loser touches nothing" never_called "^gh|^merge-gate| worktree | fetch "
+rm -f "$fix/race-pid"; rm -rf "$lock"; mkdir -p "$lock.takeover" "$lock"; bash -c 'echo $$' > "$lock/pid"
+check "a takeover already under way refuses too" run 3 "$queue" "$tmp/queue"
+check "  and leaves the lock alone" test -d "$lock"
+rm -rf "$lock" "$lock.takeover"
 reset
 pr 502 "$(s a)"; diff_of "$(s a)"; current "$main0" "$(s a)"
 printf '%s\n' "1 other" > "$fix/gate-502"
@@ -402,11 +433,53 @@ q "605 $(s a) deploy"
 check "main's CI failing at its tip stops before the deploy" run 1 "$queue" "$tmp/queue"
 check "  nothing is deployed" never_called "^deploy-staging"
 reset
-pr 606 "$(s a)"; echo MERGED > "$fix/pr/606/state"
+merged_pr() { # merged_pr N HEAD MERGE-COMMIT [BASE]: a merged pull request
+  pr "$1" "$2" "${4:-main}"; echo MERGED > "$fix/pr/$1/state"; echo "$3" > "$fix/pr/$1/merge-commit"
+}
+merged_pr 606 "$(s a)" "$(s c)"; current "$(s c)" "$main0"
 q "606 $(s a) deploy"
-check "an item already merged skips its merge and still deploys" run 0 "$queue" "$tmp/queue"
+check "an item already merged at its reviewed sha, into main, skips its merge and still deploys" run 0 "$queue" "$tmp/queue"
 check "  merge-gate isn't run" never_called "^merge-gate"
 check "  deploy-staging is" called "^deploy-staging ?$"
+reset
+merged_pr 607 "$(s b)" "$(s c)"; current "$(s c)" "$main0"; echo "$(s a) $(s b)" >> "$fix/ancestors"
+q "607 $(s a) deploy"
+check "an item merged at a descendant of its reviewed sha deploys" run 0 "$queue" "$tmp/queue"
+check "  ..." called "^deploy-staging ?$"
+reset
+merged_pr 608 "$(s b)" "$(s c)"; current "$(s c)" "$main0"; pr 609 "$(s d)"
+q "608 $(s a) deploy" "609 $(s d)"
+check "an item merged at a head that isn't its reviewed sha or after it stops" run 1 "$queue" "$tmp/queue"
+check "  nothing is deployed" never_called "^deploy-staging"
+check "  and says so" said "STOP    #608 merged: it merged at $(s b), which is neither the reviewed $(s a) nor after it"
+check "  the later item is untouched" never_called " 609( |$)"
+reset
+merged_pr 610 "$(s a)" "$(s c)" feat/other; current "$(s c)" "$main0"
+q "610 $(s a) deploy"
+check "an item merged into another branch stops" run 1 "$queue" "$tmp/queue"
+check "  nothing is deployed" never_called "^deploy-staging"
+check "  and says so" said "STOP    #610 merged: it merged into feat/other, not main"
+reset
+merged_pr 611 "$(s a)" "$(s c)"
+q "611 $(s a) deploy"
+check "an item whose merge commit isn't on origin/main stops" run 1 "$queue" "$tmp/queue"
+check "  nothing is deployed" never_called "^deploy-staging"
+check "  and says so" said "STOP    #611 merged: its merge commit $(s c) is not on origin/main"
+reset
+old=$(s e) rebased=$(s f)
+merged_pr 612 "$rebased" "$(s c)"; current "$(s c)" "$main0"
+diff_of "$(s a)" "+child"; diff_of "$rebased" "+child"
+q "612 $(s a) stacked $old deploy"
+check "a stacked item merged at its rebased head, with the reviewed own diff, deploys" run 0 "$queue" "$tmp/queue"
+check "  its merged diff runs from the merge commit's first parent" called "merge-base $(s c)\\^1 $rebased$"
+check "  ..." called "^deploy-staging ?$"
+reset
+merged_pr 613 "$rebased" "$(s c)"; current "$(s c)" "$main0"
+diff_of "$(s a)" "+child"; diff_of "$rebased" "+something else"
+q "613 $(s a) stacked $old deploy"
+check "a stacked item merged with another own diff stops" run 1 "$queue" "$tmp/queue"
+check "  nothing is deployed" never_called "^deploy-staging"
+check "  and says so" said "STOP    #613 merged: its own diff at $rebased differs from the reviewed $(s a)"
 
 # A dry run reads and reports, and changes nothing.
 reset

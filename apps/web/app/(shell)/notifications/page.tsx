@@ -5,7 +5,8 @@ import { gatewayQuery, getIdentity, getOrganizations, getRoomList } from "@/lib/
 import { loadNames, orgRows } from "../w/[id]/tasks/load-tasks";
 import { textNameOf } from "../w/[id]/tasks/task-model";
 import { NotificationsList } from "./notifications-list";
-import { beforeOf, emptyOf, hrefOf, pagePath, shownItems, viewOf, VIEWS, type NotificationPage } from "./notifications-model";
+import type { GatewayResult } from "@/lib/gateway/result";
+import { beforeOf, emptyOf, hrefOf, MAX_READS, PAGE_SIZE, pagePath, shownItems, viewOf, VIEWS, type NotificationPage, type NotificationView } from "./notifications-model";
 
 export const metadata = { title: "Notifications · Podster" };
 
@@ -16,13 +17,31 @@ type Search = Record<string, string | string[] | undefined>;
  * briefing and a workroom's History its whole log; this is what was addressed to the person, older items included. The API
  * rechecks each item with its room on every read, so nothing shows from a room they can no longer see.
  */
+/**
+ * A page of items, read again with its cursor while it comes back short and has one: the API fills pages itself, but stops
+ * after a bounded amount of reading, and a short page with a cursor isn't the end. At most `MAX_READS` reads a render.
+ */
+async function loadPage(view: NotificationView, before: number | null): Promise<GatewayResult<NotificationPage>> {
+  const first = await gatewayQuery<NotificationPage>(pagePath(view, before));
+  if (!first.ok) return first;
+  const page: NotificationPage = { ...first.data, items: [...first.data.items] };
+  for (let read = 1; read < MAX_READS && page.items.length < PAGE_SIZE && page.next_before; read += 1) {
+    const more = await gatewayQuery<NotificationPage>(pagePath(view, page.next_before));
+    if (!more.ok) break;
+    page.items.push(...more.data.items);
+    page.incomplete ||= more.data.incomplete;
+    page.next_before = more.data.next_before;
+  }
+  return { ...first, data: page };
+}
+
 export default async function Notifications({ searchParams }: { searchParams?: Promise<Search> } = {}) {
   const search = (await searchParams) ?? {};
   const view = viewOf(search.view);
   const before = beforeOf(search.before);
   const identity = await getIdentity();
   if (!identity.ok) return <ReadFailure />;
-  const [page, rooms, names] = await Promise.all([gatewayQuery<NotificationPage>(pagePath(view, before)), getRoomList(), getOrganizations().then((orgs) => loadNames(gatewayQuery, orgRows(orgs)))]);
+  const [page, rooms, names] = await Promise.all([loadPage(view, before), getRoomList(), getOrganizations().then((orgs) => loadNames(gatewayQuery, orgRows(orgs)))]);
   const roomNames = rooms.ok ? Object.fromEntries(rooms.data.workspaces.map((room) => [room.workspace_id, room.workspace_name])) : {};
   const me = identity.data.id;
 

@@ -34,9 +34,14 @@ export const viewOf = (value: unknown): NotificationView => (value === "unread" 
 /** A cursor from the address: a positive whole number, or none. */
 export const beforeOf = (value: unknown): number | null => (typeof value === "string" && /^[1-9]\d{0,15}$/.test(value) ? Number(value) : null);
 
+/** Items a page shows. */
+export const PAGE_SIZE = 20;
+/** Reads one render makes at most, while a page comes back short with a cursor. */
+export const MAX_READS = 3;
+
 /** The gateway path for one page. */
 export function pagePath(view: NotificationView, before: number | null) {
-  const query = new URLSearchParams({ limit: "20" });
+  const query = new URLSearchParams({ limit: String(PAGE_SIZE) });
   if (view !== "inbox") query.set("view", view);
   if (before !== null) query.set("before", String(before));
   return `/api/v1/notifications?${query}`;

@@ -5,14 +5,14 @@ import type { NotificationItem, NotificationPage } from "./notifications-model";
 
 // Issue 790: the person's own notifications, apart from Today and a workroom's History.
 
-const state = vi.hoisted(() => ({ page: null as unknown, asked: [] as string[], command: vi.fn() }));
+const state = vi.hoisted(() => ({ page: null as unknown, pages: {} as Record<string, unknown>, asked: [] as string[], command: vi.fn() }));
 vi.mock("@/lib/gateway/server", () => ({
   getIdentity: async () => ({ ok: true, data: { id: "per_me", org_id: "org_a", orgs: ["org_a"], admin_orgs: [], inbox_unread: 0 } }),
   getOrganizations: async () => ({ ok: true, data: { organizations: [] } }),
   getRoomList: async () => ({ ok: true, data: { workspaces: [{ workspace_id: "ws_1", workspace_name: "Customer order tracker", role: "member" }] } }),
   gatewayQuery: async (path: string) => {
     state.asked.push(path);
-    if (path.startsWith("/api/v1/notifications")) return state.page;
+    if (path.startsWith("/api/v1/notifications")) return state.pages[path] ?? state.page;
     if (path === "/api/agents") return { ok: true, data: { agents: [{ id: "agt_coder", name: "Coding Agent" }] } };
     return { ok: false, status: 404, code: "not_found" };
   },
@@ -27,6 +27,7 @@ const page = (items: NotificationItem[], extra: Partial<NotificationPage> = {}) 
 
 beforeEach(() => {
   state.asked = [];
+  state.pages = {};
   state.command.mockReset();
   routerCalls.refresh = 0;
 });
@@ -72,6 +73,8 @@ describe("Notifications", () => {
 
   it("reaches older items and the Done view, and says when a room didn't answer", async () => {
     state.page = page([item({ done: true, read: true })], { next_before: 41, incomplete: true });
+    // The next read, which a short page with a cursor makes, finds the rest are hidden and the cursor goes on.
+    state.pages["/api/v1/notifications?limit=20&view=done&before=41"] = page([], { next_before: 41 });
     render(await Notifications({ searchParams: Promise.resolve({ view: "done", before: "60" }) }));
     expect(state.asked).toContain("/api/v1/notifications?limit=20&view=done&before=60");
     expect(screen.getByRole("link", { name: "Older" })).toHaveAttribute("href", "/notifications?view=done&before=41");
@@ -79,6 +82,20 @@ describe("Notifications", () => {
     expect(screen.getByText(/didn.t answer/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Not done" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Mark/ })).toBeNull();
+  });
+
+  it("reads on while a page comes back short with a cursor, up to its limit, and offers the rest as Older", async () => {
+    state.pages = {
+      "/api/v1/notifications?limit=20": page([], { next_before: 90 }),
+      "/api/v1/notifications?limit=20&before=90": page([item({ id: "ntf_a" })], { next_before: 70 }),
+      "/api/v1/notifications?limit=20&before=70": page([item({ id: "ntf_b", kind: "mention" })], { next_before: 50, incomplete: true }),
+    };
+    state.page = page([item({ id: "ntf_never" })]);
+    render(await Notifications({ searchParams: Promise.resolve({}) }));
+    expect(state.asked.filter((p) => p.startsWith("/api/v1/notifications"))).toEqual(["/api/v1/notifications?limit=20", "/api/v1/notifications?limit=20&before=90", "/api/v1/notifications?limit=20&before=70"]);
+    expect(within(screen.getByRole("region", { name: "Notifications" })).getAllByRole("listitem")).toHaveLength(2);
+    expect(screen.getByRole("link", { name: "Older" })).toHaveAttribute("href", "/notifications?before=50");
+    expect(screen.getByText(/didn.t answer/)).toBeInTheDocument();
   });
 
   it("says what belongs here when there's nothing, and fails visibly when it can't read", async () => {

@@ -1,11 +1,11 @@
 "use client";
 
-import { useRouter } from "next/navigation";
 import { useId, useState, type RefObject } from "react";
 import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { plainName } from "@/components/agent-content/text";
+import { useAfterRoomDeleted } from "@/components/shell/after-delete";
 import { explainRefusal } from "./model";
 import type { Send } from "./commands";
 import { MOBILE_TARGET } from "./field";
@@ -41,10 +41,12 @@ function explainDelete(code: string, status: number) {
  * Deleting the workroom (decision 276, after `apps/demo`'s `deleteBox('room')`): its owner's alone, so Settings' General offers it only to
  * the person the room names as owner, and Rust decides the request (`deleteWorkspace`). The room's name as shown is typed to
  * confirm, and its name as stored is sent as `confirm_name`. Nothing is optimistic: the dialog stays until the server answers, and only then does
- * the page go to Your workrooms. The demo's "Download everything first" has no export behind it, so it isn't offered.
+ * the page go to Your workrooms, with the shell rendered again so the Sidebar and switcher no longer list it (issue 792). The demo's "Download everything first" has no export behind it, so it isn't offered.
  */
 export function DeleteWorkroom({ base, room, name, send, focusAfter, disabled = false }: { base: string; room: string; name: string; send: Send; focusAfter: RefObject<HTMLElement | null>; disabled?: boolean }) {
-  const router = useRouter();
+  const afterDeleted = useAfterRoomDeleted();
+  // The room's ID, from the route this dialog sends to (`/api/v1/workspaces/<id>`).
+  const roomId = decodeURIComponent(base.slice(base.lastIndexOf("/") + 1));
   const inputId = useId();
   const [open, setOpen] = useState(false);
   const [typed, setTyped] = useState("");
@@ -58,7 +60,7 @@ export function DeleteWorkroom({ base, room, name, send, focusAfter, disabled = 
     if (!matches || pending) return;
     setPending(true);
     try {
-      await send(`${base}/delete`, { confirm_name: name }, ROOM_DELETED_NOTICE, { explain: explainDelete, onOk: () => router.push("/workrooms") });
+      await send(`${base}/delete`, { confirm_name: name }, ROOM_DELETED_NOTICE, { explain: explainDelete, onOk: () => afterDeleted(roomId) });
     } finally {
       setPending(false);
       setActed(true);

@@ -2,7 +2,8 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { isForwardable } from "@/lib/gateway/forward";
-import { currentUrl, routerCalls, setUrl } from "@/test/next-navigation";
+import { forgetRoomList, readRooms, seedRoomList } from "@/components/shell/room-list";
+import { currentUrl, landRefreshes, routerCalls, setUrl } from "@/test/next-navigation";
 import { DeleteOrganization, ORG_DELETED_NOTICE, type DeleteOrganizationProps } from "./delete-organization";
 
 const props: DeleteOrganizationProps = {
@@ -87,6 +88,25 @@ describe("deleting an organization", () => {
     await waitFor(() => expect(currentUrl()).toContain("/organization?deleted=1"));
     expect(document.cookie).toContain("podster-org=org_personal");
     expect(routerCalls.refresh).toBeGreaterThan(0);
+    // The refresh isn't dropped by a navigation, so the shell renders again without the organization (issue 792).
+    landRefreshes();
+    expect(routerCalls.refreshed).toBe(1);
+  });
+
+  it("reads the Sidebar's rooms again after the delete, and keeps another organization the person chose (issue 792)", async () => {
+    document.cookie = "podster-org=org_b; path=/";
+    seedRoomList([{ workspace_id: "ws_old", workspace_name: "Old" }]);
+    const { user, dialog } = await openDialog();
+    await user.type(within(dialog).getByRole("textbox"), "Acme Studio");
+    await user.click(within(dialog).getByRole("button", { name: "Delete organization" }));
+    await waitFor(() => expect(currentUrl()).toContain("/organization?deleted=1"));
+    expect(document.cookie).toContain("podster-org=org_b");
+    expect(document.cookie).not.toContain("org_personal");
+    // The kept list was forgotten, so the next open asks the server.
+    reply = { status: 200, body: { workspaces: [] } };
+    expect(await readRooms()).toEqual({ ok: true, rows: [] });
+    expect(sent.at(-1)).toMatchObject({ method: "GET", url: "/api/v1/workspaces" });
+    forgetRoomList();
   });
 
   it("names the workrooms still here and deletes nothing", async () => {
@@ -116,5 +136,6 @@ describe("deleting an organization", () => {
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(text);
     expect(currentUrl()).toContain("org=org_a");
     expect(document.cookie).toContain("podster-org=org_a");
+    expect(routerCalls.refresh).toBe(0);
   });
 });

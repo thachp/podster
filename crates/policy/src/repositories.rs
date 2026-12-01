@@ -74,6 +74,10 @@ pub enum RepoDenial {
     ReviewerUnknown,
     /// `grant_required`, `grant_expired` or `grant_stale`
     Grant(GrantRefusal),
+    /// `upstream_link_unverified`: linking an existing repository (issue 741) needs the gateway's own read of both IDs
+    /// in the signed assertion, and this call's assertion has none, or names other IDs than its body (the architect's
+    /// ruling of 2026-12-01 on PR 776). The dashboard's passthrough never adds the claim, so it can't link anything.
+    UpstreamLinkUnverified,
 }
 
 impl RepoDenial {
@@ -94,7 +98,8 @@ impl RepoDenial {
             RepoDenial::NotAllowed
             | RepoDenial::GranteeNotParticipant
             | RepoDenial::GranteePublic
-            | RepoDenial::RequestsClosed => MergeRefusal::NotAllowed,
+            | RepoDenial::RequestsClosed
+            | RepoDenial::UpstreamLinkUnverified => MergeRefusal::NotAllowed,
         }
     }
 
@@ -114,6 +119,7 @@ impl RepoDenial {
                 "self_review"
             }
             RepoDenial::Grant(refusal) => refusal.code(),
+            RepoDenial::UpstreamLinkUnverified => "upstream_link_unverified",
         }
     }
 }
@@ -172,6 +178,34 @@ pub fn authorize_repository_request(
         return Err(RepoDenial::RequestsClosed);
     }
     Ok(())
+}
+
+/// GitHub's two IDs for linking an existing repository (issue 741): the upstream App's installation, and the repository
+/// the person picked. As the link command's body gives them, or as the gateway's assertion states them from its own read
+/// with the person's token (`upstream_link`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UpstreamPick {
+    pub installation_id: u64,
+    pub upstream_repo_id: u64,
+}
+
+/// Who may link the room to a working copy of their own GitHub repository (issue 741, EXISTING-REPO.md sections 3 and 9),
+/// in this order: whoever [`authorize_repository_admin`] lets; then the gateway's claim, which must be there and name
+/// exactly the body's two IDs, or `upstream_link_unverified`; then the deployment's list of requesters, as
+/// [`authorize_repository_request`] reads it. The claim grants nothing by itself: it only shows the IDs came from the
+/// gateway's own read, never from a client. Whether the repository may then be linked is the job's, from its own read.
+pub fn authorize_link_existing(
+    caller: &Caller,
+    claim: Option<UpstreamPick>,
+    body: UpstreamPick,
+    requesters: &RepositoryRequesters,
+    deployment_operators: &[&str],
+) -> Result<(), RepoDenial> {
+    authorize_repository_admin(caller)?;
+    if claim != Some(body) {
+        return Err(RepoDenial::UpstreamLinkUnverified);
+    }
+    authorize_repository_request(caller, requesters, deployment_operators)
 }
 
 /// Who may give a grant on the room's repository: see [`authorize_repository_admin`].

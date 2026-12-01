@@ -11,7 +11,8 @@ import { availability, type RepoGrant, type RoomRepository } from "./repository-
 import { ReviewPolicy } from "./review-policy";
 import type { RoomVisibility } from "./visibility-model";
 import { membersOf } from "../team/model";
-import { RepositoryGrants } from "../team/repository-grants";
+import { mayGrantRepository, RepositoryGrants } from "../team/repository-grants";
+import { SettingsActions } from "./settings-actions";
 import { settled } from "./group";
 
 /**
@@ -21,7 +22,7 @@ import { settled } from "./group";
  * reads say the viewer runs them, and Rust decides every command again. What only the owner and admins can read, release's
  * configuration and the room's visibility, isn't asked for anyone else, so their reads aren't spent.
  */
-export async function codeSection(id: string, room: Workroom): Promise<React.ReactNode> {
+export async function codeSection(id: string, room: Workroom): Promise<{ body: React.ReactNode; actions: React.ReactNode }> {
   const canManage = canManageWorkroom(room);
   const archived = isArchived(room);
   // The repository read also says whether managed repositories are switched on: off, it answers as a route that doesn't
@@ -75,7 +76,22 @@ export async function codeSection(id: string, room: Workroom): Promise<React.Rea
   const showsGrants = grants.kind === "on" ? linked === true || repoGrants.length > 0 : grants.kind === "failed" && featureOn;
   const nothingConnected = repository.kind === "off" && (release === null || release.state === "unavailable");
 
-  return (
+  // Settings' Actions menu (issue 789) offers each grant exactly where its form was offered inline: repository access under
+  // its row, and a deployment grant under Release. Neither read is spent again, and the API decides each grant.
+  const ownerId = typeof room.owner_left_at === "number" ? null : room.owner;
+  const repositoryPolicyVersion = canManage ? room.policy_version : null;
+  const grantsRepository = showsGrants && grants.kind === "on" && repositoryPolicyVersion !== null && mayGrantRepository({ runsRepository, linked, archived, policyVersion: repositoryPolicyVersion });
+  const releaseShown = release !== null && !nothingConnected && release.state !== "unavailable" && release.state !== "failed";
+  const grantsDeployment = releaseShown && deploy.kind === "on" && deploy.mayGive && room.policy_version !== null;
+  const actions =
+    grantsRepository || grantsDeployment ? (
+      <SettingsActions
+        repository={grantsRepository ? { roomId: id, viewerId: viewerId ?? "", members, ownerId, names, policyVersion: repositoryPolicyVersion as number } : null}
+        deploy={grantsDeployment ? { roomId: id, viewerId, members, ownerId, roomOrg: room.owner_org ?? null, names, policyVersion: room.policy_version as number } : null}
+      />
+    ) : null;
+
+  const body = (
     <>
       <Panel label="Code" className="px-6 py-2">
         <SettingsList>
@@ -153,4 +169,5 @@ export async function codeSection(id: string, room: Workroom): Promise<React.Rea
       </Panel>
     </>
   );
+  return { body, actions };
 }

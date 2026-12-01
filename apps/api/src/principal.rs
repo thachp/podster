@@ -15,6 +15,7 @@ use worker::*;
 type R<T> = std::result::Result<T, ApiError>;
 
 mod a2a_endpoint;
+pub mod host_tokens;
 mod org_delete;
 pub mod pairing;
 mod participation;
@@ -2516,6 +2517,10 @@ impl Principal {
                     ],
                 )?;
                 return Ok(json!({ "departed": !found.is_empty() }));
+            }
+            host_tokens::SPEND => {
+                let body: Value = req.json().await?;
+                return host_tokens::record(&sql, &body, now_ms() / 1000);
             }
             "/internal/check" => {
                 let body: Value = req.json().await?;

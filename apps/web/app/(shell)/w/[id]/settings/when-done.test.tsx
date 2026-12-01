@@ -166,3 +166,38 @@ describe("deleting from Settings' General (decision 276)", () => {
     expect(sent[1].key).toBe(sent[0].key);
   });
 });
+
+describe("the compact When it's done rows (issue 789)", () => {
+  const rows = () => [...document.querySelectorAll('[data-slot="when-done-row"]')] as HTMLElement[];
+
+  it("gives archive and delete a row each, with its words beside its own button, under one heading", () => {
+    render(<WhenDone base="/api/v1/workspaces/ws_1" room="Launch room" archived={false} policyVersion={7} isOwner />);
+    expect(screen.getByRole("heading", { name: "When it's done" })).toBeInTheDocument();
+    expect(rows()).toHaveLength(2);
+    expect(within(rows()[0]!).getByRole("button", { name: "Archive workroom" })).toHaveAccessibleDescription("Finished, or taking a break? Archiving stops new work and keeps everything.");
+    expect(within(rows()[1]!).getByRole("button", { name: "Delete workroom…" })).toBeInTheDocument();
+    expect(within(rows()[1]!).queryByRole("button", { name: "Archive workroom" })).toBeNull();
+  });
+
+  it("shows an admin who isn't the owner only the archive row, and an archived room only Unarchive", () => {
+    const admin = render(<WhenDone base="/api/v1/workspaces/ws_1" room="Launch room" archived={false} policyVersion={7} />);
+    expect(rows()).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "Delete workroom…" })).toBeNull();
+    admin.unmount();
+    render(<WhenDone base="/api/v1/workspaces/ws_1" room="Launch room" archived policyVersion={7} isOwner />);
+    expect(within(rows()[0]!).getByRole("button", { name: "Unarchive" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Archive workroom" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Delete workroom…" })).toBeInTheDocument();
+  });
+
+  it("still asks before deleting, and Escape closes the confirmation with focus back on its button", async () => {
+    render(<WhenDone base="/api/v1/workspaces/ws_1" room="Launch room" archived={false} policyVersion={7} isOwner />);
+    const remove = screen.getByRole("button", { name: "Delete workroom…" });
+    await userEvent.click(remove);
+    expect(await screen.findByRole("alertdialog")).toHaveTextContent("Delete “Launch room”?");
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    await waitFor(() => expect(remove).toHaveFocus());
+    expect(sent).toHaveLength(0);
+  });
+});

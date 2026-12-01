@@ -1,10 +1,11 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import axe from "axe-core";
 import { beforeEach, describe, expect, it } from "vitest";
 import { setUrl } from "@/test/next-navigation";
 import { themes } from "@/test/tokens";
 import { RepositoryGrants } from "../team/repository-grants";
+import { SettingsActions } from "./settings-actions";
 import { TaskChangePanel, type PullRequestChange } from "../tasks/task-change";
 import { RepositorySection } from "./repository-section";
 import type { RepoLink, RepoRequest, RoomRepository } from "./repository-model";
@@ -69,11 +70,19 @@ describe("axe over the repository screens", () => {
     await check(container);
   });
 
-  it("the grants on Team, with the owner's form", async () => {
+  it("the grants on Code and releases", async () => {
     const grants = [{ id: "pg_1", principal_id: "agt_1", action: "push" as const, delegated_by: "per_owner", created_at: 1, expires_at: null, revoked_at: null, state: "live" as const }];
-    const { container } = render(<RepositoryGrants roomId="ws_1" grants={grants} linked runsRepository isOrgAdmin={false} viewerId="per_owner" policyVersion={3} archived={false} members={[{ principal_id: "agt_1", kind: "agent", org_id: "org_a", role: "member", public_claim: false }, { principal_id: "agt_pub", kind: "agent", org_id: "org_b", role: "guest", public_claim: true }]} ownerId="per_owner" names={{}} />);
-    expect(screen.getByText(/Unavailable:/)).toBeInTheDocument();
+    const { container } = render(<RepositoryGrants roomId="ws_1" grants={grants} linked runsRepository isOrgAdmin={false} viewerId="per_owner" policyVersion={3} archived={false} members={[]} ownerId="per_owner" names={{}} />);
     await check(container);
+  });
+
+  it("the owner's grant form, in the Actions menu's dialog", async () => {
+    render(<SettingsActions repository={{ roomId: "ws_1", viewerId: "per_owner", policyVersion: 3, members: [{ principal_id: "agt_1", kind: "agent", org_id: "org_a", role: "member", public_claim: false }, { principal_id: "agt_pub", kind: "agent", org_id: "org_b", role: "guest", public_claim: true }], ownerId: "per_owner", names: {} }} deploy={null} />);
+    await userEvent.click(screen.getByRole("button", { name: "Actions" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Grant repository access" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/Unavailable:/)).toBeInTheDocument();
+    await check(dialog);
   });
 
   it("the task's Release panel, with every warning showing", async () => {

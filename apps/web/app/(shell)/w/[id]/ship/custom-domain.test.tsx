@@ -45,6 +45,12 @@ const confirm = async (open: string, button: string) => {
   await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: button }));
 };
 
+/** Opens the DNS records, which the app's custom domain keeps closed until asked (issue 786). */
+const showRecords = async (user: { click: (element: Element) => Promise<void> } = userEvent) => {
+  await user.click(screen.getByRole("button", { name: "Show DNS records" }));
+  expect(screen.getByRole("button", { name: "Hide DNS records" })).toHaveAttribute("aria-expanded", "true");
+};
+
 const show = (_view: null = null, { hostname = { request: null } as HostnameRead | null, mayConfigure = true, archived = false, requestedByName = null as string | null } = {}) =>
   render(<AppDomain roomId="ws_1" hostname={hostname} controls={mayConfigure && !archived} requestedByName={requestedByName} />);
 
@@ -84,6 +90,7 @@ describe("the custom domain", () => {
   it("pending: shows the TXT and CNAME records to publish, as text, and offers to drop the request, but no second name", async () => {
     show(on(), { hostname: { request: request() } });
     expect(screen.getByText("Waiting for proof")).toBeInTheDocument();
+    await showRecords();
     const txt = within(screen.getByRole("region", { name: "TXT record" }));
     expect(txt.getByText("TXT")).toBeInTheDocument();
     expect(txt.getByText("_podster-challenge.app.example.com")).toBeInTheDocument();
@@ -104,6 +111,7 @@ describe("the custom domain", () => {
     const user = userEvent.setup();
     const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
     show(on(), { hostname: { request: request() } });
+    await showRecords(user);
     // Only the last one copied says so: copying another clears the one before.
     for (const what of ["TXT record name", "TXT record value", "CNAME record name", "CNAME record target"]) {
       await user.click(screen.getByRole("button", { name: `Copy ${what}` }));
@@ -201,8 +209,57 @@ describe("the custom domain", () => {
     expect(explainReleaseRefusal("hostname_not_pending")).toMatch(/Nothing changed\.$/);
   });
 
-  it("with no CNAME target from the server, says so and invents none", () => {
+  it("keeps the DNS records closed at first, with the hostname and its status still shown, behind a Show/Hide control", async () => {
+    const user = userEvent.setup();
+    const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+    show(on(), { hostname: { request: request() } });
+    // Closed: the name and status show; the records and their copy buttons don't.
+    expect(screen.getByText("Waiting for proof")).toBeInTheDocument();
+    expect(screen.getByText("Hostname")).toBeInTheDocument();
+    expect(screen.getAllByText("app.example.com")[0]).toBeVisible();
+    const toggle = screen.getByRole("button", { name: "Show DNS records" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    const panel = document.getElementById(toggle.getAttribute("aria-controls") ?? "");
+    expect(panel).not.toBeNull();
+    expect(panel).not.toBeVisible();
+    expect(screen.queryByRole("region", { name: "TXT record" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Copy / })).toBeNull();
+    // By keyboard: Tab to the control, Enter opens, Space closes, and focus stays on it.
+    toggle.focus();
+    await user.keyboard("{Enter}");
+    expect(toggle).toHaveAccessibleName("Hide DNS records");
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(toggle).toHaveFocus();
+    expect(panel).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Copy TXT record value" }));
+    expect(await screen.findByText("Copied.")).toBeInTheDocument();
+    toggle.focus();
+    await user.keyboard(" ");
+    expect(toggle).toHaveAccessibleName("Show DNS records");
+    expect(panel).not.toBeVisible();
+    // Opening again shows the same values and copy state; nothing was sent.
+    await user.click(toggle);
+    expect(within(screen.getByRole("region", { name: "TXT record" })).getByText("c2b1f0e9d8")).toBeInTheDocument();
+    expect(screen.getByText("Copied.")).toBeInTheDocument();
+    expect(writeText).toHaveBeenCalledWith("c2b1f0e9d8");
+    expect(sent).toEqual([]);
+  });
+
+  it("opens the records once a name was just asked for, since that answer says to publish them", async () => {
+    reply = { status: 200, body: { request: request() } };
+    const view = show(on());
+    await userEvent.type(screen.getByLabelText("Hostname"), "app.example.com");
+    await confirm("Ask for this domain", "Ask for the record");
+    await waitFor(() => expect(sent).toHaveLength(1));
+    // The page reads the request again; here the test hands it over as that read would.
+    view.rerender(<AppDomain roomId="ws_1" hostname={{ request: request() }} controls requestedByName={null} />);
+    expect(screen.getByRole("button", { name: "Hide DNS records" })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("region", { name: "TXT record" })).toBeInTheDocument();
+  });
+
+  it("with no CNAME target from the server, says so and invents none", async () => {
     show(on(), { hostname: { request: request({ cname_target: null }) } });
+    await showRecords();
     const cname = within(screen.getByRole("region", { name: "CNAME record" }));
     expect(cname.getByText(/this deployment has no app domain set up/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Copy CNAME/ })).toBeNull();
@@ -211,6 +268,7 @@ describe("the custom domain", () => {
   it("claimed: waits for DNS until Cloudflare reads the name active, keeps the records shown, and removing says serving stops first", async () => {
     const first = show(on(), { hostname: { request: request({ state: "claimed", setup_status: "provider_pending" }) } });
     expect(screen.getByText("Waiting for DNS")).toBeInTheDocument();
+    await showRecords();
     expect(screen.getByText("c2b1f0e9d8")).toBeInTheDocument();
     expect(screen.getByText("fallback.apps.example")).toBeInTheDocument();
     first.unmount();
@@ -335,6 +393,8 @@ describe("the preview's custom hostname", () => {
     expect(screen.getByText("2026-11-12 by you")).toBeInTheDocument();
     expect(within(screen.getByRole("region", { name: "TXT record" })).getByText("_podster-challenge.preview.example.com")).toBeInTheDocument();
     expect(within(screen.getByRole("region", { name: "CNAME record" })).getByText("fallback.apps.example")).toBeInTheDocument();
+    // The preview's records stay open: only the app's custom domain folds them away (issue 786).
+    expect(screen.queryByRole("button", { name: /DNS records/ })).toBeNull();
     expect(screen.queryByRole("link")).toBeNull();
     expect(screen.queryByRole("textbox")).toBeNull();
     reply = { status: 200, body: { request: previewRequest({ checked_at: 1 }) } };

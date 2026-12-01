@@ -4,10 +4,16 @@ import { hydrateRoot } from "react-dom/client";
 import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { currentUrl, setUrl } from "@/test/next-navigation";
+import { SheetLink } from "@/components/sheet/target-sheet";
 import { APPLY_AFTER_MS, ExploreBrowse } from "./explore-filters";
 import { NO_FILTERS, type ExploreFilters } from "./model";
+import { ROOM_PARAM } from "./room-preview-sheet";
 
-beforeEach(() => setUrl("/workrooms/explore"));
+beforeEach(() => {
+  // The browser's own address too, which the pause reads for an open preview, so no test inherits another's.
+  window.history.replaceState(null, "", "/workrooms/explore");
+  setUrl("/workrooms/explore");
+});
 afterEach(() => vi.useRealTimers());
 
 const typist = () => userEvent.setup();
@@ -136,6 +142,42 @@ describe("Explore's filters (issue 787)", () => {
     expect(currentUrl()).toBe("/workrooms/explore?topic=film&open=true");
     act(() => root?.unmount());
     host.remove();
+  });
+
+  it("opening a room's preview only adds to the address, keeping the filters, and filters still apply once it's closed", async () => {
+    const user = typist();
+    const handle = `pub_${"a".repeat(32)}`;
+    setUrl("/workrooms/explore?topic=film");
+    const rows = (applied: ExploreFilters) => (
+      <ExploreBrowse applied={applied}>
+        <SheetLink param={ROOM_PARAM} target={handle}>
+          Reef
+        </SheetLink>
+      </ExploreBrowse>
+    );
+    const view = render(rows({ topic: "film", open: false }));
+    await user.click(screen.getByRole("link", { name: "Reef" }));
+    await lands(`/workrooms/explore?topic=film&room=${handle}`);
+    expect(filters().getByRole("radio", { name: "Film" })).toBeChecked();
+    expect(screen.getByRole("status")).toHaveTextContent("");
+    // Closed again, as the sheet's close does, then a filter change reads as before.
+    window.history.pushState(null, "", "/workrooms/explore?topic=film");
+    await lands("/workrooms/explore?topic=film");
+    await user.click(filters().getByRole("checkbox", { name: "Has an open role" }));
+    await lands("/workrooms/explore?topic=film&open=true");
+    view.rerender(rows({ topic: "film", open: true }));
+    expect(screen.getByRole("status")).toHaveTextContent("");
+  });
+
+  it("keeps a preview opened during the pause open when the filters apply", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const handle = `pub_${"b".repeat(32)}`;
+    browse();
+    fireEvent.click(filters().getByRole("radio", { name: "Research" }));
+    // The address as the browser holds it once the preview opened (the test router's replaceState moves the real one too).
+    window.history.replaceState(null, "", `/workrooms/explore?${ROOM_PARAM}=${handle}`);
+    act(() => vi.advanceTimersByTime(APPLY_AFTER_MS));
+    expect(currentUrl()).toBe(`/workrooms/explore?topic=research&room=${handle}`);
   });
 
   it("follows the address when it changes from elsewhere, such as Back", () => {

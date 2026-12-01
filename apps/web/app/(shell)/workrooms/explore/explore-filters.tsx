@@ -7,6 +7,7 @@ import { cn } from "cn";
 import { Button } from "@/components/design-system/button";
 import { useEarlyInput } from "@/hooks/use-early-input";
 import { exploreHref, filterCount, NO_FILTERS, sameFilters, TOPICS, topicLabel, type ExploreFilters } from "./model";
+import { ROOM_PARAM } from "./room-preview-sheet";
 
 /**
  * Explore's results with their filters beside them (issue 787): on the right on a wide screen, behind one Filters control on a
@@ -50,7 +51,10 @@ export function ExploreBrowse({ applied, children }: { applied: ExploreFilters; 
     if (timer.current) clearTimeout(timer.current);
     timer.current = setTimeout(() => {
       timer.current = null;
-      router.replace(exploreHref(next), { scroll: false });
+      // A room's preview opened during the pause stays open: only the filters change.
+      const room = new URLSearchParams(window.location.search).get(ROOM_PARAM);
+      const href = exploreHref(next);
+      router.replace(room ? `${href}${href.includes("?") ? "&" : "?"}${new URLSearchParams({ [ROOM_PARAM]: room })}` : href, { scroll: false });
     }, APPLY_AFTER_MS);
   };
 

@@ -5,14 +5,15 @@
 
 /**
  * A row as one list item. A row typed here is one line; a row loaded from older free text can hold several, which stay as
- * the item's continuation lines, indented under it, so nothing in them is lost. A list marker typed out of habit is dropped.
+ * the item's continuation lines, indented under it, so nothing in them is lost. List markers typed out of habit are dropped.
  */
 function itemOf(row: string) {
   const lines = row.split(/\r?\n/).map((line) => line.trimEnd());
   while (lines.length > 0 && lines[0].trim() === "") lines.shift();
   while (lines.length > 0 && lines[lines.length - 1].trim() === "") lines.pop();
   if (lines.length === 0) return "";
-  const first = lines[0].trim().replace(/^[-*+][ \t]+/, "").trim();
+  // Every marker, not just one: `- - foo` is `foo`, so what this writes always reads back as the same item.
+  const first = lines[0].trim().replace(/^(?:[-*+][ \t]+)+/, "").trim();
   return [`- ${first}`, ...lines.slice(1).map((line) => (line === "" ? "" : `  ${line}`))].join("\n");
 }
 

@@ -6,11 +6,12 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { FIELD_CLASS } from "./task-bits";
 
-export type CriterionRow = { id: string; text: string };
+/** `multiline` is fixed when the row is made, so a row never swaps its box mid-edit, which would drop focus. */
+export type CriterionRow = { id: string; text: string; multiline: boolean };
 
 let made = 0;
 /** A row with a key of its own, so focus and typing stay with it as others come and go. */
-export const criterionRow = (text = ""): CriterionRow => ({ id: `criterion-${++made}`, text });
+export const criterionRow = (text = ""): CriterionRow => ({ id: `criterion-${++made}`, text, multiline: text.includes("\n") });
 
 /**
  * Acceptance criteria as plain-text rows, one criterion each (issue 788). Enter adds a row after this one, Backspace in an
@@ -55,7 +56,7 @@ export function CriteriaField({ id, rows, onChange, readOnly = false, invalid = 
         {rows.map((row, index) => (
           <li key={row.id} className="flex items-start gap-2">
             {(() => {
-              const multiline = row.text.includes("\n");
+              const { multiline } = row;
               const props = {
                 ref: (element: HTMLInputElement | HTMLTextAreaElement | null) => {
                   if (element) inputs.current.set(row.id, element);
@@ -78,7 +79,7 @@ export function CriteriaField({ id, rows, onChange, readOnly = false, invalid = 
                   }
                 },
               };
-              return multiline ? <textarea {...props} rows={Math.min(row.text.split("\n").length, 8)} className={FIELD_CLASS} /> : <Input {...props} />;
+              return multiline ? <textarea {...props} rows={Math.min(Math.max(row.text.split("\n").length, 2), 8)} className={FIELD_CLASS} /> : <Input {...props} />;
             })()}
             {rows.length > 1 ? (
               <Button type="button" variant="ghost" size="icon" className="size-11 shrink-0 sm:size-9" aria-label={`Remove criterion ${index + 1}`} disabled={readOnly} onClick={() => remove(index)}>

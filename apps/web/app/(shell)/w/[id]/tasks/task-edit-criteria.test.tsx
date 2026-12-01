@@ -63,6 +63,19 @@ describe("editing a task's criteria as rows (issue 788)", () => {
     expect(posted[0]).toEqual({ version: 5, title: "Design the API now" });
   });
 
+  it("keeps the same box, and focus in it, when an older row's last line break is deleted", async () => {
+    const user = await openEdit("It builds.\nTests pass");
+    const box = row(1);
+    await user.click(box);
+    await user.keyboard("{Control>}{End}{/Control}");
+    (box as HTMLTextAreaElement).setSelectionRange(10, 11);
+    await user.keyboard("{Backspace}");
+    expect(row(1)).toHaveValue("It builds.Tests pass");
+    expect(row(1)).toBe(box);
+    expect(box.tagName).toBe("TEXTAREA");
+    expect(box).toHaveFocus();
+  });
+
   it("saves free text with a row added as a list, the old text whole in its first item", async () => {
     const user = await openEdit("It builds.\nTests pass");
     await user.click(screen.getByRole("button", { name: "Add criterion" }));

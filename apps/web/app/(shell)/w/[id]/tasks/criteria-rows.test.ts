@@ -25,6 +25,25 @@ describe("criteria rows (issue 788)", () => {
     expect(criteriaMarkdown(["`npm test` passes", "**no** new warnings"])).toBe("- `npm test` passes\n- **no** new warnings");
   });
 
+  it("read `- - foo` as `foo`, so a list written from it loads back as the rows that write it", () => {
+    expect(criteriaMarkdown(["- - foo", "* + bar"])).toBe("- foo\n- bar");
+    expect(criteriaRows("- foo\n- bar")).toEqual(["foo", "bar"]);
+  });
+
+  it("always load a list they wrote back as rows that write the same list", () => {
+    const pieces = ["", " ", "-", "- ", "- - ", "* ", "+\t", "foo", "`x`", "\n", "  ", "1. ", "[ ] ", "\t"];
+    let seed = 7;
+    const pick = () => pieces[(seed = (seed * 1103515245 + 12345) % 2147483648) % pieces.length];
+    for (let run = 0; run < 500; run++) {
+      const rows = Array.from({ length: 1 + (run % 4) }, () => Array.from({ length: 1 + (run % 5) }, pick).join(""));
+      const written = criteriaMarkdown(rows);
+      const loaded = criteriaRows(written);
+      expect(criteriaMarkdown(loaded)).toBe(written);
+      expect(criteriaRows(criteriaMarkdown(loaded))).toEqual(loaded);
+      if (written !== "") expect(loaded).toHaveLength(rows.filter((row) => criteriaMarkdown([row]) !== "").length);
+    }
+  });
+
   it("come back as the same rows", () => {
     const rows = ["Tests pass", "`npm test` passes", "Docs say how"];
     expect(criteriaRows(criteriaMarkdown(rows))).toEqual(rows);

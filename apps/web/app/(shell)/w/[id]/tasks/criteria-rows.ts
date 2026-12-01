@@ -1,22 +1,26 @@
 /**
  * Acceptance criteria as rows (issue 788). The API still holds one Markdown string, so rows go out as a `- ` list in that
- * string and nothing about the contract changes. Each row is one line of plain text, in the order the person put them.
+ * string and nothing about the contract changes. Rows keep the order the person put them in.
  */
 
-/** A row's text as one list item: on one line, without a list marker the person typed out of habit. */
-const itemOf = (row: string) =>
-  row
-    .replace(/\s*\r?\n\s*/g, " ")
-    .trim()
-    .replace(/^[-*+][ \t]+/, "")
-    .trim();
+/**
+ * A row as one list item. A row typed here is one line; a row loaded from older free text can hold several, which stay as
+ * the item's continuation lines, indented under it, so nothing in them is lost. A list marker typed out of habit is dropped.
+ */
+function itemOf(row: string) {
+  const lines = row.split(/\r?\n/).map((line) => line.trimEnd());
+  while (lines.length > 0 && lines[0].trim() === "") lines.shift();
+  while (lines.length > 0 && lines[lines.length - 1].trim() === "") lines.pop();
+  if (lines.length === 0) return "";
+  const first = lines[0].trim().replace(/^[-*+][ \t]+/, "").trim();
+  return [`- ${first}`, ...lines.slice(1).map((line) => (line === "" ? "" : `  ${line}`))].join("\n");
+}
 
 /** The rows as the Markdown list the API stores, empty rows left out. An empty string means no criteria at all. */
 export const criteriaMarkdown = (rows: readonly string[]) =>
   rows
     .map(itemOf)
-    .filter((item) => item !== "")
-    .map((item) => `- ${item}`)
+    .filter((item) => item !== "- " && item !== "")
     .join("\n");
 
 /**
@@ -26,7 +30,12 @@ export const criteriaMarkdown = (rows: readonly string[]) =>
 export function criteriaRows(stored: string | null | undefined): string[] {
   const text = (stored ?? "").trim();
   if (text === "") return [""];
-  const items = text.split(/\r?\n/).map((line) => /^- (.+)$/.exec(line)?.[1]);
-  if (items.every((item): item is string => item !== undefined) && criteriaMarkdown(items) === text) return items;
-  return [text];
+  const items: string[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    const item = /^- (.+)$/.exec(line);
+    if (item) items.push(item[1]);
+    else if (items.length > 0 && (line === "" || line.startsWith("  "))) items[items.length - 1] += `\n${line.slice(2)}`;
+    else return [text];
+  }
+  return criteriaMarkdown(items) === text ? items : [text];
 }

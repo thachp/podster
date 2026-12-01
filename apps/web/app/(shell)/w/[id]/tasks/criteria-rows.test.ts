@@ -12,8 +12,13 @@ describe("criteria rows (issue 788)", () => {
     expect(criteriaMarkdown(["", " "])).toBe("");
   });
 
-  it("keep each criterion on one line, and drop a list marker typed out of habit", () => {
-    expect(criteriaMarkdown(["- Tests pass", "* It builds", "one\ntwo"])).toBe("- Tests pass\n- It builds\n- one two");
+  it("drop a list marker typed out of habit", () => {
+    expect(criteriaMarkdown(["- Tests pass", "* It builds"])).toBe("- Tests pass\n- It builds");
+  });
+
+  it("keep every line of a row loaded from older text, as the item's continuation lines", () => {
+    expect(criteriaMarkdown(["one\ntwo\n\nthree", "four"])).toBe("- one\n  two\n\n  three\n- four");
+    expect(criteriaRows("- one\n  two\n\n  three\n- four")).toEqual(["one\ntwo\n\nthree", "four"]);
   });
 
   it("keep Markdown inside a row as written", () => {
@@ -34,7 +39,11 @@ describe("criteria rows (issue 788)", () => {
     const legacy = "It builds.\nTests pass, and\n- the docs are updated";
     expect(criteriaRows(legacy)).toEqual([legacy]);
     expect(criteriaRows("* starred list\n* of two")).toEqual(["* starred list\n* of two"]);
-    expect(criteriaRows("- nested\n  - item")).toEqual(["- nested\n  - item"]);
+    expect(criteriaRows("- a\n- b\ntrailing")).toEqual(["- a\n- b\ntrailing"]);
+    expect(criteriaRows("-  two spaces")).toEqual(["-  two spaces"]);
+    expect(criteriaRows("1. first\n2. second")).toEqual(["1. first\n2. second"]);
+    // A nested list is one item with its continuation lines, which writes back exactly as it was.
+    expect(criteriaMarkdown(criteriaRows("- nested\n  - item"))).toBe("- nested\n  - item");
   });
 
   it("still read as the review popover's checklist", () => {

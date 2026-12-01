@@ -9,7 +9,7 @@ import { APIError } from "better-auth/api";
 import { calculateJwkThumbprint, decodeJwt, type JWK } from "jose";
 import { deletingNow, handleOrgPeople, retryDepartures } from "./organizations";
 import { handleOrgDelete, handleOrgRestore, sweepOrgDeletions } from "./org-delete";
-import { mintAssertion, type Identity } from "./assertion";
+import { mintAssertion, mintHostTokenSpend, type Identity } from "./assertion";
 import { CAPABILITIES, capabilitiesFor, InvalidArguments, jsonSchema, routeListing, toApiCall, zodShape, type ApiCall, type Capability, type ListingOptions } from "./capabilities";
 import { EMAIL_LINK_ROUTE, EMAIL_LINK_SECONDS, EMAIL_VERIFY_ROUTE, emailSignInEnabled, handleEmailLink, handleEmailVerify, linkMustNotReach, linkTokenHash, sendSignInLink, type EmailBinding } from "./email-sign-in";
 import { handleTestSignUp, isTestEmail, TEST_ID_PREFIX, TEST_SESSION_SECONDS, TEST_SIGNUP_ROUTE, testPeopleAdmitted } from "./test-people";
@@ -323,6 +323,45 @@ export function spentToken(pluginAgent: string, authorization: string | null | u
   // record lasts that long plus clock tolerance. A far-off `exp` can't grow the record, and a missing one can't shorten it.
   const now = Math.floor(Date.now() / 1000);
   return { key: `${pluginAgent}:${jti}`, expiresAt: Math.min(iat ?? now, now) + AGENT_JWT_MAX_AGE_SECONDS + 30 };
+}
+
+/**
+ * The plugin's replay guard for host tokens lasts one request here too, so registration spends each host token in the
+ * API before the plugin reads it (issue 724). The key is the SHA-256 of the issuer and ID the plugin keys its own guard
+ * by, so its size doesn't depend on what a client wrote. The plugin accepts a host token for its maximum age from when it
+ * was issued and refuses one issued in the future, so the record lasts that long plus clock tolerance, as an agent token's
+ * does. A token without an ID or issue time couldn't be tracked, and one already too old has nothing to record: both are
+ * refused, as the plugin would.
+ */
+export async function hostTokenSpend(authorization: string | null | undefined, now = Math.floor(Date.now() / 1000)) {
+  let claims: ReturnType<typeof decodeJwt>;
+  try {
+    claims = decodeJwt(authorization?.replace(/^Bearer\s+/i, "") ?? "");
+  } catch {
+    return null;
+  }
+  const { iss, jti, iat } = claims;
+  if (typeof jti !== "string" || !jti || typeof iat !== "number" || !Number.isFinite(iat)) return null;
+  const expiresAt = Math.min(iat, now) + AGENT_JWT_MAX_AGE_SECONDS + 30;
+  if (expiresAt <= now) return null;
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([iss ?? null, jti])));
+  const key = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+  return { key, expiresAt };
+}
+
+/** Spends a host token in the API, or answers why not: `jwt_replay` if it was spent before. Any other answer fails closed. */
+export async function spendHostToken(env: Pick<Env, "API" | "ASSERTION_SIGNING_JWK">, spend: { key: string; expiresAt: number }): Promise<Response | null> {
+  let response: Response;
+  try {
+    const headers = { "x-podster-assertion": await mintHostTokenSpend(spend, env.ASSERTION_SIGNING_JWK) };
+    response = await env.API.fetch(new Request("https://api.internal/v1/host-tokens/spend", { method: "POST", headers, signal: AbortSignal.timeout(API_TIMEOUT_MS) }));
+  } catch (error) {
+    return denied("upstream_unavailable", (error as Error)?.name === "TimeoutError" ? 504 : 502);
+  }
+  if (response.status === 200) return null;
+  const code = (await response.json<{ error?: { code?: string } }>().catch(() => null))?.error?.code;
+  if (response.status === 401 && code === "jwt_replay") return denied("jwt_replay", 401);
+  return denied("upstream_unavailable", 502);
 }
 
 /**
@@ -1299,6 +1338,11 @@ const appHandler = {
         const text = await request.text();
         const refused = await refusedRegistration(request, text);
         if (refused) return refused;
+        // Spent before the plugin reads it, as the plugin's own guard doesn't span requests (issue 724).
+        const spend = await hostTokenSpend(request.headers.get("authorization"));
+        if (!spend) return denied("invalid_jwt", 401);
+        const replayed = await spendHostToken(env, spend);
+        if (replayed) return replayed;
         return createAuth(env, listing).handler(new Request(request, { body: text }));
       }
       return createAuth(env, listing).handler(request);

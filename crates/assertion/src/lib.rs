@@ -466,3 +466,50 @@ pub fn verify_pairing_sweep(
     check_lifetime(sweep.iat, sweep.exp, now)?;
     Ok(sweep)
 }
+
+/// The gateway's assertion for spending one Agent Auth host token (issue 724). It names no person, agent or
+/// organization, so it carries nothing to authorize: it says only that a host JWT with this `token_key` reached a route
+/// with an effect, and that the plugin accepts such a token until `token_exp` at the latest. The API records the key once
+/// and refuses it after that, so a captured host token can't be replayed. Only [`verify_host_token_spend`] accepts it.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostTokenSpend {
+    kind: String,
+    /// Lowercase hex SHA-256 of the host token's issuer and ID, so the record's size doesn't depend on what a client wrote.
+    pub token_key: String,
+    /// When the plugin stops accepting the token, in seconds, with a margin. The record can go then.
+    pub token_exp: i64,
+    pub jti: String,
+    pub iat: i64,
+    pub exp: i64,
+    #[serde(rename = "aud")]
+    _aud: String,
+    #[serde(rename = "iss")]
+    _iss: String,
+}
+
+/// The longest the API keeps a spent host token, in seconds: the plugin's 60-second maximum age, its 30 seconds of clock
+/// margin, and 30 more for the gateway's and the API's clocks. A longer record is refused, so the record stays bounded.
+pub const MAX_HOST_TOKEN_RECORD_SECS: i64 = 120;
+
+/// For the host token route alone: the assertion with exactly `kind`, `token_key`, `token_exp`, `jti`, `iat`, `exp`, `aud`
+/// and `iss`, and nothing else. Any other assertion is refused here, as malformed, and this one everywhere else.
+pub fn verify_host_token_spend(
+    token: &str,
+    keys: &KeySet,
+    now: i64,
+) -> Result<HostTokenSpend, AssertionError> {
+    let claims = verified_claims(token, keys)?;
+    let spend: HostTokenSpend =
+        serde_json::from_slice(&claims).map_err(|_| AssertionError::Malformed)?;
+    if spend.kind != "host_token_spend"
+        || !is_sha256_hex(&spend.token_key)
+        || spend.token_exp <= now
+        || spend.token_exp > now.saturating_add(MAX_HOST_TOKEN_RECORD_SECS)
+        || spend.jti.is_empty()
+    {
+        return Err(AssertionError::Malformed);
+    }
+    check_lifetime(spend.iat, spend.exp, now)?;
+    Ok(spend)
+}

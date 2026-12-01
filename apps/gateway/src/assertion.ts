@@ -109,3 +109,22 @@ export async function mintPairingSweep(personId: string, bodySha256: string, jwk
     .setJti(crypto.randomUUID())
     .sign(key);
 }
+
+/**
+ * A host token's spend (issue 724): `kind: "host_token_spend"`, the SHA-256 key of the Agent Auth host token's issuer and
+ * ID, and when the plugin stops accepting that token. It names no one. Only agent registration mints it, before the plugin
+ * reads the token, and the API takes it on its one route (`podster_assertion::verify_host_token_spend`), where it can only
+ * refuse.
+ */
+export async function mintHostTokenSpend(spend: { key: string; expiresAt: number }, jwkJson: string): Promise<string> {
+  const { key, kid } = await signingKey(jwkJson);
+  const now = Math.floor(Date.now() / 1000);
+  return new SignJWT({ kind: "host_token_spend", token_key: spend.key, token_exp: spend.expiresAt })
+    .setProtectedHeader({ alg: "EdDSA", kid })
+    .setIssuer("podster-gateway")
+    .setAudience("podster-api")
+    .setIssuedAt(now)
+    .setExpirationTime(now + 60)
+    .setJti(crypto.randomUUID())
+    .sign(key);
+}

@@ -3004,6 +3004,45 @@ async function keyboardPaths(s) {
     await phone.close();
   });
 
+  // The editor's chunk loads after the box is first focused, and the editor then takes the box's place, with focus. Seen in CI
+  // on main (run 46551900138, "review a task"): when the editor came while the keyboard was already moving on, it pulled focus
+  // back a moment later, and the Enter meant for Review went into the box. Here focus moves on the instant the editor is in
+  // the page, before its own effects run, and must stay there.
+  await keyboardPath("the editor arriving doesn't pull focus back from where the keyboard went", async () => {
+    const own = await contextFor(s.owner).newPage();
+    await own.goto(`${app}/w/${s.room}/tasks?task=${s.composeTask.id}`);
+    const sheet = own.getByRole("dialog");
+    await sheet.getByLabel("Post a message").waitFor({ timeout: 15_000 });
+    await hydrated(own);
+    let release;
+    const held = new Promise((done) => (release = done));
+    await own.route(/\.js(\?|$)/, async (route) => {
+      await held;
+      await route.continue();
+    });
+    await tabTo(own, sheet.getByLabel("Post a message"), "the message box");
+    // The Sheet's own message box, so another editor on the page can't end the watch before this one arrives.
+    const ownBox = '[role="dialog"] #thread-message[data-slot="rich-editor"]';
+    ok((await own.locator(ownBox).count()) === 0, "the Sheet's editor was already there before its code was let through");
+    await own.evaluate((selector) => {
+      const watch = new MutationObserver(() => {
+        if (!document.querySelector(selector)) return;
+        watch.disconnect();
+        // Somewhere that takes focus whatever's typed: the selected tab. (Post message is disabled while the box is empty.)
+        document.querySelector('[role="tab"][aria-selected="true"]')?.focus();
+      });
+      watch.observe(document.body, { childList: true, subtree: true });
+    }, ownBox);
+    release();
+    await own.locator(ownBox).waitFor({ timeout: 15_000 });
+    // Long enough for the editor's effects, an update and a selection change to land.
+    await own.evaluate(() => new Promise((done) => requestAnimationFrame(() => setTimeout(done, 500))));
+    const now = await own.evaluate(() => document.activeElement?.textContent?.trim() ?? document.activeElement?.tagName);
+    ok(now === "Discussion", `the editor pulled focus back when it arrived: focus is on ${JSON.stringify(now)}`);
+    await own.unrouteAll({ behavior: "ignoreErrors" });
+    await own.close();
+  });
+
   await keyboardPath("the message box's editor at phone width", async () => {
     const phone = await browser.newContext({ reducedMotion: "reduce", viewport: { width: 375, height: 800 }, storageState: await contextFor(s.owner).storageState() });
     const own = await phone.newPage();

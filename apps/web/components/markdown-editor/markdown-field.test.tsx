@@ -48,6 +48,43 @@ describe("the Markdown field", () => {
     expect(screen.getByRole("toolbar", { name: "Formatting" })).toBeInTheDocument();
   });
 
+  it("takes focus with it when it replaces the focused plain box, and leaves it alone once the keyboard has moved on", async () => {
+    const first = render(<Field start="hello" />);
+    act(() => screen.getByRole("textbox", { name: "Post a message" }).focus());
+    await rich();
+    expect(screen.getByRole("textbox", { name: "Post a message" })).toHaveFocus();
+    first.unmount();
+
+    render(
+      <>
+        <Field start="hello" />
+        <button type="button">Elsewhere</button>
+      </>,
+    );
+    act(() => screen.getByRole("textbox", { name: "Post a message" }).focus());
+    // The keyboard moves on while the editor's code is still loading (CI run 46551900138).
+    act(() => screen.getByRole("button", { name: "Elsewhere" }).focus());
+    await rich();
+    // Let the editor's effects and pending updates run. The browser run in e2e/a11y.mjs checks this with real timing.
+    await act(async () => undefined);
+    expect(screen.getByRole("button", { name: "Elsewhere" })).toHaveFocus();
+  });
+
+  it("moves focus into the box that the Markdown toggle shows, each way", async () => {
+    const user = userEvent.setup();
+    render(<Field start="hello" autoFocus />);
+    await rich();
+    const toggle = screen.getByRole("button", { name: "Markdown" });
+    await user.click(toggle);
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Post a message" })).toHaveFocus());
+    expect(screen.getByRole("textbox", { name: "Post a message" }).tagName).toBe("TEXTAREA");
+    // Back to formatting: the toggle keeps focus as it's clicked, and the editor takes it anyway, because the person asked.
+    await user.click(toggle);
+    await rich();
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Post a message" })).toHaveFocus());
+    expect(screen.getByRole("textbox", { name: "Post a message" })).toHaveAttribute("contenteditable", "true");
+  });
+
   it("keeps text the editor would change in the plain box, says why, and changes nothing", async () => {
     render(<Field start={"An escape: \\_x"} autoFocus />);
     await screen.findByText(NOTES.wouldChange);

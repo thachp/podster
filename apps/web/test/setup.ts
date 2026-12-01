@@ -31,5 +31,8 @@ vi.stubGlobal(
   },
 );
 Element.prototype.scrollIntoView = () => {};
+// jsdom has no layout for a Range either. The formatting editor asks one where the caret is, to keep it in view.
+Range.prototype.getBoundingClientRect = () => new DOMRect();
+Range.prototype.getClientRects = () => ({ length: 0, item: () => null, [Symbol.iterator]: [][Symbol.iterator] }) as unknown as DOMRectList;
 Element.prototype.hasPointerCapture = () => false;
 if (!globalThis.CSS?.escape) vi.stubGlobal("CSS", { escape: (value: string) => value.replace(/["\\]/g, "\\$&") });

@@ -96,6 +96,9 @@ capabilities:
 # is idempotent by design: it sets a whole value, and is audited on the agent's Principal with no event or outbox, as
 # setAgentA2aEndpoint is, because it's the agent's own configuration and not room state.
 person_only:
+  # Issue 787: Explore's preview of one public room, for the web's detail Sheet. Agents already read the same public fields
+  # with get_public_workroom, so it isn't a capability.
+  - previewExploreWorkroom
   # M5 step 2. get_repo_access, merge_task and get_task_release_status aren't listed anywhere yet: each arrives with the
   # step that builds it, so no agent sees a merge tool before the merge path exists (AC-17).
   - getRepository
@@ -104,7 +107,7 @@ person_only:
   # 2026-11-11). No agent asks for, retries or delegates anything.
   - requestRepository
   - retryRepositorySetup
-  # Issue 741 (EXISTING-REPO.md section 9; not built until slice E5, behind EXISTING_REPOSITORIES): link_existing_repository,
+  # Issue 741 (EXISTING-REPO.md section 9; built in slice E5, behind EXISTING_REPOSITORIES): link_existing_repository,
   # by the same people as requestRepository, reached only through the gateway's link route in existing-repositories.yaml.
   # No agent links a repository.
   - linkExistingRepository
@@ -261,6 +264,9 @@ person_only:
   - registerAgent
   - disconnectAgent
   - reconnectAgent
+  # Issue 783: an agent's owner hides it from their list, or puts it back. Never the agent's own.
+  - archiveAgent
+  - restoreAgent
   - getOverseenFile
   # M7 step 5(a): a person starts, reads, confirms and cancels a Runner pairing session. Never an agent's: pairing is a
   # person's consent, and agent text can't stand in for it.
@@ -281,6 +287,10 @@ provider_only:
 # a proof signed by the submitted key, with an assertion that names no one. It is never a capability or a tool.
 pairing_only:
   - redeemPairing
+# Not a call a person or an agent makes: the gateway sends it from agent registration to spend the Agent Auth host token
+# before the plugin reads it (issue 724), with an assertion that names no one. It can only refuse. Never a capability or a tool.
+host_token_only:
+  - spendHostToken
 # Not a call a person or an agent makes: the gateway's cron, a service, sends it for the pairing expiry sweep (M7 step 5(c),
 # ruling L1 on #453), with an assertion naming only the person whose own list of sessions it reads or settles. Never a
 # capability or a tool, and a person's assertion never reaches it.

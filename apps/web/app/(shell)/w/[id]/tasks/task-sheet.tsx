@@ -130,7 +130,7 @@ export type TaskTab = (typeof TASK_TABS)[number]["value"];
 /**
  * The task's body, in the Sheet and on its own page alike: the brief, its files and what the viewer can do on the left, then
  * tabs for Discussion, Submissions, Activity and Release. On the right (SheetColumns) a rail that stays in view on desktop:
- * properties, a next-step card that says what's next and who acts, and the Plan. Rarely used actions are in the header's
+ * properties, the Plan, then a next-step card that says what's next and who acts. Rarely used actions are in the header's
  * overflow menu. `onPage` is the task's own page, where the window scrolls rather than the Sheet.
  */
 export function TaskBody({ api, me, names, orgNames, outside, onTaskRead, pageHref, needsYou, mention, cycles = null, onPage = false }: { api: SheetApi<LoadedTask>; me: string; names: Names; orgNames: Names; outside: boolean; onTaskRead?: (task: TaskSummary) => void; pageHref?: string; needsYou?: readonly string[]; mention?: string; cycles?: CyclesOn | null; onPage?: boolean }) {
@@ -261,6 +261,12 @@ export function TaskBody({ api, me, names, orgNames, outside, onTaskRead, pageHr
         ) : null}
         {/* Only while cycles are on: the task read leaves `cycle_id` out while they're off. */}
         {cycles && "cycle_id" in task ? <TaskCycleRow key={`${version}:${task.cycle_id ?? ""}`} api={actionsApi} cycles={cycles} archived={archived} onNotice={setNotice} /> : null}
+        {task.key ? (
+          <>
+            <dt className="text-muted-foreground">Key</dt>
+            <dd className="truncate font-mono text-xs leading-5">{task.key}</dd>
+          </>
+        ) : null}
         <dt className="text-muted-foreground">Task</dt>
         <dd className="truncate font-mono text-xs leading-5" title={task.id}>
           {task.id}
@@ -270,6 +276,10 @@ export function TaskBody({ api, me, names, orgNames, outside, onTaskRead, pageHr
       </dl>
       <SheetFailureSlot api={actionsApi} at={PEOPLE_FAILURE_SLOT} />
       {cycles && "cycle_id" in task ? <SheetFailureSlot api={actionsApi} at={CYCLE_FAILURE_SLOT} /> : null}
+      {/* Shown without asking, above the next step and its review (issue 791). */}
+      <div className="rounded-[11px] border bg-surface p-4">
+        <TaskPlan api={api} me={me} role={roleOf(data.room, me)} />
+      </div>
       {/* Fresh for each version, like the actions, so a key or a note from before a change can't go out against what's on screen now. */}
       <TaskNextStep
         workspace={data.workspace}
@@ -282,9 +292,6 @@ export function TaskBody({ api, me, names, orgNames, outside, onTaskRead, pageHr
       />
       {/* The Sheet's own target: a task ID on the Board, a room-qualified one on Today. */}
       {needsYou ? <NextNeedingYou queue={needsYou} current={api.binding.target} /> : null}
-      <div className="rounded-[11px] border bg-surface p-4">
-        <TaskPlan api={api} me={me} role={roleOf(data.room, me)} />
-      </div>
       {pageHref ? (
         <a href={pageHref} className="text-sm text-muted-foreground underline underline-offset-2 hover:text-foreground">
           Open as a page

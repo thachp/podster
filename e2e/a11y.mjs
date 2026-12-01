@@ -359,9 +359,8 @@ const screens = (s) => {
     ["History", `${w}/activity`, "Everything that happened here"],
     ["History, Show: Team", `${w}/activity?show=team`, "Everything that happened here"],
     ["Team", `${w}/team`, "Lead agent"],
-    // Team's pages below it (DEMO-TO-WEB.md slice 10): an agent's page in the room, and discussing one of its tasks.
-    ["Team, an agent's page", `${w}/team/agents/${s.guest.id}`, "Its work here"],
-    ["Team, discussing an agent's task", `${w}/team/agents/${s.guest.id}?task=${s.review.id}`, "Post a message", "owner", true],
+    // An agent's one profile, which Team's agent links open since issue 784, with the room they came from read first.
+    ["Agent profile", `/profiles/agents/${s.guest.id}?room=${s.room}`, "Contribution history"],
     ["Access Sheet", `${w}/team?agent=${s.lead.id}`, "Who can manage this access", "owner", true],
     ["Role opening Sheet", `${w}/team?role=${s.opening}`, "Close opening", "owner", true],
     // Settings (2026-11-29, the demo's one item where Rules was): General with When it's done, Rules (DEMO-TO-WEB.md slice 11),
@@ -1045,13 +1044,20 @@ async function keyboardPaths(s) {
     // React reveals streamed parts in batches, and a part still hidden can't be filled in.
     await own.waitForFunction(() => document.readyState !== "loading" && !window.$RB?.length);
     const fields = own.locator("main input:not([type=hidden]), main textarea, main select, form input:not([type=hidden]), form textarea, form select");
+    // A radio group takes one early choice: the first of its radios not already chosen.
+    const pickedGroups = new Set();
     for (let i = 0; i < (await fields.count()); i++) {
       const field = fields.nth(i);
-      const { tag, type, usable } = await field.evaluate((el) => ({ tag: el.tagName, type: el.type, usable: el.getClientRects().length > 0 && !el.disabled && !el.readOnly }));
+      const { tag, type, name, checked, usable } = await field.evaluate((el) => ({ tag: el.tagName, type: el.type, name: el.name, checked: el.checked, usable: el.getClientRects().length > 0 && !el.disabled && !el.readOnly }));
       if (!usable) continue;
       if (tag === "SELECT") await field.evaluate((el) => (el.selectedIndex = (el.selectedIndex + 1) % el.options.length));
       else if (type === "file") continue;
       else if (type === "checkbox") await field.evaluate((el) => (el.checked = !el.checked));
+      else if (type === "radio") {
+        if (checked || pickedGroups.has(name)) continue;
+        pickedGroups.add(name);
+        await field.evaluate((el) => (el.checked = true));
+      }
       else if (type === "number") await field.fill("3");
       else await field.fill("Early");
     }
@@ -1061,7 +1067,7 @@ async function keyboardPaths(s) {
     const lost = await own.evaluate(() =>
       [...document.querySelectorAll("input:not([type=hidden]), textarea, select")].flatMap((el) => {
         const props = el[Object.keys(el).find((key) => key.startsWith("__reactProps"))];
-        const checkable = el.type === "checkbox";
+        const checkable = el.type === "checkbox" || el.type === "radio";
         if (!props || !((checkable ? "checked" : "value") in props)) return [];
         return String(checkable ? el.checked : el.value) === String((checkable ? props.checked : props.value) ?? "") ? [] : [el.labels?.[0]?.textContent?.trim().slice(0, 30) ?? el.id];
       }),
@@ -1600,17 +1606,15 @@ async function keyboardPaths(s) {
       await target.goto(`${app}/w/${s.room}/tasks`);
       await hydrated(target);
       await target.getByRole("link", { name: title }).click();
-      await target.getByRole("button", { name: "Show plan" }).waitFor({ timeout: 15_000 });
+      // Plan reads itself as the task opens (issue 791).
+      await target.getByRole("button", { name: "Edit plan" }).waitFor({ timeout: 15_000 });
     };
     const dialog = page.getByRole("dialog");
     await page.goto(`${app}/w/${s.room}/tasks`);
     await hydrated(page);
     await tabTo(page, page.getByRole("link", { name: "Plan the second step" }), "the task's link");
     await page.keyboard.press("Enter");
-    const show = dialog.getByRole("button", { name: "Show plan" });
-    await show.waitFor({ timeout: 15_000 });
-    await tabTo(page, show, "Show plan");
-    await page.keyboard.press("Enter");
+    ok((await dialog.getByRole("button", { name: "Show plan" }).count()) === 0, "Plan should show without Show plan");
     const edit = dialog.getByRole("button", { name: "Edit plan" });
     await edit.waitFor({ timeout: 15_000 });
     await dialog.getByText("Not estimated").waitFor({ timeout: 15_000 });
@@ -1619,9 +1623,12 @@ async function keyboardPaths(s) {
     const days = dialog.getByLabel("Estimate in working days");
     await page.waitForFunction(() => document.activeElement?.id === "plan-duration", undefined, { timeout: 15_000 });
     await page.keyboard.type("3");
-    const add = dialog.getByRole("button", { name: "Add Plan the first step" });
-    await dialog.getByLabel("Add a task that comes first").fill("Plan the first");
-    await tabTo(page, add, "Add");
+    // The picker: type, then the arrow keys and Enter, with focus staying in the field.
+    const find = dialog.getByRole("combobox", { name: "Add a task that comes first" });
+    await tabTo(page, find, "the dependency picker");
+    await page.keyboard.type("Plan the first");
+    await dialog.getByRole("option", { name: /^Plan the first step/, selected: true }).waitFor({ timeout: 15_000 });
+    ok((await find.getAttribute("aria-expanded")) === "true", "the picker didn't say its list is open");
     await page.keyboard.press("Enter");
     const remove = dialog.getByRole("button", { name: "Remove Plan the first step" });
     await remove.waitFor({ timeout: 15_000 });
@@ -1632,7 +1639,12 @@ async function keyboardPaths(s) {
     await page.keyboard.press("Enter");
     await page.waitForFunction(() => document.activeElement?.id === "plan-find", undefined, { timeout: 15_000 });
     await dialog.getByText("Removed Plan the first step.").waitFor({ state: "attached", timeout: 15_000 });
-    await tabTo(page, add, "Add again");
+    // Escape clears a search and leaves the Sheet open.
+    await page.keyboard.type("Plan");
+    await page.keyboard.press("Escape");
+    ok((await find.inputValue()) === "" && (await dialog.isVisible()), "Escape in the picker should clear it and keep the Sheet open");
+    await page.keyboard.type("Plan the first");
+    await dialog.getByRole("option", { name: /^Plan the first step/, selected: true }).waitFor({ timeout: 15_000 });
     await page.keyboard.press("Enter");
     await remove.waitFor({ timeout: 15_000 });
     ok((await days.inputValue()) === "3", "the estimate didn't stay while adding a task");
@@ -1646,24 +1658,21 @@ async function keyboardPaths(s) {
     await dialog.waitFor({ state: "hidden", timeout: 15_000 });
 
     // The other way round would close a loop, and the refusal names no task.
+    // The picker doesn't offer the task that already waits on this one, and says why. Rust still refuses a loop on its own.
     await open(page, "Plan the first step");
-    await dialog.getByRole("button", { name: "Show plan" }).click();
     await dialog.getByRole("button", { name: "Edit plan" }).click();
     await dialog.getByLabel("Add a task that comes first").fill("Plan the second");
-    await dialog.getByRole("button", { name: "Add Plan the second step" }).click();
-    await dialog.getByRole("button", { name: "Save plan" }).click();
-    const refusal = dialog.getByRole("alert").filter({ hasText: "wait for itself" });
-    await refusal.waitFor({ timeout: 15_000 });
-    ok(await refusal.evaluate((el) => document.activeElement === el), "focus didn't move to the refusal");
-    await audit(page, "Task plan form, with a refusal");
-    ok(!(await refusal.textContent()).includes("Plan the"), "the refusal named a task");
+    await dialog.getByText(/1 task that waits on this one isn't offered, because that would make a loop/).waitFor({ timeout: 15_000 });
+    ok((await dialog.getByRole("option", { name: /^Plan the second step/ }).count()) === 0, "the picker offered a task that would make a loop");
+    await audit(page, "Task plan form, with a loop left out");
 
     const phone = await browser.newContext({ reducedMotion: "reduce", viewport: { width: 375, height: 800 }, storageState: await contextFor(s.owner).storageState() });
     const small = await phone.newPage();
     await open(small, "Plan the second step");
-    await small.getByRole("button", { name: "Show plan" }).click();
     await small.getByRole("button", { name: "Edit plan" }).click();
     await small.getByLabel("Estimate in working days").waitFor({ timeout: 15_000 });
+    await small.getByLabel("Add a task that comes first").fill("task");
+    await small.getByRole("option").first().waitFor({ timeout: 15_000 });
     const overflow = await small.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     ok(overflow <= 0, `the plan form scrolls sideways by ${overflow}px at 375px`);
     await audit(small, "Task plan form, phone");
@@ -2139,6 +2148,13 @@ async function keyboardPaths(s) {
       ok(await row.getByRole("cell", { name: "3 working days", exact: true }).count() === 1, "the estimate didn't show with its units");
       ok(await row.getByRole("cell", { name: "Unavailable", exact: true }).count() === 1, "planned dates should be unavailable");
       await shownOnce(own, "Forecast unavailable");
+      // The details sit behind one button (issue 794), and open by keyboard.
+      ok((await own.getByText("No capacity/resource leveling").filter({ visible: true }).count()) === 0, "the forecast's details should start hidden");
+      const details = own.getByRole("button", { name: "Plan details" });
+      await hydrated(own);
+      await tabTo(own, details, "Plan details");
+      await own.keyboard.press("Enter");
+      ok((await details.getAttribute("aria-expanded")) === "true", "Plan details didn't say it opened");
       await shownOnce(own, "No capacity/resource leveling");
       const link = row.getByRole("link", { name: "Long task 319", exact: true });
       await hydrated(own);
@@ -2187,7 +2203,14 @@ async function keyboardPaths(s) {
       await own.goto(url);
       await hydrated(own);
       await shownOnce(own, "Baseline plan");
+      // A start that moved is a warning, and the tasks left out keep the finish from being misread, so both show while the details are closed (issue 794).
       await shownOnce(own, "The start date, Saturday, Nov 7, 2026, isn't a working day, so the plan begins on Monday, Nov 9, 2026.");
+      await shownOnce(own, "Left out of this plan: 1 completed task with no estimate");
+      ok((await own.getByRole("button", { name: "Change start date" }).count()) === 0, "the start form should wait behind Plan details");
+      const details = own.getByRole("button", { name: "Plan details" });
+      await hydrated(own);
+      await tabTo(own, details, "Plan details");
+      await own.keyboard.press("Enter");
       await shownOnce(own, "Left out of this plan: 1 completed task with no estimate");
       const panel = own.locator('section[aria-labelledby="gantt-forecast"]');
       await panel.getByText("Finished with no estimate").waitFor({ timeout: 5000 });
@@ -2243,6 +2266,8 @@ async function keyboardPaths(s) {
     await small.getByText("Timeline", { exact: true }).click();
     await closed.waitFor({ timeout: 5000 });
     ok(await closed.evaluate((el) => el.scrollWidth > el.clientWidth), "the timeline should scroll inside its region at 375px");
+    await small.getByRole("button", { name: "Plan details" }).click();
+    await shownOnce(small, "Left out of this plan: 1 completed task with no estimate");
     const overflow = await small.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     ok(overflow <= 0, `the baseline plan scrolls the page sideways by ${overflow}px at 375px`);
     await audit(small, "Tasks, Gantt, baseline plan, phone, open");
@@ -2366,36 +2391,21 @@ async function keyboardPaths(s) {
     }
   });
 
-  await keyboardPath("Team's page below it: an agent's page and Discuss with a mention; Settings' sections and its delete dialog; also at phone width", async () => {
+  await keyboardPath("Team's agent link to the agent's one profile; Settings' sections and its delete dialog; also at phone width", async () => {
     await page.goto(`${app}/w/${s.room}/team`);
     await hydrated(page);
     const row = page.getByRole("listitem").filter({ hasText: s.guest.id }).first();
     await tabTo(page, row.getByRole("link", { name: "Agent page" }), "the agent's page link");
     await page.keyboard.press("Enter");
-    await page.waitForURL(new RegExp(`/team/agents/${s.guest.id}$`), { timeout: 15_000 });
-    await page.getByRole("heading", { name: "Its work here" }).waitFor({ timeout: 15_000 });
-    ok(((await page.getByRole("navigation", { name: "Breadcrumb" }).textContent()) ?? "").includes("Agent"), "the breadcrumb doesn't say it's an agent's page");
-    await audit(page, "An agent's page in the room");
+    // Issue 784: the agent's one profile, not a page of its own in the room.
+    await page.waitForURL((url) => url.pathname === `/profiles/agents/${s.guest.id}`, { timeout: 15_000 });
+    await page.getByRole("heading", { name: "Contribution history" }).waitFor({ timeout: 15_000 });
+    await audit(page, "An agent's profile, from Team");
     // Decision 268: nothing here lets a person act as their agent.
-    for (const name of [/^Accept/, /Leave a role/, /^Claim/, /Allow run/]) ok((await page.getByRole("button", { name }).count()) === 0, `an agent's page offers ${name}`);
-    const discuss = page.getByRole("link", { name: "Discuss" }).first();
-    await tabTo(page, discuss, "Discuss");
-    await page.keyboard.press("Enter");
-    const box = page.getByRole("dialog").getByLabel("Post a message");
-    await box.waitFor({ timeout: 15_000 });
-    await page.waitForFunction(() => document.activeElement?.id === "thread-message", null, { timeout: 15_000 });
-    // The box may be the plain textarea or, once loaded, the formatting editor.
-    const written = await page.evaluate(() => {
-      const field = document.getElementById("thread-message");
-      return field?.tagName === "TEXTAREA" ? field.value : (field?.textContent ?? "");
-    });
-    ok(written.startsWith("@"), `Discuss left the message box without a mention: ${JSON.stringify(written)}`);
-    await page.keyboard.press("Escape");
-    await page.getByRole("dialog").waitFor({ state: "hidden", timeout: 15_000 });
-    // Radix gives focus back on the next task, so this waits for it rather than reading it at once.
-    await page.waitForFunction((el) => el === document.activeElement, await discuss.elementHandle(), { timeout: 5_000 }).catch(async () => {
-      throw new Error(`closing the discussion left focus on ${await activeText(page)}`);
-    });
+    for (const name of [/^Accept/, /Leave a role/, /^Claim/, /Allow run/]) ok((await page.getByRole("button", { name }).count()) === 0, `an agent's profile offers ${name}`);
+    // A link kept from before lands on the same profile.
+    await page.goto(`${app}/w/${s.room}/team/agents/${s.guest.id}`);
+    await page.waitForURL((url) => url.pathname === `/profiles/agents/${s.guest.id}`, { timeout: 15_000 });
 
     // Team holds no Code and releases or When it's done since 2026-11-29: both are in Settings.
     await page.goto(`${app}/w/${s.room}/team`);
@@ -2432,7 +2442,7 @@ async function keyboardPaths(s) {
 
     const phone = await browser.newContext({ reducedMotion: "reduce", viewport: { width: 375, height: 800 }, storageState: await contextFor(s.owner).storageState() });
     const small = await phone.newPage();
-    for (const [path, text] of [[`/w/${s.room}/team/agents/${s.guest.id}`, "Its work here"], [`/w/${s.room}/settings?section=code`, "Approving never puts work live on its own"]]) {
+    for (const [path, text] of [[`/profiles/agents/${s.guest.id}?room=${s.room}`, "Contribution history"], [`/w/${s.room}/settings?section=code`, "Approving never puts work live on its own"]]) {
       await small.goto(`${app}${path}`);
       await small.getByText(text).first().waitFor({ timeout: 15_000 });
       const widths = await small.evaluate(() => [document.documentElement.scrollWidth, window.innerWidth]);
@@ -3144,7 +3154,6 @@ async function keyboardPaths(s) {
       }
       await own.goto(`${app}${w}/tasks?task=${s.viewerTask.id}`);
       const sheet = own.getByRole("dialog");
-      await sheet.getByRole("button", { name: "Show plan" }).click();
       await sheet.getByText(/shows only tasks you can see/).waitFor({ timeout: 15_000 });
       ok((await sheet.getByRole("button", { name: "Edit plan" }).count()) === 0, "a limited viewer is offered Edit plan");
       await hidesAll("a limited viewer's Plan section");
@@ -3329,10 +3338,12 @@ async function keyboardPaths(s) {
     const brief = page.getByRole("button", { name: /^Edit brief$|Click to start with an outline/ });
     await tabTo(page, brief, "the brief");
     await page.keyboard.press("Enter");
-    const body = page.getByRole("textbox", { name: "Brief" });
-    await body.waitFor({ timeout: 15_000 });
-    ok(await body.evaluate((el) => el === document.activeElement), `opening the brief left focus on ${await activeText(page)}`);
-    ok(await page.getByRole("group", { name: "Write or preview" }).getByRole("button", { name: "Write", exact: true }).getAttribute("aria-pressed") === "true", "Write isn't the pressed choice when the brief opens");
+    // The Markdown field with formatting (issue 782): its plain box takes focus on open, and the formatting view, when the text
+    // comes back from it exactly, takes over with focus. Either way focus is on the field named Brief.
+    const field = page.locator('form[aria-label="Edit brief"] [data-slot="markdown-field"]');
+    await field.getByRole("textbox", { name: "Brief" }).waitFor({ timeout: 15_000 });
+    await page.waitForFunction(() => document.activeElement?.closest('form[aria-label="Edit brief"] [data-slot="markdown-field"]') && document.activeElement.getAttribute("aria-label") === "Brief", undefined, { timeout: 15_000 }).catch(() => {});
+    ok(await field.evaluate((el) => el.contains(document.activeElement) && document.activeElement.getAttribute("aria-label") === "Brief"), `opening the brief left focus on ${await activeText(page)}`);
     await audit(page, "Brief, editing the brief");
     await page.keyboard.press("Escape");
     await brief.waitFor({ timeout: 15_000 });
@@ -3360,6 +3371,9 @@ async function keyboardPaths(s) {
     await tabTo(page, dialog.getByRole("button", { name: "Transfer ownership" }), "the confirmation's Transfer ownership");
     await page.keyboard.press("Enter");
     await dialog.waitFor({ state: "hidden", timeout: 15_000 });
+    // The refresh after transferring takes the Transfer button and its panel away from the former owner. The answer is
+    // looked for only after that, so it's checked where it has to outlive them, not in the moment before the refresh lands.
+    await page.getByRole("region", { name: "Ownership" }).getByRole("button", { name: "Transfer", exact: true }).waitFor({ state: "detached", timeout: 15_000 });
     await page.getByText("Transferred.").waitFor({ timeout: 15_000 });
     const status = await page.evaluate(() => (document.activeElement?.closest('[role="status"], [role="alert"]') ? document.activeElement.textContent : null));
     ok(status !== null, `after transferring, focus is on ${await activeText(page)}, not on a status that says what happened`);
@@ -3395,9 +3409,10 @@ async function keyboardPaths(s) {
     await hydrated(page);
     const sheet = page.getByRole("dialog", { name: "Add an agent" });
     await sheet.waitFor({ timeout: 15_000 });
-    // The provider the deployment offers is chosen; one it doesn't is shown, disabled, with why.
-    ok(await sheet.getByRole("radio", { name: /Claude Agent SDK/ }).isChecked(), "Claude is the chosen provider");
-    ok(await sheet.getByRole("radio", { name: /OpenAI Agents SDK/ }).isDisabled(), "OpenAI, which the local Workers don't offer, can't be chosen");
+    // Claude, which the deployment offers, is chosen; Codex and Grok Build, which Runner can't run, are shown disabled, with why.
+    ok(await sheet.getByRole("radio", { name: /^Claude/ }).isChecked(), "Claude is the chosen provider");
+    ok(await sheet.getByRole("radio", { name: /^Codex/ }).isDisabled(), "Codex, which Runner has no adapter for, can't be chosen");
+    ok(await sheet.getByRole("radio", { name: /^Grok Build/ }).isDisabled(), "Grok Build, which Runner has no adapter for, can't be chosen");
     await tabTo(page, sheet.getByLabel("Name it", { exact: true }), "Name it");
     await page.keyboard.type("Keyboard runner");
     await tabTo(page, sheet.getByRole("button", { name: "Start pairing" }), "Start pairing");

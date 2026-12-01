@@ -11,7 +11,7 @@ import { SheetLink } from "@/components/sheet/target-sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { clientQuery } from "@/lib/gateway/client";
 import { ConnectionBadge } from "./connection-badge";
-import { initialsOf, onStatusAnnounced, type AgentConnection, type ConnectionStatus, type DirectoryAgent } from "./model";
+import { initialsOf, isArchived, onStatusAnnounced, type AgentConnection, type ConnectionStatus, type DirectoryAgent } from "./model";
 
 export type AgentRow = {
   agent: DirectoryAgent;
@@ -23,8 +23,11 @@ export type AgentRow = {
 /** Connection state takes one read per row, so a long list can't spend the person's rate limit. */
 export const MAX_STATUS_READS = 12;
 
-/** A read's answer, fetched here or announced by a Sheet, with the directory's `revoked_at` the row had when it came. */
-type Read = { status: ConnectionStatus | null; under: number | null };
+/**
+ * A read's answer, fetched here or announced by a Sheet, with the directory's `revoked_at` the row had when it came.
+ * `archived` is the owner's hide (issue 783), which only the agent's own read knows: the directory never says.
+ */
+type Read = { status: ConnectionStatus | null; archived: boolean; under: number | null };
 
 /**
  * A read still counts while the directory's `revoked_at` is what it was when the read came. Once that changes (a disconnect
@@ -70,7 +73,7 @@ function useStatuses(rows: AgentRow[]) {
       // Read under this value already, or being read under it. Anything else (never asked, or a stale read) is asked again.
       if (read ? read.under === under : askedUnder.current.get(id) === under) continue;
       if (spent.current >= MAX_STATUS_READS) {
-        setReads((previous) => (id in previous ? previous : { ...previous, [id]: { status: null, under } }));
+        setReads((previous) => (id in previous ? previous : { ...previous, [id]: { status: null, archived: false, under } }));
         continue;
       }
       spent.current += 1;
@@ -82,7 +85,7 @@ function useStatuses(rows: AgentRow[]) {
         .then((result) => {
           // A newer ask, or a Sheet's answer since, wins over this one.
           if (latest.current.get(id) !== ask) return;
-          setReads((previous) => ({ ...previous, [id]: { status: result?.ok ? result.data.status : null, under } }));
+          setReads((previous) => ({ ...previous, [id]: { status: result?.ok ? result.data.status : null, archived: result?.ok ? isArchived(result.data) : false, under } }));
         });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -90,17 +93,24 @@ function useStatuses(rows: AgentRow[]) {
 
   useEffect(
     () =>
-      onStatusAnnounced((id, status) => {
+      onStatusAnnounced((id, status, archived) => {
         latest.current.set(id, (latest.current.get(id) ?? 0) + 1);
-        setReads((previous) => ({ ...previous, [id]: { status, under: revokedRef.current.get(id) ?? null } }));
+        setReads((previous) => ({ ...previous, [id]: { status, archived, under: revokedRef.current.get(id) ?? null } }));
       }),
     [],
   );
-  return (row: AgentRow): ConnectionStatus | null | undefined => {
+  const statusOf = (row: AgentRow): ConnectionStatus | null | undefined => {
     const read = reads[row.agent.id];
     if (!read) return row.canOpen ? undefined : null;
     return current(read, row.agent.revoked_at);
   };
+  /** Archived only on a read that still counts and says it's not connected. Without one, it isn't hidden. */
+  const archivedOf = (row: AgentRow) => {
+    const read = reads[row.agent.id];
+    const status = read ? current(read, row.agent.revoked_at) : null;
+    return status !== null && status !== "active" && read?.archived === true;
+  };
+  return { statusOf, archivedOf };
 }
 
 /**
@@ -114,12 +124,13 @@ export function isDisconnected(row: AgentRow, status: ConnectionStatus | null | 
 }
 
 export function AgentList({ rows, truncated, canConnect }: { rows: AgentRow[]; truncated: boolean; canConnect: boolean }) {
-  const statusOf = useStatuses(rows);
+  const { statusOf, archivedOf } = useStatuses(rows);
   if (rows.length === 0) {
     return <EmptyState>{canConnect ? "Your organizations have no agents yet. Add one to give it an identity here." : "Your organizations have no agents yet. An organization admin can add one."}</EmptyState>;
   }
   const statuses = Object.fromEntries(rows.map((row) => [row.agent.id, statusOf(row)]));
-  const disconnected = rows.filter((row) => isDisconnected(row, statuses[row.agent.id]));
+  const archived = rows.filter((row) => archivedOf(row));
+  const disconnected = rows.filter((row) => isDisconnected(row, statuses[row.agent.id]) && !archivedOf(row));
   const listed = rows.filter((row) => !isDisconnected(row, statuses[row.agent.id]));
   return (
     <>
@@ -132,6 +143,13 @@ export function AgentList({ rows, truncated, canConnect }: { rows: AgentRow[]; t
         <details className="rounded-[14px] border border-border bg-surface">
           <summary className="min-h-6 w-fit cursor-pointer rounded-sm px-4 py-3 text-sm font-medium outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:ring-inset">Disconnected ({disconnected.length})</summary>
           <Rows rows={disconnected} statuses={statuses} className="border-t border-border" />
+        </details>
+      ) : null}
+      {archived.length > 0 ? (
+        <details className="rounded-[14px] border border-border bg-surface">
+          <summary className="min-h-6 w-fit cursor-pointer rounded-sm px-4 py-3 text-sm font-medium outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:ring-inset">Archived ({archived.length})</summary>
+          <p className="border-t border-border px-4 py-3 text-sm text-muted-foreground">Hidden from your list. Their workrooms, tasks and history are kept. Open one to restore it.</p>
+          <Rows rows={archived} statuses={statuses} className="border-t border-border" />
         </details>
       ) : null}
       {truncated ? <p className="text-sm text-muted-foreground">Showing the newest 500 agents. There are more, and there&apos;s no way to page to them yet.</p> : null}
@@ -182,7 +200,7 @@ function Rows({ rows, statuses, className }: { rows: AgentRow[]; statuses: Recor
   );
 }
 
-/** Opens the one Sheet for adding an agent: Runner pairing first, connecting an agent you already run second. */
+/** Opens the one Sheet for adding an agent: pick the agent, then pair Runner. */
 export function ConnectLink() {
   return (
     <Button asChild className="min-h-11 sm:min-h-9">

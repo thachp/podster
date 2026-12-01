@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 pub mod a2a;
+pub mod agent_archive;
 pub mod app_bindings;
 pub mod app_code;
 pub mod app_env;
@@ -50,6 +51,8 @@ pub mod store_reconcile;
 pub mod submission_files;
 pub mod task_change;
 pub mod task_inputs;
+pub mod task_key;
+pub mod upstream_link;
 pub mod write_budget;
 
 pub const MAX_ARTIFACTS: usize = 10;

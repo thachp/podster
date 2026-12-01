@@ -1,9 +1,10 @@
-//! The public read surface's two API routes (M4 step 7, ADR 0008).
+//! The public read surface's API routes (M4 step 7, ADR 0008).
 //!
 //! - **`GET /v1/public/workrooms/{handle}`**, the room page, is the only route that takes the gateway's public assertion.
 //!   It's verified here with `verify_room_page_caller`, before and apart from the identity every other route verifies, so
 //!   no other route can be handed a public caller.
 //! - **`GET /v1/public/explore`** needs sign-in (decision 155), so it's routed after the identity check like any route.
+//!   So does **`GET /v1/public/explore/{handle}`**, Explore's preview of one room (issue 787).
 //!
 //! `public_workroom_index` only says which room to ask. The room decides from its current state, and anything not public
 //! now, a missing or malformed handle, `PUBLIC_ROOMS` off, or an index row that isn't resolvable, gets the same not-found
@@ -91,6 +92,7 @@ pub async fn room_page(req: Request, env: Env, handle: &str) -> R<Response> {
                 verified_email: None,
                 gen: identity.gen,
                 linker: None,
+                upstream_link: None,
                 workspace_id: String::new(),
             })
         }
@@ -327,6 +329,53 @@ pub async fn explore(env: &Env, caller: &Caller, url: &Url, req: &Request) -> R<
     Ok(Response::from_json(
         &json!({ "workrooms": workrooms, "next_cursor": next_cursor }),
     )?)
+}
+
+/// Explore's preview of one room (issue 787, ruling 6 of 2026-12-01). The index's `listed` row only says which room to ask,
+/// as for an Explore page, and the room builds the preview from its public view now. Anything it refuses, a malformed handle
+/// and public rooms switched off all get the same not-found, the latter two without reaching a room.
+pub async fn explore_preview(
+    env: &Env,
+    caller: &Caller,
+    handle: &str,
+    req: &Request,
+) -> R<Response> {
+    if !enabled(env, req)? || !is_public_handle(handle) {
+        return not_found();
+    }
+    let found = env
+        .d1("DB")?
+        .prepare(
+            "SELECT workspace_id FROM public_workroom_index WHERE public_handle = ? AND listed = 1",
+        )
+        .bind(&[handle.into()])?
+        .first::<Value>(None)
+        .await?;
+    let Some(workspace) = found.and_then(|row| row["workspace_id"].as_str().map(str::to_owned))
+    else {
+        return not_found();
+    };
+    let mut caller = caller.clone();
+    caller.workspace_id = workspace.clone();
+    let headers = caller_header(&caller)?;
+    test_headers(req, &headers)?;
+    let path = format!(
+        "{}?handle={handle}",
+        crate::workspace::INTERNAL_EXPLORE_PREVIEW
+    );
+    let response = forward(
+        room(env, &workspace)?,
+        &path,
+        "",
+        headers,
+        Method::Get,
+        None,
+    )
+    .await?;
+    if response.status_code() != 200 {
+        return not_found();
+    }
+    Ok(response)
 }
 
 /// One candidate, confirmed by its room, or `None`.

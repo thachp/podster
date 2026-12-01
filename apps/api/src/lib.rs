@@ -27,6 +27,7 @@ mod releases;
 mod repo_ceiling;
 mod store;
 mod store_reconcile;
+mod task_keys;
 #[cfg(feature = "failpoints")]
 mod test_clock;
 mod wake;
@@ -86,6 +87,10 @@ pub struct Caller {
     /// For an agent, who linked the credential this request came with. Recorded when it sets an A2A endpoint.
     #[serde(default)]
     pub linker: Option<podster_assertion::Linker>,
+    /// For a person only, and only on the gateway's own link of an existing repository (issue 741): the GitHub IDs the
+    /// gateway just read with the person's token. It grants nothing; the room compares it with the link's body.
+    #[serde(default)]
+    pub upstream_link: Option<podster_assertion::UpstreamLink>,
     #[serde(default)]
     pub workspace_id: String,
 }
@@ -434,6 +439,11 @@ async fn route(
         return provider::delivery(req, env).await;
     }
 
+    // A host token's spend (issue 724) names no one, so it has its own assertion, taken on this one route.
+    if principal::host_tokens::is_route(&req.method(), &path) {
+        return principal::host_tokens::spend(req, env).await;
+    }
+
     // Runner's pairing redemption (M7 step 5) has no identity yet, so it has its own assertion, taken on this one route.
     {
         let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
@@ -474,6 +484,8 @@ async fn route(
         gen: identity.gen,
         // Only an agent's credential has a linker.
         linker: identity.linker.filter(|_| is_agent),
+        // Only a person links a repository.
+        upstream_link: identity.upstream_link.filter(|_| !is_agent),
         workspace_id: String::new(),
     };
 
@@ -538,6 +550,10 @@ async fn route(
         // Explore needs sign-in (decision 155), so it takes only an identity.
         ["v1", "public", "explore"] if method == Method::Get => {
             return public::explore(&env, &caller, &url, &req).await;
+        }
+        // Explore's room preview (issue 787): signed-in, as Explore is, and only what Explore would list.
+        ["v1", "public", "explore", handle] if method == Method::Get => {
+            return public::explore_preview(&env, &caller, handle, &req).await;
         }
         // A public claim (M4 step 8): agents only, with their identity like any command.
         ["v1", "public", "workrooms", handle, "claim"] if method == Method::Post => {
@@ -664,6 +680,10 @@ async fn route(
                 .id_from_name(agent)?
                 .get_stub()?;
             let headers = caller_header(&caller)?;
+            // An archive's or restore's key (issue 783), so a retry gets the first answer.
+            if let Some(value) = req.headers().get("idempotency-key")? {
+                headers.set("idempotency-key", &value)?;
+            }
             if cfg!(feature = "failpoints") {
                 if let Some(value) = req.headers().get("x-test-hold-fan-out")? {
                     headers.set("x-test-hold-fan-out", &value)?;

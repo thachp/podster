@@ -3,7 +3,8 @@ import { plainName } from "@/components/agent-content/text";
 export const MAX_DURATION_DAYS = 260;
 export const MAX_PREDECESSORS = 50;
 
-type PlanTask = { id: string; title: string; status: string; assignee: string | null; reviewer: string; duration_days: number | null };
+/** `key` is the task's board key (issue 793), such as `CE-42`. A read from before keys has none, and the picker finds a task without it. */
+type PlanTask = { id: string; title: string; status: string; assignee: string | null; reviewer: string; duration_days: number | null; key?: string | null };
 type PlanEdge = { predecessor: string; successor: string };
 
 /** One task in a baseline. Dates are local calendar dates, and a finish is the span's last working day. */
@@ -74,11 +75,39 @@ export function repeatedTitles(plan: PlanRead) {
   return repeated;
 }
 
-/** Candidates to add, excluding this task and what's already chosen, with how many matched before the list was cut. */
+export const successorsOf = (plan: PlanRead, task: string) => plan.edges.filter((edge) => edge.predecessor === task).map((edge) => edge.successor);
+
+/**
+ * Every task this read shows waiting on `task`, directly or through others. Adding one of them as a predecessor would make a
+ * loop. Only a guide, because a cut read can miss links: Rust refuses a loop either way (`dependency_cycle`).
+ */
+export function waitingOn(plan: PlanRead, task: string) {
+  const after = new Map<string, string[]>();
+  for (const { predecessor, successor } of plan.edges) after.set(predecessor, [...(after.get(predecessor) ?? []), successor]);
+  const found = new Set<string>();
+  const next = [task];
+  while (next.length > 0) {
+    for (const other of after.get(next.pop()!) ?? []) {
+      if (other === task || found.has(other)) continue;
+      found.add(other);
+      next.push(other);
+    }
+  }
+  return found;
+}
+
+/**
+ * Candidates to add, by title, task ID or display key, excluding this task, what's chosen, and what would make a loop, with how
+ * many matched before the list was cut and how many matched but would loop. An exact ID or key comes first.
+ */
 export function candidates(plan: PlanRead, task: string, chosen: string[], filter: string, limit = 10) {
   const wanted = filter.trim().toLowerCase();
-  const matches = plan.tasks.filter((other) => other.id !== task && !chosen.includes(other.id) && plainName(other.title).toLowerCase().includes(wanted));
-  return { shown: matches.slice(0, limit), total: matches.length };
+  const loops = waitingOn(plan, task);
+  const exact = (other: PlanTask) => wanted !== "" && (other.id.toLowerCase() === wanted || other.key?.toLowerCase() === wanted);
+  const matching = plan.tasks.filter((other) => other.id !== task && !chosen.includes(other.id) && (plainName(other.title).toLowerCase().includes(wanted) || other.id.toLowerCase().includes(wanted) || (other.key?.toLowerCase().includes(wanted) ?? false)));
+  const matches = matching.filter((other) => !loops.has(other.id));
+  const ordered = [...matches.filter(exact), ...matches.filter((other) => !exact(other))];
+  return { shown: ordered.slice(0, limit), total: matches.length, looping: matching.length - matches.length };
 }
 
 const NOTHING_CHANGED = "That didn't save, and nothing changed.";

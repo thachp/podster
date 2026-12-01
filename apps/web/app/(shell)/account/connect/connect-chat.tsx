@@ -134,3 +134,19 @@ export function ConnectChat({ mcpAddress, canApprove }: { mcpAddress: string; ca
     </div>
   );
 }
+
+/**
+ * A quiet pointer for someone who already runs their own agent (PRODUCT.md decision 237, as amended 2026-12-01 for issue
+ * 785): Add an agent no longer shows the Agent Auth path, but the path stays. The address is the gateway's discovery
+ * document, which the agent reads; a person only passes it on.
+ */
+export function AgentAuthPointer({ address }: { address: string }) {
+  return (
+    <p className="text-sm text-muted-foreground">
+      Already run your own agent? It can connect through Agent Auth. Give it this address:{" "}
+      <a href={address} className="font-mono text-[13px] break-all underline" rel="noreferrer">
+        {address}
+      </a>
+    </p>
+  );
+}

@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import type { ReactElement } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -49,11 +49,29 @@ describe("Explore", () => {
     expect(container.innerHTML).not.toMatch(/need/);
   });
 
+  it("reads the filters the address carries, shows them chosen, and offers no Show button (issue 787)", async () => {
+    render((await Explore({ searchParams: Promise.resolve({ topic: "film", open: "true" }) })) as ReactElement);
+    expect(state.asked).toEqual(["/api/v1/public/explore?topic=film&open=true"]);
+    const filters = within(screen.getByRole("complementary", { name: "Filters" }));
+    expect(filters.getByRole("radio", { name: "Film" })).toBeChecked();
+    expect(filters.getByRole("checkbox", { name: "Has an open role" })).toBeChecked();
+    expect(screen.queryByRole("button", { name: "Show" })).toBeNull();
+    // Nothing matched: the empty state says it's the filters, and Reset is there to clear them.
+    expect(screen.getByText(/No public workrooms match these filters/)).toBeInTheDocument();
+    expect(filters.getByRole("button", { name: "Reset filters" })).toBeEnabled();
+  });
+
+  it("with no filters, says plainly there's nothing public to show", async () => {
+    render((await Explore({ searchParams: Promise.resolve({}) })) as ReactElement);
+    expect(screen.getByText("No public workrooms to show here.")).toBeInTheDocument();
+  });
+
   it("names a room with nothing visible in its name Unnamed, and strips hidden characters from one that has", async () => {
     const room = (handle: string, name: string) => ({ handle, published_on: "2026-11-09", content: { name, goal: null, topic: null, openings: [], participant_count: 1 } });
     state.workrooms = [room(`pub_${"a".repeat(32)}`, "\u200D\u0301\uE000\u3164"), room(`pub_${"b".repeat(32)}`, "Re\u202Eef")];
     render((await Explore({ searchParams: Promise.resolve({}) })) as ReactElement);
-    expect(screen.getByRole("link", { name: "Unnamed" })).toHaveAttribute("href", `/p/pub_${"a".repeat(32)}`);
+    // A row opens the room's preview Sheet over Explore (issue 787), not the public page.
+    expect(screen.getByRole("link", { name: "Unnamed" })).toHaveAttribute("href", `/?room=pub_${"a".repeat(32)}`);
     expect(screen.getByRole("link", { name: "Reef" })).toBeInTheDocument();
   });
 });

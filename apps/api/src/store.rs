@@ -907,6 +907,42 @@ CREATE TABLE IF NOT EXISTS upstream_pr (task_id TEXT PRIMARY KEY REFERENCES task
 CREATE TABLE IF NOT EXISTS task_base (task_id TEXT PRIMARY KEY REFERENCES task (id),
   base_sha TEXT NOT NULL CHECK (length(base_sha) IN (40, 64) AND base_sha NOT GLOB '*[^0-9a-f]*'),
   recorded_at INTEGER NOT NULL CHECK (typeof(recorded_at) = 'integer')) WITHOUT ROWID;
+",
+// Step 73 (issue 741, slice E5): what a request to link a person's own GitHub repository names, one row a request, from
+// the link command until its job ends. Step 72 keyed the upstream's facts by the link, which a request has none of until
+// it's ready, so a pending request held nowhere to keep the two IDs the gateway verified. A request with no row is a
+// managed repository's, as every request before it is. The upstream's ID and its installation's, from the command, and its
+// `owner/name` as the job last read it with the upstream App's token, for display only: a name never identifies it, and
+// the room's link read shows it beside the copy. `created_repo_id` is the copy this request's own accepted fork recorded,
+// the only repository it may ever delete (the architect's ruling of 2026-12-01 on PR 809); `delete_attempts` and
+// `delete_next_at` keep a delete of a failed request's copy that wasn't done, to try again. IDs, a display name and times
+// only. A new table, so the step runs again safely. The room's erasure empties it.
+"
+CREATE TABLE IF NOT EXISTS repo_request_source (request_id TEXT PRIMARY KEY REFERENCES repo_request (id),
+  upstream_repo_id INTEGER NOT NULL CHECK (typeof(upstream_repo_id) = 'integer' AND upstream_repo_id > 0),
+  upstream_installation_id INTEGER NOT NULL CHECK (typeof(upstream_installation_id) = 'integer' AND upstream_installation_id > 0),
+  upstream_full_name TEXT CHECK (upstream_full_name IS NULL OR length(upstream_full_name) BETWEEN 3 AND 140),
+  created_repo_id INTEGER CHECK (created_repo_id IS NULL OR (typeof(created_repo_id) = 'integer' AND created_repo_id > 0)),
+  delete_attempts INTEGER NOT NULL DEFAULT 0 CHECK (typeof(delete_attempts) = 'integer' AND delete_attempts >= 0),
+  delete_next_at INTEGER CHECK (delete_next_at IS NULL OR typeof(delete_next_at) = 'integer')) WITHOUT ROWID;
+",
+// Step 74 (issue 793; the architect's ruling 7 of 2026-12-01): task keys such as `CE-42` (`crate::task_keys`).
+// `task_key_board` is the room's one row: its prefix, fixed once written, and the counter the next key's number comes from,
+// moved on in the transaction that makes a task. `task_key` is each task's number, never given twice in the room. Every
+// task already in the room is numbered here in the order it was made, from 1; the prefix for them is worked out from the
+// room's name as it is now, after the steps run (`task_keys::settle_after_migration`), since SQL can't. New tables, so the
+// step runs again safely, numbering only tasks without one, after the highest number given. The room's erasure empties both.
+"
+CREATE TABLE IF NOT EXISTS task_key_board (id INTEGER PRIMARY KEY CHECK (id = 1),
+  prefix TEXT NOT NULL CHECK (length(prefix) BETWEEN 2 AND 5 AND prefix GLOB '[A-Z]*' AND prefix NOT GLOB '*[^A-Z0-9]*'),
+  next_number INTEGER NOT NULL CHECK (typeof(next_number) = 'integer' AND next_number >= 1));
+CREATE TRIGGER IF NOT EXISTS task_key_prefix_fixed BEFORE UPDATE OF prefix ON task_key_board WHEN NEW.prefix IS NOT OLD.prefix
+  BEGIN SELECT RAISE(ABORT, 'task key prefix is fixed'); END;
+CREATE TABLE IF NOT EXISTS task_key (task_id TEXT PRIMARY KEY REFERENCES task (id),
+  number INTEGER NOT NULL UNIQUE CHECK (typeof(number) = 'integer' AND number >= 1)) WITHOUT ROWID;
+INSERT INTO task_key (task_id, number)
+  SELECT id, (SELECT coalesce(max(number), 0) FROM task_key) + row_number() OVER (ORDER BY seq)
+  FROM task WHERE id NOT IN (SELECT task_id FROM task_key);
 "];
 
 /// An alarm time as the moment itself, for the objects outside the room. A wait would be counted from a clock the
@@ -998,6 +1034,7 @@ pub fn migrate(sql: &SqlStorage) -> R<()> {
         for migration in MIGRATIONS.iter().skip(current) {
             exec(sql, migration, vec![])?;
         }
+        crate::task_keys::settle_after_migration(sql)?;
         // Test builds only: a room holding this table leaves a reference the room can't satisfy, under deferred checking,
         // as a broken rebuild would, which is how a test shows the check below.
         #[cfg(feature = "failpoints")]
@@ -1198,13 +1235,15 @@ pub fn load_task(sql: &SqlStorage, id: &str) -> R<Option<Task>> {
         .transpose()
 }
 
-pub fn insert_task(sql: &SqlStorage, t: &Task, now: i64) -> R<()> {
+/// Inserts a new task and gives it its key in the same transaction, answering the key.
+pub fn insert_task(sql: &SqlStorage, t: &Task, now: i64) -> R<String> {
     exec(sql, "INSERT INTO task (id, title, instructions, acceptance_criteria, requester_id, assignee_id, reviewer_id, status, version, due_at, follow_up_of, has_linked_repository, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", vec![
         t.id.as_str().into(), t.title.as_str().into(), t.instructions.as_str().into(), opt(&t.acceptance_criteria), t.requester.as_str().into(),
         opt(&t.assignee), t.reviewer.as_str().into(), t.status.name().into(), (t.version as i64).into(), opt_int(t.due_at), opt(&t.follow_up_of),
         flag(t.has_linked_repository), now.into(), now.into(),
-    ])
+    ])?;
+    crate::task_keys::assign(sql, &t.id)
 }
 
 /// Every change to a task's status goes through here. `left_accepted_at` is when it last moved out of `accepted`, and is cleared

@@ -1,7 +1,7 @@
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import { ConnectChat } from "./connect-chat";
+import { AgentAuthPointer, ConnectChat } from "./connect-chat";
 
 const ADDRESS = "https://gateway.example.test/mcp";
 
@@ -69,5 +69,14 @@ describe("Connect your chat", () => {
     const { container } = render(<ConnectChat mcpAddress={ADDRESS} canApprove />);
     expect(container.textContent).not.toMatch(/token|secret|key/i);
     expect(container.querySelectorAll("code")).toHaveLength(1);
+  });
+});
+
+describe("pointer for an agent you already run", () => {
+  it("says Agent Auth still works and links the gateway's discovery address", () => {
+    const discovery = "https://gateway.example.test/.well-known/agent-configuration";
+    render(<AgentAuthPointer address={discovery} />);
+    expect(screen.getByText(/Already run your own agent\? It can connect through Agent Auth\./)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: discovery })).toHaveAttribute("href", discovery);
   });
 });

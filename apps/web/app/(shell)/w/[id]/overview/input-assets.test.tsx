@@ -27,6 +27,8 @@ beforeEach(() => {
   answer = () => undefined;
   upload.uploadFile.mockReset();
   signIn.goToSignIn.mockReset();
+  // test/setup.ts stubs this once, and `unstubAllGlobals` below takes it away. The download's tooltip (Radix) asks for it.
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
     const request = { method: init.method ?? "GET", url, body: init.body ? JSON.parse(String(init.body)) : undefined, key: new Headers(init.headers).get("idempotency-key") };
     sent.push(request);
@@ -102,6 +104,23 @@ describe("the list", () => {
     expect(screen.getByText(/archived, so nothing new/)).toBeInTheDocument();
   });
 
+  it("leaves removed files out entirely: no name, size or Removed row (issue 782)", () => {
+    files = [file({ id: "obj_gone", name: "old-spec.pdf", state: "removed", download_path: null }), file()];
+    show();
+    expect(screen.queryByText("old-spec.pdf")).not.toBeInTheDocument();
+    expect(screen.queryByText("Removed")).not.toBeInTheDocument();
+    expect(screen.getAllByRole("listitem")).toHaveLength(1);
+    expect(row("brief.pdf")).toBeInTheDocument();
+  });
+
+  it("shows the empty state when every file was removed, and still after a refresh", async () => {
+    files = [file({ state: "removed", download_path: null })];
+    show({ initial: null });
+    expect(await screen.findByText("No files yet.")).toBeInTheDocument();
+    expect(screen.queryByRole("list", { name: "Files agents can read" })).not.toBeInTheDocument();
+    expect(screen.queryByText("brief.pdf")).not.toBeInTheDocument();
+  });
+
   it("reads again when the server's read failed, and says so if that fails too", async () => {
     answer = (request) => (request.url.includes("/files?") ? json({ error: { code: "upstream_unavailable" } }, 502) : undefined);
     show({ initial: null });
@@ -143,6 +162,38 @@ describe("downloads", () => {
     await userEvent.click(screen.getByRole("button", { name: "Download brief.pdf" }));
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("brief.pdf isn't there any more, or your access no longer includes it.");
+    expect(screen.queryByRole("listitem", { name: "brief.pdf" })).not.toBeInTheDocument();
+    expect(alert.closest("[tabindex='-1']")).toHaveFocus();
+    expect(row("notes.txt")).toBeInTheDocument();
+  });
+
+  it("is an icon with the file's name as its accessible name, a tooltip, and the filename still shown (issue 782)", async () => {
+    show();
+    const download = screen.getByRole("button", { name: "Download brief.pdf" });
+    expect(download).toHaveTextContent("");
+    expect(within(row("brief.pdf")).getByRole("heading", { name: "brief.pdf" })).toBeVisible();
+    // Reached by the keyboard, with the tooltip on focus.
+    download.focus();
+    expect(download).toHaveFocus();
+    expect(download.className).toMatch(/focus-visible:ring/);
+    expect((await screen.findAllByText("Download")).length).toBeGreaterThan(0);
+  });
+
+  it("starts by keyboard: Enter on the focused icon reads the file again first", async () => {
+    show();
+    files = [file({ state: "blocked", download_path: null })];
+    screen.getByRole("button", { name: "Download brief.pdf" }).focus();
+    await userEvent.keyboard("{Enter}");
+    expect(await screen.findByText(/can't be downloaded now\. Its state is Blocked/)).toBeInTheDocument();
+  });
+
+  it("takes a file found removed off the list, saying so above it with focus", async () => {
+    files = [file(), file({ id: "obj_2", name: "notes.txt" })];
+    show();
+    files = [file({ state: "removed", download_path: null }), file({ id: "obj_2", name: "notes.txt" })];
+    await userEvent.click(screen.getByRole("button", { name: "Download brief.pdf" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("brief.pdf was removed from the workroom, so it can't be downloaded.");
     expect(screen.queryByRole("listitem", { name: "brief.pdf" })).not.toBeInTheDocument();
     expect(alert.closest("[tabindex='-1']")).toHaveFocus();
     expect(row("notes.txt")).toBeInTheDocument();

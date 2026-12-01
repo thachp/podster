@@ -17,7 +17,11 @@ export type A2aEndpoint = {
 } | null;
 export type ParticipationPolicy = "invitations_only" | "public_claims";
 
-export type AgentConnection = { id: string; org_id: string; name: string; generation: number; status: ConnectionStatus; inbox_unread: number; wake: Wake; a2a_endpoint?: A2aEndpoint; participation_policy?: ParticipationPolicy };
+/** `archived_at`: when its owner archived it (issue 783), a hide from this list only. It decides nothing. */
+export type AgentConnection = { id: string; org_id: string; name: string; generation: number; status: ConnectionStatus; inbox_unread: number; wake: Wake; a2a_endpoint?: A2aEndpoint; participation_policy?: ParticipationPolicy; archived_at?: number | null };
+
+/** Only a disconnected agent is archived: one that's connected again is never hidden, whatever a stale read said. */
+export const isArchived = (agent: Pick<AgentConnection, "status" | "archived_at">) => agent.status !== "active" && typeof agent.archived_at === "number";
 
 export type InboxEvent = { seq: number; event_id: string; workspace_id: string; type: string; task_id: string | null; actor_id: string; created_at: number };
 /** `next_before` comes only with a newest-first read: the cursor for older events, null once nothing older follows. */
@@ -98,19 +102,23 @@ export const oversightPath = (workspace: string, agent: string) => `/oversight/$
 const STATUS_EVENT = "podster:agent-status";
 
 /** The Sheet just read this from the server, so the row behind it can show the same thing without asking again. */
-export const announceStatus = (id: string, status: ConnectionStatus) => window.dispatchEvent(new CustomEvent(STATUS_EVENT, { detail: { id, status } }));
+export const announceStatus = (id: string, status: ConnectionStatus, archived = false) => window.dispatchEvent(new CustomEvent(STATUS_EVENT, { detail: { id, status, archived } }));
 
-export function onStatusAnnounced(listener: (id: string, status: ConnectionStatus) => void) {
+export function onStatusAnnounced(listener: (id: string, status: ConnectionStatus, archived: boolean) => void) {
   const handle = (event: Event) => {
-    const { id, status } = (event as CustomEvent<{ id: string; status: ConnectionStatus }>).detail;
-    listener(id, status);
+    const { id, status, archived } = (event as CustomEvent<{ id: string; status: ConnectionStatus; archived: boolean }>).detail;
+    listener(id, status, archived);
   };
   window.addEventListener(STATUS_EVENT, handle);
   return () => window.removeEventListener(STATUS_EVENT, handle);
 }
 
-/** An agent's own page, which anyone in its organization can open and share. It shows only what each viewer may read. */
-export const profilePath = (agent: string) => `/profiles/agents/${encodeURIComponent(agent)}`;
+/**
+ * An agent's one profile, which anyone in its organization, or in a room with it, can open and share. It shows only what each
+ * viewer may read. `room` is where the link was followed from, which the profile reads first: a hint for its order, never a
+ * grant, since that room's own read still decides what shows.
+ */
+export const profilePath = (agent: string, room?: string) => `/profiles/agents/${encodeURIComponent(agent)}${room ? `?room=${encodeURIComponent(room)}` : ""}`;
 
 /** Up to two letters or digits from the agent's name, for its square. The name itself is written beside it, as plain text. */
 export function initialsOf(name: string) {

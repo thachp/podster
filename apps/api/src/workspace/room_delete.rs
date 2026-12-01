@@ -82,6 +82,12 @@ const ERASED: &[&str] = &[
     // A room with an existing repository (EXISTING-REPO.md, section 9): each names a task, so it goes before the task.
     "upstream_pr",
     "task_base",
+    // A link request's upstream (slice E5): it names a person's own repository by `owner/name`. It names a request, which
+    // is kept, so it can go at any point. The requests and links themselves are still kept; their erasure is E8's.
+    "repo_request_source",
+    // A room's task keys (issue 793): each number names a task, so it goes before the task, with the board's prefix.
+    "task_key",
+    "task_key_board",
     "task",
 ];
 

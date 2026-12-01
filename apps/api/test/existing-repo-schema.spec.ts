@@ -4,7 +4,7 @@ import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { alarmQuiet, manualAlarms } from "./alarm.ts";
 
 // The storage for linking an existing GitHub repository (docs/spec/EXISTING-REPO.md, section 9; issue 741, slice E3):
-// the room's step 72 and D1's `0011_upstream_repo_routing.sql`. Nothing reads or writes these yet (slices E5 to E8), so
+// the room's step 72 and D1's `0011_upstream_repo_routing.sql`. Slice E5's link job writes `repo_link_source`, and the rest wait on E6 to E8, so
 // this holds only that the step reaches a room made before it and a fresh one, runs again safely, leaves every existing
 // link `managed`, and keeps the checks its rows need; and that D1's routing rows gain the two upstream IDs, null for
 // every row written before them.
@@ -104,7 +104,8 @@ describe("room schema step 72 (EXISTING-REPO.md, section 9)", () => {
     const before = await inRoom(id, (sql) => {
       seed(sql);
       for (const table of TABLES) sql.exec(`DROP TABLE ${table}`);
-      sql.exec("UPDATE schema_version SET version = version - 1");
+      // Three steps back: steps 73 (the request's source, slice E5) and 74 (task keys) come after this one, and run again safely too.
+      sql.exec("UPDATE schema_version SET version = version - 3");
       return sql.exec("SELECT * FROM repo_link").toArray();
     });
     expect(await get(`/v1/workspaces/${id}`)).toBe(200);
@@ -122,7 +123,7 @@ describe("room schema step 72 (EXISTING-REPO.md, section 9)", () => {
       sql.exec("INSERT INTO task_base (task_id, base_sha, recorded_at) VALUES (?, ?, 4)", TASK, SHA);
       return TABLES.map((t) => sql.exec(`SELECT * FROM ${t}`).toArray());
     });
-    await inRoom(id, (sql) => sql.exec("UPDATE schema_version SET version = version - 1"));
+    await inRoom(id, (sql) => sql.exec("UPDATE schema_version SET version = version - 3"));
     expect(await get(`/v1/workspaces/${id}`)).toBe(200);
     expect(await schemaVersion(id)).toBe(latest);
     expect(await inRoom(id, (sql) => TABLES.map((t) => sql.exec(`SELECT * FROM ${t}`).toArray()))).toEqual(rows);

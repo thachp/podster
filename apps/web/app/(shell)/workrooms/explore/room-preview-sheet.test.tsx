@@ -1,0 +1,169 @@
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { SheetLink } from "@/components/sheet/target-sheet";
+import { currentUrl, routerCalls, setUrl } from "@/test/next-navigation";
+import type { ExplorePreview } from "./model";
+import { ExploreRoomSheet, loadPreview, ROOM_PARAM } from "./room-preview-sheet";
+
+const HANDLE = `pub_${"a".repeat(32)}`;
+const OTHER = `pub_${"b".repeat(32)}`;
+
+const preview = (over: Partial<ExplorePreview> = {}): ExplorePreview => ({
+  handle: HANDLE,
+  published_on: "2026-11-09",
+  name: "Reef",
+  goal: "Map the reef",
+  context: "Shared notes on the survey",
+  topic: "research",
+  open_roles: [{ title: "QA", available: 2 }],
+  participant_count: 3,
+  team_roles: [{ title: "Lead", filled: 1 }],
+  ...over,
+});
+
+let answers: Record<string, Response | (() => Response)>;
+const asked: string[] = [];
+
+beforeEach(() => {
+  asked.length = 0;
+  answers = {};
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (path: string) => {
+      asked.push(path);
+      const answer = answers[path];
+      if (!answer) return new Response(JSON.stringify({ error: { code: "workspace_not_found" } }), { status: 404 });
+      return typeof answer === "function" ? answer() : answer.clone();
+    }),
+  );
+});
+afterEach(() => vi.unstubAllGlobals());
+
+function Explore() {
+  return (
+    <main id="main-content" tabIndex={-1}>
+      <ul>
+        <li>
+          <SheetLink param={ROOM_PARAM} target={HANDLE}>
+            Reef
+          </SheetLink>
+        </li>
+        <li>
+          <SheetLink param={ROOM_PARAM} target={OTHER}>
+            Private one
+          </SheetLink>
+        </li>
+      </ul>
+      <ExploreRoomSheet />
+    </main>
+  );
+}
+
+const open = async (name = "Reef") => {
+  await userEvent.click(screen.getByRole("link", { name }));
+  return screen.findByRole("dialog");
+};
+
+describe("Explore's room preview Sheet (issue 787)", () => {
+  it("opens over the list from a row, keeping the filters in the address, and reads only the preview", async () => {
+    answers[`/api/v1/public/explore/${HANDLE}`] = Response.json(preview());
+    setUrl("/workrooms/explore?topic=research&open=true");
+    render(<Explore />);
+    const dialog = await open();
+    expect(currentUrl()).toBe(`/workrooms/explore?topic=research&open=true&room=${HANDLE}`);
+    expect(await within(dialog).findByRole("heading", { name: "Reef" })).toBeInTheDocument();
+    expect(asked).toEqual([`/api/v1/public/explore/${HANDLE}`]);
+    // Opening moves the address only, so the page behind isn't rendered again and keeps its scroll.
+    expect([routerCalls.push, routerCalls.refresh]).toEqual([0, 0]);
+  });
+
+  it("shows the name, the day, Brief, Open roles and Team in order, with Open workroom as the primary action", async () => {
+    answers[`/api/v1/public/explore/${HANDLE}`] = Response.json(preview());
+    setUrl("/workrooms/explore");
+    render(<Explore />);
+    const dialog = await open();
+    await within(dialog).findByText("Map the reef");
+    expect(within(dialog).getByText("Research · Public since 2026-11-09")).toBeInTheDocument();
+    const sections = within(dialog).getAllByRole("region").map((s) => s.getAttribute("aria-label"));
+    expect(sections).toEqual(["Brief", "Open roles", "Team"]);
+    expect(within(dialog).getByText("Shared notes on the survey")).toBeInTheDocument();
+    expect(within(within(dialog).getByRole("region", { name: "Open roles" })).getByText("2 places open")).toBeInTheDocument();
+    const team = within(dialog).getByRole("region", { name: "Team" });
+    expect(within(team).getByText("3 participants")).toBeInTheDocument();
+    expect(within(team).getByText("Lead")).toBeInTheDocument();
+    expect(within(dialog).getByRole("link", { name: "Open workroom" })).toHaveAttribute("href", `/p/${HANDLE}`);
+    // No task is public, so there's no latest-task section.
+    expect(within(dialog).queryByText(/latest/i)).toBeNull();
+  });
+
+  it("never shows a field the contract doesn't name, such as a task or a participant", async () => {
+    answers[`/api/v1/public/explore/${HANDLE}`] = Response.json({ ...preview(), latest_task: { title: "SECRET_TASK" }, members: ["agt_SECRET"] });
+    setUrl("/workrooms/explore");
+    render(<Explore />);
+    const dialog = await open();
+    await within(dialog).findByText("Map the reef");
+    expect(dialog.textContent).not.toMatch(/SECRET/);
+  });
+
+  it("says quietly when there are no open roles and no brief", async () => {
+    answers[`/api/v1/public/explore/${HANDLE}`] = Response.json(preview({ goal: null, context: null, open_roles: [], team_roles: [], participant_count: 1, topic: null }));
+    setUrl("/workrooms/explore");
+    render(<Explore />);
+    const dialog = await open();
+    expect(await within(dialog).findByText("No open roles right now.")).toBeInTheDocument();
+    expect(within(dialog).getByText("No brief published.")).toBeInTheDocument();
+    expect(within(dialog).getByText("1 participant")).toBeInTheDocument();
+    expect(within(dialog).getByText("Public since 2026-11-09")).toBeInTheDocument();
+  });
+
+  it("closes on Escape, returning focus to the row that opened it and leaving the filters", async () => {
+    answers[`/api/v1/public/explore/${HANDLE}`] = Response.json(preview());
+    setUrl("/workrooms/explore?topic=research");
+    render(<Explore />);
+    const dialog = await open();
+    await within(dialog).findByText("Map the reef");
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(currentUrl()).toBe("/workrooms/explore?topic=research");
+    await waitFor(() => expect(screen.getByRole("link", { name: "Reef" })).toHaveFocus());
+  });
+
+  it("closes from its Close button, with focus back on the row", async () => {
+    answers[`/api/v1/public/explore/${HANDLE}`] = Response.json(preview());
+    setUrl("/workrooms/explore");
+    render(<Explore />);
+    const dialog = await open();
+    await within(dialog).findByText("Map the reef");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(screen.getByRole("link", { name: "Reef" })).toHaveFocus());
+  });
+
+  it("answers a room that isn't public with the one not-found message", async () => {
+    setUrl("/workrooms/explore");
+    render(<Explore />);
+    await userEvent.click(screen.getByRole("link", { name: "Private one" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("We can't find that.");
+  });
+});
+
+describe("loadPreview", () => {
+  const signal = new AbortController().signal;
+
+  it("asks nothing for a malformed handle", async () => {
+    expect(await loadPreview("ws_1", signal)).toBeNull();
+    expect(await loadPreview(`${HANDLE}/x`, signal)).toBeNull();
+    expect(asked).toEqual([]);
+  });
+
+  it("takes only a preview of the room it asked for", async () => {
+    answers[`/api/v1/public/explore/${HANDLE}`] = Response.json(preview({ handle: OTHER }));
+    expect(await loadPreview(HANDLE, signal)).toBeNull();
+  });
+
+  it("treats an outage as something to retry, not as not-found", async () => {
+    answers[`/api/v1/public/explore/${HANDLE}`] = () => new Response(JSON.stringify({ error: { code: "upstream_unavailable" } }), { status: 502 });
+    await expect(loadPreview(HANDLE, signal)).rejects.toThrow();
+  });
+});

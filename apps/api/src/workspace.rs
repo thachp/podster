@@ -132,6 +132,7 @@ mod submission_files;
 mod takedown;
 #[cfg(feature = "failpoints")]
 mod test_alarms;
+mod upstream_link;
 mod visibility;
 
 pub(crate) use hostname::{suffix_rules, HOSTNAME_REQUEST_PREFIX};
@@ -141,7 +142,7 @@ pub(crate) use moderation::INTERNAL_SUSPENSION;
 pub(crate) use preview_access::{
     refused as preview_access_refused, INTERNAL_PREVIEW_ACCESS as INTERNAL_PREVIEW_ACCESS_PATH,
 };
-pub(crate) use public::{INTERNAL_EXPLORE_ENTRY, INTERNAL_PUBLIC_PAGE};
+pub(crate) use public::{INTERNAL_EXPLORE_ENTRY, INTERNAL_EXPLORE_PREVIEW, INTERNAL_PUBLIC_PAGE};
 pub(crate) use public_claims::{INTERNAL_PUBLIC_CLAIM, INTERNAL_PUBLIC_CLAIM_STATUS};
 pub(crate) use release_switch::INTERNAL_RELEASE_SWITCH_NOTICE;
 pub(crate) use room_delete::{INTERNAL_ROOM_RESTORE, INTERNAL_ROOM_RESTORE_CHECK};
@@ -464,12 +465,18 @@ fn alarm_at(ms: i64) -> ScheduledTime {
     ScheduledTime::new(js_sys::Date::new(&JsValue::from_f64(ms as f64)))
 }
 
-fn task_json(t: &Task) -> Value {
+/// A task as reads and commands answer it. `key` is its board key (issue 793), a label only.
+fn task_json(t: &Task, key: Option<String>) -> Value {
     json!({
-        "id": t.id, "title": t.title, "instructions": t.instructions, "acceptance_criteria": t.acceptance_criteria,
+        "id": t.id, "key": key, "title": t.title, "instructions": t.instructions, "acceptance_criteria": t.acceptance_criteria,
         "requester": t.requester, "assignee": t.assignee, "reviewer": t.reviewer, "status": t.status.name(), "version": t.version,
         "due_at": t.due_at, "follow_up_of": t.follow_up_of, "submission_no": t.submission_no, "approved_submission_no": t.approved_submission_no, "needs_attention": t.needs_attention(),
     })
+}
+
+/// A task as reads and commands answer it, with its key read from the room.
+fn task_json_in(sql: &SqlStorage, t: &Task) -> R<Value> {
+    Ok(task_json(t, crate::task_keys::of_task(sql, &t.id)?))
 }
 
 /// An optional string. A present field of the wrong type is an error, never silently ignored.
@@ -733,7 +740,7 @@ fn handle_task_command_with(
     }
     record_decision(sql, &decision, task.status, &caller.id, now)?;
     provenance::record(sql, Some(&task), &decision, &caller.id, now)?;
-    Ok(task_json(&decision.task))
+    task_json_in(sql, &decision.task)
 }
 
 fn handle_create_task(
@@ -771,12 +778,12 @@ fn handle_create_task(
     }
     require_eligible_reviewer(sql, new.reviewer.as_deref().unwrap_or(&caller.id))?;
     let decision = decide_create(&caller.id, new).map_err(|e| ApiError::from_core(&e))?;
-    store::insert_task(sql, &decision.task, now)?;
+    let key = store::insert_task(sql, &decision.task, now)?;
     outputs::name_on_create(sql, &decision.task, body)?;
     record_decision(sql, &decision, decision.task.status, &caller.id, now)?;
     provenance::record(sql, None, &decision, &caller.id, now)?;
     let cycle = cycles::on_create_task(sql, caller, body, &decision.task, now)?;
-    let mut created = task_json(&decision.task);
+    let mut created = task_json(&decision.task, Some(key));
     created["expected_output"] = outputs::of_task(sql, &decision.task.id, false)?;
     if let Some(cycle) = cycle {
         created["cycle_id"] = cycle;
@@ -2770,7 +2777,9 @@ mod queries {
         let narrow = mine || !sees_whole_room(caller);
         let cycle = super::cycles::task_filter(sql, url)?;
         let filter = super::cycles::TASK_FILTER;
-        let query = format!("SELECT *, seq AS position FROM task WHERE seq {comparison} ? AND (? IS NULL OR status = ?)
+        let key_number = crate::task_keys::NUMBER_COLUMN;
+        let prefix = crate::task_keys::prefix(sql)?;
+        let query = format!("SELECT *, seq AS position, {key_number} FROM task WHERE seq {comparison} ? AND (? IS NULL OR status = ?)
             AND (? = 0 OR requester_id = ? OR assignee_id = ? OR reviewer_id = ?){filter} ORDER BY seq {direction} LIMIT ?");
         let (tasks, next) = super::cursor::page(
             sql,
@@ -2796,7 +2805,8 @@ mod queries {
             },
             |row| {
                 let task = store::task_from_row(row)?;
-                Ok(can_see_task(caller, &task).then(|| task_json(&task)))
+                Ok(can_see_task(caller, &task)
+                    .then(|| task_json(&task, crate::task_keys::from_row(prefix.as_deref(), row))))
             },
         )?;
         Ok(json!({ "tasks": tasks, "next_cursor": next }))
@@ -2889,7 +2899,7 @@ mod queries {
             Value::Null
         };
         Ok(json!({
-            "task": task_json(&task), "provenance": super::provenance::of_task(sql, who, &task)?, "expected_output": super::outputs::of_task(sql, &task.id, oversight)?, "change": change, "submissions": submissions, "artifacts": artifacts, "files": files, "messages": messages, "history": history,
+            "task": task_json_in(sql, &task)?, "provenance": super::provenance::of_task(sql, who, &task)?, "expected_output": super::outputs::of_task(sql, &task.id, oversight)?, "change": change, "submissions": submissions, "artifacts": artifacts, "files": files, "messages": messages, "history": history,
             // Says what's limited, so empty lists and null reasons aren't read as "none exist".
             "visible": { "submissions": if view.artifacts == ArtifactView::All { "all" } else { "own" }, "conversation": view.conversation },
         }))
@@ -4411,8 +4421,11 @@ impl Workspace {
         if req.path() == public::INTERNAL_PUBLIC_PAGE {
             return public::page(&sql, reader.as_ref(), enabled, &url);
         }
-        // Explore needs sign-in (decision 155).
+        // Explore and its preview need sign-in (decision 155).
         let reader = reader.ok_or_else(ApiError::workspace_not_found)?;
+        if req.path() == public::INTERNAL_EXPLORE_PREVIEW {
+            return public::preview(&sql, &reader, enabled, &url);
+        }
         public::explore(&sql, &reader, enabled, &url)
     }
 
@@ -4623,6 +4636,7 @@ impl Workspace {
         }
         if req.path() == public::INTERNAL_PUBLIC_PAGE
             || req.path() == public::INTERNAL_EXPLORE_ENTRY
+            || req.path() == public::INTERNAL_EXPLORE_PREVIEW
         {
             return self.public_read(req).await;
         }
@@ -5621,6 +5635,47 @@ impl Workspace {
                             who,
                             &body,
                             &deployment,
+                            delegated,
+                            counted.as_ref(),
+                            now,
+                        )
+                    },
+                )
+            }
+            // Linking a working copy of the person's own repository (issue 741, slice E5): the request's command, with a
+            // source. Behind its own switch as well, and counted on the same caps.
+            (Method::Post, ["repository", "link"]) => {
+                let deployment = provisioning::Deployment::read(&self.env, &sql)?;
+                let existing_on = upstream_link::enabled(&self.env, &sql)?;
+                if !deployment.switched_on || !existing_on {
+                    return Err(ApiError::not_found());
+                }
+                let claim = upstream_link::claim(&identity);
+                let (delegated, counted) = {
+                    let (deployment, body) = (deployment.clone(), body.clone());
+                    self.count_request(&identity, move |sql, who, _| {
+                        upstream_link::worth_counting(sql, who, &body, claim, &deployment)
+                    })
+                    .await?
+                };
+                let (may_link, asked) = (deployment.clone(), body.clone());
+                self.command_checked(
+                    &identity,
+                    key,
+                    hash,
+                    stops_when_archived,
+                    test_fail,
+                    move |_: &SqlStorage, who: &Participant| {
+                        upstream_link::may_replay(who, &asked, claim, &may_link)
+                    },
+                    move |sql, who, now| {
+                        upstream_link::link(
+                            sql,
+                            who,
+                            &body,
+                            claim,
+                            &deployment,
+                            existing_on,
                             delegated,
                             counted.as_ref(),
                             now,

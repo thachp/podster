@@ -8,7 +8,7 @@ import { BoardCard, BoardColumn } from "@/components/design-system/board";
 import { Status } from "@/components/design-system/status";
 import { SheetLink } from "@/components/sheet/target-sheet";
 import { BlockedLine, PrincipalName, TaskStatusBadge } from "./task-bits";
-import { kindOf, nameOf, type Names, type TaskSummary } from "./task-model";
+import { keyOf, kindOf, nameOf, type Names, type TaskSummary } from "./task-model";
 import { countText, groupStages, reviewsForMe } from "./task-views";
 
 /**
@@ -90,7 +90,7 @@ const TaskCard = memo(function TaskCard({ task, blocked, selected, me, names }: 
         {/* The plan read isn't summarized per task here, so a card can't know an estimate, and says so. */}
         <span className="whitespace-nowrap">Not estimated</span>
         <span className={cn(ABOVE_LINK, "max-w-24 truncate font-mono")} title={task.id}>
-          {task.id}
+          {keyOf(task)}
         </span>
       </div>
     </BoardCard>

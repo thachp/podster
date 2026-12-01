@@ -51,6 +51,8 @@ beforeEach(() => {
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
     const method = init?.method ?? "GET";
     calls.push({ url, method, body: init?.body ? JSON.parse(init.body as string) : undefined, key: new Headers(init?.headers).get("idempotency-key") });
+    // Plan reads itself as the task opens (issue 791). Its own tests are task-plan.test.tsx.
+    if (method === "GET" && url.endsWith("/plan")) return json(200, { complete: true, tasks: [], edges: [] });
     return answer(url, method);
   });
 });
@@ -118,6 +120,15 @@ describe("what the Sheet shows", () => {
     expect(screen.getByText("Awaiting review")).toBeInTheDocument();
     expect(screen.getByTitle("agt_a")).toHaveTextContent("Architect");
     expect(screen.getAllByTitle("per_r").length).toBeGreaterThan(0);
+    expect(screen.getByText("tsk_1")).toBeInTheDocument();
+    // A task read from before keys has none, so there's no Key row.
+    expect(screen.queryByText("Key")).toBeNull();
+  });
+
+  it("shows the task's board key beside its ID (issue 793)", async () => {
+    answer = () => json(200, detail({ key: "CE-42" }));
+    await open();
+    expect(screen.getByText("Key").nextElementSibling).toHaveTextContent("CE-42");
     expect(screen.getByText("tsk_1")).toBeInTheDocument();
   });
 
@@ -259,6 +270,15 @@ describe("what the Sheet shows", () => {
     expect(within(properties).getByText("Awaiting review")).toBeInTheDocument();
     expect(within(properties).getByRole("region", { name: "Next step: Ready for your review" })).toBeInTheDocument();
     expect(within(properties).getByRole("heading", { name: "Plan" })).toBeInTheDocument();
+  });
+
+  it("puts Plan above the next step and its review, shown without asking (issue 791)", async () => {
+    await open();
+    const properties = screen.getByRole("complementary", { name: "Task properties" });
+    const plan = within(properties).getByRole("heading", { name: "Plan" });
+    const next = within(properties).getByRole("region", { name: "Next step: Ready for your review" });
+    expect(plan.compareDocumentPosition(next) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(properties).queryByRole("button", { name: "Show plan" })).toBeNull();
   });
 
   it("has Discussion, Submissions, Activity and Release tabs in that order, opening on Discussion (735)", async () => {

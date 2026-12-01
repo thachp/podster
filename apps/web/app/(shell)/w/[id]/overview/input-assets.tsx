@@ -39,8 +39,8 @@ export const NEAR_LIMIT = 0.8;
 
 /**
  * The room's input assets, "Files agents can read" on Brief, as a flat list like the demo's (issue 733): one row per file with
- * its name, size, state and download, its attachments behind the row's own disclosure, and one Upload action where the viewer
- * may add files. What the limits are and how files are handled sit under "About files"; the room's use shows above the list
+ * its name, size, state and an icon-only download (issue 782), its attachments behind the row's own disclosure, and one Upload
+ * action where the viewer may add files. Removed files aren't listed (issue 782). What the limits are and how files are handled sit under "About files"; the room's use shows above the list
  * only near the limit or after an upload is refused for space.
  */
 export function InputAssets({ workspace, initial, tasks, tasksComplete, canManage, archived }: Props) {
@@ -56,6 +56,9 @@ export function InputAssets({ workspace, initial, tasks, tasksComplete, canManag
   // Changing what's attached needs the whole room (decision 100): a member narrowed to some tasks gets no `quota`, and no Upload,
   // Attach or Remove. Download stays, as the API decides each one.
   const add = manage && list.wholeRoom;
+  // A removed file is gone from Brief entirely (issue 782): no name, size or Removed row. Its record stays, and other views
+  // that keep removal history still show it.
+  const shown = list.files.filter((file) => file.state !== "removed");
   const quotaShown = list.quota !== null && list.quota !== undefined && (outOfSpace || list.quota.used >= list.quota.limit * NEAR_LIMIT);
   return (
     <section ref={early} aria-labelledby="input-assets-heading" className="flex min-w-0 flex-col gap-2.5">
@@ -82,10 +85,10 @@ export function InputAssets({ workspace, initial, tasks, tasksComplete, canManag
             </Button>
           </p>
         ) : null}
-        {list.loaded && list.files.length === 0 && !list.failed ? <p className="border-b border-border px-4 py-3 text-sm text-muted-foreground">{add ? "No files yet." : "No files you can see yet."}</p> : null}
-        {list.files.length > 0 ? (
+        {list.loaded && shown.length === 0 && !list.more && !list.failed ? <p className="border-b border-border px-4 py-3 text-sm text-muted-foreground">{add ? "No files yet." : "No files you can see yet."}</p> : null}
+        {shown.length > 0 ? (
           <ul aria-label="Files agents can read">
-            {list.files.map((file) => (
+            {shown.map((file) => (
               <AssetRow key={file.id} workspace={workspace} file={file} byId={byId} tasks={tasks} tasksComplete={tasksComplete} add={add} links={links} onUnavailable={list.replace} />
             ))}
           </ul>
@@ -146,9 +149,10 @@ function AssetRow({ workspace, file, byId, tasks, tasksComplete, add, links, onU
         <DownloadFile
           workspace={workspace}
           file={file}
+          iconOnly
           onUnavailable={(latest, message) => {
-            // A gone file's row goes, so its message moves to the notice above the list, with focus.
-            if (!latest) links.tell(message);
+            // A gone or removed file's row goes, so its message moves to the notice above the list, with focus.
+            if (!latest || latest.state === "removed") links.tell(latest ? `${name} was removed from the workroom, so it can't be downloaded.` : message);
             onUnavailable(file.id, latest);
           }}
         />

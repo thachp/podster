@@ -223,9 +223,10 @@ export async function handleUpstreamCallback(request: Request, url: URL, env: En
   if (record) await env.OAUTH_KV.delete(key);
   const [owner, issued] = (record ?? "").split("|");
   if (!record || owner !== (await keyed(env, "session", who.session)) || !(now - Number(issued) <= UPSTREAM_STATE_SECONDS * 1000)) return back("refused");
+  // A request for the GitHub organization's owner's approval may come back with or without a code: nothing to keep either way.
+  if (query.get("setup_action") === "request") return back("requested");
   const code = query.get("code");
   if (!code) return back("cancelled");
-  if (query.get("setup_action") === "request") return back("requested");
   const installation = query.get("installation_id") ?? "";
   if (!ID.test(installation) || code.length > 256 || !configured(env)) return back("refused");
   let token: string;

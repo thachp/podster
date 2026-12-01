@@ -230,6 +230,8 @@ describe("GitHub's callback", () => {
     const { fetcher, seen } = github();
     expect(outcome(await callback({ state: await started(on(), session) }, on(), session, { github: fetcher }))).toBe("cancelled");
     expect(outcome(await callback({ setup_action: "request", code: "good-code", state: await started(on(), session) }, on(), session, { github: fetcher }))).toBe("requested");
+    // A request for the organization's owner's approval often comes back with no code at all: it's still `requested`.
+    expect(outcome(await callback({ setup_action: "request", state: await started(on(), session) }, on(), session, { github: fetcher }))).toBe("requested");
     expect(seen).toEqual([]);
   });
 

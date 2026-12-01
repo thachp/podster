@@ -12,7 +12,7 @@ import { mintAssertion } from "../src/assertion";
 import worker, { resolveAgent, cleanUp, clientKey, sensitiveRoute, type RateLimit, safeNext, allowedPassthrough, spentToken, forMcp, linkOnce, callApi, claimHost, codeMatchesLiveApproval, createAuth, handleConnection, isPublicAuthRoute, type Env } from "../src/index";
 
 const BASE = "https://gateway.test";
-const e = env as unknown as Env & { API_DB: D1Database; TEST_DIRECTORY_SCHEMA: string; TEST_AUTH_SCHEMA: string; TEST_API_SCHEMA: string; TEST_CAPABILITIES: string; TEST_WRANGLER: string };
+const e = env as unknown as Env & { API_DB: D1Database; TEST_DIRECTORY_SCHEMA: string; TEST_AUTH_SCHEMA: string; TEST_API_SCHEMA: string; TEST_CAPABILITIES: string; TEST_WRANGLER: string; TEST_GATEWAY_SOURCES: string };
 const statements = (sql: string) => sql.split(";").map((s) => s.trim()).filter(Boolean);
 let counter = 0;
 const unique = (prefix: string) => `${prefix}-${++counter}-${crypto.randomUUID().slice(0, 8)}`;
@@ -480,6 +480,54 @@ describe("gateway refusals that don't rely on the API", () => {
     const back = await dash(a, "POST", `/agents/${agent.id}/restore`);
     expect(back.status).toBe(200);
     expect(back.body).toMatchObject({ archived_at: null, status: "disconnected" });
+  });
+
+  it("copies archive, restore and the reconnect's restore into the directory, which every member's list reads", async () => {
+    const [a, member] = [await signUp(), await signUp()];
+    await addMember(a.org, member);
+    const agent = await claimedAgent(a);
+    const listed = async (who: Person) => (await dash(who, "GET", "/agents")).body.agents.find((x: any) => x.id === agent.id);
+    expect(await listed(a)).toMatchObject({ archived_at: null });
+    expect((await dash(a, "POST", `/agents/${agent.id}/disconnect`)).body.status).toBe("disconnected");
+    // A refused archive and an outsider's attempt write nothing.
+    const outsider = await signUp();
+    expect((await dash(outsider, "POST", `/agents/${agent.id}/archive`)).status).toBe(404);
+    expect((await dash(member, "POST", `/agents/${agent.id}/archive`)).status).not.toBe(200);
+    expect((await listed(a)).archived_at).toBeNull();
+    const archived = await dash(a, "POST", `/agents/${agent.id}/archive`);
+    expect(archived.status).toBe(200);
+    // The directory holds the Principal's own time, and a member who can't read the agent sees it too.
+    expect((await listed(a)).archived_at).toBe(archived.body.archived_at);
+    expect((await listed(member)).archived_at).toBe(archived.body.archived_at);
+    expect((await dash(a, "POST", `/agents/${agent.id}/restore`)).status).toBe(200);
+    expect((await listed(member)).archived_at).toBeNull();
+    expect((await dash(a, "POST", `/agents/${agent.id}/archive`)).status).toBe(200);
+    expect((await listed(member)).archived_at).toEqual(expect.any(Number));
+    // A reconnect restores it in the Principal's transaction, and the directory follows.
+    expect((await dash(a, "POST", `/agents/${agent.id}/reconnect`)).status).toBe(200);
+    expect((await dash(a, "GET", `/agents/${agent.id}`)).body).toMatchObject({ status: "active", archived_at: null });
+    expect(await listed(member)).toMatchObject({ archived_at: null, revoked_at: null });
+  });
+
+  it("never authorizes from the directory's archived_at: a display-only copy", async () => {
+    const a = await signUp();
+    const agent = await claimedAgent(a);
+    // Even a value no command could write, on a connected agent, changes nothing an agent or a person may do.
+    await e.DB.prepare("UPDATE podster_agent SET archived_at = 1 WHERE id = ?").bind(agent.id).run();
+    const mcp = await mcpAgent(a);
+    await e.DB.prepare("UPDATE podster_agent SET archived_at = 1 WHERE id = ?").bind(mcp.id).run();
+    expect((await execute(agent, "get_identity")).data).toMatchObject({ id: agent.id });
+    expect((await mcp.tool("get_identity")).data).toMatchObject({ id: mcp.id });
+    expect((await dash(a, "GET", `/agents/${agent.id}`)).body).toMatchObject({ status: "active", archived_at: null });
+    // The Principal still decides from its own state: the agent is connected, so it can't be archived.
+    expect((await dash(a, "POST", `/agents/${agent.id}/archive`)).code).toBe("invalid_transition");
+    // In the gateway's source, only the directory listing reads it, and only the commands' answers write it.
+    const sites = e.TEST_GATEWAY_SOURCES.split("\n").filter((line) => /archived_at/.test(line) && !/^\s*(\/\/|\*|\/\*)/.test(line)).map((line) => line.trim());
+    expect(sites).toHaveLength(4);
+    expect(sites[0]).toMatch(/^const \{ results \} = await env\.DB\.prepare\(`SELECT a\.id, a\.org_id, a\.name, a\.description, a\.created_at, a\.revoked_at, a\.archived_at,/);
+    expect(sites[1]).toBe("const update = verb === \"disconnect\" ? `revoked_at = ?` : `revoked_at = ?, archived_at = NULL`;");
+    expect(sites[2]).toBe("const archivedAt = Number.isSafeInteger(body.archived_at) ? body.archived_at : null;");
+    expect(sites[3]).toMatch(/^await env\.DB\.prepare\(`UPDATE podster_agent SET archived_at = \? WHERE id = \? AND generation <= \?`\)/);
   });
 
   it("shows an owner what would be public, and refuses publishing while public rooms are off", async () => {

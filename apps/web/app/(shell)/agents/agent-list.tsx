@@ -25,9 +25,9 @@ export const MAX_STATUS_READS = 12;
 
 /**
  * A read's answer, fetched here or announced by a Sheet, with the directory's `revoked_at` the row had when it came.
- * `archived` is the owner's hide (issue 783), which only the agent's own read knows: the directory never says.
+ * `archived` is the owner's hide (issue 783) as the read saw it, and `archivedUnder` the directory's `archived_at` then.
  */
-type Read = { status: ConnectionStatus | null; archived: boolean; under: number | null };
+type Read = { status: ConnectionStatus | null; archived: boolean; under: number | null; archivedUnder: number | null };
 
 /**
  * A read still counts while the directory's `revoked_at` is what it was when the read came. Once that changes (a disconnect
@@ -54,6 +54,8 @@ function useStatuses(rows: AgentRow[]) {
   readsRef.current = reads;
   const revokedRef = useRef(new Map<string, number | null>());
   revokedRef.current = new Map(rows.map((row) => [row.agent.id, row.agent.revoked_at]));
+  const archivedRef = useRef(new Map<string, number | null>());
+  archivedRef.current = new Map(rows.map((row) => [row.agent.id, row.agent.archived_at ?? null]));
   const spent = useRef(0);
   const askedUnder = useRef(new Map<string, number | null>());
   const latest = useRef(new Map<string, number>());
@@ -73,11 +75,12 @@ function useStatuses(rows: AgentRow[]) {
       // Read under this value already, or being read under it. Anything else (never asked, or a stale read) is asked again.
       if (read ? read.under === under : askedUnder.current.get(id) === under) continue;
       if (spent.current >= MAX_STATUS_READS) {
-        setReads((previous) => (id in previous ? previous : { ...previous, [id]: { status: null, archived: false, under } }));
+        setReads((previous) => (id in previous ? previous : { ...previous, [id]: { status: null, archived: false, under, archivedUnder: agent.archived_at ?? null } }));
         continue;
       }
       spent.current += 1;
       askedUnder.current.set(id, under);
+      const archivedUnder = agent.archived_at ?? null;
       const ask = (latest.current.get(id) ?? 0) + 1;
       latest.current.set(id, ask);
       void clientQuery<AgentConnection>(`/api/agents/${encodeURIComponent(id)}`)
@@ -85,7 +88,7 @@ function useStatuses(rows: AgentRow[]) {
         .then((result) => {
           // A newer ask, or a Sheet's answer since, wins over this one.
           if (latest.current.get(id) !== ask) return;
-          setReads((previous) => ({ ...previous, [id]: { status: result?.ok ? result.data.status : null, archived: result?.ok ? isArchived(result.data) : false, under } }));
+          setReads((previous) => ({ ...previous, [id]: { status: result?.ok ? result.data.status : null, archived: result?.ok ? isArchived(result.data) : false, under, archivedUnder } }));
         });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -95,7 +98,7 @@ function useStatuses(rows: AgentRow[]) {
     () =>
       onStatusAnnounced((id, status, archived) => {
         latest.current.set(id, (latest.current.get(id) ?? 0) + 1);
-        setReads((previous) => ({ ...previous, [id]: { status, archived, under: revokedRef.current.get(id) ?? null } }));
+        setReads((previous) => ({ ...previous, [id]: { status, archived, under: revokedRef.current.get(id) ?? null, archivedUnder: archivedRef.current.get(id) ?? null } }));
       }),
     [],
   );
@@ -104,11 +107,17 @@ function useStatuses(rows: AgentRow[]) {
     if (!read) return row.canOpen ? undefined : null;
     return current(read, row.agent.revoked_at);
   };
-  /** Archived only on a read that still counts and says it's not connected. Without one, it isn't hidden. */
-  const archivedOf = (row: AgentRow) => {
+  /**
+   * The directory's `archived_at` groups every row, past the read cap and for members who can't read the agent. A read that
+   * still counts and came under the same `archived_at` is newer, so it wins: a Sheet's archive or restore shows before the
+   * refresh that brings the directory's copy. A connected agent is never hidden, whatever either says.
+   */
+  const archivedOf = (row: AgentRow, status: ConnectionStatus | null | undefined) => {
+    if (!isDisconnected(row, status)) return false;
     const read = reads[row.agent.id];
-    const status = read ? current(read, row.agent.revoked_at) : null;
-    return status !== null && status !== "active" && read?.archived === true;
+    const directory = row.agent.archived_at ?? null;
+    if (read && current(read, row.agent.revoked_at) !== null && read.archivedUnder === directory) return read.archived;
+    return directory !== null;
   };
   return { statusOf, archivedOf };
 }
@@ -129,8 +138,8 @@ export function AgentList({ rows, truncated, canConnect }: { rows: AgentRow[]; t
     return <EmptyState>{canConnect ? "Your organizations have no agents yet. Add one to give it an identity here." : "Your organizations have no agents yet. An organization admin can add one."}</EmptyState>;
   }
   const statuses = Object.fromEntries(rows.map((row) => [row.agent.id, statusOf(row)]));
-  const archived = rows.filter((row) => archivedOf(row));
-  const disconnected = rows.filter((row) => isDisconnected(row, statuses[row.agent.id]) && !archivedOf(row));
+  const archived = rows.filter((row) => archivedOf(row, statuses[row.agent.id]));
+  const disconnected = rows.filter((row) => isDisconnected(row, statuses[row.agent.id]) && !archivedOf(row, statuses[row.agent.id]));
   const listed = rows.filter((row) => !isDisconnected(row, statuses[row.agent.id]));
   return (
     <>

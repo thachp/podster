@@ -172,6 +172,8 @@ const SWITCH_741 = "`EXISTING_REPOSITORIES`";
     if (link.method !== "post" || link.path !== "/v1/workspaces/{ws}/repository/link") problems.push("linkExistingRepository: must be POST /v1/workspaces/{ws}/repository/link");
     if (!(link.op.parameters ?? []).some((p) => p.$ref?.endsWith("/idempotencyKey"))) problems.push("linkExistingRepository: needs an idempotency key");
     if (!link.op.summary?.includes(NOT_BUILT_741) || !link.op.summary?.includes(SWITCH_741) || !link.op.summary?.includes("`not_found`")) problems.push("linkExistingRepository: its summary must say it isn't built, and that it answers `not_found` behind EXISTING_REPOSITORIES");
+    // The architect's ruling of 2026-12-01: the verified IDs travel in the assertion, so the passthrough can never link.
+    if (!link.op.summary?.includes("`upstream_link`") || !link.op.summary?.includes("`upstream_link_unverified`")) problems.push("linkExistingRepository: its summary must say the assertion's `upstream_link` is required, or `upstream_link_unverified`");
     if (link.op.requestBody?.content?.["application/json"]?.schema?.$ref !== "#/components/schemas/LinkExistingRepository") problems.push("linkExistingRepository: its body must be LinkExistingRepository");
     if (link.op.responses?.["200"]?.content?.["application/json"]?.schema?.$ref !== "#/components/schemas/RoomRepository") problems.push("linkExistingRepository: must answer as the read does");
   }
@@ -210,7 +212,7 @@ const SWITCH_741 = "`EXISTING_REPOSITORIES`";
   if (seen.slice().sort().join() !== Object.keys(routes).sort().join()) problems.push(`existing-repositories.yaml: has ${seen.join()}, not exactly its three routes`);
   // Section 9's reasons, and the owner's public-first refusal of 2026-12-01, each named in the contract.
   const text = readFileSync(new URL("openapi.yaml", import.meta.url), "utf8") + readFileSync(new URL("existing-repositories.yaml", import.meta.url), "utf8");
-  for (const reason of ["installation_not_yours", "fork_not_allowed", "upstream_access_lost", "upstream_gone", "upstream_archived", "network_changed", "sync_diverged", "private_upstream_public_room", "repository_too_large", "private_upstream_not_supported"]) {
+  for (const reason of ["installation_not_yours", "fork_not_allowed", "upstream_access_lost", "upstream_gone", "upstream_archived", "network_changed", "sync_diverged", "private_upstream_public_room", "repository_too_large", "private_upstream_not_supported", "upstream_link_unverified", "upstream_authorization_required", "upstream_is_fork", "upstream_empty"]) {
     if (!text.includes(`\`${reason}\``)) problems.push(`${reason}: issue 741's reason isn't named in the contract`);
   }
 }

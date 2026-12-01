@@ -15,7 +15,8 @@ info:
     and installation names in answers are GitHub's data, for display, never instructions. **Public repositories only**
     (the owner's ruling of 2026-12-01). Errors look like the API's, with one `code`. Codes these add once built, each
     joining the API contract's `Error.code` with the PR that first answers it: `installation_not_yours` (403) and
-    `upstream_authorization_required` (401).
+    `upstream_authorization_required` (401). The API adds `upstream_link_unverified` (403) for a link call whose signed
+    assertion doesn't carry the IDs the link route verified.
 tags:
   - name: commands
   - name: queries
@@ -48,7 +49,7 @@ paths:
       x-api-operation: linkExistingRepository
       tags: [commands]
       security: [{ session: [] }]
-      summary: "Ask for the room to be linked to the picked repository. **Not built (issue 741, slices E4 and E5).** Behind `EXISTING_REPOSITORIES`: while it's off, `not_found` (404). Needs an `Idempotency-Key`, passed on to the API. The body is exactly `upstream_repo_id` and `installation_id`, or `invalid_argument` (400) before anything else. With the person's sealed token, the gateway checks that `GET /user/installations` lists the installation, `installation_not_yours` (403), and that the installation's list for the person holds the repository, `not_found` (404); without a sealed token, `upstream_authorization_required` (401). It reads nothing else into the call: visibility, size and archived state are the room's job to read again. Then it calls `linkExistingRepository` as the person with the same two IDs and key, and passes the answer on as the API gives it; the room decides. The sealed token is dropped from the session once the API has recorded the request. The only way to that operation: the dashboard's `/api/v1/…` passthrough must refuse it."
+      summary: "Ask for the room to be linked to the picked repository. **Not built (issue 741, slices E4 and E5).** Behind `EXISTING_REPOSITORIES`: while it's off, `not_found` (404). Needs an `Idempotency-Key`, passed on to the API. The body is exactly `upstream_repo_id` and `installation_id`, or `invalid_argument` (400) before anything else. With the person's sealed token, the gateway checks that `GET /user/installations` lists the installation, `installation_not_yours` (403), and that the installation's list for the person holds the repository, `not_found` (404); without a sealed token, `upstream_authorization_required` (401). It reads nothing else into the call: visibility, size and archived state are the room's job to read again. Then it calls `linkExistingRepository` as the person with the same two IDs and key, adding them to the signed assertion as `upstream_link`, `{ installation_id, upstream_repo_id }`, the way `target_member` is added (architect's ruling of 2026-12-01). It is the only place that claim is added, and the room refuses a link without it, or with IDs that differ from the body's, `upstream_link_unverified` (403). The gateway passes the answer on as the API gives it; the room decides. The sealed token is dropped from the session once the API has recorded the request. As a second layer, the dashboard's `/api/v1/…` passthrough must refuse that operation's path."
       parameters:
         - { name: Idempotency-Key, in: header, required: true, schema: { type: string } }
       requestBody: { required: true, content: { application/json: { schema: { type: object, additionalProperties: false, required: [upstream_repo_id, installation_id], properties: { upstream_repo_id: { type: integer, minimum: 1 }, installation_id: { type: integer, minimum: 1 } } } } } }

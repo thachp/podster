@@ -37,15 +37,21 @@ const apiFor = (over: { status?: string; requester?: string; archived?: boolean;
     refreshList,
   }) as unknown as SheetApi<LoadedTask>;
 
+/** Plan reads itself as it opens (issue 791), so there's nothing to press. */
 const open = async (api = apiFor(), role: string | undefined = "member") => {
   render(<TaskPlan api={api} me="per_me" role={role} />);
-  await userEvent.click(screen.getByRole("button", { name: "Show plan" }));
 };
 const openEditor = async (api = apiFor(), role: string | undefined = "member") => {
   await open(api, role);
   await userEvent.click(await screen.findByRole("button", { name: "Edit plan" }));
 };
 const saves = () => calls.filter((call) => call.method === "PUT");
+const finder = () => screen.getByRole("combobox", { name: "Add a task that comes first" });
+/** Types into the picker and takes the first match with Enter, as a keyboard would. */
+const choose = async (text: string) => {
+  await userEvent.type(finder(), text);
+  await userEvent.keyboard("{Enter}");
+};
 
 beforeEach(() => {
   calls = [];
@@ -64,14 +70,36 @@ beforeEach(() => {
 });
 
 describe("reading a plan", () => {
-  it("reads nothing until asked, because the read covers the whole room", async () => {
+  it("reads the plan as soon as it opens, with no Show plan to press, and says it's loading until then (issue 791)", async () => {
+    let answer!: (response: Response) => void;
+    answers.GET = () => new Promise((resolve) => (answer = resolve));
     render(<TaskPlan api={apiFor()} me="per_me" role="member" />);
-    expect(calls).toEqual([]);
-    await userEvent.click(screen.getByRole("button", { name: "Show plan" }));
+    expect(screen.getByRole("heading", { name: "Plan" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Show plan" })).toBeNull();
+    expect(screen.getByText("Loading plan…")).toHaveAttribute("role", "status");
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0].url).toBe("/api/v1/workspaces/ws_1/plan");
+    answer(json(200, whole));
     expect(await screen.findByText(/3 working days, including acceptance and review/)).toBeInTheDocument();
     expect(screen.getByText(/First step/)).toBeInTheDocument();
-    expect(calls[0].url).toBe("/api/v1/workspaces/ws_1/plan");
-    expect(await screen.findByRole("heading", { name: "Plan" })).toHaveFocus();
+    // Focus stays where the person put it: nothing was pressed.
+    expect(screen.getByRole("heading", { name: "Plan" })).not.toHaveFocus();
+  });
+
+  it("says which way each link goes: what it comes after, and what waits on it", async () => {
+    answers.GET = () => json(200, { ...whole, edges: [...whole.edges, { predecessor: "tsk_1", successor: "tsk_3" }] });
+    await open();
+    const after = await screen.findByRole("list", { name: "This task starts after" });
+    expect(within(after).getByText(/First step/)).toBeInTheDocument();
+    const before = screen.getByRole("list", { name: "These wait on this task" });
+    expect(within(before).getByText(/Second step/)).toBeInTheDocument();
+    expect(screen.getByText("Comes before")).toBeInTheDocument();
+  });
+
+  it("treats a reply without the plan's lists as a failed read", async () => {
+    answers.GET = () => json(200, { task: {} });
+    await open();
+    expect(await screen.findByRole("alert")).toHaveTextContent("couldn't load the plan");
   });
 
   it("says Not estimated, and shows titles as plain text", async () => {
@@ -113,7 +141,7 @@ describe("reading a plan", () => {
     await open();
     expect(await screen.findByRole("alert")).toHaveTextContent("couldn't load the plan");
     answers.GET = () => json(200, whole);
-    await userEvent.click(screen.getByRole("button", { name: "Show plan" }));
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
     expect(await screen.findByText(/3 working days/)).toBeInTheDocument();
   });
 
@@ -164,7 +192,7 @@ describe("editing a plan", () => {
     expect(days).toHaveValue("3");
     await userEvent.clear(days);
     await userEvent.type(days, "5");
-    await userEvent.click(screen.getByRole("button", { name: "Add Second step" }));
+    await choose("Second");
     await userEvent.click(screen.getByRole("button", { name: "Save plan" }));
     expect(await screen.findByText(/Plan saved/)).toBeInTheDocument();
     expect(saves()[0].url).toBe("/api/v1/workspaces/ws_1/tasks/tsk_1/plan");
@@ -209,7 +237,7 @@ describe("editing a plan", () => {
   it("holds the Sheet only while something has changed, and cancelling lets it go", async () => {
     await openEditor();
     expect(setUnsaved).not.toHaveBeenCalledWith(true);
-    await userEvent.click(screen.getByRole("button", { name: "Add Second step" }));
+    await choose("Second");
     expect(setUnsaved).toHaveBeenLastCalledWith(true);
     await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(setUnsaved).toHaveBeenLastCalledWith(false);
@@ -271,7 +299,7 @@ describe("editing a plan", () => {
   it("moves focus somewhere that's still there after Add and Remove, and says what happened", async () => {
     answers.GET = () => json(200, { ...whole, edges: [{ predecessor: "tsk_2", successor: "tsk_1" }, { predecessor: "tsk_4", successor: "tsk_1" }] });
     await openEditor();
-    await userEvent.click(screen.getByRole("button", { name: "Add Second step" }));
+    await choose("Second");
     expect(screen.getByLabelText("Add a task that comes first")).toHaveFocus();
     expect(screen.getByText("Added Second step.")).toHaveAttribute("role", "status");
     // Removing the first moves to what's now first, then the last to the row before it, then the field.
@@ -296,22 +324,29 @@ describe("editing a plan", () => {
     answers.GET = () => json(200, { ...whole, tasks: [row("tsk_1", "This task"), ...others], edges: others.slice(0, 50).map((o) => ({ predecessor: o.id, successor: "tsk_1" })) });
     await openEditor();
     expect(screen.getByText(/can come after 50 others at most/)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Add Task 50" })).toBeDisabled();
+    await userEvent.type(finder(), "Task 50");
+    expect(screen.getByRole("option", { name: /^Task 50/ })).toHaveAttribute("aria-disabled", "true");
+    await userEvent.keyboard("{Enter}");
+    expect(screen.queryByRole("button", { name: "Remove Task 50" })).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Remove Task 0" }));
-    expect(screen.getByRole("button", { name: "Add Task 50" })).toBeEnabled();
+    expect(screen.getByRole("option", { name: /^Task 50/ })).not.toHaveAttribute("aria-disabled");
+    await userEvent.click(screen.getByRole("option", { name: /^Task 50/ }));
+    expect(screen.getByRole("button", { name: "Remove Task 50" })).toBeInTheDocument();
   });
 
-  it("tells tasks with the same title apart on their buttons", async () => {
+  it("tells tasks with the same title apart by their IDs, in the results and on their buttons", async () => {
     answers.GET = () => json(200, { ...whole, tasks: [row("tsk_1", "This task"), row("tsk_5", "Same"), row("tsk_6", "Same")], edges: [] });
     await openEditor();
-    expect(screen.getByRole("button", { name: "Add Same (tsk_5)" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Add Same (tsk_6)" })).toBeInTheDocument();
+    await userEvent.type(finder(), "Same");
+    expect(screen.getByRole("option", { name: /^Same.*tsk_5$/ })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("option", { name: /^Same.*tsk_6$/ }));
+    expect(screen.getByRole("button", { name: "Remove Same (tsk_6)" })).toBeInTheDocument();
   });
 
   it("closes the form if a newer read shows this person can't edit any more", async () => {
     answers.PUT = () => refused(409, "plan_conflict");
     await openEditor();
-    await userEvent.click(screen.getByRole("button", { name: "Add Second step" }));
+    await choose("Second");
     await userEvent.click(screen.getByRole("button", { name: "Save plan" }));
     answers.GET = () => json(200, { complete: false, tasks: [row("tsk_1", "This task")], edges: [] });
     await userEvent.click(await screen.findByRole("button", { name: "Load the latest plan" }));
@@ -327,9 +362,95 @@ describe("editing a plan", () => {
     const found = candidates(whole, "tsk_1", ["tsk_2"], "");
     expect(found.shown.map((t) => t.id)).toEqual(["tsk_3", "tsk_4"]);
     expect(candidates(whole, "tsk_1", [], "second").shown.map((t) => t.id)).toEqual(["tsk_3"]);
+    // By ID too, and an exact ID or display key comes first.
+    expect(candidates(whole, "tsk_1", [], "TSK_3").shown.map((t) => t.id)).toEqual(["tsk_3"]);
+    const keyed: PlanRead = { ...whole, tasks: [...whole.tasks, { ...row("tsk_30", "Later"), key: "WEB-3" }] };
+    expect(candidates(keyed, "tsk_1", [], "web-3").shown.map((t) => t.id)).toEqual(["tsk_30"]);
+    expect(candidates(keyed, "tsk_1", [], "tsk_3").shown.map((t) => t.id)).toEqual(["tsk_3", "tsk_30"]);
     const many: PlanRead = { ...whole, tasks: Array.from({ length: 30 }, (_, n) => row(`t${n}`, `Task ${n}`)) };
     expect(candidates(many, "tsk_1", [], "")).toMatchObject({ total: 30 });
     expect(candidates(many, "tsk_1", [], "").shown).toHaveLength(10);
+  });
+});
+
+describe("the dependency picker (issue 791)", () => {
+  it("lists nothing until something's typed, and says how to use it", async () => {
+    await openEditor();
+    expect(finder()).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("option")).toBeNull();
+    expect(screen.getByText(/Type part of a title or a task ID/)).toBeInTheDocument();
+  });
+
+  it("finds a task by its ID as well as its title", async () => {
+    await openEditor();
+    await userEvent.type(finder(), "tsk_3");
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual([expect.stringMatching(/^Second step.*tsk_3$/)]);
+  });
+
+  it("moves through the results with the arrow keys, says which is active, and adds it with Enter without sending the form", async () => {
+    await openEditor();
+    await userEvent.type(finder(), "step");
+    const options = screen.getAllByRole("option");
+    expect(options.map((option) => option.textContent?.split(" · ")[0])).toEqual(["Second step"]);
+    cleanup();
+    answers.GET = () => json(200, { ...whole, edges: [] });
+    await openEditor();
+    await userEvent.type(finder(), "step");
+    const [first, second] = screen.getAllByRole("option");
+    expect(finder()).toHaveAttribute("aria-expanded", "true");
+    expect(first).toHaveAttribute("aria-selected", "true");
+    expect(finder()).toHaveAttribute("aria-activedescendant", first.id);
+    await userEvent.keyboard("{ArrowDown}");
+    expect(second).toHaveAttribute("aria-selected", "true");
+    expect(finder()).toHaveAttribute("aria-activedescendant", second.id);
+    await userEvent.keyboard("{ArrowDown}");
+    expect(first).toHaveAttribute("aria-selected", "true");
+    await userEvent.keyboard("{ArrowUp}");
+    expect(second).toHaveAttribute("aria-selected", "true");
+    await userEvent.keyboard("{Enter}");
+    expect(screen.getByRole("button", { name: "Remove Second step" })).toBeInTheDocument();
+    expect(finder()).toHaveValue("");
+    expect(finder()).toHaveFocus();
+    expect(saves()).toEqual([]);
+    // Enter with nothing listed sends nothing either.
+    await userEvent.keyboard("{Enter}");
+    expect(saves()).toEqual([]);
+  });
+
+  it("clears the search with Escape, without letting the key close the Sheet", async () => {
+    // The Sheet (Radix) hears Escape on the document as it's captured.
+    const outside = vi.fn();
+    document.addEventListener("keydown", outside, { capture: true });
+    await openEditor();
+    await userEvent.type(finder(), "Second");
+    await userEvent.keyboard("{Escape}");
+    expect(finder()).toHaveValue("");
+    expect(screen.queryByRole("option")).toBeNull();
+    expect(outside).not.toHaveBeenCalledWith(expect.objectContaining({ key: "Escape" }));
+    // With the search empty, Escape is the Sheet's again.
+    await userEvent.keyboard("{Escape}");
+    expect(outside).toHaveBeenCalledWith(expect.objectContaining({ key: "Escape" }));
+    document.removeEventListener("keydown", outside, { capture: true });
+  });
+
+  it("doesn't offer a task that already waits on this one, and says why", async () => {
+    // tsk_3 waits on tsk_1, and tsk_4 waits on tsk_3, so either as a predecessor would make a loop.
+    answers.GET = () => json(200, { ...whole, edges: [...whole.edges, { predecessor: "tsk_1", successor: "tsk_3" }, { predecessor: "tsk_3", successor: "tsk_4" }] });
+    await openEditor();
+    await userEvent.type(finder(), "s");
+    expect(screen.queryByRole("option", { name: /Second step/ })).toBeNull();
+    expect(screen.getByText(/aren't offered, because that would make a loop/)).toBeInTheDocument();
+    await userEvent.clear(finder());
+    await userEvent.type(finder(), "Dropped");
+    expect(screen.getByText(/1 task that waits on this one isn't offered/)).toBeInTheDocument();
+  });
+
+  it("is a 44-pixel target on a phone, and wraps a long title rather than widening the Sheet", async () => {
+    await openEditor();
+    await userEvent.type(finder(), "Second");
+    const option = screen.getByRole("option", { name: /^Second step/ });
+    expect(option).toHaveClass("min-h-11", "flex-wrap");
+    expect(option.firstElementChild).toHaveClass("min-w-0", "break-words");
   });
 });
 
@@ -337,7 +458,7 @@ describe("a refusal", () => {
   const refusedWith = async (status: number, code: string) => {
     answers.PUT = () => refused(status, code);
     await openEditor();
-    await userEvent.click(screen.getByRole("button", { name: "Add Second step" }));
+    await choose("Second");
     await userEvent.click(screen.getByRole("button", { name: "Save plan" }));
     return screen.findByRole("alert");
   };

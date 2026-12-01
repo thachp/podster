@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addableAgents, explainRefusal, isExternal, relationship, toPending } from "./model";
+import { addableAgents, explainRefusal, isExternal, memberNamesOf, relationship, toPending } from "./model";
 
 describe("agents that can be added directly", () => {
   const agent = (id: string, org_id: string, revoked_at: number | null = null) => ({ id, name: id, org_id, revoked_at });
@@ -38,4 +38,17 @@ describe("explainRefusal", () => {
   it("names both kinds of invitation", () => expect(explainRefusal("invitation_required")).toMatch(/Invite a person from another organization by email, or send an invitation for another organization's agents/));
   it("says an archived room can't change", () => expect(explainRefusal("workspace_archived")).toMatch(/archived/));
   it("never admits more than a refusal for anything it doesn't know", () => expect(explainRefusal("workspace_not_found")).toBe(explainRefusal("something_else")));
+});
+
+describe("memberNamesOf", () => {
+  it("names only person rows that carry a name, and never from an agent's row", () => {
+    expect(
+      memberNamesOf([
+        { principal_id: "per_a", kind: "person", name: "Ada" },
+        { principal_id: "per_b", kind: "person" },
+        { principal_id: "per_c", kind: "person", name: "  " },
+        { principal_id: "agt_1", kind: "agent", name: "Spoofed" },
+      ]),
+    ).toEqual({ per_a: "Ada" });
+  });
 });

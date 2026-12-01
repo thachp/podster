@@ -3,7 +3,7 @@ import { ReadFailure } from "@/components/shell/read-failure";
 import { getIdentity, getOrganizations, gatewayQuery } from "@/lib/gateway/server";
 import { canManageWorkroom, isArchived, loadWorkroom } from "@/lib/workroom";
 import { loadPeopleNames } from "../tasks/load-tasks";
-import { addableAgents, membersOf, toPending, type InvitationRow, type RoleRead } from "./model";
+import { addableAgents, memberNamesOf, membersOf, toPending, type InvitationRow, type RoleRead } from "./model";
 import { TeamScreen, type AgentOption } from "./team-screen";
 
 type AgentRow = AgentOption & { revoked_at: number | null; description?: string | null };
@@ -36,7 +36,10 @@ export default async function Team({ params }: { params: Promise<{ id: string }>
   const agentRows = agents.ok ? agents.data.agents : [];
   const people = await loadPeopleNames(gatewayQuery, orgs);
   const roomOrg = room.owner_org ?? null;
-  const names = { ...people, ...Object.fromEntries(agentRows.map((agent) => [agent.id, agent.name])) };
+  const members = membersOf(room);
+  // People are named by the room's own read, which names every person row it sends, external members included; the
+  // viewer's organizations' member reads fill in anyone else. Agents are named from the directory.
+  const names = { ...people, ...memberNamesOf(members), ...Object.fromEntries(agentRows.map((agent) => [agent.id, agent.name])) };
   return (
     <TeamScreen
       roomId={id}
@@ -45,9 +48,9 @@ export default async function Team({ params }: { params: Promise<{ id: string }>
       owner={room.owner}
       roomOrg={roomOrg}
       policyVersion={canManage ? room.policy_version : null}
-      members={membersOf(room)}
+      members={members}
       viewer={{ id: identity.data.id, orgs: identity.data.orgs, adminOrgs: identity.data.admin_orgs }}
-      // Only what the viewer's own organizations can name. Other organizations' names have no read yet, so they show as IDs.
+      // People on the rows the viewer can see, and the viewer's own organizations. Other organizations' agents show as IDs.
       names={names}
       orgNames={Object.fromEntries(orgs.map((org) => [org.id, org.name]))}
       orgs={organizations.ok ? orgs.map(({ id: orgId, name }) => ({ id: orgId, name })) : null}

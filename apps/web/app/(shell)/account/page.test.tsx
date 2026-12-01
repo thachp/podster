@@ -32,7 +32,7 @@ describe("Account", () => {
 
   it("links to Connect your chat, and offers nothing it can't do", async () => {
     render(await Account());
-    expect(screen.getByRole("link", { name: "Connect your chat" })).toHaveAttribute("href", "/settings/connect");
+    expect(screen.getByRole("link", { name: "Connect your chat" })).toHaveAttribute("href", "/account/connect");
     expect(screen.queryByRole("button", { name: /Delete/ })).toBeNull();
   });
 });

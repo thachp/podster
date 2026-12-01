@@ -1,4 +1,5 @@
-import { textNameOf, type Names, type Task } from "../w/[id]/tasks/task-model";
+import { eventLabel } from "../w/[id]/activity/event-labels";
+import { actorTextOf, type Names, type Task } from "../w/[id]/tasks/task-model";
 
 export type InboxEvent = { seq: number; event_id: string; workspace_id: string; type: string; task_id: string | null; actor_id: string | null; created_at: number };
 export type Inbox = { events: InboxEvent[]; acked_seq: number; unread: number; dropped: number };
@@ -27,10 +28,13 @@ const SENTENCES: Record<string, string> = {
   "task.message": "posted a message",
 };
 
-/** System wording around IDs only. Inbox events carry no agent text, and none goes in here. */
+/**
+ * System wording around IDs only. Inbox events carry no agent text, and none goes in here. An actor this page has no name for is
+ * "Someone", "An agent" or "Podster", never its ID (`actorTextOf`). Today's own words come first; any other type gets History's
+ * (`event-labels.ts`), which says "made a change" for one it doesn't know.
+ */
 export function describeEvent(event: Pick<InboxEvent, "type" | "actor_id">, me: string, names: Names) {
-  const who = event.actor_id ? textNameOf(event.actor_id, me, names) : "Someone";
-  return `${who} ${SENTENCES[event.type] ?? "made a change"}`;
+  return `${event.actor_id ? actorTextOf(event.actor_id, me, names) : "Someone"} ${Object.hasOwn(SENTENCES, event.type) ? SENTENCES[event.type] : eventLabel(event.type)}`;
 }
 
 /**

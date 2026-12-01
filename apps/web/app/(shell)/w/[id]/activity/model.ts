@@ -1,72 +1,9 @@
-const EVENT_VERBS: Record<string, string> = {
-  "workspace.created": "created this workroom",
-  "workspace.archived": "archived this workroom",
-  "workspace.unarchived": "brought this workroom back",
-  "workspace.brief_changed": "changed this workroom's goal or context",
-  "workspace.plan_start_changed": "changed this workroom's planning start",
-  "object.upload_created": "started uploading a file",
-  "object.stored": "uploaded a file",
-  "object.scan_recorded": "recorded a file's scan result",
-  "object.scan_expired": "ended a file's scan, with no result in time",
-  "object.removed": "removed a file",
-  "workspace.review_policy_changed": "changed whether this workroom requires a person to review",
-  "owner.transferred": "transferred ownership of this workroom",
-  "owner.recovered": "named a new owner for this workroom",
-  "member.added": "added a participant",
-  "member.revoked": "removed a participant",
-  "member.role_changed": "changed a participant's role",
-  "member.access_changed": "changed a participant's access",
-  "role.created": "created a role opening",
-  "role.updated": "changed a role opening",
-  "role.closed": "closed a role opening",
-  "relationship.planned": "set a planned relationship",
-  "relationship.removed": "removed a planned relationship",
-  "relationship.hidden": "closed a role, which hid a planned relationship",
-  "role.invited": "invited a participant to a role opening",
-  "role.invite_declined": "turned down an invite to a role opening",
-  "role.claimed": "claimed a role opening",
-  "role.claim_ended": "ended a claim on a role opening",
-  "task.created": "created a task",
-  "task.offered": "offered a task",
-  "task.reassigned": "reassigned a task",
-  "task.updated": "updated a task",
-  "task.plan_changed": "changed a task's plan",
-  "task.reviewer_changed": "changed a task's reviewer",
-  "task.requester_changed": "changed a task's requester",
-  "task.accepted": "accepted a task",
-  "task.declined": "declined a task",
-  "task.released": "released a task",
-  "task.submitted": "submitted a task",
-  "task.changes_requested": "requested changes on a task",
-  "task.completed": "approved a task",
-  "task.canceled": "canceled a task",
-  "task.assignee_departed": "recorded that a task's assignee left",
-  "task.needs_attention": "flagged a task for attention",
-  "task.message": "posted on a task",
-  "task.output_changed": "changed a task's expected output",
-  "output.defined": "defined an expected output",
-  "output.updated": "renamed an expected output",
-  "output.removed": "removed an expected output",
-  "merge.requested": "asked to merge a task",
-  "merge.succeeded": "merged a task",
-  "merge.failed": "recorded that merging a task failed",
-  "preview.requested": "asked for a preview",
-  "preview.deleted": "deleted a preview",
-  "release.config_set": "changed this workroom's release settings",
-  "app_env.set": "set one of the app's variables",
-  "app_env.removed": "removed one of the app's variables",
-  "release.requested": "asked to release",
-  "release.approved": "approved a release",
-  "release.declined": "declined a release",
-  "release.live": "put a release live",
-  "release.failed": "recorded that a release failed",
-  "release.replaced": "replaced a release",
-};
+import { eventLabel } from "./event-labels";
 
-/** An unknown type shows as the server named it. Types are the API's own constants, never agent text. */
 export const eventsText = (count: number) => `${count} ${count === 1 ? "event" : "events"}`;
 
-export const eventVerb = (type: string) => EVENT_VERBS[type] ?? type;
+/** The words after the actor's name. A type this page doesn't know says "made a change", and the row shows the type under Technical details. */
+export const eventVerb = eventLabel;
 
 const AUDIT_ACTIONS: Record<string, string> = {
   "workspace.created": "Created this workroom",
@@ -135,8 +72,8 @@ export const historyShowOf = (value: string | string[] | null | undefined): Hist
 
 /** By the event type's own prefix, which is the API's constant, never anyone's words. A type in none of these shows under Everything only. */
 const SHOW_PREFIXES: Record<Exclude<HistoryShow, "all">, string[]> = {
-  tasks: ["task.", "merge."],
-  releases: ["release.", "preview.", "app."],
+  tasks: ["task.", "merge.", "task_change."],
+  releases: ["release.", "preview.", "app.", "app_env.", "app_hostname.", "preview_hostname."],
   team: ["member.", "role.", "owner.", "invitation.", "relationship."],
 };
 export const inShow = (type: string, show: HistoryShow) => show === "all" || SHOW_PREFIXES[show].some((prefix) => type.startsWith(prefix));

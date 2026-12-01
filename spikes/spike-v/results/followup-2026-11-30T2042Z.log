@@ -1,0 +1,16 @@
+list before {"status":200,"spike_v_scripts":[],"total_in_namespace":3}
+F1 strict, keep_bindings [] {"status":200,"success":true,"errors":""} ["SPIKE_PLAIN:plain_text","SPIKE_SECRET:secret_text"]
+F1 strict, keep_bindings [plain_text] {"status":200,"success":true,"errors":""} ["SPIKE_PLAIN:plain_text","SPIKE_SECRET:secret_text"]
+F1 no query at all {"status":200,"success":true,"errors":""} ["SPIKE_PLAIN:plain_text","SPIKE_SECRET:secret_text"]
+F2 secrets API delete {"status":200,"success":true,"errors":""}
+F2 secrets list {"status":200,"names":[]}
+F2 bindings C {"status":200,"bytes":72,"entries":[]}
+F3 delete then rewrite {"delete":200,"write":200,"success":true} ["SPIKE_PLAIN:plain_text"]
+F4 plain to secret, same name {"status":200,"success":true,"errors":""} ["SPIKE_PLAIN:secret_text"]
+F5 count 64 {"status":200,"success":true,"errors":""}
+F5 read 64 {"entries":64}
+F5 count 65 {"status":400,"success":false,"errors":"10055: This deployment includes 65 variables, which exceeds the Workers Free limit of 64 variables per Worker (secrets + text). Upgrade to Workers Paid to increase this limit to 128: https://dash.cloudflare.com/<account>/workers/plans"}
+F6 64 x 5120 B plain {"status":200,"success":true,"errors":"","metadata_bytes":331518}
+delete spike-v-c {"delete":200,"success":true,"errors":"","read_after":404,"read_errors":"10007: This Worker does not exist on your account."}
+delete spike-v-d {"delete":200,"success":true,"errors":"","read_after":404,"read_errors":"10007: This Worker does not exist on your account."}
+list after cleanup {"status":200,"spike_v_scripts":[],"total_in_namespace":3}

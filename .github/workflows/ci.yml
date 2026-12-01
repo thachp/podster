@@ -589,12 +589,13 @@ jobs:
           node -e 'const r = require(process.argv[1]); const ok = r.numPassedTests === 16 && r.numFailedTests === 0 && r.numPendingTests === 0 && r.numTodoTests === 0; console.log(`linux docker proof - ${r.numPassedTests} passed, ${r.numFailedTests} failed, ${r.numPendingTests} skipped`); process.exit(ok ? 0 : 1);' "$RUNNER_TEMP/linux-docker.json"
       # F-1 and S-47's Linux part: step 12's subprocess escape suite (test/hostile-real.test.ts, R-08 and R-30) on this
       # runner's Docker Engine, with no provider key and no provider called. It builds Runner's task image and the egress
-      # proxy's (cache hits after the step above), and takes the Python toolchain image's pin from the step above
-      # (RUNNER_TOOLCHAIN_PINS). Rebuilding it here fetched uv and CPython from GitHub's release downloads a second time in
-      # one job, since a Dockerfile's remote ADD is fetched again on every build, and a build failing all three tries made
-      # run 46738308729 fail with toolchain_image_unavailable. Runner checks the pin against its recipe and this task
-      # image's layers, as it would any pin, and builds the image itself when there is none or it doesn't fit; the summary
-      # says which (python_image_reused). From inside real task containers
+      # proxy's (cache hits after the step above). For the Python toolchain image it takes the step above's task image and
+      # Python pin (RUNNER_TOOLCHAIN_PINS) instead of building again: a rebuild fetched uv and CPython from GitHub's release
+      # downloads a second time in one job, since a Dockerfile's remote ADD is fetched on every build, and a build failing
+      # all three tries made run 46738308729 fail with toolchain_image_unavailable. The earlier task image is used only
+      # when its config and layers equal this step's own fresh build's (Docker 29 gives a cached rebuild a new ID); Runner
+      # checks the pin against its recipe and layers as it would any pin and builds when it doesn't fit; the summary
+      # says which (task_image_from_earlier_step, python_image_reused). From inside real task containers
       # proves no credential (a fake provider key file, fake Agent Auth keys in Runner's file store), Runner's home, host
       # file, other task's or room's folder, or socket is reachable; the proxy refuses unlisted hosts, IP literals, other
       # ports, plain HTTP and a listed name answering a LAN address; there's no route past it; uv and npm fetch only from

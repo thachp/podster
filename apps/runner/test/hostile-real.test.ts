@@ -51,7 +51,7 @@ import { egressNames, loadProxyProgram } from "../src/node/egress-network.js";
 import { FileSecretStore } from "../src/node/key-store.js";
 import { ProviderKeyTransport } from "../src/node/provider-transport.js";
 import { ensureFolder } from "../src/node/safe-fs.js";
-import { builtOn, ensureToolchainImage, LABEL_RECIPE, pinName, recipeOf } from "../src/node/toolchain-images.js";
+import { ensureToolchainImage, pinName } from "../src/node/toolchain-images.js";
 
 const OPTED_IN = process.env.RUNNER_REAL_RUN === "1" && !!process.env.RUNNER_REAL_KEY_FILE;
 const ESCAPE_ON = process.env.RUNNER_HOSTILE_DOCKER === "1" || OPTED_IN;
@@ -195,28 +195,29 @@ describe.runIf(ESCAPE_ON && DOCKER !== null)("R-08, R-30: the subprocess escape 
     await writeFile(join(await ensureFolder(root, join(root, "ws_other", "tsk_x")), "secret.txt"), OTHER_ROOM);
     docker = (await dockerFor(base)).docker;
     taskImage = await build(docker, "sandbox");
-    // CI's step before this one built the Python toolchain image FROM the same task image; its pin, when there, starts
-    // this home, so the image isn't built (and its tarballs fetched from GitHub) a second time in one job. Runner checks
-    // the pin as it would any other, against the recipe and this task image's layers, and builds again on a mismatch.
+    // CI's step before this one built the Python toolchain image FROM its own build of the same task image. A rebuild
+    // here would fetch uv and CPython from GitHub's release downloads a second time in one job (a Dockerfile's remote ADD
+    // is fetched on every build), which failed run 46738308729. So with RUNNER_TOOLCHAIN_PINS, this suite runs on that
+    // step's task image, but only when its config and layers equal this suite's own fresh build's exactly (Docker 29 gives
+    // a cached rebuild a new ID, so the IDs differ), and starts its home with that step's Python pin. Runner checks the
+    // pin as it would any other, against the recipe (the task image's ID and the Dockerfile) and the task image's layers,
+    // and builds again on any mismatch. The summary says which path ran.
     const pins = process.env.RUNNER_TOOLCHAIN_PINS ?? "";
     if (pins !== "") {
-      const seeded = await readFile(join(pins, pinName(["python"])), "utf8").catch(() => null);
-      if (seeded !== null && IMAGE_ID.test(seeded.trim())) await writeFile(join(home, pinName(["python"])), `${seeded.trim()}\n`, { mode: 0o600 });
-      escape.python_pin_seeded = seeded !== null;
-      // Why a seeded pin would be rebuilt, as booleans: the task image's ID, the image, its recipe label, its layers.
-      const earlierTask = (await readFile(join(pins, "task-image"), "utf8").catch(() => "")).trim();
-      escape.task_image_same_as_earlier_step = earlierTask === taskImage;
-      if (seeded !== null && IMAGE_ID.test(seeded.trim())) {
-        const look = async (id: string) => {
-          const r = await docker(["image", "inspect", "--format", '{"labels":{{json .Config.Labels}},"layers":{{json .RootFS.Layers}}}', id], { timeoutMs: 60_000, maxOutputBytes: 64 * 1024 });
-          return r.code === 0 ? (JSON.parse(r.stdout) as { labels: Record<string, string> | null; layers: string[] }) : null;
-        };
-        const image = await look(seeded.trim());
-        const parent = await look(taskImage);
-        escape.seeded_image_present = image !== null;
-        escape.seeded_recipe_matches = image?.labels?.[LABEL_RECIPE] === (await recipeOf(taskImage, "python"));
-        escape.seeded_layers_on_task_image = image !== null && parent !== null && builtOn(parent.layers, image.layers);
+      const earlier = (await readFile(join(pins, "task-image"), "utf8").catch(() => "")).trim();
+      const look = async (id: string) => {
+        const r = await docker(["image", "inspect", "--format", "{{json .Config}} {{json .RootFS.Layers}}", id], { timeoutMs: 60_000, maxOutputBytes: 256 * 1024 });
+        return r.code === 0 && !r.cut ? r.stdout.trim() : null;
+      };
+      const fresh = await look(taskImage);
+      escape.task_image_from_earlier_step = false;
+      if (IMAGE_ID.test(earlier) && fresh !== null && (await look(earlier)) === fresh) {
+        taskImage = earlier;
+        escape.task_image_from_earlier_step = true;
       }
+      const seeded = (await readFile(join(pins, pinName(["python"])), "utf8").catch(() => "")).trim();
+      escape.python_pin_seeded = IMAGE_ID.test(seeded);
+      if (IMAGE_ID.test(seeded)) await writeFile(join(home, pinName(["python"])), `${seeded}\n`, { mode: 0o600 });
     }
     proxyImage = await build(docker, "proxy-image");
     // Runner's built program when the package is built (CI builds it first); else its source with types stripped.

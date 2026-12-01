@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { routerCalls, setUrl } from "@/test/next-navigation";
 import { accountMenuPlacement } from "./account-menu";
 import { AppShell, type ShellRoom } from "./app-shell";
-import { forgetRoomList, type RoomList } from "./room-list";
+import { forgetDeletedRoom, forgetDeletedRoomsForTests, forgetRoomList, type RoomList } from "./room-list";
 import type { MenuOrg } from "./workroom-menu";
 import { ReportRoom } from "./shell-room";
 
@@ -47,6 +47,7 @@ const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =
 beforeEach(() => {
   setUrl("/attention");
   forgetRoomList();
+  forgetDeletedRoomsForTests();
   fetchMock.mockClear();
   vi.stubGlobal("fetch", fetchMock);
 });
@@ -354,6 +355,17 @@ describe("the workroom switcher", () => {
     const groups = within(menu).getAllByRole("group");
     expect(within(groups[0]).queryByText("Aardvark")).toBeNull();
     expect(within(groups[3]).getByRole("menuitem", { name: /Aardvark/ })).toHaveAttribute("href", "/w/ws_s/overview");
+  });
+
+  it("leaves out a room deleted here, from the card and the menu, even while the shell's own read still lists it (issue 792)", async () => {
+    forgetDeletedRoom("ws_n");
+    shell({ at: null, lastRoom: "ws_n" });
+    // Notes was the last room and first by name; once deleted the card falls to the next Personal room.
+    const menu = await openSwitcher(/^Recipes,/);
+    expect(within(menu).queryByRole("menuitem", { name: /Notes/ })).toBeNull();
+    expect(within(menu).getByRole("menuitem", { name: /Recipes/ })).toHaveAttribute("href", "/w/ws_r/overview");
+    expect(within(menu).getByRole("menuitem", { name: /Billing v2/ })).toBeInTheDocument();
+    expect(within(screen.getByRole("navigation", { name: "Workroom" })).getAllByRole("link")[0]).toHaveAttribute("href", "/w/ws_r/overview");
   });
 
   it("with only invited rooms counted under Personal, shows Personal's empty card", () => {

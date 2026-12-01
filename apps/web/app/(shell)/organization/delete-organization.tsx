@@ -1,20 +1,17 @@
 "use client";
 
-import { useRouter } from "next/navigation";
 import { useId, useState } from "react";
 import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Notice, Panel } from "@/components/design-system/layout";
 import { plainLine, plainName } from "@/components/agent-content/text";
+import { useAfterOrgDeleted } from "@/components/shell/after-delete";
 import { clientCommand } from "@/lib/gateway/client";
-import { ORG_COOKIE } from "@/lib/gateway/forward";
 import { explainOrgRefusal } from "./model";
 
 /** The owner's words for a deleted organization, exactly (decision 278, answer 4), as `podster_core::org_delete::ORG_DELETED_NOTICE` holds them. */
 export const ORG_DELETED_NOTICE = "Your organization is deleted now, and nothing can act for it. Podster's operators can restore it for 7 days. After that its details are erased, though Cloudflare keeps a backup of its records for up to 30 more days.";
-
-const YEAR_SECONDS = 60 * 60 * 24 * 365;
 
 export type DeleteOrganizationProps = {
   org: { id: string; name: string };
@@ -50,12 +47,6 @@ function explainDelete(code: string, status: number) {
   }
 }
 
-/** Sends the person to their own organization, since one naming the deleted organization is refused from now on. */
-function workInPersonal(personalOrg: string | null) {
-  const secure = location.protocol === "https:" ? "; secure" : "";
-  document.cookie = personalOrg ? `${ORG_COOKIE}=${encodeURIComponent(personalOrg)}; path=/; max-age=${YEAR_SECONDS}; samesite=lax${secure}` : `${ORG_COOKIE}=; path=/; max-age=0; samesite=lax${secure}`;
-}
-
 /**
  * Deleting the organization (decision 278, after `apps/demo`'s "Delete organization" section): offered only to the person the
  * rule allows, its original creator or its only admin, as `/api/orgs` reports it, and the gateway and Rust decide the request.
@@ -64,7 +55,7 @@ function workInPersonal(personalOrg: string | null) {
  * deleted the person works in Personal. The demo's "or moved to another organization" has nothing behind it, so it isn't said.
  */
 export function DeleteOrganization({ org, personalOrg, people, agents, roomNames }: DeleteOrganizationProps) {
-  const router = useRouter();
+  const afterDeleted = useAfterOrgDeleted();
   const inputId = useId();
   const [open, setOpen] = useState(false);
   const [typed, setTyped] = useState("");
@@ -81,10 +72,9 @@ export function DeleteOrganization({ org, personalOrg, people, agents, roomNames
     try {
       const result = await clientCommand<{ status: string }>(`/api/orgs/${encodeURIComponent(org.id)}/delete`, { confirm_name: org.name });
       if (result.ok) {
-        workInPersonal(personalOrg);
         setOpen(false);
-        router.replace("/organization?deleted=1");
-        router.refresh();
+        // One naming the deleted organization is refused from now on, so the person works in Personal if it was this one.
+        afterDeleted(org.id, personalOrg, "/organization?deleted=1");
         return;
       }
       if (result.code === "organization_has_workrooms") {

@@ -34,7 +34,8 @@ type Notice = { kind: "ok" | "refused" | "conflict" | "unknown" | "signed-out"; 
 
 type Success<T> = string | ((data: T) => string | null);
 
-type Options<T> = { method?: Method; focus?: boolean; onOk?: (data: T) => void; onDone?: (outcome: Outcome<T>) => void; explain?: (code: string, status: number) => string; conflict?: string };
+/** `refresh: false` where `onOk` renders the page again itself, such as after a delete, so the page isn't asked for twice. */
+type Options<T> = { method?: Method; focus?: boolean; onOk?: (data: T) => void; refresh?: boolean; onDone?: (outcome: Outcome<T>) => void; explain?: (code: string, status: number) => string; conflict?: string };
 
 type Pending<T> = { attempt: Attempt; success: Success<T>; options: Options<T> };
 
@@ -68,7 +69,7 @@ export function useCommands(version: number | null) {
       const text = typeof success === "function" ? success(outcome.data) : success;
       setNotice(text === null ? null : { kind: "ok", text });
       options.onOk?.(outcome.data);
-      router.refresh();
+      if (options.refresh !== false) router.refresh();
     } else if (outcome.kind === "conflict") {
       setNotice({ kind: "conflict", text: options.conflict ?? "This workroom changed while you were working. Your change isn't saved." });
     } else if (outcome.kind === "unknown") {

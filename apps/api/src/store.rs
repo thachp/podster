@@ -952,6 +952,40 @@ INSERT INTO task_key (task_id, number)
 "
 CREATE TABLE IF NOT EXISTS room_tag (tag TEXT PRIMARY KEY CHECK (length(tag) BETWEEN 1 AND 32 AND tag = lower(trim(tag))),
   position INTEGER NOT NULL UNIQUE CHECK (typeof(position) = 'integer' AND position BETWEEN 0 AND 9)) WITHOUT ROWID;
+",
+// Step 76 (docs/spec/DECISIONS.md, issue 797; the architect's rulings 1 and 9 of 2026-12-01): the room's decision log.
+// `decision` is one row a record: its category, fixed since its `number`
+// counts per category and makes its key, such as `ADR-0001`; its title; its status; its Markdown fields, empty when not
+// written; its decider labels, linked task IDs and reference URLs as JSON arrays, which `podster_core::decisions` cleans;
+// the record that superseded it, in this room, exactly while it's superseded; and who proposed it. `version` moves on every
+// edit and status change. `decision_status_change` keeps who moved each record's status and when, IDs only. Nothing
+// deletes either but the room's erasure. New tables, so the step runs again safely.
+"
+CREATE TABLE IF NOT EXISTS decision (id TEXT PRIMARY KEY CHECK (length(id) BETWEEN 1 AND 128),
+  category TEXT NOT NULL CHECK (category IN ('architecture', 'product', 'delivery')),
+  number INTEGER NOT NULL CHECK (typeof(number) = 'integer' AND number >= 1),
+  title TEXT NOT NULL CHECK (length(title) BETWEEN 1 AND 120),
+  status TEXT NOT NULL CHECK (status IN ('proposed', 'accepted', 'rejected', 'deprecated', 'superseded')),
+  context TEXT NOT NULL, drivers TEXT NOT NULL, options TEXT NOT NULL,
+  outcome TEXT NOT NULL, rationale TEXT NOT NULL, consequences TEXT NOT NULL,
+  deciders_json TEXT NOT NULL CHECK (json_valid(deciders_json) AND json_type(deciders_json) = 'array'),
+  task_ids_json TEXT NOT NULL CHECK (json_valid(task_ids_json) AND json_type(task_ids_json) = 'array'),
+  references_json TEXT NOT NULL CHECK (json_valid(references_json) AND json_type(references_json) = 'array'),
+  superseded_by TEXT REFERENCES decision (id),
+  author_id TEXT NOT NULL CHECK (length(author_id) BETWEEN 1 AND 128),
+  version INTEGER NOT NULL CHECK (typeof(version) = 'integer' AND version >= 1),
+  created_at INTEGER NOT NULL CHECK (typeof(created_at) = 'integer'),
+  updated_at INTEGER NOT NULL CHECK (typeof(updated_at) = 'integer'),
+  UNIQUE (category, number),
+  CHECK ((status = 'superseded') = (superseded_by IS NOT NULL)),
+  CHECK (superseded_by IS NULL OR superseded_by <> id)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS decision_by_replacement ON decision (superseded_by);
+CREATE TABLE IF NOT EXISTS decision_status_change (seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  decision_id TEXT NOT NULL REFERENCES decision (id),
+  actor_id TEXT NOT NULL CHECK (length(actor_id) BETWEEN 1 AND 128),
+  old_status TEXT NOT NULL, new_status TEXT NOT NULL, superseded_by TEXT,
+  created_at INTEGER NOT NULL CHECK (typeof(created_at) = 'integer'));
+CREATE INDEX IF NOT EXISTS decision_status_change_by_decision ON decision_status_change (decision_id, seq);
 "];
 
 /// An alarm time as the moment itself, for the objects outside the room. A wait would be counted from a clock the

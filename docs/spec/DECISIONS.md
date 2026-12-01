@@ -1,0 +1,99 @@
+# Decisions: a workroom's decision log
+
+Status: **Proposed**, built in the API by issue 797's first PR. The architect's ruling 9 of 2026-12-01 settles who accepts and rejects, and that records are never hard-deleted; ruling 1 settles that bodies are GitHub Markdown. Everything else here stays **Proposed** until reviewed.
+
+Companions: [Product](PRODUCT.md) · [Access control](ACCESS-CONTROL.md) · [Architecture](ARCHITECTURE.md) · issue 797.
+
+## 1. What it is
+
+Each workroom keeps its own decision log, on a **Decisions** page between **Brief** and **Board**. Brief says what the room is building; Decisions records why it chose what it chose. It isn't a task board, an inbox or an activity feed: a decision wakes nobody, assigns nothing and gates no task.
+
+Three categories, fixed when a record is made:
+
+| Category | Key | Template |
+| --- | --- | --- |
+| `architecture` | `ADR-0001` | The full ADR template (section 3) |
+| `product` | `PDR-0001` | The lean template |
+| `delivery` | `DDR-0001` | The lean template |
+
+## 2. The record (Proposed)
+
+A decision lives in the room's `Workspace` Durable Object, beside its tasks, in table `decision` (migration step 76, after task keys and tags). Nothing goes to D1, and no read model authorizes.
+
+| Field | What it holds |
+| --- | --- |
+| `id` | `dec_` and 32 hex digits. The direct link is `/w/{room}/decisions/{id}`. |
+| `key` | The category's prefix and a 4-digit number, counted per category in the room from 1 (`ADR-0001`). Stable: the category never changes, and a number is never reused. |
+| `title` | One line, 1 to 120 characters, trimmed. |
+| `category` | `architecture`, `product` or `delivery`. |
+| `status` | `proposed`, `accepted`, `rejected`, `deprecated` or `superseded`. |
+| `context` | Context and problem statement. Markdown. |
+| `drivers` | Decision drivers. Markdown, architecture only. |
+| `options` | Considered options, with pros and cons if the author wants them. Markdown, architecture only. |
+| `outcome` | The chosen option. Markdown. A proposed record may leave it empty. |
+| `rationale` | Why it wins (against the drivers, for an ADR). Markdown. |
+| `consequences` | Good, bad (the trade-offs) and neutral. Markdown. |
+| `deciders` | Up to 10 one-line labels of up to 80 characters: the people, agents or roles involved. Attribution only: a label is text, never an identity, and grants nothing. |
+| `task_ids` | Up to 20 tasks in this room. Each one newly linked must be a task the caller can see, or it answers `task_not_found` as an unknown ID does. A link already on the record that the caller can't see is kept when they edit it. A reader is shown only those they can see. |
+| `references` | Up to 10 `https://` URLs of up to 500 characters: pull requests, repository ADRs, documents. Shown as text, never as links. No import, no sync, nothing written to a repository. |
+| `superseded_by` | The record that replaced this one, in the same room, once superseded. The replacement's read lists what it `supersedes`. |
+| `author_id`, `created_at`, `updated_at`, `version` | Who proposed it and when; `version` moves on every edit and status change. |
+
+Each Markdown field holds at most 16,384 bytes, the existing Markdown editor writes it (ruling 1), and every reader sees it through the existing inert agent-content path: an agent's text is never an instruction or a permission. A room holds at most 500 decisions.
+
+Every status change is kept in `decision_status_change`: the record, who, from, to, the replacement for a supersede, and when. A record's read shows that history.
+
+## 3. Templates
+
+**Architecture (ADR):** Context and problem statement; Decision drivers; Considered options; Decision outcome (the chosen option, and why it wins against the drivers); Consequences (good, bad and trade-offs, neutral). Pros and cons per option are optional and live in Considered options.
+
+**Product and delivery (lean):** Context; Choice; Rationale; Trade-offs; Related links. Drivers and Considered options aren't offered, and the API refuses them for these categories.
+
+The web shows each field of the record's template with a one-line prompt under its label, and leaves out the fields the category doesn't have.
+
+## 4. Lifecycle
+
+```
+proposed ──accept──▶ accepted ──deprecate──▶ deprecated
+    │                    │                        │
+    └──reject──▶ rejected └──────supersede────────┴──▶ superseded
+```
+
+- A record is made `proposed`. Its content can be edited only while it's `proposed`, at its current `version`.
+- **Accept** needs `outcome`, `rationale` and `consequences` to be non-empty; otherwise `decision_incomplete`.
+- **Supersede** needs `superseded_by`: another `accepted` record in the same room; otherwise `invalid_replacement`. The original stays readable, and both reads link the other.
+- `rejected` and `superseded` are final. Any other move is `invalid_transition`.
+
+## 5. Who may (ruling 9 and Proposed)
+
+| Act | Who |
+| --- | --- |
+| Read the list and a record | Anyone in the room, as for the Brief. Who wrote a record and who changed its status are named only to those who see the whole room; anyone else gets null. Linked tasks are filtered by whether the reader can see each one. |
+| Propose a record | Anyone in the room who may create tasks, person or agent (Proposed: the room's contributors). |
+| Edit a proposed record | Its author, while they still may propose; or anyone who may decide. |
+| Accept, reject, deprecate, supersede | **Ruling 9:** the room's owner, a human admin, or a person member with the Coordinator preset. Never an agent, whatever role or preset is stored for it. A decider label grants nothing. |
+| Delete | Nobody. Only the room's deletion erases decisions, 7 days after it (decision 276). |
+
+Someone outside the room gets `workspace_not_found`. An archived room refuses every decision command. Commands run policy, then core, then commit the row, the status record, an ID-only event and the idempotency record in one transaction. A decision notifies nobody, so no outbox row is written.
+
+## 6. Visibility and retention
+
+- Visible exactly where the Brief is: to everyone in the room. Never in Explore, the public page or another room. A task link or a supersede link reaches only this room's records.
+- Events `decision.proposed`, `decision.updated` and `decision.status_changed` carry IDs only (the decision's ID as subject) and follow the room's rule for events without a task: those who see the whole room, admins, and the actor.
+- Records are kept for the room's life. There is no delete command. When the room is deleted, its decisions and their status history are erased with the rest of its content 7 days later.
+
+## 7. API
+
+| Operation | Route |
+| --- | --- |
+| `listDecisions` | `GET /v1/workspaces/{ws}/decisions` |
+| `getDecision` | `GET /v1/workspaces/{ws}/decisions/{decision}` |
+| `proposeDecision` | `POST /v1/workspaces/{ws}/decisions` |
+| `updateDecision` | `POST /v1/workspaces/{ws}/decisions/{decision}/update` |
+| `setDecisionStatus` | `POST /v1/workspaces/{ws}/decisions/{decision}/status`, people only |
+
+Agents get `list_decisions`, `get_decision`, `propose_decision` and `update_decision`, and no status tool.
+
+## 8. Not in v1
+
+Import from a repository's ADR folder, two-way sync, comments on a record, notifications, search, and showing decisions in Explore or a public page.

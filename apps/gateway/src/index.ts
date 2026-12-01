@@ -23,6 +23,7 @@ import type { ApiReads } from "./a2a/reads";
 import { A2A_CAPABILITIES, type LifecycleOptions } from "./a2a/lifecycle";
 import { buildOAuth, resourceKind, routeOAuth } from "./oauth";
 import { filterPublicRead, publicPassthrough, PUBLIC_READ_CAPABILITIES } from "./public/reads";
+import { roomReadWithNames } from "./member-names";
 
 // The public read for `apps/web`, by service binding only (M4 step 7).
 export { PublicReads } from "./public/reads";
@@ -1470,6 +1471,9 @@ const appHandler = {
     if (publicRead) return publicRead;
     const named = await withInviterName(env, request.method, path, response);
     if (named) return named;
+    // People's display names on the room's members read, only on rows the API already sent (issue 784).
+    const roomRead = await roomReadWithNames(env.DB, request.method, path, response);
+    if (roomRead) return roomRead;
     return new Response(response.body, { status: response.status, headers: passthroughHeaders(response, path) });
   },
 };

@@ -2,7 +2,7 @@ import { notFound, redirect } from "next/navigation";
 import { cache } from "react";
 import { gatewayQuery, rateLimited, signInPath } from "./gateway/server";
 
-export type Workroom = { id: string; name: string; owner: string; status: string; owner_org?: string | null; owner_left_at?: number | null; goal?: string | null; context?: string | null; brief_by?: string | null; brief_external?: boolean; require_person_review?: boolean; members?: unknown[]; policy_version: number | null; /** The room's Planning switch: whether cycles are on. */ cycles_enabled?: boolean };
+export type Workroom = { id: string; name: string; owner: string; /** The owner's own name, from the gateway's rows (issue 784). Display only, and untrusted text. */ owner_name?: string; status: string; owner_org?: string | null; owner_left_at?: number | null; goal?: string | null; context?: string | null; brief_by?: string | null; brief_external?: boolean; require_person_review?: boolean; members?: unknown[]; policy_version: number | null; /** The room's Planning switch: whether cycles are on. */ cycles_enabled?: boolean };
 
 const VALID_ID = /^[\w-]{1,128}$/;
 

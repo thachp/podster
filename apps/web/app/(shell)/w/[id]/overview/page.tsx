@@ -94,7 +94,7 @@ export default async function Brief({ params }: { params: Promise<{ id: string }
         <div className="flex min-w-0 flex-col gap-7">
           <Panel label="Goal and brief" className="flex flex-col gap-5 px-[22px] py-5">
             <GoalEditor {...editable} goal={room.goal ?? null} />
-            <BriefBodyEditor {...editable} author={briefBy} external={external} context={room.context ?? null} viewerName="You" />
+            <BriefBodyEditor {...editable} author={briefBy} external={external} context={room.context ?? null} />
             {canManage && archived ? <p className="text-[13px] text-faint">This workroom is archived. Bring it back to change these.</p> : null}
             {canManage && !archived ? <p className="text-[13px] text-faint">Click either part to edit. Markdown works in the brief.</p> : null}
             {/* Another organization's brief is marked whether or not the server named who wrote it. */}

@@ -17,7 +17,7 @@ const props: TeamProps = {
     { principal_id: "per_long", kind: "person", org_id: "org_long", role: "guest" },
   ],
   viewer: { id: "per_owner", orgs: ["org_a"], adminOrgs: ["org_a"] },
-  names: {},
+  names: { per_m: "Mia Member" },
   orgNames: { org_a: "Org A" },
   orgs: [{ id: "org_a", name: "Org A" }],
   agents: [],
@@ -113,9 +113,15 @@ describe("inviting a person", () => {
 describe("an outside person on the Team tab", () => {
   it("is marked External and never offered admin", () => {
     render(<TeamScreen {...props} />);
-    expect(within(row("per_long")).getByText("External")).toBeInTheDocument();
-    expect(within(row("per_long")).queryByRole("button", { name: "Make admin" })).not.toBeInTheDocument();
-    expect(within(row("per_m")).getByRole("button", { name: "Make admin" })).toBeInTheDocument();
+    expect(within(row("Unnamed person")).getByText("External")).toBeInTheDocument();
+    expect(within(row("Unnamed person")).queryByRole("button", { name: "Make admin" })).not.toBeInTheDocument();
+    expect(within(row("Mia Member")).getByRole("button", { name: "Make admin" })).toBeInTheDocument();
+  });
+
+  it("shows no raw ID for someone whose name no read gives the viewer, only a neutral word (issue 784)", () => {
+    render(<TeamScreen {...props} />);
+    expect(screen.queryByText("per_long")).not.toBeInTheDocument();
+    expect(within(row("Unnamed person")).getByRole("button", { name: "Revoke" })).toHaveAccessibleDescription(/Unnamed person/);
   });
 });
 

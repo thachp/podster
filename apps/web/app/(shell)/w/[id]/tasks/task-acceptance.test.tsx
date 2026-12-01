@@ -27,6 +27,8 @@ beforeEach(() => {
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
     const method = init?.method ?? "GET";
     calls.push({ url, method, body: init?.body ? JSON.parse(init.body as string) : undefined, key: new Headers(init?.headers).get("idempotency-key") });
+    // Plan reads itself as the task opens (issue 791). Its own tests are task-plan.test.tsx.
+    if (method === "GET" && url.endsWith("/plan")) return json(200, { complete: true, tasks: [], edges: [] });
     return answer(url, method);
   });
 });

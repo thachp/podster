@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { runnerPairCommand, runnerProviders, runnerRunCommand } from "./model";
+import { RUNNER_PROVIDERS, runnerPairCommand, runnerProviders, runnerRunCommand } from "./model";
 
 /**
  * The commands the screen hands a person are pinned to Runner's own CLI, read from its source: its npm name, the dist-tag
@@ -76,19 +76,31 @@ describe("Runner's commands match its CLI", () => {
     }
     expect(parsed.flags["provider-key-file"]).toMatch(/^~\/[A-Za-z0-9._-]+$/);
   });
-
-  it("OpenAI's adapter is still Runner's experimental opt-in, as the screen says", () => {
-    expect(cli).toContain('adapter: "openai_agents"');
-    expect(cli).toContain("experimental_openai: true");
-  });
 });
 
 describe("runnerProviders", () => {
   it("offers what the deployment names, in a fixed order, and drops anything else", () => {
-    expect(runnerProviders("openai, claude")).toEqual(["claude", "openai"]);
     expect(runnerProviders("claude")).toEqual(["claude"]);
-    expect(runnerProviders("claude,grok")).toEqual(["claude"]);
+    expect(runnerProviders(" claude ,openai")).toEqual(["claude"]);
     expect(runnerProviders("")).toEqual([]);
+  });
+
+  it("never offers a provider Runner has no adapter for, whatever the deployment names", () => {
+    expect(runnerProviders("codex,grok")).toEqual([]);
+    expect(runnerProviders("grok, codex, claude")).toEqual(["claude"]);
+  });
+
+  it("lists Claude, Codex and Grok Build, and only Claude has a Runner adapter", () => {
+    expect(Object.values(RUNNER_PROVIDERS).map((provider) => provider.label)).toEqual(["Claude", "Codex", "Grok Build"]);
+    expect((Object.keys(RUNNER_PROVIDERS) as (keyof typeof RUNNER_PROVIDERS)[]).filter((id) => RUNNER_PROVIDERS[id].adapter)).toEqual(["claude"]);
+  });
+
+  it("matches Runner's own adapter list: Claude's is its default, and it has none for Codex or Grok Build", () => {
+    // Read from Runner's source, so an adapter added there fails here and the screen is revisited rather than left saying "not available yet".
+    const policy = readFileSync(join(runner, "src/core/policy.ts"), "utf8");
+    const adapters = JSON.parse((policy.match(/export const ADAPTERS = (\[[^\]]*\]) as const;/)?.[1] ?? "null").replace(/'/g, '"')) as string[];
+    expect(adapters).toEqual(["claude_agent_sdk", "openai_agents"]);
+    expect(readFileSync(join(runner, "src/core/setup.ts"), "utf8")).toContain('adapter: "claude_agent_sdk"');
   });
 
   it("is Claude alone when the deployment says nothing, Runner's default adapter", () => {

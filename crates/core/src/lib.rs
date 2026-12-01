@@ -50,6 +50,7 @@ pub mod store_reconcile;
 pub mod submission_files;
 pub mod task_change;
 pub mod task_inputs;
+pub mod upstream_link;
 pub mod write_budget;
 
 pub const MAX_ARTIFACTS: usize = 10;

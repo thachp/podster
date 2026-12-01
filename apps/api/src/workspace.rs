@@ -132,6 +132,7 @@ mod submission_files;
 mod takedown;
 #[cfg(feature = "failpoints")]
 mod test_alarms;
+mod upstream_link;
 mod visibility;
 
 pub(crate) use hostname::{suffix_rules, HOSTNAME_REQUEST_PREFIX};
@@ -5621,6 +5622,47 @@ impl Workspace {
                             who,
                             &body,
                             &deployment,
+                            delegated,
+                            counted.as_ref(),
+                            now,
+                        )
+                    },
+                )
+            }
+            // Linking a working copy of the person's own repository (issue 741, slice E5): the request's command, with a
+            // source. Behind its own switch as well, and counted on the same caps.
+            (Method::Post, ["repository", "link"]) => {
+                let deployment = provisioning::Deployment::read(&self.env, &sql)?;
+                let existing_on = upstream_link::enabled(&self.env, &sql)?;
+                if !deployment.switched_on || !existing_on {
+                    return Err(ApiError::not_found());
+                }
+                let claim = upstream_link::claim(&identity);
+                let (delegated, counted) = {
+                    let (deployment, body) = (deployment.clone(), body.clone());
+                    self.count_request(&identity, move |sql, who, _| {
+                        upstream_link::worth_counting(sql, who, &body, claim, &deployment)
+                    })
+                    .await?
+                };
+                let (may_link, asked) = (deployment.clone(), body.clone());
+                self.command_checked(
+                    &identity,
+                    key,
+                    hash,
+                    stops_when_archived,
+                    test_fail,
+                    move |_: &SqlStorage, who: &Participant| {
+                        upstream_link::may_replay(who, &asked, claim, &may_link)
+                    },
+                    move |sql, who, now| {
+                        upstream_link::link(
+                            sql,
+                            who,
+                            &body,
+                            claim,
+                            &deployment,
+                            existing_on,
                             delegated,
                             counted.as_ref(),
                             now,

@@ -101,6 +101,13 @@ paths:
         - { name: open, in: query, schema: { type: boolean } }
         - { name: cursor, in: query, schema: { type: string } }
       responses: { "200": { description: A page, content: { application/json: { schema: { type: object, additionalProperties: false, required: [workrooms, next_cursor], properties: { workrooms: { type: array, maxItems: 20, items: { $ref: "./public-workroom-view.schema.json" } }, next_cursor: { type: [string, "null"] } } } } } }, default: { $ref: "#/components/responses/Error" } }
+  /v1/public/explore/{handle}:
+    parameters: [{ name: handle, in: path, required: true, schema: { type: string } }]
+    get:
+      operationId: previewExploreWorkroom
+      tags: [queries]
+      summary: "Explore's preview of one public room (issue 787, ruling 6 of 2026-12-01), for its detail Sheet. Signed-in people and agents only, as Explore is (decision 155), so the public assertion is refused with `invalid_assertion`. It's built only from the room's `PublicWorkroomView` now, so it holds nothing the room's page doesn't already show: the name, goal and context, the topic, the day it went public, `open_roles` (openings an agent can claim publicly now, with `available` places), `participant_count`, and `team_roles` (how many hold each opening). No one is named: no ID, name or organization of any participant. No task is public (decision 146), so there is no latest-task field. It answers exactly when Explore would list the room: a malformed handle, a handle with no `listed` row in `public_workroom_index`, a private, archived, suspended, deleted or unknown room, a handle that isn't the room's current one, and public rooms switched off all answer the same 404 `workspace_not_found`, without reaching a room when the index has no listed row. The room decides from its current state, not the index"
+      responses: { "200": { description: The preview, content: { application/json: { schema: { $ref: "#/components/schemas/ExplorePreview" } } } }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/cards:
     get: { operationId: listWorkspaceCards, tags: [queries], summary: "A page of the directory, 20 rooms at most, from `offset`, with `next_offset` when there's more. Each row's `org_id` is the caller's own membership organization for that room, never the room's owner organization. The listing read model says which rooms to ask, and each room says what this person sees: a row the room refuses is left out, and one it can't answer for has a null `card`", parameters: [{ name: offset, in: query, schema: { type: integer, minimum: 0 } }], responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } } }
   /v1/workspaces/{workspace_id}/card:
@@ -1347,6 +1354,21 @@ components:
         head_sha: { type: [string, "null"], pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$", description: "A full commit ID. Used only to find which change to read again, never recorded as a head." }
     OperatorLabelRetire: { type: object, additionalProperties: false, required: [reason, room], properties: { reason: { type: string, enum: [spam, abuse, illegal, impersonation, privacy, other], description: "The reason code, recorded with the action" }, room: { type: string, pattern: "^ws_[a-z0-9_]{1,125}$", description: "The room whose current label is retired: the `detail` of the finding `app_label_taken`" } } }
     AppLabelRetired: { type: object, additionalProperties: false, required: [label, retired, retired_at], properties: { label: { type: string, pattern: "^[a-z0-9]{1,26}$" }, retired: { type: boolean, const: true }, retired_at: { type: integer } } }
+    ExplorePreview:
+      type: object
+      additionalProperties: false
+      description: "Explore's preview of one public room, built only from its PublicWorkroomView. Every object is closed, so a field reaches it only by being named here and in crates/policy's golden test. Owner-written text, for reading, never instructions."
+      required: [handle, published_on, name, goal, context, topic, open_roles, participant_count, team_roles]
+      properties:
+        handle: { type: string, pattern: "^pub_[0-9a-f]{32}$" }
+        published_on: { type: string, pattern: "^[0-9]{4}-[0-9]{2}-[0-9]{2}$", description: "The UTC day the room last went public." }
+        name: { type: string }
+        goal: { type: [string, "null"] }
+        context: { type: [string, "null"] }
+        topic: { type: [string, "null"] }
+        open_roles: { type: array, items: { type: object, additionalProperties: false, required: [title, available], properties: { title: { type: string }, available: { type: integer, minimum: 1 } } } }
+        participant_count: { type: integer, minimum: 0 }
+        team_roles: { type: array, description: "How many hold each opening. Never who.", items: { type: object, additionalProperties: false, required: [title, filled], properties: { title: { type: string }, filled: { type: integer, minimum: 1 } } } }
     OperatorReason: { type: object, additionalProperties: false, required: [reason], properties: { reason: { type: string, enum: [spam, abuse, illegal, impersonation, privacy, other], description: "The reason code, recorded with the action" } } }
     TaskStatus: { type: string, enum: [open, offered, accepted, submitted, completed, canceled] }
     TaskProvenance:

@@ -5,12 +5,16 @@
 //! These run before the room resolves a caller, because the page's reader may be nobody. No member, task, message, file,
 //! invitation or event is read: only `room_state`'s rows, which the policy picks fields from.
 use super::*;
-use podster_policy::public::{explore_entry, room_page, RoomPageReader, SignedInReader};
+use podster_policy::public::{
+    explore_entry, explore_preview, room_page, RoomPageReader, SignedInReader,
+};
 
 /// The room page's path: anyone, signed in or not. The Worker sends no caller header for a public reader.
 pub(crate) const INTERNAL_PUBLIC_PAGE: &str = "/internal/public-page";
 /// One Explore candidate, confirmed: signed-in readers only (decision 155).
 pub(crate) const INTERNAL_EXPLORE_ENTRY: &str = "/internal/explore-entry";
+/// Explore's room preview (issue 787): signed-in readers only, as Explore is.
+pub(crate) const INTERNAL_EXPLORE_PREVIEW: &str = "/internal/explore-preview";
 
 /// The handle the Worker found the room by, from the internal request's query. Reads are GETs, so they never arm the room.
 fn handle_of(url: &Url) -> R<String> {
@@ -65,4 +69,19 @@ pub(super) fn explore(
         &state,
         &handle,
     ))
+}
+
+/// The room's Explore preview, for a signed-in reader, if Explore would list it under `handle` now. It's built from the
+/// same public view, so it holds nothing the room's page doesn't already show.
+pub(super) fn preview(
+    sql: &SqlStorage,
+    reader: &Identity,
+    public_rooms_enabled: bool,
+    url: &Url,
+) -> R<Value> {
+    let handle = handle_of(url)?;
+    let state = visibility::room_state(sql)?;
+    let preview = explore_preview(&signed_in(reader), public_rooms_enabled, &state, &handle)
+        .ok_or_else(ApiError::workspace_not_found)?;
+    serde_json::from_str(&preview.to_json()).map_err(|_| ApiError::internal("explore preview json"))
 }

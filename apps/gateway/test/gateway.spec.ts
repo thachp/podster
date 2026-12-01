@@ -514,7 +514,10 @@ describe("gateway refusals that don't rely on the API", () => {
     const agent = await claimedAgent(a);
     // Even a value no command could write, on a connected agent, changes nothing an agent or a person may do.
     await e.DB.prepare("UPDATE podster_agent SET archived_at = 1 WHERE id = ?").bind(agent.id).run();
-    expect((await agent.tool("get_identity")).data).toMatchObject({ id: agent.id });
+    const mcp = await mcpAgent(a);
+    await e.DB.prepare("UPDATE podster_agent SET archived_at = 1 WHERE id = ?").bind(mcp.id).run();
+    expect((await execute(agent, "get_identity")).data).toMatchObject({ id: agent.id });
+    expect((await mcp.tool("get_identity")).data).toMatchObject({ id: mcp.id });
     expect((await dash(a, "GET", `/agents/${agent.id}`)).body).toMatchObject({ status: "active", archived_at: null });
     // The Principal still decides from its own state: the agent is connected, so it can't be archived.
     expect((await dash(a, "POST", `/agents/${agent.id}/archive`)).code).toBe("invalid_transition");

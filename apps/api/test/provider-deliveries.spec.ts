@@ -421,8 +421,8 @@ describe("the routing lookup", () => {
     expect(await lookup(repo)).toBe(id);
     expect((await deliver({ delivery_id: deliveryId(), event: "pull_request", repository_id: repo, pull_requests: [7], head_sha: HEAD })).status).toBe(202);
     expect((await change(id) as any).nudged_at).toBeGreaterThan(0);
-    // The row holds IDs and nothing else.
-    expect(await BINDINGS.DB.prepare("SELECT * FROM repo_room_index WHERE provider_repo_id = ?").bind(repo).first()).toEqual({ provider: "github", provider_repo_id: repo, workspace_id: id });
+    // The row holds IDs and nothing else, and a managed repository's names no upstream (D1 0011).
+    expect(await BINDINGS.DB.prepare("SELECT * FROM repo_room_index WHERE provider_repo_id = ?").bind(repo).first()).toEqual({ provider: "github", provider_repo_id: repo, workspace_id: id, upstream_repo_id: null, upstream_installation_id: null });
   });
 
   it("leaves a repository with the room that has it, when a second room says it's theirs", async () => {
@@ -456,7 +456,7 @@ describe("the delivery migration", () => {
       // M6 step 4(a)'s applier and script-delete tables, the newest migration, come off first.
       // The record of release bookkeeping that keeps failing, the newest migration, comes off first.
       // The record of a release's upload, the newest migration, comes off first.
-      sql.exec("DROP TABLE hostname_provider"); sql.exec("UPDATE schema_version SET version = version - 25"); sql.exec("DROP TABLE release_uncertain"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("DROP TABLE release_drive_failure"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("DROP TABLE release_upload_attempt"); sql.exec("DROP TABLE release_job"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("DROP TABLE release_upload");
+      sql.exec("DROP TABLE hostname_provider"); sql.exec("UPDATE schema_version SET version = version - 26"); sql.exec("DROP TABLE release_uncertain"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("DROP TABLE release_drive_failure"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("DROP TABLE release_upload_attempt"); sql.exec("DROP TABLE release_job"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("DROP TABLE release_upload");
       sql.exec("UPDATE schema_version SET version = version - 1");
       // Then the hold on a room's app (step 6).
       sql.exec("DROP TABLE release_hold");

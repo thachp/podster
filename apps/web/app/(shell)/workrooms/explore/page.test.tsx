@@ -53,7 +53,8 @@ describe("Explore", () => {
     const room = (handle: string, name: string) => ({ handle, published_on: "2026-11-09", content: { name, goal: null, topic: null, openings: [], participant_count: 1 } });
     state.workrooms = [room(`pub_${"a".repeat(32)}`, "\u200D\u0301\uE000\u3164"), room(`pub_${"b".repeat(32)}`, "Re\u202Eef")];
     render((await Explore({ searchParams: Promise.resolve({}) })) as ReactElement);
-    expect(screen.getByRole("link", { name: "Unnamed" })).toHaveAttribute("href", `/p/pub_${"a".repeat(32)}`);
+    // A row opens the room's preview Sheet over Explore (issue 787), not the public page.
+    expect(screen.getByRole("link", { name: "Unnamed" })).toHaveAttribute("href", `/?room=pub_${"a".repeat(32)}`);
     expect(screen.getByRole("link", { name: "Reef" })).toBeInTheDocument();
   });
 });

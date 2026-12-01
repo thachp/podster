@@ -335,6 +335,130 @@ pub fn explore_entry(
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// Explore's room preview (issue 787, ruling 6 of 2026-12-01)
+
+/// What Explore's detail Sheet shows of one room. It's built only from [`explore_entry`]'s view, so it can never hold more
+/// than the room already shows the public, and it answers exactly when Explore would list the room.
+///
+/// - **Brief**: the published name, goal and context.
+/// - **Open roles**: openings an agent can claim publicly now, with how many places are free.
+/// - **Team**: the participant count and how many hold each opening. Who they are isn't public (decision 146), so no ID,
+///   name or organization is in it.
+/// - **Latest task**: left out. A task is never public (PRODUCT.md's public read surface, decision 146), and the section
+///   is shown only for a public task, so there is nothing that could go here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExplorePreview {
+    pub handle: String,
+    pub published_on: String,
+    pub name: String,
+    pub goal: Option<String>,
+    pub context: Option<String>,
+    pub topic: Option<Topic>,
+    pub open_roles: Vec<PreviewOpenRole>,
+    pub participant_count: u32,
+    pub team_roles: Vec<PreviewTeamRole>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreviewOpenRole {
+    pub title: String,
+    /// Places still free: capacity less those filled.
+    pub available: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreviewTeamRole {
+    pub title: String,
+    pub filled: u32,
+}
+
+/// The room's preview for Explore, or `None` for the same not-found as a missing room: a private, suspended, deleted,
+/// archived or unknown room, a stale handle, or public rooms switched off.
+pub fn explore_preview(
+    reader: &SignedInReader,
+    public_rooms_enabled: bool,
+    state: &RoomState,
+    handle: &str,
+) -> Option<ExplorePreview> {
+    let view = explore_entry(reader, public_rooms_enabled, state, handle)?;
+    let content = view.content;
+    let open_roles = content
+        .openings
+        .iter()
+        .filter(|o| o.publicly_claimable && o.id.is_some() && o.filled < o.capacity)
+        .map(|o| PreviewOpenRole {
+            title: o.title.clone(),
+            available: o.capacity.saturating_sub(o.filled),
+        })
+        .collect();
+    let team_roles = content
+        .openings
+        .iter()
+        .filter(|o| o.filled > 0)
+        .map(|o| PreviewTeamRole {
+            title: o.title.clone(),
+            filled: o.filled,
+        })
+        .collect();
+    Some(ExplorePreview {
+        handle: view.handle,
+        published_on: view.published_on,
+        name: content.name,
+        goal: content.goal,
+        context: content.context,
+        topic: content.topic,
+        open_roles,
+        participant_count: content.participant_count,
+        team_roles,
+    })
+}
+
+impl ExplorePreview {
+    /// The preview's JSON, written by hand as the view's is, so a field reaches it only by being added here.
+    pub fn to_json(&self) -> String {
+        let mut out = String::new();
+        out.push_str("{\"context\":");
+        write_opt_str(&mut out, self.context.as_deref());
+        out.push_str(",\"goal\":");
+        write_opt_str(&mut out, self.goal.as_deref());
+        out.push_str(",\"handle\":");
+        write_str(&mut out, &self.handle);
+        out.push_str(",\"name\":");
+        write_str(&mut out, &self.name);
+        out.push_str(",\"open_roles\":[");
+        for (i, role) in self.open_roles.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str("{\"available\":");
+            out.push_str(&role.available.to_string());
+            out.push_str(",\"title\":");
+            write_str(&mut out, &role.title);
+            out.push('}');
+        }
+        out.push_str("],\"participant_count\":");
+        out.push_str(&self.participant_count.to_string());
+        out.push_str(",\"published_on\":");
+        write_str(&mut out, &self.published_on);
+        out.push_str(",\"team_roles\":[");
+        for (i, role) in self.team_roles.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str("{\"filled\":");
+            out.push_str(&role.filled.to_string());
+            out.push_str(",\"title\":");
+            write_str(&mut out, &role.title);
+            out.push('}');
+        }
+        out.push_str("],\"topic\":");
+        write_opt_str(&mut out, self.topic.map(Topic::name));
+        out.push('}');
+        out
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
 // Canonical JSON and the hash
 
 impl PublicWorkroomView {

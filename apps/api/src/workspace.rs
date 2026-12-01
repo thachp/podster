@@ -143,7 +143,7 @@ pub(crate) use moderation::INTERNAL_SUSPENSION;
 pub(crate) use preview_access::{
     refused as preview_access_refused, INTERNAL_PREVIEW_ACCESS as INTERNAL_PREVIEW_ACCESS_PATH,
 };
-pub(crate) use public::{INTERNAL_EXPLORE_ENTRY, INTERNAL_PUBLIC_PAGE};
+pub(crate) use public::{INTERNAL_EXPLORE_ENTRY, INTERNAL_EXPLORE_PREVIEW, INTERNAL_PUBLIC_PAGE};
 pub(crate) use public_claims::{INTERNAL_PUBLIC_CLAIM, INTERNAL_PUBLIC_CLAIM_STATUS};
 pub(crate) use release_switch::INTERNAL_RELEASE_SWITCH_NOTICE;
 pub(crate) use room_delete::{INTERNAL_ROOM_RESTORE, INTERNAL_ROOM_RESTORE_CHECK};
@@ -4425,8 +4425,11 @@ impl Workspace {
         if req.path() == public::INTERNAL_PUBLIC_PAGE {
             return public::page(&sql, reader.as_ref(), enabled, &url);
         }
-        // Explore needs sign-in (decision 155).
+        // Explore and its preview need sign-in (decision 155).
         let reader = reader.ok_or_else(ApiError::workspace_not_found)?;
+        if req.path() == public::INTERNAL_EXPLORE_PREVIEW {
+            return public::preview(&sql, &reader, enabled, &url);
+        }
         public::explore(&sql, &reader, enabled, &url)
     }
 
@@ -4637,6 +4640,7 @@ impl Workspace {
         }
         if req.path() == public::INTERNAL_PUBLIC_PAGE
             || req.path() == public::INTERNAL_EXPLORE_ENTRY
+            || req.path() == public::INTERNAL_EXPLORE_PREVIEW
         {
             return self.public_read(req).await;
         }

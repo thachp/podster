@@ -863,6 +863,49 @@ CREATE INDEX IF NOT EXISTS task_cycle_by_cycle ON task_cycle (cycle_id);
 CREATE TABLE IF NOT EXISTS task_cycle_change (seq INTEGER PRIMARY KEY AUTOINCREMENT,
   task_id TEXT NOT NULL, actor_id TEXT NOT NULL, old_cycle_id TEXT, new_cycle_id TEXT,
   via TEXT NOT NULL CHECK (via IN ('set', 'create', 'end')), created_at INTEGER NOT NULL);
+",
+// Step 72 (docs/spec/EXISTING-REPO.md, section 9; issue 741, slice E3): the storage for a room whose link is a copy of
+// the person's own GitHub repository, and nothing that runs yet: no command, job or read writes or reads these tables,
+// and only a deleted room's erasure empties the two that name a task.
+// Each is a new table, not columns, so the step runs again safely: SQLite can't add a column only if it is missing.
+// Forward-only, and no row is written: every link made before it is `managed`.
+//
+// `repo_link_source` is a link's source, one row a link. No row is `managed`, as every link is today; a row naming
+// `upstream` carries what the link job read of the person's repository with the upstream App's own token: its ID, its
+// owner's, the installation's, its default branch and visibility. Then the last sync's resulting head and when it was
+// recorded, together. A `managed` row carries none of them. IDs, a branch name and a commit ID only.
+//
+// `upstream_pr` is the pull request a task's send opened on the person's repository, one row a task: a closed one is
+// final for its task, and a follow-up task sends again under its own branch. The submission it sent, its number, its
+// head `podster/pr/<task_id>` on the copy, the reviewed commit it was opened at, and what Podster's own read last saw.
+//
+// `task_base` is the copy's head a task's work started from, the sync's result at `accept_task`, one row a task. It is
+// apart from `task_change`, which only holds a row once a pull request is observed, after the base is known.
+"
+CREATE TABLE IF NOT EXISTS repo_link_source (link_id TEXT PRIMARY KEY REFERENCES repo_link (id),
+  source TEXT NOT NULL CHECK (source IN ('managed', 'upstream')),
+  upstream_repo_id INTEGER CHECK (upstream_repo_id IS NULL OR (typeof(upstream_repo_id) = 'integer' AND upstream_repo_id > 0)),
+  upstream_owner_id INTEGER CHECK (upstream_owner_id IS NULL OR (typeof(upstream_owner_id) = 'integer' AND upstream_owner_id > 0)),
+  upstream_installation_id INTEGER CHECK (upstream_installation_id IS NULL OR (typeof(upstream_installation_id) = 'integer' AND upstream_installation_id > 0)),
+  upstream_default_branch TEXT CHECK (upstream_default_branch IS NULL OR length(upstream_default_branch) BETWEEN 1 AND 255),
+  upstream_visibility TEXT CHECK (upstream_visibility IS NULL OR upstream_visibility IN ('public', 'private')),
+  last_synced_sha TEXT CHECK (last_synced_sha IS NULL OR (length(last_synced_sha) IN (40, 64) AND last_synced_sha NOT GLOB '*[^0-9a-f]*')),
+  synced_at INTEGER CHECK (synced_at IS NULL OR typeof(synced_at) = 'integer'),
+  CHECK ((last_synced_sha IS NULL) = (synced_at IS NULL)),
+  CHECK (source = 'upstream' OR (upstream_repo_id IS NULL AND upstream_owner_id IS NULL AND upstream_installation_id IS NULL
+    AND upstream_default_branch IS NULL AND upstream_visibility IS NULL AND last_synced_sha IS NULL)),
+  CHECK (source = 'managed' OR (upstream_repo_id IS NOT NULL AND upstream_owner_id IS NOT NULL AND upstream_installation_id IS NOT NULL
+    AND upstream_default_branch IS NOT NULL AND upstream_visibility IS NOT NULL))) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS upstream_pr (task_id TEXT PRIMARY KEY REFERENCES task (id),
+  submission_no INTEGER NOT NULL CHECK (typeof(submission_no) = 'integer' AND submission_no >= 1),
+  pr_number INTEGER NOT NULL UNIQUE CHECK (typeof(pr_number) = 'integer' AND pr_number >= 1),
+  head_ref TEXT NOT NULL CHECK (head_ref = 'podster/pr/' || task_id),
+  reviewed_sha TEXT NOT NULL CHECK (length(reviewed_sha) IN (40, 64) AND reviewed_sha NOT GLOB '*[^0-9a-f]*'),
+  state TEXT NOT NULL CHECK (state IN ('open', 'closed', 'merged')),
+  observed_at INTEGER NOT NULL CHECK (typeof(observed_at) = 'integer')) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS task_base (task_id TEXT PRIMARY KEY REFERENCES task (id),
+  base_sha TEXT NOT NULL CHECK (length(base_sha) IN (40, 64) AND base_sha NOT GLOB '*[^0-9a-f]*'),
+  recorded_at INTEGER NOT NULL CHECK (typeof(recorded_at) = 'integer')) WITHOUT ROWID;
 "];
 
 /// An alarm time as the moment itself, for the objects outside the room. A wait would be counted from a clock the

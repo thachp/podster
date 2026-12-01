@@ -79,6 +79,9 @@ const ERASED: &[&str] = &[
     "task_cycle",
     "cycle",
     "cycle_settings",
+    // A room with an existing repository (EXISTING-REPO.md, section 9): each names a task, so it goes before the task.
+    "upstream_pr",
+    "task_base",
     "task",
 ];
 

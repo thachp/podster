@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useId, useRef, useState } from "react";
 import { cn } from "cn";
 import { Button } from "@/components/design-system/button";
+import { useEarlyInput } from "@/hooks/use-early-input";
 import { exploreHref, filterCount, NO_FILTERS, sameFilters, TOPICS, topicLabel, type ExploreFilters } from "./model";
 
 /**
@@ -23,6 +24,8 @@ export function ExploreBrowse({ applied, children }: { applied: ExploreFilters; 
   const [chosen, setChosen] = useState(applied);
   const [open, setOpen] = useState(false);
   const any = useRef<HTMLInputElement>(null);
+  // A choice made before the page hydrates is handed to React, so it's shown, held and applied like any other.
+  const early = useEarlyInput();
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Before the script runs, the panel shows at every width and no toggle is drawn, so the form works without it.
   const [scripted, setScripted] = useState(false);
@@ -63,6 +66,7 @@ export function ExploreBrowse({ applied, children }: { applied: ExploreFilters; 
         {/* A plain form, so filtering still works where the page's script doesn't run: there, Show sends it. */}
         <form
           id={panel}
+          ref={early}
           method="get"
           action="/workrooms/explore"
           onSubmit={(event) => event.preventDefault()}

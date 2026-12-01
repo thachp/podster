@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { hydrateRoot } from "react-dom/client";
 import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { currentUrl, setUrl } from "@/test/next-navigation";
@@ -108,6 +109,33 @@ describe("Explore's filters (issue 787)", () => {
     expect(form?.className.split(" ")).not.toContain("hidden");
     expect(page.querySelector("button[aria-expanded]")).toBeNull();
     expect(html).toContain("<noscript>");
+  });
+
+  it("keeps and applies a choice made before the page hydrated", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const tree = (
+      <ExploreBrowse applied={NO_FILTERS}>
+        <p>Results</p>
+      </ExploreBrowse>
+    );
+    const host = document.createElement("div");
+    host.innerHTML = renderToString(tree);
+    document.body.appendChild(host);
+    const film = host.querySelector<HTMLInputElement>('input[type=radio][value="film"]')!;
+    const open = host.querySelector<HTMLInputElement>("input[type=checkbox]")!;
+    film.checked = true;
+    open.checked = true;
+    let root: ReturnType<typeof hydrateRoot> | undefined;
+    await act(async () => {
+      root = hydrateRoot(host, tree);
+    });
+    // The hand-over's steps, then the pause before the one read.
+    act(() => vi.runAllTimers());
+    expect(film.checked).toBe(true);
+    expect(open.checked).toBe(true);
+    expect(currentUrl()).toBe("/workrooms/explore?topic=film&open=true");
+    act(() => root?.unmount());
+    host.remove();
   });
 
   it("follows the address when it changes from elsewhere, such as Back", () => {

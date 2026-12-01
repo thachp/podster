@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import type { ReactElement } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { setUrl } from "@/test/next-navigation";
@@ -36,8 +36,11 @@ beforeEach(() => {
   state.room = { id: "ws_1", name: "Launch room", owner: "per_owner", owner_org: "org_a", status: "active", policy_version: 3, members: [{ principal_id: "per_admin", kind: "person", org_id: "org_a", role: "admin" }] };
   state.repository = linked;
   state.release = releaseOn;
-  state.visibility = { ok: true, data: { visibility: "private", suspension: null, public_rooms_enabled: true } };
+  state.visibility = { ok: true, data: fullVisibility() };
 });
+
+const preview = { archived: false, context: null, goal: "Ship it", name: "Launch room", openings: [], participant_count: 1, person_review: true, topic: null, workflow: "general" };
+const fullVisibility = (over: Record<string, unknown> = {}) => ({ visibility: "private", public_handle: null, published_at: null, published_on: null, topic: null, public_claims_paused: false, suspension: null, public_rooms_enabled: true, preview, view_hash: "a".repeat(64), ...over });
 
 describe("Settings' sections", () => {
   it("opens on General, with the header's button group naming the three sections", async () => {
@@ -72,16 +75,60 @@ describe("General, for the owner", () => {
     expect(row("Who can see it")).toHaveTextContent("Private");
     expect(row("Code")).toHaveTextContent("podsterdev/launch-room");
     expect(row("Goes live at")).toHaveTextContent("launch-room.podster.site");
-    expect(row("Approve and release")).toHaveTextContent("The owner or an admin approves each release");
+    expect(row("Approve and release")).toHaveTextContent("The owner or an admin, as a person. Never an agent.");
     expect(within(row("Checks, approvers, releases")).getByRole("link", { name: "Code and releases" })).toHaveAttribute("href", "/w/ws_1/settings?section=code");
     expect(within(row("Environment variables and domains")).getByRole("link", { name: "Ship settings" })).toHaveAttribute("href", "/w/ws_1/ship?section=settings");
   });
 
-  it("keeps rename and ownership transfer, which were in Rules", async () => {
+  it("keeps rename and ownership transfer, which were in Rules, each behind its row's one button", async () => {
+    const user = (await import("@testing-library/user-event")).default.setup();
     await show();
+    expect(screen.queryByRole("button", { name: "Save name" })).toBeNull();
+    const rename = within(row("Name")).getByRole("button", { name: "Rename" });
+    expect(rename).toHaveAttribute("aria-expanded", "false");
+    await user.click(rename);
+    expect(rename).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByRole("button", { name: "Save name" })).toBeInTheDocument();
     expect(row("Ownership")).toHaveTextContent("You own this workroom.");
+    await user.click(within(row("Ownership")).getByRole("button", { name: "Transfer" }));
     expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual(["Choose an admin", "per_admin · Ada"]);
+  });
+
+  it("changes who can see it here, with the preview to confirm that was on Brief (issue 739)", async () => {
+    const user = (await import("@testing-library/user-event")).default.setup();
+    await show();
+    const seen = row("Who can see it");
+    expect(seen).toHaveAttribute("id", "general-visibility");
+    expect(seen).toHaveTextContent("Private");
+    expect(within(seen).queryByRole("heading", { name: "What would be public" })).toBeNull();
+    await user.click(within(seen).getByRole("button", { name: "Change" }));
+    expect(within(seen).getByRole("heading", { name: "What would be public" })).toBeInTheDocument();
+    expect(within(seen).getByRole("button", { name: "Make public" })).toBeEnabled();
+  });
+
+  it("opens a row when the hash changes to it on the same page", async () => {
+    await show();
+    expect(within(row("Ownership")).getByRole("button", { name: "Transfer" })).toHaveAttribute("aria-expanded", "false");
+    try {
+      await act(async () => {
+        window.location.hash = "#general-ownership";
+        window.dispatchEvent(new HashChangeEvent("hashchange"));
+      });
+      expect(within(row("Ownership")).getByRole("button", { name: "Transfer" })).toHaveAttribute("aria-expanded", "true");
+    } finally {
+      window.location.hash = "";
+    }
+  });
+
+  it("opens who can see it at once when the link from Brief names its row", async () => {
+    setUrl("/w/ws_1/settings#general-visibility");
+    window.location.hash = "#general-visibility";
+    try {
+      await show();
+      expect(await within(row("Who can see it")).findByRole("button", { name: "Make public" })).toBeInTheDocument();
+    } finally {
+      window.location.hash = "";
+    }
   });
 
   it("offers archive and delete under When it's done, which were on Team", async () => {
@@ -119,8 +166,23 @@ describe("General, for an admin", () => {
     await show();
     expect(screen.getByRole("button", { name: "Archive workroom" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Delete workroom…" })).toBeNull();
-    expect(screen.getByText("Only this workroom's owner can transfer it.")).toBeInTheDocument();
+    expect(row("Ownership")).toHaveTextContent("Only this workroom's owner can transfer it.");
+    expect(within(row("Ownership")).queryByRole("button")).toBeNull();
     expect(state.asked).not.toContain("/api/orgs/org_a/members");
+  });
+
+  it("lets an admin read who can see a private room, and make a public one private, but never make it public (decision 148)", async () => {
+    const user = (await import("@testing-library/user-event")).default.setup();
+    state.me = "per_admin";
+    const shown = await show();
+    await user.click(within(row("Who can see it")).getByRole("button", { name: "Details" }));
+    expect(within(row("Who can see it")).getByRole("button", { name: "Make public" })).toBeDisabled();
+    expect(within(row("Who can see it")).getByText(/Only the owner can make this workroom public/)).toBeInTheDocument();
+    shown.unmount();
+    state.visibility = { ok: true, data: fullVisibility({ visibility: "public", public_handle: "launch-room", published_on: "2026-11-01" }) };
+    await show();
+    await user.click(within(row("Who can see it")).getByRole("button", { name: "Change" }));
+    expect(within(row("Who can see it")).getByRole("button", { name: "Make private" })).toBeEnabled();
   });
 });
 
@@ -137,6 +199,7 @@ describe("General, for someone who doesn't manage the room", () => {
     expect(row("Name")).toHaveTextContent("Launch room");
     expect(row("Who can see it")).toHaveTextContent("Public");
     expect(within(row("Who can see it")).queryByRole("link")).toBeNull();
+    expect(within(row("Who can see it")).queryByRole("button")).toBeNull();
     expect(row("Goes live at")).toHaveTextContent("Only the workroom's owner and admins can see this.");
     expect(row("Approve and release")).toHaveTextContent("Only the workroom's owner and admins can see this.");
     expect(within(screen.getByRole("region", { name: "General" })).queryAllByRole("button")).toEqual([]);

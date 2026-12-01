@@ -18,3 +18,7 @@ export const settingsSectionLabel = (section: SettingsSection) => SETTINGS_SECTI
 
 /** A link to one section of a room's Settings. */
 export const settingsHref = (roomId: string, section: SettingsSection = "general") => `/w/${encodeURIComponent(roomId)}/settings${section === "general" ? "" : `?section=${section}`}`;
+
+/** Where who can see a room is changed: General's "Who can see it" row, which opens when the page's hash names it (issue 739). */
+export const VISIBILITY_ROW = "general-visibility";
+export const visibilityHref = (roomId: string) => `${settingsHref(roomId)}#${VISIBILITY_ROW}`;

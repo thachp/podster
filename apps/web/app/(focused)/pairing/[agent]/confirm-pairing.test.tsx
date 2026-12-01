@@ -94,16 +94,16 @@ describe("ConfirmPairing", () => {
   it("puts the person on the step they're at: Runner's key while it's pending, the fingerprint once it's sent", () => {
     const current = () => document.querySelector('[aria-current="step"]');
     const { unmount } = render(<ConfirmPairing initial={view({ status: "pending", key_thumbprint: null })} />);
-    expect(current()).toHaveTextContent("Run Runner and give it the code, Current step");
+    expect(current()).toHaveTextContent("Start Podster Runner, Current step");
     unmount();
     render(<ConfirmPairing initial={view()} />);
-    expect(current()).toHaveTextContent("Check the fingerprint and confirm, Current step");
+    expect(current()).toHaveTextContent("Connect it, Current step");
     expect(screen.getByRole("list", { name: "Add an agent" }).querySelectorAll('[data-state="done"]')).toHaveLength(2);
   });
 
   it("ends on what Runner asks on its machine, with nothing to set here and no Claim for the person", () => {
     render(<ConfirmPairing initial={view({ status: "activated", connected: true })} />);
-    expect(document.querySelector('[aria-current="step"]')).toHaveTextContent("Set up runs on that machine, Current step");
+    expect(document.querySelector('[aria-current="step"]')).toHaveTextContent("Add your model key, Current step");
     expect(screen.getByText(/Podster never sees the key/)).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Explore open roles" })).toHaveAttribute("href", "/workrooms/explore");
     expect(screen.getByRole("link", { name: "Go to Your agents" })).toHaveAttribute("href", "/agents");

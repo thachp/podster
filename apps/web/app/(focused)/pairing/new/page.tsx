@@ -1,17 +1,9 @@
-import { webEnv } from "@/lib/gateway/env";
-import { requireSession } from "@/lib/gateway/server";
-import { PairingHeader } from "../pairing-steps";
-import { StartPairing } from "./start-pairing";
+import { redirect } from "next/navigation";
 
-export const metadata = { title: "Add an agent · Podster" };
-
-/** A person starts pairing Runner for a new agent in the organization they act in (M7 step 5). The gateway decides. */
-export default async function Page() {
-  await requireSession("/pairing/new");
-  return (
-    <section className="space-y-4">
-      <PairingHeader />
-      <StartPairing gateway={webEnv().GATEWAY_URL} />
-    </section>
-  );
+/**
+ * Add an agent is one Sheet now, with Runner pairing first (issue 746, the owner's ruling of 2026-11-20). This address
+ * stays for old links and lands there.
+ */
+export default function Page() {
+  redirect("/agents/connect");
 }

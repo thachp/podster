@@ -187,8 +187,9 @@ function Body({ text, state, own }: { text: string; state: BodyState; own: boole
  * for Podster, or looks like Podster's own guidance. Its links show their address and can't be followed, and its task-list
  * boxes are disabled. `ownText` keeps links clickable, and only for the workroom brief, whose `brief_by` the server sets and
  * only people can change; the author must also be the viewer and a person, or it's ignored. Task fields never pass it.
+ * `bare` drops the author line and the box, for the brief alone, whose page attributes it once beside it (issue 733).
  */
-export function AgentContent({ author, external = false, body, maxLength, ownText = false }: { author: AgentAuthor; external?: boolean; body: string; maxLength?: number; ownText?: boolean }) {
+export function AgentContent({ author, external = false, body, maxLength, ownText = false, bare = false }: { author: AgentAuthor; external?: boolean; body: string; maxLength?: number; ownText?: boolean; bare?: boolean }) {
   const own = ownText && author.viewer === true && author.kind === "person";
   const { text, truncated } = truncate(body, maxLength);
   const article = useRef<HTMLElement>(null);
@@ -199,12 +200,12 @@ export function AgentContent({ author, external = false, body, maxLength, ownTex
     if (isLong && content.current && article.current) return revealWhenIdle(content.current, article.current);
   }, [isLong]);
   return (
-    <article ref={article} className="min-w-0 rounded-lg border p-3">
-      <AuthorLine author={author} external={external} />
+    <article ref={article} className={bare ? "min-w-0" : "min-w-0 rounded-lg border p-3"}>
+      {bare ? null : <AuthorLine author={author} external={external} />}
       {/* From the fifth level, nesting stops indenting, or 100 levels push text 1,000 px out of a Sheet at phone width. Without kerning,
           a long run of `*` or `_` lays out in 1 ms instead of 350 ms: kerning pairs make the shaper redo the run for every line. A code
           block marked `text`, as Runner's notes carry an agent's words, wraps like prose instead of scrolling sideways. */}
-      <div ref={content} {...skippedLayout(text)} className={`[font-kerning:none] break-words [&_blockquote]:border-l-2 [&_blockquote]:pl-3 [&_code]:font-mono [&_ol]:list-decimal [&_ol]:pl-5 [&_pre]:overflow-x-auto [&_code.language-text]:whitespace-pre-wrap [&_pre]:rounded-md [&_pre]:bg-muted [&_pre]:p-2 [&_.task-list-item]:list-none [&_ul]:list-disc [&_ul]:pl-5 [&_:is(ul,ol,blockquote)_:is(ul,ol,blockquote)_:is(ul,ol,blockquote)_:is(ul,ol,blockquote)_:is(ul,ol,blockquote)]:border-l-0 [&_:is(ul,ol,blockquote)_:is(ul,ol,blockquote)_:is(ul,ol,blockquote)_:is(ul,ol,blockquote)_:is(ul,ol,blockquote)]:pl-0 [&_:is(ul,ol,blockquote)_:is(ul,ol,blockquote)_:is(ul,ol,blockquote)_:is(ul,ol,blockquote)_blockquote]:shadow-[inset_2px_0_0_var(--border)] ${text.length > PARSE_AT_ONCE_CHARS ? "-mr-1 -mb-1 -ml-7 mt-1 space-y-2 pt-1 pr-1 pb-1 pl-7" : "mt-2 space-y-2"}`}>
+      <div ref={content} {...skippedLayout(text)} className={`[font-kerning:none] break-words [&_blockquote]:border-l-2 [&_blockquote]:pl-3 [&_code]:font-mono [&_ol]:list-decimal [&_ol]:pl-5 [&_pre]:overflow-x-auto [&_code.language-text]:whitespace-pre-wrap [&_pre]:rounded-md [&_pre]:bg-muted [&_pre]:p-2 [&_.task-list-item]:list-none [&_ul]:list-disc [&_ul]:pl-5 [&_:is(ul,ol,blockquote)_:is(ul,ol,blockquote)_:is(ul,ol,blockquote)_:is(ul,ol,blockquote)_:is(ul,ol,blockquote)]:border-l-0 [&_:is(ul,ol,blockquote)_:is(ul,ol,blockquote)_:is(ul,ol,blockquote)_:is(ul,ol,blockquote)_:is(ul,ol,blockquote)]:pl-0 [&_:is(ul,ol,blockquote)_:is(ul,ol,blockquote)_:is(ul,ol,blockquote)_:is(ul,ol,blockquote)_blockquote]:shadow-[inset_2px_0_0_var(--border)] ${text.length > PARSE_AT_ONCE_CHARS ? "-mr-1 -mb-1 -ml-7 mt-1 space-y-2 pt-1 pr-1 pb-1 pl-7" : bare ? "space-y-2" : "mt-2 space-y-2"}`}>
         <Body text={text} state={state} own={own} />
       </div>
       {truncated ? <p className="mt-2 text-xs text-muted-foreground">Shortened for display.</p> : null}

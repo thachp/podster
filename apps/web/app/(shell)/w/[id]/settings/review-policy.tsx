@@ -8,6 +8,7 @@ import { CommandNotice, useCommands } from "../team/commands";
 import { MOBILE_TARGET } from "../team/field";
 import { Notice } from "@/components/design-system/layout";
 import { explainReviewRefusal, reviewRuleText } from "./rules-model";
+import { visibilityHref } from "./settings-model";
 
 /**
  * Whether a person must review here. Offered only to those the server says may manage this room, in a room that isn't
@@ -33,8 +34,8 @@ export function ReviewPolicy({ roomId, requirePerson, policyVersion, archived, i
           ) : (
             <>
               A public workroom keeps person review on.{" "}
-              <Link href={`/w/${encodeURIComponent(roomId)}/overview#brief-visibility`} prefetch={false} className="text-foreground underline">
-                Who can see it is on Brief
+              <Link href={visibilityHref(roomId)} prefetch={false} className="text-foreground underline">
+                Who can see it is in General
               </Link>
               .
             </>

@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { plainName } from "@/components/agent-content/text";
-import { Notice, SettingsRow } from "@/components/design-system/layout";
+import { Notice } from "@/components/design-system/layout";
 import { ReadFailure } from "@/components/shell/read-failure";
 import { gatewayQuery, getIdentity, getOrganizations } from "@/lib/gateway/server";
 import { canManageWorkroom, isArchived, type Workroom } from "@/lib/workroom";
@@ -8,24 +8,31 @@ import { loadPeopleNames } from "../tasks/load-tasks";
 import { membersOf } from "../team/model";
 import { Group, ONLY_MANAGERS, ONLY_MEMBERS, settled } from "./group";
 import { releaseAvailability, type ReleaseConfig } from "./release-model";
+import { CompactRow } from "./compact-row";
 import { availability, type RoomRepository } from "./repository-model";
 import { PlanningSwitch } from "./planning-switch";
 import { planningText } from "./planning-text";
 import { RoomControls } from "./room-controls";
 import { settingsHref } from "./settings-model";
 import { TransferOwnership } from "./transfer-ownership";
+import { VisibilityControls } from "./visibility-controls";
 import type { RoomVisibility, RoomVisibilityValue } from "./visibility-model";
 import { WhenDone } from "./when-done";
 
-const quiet = (text: string) => <p className="pt-1 text-muted-foreground">{text}</p>;
+const quiet = (text: string) => <span className="text-muted-foreground">{text}</span>;
+
+/** Who may change who can see the room, in a button's words: the owner both ways, an admin only to private (decision 148). */
+const visibilityAction = (isOwner: boolean, isPublic: boolean) => (isOwner || isPublic ? "Change" : "Details");
 
 /**
- * Settings · General (after `apps/demo`'s `generalTab()`, 2026-11-29): the workroom at a glance, its name and owner, Planning's Cycles switch, and
- * "When it's done". Every value comes from a read another screen already makes, and is shown only where that read answers
- * this viewer: who can see it from the visibility read (a member gets the value alone, decision 275; a guest is refused),
- * the repository from its read (refused to anyone who doesn't see the whole room), and where it goes live and who approves a
- * release from release's configuration, which answers only the owner and admins. Renaming and transferring ownership were
- * in Rules, and archiving and deleting were in Team; each keeps exactly its gate, and Rust decides every command again.
+ * Settings · General (after `apps/demo`'s `generalTab()`, 2026-11-29; compact rows since issue 739): the workroom at a glance,
+ * its name and owner, Planning's Cycles switch, and "When it's done". Every value comes from a read another screen already
+ * makes, and is shown only where that read answers this viewer: who can see it from the visibility read (a member gets the
+ * value alone, decision 275; a guest is refused), the repository from its read (refused to anyone who doesn't see the whole
+ * room), and where it goes live and who approves a release from release's configuration, which answers only the owner and
+ * admins. Who can see it is changed here, behind its row's button, with the preview-then-confirm flow Brief had: Brief shows
+ * only the value and links here, and Rules no longer repeats it. Renaming and transferring ownership were in Rules, and
+ * archiving and deleting were in Team; each keeps exactly its gate, and Rust decides every command again.
  */
 export async function generalSection(id: string, room: Workroom): Promise<React.ReactNode> {
   const archived = isArchived(room);
@@ -45,31 +52,19 @@ export async function generalSection(id: string, room: Workroom): Promise<React.
   const names = organizations?.ok ? await loadPeopleNames(gatewayQuery, organizations.data.organizations) : {};
   const candidates = heirs.map((member) => ({ id: member.principal_id, name: names[member.principal_id] ?? null }));
 
-  const isPublic = visibility.ok ? visibility.data.visibility === "public" : null;
+  const isPublic = visibility.ok ? visibility.data.visibility === "public" : false;
   const suspended = visibility.ok && "suspension" in visibility.data ? visibility.data.suspension : null;
-  const seen = visibility.ok ? (
-    <div className="space-y-2">
-      <p className="pt-1">{suspended ? "Public, suspended by Podster" : isPublic ? "Public" : "Private"}</p>
-      {manages ? (
-        <p className="text-sm text-muted-foreground">
-          <Link href={`/w/${id}/overview#brief-visibility`} prefetch={false} className="text-foreground underline">
-            {isOwner || isPublic ? "Change who can see it on Brief" : "Who can see it is on Brief"}
-          </Link>
-        </p>
-      ) : null}
-    </div>
-  ) : visibility.code === "not_allowed" ? (
-    quiet(ONLY_MEMBERS)
-  ) : (
-    <ReadFailure />
-  );
+  // The whole visibility read comes only to the owner and admins. A member's carries the value alone, and offers no change.
+  const full = manages && visibility.ok && "preview" in visibility.data ? visibility.data : null;
+  const seen = visibility.ok ? <span>{suspended ? "Public, suspended by Podster" : isPublic ? "Public" : "Private"}</span> : visibility.code === "not_allowed" ? quiet(ONLY_MEMBERS) : <ReadFailure />;
+  const changeSeen = full ? { label: visibilityAction(isOwner, isPublic), content: <VisibilityControls roomId={id} state={full} isOwner={isOwner} archived={archived} /> } : undefined;
 
   const repository = availability(repositoryResult);
   const repositoryRefused = !repositoryResult.ok && repositoryResult.status === 403 && repositoryResult.code === "not_allowed";
   const code =
     repository.kind === "on" ? (
       repository.data.repository ? (
-        <p className="pt-1 font-mono break-all">{repository.data.repository.full_name}</p>
+        <span className="font-mono break-all">{repository.data.repository.full_name}</span>
       ) : (
         quiet("No repository yet. The owner or an admin sets one up in Code and releases.")
       )
@@ -94,11 +89,11 @@ export async function generalSection(id: string, room: Workroom): Promise<React.
     ) : !release.data.enabled ? (
       quiet("Nowhere yet. Release is off for this workroom.")
     ) : host ? (
-      <p className="pt-1 font-mono break-all">{host}</p>
+      <span className="font-mono break-all">{host}</span>
     ) : (
       quiet("Release is on, and Podster hasn't named the app's address yet.")
     );
-  const approves = release === null ? quiet(ONLY_MANAGERS) : release.kind === "on" ? <p className="pt-1">The owner or an admin approves each release, as a person. An agent never does.</p> : release.kind === "failed" ? <ReadFailure /> : quiet("No releases on this Podster deployment.");
+  const approves = release === null ? quiet(ONLY_MANAGERS) : release.kind === "on" ? <span>The owner or an admin, as a person. Never an agent.</span> : release.kind === "failed" ? <ReadFailure /> : quiet("No releases on this Podster deployment.");
 
   return (
     <>
@@ -106,41 +101,49 @@ export async function generalSection(id: string, room: Workroom): Promise<React.
       {identity.ok ? null : <ReadFailure />}
 
       <Group id="general-workroom" label="Workroom">
-        <SettingsRow label="Name">{manages ? <RoomControls roomId={id} name={room.name} policyVersion={room.policy_version as number} archived={archived} /> : <p className="pt-1 break-words">{plainName(room.name)}</p>}</SettingsRow>
-        <SettingsRow label="Who can see it">{seen}</SettingsRow>
-        <SettingsRow label="Code">{code}</SettingsRow>
-        <SettingsRow label="Goes live at">{goesLive}</SettingsRow>
-        <SettingsRow label="Approve and release">{approves}</SettingsRow>
-        <SettingsRow label="Checks, approvers, releases">
-          <Link href={settingsHref(id, "code")} prefetch={false} className="inline-block pt-1 text-foreground underline">
+        <CompactRow label="Name" action={manages ? { label: "Rename", content: <RoomControls roomId={id} name={room.name} policyVersion={room.policy_version as number} archived={archived} /> } : undefined}>
+          <span className="break-words">{plainName(room.name)}</span>
+        </CompactRow>
+        <CompactRow id="general-visibility" label="Who can see it" action={changeSeen}>
+          {seen}
+        </CompactRow>
+        <CompactRow label="Code">{code}</CompactRow>
+        <CompactRow label="Goes live at">{goesLive}</CompactRow>
+        <CompactRow label="Approve and release">{approves}</CompactRow>
+        <CompactRow label="Checks, approvers, releases">
+          <Link href={settingsHref(id, "code")} prefetch={false} className="text-foreground underline">
             Code and releases
           </Link>
-        </SettingsRow>
-        <SettingsRow label="Environment variables and domains">
-          <Link href={`/w/${encodeURIComponent(id)}/ship?section=settings`} prefetch={false} className="inline-block pt-1 text-foreground underline">
+        </CompactRow>
+        <CompactRow label="Environment variables and domains">
+          <Link href={`/w/${encodeURIComponent(id)}/ship?section=settings`} prefetch={false} className="text-foreground underline">
             Ship settings
           </Link>
-        </SettingsRow>
+        </CompactRow>
         {manages ? (
-          <SettingsRow label="Ownership" description="The owner alone makes the workroom public and appoints admins.">
-            <div className="space-y-3">
-              <p className="pt-1 break-all">{isOwner ? "You own this workroom." : `Owner: ${room.owner}`}</p>
-              {typeof room.owner_left_at === "number" ? (
+          <CompactRow
+            id="general-ownership"
+            label="Ownership"
+            description={isOwner ? "The owner alone makes the workroom public and appoints admins." : "The owner alone makes the workroom public and appoints admins. Only this workroom's owner can transfer it."}
+            action={isOwner ? { label: "Transfer", content: <TransferOwnership roomId={id} name={room.name} policyVersion={room.policy_version as number} archived={archived} isOwner={isOwner} candidates={candidates} /> } : undefined}
+            note={
+              typeof room.owner_left_at === "number" ? (
                 <Notice tone="warning">
                   The owner left this workroom's organization on {new Date(room.owner_left_at).toISOString().slice(0, 10)}. An admin of that organization can name a new owner from its settings, whether or not they're in this workroom.
                 </Notice>
-              ) : null}
-              <TransferOwnership roomId={id} name={room.name} policyVersion={room.policy_version as number} archived={archived} isOwner={isOwner} candidates={candidates} />
-            </div>
-          </SettingsRow>
+              ) : null
+            }
+          >
+            <span className="break-all">{isOwner ? "You own this workroom." : room.owner}</span>
+          </CompactRow>
         ) : null}
       </Group>
 
       {/* Cycles (CYCLES.md): off until the owner or a human admin turns them on, and read by everyone else in the room. */}
       <Group id="general-planning" label="Planning">
-        <SettingsRow label="Cycles" description={planningText(room.cycles_enabled === true)}>
+        <CompactRow label="Cycles" description={planningText(room.cycles_enabled === true)}>
           <PlanningSwitch roomId={id} on={room.cycles_enabled === true} policyVersion={room.policy_version} manages={manages} archived={archived} />
-        </SettingsRow>
+        </CompactRow>
       </Group>
 
       {/* Archive and unarchive go to the owner and admins, whom the server sends a policy version; delete is the owner's alone. */}

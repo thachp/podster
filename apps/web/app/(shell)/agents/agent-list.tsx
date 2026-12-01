@@ -11,7 +11,7 @@ import { SheetLink } from "@/components/sheet/target-sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { clientQuery } from "@/lib/gateway/client";
 import { ConnectionBadge } from "./connection-badge";
-import { onStatusAnnounced, type AgentConnection, type ConnectionStatus, type DirectoryAgent } from "./model";
+import { initialsOf, onStatusAnnounced, type AgentConnection, type ConnectionStatus, type DirectoryAgent } from "./model";
 
 export type AgentRow = {
   agent: DirectoryAgent;
@@ -139,15 +139,7 @@ export function AgentList({ rows, truncated, canConnect }: { rows: AgentRow[]; t
   );
 }
 
-/** Up to two letters or digits from the agent's name, for its square. The name itself is written beside it, as plain text. */
-export function initialsOf(name: string) {
-  const words = plainName(name)
-    .split(/\s+/u)
-    .map((word) => [...word].filter((c) => /[\p{L}\p{N}]/u.test(c)))
-    .filter((letters) => letters.length > 0);
-  const letters = words.length > 1 ? [words[0][0], words[1][0]] : (words[0] ?? []).slice(0, 2);
-  return letters.join("").toUpperCase();
-}
+export { initialsOf };
 
 /**
  * The demo's agent cards as rows: the agent's square, its name and organization, what it says about itself, and its state in

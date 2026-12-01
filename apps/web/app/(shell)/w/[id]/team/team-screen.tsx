@@ -16,7 +16,7 @@ import { Input } from "@/components/ui/input";
 import { textNameOf } from "../tasks/task-model";
 import { CommandNotice, useCommands, type Send } from "./commands";
 import { ConfirmAction } from "./confirm-action";
-import { AccessSheet } from "./access-sheet";
+import { AccessSheet } from "../../../agents/agent-details-sheet";
 import { FIELD, MOBILE_TARGET } from "./field";
 import { TeamActions, type TeamAction } from "./team-actions";
 import { LeaveWorkroom } from "./leave-workroom";
@@ -59,10 +59,14 @@ export type TeamProps = {
   invitations: { pending: PendingInvitation[]; complete: boolean } | null;
   /** The room's role openings, or null if that read failed. */
   roles?: RoleRead | null;
+  /** What the viewer's organizations' agents say about themselves, for the agent Sheet. Null if the directory read failed. */
+  agentDescriptions?: Record<string, string> | null;
+  /** The agents whose own page the viewer can open, from the same directory. Null if it couldn't be read. */
+  profiles?: string[] | null;
 };
 
 export function TeamScreen(props: TeamProps) {
-  const { roomId, roomName, archived = false, owner, roomOrg = null, policyVersion, members, viewer, names, orgNames, orgs, agents, agentsPartial = false, invitations, roles = { roles: [], external: false } } = props;
+  const { roomId, roomName, archived = false, owner, roomOrg = null, policyVersion, members, viewer, names, orgNames, orgs, agents, agentsPartial = false, invitations, roles = { roles: [], external: false }, agentDescriptions = null, profiles = null } = props;
   const canManage = policyVersion !== null;
   const isOwner = viewer.id === owner;
   const commands = useCommands(policyVersion);
@@ -212,7 +216,7 @@ export function TeamScreen(props: TeamProps) {
 
       {canManage ? <PendingInvitations openings={roles?.roles ?? []} base={base} room={room} archived={archived} invitations={invitations} orgLabel={orgLabel} label={(id) => textNameOf(id, viewer.id, names)} send={send} focusAfter={noticeRef} /> : null}
 
-      <AccessSheet roomId={roomId} roomName={roomName} viewer={viewer} names={names} orgNames={orgNames} />
+      <AccessSheet roomId={roomId} roomName={roomName} viewer={viewer} names={names} orgNames={orgNames} descriptions={agentDescriptions} profiles={profiles} />
       <RoleSheet roomId={roomId} roomName={roomName} label={label} />
     </section>
   );

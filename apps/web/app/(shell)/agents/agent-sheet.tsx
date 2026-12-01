@@ -4,7 +4,8 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { AgentContent } from "@/components/agent-content/agent-content";
 import { plainName } from "@/components/agent-content/text";
-import { TargetSheet, type SheetApi } from "@/components/sheet/target-sheet";
+import type { SheetApi } from "@/components/sheet/target-sheet";
+import { AgentActionsMenu } from "./agent-actions-menu";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { clientCommand, clientQuery } from "@/lib/gateway/client";
@@ -19,8 +20,6 @@ import { Notice } from "@/components/design-system/layout";
 /** The server keeps retrying unreachable rooms on its own, so this only notices when it's finished. */
 export const DISCONNECT_CHECK_MS = 15_000;
 
-type Organization = { id: string; name: string };
-
 export type AgentDetail = AgentConnection & {
   inbox: InboxPage | null;
   /** Null when the read failed, which says nothing about where the agent is. */
@@ -34,7 +33,7 @@ export type AgentDetail = AgentConnection & {
 
 const outage = (result: GatewayResult<unknown>) => !result.ok && (result.status >= 500 || result.status === 429);
 
-async function loadAgent(id: string, signal: AbortSignal): Promise<AgentDetail | null> {
+export async function loadAgent(id: string, signal: AbortSignal): Promise<AgentDetail | null> {
   const path = `/api/agents/${encodeURIComponent(id)}`;
   const agent = await clientQuery<AgentConnection>(path, { signal });
   if (!agent.ok) {
@@ -42,13 +41,19 @@ async function loadAgent(id: string, signal: AbortSignal): Promise<AgentDetail |
     // Missing, hidden and not allowed look the same.
     return null;
   }
+  return withOwnerReads(agent.data, signal);
+}
+
+/** The rest of what its organization's admins read about an agent, once the agent's own read has answered them. */
+export async function withOwnerReads(agent: AgentConnection, signal: AbortSignal): Promise<AgentDetail> {
+  const id = agent.id;
   const [inbox, rooms, own] = await Promise.all([
     readInbox(id, null, signal),
     clientQuery<{ rooms: AgentRoom[]; truncated: boolean }>(`/api/v1/agents/${encodeURIComponent(id)}/rooms`, { signal }),
     clientQuery<{ workspaces: { workspace_id: string; workspace_name?: string }[] }>("/api/v1/workspaces", { signal }),
   ]);
   return {
-    ...agent.data,
+    ...agent,
     inbox: inbox.ok ? inbox.data : null,
     rooms: rooms.ok ? rooms.data.rooms : null,
     roomsTruncated: rooms.ok && rooms.data.truncated,
@@ -57,36 +62,23 @@ async function loadAgent(id: string, signal: AbortSignal): Promise<AgentDetail |
   };
 }
 
-export function AgentSheet({ organizations, descriptions }: { organizations: Organization[]; descriptions: Record<string, string> | null }) {
-  const organization = (id: string) => organizations.find((org) => org.id === id)?.name;
-  return (
-    <TargetSheet<AgentDetail>
-      param="agent"
-      size="default"
-      noun="agent"
-      load={(id, { signal }) => loadAgent(id, signal)}
-      title={(agent) => plainName(agent.name)}
-      description={(agent) => `Organization: ${plainName(organization(agent.org_id) ?? agent.org_id)}`}
-      version={(agent) => agent.generation}
-    >
-      {(api) => <AgentDetails api={api} organization={organization(api.data.org_id)} description={descriptions === null ? null : (descriptions[api.data.id] ?? "")} />}
-    </TargetSheet>
-  );
-}
-
 type Confirming = { kind: "disconnect" } | { kind: "withdraw"; room: AgentRoom };
 
 const roomLabel = (room: Pick<AgentRoom, "workspace_name">) => plainName(room.workspace_name);
 
-function AgentDetails({ api, organization, description }: { api: SheetApi<AgentDetail>; organization: string | undefined; description: string | null }) {
-  const { data: agent, run, saving } = api;
+/**
+ * What an agent's organization's admins see of it, wherever its Sheet opened. From a room's Team, `inRoom` is that room,
+ * whose own sections and actions sit above these, so its overflow menu is theirs. Otherwise Disconnect is in this one.
+ */
+export function AgentDetails({ api, agent, organization, description, inRoom, menuSlot }: { api: SheetApi<unknown>; agent: AgentDetail; organization: string | undefined; description: string | null; inRoom: string | null; menuSlot: HTMLElement | null }) {
+  const { run, saving } = api;
   const [confirming, setConfirmingState] = useState<Confirming | null>(null);
-  const disconnectButton = useRef<HTMLButtonElement | null>(null);
+  const menuTrigger = useRef<HTMLButtonElement | null>(null);
   const connectionHeading = useRef<HTMLHeadingElement | null>(null);
   // The control that opened the dialog, so focus can go back to it.
   const closedFrom = useRef<HTMLElement | null>(null);
-  const setConfirming = (next: Confirming | null) => {
-    if (next) closedFrom.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  const setConfirming = (next: Confirming | null, from?: HTMLElement | null) => {
+    if (next) closedFrom.current = from ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
     setConfirmingState(next);
   };
   const [notice, setNotice] = useState<string | null>(null);
@@ -176,6 +168,8 @@ function AgentDetails({ api, organization, description }: { api: SheetApi<AgentD
 
   return (
     <>
+      {/* The menu that opened it has closed by the time the confirmation shows, so focus goes back to its button. */}
+      <AgentActionsMenu items={inRoom === null && active ? [{ id: "disconnect", label: "Disconnect everywhere", destructive: true, onSelect: () => setConfirming({ kind: "disconnect" }, menuTrigger.current) }] : []} disabled={saving} triggerRef={menuTrigger} slot={menuSlot} />
       {notice ? <p role="status">{notice}</p> : null}
       {unconfirmed ? (
         <Notice tone="warning" role="alert" className="text-sm">
@@ -216,11 +210,6 @@ function AgentDetails({ api, organization, description }: { api: SheetApi<AgentD
               Try now
             </Button>
           </Notice>
-        ) : null}
-        {active ? (
-          <Button ref={disconnectButton} variant="destructive" className="min-h-11 sm:min-h-9" disabled={saving} onClick={() => setConfirming({ kind: "disconnect" })}>
-            Disconnect
-          </Button>
         ) : null}
         {agent.status === "disconnected" ? (
           <div className="space-y-2">
@@ -286,9 +275,12 @@ function AgentDetails({ api, organization, description }: { api: SheetApi<AgentD
                       </Link>
                     ) : null}
                   </div>
-                  <Button variant="outline" size="sm" className="min-h-11 sm:min-h-8" disabled={saving} aria-label={`Withdraw from ${roomLabel(room)}`} onClick={() => setConfirming({ kind: "withdraw", room })}>
-                    Withdraw
-                  </Button>
+                  {/* From this room's Team, withdrawing from it is in the overflow menu, with the room's own wording. */}
+                  {room.workspace_id === inRoom ? null : (
+                    <Button variant="outline" size="sm" className="min-h-11 sm:min-h-8" disabled={saving} aria-label={`Withdraw from ${roomLabel(room)}`} onClick={() => setConfirming({ kind: "withdraw", room })}>
+                      Withdraw
+                    </Button>
+                  )}
                 </li>
               );
             })}

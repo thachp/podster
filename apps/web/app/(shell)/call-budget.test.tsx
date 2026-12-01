@@ -161,11 +161,11 @@ describe("gateway calls per page render", () => {
     expect(spent()).toBe(8);
   });
 
-  it("Brief, for someone who can't manage the room: no visibility read, which answers only the owner and admins", async () => {
+  it("Brief, for someone who can't manage the room: the visibility value it shows as a summary (issue 739, decision 275)", async () => {
     room = { ...room, owner: "per_other", policy_version: null, members: [{ principal_id: "per_me", kind: "person", org_id: "org_p", role: "member" }, ...(room.members as unknown[])] };
     await inRoom(() => Overview({ params }));
-    expect(calls).not.toContain("/api/v1/workspaces/ws_1/visibility");
-    expect(spent()).toBe(7);
+    expect(calls.filter((call) => call === "/api/v1/workspaces/ws_1/visibility")).toHaveLength(1);
+    expect(spent()).toBe(8);
   });
 
   it("History: the events and names, and no tasks, since it has no Task filter (2026-11-29)", async () => {
@@ -273,10 +273,10 @@ describe("gateway calls per page render", () => {
     expect(calls.toSorted()).toEqual(["/api/orgs", "/api/v1/me", "/api/v1/workspaces/ws_1", "/api/v1/workspaces/ws_1/repository", "/api/v1/workspaces/ws_1/visibility"].toSorted());
   });
 
-  it("Settings' Rules, for a member: only the visibility value, as Rules spent before it became a section", async () => {
+  it("Settings' Rules, for a member: only the shell's and the room's reads, now that who can see it is General's (issue 739)", async () => {
     room = { ...room, policy_version: null };
     await inRoom(() => settingsAt("rules"));
-    expect(calls.toSorted()).toEqual(["/api/orgs", "/api/v1/me", "/api/v1/workspaces/ws_1", "/api/v1/workspaces/ws_1/visibility"].toSorted());
+    expect(calls.toSorted()).toEqual(["/api/orgs", "/api/v1/me", "/api/v1/workspaces/ws_1"].toSorted());
   });
 
   it("Your workrooms: one page of cards, grouped by the shell's own organizations read, and nothing per group", async () => {

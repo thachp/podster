@@ -525,6 +525,8 @@ async function main() {
         // The task's own Sheet, a dialog named by the task's title, and its one deployment stage.
         const sheet = page.getByRole("dialog", { name: task.title });
         await sheet.waitFor({ timeout: 30_000 });
+        // The stage is in the Sheet's Release tab.
+        await sheet.getByRole("tab", { name: "Release" }).click({ timeout: 30_000 });
         const stage = sheet.getByTestId("deployment-stage");
         await stage.getByText(headline, { exact: true }).waitFor({ timeout: 30_000 });
         eq(await stage.count(), 1, `deployment stages in ${task.id}'s Sheet`);

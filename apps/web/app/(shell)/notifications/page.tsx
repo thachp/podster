@@ -13,11 +13,6 @@ export const metadata = { title: "Notifications · Podster" };
 type Search = Record<string, string | string[] | undefined>;
 
 /**
- * The person's own notifications (issue 790), from the account menu, as the demo's `mail()` is. Today stays the short
- * briefing and a workroom's History its whole log; this is what was addressed to the person, older items included. The API
- * rechecks each item with its room on every read, so nothing shows from a room they can no longer see.
- */
-/**
  * A page of items, read again with its cursor while it comes back short and has one: the API fills pages itself, but stops
  * after a bounded amount of reading, and a short page with a cursor isn't the end. At most `MAX_READS` reads a render.
  */
@@ -35,6 +30,11 @@ async function loadPage(view: NotificationView, before: number | null): Promise<
   return { ...first, data: page };
 }
 
+/**
+ * The person's own notifications (issue 790), from the account menu, as the demo's `mail()` is. Today stays the short
+ * briefing and a workroom's History its whole log; this is what was addressed to the person, older items included. The API
+ * rechecks each item with its room on every read, so nothing shows from a room they can no longer see.
+ */
 export default async function Notifications({ searchParams }: { searchParams?: Promise<Search> } = {}) {
   const search = (await searchParams) ?? {};
   const view = viewOf(search.view);

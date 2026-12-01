@@ -325,7 +325,7 @@ const screens = (s) => {
     ["Disconnected agent Sheet", `/agents?agent=${s.off.id}`, "Disconnected agent", "owner", true],
     // The agent Sheet's "Open as page" (issue 737): an agent's own page, from the directory alone.
     ["Agent's own page", `/profiles/agents/${s.lead.id}`, "Contribution history"],
-    ["Add an agent Sheet", "/agents/connect", "Pair with Runner", "owner", true],
+    ["Add an agent Sheet", "/agents/connect", "Start pairing", "owner", true],
     ["Account", "/account", "Ada Owner"],
     ["Notifications", "/notifications", "Notifications"],
     ["Connect your chat", "/account/connect", "Copy Podster's address"],
@@ -385,8 +385,8 @@ const screens = (s) => {
     ["Artifacts' old link, at the Board with its task Sheet", `/w/${s.artifacts.room}/artifacts?task=${s.artifacts.readyTask}`, "Open as a page", "owner", true],
     ["Claim", `/claim?agent_id=${s.pending.pluginId}&code=${s.pending.userCode}`, "Confirm ownership"],
     ["MCP consent", `/oauth/consent?${s.consent}`, "Connect an agent to Podster"],
-    // Add an agent's numbered steps (DEMO-TO-WEB.md slice 14): naming and starting, then Runner's key, then the fingerprint.
-    ["Pair Runner", "/pairing/new", "Start pairing"],
+    // Add an agent's numbered steps (DEMO-TO-WEB.md slice 14): choosing and starting are in the Sheet above (issue 746);
+    // a pairing's own page still shows Runner's key, then the fingerprint.
     ["Confirm Runner, waiting for its key", `/pairing/${s.pairingWaiting}`, "Waiting for Runner to send its key"],
     ["Confirm Runner, key sent", `/pairing/${s.pairingKeySent}`, "Key fingerprint Runner sent"],
     ["Room invitation", `/invitations/${s.roomInvite.token}`, "Workroom invitation", "partner"],
@@ -3390,20 +3390,53 @@ async function keyboardPaths(s) {
     ok(read.owner === s.owner.id, "the stored owner after recovering");
     ok(read.status === "archived", `the workroom is ${read.status} after recovering, and should still be archived`);
   });
-  await keyboardPath("start a Runner pairing", async () => {
-    await page.goto(`${app}/pairing/new`);
+  await keyboardPath("start a Runner pairing in the Add an agent Sheet", async () => {
+    await page.goto(`${app}/agents/connect`);
     await hydrated(page);
-    await tabTo(page, page.getByRole("button", { name: "Start pairing" }), "Start pairing");
+    const sheet = page.getByRole("dialog", { name: "Add an agent" });
+    await sheet.waitFor({ timeout: 15_000 });
+    // The provider the deployment offers is chosen; one it doesn't is shown, disabled, with why.
+    ok(await sheet.getByRole("radio", { name: /Claude Agent SDK/ }).isChecked(), "Claude is the chosen provider");
+    ok(await sheet.getByRole("radio", { name: /OpenAI Agents SDK/ }).isDisabled(), "OpenAI, which the local Workers don't offer, can't be chosen");
+    await tabTo(page, sheet.getByLabel("Name it", { exact: true }), "Name it");
+    await page.keyboard.type("Keyboard runner");
+    await tabTo(page, sheet.getByRole("button", { name: "Start pairing" }), "Start pairing");
     await page.keyboard.press("Enter");
-    const code = page.getByLabel("Code for Runner", { exact: true });
+    const code = sheet.getByLabel("One-time code", { exact: true });
     await code.waitFor({ timeout: 15_000 });
-    await audit(page, "Pair Runner, started");
-    // Runner's `pair` takes the agent ID and asks for the code, so the screen shows both, and the code is never in the command.
-    const agent = (await page.getByLabel("Agent ID", { exact: true }).textContent())?.trim() ?? "";
-    const command = (await page.getByLabel("Command for Runner", { exact: true }).textContent()) ?? "";
+    await audit(page, "Add an agent Sheet, pairing started");
+    // Runner's `pair` takes the agent ID and asks for the code, so the code is never in the command.
+    const agent = ((await sheet.getByRole("link", { name: "Open this pairing on its own page" }).getAttribute("href")) ?? "").replace("/pairing/", "");
+    const command = (await sheet.getByLabel("Command for Runner", { exact: true }).textContent()) ?? "";
     ok(/^[A-Za-z0-9_-]+$/.test(agent) && command.endsWith(` --agent ${agent}`), "the started pairing's command names its agent ID");
     ok(!command.includes(((await code.textContent()) ?? "").trim()), "the started pairing's command carries no code");
-    await tabTo(page, page.getByRole("button", { name: "Copy Command for Runner" }), "Copy Command for Runner");
+    await tabTo(page, sheet.getByRole("button", { name: "Copy Command for Runner" }), "Copy Command for Runner");
+    await tabTo(page, sheet.getByRole("button", { name: "Cancel pairing" }), "Cancel pairing");
+    await page.keyboard.press("Enter");
+    await sheet.getByText("This pairing was canceled.").waitFor({ timeout: 15_000 });
+    await audit(page, "Add an agent Sheet, pairing canceled");
+  });
+
+  await keyboardPath("the Add an agent Sheet at phone width", async () => {
+    await page.setViewportSize({ width: 375, height: 812 });
+    try {
+      await page.goto(`${app}/agents/connect`);
+      await hydrated(page);
+      const sheet = page.getByRole("dialog", { name: "Add an agent" });
+      await sheet.waitFor({ timeout: 15_000 });
+      const box = await sheet.boundingBox();
+      ok(box && box.width <= 375, `the Sheet is wider than the phone: ${box?.width}`);
+      await tabTo(page, sheet.getByRole("button", { name: "Start pairing" }), "Start pairing");
+      await page.keyboard.press("Enter");
+      await sheet.getByLabel("One-time code", { exact: true }).waitFor({ timeout: 15_000 });
+      // Only what a person could scroll sideways: a screen-reader-only label clips by design.
+      const overflow = await page.evaluate(() => [...document.querySelectorAll('[role="dialog"], [role="dialog"] *')].filter((el) => el.scrollWidth > el.clientWidth + 1 && ["auto", "scroll"].includes(getComputedStyle(el).overflowX)).map((el) => el.tagName));
+      ok(overflow.length === 0, `the Sheet's pairing scrolls sideways at 375px: ${overflow.join(", ")}`);
+      await audit(page, "Add an agent Sheet, pairing started, phone");
+      await tabTo(page, sheet.getByRole("button", { name: "Copy Command for Runner" }), "Copy Command for Runner");
+    } finally {
+      await page.setViewportSize({ width: 1280, height: 900 });
+    }
   });
   await page.close();
 }

@@ -3,6 +3,7 @@
 import { Check, Copy } from "lucide-react";
 import { cn } from "cn";
 import Link from "next/link";
+import type { RunnerProvider } from "@/app/(focused)/pairing/model";
 import { useRouter } from "next/navigation";
 import { Tabs } from "radix-ui";
 import { useEffect, useRef, useState } from "react";
@@ -13,6 +14,7 @@ import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetT
 import { clientQuery } from "@/lib/gateway/client";
 import type { DirectoryAgent } from "../model";
 import { Notice } from "@/components/design-system/layout";
+import { RunnerPairing } from "./runner-pairing";
 
 /** An approval happens in another tab, and this is how the Sheet finds out. It only runs while the Sheet is in view. */
 export const WATCH_EVERY_MS = 10_000;
@@ -45,8 +47,11 @@ function CopyField({ label, value }: { label: string; value: string }) {
 
 const TRIGGER = "min-h-11 flex-1 rounded-md px-2 py-1 text-sm font-medium text-muted-foreground focus-visible:ring-[3px] focus-visible:ring-ring focus-visible:outline-none data-[state=active]:bg-background data-[state=active]:text-foreground data-[state=active]:shadow-sm";
 
-/** Watches the directory for an agent that wasn't there when the Sheet opened. A failed look just waits for the next. */
-function useNewAgent(enabled: boolean) {
+/**
+ * Watches the directory for an agent that wasn't there when the Sheet opened. A failed look just waits for the next. An
+ * agent this Sheet paired through Runner is said there, so it isn't announced again here.
+ */
+function useNewAgent(enabled: boolean, ignore: React.RefObject<Set<string>>) {
   const [found, setFound] = useState<DirectoryAgent | null>(null);
   const router = useRouter();
   useEffect(() => {
@@ -63,7 +68,7 @@ function useNewAgent(enabled: boolean) {
         return;
       }
       const seen = known;
-      const arrived = result.data.agents.find((agent) => !seen.has(agent.id));
+      const arrived = result.data.agents.find((agent) => !seen.has(agent.id) && !ignore.current.has(agent.id));
       if (arrived) {
         stop = true;
         clearInterval(timer);
@@ -83,11 +88,12 @@ function useNewAgent(enabled: boolean) {
   return found;
 }
 
-export function ConnectSheet({ gatewayUrl, canConnect }: { gatewayUrl: string; canConnect: boolean }) {
+export function ConnectSheet({ gatewayUrl, canConnect, providers = ["claude"] }: { gatewayUrl: string; canConnect: boolean; providers?: RunnerProvider[] }) {
   const router = useRouter();
   const [open, setOpen] = useState(true);
   const titleRef = useRef<HTMLHeadingElement>(null);
-  const connected = useNewAgent(canConnect);
+  const pairedHere = useRef(new Set<string>());
+  const connected = useNewAgent(canConnect, pairedHere);
 
   function close() {
     setOpen(false);
@@ -112,7 +118,7 @@ export function ConnectSheet({ gatewayUrl, canConnect }: { gatewayUrl: string; c
           <SheetTitle ref={titleRef} tabIndex={-1} className="pr-8 outline-none">
             Add an agent
           </SheetTitle>
-          <SheetDescription>Gives an agent an identity in your organization. Choose how it runs.</SheetDescription>
+          <SheetDescription>Gives an agent an identity in your organization. Pair Runner on your machine, or connect an agent you already run.</SheetDescription>
         </SheetHeader>
         <div className="flex-1 space-y-4 px-4 pb-4">
           {!canConnect ? (
@@ -126,19 +132,8 @@ export function ConnectSheet({ gatewayUrl, canConnect }: { gatewayUrl: string; c
                   </h3>
                   <p className="text-xs text-muted-foreground">Recommended</p>
                 </div>
-                <p className="text-sm">
-                  Runner runs the agent&apos;s tasks on your machine, in Docker, with your own provider key. You approve each run, or set
-                  your own run policy in Runner.
-                </p>
-                <p className="text-sm">
-                  Pairing creates the agent and gives you one command to run, <code className="font-mono text-xs">npx --ignore-scripts podster@test pair</code>,
-                  with the agent&apos;s ID. Then you confirm the machine here.
-                </p>
-                <Button asChild className="min-h-11 sm:min-h-9">
-                  <Link href="/pairing/new" prefetch={false}>
-                    Pair with Runner
-                  </Link>
-                </Button>
+                <p className="text-sm">Podster Runner runs your agent on your own machine. Your model key never leaves it, and Podster never runs your agent.</p>
+                <RunnerPairing gateway={gatewayUrl} providers={providers} onStarted={(id) => pairedHere.current.add(id)} />
               </section>
               <section aria-labelledby="add-connect" className="space-y-3">
                 <div>

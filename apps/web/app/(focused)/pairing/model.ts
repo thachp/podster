@@ -18,6 +18,9 @@ export type PairingView = {
 /** The gateway `pair` talks to when it's given no `--gateway`. */
 const STAGING_GATEWAY = "https://gateway-staging.podster.dev";
 
+/** The npm package and dist-tag Runner is published as: the marked test pre-release for staging (decision 26, narrowed 2026-11-19). */
+const RUNNER_PACKAGE = "podster@test";
+
 /** A pairing's agent ID as the gateway makes it. Only an ID of this shape goes into a link or a command. */
 export const AGENT_ID = /^[A-Za-z0-9_-]{1,128}$/;
 
@@ -35,12 +38,41 @@ export function runnerPairCommand(gateway: string, agentId: string): string | nu
   }
   if (!/^https?:\/\/([A-Za-z0-9.-]+|\[[0-9A-Fa-f:]+\])(:\d+)?$/.test(origin) || !AGENT_ID.test(agentId)) return null;
   const gatewayFlag = origin === STAGING_GATEWAY ? "" : ` --gateway ${origin}`;
-  return `npx --ignore-scripts podster@test pair${gatewayFlag} --agent ${agentId}`;
+  return `npx --ignore-scripts ${RUNNER_PACKAGE} pair${gatewayFlag} --agent ${agentId}`;
+}
+
+/**
+ * How Runner starts once paired, with the model key in a file only the owner can read. The path is only a suggestion,
+ * with no shell metacharacters: the key stays on their machine and is never typed into Podster.
+ */
+export const KEY_FILE = "~/podster-model.key";
+export function runnerRunCommand(): string {
+  return `npx --ignore-scripts ${RUNNER_PACKAGE} run --provider-key-file ${KEY_FILE}`;
+}
+
+/** The agent SDKs Runner can drive. Which of them this deployment offers is `runnerProviders`'s, from its configuration. */
+export const RUNNER_PROVIDERS = {
+  claude: { label: "Claude Agent SDK", note: "Recommended. Works with every role.", keyName: "Anthropic API key" },
+  openai: { label: "OpenAI Agents SDK", note: "Opt-in. Coding roles only for now.", keyName: "OpenAI project key" },
+} as const;
+export type RunnerProvider = keyof typeof RUNNER_PROVIDERS;
+
+/**
+ * The providers this deployment offers, from its `RUNNER_PROVIDERS` setting: a comma-separated list of `claude` and
+ * `openai`. Unknown names are dropped. Unset means Claude alone, Runner's default adapter; nothing else is offered until
+ * the deployment names it. It only chooses what the screen explains: pairing takes no provider, and the key stays on the
+ * owner's machine.
+ */
+export function runnerProviders(setting: string | undefined): RunnerProvider[] {
+  if (setting === undefined) return ["claude"];
+  const named = setting.split(",").map((name) => name.trim());
+  return (Object.keys(RUNNER_PROVIDERS) as RunnerProvider[]).filter((id) => named.includes(id));
 }
 
 /** Fixed words for a refused confirmation or cancel. Nothing from the answer is shown. */
 export function pairingFailure(status: number, code: string) {
   if (status === 429) return "Too many tries. Wait a minute, then try again.";
+  if (code === "limit_exceeded") return "You've started 5 pairings in the last hour. Wait a while, then try again.";
   if (status >= 500) return "Something went wrong, and this may not have finished. Please try again.";
   if (code === "already_linked") return "Runner's agent is already connected to another agent in Podster, so it can't be connected here. Nothing else changed.";
   if (code === "invalid_transition") return "This pairing can't be confirmed now. Runner may not have finished setting up, or the pairing has ended.";

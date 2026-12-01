@@ -41,11 +41,25 @@ describe("adding an agent", () => {
     const paths = screen.getAllByRole("heading", { level: 3 }).map((heading) => heading.textContent);
     expect(paths).toEqual(["Run it on my machine (Podster Runner)", "Connect an agent you already run"]);
     expect(screen.getByText("Recommended")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Pair with Runner" })).toHaveAttribute("href", "/pairing/new");
-    expect(screen.getByText(/npx --ignore-scripts podster@test pair/)).toBeInTheDocument();
-    const pair = screen.getByRole("link", { name: "Pair with Runner" });
+    const pair = screen.getByRole("button", { name: "Start pairing" });
+    expect(screen.getByRole("list", { name: "Add an agent with Runner" })).toBeInTheDocument();
     const firstTab = screen.getByRole("tab", { name: "MCP client" });
     expect(pair.compareDocumentPosition(firstTab) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("doesn't announce an agent it paired itself as a connected one", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    fetchMock.mockImplementation(async (url: string) =>
+      url === "/api/pairing" ? Response.json({ agent_id: "agt_paired", org_id: "org_1", name: "Mac", status: "pending", key_thumbprint: null, expires_at: Date.now() + 600_000, code: "c0de" }) : answer(),
+    );
+    render(sheet());
+    await act(async () => void (await vi.advanceTimersByTimeAsync(0)));
+    await userEvent.click(screen.getByRole("button", { name: "Start pairing" }));
+    await screen.findByText("c0de");
+    answer = () => directory("agt_paired", "agt_old");
+    await act(async () => void (await vi.advanceTimersByTimeAsync(WATCH_EVERY_MS)));
+    expect(screen.queryByText("Connected")).toBeNull();
+    fetchMock.mockImplementation(async () => answer());
   });
 
   it("shows the configured gateway address, not one of its own", async () => {
@@ -106,7 +120,7 @@ describe("adding an agent", () => {
     render(sheet(false));
     expect(screen.getByText(/Only an organization's admins/)).toBeInTheDocument();
     expect(screen.queryByRole("tab")).toBeNull();
-    expect(screen.queryByRole("link", { name: "Pair with Runner" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Start pairing" })).toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });

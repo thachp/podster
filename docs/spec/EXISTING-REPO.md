@@ -202,6 +202,7 @@ Podster never writes to, archives or deletes the user's repository, and never cl
 - The upstream App: creating it public, its permissions, its private key on the private API Worker, its webhook secret on the gateway, its OAuth client secret on the gateway.
 - A sealing key for the person's token in the session, unless the gateway's existing session secret is judged enough.
 - `EXISTING_REPOSITORIES` switch on the API (off by default), and `REPOSITORY_REQUESTERS` reused as is.
+- **Built in slice E5, set nowhere:** the API's `FORK_APP`, which names the installation-token source that forks (only `provisioning` today, the provisioning App's installation, which would then need Contents read added; unset, a link ends `fork_app_not_configured`), pending question 2; and the upstream App's ID and key on the API, the Worker secrets `GITHUB_UPSTREAM_APP_ID` and `GITHUB_UPSTREAM_APP_KEY`, for the job's reread before forking.
 
 ## 10. Build plan
 
@@ -216,7 +217,7 @@ Each slice is its own PR, behind `EXISTING_REPOSITORIES` off, with tests first. 
 | E2 contracts | Routes, reasons, capability text | E1, E1d |
 | E3 migration | Room and D1 columns and table | E1, E1d |
 | E4 gateway setup flow | Callback, sealed token, picker read; no room state | E2 |
-| E5 link command and fork job | Policy, core planner steps, job, readiness, cleanup on failure. The `upstream_link` refusal, and `passthroughRefuses` for the link path added to `packages/contracts/check.mjs` once E4's gateway refuses it (not in E2, since main would fail it) | E2, E3, E4 |
+| E5 link command and fork job, **built** | Policy, core planner steps, job, readiness, cleanup on failure. The `upstream_link` refusal, and `passthroughRefuses` for the link path added to `packages/contracts/check.mjs` once E4's gateway refuses it (not in E2, since main would fail it). It added room step 73, `repo_request_source`, since step 72 keys the upstream's facts by a link a pending request doesn't have yet | E2, E3, E4 |
 | E6 sync | `accept_task` sync, daily sync, `base_sha` | E5 |
 | E7 send | `podster/pr/*` ref, upstream pull request, observing its state | E5 |
 | E8 revoke, delete, archive | Section 7's table, the room-delete hook | E5 |

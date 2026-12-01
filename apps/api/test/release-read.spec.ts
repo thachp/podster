@@ -414,8 +414,10 @@ describe("the read's own boundaries", () => {
     expect(sources["github/release_read.rs"]).toMatch(/#\[cfg\(feature = "failpoints"\)\]\npub\(crate\) async fn probe/);
     // The room's upload command is the read's one caller, with the provider's upload, which takes the attempt's clock.
     const callers = Object.entries(sources).filter(([name, text]) => name !== "github/release_read.rs" && /release_read::(?!probe)/.test(text)).map(([name]) => name);
-    expect(callers).toEqual(["content_provider/upload.rs", "workspace/release_upload.rs"]);
+    // And the upstream App's configuration (issue 741, slice E5), for its App's names alone, to tell the two Apps apart.
+    expect(callers).toEqual(["content_provider/upload.rs", "github/upstream.rs", "workspace/release_upload.rs"]);
     expect(sources["content_provider/upload.rs"].match(/release_read::\w+/g)).toEqual(["release_read::Attempt"]);
+    expect(sources["github/upstream.rs"].match(/release_read::\w+/g)).toEqual(["release_read::RELEASE_APP_NAMES"]);
   });
 
   it("names its App's three settings, which no deployment's configuration holds", async () => {

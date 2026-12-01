@@ -50,23 +50,29 @@ export function runnerRunCommand(): string {
   return `npx --ignore-scripts ${RUNNER_PACKAGE} run --provider-key-file ${KEY_FILE}`;
 }
 
-/** The agent SDKs Runner can drive. Which of them this deployment offers is `runnerProviders`'s, from its configuration. */
+/**
+ * The agents Add an agent lists (issue 785), in its order. `adapter` says whether Runner has an adapter for it that's
+ * been run for real: only such a provider can be offered, and only where the deployment names it. Codex and Grok Build
+ * have no Runner adapter, so they're listed as not available yet, and no setting can offer them: that takes a verified
+ * adapter in Runner, not a switch here.
+ */
 export const RUNNER_PROVIDERS = {
-  claude: { label: "Claude Agent SDK", note: "Recommended. Works with every role.", keyName: "Anthropic API key" },
-  openai: { label: "OpenAI Agents SDK", note: "Opt-in. Coding roles only for now.", keyName: "OpenAI project key" },
+  claude: { label: "Claude", adapter: true, keyName: "Anthropic API key" },
+  codex: { label: "Codex", adapter: false, keyName: null },
+  grok: { label: "Grok Build", adapter: false, keyName: null },
 } as const;
 export type RunnerProvider = keyof typeof RUNNER_PROVIDERS;
 
 /**
- * The providers this deployment offers, from its `RUNNER_PROVIDERS` setting: a comma-separated list of `claude` and
- * `openai`. Unknown names are dropped. Unset means Claude alone, Runner's default adapter; nothing else is offered until
- * the deployment names it. It only chooses what the screen explains: pairing takes no provider, and the key stays on the
+ * The providers this deployment offers, from its `RUNNER_PROVIDERS` setting: a comma-separated list of names. Only a
+ * provider with a Runner adapter counts, which today is `claude`; any other name is dropped. Unset means Claude alone,
+ * Runner's default adapter. It only chooses what the screen offers: pairing takes no provider, and the key stays on the
  * owner's machine.
  */
 export function runnerProviders(setting: string | undefined): RunnerProvider[] {
   if (setting === undefined) return ["claude"];
   const named = setting.split(",").map((name) => name.trim());
-  return (Object.keys(RUNNER_PROVIDERS) as RunnerProvider[]).filter((id) => named.includes(id));
+  return (Object.keys(RUNNER_PROVIDERS) as RunnerProvider[]).filter((id) => RUNNER_PROVIDERS[id].adapter && named.includes(id));
 }
 
 /** Fixed words for a refused confirmation or cancel. Nothing from the answer is shown. */

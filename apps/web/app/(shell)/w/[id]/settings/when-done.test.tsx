@@ -1,7 +1,8 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { currentUrl, routerCalls, setUrl } from "@/test/next-navigation";
+import { forgetDeletedRoomsForTests, forgetRoomList, readRooms, seedRoomList } from "@/components/shell/room-list";
+import { currentUrl, landRefreshes, routerCalls, setUrl } from "@/test/next-navigation";
 import { WhenDone } from "./when-done";
 
 type Sent = { method: string; url: string; body: unknown; key: string | null };
@@ -15,6 +16,9 @@ const lost = () => {
 
 beforeEach(() => {
   setUrl("/w/ws_1/settings");
+  forgetRoomList();
+  forgetDeletedRoomsForTests();
+  document.cookie = "podster-last-room=; path=/; max-age=0";
   sent.length = 0;
   replies = [];
   vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
@@ -129,7 +133,40 @@ describe("deleting from Settings' General (decision 276)", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Delete workroom" }));
     await waitFor(() => expect(currentUrl()).toBe("/workrooms"));
     expect(sent).toEqual([{ method: "POST", url: "/api/v1/workspaces/ws_1/delete", body: { policy_version: 7, confirm_name: "Launch room" }, key: expect.any(String) }]);
-    expect(routerCalls.push).toBe(1);
+    // The address changes in place and the shell renders again, so the Sidebar's render is new (issue 792): a push would
+    // keep the shell, and vinext skips a refresh asked for while a push is scheduled.
+    expect(routerCalls.push).toBe(0);
+    landRefreshes();
+    // One refresh: the command's own is skipped, since the delete renders the shell again itself.
+    expect(routerCalls.refresh).toBe(1);
+    expect(routerCalls.refreshed).toBe(1);
+  });
+
+  it("drops the deleted room from the Sidebar's list and the last-room cookie at once, keeping every other room (issue 792)", async () => {
+    seedRoomList([
+      { workspace_id: "ws_1", workspace_name: "Launch room" },
+      { workspace_id: "ws_2", workspace_name: "Notes" },
+    ]);
+    document.cookie = "podster-last-room=ws_1; path=/";
+    owned();
+    const dialog = await open();
+    await userEvent.type(within(dialog).getByRole("textbox"), "Launch room");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Delete workroom" }));
+    await waitFor(() => expect(currentUrl()).toBe("/workrooms"));
+    expect(document.cookie).not.toContain("podster-last-room=ws_1");
+    // The listing may still have it for a while; it stays out anyway.
+    replies = [json(200, { workspaces: [{ workspace_id: "ws_1", workspace_name: "Launch room" }, { workspace_id: "ws_2", workspace_name: "Notes" }] })];
+    expect(await readRooms()).toEqual({ ok: true, rows: [{ workspace_id: "ws_2", workspace_name: "Notes" }] });
+  });
+
+  it("keeps a last-room cookie that names another room", async () => {
+    document.cookie = "podster-last-room=ws_2; path=/";
+    owned();
+    const dialog = await open();
+    await userEvent.type(within(dialog).getByRole("textbox"), "Launch room");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Delete workroom" }));
+    await waitFor(() => expect(currentUrl()).toBe("/workrooms"));
+    expect(document.cookie).toContain("podster-last-room=ws_2");
   });
 
   it("takes the name as it's shown, and sends the name as stored", async () => {
@@ -148,7 +185,10 @@ describe("deleting from Settings' General (decision 276)", () => {
     const dialog = await open();
     await userEvent.type(within(dialog).getByRole("textbox"), "Launch room");
     await userEvent.click(within(dialog).getByRole("button", { name: "Delete workroom" }));
+    seedRoomList([{ workspace_id: "ws_1", workspace_name: "Launch room" }]);
     expect(await screen.findByRole("alert")).toHaveTextContent("suspended by moderation");
+    // A refused delete changes no navigation: the room stays listed.
+    expect(await readRooms()).toEqual({ ok: true, rows: [{ workspace_id: "ws_1", workspace_name: "Launch room" }] });
     expect(routerCalls.push).toBe(0);
     expect(routerCalls.refresh).toBe(0);
     expect(currentUrl()).toBe("/w/ws_1/settings");
@@ -164,5 +204,40 @@ describe("deleting from Settings' General (decision 276)", () => {
     await waitFor(() => expect(currentUrl()).toBe("/workrooms"));
     expect(sent).toHaveLength(2);
     expect(sent[1].key).toBe(sent[0].key);
+  });
+});
+
+describe("the compact When it's done rows (issue 789)", () => {
+  const rows = () => [...document.querySelectorAll('[data-slot="when-done-row"]')] as HTMLElement[];
+
+  it("gives archive and delete a row each, with its words beside its own button, under one heading", () => {
+    render(<WhenDone base="/api/v1/workspaces/ws_1" room="Launch room" archived={false} policyVersion={7} isOwner />);
+    expect(screen.getByRole("heading", { name: "When it's done" })).toBeInTheDocument();
+    expect(rows()).toHaveLength(2);
+    expect(within(rows()[0]!).getByRole("button", { name: "Archive workroom" })).toHaveAccessibleDescription("Finished, or taking a break? Archiving stops new work and keeps everything.");
+    expect(within(rows()[1]!).getByRole("button", { name: "Delete workroom…" })).toBeInTheDocument();
+    expect(within(rows()[1]!).queryByRole("button", { name: "Archive workroom" })).toBeNull();
+  });
+
+  it("shows an admin who isn't the owner only the archive row, and an archived room only Unarchive", () => {
+    const admin = render(<WhenDone base="/api/v1/workspaces/ws_1" room="Launch room" archived={false} policyVersion={7} />);
+    expect(rows()).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "Delete workroom…" })).toBeNull();
+    admin.unmount();
+    render(<WhenDone base="/api/v1/workspaces/ws_1" room="Launch room" archived policyVersion={7} isOwner />);
+    expect(within(rows()[0]!).getByRole("button", { name: "Unarchive" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Archive workroom" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Delete workroom…" })).toBeInTheDocument();
+  });
+
+  it("still asks before deleting, and Escape closes the confirmation with focus back on its button", async () => {
+    render(<WhenDone base="/api/v1/workspaces/ws_1" room="Launch room" archived={false} policyVersion={7} isOwner />);
+    const remove = screen.getByRole("button", { name: "Delete workroom…" });
+    await userEvent.click(remove);
+    expect(await screen.findByRole("alertdialog")).toHaveTextContent("Delete “Launch room”?");
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    await waitFor(() => expect(remove).toHaveFocus());
+    expect(sent).toHaveLength(0);
   });
 });

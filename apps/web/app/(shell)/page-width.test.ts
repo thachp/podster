@@ -29,7 +29,7 @@ const FULL_WIDTH = [
   "moderation/page.tsx",
   "oversight/[room]/[agent]/page.tsx",
   "organizations/[org]/agents/[agent]/page.tsx",
-  "w/[id]/team/agents/[agent]/agent-screen.tsx",
+  "profiles/agents/[agent]/page.tsx",
 ];
 
 const root = join(process.cwd(), "app", "(shell)");

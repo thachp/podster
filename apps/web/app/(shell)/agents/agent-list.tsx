@@ -200,7 +200,7 @@ function Rows({ rows, statuses, className }: { rows: AgentRow[]; statuses: Recor
   );
 }
 
-/** Opens the one Sheet for adding an agent: Runner pairing first, connecting an agent you already run second. */
+/** Opens the one Sheet for adding an agent: pick the agent, then pair Runner. */
 export function ConnectLink() {
   return (
     <Button asChild className="min-h-11 sm:min-h-9">

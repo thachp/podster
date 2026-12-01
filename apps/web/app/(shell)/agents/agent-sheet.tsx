@@ -67,10 +67,10 @@ type Confirming = { kind: "disconnect" } | { kind: "archive" } | { kind: "withdr
 const roomLabel = (room: Pick<AgentRoom, "workspace_name">) => plainName(room.workspace_name);
 
 /**
- * What an agent's organization's admins see of it, wherever its Sheet opened. From a room's Team, `inRoom` is that room,
- * whose own sections and actions sit above these, so its overflow menu is theirs. Otherwise Disconnect is in this one.
+ * What an agent's organization's admins see of it from Your agents, with Disconnect in its overflow menu. A room's Team shows
+ * them only `AgentSettings` beside the room's access (issue 784).
  */
-export function AgentDetails({ api, agent, organization, description, inRoom, menuSlot }: { api: SheetApi<unknown>; agent: AgentDetail; organization: string | undefined; description: string | null; inRoom: string | null; menuSlot: HTMLElement | null }) {
+export function AgentDetails({ api, agent, organization, description, menuSlot }: { api: SheetApi<unknown>; agent: AgentDetail; organization: string | undefined; description: string | null; menuSlot: HTMLElement | null }) {
   const { run, saving } = api;
   const [confirming, setConfirmingState] = useState<Confirming | null>(null);
   const menuTrigger = useRef<HTMLButtonElement | null>(null);
@@ -174,13 +174,11 @@ export function AgentDetails({ api, agent, organization, description, inRoom, me
       {/* The menu that opened it has closed by the time the confirmation shows, so focus goes back to its button. */}
       <AgentActionsMenu
         items={
-          inRoom !== null
-            ? []
-            : active
-              ? [{ id: "disconnect", label: "Disconnect everywhere", destructive: true, onSelect: () => setConfirming({ kind: "disconnect" }, menuTrigger.current) }]
-              : agent.status === "disconnected" && !archived
-                ? [{ id: "archive", label: "Archive", onSelect: () => setConfirming({ kind: "archive" }, menuTrigger.current) }]
-                : []
+          active
+            ? [{ id: "disconnect", label: "Disconnect everywhere", destructive: true, onSelect: () => setConfirming({ kind: "disconnect" }, menuTrigger.current) }]
+            : agent.status === "disconnected" && !archived
+              ? [{ id: "archive", label: "Archive", onSelect: () => setConfirming({ kind: "archive" }, menuTrigger.current) }]
+              : []
         }
         disabled={saving}
         triggerRef={menuTrigger}
@@ -227,7 +225,7 @@ export function AgentDetails({ api, agent, organization, description, inRoom, me
             </Button>
           </Notice>
         ) : null}
-        {archived && inRoom === null ? (
+        {archived ? (
           <div className="space-y-2">
             <p className="text-sm text-muted-foreground">Archived, so it's under Archived in your agents list. Its workrooms, tasks and history are kept. Restoring puts it back in the list without reconnecting it.</p>
             <Button variant="outline" className="min-h-11 sm:min-h-9" disabled={saving} onClick={() => void archiving("restore")}>
@@ -299,12 +297,9 @@ export function AgentDetails({ api, agent, organization, description, inRoom, me
                       </Link>
                     ) : null}
                   </div>
-                  {/* From this room's Team, withdrawing from it is in the overflow menu, with the room's own wording. */}
-                  {room.workspace_id === inRoom ? null : (
-                    <Button variant="outline" size="sm" className="min-h-11 sm:min-h-8" disabled={saving} aria-label={`Withdraw from ${roomLabel(room)}`} onClick={() => setConfirming({ kind: "withdraw", room })}>
-                      Withdraw
-                    </Button>
-                  )}
+                  <Button variant="outline" size="sm" className="min-h-11 sm:min-h-8" disabled={saving} aria-label={`Withdraw from ${roomLabel(room)}`} onClick={() => setConfirming({ kind: "withdraw", room })}>
+                    Withdraw
+                  </Button>
                 </li>
               );
             })}
@@ -411,6 +406,30 @@ export function AgentDetails({ api, agent, organization, description, inRoom, me
           ) : null}
         </AlertDialogContent>
       </AlertDialog>
+    </>
+  );
+}
+
+/**
+ * Team's Manage access, for the agent's own organization's admins (issue 784): only its organization's settings that stay
+ * beside the room's access, Set endpoint and Participation policy, with the permissions they have on Your agents. Its
+ * activity, workrooms and technical details are on its profile and in Your agents, not here.
+ */
+export function AgentSettings({ api, agent }: { api: SheetApi<unknown>; agent: AgentConnection }) {
+  const { run, saving } = api;
+  // A command whose answer was lost. It may have happened, so neither "done" nor "nothing changed" would be true.
+  const [unconfirmed, setUnconfirmed] = useState(false);
+  useEffect(() => setUnconfirmed(false), [agent]);
+  const active = agent.status === "active";
+  return (
+    <>
+      {unconfirmed ? (
+        <Notice tone="warning" role="alert" className="text-sm">
+          We couldn&apos;t confirm that, so it may or may not have gone through. This shows the latest we could read.
+        </Notice>
+      ) : null}
+      <A2aEndpointSection name={plainName(agent.name)} endpoint={agent.a2a_endpoint} active={active} saving={saving} run={run} onUnconfirmed={() => setUnconfirmed(true)} />
+      <ParticipationPolicySection policy={agent.participation_policy} active={active} saving={saving} run={run} onUnconfirmed={() => setUnconfirmed(true)} />
     </>
   );
 }

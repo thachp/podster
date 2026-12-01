@@ -104,7 +104,7 @@ person_only:
   # 2026-11-11). No agent asks for, retries or delegates anything.
   - requestRepository
   - retryRepositorySetup
-  # Issue 741 (EXISTING-REPO.md section 9; not built until slice E5, behind EXISTING_REPOSITORIES): link_existing_repository,
+  # Issue 741 (EXISTING-REPO.md section 9; built in slice E5, behind EXISTING_REPOSITORIES): link_existing_repository,
   # by the same people as requestRepository, reached only through the gateway's link route in existing-repositories.yaml.
   # No agent links a repository.
   - linkExistingRepository
@@ -284,6 +284,10 @@ provider_only:
 # a proof signed by the submitted key, with an assertion that names no one. It is never a capability or a tool.
 pairing_only:
   - redeemPairing
+# Not a call a person or an agent makes: the gateway sends it from agent registration to spend the Agent Auth host token
+# before the plugin reads it (issue 724), with an assertion that names no one. It can only refuse. Never a capability or a tool.
+host_token_only:
+  - spendHostToken
 # Not a call a person or an agent makes: the gateway's cron, a service, sends it for the pairing expiry sweep (M7 step 5(c),
 # ruling L1 on #453), with an assertion naming only the person whose own list of sessions it reads or settles. Never a
 # capability or a tool, and a person's assertion never reaches it.

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { cn } from "cn";
 import { plainName } from "@/components/agent-content/text";
 import type { SheetApi } from "@/components/sheet/target-sheet";
 import { Button } from "@/components/ui/button";
@@ -9,7 +10,7 @@ import { Label } from "@/components/ui/label";
 import { clientCommand, clientQuery } from "@/lib/gateway/client";
 import { goToSignIn } from "./go-to-sign-in";
 import { taskPath } from "./task-actions";
-import { candidates, durationText, isFinished, MAX_DURATION_DAYS, MAX_PREDECESSORS, missesLinks, needsLatest, offersEdit, parseDuration, planProblem, predecessorsOf, repeatedTitles, type PlanRead } from "./task-plan-model";
+import { candidates, durationText, isFinished, MAX_DURATION_DAYS, MAX_PREDECESSORS, missesLinks, needsLatest, offersEdit, parseDuration, planProblem, predecessorsOf, repeatedTitles, successorsOf, type PlanRead } from "./task-plan-model";
 import { coordinatesPlan, isArchivedRoom, TASK_STATUS, type TaskStatus } from "./task-model";
 import type { LoadedTask } from "./task-sheet";
 
@@ -18,20 +19,23 @@ const TARGET = "min-h-11 sm:min-h-8";
 type Saved = { plan_revision: number; plan_changed_at: number | null; duration_days: number | null; predecessors: string[] };
 
 /**
- * A task's estimate and predecessors. A person asks for it, because the read covers the whole room and can be large. It sits
- * outside the tabs so an edit survives a look at another tab, and holds the Sheet open like a draft. It answers to the room's
- * plan revision and not the task's version, so it stays out of the Sheet's `run`, and a plan edit can't get in the way of one.
+ * A task's estimate and what it comes after and before. It's read as soon as the task opens (issue 791), so Plan shows without
+ * asking. It sits outside the tabs so an edit survives a look at another tab, and holds the Sheet open like a draft. It answers to
+ * the room's plan revision and not the task's version, so it stays out of the Sheet's `run`, and a plan edit can't get in the way
+ * of one. A predecessor is found by typing its title or ID and picked from a list the arrow keys move through.
  */
 export function TaskPlan({ api, me, role }: { api: SheetApi<LoadedTask>; me: string; role: string | undefined }) {
   const { data, setUnsaved, setSending, refresh, refreshList } = api;
   const { task, room } = data;
   const [plan, setPlan] = useState<PlanRead | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState(false);
   const [editing, setEditing] = useState(false);
   const [duration, setDuration] = useState("");
   const [chosen, setChosen] = useState<string[]>([]);
   const [filter, setFilter] = useState("");
+  // Which result Enter adds. The field keeps focus, and the list says which with `aria-activedescendant`.
+  const [active, setActive] = useState(0);
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState<{ code: string; status: number } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -70,8 +74,28 @@ export function TaskPlan({ api, me, role }: { api: SheetApi<LoadedTask>; me: str
   }, [changed]);
   useEffect(() => () => reader.current?.abort(), []);
   useEffect(() => {
+    void load();
+    // Once for the room this opened in. `load` is new each render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data.workspace]);
+  useEffect(() => {
     if (problem) problemRef.current?.focus();
   }, [problem]);
+  // Escape in a search with text clears it. The Sheet hears Escape on the document as it's captured, so this listens on the
+  // window, which hears it first, and the Sheet stays open. With the search empty, Escape is the Sheet's again.
+  const searchingNow = filter.trim() !== "";
+  useEffect(() => {
+    if (!searchingNow) return;
+    const clear = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.target !== findField.current) return;
+      event.stopPropagation();
+      event.preventDefault();
+      setFilter("");
+      setActive(0);
+    };
+    window.addEventListener("keydown", clear, { capture: true });
+    return () => window.removeEventListener("keydown", clear, { capture: true });
+  }, [searchingNow]);
   useEffect(() => {
     const next = focusNext.current;
     focusNext.current = null;
@@ -91,11 +115,12 @@ export function TaskPlan({ api, me, role }: { api: SheetApi<LoadedTask>; me: str
     const result = await clientQuery<PlanRead>(base, { signal: controller.signal }).catch(() => null);
     if (controller.signal.aborted) return;
     setLoading(false);
-    if (result?.ok) {
+    // A reply without both lists isn't a plan, so it's shown as a read that failed rather than breaking the Sheet.
+    if (result?.ok && Array.isArray(result.data?.tasks) && Array.isArray(result.data?.edges)) {
       setPlan(result.data);
       return result.data;
     }
-    if (result?.status === 401) goToSignIn();
+    if (result && !result.ok && result.status === 401) goToSignIn();
     else setLoadFailed(true);
   };
 
@@ -103,6 +128,7 @@ export function TaskPlan({ api, me, role }: { api: SheetApi<LoadedTask>; me: str
     setDuration(storedDays === null ? "" : String(storedDays));
     setChosen(stored);
     setFilter("");
+    setActive(0);
     setProblem(null);
     setNotice(null);
     setListNotice("");
@@ -171,22 +197,15 @@ export function TaskPlan({ api, me, role }: { api: SheetApi<LoadedTask>; me: str
         <h3 id="task-plan" ref={heading} tabIndex={-1} className="font-medium outline-none">
           Plan
         </h3>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          className={TARGET}
-          disabled={loading}
-          onClick={() => {
-            focusNext.current = "heading";
-            void load();
-          }}
-        >
-          {loading ? "Loading plan…" : "Show plan"}
-        </Button>
+        <p role="status" className="text-sm text-muted-foreground empty:hidden">
+          {loading ? "Loading plan…" : ""}
+        </p>
         {loadFailed ? (
           <p role="alert" className="text-sm">
-            We couldn't load the plan. Try again.
+            We couldn&apos;t load the plan.{" "}
+            <Button type="button" variant="link" className="h-auto p-0 text-foreground underline" onClick={() => void load()}>
+              Try again
+            </Button>
           </p>
         ) : null}
       </section>
@@ -200,6 +219,29 @@ export function TaskPlan({ api, me, role }: { api: SheetApi<LoadedTask>; me: str
   const tellApart = (title: string, id: string) => (repeated.has(title) ? `${title} (${id})` : title);
   const full = chosen.length >= MAX_PREDECESSORS;
   const found = candidates(plan, task.id, chosen, filter);
+  const searching = searchingNow;
+  const listed = searching ? found.shown : [];
+  const current = Math.min(active, Math.max(listed.length - 1, 0));
+  const after = successorsOf(plan, task.id);
+  const add = (other: (typeof listed)[number]) => {
+    if (saving || full) return;
+    setChosen([...chosen, other.id]);
+    setListNotice(`Added ${plainName(other.title)}.`);
+    setFilter("");
+    setActive(0);
+    findField.current?.focus();
+  };
+  const onFindKey = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if ((event.key === "ArrowDown" || event.key === "ArrowUp") && listed.length > 0) {
+      event.preventDefault();
+      setActive((current + (event.key === "ArrowDown" ? 1 : listed.length - 1)) % listed.length);
+    } else if (event.key === "Enter") {
+      // Enter in the search adds, and never sends the form. While an input method is composing, Enter is its own, to confirm the text.
+      if (event.nativeEvent.isComposing) return;
+      event.preventDefault();
+      if (listed.length > 0) add(listed[current]);
+    }
+  };
   // A newer read can show this person no longer gets to edit, or that the task isn't in it.
   if (editing && (!offered || !row)) {
     setEditing(false);
@@ -224,7 +266,7 @@ export function TaskPlan({ api, me, role }: { api: SheetApi<LoadedTask>; me: str
             {stored.length === 0 ? (
               plan.complete ? "Nothing listed" : "None shown"
             ) : (
-              <ul className="space-y-1">
+              <ul className="space-y-1" aria-label="This task starts after">
                 {stored.map((id) => (
                   <li key={id} className="break-words">
                     <PredecessorLine title={titleOf(id)} status={plan.tasks.find((other) => other.id === id)?.status} />
@@ -233,6 +275,20 @@ export function TaskPlan({ api, me, role }: { api: SheetApi<LoadedTask>; me: str
               </ul>
             )}
           </dd>
+          {after.length > 0 ? (
+            <>
+              <dt className="text-muted-foreground">Comes before</dt>
+              <dd>
+                <ul className="space-y-1" aria-label="These wait on this task">
+                  {after.map((id) => (
+                    <li key={id} className="break-words">
+                      <PredecessorLine title={titleOf(id)} status={plan.tasks.find((other) => other.id === id)?.status} />
+                    </li>
+                  ))}
+                </ul>
+              </dd>
+            </>
+          ) : null}
         </dl>
       ) : (
         <p className="text-sm text-muted-foreground">This task is too old to be in the room's plan read.</p>
@@ -267,6 +323,7 @@ export function TaskPlan({ api, me, role }: { api: SheetApi<LoadedTask>; me: str
           )}
           <fieldset className="space-y-1">
             <legend className="text-sm font-medium">Comes after</legend>
+            <p className="text-xs text-muted-foreground">This task starts once each of these is finished.</p>
             {chosen.length === 0 ? <p className="text-sm text-muted-foreground">Nothing listed.</p> : null}
             <ul className="space-y-1">
               {chosen.map((id) => {
@@ -304,31 +361,49 @@ export function TaskPlan({ api, me, role }: { api: SheetApi<LoadedTask>; me: str
           {finished ? null : (
             <div className="space-y-1">
               <Label htmlFor="plan-find">Add a task that comes first</Label>
-              <Input ref={findField} id="plan-find" autoComplete="off" value={filter} onChange={(event) => setFilter(event.target.value)} aria-describedby="plan-find-count" />
+              <Input
+                ref={findField}
+                id="plan-find"
+                role="combobox"
+                autoComplete="off"
+                placeholder="Search by title or task ID"
+                aria-autocomplete="list"
+                aria-expanded={listed.length > 0}
+                aria-controls="plan-find-results"
+                aria-activedescendant={listed.length > 0 ? `plan-find-option-${current}` : undefined}
+                aria-describedby="plan-find-count"
+                value={filter}
+                onChange={(event) => {
+                  setFilter(event.target.value);
+                  setActive(0);
+                }}
+                onKeyDown={onFindKey}
+              />
               <p id="plan-find-count" className="text-xs text-muted-foreground">
-                {full ? `A task can come after ${MAX_PREDECESSORS} others at most. Remove one to add another.` : found.total === 0 ? "No tasks match." : found.total > found.shown.length ? `Showing ${found.shown.length} of ${found.total}. Type to narrow them.` : `${found.total} ${found.total === 1 ? "task matches" : "tasks match"}.`}
+                {full
+                  ? `A task can come after ${MAX_PREDECESSORS} others at most. Remove one to add another.`
+                  : !searching
+                    ? "Type part of a title or a task ID, then choose with the arrow keys and Enter."
+                    : `${found.total === 0 ? "No tasks match." : found.total > found.shown.length ? `Showing ${found.shown.length} of ${found.total}. Type more to narrow them.` : `${found.total} ${found.total === 1 ? "task matches" : "tasks match"}.`}${found.looping > 0 ? ` ${found.looping === 1 ? "1 task that waits on this one isn't" : `${found.looping} tasks that wait on this one aren't`} offered, because that would make a loop.` : ""}`}
               </p>
-              <ul className="space-y-1">
-                {found.shown.map((other) => (
-                  <li key={other.id} className="flex flex-wrap items-center justify-between gap-2 text-sm">
+              <ul id="plan-find-results" role="listbox" aria-label="Tasks to come first" hidden={listed.length === 0} className="max-h-64 overflow-y-auto rounded-md border bg-surface py-1">
+                {listed.map((other, index) => (
+                  <li
+                    key={other.id}
+                    id={`plan-find-option-${index}`}
+                    role="option"
+                    aria-selected={index === current}
+                    aria-disabled={saving || full || undefined}
+                    className={cn("flex min-h-11 cursor-pointer flex-wrap items-baseline justify-between gap-x-3 px-2 py-1.5 text-sm sm:min-h-8", index === current && "bg-sunk", (saving || full) && "cursor-not-allowed opacity-60")}
+                    // The field keeps focus, so typing can go on after a click.
+                    onMouseDown={(event) => event.preventDefault()}
+                    onMouseMove={() => index !== current && setActive(index)}
+                    onClick={() => add(other)}
+                  >
                     <span className="min-w-0 break-words">
                       <PredecessorLine title={plainName(other.title)} status={other.status} />
                     </span>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      className={TARGET}
-                      disabled={saving || full}
-                      aria-label={`Add ${tellApart(plainName(other.title), other.id)}`}
-                      onClick={() => {
-                        setChosen([...chosen, other.id]);
-                        setListNotice(`Added ${plainName(other.title)}.`);
-                        findField.current?.focus();
-                      }}
-                    >
-                      Add
-                    </Button>
+                    <span className="max-w-full truncate font-mono text-xs text-muted-foreground">{other.key ?? other.id}</span>
                   </li>
                 ))}
               </ul>

@@ -15,6 +15,7 @@ use worker::*;
 type R<T> = std::result::Result<T, ApiError>;
 
 mod a2a_endpoint;
+mod archive;
 mod org_delete;
 pub mod pairing;
 mod participation;
@@ -2882,6 +2883,8 @@ impl Principal {
                 identity["participation_policy"] = participation::json(&sql)?["policy"].clone();
                 // Made by a Runner pairing: only its starter's confirmation links a credential to it (M7 step 5(c)).
                 identity["paired"] = json!(pairing::holds_session(&sql)?);
+                // Hidden from its owner's default list (issue 783). A hide only: it decides nothing.
+                identity["archived_at"] = archive::archived_at(&sql)?;
                 Ok(identity)
             }
             // The agent and its organization's admins can read it, and the admins see its history.
@@ -2997,16 +3000,43 @@ impl Principal {
                         &podster_core::CoreError::InvalidTransition,
                     ));
                 }
-                exec(
-                    &sql,
-                    "UPDATE connection SET status = ?, generation = generation + 1",
-                    vec![ACTIVE.into()],
-                )?;
-                Ok(connection_json(
-                    &connection(&sql)?.ok_or_else(|| ApiError::internal("no connection"))?,
-                ))
+                let (store, actor) = (sql.clone(), caller.id.clone());
+                // An archived agent comes back into the list as it reconnects, in the same transaction (issue 783).
+                self.in_transaction(move || {
+                    exec(
+                        &store,
+                        "UPDATE connection SET status = ?, generation = generation + 1",
+                        vec![ACTIVE.into()],
+                    )?;
+                    archive::on_reconnect(&store, &actor, now_ms())?;
+                    Ok(connection_json(
+                        &connection(&store)?.ok_or_else(|| ApiError::internal("no connection"))?,
+                    ))
+                })
             }
             (_, Some("disconnect" | "reconnect")) => Err(ApiError::not_allowed()),
+            // Archive and restore (issue 783): a hide from the owner's default list, with no effect on authority.
+            (Method::Post, Some(verb @ ("archive" | "restore"))) => {
+                let kind = if caller.kind == "person" {
+                    podster_policy::PrincipalKind::Person
+                } else {
+                    podster_policy::PrincipalKind::Agent
+                };
+                if !podster_policy::agent_archive::may_archive_agent(kind, is_org_admin) {
+                    return Err(ApiError::not_allowed());
+                }
+                let command = if verb == "archive" {
+                    podster_core::agent_archive::ArchiveCommand::Archive
+                } else {
+                    podster_core::agent_archive::ArchiveCommand::Restore
+                };
+                let key = req.headers().get("idempotency-key")?;
+                let (store, actor) = (sql.clone(), caller.id.clone());
+                self.in_transaction(move || {
+                    archive::command(&store, command, &actor, key.as_deref(), now_ms())
+                })
+            }
+            (_, Some("archive" | "restore")) => Err(ApiError::not_found()),
             _ => Err(ApiError::not_found()),
         }
     }

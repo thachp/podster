@@ -1375,6 +1375,12 @@ const appHandler = {
     if (orgRestore && request.method === "POST") return handleOrgRestore(request, env, identity, orgRestore[1]);
     const connection = url.pathname.match(/^\/api\/agents\/([\w-]+)\/(disconnect|reconnect)$/);
     if (connection && request.method === "POST") return handleConnection(env, identity, connection[1], connection[2] as "disconnect" | "reconnect");
+    // Archive and restore (issue 783): a hide from the owner's list, decided by the agent's Principal. Only translated here.
+    const archive = url.pathname.match(/^\/api\/agents\/([\w-]+)\/(archive|restore)$/);
+    if (archive && request.method === "POST") {
+      const response = await callApi(env, identity, { method: "POST", path: `/v1/agents/${archive[1]}/${archive[2]}`, body: "{}", idempotencyKey: request.headers.get("idempotency-key") ?? undefined });
+      return json(await response.json(), response.status);
+    }
     if (url.pathname === "/api/agents" && request.method === "GET") return listAgents(env, (await memberships(env, person)).orgs);
     // An agent's A2A endpoint, for its organization's admins (decision 119). The API checks who may, and never returns the
     // token or, outside a set, the signing secret.

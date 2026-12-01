@@ -5,7 +5,13 @@ export const KEY_ID_DEFAULT = "gateway-1";
 /** Who the caller is, never what they may do. */
 export type Identity =
   | { kind: "agent"; id: string; org: string; generation: number; spends?: { key: string; expiresAt: number }; linker?: { person: string; since: number } }
-  | { kind: "person"; id: string; org: string; orgs: string[]; adminOrgs: string[]; orgSince: Record<string, number>; targetMember?: { person: string; orgs: Record<string, number> }; departure?: { person: string; org: string; left_at: number }; orgDeletion?: OrgDeletionFacts; verifiedEmail?: string };
+  | { kind: "person"; id: string; org: string; orgs: string[]; adminOrgs: string[]; orgSince: Record<string, number>; targetMember?: { person: string; orgs: Record<string, number> }; departure?: { person: string; org: string; left_at: number }; upstreamLink?: UpstreamLink; orgDeletion?: OrgDeletionFacts; verifiedEmail?: string };
+
+/**
+ * The GitHub IDs the gateway's link handler just read with the person's own token (issue 741): the installation
+ * `GET /user/installations` listed, and the repository its list for the person holds. Only that handler sets it.
+ */
+export type UpstreamLink = { installation_id: number; upstream_repo_id: number };
 
 /** Directory facts for one organization's delete (decision 278). Only the gateway's own delete route sets them. */
 export type OrgDeletionFacts = { org: string; name: string; personal: boolean; caller_is_member: boolean; caller_is_admin: boolean; caller_is_original_creator: boolean; admin_count: number; agents: string[]; check_only?: boolean };
@@ -24,7 +30,7 @@ export async function mintAssertion(identity: Identity, jwkJson: string): Promis
   const { key, kid } = await signingKey(jwkJson);
   const claims = identity.kind === "agent"
     ? { kind: "agent", org: identity.org, gen: identity.generation, ...(identity.spends ? { agent_jti: identity.spends.key, agent_jti_exp: identity.spends.expiresAt } : {}), ...(identity.linker ? { linker: identity.linker } : {}) }
-    : { kind: "person", org: identity.org, orgs: identity.orgs, admin_orgs: identity.adminOrgs, org_since: identity.orgSince, ...(identity.targetMember ? { target_member: identity.targetMember } : {}), ...(identity.departure ? { departure: identity.departure } : {}), ...(identity.orgDeletion ? { org_deletion: identity.orgDeletion } : {}), ...(identity.verifiedEmail ? { verified_email: identity.verifiedEmail } : {}) };
+    : { kind: "person", org: identity.org, orgs: identity.orgs, admin_orgs: identity.adminOrgs, org_since: identity.orgSince, ...(identity.targetMember ? { target_member: identity.targetMember } : {}), ...(identity.departure ? { departure: identity.departure } : {}), ...(identity.upstreamLink ? { upstream_link: { installation_id: identity.upstreamLink.installation_id, upstream_repo_id: identity.upstreamLink.upstream_repo_id } } : {}), ...(identity.orgDeletion ? { org_deletion: identity.orgDeletion } : {}), ...(identity.verifiedEmail ? { verified_email: identity.verifiedEmail } : {}) };
   const now = Math.floor(Date.now() / 1000);
   return new SignJWT(claims)
     .setProtectedHeader({ alg: "EdDSA", kid })

@@ -108,7 +108,7 @@ describe("the managed repositories migration", () => {
       // M6 step 4(a)'s applier and script-delete tables, the newest migration, come off first.
       // The record of release bookkeeping that keeps failing, the newest migration, comes off first.
       // The record of a release's upload, the newest migration, comes off first.
-      sql.exec("DROP TABLE hostname_provider"); sql.exec("UPDATE schema_version SET version = version - 25"); sql.exec("DROP TABLE release_uncertain"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("DROP TABLE release_drive_failure"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("DROP TABLE release_upload_attempt"); sql.exec("DROP TABLE release_job"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("DROP TABLE release_upload");
+      sql.exec("DROP TABLE hostname_provider"); sql.exec("UPDATE schema_version SET version = version - 26"); sql.exec("DROP TABLE release_uncertain"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("DROP TABLE release_drive_failure"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("DROP TABLE release_upload_attempt"); sql.exec("DROP TABLE release_job"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("DROP TABLE release_upload");
       sql.exec("UPDATE schema_version SET version = version - 1");
       // Then the hold on a room's app (step 6).
       sql.exec("DROP TABLE release_hold");
@@ -158,6 +158,8 @@ describe("the managed repositories migration", () => {
       sql.exec("DROP TABLE repo_token_mint");
       sql.exec("DROP TABLE repo_token");
       sql.exec("DROP TABLE provider_delivery");
+      // Step 72's link source names a link, so it goes before the links; its step runs again behind this one.
+      sql.exec("DROP TABLE repo_link_source");
       for (const table of [...TABLES].reverse()) sql.exec(`DROP TABLE ${table}`);
       sql.exec("UPDATE schema_version SET version = version - 4");
     });
@@ -184,7 +186,7 @@ describe("the managed repositories migration", () => {
 
   it("gives a new room the same tables, empty", async () => {
     const { id } = await room();
-    expect(await inRoom(id, (sql) => sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND (name LIKE 'repo_%' OR name IN ('provider_grant', 'task_change')) ORDER BY name").toArray().map((t: any) => t.name))).toEqual([...TABLES, "repo_read", "repo_token", "repo_token_mint"].sort());
+    expect(await inRoom(id, (sql) => sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND (name LIKE 'repo_%' OR name IN ('provider_grant', 'task_change')) ORDER BY name").toArray().map((t: any) => t.name))).toEqual([...TABLES, "repo_link_source", "repo_read", "repo_token", "repo_token_mint"].sort());
     expect((await footprint(id)).rows).toEqual([0, 0, 0, 0, 0]);
   });
 

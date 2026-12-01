@@ -64,6 +64,17 @@ pub struct Linker {
     pub since: i64,
 }
 
+/// Facts from the gateway's own read with the person's GitHub token (issue 741, EXISTING-REPO.md section 9): the upstream
+/// App's installation `GET /user/installations` listed for them, and the repository that installation's list for them
+/// holds. Only the gateway's link handler sets it, on its call to the link command, never the dashboard's forwarding. It
+/// grants nothing by itself: the room compares it with the command's body and decides.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpstreamLink {
+    pub installation_id: u64,
+    pub upstream_repo_id: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Identity {
     pub sub: String,
@@ -89,6 +100,9 @@ pub struct Identity {
     /// the room compares it with the invitation and decides. It grants nothing by itself.
     #[serde(default)]
     pub verified_email: Option<String>,
+    /// Present only on the gateway's own link of an existing repository (issue 741). Absent, the link is refused.
+    #[serde(default)]
+    pub upstream_link: Option<UpstreamLink>,
     /// Present only when the gateway reports that someone left an organization.
     #[serde(default)]
     pub departure: Option<Departure>,

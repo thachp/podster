@@ -75,10 +75,22 @@ export function functionBody(source, name) {
   return null;
 }
 
-/** Whether `allowedPassthrough` refuses `prefix`: `!path.startsWith("prefix")` in its body, or `prefix` as an array entry there. */
+const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+
+/**
+ * Whether `allowedPassthrough` refuses `prefix`: `!path.startsWith("prefix")` in its body, or `prefix` as an array entry
+ * there. A path with a parameter, such as `/v1/workspaces/{ws}/repository/link`, is refused only by a negated regular
+ * expression literal tested on `path` that is exactly that path, anchored at its start, with each parameter as one
+ * segment (`[^/]+`), ending the path (`$`) or anything under it (`(?:\/|$)`).
+ */
 export function passthroughRefuses(source, prefix) {
   const body = functionBody(source, "allowedPassthrough");
   if (body === null) return false;
+  if (prefix.includes("{")) {
+    const path = prefix.split(/\{\w+\}/).map((part) => part.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")).join("[^/]+");
+    const literal = `!\\s*/${escapeRegExp(`^${path}`)}(?:${escapeRegExp("$")}|${escapeRegExp("(?:\\/|$)")})/[a-z]*\\.test\\(\\s*path\\s*\\)`;
+    return new RegExp(literal).test(body);
+  }
   const quoted = `(["'\`])${prefix.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}\\1`;
   return new RegExp(`!\\s*path\\.startsWith\\(\\s*${quoted}\\s*\\)`).test(body) || new RegExp(`[\\[,]\\s*${quoted}\\s*[,\\]]`).test(body);
 }

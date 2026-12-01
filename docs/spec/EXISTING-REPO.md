@@ -67,7 +67,8 @@ Read on docs.github.com on 2026-11-30. **None of it has been run.**
 | Private repository while private copies are unavailable ([question 1](#11-questions-for-the-owner)) | Listed, not pickable | "Private repositories need a plan Podster doesn't have yet." |
 | Private repository into a public room ([question 5](#11-questions-for-the-owner)) | Not pickable | "A private repository can only be used by a private workroom." |
 | Forking refused by the repository's or organization's policy | Request ends `failed`, `fork_not_allowed` | "Your organization doesn't allow forks of private repositories. An owner can change that on GitHub." |
-| Over the size limit, archived, empty or a fork already | Not pickable, with the reason | One line each |
+| Over the size limit, archived or a fork already | Not pickable, with the reason | One line each |
+| Empty (the picker can't tell; section 9) | Request ends `failed`, `upstream_empty` | One line |
 
 **No partial link is left behind.** The link is either `ready` or doesn't exist for use. A request that fails leaves the request row `failed` with its reason, no `repo_link`, and no fork that Podster keeps: a fork the job created and recorded by ID is deleted by the job ([question 6](#11-questions-for-the-owner)); a fork call whose answer was lost is handled as ADR 0009's `uncertain`, listed for operators, never adopted by name. The room keeps working without a repository, and its panel offers "Try again" and "Use a new repository instead". The person's user token isn't kept after the request is recorded ([section 6](#6-permissions)).
 
@@ -153,7 +154,7 @@ Podster never writes to, archives or deletes the user's repository, and never cl
 **Proposed**, for M7-style review before anything reaches staging.
 
 1. **Whose code it is.** Linking copies private code into a room where other people and agents read it. Three checks have to agree: GitHub (only a repository admin or organization owner installs the App on it), the person's own token (they can read it), and Rust (they run the room). A member of a GitHub organization who isn't its owner can't bring its code in by themselves.
-2. **The install callback is client-controlled.** `installation_id` and `state` arrive in a URL. The gateway binds `state` to the signed-in session and verifies the installation through the person's token (section 3). An attacker can't attach someone else's installation to their room.
+2. **The install callback is client-controlled.** `installation_id` and `state` arrive in a URL. The gateway binds `state` to the signed-in session and verifies the installation through the person's token (section 3). An attacker can't attach someone else's installation to their room. The gateway reads the `state` and then deletes it, two steps rather than one atomic take, so two callbacks racing with the same `state` could both pass; that's accepted (architect, 2026-12-01), since the `state` is bound to the session and GitHub's `code` exchanges only once.
 3. **Private code in public rooms.** A public room's public participants could be assigned work that needs a token on the copy. **Proposed:** a private upstream only in a private room, refused in Rust at link time and when a room's visibility changes ([question 5](#11-questions-for-the-owner)). Cross-organization people ([CROSS-ORG-PEOPLE.md](CROSS-ORG-PEOPLE.md)) get no repository rights, as today.
 4. **The reviewed commit is what the user gets.** The `podster/pr/*` ruleset keeps agent tokens off the pull request's head. Without GitHub Team on a private copy there is no ruleset and that guarantee fails, which is one reason the private path waits on [question 1](#11-questions-for-the-owner).
 5. **No secrets, no CI in the copy.** Forks don't receive the upstream's secrets. Actions stay off in the copy, read back for readiness, so workflows copied with the code don't run there. Whether the user's CI runs on Podster's pull request is the user's own fork-PR setting; the summary says so.
@@ -168,10 +169,14 @@ Podster never writes to, archives or deletes the user's repository, and never cl
 
 ## 9. What's new: API, contracts, migrations and cloud
 
-**Gateway (TypeScript).**
+**Gateway (TypeScript).** Built in slice E4 ([PR 778](https://github.com/thachp/podster/pull/778)), behind the gateway's `EXISTING_REPOSITORIES`. The architect's rulings of 2026-12-01 on that PR are folded in below.
 
-- `GET /github/upstream/callback`: exchanges the code, checks `state`, seals the person's token into the session. Decides nothing.
-- `GET /api/github/upstream/repositories?installation=…`: the picker's read, with the person's token. Shows, never authorizes.
+- `POST /api/github/upstream/install`: makes a single-use `state`, kept for 10 minutes and bound to the signed-in session, and answers the upstream App's install page on github.com with it. Accepted by the architect on 2026-12-01: without it, nothing made the `state` the callback checks.
+- `GET /github/upstream/callback`: checks `state`, exchanges the code, and seals the person's token for the session if `GET /user/installations` with it lists the `installation_id`. Decides nothing. A caller with no session is answered `refused`, since nothing can be bound to them. **The upstream App's setup URL points at the application host**, where the person's session lives, and slice E9 makes the web pass `/github/upstream/callback` on to the gateway; the gateway's own host has no session.
+- `GET /api/github/upstream/installations`: the upstream App's installations the person's token lists, as IDs and account display names only, so the web can offer one to the picker without the callback's address carrying it. Shows, never authorizes.
+- `GET /api/github/upstream/repositories?installation=…`: the picker's read, with the person's token. Shows, never authorizes. GitHub's list says nothing of whether a repository is empty, so the picker doesn't guess: **the job (slice E5) refuses an empty repository with `upstream_empty`** once it reads it or forks it.
+- `POST /api/workspaces/{ws}/repository/link`: reads both IDs again with the person's token and calls the link command with them as `upstream_link` (below). The dashboard's passthrough refuses the command's path.
+- **The sealing key** is derived from the gateway's `AUTH_SECRET` (HKDF, used for this alone), which this section allows; the architect accepted it on 2026-12-01, so no new secret is needed. The sealed token is kept in a store keyed by a keyed hash of the session, never D1, for at most an hour.
 - Upstream App webhooks on the existing GitHub delivery route, with their own secret, passed on as ID-only nudges.
 
 **API (Rust), the room's Durable Object.**
@@ -188,7 +193,7 @@ Podster never writes to, archives or deletes the user's repository, and never cl
 
 **Migrations, forward-only.**
 
-- Room SQLite: `repo_link` gains `source` (`managed` | `upstream`, default `managed`), `upstream_repo_id`, `upstream_owner_id`, `upstream_installation_id`, `upstream_default_branch`, `upstream_visibility`, `last_synced_sha`, `synced_at`. A new `upstream_pr(task_id, submission_no, pr_number, commit_sha, state, opened_at, observed_at)`, matching the contract's `UpstreamPullRequest`: `commit_sha` is the reviewed commit, renamed from `reviewed_sha`, and `opened_at` is added. There's no `head_ref` column: the head is always `podster/pr/<task_id>` on the copy, so it's derived from the task and never stored. `task_change` gains `base_sha` if it doesn't hold one.
+- Room SQLite (step 72): a new `repo_link_source(link_id, source, upstream_repo_id, upstream_owner_id, upstream_installation_id, upstream_default_branch, upstream_visibility, last_synced_sha, synced_at)`, one row a link, where `source` is `managed` or `upstream` and a link with no row is `managed`. A new `upstream_pr(task_id, submission_no, pr_number, commit_sha, state, opened_at, observed_at)`, one row a task since a closed pull request is final for its task, matching the contract's `UpstreamPullRequest`: `commit_sha` is the reviewed commit, renamed from `reviewed_sha`, and `opened_at` is added. There's no `head_ref` column: the head is always `podster/pr/<task_id>` on the copy, so it's derived from the task and never stored. A new `task_base(task_id, base_sha, recorded_at)` holds the sync's head at `accept_task`; `task_change` holds no such base, and has no row until a pull request is observed. These are tables, not new columns on `repo_link` and `task_change`, because SQLite can't add a column only if it is missing: as every room step since step 55, a new table lets the step run again safely.
 - D1: the webhook routing projection gains the upstream repository ID and installation ID → room. It never authorizes. **One migration PR, merged on its own.**
 
 **Cloud and configuration, all the owner's.**

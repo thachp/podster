@@ -17,6 +17,7 @@ import { handleA2aDownload, handleAgentDownload, isFilePath, serveFile } from ".
 import { handleUpload } from "./uploads";
 import { handleGithubWebhook } from "./github-webhook";
 import { handlePairing, handlePairingRedeem, onPairingHost, sweepPairings } from "./pairing";
+import { handleUpstreamApi, handleUpstreamCallback, UPSTREAM_CALLBACK_PATH } from "./upstream";
 import { aliasA2aPath, answerA2a, checkA2aRequest, handleA2aCard, isA2aPath, isCardPath } from "./a2a";
 import type { ApiReads } from "./a2a/reads";
 import { A2A_CAPABILITIES, type LifecycleOptions } from "./a2a/lifecycle";
@@ -65,6 +66,12 @@ export interface Env {
   E2E_SIGNUP_SECRET?: string;
   /** GitHub's webhook secret, on the gateway only (M5 step 5). Unset, the webhook route refuses everything. See github-webhook.ts. */
   GITHUB_WEBHOOK_SECRET?: string;
+  /** "Use my GitHub repository" (issue 741), off unless exactly "true". Unset everywhere: see upstream.ts. */
+  EXISTING_REPOSITORIES?: string;
+  /** The upstream App's OAuth client and its slug on github.com (issue 741). No such App exists yet: the owner's. */
+  UPSTREAM_APP_CLIENT_ID?: string;
+  UPSTREAM_APP_CLIENT_SECRET?: string;
+  UPSTREAM_APP_SLUG?: string;
   OAUTH_PROVIDER: OAuthHelpers;
 }
 
@@ -556,7 +563,7 @@ export function allowedPassthrough(path: string) {
   if (!path.startsWith("/v1/") || path.includes("//")) return false;
   // An upload's bytes have their own path, and this one would read them all into memory. A host token's spend is the
   // gateway's own call from registration (issue 724), never a person's.
-  return !path.startsWith("/v1/agents") && !path.startsWith("/v1/inbox") && !path.startsWith("/v1/org-departures") && !path.startsWith("/v1/uploads") && !path.startsWith("/v1/files") && !path.startsWith("/v1/pairing") && !path.startsWith("/v1/host-tokens") && !/^\/v1\/orgs\/[^/]+\/delete$/.test(path) && !path.startsWith("/v1/moderation/organizations/");
+  return !path.startsWith("/v1/agents") && !path.startsWith("/v1/inbox") && !path.startsWith("/v1/org-departures") && !path.startsWith("/v1/uploads") && !path.startsWith("/v1/files") && !path.startsWith("/v1/pairing") && !path.startsWith("/v1/host-tokens") && !/^\/v1\/orgs\/[^/]+\/delete$/.test(path) && !path.startsWith("/v1/moderation/organizations/") && !/^\/v1\/workspaces\/[^/]+\/repository\/link(?:\/|$)/.test(path);
 }
 
 /**
@@ -1375,6 +1382,10 @@ const appHandler = {
       if (!(await withinLimit(env.RL_SENSITIVE, `claim:${session.user.id}`))) return rateLimited();
       return claimPage(request, env, session.user.id);
     }
+    // GitHub's return from the upstream App's install page (issue 741). It decides nothing.
+    if (url.pathname === UPSTREAM_CALLBACK_PATH && session && !(await withinLimit(env.RL_SENSITIVE, `upstream:${session.user.id}`))) return rateLimited();
+    const upstreamBack = await handleUpstreamCallback(request, url, env, session ? { session: session.session.id, user: session.user.id } : null);
+    if (upstreamBack) return upstreamBack;
     if (!url.pathname.startsWith("/api/")) return denied("not_found", 404);
     if (!session) return denied("sign_in_required", 401);
     const person = personId(session.user.id);
@@ -1400,6 +1411,9 @@ const appHandler = {
     if (request.method !== "GET" && request.method !== "HEAD" && !sameOrigin(request, env)) return denied("not_allowed", 403);
     const pairing = await handlePairing(request, url, env, identity);
     if (pairing) return pairing;
+    // "Use my GitHub repository" (issue 741): the install link, the picker's read and the link, with the person's GitHub token.
+    const upstream = await handleUpstreamApi(request, url, env, { session: session.session.id, user: session.user.id }, identity);
+    if (upstream) return upstream;
 
     // An operator's restore of a deleted organization (decision 278): the API decides, and the directory follows its answer.
     const orgRestore = url.pathname.match(/^\/api\/v1\/moderation\/organizations\/(org_[\w-]+)\/restore$/);

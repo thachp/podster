@@ -264,6 +264,9 @@ person_only:
   - registerAgent
   - disconnectAgent
   - reconnectAgent
+  # Issue 783: an agent's owner hides it from their list, or puts it back. Never the agent's own.
+  - archiveAgent
+  - restoreAgent
   - getOverseenFile
   # M7 step 5(a): a person starts, reads, confirms and cancels a Runner pairing session. Never an agent's: pairing is a
   # person's consent, and agent text can't stand in for it.

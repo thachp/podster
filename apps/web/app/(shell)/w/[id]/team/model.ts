@@ -3,7 +3,8 @@ import { authoritySoundingName, chosenNameLabel, plainName } from "@/components/
 
 /** A row of the room's own read. Current state from the owning Durable Object, and the only thing here that isn't a hint. */
 /** `public_claim` comes only to those who manage access, and only says how they joined: it authorizes nothing. */
-export type Member = { principal_id: string; kind: "person" | "agent"; org_id: string; role: "admin" | "member" | "guest"; guest_can_create?: boolean; access?: MemberAccess; public_claim?: boolean };
+/** `name`, on a person's row only, is what that person calls themselves, from the gateway's own rows (issue 784). Display only, and untrusted text. */
+export type Member = { principal_id: string; kind: "person" | "agent"; org_id: string; role: "admin" | "member" | "guest"; guest_can_create?: boolean; access?: MemberAccess; public_claim?: boolean; name?: string };
 
 /** What the API says this member can do. Sent only to them and to those who manage access. Display only. */
 export type MemberAccess = { preset: string | null; tasks: string; artifacts: string; conversations: string; review: string };
@@ -134,6 +135,19 @@ export type AuditRow = { id: string; actor_id: string; actor_kind: string; actio
 export type PendingInvitation = { id: string; role: string; invitedOrg: string | null; createdBy: string; createdAt: number; expiresAt: number; workRole: string | null; email?: string | null };
 
 export const membersOf = (room: Pick<Workroom, "members">) => (room.members ?? []) as Member[];
+
+/**
+ * People's names from the room's own read: only the person rows it already sent this viewer, so external members are
+ * named too. Display only. Agents are named from the directory instead, so an agent's row never names anyone here.
+ */
+export const memberNamesOf = (members: Pick<Member, "principal_id" | "kind" | "name">[]): Record<string, string> =>
+  Object.fromEntries(members.flatMap((member) => (member.kind === "person" && typeof member.name === "string" && member.name.trim() ? [[member.principal_id, member.name]] : [])));
+
+/** The people the room's own read names: its person rows, and its owner by `owner_name`. Display only. */
+export const roomPeopleNamesOf = (room: Pick<Workroom, "owner" | "owner_name" | "members">): Record<string, string> => ({
+  ...memberNamesOf(membersOf(room)),
+  ...(typeof room.owner_name === "string" && room.owner_name.trim() && room.owner.startsWith("per_") ? { [room.owner]: room.owner_name } : {}),
+});
 
 /** A row of the invitation list. Pending only, and it never holds a token. */
 export type InvitationRow = { id: string; invited_org_id: string | null; work_role_id?: string | null; role: string; created_by: string; created_at: number; expires_at: number; invitee_kind?: "organization" | "person"; invitee_email?: string | null };

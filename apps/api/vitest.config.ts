@@ -7,6 +7,7 @@ import { defineConfig } from "vitest/config";
 import { CONTENT_PARTITIONS, type ContentPartition, FAKE_CONTENT, fakeContent, GATE_LIMIT_MS } from "./test/fake-content.ts";
 import { FAKE_AGENT_KEY_PEM, FAKE_APP_KEY_PEM, FAKE_GITHUB, FAKE_MERGE_KEY_PEM, fakeGithub } from "./test/fake-github.ts";
 import { FAKE_RELEASE, FAKE_RELEASE_KEY_PEM, fakeGithubRelease } from "./test/fake-github-release.ts";
+import { FAKE_UPSTREAM, FAKE_UPSTREAM_KEY_PEM, fakeGithubUpstream } from "./test/fake-github-upstream.ts";
 import { FAKE_RESOLVER, fakeResolver } from "./test/fake-resolver.ts";
 import { FAKE_HOSTNAMES, fakeHostnames } from "./test/fake-hostnames.ts";
 import { FAKE_STORES, fakeStores } from "./test/fake-stores.ts";
@@ -117,6 +118,10 @@ async function fakeHook(request: Request, partition: ContentPartition) {
   // The release job's read-only App is a stand-in of its own, asked first: what isn't that App's is left to the other.
   const releaseRead = await fakeGithubRelease(request);
   if (releaseRead) return releaseRead;
+  // A person's own repository and its working copy (issue 741, slice E5): a stand-in of its own, asked next, which takes
+  // only the upstream App's calls and the forks it made, and leaves the rest to the other.
+  const upstream = await fakeGithubUpstream(request);
+  if (upstream) return upstream;
   const github = await fakeGithub(request);
   if (github) return github;
   // Cloudflare for SaaS's custom hostnames (M6 step 8b): a stand-in, asked before the content provider's, so nothing
@@ -255,6 +260,11 @@ const pool = (partition: ContentPartition) =>
           GITHUB_RELEASE_APP_ID: String(FAKE_RELEASE.appId),
           GITHUB_RELEASE_INSTALLATION_ID: String(FAKE_RELEASE.installationId),
           GITHUB_RELEASE_APP_KEY: FAKE_RELEASE_KEY_PEM,
+          // The upstream App (issue 741, slice E5), pointing at its stand-in, with its own key. Test values: the App doesn't
+          // exist, no environment binds these names, and each is the owner's to set. `FORK_APP` and `EXISTING_REPOSITORIES`
+          // stay unbound here, as in every deployment: a test names them for one room.
+          GITHUB_UPSTREAM_APP_ID: String(FAKE_UPSTREAM.appId),
+          GITHUB_UPSTREAM_APP_KEY: FAKE_UPSTREAM_KEY_PEM,
           // The content provider's configuration (M6 step 4(a)), pointing at the stand-in. Test values: no environment
           // binds any of these names, and the real ones are the owner's to set.
           CONTENT_ACCOUNT_ID: FAKE_CONTENT.account,

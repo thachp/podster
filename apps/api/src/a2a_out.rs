@@ -76,6 +76,7 @@ async fn room(
         verified_email: None,
         gen: claim["generation"].as_u64(),
         linker: None,
+        upstream_link: None,
         workspace_id: ws.to_string(),
     };
     let stub = env

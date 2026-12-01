@@ -121,6 +121,15 @@ describe("what the Sheet shows", () => {
     expect(screen.getByTitle("agt_a")).toHaveTextContent("Architect");
     expect(screen.getAllByTitle("per_r").length).toBeGreaterThan(0);
     expect(screen.getByText("tsk_1")).toBeInTheDocument();
+    // A task read from before keys has none, so there's no Key row.
+    expect(screen.queryByText("Key")).toBeNull();
+  });
+
+  it("shows the task's board key beside its ID (issue 793)", async () => {
+    answer = () => json(200, detail({ key: "CE-42" }));
+    await open();
+    expect(screen.getByText("Key").nextElementSibling).toHaveTextContent("CE-42");
+    expect(screen.getByText("tsk_1")).toBeInTheDocument();
   });
 
   const rowOf = (no: number) => screen.getByText(new RegExp(`^Submission ${no}`), { selector: "p" });

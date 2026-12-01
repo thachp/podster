@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { currentUrl, setUrl } from "@/test/next-navigation";
@@ -32,6 +32,8 @@ beforeEach(() => {
 const props = (tasks: Task[], over: Partial<TasksRead> = {}): TasksRead => ({ room: room(), tasks, cursor: null, me: "per_me", names: { agt_a: "Architect" }, ...over });
 const show = (tasks: Task[], over: Partial<TasksRead> = {}) => render(<main id="main-content" tabIndex={-1}><TasksScreen {...props(tasks, over)} /></main>);
 const rowOf = (name: string) => screen.getByRole("link", { name }).closest("tr")!;
+/** The forecast's details and the start form sit behind one button (issue 794). */
+const openDetails = () => fireEvent.click(screen.getByRole("button", { name: "Plan details" }));
 const threeTasks = [task("c", "open", { assignee: null }), task("a", "completed"), task("b", "accepted")];
 
 describe("the Gantt table", () => {
@@ -238,12 +240,13 @@ const planned = async (over: Partial<AvailableForecast> = {}, plan: object = {},
   planReply = () => json(withForecast(over, plan));
   show(threeTasks, props2);
   await screen.findByRole("heading", { name: "Baseline plan" });
+  openDetails();
 };
 
 describe("the forecast panel", () => {
   it("shows what the server worked out, every assumption it sent, and that it's an estimate", async () => {
     await planned();
-    const panel = screen.getByRole("heading", { name: "Baseline plan" }).parentElement!;
+    const panel = screen.getByRole("region", { name: "Baseline plan" });
     expect(within(panel).getByText("Nov 2, 2026")).toBeInTheDocument();
     expect(within(panel).getByText("Nov 13, 2026")).toBeInTheDocument();
     expect(within(panel).getByText("10 working days")).toBeInTheDocument();
@@ -293,6 +296,79 @@ describe("the forecast panel", () => {
     expect(within(rowOf("Title a")).getByText("Unavailable")).toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Timeline" })).toBeNull();
     expect(screen.queryByText(/Today is/)).toBeNull();
+  });
+
+  it("starts compact: the plan's name and finish on one line, and the rest behind Plan details (issue 794)", async () => {
+    planReply = () => json(withForecast());
+    show(threeTasks);
+    const panel = await screen.findByRole("region", { name: "Baseline plan" });
+    expect(within(panel).getByText("Finishes Nov 13, 2026")).toBeVisible();
+    const details = within(panel).getByRole("button", { name: "Plan details" });
+    expect(details).toHaveAttribute("aria-expanded", "false");
+    expect(details).toHaveAttribute("aria-controls", "gantt-forecast-details");
+    expect(within(panel).getByText(/An estimate, not a delivery commitment/)).not.toBeVisible();
+    expect(within(panel).queryByRole("term")).toBeNull();
+    fireEvent.click(details);
+    expect(details).toHaveAttribute("aria-expanded", "true");
+    expect(within(panel).getByText(/An estimate, not a delivery commitment/)).toBeVisible();
+    expect(within(panel).getByText("Begins")).toBeVisible();
+    fireEvent.click(details);
+    expect(details).toHaveAttribute("aria-expanded", "false");
+    expect(within(panel).getByText("Begins")).not.toBeVisible();
+  });
+
+  it("opens and closes by keyboard, and keeps the start form there for those who may change it", async () => {
+    const user = userEvent.setup();
+    planReply = () => json(withForecast());
+    show(threeTasks, { room: owner() });
+    await screen.findByRole("region", { name: "Baseline plan" });
+    expect(screen.queryByRole("button", { name: "Change start date" })).toBeNull();
+    const details = screen.getByRole("button", { name: "Plan details" });
+    details.focus();
+    await user.keyboard("{Enter}");
+    expect(details).toHaveAttribute("aria-expanded", "true");
+    // The next Tab goes into what it opened, which ends with the start form.
+    await user.tab();
+    expect(document.getElementById("gantt-forecast-details")).toContainElement(document.activeElement as HTMLElement);
+    expect(screen.getByRole("button", { name: "Change start date" })).toBeVisible();
+    details.focus();
+    await user.keyboard(" ");
+    expect(details).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("button", { name: "Change start date" })).toBeNull();
+  });
+
+  it("keeps a typed start while the details are closed and opened again", async () => {
+    const user = userEvent.setup();
+    planReply = () => json(withForecast());
+    show(threeTasks, { room: owner() });
+    await screen.findByRole("region", { name: "Baseline plan" });
+    openDetails();
+    await user.click(screen.getByRole("button", { name: "Change start date" }));
+    await user.clear(screen.getByLabelText("Start date"));
+    await user.type(screen.getByLabelText("Start date"), "2026-11-16");
+    openDetails();
+    openDetails();
+    expect(screen.getByLabelText("Start date")).toHaveValue("2026-11-16");
+  });
+
+  it("keeps what needs attention outside the details: why there's no forecast, and a start that moved", async () => {
+    planReply = () => json({ ...fullPlan, start: { date: "2026-11-02", timezone: "UTC" }, forecast: { label: "Baseline plan", available: false, reasons: ["missing_estimates"], explanation: "No baseline plan yet. A task still needs an estimate." } });
+    show(threeTasks);
+    expect(await screen.findByText("No baseline plan yet. A task still needs an estimate.")).toBeVisible();
+    expect(screen.getByText("No capacity/resource leveling")).not.toBeVisible();
+    cleanup();
+    planReply = () => json(withForecast({ start_date: "2026-11-07", begins_on: "2026-11-09" }));
+    show(threeTasks);
+    expect(await screen.findByText(/isn't a working day, so the plan begins/)).toBeVisible();
+    expect(screen.getByRole("button", { name: "Plan details" })).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("wraps its one line rather than widening a narrow screen", async () => {
+    planReply = () => json(withForecast());
+    show(threeTasks);
+    const details = await screen.findByRole("button", { name: "Plan details" });
+    expect(details.parentElement).toHaveClass("flex-wrap");
+    expect(screen.getByRole("heading", { name: "Baseline plan" }).parentElement).toHaveClass("min-w-0", "flex-wrap", "break-words");
   });
 
   it("doesn't say unavailable before the read has answered", () => {
@@ -538,6 +614,7 @@ describe("setting the room's start", () => {
     planReply = () => json(plan);
     show(threeTasks, { room: owner(), ...over });
     await screen.findByText(/No baseline plan yet|Baseline plan/);
+    openDetails();
   };
 
   beforeEach(() => {
@@ -559,6 +636,7 @@ describe("setting the room's start", () => {
       planReply = () => json({ ...fullPlan, start: null, forecast: { label: "Baseline plan", available: false, reasons: ["no_start"], explanation: "Set it." } });
       show(threeTasks, { room: viewer });
       await screen.findByText("Set it.");
+      openDetails();
       expect(screen.queryByRole("button", { name: "Set start date" }) !== null).toBe(offered);
       cleanup();
     }
@@ -571,16 +649,19 @@ describe("setting the room's start", () => {
     planReply = () => json({ ...fullPlan, start: null, forecast: { label: "Baseline plan", available: false, reasons: ["no_start"], explanation: "Set it." } });
     show(threeTasks);
     await screen.findByText("Set it.");
+    openDetails();
     expect(screen.queryByRole("button", { name: /start date/ })).toBeNull();
     cleanup();
     planReply = () => json({ complete: false, tasks: [], edges: [], forecast: { label: "Baseline plan", available: false, reasons: ["not_available"], explanation: "Not for this view." } });
     show(threeTasks, { room: owner() });
     await screen.findByText("Not for this view.");
+    openDetails();
     expect(screen.queryByRole("button", { name: /start date/ })).toBeNull();
     cleanup();
     planReply = () => json({ ...fullPlan, forecast: { label: "Baseline plan", available: false, reasons: ["not_available"], explanation: "Whole, but no forecast." } });
     show(threeTasks, { room: owner() });
     await screen.findByText("Whole, but no forecast.");
+    openDetails();
     expect(screen.queryByRole("button", { name: /start date/ })).toBeNull();
     cleanup();
     await asOwner(undefined, { room: { ...owner(), status: "archived" } });

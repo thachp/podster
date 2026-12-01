@@ -1,6 +1,9 @@
 "use client";
 
+import { ChevronDown } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { cn } from "cn";
+import { Button as DisclosureButton } from "@/components/design-system/button";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -15,16 +18,43 @@ const OPEN_LIST_UP_TO = 5;
 /**
  * The one place that says what the forecast is. Every date and word about the plan comes from the server, and all forecasting
  * stays in Rust. A read that hasn't answered says nothing here, so a room with a forecast never flashes "unavailable".
+ *
+ * Compact by default (issue 794): one line names the plan and its finish, or says it's unavailable and why, and the rest, with
+ * the start-date form, sits behind "Plan details". What needs attention stays outside it: why there's no forecast, and a start
+ * that moved off a weekend.
  */
 export function GanttForecastPanel({ plan, failed, workspace, role, archived, reload, coordinates = false }: { plan: GanttPlan | null; failed: boolean; workspace: string; role: string | undefined; archived: boolean; reload: () => void; coordinates?: boolean }) {
+  const [open, setOpen] = useState(false);
   if (!plan && !failed) return null;
+  const forecast = plan?.forecast;
   const form = plan && offersStart(plan, role, archived, coordinates) ? <GanttStartForm plan={plan} workspace={workspace} reload={reload} /> : null;
-  // The form stays in one place whichever details show, so a first start that makes the forecast appear doesn't rebuild it, which would
-  // lose the keyboard's place and the saved message.
+  const shift = forecast ? beginShiftText(forecast) : null;
+  // The details stay mounted while hidden, and the form stays in one place whichever details show, so a first start that makes the
+  // forecast appear doesn't rebuild it, which would lose the keyboard's place and the saved message.
   return (
-    <section aria-labelledby="gantt-forecast" className={`${plan?.forecast ? "space-y-2" : "space-y-1"} rounded-[14px] border border-border bg-surface p-4 text-sm`}>
-      {plan?.forecast ? <AvailableDetails forecast={plan.forecast} /> : <UnavailableDetails plan={plan} />}
-      {form}
+    <section aria-labelledby="gantt-forecast" className="space-y-2 rounded-[14px] border border-border bg-surface px-4 py-3 text-sm">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5">
+        <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 break-words">
+          <h2 id="gantt-forecast" className="font-medium">
+            {forecast ? forecast.label : "Forecast unavailable"}
+          </h2>
+          {forecast ? <span className="text-muted-foreground">Finishes {dateText(forecast.finish_date)}</span> : null}
+        </div>
+        <DisclosureButton type="button" kind="ghost" size="sm" className="-my-1 max-md:h-11" aria-expanded={open} aria-controls="gantt-forecast-details" onClick={() => setOpen(!open)}>
+          Plan details
+          <ChevronDown aria-hidden className={cn("size-3.5 transition-transform", open && "rotate-180")} />
+        </DisclosureButton>
+      </div>
+      {!forecast && plan?.unavailable ? <p className="text-muted-foreground">{plan.unavailable.explanation}</p> : null}
+      {shift ? (
+        <Notice tone="warning" compact>
+          {shift}
+        </Notice>
+      ) : null}
+      <div id="gantt-forecast-details" hidden={!open} className={cn("border-t border-border pt-3", forecast ? "space-y-2" : "space-y-1")}>
+        {forecast ? <AvailableDetails forecast={forecast} /> : <UnavailableDetails plan={plan} />}
+        {form}
+      </div>
     </section>
   );
 }
@@ -32,10 +62,6 @@ export function GanttForecastPanel({ plan, failed, workspace, role, archived, re
 function UnavailableDetails({ plan }: { plan: GanttPlan | null }) {
   return (
     <>
-      <h2 id="gantt-forecast" className="font-medium">
-        Forecast unavailable
-      </h2>
-      {plan?.unavailable ? <p className="text-muted-foreground">{plan.unavailable.explanation}</p> : null}
       {plan?.start ? (
         <p>
           Start date: {dateText(plan.start.date)}, {plan.start.timezone}
@@ -48,12 +74,8 @@ function UnavailableDetails({ plan }: { plan: GanttPlan | null }) {
 }
 
 function AvailableDetails({ forecast }: { forecast: GanttForecast }) {
-  const shift = beginShiftText(forecast);
   return (
     <>
-      <h2 id="gantt-forecast" className="font-medium">
-        {forecast.label}
-      </h2>
       <p className="text-muted-foreground">An estimate, not a delivery commitment. A live forecast is unavailable.</p>
       <dl className="grid gap-x-4 gap-y-1 sm:grid-cols-[auto_minmax(0,1fr)]">
         <dt className="text-muted-foreground">Begins</dt>
@@ -67,7 +89,6 @@ function AvailableDetails({ forecast }: { forecast: GanttForecast }) {
         <dt className="text-muted-foreground">Estimates, dependencies or start last changed</dt>
         <dd>{changedAtText(forecast.plan_changed_at, forecast.timezone)}</dd>
       </dl>
-      {shift ? <Notice tone="warning" compact>{shift}</Notice> : null}
       <ul className="list-disc space-y-0.5 pl-5 text-muted-foreground">
         {forecast.assumptions.map((assumption, index) => (
           <li key={index}>{assumption}</li>

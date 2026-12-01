@@ -9,7 +9,7 @@ function gateway(response = new Response("{}")) {
 }
 
 describe("isForwardable", () => {
-  it.each(["/api/auth/sign-in/magic-link", "/api/auth/magic-link/verify", "/api/v1/me", "/api/v1/workspaces/ws_1/tasks", "/api/v1/agents/agt_1/inbox", "/api/orgs", "/api/orgs/org_1/members", "/api/orgs/org_1/members/per_1", "/api/orgs/org_1/invitations", "/api/orgs/org_1/invitations/oin_1", "/api/org-invitations/preview", "/api/org-invitations/accept", "/api/agents", "/api/agents/agt_1/disconnect", "/api/auth/get-session", "/api/auth/sign-out", "/api/auth/sign-in/social", "/api/auth/callback/github", "/api/consent", "/api/claim", "/api/pairing", "/api/pairing/agt_0123456789abcdef0123456789abcdef", "/api/pairing/agt_1/cancel", "/api/pairing/agt_1/activate"])("forwards %s", (path) => expect(isForwardable(path)).toBe(true));
+  it.each(["/api/auth/sign-in/magic-link", "/api/auth/magic-link/verify", "/api/v1/me", "/api/v1/workspaces/ws_1/tasks", "/api/v1/agents/agt_1/inbox", "/api/orgs", "/api/orgs/org_1/members", "/api/orgs/org_1/members/per_1", "/api/orgs/org_1/invitations", "/api/orgs/org_1/invitations/oin_1", "/api/orgs/org_1/delete", "/api/org-invitations/preview", "/api/org-invitations/accept", "/api/agents", "/api/agents/agt_1/disconnect", "/api/auth/get-session", "/api/auth/sign-out", "/api/auth/sign-in/social", "/api/auth/callback/github", "/api/consent", "/api/claim", "/api/pairing", "/api/pairing/agt_0123456789abcdef0123456789abcdef", "/api/pairing/agt_1/cancel", "/api/pairing/agt_1/activate"])("forwards %s", (path) => expect(isForwardable(path)).toBe(true));
 
   it.each([
     "/api/auth/agent/register",
@@ -41,6 +41,10 @@ describe("isForwardable", () => {
     "/api/orgs/nope/members",
     "/api/orgs/org_1/other",
     "/api/orgs/org_1/members/per_1/x",
+    "/api/orgs/org_1/delete/x",
+    "/api/orgs/org_1/deletex",
+    "/api/orgs/nope/delete",
+    "/api/orgs/org_1/members/delete/x",
     "/api/org-invitations",
     "/api/org-invitations/other",
     "/api/v1/uploads",
@@ -97,6 +101,17 @@ describe("forwardToGateway", () => {
     const redeem = await forwardToGateway(new Request(`${APP}/api/pairing/agt_1/redeem`, { method: "POST", headers, body: "{}" }), { fetch }, APP);
     expect(redeem.status).toBe(404);
     expect(calls).toHaveBeenCalledTimes(2);
+  });
+
+  it("passes an organization's delete on, with the person's own origin and idempotency key (issue 742)", async () => {
+    const { fetch, calls } = gateway(Response.json({ status: "deleted" }));
+    const headers = { origin: APP, cookie: "better-auth.session_token=s", "content-type": "application/json", "idempotency-key": "k-742" };
+    const response = await forwardToGateway(new Request(`${APP}/api/orgs/org_1/delete`, { method: "POST", headers, body: '{"confirm_name":"Acme"}' }), { fetch }, APP);
+    expect(response.status).toBe(200);
+    const [url, init] = calls.mock.calls[0] as [string, RequestInit];
+    const sent = new Headers(init.headers);
+    expect([url, init.method, sent.get("origin"), sent.get("idempotency-key")]).toEqual([`${APP}/api/orgs/org_1/delete`, "POST", APP, "k-742"]);
+    expect(new TextDecoder().decode(init.body as Uint8Array)).toBe('{"confirm_name":"Acme"}');
   });
 
   it("answers a refused path without calling the gateway", async () => {

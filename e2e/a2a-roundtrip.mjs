@@ -343,10 +343,11 @@ async function screens(remote) {
       check([...secrets].every((value) => !html.includes(value)), "no token, secret or sealed bearer anywhere in the page");
       await axe("the Agent Sheet");
 
-      // The labels are in the Task Sheet's one stream of messages and events, which shows when it opens.
-      await open(`${APP}/w/${room}/tasks?task=${task}`, () => page.getByRole("list", { name: "Messages and events" }));
-      await page.getByText("through its A2A endpoint").first().waitFor({ timeout: 30_000 });
-      const labels = await page.getByRole("list", { name: "Messages and events" }).getByText("through its A2A endpoint").count();
+      // The labels are on the Task Sheet's events, in its Activity tab.
+      await open(`${APP}/w/${room}/tasks?task=${task}`, () => page.getByRole("tab", { name: "Activity" }));
+      await page.getByRole("tab", { name: "Activity" }).click();
+      await page.getByRole("list", { name: "Events" }).getByText("through its A2A endpoint").first().waitFor({ timeout: 30_000 });
+      const labels = await page.getByRole("list", { name: "Events" }).getByText("through its A2A endpoint").count();
       check(labels >= 2, "the Task Sheet marks the accept and the submission as reported through the agent's A2A endpoint", `${labels} labels`);
       await axe("the Task Sheet");
     } finally {

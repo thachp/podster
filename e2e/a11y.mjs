@@ -326,12 +326,12 @@ const screens = (s) => {
     // The agent Sheet's "Open as page" (issue 737): an agent's own page, from the directory alone.
     ["Agent's own page", `/profiles/agents/${s.lead.id}`, "Contribution history"],
     ["Add an agent Sheet", "/agents/connect", "Pair with Runner", "owner", true],
-    ["Account", "/settings/profile", "Ada Owner"],
-    ["Notifications", "/settings/notifications", "Notifications"],
-    ["Connect your chat", "/settings/connect", "Copy Podster's address"],
-    ["Organization", "/settings/organization", "Ada Owner"],
-    ["Organization, team", "/settings/organization", "Ada team", "owner", false, s.teamOrg],
-    ["Organization, a workroom to recover", "/settings/organization", "Room to recover", "owner", false, s.teamOrg],
+    ["Account", "/account", "Ada Owner"],
+    ["Notifications", "/notifications", "Notifications"],
+    ["Connect your chat", "/account/connect", "Copy Podster's address"],
+    ["Organization", "/organization", "Ada Owner"],
+    ["Organization, team", "/organization", "Ada team", "owner", false, s.teamOrg],
+    ["Organization, a workroom to recover", "/organization", "Room to recover", "owner", false, s.teamOrg],
     // DEMO-TO-WEB.md slice 12: Create an organization on its own page, and an agent the organization owns, with its inbox as IDs.
     ["Create an organization", "/organizations/new", "Its first admin"],
     ["Organization, an agent's inbox", `/organizations/${s.owner.org}/agents/${s.lead.id}`, "You can see everything this agent receives"],
@@ -907,8 +907,31 @@ async function keyboardPaths(s) {
     const switcher = page.getByRole("menu", { name: "Workrooms" });
     await switcher.waitFor({ timeout: 5_000 });
     await switcher.getByRole("menuitem", { name: /Billing v2/ }).waitFor({ timeout: 15_000 });
-    ok((await switcher.getByRole("menuitem", { name: "All workrooms" }).getAttribute("href")) === "/workrooms", "the switcher doesn't link to All workrooms");
+    const allWorkrooms = switcher.getByRole("menuitem", { name: "All workrooms" });
+    ok((await allWorkrooms.getAttribute("href")) === "/workrooms", "the switcher doesn't link to All workrooms");
     ok((await switcher.getByRole("menuitem", { name: /Billing v2/ }).getAttribute("aria-current")) === "page", "the switcher doesn't mark the room the person is in");
+    // Its actions come first and stay in view while the rooms below scroll (issue 743), and the arrows still reach every item.
+    const order = (await switcher.getByRole("menuitem").allTextContents()).slice(0, 3);
+    ok(order.join("|") === "All workrooms|Create an organization|Start a workroom", `the switcher starts with ${order.join(", ")}, not its actions`);
+    // Radix moves focus for Home and End on a timer, after the key, so these wait for it rather than reading it at once.
+    const focusLands = (item, what) =>
+      page.waitForFunction((el) => el === document.activeElement, item, { timeout: 5_000 }).catch(async () => {
+        throw new Error(`${what} in the switcher went to ${await activeText(page)}`);
+      });
+    await page.keyboard.press("Home");
+    await focusLands(await allWorkrooms.elementHandle(), "Home");
+    await page.keyboard.press("End");
+    await focusLands(await switcher.getByRole("menuitem").last().elementHandle(), "End");
+    const inView = await switcher.evaluate((menu) => {
+      const box = menu.getBoundingClientRect();
+      return ["All workrooms", "Create an organization", "Start a workroom"].every((name) => {
+        const item = [...menu.querySelectorAll('[role="menuitem"]')].find((el) => el.textContent?.trim() === name);
+        const at = item?.getBoundingClientRect();
+        return at !== undefined && at.top >= box.top && at.bottom <= box.bottom;
+      });
+    });
+    ok(inView, "after End, the switcher's actions scrolled out of view");
+    await page.keyboard.press("Home");
     await audit(page, "Workroom switcher");
     await page.keyboard.press("Escape");
     await switcher.waitFor({ state: "hidden", timeout: 5_000 });
@@ -1050,7 +1073,7 @@ async function keyboardPaths(s) {
     const own = await contextFor(s.owner).newPage();
     const theme = () => own.evaluate(() => document.documentElement.getAttribute("data-theme"));
     try {
-      await own.goto(`${app}/settings/profile`);
+      await own.goto(`${app}/account`);
       const group = own.getByRole("group", { name: "Appearance" });
       await group.waitFor();
       await hydrated(own);
@@ -1082,8 +1105,8 @@ async function keyboardPaths(s) {
       [`/w/${s.room}/settings`],
       [`/w/${s.room}/settings?section=rules`],
       [`/w/${s.transferRoom}/settings`],
-      ["/settings/organization"],
-      ["/settings/organization", s.owner, s.teamOrg],
+      ["/organization"],
+      ["/organization", s.owner, s.teamOrg],
       [`/claim?agent_id=${s.pending.pluginId}&code=${s.pending.userCode}`],
       [`/oauth/consent?${s.consent}`],
       [`/invitations/${s.roomInvite.token}`, s.partner],
@@ -1092,8 +1115,8 @@ async function keyboardPaths(s) {
       ["/agents"],
       ["/agents/connect"],
       ["/attention"],
-      ["/settings/profile"],
-      ["/settings/notifications"],
+      ["/account"],
+      ["/notifications"],
       ["/workrooms/explore"],
       [`/w/${s.room}/tasks?task=${s.review.id}`],
     ];
@@ -2429,7 +2452,15 @@ async function keyboardPaths(s) {
     await audit(page, "Your workrooms, grouped");
     await tabTo(page, page.getByRole("link", { name: "Settings for Personal" }), "Personal's Settings");
     await page.keyboard.press("Enter");
-    await page.waitForURL(/\/settings\/organization\?org=/, { timeout: 15_000 });
+    await page.waitForURL(/\/organization\?org=/, { timeout: 15_000 });
+    // Organization shows only the organization the person is working in (issue 740). If another path left this person working
+    // in a team, the link offers to switch to Personal instead of showing it.
+    const toPersonal = page.getByRole("button", { name: "Switch to Personal" });
+    if (await toPersonal.isVisible().catch(() => false)) {
+      await tabTo(page, toPersonal, "Switch to Personal");
+      await page.keyboard.press("Enter");
+      await page.waitForURL(/\/organization$/, { timeout: 15_000 });
+    }
     const agents = page.getByRole("region", { name: "Agents it runs" });
     await agents.waitFor({ timeout: 15_000 });
     await page.getByRole("region", { name: "What happened" }).waitFor({ timeout: 15_000 });
@@ -2475,6 +2506,31 @@ async function keyboardPaths(s) {
     ok(await ready.evaluate((el) => el === document.activeElement), `after creating, focus is on ${await activeText(own)}, not on the result`);
     ok(((await own.getByRole("status").textContent()) ?? "").includes("first admin"), "the result doesn't say the creator is its first admin");
     await audit(own, "Create an organization, created");
+    // Organization shows only the organization the person is working in (issue 740): Add people names the new one, so the page
+    // offers to switch to it, and Working in switches back, the page following each.
+    await tabTo(own, own.getByRole("link", { name: "Add people" }), "Add people");
+    await own.keyboard.press("Enter");
+    await own.waitForURL(/\/organization\?org=/, { timeout: 15_000 });
+    await own.getByRole("heading", { level: 1, name: "Personal" }).waitFor({ timeout: 15_000 });
+    await hydrated(own);
+    await audit(own, "Organization, offering to switch");
+    await tabTo(own, own.getByRole("button", { name: "Switch to Cy's studio" }), "Switch to Cy's studio");
+    await own.keyboard.press("Enter");
+    await own.waitForURL(/\/organization$/, { timeout: 15_000 });
+    await own.getByRole("heading", { level: 1, name: "Cy's studio" }).waitFor({ timeout: 15_000 });
+    ok((await own.getByRole("navigation", { name: "Your organizations" }).count()) === 0, "Organization still has tabs between organizations");
+    await hydrated(own);
+    const ownMenu = own.getByRole("button", { name: /^Account menu:/ });
+    ok(((await ownMenu.textContent()) ?? "").includes("Cy's studio"), "the account menu's button doesn't name the organization switched to");
+    await tabTo(own, ownMenu, "the account menu");
+    await own.keyboard.press("Enter");
+    const workingIn = own.getByRole("dialog", { name: "Account" }).getByRole("group", { name: "Working in" });
+    await workingIn.waitFor({ timeout: 5_000 });
+    const scopes = await workingIn.getByRole("button").allTextContents();
+    ok(scopes[0] === "Personal" && scopes.some((text) => text.startsWith("Cy's studio")), `Working in lists ${scopes.join(", ")}, not Personal first and the organization by its name`);
+    await tabTo(own, workingIn.getByRole("button", { name: "Personal", exact: true }), "Working in's Personal");
+    await own.keyboard.press("Enter");
+    await own.getByRole("heading", { level: 1, name: "Personal" }).waitFor({ timeout: 15_000 });
     await own.goto(`${app}/workrooms`);
     await own.getByRole("heading", { level: 2, name: /^Cy's studio/ }).waitFor({ timeout: 15_000 });
     await own.close();
@@ -2520,7 +2576,7 @@ async function keyboardPaths(s) {
   await keyboardPath("ownership screens at phone width", async () => {
     const phone = await browser.newContext({ reducedMotion: "reduce", viewport: { width: 375, height: 800 }, storageState: await contextFor(s.owner).storageState() });
     const small = await phone.newPage();
-    for (const [label, path, control] of [["recovery", "/settings/organization", "Name new owner"], ["transfer", `/w/${s.transferRoom}/settings`, "Transfer ownership"]]) {
+    for (const [label, path, control] of [["recovery", "/organization", "Name new owner"], ["transfer", `/w/${s.transferRoom}/settings`, "Transfer ownership"]]) {
       await small.goto(`${app}${path}`);
       await hydrated(small);
       const button = small.getByRole("button", { name: control }).first();
@@ -2593,10 +2649,10 @@ async function keyboardPaths(s) {
   // and one that doesn't fails the run.
   const MIN_STAYED_SCRIPTS = { sheet: 5, oversight: 6 };
   const ALL_STAY = "all";
-  // The task Sheet has no tabs since DEMO-TO-WEB slice 6: its messages are in one stream with its events, shown on open, so
-  // `tab` is null there and the bodies are the stream's. Oversight keeps its Thread tab.
+  // The task Sheet opens on its Discussion tab (issue 735), so its messages show on open with nothing to switch: `tab` is null
+  // there and the bodies are the Discussion's. Oversight keeps its Thread tab.
   const SHEET_STREAM = null;
-  const bodiesOf = (own, tab) => (tab === SHEET_STREAM ? own.getByRole("dialog").getByRole("list", { name: "Messages and events" }) : own.getByRole("dialog"));
+  const bodiesOf = (own, tab) => (tab === SHEET_STREAM ? own.getByRole("dialog").getByRole("list", { name: "Messages" }) : own.getByRole("dialog"));
   const openHeavy = async (label, context, path, tab, longest = LONGEST_BLOCK_MS, idleWait = 3_000, minStayed = 0) => {
     await watchBlocks(context);
     const own = await context.newPage();
@@ -2682,7 +2738,7 @@ async function keyboardPaths(s) {
         results.push({ measurement: `${label}: tab-back`, status: "skipped", detail: `${stayed} stayed laid out, under ${minStayed}` });
       }
       if (tab === SHEET_STREAM) {
-        // The Sheet has no tabs, so what's measured in their place is closing it and opening it again with Back: every body is
+        // Discussion is the tab the Sheet opens on, so what's measured in place of tabbing back is closing it and opening it again with Back: every body is
         // built and laid out again at once, under the same budget as tabbing back.
         await own.keyboard.press("Escape");
         await own.getByRole("dialog").waitFor({ state: "hidden", timeout: 15_000 });
@@ -3018,6 +3074,8 @@ async function keyboardPaths(s) {
       const sheet = own.getByRole("dialog");
       await sheet.waitFor({ timeout: 15_000 });
       await hydrated(own);
+      // Submissions are in their own tab (issue 735).
+      await sheet.getByRole("tab", { name: "Submissions" }).click();
       const mark = sheet.getByText("Approved", { exact: true }).filter({ visible: true });
       await mark.waitFor({ timeout: 15_000 });
       ok((await mark.count()) === 1, `the Sheet shows ${await mark.count()} Approved marks for one approved submission`);
@@ -3082,7 +3140,7 @@ async function keyboardPaths(s) {
     await hydrated(own);
     // Find-in-page has to reach text that hasn't been laid out yet, the address included.
     ok(await own.evaluate(() => window.find("https://example.com/5")), "find-in-page can't reach an off-screen message's address");
-    await sheet.getByRole("heading", { name: "Activity" }).scrollIntoViewIfNeeded();
+    await sheet.getByLabel("Post a message").scrollIntoViewIfNeeded();
     await sheet.getByLabel("Post a message").focus();
     const reached = new Set();
     for (let i = 0; i < 40; i++) {
@@ -3198,7 +3256,7 @@ async function keyboardPaths(s) {
     ok((await s.heir.must("GET", `/v1/workspaces/${s.transferRoom}`)).owner === s.heir.id, "the stored owner after transferring");
   });
   await keyboardPath("recover a workroom", async () => {
-    await page.goto(`${app}/settings/organization`);
+    await page.goto(`${app}/organization`);
     await hydrated(page);
     const row = page.getByRole("listitem").filter({ hasText: "Room to recover" });
     const select = row.getByLabel("New owner");

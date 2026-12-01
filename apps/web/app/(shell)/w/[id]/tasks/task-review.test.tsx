@@ -291,13 +291,13 @@ describe("the review popover", () => {
 describe("editing in place", () => {
   const mine = () => json(200, detail({ status: "open", requester: "per_me", reviewer: "per_o", assignee: null }));
 
-  it("opens the brief for editing when the instructions are clicked", async () => {
+  it("edits the instructions in place when they're clicked (735)", async () => {
     answer = mine;
     const user = userEvent.setup();
     await open();
     await user.click(screen.getByText("Write it"));
-    expect(screen.getByRole("form", { name: "Edit task" })).toBeInTheDocument();
-    expect(screen.getByLabelText("Title")).toHaveFocus();
+    expect(screen.getByRole("form", { name: "Edit instructions" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Instructions")).toHaveFocus();
   });
 
   it("saves with ⌘↵ against the version it read", async () => {
@@ -394,6 +394,20 @@ describe("the task's own page", () => {
     expect(calls[0].url).toBe("/api/v1/workspaces/ws_1/tasks/tsk_1");
     expect(calls.some((call) => call.url === "/api/v1/workspaces/ws_1")).toBe(false);
     expect(currentUrl()).toBe("/w/ws_1/tasks/tsk_1");
+  });
+
+  it("has the same tabs, a rail that stays in view under the top bar, and Cancel task in the page header's menu (735)", async () => {
+    setUrl("/w/ws_1/tasks/tsk_1");
+    answer = () => json(200, detail({ requester: "per_me" }));
+    render(<TaskPage me="per_me" names={{}} room={ROOM} task="tsk_1" />);
+    await screen.findByRole("heading", { level: 1, name: "Design the API" });
+    expect(screen.getByRole("complementary", { name: "Task properties" })).toHaveAttribute("data-sticky", "page");
+    expect(within(screen.getByRole("tablist", { name: "Task" })).getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Discussion", "Submissions", "Activity", "Release"]);
+    expect(screen.getByRole("tab", { name: "Discussion" })).toHaveAttribute("aria-selected", "true");
+    const more = screen.getByRole("button", { name: "More task actions" });
+    expect(more.closest("header")).not.toBeNull();
+    await userEvent.setup().click(more);
+    expect(await screen.findByRole("menuitem", { name: "Cancel task" })).toBeInTheDocument();
   });
 
   it("says one thing for a task that's missing or hidden", async () => {

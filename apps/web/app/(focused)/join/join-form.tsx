@@ -158,7 +158,7 @@ export function JoinForm({ viewer }: { viewer: { name: string; email: string } |
       <Notice as="div" tone="success" ref={resultRef} tabIndex={-1} role="status" className="space-y-2 outline-none">
         <p className="font-medium break-words">{state.step === "joined" ? `You joined ${name} as ${preview.role === "admin" ? "an admin" : "a member"}.` : `You're already in ${name}, so nothing changed. The link still works for someone else.`}</p>
         <p>Switch to it from the profile menu to work in it.</p>
-        <Link href={`/settings/organization?org=${encodeURIComponent(preview.org_id)}`} prefetch={false} className="underline">
+        <Link href={`/organization?org=${encodeURIComponent(preview.org_id)}`} prefetch={false} className="underline">
           See its people
         </Link>
       </Notice>

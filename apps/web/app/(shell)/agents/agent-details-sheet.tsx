@@ -1,10 +1,10 @@
 "use client";
 
 import Link from "next/link";
-import { useRef, useState } from "react";
+import { useContext, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { plainName } from "@/components/agent-content/text";
-import { TargetSheet, type SheetApi } from "@/components/sheet/target-sheet";
+import { SheetHeaderSlot, TargetSheet, type SheetApi } from "@/components/sheet/target-sheet";
 import { AccessBody, loadAccess, type Access, type EndedMemory, type RoomContext } from "../w/[id]/team/access-sheet";
 import { AgentDetails, loadAgent, withOwnerReads, type AgentDetail } from "./agent-sheet";
 import { profilePath } from "./model";
@@ -39,7 +39,6 @@ export function AgentDetailsSheet({ room, orgNames, descriptions, profiles }: Sh
       param="agent"
       size={room ? "permission" : "default"}
       noun={room ? "workroom's access" : "agent"}
-      headerActions
       load={async (target, { signal }) => {
         if (!room) {
           const agent = await loadAgent(target, signal);
@@ -61,6 +60,8 @@ export function AgentDetailsSheet({ room, orgNames, descriptions, profiles }: Sh
 function DetailsBody({ api, room, orgNames, descriptions, profiles, label, onEnded }: SharedProps & { api: SheetApi<Details>; room: RoomContext | null; label: (id: string) => string; onEnded: (how: EndedMemory["how"]) => void }) {
   // The one overflow menu's place: whichever side's actions it holds puts them there.
   const [menuSlot, setMenuSlot] = useState<HTMLElement | null>(null);
+  // Beside the title, in the Sheet or on a page.
+  const slot = useContext(SheetHeaderSlot)?.actions ?? null;
   const { agent, access } = api.data;
   const target = api.binding.target;
   const hasPage = profiles === undefined || (profiles?.includes(target) ?? false);
@@ -77,7 +78,7 @@ function DetailsBody({ api, room, orgNames, descriptions, profiles, label, onEnd
   const shared = api as SheetApi<unknown>;
   return (
     <>
-      {api.headerSlot ? createPortal(header, api.headerSlot) : <div className="flex flex-wrap items-center justify-end gap-2">{header}</div>}
+      {slot ? createPortal(header, slot) : <div className="flex flex-wrap items-center justify-end gap-2">{header}</div>}
       {room && access ? <AccessBody key={access.policyVersion ?? "read-only"} api={shared} data={access} roomId={room.roomId} roomName={room.roomName} viewer={room.viewer} label={label(access.member.principal_id)} orgName={room.orgNames[access.member.org_id] ?? access.member.org_id} onEnded={onEnded} menuSlot={menuSlot} /> : null}
       {agent ? (
         <div className={room ? "space-y-4 border-t pt-5" : "space-y-4"}>

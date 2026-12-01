@@ -25,7 +25,7 @@ describe("creating an organization", () => {
     const heading = await screen.findByRole("heading", { name: "Acme is ready" });
     expect(heading).toHaveFocus();
     expect(screen.getByRole("status")).toHaveTextContent("You're its first admin.");
-    expect(screen.getByRole("link", { name: "Add people" })).toHaveAttribute("href", "/settings/organization?org=org_2");
+    expect(screen.getByRole("link", { name: "Add people" })).toHaveAttribute("href", "/organization?org=org_2");
     expect(routerCalls.refresh).toBe(1);
     expect(fetchMock.mock.calls[0]).toEqual(["/api/orgs", expect.objectContaining({ method: "POST", body: '{"name":"Acme"}' })]);
   });

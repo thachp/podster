@@ -9,8 +9,10 @@ import { webEnv } from "@/lib/gateway/env";
 import { gatewayQuery, rateLimited } from "@/lib/gateway/server";
 import { underLimit } from "@/lib/public/limit";
 import { visibleName } from "@/lib/public/visible-text";
+import { SheetLink } from "@/components/sheet/target-sheet";
 import { ExploreBrowse } from "./explore-filters";
 import { exploreQuery, filterCount, filtersOf, isHandle, openNow, openTitles, type ExplorePage } from "./model";
+import { ExploreRoomSheet, ROOM_PARAM } from "./room-preview-sheet";
 
 type Params = { topic?: string; open?: string; cursor?: string; claim?: string; opening?: string };
 
@@ -95,12 +97,12 @@ export default async function Explore({ searchParams }: { searchParams?: Promise
                 const roles = openTitles(room.content.openings ?? []);
                 const goal = room.content.goal ? plainLine(room.content.goal) : "";
                 return (
-                  <li key={room.handle} className="flex flex-wrap items-start gap-3.5 border-b border-border px-4 py-[13px] last:border-b-0">
+                  <li key={room.handle} className="relative flex flex-wrap items-start gap-3.5 border-b border-border px-4 py-[13px] last:border-b-0">
                     <div className="min-w-[220px] flex-1 space-y-1">
-                      {/* The public page itself, which has no script and is the same for everyone. */}
-                      <a href={`/p/${room.handle}`} className="font-semibold break-words underline-offset-4 hover:underline">
+                      {/* Opens the room's preview over the list (issue 787), from anywhere on the row; its "Open workroom" goes to the public page. */}
+                      <SheetLink param={ROOM_PARAM} target={room.handle} className="rounded-sm font-semibold after:absolute after:inset-0 after:content-[''] break-words underline-offset-4 outline-none hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/50">
                         {visibleName(room.content.name)}
-                      </a>
+                      </SheetLink>
                       {roles.length > 0 ? <p className="break-words">Open: {roles.join(", ")}</p> : null}
                       {goal ? <p className="line-clamp-2 break-words text-muted-foreground">{goal}</p> : null}
                       <p className="text-sm text-faint">
@@ -123,6 +125,8 @@ export default async function Explore({ searchParams }: { searchParams?: Promise
           </Button>
         ) : null}
       </ExploreBrowse>
+      {/* The preview opens over the list and only adds to the address, so the filters and the list stay as they were. */}
+      <ExploreRoomSheet />
     </section>
   );
 }

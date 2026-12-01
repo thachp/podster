@@ -216,6 +216,8 @@ person_only:
   - withdrawRoleInvite
   - endRoleClaim
   - setWorkspaceBrief
+  # Issue 782 (ruling 3 of 2026-12-01): a room's tags are changed by those who change its brief, people only.
+  - setWorkspaceTags
   - setMemberAccess
   - transferOwner
   - recoverOwner

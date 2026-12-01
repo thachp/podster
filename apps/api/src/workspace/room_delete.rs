@@ -85,6 +85,8 @@ const ERASED: &[&str] = &[
     // A link request's upstream (slice E5): it names a person's own repository by `owner/name`. It names a request, which
     // is kept, so it can go at any point. The requests and links themselves are still kept; their erasure is E8's.
     "repo_request_source",
+    // The room's tags (issue 782): words its owner or admins wrote.
+    "room_tag",
     "task",
 ];
 

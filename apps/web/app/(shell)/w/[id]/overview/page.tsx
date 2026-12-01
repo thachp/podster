@@ -13,6 +13,7 @@ import { visibilityHref } from "../settings/settings-model";
 import type { RoomVisibility, RoomVisibilityValue } from "../settings/visibility-model";
 import { AboutBrief, BriefBodyEditor, GoalEditor } from "./brief-editor";
 import { InputAssets, type TaskChoice } from "./input-assets";
+import { TagsEditor } from "./tags-editor";
 
 /** Enough tasks to choose from and to name attachments by. Past this, an attachment shows its task's ID. */
 const TASK_PAGES = 4;
@@ -59,7 +60,8 @@ function SeenSummary({ roomId, state, mayChange }: { roomId: string; state: Room
  * brief as one Markdown body, each edited in place by those the server lets manage the room, with who wrote them behind
  * "About this brief"; the files agents can read, as a flat list with one Upload action; and who can see the workroom, as its
  * value alone, with changing it in Settings → General (issue 739). Since 2026-11-29 it holds only what the demo's Brief
- * shows: the outputs link and "About this workroom" went (the owner: "we don't need the extra stuff from staging").
+ * shows: the outputs link and "About this workroom" went (the owner: "we don't need the extra stuff from staging"). Tags sit under
+ * the brief (issue 782), which the demo doesn't show yet.
  */
 export default async function Brief({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -100,6 +102,12 @@ export default async function Brief({ params }: { params: Promise<{ id: string }
             {/* Another organization's brief is marked whether or not the server named who wrote it. */}
             {(room.goal || room.context) && (room.brief_by || external) ? <AboutBrief author={room.brief_by ? briefBy : null} external={external} /> : null}
           </Panel>
+          {/* Issue 782: keywords under the brief, for those who read it. The server keeps them out of Explore and the public page. */}
+          <Group id="brief-tags" title="Tags">
+            <Panel className="px-[18px] py-4">
+              <TagsEditor {...editable} tags={Array.isArray(room.tags) ? room.tags : []} />
+            </Panel>
+          </Group>
         </div>
         <div className="flex min-w-0 flex-col gap-7">
           <InputAssets workspace={id} initial={files.ok ? files.data : null} tasks={taskChoices} tasksComplete={tasks?.ok === true && !tasks.data.more} canManage={canManageAssets} archived={archived} />

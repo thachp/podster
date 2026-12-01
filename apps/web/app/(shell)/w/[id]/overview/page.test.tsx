@@ -38,6 +38,22 @@ beforeEach(() => {
 });
 
 describe("Brief", () => {
+  it("shows the room's tags under the brief, editable only by those the server lets manage the room, and none for an older read", async () => {
+    room.tags = ["rust", "api"];
+    render(await Brief({ params }));
+    const group = screen.getByRole("region", { name: "Tags" });
+    expect(within(within(group).getByRole("list", { name: "Tags" })).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["rust", "api"]);
+    expect(within(group).getByRole("button", { name: "Remove tag rust" })).toBeInTheDocument();
+    cleanup();
+    room = { ...room, policy_version: null };
+    render(await Brief({ params }));
+    expect(within(screen.getByRole("region", { name: "Tags" })).queryByRole("button", { name: /Remove tag/ })).toBeNull();
+    cleanup();
+    room = { id: "ws_1", name: "Launch room", owner: "per_owner", status: "active", policy_version: null, members: [] };
+    render(await Brief({ params }));
+    expect(within(screen.getByRole("region", { name: "Tags" })).getByText("No tags yet.")).toBeInTheDocument();
+  });
+
   it("is titled Brief, with the goal, the brief and the files, and nothing the demo's Brief doesn't show (2026-11-29)", async () => {
     room.goal = "Ship it";
     room.brief_by = "per_owner";
@@ -49,6 +65,7 @@ describe("Brief", () => {
     expect(screen.queryByRole("link", { name: "See expected outputs" })).toBeNull();
     expect(screen.queryByRole("heading", { name: "About this workroom" })).toBeNull();
     expect(screen.queryByText(/gives no one any permission/)).toBeNull();
+    expect(screen.getByRole("heading", { name: "Tags" })).toBeInTheDocument();
     // Brief no longer spends a call on roles: the lead lived only in the panel that went.
     expect(queries).not.toContain("/api/v1/workspaces/ws_1/roles");
   });

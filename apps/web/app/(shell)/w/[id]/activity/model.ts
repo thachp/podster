@@ -11,6 +11,7 @@ const AUDIT_ACTIONS: Record<string, string> = {
   "workspace.archived": "Archived this workroom",
   "workspace.unarchived": "Brought this workroom back",
   "workspace.brief_changed": "Changed the goal or context of",
+  "workspace.tags_changed": "Changed the tags of",
   "workspace.plan_start_changed": "Changed the planning start of",
   "object.upload_created": "Started uploading a file to",
   "object.stored": "Uploaded a file to",

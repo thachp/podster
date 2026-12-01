@@ -1,0 +1,99 @@
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setUrl } from "@/test/next-navigation";
+import { MAX_TAGS, normalizeTag, TagsEditor, withTag } from "./tags-editor";
+
+type Sent = { method: string; url: string; body: Record<string, unknown> };
+const sent: Sent[] = [];
+let reply: () => Response;
+
+beforeEach(() => {
+  setUrl("/w/ws_1/overview");
+  sent.length = 0;
+  reply = () => new Response(JSON.stringify({ tags: [] }), { status: 200 });
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
+    sent.push({ method: init.method ?? "GET", url, body: JSON.parse(String(init.body)) });
+    return reply();
+  });
+});
+afterEach(() => vi.unstubAllGlobals());
+
+const editor = (tags: string[], canEdit = true) => render(<TagsEditor roomId="ws_1" policyVersion={7} canEdit={canEdit} tags={tags} />);
+const ten = Array.from({ length: MAX_TAGS }, (_, i) => `tag${i}`);
+
+describe("checking a tag before it's sent", () => {
+  it("trims and lowercases it, as the server keeps it", () => {
+    expect(normalizeTag("  Web Apps ")).toBe("web apps");
+    expect(withTag(["rust"], " API ")).toEqual({ ok: true, tags: ["rust", "api"] });
+  });
+
+  it("refuses an empty, too long, multi-line or repeated tag, and an eleventh", () => {
+    expect(withTag([], "   ")).toEqual({ ok: false, reason: "empty" });
+    expect(withTag([], "x".repeat(32))).toEqual({ ok: true, tags: ["x".repeat(32)] });
+    expect(withTag([], "x".repeat(33))).toEqual({ ok: false, reason: "too-long" });
+    // Characters, not UTF-16 units: 32 emoji fit.
+    expect(withTag([], "🦀".repeat(32)).ok).toBe(true);
+    expect(withTag([], "two\nlines")).toEqual({ ok: false, reason: "control" });
+    expect(withTag(["rust"], "RUST")).toEqual({ ok: false, reason: "duplicate" });
+    expect(withTag(ten, "more")).toEqual({ ok: false, reason: "full" });
+  });
+});
+
+describe("the Tags section", () => {
+  it("shows the tags read-only to someone who can't change the brief", () => {
+    editor(["rust", "api"], false);
+    expect(within(screen.getByRole("list", { name: "Tags" })).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["rust", "api"]);
+    expect(screen.queryByRole("button", { name: /Remove tag/ })).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "New tag" })).toBeNull();
+  });
+
+  it("says there are none, for anyone, when the room has no tags", () => {
+    editor([], false);
+    expect(screen.getByText("No tags yet.")).toBeInTheDocument();
+  });
+
+  it("adds a tag with Enter, sending the whole set lowercased with the version it read", async () => {
+    editor(["rust"]);
+    await userEvent.type(screen.getByRole("textbox", { name: "New tag" }), "  Web Apps {Enter}");
+    expect(await screen.findByText(/Saved the tags/)).toBeInTheDocument();
+    expect(sent).toEqual([{ method: "PUT", url: "/api/v1/workspaces/ws_1/tags", body: { policy_version: 7, tags: ["rust", "web apps"] } }]);
+    expect(screen.getByRole("textbox", { name: "New tag" })).toHaveValue("");
+  });
+
+  it("removes a tag with its own button, by name", async () => {
+    editor(["rust", "api"]);
+    await userEvent.click(screen.getByRole("button", { name: "Remove tag rust" }));
+    expect(await screen.findByText(/Removed the tag/)).toBeInTheDocument();
+    expect(sent).toEqual([{ method: "PUT", url: "/api/v1/workspaces/ws_1/tags", body: { policy_version: 7, tags: ["api"] } }]);
+  });
+
+  it("sends nothing for a repeated or too long tag, and says why", async () => {
+    editor(["rust"]);
+    const field = screen.getByRole("textbox", { name: "New tag" });
+    await userEvent.type(field, "Rust{Enter}");
+    expect(screen.getByText("This workroom already has that tag.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Add" })).toBeDisabled();
+    await userEvent.clear(field);
+    await userEvent.click(field);
+    await userEvent.paste("x".repeat(33));
+    expect(screen.getByText(/up to 32 characters/)).toBeInTheDocument();
+    expect(sent).toEqual([]);
+  });
+
+  it("stops at 10 tags, and still lets one be removed", async () => {
+    editor(ten);
+    expect(screen.getByRole("textbox", { name: "New tag" })).toBeDisabled();
+    expect(screen.getByText(/up to 10 tags/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Remove tag tag0" }));
+    await screen.findByText(/Removed the tag/);
+    expect(sent[0]?.body).toEqual({ policy_version: 7, tags: ten.slice(1) });
+  });
+
+  it("says plainly when the server refuses", async () => {
+    reply = () => new Response(JSON.stringify({ error: { code: "limit_exceeded" } }), { status: 409 });
+    editor(["rust"]);
+    await userEvent.type(screen.getByRole("textbox", { name: "New tag" }), "api{Enter}");
+    expect(await screen.findByRole("alert")).toHaveTextContent("A workroom can have up to 10 tags.");
+  });
+});

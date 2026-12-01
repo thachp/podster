@@ -7,6 +7,7 @@ use podster_core::{PrincipalId, Task};
 
 pub mod app_env;
 pub mod cycles;
+pub mod decisions;
 pub mod files;
 pub mod moderation;
 pub mod nudge;
@@ -438,6 +439,9 @@ pub fn denied_change_name(method: &str, route: &[&str]) -> Option<&'static str> 
         ("POST", ["cycles", _, "update"]) => "room.update_cycle",
         ("POST", ["cycles", _, "end"]) => "room.end_cycle",
         ("PUT", ["tasks", _, "cycle"]) => "task.set_cycle",
+        ("POST", ["decisions"]) => "decision.propose",
+        ("POST", ["decisions", _, "update"]) => "decision.update",
+        ("POST", ["decisions", _, "status"]) => "decision.set_status",
         ("POST", ["uploads"]) => "upload.create",
         ("POST", ["members"]) => "member.add",
         ("POST", ["members", _, "role"]) => "member.change_role",

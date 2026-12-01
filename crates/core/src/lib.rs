@@ -16,6 +16,7 @@ pub mod asset_links;
 pub mod baseline;
 pub mod custom_marker;
 pub mod cycles;
+pub mod decisions;
 pub mod expected_outputs;
 pub mod files;
 pub mod hostname_recheck;

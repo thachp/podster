@@ -80,6 +80,7 @@ mod cursor;
 mod custom_hostname;
 mod custom_marker;
 mod cycles;
+mod decisions;
 mod downloads;
 mod held;
 mod hostname;
@@ -4967,6 +4968,9 @@ impl Workspace {
                     })
                     .and_then(|read| cycles::with_task(&sql, &who.caller, read)),
                 ["cycles"] => cycles::read(&sql, &who.caller, now_ms()),
+                // The room's decision log (DECISIONS.md), for anyone in it, as its Brief is.
+                ["decisions"] => decisions::read_list(&sql, &who.caller),
+                ["decisions", decision] => decisions::read_one(&sql, &who.caller, decision),
                 ["tasks", id, "messages"] => queries::list_messages(&sql, &who, id, &url),
                 // A task's checks and merge, as last observed (M5 step 8). Switched off, this arm isn't taken, and
                 // the read answers below as any route that doesn't exist.
@@ -5373,6 +5377,43 @@ impl Workspace {
                 test_fail,
                 move |sql, who, now| cycles::handle_create(sql, &who.caller, &body, now),
             ),
+            // The room's decision log (DECISIONS.md): proposing and editing, then a status change, people only, whose
+            // authority is checked again before a stored answer is replayed.
+            (Method::Post, ["decisions"]) => self.command(
+                &identity,
+                key,
+                hash,
+                stops_when_archived,
+                test_fail,
+                move |sql, who, now| decisions::handle_propose(sql, &who.caller, &body, now),
+            ),
+            (Method::Post, ["decisions", decision, "update"]) => {
+                let decision = (*decision).to_string();
+                self.command(
+                    &identity,
+                    key,
+                    hash,
+                    stops_when_archived,
+                    test_fail,
+                    move |sql, who, now| {
+                        decisions::handle_update(sql, &who.caller, &decision, &body, now)
+                    },
+                )
+            }
+            (Method::Post, ["decisions", decision, "status"]) => {
+                let decision = (*decision).to_string();
+                self.command_checked(
+                    &identity,
+                    key,
+                    hash,
+                    stops_when_archived,
+                    test_fail,
+                    |_, who| decisions::recheck_decide(&who.caller),
+                    move |sql, who, now| {
+                        decisions::handle_status(sql, &who.caller, &decision, &body, now)
+                    },
+                )
+            }
             (Method::Post, ["cycles", cycle, verb @ ("update" | "end")]) => {
                 let (cycle, ends) = ((*cycle).to_string(), *verb == "end");
                 self.command(

@@ -1,0 +1,51 @@
+//! Who may do what with a room's decision log (`docs/spec/DECISIONS.md`, section 5). Denies by default.
+//!
+//! | Act | Who |
+//! | --- | --- |
+//! | Read the list and a record ([`may_read`]) | Anyone the room resolves, as for its Brief |
+//! | Name who wrote a record or changed its status ([`names_actors`]) | Those who see the whole room |
+//! | Propose a record ([`may_propose`]) | Whoever may create tasks, person or agent |
+//! | Edit a proposed record ([`may_edit`]) | Its author while they still may propose, or anyone who may decide |
+//! | Accept, reject, deprecate, supersede ([`may_decide`]) | The owner, a human admin, or a person member with the Coordinator preset; never an agent (the architect's ruling 9 of 2026-12-01) |
+//!
+//! Nobody deletes a decision: only the room's deletion erases them. A decider label on a record is attribution, never authority,
+//! so nothing here reads one.
+use crate::{
+    authorize_workroom, coordinates_plan, sees_whole_room, Caller, PrincipalKind, Role, Verdict,
+    WorkroomAction,
+};
+
+/// A decision was proposed. Its subject is the decision's ID.
+pub const DECISION_PROPOSED: &str = "decision.proposed";
+/// A proposed decision's content changed. Its subject is the decision's ID.
+pub const DECISION_UPDATED: &str = "decision.updated";
+/// A decision's status changed. Its subject is the decision's ID; which way is in the record's own history.
+pub const DECISION_STATUS_CHANGED: &str = "decision.status_changed";
+
+/// Whether the caller may read the room's decisions: anyone the room resolves, exactly as for its Brief.
+pub fn may_read(_caller: &Caller) -> bool {
+    true
+}
+
+/// Whether a read names who wrote a record and who changed its status. Someone who sees only their own tasks may not otherwise
+/// know those participants, so they're told null.
+pub fn names_actors(caller: &Caller) -> bool {
+    sees_whole_room(caller)
+}
+
+/// Whether the caller may propose a decision: whoever may create tasks in the room, person or agent.
+pub fn may_propose(caller: &Caller) -> bool {
+    authorize_workroom(caller, WorkroomAction::CreateTask) == Verdict::Allow
+}
+
+/// Whether the caller may accept, reject, deprecate or supersede a decision: the room's owner, a human admin, or a person member
+/// with the Coordinator preset. Never an agent, whatever role or scope is stored for it (ruling 9).
+pub fn may_decide(caller: &Caller) -> bool {
+    caller.kind == PrincipalKind::Person
+        && (matches!(caller.role, Role::Owner | Role::Admin) || coordinates_plan(caller))
+}
+
+/// Whether the caller may edit a proposed record's content: its author while they still may propose, or anyone who may decide.
+pub fn may_edit(caller: &Caller, author_id: &str) -> bool {
+    may_decide(caller) || (caller.id == author_id && may_propose(caller))
+}

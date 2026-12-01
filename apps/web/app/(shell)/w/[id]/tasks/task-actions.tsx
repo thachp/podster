@@ -218,7 +218,7 @@ export function EditTask({ api, me, names, savedEdit, onDone, onNotice }: Pick<P
 }
 
 /** Names what's being thrown away, and goes nowhere until the person says so (DESIGN.md, "Sheets"). */
-function ConfirmDiscard({ open, what, onKeep, onDiscard }: { open: boolean; what: string; onKeep: () => void; onDiscard: () => void }) {
+export function ConfirmDiscard({ open, what, onKeep, onDiscard }: { open: boolean; what: string; onKeep: () => void; onDiscard: () => void }) {
   return (
     <AlertDialog open={open} onOpenChange={(next) => !next && onKeep()}>
       <AlertDialogContent onCloseAutoFocus={(event) => event.preventDefault()}>
@@ -239,7 +239,7 @@ function ConfirmDiscard({ open, what, onKeep, onDiscard }: { open: boolean; what
 export const taskPath = (data: LoadedTask, action: string) => `/api/v1/workspaces/${encodeURIComponent(data.workspace)}/tasks/${encodeURIComponent(data.task.id)}/${action}`;
 
 /** One key per intent, so retrying after a lost response can't act twice. Changing what's being asked starts a new intent. */
-function useIntentKey(intent: string) {
+export function useIntentKey(intent: string) {
   const key = useRef({ intent, value: crypto.randomUUID() });
   if (key.current.intent !== intent) key.current = { intent, value: crypto.randomUUID() };
   return key.current.value;

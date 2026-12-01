@@ -1,14 +1,12 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { flushSync } from "react-dom";
-import { AgentContent } from "@/components/agent-content/agent-content";
+import { MarkdownField, type FieldHandle } from "@/components/markdown-editor/markdown-field";
 import type { SheetApi } from "@/components/sheet/target-sheet";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { clientCommand } from "@/lib/gateway/client";
 import { taskPath } from "./task-actions";
-import { FIELD_CLASS } from "./task-bits";
 import { changeProblem, LIMITS, messageStillUnknown, tooLong } from "./task-model";
 import type { LoadedTask } from "./task-sheet";
 import { Notice } from "@/components/design-system/layout";
@@ -23,8 +21,7 @@ export function TaskComposer({ api, initialText = "" }: { api: SheetApi<LoadedTa
   const [sending, setSending] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [posted, setPosted] = useState(false);
-  const [previewing, setPreviewing] = useState(false);
-  const fieldRef = useRef<HTMLTextAreaElement>(null);
+  const fieldRef = useRef<FieldHandle>(null);
   const body = text.trim();
   // A message has no version to catch a second attempt, so only its key can. Each post whose outcome is unknown keeps its key, even if the words change and change back.
   const unknownOutcomes = useRef(new Map<string, string>());
@@ -37,17 +34,6 @@ export function TaskComposer({ api, initialText = "" }: { api: SheetApi<LoadedTa
     // Only when that answer changes. `setUnsaved` is new each render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hasText]);
-
-  // Opened to discuss: the box is where the person goes next, with the caret after the mention.
-  useEffect(() => {
-    if (!initialText) return;
-    const field = fieldRef.current;
-    if (!field) return;
-    field.focus();
-    field.setSelectionRange(field.value.length, field.value.length);
-    // Once, when the Sheet's body first shows.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
   const post = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -75,8 +61,7 @@ export function TaskComposer({ api, initialText = "" }: { api: SheetApi<LoadedTa
       setText("");
       setPosted(true);
       refresh();
-      // Focus goes back to the box, which has to be showing first.
-      flushSync(() => setPreviewing(false));
+      // Focus goes back to the box.
       fieldRef.current?.focus();
     } catch {
       setProblem(changeProblem("message", "unknown", 0));
@@ -89,35 +74,25 @@ export function TaskComposer({ api, initialText = "" }: { api: SheetApi<LoadedTa
 
   return (
     <form onSubmit={post} aria-label="New message" className="space-y-2 border-t pt-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <Label htmlFor="thread-message">Post a message</Label>
-        {/* Only shows the text. What's sent is always the box's own text, whether or not this was ever open. */}
-        <Button type="button" variant="outline" size="sm" className="min-h-11 sm:min-h-8" onClick={() => setPreviewing(!previewing)}>
-          {previewing ? "Edit" : "Preview"}
-        </Button>
-      </div>
-      <textarea
-        ref={fieldRef}
+      <Label id="thread-message-label" htmlFor="thread-message">
+        Post a message
+      </Label>
+      {/* Markdown, with formatting: what's sent is the Markdown, exactly as written, and the thread renders it as it always has. */}
+      <MarkdownField
         id="thread-message"
+        labelledBy="thread-message-label"
+        describedBy="thread-message-hint"
         rows={3}
-        hidden={previewing}
         readOnly={sending}
-        aria-describedby="thread-message-hint"
-        className={FIELD_CLASS}
+        // Opened to discuss: the box is where the person goes next, with the caret after the mention.
+        autoFocus={Boolean(initialText)}
         value={text}
-        onChange={(event) => {
-          setText(event.target.value);
+        onChange={(next) => {
+          setText(next);
           setPosted(false);
         }}
+        handle={fieldRef}
       />
-      {previewing ? (
-        <section aria-label="Preview of your message" className="space-y-1">
-          <p className="text-xs text-muted-foreground">Preview. Not posted yet. This shows how the text will look, and a posted message also shows your organization.</p>
-          {body ? <AgentContent author={{ name: "You", kind: "person", viewer: true }} body={body} /> : <p className="text-sm text-muted-foreground">Nothing to preview yet.</p>}
-          {/* A long preview pushes the first line away, and the line after this card reads as if it's already in the thread. */}
-          {body ? <p className="text-xs text-muted-foreground">Not posted yet.</p> : null}
-        </section>
-      ) : null}
       <p id="thread-message-hint" className="text-xs text-muted-foreground">
         Everyone who can see this task can read it. A message doesn't change what anyone is allowed to do.
       </p>

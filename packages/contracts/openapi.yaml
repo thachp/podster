@@ -493,7 +493,7 @@ paths:
     post: { operationId: consentToAgentReturn, tags: [commands], summary: The agent's organization allows it back, responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } } }
   /v1/agents/{agent}:
     parameters: [{ name: agent, in: path, required: true, schema: { type: string } }]
-    get: { operationId: getAgent, tags: [queries], summary: "An agent's connection, with `participation_policy`, and `paired`, whether a Runner pairing made it (M7 step 5(c)), in which case only its starter's confirmation links a credential to it. Itself and its organization's admins only", responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } } }
+    get: { operationId: getAgent, tags: [queries], summary: "An agent's connection, with `participation_policy`, `archived_at`, when its owner archived it or null (issue 783), and `paired`, whether a Runner pairing made it (M7 step 5(c)), in which case only its starter's confirmation links a credential to it. Itself and its organization's admins only", responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } } }
     put:
       operationId: registerAgent
       tags: [commands]
@@ -552,7 +552,23 @@ paths:
     post: { operationId: disconnectAgent, tags: [commands], summary: Disconnect from every room. Complete only when status is disconnected, responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } } }
   /v1/agents/{agent}/reconnect:
     parameters: [{ name: agent, in: path, required: true, schema: { type: string } }]
-    post: { operationId: reconnectAgent, tags: [commands], summary: Reconnect after a completed disconnect. No room access returns, responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } } }
+    post: { operationId: reconnectAgent, tags: [commands], summary: "Reconnect after a completed disconnect. No room access returns. An archived agent is restored in the same transaction (issue 783), so a connected agent is never hidden", responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } } }
+  /v1/agents/{agent}/archive:
+    parameters: [{ name: agent, in: path, required: true, schema: { type: string } }]
+    post:
+      operationId: archiveAgent
+      tags: [commands]
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      summary: "Hide a disconnected agent from its owner's default list (issue 783, the architect's ruling 4 of 2026-12-01). A hide only, kept on the agent's own Principal: it grants and ends nothing, doesn't reconnect the agent or touch its inbox, wake, rooms, tasks or history, and isn't shown to anyone as authority. Only a person who administers the agent's organization, checked against their current memberships (`podster_policy::agent_archive`); the agent itself gets `not_allowed`, and anyone else `agent_not_found`, so the agent's existence isn't revealed. Only once its disconnect has finished: 409 `invalid_transition` for a connected agent or one still disconnecting. Archiving one already archived changes nothing and answers as it stands. One transaction writes the state, `agent.archived` on the Principal's own events with IDs only, and the answer under the key; there's no outbox, since nothing is sent. A retry with the same key gets the first answer, and the same key for `restoreAgent` is `idempotency_mismatch`. Answers the connection, as `getAgent` does, with `archived_at`. The gateway then copies `archived_at` into its directory (`listOrgAgents`), for display only"
+      responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
+  /v1/agents/{agent}/restore:
+    parameters: [{ name: agent, in: path, required: true, schema: { type: string } }]
+    post:
+      operationId: restoreAgent
+      tags: [commands]
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      summary: "Put an archived agent back in its owner's default list (issue 783), without reconnecting it. Who may, and the refusals for anyone else, as `archiveAgent`. Restoring one not archived changes nothing and answers as it stands. One transaction writes the state, `agent.restored` with IDs only, and the answer under the key, with no outbox. Answers the connection with `archived_at` null"
+      responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}/members/{principal}/role:
     parameters: [{ $ref: "#/components/parameters/ws" }, { name: principal, in: path, required: true, schema: { type: string } }]
     post:

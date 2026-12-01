@@ -4,7 +4,7 @@ import { setUrl } from "@/test/next-navigation";
 import { AgentList, MAX_STATUS_READS, type AgentRow } from "./agent-list";
 import { announceStatus } from "./model";
 
-const row = (over: Partial<AgentRow> = {}): AgentRow => ({ agent: { id: "agt_1", org_id: "org_1", name: "Code Agent", description: null, created_at: 1, revoked_at: null }, organization: "Acme", canOpen: true, ...over });
+const row = (over: Partial<AgentRow> = {}): AgentRow => ({ agent: { id: "agt_1", org_id: "org_1", name: "Code Agent", description: null, created_at: 1, revoked_at: null, archived_at: null }, organization: "Acme", canOpen: true, ...over });
 
 describe("the agent list", () => {
   const reads = vi.fn(async (url: string) => (url.endsWith("agt_1") ? Response.json({ id: "agt_1", status: "active" }) : Response.json({ error: { code: "x" } }, { status: 503 })));
@@ -215,6 +215,107 @@ describe("the agent list", () => {
       expect(within(main()).getAllByRole("link").map((link) => link.getAttribute("href"))).toContain("/agents?agent=agt_old");
       act(() => announceStatus("agt_on", "disconnected"));
       expect(screen.getByText("Disconnected (2)")).toBeInTheDocument();
+    });
+  });
+
+  describe("archived agents (issue 783)", () => {
+    const named = (id: string, name: string, revoked_at: number | null = null) => row({ agent: { ...row().agent, id, name, revoked_at } });
+    const answers: Record<string, { status: string; archived_at: number | null }> = {
+      agt_on: { status: "active", archived_at: null },
+      agt_old: { status: "disconnected", archived_at: null },
+      agt_hidden: { status: "disconnected", archived_at: 5 },
+      // A stale archive on a connected agent never hides it.
+      agt_back: { status: "active", archived_at: 5 },
+    };
+    beforeEach(() => {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string) => {
+          const id = decodeURIComponent(url.split("/").pop() ?? "");
+          return answers[id] ? Response.json({ id, ...answers[id] }) : Response.json({ error: { code: "x" } }, { status: 503 });
+        }),
+      );
+    });
+    const section = (label: RegExp) => screen.getByText(label).closest("details") as HTMLDetailsElement;
+    const names = (label: RegExp) => within(section(label)).getAllByRole("listitem").map((item) => item.textContent ?? "");
+
+    it("leaves the default list, and Disconnected, for a closed Archived section with a count, once its read says so", async () => {
+      render(<AgentList rows={[named("agt_on", "Gigi"), named("agt_old", "Old", 2), named("agt_hidden", "Hidden", 3), named("agt_back", "Back")]} truncated={false} canConnect />);
+      expect(await screen.findByText("Archived (1)")).toBeInTheDocument();
+      expect(section(/^Archived \(/).open).toBe(false);
+      expect(names(/^Archived \(/)).toEqual([expect.stringContaining("Hidden")]);
+      expect(names(/^Disconnected \(/)).toEqual([expect.stringContaining("Old")]);
+      const main = screen.getAllByRole("list")[0];
+      expect(within(main).getAllByRole("listitem").map((item) => item.textContent)).toEqual([expect.stringContaining("Gigi"), expect.stringContaining("Back")]);
+      // Still opens as itself, where it's restored.
+      expect(within(section(/^Archived \(/)).getByRole("link")).toHaveAttribute("href", "/agents?agent=agt_hidden");
+      expect(within(section(/^Archived \(/)).getByText(/history are kept/)).toBeInTheDocument();
+    });
+
+    const filed = (id: string, name: string, revoked_at: number | null, archived_at: number | null, over: Partial<AgentRow> = {}) => row({ ...over, agent: { ...row().agent, id, name, revoked_at, archived_at } });
+
+    it("groups from the directory's archived_at before any read, and an agent with none stays under Disconnected", () => {
+      render(<AgentList rows={[filed("agt_hidden", "Hidden", 3, 4), filed("agt_old", "Old", 2, null)]} truncated={false} canConnect />);
+      expect(names(/^Archived \(/)).toEqual([expect.stringContaining("Hidden")]);
+      expect(names(/^Disconnected \(/)).toEqual([expect.stringContaining("Old")]);
+    });
+
+    it("groups an archived agent past the read cap, with no read of its own", async () => {
+      const fetches = vi.fn(async (url: string) => Response.json({ id: decodeURIComponent(url.split("/").pop() ?? ""), status: "active", archived_at: null }));
+      vi.stubGlobal("fetch", fetches);
+      const connected = Array.from({ length: MAX_STATUS_READS }, (_, index) => filed(`agt_new${index}`, `New ${index}`, null, null));
+      // The 13th row and later: newest first, so these are past every read.
+      const late = [filed("agt_late", "Late", 3, 4), filed("agt_later", "Later", 3, null)];
+      render(<AgentList rows={[...connected, ...late]} truncated={false} canConnect />);
+      await waitFor(() => expect(fetches).toHaveBeenCalledTimes(MAX_STATUS_READS));
+      expect(fetches.mock.calls.map(([url]) => url)).not.toContainEqual(expect.stringContaining("agt_late"));
+      expect(names(/^Archived \(/)).toEqual([expect.stringContaining("Late")]);
+      expect(names(/^Disconnected \(/)).toEqual([expect.stringContaining("Later")]);
+    });
+
+    it("a member who isn't an admin sees it as Archived, from the directory alone, with no read and no link", () => {
+      const fetches = vi.fn();
+      vi.stubGlobal("fetch", fetches);
+      render(<AgentList rows={[filed("agt_hidden", "Hidden", 3, 4, { canOpen: false }), filed("agt_old", "Old", 2, null, { canOpen: false })]} truncated={false} canConnect={false} />);
+      expect(screen.getByText("Archived (1)")).toBeInTheDocument();
+      expect(names(/^Archived \(/)).toEqual([expect.stringContaining("Hidden")]);
+      expect(names(/^Disconnected \(/)).toEqual([expect.stringContaining("Old")]);
+      expect(within(section(/^Archived \(/)).queryByRole("link")).toBeNull();
+      expect(fetches).not.toHaveBeenCalled();
+    });
+
+    it("a Sheet's restore shows before the refresh, and the refreshed directory then decides", async () => {
+      const { rerender } = render(<AgentList rows={[filed("agt_hidden", "Hidden", 3, 5)]} truncated={false} canConnect />);
+      await within(section(/^Archived \(/)).findByText("Disconnected");
+      act(() => announceStatus("agt_hidden", "disconnected", false));
+      expect(screen.getByText("Disconnected (1)")).toBeInTheDocument();
+      expect(screen.queryByText(/^Archived/)).toBeNull();
+      rerender(<AgentList rows={[filed("agt_hidden", "Hidden", 3, null)]} truncated={false} canConnect />);
+      expect(screen.getByText("Disconnected (1)")).toBeInTheDocument();
+      // Archived again somewhere else: the directory's new value outranks the older read.
+      rerender(<AgentList rows={[filed("agt_hidden", "Hidden", 3, 9)]} truncated={false} canConnect />);
+      expect(screen.getByText("Archived (1)")).toBeInTheDocument();
+    });
+
+    it("never hides a connected agent, whatever the directory's copy says", async () => {
+      render(<AgentList rows={[filed("agt_on", "Gigi", null, 4), filed("agt_back", "Back", null, 4, { canOpen: false })]} truncated={false} canConnect />);
+      expect(await screen.findByText("Connected")).toBeInTheDocument();
+      expect(screen.queryByText(/^Archived/)).toBeNull();
+      expect(within(screen.getAllByRole("list")[0]).getAllByRole("listitem")).toHaveLength(2);
+    });
+
+    it("a Sheet's answer moves a row in and out, and a reconnect brings it back to the list", async () => {
+      render(<AgentList rows={[named("agt_old", "Old", 2)]} truncated={false} canConnect />);
+      await within(section(/^Disconnected \(/)).findByText("Disconnected");
+      act(() => announceStatus("agt_old", "disconnected", true));
+      expect(screen.getByText("Archived (1)")).toBeInTheDocument();
+      expect(screen.queryByText(/^Disconnected \(/)).toBeNull();
+      act(() => announceStatus("agt_old", "disconnected", false));
+      expect(screen.getByText("Disconnected (1)")).toBeInTheDocument();
+      expect(screen.queryByText(/^Archived/)).toBeNull();
+      act(() => announceStatus("agt_old", "disconnected", true));
+      act(() => announceStatus("agt_old", "active", true));
+      expect(screen.queryByText(/^Archived/)).toBeNull();
     });
   });
 

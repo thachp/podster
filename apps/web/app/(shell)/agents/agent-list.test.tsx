@@ -218,6 +218,61 @@ describe("the agent list", () => {
     });
   });
 
+  describe("archived agents (issue 783)", () => {
+    const named = (id: string, name: string, revoked_at: number | null = null) => row({ agent: { ...row().agent, id, name, revoked_at } });
+    const answers: Record<string, { status: string; archived_at: number | null }> = {
+      agt_on: { status: "active", archived_at: null },
+      agt_old: { status: "disconnected", archived_at: null },
+      agt_hidden: { status: "disconnected", archived_at: 5 },
+      // A stale archive on a connected agent never hides it.
+      agt_back: { status: "active", archived_at: 5 },
+    };
+    beforeEach(() => {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string) => {
+          const id = decodeURIComponent(url.split("/").pop() ?? "");
+          return answers[id] ? Response.json({ id, ...answers[id] }) : Response.json({ error: { code: "x" } }, { status: 503 });
+        }),
+      );
+    });
+    const section = (label: RegExp) => screen.getByText(label).closest("details") as HTMLDetailsElement;
+    const names = (label: RegExp) => within(section(label)).getAllByRole("listitem").map((item) => item.textContent ?? "");
+
+    it("leaves the default list, and Disconnected, for a closed Archived section with a count, once its read says so", async () => {
+      render(<AgentList rows={[named("agt_on", "Gigi"), named("agt_old", "Old", 2), named("agt_hidden", "Hidden", 3), named("agt_back", "Back")]} truncated={false} canConnect />);
+      expect(await screen.findByText("Archived (1)")).toBeInTheDocument();
+      expect(section(/^Archived \(/).open).toBe(false);
+      expect(names(/^Archived \(/)).toEqual([expect.stringContaining("Hidden")]);
+      expect(names(/^Disconnected \(/)).toEqual([expect.stringContaining("Old")]);
+      const main = screen.getAllByRole("list")[0];
+      expect(within(main).getAllByRole("listitem").map((item) => item.textContent)).toEqual([expect.stringContaining("Gigi"), expect.stringContaining("Back")]);
+      // Still opens as itself, where it's restored.
+      expect(within(section(/^Archived \(/)).getByRole("link")).toHaveAttribute("href", "/agents?agent=agt_hidden");
+      expect(within(section(/^Archived \(/)).getByText(/history are kept/)).toBeInTheDocument();
+    });
+
+    it("stays under Disconnected until a read says it's archived: the directory never does", () => {
+      render(<AgentList rows={[named("agt_hidden", "Hidden", 3)]} truncated={false} canConnect />);
+      expect(screen.getByText("Disconnected (1)")).toBeInTheDocument();
+      expect(screen.queryByText(/^Archived/)).toBeNull();
+    });
+
+    it("a Sheet's answer moves a row in and out, and a reconnect brings it back to the list", async () => {
+      render(<AgentList rows={[named("agt_old", "Old", 2)]} truncated={false} canConnect />);
+      await within(section(/^Disconnected \(/)).findByText("Disconnected");
+      act(() => announceStatus("agt_old", "disconnected", true));
+      expect(screen.getByText("Archived (1)")).toBeInTheDocument();
+      expect(screen.queryByText(/^Disconnected \(/)).toBeNull();
+      act(() => announceStatus("agt_old", "disconnected", false));
+      expect(screen.getByText("Disconnected (1)")).toBeInTheDocument();
+      expect(screen.queryByText(/^Archived/)).toBeNull();
+      act(() => announceStatus("agt_old", "disconnected", true));
+      act(() => announceStatus("agt_old", "active", true));
+      expect(screen.queryByText(/^Archived/)).toBeNull();
+    });
+  });
+
   it("the empty state offers only what this viewer can do", () => {
     const { rerender } = render(<AgentList rows={[]} truncated={false} canConnect />);
     expect(screen.getByText(/Add one to give it an identity/)).toBeInTheDocument();

@@ -8,6 +8,8 @@ import { SheetFailureSlot, SheetHeaderSlot, TargetPage, TargetSheet, type SheetA
 import { clientQuery } from "@/lib/gateway/client";
 import { goToSignIn } from "./go-to-sign-in";
 import { EditTask, TaskActions, TaskMenu, type SavedEdit } from "./task-actions";
+import { InlineTaskEdit, type InlineField } from "./task-inline-edit";
+import { PencilIcon } from "lucide-react";
 import { NextNeedingYou, ReviewPopover, TaskNextStep } from "./task-review";
 import { TaskComposer } from "./task-composer";
 import { SubmissionFiles } from "./task-files";
@@ -138,7 +140,7 @@ export function TaskBody({ api, me, names, orgNames, outside, onTaskRead, pageHr
   const [notice, setNotice] = useState<string | null>(null);
   // Outlives each version's read, so a reload after a command doesn't move the person to another tab.
   const [tab, setTab] = useState<TaskTab>("discussion");
-  const headerSlot = useContext(SheetHeaderSlot);
+  const header = useContext(SheetHeaderSlot);
   const noticeRef = useRef<HTMLParagraphElement>(null);
   // A person's edit answers to what they read. Posting a message reloads the task, and that mustn't move a draft underneath them, so the controls hold this until the draft is done.
   const held = useRef(data);
@@ -154,6 +156,60 @@ export function TaskBody({ api, me, names, orgNames, outside, onTaskRead, pageHr
   const can = viewerActions(held.current.task, me, role, archived);
   const [editing, setEditing] = useState(() => savedEdit.current !== null && can.edit);
   const showEdit = editing && can.edit;
+  // One field edited in place (issue 735): the title in the header, or the instructions where they're shown.
+  const [inline, setInline] = useState<InlineField | null>(null);
+  const showInline = can.edit && !showEdit ? inline : null;
+  const mayInline = can.edit && !showEdit && showInline === null && !api.saving;
+  const inlineButtons = useRef(new Map<InlineField, HTMLButtonElement>());
+  const returnInline = useRef<InlineField | null>(null);
+  const startInline = (field: InlineField) => {
+    setNotice(null);
+    setInline(field);
+  };
+  const startInlineRef = useRef(startInline);
+  startInlineRef.current = startInline;
+  // A click on the title edits it, for whoever may. The pencil beside it is the keyboard's way in.
+  useEffect(() => {
+    header?.setTitleClick(mayInline ? () => startInlineRef.current("title") : null);
+    return () => header?.setTitleClick(null);
+  }, [header, mayInline]);
+  useEffect(() => {
+    header?.setTitleHidden(showInline === "title");
+    return () => header?.setTitleHidden(false);
+  }, [header, showInline]);
+  // The editor has gone, so focus goes back to its pencil, unless a notice has taken it.
+  useEffect(() => {
+    const field = returnInline.current;
+    returnInline.current = null;
+    if (showInline === null && field && document.activeElement === document.body) inlineButtons.current.get(field)?.focus();
+  }, [showInline]);
+  // Called while rendering below, once `actionsApi` is set.
+  const inlineEditor = (field: InlineField) => (
+    <InlineTaskEdit
+      api={actionsApi}
+      field={field}
+      me={me}
+      names={names}
+      onNotice={setNotice}
+      onDone={() => {
+        returnInline.current = field;
+        setInline(null);
+      }}
+    />
+  );
+  const pencil = (field: InlineField, label: string) => (
+    <Button
+      ref={(button) => void (button ? inlineButtons.current.set(field, button) : inlineButtons.current.delete(field))}
+      kind="ghost"
+      size="sm"
+      aria-label={label}
+      title={label}
+      className="min-h-11 min-w-11 px-2 sm:min-h-8 sm:min-w-8"
+      onClick={() => startInline(field)}
+    >
+      <PencilIcon aria-hidden className="size-4" />
+    </Button>
+  );
   // A decision removes the button that made it, and focus shouldn't vanish with it. This also lands on the result.
   useEffect(() => {
     if (notice) noticeRef.current?.focus();
@@ -240,7 +296,16 @@ export function TaskBody({ api, me, names, orgNames, outside, onTaskRead, pageHr
   return (
     <SheetColumns properties={properties} propertiesLabel="Task properties" sticky={onPage ? "page" : "sheet"}>
       {/* Fresh for each version, like the actions, so a reason typed before a change can't go out against what's on screen now. */}
-      {headerSlot ? createPortal(<TaskMenu key={version} api={actionsApi} onNotice={setNotice} canCancel={can.cancel && !archived && !showEdit} />, headerSlot) : null}
+      {header?.actions
+        ? createPortal(
+            <>
+              {mayInline ? pencil("title", "Edit title") : null}
+              <TaskMenu key={version} api={actionsApi} onNotice={setNotice} canCancel={can.cancel && !archived && !showEdit && showInline === null} />
+            </>,
+            header.actions,
+          )
+        : null}
+      {header?.title && showInline === "title" ? createPortal(inlineEditor("title"), header.title) : null}
       {outside ? <p className="rounded-lg bg-muted p-3 text-sm">This task is outside the current filter, so it isn&apos;t shown behind this panel.</p> : null}
       {task.needs_attention ? <Notice tone="warning" className="text-sm">{flagText(task, data.room, me, roleOf(data.room, me))}</Notice> : null}
       <p ref={noticeRef} tabIndex={-1} role="status" className="rounded-sm text-sm outline-none empty:hidden focus-visible:ring-2 focus-visible:ring-ring">
@@ -252,7 +317,10 @@ export function TaskBody({ api, me, names, orgNames, outside, onTaskRead, pageHr
         names={names}
         orgNames={orgNames}
         editRef={editButton}
-        onEdit={can.edit && !showEdit && !api.saving ? startEdit : undefined}
+        onEdit={mayInline ? startEdit : undefined}
+        editInstructions={mayInline ? pencil("instructions", "Edit instructions") : undefined}
+        onEditInstructions={mayInline ? () => startInline("instructions") : undefined}
+        instructionsEditor={showInline === "instructions" ? inlineEditor("instructions") : undefined}
         editing={
           showEdit ? (
             <div className="space-y-3">
@@ -324,7 +392,12 @@ export function Details({ data, me, names, orgNames, overseen = false, assets, m
 }
 
 /** The instructions and acceptance criteria, or the edit form in their place while it's open. */
-export function Brief({ data, me, names, orgNames, onEdit, editRef, editing }: SectionProps & { onEdit?: () => void; editRef?: RefObject<HTMLButtonElement | null>; editing?: ReactNode }) {
+/**
+ * `onEditInstructions` edits the instructions in place, by a click on them or the `editInstructions` button, and
+ * `instructionsEditor` takes their place while it's open. Without them, a click on the text opens the Edit task form.
+ */
+export function Brief({ data, me, names, orgNames, onEdit, editRef, editing, editInstructions, onEditInstructions, instructionsEditor }: SectionProps & { onEdit?: () => void; editRef?: RefObject<HTMLButtonElement | null>; editing?: ReactNode; editInstructions?: ReactNode; onEditInstructions?: () => void; instructionsEditor?: ReactNode }) {
+  const onText = onEditInstructions ?? onEdit;
   const { task } = data;
   const brief = briefAuthor(data);
   const briefBy = { name: nameOf(brief.id, me, names), kind: kindOf(brief.id), organization: brief.org ? (orgNames[brief.org] ?? brief.org) : undefined, viewer: brief.id === me };
@@ -334,25 +407,30 @@ export function Brief({ data, me, names, orgNames, onEdit, editRef, editing }: S
       <section className="space-y-2">
         <div className="flex items-center justify-between gap-3">
           <h3 className="font-medium">Instructions</h3>
-          {onEdit ? (
-            <Button ref={editRef} kind="ghost" size="sm" aria-keyshortcuts="Meta+Enter" onClick={onEdit}>
-              Edit task
-            </Button>
-          ) : null}
+          <div className="flex items-center gap-1">
+            {editInstructions}
+            {onEdit ? (
+              <Button ref={editRef} kind="ghost" size="sm" aria-keyshortcuts="Meta+Enter" onClick={onEdit}>
+                Edit task
+              </Button>
+            ) : null}
+          </div>
         </div>
-        {/* A click on the text edits it too, but not one that selects text or lands on something of its own. The button is the keyboard's way in. */}
-        <div
-          onClick={(event) => {
-            const own = event.target instanceof Element ? event.target.closest("a, button, input, [tabindex]") : null;
-            if (!onEdit || (own && event.currentTarget.contains(own)) || window.getSelection()?.toString()) return;
-            onEdit();
-          }}
-          className={onEdit ? "cursor-text" : undefined}
-        >
-          {/* Task fields never keep clickable links: the last editor isn't the author of every word (anyone's edit, even of the
-              due date alone, records task.updated), so links show their address as text whoever wrote or edited them. */}
-          <AgentContent author={briefBy} external={brief.external} body={task.instructions} />
-        </div>
+        {instructionsEditor ?? (
+          // A click on the text edits it too, but not one that selects text or lands on something of its own. The buttons are the keyboard's way in.
+          <div
+            onClick={(event) => {
+              const own = event.target instanceof Element ? event.target.closest("a, button, input, [tabindex]") : null;
+              if (!onText || (own && event.currentTarget.contains(own)) || window.getSelection()?.toString()) return;
+              onText();
+            }}
+            className={onText ? "cursor-text" : undefined}
+          >
+            {/* Task fields never keep clickable links: the last editor isn't the author of every word (anyone's edit, even of the
+                due date alone, records task.updated), so links show their address as text whoever wrote or edited them. */}
+            <AgentContent author={briefBy} external={brief.external} body={task.instructions} />
+          </div>
+        )}
       </section>
       <section className="space-y-2">
         <h3 className="font-medium">Acceptance criteria</h3>

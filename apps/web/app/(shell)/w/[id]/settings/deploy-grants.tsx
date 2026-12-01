@@ -4,7 +4,7 @@ import { useId, useRef, useState } from "react";
 import { ReadFailure } from "@/components/shell/read-failure";
 import { Button } from "@/components/ui/button";
 import { plainName } from "@/components/agent-content/text";
-import { CommandNotice, useCommands } from "../team/commands";
+import { CommandNotice, useCommands, type Send } from "../team/commands";
 import { ConfirmAction } from "../team/confirm-action";
 import { FIELD, MOBILE_TARGET } from "../team/field";
 import type { Member } from "../team/model";
@@ -30,43 +30,21 @@ export type DeployGrantsProps = {
 /**
  * Deployment grants in Release (M6 step 6, ADR 0010). A `deploy` grant is the one a release's requester must hold: given
  * by the room's owner or an admin, as a person, to a participant, person or agent, not there through a public claim, and it counts
- * only while its giver still is one. Everything here is what the server's reads said, and the form is offered only where
- * they say this viewer manages it. Rust decides each grant again, and checks it again at every release.
+ * only while its giver still is one. Everything here is what the server's reads said, and the form, in the Actions menu's dialog, is offered
+ * only where they say this viewer manages it. Rust decides each grant again, and checks it again at every release.
  */
-export function DeployGrants({ roomId, read, policyVersion, viewerId, members, ownerId = null, roomOrg = null, names }: DeployGrantsProps) {
+export function DeployGrants({ roomId, read, policyVersion, viewerId, names }: DeployGrantsProps) {
   const commands = useCommands(policyVersion);
-  const { send, clear } = commands;
-  const ids = { title: useId(), who: useId(), expiry: useId(), expiryHint: useId() };
+  const { send } = commands;
+  const titleId = useId();
   const after = useRef<HTMLDivElement>(null);
-  const [who, setWho] = useState("");
-  const [day, setDay] = useState("");
-  const [pending, setPending] = useState(false);
   const label = (id: string) => (id === viewerId ? "You" : plainName(names[id] ?? id));
   const base = `/api/v1/workspaces/${encodeURIComponent(roomId)}/repository/grants`;
-  const expiry = expiryFromDay(day, Date.now());
-  const candidates = deployCandidates(members, ownerId, roomOrg);
-  const short = shortIds(candidates.filter((candidate) => candidate.kind === "person").map((candidate) => candidate.principal_id));
-
-  const give = async () => {
-    if (pending || !who || expiry.problem) return;
-    setPending(true);
-    const body: Record<string, unknown> = { principal_id: who, action: "deploy" };
-    if (expiry.at !== null) body.expires_at = expiry.at;
-    await send(base, body, `Gave ${label(who)} a deployment grant. Each release it asks for still needs the owner's or an admin's approval.`, {
-      focus: true,
-      explain: explainDeployGrantRefusal,
-      onOk: () => {
-        setWho("");
-        setDay("");
-      },
-    });
-    setPending(false);
-  };
   const take = (grantId: string) => send(`${base}/${encodeURIComponent(grantId)}`, {}, "Deployment grant taken back.", { method: "DELETE", explain: explainDeployGrantRefusal });
 
   return (
-    <section aria-labelledby={ids.title} className="space-y-3">
-      <h3 id={ids.title} className="pt-2 font-medium">
+    <section aria-labelledby={titleId} className="space-y-3">
+      <h3 id={titleId} className="pt-2 font-medium">
         Deployment grants
       </h3>
       {read.kind === "off" ? (
@@ -117,56 +95,92 @@ export function DeployGrants({ roomId, read, policyVersion, viewerId, members, o
               ))}
             </ul>
           )}
-          {read.mayGive ? (
-            <form
-              aria-label="Give a deployment grant"
-              className="space-y-3 rounded-lg border p-3"
-              onSubmit={(event) => {
-                event.preventDefault();
-                void give();
-              }}
-            >
-              <h4 className="font-medium">Give a deployment grant</h4>
-              <div className="space-y-1">
-                <label htmlFor={ids.who} className="text-sm font-medium">
-                  Who
-                </label>
-                <select
-                  id={ids.who}
-                  className={FIELD}
-                  value={who}
-                  disabled={pending}
-                  onChange={(event) => {
-                    clear();
-                    setWho(event.target.value);
-                  }}
-                >
-                  <option value="">Choose a participant</option>
-                  {candidates.map((member) => (
-                    <option key={member.principal_id} value={member.principal_id}>
-                      {/* A person shows as a person, by name and a short ID, so two of one name are told apart. */}
-                      {member.kind === "agent" ? `${member.principal_id} · ${label(member.principal_id)} (agent)` : `${short[member.principal_id]} · ${label(member.principal_id)} (${member.owner ? "owner" : "person"})`}
-                    </option>
-                  ))}
-                </select>
-                {candidates.length === 0 ? <p className="text-sm text-muted-foreground">Nobody here can hold one. Someone who joined from the public page can&apos;t.</p> : null}
-              </div>
-              <div className="space-y-1">
-                <label htmlFor={ids.expiry} className="text-sm font-medium">
-                  Expires (optional)
-                </label>
-                <input id={ids.expiry} type="date" className={`${FIELD} w-auto`} value={day} disabled={pending} aria-invalid={expiry.problem !== null} aria-describedby={ids.expiryHint} onChange={(event) => setDay(event.target.value)} />
-                <p id={ids.expiryHint} aria-live="polite" className={expiry.problem ? "text-sm text-foreground" : "text-sm text-muted-foreground"}>
-                  {expiry.problem ?? "At most a year from now. It ends at the end of that day, UTC. Leave empty for no expiry."}
-                </p>
-              </div>
-              <Button type="submit" size="sm" className={MOBILE_TARGET} disabled={pending || !who || expiry.problem !== null}>
-                {pending ? "Giving…" : "Give the grant"}
-              </Button>
-            </form>
-          ) : null}
+          {read.mayGive ? <p className="text-sm text-muted-foreground">Give a deployment grant from Actions, at the top of Settings.</p> : null}
         </>
       ) : null}
     </section>
+  );
+}
+
+export type DeployGrantFormProps = Pick<DeployGrantsProps, "roomId" | "viewerId" | "members" | "ownerId" | "roomOrg" | "names">;
+
+/**
+ * The owner's and admins' form for giving a deployment grant, in the dialog Settings' Actions menu opens (issue 789). Offered
+ * only where the server's reads say this viewer manages it (`mayGive`), and Rust decides each grant. `send` and `clear` are
+ * the dialog's commands, so what the server answered shows in the dialog.
+ */
+export function DeployGrantForm({ roomId, viewerId, members, ownerId = null, roomOrg = null, names, send, clear }: DeployGrantFormProps & { send: Send; clear: () => void }) {
+  const ids = { who: useId(), expiry: useId(), expiryHint: useId() };
+  const [who, setWho] = useState("");
+  const [day, setDay] = useState("");
+  const [pending, setPending] = useState(false);
+  const label = (id: string) => (id === viewerId ? "You" : plainName(names[id] ?? id));
+  const base = `/api/v1/workspaces/${encodeURIComponent(roomId)}/repository/grants`;
+  const expiry = expiryFromDay(day, Date.now());
+  const candidates = deployCandidates(members, ownerId, roomOrg);
+  const short = shortIds(candidates.filter((candidate) => candidate.kind === "person").map((candidate) => candidate.principal_id));
+
+  const give = async () => {
+    if (pending || !who || expiry.problem) return;
+    setPending(true);
+    const body: Record<string, unknown> = { principal_id: who, action: "deploy" };
+    if (expiry.at !== null) body.expires_at = expiry.at;
+    await send(base, body, `Gave ${label(who)} a deployment grant. Each release it asks for still needs the owner's or an admin's approval.`, {
+      focus: true,
+      explain: explainDeployGrantRefusal,
+      onOk: () => {
+        setWho("");
+        setDay("");
+      },
+    });
+    setPending(false);
+  };
+
+  return (
+    <form
+      aria-label="Give a deployment grant"
+      className="space-y-3"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void give();
+      }}
+    >
+      <div className="space-y-1">
+        <label htmlFor={ids.who} className="text-sm font-medium">
+          Who
+        </label>
+        <select
+          id={ids.who}
+          className={FIELD}
+          value={who}
+          disabled={pending}
+          onChange={(event) => {
+            clear();
+            setWho(event.target.value);
+          }}
+        >
+          <option value="">Choose a participant</option>
+          {candidates.map((member) => (
+            <option key={member.principal_id} value={member.principal_id}>
+              {/* A person shows as a person, by name and a short ID, so two of one name are told apart. */}
+              {member.kind === "agent" ? `${member.principal_id} · ${label(member.principal_id)} (agent)` : `${short[member.principal_id]} · ${label(member.principal_id)} (${member.owner ? "owner" : "person"})`}
+            </option>
+          ))}
+        </select>
+        {candidates.length === 0 ? <p className="text-sm text-muted-foreground">Nobody here can hold one. Someone who joined from the public page can&apos;t.</p> : null}
+      </div>
+      <div className="space-y-1">
+        <label htmlFor={ids.expiry} className="text-sm font-medium">
+          Expires (optional)
+        </label>
+        <input id={ids.expiry} type="date" className={`${FIELD} w-auto`} value={day} disabled={pending} aria-invalid={expiry.problem !== null} aria-describedby={ids.expiryHint} onChange={(event) => setDay(event.target.value)} />
+        <p id={ids.expiryHint} aria-live="polite" className={expiry.problem ? "text-sm text-foreground" : "text-sm text-muted-foreground"}>
+          {expiry.problem ?? "At most a year from now. It ends at the end of that day, UTC. Leave empty for no expiry."}
+        </p>
+      </div>
+      <Button type="submit" size="sm" className={MOBILE_TARGET} disabled={pending || !who || expiry.problem !== null}>
+        {pending ? "Giving…" : "Give the grant"}
+      </Button>
+    </form>
   );
 }

@@ -1599,17 +1599,15 @@ async function keyboardPaths(s) {
       await target.goto(`${app}/w/${s.room}/tasks`);
       await hydrated(target);
       await target.getByRole("link", { name: title }).click();
-      await target.getByRole("button", { name: "Show plan" }).waitFor({ timeout: 15_000 });
+      // Plan reads itself as the task opens (issue 791).
+      await target.getByRole("button", { name: "Edit plan" }).waitFor({ timeout: 15_000 });
     };
     const dialog = page.getByRole("dialog");
     await page.goto(`${app}/w/${s.room}/tasks`);
     await hydrated(page);
     await tabTo(page, page.getByRole("link", { name: "Plan the second step" }), "the task's link");
     await page.keyboard.press("Enter");
-    const show = dialog.getByRole("button", { name: "Show plan" });
-    await show.waitFor({ timeout: 15_000 });
-    await tabTo(page, show, "Show plan");
-    await page.keyboard.press("Enter");
+    ok((await dialog.getByRole("button", { name: "Show plan" }).count()) === 0, "Plan should show without Show plan");
     const edit = dialog.getByRole("button", { name: "Edit plan" });
     await edit.waitFor({ timeout: 15_000 });
     await dialog.getByText("Not estimated").waitFor({ timeout: 15_000 });
@@ -1618,9 +1616,12 @@ async function keyboardPaths(s) {
     const days = dialog.getByLabel("Estimate in working days");
     await page.waitForFunction(() => document.activeElement?.id === "plan-duration", undefined, { timeout: 15_000 });
     await page.keyboard.type("3");
-    const add = dialog.getByRole("button", { name: "Add Plan the first step" });
-    await dialog.getByLabel("Add a task that comes first").fill("Plan the first");
-    await tabTo(page, add, "Add");
+    // The picker: type, then the arrow keys and Enter, with focus staying in the field.
+    const find = dialog.getByRole("combobox", { name: "Add a task that comes first" });
+    await tabTo(page, find, "the dependency picker");
+    await page.keyboard.type("Plan the first");
+    await dialog.getByRole("option", { name: /^Plan the first step/, selected: true }).waitFor({ timeout: 15_000 });
+    ok((await find.getAttribute("aria-expanded")) === "true", "the picker didn't say its list is open");
     await page.keyboard.press("Enter");
     const remove = dialog.getByRole("button", { name: "Remove Plan the first step" });
     await remove.waitFor({ timeout: 15_000 });
@@ -1631,7 +1632,12 @@ async function keyboardPaths(s) {
     await page.keyboard.press("Enter");
     await page.waitForFunction(() => document.activeElement?.id === "plan-find", undefined, { timeout: 15_000 });
     await dialog.getByText("Removed Plan the first step.").waitFor({ state: "attached", timeout: 15_000 });
-    await tabTo(page, add, "Add again");
+    // Escape clears a search and leaves the Sheet open.
+    await page.keyboard.type("Plan");
+    await page.keyboard.press("Escape");
+    ok((await find.inputValue()) === "" && (await dialog.isVisible()), "Escape in the picker should clear it and keep the Sheet open");
+    await page.keyboard.type("Plan the first");
+    await dialog.getByRole("option", { name: /^Plan the first step/, selected: true }).waitFor({ timeout: 15_000 });
     await page.keyboard.press("Enter");
     await remove.waitFor({ timeout: 15_000 });
     ok((await days.inputValue()) === "3", "the estimate didn't stay while adding a task");
@@ -1645,24 +1651,21 @@ async function keyboardPaths(s) {
     await dialog.waitFor({ state: "hidden", timeout: 15_000 });
 
     // The other way round would close a loop, and the refusal names no task.
+    // The picker doesn't offer the task that already waits on this one, and says why. Rust still refuses a loop on its own.
     await open(page, "Plan the first step");
-    await dialog.getByRole("button", { name: "Show plan" }).click();
     await dialog.getByRole("button", { name: "Edit plan" }).click();
     await dialog.getByLabel("Add a task that comes first").fill("Plan the second");
-    await dialog.getByRole("button", { name: "Add Plan the second step" }).click();
-    await dialog.getByRole("button", { name: "Save plan" }).click();
-    const refusal = dialog.getByRole("alert").filter({ hasText: "wait for itself" });
-    await refusal.waitFor({ timeout: 15_000 });
-    ok(await refusal.evaluate((el) => document.activeElement === el), "focus didn't move to the refusal");
-    await audit(page, "Task plan form, with a refusal");
-    ok(!(await refusal.textContent()).includes("Plan the"), "the refusal named a task");
+    await dialog.getByText(/1 task that waits on this one isn't offered, because that would make a loop/).waitFor({ timeout: 15_000 });
+    ok((await dialog.getByRole("option", { name: /^Plan the second step/ }).count()) === 0, "the picker offered a task that would make a loop");
+    await audit(page, "Task plan form, with a loop left out");
 
     const phone = await browser.newContext({ reducedMotion: "reduce", viewport: { width: 375, height: 800 }, storageState: await contextFor(s.owner).storageState() });
     const small = await phone.newPage();
     await open(small, "Plan the second step");
-    await small.getByRole("button", { name: "Show plan" }).click();
     await small.getByRole("button", { name: "Edit plan" }).click();
     await small.getByLabel("Estimate in working days").waitFor({ timeout: 15_000 });
+    await small.getByLabel("Add a task that comes first").fill("task");
+    await small.getByRole("option").first().waitFor({ timeout: 15_000 });
     const overflow = await small.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     ok(overflow <= 0, `the plan form scrolls sideways by ${overflow}px at 375px`);
     await audit(small, "Task plan form, phone");
@@ -2138,6 +2141,13 @@ async function keyboardPaths(s) {
       ok(await row.getByRole("cell", { name: "3 working days", exact: true }).count() === 1, "the estimate didn't show with its units");
       ok(await row.getByRole("cell", { name: "Unavailable", exact: true }).count() === 1, "planned dates should be unavailable");
       await shownOnce(own, "Forecast unavailable");
+      // The details sit behind one button (issue 794), and open by keyboard.
+      ok((await own.getByText("No capacity/resource leveling").filter({ visible: true }).count()) === 0, "the forecast's details should start hidden");
+      const details = own.getByRole("button", { name: "Plan details" });
+      await hydrated(own);
+      await tabTo(own, details, "Plan details");
+      await own.keyboard.press("Enter");
+      ok((await details.getAttribute("aria-expanded")) === "true", "Plan details didn't say it opened");
       await shownOnce(own, "No capacity/resource leveling");
       const link = row.getByRole("link", { name: "Long task 319", exact: true });
       await hydrated(own);
@@ -2186,7 +2196,14 @@ async function keyboardPaths(s) {
       await own.goto(url);
       await hydrated(own);
       await shownOnce(own, "Baseline plan");
+      // A start that moved is a warning, and the tasks left out keep the finish from being misread, so both show while the details are closed (issue 794).
       await shownOnce(own, "The start date, Saturday, Nov 7, 2026, isn't a working day, so the plan begins on Monday, Nov 9, 2026.");
+      await shownOnce(own, "Left out of this plan: 1 completed task with no estimate");
+      ok((await own.getByRole("button", { name: "Change start date" }).count()) === 0, "the start form should wait behind Plan details");
+      const details = own.getByRole("button", { name: "Plan details" });
+      await hydrated(own);
+      await tabTo(own, details, "Plan details");
+      await own.keyboard.press("Enter");
       await shownOnce(own, "Left out of this plan: 1 completed task with no estimate");
       const panel = own.locator('section[aria-labelledby="gantt-forecast"]');
       await panel.getByText("Finished with no estimate").waitFor({ timeout: 5000 });
@@ -2242,6 +2259,8 @@ async function keyboardPaths(s) {
     await small.getByText("Timeline", { exact: true }).click();
     await closed.waitFor({ timeout: 5000 });
     ok(await closed.evaluate((el) => el.scrollWidth > el.clientWidth), "the timeline should scroll inside its region at 375px");
+    await small.getByRole("button", { name: "Plan details" }).click();
+    await shownOnce(small, "Left out of this plan: 1 completed task with no estimate");
     const overflow = await small.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     ok(overflow <= 0, `the baseline plan scrolls the page sideways by ${overflow}px at 375px`);
     await audit(small, "Tasks, Gantt, baseline plan, phone, open");
@@ -3128,7 +3147,6 @@ async function keyboardPaths(s) {
       }
       await own.goto(`${app}${w}/tasks?task=${s.viewerTask.id}`);
       const sheet = own.getByRole("dialog");
-      await sheet.getByRole("button", { name: "Show plan" }).click();
       await sheet.getByText(/shows only tasks you can see/).waitFor({ timeout: 15_000 });
       ok((await sheet.getByRole("button", { name: "Edit plan" }).count()) === 0, "a limited viewer is offered Edit plan");
       await hidesAll("a limited viewer's Plan section");

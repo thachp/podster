@@ -61,7 +61,7 @@ describe("the Sidebar", () => {
   it("is one Sidebar for everyone: Today, then the Workroom part, then the Agents part (decision 261, the demo since 2026-11-28)", () => {
     shell({ at: null });
     const navs = screen.getAllByRole("navigation").filter((nav) => nav.getAttribute("aria-label") !== "Breadcrumb");
-    expect(navs.map((nav) => within(nav).getAllByRole("link").map((link) => link.textContent))).toEqual([["Today"], ["Brief", "Board", "Ship", "History", "Team", "Settings"], ["Your agents", "Explore"]]);
+    expect(navs.map((nav) => within(nav).getAllByRole("link").map((link) => link.textContent))).toEqual([["Today"], ["Brief", "Decisions", "Board", "Ship", "History", "Team", "Settings"], ["Your agents", "Explore"]]);
     expect(screen.getByRole("link", { name: "Today" })).toHaveAttribute("href", "/attention");
     // Each part is named by its visible label.
     expect(screen.getByText("Workroom")).toHaveAttribute("id", "sidebar-part-workroom");
@@ -75,7 +75,7 @@ describe("the Sidebar", () => {
     const hrefs = within(screen.getByRole("navigation", { name: "Workroom" }))
       .getAllByRole("link")
       .map((link) => link.getAttribute("href"));
-    expect(hrefs).toEqual(["/w/ws_n/overview", "/w/ws_n/tasks", "/w/ws_n/ship", "/w/ws_n/activity", "/w/ws_n/team", "/w/ws_n/settings"]);
+    expect(hrefs).toEqual(["/w/ws_n/overview", "/w/ws_n/decisions", "/w/ws_n/tasks", "/w/ws_n/ship", "/w/ws_n/activity", "/w/ws_n/team", "/w/ws_n/settings"]);
     // None of them is the page the person is on.
     for (const link of within(screen.getByRole("navigation", { name: "Workroom" })).getAllByRole("link")) expect(link).not.toHaveAttribute("aria-current");
   });
@@ -146,11 +146,11 @@ describe("the Sidebar", () => {
     setUrl("/w/ws_1/tasks");
     shell();
     expect(screen.getByRole("button", { name: /^Billing v2,\s*Switch workroom$/ })).toHaveAttribute("aria-haspopup", "menu");
-    expect(names("Workroom")).toEqual(["Brief", "Board", "Ship", "History", "Team", "Settings"]);
+    expect(names("Workroom")).toEqual(["Brief", "Decisions", "Board", "Ship", "History", "Team", "Settings"]);
     const hrefs = within(screen.getByRole("navigation", { name: "Workroom" }))
       .getAllByRole("link")
       .map((link) => link.getAttribute("href"));
-    expect(hrefs).toEqual(["/w/ws_1/overview", "/w/ws_1/tasks", "/w/ws_1/ship", "/w/ws_1/activity", "/w/ws_1/team", "/w/ws_1/settings"]);
+    expect(hrefs).toEqual(["/w/ws_1/overview", "/w/ws_1/decisions", "/w/ws_1/tasks", "/w/ws_1/ship", "/w/ws_1/activity", "/w/ws_1/team", "/w/ws_1/settings"]);
     // Your workrooms is in the card's menu, and Today, still first, opens every room's Today, as its count counts.
     expect(screen.queryByRole("link", { name: "Your workrooms" })).toBeNull();
     expect(names("Today")).toEqual(["Today"]);

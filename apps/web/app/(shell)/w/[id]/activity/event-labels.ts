@@ -83,6 +83,11 @@ export const EVENT_LABELS = {
   "cycle.updated": "changed a cycle",
   "cycle.ended": "ended a cycle",
 
+  // The decision log (issue 797).
+  "decision.proposed": "proposed a decision",
+  "decision.updated": "edited a proposed decision",
+  "decision.status_changed": "changed a decision's status",
+
   // A task's pull request, and merging it.
   "task_change.linked": "linked a pull request to a task",
   "task_change.repository_linked": "linked a task to this workroom's repository",

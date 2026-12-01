@@ -1,0 +1,119 @@
+/**
+ * The room's decision log (docs/spec/DECISIONS.md, issue 797), as the API answers it. Everything here is display: who may
+ * propose, edit and decide is the server's `can`, and Rust decides each request.
+ */
+
+export type Category = "architecture" | "product" | "delivery";
+export type DecisionStatus = "proposed" | "accepted" | "rejected" | "deprecated" | "superseded";
+export type BodyField = "context" | "drivers" | "options" | "outcome" | "rationale" | "consequences";
+
+export type DecisionSummary = {
+  id: string;
+  key: string;
+  title: string;
+  category: Category;
+  status: DecisionStatus;
+  superseded_by: string | null;
+  author_id: string | null;
+  version: number;
+  created_at: number;
+  updated_at: number;
+};
+
+export type DecisionLink = { id: string; key: string; title: string; status: DecisionStatus };
+
+export type Decision = DecisionSummary &
+  Record<BodyField, string> & {
+    deciders: string[];
+    references: string[];
+    tasks: { id: string; title: string; status: string }[];
+    replacement: DecisionLink | null;
+    supersedes: DecisionLink[];
+    history: { from: DecisionStatus; to: DecisionStatus; superseded_by: string | null; actor_id: string | null; at: number }[];
+    can: { edit: boolean; decide: boolean };
+  };
+
+export type DecisionList = { decisions: DecisionSummary[]; can: { propose: boolean; decide: boolean } };
+
+export const CATEGORY_LABELS: Record<Category, string> = { architecture: "Architecture", product: "Product", delivery: "Delivery" };
+export const CATEGORY_HINTS: Record<Category, string> = {
+  architecture: "An ADR: a technical choice, such as D1 or PostgreSQL for persistence.",
+  product: "What to build and in what order, such as public repositories first.",
+  delivery: "How work ships, such as staging first with a separate production approval.",
+};
+export const CATEGORIES: Category[] = ["architecture", "product", "delivery"];
+
+export const STATUS_LABELS: Record<DecisionStatus, string> = { proposed: "Proposed", accepted: "Accepted", rejected: "Rejected", deprecated: "Deprecated", superseded: "Superseded" };
+
+/** A field of a template: its label, and the outline an empty one starts from. */
+export type TemplateField = { field: BodyField; label: string; hint: string };
+
+/** The full ADR template, in its order (DECISIONS.md, section 3). */
+const ADR: TemplateField[] = [
+  { field: "context", label: "Context and problem statement", hint: "What's the situation, and what must be decided?" },
+  { field: "drivers", label: "Decision drivers", hint: "The forces and qualities that matter, such as cost or latency." },
+  { field: "options", label: "Considered options", hint: "Each option, with its pros and cons if they help." },
+  { field: "outcome", label: "Decision outcome", hint: "The chosen option. It can wait while this is proposed." },
+  { field: "rationale", label: "Why it wins", hint: "Why the chosen option beats the others against the drivers." },
+  { field: "consequences", label: "Consequences", hint: "Good, bad (the trade-offs) and neutral." },
+];
+
+/** The lean template for product and delivery: context, choice, rationale and trade-offs. */
+const LEAN: TemplateField[] = [
+  { field: "context", label: "Context", hint: "What's the situation?" },
+  { field: "outcome", label: "Choice", hint: "What we chose. It can wait while this is proposed." },
+  { field: "rationale", label: "Rationale", hint: "Why this choice." },
+  { field: "consequences", label: "Trade-offs", hint: "What we give up, and what follows." },
+];
+
+export const templateOf = (category: Category) => (category === "architecture" ? ADR : LEAN);
+
+export const categoryOf = (value: unknown): Category => (CATEGORIES.includes(value as Category) ? (value as Category) : "architecture");
+
+/** Accepting needs these written (the API's `decision_incomplete`), so the page can say what's missing before it asks. */
+export const NEEDED_TO_ACCEPT: BodyField[] = ["outcome", "rationale", "consequences"];
+
+export const missingToAccept = (decision: Pick<Decision, BodyField | "category">) => NEEDED_TO_ACCEPT.filter((field) => decision[field].trim() === "").map((field) => templateOf(decision.category).find((entry) => entry.field === field)?.label ?? field);
+
+/** The status moves the lifecycle has from here (DECISIONS.md, section 4). */
+export function nextStatuses(status: DecisionStatus): DecisionStatus[] {
+  switch (status) {
+    case "proposed":
+      return ["accepted", "rejected"];
+    case "accepted":
+      return ["deprecated", "superseded"];
+    case "deprecated":
+      return ["superseded"];
+    default:
+      return [];
+  }
+}
+
+export const ACTION_LABELS: Partial<Record<DecisionStatus, string>> = { accepted: "Accept", rejected: "Reject", deprecated: "Deprecate", superseded: "Supersede…" };
+
+/** One label a line, trimmed, blanks and repeats dropped: how the form turns its boxes into the lists the API takes. */
+export function linesOf(text: string): string[] {
+  const seen: string[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    const value = line.trim();
+    if (value !== "" && !seen.includes(value)) seen.push(value);
+  }
+  return seen;
+}
+
+export const decisionsHref = (room: string) => `/w/${encodeURIComponent(room)}/decisions`;
+export const decisionHref = (room: string, id: string) => `${decisionsHref(room)}/${encodeURIComponent(id)}`;
+
+/** A record's date for lists, in UTC so the server and browser agree. */
+export const dateOf = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+
+/** What each decision refusal means, in the page's words. Anything else falls back to the room's own explanations. */
+export const DECISION_REFUSALS: Record<string, string> = {
+  decision_incomplete: "Write the choice, why it wins and its consequences before accepting it.",
+  invalid_replacement: "Choose another accepted decision in this workroom to replace it.",
+  invalid_transition: "This decision's status has moved on, so that isn't possible now. Refresh to see where it stands.",
+  decision_not_found: "That decision isn't in this workroom.",
+  task_not_found: "One of the linked tasks isn't in this workroom.",
+  limit_exceeded: "This workroom holds 500 decisions, its limit.",
+  invalid_argument: "Something here isn't accepted: check the title, each field's length, and that references start with https://.",
+};

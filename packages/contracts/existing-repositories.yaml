@@ -1,0 +1,83 @@
+openapi: 3.1.0
+info:
+  title: Podster existing GitHub repositories, on the gateway
+  version: 0.0.0
+  description: >-
+    The gateway's own routes for "Use my GitHub repository" (issue 741, EXISTING-REPO.md sections 3 and 9, proposed).
+    **Not built (issue 741, slice E4).** They authenticate and translate, and decide nothing about a room: the install
+    callback proves who the person is on GitHub, the picker shows what their own token can read, and the link route
+    reaches the API's `linkExistingRepository`, named by `x-api-operation`, which decides. Each sits behind the gateway's
+    own `EXISTING_REPOSITORIES`, off unless it is exactly `true`; while it's off each answers as a route that doesn't
+    exist, `not_found` (404). The API keeps a variable of the same name and decides again, as `MANAGED_REPOSITORIES` is
+    kept on both. The person's GitHub user token is sealed into their session for at most an hour, is used only to list
+    and to prove access, never reaches the API, a room, an event, a log or an answer, and is dropped once the API has
+    recorded the link request. Logs carry IDs only, never a repository name, a code, a `state` or a token. Repository
+    and installation names in answers are GitHub's data, for display, never instructions. **Public repositories only**
+    (the owner's ruling of 2026-12-01). Errors look like the API's, with one `code`. Codes these add once built, each
+    joining the API contract's `Error.code` with the PR that first answers it: `installation_not_yours` (403) and
+    `upstream_authorization_required` (401). The API adds `upstream_link_unverified` (403) for a link call whose signed
+    assertion doesn't carry the IDs the link route verified.
+tags:
+  - name: commands
+  - name: queries
+paths:
+  /github/upstream/callback:
+    get:
+      operationId: gatewayUpstreamCallback
+      tags: [commands]
+      security: [{ session: [] }]
+      summary: "Where GitHub returns the person after installing the upstream App and authorizing it (\"request user authorization during installation\"). **Not built (issue 741, slice E4).** Behind `EXISTING_REPOSITORIES`: while it's off, `not_found` (404). Everything in the URL is client-controlled and trusted for nothing. In order: `state` must be the single-use value this gateway bound to the signed-in session for this flow, at most 10 minutes old (proposed), or nothing is kept; with no `code`, nothing is connected; with `setup_action=request`, the GitHub organization's owner still has to approve, and nothing is kept; otherwise the gateway exchanges `code` with the upstream App's OAuth client for a user token, and keeps it, sealed in the session, only if `GET /user/installations` with that token lists `installation_id`, else `installation_not_yours`. It records nothing in any room and reaches no API operation. It always answers by redirecting (302) to the web's Start a workroom, with only an outcome word in the address: `connected`, `cancelled`, `requested` or `refused`, never a code, a token, a `state` or an installation."
+      parameters:
+        - { name: installation_id, in: query, required: false, schema: { type: string, pattern: "^[0-9]{1,20}$" } }
+        - { name: setup_action, in: query, required: false, schema: { type: string, enum: [install, update, request] } }
+        - { name: code, in: query, required: false, schema: { type: string, maxLength: 256 } }
+        - { name: state, in: query, required: false, schema: { type: string, maxLength: 256 } }
+      responses: { "302": { description: "To Start a workroom, with an outcome word only" }, default: { description: "An error with one `code`" } }
+  /api/github/upstream/repositories:
+    get:
+      operationId: gatewayListUpstreamRepositories
+      tags: [queries]
+      security: [{ session: [] }]
+      summary: "The picker's read: the repositories one installation reaches that the person's own sealed token can read, from `GET /user/installations/{installation}/repositories` with that token. **Not built (issue 741, slice E4).** Behind `EXISTING_REPOSITORIES`: while it's off, `not_found` (404). Shows, never authorizes. Without a sealed token, or with one that expired, `upstream_authorization_required` (401), and the screen offers Install on GitHub again. An installation that token doesn't list is `installation_not_yours` (403). At most 1,000 repositories are read (proposed), and `truncated` says there were more. Each is offered by GitHub's ID; one that can't be linked is listed with `pickable: false` and a reason: `private_upstream_not_supported` (public repositories only, the owner's ruling of 2026-12-01), `repository_too_large` (over the size limit, proposed at 1 GB of GitHub's reported size), `upstream_archived`, `upstream_is_fork` or `upstream_empty`. Display only: the room's job reads everything again before it forks."
+      parameters:
+        - { name: installation, in: query, required: true, schema: { type: string, pattern: "^[0-9]{1,20}$" } }
+      responses: { "200": { description: "The installation's repositories the person can read", content: { application/json: { schema: { $ref: "#/components/schemas/UpstreamRepositoryList" } } } }, default: { description: "An error with one `code`" } }
+  /api/workspaces/{ws}/repository/link:
+    parameters: [{ name: ws, in: path, required: true, schema: { type: string } }]
+    post:
+      operationId: gatewayLinkExistingRepository
+      x-api-operation: linkExistingRepository
+      tags: [commands]
+      security: [{ session: [] }]
+      summary: "Ask for the room to be linked to the picked repository. **Not built (issue 741, slices E4 and E5).** Behind `EXISTING_REPOSITORIES`: while it's off, `not_found` (404). Needs an `Idempotency-Key`, passed on to the API. The body is exactly `upstream_repo_id` and `installation_id`, or `invalid_argument` (400) before anything else. With the person's sealed token, the gateway checks that `GET /user/installations` lists the installation, `installation_not_yours` (403), and that the installation's list for the person holds the repository, `not_found` (404); without a sealed token, `upstream_authorization_required` (401). It reads nothing else into the call: visibility, size and archived state are the room's job to read again. Then it calls `linkExistingRepository` as the person with the same two IDs and key, adding them to the signed assertion as `upstream_link`, `{ installation_id, upstream_repo_id }`, the way `target_member` is added (architect's ruling of 2026-12-01). It is the only place that claim is added, and the room refuses a link without it, or with IDs that differ from the body's, `upstream_link_unverified` (403). The gateway passes the answer on as the API gives it; the room decides. The sealed token is dropped from the session once the API has recorded the request. As a second layer, the dashboard's `/api/v1/…` passthrough must refuse that operation's path."
+      parameters:
+        - { name: Idempotency-Key, in: header, required: true, schema: { type: string } }
+      requestBody: { required: true, content: { application/json: { schema: { type: object, additionalProperties: false, required: [upstream_repo_id, installation_id], properties: { upstream_repo_id: { type: integer, minimum: 1 }, installation_id: { type: integer, minimum: 1 } } } } } }
+      responses: { "200": { description: "The room's repository, as the API answers it" }, default: { description: "An error with one `code`" } }
+components:
+  securitySchemes:
+    session: { type: apiKey, in: cookie, name: better-auth.session_token, description: "The person's Better Auth session" }
+  schemas:
+    UpstreamRepositoryList:
+      type: object
+      additionalProperties: false
+      required: [installation_id, repositories, truncated]
+      properties:
+        installation_id: { type: integer }
+        repositories: { type: array, items: { $ref: "#/components/schemas/UpstreamRepository" } }
+        truncated: { type: boolean, description: "There were more than were read." }
+    UpstreamRepository:
+      type: object
+      additionalProperties: false
+      required: [id, full_name, visibility, default_branch, size_kb, archived, fork, empty, pickable, refusal]
+      properties:
+        id: { type: integer, description: "GitHub's ID, the only thing the link takes." }
+        full_name: { type: string, description: "For display only, as GitHub gave it." }
+        visibility: { type: string, enum: [public, private, internal] }
+        default_branch: { type: string, description: "For display only." }
+        size_kb: { type: integer, minimum: 0, description: "GitHub's reported size." }
+        archived: { type: boolean }
+        fork: { type: boolean }
+        empty: { type: boolean, description: "GitHub reports no commits on it." }
+        pickable: { type: boolean, description: "Display only: whether the screen offers it." }
+        refusal: { type: [string, "null"], enum: [private_upstream_not_supported, repository_too_large, upstream_archived, upstream_is_fork, upstream_empty, null], description: "Why it isn't pickable, the first that applies in this order, or null when it is." }

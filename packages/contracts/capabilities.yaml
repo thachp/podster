@@ -68,7 +68,10 @@ capabilities:
   # It keeps no idempotency record, because a stored answer would be a second copy of the token. The gateway lists it only
   # while its MANAGED_REPOSITORIES is on, and the API answers not_found while its own is off.
   get_repo_access: { kind: command, operation: getRepoAccess, idempotent_by_design: true }
-  # M5 step 7b. Listed by the gateway only while managed repositories are switched on.
+  # M5 step 7b. Listed by the gateway only while managed repositories are switched on. Issue 741 (EXISTING-REPO.md
+  # section 5; not built until slice E7, behind EXISTING_REPOSITORIES): in a room on an existing repository, a link whose
+  # `source` is `upstream`, merge_task doesn't merge. It opens a pull request upstream, on the user's own repository, from
+  # the reviewed commit only ("Send to GitHub"), and the user merges it on GitHub. Same name, grant and review rules.
   merge_task: { kind: command, operation: mergeTask }
   # M5 step 8. Listed by the gateway only while managed repositories are switched on. M6 step 7 added the release beside
   # checks and merge, in its answer only: still a query, and nothing it reads deploys or reaches a host. M8 step 3 adds the
@@ -101,6 +104,10 @@ person_only:
   # 2026-11-11). No agent asks for, retries or delegates anything.
   - requestRepository
   - retryRepositorySetup
+  # Issue 741 (EXISTING-REPO.md section 9; not built until slice E5, behind EXISTING_REPOSITORIES): link_existing_repository,
+  # by the same people as requestRepository, reached only through the gateway's link route in existing-repositories.yaml.
+  # No agent links a repository.
+  - linkExistingRepository
   - getProvisioningDelegation
   - setProvisioningDelegation
   # M5 step 5b. Grants on the room's repository are given and taken back by people. An agent learns of its grant only

@@ -4,6 +4,7 @@ import { Download } from "lucide-react";
 import { useState } from "react";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { goToSignIn } from "@/app/(shell)/w/[id]/tasks/go-to-sign-in";
 import { clientQuery } from "@/lib/gateway/client";
 import { downloadHref, fileState } from "@/lib/files/files";
@@ -18,6 +19,11 @@ type DownloadProps = {
    */
   onUnavailable?: (latest: RoomFile | null, message: string) => void;
   className?: string;
+  /**
+   * The download as an icon only (issue 782), for a row that already shows the file's name. Its accessible name still says
+   * "Download" and the file's name, and a tooltip says "Download" on hover and focus.
+   */
+  iconOnly?: boolean;
 };
 
 /**
@@ -25,7 +31,7 @@ type DownloadProps = {
  * removed, blocked or put out of reach since the list was read says so here instead of as a failed download.
  * The download itself checks the person's access again, and that's what decides.
  */
-export function DownloadFile({ workspace, file, onUnavailable, className }: DownloadProps) {
+export function DownloadFile({ workspace, file, onUnavailable, className, iconOnly = false }: DownloadProps) {
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   // The reason stays after a re-read takes the download away, which is when it matters.
@@ -64,7 +70,18 @@ export function DownloadFile({ workspace, file, onUnavailable, className }: Down
   };
   return (
     <span className={cn("inline-flex flex-wrap items-center gap-2", className)}>
-      {offered ? (
+      {offered && iconOnly ? (
+        <TooltipProvider>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button type="button" variant="ghost" size="icon-sm" className="max-md:size-11" aria-label={`Download ${name}`} aria-busy={busy || undefined} disabled={busy} onClick={() => void start()}>
+                <Download aria-hidden />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>{busy ? "Starting download…" : "Download"}</TooltipContent>
+          </Tooltip>
+        </TooltipProvider>
+      ) : offered ? (
         <Button type="button" variant="outline" size="sm" className="max-md:h-11" disabled={busy} onClick={() => void start()}>
           <Download aria-hidden />
           {busy ? "Starting…" : "Download"} <span className="sr-only">{name}</span>

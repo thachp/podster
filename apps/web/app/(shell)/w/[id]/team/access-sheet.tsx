@@ -163,8 +163,7 @@ export function AccessBody({ api, data, roomId, roomName, viewer, label, orgName
         </h3>
         <AuthorLine author={{ name: label, kind: "agent", organization: orgName }} external={isExternal(member.org_id, viewer)} />
         <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-sm">
-          <dt className="text-muted-foreground">ID</dt>
-          <dd className="break-all">{member.principal_id}</dd>
+          {/* Its ID and other technical details are on its profile (issue 784), behind "Open as page". */}
           {data.ended ? null : (
             <>
               {/* Without the agent's access, a role could overstate what it can do. */}

@@ -624,3 +624,94 @@ fn a_pairing_sweep_is_checked_like_any_other() {
         Err(AssertionError::BadSignature)
     );
 }
+
+fn host_spend_claims() -> Value {
+    json!({ "iss": ISSUER, "aud": AUDIENCE, "kind": "host_token_spend", "token_key": "ab".repeat(32),
+        "token_exp": NOW + 90, "jti": "h1", "iat": NOW, "exp": NOW + 60 })
+}
+
+#[test]
+fn only_the_host_token_route_takes_a_host_token_spend() {
+    let token = sign(&host_spend_claims());
+    let spend = podster_assertion::verify_host_token_spend(&token, &keys(), NOW).unwrap();
+    assert_eq!(spend.token_key, "ab".repeat(32));
+    assert_eq!(spend.token_exp, NOW + 90);
+    // It names no one, so no other route takes it.
+    assert_eq!(verify(&token, &keys(), NOW), Err(AssertionError::Malformed));
+    assert!(matches!(
+        verify_room_page_caller(&token, &keys(), NOW),
+        Err(AssertionError::Malformed)
+    ));
+    assert_eq!(
+        podster_assertion::verify_provider_delivery(&token, &keys(), NOW),
+        Err(AssertionError::Malformed)
+    );
+    assert!(podster_assertion::verify_pairing_redeem(&token, &keys(), NOW).is_err());
+    assert!(podster_assertion::verify_pairing_sweep(&token, &keys(), NOW).is_err());
+    // And the host token route takes nothing else.
+    for other in [
+        claims(),
+        public_claims(),
+        delivery_claims(),
+        redeem_claims(),
+        sweep_claims(),
+    ] {
+        assert_eq!(
+            podster_assertion::verify_host_token_spend(&sign(&other), &keys(), NOW),
+            Err(AssertionError::Malformed)
+        );
+    }
+}
+
+#[test]
+fn a_host_token_spend_is_bounded_and_checked_like_any_other() {
+    let check = |c: &Value| podster_assertion::verify_host_token_spend(&sign(c), &keys(), NOW);
+    let set = |field: &str, value: Value| {
+        let mut c = host_spend_claims();
+        c[field] = value;
+        c
+    };
+    assert_eq!(
+        check(&set("exp", json!(NOW + 600))),
+        Err(AssertionError::LifetimeTooLong)
+    );
+    assert_eq!(
+        check(&set("aud", json!("someone-else"))),
+        Err(AssertionError::WrongAudience)
+    );
+    // A key that isn't a lowercase SHA-256, a record already past, or one the API would keep for longer than the
+    // plugin accepts a host token with a margin, and anything naming someone, are all malformed.
+    for (field, value) in [
+        ("token_key", json!("")),
+        ("token_key", json!("AB".repeat(32))),
+        ("token_key", json!("ab".repeat(31))),
+        ("token_key", json!("ab".repeat(33))),
+        ("token_exp", json!(NOW)),
+        ("token_exp", json!(NOW - 10)),
+        ("token_exp", json!(NOW + MAX_HOST_TOKEN_RECORD_SECS + 1)),
+        ("jti", json!("")),
+        ("sub", json!("per_1")),
+        ("org", json!("org_1")),
+    ] {
+        assert_eq!(
+            check(&set(field, value)),
+            Err(AssertionError::Malformed),
+            "{field}"
+        );
+    }
+    assert!(check(&set("token_exp", json!(NOW + MAX_HOST_TOKEN_RECORD_SECS))).is_ok());
+    for field in ["token_key", "token_exp", "jti", "kind"] {
+        let mut c = host_spend_claims();
+        c.as_object_mut().unwrap().remove(field);
+        assert_eq!(check(&c), Err(AssertionError::Malformed), "{field}");
+    }
+    let forged = sign_raw(
+        &json!({ "alg": "EdDSA", "kid": "k1" }),
+        &host_spend_claims(),
+        &key(2),
+    );
+    assert_eq!(
+        podster_assertion::verify_host_token_spend(&forged, &keys(), NOW),
+        Err(AssertionError::BadSignature)
+    );
+}

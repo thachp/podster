@@ -15,7 +15,7 @@ import { CommandPalette } from "./command-palette";
 import { JumpTargetsProvider } from "./jump-targets";
 import { crumbsFor, currentItem, GLOBAL_NAV, roomPageOf, roomPath, SIDEBAR, todayRoomOf, visibleRoomPages } from "./nav";
 import { FOOTER_LINKS } from "./footer-links";
-import { forgetRoomList, readRooms, seedRoomList, type RoomList } from "./room-list";
+import { forgetRoomList, readRooms, seedRoomList, withoutDeleted, type RoomList } from "./room-list";
 import { RoomReport, type ShellRoom } from "./shell-room";
 import { ShortcutsDialog } from "./shortcuts-dialog";
 import { defaultRoom, LAST_ROOM_COOKIE, type MenuOrg } from "./workroom-menu";
@@ -133,7 +133,8 @@ export function AppShell({
     document.cookie = `${LAST_ROOM_COOKIE}=${encodeURIComponent(knownId)}; path=/; max-age=${YEAR_SECONDS}; samesite=lax${secure}`;
     setLast(knownId);
   }, [knownId]);
-  const list = clientRooms ?? rooms;
+  // A room deleted here stays out, even in the shell's own read, while the listing catches up (issue 792).
+  const list = withoutDeleted(clientRooms ?? rooms);
   const chosen = inRoom || !list?.ok || !orgs ? null : defaultRoom(list.rows, orgs, last);
   const personal = orgs?.find((org) => org.personal) ?? null;
   const card: SwitcherCard = inRoom ? { kind: "room", name: known?.name ?? null } : chosen ? { kind: "room", name: chosen.workspace_name || null } : !orgs ? { kind: "unknown" } : list === null ? { kind: "loading" } : list.ok && personal ? { kind: "empty", personal } : { kind: "unknown" };

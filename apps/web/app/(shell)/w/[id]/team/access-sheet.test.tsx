@@ -409,50 +409,46 @@ describe("Manage access, for others", () => {
   });
 });
 
-describe("one agent Sheet from Team and Your agents (issue 737)", () => {
+describe("one agent Sheet from Team and Your agents (issues 737 and 784)", () => {
   const both: Viewer = { id: "per_owner", orgs: ["org_a", "org_b"], adminOrgs: ["org_a", "org_b"] };
-  const withProfiles = (viewer: Viewer, profiles: string[] | null) => render(<main id="main-content" tabIndex={-1}><AccessSheet roomId={ROOM} roomName="Launch room" viewer={viewer} names={{ [AGENT]: "Code Agent" }} orgNames={{ org_a: "Org A", org_b: "Org B" }} descriptions={{}} profiles={profiles} /></main>);
-  const ownersRooms = () => {
-    connections[`/api/v1/agents/${AGENT}/rooms`] = json(200, {
-      rooms: [
-        { workspace_id: ROOM, workspace_name: "Launch room", role: "member", status: "active", left: false },
-        { workspace_id: "ws_2", workspace_name: "Other room", role: "guest", status: "active", left: false },
-      ],
-      truncated: false,
-    });
-  };
+  const showBoth = () => render(<main id="main-content" tabIndex={-1}><AccessSheet roomId={ROOM} roomName="Launch room" viewer={both} names={{ [AGENT]: "Code Agent" }} orgNames={{ org_a: "Org A", org_b: "Org B" }} /></main>);
 
-  it("for the room's owner or admin: only the room's sections, Revoke in the menu, and no page without one in their directory", async () => {
-    withProfiles(owner, []);
+  it("for the room's owner or admin: only the room's sections, Revoke in the menu, and no technical details", async () => {
+    show(owner);
     await screen.findByRole("heading", { name: "Code Agent" });
     expect(await menuItems()).toEqual(["Revoke workroom access"]);
     expect(screen.queryByRole("heading", { name: "Connection" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: "Open as page" })).not.toBeInTheDocument();
+    expect(screen.queryByText(AGENT)).not.toBeInTheDocument();
   });
 
-  it("Open as page goes to the agent's own page", async () => {
-    withProfiles(owner, [AGENT]);
-    expect(await screen.findByRole("link", { name: "Open as page" })).toHaveAttribute("href", `/profiles/agents/${AGENT}`);
+  it("Open as page goes to the agent's one profile, for every agent Team's Sheet opens", async () => {
+    show(owner);
+    expect(await screen.findByRole("link", { name: "Open as page" })).toHaveAttribute("href", `/profiles/agents/${AGENT}?room=${ROOM}`);
   });
 
-  it("for its organization's admin: the room's sections first, then the organization's, and this room's Withdraw only in the menu", async () => {
+  it("for its organization's admin: the room's access, then only Set endpoint and Participation policy, with Withdraw and Disconnect in the menu", async () => {
     room = json(200, { id: ROOM, name: "Launch room", owner: "per_owner", status: "active", policy_version: null, members: [agentRow(AGENT, "org_b")] });
     connections[AGENT] = connected("active", 1);
-    ownersRooms();
+    const reads: string[] = [];
+    const stubbed = fetch;
+    vi.stubGlobal("fetch", (url: string, init?: RequestInit) => (reads.push(url), stubbed(url, init)));
     show(agentOwner);
     const access = await screen.findByRole("heading", { name: "Workroom access" });
-    const connection = await screen.findByRole("heading", { name: "Connection" });
-    expect(access.compareDocumentPosition(connection) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(await screen.findByRole("button", { name: "Withdraw from Other room" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Withdraw from Launch room" })).not.toBeInTheDocument();
+    const policy = await screen.findByRole("heading", { name: "Participation policy" });
+    expect(access.compareDocumentPosition(policy) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByText("Set by its organization's admins, for every workroom.")).toBeInTheDocument();
+    // Its activity, workrooms, skills and technical details are on its profile now.
+    for (const name of ["Connection", "Workrooms", "Skills (self-described)"]) expect(screen.queryByRole("heading", { name })).not.toBeInTheDocument();
+    expect(screen.queryByText(AGENT)).not.toBeInTheDocument();
+    expect(reads.filter((url) => url.includes("/inbox") || url.includes("/rooms") || url === "/api/v1/workspaces")).toEqual([]);
     expect(await menuItems()).toEqual(["Withdraw from workroom", "Disconnect everywhere"]);
   });
 
   it("for someone who manages the room and administers the agent's organization: each action once, with its own scope", async () => {
     room = json(200, { ...(room.body as object), members: [agentRow(AGENT, "org_b")] });
     connections[AGENT] = connected("active", 1);
-    withProfiles(both, [AGENT]);
-    await screen.findByRole("heading", { name: "Connection" });
+    showBoth();
+    await screen.findByRole("heading", { name: "Participation policy" });
     expect(await menuItems()).toEqual(["Revoke workroom access", "Withdraw from workroom", "Disconnect everywhere"]);
   });
 

@@ -109,8 +109,12 @@ export function onStatusAnnounced(listener: (id: string, status: ConnectionStatu
   return () => window.removeEventListener(STATUS_EVENT, handle);
 }
 
-/** An agent's own page, which anyone in its organization can open and share. It shows only what each viewer may read. */
-export const profilePath = (agent: string) => `/profiles/agents/${encodeURIComponent(agent)}`;
+/**
+ * An agent's one profile, which anyone in its organization, or in a room with it, can open and share. It shows only what each
+ * viewer may read. `room` is where the link was followed from, which the profile reads first: a hint for its order, never a
+ * grant, since that room's own read still decides what shows.
+ */
+export const profilePath = (agent: string, room?: string) => `/profiles/agents/${encodeURIComponent(agent)}${room ? `?room=${encodeURIComponent(room)}` : ""}`;
 
 /** Up to two letters or digits from the agent's name, for its square. The name itself is written beside it, as plain text. */
 export function initialsOf(name: string) {

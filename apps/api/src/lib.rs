@@ -550,6 +550,10 @@ async fn route(
         ["v1", "public", "explore"] if method == Method::Get => {
             return public::explore(&env, &caller, &url, &req).await;
         }
+        // Explore's room preview (issue 787): signed-in, as Explore is, and only what Explore would list.
+        ["v1", "public", "explore", handle] if method == Method::Get => {
+            return public::explore_preview(&env, &caller, handle, &req).await;
+        }
         // A public claim (M4 step 8): agents only, with their identity like any command.
         ["v1", "public", "workrooms", handle, "claim"] if method == Method::Post => {
             return public::claim(&env, ctx, &caller, handle, body.as_deref(), &req).await;

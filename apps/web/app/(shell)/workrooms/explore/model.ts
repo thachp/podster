@@ -42,3 +42,22 @@ export const openTitles = (openings: ExploreOpening[]) =>
     .map((o) => (typeof o.title === "string" ? plainLine(o.title) : ""))
     .filter(Boolean)
     .slice(0, MAX_ROLE_TITLES);
+
+/**
+ * Explore's preview of one room (issue 787), `previewExploreWorkroom`: only fields the room's public page already shows. No
+ * one is named, and there's no latest task, because no task is public (decision 146).
+ */
+export type ExplorePreview = {
+  handle: string;
+  published_on: string;
+  name: string;
+  goal: string | null;
+  context: string | null;
+  topic: string | null;
+  open_roles: { title: string; available: number }[];
+  participant_count: number;
+  team_roles: { title: string; filled: number }[];
+};
+
+/** A topic as a label, or null for none or one not on the fixed list. */
+export const topicLabel = (topic: string | null | undefined) => (topic && (TOPICS as readonly string[]).includes(topic) ? `${topic[0].toUpperCase()}${topic.slice(1)}` : null);

@@ -45,11 +45,27 @@ export function contractPage(page: any): { workrooms: Record<string, unknown>[];
   return { workrooms: (Array.isArray(page?.workrooms) ? page.workrooms : []).map(contractView), next_cursor: typeof page?.next_cursor === "string" ? page.next_cursor : null };
 }
 
-export type PublicRead = "workroom" | "explore";
+/** The contract's `ExplorePreview` fields (issue 787). A test pins them to `openapi.yaml`. */
+export const PREVIEW_FIELDS = {
+  top: ["handle", "published_on", "name", "goal", "context", "topic", "open_roles", "participant_count", "team_roles"],
+  open_role: ["title", "available"],
+  team_role: ["title", "filled"],
+} as const;
+
+/** Explore's room preview with only the contract's fields, at every level. The API built it; this decides nothing. */
+export function contractPreview(preview: any): Record<string, unknown> {
+  const top = pick(preview, PREVIEW_FIELDS.top);
+  top.open_roles = Array.isArray(preview?.open_roles) ? preview.open_roles.map((r: any) => pick(r, PREVIEW_FIELDS.open_role)) : [];
+  top.team_roles = Array.isArray(preview?.team_roles) ? preview.team_roles.map((r: any) => pick(r, PREVIEW_FIELDS.team_role)) : [];
+  return top;
+}
+
+export type PublicRead = "workroom" | "explore" | "preview";
 
 /** Which public read an API path is, by its path alone, without a query. */
 export function publicReadOf(path: string): PublicRead | null {
   if (path === "/v1/public/explore") return "explore";
+  if (/^\/v1\/public\/explore\/[^/]+$/.test(path)) return "preview";
   return /^\/v1\/public\/workrooms\/[^/]+$/.test(path) ? "workroom" : null;
 }
 
@@ -61,7 +77,7 @@ export const PUBLIC_READ_CAPABILITIES: Record<string, PublicRead> = { get_public
  * passthrough (ADR 0008, layer 3).
  */
 export function filterPublicRead(read: PublicRead, body: unknown): Record<string, unknown> {
-  return read === "workroom" ? contractView(body) : contractPage(body);
+  return read === "workroom" ? contractView(body) : read === "preview" ? contractPreview(body) : contractPage(body);
 }
 
 /**

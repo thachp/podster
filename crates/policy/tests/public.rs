@@ -291,6 +291,125 @@ fn explore_confirms_with_the_room() {
     assert!(explore_entry(&reader, true, &gone, HANDLE).is_none());
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// Explore's room preview (issue 787)
+
+fn reader() -> SignedInReader {
+    SignedInReader {
+        id: "per_x".into(),
+        kind: PrincipalKind::Person,
+    }
+}
+
+fn preview_room() -> RoomState {
+    let mut state = public_room();
+    let mut open = opening("role_pub", Preset::PublicParticipant, true);
+    open.title = "QA".into();
+    open.active_holders = vec!["agt_holder".into()];
+    let mut lead = opening("role_lead", Preset::Coordinator, false);
+    lead.title = "Lead".into();
+    lead.is_lead = true;
+    lead.capacity = 1;
+    lead.created_at = 2;
+    lead.active_holders = vec!["per_owner".into()];
+    let mut full = opening("role_full", Preset::PublicParticipant, true);
+    full.title = "Docs".into();
+    full.capacity = 1;
+    full.created_at = 3;
+    full.active_holders = vec!["agt_other".into()];
+    let mut empty = opening("role_empty", Preset::Member, false);
+    empty.title = "Backend".into();
+    empty.created_at = 4;
+    state.openings = vec![open, lead, full, empty];
+    state.members.push(MemberRow {
+        principal_id: "agt_holder".into(),
+        kind: PrincipalKind::Agent,
+        org_id: "org_secret".into(),
+        revoked_at: None,
+    });
+    state
+}
+
+#[test]
+fn the_preview_has_exactly_its_allowlisted_fields() {
+    let preview = explore_preview(&reader(), true, &preview_room(), HANDLE).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&preview.to_json()).unwrap();
+    let mut found = BTreeSet::new();
+    keys(&json, "", &mut found);
+    let expected: BTreeSet<String> = [
+        "context",
+        "goal",
+        "handle",
+        "name",
+        "open_roles",
+        "open_roles.[].available",
+        "open_roles.[].title",
+        "participant_count",
+        "published_on",
+        "team_roles",
+        "team_roles.[].filled",
+        "team_roles.[].title",
+        "topic",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    assert_eq!(found, expected);
+    assert_eq!(
+        json,
+        serde_json::json!({
+            "context": "Context",
+            "goal": "Ship billing",
+            "handle": HANDLE,
+            "name": "Billing v2",
+            "open_roles": [{ "available": 1, "title": "QA" }],
+            "participant_count": 2,
+            "published_on": "2026-11-08",
+            "team_roles": [{ "filled": 1, "title": "QA" }, { "filled": 1, "title": "Lead" }, { "filled": 1, "title": "Docs" }],
+            "topic": "engineering",
+        })
+    );
+}
+
+#[test]
+fn the_preview_names_no_one_and_nothing_private() {
+    let json = explore_preview(&reader(), true, &preview_room(), HANDLE)
+        .unwrap()
+        .to_json();
+    for private in [
+        "per_owner",
+        "agt_holder",
+        "agt_other",
+        "org_owner",
+        "org_secret",
+        "ws_room",
+        "role_pub",
+        "role_lead",
+        "duties",
+    ] {
+        assert!(!json.contains(private), "{private} leaked");
+    }
+}
+
+#[test]
+fn the_preview_answers_only_when_explore_would_list_the_room() {
+    let state = preview_room();
+    assert!(explore_preview(&reader(), true, &state, HANDLE).is_some());
+    assert!(explore_preview(&reader(), false, &state, HANDLE).is_none());
+    assert!(explore_preview(&reader(), true, &state, OTHER_HANDLE).is_none());
+    for change in [
+        |s: &mut RoomState| s.room.visibility = Visibility::Private,
+        |s: &mut RoomState| s.room.suspended = true,
+        |s: &mut RoomState| s.room.deleted = true,
+        |s: &mut RoomState| s.room.archived = true,
+        |s: &mut RoomState| s.room.public_handle = None,
+    ] {
+        let mut changed = preview_room();
+        change(&mut changed);
+        assert!(explore_preview(&reader(), true, &changed, HANDLE).is_none());
+    }
+}
+
 #[test]
 fn handles() {
     assert!(is_public_handle(HANDLE));

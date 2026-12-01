@@ -5,8 +5,14 @@
 // Results: docs/spikes/spike-e1-results.md, section "E1c". Holds no IDs or names:
 // everything comes from ~/.podster/existing-repo-e1/ (scripts/wizards/existing-repo-e1.sh).
 //
-//   node spikes/spike-e1/run-e1c.mjs run <log-file> <yyyymmdd>
-//   node spikes/spike-e1/run-e1c.mjs cleanup <log-file> <yyyymmdd>
+//   node spikes/spike-e1/run-e1c.mjs run <log-file> <yyyymmdd> [e1c|e1d]
+//   node spikes/spike-e1/run-e1c.mjs cleanup <log-file> <yyyymmdd> [e1c|e1d]
+//
+// Variant e1d (spike E1d): the same, after the owner uninstalled the App from the test
+// account. Preflight requires podsterdev's installation to be the only one; only T_dest
+// is minted; there is no T_src, and steps 1's T_src reads and 3 (pull request) are skipped.
+// The guard then refuses every T_src call and every fork ref/commit write. Names below use
+// the variant in place of "e1c".
 //
 // Writes allowed by the guard, and nothing else:
 //   JWT      POST /app/installations/{dest|src}/access_tokens
@@ -35,15 +41,16 @@ const E = Object.fromEntries(
     .map((m) => [m[1], m[2]]),
 );
 const KEY = readFileSync(join(DIR, "app.pem"), "utf8");
-const [mode, logFile, DATE] = process.argv.slice(2);
-if (!["run", "cleanup"].includes(mode) || !logFile || !/^\d{8}$/.test(DATE ?? "")) {
-  console.error("usage: run-e1c.mjs <run|cleanup> <log-file> <yyyymmdd>");
+const [mode, logFile, DATE, VARIANT = "e1c"] = process.argv.slice(2);
+if (!["run", "cleanup"].includes(mode) || !logFile || !/^\d{8}$/.test(DATE ?? "") || !["e1c", "e1d"].includes(VARIANT)) {
+  console.error("usage: run-e1c.mjs <run|cleanup> <log-file> <yyyymmdd> [e1c|e1d]");
   process.exit(2);
 }
 const OWNER = E.E1_TEST_OWNER;
-const SOURCE_NAME = `podster-e1c-public-${DATE}`;
+const E1D = VARIANT === "e1d";
+const SOURCE_NAME = `podster-${VARIANT}-public-${DATE}`;
 const SOURCE = `${OWNER}/${SOURCE_NAME}`;
-const FORK_NAME = `e1c-fork-public-${DATE}`;
+const FORK_NAME = `${VARIANT}-fork-public-${DATE}`;
 const FORK = `${ORG}/${FORK_NAME}`;
 
 // ---------- redaction ----------
@@ -55,7 +62,7 @@ function redact(s) {
   out = out.replace(/-----BEGIN[\s\S]*?-----END[^-]*-----/g, "<key>");
   out = out.replace(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, "<jwt>");
   out = out.replace(/gh[opsu]_[A-Za-z0-9]{20,}/g, "<token>");
-  out = out.split(SOURCE).join("<e1c-source>");
+  out = out.split(SOURCE).join(`<${VARIANT}-source>`);
   for (const id of [E.E1_PODSTERDEV_INSTALLATION_ID, E.E1_TEST_INSTALLATION_ID, E.E1_APP_ID])
     if (id) out = out.split(id).join("<id>");
   if (OWNER) out = out.split(OWNER).join("<test-owner>");
@@ -72,7 +79,7 @@ function log(obj) {
 const opened = new Set();
 let createdHere = false; // the run cleans up only what it created
 let prPosts = 0; // T_src may try exactly one pull request
-const SOURCE_DESCRIPTION = "Spike E1c throwaway. Safe to delete.";
+const SOURCE_DESCRIPTION = `Spike ${E1D ? "E1d" : "E1c"} throwaway. Safe to delete.`;
 const closedOnly = (b) => b && Object.keys(b).length === 1 && b.state === "closed";
 function guard(who, method, path, body) {
   if (method === "GET") return;
@@ -80,13 +87,14 @@ function guard(who, method, path, body) {
     if (who === "jwt")
       return (
         method === "POST" &&
-        [E.E1_PODSTERDEV_INSTALLATION_ID, E.E1_TEST_INSTALLATION_ID].some(
+        (E1D ? [E.E1_PODSTERDEV_INSTALLATION_ID] : [E.E1_PODSTERDEV_INSTALLATION_ID, E.E1_TEST_INSTALLATION_ID]).some(
           (id) => path === `/app/installations/${id}/access_tokens`,
         )
       );
     if (who === "fixture") {
       if (method === "POST" && path === `/orgs/${OWNER}/repos`)
         return body?.name === SOURCE_NAME && body.private === false && body.auto_init === true;
+      if (E1D && method !== "DELETE") return false;
       if (method === "POST" && path === `/repos/${FORK}/git/refs`)
         return /^refs\/heads\/podster\/pr\/e1c-\d+$/.test(body?.ref ?? "");
       const cm = path.match(/^\/repos\/([^/]+)\/([^/]+)\/contents\/e1c-change-(\d+)\.md$/);
@@ -97,7 +105,7 @@ function guard(who, method, path, body) {
       return false;
     }
     if (who === "dest") return method === "POST" && path === `/repos/${SOURCE}/forks`;
-    if (who === "src") {
+    if (who === "src" && !E1D) {
       if (method === "POST" && path === `/repos/${SOURCE}/pulls`) return prPosts++ === 0;
       const pm = path.match(/^\/repos\/([^/]+)\/([^/]+)\/pulls\/(\d+)$/);
       return method === "PATCH" && pm && `${pm[1]}/${pm[2]}` === SOURCE && closedOnly(body) && opened.has(pm[3]);
@@ -148,10 +156,20 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function tokensAndPreflight() {
   let r = await call("jwt", "GET", "/app");
   rec("0.app", "jwt", "GET", "/app", r, { permissions: r.json?.permissions });
-  for (const [name, id] of [
-    ["dest", E.E1_PODSTERDEV_INSTALLATION_ID],
-    ["src", E.E1_TEST_INSTALLATION_ID],
-  ]) {
+  r = await call("jwt", "GET", "/app/installations");
+  const inst = (r.json ?? []).map((i) => ({
+    is_org: i.account?.login === ORG,
+    isPodsterdevId: String(i.id) === E.E1_PODSTERDEV_INSTALLATION_ID,
+    repository_selection: i.repository_selection,
+    suspended: !!i.suspended_at,
+    permissions: i.permissions,
+  }));
+  rec("0.installations", "jwt", "GET", "/app/installations", r, { count: inst.length, installations: inst });
+  if (E1D && !(r.status === 200 && inst.length === 1 && inst[0].is_org && inst[0].isPodsterdevId))
+    throw new Error("E1d preflight: podsterdev's installation is not the only one; stop");
+  const mint = [["dest", E.E1_PODSTERDEV_INSTALLATION_ID]];
+  if (!E1D) mint.push(["src", E.E1_TEST_INSTALLATION_ID]);
+  for (const [name, id] of mint) {
     r = await call("jwt", "POST", `/app/installations/${id}/access_tokens`);
     rec(`tokens.${name}`, "jwt", "POST", `/app/installations/${id}/access_tokens`, r, {
       permissions: r.json?.permissions,
@@ -220,7 +238,7 @@ async function run() {
   for (const repo of [SOURCE, FORK]) {
     const r = await call("fixture", "GET", `/repos/${repo}`);
     rec("0.absent", "fixture", "GET", `/repos/${repo}`, r);
-    if (r.status !== 404) throw new Error("e1c repository already exists");
+    if (r.status !== 404) throw new Error(`${VARIANT} repository already exists`);
   }
   // 1. fixture creates the public source.
   let r = await call("fixture", "POST", `/orgs/${OWNER}/repos`, {
@@ -235,6 +253,7 @@ async function run() {
   const SOURCE_ID = r.json.id;
   const defaultBranch = r.json.default_branch;
   // Source must be outside T_src's installation.
+  if (!E1D) {
   r = await call("src", "GET", `/repos/${SOURCE}`);
   rec("1.src-sees-source", "src", "GET", `/repos/${SOURCE}`, r);
   r = await call("src", "GET", "/installation/repositories");
@@ -242,6 +261,7 @@ async function run() {
     total_count: r.json?.total_count,
     includesSource: (r.json?.repositories ?? []).some((x) => x.id === SOURCE_ID),
   });
+  }
   // 2. fork with T_dest only.
   const t0 = Date.now();
   r = await call("dest", "POST", `/repos/${SOURCE}/forks`, {
@@ -250,7 +270,7 @@ async function run() {
     default_branch_only: true,
   });
   rec("2.fork", "dest", "POST", `/repos/${SOURCE}/forks`, r, { full_name: r.json?.full_name });
-  if (r.status !== 202) return log({ done: "e1c", result: "fork refused" });
+  if (r.status !== 202) return log({ done: VARIANT, result: "fork refused" });
   let f = null;
   while (Date.now() - t0 < 5 * 60 * 1000) {
     const a = await call("dest", "GET", `/repos/${FORK}`);
@@ -262,7 +282,7 @@ async function run() {
     }
     await sleep(5000);
   }
-  if (!f) return log({ done: "e1c", result: "fork not readable in 5 minutes" });
+  if (!f) return log({ done: VARIANT, result: "fork not readable in 5 minutes" });
   log({
     step: "2.parent",
     seconds: Math.round((Date.now() - t0) / 1000),
@@ -273,6 +293,7 @@ async function run() {
     visibility: f.visibility,
     ownerIsOrg: f.owner?.login === ORG,
   });
+  if (E1D) return log({ done: VARIANT });
   // 3. pull request with T_src, expected to fail.
   const n = Math.floor(Date.now() / 1000);
   const branch = `podster/pr/e1c-${n}`;

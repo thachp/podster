@@ -37,21 +37,33 @@ pub(super) fn read(
     if who.caller.kind != PrincipalKind::Person || !sees_whole_room(&who.caller) {
         return Err(ApiError::not_allowed());
     }
-    let request = rows(sql, "SELECT id, state, name, visibility, reason, requested_by, requested_at, updated_at, runs FROM repo_request", vec![])?
+    // `source` (issue 741): a request with a row of step 73 is a working copy of the person's own repository, and a link
+    // with a row of step 72 naming `upstream` is one; anything else is `managed`, as every request and link before it.
+    let request = rows(sql, "SELECT r.id, r.state, r.name, r.visibility, r.reason, r.requested_by, r.requested_at, r.updated_at, r.runs, s.request_id AS upstream
+        FROM repo_request r LEFT JOIN repo_request_source s ON s.request_id = r.id", vec![])?
         .first()
         .map_or(Value::Null, |r| json!({
             "id": r["id"], "state": r["state"], "name": r["name"], "visibility": r["visibility"], "reason": r["reason"],
             "requested_by": r["requested_by"], "requested_at": r["requested_at"], "updated_at": r["updated_at"],
             "attempts_left": super::provisioning::attempts_left(int(&r["runs"])),
+            "source": if r["upstream"].is_null() { "managed" } else { "upstream" },
         }));
-    let repository = rows(sql, "SELECT id, provider, provider_repo_id, full_name, visibility, default_branch, status, status_reason, created_at, verified_at, updated_at FROM repo_link", vec![])?
+    let repository = rows(sql, "SELECT l.id, l.provider, l.provider_repo_id, l.full_name, l.visibility, l.default_branch, l.status, l.status_reason, l.created_at, l.verified_at, l.updated_at,
+          s.source, s.upstream_visibility, q.upstream_full_name
+        FROM repo_link l LEFT JOIN repo_link_source s ON s.link_id = l.id LEFT JOIN repo_request_source q ON q.request_id = l.request_id", vec![])?
         .first()
-        .map_or(Value::Null, |r| json!({
-            "id": r["id"], "provider": r["provider"], "provider_repo_id": r["provider_repo_id"], "full_name": r["full_name"],
-            "visibility": r["visibility"], "default_branch": r["default_branch"], "status": r["status"],
-            "status_reason": r["status_reason"], "created_at": r["created_at"], "verified_at": r["verified_at"],
-            "updated_at": r["updated_at"],
-        }));
+        .map_or(Value::Null, |r| {
+            let upstream = r["source"].as_str() == Some("upstream");
+            json!({
+                "id": r["id"], "provider": r["provider"], "provider_repo_id": r["provider_repo_id"], "full_name": r["full_name"],
+                "visibility": r["visibility"], "default_branch": r["default_branch"], "status": r["status"],
+                "status_reason": r["status_reason"], "created_at": r["created_at"], "verified_at": r["verified_at"],
+                "updated_at": r["updated_at"],
+                "source": if upstream { "upstream" } else { "managed" },
+                "upstream_full_name": if upstream { r["upstream_full_name"].clone() } else { Value::Null },
+                "upstream_visibility": if upstream { r["upstream_visibility"].clone() } else { Value::Null },
+            })
+        });
     let may_request = requesters.authorize(&who.caller).is_ok();
     Ok(json!({ "request": request, "repository": repository, "may_request": may_request }))
 }

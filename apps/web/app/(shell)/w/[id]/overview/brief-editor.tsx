@@ -6,7 +6,7 @@ import { AgentContent, AuthorLine, type AgentAuthor } from "@/components/agent-c
 import { Badge } from "@/components/ui/badge";
 import { plainLine } from "@/components/agent-content/text";
 import { Button } from "@/components/design-system/button";
-import { ButtonGroup } from "@/components/design-system/controls";
+import { MarkdownField } from "@/components/markdown-editor/markdown-field";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { CommandNotice, useCommands } from "../team/commands";
 import { FIELD } from "../team/field";
@@ -14,7 +14,8 @@ import { FIELD } from "../team/field";
 export const MAX_GOAL_BYTES = 2048;
 export const MAX_BRIEF_BYTES = 32768;
 
-/** The API's limit is in bytes, so this is never fewer characters than a brief can hold. */
+/** The API's limit is in bytes, so this is never fewer characters than a brief can hold. The formatting view has its own, lower
+ * limit (markdown-editor/limits.ts): a longer brief stays plain Markdown, and this cap doesn't change. */
 const MAX_BRIEF_CHARACTERS = MAX_BRIEF_BYTES;
 
 export const TEXTAREA = "w-full min-w-0 rounded-md border border-input bg-transparent px-3 py-2 text-base outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:opacity-50 aria-invalid:border-foreground";
@@ -168,17 +169,19 @@ export function GoalEditor({ roomId, policyVersion, canEdit, goal }: Common & { 
 /**
  * The brief, one Markdown body. Shown as agent content: a brief the viewer wrote keeps clickable links (`ownText`, keyed on the
  * server's `brief_by`), and anyone else's are inert. Who wrote it is under the panel's "About this brief" (issue 733), not on
- * the brief itself. Someone the server lets manage the room clicks it, or the pencil, to edit it in place, with Write and
- * Preview, ⌘↵ to save and Esc to cancel; a refused save keeps the draft. An empty one starts from an outline.
+ * the brief itself. Someone the server lets manage the room clicks it, or the pencil, to edit it in place in the Markdown
+ * field with formatting (issue 782), the same one task instructions use: what's saved is GitHub Markdown, in the same
+ * `context` string, and text the formatting view wouldn't write back exactly stays plain Markdown. Opening it rewrites
+ * nothing: untouched, Save stays off and nothing is sent. ⌘↵ saves and Esc cancels; a refused save keeps the draft. An empty
+ * one starts from an outline.
  */
-export function BriefBodyEditor({ roomId, policyVersion, canEdit, author, external, context, viewerName }: Common & { author: AgentAuthor; external: boolean; context: string | null; viewerName: string }) {
+export function BriefBodyEditor({ roomId, policyVersion, canEdit, author, external, context }: Common & { author: AgentAuthor; external: boolean; context: string | null }) {
   const commands = useCommands(policyVersion);
   const { send, clear, retrying } = commands;
   const [draft, setDraft] = useState<string | null>(null);
-  const [mode, setMode] = useState<"write" | "preview">("write");
   const [pending, setPending] = useState(false);
   const [discarding, setDiscarding] = useState(false);
-  const area = useRef<HTMLTextAreaElement>(null);
+  const form = useRef<HTMLFormElement>(null);
   const opener = useRef<HTMLButtonElement>(null);
   const hintId = useId();
   const editing = draft !== null;
@@ -189,13 +192,8 @@ export function BriefBodyEditor({ roomId, policyVersion, canEdit, author, extern
   const busy = pending || retrying;
   const blocked = busy || tooLong || !changed;
 
-  useEffect(() => {
-    if (editing && mode === "write") area.current?.focus();
-  }, [editing, mode]);
-
   const open = () => {
     clear();
-    setMode("write");
     setDraft(context ?? BRIEF_OUTLINE);
   };
 
@@ -233,11 +231,13 @@ export function BriefBodyEditor({ roomId, policyVersion, canEdit, author, extern
       <CommandNotice commands={commands} />
       {editing ? (
         <form
+          ref={form}
           aria-label="Edit brief"
           onSubmit={save}
           className="flex flex-col gap-2"
           onKeyDown={(event) => {
-            if (savesKey(event)) {
+            // The field submits its own ⌘↵, in either view, so a key it handled isn't a second save.
+            if (savesKey(event) && !event.defaultPrevented) {
               event.preventDefault();
               event.currentTarget.requestSubmit();
             } else if (event.key === "Escape" && !busy && !discarding) {
@@ -246,26 +246,11 @@ export function BriefBodyEditor({ roomId, policyVersion, canEdit, author, extern
             }
           }}
         >
-          <ButtonGroup
-            label="Write or preview"
-            items={[
-              { value: "write", label: "Write" },
-              { value: "preview", label: "Preview" },
-            ]}
-            value={mode}
-            onChange={setMode}
-          />
-          {mode === "write" ? (
-            <textarea ref={area} aria-label="Brief" aria-describedby={hintId} aria-invalid={tooLong} rows={14} className={`${TEXTAREA} font-mono text-sm md:text-sm`} value={draft} readOnly={busy} onChange={(event) => {
-              clear();
-              setDraft(event.target.value);
-            }} />
-          ) : next === null ? (
-            <p className="rounded-lg border border-border p-3 text-faint">Nothing to preview.</p>
-          ) : (
-            // A preview of the viewer's own draft. Its links stay inert here: they're clickable only once saved as the viewer's brief.
-            <AgentContent author={{ name: viewerName, kind: "person", viewer: true }} body={next} maxLength={MAX_BRIEF_CHARACTERS} />
-          )}
+          {/* Focused on open; the formatting view loads then, and only if the text comes back from it exactly. */}
+          <MarkdownField id="brief-body" label="Brief" describedBy={hintId} invalid={tooLong} rows={14} autoFocus readOnly={busy} value={draft} onChange={(markdown) => {
+            clear();
+            setDraft(markdown);
+          }} onSubmit={() => form.current?.requestSubmit()} />
           {tooLong ? <p className="text-sm text-foreground">That&apos;s too long. A brief can be up to 32,768 bytes.</p> : null}
           <div className="flex flex-wrap items-center gap-2">
             <span id={hintId} className="text-xs text-faint">

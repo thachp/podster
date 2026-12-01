@@ -3,6 +3,7 @@
 import { X } from "lucide-react";
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { Button } from "@/components/design-system/button";
+import { useEarlyInput } from "@/hooks/use-early-input";
 import { CommandNotice, useCommands } from "../team/commands";
 import { explainRefusal } from "../team/model";
 import { FIELD } from "../team/field";
@@ -61,6 +62,8 @@ export function TagsEditor({ roomId, policyVersion, canEdit, tags }: { roomId: s
   const hintId = useId();
   const problemId = useId();
   const input = useRef<HTMLInputElement>(null);
+  // A tag typed before the page is ready is handed to React, so Add sends what the field shows.
+  const early = useEarlyInput();
   const removers = useRef(new Map<string, HTMLButtonElement>());
   /** Where focus goes once the set without the removed tag is drawn. */
   const focusAfter = useRef<{ tag: string } | { input: true } | null>(null);
@@ -140,7 +143,7 @@ export function TagsEditor({ roomId, policyVersion, canEdit, tags }: { roomId: s
         <p className="text-sm text-faint">{canEdit ? "No tags yet. Add a few keywords so people can tell what this workroom is about." : "No tags yet."}</p>
       )}
       {canEdit ? (
-        <form aria-label="Add a tag" onSubmit={add} className="flex flex-col gap-1.5">
+        <form ref={early} aria-label="Add a tag" onSubmit={add} className="flex flex-col gap-1.5">
           <div className="flex gap-2">
             <input
               ref={input}

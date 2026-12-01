@@ -1,4 +1,6 @@
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
+import { hydrateRoot, type Root } from "react-dom/client";
+import { renderToString } from "react-dom/server";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setUrl } from "@/test/next-navigation";
@@ -129,5 +131,35 @@ describe("the Tags section", () => {
     editor(["rust"]);
     await userEvent.type(screen.getByRole("textbox", { name: "New tag" }), "api{Enter}");
     expect(await screen.findByRole("alert")).toHaveTextContent("A workroom can have up to 10 tags.");
+  });
+});
+
+describe("a tag typed before the page is ready", () => {
+  let root: Root | undefined;
+  afterEach(() => {
+    act(() => root?.unmount());
+    root = undefined;
+    document.body.replaceChildren();
+    vi.useRealTimers();
+  });
+
+  it("is handed to React on hydration, so Add sends what the field shows", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const host = document.body.appendChild(document.createElement("div"));
+    const element = <TagsEditor roomId="ws_1" policyVersion={7} canEdit tags={["api"]} />;
+    host.innerHTML = renderToString(element);
+    const field = host.querySelector<HTMLInputElement>('input[aria-label="New tag"]')!;
+    // Typed before the scripts arrived: the field shows it, and React hasn't heard of it.
+    field.value = "Rust";
+    await act(async () => {
+      root = hydrateRoot(host, element);
+    });
+    act(() => vi.runAllTimers());
+    vi.useRealTimers();
+    expect(field).toHaveValue("Rust");
+    const add = within(host).getByRole("button", { name: "Add" });
+    expect(add).toBeEnabled();
+    await userEvent.click(add);
+    await vi.waitFor(() => expect(sent).toEqual([{ method: "PUT", url: "/api/v1/workspaces/ws_1/tags", body: { policy_version: 7, tags: ["api", "rust"] } }]));
   });
 });

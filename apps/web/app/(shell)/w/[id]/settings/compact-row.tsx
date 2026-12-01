@@ -9,7 +9,7 @@ import { cn } from "cn";
  * One of General's rows, as the demo's `kvlist` has them (issue 739): the label on the left, its value on the right, on one
  * line where it fits. A row whose value can be changed puts its control behind one button, `action`, which opens the control
  * beneath the row at full width; a row whose `id` is the page's hash opens with it, so a link from Brief lands on the control.
- * `note` is shown beneath the row at all times, for a warning that shouldn't hide behind a button. The row is a region named by its label. What the control may do is the server's to decide, as it was before.
+ * `note` is shown beneath the row at all times, for a warning that shouldn't hide behind a button, or an answer that has to outlive the control that asked. The row is a region named by its label. What the control may do is the server's to decide, as it was before.
  */
 export function CompactRow({ id, label, description, children, action, note }: { id?: string; label: string; description?: React.ReactNode; children?: React.ReactNode; action?: { label: string; content: React.ReactNode }; note?: React.ReactNode }) {
   const made = useId();
@@ -51,7 +51,8 @@ export function CompactRow({ id, label, description, children, action, note }: {
           ) : null}
         </div>
       </div>
-      {note ? <div className="mt-3">{note}</div> : null}
+      {/* An empty child, such as a status region waiting for an answer, takes no room. */}
+      {note ? <div className="[&>*:not(:empty)]:mt-3">{note}</div> : null}
       {action && open ? (
         <div id={`${base}-panel`} className="mt-3 rounded-lg border border-border p-4">
           {action.content}

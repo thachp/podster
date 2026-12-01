@@ -89,7 +89,7 @@ function stageOf(started: Started | null): 1 | 2 | 3 | 4 | "ended" {
  * answer. An expired, locked or canceled pairing can't be confirmed, so getting a new code starts a fresh one and never
  * makes a second agent.
  */
-export function RunnerPairing({ gateway, providers, onStarted }: { gateway: string; providers: RunnerProvider[]; onStarted?: (agentId: string) => void }) {
+export function RunnerPairing({ gateway, providers }: { gateway: string; providers: RunnerProvider[] }) {
   const router = useRouter();
   const [provider, setProvider] = useState<RunnerProvider | null>(providers[0] ?? null);
   const [name, setName] = useState("");
@@ -139,7 +139,6 @@ export function RunnerPairing({ gateway, providers, onStarted }: { gateway: stri
     setBusy(false);
     if (result?.ok) {
       const { code, ...view } = result.data;
-      onStarted?.(view.agent_id);
       setStarted({ view, code });
     } else setFailure(result ? pairingFailure(result.status, result.code) : pairingFailure(500, "error"));
   }

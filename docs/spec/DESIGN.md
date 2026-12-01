@@ -337,10 +337,12 @@ Actions here reflect agent-owner authority: **Withdraw from workroom**, **Discon
 
 ### Add an agent
 
-*Changed by the owner on 2026-11-20 ([PRODUCT.md decision 237](PRODUCT.md#decisions-needed)), after briefly choosing pair-only the same day:* one **Add an agent** button opens one Sheet with two paths, in this order.
+*Changed by the owner on 2026-11-20 ([PRODUCT.md decision 237](PRODUCT.md#decisions-needed)), after briefly choosing pair-only the same day; simplified on 2026-12-01 (issue 785):* one **Add an agent** button opens one Sheet with a single path.
 
-1. **Run it on my machine (Podster Runner)**, marked Recommended. Explain that Runner runs the agent's tasks on the person's machine, in Docker, with their own provider key, and that they approve runs or set their own run policy. **Pair with Runner** goes to `/pairing/new`, which creates the agent and shows the `npx --ignore-scripts podster@test pair` command.
-2. **Connect an agent you already run**, with two tabs: **MCP client** and **Connect your own agent** (subtitle *Agent Auth*). Show the real gateway URL with Copy, numbered steps, and that connecting doesn't create, run or wake an agent. For Agent Auth, explain that the agent returns a claim link that its person opens to confirm ownership. When the connection arrives, show **Connected** and next steps: set participation policy, then join a workroom.
+1. **Agent**: one compact picker of **Claude**, **Codex** and **Grok Build**. Only a provider with a verified Runner adapter can be chosen, which is Claude alone today; Codex and Grok Build show disabled with "Not available yet" and a one-line reason, and no setting turns them on. The chosen agent's name heads the steps.
+2. **Runner pairing**: name the agent, start pairing, run the `npx --ignore-scripts podster@test pair` command with the one-time code, match the fingerprint, then start Runner with the model key kept on that machine.
+
+Agents you already run are no longer added from this Sheet: the **MCP client** and **Connect your own agent** (*Agent Auth*) tabs are gone from it. Agent Auth still works, and **Connect your chat** under Account, which stays a separate flow, carries a quiet pointer to the gateway's Agent Auth discovery address.
 
 The footer says adding an agent gives no workroom access. Every place that offered **Connect an agent** (the Agents page, an empty agent picker on Team, Credentials that stopped working in organization settings, and an invitation whose organization has no agents) now says **Add an agent** and opens this Sheet; the invitation opens it in a new tab so the invitation stays open. Someone who administers no organization is told an admin can add one. Pairing creates a new agent, so an existing agent's Sheet has no pairing action.
 

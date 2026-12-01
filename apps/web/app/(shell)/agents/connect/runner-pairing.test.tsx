@@ -101,12 +101,10 @@ describe("RunnerPairing", () => {
 
   it("starts with the name alone, then shows the exact command and the one-time code, with the code kept out of the command", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
-    const onStarted = vi.fn();
-    render(<RunnerPairing gateway={GATEWAY} providers={["claude"]} onStarted={onStarted} />);
+    render(<RunnerPairing gateway={GATEWAY} providers={["claude"]} />);
     await begin();
     // The provider isn't sent: pairing takes a name and nothing else.
     expect(calls[0]).toEqual({ path: "/api/pairing", method: "POST", body: { name: "Mac" } });
-    expect(onStarted).toHaveBeenCalledWith("agt_1");
     expect(screen.getByLabelText("Command for Runner")).toHaveTextContent(new RegExp(`^${COMMAND}$`));
     expect(screen.getByLabelText("Command for Runner").textContent).not.toContain(CODE);
     expect(screen.getByLabelText("One-time code")).toHaveTextContent(CODE);

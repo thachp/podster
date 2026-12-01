@@ -18,7 +18,8 @@ use wasm_bindgen::JsCast;
 
 const UNFINISHED: &str = "('open', 'offered', 'accepted', 'submitted')";
 const FINISHED: &str = "('completed', 'canceled')";
-const SLIM: &str = "id, title, status, assignee_id, reviewer_id, duration_days";
+/// Each task's number is read from `task_key`'s primary key with it (`crate::task_keys::NUMBER_COLUMN`, issue 793).
+const SLIM: &str = "id, title, status, assignee_id, reviewer_id, duration_days, (SELECT k.number FROM task_key k WHERE k.task_id = task.id) AS key_number";
 
 fn string_list(body: &Value, name: &str) -> R<Vec<String>> {
     body.get(name)
@@ -477,12 +478,13 @@ pub(super) fn read(sql: &SqlStorage, caller: &Caller, url: &Url) -> R<Value> {
         )?
     };
     let over = found.len() as i64 > MAX_PLAN_TASKS;
+    let prefix = crate::task_keys::prefix(sql)?;
     let tasks: Vec<Value> = found
         .iter()
         .take(MAX_PLAN_TASKS as usize)
         .map(|row| {
             json!({
-                "id": row["id"], "title": row["title"], "status": row["status"], "assignee": row["assignee_id"],
+                "id": row["id"], "key": crate::task_keys::from_row(prefix.as_deref(), row), "title": row["title"], "status": row["status"], "assignee": row["assignee_id"],
                 "reviewer": row["reviewer_id"], "duration_days": row["duration_days"],
             })
         })

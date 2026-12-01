@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { useId, useState, type FormEvent } from "react";
 import { Button } from "@/components/design-system/button";
 import { MarkdownField } from "@/components/markdown-editor/markdown-field";
+import { useEarlyInput } from "@/hooks/use-early-input";
 import { CommandNotice, useCommands } from "../team/commands";
 import { FIELD } from "../team/field";
 import { explainRefusal } from "../team/model";
@@ -44,6 +45,8 @@ const explain = (code: string, status: number) => DECISION_REFUSALS[code] ?? exp
 export function DecisionEditor({ roomId, record, category: initial = "architecture", tasks, onDone }: { roomId: string; record: Decision | null; category?: Category; tasks: TaskChoice[]; onDone?: () => void }) {
   const router = useRouter();
   const commands = useCommands(null);
+  // What someone types or picks before the page hydrates is handed to React, not lost.
+  const early = useEarlyInput();
   const [draft, setDraft] = useState<Draft>(() => draftOf(record, initial));
   const [pending, setPending] = useState(false);
   const ids = useId();
@@ -75,7 +78,7 @@ export function DecisionEditor({ roomId, record, category: initial = "architectu
   };
 
   return (
-    <form aria-label={creating ? "Propose a decision" : "Edit decision"} onSubmit={save} className="flex flex-col gap-5">
+    <form ref={early} aria-label={creating ? "Propose a decision" : "Edit decision"} onSubmit={save} className="flex flex-col gap-5">
       <CommandNotice commands={commands} />
       <div className="flex flex-col gap-1.5">
         <label htmlFor={`${ids}-title`} className={LABEL}>

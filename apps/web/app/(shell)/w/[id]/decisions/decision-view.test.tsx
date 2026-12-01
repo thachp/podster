@@ -53,6 +53,7 @@ describe("a decision", () => {
     view({ status: "accepted", can: { edit: false, decide: true } }, { replacements: [{ id: "dec_1", key: "ADR-0001", title: "Choose D1", status: "accepted" }, { id: "dec_2", key: "ADR-0002", title: "Move to PostgreSQL", status: "accepted" }, { id: "dec_3", key: "ADR-0003", title: "Draft", status: "proposed" }] });
     await userEvent.click(screen.getByRole("button", { name: "Supersede…" }));
     const select = screen.getByRole("combobox", { name: "Replaced by" });
+    expect(select).toHaveFocus();
     expect(within(select).getAllByRole("option").map((option) => option.textContent)).toEqual(["Choose an accepted decision", "ADR-0002 · Move to PostgreSQL"]);
     await userEvent.selectOptions(select, "dec_2");
     await userEvent.click(screen.getByRole("button", { name: "Supersede" }));

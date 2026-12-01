@@ -86,7 +86,7 @@ function StatusActions({ roomId, decision, replacements, archived }: { roomId: s
         >
           <label htmlFor={selectId} className="flex flex-col gap-1 text-sm font-medium">
             Replaced by
-            <select id={selectId} className="h-9 rounded-md border border-input bg-transparent px-2 text-sm" value={replacement} disabled={busy} onChange={(event) => setReplacement(event.target.value)}>
+            <select id={selectId} autoFocus className="h-9 rounded-md border border-input bg-transparent px-2 text-sm" value={replacement} disabled={busy} onChange={(event) => setReplacement(event.target.value)}>
               <option value="">Choose an accepted decision</option>
               {choices.map((link) => (
                 <option key={link.id} value={link.id}>

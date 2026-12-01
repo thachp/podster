@@ -68,7 +68,7 @@ const { default: Overview } = await import("./w/[id]/overview/page");
 const { default: Activity } = await import("./w/[id]/activity/page");
 const { default: Attention } = await import("./attention/page");
 const { default: Team } = await import("./w/[id]/team/page");
-const { default: AgentInRoom } = await import("./w/[id]/team/agents/[agent]/page");
+const { default: AgentProfile } = await import("./profiles/agents/[agent]/page");
 const { default: Settings } = await import("./w/[id]/settings/page");
 const settingsAt = (section?: string) => Settings({ params, searchParams: Promise.resolve({ section }) });
 const { default: YourWorkrooms } = await import("./workrooms/page");
@@ -236,10 +236,14 @@ describe("gateway calls per page render", () => {
     expect(spent()).toBe(7);
   });
 
-  it("An agent's page in the room: one page of the newest tasks and names, however much of it is the agent's", async () => {
-    await inRoom(() => AgentInRoom({ params: Promise.resolve({ id: "ws_1", agent: "agt_1" }) }));
-    expect(calls.toSorted()).toEqual(["/api/agents", "/api/orgs", "/api/orgs/org_a/members", "/api/v1/me", "/api/v1/workspaces/ws_1", "/api/v1/workspaces/ws_1/tasks?cursor=&order=newest"].toSorted());
-    expect(spent()).toBe(6);
+  it("An agent's profile (issue 784): the directory, then each of the viewer's rooms and, where it's there, one page of tasks", async () => {
+    path.current = "/profiles/agents/agt_1";
+    replies.set("/api/v1/workspaces", { ok: true, data: { workspaces: [{ workspace_id: "ws_1", workspace_name: "Hello World", role: "owner" }, { workspace_id: "ws_2", workspace_name: "Other", role: "member" }] } });
+    replies.set("/api/v1/workspaces/ws_1", { ok: true, data: room });
+    await withShell(() => AgentProfile({ params: Promise.resolve({ agent: "agt_1" }) }));
+    // ws_2 isn't readable here, so its tasks aren't read: each room the agent isn't in costs its one room read.
+    expect(calls.toSorted()).toEqual(["/api/agents", "/api/orgs", "/api/v1/me", "/api/v1/workspaces", "/api/v1/workspaces/ws_1", "/api/v1/workspaces/ws_2", "/api/v1/workspaces/ws_1/tasks?cursor=&order=newest"].toSorted());
+    expect(spent()).toBe(7);
   });
 
   it("Code and releases, for the owner with repositories and release off: the repository, release and visibility, and no grants or names", async () => {

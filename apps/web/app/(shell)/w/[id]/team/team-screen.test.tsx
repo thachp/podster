@@ -16,7 +16,7 @@ const props: TeamProps = {
     { principal_id: "per_adm", kind: "person", org_id: "org_a", role: "admin" },
   ],
   viewer: { id: "per_owner", orgs: ["org_a"], adminOrgs: ["org_a"] },
-  names: { agt_1: "Code Agent", agt_2: "Spare Agent" },
+  names: { agt_1: "Code Agent", agt_2: "Spare Agent", per_m: "Mia Member", per_adm: "Ada Admin" },
   orgNames: { org_a: "Org A" },
   orgs: [{ id: "org_a", name: "Org A" }],
   agents: [
@@ -94,13 +94,13 @@ describe("Team, as the owner", () => {
     render(<TeamScreen {...props} />);
     expect(within(row("Code Agent")).getByRole("link", { name: "Manage access" })).toHaveAttribute("href", "/w/ws_1/team?agent=agt_1");
     expect(within(row("Code Agent")).queryByRole("button", { name: "Make admin" })).not.toBeInTheDocument();
-    expect(within(row("per_m")).getByRole("button", { name: "Make admin" })).toBeInTheDocument();
-    expect(within(row("per_adm")).getByRole("button", { name: "Remove admin" })).toBeInTheDocument();
+    expect(within(row("Mia Member")).getByRole("button", { name: "Make admin" })).toBeInTheDocument();
+    expect(within(row("Ada Admin")).getByRole("button", { name: "Remove admin" })).toBeInTheDocument();
   });
 
   it("appoints an admin only after confirming, and shows the server's answer", async () => {
     render(<TeamScreen {...props} />);
-    await userEvent.click(within(row("per_m")).getByRole("button", { name: "Make admin" }));
+    await userEvent.click(within(row("Mia Member")).getByRole("button", { name: "Make admin" }));
     expect(sent).toEqual([]);
     await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Make admin" }));
     expect(await screen.findByText("They're now an admin of this workroom.")).toBeInTheDocument();
@@ -111,7 +111,7 @@ describe("Team, as the owner", () => {
   it("shows a refusal, and doesn't refresh as though something changed", async () => {
     reply = { status: 403, body: { error: { code: "not_allowed" } } };
     render(<TeamScreen {...props} />);
-    await userEvent.click(within(row("per_m")).getByRole("button", { name: "Revoke" }));
+    await userEvent.click(within(row("Mia Member")).getByRole("button", { name: "Revoke" }));
     await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Revoke access" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("nothing changed");
     expect(routerCalls.refresh).toBe(0);
@@ -120,7 +120,7 @@ describe("Team, as the owner", () => {
   it("doesn't say nothing changed after a server error, which may have come after the commit", async () => {
     reply = { status: 502, body: { error: { code: "bad_gateway" } } };
     render(<TeamScreen {...props} />);
-    await userEvent.click(within(row("per_m")).getByRole("button", { name: "Revoke" }));
+    await userEvent.click(within(row("Mia Member")).getByRole("button", { name: "Revoke" }));
     await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Revoke access" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("We can't tell whether this saved.");
   });
@@ -156,7 +156,7 @@ describe("Team, as the owner", () => {
   it("explains a stale page and offers the latest", async () => {
     reply = { status: 409, body: { error: { code: "version_conflict" } } };
     render(<TeamScreen {...props} />);
-    await userEvent.click(within(row("per_m")).getByRole("button", { name: "Revoke" }));
+    await userEvent.click(within(row("Mia Member")).getByRole("button", { name: "Revoke" }));
     await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Revoke access" }));
     await userEvent.click(await screen.findByRole("button", { name: "Review latest" }));
     expect(routerCalls.refresh).toBe(1);
@@ -219,7 +219,7 @@ describe("Team, in an archived room", () => {
     expect(screen.queryByRole("button", { name: "Make admin" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Actions" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Create invitation" })).not.toBeInTheDocument();
-    expect(within(row("per_m")).getByRole("button", { name: "Revoke" })).toBeInTheDocument();
+    expect(within(row("Mia Member")).getByRole("button", { name: "Revoke" })).toBeInTheDocument();
     expect(within(row("ivt_1")).getByRole("button", { name: "Withdraw" })).toBeInTheDocument();
   });
 
@@ -231,7 +231,7 @@ describe("Team, in an archived room", () => {
   it("explains workspace_archived if a stale page tries anyway", async () => {
     reply = { status: 409, body: { error: { code: "workspace_archived" } } };
     render(<TeamScreen {...props} />);
-    await userEvent.click(within(row("per_m")).getByRole("button", { name: "Make admin" }));
+    await userEvent.click(within(row("Mia Member")).getByRole("button", { name: "Make admin" }));
     await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Make admin" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("This workroom is archived");
   });
@@ -336,7 +336,7 @@ describe("Team, for others", () => {
     render(<TeamScreen {...props} viewer={{ id: "per_adm", orgs: ["org_a"], adminOrgs: [] }} />);
     expect(screen.queryByRole("button", { name: "Make admin" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Remove admin" })).not.toBeInTheDocument();
-    expect(within(row("per_m")).getByRole("button", { name: "Revoke" })).toBeInTheDocument();
+    expect(within(row("Mia Member")).getByRole("button", { name: "Revoke" })).toBeInTheDocument();
     // Their own row offers only leaving (decision 239).
     expect(within(row("You")).getAllByRole("button").map((button) => button.textContent)).toEqual(["Leave workroom"]);
     await openSheet("Add from your organization");
@@ -356,7 +356,18 @@ describe("Team, for others", () => {
     render(<TeamScreen {...props} policyVersion={null} invitations={null} viewer={{ id: "per_b", orgs: ["org_b"], adminOrgs: ["org_b"] }} />);
     expect(within(row("agt_x")).getByRole("link", { name: "View access" })).toBeInTheDocument();
     expect(within(row("Code Agent")).queryByRole("link", { name: /access/ })).not.toBeInTheDocument();
-    expect(within(row("Code Agent")).getByRole("link", { name: "Agent page" })).toHaveAttribute("href", "/w/ws_1/team/agents/agt_1");
+    // Its one profile, not a page of its own in the room (issue 784).
+    expect(within(row("Code Agent")).getByRole("link", { name: "Agent page" })).toHaveAttribute("href", "/profiles/agents/agt_1?room=ws_1");
+  });
+
+  it("shows people by the names the viewer can read, and anyone else as a neutral word, never their ID (issue 784)", () => {
+    render(<TeamScreen {...props} viewer={{ id: "per_adm", orgs: ["org_a"], adminOrgs: [] }} names={{ agt_1: "Code Agent" }} />);
+    expect(screen.queryByText("per_m")).not.toBeInTheDocument();
+    expect(screen.queryByText("per_owner")).not.toBeInTheDocument();
+    // The owner and the member: neither has a name this viewer can read.
+    expect(screen.getAllByText("Unnamed person")).toHaveLength(2);
+    // An agent with no readable name still shows as its ID, as before.
+    expect(row("agt_x")).toBeInTheDocument();
   });
 
   it("UI-07: a hostile agent name stays plain text and gets its label", () => {

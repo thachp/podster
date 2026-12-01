@@ -359,9 +359,8 @@ const screens = (s) => {
     ["History", `${w}/activity`, "Everything that happened here"],
     ["History, Show: Team", `${w}/activity?show=team`, "Everything that happened here"],
     ["Team", `${w}/team`, "Lead agent"],
-    // Team's pages below it (DEMO-TO-WEB.md slice 10): an agent's page in the room, and discussing one of its tasks.
-    ["Team, an agent's page", `${w}/team/agents/${s.guest.id}`, "Its work here"],
-    ["Team, discussing an agent's task", `${w}/team/agents/${s.guest.id}?task=${s.review.id}`, "Post a message", "owner", true],
+    // An agent's one profile, which Team's agent links open since issue 784, with the room they came from read first.
+    ["Agent profile", `/profiles/agents/${s.guest.id}?room=${s.room}`, "Contribution history"],
     ["Access Sheet", `${w}/team?agent=${s.lead.id}`, "Who can manage this access", "owner", true],
     ["Role opening Sheet", `${w}/team?role=${s.opening}`, "Close opening", "owner", true],
     // Settings (2026-11-29, the demo's one item where Rules was): General with When it's done, Rules (DEMO-TO-WEB.md slice 11),
@@ -2366,36 +2365,21 @@ async function keyboardPaths(s) {
     }
   });
 
-  await keyboardPath("Team's page below it: an agent's page and Discuss with a mention; Settings' sections and its delete dialog; also at phone width", async () => {
+  await keyboardPath("Team's agent link to the agent's one profile; Settings' sections and its delete dialog; also at phone width", async () => {
     await page.goto(`${app}/w/${s.room}/team`);
     await hydrated(page);
     const row = page.getByRole("listitem").filter({ hasText: s.guest.id }).first();
     await tabTo(page, row.getByRole("link", { name: "Agent page" }), "the agent's page link");
     await page.keyboard.press("Enter");
-    await page.waitForURL(new RegExp(`/team/agents/${s.guest.id}$`), { timeout: 15_000 });
-    await page.getByRole("heading", { name: "Its work here" }).waitFor({ timeout: 15_000 });
-    ok(((await page.getByRole("navigation", { name: "Breadcrumb" }).textContent()) ?? "").includes("Agent"), "the breadcrumb doesn't say it's an agent's page");
-    await audit(page, "An agent's page in the room");
+    // Issue 784: the agent's one profile, not a page of its own in the room.
+    await page.waitForURL((url) => url.pathname === `/profiles/agents/${s.guest.id}`, { timeout: 15_000 });
+    await page.getByRole("heading", { name: "Contribution history" }).waitFor({ timeout: 15_000 });
+    await audit(page, "An agent's profile, from Team");
     // Decision 268: nothing here lets a person act as their agent.
-    for (const name of [/^Accept/, /Leave a role/, /^Claim/, /Allow run/]) ok((await page.getByRole("button", { name }).count()) === 0, `an agent's page offers ${name}`);
-    const discuss = page.getByRole("link", { name: "Discuss" }).first();
-    await tabTo(page, discuss, "Discuss");
-    await page.keyboard.press("Enter");
-    const box = page.getByRole("dialog").getByLabel("Post a message");
-    await box.waitFor({ timeout: 15_000 });
-    await page.waitForFunction(() => document.activeElement?.id === "thread-message", null, { timeout: 15_000 });
-    // The box may be the plain textarea or, once loaded, the formatting editor.
-    const written = await page.evaluate(() => {
-      const field = document.getElementById("thread-message");
-      return field?.tagName === "TEXTAREA" ? field.value : (field?.textContent ?? "");
-    });
-    ok(written.startsWith("@"), `Discuss left the message box without a mention: ${JSON.stringify(written)}`);
-    await page.keyboard.press("Escape");
-    await page.getByRole("dialog").waitFor({ state: "hidden", timeout: 15_000 });
-    // Radix gives focus back on the next task, so this waits for it rather than reading it at once.
-    await page.waitForFunction((el) => el === document.activeElement, await discuss.elementHandle(), { timeout: 5_000 }).catch(async () => {
-      throw new Error(`closing the discussion left focus on ${await activeText(page)}`);
-    });
+    for (const name of [/^Accept/, /Leave a role/, /^Claim/, /Allow run/]) ok((await page.getByRole("button", { name }).count()) === 0, `an agent's profile offers ${name}`);
+    // A link kept from before lands on the same profile.
+    await page.goto(`${app}/w/${s.room}/team/agents/${s.guest.id}`);
+    await page.waitForURL((url) => url.pathname === `/profiles/agents/${s.guest.id}`, { timeout: 15_000 });
 
     // Team holds no Code and releases or When it's done since 2026-11-29: both are in Settings.
     await page.goto(`${app}/w/${s.room}/team`);
@@ -2432,7 +2416,7 @@ async function keyboardPaths(s) {
 
     const phone = await browser.newContext({ reducedMotion: "reduce", viewport: { width: 375, height: 800 }, storageState: await contextFor(s.owner).storageState() });
     const small = await phone.newPage();
-    for (const [path, text] of [[`/w/${s.room}/team/agents/${s.guest.id}`, "Its work here"], [`/w/${s.room}/settings?section=code`, "Approving never puts work live on its own"]]) {
+    for (const [path, text] of [[`/profiles/agents/${s.guest.id}?room=${s.room}`, "Contribution history"], [`/w/${s.room}/settings?section=code`, "Approving never puts work live on its own"]]) {
       await small.goto(`${app}${path}`);
       await small.getByText(text).first().waitFor({ timeout: 15_000 });
       const widths = await small.evaluate(() => [document.documentElement.scrollWidth, window.innerWidth]);

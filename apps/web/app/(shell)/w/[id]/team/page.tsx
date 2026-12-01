@@ -6,7 +6,7 @@ import { loadPeopleNames } from "../tasks/load-tasks";
 import { addableAgents, membersOf, toPending, type InvitationRow, type RoleRead } from "./model";
 import { TeamScreen, type AgentOption } from "./team-screen";
 
-type AgentRow = AgentOption & { revoked_at: number | null; description?: string | null };
+type AgentRow = AgentOption & { revoked_at: number | null };
 
 /**
  * Team (DEMO-TO-WEB.md slice 10, after `apps/demo`'s `team()` at `efda2c06`): who works here, the open roles and the
@@ -47,7 +47,8 @@ export default async function Team({ params }: { params: Promise<{ id: string }>
       policyVersion={canManage ? room.policy_version : null}
       members={membersOf(room)}
       viewer={{ id: identity.data.id, orgs: identity.data.orgs, adminOrgs: identity.data.admin_orgs }}
-      // Only what the viewer's own organizations can name. Other organizations' names have no read yet, so they show as IDs.
+      // Only what the viewer's own organizations can name. Other organizations' people have no read of their names yet, so they
+      // show as a neutral word, and other organizations' agents as their IDs.
       names={names}
       orgNames={Object.fromEntries(orgs.map((org) => [org.id, org.name]))}
       orgs={organizations.ok ? orgs.map(({ id: orgId, name }) => ({ id: orgId, name })) : null}
@@ -55,9 +56,6 @@ export default async function Team({ params }: { params: Promise<{ id: string }>
       agents={agents.ok && roomOrg ? addableAgents(agentRows, roomOrg) : null}
       agentsPartial={agents.ok && agents.data.truncated === true}
       roles={roles.ok ? roles.data : null}
-      // The directory: the agent Sheet's skills, and which agents have a page this viewer can open.
-      agentDescriptions={agents.ok ? Object.fromEntries(agentRows.flatMap((agent) => (agent.description ? [[agent.id, agent.description]] : []))) : null}
-      profiles={agents.ok ? agentRows.map((agent) => agent.id) : null}
       invitations={invitations?.ok ? { pending: invitations.data.invitations.map(toPending), complete: !invitations.data.truncated } : null}
     />
   );

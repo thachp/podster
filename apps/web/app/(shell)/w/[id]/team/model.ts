@@ -160,6 +160,21 @@ export function relationship(room: Pick<Workroom, "owner" | "members">, viewer: 
 /** People and agents of the viewer's own organizations aren't external to them. */
 export const isExternal = (orgId: string, viewer: Pick<Viewer, "orgs">) => !viewer.orgs.includes(orgId);
 
+/** What a person is called when no read gives the viewer their name. */
+export const UNNAMED_PERSON = "Unnamed person";
+
+/**
+ * What to call a participant on Team (issue 784). A name only from what the viewer can already read: their own
+ * organizations' people and agents. A person with none, such as someone from another organization, gets a neutral word
+ * rather than their ID, and nothing more about them is read for it. An agent with none still shows as its ID, as does
+ * anyone whose kind the room's read doesn't say.
+ */
+export function nameOf(id: string, kind: Member["kind"] | undefined, names: Record<string, string>) {
+  const name = names[id];
+  if (name !== undefined) return plainName(name);
+  return kind === "person" ? UNNAMED_PERSON : plainName(id);
+}
+
 /** What to say about a refused command. Every refusal changes nothing, and none of them say why beyond what the viewer knows. */
 export function explainRefusal(code: string, status = 400) {
   // A server error can come after the change committed, so it can't say nothing changed.

@@ -839,3 +839,6 @@ jobs:
       # The Runner test pre-release's script: every refusal, both stages with stand-ins for gh and npm, and the version edit
       # on the real Runner files in a scratch repository. It pushes, dispatches and approves nothing outside that folder.
       - run: scripts/test/release-runner-test-selftest
+      # The merge queue: its order, its lock, its stop at the first failure and resume, the stacked rebase, the own-diff
+      # check and the deploy's retries, with stand-ins for gh, git, merge-gate and deploy-staging. It changes nothing.
+      - run: scripts/test/merge-queue-selftest

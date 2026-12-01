@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SheetLink } from "@/components/sheet/target-sheet";
 import { setUrl } from "@/test/next-navigation";
@@ -49,6 +49,8 @@ const stage = async () => {
       <TaskSheet me="per_me" names={{}} room={ROOM} resolve={(target) => ({ workspace: "ws_1", task: target })} />
     </>,
   );
+  // The stage is in the Release tab.
+  fireEvent.click(await screen.findByRole("tab", { name: "Release" }));
   return screen.findByTestId("deployment-stage");
 };
 

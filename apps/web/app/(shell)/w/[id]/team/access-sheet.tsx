@@ -1,23 +1,26 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { AuthorLine } from "@/components/agent-content/agent-content";
 import { plainName } from "@/components/agent-content/text";
-import { TargetSheet, type SheetApi } from "@/components/sheet/target-sheet";
+import type { SheetApi } from "@/components/sheet/target-sheet";
 import { clientCommand, clientQuery } from "@/lib/gateway/client";
 import type { Workroom } from "@/lib/workroom";
-import { ConfirmAction } from "./confirm-action";
+import { AgentActionsMenu } from "../../../agents/agent-actions-menu";
+import type { AgentConnection } from "../../../agents/model";
+import type { GatewayResult } from "@/lib/gateway/result";
+import { ConfirmDialog } from "./confirm-action";
 import { FIELD, MOBILE_TARGET } from "./field";
 import { accessLabel, isExternal, matchingPreset, memberScopes, membersOf, PRESET_LABELS, PRESET_ROLES, PRESET_SCOPES, PRESET_SUMMARIES, presetOptions, roleLabel, SCOPE_CHOICES, widensAccess, type Member, type RoleRead, type Scopes, type Viewer } from "./model";
 import { Notice } from "@/components/design-system/layout";
 
 type Connection = { id: string; status: string; generation: number };
-type Ended = "revoked" | "withdrawn" | "disconnected";
+export type Ended = "revoked" | "withdrawn" | "disconnected";
 
 /** What the viewer may see of this agent's access. The API said so on this read; nothing here is remembered from the list. */
-type Access = { member: Member; policyVersion: number | null; archived: boolean; connection: Connection | null; ended: Ended | null; holdsOpening: string | null };
+export type Access = { member: Member; policyVersion: number | null; archived: boolean; connection: Connection | null; ended: Ended | null; holdsOpening: string | null };
 
 const CONNECTION_LABELS: Record<string, string> = { active: "Connected", disconnecting: "Disconnecting", disconnected: "Disconnected" };
 
@@ -29,51 +32,42 @@ const ENDED_COPY: Record<Ended, string> = {
 
 const reachable = (status: number) => status < 500 && status !== 429;
 
-type Props = { roomId: string; roomName: string; viewer: Viewer; names: Record<string, string>; orgNames: Record<string, string> };
+/** Where the agent Sheet was opened from Team: the room whose own sections and actions it adds. */
+export type RoomContext = { roomId: string; roomName: string; viewer: Viewer; names: Record<string, string>; orgNames: Record<string, string> };
+
+/** The target this Sheet has just ended, so the reload after it reads as that result and not as a missing agent. */
+export type EndedMemory = { target: string; how: Ended; last: Access };
 
 /**
- * Manage access. The target comes from the URL and can't change here, and each read goes back to the room and the agent's
- * own organization, so a stale tab or a hand-typed URL gets what the server says now. What it hides is only a hint: the
- * commands below are refused by Rust if the viewer's authority has gone.
+ * The room's side of the agent Sheet. Each read goes back to the room and the agent's own organization, so a stale tab or a
+ * hand-typed URL gets what the server says now. What it hides is only a hint: the commands are refused by Rust if the
+ * viewer's authority has gone. `connection` is the agent's own read, which only its organization's admins get.
  */
-export function AccessSheet({ roomId, roomName, viewer, names, orgNames }: Props) {
-  // The target this Sheet has just ended, so the reload after it reads as that result and not as a missing agent.
-  const ended = useRef<{ target: string; how: Ended; last: Access } | null>(null);
-
-  const label = (id: string) => plainName(names[id] ?? id);
-
-  return (
-    <TargetSheet<Access>
-      param="agent"
-      size="permission"
-      noun="workroom's access"
-      load={async (target, { signal }) => {
-        const [room, roles, connection] = await Promise.all([clientQuery<Workroom>(`/api/v1/workspaces/${encodeURIComponent(roomId)}`, { signal }), clientQuery<RoleRead>(`/api/v1/workspaces/${encodeURIComponent(roomId)}/roles`, { signal }).catch(() => null), clientQuery<Connection>(`/api/agents/${encodeURIComponent(target)}`, { signal })]);
-        if (!room.ok) {
-          if (!reachable(room.status)) throw new Error(room.code);
-          return null;
-        }
-        if (!connection.ok && !reachable(connection.status)) throw new Error(connection.code);
-        const member = membersOf(room.data).find((row) => row.principal_id === target && row.kind === "agent");
-        const policyVersion = room.data.policy_version ?? null;
-        // Neither the room's authority nor the agent's organization: the same as if it weren't there. This comes first, so a
-        // result this Sheet remembers can't show to someone who has since lost their authority.
-        if (policyVersion === null && !connection.ok) return null;
-        if (!member) return ended.current?.target === target ? { ...ended.current.last, connection: connection.ok ? connection.data : ended.current.last.connection, ended: ended.current.how } : null;
-        const held = roles?.ok ? roles.data.roles.find((role) => role.holders?.includes(target)) : undefined;
-        return { member, policyVersion, archived: room.data.status === "archived", connection: connection.ok ? connection.data : null, ended: null, holdsOpening: held ? plainName(held.title) : null };
-      }}
-      title={(access) => label(access.member.principal_id)}
-      description={() => `Workroom: ${plainName(roomName)}`}
-      version={(access) => access.policyVersion}
-    >
-      {(api) => <AccessBody key={api.data.policyVersion ?? "read-only"} api={api} roomId={roomId} roomName={roomName} viewer={viewer} label={label(api.data.member.principal_id)} orgName={orgNames[api.data.member.org_id] ?? api.data.member.org_id} onEnded={(how) => (ended.current = { target: api.binding.target, how, last: api.data })} />}
-    </TargetSheet>
-  );
+export async function loadAccess(roomId: string, target: string, signal: AbortSignal, ended: EndedMemory | null): Promise<{ access: Access | null; connection: GatewayResult<AgentConnection> }> {
+  const [room, roles, connection] = await Promise.all([clientQuery<Workroom>(`/api/v1/workspaces/${encodeURIComponent(roomId)}`, { signal }), clientQuery<RoleRead>(`/api/v1/workspaces/${encodeURIComponent(roomId)}/roles`, { signal }).catch(() => null), clientQuery<AgentConnection>(`/api/agents/${encodeURIComponent(target)}`, { signal })]);
+  if (!room.ok) {
+    if (!reachable(room.status)) throw new Error(room.code);
+    return { access: null, connection };
+  }
+  if (!connection.ok && !reachable(connection.status)) throw new Error(connection.code);
+  const member = membersOf(room.data).find((row) => row.principal_id === target && row.kind === "agent");
+  const policyVersion = room.data.policy_version ?? null;
+  // Neither the room's authority nor the agent's organization: the same as if it weren't there. This comes first, so a
+  // result this Sheet remembers can't show to someone who has since lost their authority.
+  if (policyVersion === null && !connection.ok) return { access: null, connection };
+  if (!member) return { access: ended?.target === target ? { ...ended.last, connection: connection.ok ? connection.data : ended.last.connection, ended: ended.how } : null, connection };
+  const held = roles?.ok ? roles.data.roles.find((role) => role.holders?.includes(target)) : undefined;
+  return { access: { member, policyVersion, archived: room.data.status === "archived", connection: connection.ok ? connection.data : null, ended: null, holdsOpening: held ? plainName(held.title) : null }, connection };
 }
 
-function AccessBody({ api, roomId, roomName, viewer, label, orgName, onEnded }: { api: SheetApi<Access>; roomId: string; roomName: string; viewer: Viewer; label: string; orgName: string; onEnded: (how: Ended) => void }) {
-  const { data, run, saving, dirty, setDirty, close } = api;
+type Confirming = "revoke" | "withdraw" | "disconnect";
+
+/**
+ * Manage access: the room's own sections of the agent Sheet. Its actions that end something (revoke, withdraw and disconnect)
+ * are in the Sheet's overflow menu beside Close, each with its own scope, eligibility and confirmation.
+ */
+export function AccessBody({ api, data, roomId, roomName, viewer, label, orgName, onEnded, menuSlot }: { api: SheetApi<unknown>; data: Access; roomId: string; roomName: string; viewer: Viewer; label: string; orgName: string; onEnded: (how: Ended) => void; menuSlot: HTMLElement | null }) {
+  const { run, saving, dirty, setDirty, close } = api;
   const { member, policyVersion, connection } = data;
   const canManage = policyVersion !== null && data.ended === null;
   // An archived room can still lose a participant, but its roles can't change.
@@ -92,6 +86,9 @@ function AccessBody({ api, roomId, roomName, viewer, label, orgName, onEnded }: 
   const changesRole = newRole !== undefined && newRole !== member.role;
   const stopsReviewing = saved.review === "when_named" && saved.artifacts !== "shared" && (scopes.review === "none" || scopes.artifacts === "shared");
   const statusRef = useRef<HTMLParagraphElement>(null);
+  const menuTrigger = useRef<HTMLButtonElement>(null);
+  // The one asked about stays named while its dialog closes, so focus can move on from it.
+  const [confirming, setConfirming] = useState<{ which: Confirming; open: boolean } | null>(null);
   const room = plainName(roomName);
   const memberPath = `/api/v1/workspaces/${encodeURIComponent(roomId)}/members`;
 
@@ -121,8 +118,41 @@ function AccessBody({ api, roomId, roomName, viewer, label, orgName, onEnded }: 
     if (!result?.ok) showTop();
   };
 
+  const ending: Record<Confirming, { title: ReactNode; description: string; confirm: string; destructive?: boolean; action: () => Promise<void> }> = {
+    revoke: {
+      title: <>Revoke “{label}” from “{room}”?</>,
+      description: "It loses access to this workroom straight away. Its tasks follow the departure rules, and its submitted work and history stay.",
+      confirm: "Revoke access",
+      destructive: true,
+      action: () => end("revoked", (target, version) => clientCommand(`${memberPath}/${encodeURIComponent(target)}`, { policy_version: version }, { method: "DELETE", idempotencyKey: revokeKey.current })),
+    },
+    withdraw: {
+      title: <>Withdraw “{label}” from “{room}”?</>,
+      description: "Your organization takes this agent out of this workroom. It can come back only with your organization's consent.",
+      confirm: "Withdraw agent",
+      action: () => end("withdrawn", (target) => clientCommand(`${memberPath}/${encodeURIComponent(target)}/withdraw`, {})),
+    },
+    disconnect: {
+      title: <>Disconnect “{label}” from every workroom?</>,
+      description: "Its credentials stop working and it leaves all workrooms. This isn't finished until every workroom confirms it. Reconnecting doesn't bring back any workroom's access.",
+      confirm: "Disconnect agent",
+      action: () => end("disconnected", (target) => clientCommand(`/api/agents/${encodeURIComponent(target)}/disconnect`, {})),
+    },
+  };
+  // Each with the gate its button had: the room's authority to revoke, the agent's organization to withdraw or disconnect.
+  const items = data.ended
+    ? []
+    : [
+        ...(canManage ? [{ id: "revoke" as const, label: "Revoke workroom access", destructive: true }] : []),
+        ...(isOwner ? [{ id: "withdraw" as const, label: "Withdraw from workroom" }] : []),
+        ...(isOwner && connection.status === "active" ? [{ id: "disconnect" as const, label: "Disconnect everywhere" }] : []),
+      ];
+  const shown = confirming ? ending[confirming.which] : null;
+
   return (
     <div className="space-y-5">
+      <AgentActionsMenu items={items.map((item) => ({ ...item, onSelect: () => setConfirming({ which: item.id, open: true }) }))} disabled={saving} triggerRef={menuTrigger} slot={menuSlot} />
+      {shown && confirming ? <ConfirmDialog open={confirming.open} onOpenChange={(open) => setConfirming({ ...confirming, open })} title={shown.title} description={shown.description} confirm={shown.confirm} destructive={shown.destructive} focusAfter={statusRef} returnFocus={menuTrigger} action={shown.action} /> : null}
       <p ref={statusRef} tabIndex={-1} role="status" className="outline-none">
         {data.ended === "disconnected" && connection?.status !== "disconnected" ? "Disconnecting. This isn't finished until every workroom confirms it." : data.ended ? ENDED_COPY[data.ended] : null}
       </p>
@@ -245,43 +275,6 @@ function AccessBody({ api, roomId, roomName, viewer, label, orgName, onEnded }: 
       ) : (
         <footer className="space-y-3 border-t pt-4">
           {canEdit ? <p className="text-sm text-muted-foreground">Saving workroom access doesn't grant GitHub, merge or deployment access.</p> : null}
-          <div className="flex flex-wrap gap-2">
-            {canManage ? (
-              <ConfirmAction
-                label="Revoke workroom access"
-                variant="destructive"
-                destructive
-                disabled={saving}
-                title={<>Revoke “{label}” from “{room}”?</>}
-                description="It loses access to this workroom straight away. Its tasks follow the departure rules, and its submitted work and history stay."
-                confirm="Revoke access"
-                focusAfter={statusRef}
-                action={() => end("revoked", (target, version) => clientCommand(`${memberPath}/${encodeURIComponent(target)}`, { policy_version: version }, { method: "DELETE", idempotencyKey: revokeKey.current }))}
-              />
-            ) : null}
-            {isOwner ? (
-              <ConfirmAction
-                label="Withdraw from workroom"
-                disabled={saving}
-                title={<>Withdraw “{label}” from “{room}”?</>}
-                description="Your organization takes this agent out of this workroom. It can come back only with your organization's consent."
-                confirm="Withdraw agent"
-                focusAfter={statusRef}
-                action={() => end("withdrawn", (target) => clientCommand(`${memberPath}/${encodeURIComponent(target)}/withdraw`, {}))}
-              />
-            ) : null}
-            {isOwner && connection.status === "active" ? (
-              <ConfirmAction
-                label="Disconnect everywhere"
-                disabled={saving}
-                title={<>Disconnect “{label}” from every workroom?</>}
-                description="Its credentials stop working and it leaves all workrooms. This isn't finished until every workroom confirms it. Reconnecting doesn't bring back any workroom's access."
-                confirm="Disconnect agent"
-                focusAfter={statusRef}
-                action={() => end("disconnected", (target) => clientCommand(`/api/agents/${encodeURIComponent(target)}/disconnect`, {}))}
-              />
-            ) : null}
-          </div>
           <div className="flex flex-wrap justify-end gap-2">
             <Button type="button" variant="outline" className={MOBILE_TARGET} disabled={saving} onClick={close}>
               Cancel

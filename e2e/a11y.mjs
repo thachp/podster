@@ -323,6 +323,8 @@ const screens = (s) => {
     ["Your agents", "/agents", "Lead agent"],
     ["Agent Sheet", `/agents?agent=${s.lead.id}`, "Lead agent", "owner", true],
     ["Disconnected agent Sheet", `/agents?agent=${s.off.id}`, "Disconnected agent", "owner", true],
+    // The agent Sheet's "Open as page" (issue 737): an agent's own page, from the directory alone.
+    ["Agent's own page", `/profiles/agents/${s.lead.id}`, "Contribution history"],
     ["Add an agent Sheet", "/agents/connect", "Start pairing", "owner", true],
     ["Account", "/account", "Ada Owner"],
     ["Notifications", "/notifications", "Notifications"],
@@ -333,8 +335,8 @@ const screens = (s) => {
     // DEMO-TO-WEB.md slice 12: Create an organization on its own page, and an agent the organization owns, with its inbox as IDs.
     ["Create an organization", "/organizations/new", "Its first admin"],
     ["Organization, an agent's inbox", `/organizations/${s.owner.org}/agents/${s.lead.id}`, "You can see everything this agent receives"],
-    // Who can see it moved here from Settings (DEMO-TO-WEB slice 8), with the preview to confirm.
-    ["Brief", `${w}/overview`, "What would be public"],
+    // Brief shows who can see it as a summary, and links to General to change it (issue 739).
+    ["Brief", `${w}/overview`, "Change who can see it"],
     // From the input asset fixture: a row in each scan state, and the attach picker.
     ["Brief, files agents can read", `${w}/overview`, "Scan failed"],
     ["Task Sheet, attached files", `${w}/tasks?task=${s.reviewScreen.id}`, "No known malware found.", "owner", true],
@@ -360,12 +362,14 @@ const screens = (s) => {
     // Team's pages below it (DEMO-TO-WEB.md slice 10): an agent's page in the room, and discussing one of its tasks.
     ["Team, an agent's page", `${w}/team/agents/${s.guest.id}`, "Its work here"],
     ["Team, discussing an agent's task", `${w}/team/agents/${s.guest.id}?task=${s.review.id}`, "Post a message", "owner", true],
-    ["Access Sheet", `${w}/team?agent=${s.lead.id}`, "Revoke workroom access", "owner", true],
+    ["Access Sheet", `${w}/team?agent=${s.lead.id}`, "Who can manage this access", "owner", true],
     ["Role opening Sheet", `${w}/team?role=${s.opening}`, "Close opening", "owner", true],
     // Settings (2026-11-29, the demo's one item where Rules was): General with When it's done, Rules (DEMO-TO-WEB.md slice 11),
     // read-only for someone who can't change it, and Code and releases (slice 10), whose old link under Team lands there.
     ["Settings, General", `${w}/settings`, "When it's done"],
-    ["Settings, General with an admin to transfer to", `/w/${s.transferRoom}/settings`, "Transfer ownership"],
+    // Who can see it, opened by the hash Brief's link carries, with the preview to confirm (issue 739).
+    ["Settings, General, who can see it", `${w}/settings#general-visibility`, "What would be public"],
+    ["Settings, General with an admin to transfer to", `/w/${s.transferRoom}/settings#general-ownership`, "Transfer ownership"],
     ["Settings, General read-only for a guest", `/w/${s.limitedRoom}/settings`, "Only the workroom's owner and admins can see this.", "viewer", false, s.teamOrgId],
     ["Settings, Rules", `${w}/settings?section=rules`, "Who can join"],
     ["Settings, Rules read-only for a guest", `/w/${s.limitedRoom}/settings?section=rules`, "Only its owner and admins can change them.", "viewer", false, s.teamOrgId],
@@ -1124,19 +1128,8 @@ async function keyboardPaths(s) {
       ok(lost.length === 0, `${path.split("?")[0]} shows what React doesn't hold: ${lost.join(", ")}`);
     }
     // Team's forms open in modals from its action menu (owner, 2026-11-29), so none is on the page before it hydrates.
-    // Brief's goal and brief are edited in place, so they're never on the page before it hydrates. Its topic is.
-    const { own } = await fillEarly(`/w/${s.room}/overview`, s.owner);
-    const save = own.getByRole("button", { name: "Save topic" });
-    ok(await save.isEnabled(), "Save topic stayed disabled for a topic chosen early");
-    // The browser restores fields on coming back, which can land after the form has hydrated.
-    await own.goto(`${app}/agents`);
-    await own.goBack();
-    await hydrated(own);
-    await own.waitForTimeout(500);
-    const topic = await own.getByLabel("Topic").inputValue();
-    console.log(`     coming back, the browser ${topic ? "restored" : "didn't restore"} the topic`);
-    ok(!topic || (await save.isEnabled()), "a restored topic left Save topic disabled");
-    await own.close();
+    // Brief's goal and brief are edited in place, and General's rename, transfer and who-can-see controls open behind their
+    // row's button (issue 739), so none of those is on the page before it hydrates either.
   });
 
   await keyboardPath("a filter ticked before the page is ready is applied, once", async () => {
@@ -2391,7 +2384,12 @@ async function keyboardPaths(s) {
     const box = page.getByRole("dialog").getByLabel("Post a message");
     await box.waitFor({ timeout: 15_000 });
     await page.waitForFunction(() => document.activeElement?.id === "thread-message", null, { timeout: 15_000 });
-    ok((await box.inputValue()).startsWith("@"), `Discuss left the message box without a mention: ${JSON.stringify(await box.inputValue())}`);
+    // The box may be the plain textarea or, once loaded, the formatting editor.
+    const written = await page.evaluate(() => {
+      const field = document.getElementById("thread-message");
+      return field?.tagName === "TEXTAREA" ? field.value : (field?.textContent ?? "");
+    });
+    ok(written.startsWith("@"), `Discuss left the message box without a mention: ${JSON.stringify(written)}`);
     await page.keyboard.press("Escape");
     await page.getByRole("dialog").waitFor({ state: "hidden", timeout: 15_000 });
     // Radix gives focus back on the next task, so this waits for it rather than reading it at once.
@@ -2550,10 +2548,15 @@ async function keyboardPaths(s) {
     const row = page.getByRole("listitem").filter({ hasText: "Revokee agent" });
     await tabTo(page, row.getByRole("link", { name: "Manage access" }), "Manage access");
     await page.keyboard.press("Enter");
-    const revoke = page.getByRole("button", { name: "Revoke workroom access" });
-    await revoke.waitFor({ timeout: 15_000 });
+    // Revoke is in the overflow menu beside Close (issue 737), with Withdraw and Disconnect where the viewer may use them.
+    const more = page.getByRole("button", { name: "More actions" });
+    await more.waitFor({ timeout: 15_000 });
     ok(await insideDialog(page), `opening the Sheet left focus on ${await activeText(page)}`);
-    await tabTo(page, revoke, "Revoke workroom access");
+    await tabTo(page, more, "More actions");
+    await page.keyboard.press("Enter");
+    const revoke = page.getByRole("menuitem", { name: "Revoke workroom access" });
+    await revoke.waitFor({ timeout: 15_000 });
+    ok(await revoke.evaluate((el) => el === document.activeElement), `opening the menu left focus on ${await activeText(page)}`);
     await page.keyboard.press("Enter");
     const dialog = page.getByRole("alertdialog");
     await dialog.waitFor({ timeout: 15_000 });
@@ -2569,10 +2572,11 @@ async function keyboardPaths(s) {
   await keyboardPath("ownership screens at phone width", async () => {
     const phone = await browser.newContext({ reducedMotion: "reduce", viewport: { width: 375, height: 800 }, storageState: await contextFor(s.owner).storageState() });
     const small = await phone.newPage();
-    for (const [label, path, control] of [["recovery", "/organization", "Name new owner"], ["transfer", `/w/${s.transferRoom}/settings`, "Transfer ownership"]]) {
+    for (const [label, path, control] of [["recovery", "/organization", "Name new owner"], ["transfer opener", `/w/${s.transferRoom}/settings`, "Transfer"], ["transfer", `/w/${s.transferRoom}/settings#general-ownership`, "Transfer ownership"]]) {
       await small.goto(`${app}${path}`);
       await hydrated(small);
-      const button = small.getByRole("button", { name: control }).first();
+      // General's Ownership row keeps the transfer form behind its Transfer button (issue 739), and its hash opens it.
+      const button = small.getByRole("button", { name: control, exact: true }).first();
       await button.waitFor({ timeout: 15_000 });
       const overflow = await small.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
       ok(overflow <= 0, `${label} scrolls sideways by ${overflow}px at 375px`);
@@ -2642,10 +2646,10 @@ async function keyboardPaths(s) {
   // and one that doesn't fails the run.
   const MIN_STAYED_SCRIPTS = { sheet: 5, oversight: 6 };
   const ALL_STAY = "all";
-  // The task Sheet has no tabs since DEMO-TO-WEB slice 6: its messages are in one stream with its events, shown on open, so
-  // `tab` is null there and the bodies are the stream's. Oversight keeps its Thread tab.
+  // The task Sheet opens on its Discussion tab (issue 735), so its messages show on open with nothing to switch: `tab` is null
+  // there and the bodies are the Discussion's. Oversight keeps its Thread tab.
   const SHEET_STREAM = null;
-  const bodiesOf = (own, tab) => (tab === SHEET_STREAM ? own.getByRole("dialog").getByRole("list", { name: "Messages and events" }) : own.getByRole("dialog"));
+  const bodiesOf = (own, tab) => (tab === SHEET_STREAM ? own.getByRole("dialog").getByRole("list", { name: "Messages" }) : own.getByRole("dialog"));
   const openHeavy = async (label, context, path, tab, longest = LONGEST_BLOCK_MS, idleWait = 3_000, minStayed = 0) => {
     await watchBlocks(context);
     const own = await context.newPage();
@@ -2731,7 +2735,7 @@ async function keyboardPaths(s) {
         results.push({ measurement: `${label}: tab-back`, status: "skipped", detail: `${stayed} stayed laid out, under ${minStayed}` });
       }
       if (tab === SHEET_STREAM) {
-        // The Sheet has no tabs, so what's measured in their place is closing it and opening it again with Back: every body is
+        // Discussion is the tab the Sheet opens on, so what's measured in place of tabbing back is closing it and opening it again with Back: every body is
         // built and laid out again at once, under the same budget as tabbing back.
         await own.keyboard.press("Escape");
         await own.getByRole("dialog").waitFor({ state: "hidden", timeout: 15_000 });
@@ -2890,7 +2894,10 @@ async function keyboardPaths(s) {
     }
   });
 
-  await keyboardPath("the message box's preview works by keyboard, and changes nothing that's sent", async () => {
+  // The message box formats as you write (issue 735), with Lexical. What's sent reads back exactly as typed: the closed trial
+  // (PR 80) changed what people typed, and PR 767's review asked that the Markdown never read differently, so this checks
+  // both the Markdown view against what's sent and the posted message's text against what was typed.
+  await keyboardPath("the message box formats as you write, by keyboard, and sends what was written", async () => {
     const own = await contextFor(s.owner).newPage();
     await own.goto(`${app}/w/${s.room}/tasks?task=${s.composeTask.id}`);
     const sheet = own.getByRole("dialog");
@@ -2904,59 +2911,164 @@ async function keyboardPaths(s) {
     own.on("request", (request) => {
       if (request.method() === "POST" && /\/messages$/.test(new URL(request.url()).pathname)) sent.push(request.postDataJSON().body);
     });
-    const written = "_id ~/foo C:\\Users\\me **bold** `a\\_b`\n\ndef __init__(self, *args):\n\nhttps://ex.com/~me/_x?a=*b <img src=x onerror=\"window.pwned=1\"> [x](javascript:window.pwned=2)";
-    const box = sheet.getByLabel("Post a message");
-    await box.fill(written);
-    const toggle = sheet.getByRole("button", { name: /^(Preview|Edit)$/ });
-    await tabTo(own, sheet.getByRole("button", { name: "Post message" }), "the post button");
-    await toggle.focus();
+    // A plain box until it's focused, then the editor, with focus moved into it.
+    await tabTo(own, sheet.getByLabel("Post a message"), "the message box");
+    const editor = sheet.locator('[data-slot="rich-editor"]');
+    await editor.waitFor({ timeout: 15_000 });
+    await own.waitForFunction(() => document.activeElement?.getAttribute("data-slot") === "rich-editor", null, { timeout: 15_000 });
+    ok((await editor.getAttribute("role")) === "textbox" && (await editor.getAttribute("aria-multiline")) === "true", "the editor isn't a multiline textbox");
+    // No single `*` pair here: the editor's shortcut would rightly make that italic as it's typed.
+    const literal = "_id ~/foo C:\\Users\\me def __init__(self, **kwargs): https://ex.com/~me/_x?a=1";
+    await own.keyboard.type(literal);
+    ok((await sheet.locator('[data-slot="markdown-field"]').getAttribute("data-mode")) === "rich", "typing ordinary text moved the box to plain Markdown");
     await own.keyboard.press("Enter");
-    const preview = sheet.getByRole("region", { name: "Preview of your message" });
-    await preview.locator("strong").first().waitFor({ timeout: 15_000 });
-    ok((await toggle.innerText()).trim() === "Edit", "the toggle doesn't say how to get back");
-    ok((await preview.getByText("Not posted yet", { exact: false }).count()) === 2, "the preview doesn't say it isn't posted, before and after the card");
-    ok(await toggle.evaluate((el) => el === document.activeElement), "focus left the toggle");
-    ok((await preview.locator("img, script, iframe, a[href^='javascript']").count()) === 0, "hostile text became elements in the preview");
-    ok((await own.evaluate(() => window.pwned)) === undefined, "hostile text ran in the preview");
-    await audit(own, "Message preview");
+    // Markdown shortcuts: a list, then bold, as they're typed.
+    await own.keyboard.type("- item one");
     await own.keyboard.press("Enter");
-    await box.waitFor({ timeout: 5_000 });
-    ok((await box.inputValue()) === written, "closing the preview changed the text");
-    ok((await toggle.innerText()).trim() === "Preview", "the toggle didn't go back");
-    await toggle.focus();
+    await own.keyboard.type("item two");
     await own.keyboard.press("Enter");
+    await own.keyboard.press("Enter");
+    await own.keyboard.type("**bold** done");
+    ok((await editor.locator("ul > li").count()) === 2, "typing - didn't make a list");
+    ok((await editor.locator("strong, .font-semibold").filter({ hasText: "bold" }).count()) >= 1, "typing **bold** didn't make it bold");
+    // The toolbar is one tab stop before the box, and arrow keys move along it.
+    await own.keyboard.press(SHIFT_TAB);
+    const toolbar = sheet.getByRole("toolbar", { name: "Formatting" });
+    ok(await toolbar.evaluate((bar) => bar.contains(document.activeElement)), "Shift+Tab from the box didn't reach the formatting toolbar");
+    const first = await own.evaluate(() => document.activeElement?.getAttribute("aria-label"));
+    await own.keyboard.press("ArrowRight");
+    const second = await own.evaluate(() => document.activeElement?.getAttribute("aria-label"));
+    ok(first !== second && second !== null, `arrow keys didn't move along the toolbar: ${first} then ${second}`);
+    await own.keyboard.press("Tab");
+    await own.waitForFunction(() => document.activeElement?.getAttribute("data-slot") === "rich-editor", null, { timeout: 5_000 });
+    // A paste takes only its plain text, so HTML never reaches the box.
+    await editor.evaluate((box) => {
+      const data = new window.DataTransfer();
+      data.setData("text/plain", " pasted");
+      data.setData("text/html", '<img src=x onerror="window.pwned=1"><b>other</b>');
+      box.dispatchEvent(new window.ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+    });
+    await editor.getByText("pasted", { exact: false }).waitFor({ timeout: 5_000 });
+    ok((await editor.locator("img").count()) === 0 && (await editor.getByText("other").count()) === 0, "a paste's HTML reached the editor");
+    ok((await own.evaluate(() => window.pwned)) === undefined, "a paste ran something");
+    await audit(own, "Message box, formatting");
+    // Markdown shows exactly what will be sent.
+    const toggle = sheet.getByRole("button", { name: "Markdown" });
+    await toggle.click();
+    const markdown = await sheet.locator("textarea#thread-message").inputValue();
+    ok(/\n- item one\n- item two\n/.test(markdown), `the list didn't go out as Markdown: ${JSON.stringify(markdown)}`);
+    ok(/\*\*bold\*\*/.test(markdown), `bold didn't go out as Markdown: ${JSON.stringify(markdown)}`);
+    await toggle.click();
+    await editor.waitFor({ timeout: 5_000 });
     await tabTo(own, sheet.getByRole("button", { name: "Post message" }), "the post button");
     await own.keyboard.press("Enter");
     await sheet.getByText("Posted.").waitFor({ timeout: 15_000 });
-    ok(sent[0] === written, `previewing changed what's sent: ${JSON.stringify(sent[0])}`);
-    ok(await box.evaluate((el) => el === document.activeElement), "focus didn't return to the box");
-    await box.fill(written);
-    await sheet.getByRole("button", { name: "Post message" }).click();
-    await own.waitForFunction(() => document.querySelector("#thread-message")?.value === "", null, { timeout: 15_000 });
-    ok(sent[1] === sent[0], "the body differs with and without previewing");
+    ok(sent[0] === markdown.trim(), `what was sent isn't what the Markdown view showed: ${JSON.stringify(sent[0])}`);
+    await own.waitForFunction(() => document.activeElement?.id === "thread-message", null, { timeout: 5_000 });
+    ok((await editor.innerText()).trim() === "", "the box wasn't cleared after posting");
+    // The thread renders it as it always has, inert.
+    const posted = sheet.getByRole("list", { name: "Messages" }).locator(":scope > li").last();
+    await posted.locator("ul li").nth(1).waitFor({ timeout: 15_000 });
+    const shown = await posted.locator("article").first().innerText();
+    ok(shown.includes(literal), `the posted message doesn't read as typed: ${JSON.stringify(shown)}`);
+    ok((await posted.locator("strong").filter({ hasText: /^bold$/ }).count()) === 1 && (await posted.locator("em").count()) === 0, "the posted message's formatting isn't what was typed");
+    ok((await posted.locator("img, script, iframe").count()) === 0, "the posted message holds elements it shouldn't");
     ok(refused.length === 0, `the policy refused something: ${refused[0]}`);
     await own.close();
   });
 
-  await keyboardPath("the message box's preview at phone width", async () => {
+  // Attachments (issue 735): Browse files is a real button, so a keyboard opens the file picker, and at phone width it's a
+  // full-size target. Nothing is chosen here: uploads run in their own job (run-upload-browser.mjs).
+  await keyboardPath("a task's Browse files opens the file picker by keyboard, and fits a phone", async () => {
+    const own = await contextFor(s.owner).newPage();
+    // Listening for the file chooser turns on Playwright's interception of it, and turning that on is a message to the
+    // browser that isn't awaited. Armed just before the key, as this path first did, it lost that race about one run in
+    // eight (PR 765's CI, run 46562233035): the input was clicked, with user activation, and no chooser event came. So it's
+    // armed here, before the page loads, and the key is pressed once the button really has focus.
+    const chooserOpened = new Promise((done) => own.once("filechooser", done));
+    await own.goto(`${app}/w/${s.room}/tasks?task=${s.composeTask.id}`);
+    const sheet = own.getByRole("dialog");
+    const browse = sheet.getByRole("button", { name: "Browse files" });
+    await browse.waitFor({ timeout: 15_000 });
+    await hydrated(own);
+    await tabTo(own, browse, "Browse files");
+    ok(await browse.evaluate((el) => el === document.activeElement), "Browse files lost focus before Enter");
+    await own.keyboard.press("Enter");
+    let waited;
+    const chooser = await Promise.race([chooserOpened, new Promise((done) => (waited = setTimeout(() => done(null), 5_000)))]);
+    clearTimeout(waited);
+    ok(chooser !== null, "Enter on Browse files didn't open the file picker within 5 s");
+    ok(chooser.isMultiple(), "Browse files doesn't take more than one file");
+    await audit(own, "Task Sheet, attachments");
+    await own.close();
+    const phone = await browser.newContext({ reducedMotion: "reduce", viewport: { width: 375, height: 800 }, storageState: await contextFor(s.owner).storageState() });
+    const small = await phone.newPage();
+    await small.goto(`${app}/w/${s.room}/tasks?task=${s.composeTask.id}`);
+    const button = small.getByRole("dialog").getByRole("button", { name: "Browse files" });
+    await button.waitFor({ timeout: 15_000 });
+    ok(((await button.boundingBox())?.height ?? 0) >= 44, "Browse files is under 44px tall at 375px");
+    const sideways = await small.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    ok(sideways <= 0, `the task Sheet scrolls sideways by ${sideways}px at 375px`);
+    await phone.close();
+  });
+
+  // The editor's chunk loads after the box is first focused, and the editor then takes the box's place, with focus. Seen in CI
+  // on main (run 46551900138, "review a task"): when the editor came while the keyboard was already moving on, it pulled focus
+  // back a moment later, and the Enter meant for Review went into the box. Here focus moves on the instant the editor is in
+  // the page, before its own effects run, and must stay there.
+  await keyboardPath("the editor arriving doesn't pull focus back from where the keyboard went", async () => {
+    const own = await contextFor(s.owner).newPage();
+    await own.goto(`${app}/w/${s.room}/tasks?task=${s.composeTask.id}`);
+    const sheet = own.getByRole("dialog");
+    await sheet.getByLabel("Post a message").waitFor({ timeout: 15_000 });
+    await hydrated(own);
+    let release;
+    const held = new Promise((done) => (release = done));
+    await own.route(/\.js(\?|$)/, async (route) => {
+      await held;
+      await route.continue();
+    });
+    await tabTo(own, sheet.getByLabel("Post a message"), "the message box");
+    // The Sheet's own message box, so another editor on the page can't end the watch before this one arrives.
+    const ownBox = '[role="dialog"] #thread-message[data-slot="rich-editor"]';
+    ok((await own.locator(ownBox).count()) === 0, "the Sheet's editor was already there before its code was let through");
+    await own.evaluate((selector) => {
+      const watch = new MutationObserver(() => {
+        if (!document.querySelector(selector)) return;
+        watch.disconnect();
+        // Somewhere that takes focus whatever's typed: the selected tab. (Post message is disabled while the box is empty.)
+        document.querySelector('[role="tab"][aria-selected="true"]')?.focus();
+      });
+      watch.observe(document.body, { childList: true, subtree: true });
+    }, ownBox);
+    release();
+    await own.locator(ownBox).waitFor({ timeout: 15_000 });
+    // Long enough for the editor's effects, an update and a selection change to land.
+    await own.evaluate(() => new Promise((done) => requestAnimationFrame(() => setTimeout(done, 500))));
+    const now = await own.evaluate(() => document.activeElement?.textContent?.trim() ?? document.activeElement?.tagName);
+    ok(now === "Discussion", `the editor pulled focus back when it arrived: focus is on ${JSON.stringify(now)}`);
+    await own.unrouteAll({ behavior: "ignoreErrors" });
+    await own.close();
+  });
+
+  await keyboardPath("the message box's editor at phone width", async () => {
     const phone = await browser.newContext({ reducedMotion: "reduce", viewport: { width: 375, height: 800 }, storageState: await contextFor(s.owner).storageState() });
     const own = await phone.newPage();
     await own.goto(`${app}/w/${s.room}/tasks?task=${s.composeTask.id}`);
     const sheet = own.getByRole("dialog");
     await sheet.getByLabel("Post a message").waitFor({ timeout: 15_000 });
     await hydrated(own);
-    await sheet.getByLabel("Post a message").fill(`A wide one: ${"unbroken".repeat(60)}\n\n| a | b |\n| - | - |\n| ${"wide".repeat(60)} | c |`);
-    const toggle = sheet.getByRole("button", { name: /^(Preview|Edit)$/ });
-    ok(((await toggle.boundingBox())?.height ?? 0) >= 44, "the toggle is under 44px tall at 375px");
-    await toggle.click();
-    await sheet.getByRole("region", { name: "Preview of your message" }).locator("table").waitFor({ timeout: 15_000 });
+    await sheet.getByLabel("Post a message").focus();
+    const editor = sheet.locator('[data-slot="rich-editor"]');
+    await editor.waitFor({ timeout: 15_000 });
+    await own.keyboard.type(`A wide one: ${"unbroken".repeat(60)}`);
+    for (const button of await sheet.getByRole("toolbar", { name: "Formatting" }).getByRole("button").all()) {
+      ok(((await button.boundingBox())?.height ?? 0) >= 44, `${await button.getAttribute("aria-label")} is under 44px tall at 375px`);
+    }
+    ok(((await sheet.getByRole("button", { name: "Markdown" }).boundingBox())?.height ?? 0) >= 44, "Markdown is under 44px tall at 375px");
     const sizes = await sheet.evaluate((dialog) => ({ page: document.documentElement.scrollWidth - window.innerWidth, sheet: dialog.scrollWidth - dialog.clientWidth }));
-    ok(sizes.page <= 0 && sizes.sheet <= 0, `the preview scrolls sideways at 375px: ${JSON.stringify(sizes)}`);
-    // A result too large to apply out of view still formats here, because the preview is in view.
-    await toggle.click();
-    await sheet.getByLabel("Post a message").fill("- item\n".repeat(600).trim());
-    await toggle.click();
-    await sheet.getByRole("region", { name: "Preview of your message" }).locator("li").nth(599).waitFor({ state: "attached", timeout: 15_000 });
+    ok(sizes.page <= 0 && sizes.sheet <= 0, `the editor scrolls sideways at 375px: ${JSON.stringify(sizes)}`);
+    await audit(own, "Message box, formatting, phone");
     await phone.close();
   });
 
@@ -3067,6 +3179,8 @@ async function keyboardPaths(s) {
       const sheet = own.getByRole("dialog");
       await sheet.waitFor({ timeout: 15_000 });
       await hydrated(own);
+      // Submissions are in their own tab (issue 735).
+      await sheet.getByRole("tab", { name: "Submissions" }).click();
       const mark = sheet.getByText("Approved", { exact: true }).filter({ visible: true });
       await mark.waitFor({ timeout: 15_000 });
       ok((await mark.count()) === 1, `the Sheet shows ${await mark.count()} Approved marks for one approved submission`);
@@ -3131,7 +3245,7 @@ async function keyboardPaths(s) {
     await hydrated(own);
     // Find-in-page has to reach text that hasn't been laid out yet, the address included.
     ok(await own.evaluate(() => window.find("https://example.com/5")), "find-in-page can't reach an off-screen message's address");
-    await sheet.getByRole("heading", { name: "Activity" }).scrollIntoViewIfNeeded();
+    await sheet.getByLabel("Post a message").scrollIntoViewIfNeeded();
     await sheet.getByLabel("Post a message").focus();
     const reached = new Set();
     for (let i = 0; i < 40; i++) {
@@ -3227,7 +3341,12 @@ async function keyboardPaths(s) {
   await keyboardPath("transfer ownership", async () => {
     await page.goto(`${app}/w/${s.transferRoom}/settings`);
     await hydrated(page);
+    // Transferring is behind the Ownership row's one button (issue 739).
+    const open = page.getByRole("region", { name: "Ownership" }).getByRole("button", { name: "Transfer" });
+    await tabTo(page, open, "Transfer");
+    await page.keyboard.press("Enter");
     const select = page.getByLabel("New owner");
+    await select.waitFor({ timeout: 15_000 });
     await tabTo(page, select, "New owner");
     // Keys inside a native select differ by platform, so the browser's own control isn't what's tested here.
     await select.selectOption({ index: 1 });

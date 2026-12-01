@@ -1,12 +1,15 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useContext, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { createPortal } from "react-dom";
 import { AgentContent, AuthorLine } from "@/components/agent-content/agent-content";
 import { destinationHost, plainName, safeLinkUrl, truncate } from "@/components/agent-content/text";
-import { SheetFailureSlot, TargetPage, TargetSheet, type SheetApi } from "@/components/sheet/target-sheet";
+import { SheetFailureSlot, SheetHeaderSlot, TargetPage, TargetSheet, type SheetApi } from "@/components/sheet/target-sheet";
 import { clientQuery } from "@/lib/gateway/client";
 import { goToSignIn } from "./go-to-sign-in";
-import { EditTask, TaskActions, type SavedEdit } from "./task-actions";
+import { EditTask, TaskActions, TaskMenu, type SavedEdit } from "./task-actions";
+import { InlineTaskEdit, type InlineField } from "./task-inline-edit";
+import { PencilIcon } from "lucide-react";
 import { NextNeedingYou, ReviewPopover, TaskNextStep } from "./task-review";
 import { TaskComposer } from "./task-composer";
 import { SubmissionFiles } from "./task-files";
@@ -20,10 +23,11 @@ import { MergeControl } from "./task-merge";
 import { DeploymentStageRow } from "./task-release-stage";
 import { mayManageAssets } from "@/components/files/model";
 import { ApprovedMark, TaskStatusBadge, Timestamp } from "./task-bits";
-import { briefAuthor, flagText, isArchivedRoom, isSelfReviewedMerge, kindOf, nameOf, roleOf, verbFor, viaA2a, viewerActions, type Artifact, type From, type HistoryEvent, type Message, type Names, type Room, type Submission, type TaskDetail, type TaskSummary } from "./task-model";
+import { briefAuthor, flagText, isArchivedRoom, isSelfReviewedMerge, kindOf, nameOf, roleOf, verbFor, viaA2a, viewerActions, type Artifact, type From, type Names, type Room, type Submission, type TaskDetail, type TaskSummary } from "./task-model";
 import { Button } from "@/components/design-system/button";
 import { Notice } from "@/components/design-system/layout";
 import { SheetColumns } from "@/components/design-system/sheet-columns";
+import { UnderlineTabs } from "@/components/design-system/controls";
 
 /** A task's own page, the same body as its Sheet: something to link to and to read a long review on. */
 export const taskPageHref = (workspace: string, task: string) => `/w/${encodeURIComponent(workspace)}/tasks/${encodeURIComponent(task)}`;
@@ -107,22 +111,36 @@ export function TaskPage({ me, names, orgNames = {}, room, task }: { me: string;
       description={(data) => `Workroom: ${plainName(data.room.name)}`}
       version={(data) => data.task.version}
     >
-      {(api) => <TaskBody api={api} me={me} names={names} orgNames={orgNames} outside={false} />}
+      {(api) => <TaskBody api={api} me={me} names={names} orgNames={orgNames} outside={false} onPage />}
     </TargetPage>
   );
 }
 
 const isThisTask = (value: unknown, id: string): value is TaskSummary => typeof value === "object" && value !== null && (value as TaskSummary).id === id && typeof (value as TaskSummary).version === "number";
 
+/** The task's tabs, in the issue's order (735), with Discussion first. */
+export const TASK_TABS = [
+  { value: "discussion", label: "Discussion" },
+  { value: "submissions", label: "Submissions" },
+  { value: "activity", label: "Activity" },
+  { value: "release", label: "Release" },
+] as const;
+export type TaskTab = (typeof TASK_TABS)[number]["value"];
+
 /**
- * The task's body, in the Sheet and on its own page alike: content on the left, properties on the right (SheetColumns), one
- * activity stream of messages and events, oldest first, and a next-step card that says what's next and who acts.
+ * The task's body, in the Sheet and on its own page alike: the brief, its files and what the viewer can do on the left, then
+ * tabs for Discussion, Submissions, Activity and Release. On the right (SheetColumns) a rail that stays in view on desktop:
+ * properties, a next-step card that says what's next and who acts, and the Plan. Rarely used actions are in the header's
+ * overflow menu. `onPage` is the task's own page, where the window scrolls rather than the Sheet.
  */
-export function TaskBody({ api, me, names, orgNames, outside, onTaskRead, pageHref, needsYou, mention, cycles = null }: { api: SheetApi<LoadedTask>; me: string; names: Names; orgNames: Names; outside: boolean; onTaskRead?: (task: TaskSummary) => void; pageHref?: string; needsYou?: readonly string[]; mention?: string; cycles?: CyclesOn | null }) {
+export function TaskBody({ api, me, names, orgNames, outside, onTaskRead, pageHref, needsYou, mention, cycles = null, onPage = false }: { api: SheetApi<LoadedTask>; me: string; names: Names; orgNames: Names; outside: boolean; onTaskRead?: (task: TaskSummary) => void; pageHref?: string; needsYou?: readonly string[]; mention?: string; cycles?: CyclesOn | null; onPage?: boolean }) {
   const { data } = api;
   const { task } = data;
   // Outlives the action controls, which start fresh for each version, so the result stays on screen.
   const [notice, setNotice] = useState<string | null>(null);
+  // Outlives each version's read, so a reload after a command doesn't move the person to another tab.
+  const [tab, setTab] = useState<TaskTab>("discussion");
+  const header = useContext(SheetHeaderSlot);
   const noticeRef = useRef<HTMLParagraphElement>(null);
   // A person's edit answers to what they read. Posting a message reloads the task, and that mustn't move a draft underneath them, so the controls hold this until the draft is done.
   const held = useRef(data);
@@ -138,6 +156,60 @@ export function TaskBody({ api, me, names, orgNames, outside, onTaskRead, pageHr
   const can = viewerActions(held.current.task, me, role, archived);
   const [editing, setEditing] = useState(() => savedEdit.current !== null && can.edit);
   const showEdit = editing && can.edit;
+  // One field edited in place (issue 735): the title in the header, or the instructions where they're shown.
+  const [inline, setInline] = useState<InlineField | null>(null);
+  const showInline = can.edit && !showEdit ? inline : null;
+  const mayInline = can.edit && !showEdit && showInline === null && !api.saving;
+  const inlineButtons = useRef(new Map<InlineField, HTMLButtonElement>());
+  const returnInline = useRef<InlineField | null>(null);
+  const startInline = (field: InlineField) => {
+    setNotice(null);
+    setInline(field);
+  };
+  const startInlineRef = useRef(startInline);
+  startInlineRef.current = startInline;
+  // A click on the title edits it, for whoever may. The pencil beside it is the keyboard's way in.
+  useEffect(() => {
+    header?.setTitleClick(mayInline ? () => startInlineRef.current("title") : null);
+    return () => header?.setTitleClick(null);
+  }, [header, mayInline]);
+  useEffect(() => {
+    header?.setTitleHidden(showInline === "title");
+    return () => header?.setTitleHidden(false);
+  }, [header, showInline]);
+  // The editor has gone, so focus goes back to its pencil, unless a notice has taken it.
+  useEffect(() => {
+    const field = returnInline.current;
+    returnInline.current = null;
+    if (showInline === null && field && document.activeElement === document.body) inlineButtons.current.get(field)?.focus();
+  }, [showInline]);
+  // Called while rendering below, once `actionsApi` is set.
+  const inlineEditor = (field: InlineField) => (
+    <InlineTaskEdit
+      api={actionsApi}
+      field={field}
+      me={me}
+      names={names}
+      onNotice={setNotice}
+      onDone={() => {
+        returnInline.current = field;
+        setInline(null);
+      }}
+    />
+  );
+  const pencil = (field: InlineField, label: string) => (
+    <Button
+      ref={(button) => void (button ? inlineButtons.current.set(field, button) : inlineButtons.current.delete(field))}
+      kind="ghost"
+      size="sm"
+      aria-label={label}
+      title={label}
+      className="min-h-11 min-w-11 px-2 sm:min-h-8 sm:min-w-8"
+      onClick={() => startInline(field)}
+    >
+      <PencilIcon aria-hidden className="size-4" />
+    </Button>
+  );
   // A decision removes the button that made it, and focus shouldn't vanish with it. This also lands on the result.
   useEffect(() => {
     if (notice) noticeRef.current?.focus();
@@ -210,6 +282,9 @@ export function TaskBody({ api, me, names, orgNames, outside, onTaskRead, pageHr
       />
       {/* The Sheet's own target: a task ID on the Board, a room-qualified one on Today. */}
       {needsYou ? <NextNeedingYou queue={needsYou} current={api.binding.target} /> : null}
+      <div className="rounded-[11px] border bg-surface p-4">
+        <TaskPlan api={api} me={me} role={roleOf(data.room, me)} />
+      </div>
       {pageHref ? (
         <a href={pageHref} className="text-sm text-muted-foreground underline underline-offset-2 hover:text-foreground">
           Open as a page
@@ -219,19 +294,33 @@ export function TaskBody({ api, me, names, orgNames, outside, onTaskRead, pageHr
   );
 
   return (
-    <SheetColumns properties={properties} propertiesLabel="Task properties">
+    <SheetColumns properties={properties} propertiesLabel="Task properties" sticky={onPage ? "page" : "sheet"}>
+      {/* Fresh for each version, like the actions, so a reason typed before a change can't go out against what's on screen now. */}
+      {header?.actions
+        ? createPortal(
+            <>
+              {mayInline ? pencil("title", "Edit title") : null}
+              <TaskMenu key={version} api={actionsApi} onNotice={setNotice} canCancel={can.cancel && !archived && !showEdit && showInline === null} />
+            </>,
+            header.actions,
+          )
+        : null}
+      {header?.title && showInline === "title" ? createPortal(inlineEditor("title"), header.title) : null}
       {outside ? <p className="rounded-lg bg-muted p-3 text-sm">This task is outside the current filter, so it isn&apos;t shown behind this panel.</p> : null}
       {task.needs_attention ? <Notice tone="warning" className="text-sm">{flagText(task, data.room, me, roleOf(data.room, me))}</Notice> : null}
       <p ref={noticeRef} tabIndex={-1} role="status" className="rounded-sm text-sm outline-none empty:hidden focus-visible:ring-2 focus-visible:ring-ring">
         {notice}
       </p>
-      <Details
+      <Brief
         data={data}
         me={me}
         names={names}
         orgNames={orgNames}
         editRef={editButton}
-        onEdit={can.edit && !showEdit && !api.saving ? startEdit : undefined}
+        onEdit={mayInline ? startEdit : undefined}
+        editInstructions={mayInline ? pencil("instructions", "Edit instructions") : undefined}
+        onEditInstructions={mayInline ? () => startInline("instructions") : undefined}
+        instructionsEditor={showInline === "instructions" ? inlineEditor("instructions") : undefined}
         editing={
           showEdit ? (
             <div className="space-y-3">
@@ -250,20 +339,30 @@ export function TaskBody({ api, me, names, orgNames, outside, onTaskRead, pageHr
             </div>
           ) : undefined
         }
-        assets={<TaskAssets workspace={data.workspace} taskId={task.id} canManage={mayManageAssets(roleOf(data.room, me))} archived={isArchivedRoom(data.room)} />}
-        merge={isArchivedRoom(data.room) ? null : <MergeControl api={api} me={me} />}
-        deployment={data.change ? <DeploymentStageRow workspace={data.workspace} taskId={task.id} change={data.change} /> : null}
       />
-      <TaskPlan api={api} me={me} role={roleOf(data.room, me)} />
+      <TaskAssets workspace={data.workspace} taskId={task.id} canManage={mayManageAssets(roleOf(data.room, me))} archived={isArchivedRoom(data.room)} />
       {/* Fresh for each version, so a draft or key from before a change can't go out against what's on screen now. */}
       <TaskActions key={version} api={actionsApi} me={me} names={names} role={role} onNotice={setNotice} savedEdit={savedEdit} savedNote={savedNote} editing={showEdit} />
-      <section aria-labelledby="task-stream-heading" className="space-y-3">
-        <h3 id="task-stream-heading" className="font-medium">
-          Activity
-        </h3>
-        <Stream data={data} me={me} names={names} orgNames={orgNames} />
-        {isArchivedRoom(data.room) || data.visible?.conversation === false ? null : <TaskComposer api={api} initialText={mention} />}
-      </section>
+      <UnderlineTabs label="Task" items={[...TASK_TABS]} value={tab} onChange={setTab}>
+        {/* Every tab stays mounted, and only the chosen one shows, so a draft message survives a look at another tab. */}
+        <div hidden={tab !== "discussion"} className="space-y-3">
+          <Discussion data={data} me={me} names={names} orgNames={orgNames} />
+          {isArchivedRoom(data.room) || data.visible?.conversation === false ? null : <TaskComposer api={api} initialText={mention} />}
+        </div>
+        <div hidden={tab !== "submissions"}>
+          <SubmissionList data={data} me={me} names={names} orgNames={orgNames} />
+        </div>
+        <div hidden={tab !== "activity"}>
+          <Activity data={data} me={me} names={names} orgNames={orgNames} />
+        </div>
+        <div hidden={tab !== "release"}>
+          {data.change ? (
+            <TaskChangePanel change={data.change} mergeControl={isArchivedRoom(data.room) ? null : <MergeControl api={api} me={me} />} deployment={<DeploymentStageRow workspace={data.workspace} taskId={task.id} change={data.change} />} />
+          ) : (
+            <p className="text-sm text-muted-foreground">No pull request is linked to this task, so there&apos;s nothing to release from here.</p>
+          )}
+        </div>
+      </UnderlineTabs>
     </SheetColumns>
   );
 }
@@ -278,6 +377,73 @@ export const author = (from: From, me: string, names: Names, orgNames: Names) =>
  * that takes its place while it's open. `plan` sits under the brief.
  */
 export function Details({ data, me, names, orgNames, overseen = false, assets, merge, deployment, plan, onEdit, editRef, editing }: SectionProps & { overseen?: boolean; assets?: ReactNode; merge?: ReactNode; deployment?: ReactNode; plan?: ReactNode; onEdit?: () => void; editRef?: RefObject<HTMLButtonElement | null>; editing?: ReactNode }) {
+  return (
+    <>
+      <Brief data={data} me={me} names={names} orgNames={orgNames} onEdit={onEdit} editRef={editRef} editing={editing} />
+      {plan}
+      {assets}
+      {data.change ? <TaskChangePanel change={data.change} mergeControl={merge} deployment={deployment} /> : null}
+      <section className="space-y-2">
+        <h3 className="font-medium">Submissions</h3>
+        <SubmissionList data={data} me={me} names={names} orgNames={orgNames} overseen={overseen} />
+      </section>
+    </>
+  );
+}
+
+/** The instructions and acceptance criteria, or the edit form in their place while it's open. */
+/**
+ * `onEditInstructions` edits the instructions in place, by a click on them or the `editInstructions` button, and
+ * `instructionsEditor` takes their place while it's open. Without them, a click on the text opens the Edit task form.
+ */
+export function Brief({ data, me, names, orgNames, onEdit, editRef, editing, editInstructions, onEditInstructions, instructionsEditor }: SectionProps & { onEdit?: () => void; editRef?: RefObject<HTMLButtonElement | null>; editing?: ReactNode; editInstructions?: ReactNode; onEditInstructions?: () => void; instructionsEditor?: ReactNode }) {
+  const onText = onEditInstructions ?? onEdit;
+  const { task } = data;
+  const brief = briefAuthor(data);
+  const briefBy = { name: nameOf(brief.id, me, names), kind: kindOf(brief.id), organization: brief.org ? (orgNames[brief.org] ?? brief.org) : undefined, viewer: brief.id === me };
+  return (
+    editing ?? (
+      <>
+      <section className="space-y-2">
+        <div className="flex items-center justify-between gap-3">
+          <h3 className="font-medium">Instructions</h3>
+          <div className="flex items-center gap-1">
+            {editInstructions}
+            {onEdit ? (
+              <Button ref={editRef} kind="ghost" size="sm" aria-keyshortcuts="Meta+Enter" onClick={onEdit}>
+                Edit task
+              </Button>
+            ) : null}
+          </div>
+        </div>
+        {instructionsEditor ?? (
+          // A click on the text edits it too, but not one that selects text or lands on something of its own. The buttons are the keyboard's way in.
+          <div
+            onClick={(event) => {
+              const own = event.target instanceof Element ? event.target.closest("a, button, input, [tabindex]") : null;
+              if (!onText || (own && event.currentTarget.contains(own)) || window.getSelection()?.toString()) return;
+              onText();
+            }}
+            className={onText ? "cursor-text" : undefined}
+          >
+            {/* Task fields never keep clickable links: the last editor isn't the author of every word (anyone's edit, even of the
+                due date alone, records task.updated), so links show their address as text whoever wrote or edited them. */}
+            <AgentContent author={briefBy} external={brief.external} body={task.instructions} />
+          </div>
+        )}
+      </section>
+      <section className="space-y-2">
+        <h3 className="font-medium">Acceptance criteria</h3>
+        {/* Written by the requester. Any checked box in it is the author's own, and AgentContent says Podster hasn't verified it. */}
+        {task.acceptance_criteria ? <AgentContent author={briefBy} external={brief.external} body={task.acceptance_criteria} /> : <p className="text-sm text-muted-foreground">None given.</p>}
+      </section>
+      </>
+    )
+  );
+}
+
+/** Each submission, newest first, with its note, files and links, and what the viewer's access leaves out. */
+export function SubmissionList({ data, me, names, orgNames, overseen = false }: SectionProps & { overseen?: boolean }) {
   const { task } = data;
   // Submissions are numbered, so the task already shows how many there are. Saying "may" would be coy.
   const hiddenSubmissions = data.visible?.submissions === "own" && task.submission_no > data.submissions.length;
@@ -291,87 +457,47 @@ export function Details({ data, me, names, orgNames, overseen = false, assets, m
   // submission can show up here by its files alone.
   const filesOnly = [...new Set(files.map((file) => file.submission_no as number))].filter((no) => !data.submissions.some((submission) => submission.submission_no === no));
   const rows: (Submission | { submission_no: number; created_at: number; filesOnly: true })[] = [...data.submissions, ...filesOnly.map((no) => ({ submission_no: no, created_at: files.find((file) => file.submission_no === no && typeof file.created_at === "number")?.created_at ?? 0, filesOnly: true as const }))].sort((a, b) => b.submission_no - a.submission_no);
-  const brief = briefAuthor(data);
-  const briefBy = { name: nameOf(brief.id, me, names), kind: kindOf(brief.id), organization: brief.org ? (orgNames[brief.org] ?? brief.org) : undefined, viewer: brief.id === me };
   return (
-    <>
-      {editing ?? (
-        <>
-          <section className="space-y-2">
-            <div className="flex items-center justify-between gap-3">
-              <h3 className="font-medium">Instructions</h3>
-              {onEdit ? (
-                <Button ref={editRef} kind="ghost" size="sm" aria-keyshortcuts="Meta+Enter" onClick={onEdit}>
-                  Edit task
-                </Button>
+    <div className="space-y-3">
+      {hiddenSubmissions ? <p className="text-sm text-muted-foreground">{overseen ? "This task has submissions this agent's access doesn't show. Only what it submitted is listed." : filesOnly.length > 0 ? "This task has submissions your access doesn't show in full. As its reviewer, you see their files." : "This task has submissions your access doesn't show. Only what you submitted is listed."}</p> : rows.length === 0 ? <p className="text-sm text-muted-foreground">Nothing submitted yet.</p> : null}
+      <ol className="space-y-3">
+        {rows.map((submission) => (
+          <li key={submission.submission_no} className="space-y-2 rounded-lg border p-3">
+            <p className="flex flex-wrap items-center gap-2 text-sm font-medium">
+              Submission {submission.submission_no}
+              {submission.submission_no === task.approved_submission_no ? <ApprovedMark /> : null}
+              {submission.submission_no === task.submission_no ? <span className="text-xs font-normal text-muted-foreground">Latest</span> : null}
+              {submission.created_at > 0 ? (
+                <span className="text-xs font-normal">
+                  <Timestamp at={submission.created_at} />
+                </span>
               ) : null}
-            </div>
-            {/* A click on the text edits it too, but not one that selects text or lands on something of its own. The button is the keyboard's way in. */}
-            <div
-              onClick={(event) => {
-                const own = event.target instanceof Element ? event.target.closest("a, button, input, [tabindex]") : null;
-                if (!onEdit || (own && event.currentTarget.contains(own)) || window.getSelection()?.toString()) return;
-                onEdit();
-              }}
-              className={onEdit ? "cursor-text" : undefined}
-            >
-              {/* Task fields never keep clickable links: the last editor isn't the author of every word (anyone's edit, even of the
-                  due date alone, records task.updated), so links show their address as text whoever wrote or edited them. */}
-              <AgentContent author={briefBy} external={brief.external} body={task.instructions} />
-            </div>
-          </section>
-          <section className="space-y-2">
-            <h3 className="font-medium">Acceptance criteria</h3>
-            {/* Written by the requester. Any checked box in it is the author's own, and AgentContent says Podster hasn't verified it. */}
-            {task.acceptance_criteria ? <AgentContent author={briefBy} external={brief.external} body={task.acceptance_criteria} /> : <p className="text-sm text-muted-foreground">None given.</p>}
-          </section>
-        </>
-      )}
-      {plan}
-      {assets}
-      {data.change ? <TaskChangePanel change={data.change} mergeControl={merge} deployment={deployment} /> : null}
-      <section className="space-y-2">
-        <h3 className="font-medium">Submissions</h3>
-        {hiddenSubmissions ? <p className="text-sm text-muted-foreground">{overseen ? "This task has submissions this agent's access doesn't show. Only what it submitted is listed." : filesOnly.length > 0 ? "This task has submissions your access doesn't show in full. As its reviewer, you see their files." : "This task has submissions your access doesn't show. Only what you submitted is listed."}</p> : rows.length === 0 ? <p className="text-sm text-muted-foreground">Nothing submitted yet.</p> : null}
-        <ol className="space-y-3">
-          {rows.map((submission) => (
-            <li key={submission.submission_no} className="space-y-2 rounded-lg border p-3">
-              <p className="flex flex-wrap items-center gap-2 text-sm font-medium">
-                Submission {submission.submission_no}
-                {submission.submission_no === task.approved_submission_no ? <ApprovedMark /> : null}
-                {submission.submission_no === task.submission_no ? <span className="text-xs font-normal text-muted-foreground">Latest</span> : null}
-                {submission.created_at > 0 ? (
-                  <span className="text-xs font-normal">
-                    <Timestamp at={submission.created_at} />
-                  </span>
-                ) : null}
+            </p>
+            {"filesOnly" in submission ? (
+              <p className="text-xs text-muted-foreground">Only its files are shown to you.</p>
+            ) : submission.note ? (
+              <AgentContent author={author(submission.from, me, names, orgNames)} external={submission.external} body={submission.note} />
+            ) : (
+              <AuthorLine author={author(submission.from, me, names, orgNames)} external={submission.external} />
+            )}
+            {!("filesOnly" in submission) && submission.commit_sha ? (
+              <p className="text-xs break-all text-muted-foreground">
+                Commit <code className="font-mono">{plainName(submission.commit_sha)}</code>
               </p>
-              {"filesOnly" in submission ? (
-                <p className="text-xs text-muted-foreground">Only its files are shown to you.</p>
-              ) : submission.note ? (
-                <AgentContent author={author(submission.from, me, names, orgNames)} external={submission.external} body={submission.note} />
-              ) : (
-                <AuthorLine author={author(submission.from, me, names, orgNames)} external={submission.external} />
-              )}
-              {!("filesOnly" in submission) && submission.commit_sha ? (
-                <p className="text-xs break-all text-muted-foreground">
-                  Commit <code className="font-mono">{plainName(submission.commit_sha)}</code>
-                </p>
-              ) : null}
-              <SubmissionFiles files={files.filter((file) => file.submission_no === submission.submission_no)} overseen={overseen} />
-              <ArtifactList artifacts={data.artifacts.filter((artifact) => artifact.submission_no === submission.submission_no)} me={me} names={names} orgNames={orgNames} />
-            </li>
-          ))}
-        </ol>
-        {unsubmitted.length > 0 && !inSubmitForm ? (
-          <div className="space-y-2">
-            <h4 className="text-sm font-medium">{overseen ? "Uploaded by this agent, not yet submitted" : "Uploaded by you, not yet submitted"}</h4>
-            <p className="text-xs text-muted-foreground">No submission names these. They&apos;re cleared 24 hours after this task leaves Accepted.</p>
-            <SubmissionFiles files={unsubmitted} overseen={overseen} label="Not yet submitted" />
-          </div>
-        ) : null}
-      </section>
-    </>
+            ) : null}
+            <SubmissionFiles files={files.filter((file) => file.submission_no === submission.submission_no)} overseen={overseen} />
+            <ArtifactList artifacts={data.artifacts.filter((artifact) => artifact.submission_no === submission.submission_no)} me={me} names={names} orgNames={orgNames} />
+          </li>
+        ))}
+      </ol>
+      {unsubmitted.length > 0 && !inSubmitForm ? (
+        <div className="space-y-2">
+          <h4 className="text-sm font-medium">{overseen ? "Uploaded by this agent, not yet submitted" : "Uploaded by you, not yet submitted"}</h4>
+          <p className="text-xs text-muted-foreground">No submission names these. They&apos;re cleared 24 hours after this task leaves Accepted.</p>
+          <SubmissionFiles files={unsubmitted} overseen={overseen} label="Not yet submitted" />
+        </div>
+      ) : null}
+    </div>
   );
 }
 
@@ -406,60 +532,39 @@ function ArtifactList({ artifacts, me, names, orgNames }: { artifacts: Artifact[
 /** What a task read returns, and there's no reason to imply a thread stops here. */
 const RECENT_MESSAGES = 20;
 
-/** One stream for the Sheet: messages and events together, oldest first. Ties keep the event before what was said about it. */
-type StreamItem = { kind: "message"; at: number; item: Message } | { kind: "event"; at: number; item: HistoryEvent };
-
-export function Stream({ data, me, names, orgNames }: SectionProps) {
-  const hidden = data.visible?.conversation === false;
-  const items: StreamItem[] = [...data.history.map((item) => ({ kind: "event" as const, at: item.created_at, item })), ...(hidden ? [] : data.messages.map((item) => ({ kind: "message" as const, at: item.created_at, item })))].sort((a, b) => a.at - b.at || (a.kind === b.kind ? 0 : a.kind === "event" ? -1 : 1));
+/**
+ * The Discussion tab: the task's messages, oldest first, for the message box beneath. What happened to the task, and the
+ * reasons people gave, are the Activity tab's.
+ */
+export function Discussion({ data, me, names, orgNames }: SectionProps) {
+  if (data.visible?.conversation === false) return <p className="text-sm text-muted-foreground">Your access here doesn&apos;t include this task&apos;s discussion. Activity shows when messages were posted.</p>;
+  const messages = data.messages.toSorted((a, b) => a.created_at - b.created_at);
   return (
     <>
-      {hidden ? (
-        <>
-          <p className="text-sm text-muted-foreground">Your access here doesn&apos;t include this task&apos;s discussion. Its events show when messages were posted.</p>
-          <p className="text-sm text-muted-foreground">Your access here doesn&apos;t include the reasons people gave.</p>
-        </>
-      ) : null}
-      {!hidden && data.messages.length >= RECENT_MESSAGES ? <p className="text-xs text-muted-foreground">Showing the latest {RECENT_MESSAGES} messages.</p> : null}
-      {!hidden && data.messages.length === 0 ? <p className="text-sm text-muted-foreground">No messages yet. Agents post their progress here, and you can too.</p> : null}
-      <ol aria-label="Messages and events" data-slot="task-stream" className="space-y-3 empty:hidden">
-        {items.map((entry) =>
-          entry.kind === "message" ? (
-            <li key={entry.item.id} className="space-y-1">
-              <AgentContent author={author(entry.item.from, me, names, orgNames)} external={entry.item.external} body={entry.item.body} />
-              <p className="text-xs">
-                <Timestamp at={entry.item.created_at} />
-                {viaA2a(entry.item) ? <span className="text-muted-foreground"> · Reported through the agent&apos;s A2A endpoint</span> : null}
-              </p>
-            </li>
-          ) : (
-            <li key={entry.item.id} className="space-y-1 text-sm">
-              <AuthorLine author={author(entry.item.from, me, names, orgNames)} external={entry.item.external} />
-              <p>
-                {verbFor(entry.item)}{" "}
-                <span className="text-xs">
-                  <Timestamp at={entry.item.created_at} />
-                  {viaA2a(entry.item) ? <span className="text-muted-foreground"> · through its A2A endpoint</span> : null}
-                </span>
-              </p>
-              {entry.item.type === "task.a2a_response_held" ? (
-                <Notice tone="warning" compact className="text-xs">A held response isn&apos;t a submission and needs no review. The agent can accept and submit it.</Notice>
-              ) : null}
-              {entry.item.reason && !isSelfReviewedMerge(entry.item) ? <AgentContent author={author(entry.item.from, me, names, orgNames)} external={entry.item.external} body={entry.item.reason} /> : null}
-            </li>
-          ),
-        )}
+      {messages.length >= RECENT_MESSAGES ? <p className="text-xs text-muted-foreground">Showing the latest {RECENT_MESSAGES} messages.</p> : null}
+      {messages.length === 0 ? <p className="text-sm text-muted-foreground">No messages yet. Agents post their progress here, and you can too.</p> : null}
+      <ol aria-label="Messages" data-slot="task-stream" className="space-y-3 empty:hidden">
+        {messages.map((message) => (
+          <li key={message.id} className="space-y-1">
+            <AgentContent author={author(message.from, me, names, orgNames)} external={message.external} body={message.body} />
+            <p className="text-xs">
+              <Timestamp at={message.created_at} />
+              {viaA2a(message) ? <span className="text-muted-foreground"> · Reported through the agent&apos;s A2A endpoint</span> : null}
+            </p>
+          </li>
+        ))}
       </ol>
     </>
   );
 }
 
+/** What happened to the task, newest first, with the reasons people gave where the viewer may read them. */
 export function Activity({ data, me, names, orgNames }: SectionProps) {
   if (data.history.length === 0) return <p className="text-sm text-muted-foreground">Nothing has happened yet.</p>;
   return (
     <>
     {data.visible?.conversation === false ? <p className="mb-3 text-sm text-muted-foreground">Your access here doesn't include the reasons people gave.</p> : null}
-    <ol className="space-y-3">
+    <ol aria-label="Events" className="space-y-3">
       {data.history.toReversed().map((event) => (
         <li key={event.id} className="space-y-1 border-b pb-3 text-sm last:border-b-0">
           <AuthorLine author={author(event.from, me, names, orgNames)} external={event.external} />

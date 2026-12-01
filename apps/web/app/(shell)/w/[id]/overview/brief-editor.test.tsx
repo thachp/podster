@@ -20,9 +20,10 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 const owner = { name: "You", kind: "person" as const, viewer: true };
-const common = { roomId: "ws_1", policyVersion: 7, canEdit: true, author: owner, external: false };
+const common = { roomId: "ws_1", policyVersion: 7, canEdit: true };
 const goal = (value: string | null = "Ship it", canEdit = true) => render(<GoalEditor {...common} canEdit={canEdit} goal={value} />);
-const brief = (context: string | null = null, canEdit = true) => render(<BriefBodyEditor {...common} canEdit={canEdit} context={context} viewerName="You" />);
+const brief = (context: string | null = null, canEdit = true) => render(<BriefBodyEditor {...common} author={owner} external={false} canEdit={canEdit} context={context} viewerName="You" />);
+const refused = () => new Response(JSON.stringify({ error: { code: "not_allowed" } }), { status: 403 });
 const conflict = () => new Response(JSON.stringify({ error: { code: "version_conflict" } }), { status: 409 });
 
 describe("the goal", () => {
@@ -87,6 +88,20 @@ describe("the goal", () => {
     await userEvent.type(screen.getByRole("textbox", { name: "Goal" }), " mine{Enter}");
     expect(await screen.findByRole("button", { name: "Review latest" })).toBeInTheDocument();
     expect(screen.getByRole("textbox", { name: "Goal" })).toHaveValue("Ship it mine");
+  });
+
+  it("keeps the person's text when the server refuses the save, and says why", async () => {
+    reply = refused;
+    goal();
+    await userEvent.click(screen.getByRole("button", { name: /^Edit goal/ }));
+    await userEvent.type(screen.getByRole("textbox", { name: "Goal" }), " mine{Enter}");
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Goal" })).toHaveValue("Ship it mine");
+  });
+
+  it("shows no author line on the goal: who wrote it is under About this brief", () => {
+    goal();
+    expect(screen.queryByText("Person")).toBeNull();
   });
 
   it("is plain text for someone the server doesn't let manage the room, with nothing to click", () => {
@@ -178,9 +193,33 @@ describe("the brief", () => {
     expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
   });
 
+  it("opens for editing on a click anywhere in the shown brief, as the demo's does, but not on a link in it", async () => {
+    brief("Read the [spec](https://example.com/spec) first");
+    expect(screen.queryByText("Person")).toBeNull();
+    // The viewer's own brief keeps its link clickable, and following it isn't editing.
+    const link = await screen.findByRole("link", { name: /spec/ });
+    link.addEventListener("click", (event) => event.preventDefault());
+    await userEvent.click(link);
+    expect(screen.queryByRole("textbox", { name: "Brief" })).toBeNull();
+    await userEvent.click(screen.getByText(/first/));
+    expect(screen.getByRole("textbox", { name: "Brief" })).toHaveValue("Read the [spec](https://example.com/spec) first");
+  });
+
+  it("keeps the person's text when the server refuses the save", async () => {
+    reply = refused;
+    brief("Old");
+    await userEvent.click(screen.getByRole("button", { name: "Edit brief" }));
+    await userEvent.type(screen.getByRole("textbox", { name: "Brief" }), " mine");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Brief" })).toHaveValue("Old mine");
+  });
+
   it("offers no editing to someone the server doesn't let manage the room", () => {
     brief("Notes", false);
     expect(screen.queryByRole("button", { name: "Edit brief" })).toBeNull();
     expect(screen.getByText("Notes")).toBeInTheDocument();
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.queryByRole("textbox")).toBeNull();
   });
 });

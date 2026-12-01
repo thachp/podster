@@ -1,5 +1,5 @@
 import { getOrganizations } from "@/lib/gateway/server";
-import { AgentSheet } from "./agent-sheet";
+import { AgentSheet } from "./agent-details-sheet";
 import { getDirectory } from "./directory";
 
 export default async function Agents() {

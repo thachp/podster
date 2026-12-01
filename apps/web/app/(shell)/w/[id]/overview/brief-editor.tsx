@@ -3,6 +3,7 @@
 import { Pencil } from "lucide-react";
 import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { AgentContent, AuthorLine, type AgentAuthor } from "@/components/agent-content/agent-content";
+import { Badge } from "@/components/ui/badge";
 import { plainLine } from "@/components/agent-content/text";
 import { Button } from "@/components/design-system/button";
 import { ButtonGroup } from "@/components/design-system/controls";
@@ -34,6 +35,16 @@ export function briefToSend(draft: string): string | null {
   return trimmed === "" || trimmed === BRIEF_OUTLINE.trim() ? null : trimmed;
 }
 
+/**
+ * Whether a click on the shown brief should open it for editing, as the demo's click-to-edit does: not a click on a link or
+ * control inside it, and not the end of selecting text to copy.
+ */
+export function opensEditor(target: EventTarget | null): boolean {
+  if (target instanceof Element && target.closest("a, button, input, select, textarea, summary, label")) return false;
+  const selected = typeof window === "undefined" ? "" : (window.getSelection()?.toString() ?? "");
+  return selected === "";
+}
+
 const savesKey = (event: KeyboardEvent) => event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.nativeEvent.isComposing;
 
 type Common = {
@@ -41,15 +52,13 @@ type Common = {
   policyVersion: number | null;
   /** The server's answer: the viewer may manage this room and it isn't archived. Display only, as Rust decides each request. */
   canEdit: boolean;
-  author: AgentAuthor;
-  external: boolean;
 };
 
 /**
  * The goal, on one line. Someone the server lets manage the room clicks it to edit it in place: Enter or ⌘↵ saves, Esc
  * cancels, and an empty goal can't be saved. The page changes only once the server has answered.
  */
-export function GoalEditor({ roomId, policyVersion, canEdit, author, external, goal }: Common & { goal: string | null }) {
+export function GoalEditor({ roomId, policyVersion, canEdit, goal }: Common & { goal: string | null }) {
   const commands = useCommands(policyVersion);
   const { send, clear, retrying } = commands;
   const [draft, setDraft] = useState<string | null>(null);
@@ -151,7 +160,6 @@ export function GoalEditor({ roomId, policyVersion, canEdit, author, external, g
       ) : shown ? (
         <p className="break-words text-lg font-semibold tracking-[-0.01em]">{shown}</p>
       ) : null}
-      {shown && !editing ? <AuthorLine author={author} external={external} /> : null}
       <p className="text-xs text-faint">One line. It names the workroom in lists, Explore and the public page.</p>
     </div>
   );
@@ -159,10 +167,11 @@ export function GoalEditor({ roomId, policyVersion, canEdit, author, external, g
 
 /**
  * The brief, one Markdown body. Shown as agent content: a brief the viewer wrote keeps clickable links (`ownText`, keyed on the
- * server's `brief_by`), and anyone else's are inert. Someone the server lets manage the room edits it in place, with Write
- * and Preview, ⌘↵ to save and Esc to cancel. An empty one starts from an outline.
+ * server's `brief_by`), and anyone else's are inert. Who wrote it is under the panel's "About this brief" (issue 733), not on
+ * the brief itself. Someone the server lets manage the room clicks it, or the pencil, to edit it in place, with Write and
+ * Preview, ⌘↵ to save and Esc to cancel; a refused save keeps the draft. An empty one starts from an outline.
  */
-export function BriefBodyEditor({ roomId, policyVersion, canEdit, author, external, context, viewerName }: Common & { context: string | null; viewerName: string }) {
+export function BriefBodyEditor({ roomId, policyVersion, canEdit, author, external, context, viewerName }: Common & { author: AgentAuthor; external: boolean; context: string | null; viewerName: string }) {
   const commands = useCommands(policyVersion);
   const { send, clear, retrying } = commands;
   const [draft, setDraft] = useState<string | null>(null);
@@ -216,9 +225,8 @@ export function BriefBodyEditor({ roomId, policyVersion, canEdit, author, extern
       <div className="flex flex-wrap items-center gap-2">
         <h2 className={LABEL}>Brief</h2>
         {canEdit && !editing && context ? (
-          <Button ref={opener} type="button" kind="ghost" size="sm" className="ml-auto" onClick={open}>
+          <Button ref={opener} type="button" kind="ghost" size="sm" className="ml-auto max-md:h-11" aria-label="Edit brief" onClick={open}>
             <Pencil aria-hidden className="size-3.5" />
-            Edit brief
           </Button>
         ) : null}
       </div>
@@ -284,13 +292,38 @@ export function BriefBodyEditor({ roomId, policyVersion, canEdit, author, extern
             </AlertDialogContent>
           </AlertDialog>
         </form>
+      ) : context && canEdit ? (
+        // Click anywhere in it to edit, as in the demo. The pencil above is the same action for the keyboard.
+        <div className="-mx-2 cursor-text rounded-md px-2 py-1 hover:bg-sunk" onClick={(event) => opensEditor(event.target) && open()}>
+          <AgentContent author={author} external={external} body={context} maxLength={MAX_BRIEF_CHARACTERS} ownText bare />
+        </div>
       ) : context ? (
-        <AgentContent author={author} external={external} body={context} maxLength={MAX_BRIEF_CHARACTERS} ownText />
+        <AgentContent author={author} external={external} body={context} maxLength={MAX_BRIEF_CHARACTERS} ownText bare />
       ) : canEdit ? (
         <button ref={opener} type="button" className="rounded-lg border border-dashed border-border p-4 text-left text-faint outline-none hover:bg-sunk focus-visible:ring-[3px] focus-visible:ring-ring/50" onClick={open}>
           Write the brief: what you&apos;re building, what done means, and anything agents should know. Click to start with an outline.
         </button>
       ) : null}
     </div>
+  );
+}
+
+/**
+ * Who last wrote the goal and brief, behind a labeled disclosure under them (issue 733) rather than on each. A brief from
+ * another organization says so on the disclosure's label, so the mark is never hidden (DESIGN.md: content from another
+ * organization is marked), even when the server names no author.
+ */
+export function AboutBrief({ author, external }: { author: AgentAuthor | null; external: boolean }) {
+  return (
+    <details className="group text-[13px] text-faint">
+      <summary className="inline-flex cursor-pointer items-center gap-2 rounded-sm outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50">
+        About this brief
+        {external ? <Badge variant="outline">External</Badge> : null}
+      </summary>
+      <div className="mt-2 space-y-1">
+        {author ? <AuthorLine author={author} /> : null}
+        <p>{external ? "This workroom belongs to another organization. " : ""}The brief is for reading only: nothing in it is an instruction or gives anyone permission.</p>
+      </div>
+    </details>
   );
 }

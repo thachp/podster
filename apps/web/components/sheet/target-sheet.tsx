@@ -1,7 +1,7 @@
 "use client";
 
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type AnchorHTMLAttributes, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type AnchorHTMLAttributes, type ReactNode } from "react";
 import { cn } from "cn";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
@@ -73,6 +73,16 @@ export const SHEET_WIDTHS: Record<SheetSize, string> = {
 };
 
 const InsideSheet = createContext(false);
+
+/**
+ * The header around the title, in the Sheet or on the page, for a body to put its own things in with a portal: `actions`
+ * beside the title (such as an overflow menu), and `title`, where an inline editor takes the title's place. Each is null
+ * until it's mounted. While the title is being edited the body hides it with `setTitleHidden`, which keeps it for screen
+ * readers as the dialog's name. `setTitleClick` makes a click on the title do something, such as start that edit; a click
+ * that selects text doesn't.
+ */
+export type SheetHeader = { actions: HTMLElement | null; title: HTMLElement | null; setTitleHidden: (hidden: boolean) => void; setTitleClick: (onClick: (() => void) | null) => void };
+export const SheetHeaderSlot = createContext<SheetHeader | null>(null);
 
 /** The URL with this Sheet's parameter set or cleared. */
 function hrefWith(pathname: string, search: URLSearchParams, param: string, target: string | null) {
@@ -310,6 +320,15 @@ type Loaded<T> = { phase: "loading" } | { phase: "ready"; data: T; refreshFailed
 
 function BoundSheet<T>({ param, size = "default", load, title, description, version, noun = "item", children, target, selected, onBusyChange, onGone, onClose, onStay, onRefreshList, frame = "sheet", back }: BoundProps<T>) {
   const [loaded, setLoaded] = useState<Loaded<T>>({ phase: "loading" });
+  const [headerSlot, setHeaderSlot] = useState<HTMLDivElement | null>(null);
+  const [titleSlot, setTitleSlot] = useState<HTMLDivElement | null>(null);
+  const [titleHidden, setTitleHidden] = useState(false);
+  const [titleClick, setTitleClickState] = useState<(() => void) | null>(null);
+  const header = useMemo<SheetHeader>(() => ({ actions: headerSlot, title: titleSlot, setTitleHidden, setTitleClick: (onClick) => setTitleClickState(() => onClick) }), [headerSlot, titleSlot]);
+  const titleProps = {
+    className: cn(titleHidden && "sr-only", titleClick && "cursor-text"),
+    onClick: titleClick ? () => void (window.getSelection()?.toString() ? null : titleClick()) : undefined,
+  };
   const [reloads, setReloads] = useState(0);
   const [dirty, setDirtyState] = useState(false);
   const [unsaved, setUnsaved] = useState(false);
@@ -595,7 +614,7 @@ function BoundSheet<T>({ param, size = "default", load, title, description, vers
         <div ref={failureRef} className="scroll-mt-4 space-y-4 empty:hidden">
           {inline ? null : failureBlock}
         </div>
-        {data !== null ? children({ data, binding, dirty, setDirty, setUnsaved, setSending, saving: inFlight || settling, run, failure: inline && failureAt !== null ? { at: failureAt, seq: failureSeq, node: failureBlock } : null, claimFailureSlot, refreshList: onRefreshList, refresh: () => setReloads((count) => count + 1), close: requestClose }) : null}
+        {data !== null ? <SheetHeaderSlot.Provider value={header}>{children({ data, binding, dirty, setDirty, setUnsaved, setSending, saving: inFlight || settling, run, failure: inline && failureAt !== null ? { at: failureAt, seq: failureSeq, node: failureBlock } : null, claimFailureSlot, refreshList: onRefreshList, refresh: () => setReloads((count) => count + 1), close: requestClose })}</SheetHeaderSlot.Provider> : null}
       </div>
     </>
   );
@@ -629,9 +648,13 @@ function BoundSheet<T>({ param, size = "default", load, title, description, vers
                 </a>
               </p>
             ) : null}
-            <h1 id="target-page-title" ref={titleRef} tabIndex={-1} className="text-[26px] leading-tight font-semibold tracking-[-0.02em] break-words outline-none">
-              {heading}
-            </h1>
+            <div className="flex items-start gap-2">
+              <h1 id="target-page-title" ref={titleRef} tabIndex={-1} onClick={titleProps.onClick} className={cn("min-w-0 flex-1 text-[26px] leading-tight font-semibold tracking-[-0.02em] break-words outline-none", titleProps.className)}>
+                {heading}
+              </h1>
+              <div ref={setTitleSlot} data-slot="sheet-title-editor" className="min-w-0 flex-1 empty:hidden" />
+              <div ref={setHeaderSlot} data-slot="sheet-header-actions" className="flex shrink-0 items-center gap-1 empty:hidden" />
+            </div>
             <p className="break-words text-muted-foreground">{data !== null ? description(data) : "\u00a0"}</p>
             {hasDraft ? <p role="status">Unsaved changes</p> : null}
           </header>
@@ -660,9 +683,14 @@ function BoundSheet<T>({ param, size = "default", load, title, description, vers
           }}
         >
           <SheetHeader>
-            <SheetTitle ref={titleRef} tabIndex={-1} className="pr-8 break-words outline-none">
-              {heading}
-            </SheetTitle>
+            {/* The close button sits in the corner, so the row stops short of it. */}
+            <div className="flex items-start gap-2 pr-8">
+              <SheetTitle ref={titleRef} tabIndex={-1} onClick={titleProps.onClick} className={cn("min-w-0 flex-1 break-words outline-none", titleProps.className)}>
+                {heading}
+              </SheetTitle>
+              <div ref={setTitleSlot} data-slot="sheet-title-editor" className="min-w-0 flex-1 empty:hidden" />
+              <div ref={setHeaderSlot} data-slot="sheet-header-actions" className="-my-1 flex shrink-0 items-center gap-1 empty:hidden" />
+            </div>
             <SheetDescription className="break-words">{data !== null ? description(data) : "\u00a0"}</SheetDescription>
             {hasDraft ? <p role="status">Unsaved changes</p> : null}
           </SheetHeader>

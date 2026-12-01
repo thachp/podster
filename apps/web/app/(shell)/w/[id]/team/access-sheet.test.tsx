@@ -2,7 +2,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { currentUrl, navigate, setUrl } from "@/test/next-navigation";
-import { AccessSheet } from "./access-sheet";
+import { AccessSheet } from "../../../agents/agent-details-sheet";
 import type { Member, Viewer } from "./model";
 
 const ROOM = "ws_1";
@@ -35,6 +35,22 @@ function stubFetch() {
     }
     return new Response(JSON.stringify(reply.body), { status: reply.status });
   });
+}
+
+/** The agent's own read, which only its organization's admins get. */
+const connected = (status: string, generation: number) => json(200, { id: AGENT, org_id: "org_b", name: "Code Agent", generation, status, inbox_unread: 0, wake: null });
+
+const more = () => screen.findByRole("button", { name: "More actions" });
+/** Revoke, Withdraw and Disconnect are in the overflow menu beside Close (issue 737). */
+async function choose(name: string) {
+  await userEvent.click(await more());
+  await userEvent.click(await screen.findByRole("menuitem", { name }));
+}
+async function menuItems() {
+  await userEvent.click(await more());
+  const items = (await screen.findAllByRole("menuitem")).map((item) => item.textContent);
+  await userEvent.keyboard("{Escape}");
+  return items;
 }
 
 const show = (viewer: Viewer) => render(<main id="main-content" tabIndex={-1}><AccessSheet roomId={ROOM} roomName="Launch room" viewer={viewer} names={{ [AGENT]: "Code Agent" }} orgNames={{ org_a: "Org A" }} /></main>);
@@ -123,7 +139,7 @@ describe("Manage access, for the room's owner or admin", () => {
 
   it("doesn't state a role to an agent's own organization, which isn't sent its access", async () => {
     room = json(200, { ...(room.body as object), policy_version: null, members: [agentRow(AGENT, "org_b", "member")] });
-    connections[AGENT] = json(200, { id: AGENT, status: "active", generation: 1 });
+    connections[AGENT] = connected("active", 1);
     show(agentOwner);
     expect(await screen.findByRole("heading", { name: "Code Agent" })).toBeInTheDocument();
     expect(screen.queryByText("Role")).toBeNull();
@@ -210,7 +226,10 @@ describe("Manage access, for the room's owner or admin", () => {
     await screen.findByRole("heading", { name: "Code Agent" });
     room = json(200, { ...(room.body as object), policy_version: 8, members: [] });
     const user = userEvent.setup();
-    screen.getByRole("button", { name: "Revoke workroom access" }).focus();
+    (await more()).focus();
+    await user.keyboard("{Enter}");
+    const item = await screen.findByRole("menuitem", { name: "Revoke workroom access" });
+    await waitFor(() => expect(item).toHaveFocus());
     await user.keyboard("{Enter}");
     expect(await screen.findByRole("alertdialog", { name: "Revoke “Code Agent” from “Launch room”?" })).toBeInTheDocument();
     expect(sent).toEqual([]);
@@ -229,7 +248,7 @@ describe("Manage access, in an archived room", () => {
     expect(await screen.findByText("Read-only while this workroom is archived.")).toBeInTheDocument();
     expect(screen.queryByLabelText("Preset")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Save changes" })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Revoke workroom access" })).toBeInTheDocument();
+    expect(await menuItems()).toEqual(["Revoke workroom access"]);
   });
 
   it("explains workspace_archived if the room was archived after the read", async () => {
@@ -298,7 +317,7 @@ describe("Manage access, after a lost response, when a retry is refused", () => 
     commands[`DELETE /api/v1/workspaces/${ROOM}/members/${AGENT}`] = refusal(502, "bad_gateway");
     show(owner);
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      await userEvent.click(await screen.findByRole("button", { name: "Revoke workroom access" }));
+      await choose("Revoke workroom access");
       await userEvent.click(await screen.findByRole("button", { name: "Revoke access" }));
       await waitFor(() => expect(keys).toHaveLength(attempt + 1));
       await screen.findByText(/We can't tell whether this saved/);
@@ -308,11 +327,11 @@ describe("Manage access, after a lost response, when a retry is refused", () => 
 
   it("withdrawing again after a lost response doesn't claim nothing changed either", async () => {
     room = json(200, { id: ROOM, name: "Launch room", owner: "per_owner", status: "active", policy_version: null, members: [agentRow(AGENT, "org_b")] });
-    connections[AGENT] = json(200, { id: AGENT, status: "active", generation: 1 });
+    connections[AGENT] = connected("active", 1);
     lostThen(refusal(403, "not_allowed"), `POST /api/v1/workspaces/${ROOM}/members/${AGENT}/withdraw`);
     show(agentOwner);
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      await userEvent.click(await screen.findByRole("button", { name: "Withdraw from workroom" }));
+      await choose("Withdraw from workroom");
       await userEvent.click(await screen.findByRole("button", { name: "Withdraw agent" }));
       await waitFor(() => expect(sent).toHaveLength(attempt + 1));
     }
@@ -323,7 +342,7 @@ describe("Manage access, after a lost response, when a retry is refused", () => 
 describe("Manage access, after losing authority", () => {
   it("shows a demoted admin the generic not-found, not the result it remembers", async () => {
     show(owner);
-    await userEvent.click(await screen.findByRole("button", { name: "Revoke workroom access" }));
+    await choose("Revoke workroom access");
     room = json(200, { ...(room.body as object), policy_version: 8, members: [] });
     await userEvent.click(await screen.findByRole("button", { name: "Revoke access" }));
     await screen.findByText(/^Access revoked\./);
@@ -343,15 +362,14 @@ describe("Manage access, for others", () => {
 
   it("UI-06: the agent's own organization reads it, with no grant controls, and can withdraw or disconnect", async () => {
     external();
-    connections[AGENT] = json(200, { id: AGENT, status: "active", generation: 1 });
+    connections[AGENT] = connected("active", 1);
     show(agentOwner);
     await screen.findByText(/Read-only for you/);
     expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Save changes" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Revoke workroom access" })).not.toBeInTheDocument();
+    expect(await menuItems()).toEqual(["Withdraw from workroom", "Disconnect everywhere"]);
     expect(screen.queryByText("External")).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Disconnect everywhere" })).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Withdraw from workroom" }));
+    await choose("Withdraw from workroom");
     room = json(200, { ...(room.body as object), members: [] });
     await userEvent.click(await screen.findByRole("button", { name: "Withdraw agent" }));
     expect(await screen.findByText(/^Withdrawn by agent owner\./)).toBeInTheDocument();
@@ -360,12 +378,13 @@ describe("Manage access, for others", () => {
 
   it("UI-13: disconnecting doesn't claim completion until the agent says so", async () => {
     external();
-    connections[AGENT] = json(200, { id: AGENT, status: "active", generation: 1 });
+    connections[AGENT] = connected("active", 1);
     show(agentOwner);
-    await userEvent.click(await screen.findByRole("button", { name: "Disconnect everywhere" }));
-    connections[AGENT] = json(200, { id: AGENT, status: "disconnecting", generation: 2 });
+    await choose("Disconnect everywhere");
+    connections[AGENT] = connected("disconnecting", 2);
     await userEvent.click(await screen.findByRole("button", { name: "Disconnect agent" }));
-    expect(await screen.findByText("Disconnecting")).toBeInTheDocument();
+    // Said in the room's section and in its organization's Connection, and finished in neither.
+    expect(await screen.findAllByText("Disconnecting")).not.toHaveLength(0);
     expect(screen.queryByText("Disconnected")).not.toBeInTheDocument();
   });
 
@@ -387,5 +406,61 @@ describe("Manage access, for others", () => {
     show(owner);
     expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't refresh.");
     expect(screen.queryByText(/can't find/)).not.toBeInTheDocument();
+  });
+});
+
+describe("one agent Sheet from Team and Your agents (issue 737)", () => {
+  const both: Viewer = { id: "per_owner", orgs: ["org_a", "org_b"], adminOrgs: ["org_a", "org_b"] };
+  const withProfiles = (viewer: Viewer, profiles: string[] | null) => render(<main id="main-content" tabIndex={-1}><AccessSheet roomId={ROOM} roomName="Launch room" viewer={viewer} names={{ [AGENT]: "Code Agent" }} orgNames={{ org_a: "Org A", org_b: "Org B" }} descriptions={{}} profiles={profiles} /></main>);
+  const ownersRooms = () => {
+    connections[`/api/v1/agents/${AGENT}/rooms`] = json(200, {
+      rooms: [
+        { workspace_id: ROOM, workspace_name: "Launch room", role: "member", status: "active", left: false },
+        { workspace_id: "ws_2", workspace_name: "Other room", role: "guest", status: "active", left: false },
+      ],
+      truncated: false,
+    });
+  };
+
+  it("for the room's owner or admin: only the room's sections, Revoke in the menu, and no page without one in their directory", async () => {
+    withProfiles(owner, []);
+    await screen.findByRole("heading", { name: "Code Agent" });
+    expect(await menuItems()).toEqual(["Revoke workroom access"]);
+    expect(screen.queryByRole("heading", { name: "Connection" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Open as page" })).not.toBeInTheDocument();
+  });
+
+  it("Open as page goes to the agent's own page", async () => {
+    withProfiles(owner, [AGENT]);
+    expect(await screen.findByRole("link", { name: "Open as page" })).toHaveAttribute("href", `/profiles/agents/${AGENT}`);
+  });
+
+  it("for its organization's admin: the room's sections first, then the organization's, and this room's Withdraw only in the menu", async () => {
+    room = json(200, { id: ROOM, name: "Launch room", owner: "per_owner", status: "active", policy_version: null, members: [agentRow(AGENT, "org_b")] });
+    connections[AGENT] = connected("active", 1);
+    ownersRooms();
+    show(agentOwner);
+    const access = await screen.findByRole("heading", { name: "Workroom access" });
+    const connection = await screen.findByRole("heading", { name: "Connection" });
+    expect(access.compareDocumentPosition(connection) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Withdraw from Other room" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Withdraw from Launch room" })).not.toBeInTheDocument();
+    expect(await menuItems()).toEqual(["Withdraw from workroom", "Disconnect everywhere"]);
+  });
+
+  it("for someone who manages the room and administers the agent's organization: each action once, with its own scope", async () => {
+    room = json(200, { ...(room.body as object), members: [agentRow(AGENT, "org_b")] });
+    connections[AGENT] = connected("active", 1);
+    withProfiles(both, [AGENT]);
+    await screen.findByRole("heading", { name: "Connection" });
+    expect(await menuItems()).toEqual(["Revoke workroom access", "Withdraw from workroom", "Disconnect everywhere"]);
+  });
+
+  it("canceling from the menu sends nothing, and focus goes back to the menu's button", async () => {
+    show(owner);
+    await choose("Revoke workroom access");
+    await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Cancel" }));
+    expect(sent).toEqual([]);
+    await waitFor(async () => expect(await more()).toHaveFocus());
   });
 });

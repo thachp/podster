@@ -12,7 +12,7 @@ import { calls, passthroughRefuses } from "./gateway-wiring.mjs";
 import { previewAccessLogProblems } from "./no-log.mjs";
 
 const api = parse(readFileSync(new URL("openapi.yaml", import.meta.url), "utf8"));
-const { capabilities, person_only: personOnly = [], transfer_only: transferOnly = [], provider_only: providerOnly = [], pairing_only: pairingOnly = [], service_only: serviceOnly = [], a2a = {} } = parse(readFileSync(new URL("capabilities.yaml", import.meta.url), "utf8"));
+const { capabilities, person_only: personOnly = [], transfer_only: transferOnly = [], provider_only: providerOnly = [], pairing_only: pairingOnly = [], service_only: serviceOnly = [], host_token_only: hostTokenOnly = [], a2a = {} } = parse(readFileSync(new URL("capabilities.yaml", import.meta.url), "utf8"));
 
 const operations = new Map();
 for (const [path, item] of Object.entries(api.paths)) {
@@ -60,6 +60,11 @@ for (const id of serviceOnly) {
   if (!operations.has(id)) problems.push(`${id}: service_only operation doesn't exist`);
   if (covered.has(id) || personOnly.includes(id) || transferOnly.includes(id) || providerOnly.includes(id) || pairingOnly.includes(id)) problems.push(`${id}: service_only but also listed elsewhere`);
 }
+for (const id of hostTokenOnly) {
+  if (!operations.has(id)) problems.push(`${id}: host_token_only operation doesn't exist`);
+  if (covered.has(id) || personOnly.includes(id) || transferOnly.includes(id) || providerOnly.includes(id) || pairingOnly.includes(id) || serviceOnly.includes(id)) problems.push(`${id}: host_token_only but also listed elsewhere`);
+}
+if (!hostTokenOnly.includes("spendHostToken")) problems.push("spendHostToken: must be host_token_only");
 // The pairing sweep (M7 step 5(c), ruling L1 on #453) is the gateway's cron, a service, never a person or an agent.
 for (const id of ["sweepPairings", "settlePairingSweep"]) if (!serviceOnly.includes(id)) problems.push(`${id}: must be service_only`);
 // A provider's delivery and Runner's redemption (M7 step 5) each carry their own assertion, never an identity's: an
@@ -69,8 +74,9 @@ problems.push(...exclusiveSchemeProblems(operations, [
   { name: "provider_only", ids: providerOnly, scheme: "providerDelivery" },
   { name: "pairing_only", ids: pairingOnly, scheme: "pairingRedeem" },
   { name: "service_only", ids: serviceOnly, scheme: "pairingSweep" },
+  { name: "host_token_only", ids: hostTokenOnly, scheme: "hostTokenSpend" },
 ], api.security));
-for (const id of operations.keys()) if (!covered.has(id) && !personOnly.includes(id) && !transferOnly.includes(id) && !providerOnly.includes(id) && !pairingOnly.includes(id) && !serviceOnly.includes(id)) problems.push(`${id}: operation with no capability`);
+for (const id of operations.keys()) if (!covered.has(id) && !personOnly.includes(id) && !transferOnly.includes(id) && !providerOnly.includes(id) && !pairingOnly.includes(id) && !serviceOnly.includes(id) && !hostTokenOnly.includes(id)) problems.push(`${id}: operation with no capability`);
 // A person's pairing operations are person_only.
 for (const id of ["startPairing", "getPairing", "activatePairing", "cancelPairing"]) if (!personOnly.includes(id)) problems.push(`${id}: must be person_only`);
 
@@ -112,6 +118,7 @@ for (const [path, item] of Object.entries(pairingRoutes.paths)) {
 if (reachedPairing.slice().sort().join() !== PAIRING_OPERATIONS.slice().sort().join()) problems.push(`pairing.yaml: reaches ${reachedPairing.join()}, not each pairing operation once`);
 const gatewayIndex = readFileSync(new URL("../../apps/gateway/src/index.ts", import.meta.url), "utf8");
 if (!passthroughRefuses(gatewayIndex, "/v1/pairing")) problems.push("apps/gateway/src/index.ts: the passthrough must refuse /v1/pairing");
+if (!passthroughRefuses(gatewayIndex, "/v1/host-tokens")) problems.push("apps/gateway/src/index.ts: the passthrough must refuse /v1/host-tokens");
 for (const handler of ["handlePairing", "handlePairingRedeem"]) if (!calls(gatewayIndex, handler)) problems.push(`apps/gateway/src/index.ts: ${handler} isn't called`);
 
 // The public view (ADR 0008) is closed at every level, so a field reaches the public surface only by being named here.

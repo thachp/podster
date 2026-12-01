@@ -15,6 +15,7 @@ import { MOBILE_TARGET } from "../../w/[id]/team/field";
 import { canBePublic, roleFitsLimits } from "../../w/[id]/team/model";
 import { explainRepositoryRefusal, nameProblem } from "../../w/[id]/settings/repository-model";
 import { StateBadge } from "../../w/[id]/settings/state-badge";
+import { visibilityHref } from "../../w/[id]/settings/settings-model";
 import type { SetupRelease } from "../../w/[id]/settings/release-model";
 import { Notice } from "@/components/design-system/layout";
 import { blankRole, draftOf, suggestedRepoName, TEAMS, type RepoOffer, type RoleDraft, type Team } from "./create-model";
@@ -46,10 +47,10 @@ export function createProblem(status: number, code: string) {
 export const sendsClaimable = (role: Pick<RoleDraft, "claimable" | "preset" | "isLead">, visibility: "private" | "public") => visibility === "public" && role.claimable && canBePublic(role.preset, role.isLead);
 
 /**
- * Where a new room goes. Nothing is public at creation: a room that should be goes to Brief's "Who can see it", where its owner sees exactly
+ * Where a new room goes. Nothing is public at creation: a room that should be goes to Settings → General's "Who can see it", where its owner sees exactly
  * what the API would publish and confirms it there (decision 146).
  */
-export const landingFor = (room: string, visibility: "private" | "public") => (visibility === "public" ? `/w/${room}/overview#brief-visibility` : `/w/${room}/overview`);
+export const landingFor = (room: string, visibility: "private" | "public") => (visibility === "public" ? visibilityHref(room) : `/w/${room}/overview`);
 
 /** Each opening costs two requests, and a person has 600 a minute across everything. More than this can wait for Team. */
 const MAX_OPENINGS = 20;

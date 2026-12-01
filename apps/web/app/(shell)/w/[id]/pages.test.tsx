@@ -46,14 +46,17 @@ describe("Activity", () => {
   const page = (events: unknown[], next_before: string | null = null) => ({ ok: true as const, data: { events, next_before } });
   const seen = () => queries.filter((query) => query.startsWith(path));
 
-  it("names people, agents and tasks it can, and keeps IDs for the rest", async () => {
+  it("names people, agents and tasks it can, calls an agent it can't name An agent, and keeps task IDs for the rest", async () => {
     replies.set(path, page([event(1, "per_me", "workspace.created"), event(2, "agt_1", "task.accepted", "tsk_1", { task_title: "Design the API" }), event(3, "per_sam", "task.message", "tsk_1", { task_title: "Design the API" }), event(4, "agt_other", "task.declined", "tsk_gone")]));
     replies.set("/api/agents", { ok: true, data: { agents: [{ id: "agt_1", name: "Builder" }] } });
     replies.set("/api/orgs/org_a/members", { ok: true, data: { members: [{ person_id: "per_sam", name: "Sam" }] } });
     render(await Activity({ params, searchParams }));
     const list = within(screen.getByRole("list"));
-    for (const text of ["You", "Builder", "Sam", "agt_other", "tsk_gone"]) expect(list.getByText(text)).toBeInTheDocument();
+    for (const text of ["You", "Builder", "Sam", "An agent", "tsk_gone"]) expect(list.getByText(text)).toBeInTheDocument();
     expect(list.queryByText("per_me")).toBeNull();
+    // Issue 738: an actor's ID is never its name. It stays in the name's title.
+    expect(list.queryByText("agt_other")).toBeNull();
+    expect(list.getByTitle("agt_other")).toHaveTextContent("An agent");
     const links = list.getAllByRole("link", { name: "Design the API" });
     expect(links[0]).toHaveAttribute("title", "tsk_1");
     expect(links[0]).toHaveAttribute("href", "/w/ws_1/tasks?task=tsk_1");
@@ -120,11 +123,11 @@ describe("Activity", () => {
     expect(screen.getByText(text)).toBeInTheDocument();
   });
 
-  it("still shows the events, by ID, when names can't be read", async () => {
+  it("still shows the events when names can't be read, with the actor in words and its ID in the title", async () => {
     organizations = failed(503);
     replies.set(path, page([event(1, "agt_1", "task.accepted", "tsk_1")]));
     render(await Activity({ params, searchParams }));
-    expect(within(screen.getByRole("list")).getByText("agt_1")).toBeInTheDocument();
+    expect(within(screen.getByRole("list")).getByTitle("agt_1")).toHaveTextContent("An agent");
     expect(screen.getByRole("link", { name: "tsk_1" })).toBeInTheDocument();
   });
 
@@ -155,9 +158,9 @@ describe("Settings", () => {
     expect(screen.queryByRole("button", { name: "Make public" })).toBeNull();
   });
 
-  it("points to Brief for who can see the room and its goal, which moved there", async () => {
+  it("keeps who can see the room behind its General row (issue 739), and the goal on Brief", async () => {
     render(await Settings({ params }));
-    expect(within(screen.getByRole("region", { name: "Who can see it" })).getByRole("link", { name: /on Brief/ })).toHaveAttribute("href", "/w/ws_1/overview#brief-visibility");
+    expect(within(screen.getByRole("region", { name: "Who can see it" })).getByRole("button", { name: "Details" })).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByRole("button", { name: "Make public" })).toBeNull();
     expect(screen.queryByLabelText("Goal")).toBeNull();
   });

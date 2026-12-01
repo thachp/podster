@@ -39,7 +39,12 @@ function github({ repos = [repo(1)], total = undefined as number | undefined, in
     if (url.origin !== "https://api.github.com") return new Response("not stubbed", { status: 599 });
     const token = request.headers.get("authorization")?.replace(/^Bearer /, "") ?? "";
     if (!(token in installations)) return Response.json({ message: "Bad credentials" }, { status: 401 });
-    if (url.pathname === "/user/installations") return Response.json({ total_count: installations[token].length, installations: installations[token].map((id) => ({ id, account: { login: "acme" } })) });
+    if (url.pathname === "/user/installations") {
+      const page = Number(url.searchParams.get("page") ?? "1");
+      const per = Number(url.searchParams.get("per_page") ?? "30");
+      const all = installations[token].map((id) => ({ id, app_id: 9, account: { login: `acct-${id}`, id: id * 10, type: "Organization" }, access_tokens_url: "https://api.github.com/x", permissions: { contents: "read" } }));
+      return Response.json({ total_count: all.length, installations: all.slice((page - 1) * per, page * per) });
+    }
     const listed = url.pathname.match(/^\/user\/installations\/(\d+)\/repositories$/);
     if (listed && installations[token].includes(Number(listed[1]))) {
       const page = Number(url.searchParams.get("page") ?? "1");
@@ -98,6 +103,7 @@ describe("existing repositories behind EXISTING_REPOSITORIES", () => {
       ["GET", `/github/upstream/callback?installation_id=${MINE}&setup_action=install&code=good-code&state=x`],
       ["POST", "/api/github/upstream/install"],
       ["GET", `/api/github/upstream/repositories?installation=${MINE}`],
+      ["GET", "/api/github/upstream/installations"],
       ["POST", "/api/workspaces/ws_1/repository/link", { upstream_repo_id: 1, installation_id: MINE }],
     ] as const) {
       const answer = await call(method, path, body);
@@ -267,7 +273,7 @@ describe("the picker's read", () => {
     expect(res.status).toBe(200);
     expect(res.body.installation_id).toBe(MINE);
     expect(res.body.truncated).toBe(false);
-    expect(res.body.repositories[0]).toEqual({ id: 1, full_name: "acme/repo-1", visibility: "public", default_branch: "main", size_kb: 120, archived: false, fork: false, empty: false, pickable: true, refusal: null });
+    expect(res.body.repositories[0]).toEqual({ id: 1, full_name: "acme/repo-1", visibility: "public", default_branch: "main", size_kb: 120, archived: false, fork: false, pickable: true, refusal: null });
     expect(res.body.repositories.map((r: any) => [r.id, r.pickable, r.refusal])).toEqual([
       [1, true, null],
       [2, false, "private_upstream_not_supported"],
@@ -275,7 +281,8 @@ describe("the picker's read", () => {
       [4, false, "repository_too_large"],
       [5, false, "upstream_archived"],
       [6, false, "upstream_is_fork"],
-      [7, false, "upstream_empty"],
+      // No "empty" guess: a reported size of 0 is offered, and the room's job refuses an empty repository (slice E5).
+      [7, true, null],
       [8, false, "private_upstream_not_supported"],
       [9, true, null],
       [10, false, "private_upstream_not_supported"],
@@ -338,6 +345,44 @@ describe("the picker's read", () => {
     const res = await api(get(`/api/github/upstream/repositories?installation=${MINE}`), on(), session, { github: failing });
     expect([res.status, res.code]).toEqual([503, "upstream_unavailable"]);
     expect(JSON.stringify(res.body)).not.toContain("secret upstream text");
+  });
+});
+
+describe("the installations read", () => {
+  const installations = (session: UpstreamSession, deps: Parameters<typeof handleUpstreamApi>[5] = {}) => api(get("/api/github/upstream/installations"), on(), session, deps);
+
+  it("lists the person's installations of the upstream App, with IDs and account names only", async () => {
+    const session = who();
+    const { fetcher, seen } = github({ installations: { [TOKEN]: [MINE, 333] } });
+    await connected(on(), session, { github: fetcher });
+    const before = seen.length;
+    const res = await installations(session, { github: fetcher });
+    expect([res.status, res.body]).toEqual([200, { installations: [{ id: MINE, account_name: `acct-${MINE}` }, { id: 333, account_name: "acct-333" }], truncated: false }]);
+    expect(seen.slice(before).map((s) => [new URL(s.url).pathname, s.authorization])).toEqual([["/user/installations", `Bearer ${TOKEN}`]]);
+  });
+
+  it("reads at most 1,000 and says when there were more", async () => {
+    const session = who();
+    const many = Array.from({ length: 1001 }, (_, i) => i + 1);
+    const { fetcher } = github({ installations: { [TOKEN]: [MINE, ...many] } });
+    await connected(on(), session, { github: fetcher });
+    const res = await installations(session, { github: fetcher });
+    expect([res.status, res.body.installations.length, res.body.truncated]).toEqual([200, 1000, true]);
+  });
+
+  it("refuses without a sealed token, drops one GitHub refuses, and passes on no GitHub text", async () => {
+    const session = who();
+    expect(await installations(session, { github: github().fetcher })).toMatchObject({ status: 401, code: "upstream_authorization_required" });
+    await connected(on(), session, { github: github().fetcher });
+    const failing = (async () => new Response("secret upstream text", { status: 502 })) as unknown as typeof fetch;
+    const down = await installations(session, { github: failing });
+    expect([down.status, down.code, JSON.stringify(down.body).includes("secret upstream text")]).toEqual([503, "upstream_unavailable", false]);
+    expect((await installations(session, { github: github({ installations: {} }).fetcher })).code).toBe("upstream_authorization_required");
+    expect((await installations(session, { github: github().fetcher })).code).toBe("upstream_authorization_required");
+  });
+
+  it("is a GET only", async () => {
+    expect((await api(post("/api/github/upstream/installations"), on(), who())).status).toBe(405);
   });
 });
 

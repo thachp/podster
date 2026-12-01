@@ -160,7 +160,7 @@ for (const schema of ["RepoRequest", "RepoLink", "RoomRepository", "RepoGrant", 
 
 // Existing repositories (issue 741, EXISTING-REPO.md section 9): slice E4 built the gateway's routes; the room's side waits
 // on E5 to E8. The room's link command is a person's, shaped like the room's other repository commands, with a key; the
-// gateway's four routes are its own, on the person's session, and only the link route reaches the API, whose passthrough
+// gateway's five routes are its own, on the person's session, and only the link route reaches the API, whose passthrough
 // refuses the command's path. Each says whether it's built and that it sits behind EXISTING_REPOSITORIES, answering
 // `not_found` while that's off. The reasons each name a place in the contract now and join `Error.code` only with the PR
 // that first answers them, which the scan above enforces.
@@ -193,7 +193,7 @@ const SWITCH_741 = "`EXISTING_REPOSITORIES`";
   }
   if (api.components.schemas.UpstreamPullRequest?.properties?.state?.enum?.join() !== "open,merged,closed") problems.push("UpstreamPullRequest.state: must be exactly open,merged,closed");
   const gateway = parse(readFileSync(new URL("existing-repositories.yaml", import.meta.url), "utf8"));
-  const routes = { gatewayStartUpstreamInstall: "post /api/github/upstream/install", gatewayUpstreamCallback: "get /github/upstream/callback", gatewayListUpstreamRepositories: "get /api/github/upstream/repositories", gatewayLinkExistingRepository: "post /api/workspaces/{ws}/repository/link" };
+  const routes = { gatewayStartUpstreamInstall: "post /api/github/upstream/install", gatewayListUpstreamInstallations: "get /api/github/upstream/installations", gatewayUpstreamCallback: "get /github/upstream/callback", gatewayListUpstreamRepositories: "get /api/github/upstream/repositories", gatewayLinkExistingRepository: "post /api/workspaces/{ws}/repository/link" };
   const seen = [];
   for (const [path, item] of Object.entries(gateway.paths)) {
     for (const method of ["get", "post", "put", "delete"]) {
@@ -211,7 +211,7 @@ const SWITCH_741 = "`EXISTING_REPOSITORIES`";
       if (schema && (schema.additionalProperties !== false || Object.keys(schema.properties ?? {}).sort().join() !== "installation_id,upstream_repo_id")) problems.push(`existing-repositories.yaml: ${op.operationId}'s body must be closed and take only the two IDs`);
     }
   }
-  if (seen.slice().sort().join() !== Object.keys(routes).sort().join()) problems.push(`existing-repositories.yaml: has ${seen.join()}, not exactly its four routes`);
+  if (seen.slice().sort().join() !== Object.keys(routes).sort().join()) problems.push(`existing-repositories.yaml: has ${seen.join()}, not exactly its five routes`);
   // The second layer (architect's ruling of 2026-12-01): the dashboard's passthrough never reaches the link command, and
   // the gateway's own handlers are really called.
   if (!passthroughRefuses(gatewayIndex, "/v1/workspaces/{ws}/repository/link")) problems.push("apps/gateway/src/index.ts: the passthrough must refuse /v1/workspaces/{ws}/repository/link");

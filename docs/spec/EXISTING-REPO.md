@@ -67,7 +67,8 @@ Read on docs.github.com on 2026-11-30. **None of it has been run.**
 | Private repository while private copies are unavailable ([question 1](#11-questions-for-the-owner)) | Listed, not pickable | "Private repositories need a plan Podster doesn't have yet." |
 | Private repository into a public room ([question 5](#11-questions-for-the-owner)) | Not pickable | "A private repository can only be used by a private workroom." |
 | Forking refused by the repository's or organization's policy | Request ends `failed`, `fork_not_allowed` | "Your organization doesn't allow forks of private repositories. An owner can change that on GitHub." |
-| Over the size limit, archived, empty or a fork already | Not pickable, with the reason | One line each |
+| Over the size limit, archived or a fork already | Not pickable, with the reason | One line each |
+| Empty (the picker can't tell; section 9) | Request ends `failed`, `upstream_empty` | One line |
 
 **No partial link is left behind.** The link is either `ready` or doesn't exist for use. A request that fails leaves the request row `failed` with its reason, no `repo_link`, and no fork that Podster keeps: a fork the job created and recorded by ID is deleted by the job ([question 6](#11-questions-for-the-owner)); a fork call whose answer was lost is handled as ADR 0009's `uncertain`, listed for operators, never adopted by name. The room keeps working without a repository, and its panel offers "Try again" and "Use a new repository instead". The person's user token isn't kept after the request is recorded ([section 6](#6-permissions)).
 
@@ -168,10 +169,14 @@ Podster never writes to, archives or deletes the user's repository, and never cl
 
 ## 9. What's new: API, contracts, migrations and cloud
 
-**Gateway (TypeScript).**
+**Gateway (TypeScript).** Built in slice E4 ([PR 778](https://github.com/thachp/podster/pull/778)), behind the gateway's `EXISTING_REPOSITORIES`. The architect's rulings of 2026-12-01 on that PR are folded in below.
 
-- `GET /github/upstream/callback`: exchanges the code, checks `state`, seals the person's token into the session. Decides nothing.
-- `GET /api/github/upstream/repositories?installation=…`: the picker's read, with the person's token. Shows, never authorizes.
+- `POST /api/github/upstream/install`: makes a single-use `state`, kept for 10 minutes and bound to the signed-in session, and answers the upstream App's install page on github.com with it. Accepted by the architect on 2026-12-01: without it, nothing made the `state` the callback checks.
+- `GET /github/upstream/callback`: checks `state`, exchanges the code, and seals the person's token for the session if `GET /user/installations` with it lists the `installation_id`. Decides nothing. A caller with no session is answered `refused`, since nothing can be bound to them. **The upstream App's setup URL points at the application host**, where the person's session lives, and slice E9 makes the web pass `/github/upstream/callback` on to the gateway; the gateway's own host has no session.
+- `GET /api/github/upstream/installations`: the upstream App's installations the person's token lists, as IDs and account display names only, so the web can offer one to the picker without the callback's address carrying it. Shows, never authorizes.
+- `GET /api/github/upstream/repositories?installation=…`: the picker's read, with the person's token. Shows, never authorizes. GitHub's list says nothing of whether a repository is empty, so the picker doesn't guess: **the job (slice E5) refuses an empty repository with `upstream_empty`** once it reads it or forks it.
+- `POST /api/workspaces/{ws}/repository/link`: reads both IDs again with the person's token and calls the link command with them as `upstream_link` (below). The dashboard's passthrough refuses the command's path.
+- **The sealing key** is derived from the gateway's `AUTH_SECRET` (HKDF, used for this alone), which this section allows; the architect accepted it on 2026-12-01, so no new secret is needed. The sealed token is kept in a store keyed by a keyed hash of the session, never D1, for at most an hour.
 - Upstream App webhooks on the existing GitHub delivery route, with their own secret, passed on as ID-only nudges.
 
 **API (Rust), the room's Durable Object.**

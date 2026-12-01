@@ -11,6 +11,8 @@
  *   `GET /user/installations` with that token lists the `installation_id` the URL named. It's sealed (AES-GCM, bound to
  *   the session and the person) and held for at most an hour, outside D1. The answer is always a redirect to Start a
  *   workroom with an outcome word only.
+ * - **Installations** (`GET /api/github/upstream/installations`): the upstream App's installations the person's token
+ *   lists, as IDs and account names only, so the web can offer one to the picker. It shows, never authorizes.
  * - **Picker** (`GET /api/github/upstream/repositories?installation=…`): what the person's own token reads. It shows,
  *   never authorizes, and the room's job reads everything again before it forks.
  * - **Link** (`POST /api/workspaces/{ws}/repository/link`): reads both IDs again with the person's token, then calls the
@@ -25,6 +27,7 @@ import { callApi, denied, json, passthroughHeaders, type Env } from "./index";
 export const UPSTREAM_CALLBACK_PATH = "/github/upstream/callback";
 const INSTALL_PATH = "/api/github/upstream/install";
 const PICKER_PATH = "/api/github/upstream/repositories";
+const INSTALLATIONS_PATH = "/api/github/upstream/installations";
 const LINK_PATH = /^\/api\/workspaces\/([^/]+)\/repository\/link$/;
 /** How long a started install's `state` may be used (proposed in the contract). */
 export const UPSTREAM_STATE_SECONDS = 600;
@@ -33,6 +36,8 @@ export const UPSTREAM_TOKEN_SECONDS = 3600;
 /** The picker reads at most this many repositories (proposed in the contract), 100 to a page. */
 const MAX_REPOSITORIES = 1000;
 const PAGE = 100;
+/** The installations read lists at most this many (proposed). */
+const MAX_INSTALLATIONS = 1000;
 /** The size limit, proposed at 1 GB of GitHub's reported size, which is in kilobytes. */
 const MAX_SIZE_KB = 1024 * 1024;
 const GITHUB_TIMEOUT_MS = 10_000;
@@ -122,16 +127,31 @@ async function readGithub<T>(deps: UpstreamDeps, token: string, path: string): P
   }
 }
 
-/** Whether `GET /user/installations` with the person's token lists the installation. */
-async function listsInstallation(deps: UpstreamDeps, token: string, installation: string): Promise<Read<boolean>> {
-  for (let page = 1; page <= MAX_REPOSITORIES / PAGE; page++) {
-    const read = await readGithub<{ installations?: { id?: unknown }[] }>(deps, token, `/user/installations?per_page=${PAGE}&page=${page}`);
-    if (!read.ok) return read;
-    const found = Array.isArray(read.body.installations) ? read.body.installations : [];
-    if (found.some((i) => typeof i?.id === "number" && String(i.id) === installation)) return { ok: true, body: true };
+type GithubInstallation = { id?: unknown; account?: { login?: unknown; name?: unknown; slug?: unknown } | null };
+
+/** The upstream App's installations `GET /user/installations` lists for the person's token, a page at a time, until `stop` says so or the cap. */
+async function eachInstallation(deps: UpstreamDeps, token: string, stop: (installation: GithubInstallation) => boolean): Promise<Read<{ read: number; total: number }>> {
+  let read = 0;
+  let total = 0;
+  for (let page = 1; page <= MAX_INSTALLATIONS / PAGE; page++) {
+    const answer = await readGithub<{ total_count?: unknown; installations?: GithubInstallation[] }>(deps, token, `/user/installations?per_page=${PAGE}&page=${page}`);
+    if (!answer.ok) return answer;
+    const found = Array.isArray(answer.body.installations) ? answer.body.installations : [];
+    if (typeof answer.body.total_count === "number") total = answer.body.total_count;
+    for (const installation of found) {
+      read++;
+      if (stop(installation)) return { ok: true, body: { read, total } };
+    }
     if (found.length < PAGE) break;
   }
-  return { ok: true, body: false };
+  return { ok: true, body: { read, total: Math.max(total, read) } };
+}
+
+/** Whether `GET /user/installations` with the person's token lists the installation. */
+async function listsInstallation(deps: UpstreamDeps, token: string, installation: string): Promise<Read<boolean>> {
+  let listed = false;
+  const read = await eachInstallation(deps, token, (i) => (listed = typeof i?.id === "number" && String(i.id) === installation));
+  return read.ok ? { ok: true, body: listed } : read;
 }
 
 type GithubRepository = { id?: unknown; full_name?: unknown; private?: unknown; visibility?: unknown; default_branch?: unknown; size?: unknown; archived?: unknown; fork?: unknown };
@@ -161,10 +181,10 @@ function shown(repo: GithubRepository) {
   const size = typeof repo.size === "number" && Number.isSafeInteger(repo.size) && repo.size >= 0 ? repo.size : 0;
   const archived = repo.archived === true;
   const fork = repo.fork === true;
-  // GitHub's list has no "empty" field; a reported size of 0 is read as no commits. Unverified against GitHub.
-  const empty = size === 0;
+  // GitHub's list has no field saying a repository is empty, so the picker doesn't guess: the room's job refuses an empty
+  // repository with `upstream_empty` once it reads it (slice E5, architect's ruling of 2026-12-01).
   // The first that applies, in the contract's order. Public repositories only: the owner's ruling of 2026-12-01.
-  const refusal = visibility !== "public" ? "private_upstream_not_supported" : size > MAX_SIZE_KB ? "repository_too_large" : archived ? "upstream_archived" : fork ? "upstream_is_fork" : empty ? "upstream_empty" : null;
+  const refusal = visibility !== "public" ? "private_upstream_not_supported" : size > MAX_SIZE_KB ? "repository_too_large" : archived ? "upstream_archived" : fork ? "upstream_is_fork" : null;
   return {
     id: repo.id,
     full_name: typeof repo.full_name === "string" ? repo.full_name : "",
@@ -173,7 +193,6 @@ function shown(repo: GithubRepository) {
     size_kb: size,
     archived,
     fork,
-    empty,
     pickable: refusal === null,
     refusal,
   };
@@ -234,7 +253,7 @@ export async function handleUpstreamCallback(request: Request, url: URL, env: En
 /** The setup flow's routes under `/api/`. Answers null for any other path. */
 export async function handleUpstreamApi(request: Request, url: URL, env: Env, who: UpstreamSession, identity: Identity, deps: UpstreamDeps = {}): Promise<Response | null> {
   const link = LINK_PATH.exec(url.pathname);
-  if (url.pathname !== INSTALL_PATH && url.pathname !== PICKER_PATH && !link) return null;
+  if (url.pathname !== INSTALL_PATH && url.pathname !== PICKER_PATH && url.pathname !== INSTALLATIONS_PATH && !link) return null;
   if (!existingRepositoriesOn(env)) return denied("not_found", 404);
   const now = (deps.now ?? Date.now)();
 
@@ -246,6 +265,23 @@ export async function handleUpstreamApi(request: Request, url: URL, env: Env, wh
     const install = new URL(`https://github.com/apps/${encodeURIComponent(env.UPSTREAM_APP_SLUG!)}/installations/new`);
     install.searchParams.set("state", state);
     return new Response(JSON.stringify({ url: install.toString() }), { status: 200, headers: { "content-type": "application/json", "cache-control": "no-store" } });
+  }
+
+  if (url.pathname === INSTALLATIONS_PATH) {
+    if (request.method !== "GET") return denied("not_found", 405);
+    const token = await openToken(env, who, now);
+    if (!token) return denied("upstream_authorization_required", 401);
+    const installations: { id: number; account_name: string }[] = [];
+    const read = await eachInstallation(deps, token, (i) => {
+      if (typeof i?.id === "number" && Number.isSafeInteger(i.id) && i.id >= 1) {
+        const account = i.account ?? {};
+        const name = [account.login, account.name, account.slug].find((n): n is string => typeof n === "string" && n.length > 0) ?? "";
+        installations.push({ id: i.id, account_name: name });
+      }
+      return false;
+    });
+    if (!read.ok) return failed(env, who, read.why, () => denied("upstream_unavailable", 503));
+    return json({ installations, truncated: read.body.total > read.body.read });
   }
 
   if (url.pathname === PICKER_PATH) {

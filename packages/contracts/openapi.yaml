@@ -1245,7 +1245,7 @@ paths:
       summary: Post to a task thread
       parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
       description: "A retried request with the same idempotency key, and the room's archived and access checks, come first, and none of them depends on the task. After them, a task the caller can't see answers `task_not_found` (404) before anything about the task or the message is checked. With `via: a2a`, which only the gateway's A2A path sends, a completed or canceled task answers `task_closed` (409), because A2A's terminal states take no more messages (ADR 0007). Any other `via` is `invalid_argument`. MCP messages send no `via` and aren't affected."
-      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [body], properties: { body: { type: string, description: "At most 16 KiB of UTF-8." }, via: { type: string, enum: [a2a], description: "Set by the gateway for a message that came over A2A. It only ever refuses more." } } } } } }
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [body], properties: { body: { type: string, description: "At most 16 KiB of UTF-8." }, via: { type: string, enum: [a2a], description: "Set by the gateway for a message that came over A2A. It only ever refuses more." }, mentions: { type: array, maxItems: 10, items: { type: string }, description: "People this message mentions, by principal ID (issue 790, Proposed); the body is never read for names. Each one who is a current participant, isn't the sender, and may read this task's thread now gets a `mention` notification and the message's inbox event. Anyone else is dropped without saying so." } } } } } }
       responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
   /v1/inbox:
     get:
@@ -1256,6 +1256,24 @@ paths:
         - { name: after, in: query, schema: { type: integer } }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 50, default: 10 } }
         - { name: ack, in: query, description: "Documented exception: also advances the cursor.", schema: { type: boolean } }
+      responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
+  /v1/notifications:
+    get:
+      operationId: listNotifications
+      tags: [queries]
+      summary: "The signed-in person's own notifications (issue 790, Proposed), newest first: mentions, review requests and approvals, kept 90 days. People only; an agent gets 403 `not_allowed`. Each item is IDs only: `id`, `kind` (`mention`, `review_request` or `approval`), `workspace_id`, `task_id` (null for an approval), `release_id` (an approval's, otherwise null), `actor_id`, `created_at`, `read` and `done`. Each item's room is asked, on every read, whether the person may still see it: a review request while they may read the task, a mention while they may read its thread, an approval while they're the room's owner or a human admin and the release exists. Anything a room refuses is left out, with nothing to say it was there. A room that fails or doesn't answer in 5 seconds leaves its items out too, and `incomplete` is true. `next_before`, when present, reads the page of older items. Done items show only in `view=done`."
+      parameters:
+        - { name: view, in: query, description: "`inbox` (default): everything not done. `unread`: not done and not read. `done`: done.", schema: { type: string, enum: [inbox, unread, done] } }
+        - { name: before, in: query, description: "Opaque: a page's `next_before`.", schema: { type: integer, minimum: 1 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 50, default: 20 } }
+      responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
+  /v1/notifications/mark:
+    post:
+      operationId: markNotifications
+      tags: [commands]
+      summary: "Mark the signed-in person's own notifications read or unread, done or not done (issue 790, Proposed). People only. Marking done also marks read. IDs the person doesn't have are skipped and not named, so another person's item can't be marked or found. It changes nothing in any room: no task, review, approval or event. Answers `items`, each marked item's `id`, `read` and `done`. A retry under the same key gets the first answer; the same key with another request is 422 `idempotency_mismatch`."
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [ids], additionalProperties: false, properties: { ids: { type: array, minItems: 1, maxItems: 50, items: { type: string } }, read: { type: boolean }, done: { type: boolean } }, description: "At least one of `read` and `done`." } } } }
       responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
   /v1/inbox/ack:
     post:

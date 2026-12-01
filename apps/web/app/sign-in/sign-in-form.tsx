@@ -85,6 +85,7 @@ export function SignInForm({ next, providers, email = false, password, again = f
             </Button>
           </div>
         ) : (
+          // early-input: not needed, its fields are uncontrolled and read with FormData at submit, so React holds no value to lose.
           <form
             className="flex flex-col gap-3"
             onSubmit={(event) => {
@@ -113,6 +114,7 @@ export function SignInForm({ next, providers, email = false, password, again = f
       ) : null}
       {providers.length === 0 && !email && !password ? <p>Sign-in isn&apos;t set up here yet.</p> : null}
       {password ? (
+        // early-input: not needed, its fields are uncontrolled and read with FormData at submit, so React holds no value to lose.
         <form
           className="flex flex-col gap-3 rounded-[10px] border border-border p-4"
           onSubmit={(event) => {

@@ -309,6 +309,7 @@ export function TaskPlan({ api, me, role }: { api: SheetApi<LoadedTask>; me: str
         </Button>
       ) : null}
       {editing ? (
+        // early-input: not needed, the task Sheet's and page's body renders only after the task loads on the client, so it's never on the page before hydration.
         <form onSubmit={save} aria-label="Edit plan" className="space-y-3 rounded-lg border p-3">
           {finished ? (
             <p className="text-sm text-muted-foreground">This task has finished, so the only change left is removing a canceled predecessor.</p>

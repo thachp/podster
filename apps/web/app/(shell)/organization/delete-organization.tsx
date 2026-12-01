@@ -136,6 +136,7 @@ export function DeleteOrganization({ org, personalOrg, people, agents, roomNames
               </Button>
             </AlertDialogTrigger>
             <AlertDialogContent onEscapeKeyDown={(event) => pending && event.preventDefault()}>
+              {/* early-input: not needed, it's in an AlertDialog opened by a click, whose portal mounts only after hydration. */}
               <form
                 className="contents"
                 onSubmit={(event) => {

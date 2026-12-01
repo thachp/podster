@@ -141,6 +141,7 @@ export function RepositoryGrantForm({ roomId, viewerId, members, ownerId, names,
   };
 
   return (
+    // early-input: not needed, it opens in Settings' action-menu dialog (TeamActions) after a click, whose portal mounts only after hydration.
     <form
       aria-label="Grant repository access"
       className="space-y-3"

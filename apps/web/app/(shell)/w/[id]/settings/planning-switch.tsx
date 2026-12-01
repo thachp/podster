@@ -20,9 +20,9 @@ export function PlanningSwitch({ roomId, on, policyVersion, manages, archived }:
 
   if (!manages || archived) {
     return (
-      <div className="space-y-1">
-        <p className="pt-1">{on ? "On" : "Off"}</p>
-        <p className="text-sm text-muted-foreground">{archived && manages ? "Bring this workroom back to change this." : WHO_SWITCHES}</p>
+      <div className="flex flex-col gap-0.5 min-[560px]:items-end">
+        <p>{on ? "On" : "Off"}</p>
+        <p className="text-[12.5px] text-faint">{archived && manages ? "Bring this workroom back to change this." : WHO_SWITCHES}</p>
       </div>
     );
   }
@@ -35,8 +35,8 @@ export function PlanningSwitch({ roomId, on, policyVersion, manages, archived }:
   };
 
   return (
-    <div className="space-y-3">
-      <div className="flex items-center gap-3 pt-1">
+    <div className="flex flex-col gap-1.5 min-[560px]:items-end">
+      <div className="flex items-center gap-3">
         <button
           type="button"
           role="switch"
@@ -51,7 +51,7 @@ export function PlanningSwitch({ roomId, on, policyVersion, manages, archived }:
         </button>
         <span aria-hidden>{pending ? "Saving…" : on ? "On" : "Off"}</span>
       </div>
-      <p id={who} className="text-sm text-muted-foreground">
+      <p id={who} className="text-[12.5px] text-faint">
         {WHO_SWITCHES}
       </p>
       <CommandNotice commands={commands} />

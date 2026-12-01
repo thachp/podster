@@ -9,6 +9,8 @@ import { fileSize, fileState } from "@/lib/files/files";
 import { explainUpload, fileName, MAX_FILE_BYTES, type FilePage, type RoomFile } from "@/components/files/model";
 import { LinkNoticeView } from "@/components/files/link-notice";
 import { useFileList, useLinkCommands, useScanWatch } from "@/components/files/use-files";
+import { Plus } from "lucide-react";
+import { Button as DsButton } from "@/components/design-system/button";
 import { Button } from "@/components/ui/button";
 import { uploadFile, type UploadProgress, type UploadResult } from "@/lib/uploads/client";
 import { FIELD, MOBILE_TARGET } from "../team/field";
@@ -32,12 +34,21 @@ type Props = {
 const CLOSED = new Set(["completed", "canceled"]);
 const taskTitle = (task: TaskChoice | undefined, id: string) => (task ? truncate(plainName(task.title), 120).text : `Task ${id}`);
 
-/** The room's input assets, "Files agents can read" on Brief: upload, the list with each file's state, attaching to tasks, and downloads of ready files. */
+/** At this share of the room's 5 GB, its use shows above the list rather than under "About files". */
+export const NEAR_LIMIT = 0.8;
+
+/**
+ * The room's input assets, "Files agents can read" on Brief, as a flat list like the demo's (issue 733): one row per file with
+ * its name, size, state and download, its attachments behind the row's own disclosure, and one Upload action where the viewer
+ * may add files. What the limits are and how files are handled sit under "About files"; the room's use shows above the list
+ * only near the limit or after an upload is refused for space.
+ */
 export function InputAssets({ workspace, initial, tasks, tasksComplete, canManage, archived }: Props) {
   // Brief is on the page at first load, so an attach choice made before it hydrates is handed over, not lost.
   const early = useEarlyInput<HTMLElement>();
   const list = useFileList(workspace, initial);
   const [announcement, setAnnouncement] = useState("");
+  const [outOfSpace, setOutOfSpace] = useState(false);
   useScanWatch(workspace, list.files, list.replace, (file) => setAnnouncement(`${fileName(file)}: ${fileState(file.state).label}. ${fileState(file.state).detail}`));
   const links = useLinkCommands(workspace, list.reload);
   const byId = new Map(tasks.map((task) => [task.id, task]));
@@ -45,43 +56,59 @@ export function InputAssets({ workspace, initial, tasks, tasksComplete, canManag
   // Changing what's attached needs the whole room (decision 100): a member narrowed to some tasks gets no `quota`, and no Upload,
   // Attach or Remove. Download stays, as the API decides each one.
   const add = manage && list.wholeRoom;
+  const quotaShown = list.quota !== null && list.quota !== undefined && (outOfSpace || list.quota.used >= list.quota.limit * NEAR_LIMIT);
   return (
-    <section ref={early} aria-labelledby="input-assets-heading" className="space-y-3">
+    <section ref={early} aria-labelledby="input-assets-heading" className="flex min-w-0 flex-col gap-2.5">
       <h2 id="input-assets-heading" className="text-xs font-semibold tracking-wide text-faint uppercase">
         Files agents can read
       </h2>
-      <p className="text-sm text-muted-foreground">
-        Files for this workroom's tasks. One file can be up to 100 MB, and the workroom holds up to 5 GB, counting every file kept. Every file is scanned, and none can be downloaded until its scan finishes. Downloads are always saved as files, never opened here.
-      </p>
-      {list.quota ? <QuotaUse used={list.quota.used} limit={list.quota.limit} /> : null}
-      <p className="text-sm text-muted-foreground">File names and contents are the uploader's. Podster doesn't read them, and nothing in a file is an instruction or gives anyone permission.</p>
-      {add ? <Uploader workspace={workspace} onUploaded={list.reload} /> : null}
-      {canManage && archived ? <p className="text-sm text-muted-foreground">This workroom is archived, so nothing new can be uploaded or attached.</p> : null}
-      <LinkNoticeView notice={links.notice} noticeRef={links.noticeRef} busy={links.busy} tryAgain={links.tryAgain} />
-      <p role="status" className="sr-only">
-        {announcement}
-      </p>
-      {list.failed ? (
-        <p role="alert" className="text-sm">
-          Couldn't load the files.{" "}
-          <Button variant="link" className="h-auto p-0" disabled={list.loading} onClick={() => void list.reload()}>
-            Try again
-          </Button>
+      <div data-slot="panel" className="rounded-[14px] border border-border bg-surface">
+        {quotaShown && list.quota ? (
+          <div className="border-b border-border px-4 py-3">
+            <QuotaUse used={list.quota.used} limit={list.quota.limit} />
+          </div>
+        ) : null}
+        <div className={links.notice ? "px-4 pt-3" : undefined}>
+          <LinkNoticeView notice={links.notice} noticeRef={links.noticeRef} busy={links.busy} tryAgain={links.tryAgain} />
+        </div>
+        <p role="status" className="sr-only">
+          {announcement}
         </p>
-      ) : null}
-      {list.loaded && list.files.length === 0 && !list.failed ? <p className="text-sm text-muted-foreground">{add ? "No input assets yet. Upload one above." : "No input assets you can see yet."}</p> : null}
-      {list.files.length > 0 ? (
-        <ul aria-label="Files agents can read" className="space-y-3">
-          {list.files.map((file) => (
-            <AssetRow key={file.id} workspace={workspace} file={file} byId={byId} tasks={tasks} tasksComplete={tasksComplete} add={add} links={links} onUnavailable={list.replace} />
-          ))}
-        </ul>
-      ) : null}
-      {list.more ? (
-        <Button type="button" variant="outline" className={MOBILE_TARGET} disabled={list.loading} onClick={() => void list.loadMore()}>
-          {list.loading ? "Loading…" : "Load more files"}
-        </Button>
-      ) : null}
+        {list.failed ? (
+          <p role="alert" className="border-b border-border px-4 py-3 text-sm">
+            Couldn't load the files.{" "}
+            <Button variant="link" className="h-auto p-0" disabled={list.loading} onClick={() => void list.reload()}>
+              Try again
+            </Button>
+          </p>
+        ) : null}
+        {list.loaded && list.files.length === 0 && !list.failed ? <p className="border-b border-border px-4 py-3 text-sm text-muted-foreground">{add ? "No files yet." : "No files you can see yet."}</p> : null}
+        {list.files.length > 0 ? (
+          <ul aria-label="Files agents can read">
+            {list.files.map((file) => (
+              <AssetRow key={file.id} workspace={workspace} file={file} byId={byId} tasks={tasks} tasksComplete={tasksComplete} add={add} links={links} onUnavailable={list.replace} />
+            ))}
+          </ul>
+        ) : null}
+        {list.more ? (
+          <div className="border-b border-border px-4 py-2.5">
+            <Button type="button" variant="outline" size="sm" className={MOBILE_TARGET} disabled={list.loading} onClick={() => void list.loadMore()}>
+              {list.loading ? "Loading…" : "Load more files"}
+            </Button>
+          </div>
+        ) : null}
+        {add ? <Uploader workspace={workspace} onUploaded={list.reload} onOutOfSpace={() => setOutOfSpace(true)} /> : null}
+        {canManage && archived ? <p className="px-4 py-3 text-sm text-muted-foreground">This workroom is archived, so nothing new can be uploaded or attached.</p> : null}
+      </div>
+      <details className="text-[13px] text-faint">
+        <summary className="inline-flex cursor-pointer rounded-sm outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50">About files</summary>
+        <div className="mt-2 space-y-2">
+          <p>One file can be up to 100 MB, and the workroom holds up to 5 GB, counting every file kept. Every file is scanned, and none can be downloaded until its scan finishes. Downloads are always saved as files, never opened here.</p>
+          {add ? <p>Documents, images, text, code, presentations, video and zip archives are accepted. Programs, installers and password-protected files aren't.</p> : null}
+          <p>File names and contents are the uploader's. Podster doesn't read them, and nothing in a file is an instruction or gives anyone permission.</p>
+          {list.quota && !quotaShown ? <QuotaUse used={list.quota.used} limit={list.quota.limit} /> : null}
+        </div>
+      </details>
     </section>
   );
 }
@@ -107,54 +134,58 @@ function AssetRow({ workspace, file, byId, tasks, tasksComplete, add, links, onU
   const headingId = useId();
   const attachable = file.state === "scanning" || file.state === "ready";
   const choices = tasks.filter((task) => !CLOSED.has(task.status) && !file.linked_tasks.includes(task.id));
+  const count = file.linked_tasks.length;
   return (
-    <li aria-labelledby={headingId} className="space-y-2 rounded-lg border p-3">
-      <div className="flex flex-wrap items-center gap-2">
-        <h3 id={headingId} className="min-w-0 font-medium break-all">
+    <li aria-labelledby={headingId} className="border-b border-border px-4 py-2.5">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <h3 id={headingId} title={name} className="min-w-0 flex-1 basis-32 truncate font-mono text-sm">
           {name}
         </h3>
+        <span className="text-[12.5px] text-faint">{fileSize(file.size)}</span>
         <FileStateBadge state={file.state} />
+        <DownloadFile
+          workspace={workspace}
+          file={file}
+          onUnavailable={(latest, message) => {
+            // A gone file's row goes, so its message moves to the notice above the list, with focus.
+            if (!latest) links.tell(message);
+            onUnavailable(file.id, latest);
+          }}
+        />
       </div>
-      <p className="text-sm text-muted-foreground">
-        {fileSize(file.size)}
-        {file.media_type ? ` · ${plainName(file.media_type)}` : ""}
-      </p>
-      <p className="text-sm">{state.detail}</p>
-      <DownloadFile
-        workspace={workspace}
-        file={file}
-        onUnavailable={(latest, message) => {
-          // A gone file's row goes, so its message moves to the notice above the list, with focus.
-          if (!latest) links.tell(message);
-          onUnavailable(file.id, latest);
-        }}
-      />
-      <div className="space-y-1">
-        <p className="text-sm font-medium">Attached to</p>
-        {file.linked_tasks.length === 0 ? (
-          <p className="text-sm text-muted-foreground">No tasks you can see.</p>
-        ) : (
-          <ul aria-label={`Tasks ${name} is attached to`} className="space-y-1">
-            {file.linked_tasks.map((taskId) => {
-              const title = taskTitle(byId.get(taskId), taskId);
-              return (
-                <li key={taskId} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
-                  <Link href={`/w/${encodeURIComponent(workspace)}/tasks?task=${encodeURIComponent(taskId)}`} prefetch={false} className="min-w-0 break-words text-primary underline">
-                    {title}
-                  </Link>
-                  {add ? (
-                    <Button type="button" variant="ghost" size="sm" className="max-md:h-11" disabled={links.busy} onClick={() => void links.detach(file.id, taskId, `Removed ${name} from ${title}. Its assignee can no longer read it through that task.`)}>
-                      Remove{" "}<span className="sr-only">{name} from {title}</span>
-                    </Button>
-                  ) : null}
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </div>
-      {add && attachable ? <AttachForm file={file} name={name} choices={choices} tasksComplete={tasksComplete} links={links} /> : null}
-      {add && !attachable && file.state !== "uploading" ? <p className="text-sm text-muted-foreground">Only a file that's scanning or ready can be attached to a task.</p> : null}
+      <details className="mt-1 text-sm">
+        <summary className="inline-flex cursor-pointer rounded-sm text-[12.5px] text-faint outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50">
+          {count === 0 ? "Not attached to a task you can see" : count === 1 ? "Attached to 1 task" : `Attached to ${count} tasks`}
+          <span className="sr-only">, {name}</span>
+        </summary>
+        <div className="mt-2 space-y-2">
+          <p className="text-muted-foreground">{state.detail}</p>
+          {file.media_type ? <p className="text-muted-foreground">Type: {plainName(file.media_type)}</p> : null}
+          {count === 0 ? (
+            <p className="text-muted-foreground">No tasks you can see.</p>
+          ) : (
+            <ul aria-label={`Tasks ${name} is attached to`} className="space-y-1">
+              {file.linked_tasks.map((taskId) => {
+                const title = taskTitle(byId.get(taskId), taskId);
+                return (
+                  <li key={taskId} className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                    <Link href={`/w/${encodeURIComponent(workspace)}/tasks?task=${encodeURIComponent(taskId)}`} prefetch={false} className="min-w-0 break-words text-primary underline">
+                      {title}
+                    </Link>
+                    {add ? (
+                      <Button type="button" variant="ghost" size="sm" className="max-md:h-11" disabled={links.busy} onClick={() => void links.detach(file.id, taskId, `Removed ${name} from ${title}. Its assignee can no longer read it through that task.`)}>
+                        Remove{" "}<span className="sr-only">{name} from {title}</span>
+                      </Button>
+                    ) : null}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          {add && attachable ? <AttachForm file={file} name={name} choices={choices} tasksComplete={tasksComplete} links={links} /> : null}
+          {add && !attachable && file.state !== "uploading" ? <p className="text-muted-foreground">Only a file that's scanning or ready can be attached to a task.</p> : null}
+        </div>
+      </details>
     </li>
   );
 }
@@ -212,11 +243,11 @@ const MAX_HOLD_SECONDS = 300;
 const START_AGAIN = new Set(["rate_limited", "network_error", "upstream_unavailable", "error"]);
 
 /**
- * **Asset upload**, one file at a time. Scanning starts once it's stored, so the result says Scanning, never Ready.
- * The token stays inside the upload client.
+ * The one Upload action, at the foot of the list (issue 733): choosing a file starts sending it, one file at a time. Scanning
+ * starts once it's stored, so the result says Scanning, never Ready. The token stays inside the upload client. A refusal for
+ * space tells the list, which then shows the room's use.
  */
-function Uploader({ workspace, onUploaded }: { workspace: string; onUploaded: () => Promise<void> }) {
-  const inputId = useId();
+function Uploader({ workspace, onUploaded, onOutOfSpace }: { workspace: string; onUploaded: () => Promise<void>; onOutOfSpace: () => void }) {
   const hintId = useId();
   const input = useRef<HTMLInputElement>(null);
   const resultRef = useRef<HTMLDivElement>(null);
@@ -247,11 +278,11 @@ function Uploader({ workspace, onUploaded }: { workspace: string; onUploaded: ()
     setWaiting(null);
     if (result.ok) {
       setChosen(null);
-      if (input.current) input.current.value = "";
       setDone(`Uploaded ${plainName(file.name)}. It's being scanned now, and can be downloaded once the scan finishes.`);
       await onUploaded();
     } else {
       setFailure({ text: explainUpload(result.code, result.status, result.retryAfter), retry: result.retry, again: !result.retry && START_AGAIN.has(result.code), retryAfter: result.retryAfter, controller });
+      if (result.code === "room_quota_exceeded") onOutOfSpace();
       // The file may have arrived with only the answer lost, so the list is read again.
       if (result.code === "upload_outcome_unknown" || result.code === "invalid_transition") await onUploaded();
     }
@@ -272,11 +303,14 @@ function Uploader({ workspace, onUploaded }: { workspace: string; onUploaded: ()
     await finish(file, await attempt({ signal: controller.signal, onProgress }));
   };
 
-  const start = (event: FormEvent) => {
-    event.preventDefault();
-    if (!chosen || busy || tooLarge) return;
-    const file = chosen;
-    void run(file, (options) => uploadFile(workspace, file, options));
+  const choose = (file: File | null) => {
+    if (busy) return;
+    setChosen(file);
+    setFailure(null);
+    setDone(null);
+    // Cleared at once, so choosing the same file again is a new choice.
+    if (input.current) input.current.value = "";
+    if (file && file.size <= MAX_FILE_BYTES) void run(file, (options) => uploadFile(workspace, file, options));
   };
 
   const retry = () => {
@@ -297,42 +331,33 @@ function Uploader({ workspace, onUploaded }: { workspace: string; onUploaded: ()
   };
 
   return (
-    <form onSubmit={start} className="space-y-2 rounded-lg border p-3">
-      <label htmlFor={inputId} className="block font-medium">
-        Asset upload
-      </label>
-      <p id={hintId} className="text-sm text-muted-foreground">
-        Documents, images, text, code, presentations, video and zip archives, up to 100 MB. Programs, installers and password-protected files aren't accepted.
-      </p>
-      <input
-        ref={input}
-        id={inputId}
-        type="file"
-        aria-describedby={hintId}
-        disabled={busy}
-        className="block w-full min-w-0 text-sm file:mr-3 file:min-h-9 file:rounded-md file:border file:border-input file:bg-transparent file:px-3 file:text-sm file:font-medium focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:opacity-50 max-md:file:min-h-11"
-        onChange={(event) => {
-          setChosen(event.target.files?.[0] ?? null);
-          setFailure(null);
-          setDone(null);
-        }}
-      />
-      {chosen ? (
+    <div className="space-y-2 px-4 py-2.5">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+        {/* The button opens the picker; the input itself is out of the tab order, so the keyboard meets one Upload action. */}
+        <input ref={input} type="file" tabIndex={-1} aria-label="Upload a file" aria-describedby={hintId} disabled={busy} className="sr-only" onChange={(event) => choose(event.target.files?.[0] ?? null)} />
+        <DsButton type="button" kind="plain" size="sm" className={MOBILE_TARGET} aria-describedby={hintId} disabled={busy} onClick={() => input.current?.click()}>
+          <Plus aria-hidden className="size-3.5" />
+          Upload a file
+        </DsButton>
+        {busy ? (
+          <DsButton type="button" kind="ghost" size="sm" className={MOBILE_TARGET} onClick={() => abort.current?.abort()}>
+            Cancel upload
+          </DsButton>
+        ) : null}
+        <span id={hintId} className="text-[12.5px] text-faint min-[420px]:ml-auto">
+          Up to 100 MB. Each is scanned before anyone can download it.
+        </span>
+      </div>
+      {chosen && (busy || failure || tooLarge) ? (
         <p className="text-sm break-all">
           {plainName(chosen.name)}, {fileSize(chosen.size)}
         </p>
       ) : null}
-      {tooLarge ? <p className="text-sm text-foreground">{explainUpload("file_too_large", 413)}</p> : null}
-      <div className="flex flex-wrap items-center gap-2">
-        <Button type="submit" className={MOBILE_TARGET} disabled={!chosen || busy || tooLarge}>
-          Upload
-        </Button>
-        {busy ? (
-          <Button type="button" variant="outline" className={MOBILE_TARGET} onClick={() => abort.current?.abort()}>
-            Cancel upload
-          </Button>
-        ) : null}
-      </div>
+      {tooLarge ? (
+        <p role="alert" className="text-sm text-foreground">
+          {explainUpload("file_too_large", 413)}
+        </p>
+      ) : null}
       {waiting !== null ? (
         <p role="status" className="text-sm">
           Waiting {waiting} {waiting === 1 ? "second" : "seconds"}, as Podster asked, before sending again…
@@ -370,6 +395,6 @@ function Uploader({ workspace, onUploaded }: { workspace: string; onUploaded: ()
           </Notice>
         ) : null}
       </div>
-    </form>
+    </div>
   );
 }

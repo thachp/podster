@@ -5,6 +5,7 @@ import { useEarlyInput } from "@/hooks/use-early-input";
 import { useState } from "react";
 import { plainName } from "@/components/agent-content/text";
 import { CommandNotice, useCommands } from "../team/commands";
+import { CompactRow } from "./compact-row";
 import { ConfirmAction } from "../team/confirm-action";
 import { FIELD } from "../team/field";
 import { explainRefusal, personChoice } from "../team/model";
@@ -24,13 +25,41 @@ export function explainTransferRefusal(code: string, status = 400) {
   }
 }
 
+type Commands = ReturnType<typeof useCommands>;
+
+type Transfer = { roomId: string; name: string; policyVersion: number; archived: boolean; isOwner: boolean; candidates: { id: string; name: string | null }[] };
+
+/**
+ * General's Ownership row, for the owner and admins. It holds the transfer's commands and says their answer beneath the row,
+ * not in the Transfer panel, because a transfer that works makes the viewer an admin: the refresh after it takes the Transfer
+ * button and its panel away, and the answer, and the focus on it, have to outlive them.
+ */
+export function OwnershipRow({ id, description, note, children, ...transfer }: Transfer & { id: string; description: string; note?: React.ReactNode; children?: React.ReactNode }) {
+  const commands = useCommands(transfer.policyVersion);
+  return (
+    <CompactRow
+      id={id}
+      label="Ownership"
+      description={description}
+      action={transfer.isOwner ? { label: "Transfer", content: <TransferOwnership {...transfer} commands={commands} /> } : undefined}
+      note={
+        <>
+          <CommandNotice commands={commands} />
+          {note}
+        </>
+      }
+    >
+      {children}
+    </CompactRow>
+  );
+}
+
 /**
  * Hands a room to one of its human admins. `candidates` only decides what to offer, and hiding the control only saves a
- * refusal: Rust decides who owns the room and who can be named.
+ * refusal: Rust decides who owns the room and who can be named. `commands` belong to the row, which says their answer.
  */
-export function TransferOwnership({ roomId, name, policyVersion, archived, isOwner, candidates }: { roomId: string; name: string; policyVersion: number; archived: boolean; isOwner: boolean; candidates: { id: string; name: string | null }[] }) {
+export function TransferOwnership({ roomId, name, archived, isOwner, candidates, commands }: Transfer & { commands: Commands }) {
   const early = useEarlyInput<HTMLDivElement>();
-  const commands = useCommands(policyVersion);
   const { send, noticeRef, clear, retrying } = commands;
   const [chosen, setChosen] = useState("");
   const person = candidates.find((candidate) => candidate.id === chosen);
@@ -39,7 +68,6 @@ export function TransferOwnership({ roomId, name, policyVersion, archived, isOwn
 
   return (
     <div className="space-y-3">
-      <CommandNotice commands={commands} />
       {!isOwner ? <p className="text-sm text-muted-foreground">Only this workroom's owner can transfer it.</p> : null}
       {isOwner && archived ? <p className="text-sm text-muted-foreground">Bring this workroom back to transfer it.</p> : null}
       {isOwner && !archived && candidates.length === 0 ? (

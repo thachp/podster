@@ -285,7 +285,8 @@ describe("a deleted workroom", () => {
   // A room's cycles (CYCLES.md, section 2.1), a task's cycle naming the kept task: erased before the task it names.
   const CYCLE_TABLES = ["cycle_settings", "cycle", "task_cycle", "task_cycle_change"];
   // An existing repository's per-task records (EXISTING-REPO.md, section 9), each naming the kept task: erased before it.
-  const UPSTREAM_TABLES = ["upstream_pr", "task_base"];
+  // And a link request's upstream (slice E5), which names a person's own repository: erased, though its request is kept.
+  const UPSTREAM_TABLES = ["upstream_pr", "task_base", "repo_request_source"];
 
   it("keeps its content 7 days, then erases it, keeping only ID-only lines", async () => {
     const id = await room();
@@ -306,6 +307,8 @@ describe("a deleted workroom", () => {
       sql.exec("INSERT INTO task_cycle_change (task_id, actor_id, old_cycle_id, new_cycle_id, via, created_at) VALUES ('tsk_del_kept', ?, NULL, 'cyc_del_1', 'set', 1)", OWNER.id);
       sql.exec("INSERT INTO upstream_pr (task_id, submission_no, pr_number, commit_sha, state, opened_at, observed_at) VALUES ('tsk_del_kept', 1, 12, ?, 'open', 1, 1)", "a".repeat(40));
       sql.exec("INSERT INTO task_base (task_id, base_sha, recorded_at) VALUES ('tsk_del_kept', ?, 1)", "b".repeat(40));
+      sql.exec("INSERT INTO repo_request (id, state, name, visibility, attempt, provider_name, requested_by, requested_at, updated_at) VALUES ('rr_del_1', 'failed', 'app', 'public', 1, 'app', ?, 1, 1)", OWNER.id);
+      sql.exec("INSERT INTO repo_request_source (request_id, upstream_repo_id, upstream_installation_id, upstream_full_name) VALUES ('rr_del_1', 5, 6, 'someone/SECRET-repo')");
     });
     expect((await del(id, OWNER)).status).toBe(200);
     await drain(id);

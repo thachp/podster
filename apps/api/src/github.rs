@@ -41,6 +41,9 @@ use worker::*;
 
 /// Reading a release from a room's repository, with the read-only App (M6 step 5).
 pub(crate) mod release_read;
+/// A person's own repository (issue 741, slice E5): reading it with the upstream App, and forking it into Podster's
+/// organization with the fork App.
+pub(crate) mod upstream;
 
 #[cfg(not(feature = "rehearsal"))]
 const API: &str = "https://api.github.com";
@@ -90,6 +93,8 @@ const MAX_BRANCH_NAME_BYTES: usize = 255;
 const MAX_RULESETS_READ: usize = 5;
 pub const REVIEW_RULESET_NAME: &str = "podster-review";
 pub const UPDATE_RULESET_NAME: &str = "podster-update";
+/// A working copy's third ruleset (issue 741): its `podster/pr/*` branches are the merge App's alone.
+pub const PR_RULESET_NAME: &str = "podster-pr";
 
 /// Where provisioning happens and as whom. All of it is the Worker's configuration, set by the owner.
 /// A positive number from a variable, or `None`.
@@ -111,11 +116,14 @@ pub fn lookup(env: &Env, name: &str) -> Option<String> {
 }
 
 /// Whether a setting of the Apps' is a Worker secret the owner sets with `wrangler secret put` (docs/staging.md): each
-/// App's private key, and all three of the release App's settings, `GITHUB_RELEASE_*`. Its IDs are secrets too, because
-/// that App isn't committed in `wrangler.jsonc` as the other three are, and a variable set on the dashboard is gone
-/// after the next deploy. Every other name is a variable from `wrangler.jsonc`.
+/// App's private key, and all of the release App's and the upstream App's settings, `GITHUB_RELEASE_*` and
+/// `GITHUB_UPSTREAM_*`. Their IDs are secrets too, because those Apps aren't committed in `wrangler.jsonc` as the other
+/// three are, and a variable set on the dashboard is gone after the next deploy. Every other name is a variable from
+/// `wrangler.jsonc`.
 fn is_secret(name: &str) -> bool {
-    name.ends_with("_APP_KEY") || name.starts_with("GITHUB_RELEASE_")
+    name.ends_with("_APP_KEY")
+        || name.starts_with("GITHUB_RELEASE_")
+        || name.starts_with("GITHUB_UPSTREAM_")
 }
 
 /// A secret's value, or `None`.
@@ -687,6 +695,19 @@ impl GitHubApp {
         self.send(Method::Get, path, &token, None).await
     }
 
+    /// A working copy's `podster/pr/*` ruleset (issue 741): no creation, update or deletion of those branches but by the
+    /// merge App, so the pull request a person sees holds the reviewed commit and nothing an agent pushed after it.
+    fn pr_ruleset_body(&self) -> Value {
+        json!({
+            "name": PR_RULESET_NAME,
+            "target": "branch",
+            "enforcement": "active",
+            "conditions": { "ref_name": { "include": [podster_core::provisioning::PR_BRANCHES_REF], "exclude": [] } },
+            "bypass_actors": [{ "actor_id": self.config.merge_app_id, "actor_type": "Integration", "bypass_mode": "always" }],
+            "rules": [{ "type": "creation" }, { "type": "update" }, { "type": "deletion" }],
+        })
+    }
+
     fn ruleset_body(&self, review: bool) -> Value {
         let rules = if review {
             json!([
@@ -932,6 +953,30 @@ impl Provider for GitHubApp {
                 self.ruleset_body(false),
                 201,
             ),
+            SetupStep::CreatePrRuleset => (
+                Method::Post,
+                format!("{base}/rulesets"),
+                self.pr_ruleset_body(),
+                201,
+            ),
+            // A working copy's settings, which a fork takes from GitHub's defaults and the upstream's (issue 741). The
+            // same values a managed repository asks for at creation, and nothing else.
+            SetupStep::ApplySettings => {
+                let expected = RepoSettings::EXPECTED;
+                (
+                    Method::Patch,
+                    base.clone(),
+                    json!({
+                        "has_issues": expected.has_issues,
+                        "has_wiki": expected.has_wiki,
+                        "has_projects": expected.has_projects,
+                        "has_discussions": expected.has_discussions,
+                        "allow_auto_merge": expected.allow_auto_merge,
+                        "delete_branch_on_merge": expected.delete_branch_on_merge,
+                    }),
+                    200,
+                )
+            }
             // Never this App's: it holds no Contents permission. The merge App seeds the file
             // (`MergeApp::seed_default_ignore`), and nothing is sent here.
             SetupStep::SeedDefaultIgnore => return Err(Failure::Unreadable),

@@ -3,7 +3,8 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setUrl } from "@/test/next-navigation";
 import type { RepoGrant } from "../settings/repository-model";
-import { RepositoryGrants, type GrantsProps } from "./repository-grants";
+import { SettingsActions } from "../settings/settings-actions";
+import { mayGrantRepository, RepositoryGrants, type GrantsProps } from "./repository-grants";
 
 const grant = (over: Partial<RepoGrant> = {}): RepoGrant => ({ id: "pg_1", principal_id: "agt_1", action: "push", delegated_by: "per_owner", created_at: Date.UTC(2026, 10, 1), expires_at: null, revoked_at: null, state: "live", ...over });
 
@@ -94,11 +95,43 @@ describe("the grants list", () => {
   });
 });
 
+/** Settings' Actions menu with the repository grant, as Code and releases offers it to the owner (issue 789), opened to its dialog. */
+const openForm = async (over: Partial<GrantsProps> = {}) => {
+  const { roomId, viewerId, members, ownerId, names, policyVersion } = props(over);
+  const view = render(<SettingsActions repository={{ roomId, viewerId, members, ownerId, names, policyVersion: policyVersion as number }} deploy={null} />);
+  await userEvent.click(screen.getByRole("button", { name: "Actions" }));
+  await userEvent.click(await screen.findByRole("menuitem", { name: "Grant repository access" }));
+  await screen.findByRole("dialog", { name: "Grant repository access" });
+  return view;
+};
+
+describe("the grant dialog, from Settings' Actions menu", () => {
+  it("opens without sending anything, closes on Escape, and gives focus back to the menu's button", async () => {
+    await openForm();
+    expect(sent).toHaveLength(0);
+    expect(screen.getByRole("dialog")).toContainElement(document.activeElement as HTMLElement);
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(screen.getByRole("button", { name: "Actions" })).toHaveFocus());
+    expect(sent).toHaveLength(0);
+  });
+
+  it("closes from its Close button, also giving focus back", async () => {
+    await openForm();
+    await userEvent.click(screen.getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Actions" })).toHaveFocus());
+  });
+
+  it("draws no menu where nothing is offered", () => {
+    const { container } = render(<SettingsActions repository={null} deploy={null} />);
+    expect(container).toBeEmptyDOMElement();
+  });
+});
+
 describe("giving a grant", () => {
   it("sends the participant, the action and an expiry within a year, under the room's version", async () => {
     vi.useFakeTimers({ now: Date.UTC(2026, 10, 10, 12), toFake: ["Date"] });
-    render(<RepositoryGrants {...props({ grants: [] })} />);
-    expect(screen.getByText("Nobody holds repository access yet.")).toBeInTheDocument();
+    await openForm();
     await userEvent.selectOptions(screen.getByLabelText("Participant"), "per_m");
     await userEvent.click(screen.getByLabelText("Merge"));
     await userEvent.type(screen.getByLabelText("Expires (optional)"), "2027-11-10");
@@ -120,7 +153,7 @@ describe("giving a grant", () => {
   });
 
   it("sends no expiry when none is chosen", async () => {
-    render(<RepositoryGrants {...props({ grants: [] })} />);
+    await openForm();
     await userEvent.selectOptions(screen.getByLabelText("Participant"), "agt_1");
     await userEvent.click(screen.getByRole("button", { name: "Grant" }));
     await waitFor(() => expect(sent).toHaveLength(1));
@@ -129,7 +162,7 @@ describe("giving a grant", () => {
 
   it("shows the API's refusal as a sentence, a public-claim participant's included", async () => {
     reply = { status: 403, body: { error: { code: "grantee_public", message: "grantee_public" } } };
-    render(<RepositoryGrants {...props({ grants: [] })} />);
+    await openForm();
     await userEvent.selectOptions(screen.getByLabelText("Participant"), "agt_1");
     await userEvent.click(screen.getByRole("button", { name: "Grant" }));
     // It says what to do next, and the form keeps the choice so the owner can pick someone else.
@@ -138,20 +171,27 @@ describe("giving a grant", () => {
   });
 
   it("isn't offered without a linked repository, in an archived room, or to anyone but the owner", () => {
-    const { unmount } = render(<RepositoryGrants {...props({ linked: false, grants: [] })} />);
+    const pointer = /Grant push or merge from Actions/;
+    expect(mayGrantRepository(props())).toBe(true);
+    const { unmount } = render(<RepositoryGrants {...props({ grants: [] })} />);
+    expect(screen.getByText("Nobody holds repository access yet.")).toBeInTheDocument();
+    expect(screen.getByText(pointer)).toBeInTheDocument();
+    // The form is never inline any more: it's in the Actions menu's dialog.
     expect(screen.queryByRole("button", { name: "Grant" })).toBeNull();
-    expect(screen.getByText(/once this workroom's repository is set up/)).toBeInTheDocument();
     unmount();
-    const archived = render(<RepositoryGrants {...props({ archived: true })} />);
-    expect(screen.queryByRole("button", { name: "Grant" })).toBeNull();
-    archived.unmount();
-    render(<RepositoryGrants {...props({ runsRepository: false })} />);
-    expect(screen.queryByRole("button", { name: "Grant" })).toBeNull();
+    for (const over of [{ linked: false }, { linked: null }, { archived: true }, { runsRepository: false }, { policyVersion: null }]) {
+      expect(mayGrantRepository(props(over)), JSON.stringify(over)).toBe(false);
+      const view = render(<RepositoryGrants {...props({ ...over, grants: [] })} />);
+      expect(screen.queryByText(pointer)).toBeNull();
+      view.unmount();
+    }
+    render(<RepositoryGrants {...props({ linked: false, grants: [] })} />);
+    expect(screen.getByText(/once this workroom's repository is set up/)).toBeInTheDocument();
   });
 
   it("announces the expiry's problem through a live region it's described by", async () => {
     vi.useFakeTimers({ now: Date.UTC(2026, 10, 10, 12), toFake: ["Date"] });
-    render(<RepositoryGrants {...props({ grants: [] })} />);
+    await openForm();
     const field = screen.getByLabelText("Expires (optional)");
     await userEvent.type(field, "2028-01-01");
     const message = screen.getByText("Choose a day at most a year from now.");
@@ -159,8 +199,8 @@ describe("giving a grant", () => {
     expect(field).toHaveAccessibleDescription("Choose a day at most a year from now.");
   });
 
-  it("never offers a participant who joined through a public claim, and says why they're unavailable", () => {
-    render(<RepositoryGrants {...props({ grants: [], members: [{ principal_id: "agt_1", kind: "agent", org_id: "org_a", role: "member", public_claim: false }, { principal_id: "agt_pub", kind: "agent", org_id: "org_b", role: "guest", public_claim: true }] })} />);
+  it("never offers a participant who joined through a public claim, and says why they're unavailable", async () => {
+    await openForm({ members: [{ principal_id: "agt_1", kind: "agent", org_id: "org_a", role: "member", public_claim: false }, { principal_id: "agt_pub", kind: "agent", org_id: "org_b", role: "guest", public_claim: true }] });
     const options = within(screen.getByLabelText("Participant")).getAllByRole("option").map((option) => option.getAttribute("value"));
     expect(options).toEqual(["", "agt_1"]);
     expect(screen.getByText(/Unavailable: they joined from the public page/)).toBeInTheDocument();
@@ -169,7 +209,7 @@ describe("giving a grant", () => {
 
   it("offers everyone when the read doesn't say how they joined, and still shows the API's refusal", async () => {
     reply = { status: 400, body: { error: { code: "grantee_public", message: "grantee_public" } } };
-    render(<RepositoryGrants {...props({ grants: [] })} />);
+    await openForm();
     expect(screen.queryByText(/Unavailable:/)).toBeNull();
     await userEvent.selectOptions(screen.getByLabelText("Participant"), "agt_1");
     await userEvent.click(screen.getByRole("button", { name: "Grant" }));
@@ -177,7 +217,7 @@ describe("giving a grant", () => {
   });
 
   it("offers the room's owner, who isn't in the members list, as themselves, and sends their own merge grant", async () => {
-    render(<RepositoryGrants {...props({ grants: [], ownerId: "per_owner" })} />);
+    await openForm({ ownerId: "per_owner" });
     const participant = screen.getByLabelText("Participant");
     expect(within(participant).getAllByRole("option").map((option) => option.getAttribute("value"))).toEqual(["", "per_owner", "agt_1", "per_m"]);
     expect(within(participant).getByRole("option", { name: "per_owner · You (owner)" })).toBeInTheDocument();
@@ -189,17 +229,17 @@ describe("giving a grant", () => {
     expect(await screen.findByText("Granted merge to You.")).toBeInTheDocument();
   });
 
-  it("names the owner to an admin, offers them once, and offers no owner the room records as having left", () => {
+  it("names the owner to an admin, offers them once, and offers no owner the room records as having left", async () => {
     const members: GrantsProps["members"] = [
       { principal_id: "agt_1", kind: "agent", org_id: "org_a", role: "member" },
       { principal_id: "per_o", kind: "person", org_id: "org_a", role: "member" },
     ];
-    const { unmount } = render(<RepositoryGrants {...props({ grants: [], viewerId: "per_adm", ownerId: "per_o", members, names: { per_o: "Olga" } })} />);
+    const { unmount } = await openForm({ viewerId: "per_adm", ownerId: "per_o", members, names: { per_o: "Olga" } });
     const options = within(screen.getByLabelText("Participant")).getAllByRole("option");
     expect(options.map((option) => option.getAttribute("value"))).toEqual(["", "per_o", "agt_1"]);
     expect(options[1]).toHaveTextContent("per_o · Olga (owner)");
     unmount();
-    render(<RepositoryGrants {...props({ grants: [], ownerId: null })} />);
+    await openForm({ ownerId: null });
     expect(within(screen.getByLabelText("Participant")).getAllByRole("option").map((option) => option.getAttribute("value"))).toEqual(["", "agt_1", "per_m"]);
   });
 

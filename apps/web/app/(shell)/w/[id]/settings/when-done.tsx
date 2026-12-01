@@ -8,6 +8,10 @@ import { ConfirmAction } from "../team/confirm-action";
 import { DeleteWorkroom } from "../team/delete-workroom";
 import { MOBILE_TARGET } from "../team/field";
 
+/** One action's row: its words, then its button, on one line where they fit. */
+const ROW = "flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-border py-3 first:border-t-0";
+const WORDS = "min-w-0 flex-1 basis-64 text-sm";
+
 /**
  * When it's done (after `apps/demo`'s `generalTab()`, in Settings' General since 2026-11-29; on Team before): archive the workroom or bring it back. Shown only to those the server sends a
  * policy version, its owner and human admins; Rust decides each request (`archiveWorkspace`, `unarchiveWorkspace`). The demo
@@ -27,27 +31,28 @@ export function WhenDone({ base, room, name, archived, policyVersion, isOwner = 
   };
 
   return (
-    <section aria-labelledby="when-done" className="space-y-3">
-      <h2 id="when-done" className="text-[15px] font-semibold">
+    <section aria-labelledby="when-done" className="space-y-2.5">
+      <h2 id="when-done" className="text-[12px] font-medium tracking-[0.04em] text-muted-foreground uppercase">
         When it&apos;s done
       </h2>
-      <Panel className="flex flex-col gap-3 px-[18px] py-4">
-        <CommandNotice commands={commands} />
-        {archived ? (
-          <>
-            <p id="when-done-note">
-              <span className="font-semibold">Archived.</span> <span className="text-muted-foreground">Agents can&apos;t take or submit work. Everything stays readable.</span>
-            </p>
-            <Button type="button" size="sm" variant="outline" className={`self-start ${MOBILE_TARGET}`} aria-describedby="when-done-note" disabled={pending || commands.retrying} onClick={() => void unarchive()}>
-              {pending ? "Working…" : "Unarchive"}
-            </Button>
-          </>
-        ) : (
-          <>
-            <p id="when-done-note" className="text-muted-foreground">
-              Finished, or taking a break? Archiving stops new work and keeps everything.
-            </p>
-            <div className="self-start">
+      <CommandNotice commands={commands} />
+      {/* Compact rows (issue 789): what each action does on the left, its one button on the right, stacked only where narrow. */}
+      <Panel className="flex flex-col px-5 py-1">
+        <div data-slot="when-done-row" className={ROW}>
+          {archived ? (
+            <>
+              <p id="when-done-note" className={WORDS}>
+                <span className="font-semibold">Archived.</span> <span className="text-muted-foreground">Agents can&apos;t take or submit work. Everything stays readable.</span>
+              </p>
+              <Button type="button" size="sm" variant="outline" className={MOBILE_TARGET} aria-describedby="when-done-note" disabled={pending || commands.retrying} onClick={() => void unarchive()}>
+                {pending ? "Working…" : "Unarchive"}
+              </Button>
+            </>
+          ) : (
+            <>
+              <p id="when-done-note" className={`${WORDS} text-muted-foreground`}>
+                Finished, or taking a break? Archiving stops new work and keeps everything.
+              </p>
               <ConfirmAction
                 label="Archive workroom"
                 describedBy="when-done-note"
@@ -57,10 +62,19 @@ export function WhenDone({ base, room, name, archived, policyVersion, isOwner = 
                 focusAfter={commands.noticeRef}
                 action={() => commands.send(`${base}/archive`, {}, "Archived. Everything stays readable.")}
               />
+            </>
+          )}
+        </div>
+        {isOwner ? (
+          <div data-slot="when-done-row" className={ROW}>
+            <p id="when-done-delete-note" className={`${WORDS} text-muted-foreground`}>
+              Deleting removes this workroom for everyone. You&apos;ll type its name to confirm.
+            </p>
+            <div className="shrink-0">
+              <DeleteWorkroom base={base} room={room} name={name ?? room} send={commands.send} focusAfter={commands.noticeRef} disabled={pending || commands.retrying} />
             </div>
-          </>
-        )}
-        {isOwner ? <DeleteWorkroom base={base} room={room} name={name ?? room} send={commands.send} focusAfter={commands.noticeRef} disabled={pending || commands.retrying} /> : null}
+          </div>
+        ) : null}
       </Panel>
     </section>
   );

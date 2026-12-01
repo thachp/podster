@@ -65,6 +65,7 @@ const drain = async (id: string) => {
 };
 const page = (handle: string, who: Who | "public" = "public", opts: Opts = {}) => api(who, "GET", `/v1/public/workrooms/${handle}`, undefined, { on: true, ...opts });
 const explore = (who: Who | "public", query = "", opts: Opts = {}) => api(who, "GET", `/v1/public/explore${query}`, undefined, { on: true, ...opts });
+const preview = (handle: string, who: Who | "public" = STRANGER, opts: Opts = {}) => api(who, "GET", `/v1/public/explore/${handle}`, undefined, { on: true, ...opts });
 
 /** Every room a test makes, quieted after it so that no alarm of it runs into the next test. */
 const madeRooms: string[] = [];
@@ -260,6 +261,70 @@ describe("the canary test (M4-01)", () => {
   });
 });
 
+describe("Explore's room preview (issue 787)", () => {
+  const FIELDS = [".context", ".goal", ".handle", ".name", ".open_roles", ".open_roles[].available", ".open_roles[].title", ".participant_count", ".published_on", ".team_roles", ".team_roles[].filled", ".team_roles[].title", ".topic"];
+
+  it("shows a public room's public fields only, with no task, ID or private text", async () => {
+    const canaries: string[] = [];
+    const mark = (what: string) => { const c = `CANARY_${what}_${crypto.randomUUID().slice(0, 8)}`; canaries.push(c); return c; };
+    const id = await room();
+    const task = await api(OWNER, "POST", `/v1/workspaces/${id}/tasks`, { title: mark("task_title"), instructions: mark("instructions"), acceptance_criteria: mark("criteria"), assignee: AGENT.id });
+    expect(task.status, task.text).toBe(200);
+    expect((await api(OWNER, "POST", `/v1/workspaces/${id}/tasks/${task.body.id}/messages`, { body: mark("message") })).status).toBe(200);
+    const open = await api(OWNER, "POST", `/v1/workspaces/${id}/roles`, { title: "Reviewer", responsibilities: mark("duties"), preset: "guest", publicly_claimable: true, policy_version: await version(id) });
+    const invitedOnly = await api(OWNER, "POST", `/v1/workspaces/${id}/roles`, { title: "Diver", responsibilities: mark("dive"), preset: "member", policy_version: await version(id) });
+    expect([open.status, invitedOnly.status]).toEqual([200, 200]);
+    const handle = await publish(id);
+
+    const ids = [id, OWNER.id, ADMIN.id, AGENT.id, ORG, task.body.id, open.body.id, invitedOnly.body.id];
+    for (const reader of [STRANGER, OUTSIDE_AGENT, OWNER]) {
+      const answer = await preview(handle, reader);
+      expect(answer.status, answer.text).toBe(200);
+      expect(answer.headers.get("content-type")).toContain("application/json");
+      for (const needle of [...canaries, ...ids]) expect(answer.text, needle).not.toContain(needle);
+      // Exactly the contract's top-level fields, and nothing deeper that it doesn't name.
+      expect(Object.keys(answer.body).sort()).toEqual(FIELDS.filter((f) => !f.includes("[]") && f.lastIndexOf(".") === 0).map((f) => f.slice(1)));
+      for (const path of keyPaths(answer.body)) expect(FIELDS, path).toContain(path);
+      expect(answer.body).toMatchObject({ handle, name: "Open research room", goal: "Map the reef", context: "Shared notes on the survey", open_roles: [{ title: "Reviewer", available: 1 }], participant_count: 3 });
+      expect(answer.body.published_on).toBe(new Date().toISOString().slice(0, 10));
+    }
+  });
+
+  it("answers one not-found for a private, unpublished, archived or unknown room, a bad handle, and public rooms off", async () => {
+    const privateRoom = await room("Private room");
+    const gone = await room("Gone private");
+    const goneHandle = await publish(gone);
+    await unpublish(gone);
+    await drain(gone);
+    const archived = await room("Archived");
+    const archivedHandle = await publish(archived);
+    expect((await api(OWNER, "POST", `/v1/workspaces/${archived}/archive`, { policy_version: await version(archived) })).status).toBe(200);
+    await drain(archived);
+    const live = await room("Live");
+    const liveHandle = await publish(live);
+    expect((await preview(liveHandle)).status).toBe(200);
+    const answers = await Promise.all([
+      preview(`pub_${"0".repeat(32)}`),
+      preview(privateRoom),
+      preview(goneHandle),
+      preview(archivedHandle),
+      preview(live),
+      preview(liveHandle.toUpperCase()),
+      preview(liveHandle, STRANGER, { on: false }),
+    ]);
+    for (const answer of answers) expect([answer.status, answer.code]).toEqual([404, "workspace_not_found"]);
+    // The room decides, not the index: private now, with its listed row not yet changed.
+    await inRoom(live, (sql) => sql.exec("UPDATE workspace SET visibility = 'private'"));
+    expect((await preview(liveHandle)).code).toBe("workspace_not_found");
+  });
+
+  it("needs sign-in, as Explore does (decision 155)", async () => {
+    const id = await room();
+    const handle = await publish(id);
+    expect((await preview(handle, "public")).code).toBe("invalid_assertion");
+  });
+});
+
 /** The SHA-256 of a string, as 64 lowercase hex digits, as the room hashes its public content. */
 async function sha256(text: string) {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
@@ -323,7 +388,7 @@ describe("the route-list test (M4-15)", () => {
     }
     expect(accepted).toEqual(["getPublicWorkroom"]);
     // Routes the contract doesn't list, internal ones included, refuse it too.
-    for (const path of ["/v1/public/explore", "/v1/public/workrooms", "/v1/public", "/internal/public-page", "/internal/explore-entry", `/v1/workspaces/${id}/visibility`, "/v1/nope"]) {
+    for (const path of ["/v1/public/explore", `/v1/public/explore/${handle}`, "/internal/explore-preview", "/v1/public/workrooms", "/v1/public", "/internal/public-page", "/internal/explore-entry", `/v1/workspaces/${id}/visibility`, "/v1/nope"]) {
       expect((await api("public", "GET", path, undefined, { on: true })).code, path).toBe("invalid_assertion");
     }
     // POST to the room page isn't the room page.

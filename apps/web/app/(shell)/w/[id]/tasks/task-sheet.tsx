@@ -261,6 +261,12 @@ export function TaskBody({ api, me, names, orgNames, outside, onTaskRead, pageHr
         ) : null}
         {/* Only while cycles are on: the task read leaves `cycle_id` out while they're off. */}
         {cycles && "cycle_id" in task ? <TaskCycleRow key={`${version}:${task.cycle_id ?? ""}`} api={actionsApi} cycles={cycles} archived={archived} onNotice={setNotice} /> : null}
+        {task.key ? (
+          <>
+            <dt className="text-muted-foreground">Key</dt>
+            <dd className="truncate font-mono text-xs leading-5">{task.key}</dd>
+          </>
+        ) : null}
         <dt className="text-muted-foreground">Task</dt>
         <dd className="truncate font-mono text-xs leading-5" title={task.id}>
           {task.id}

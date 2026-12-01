@@ -2,7 +2,7 @@ import { generateKeypair, signHostJWT } from "@auth/agent";
 import { env, SELF } from "cloudflare:test";
 import { importJWK, SignJWT } from "jose";
 import { beforeAll, describe, expect, it } from "vitest";
-import { hostTokenSpend, spendHostToken, type Env } from "../src/index";
+import { allowedPassthrough, hostTokenSpend, spendHostToken, type Env } from "../src/index";
 
 // Issue 724: a host JWT on agent registration is spent in the API's host token object before the plugin acts on it, so a
 // captured one can't register again within its 60 seconds. The plugin's own guard lasts one request here. The API's own
@@ -100,5 +100,18 @@ describe("host token replay on registration", () => {
     expect((await refused!.json<any>()).error.code).toBe("upstream_unavailable");
     const odd = { ...e, API: { fetch: async () => new Response("{}", { status: 500 }) } } as unknown as Env;
     expect((await spendHostToken(odd, { key: "ab".repeat(32), expiresAt: now() + 90 }))?.status).toBe(502);
+  });
+
+  it("never passes a signed-in person's request on to the spend route, or anything under it", async () => {
+    const res = await SELF.fetch(`${BASE}/api/auth/sign-up/email`, { method: "POST", headers: { "content-type": "application/json", origin: BASE }, body: JSON.stringify({ email: `p-${crypto.randomUUID().slice(0, 8)}@example.test`, password: "local-test-password-123", name: "Test person" }) });
+    expect(res.status).toBe(200);
+    const cookie = (res.headers.get("set-cookie") ?? "").split(";")[0];
+    for (const [method, path] of [["POST", "/v1/host-tokens/spend"], ["GET", "/v1/host-tokens/spend"], ["POST", "/v1/host-tokens"], ["POST", "/v1/host-tokens/x/y"]]) {
+      const refused = await SELF.fetch(`${BASE}/api${path}`, { method, headers: { cookie, origin: BASE, "content-type": "application/json" }, body: method === "POST" ? "{}" : undefined });
+      expect(refused.status, `${method} ${path}`).toBe(404);
+      expect((await refused.json<any>()).error.code, `${method} ${path}`).toBe("not_found");
+    }
+    expect(allowedPassthrough("/v1/host-tokens/spend")).toBe(false);
+    expect(allowedPassthrough("/v1/host-tokens")).toBe(false);
   });
 });

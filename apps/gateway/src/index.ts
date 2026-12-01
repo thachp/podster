@@ -554,8 +554,9 @@ const NO_STORE = { "cache-control": "no-store", "referrer-policy": "no-referrer"
 export function allowedPassthrough(path: string) {
   // Something between here and the API may collapse a double slash, which would slip past the prefix checks below.
   if (!path.startsWith("/v1/") || path.includes("//")) return false;
-  // An upload's bytes have their own path, and this one would read them all into memory.
-  return !path.startsWith("/v1/agents") && !path.startsWith("/v1/inbox") && !path.startsWith("/v1/org-departures") && !path.startsWith("/v1/uploads") && !path.startsWith("/v1/files") && !path.startsWith("/v1/pairing") && !/^\/v1\/orgs\/[^/]+\/delete$/.test(path) && !path.startsWith("/v1/moderation/organizations/");
+  // An upload's bytes have their own path, and this one would read them all into memory. A host token's spend is the
+  // gateway's own call from registration (issue 724), never a person's.
+  return !path.startsWith("/v1/agents") && !path.startsWith("/v1/inbox") && !path.startsWith("/v1/org-departures") && !path.startsWith("/v1/uploads") && !path.startsWith("/v1/files") && !path.startsWith("/v1/pairing") && !path.startsWith("/v1/host-tokens") && !/^\/v1\/orgs\/[^/]+\/delete$/.test(path) && !path.startsWith("/v1/moderation/organizations/");
 }
 
 /**

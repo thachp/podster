@@ -118,6 +118,7 @@ for (const [path, item] of Object.entries(pairingRoutes.paths)) {
 if (reachedPairing.slice().sort().join() !== PAIRING_OPERATIONS.slice().sort().join()) problems.push(`pairing.yaml: reaches ${reachedPairing.join()}, not each pairing operation once`);
 const gatewayIndex = readFileSync(new URL("../../apps/gateway/src/index.ts", import.meta.url), "utf8");
 if (!passthroughRefuses(gatewayIndex, "/v1/pairing")) problems.push("apps/gateway/src/index.ts: the passthrough must refuse /v1/pairing");
+if (!passthroughRefuses(gatewayIndex, "/v1/host-tokens")) problems.push("apps/gateway/src/index.ts: the passthrough must refuse /v1/host-tokens");
 for (const handler of ["handlePairing", "handlePairingRedeem"]) if (!calls(gatewayIndex, handler)) problems.push(`apps/gateway/src/index.ts: ${handler} isn't called`);
 
 // The public view (ADR 0008) is closed at every level, so a field reaches the public surface only by being named here.

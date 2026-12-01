@@ -2,7 +2,7 @@
 
 **Run 2026-11-30** (16:00 Pacific; the log's UTC times read 2026-12-01 00:00), against `main` at `f95a68f15285b88dab19a43f6993cd6fe9cdb879`, following [spike-e1-plan.md](spike-e1-plan.md) for [Use an existing GitHub repository](../spec/EXISTING-REPO.md) (issue 741). The runner is [`spikes/spike-e1/run.mjs`](../../spikes/spike-e1/run.mjs); it holds no IDs or names and reads them from the wizard's `~/.podster/existing-repo-e1/`.
 
-**First run: stop at step 1 of the public run.** **Rerun: stop at preflight** ([below](#rerun-2026-11-30-with-repository-creation-write)). The App with Metadata read, Contents read and Pull requests write can't fork. GitHub refused the fork call with both installation tokens and named the permissions it would accept: **`administration=write,contents=read`** or **`contents=read,repository_creation=write`**. Under the plan's stop rule ("the fork needs more"), the run stopped there, nothing was created, and the private run wasn't started, since the plan runs it only after the public run passes. No permission or token was widened to get past it.
+**First run: stop at step 1 of the public run.** **Reruns (2026-11-30 and 2026-12-01): stop at preflight** ([below](#rerun-2026-11-30-with-repository-creation-write)). The App with Metadata read, Contents read and Pull requests write can't fork. GitHub refused the fork call with both installation tokens and named the permissions it would accept: **`administration=write,contents=read`** or **`contents=read,repository_creation=write`**. Under the plan's stop rule ("the fork needs more"), the run stopped there, nothing was created, and the private run wasn't started, since the plan runs it only after the public run passes. No permission or token was widened to get past it.
 
 Names are redacted: the test account is `<test-owner>`, the sources `<public>` and `<private>`, and installation IDs are left out.
 
@@ -57,9 +57,24 @@ The owner added **Repository creation: write** to the test App on 2026-11-30, le
 
 To go on, the test account's owner accepts the pending permission request on that installation in its GitHub settings, and the run is started again. Whether the fork needs Repository creation on the source side at all, or only on `podsterdev`, is something the rerun would show, but the plan doesn't allow running with mismatched installations, so it wasn't tried.
 
+### Second rerun, 2026-12-01
+
+The owner reported that Repository creation write had been accepted on the test account's installation. The runner was started again at 02:47 Pacific (10:47 UTC) and stopped at the same preflight check.
+
+| Step | Call | Token | Status | Accepted | What it showed |
+| --- | --- | --- | --- | --- | --- |
+| 0 | `GET /app` | JWT | 200 | — | The four expected permissions, no Administration |
+| 0 | `GET /app/installations` | JWT | 200 | — | Still two installations. `podsterdev` (`all`): the four. **The test account (`selected`): `contents: read, metadata: read, pull_requests: write`, without `repository_creation`** |
+| Tokens (clean-up mode) | `POST /app/installations/{podsterdev}/access_tokens` | JWT | 201 | — | T_dest has the four, `all` |
+| Tokens (clean-up mode) | `POST /app/installations/{test account}/access_tokens` | JWT | 201 | — | **T_src still has only the three**, `selected` |
+
+So GitHub doesn't show the permission on the test account's installation, either in the installation record or in a freshly minted token. No fork call was made, no write was made, and the private run wasn't started. The runner wasn't changed to get around the check.
+
+Not verified: why the permission doesn't appear. It could be that the request wasn't accepted on that installation, or was accepted on a different account. It could also be that GitHub doesn't grant Repository creation to an installation limited to selected repositories. That last one is a guess and wasn't checked. Checking it would mean changing the installation to all repositories, which the plan's stop rules forbid ("wider reach on the user's side").
+
 ## Clean-up
 
-Nothing was created in either run: the first run's fork calls were refused, the rerun stopped before any write, and the fixture made no writes. Checked after the rerun, with `GET`:
+Nothing was created in either run: the first run's fork calls were refused, the rerun stopped before any write, and the fixture made no writes. Checked after the 2026-12-01 rerun, with `GET`:
 
 - `podsterdev/e1-fork-public-<date>` and `podsterdev/e1-fork-private-<date>`: both `404`;
 - no repository in `podsterdev` named `e1-fork-*`;

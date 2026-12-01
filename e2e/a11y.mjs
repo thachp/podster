@@ -3395,9 +3395,10 @@ async function keyboardPaths(s) {
     await hydrated(page);
     const sheet = page.getByRole("dialog", { name: "Add an agent" });
     await sheet.waitFor({ timeout: 15_000 });
-    // The provider the deployment offers is chosen; one it doesn't is shown, disabled, with why.
-    ok(await sheet.getByRole("radio", { name: /Claude Agent SDK/ }).isChecked(), "Claude is the chosen provider");
-    ok(await sheet.getByRole("radio", { name: /OpenAI Agents SDK/ }).isDisabled(), "OpenAI, which the local Workers don't offer, can't be chosen");
+    // Claude, which the deployment offers, is chosen; Codex and Grok Build, which Runner can't run, are shown disabled, with why.
+    ok(await sheet.getByRole("radio", { name: /^Claude/ }).isChecked(), "Claude is the chosen provider");
+    ok(await sheet.getByRole("radio", { name: /^Codex/ }).isDisabled(), "Codex, which Runner has no adapter for, can't be chosen");
+    ok(await sheet.getByRole("radio", { name: /^Grok Build/ }).isDisabled(), "Grok Build, which Runner has no adapter for, can't be chosen");
     await tabTo(page, sheet.getByLabel("Name it", { exact: true }), "Name it");
     await page.keyboard.type("Keyboard runner");
     await tabTo(page, sheet.getByRole("button", { name: "Start pairing" }), "Start pairing");

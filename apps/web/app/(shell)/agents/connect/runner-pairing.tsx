@@ -16,11 +16,14 @@ import { clientCommand, clientQuery } from "@/lib/gateway/client";
 /** While Runner hasn't sent its key or finished setting up, the Sheet looks again this often, only while it's in view. */
 export const LOOK_EVERY_MS = 5_000;
 
-
-/** Why a provider the deployment doesn't name can't be chosen. Fixed words, from what Runner and RUNNER.md say. */
+/**
+ * Why a provider can't be chosen. Fixed words: Codex and Grok Build have no Runner adapter, so they're never said to
+ * work; Claude is only ever unavailable because this deployment doesn't name it.
+ */
 const UNAVAILABLE: Record<RunnerProvider, string> = {
   claude: "Not offered on this deployment.",
-  openai: "Not offered on this deployment yet. Runner's OpenAI adapter is experimental and off by default until it's verified.",
+  codex: "Not available yet. Podster Runner can't run Codex agents.",
+  grok: "Not available yet. Podster Runner can't run Grok Build agents.",
 };
 
 /** Ended sessions: none can be confirmed, so none ever becomes an agent, and a new code can't make a second one. */
@@ -79,7 +82,7 @@ function stageOf(started: Started | null): 1 | 2 | 3 | 4 | "ended" {
 }
 
 /**
- * Add an agent through Runner, in the Sheet (issue 746): choose the agent SDK and name it, then run Runner's `pair` with
+ * Add an agent through Runner, in the Sheet (issues 746 and 785): choose the agent and name it, then run Runner's `pair` with
  * the one-time code, then match the fingerprint, then start Runner with the model key on that machine. The provider only
  * chooses what's explained: pairing takes a name and nothing else, and the key never reaches Podster. The code lives only
  * in this component's memory: never in a URL, the command, the clipboard or storage. Every status shown is the gateway's
@@ -175,8 +178,6 @@ export function RunnerPairing({ gateway, providers, onStarted }: { gateway: stri
     setFailure(null);
   }
 
-  if (providers.length === 0) return <p>Runner pairing isn&apos;t offered on this deployment. You can still connect an agent you already run, below.</p>;
-
   const chosen = provider ? RUNNER_PROVIDERS[provider] : null;
   const view = started?.view;
   const agentName = view ? <strong className="break-words">{plainName(view.name)}</strong> : null;
@@ -191,26 +192,29 @@ export function RunnerPairing({ gateway, providers, onStarted }: { gateway: stri
           className="space-y-3"
           onSubmit={(event) => {
             event.preventDefault();
-            if (provider) void start();
+            if (provider && providers.includes(provider)) void start();
           }}
         >
           <fieldset className="space-y-2">
-            <legend className="mb-2 text-sm font-medium">Agent SDK</legend>
+            <legend className="mb-2 text-sm font-medium">Agent</legend>
             {(Object.keys(RUNNER_PROVIDERS) as RunnerProvider[]).map((id) => {
               const offered = providers.includes(id);
               return (
                 <label key={id} className="flex min-h-11 items-start gap-2.5 rounded-md border border-border p-2.5 has-[:checked]:border-foreground has-[:disabled]:text-muted-foreground">
-                  <input type="radio" name="runner-provider" value={id} className="mt-1" checked={provider === id} disabled={!offered || busy} onChange={() => setProvider(id)} aria-describedby={`provider-${id}-note`} />
+                  <input type="radio" name="runner-provider" value={id} className="mt-1" checked={provider === id} disabled={!offered || busy} onChange={() => setProvider(id)} aria-describedby={offered ? undefined : `provider-${id}-note`} />
                   <span className="flex flex-col gap-0.5">
                     <span className="font-medium">{RUNNER_PROVIDERS[id].label}</span>
-                    <span id={`provider-${id}-note`} className="text-sm text-muted-foreground">
-                      {offered ? RUNNER_PROVIDERS[id].note : UNAVAILABLE[id]}
-                    </span>
+                    {offered ? null : (
+                      <span id={`provider-${id}-note`} className="text-sm text-muted-foreground">
+                        {UNAVAILABLE[id]}
+                      </span>
+                    )}
                   </span>
                 </label>
               );
             })}
           </fieldset>
+          {providers.length === 0 ? <p>Runner pairing isn&apos;t offered on this deployment.</p> : null}
           <div className="space-y-1">
             <Label htmlFor="pairing-name">Name it</Label>
             <Input id="pairing-name" className="max-w-xs" maxLength={200} autoComplete="off" disabled={busy} value={name} onChange={(event) => setName(event.target.value)} />
@@ -218,7 +222,7 @@ export function RunnerPairing({ gateway, providers, onStarted }: { gateway: stri
           </div>
           <p className="text-sm text-muted-foreground">Pairing makes a new agent in your organization for Runner on one machine. It grants no workroom access, provider login or automatic runs.</p>
           {alert}
-          <Button type="submit" disabled={busy || !provider}>
+          <Button type="submit" disabled={busy || !provider || !providers.includes(provider)}>
             Start pairing
           </Button>
         </form>
@@ -319,12 +323,6 @@ export function RunnerPairing({ gateway, providers, onStarted }: { gateway: stri
               On that machine, put your {chosen.keyName} in a file only you can read, then start Runner with it. The key stays there: Podster never sees it.
             </p>
             <CopyValue label="Command to start Runner" value={runnerRunCommand()} />
-            {provider === "openai" ? (
-              <p className="text-sm">
-                For OpenAI, also set <code className="font-mono text-[13px]">&quot;adapter&quot;: &quot;openai_agents&quot;</code> and{" "}
-                <code className="font-mono text-[13px]">&quot;experimental_openai&quot;: true</code> in Runner&apos;s policy.json. It&apos;s experimental: use test content only.
-              </p>
-            ) : null}
             <p className="text-sm text-muted-foreground">Runner asks before every run until you change that on the machine. Next, it needs a role: a workroom can invite it, or it can claim an open one.</p>
             <div className="flex flex-wrap gap-2">
               <Button kind="plain" asChild>

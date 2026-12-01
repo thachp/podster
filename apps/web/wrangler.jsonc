@@ -21,8 +21,8 @@
     { "name": "PUBLIC_PAGE_LIMIT", "namespace_id": "73111", "simple": { "limit": 120, "period": 60 } },
     { "name": "EXPLORE_LIMIT", "namespace_id": "73112", "simple": { "limit": 6, "period": 60 } }
   ],
-  // RUNNER_PROVIDERS: the agent SDKs Add an agent offers for Runner, `claude` and `openai`. OpenAI stays out until Runner's
-  // adapter is verified for support (RUNNER.md, R-11).
+  // RUNNER_PROVIDERS: which agents Add an agent offers for Runner. Only `claude` counts: Codex and Grok Build have no Runner
+  // adapter, so they show as not available yet whatever this says (issue 785).
   // Local run only. Password sign-in also needs ENABLE_PASSWORD_SIGNIN on the gateway, which refuses it on a real hostname.
   "vars": { "APP_URL": "http://app.localhost:3000", "GATEWAY_URL": "http://localhost:8787", "SIGN_IN_PROVIDERS": "", "LOCAL_PASSWORD_SIGNIN": "true", "RUNNER_PROVIDERS": "claude" },
   "env": {

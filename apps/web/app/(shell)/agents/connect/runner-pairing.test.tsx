@@ -64,28 +64,39 @@ async function begin(user = userEvent.setup({ advanceTimers: vi.advanceTimersByT
 const look = () => act(async () => void (await vi.advanceTimersByTimeAsync(LOOK_EVERY_MS)));
 
 describe("RunnerPairing", () => {
-  it("offers the providers the deployment names, and says plainly why another can't be chosen", () => {
+  it("lists Claude, Codex and Grok Build, offers Claude, and says plainly that the other two aren't available yet", () => {
     render(<RunnerPairing gateway={GATEWAY} providers={["claude"]} />);
-    const claude = screen.getByRole("radio", { name: /Claude Agent SDK/ });
-    const openai = screen.getByRole("radio", { name: /OpenAI Agents SDK/ });
+    const group = screen.getByRole("group", { name: "Agent" });
+    expect(within(group).getAllByRole("radio").map((radio) => radio.closest("label")?.querySelector(".font-medium")?.textContent)).toEqual(["Claude", "Codex", "Grok Build"]);
+    const claude = screen.getByRole("radio", { name: /^Claude/ });
     expect(claude).toBeChecked();
-    expect(openai).toBeDisabled();
-    expect(openai).toHaveAccessibleDescription(/Not offered on this deployment yet.*experimental and off by default/);
+    expect(claude).toBeEnabled();
+    const codex = screen.getByRole("radio", { name: /^Codex/ });
+    const grok = screen.getByRole("radio", { name: /^Grok Build/ });
+    expect(codex).toBeDisabled();
+    expect(grok).toBeDisabled();
+    expect(codex).toHaveAccessibleDescription("Not available yet. Podster Runner can't run Codex agents.");
+    expect(grok).toHaveAccessibleDescription("Not available yet. Podster Runner can't run Grok Build agents.");
+    // Nothing on the picker claims Codex or Grok Build works.
+    expect(screen.queryByText(/Recommended|Works with|Opt-in|Agent SDK/)).toBeNull();
     expect(within(list()).getAllByRole("listitem")).toHaveLength(4);
     expect(current()).toHaveTextContent(/Choose the agent, Current step/);
   });
 
-  it("lets the person choose OpenAI where the deployment offers it", async () => {
-    render(<RunnerPairing gateway={GATEWAY} providers={["claude", "openai"]} />);
-    await userEvent.click(screen.getByRole("radio", { name: /OpenAI Agents SDK/ }));
-    expect(screen.getByRole("radio", { name: /OpenAI Agents SDK/ })).toBeChecked();
-    expect(screen.getByRole("radio", { name: /OpenAI Agents SDK/ })).toHaveAccessibleDescription("Opt-in. Coding roles only for now.");
+  it("can't choose Codex or Grok Build, even when asked to offer them", async () => {
+    render(<RunnerPairing gateway={GATEWAY} providers={["claude"]} />);
+    await userEvent.click(screen.getByRole("radio", { name: /^Codex/ }));
+    await userEvent.click(screen.getByRole("radio", { name: /^Grok Build/ }));
+    expect(screen.getByRole("radio", { name: /^Claude/ })).toBeChecked();
   });
 
-  it("offers no pairing when the deployment names no provider", () => {
+  it("offers no pairing when the deployment names no provider, and says why Claude can't be chosen", async () => {
     render(<RunnerPairing gateway={GATEWAY} providers={[]} />);
-    expect(screen.getByText(/isn't offered on this deployment/)).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Start pairing" })).toBeNull();
+    expect(screen.getByText("Runner pairing isn't offered on this deployment.")).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: /^Claude/ })).toBeDisabled();
+    expect(screen.getByRole("radio", { name: /^Claude/ })).toHaveAccessibleDescription("Not offered on this deployment.");
+    expect(screen.getByRole("button", { name: "Start pairing" })).toBeDisabled();
+    expect(calls).toEqual([]);
   });
 
   it("starts with the name alone, then shows the exact command and the one-time code, with the code kept out of the command", async () => {
@@ -103,7 +114,7 @@ describe("RunnerPairing", () => {
     expect(screen.getByText(/It works once, until/)).toBeInTheDocument();
     expect(screen.getByText("Waiting for Runner to send its key…")).toBeInTheDocument();
     expect(current()).toHaveTextContent(/Start Podster Runner, Current step/);
-    expect(within(list()).getAllByRole("listitem")[0]).toHaveTextContent("Claude Agent SDK · Mac");
+    expect(within(list()).getAllByRole("listitem")[0]).toHaveTextContent("Claude · Mac");
     expect(screen.getByRole("link", { name: "Open this pairing on its own page" })).toHaveAttribute("href", "/pairing/agt_1");
   });
 
@@ -144,21 +155,7 @@ describe("RunnerPairing", () => {
     expect(screen.getByText(/is paired\. It has no workroom access yet\./)).toBeInTheDocument();
     expect(screen.getByText(/put your Anthropic API key in a file only you can read/)).toBeInTheDocument();
     expect(screen.getByLabelText("Command to start Runner")).toHaveTextContent("npx --ignore-scripts podster@test run --provider-key-file ~/podster-model.key");
-    expect(screen.queryByText(/experimental_openai/)).toBeNull();
     expect(routerCalls.refresh).toBeGreaterThan(0);
-  });
-
-  it("tells an OpenAI owner the experimental switch Runner needs", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
-    render(<RunnerPairing gateway={GATEWAY} providers={["claude", "openai"]} />);
-    await user.click(screen.getByRole("radio", { name: /OpenAI Agents SDK/ }));
-    await begin(user);
-    reads = () => session({ status: "redeemed", key_thumbprint: THUMB, runner_ready: true });
-    await look();
-    await user.click(screen.getByRole("button", { name: "It matches" }));
-    await screen.findByText(/put your OpenAI project key/);
-    expect(screen.getByText(/experimental_openai/)).toBeInTheDocument();
   });
 
   it("a fingerprint that doesn't match cancels, and says nothing was made", async () => {

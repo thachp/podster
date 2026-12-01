@@ -396,6 +396,20 @@ describe("the task's own page", () => {
     expect(currentUrl()).toBe("/w/ws_1/tasks/tsk_1");
   });
 
+  it("has the same tabs, a rail that stays in view under the top bar, and Cancel task in the page header's menu (735)", async () => {
+    setUrl("/w/ws_1/tasks/tsk_1");
+    answer = () => json(200, detail({ requester: "per_me" }));
+    render(<TaskPage me="per_me" names={{}} room={ROOM} task="tsk_1" />);
+    await screen.findByRole("heading", { level: 1, name: "Design the API" });
+    expect(screen.getByRole("complementary", { name: "Task properties" })).toHaveAttribute("data-sticky", "page");
+    expect(within(screen.getByRole("tablist", { name: "Task" })).getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Discussion", "Submissions", "Activity", "Release"]);
+    expect(screen.getByRole("tab", { name: "Discussion" })).toHaveAttribute("aria-selected", "true");
+    const more = screen.getByRole("button", { name: "More task actions" });
+    expect(more.closest("header")).not.toBeNull();
+    await userEvent.setup().click(more);
+    expect(await screen.findByRole("menuitem", { name: "Cancel task" })).toBeInTheDocument();
+  });
+
   it("says one thing for a task that's missing or hidden", async () => {
     answer = () => json(404, { error: { code: "task_not_found", message: "x" } });
     render(<TaskPage me="per_me" names={{}} room={ROOM} task="tsk_9" />);

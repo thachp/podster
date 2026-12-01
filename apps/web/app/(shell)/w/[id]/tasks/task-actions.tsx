@@ -2,9 +2,11 @@
 
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { plainName } from "@/components/agent-content/text";
-import { SheetFailureSlot, type SheetApi } from "@/components/sheet/target-sheet";
+import { type SheetApi } from "@/components/sheet/target-sheet";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
+import { EllipsisIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { clientCommand } from "@/lib/gateway/client";
@@ -26,7 +28,7 @@ const PRIMARY = "min-h-11 sm:min-h-9";
  * Only what this viewer may do now. It's rebuilt for each task version, so nothing here can outlive what it was read against.
  * Review is the next-step card's Review button (task-review.tsx), editing the brief happens in place (task-sheet.tsx), and
  * offering the task or changing its requester or reviewer is the people rows' menus (task-people.tsx), so none is here. While
- * the brief is being edited, nothing else is offered.
+ * the brief is being edited, nothing else is offered. Cancel task is in the header's overflow menu (`TaskMenu`).
  */
 export function TaskActions({ api, me, role, onNotice, savedEdit, savedNote, editing = false }: Props & { savedEdit: RefObject<SavedEdit | null>; savedNote?: RefObject<string>; editing?: boolean }) {
   const { task, room } = api.data;
@@ -44,13 +46,12 @@ export function TaskActions({ api, me, role, onNotice, savedEdit, savedNote, edi
   if (editing) return null;
   const unsavable = savedEdit.current && !can.edit ? <UnsavableEdit savedEdit={savedEdit} /> : null;
   const submitted = task.status === "submitted" && (task.requester === me || role === "owner" || role === "admin");
-  if (!can.submit && !can.respond && !can.cancel && !submitted) return unsavable;
+  if (!can.submit && !can.respond && !submitted) return unsavable;
   return (
     <section aria-label="Actions" className="space-y-3 border-t pt-4">
       {unsavable}
       {can.respond ? <RespondToOffer api={api} onNotice={onNotice} taskPath={taskPath} /> : can.submit ? <SubmitWork api={api} onNotice={onNotice} taskPath={taskPath} savedNote={savedNote} /> : null}
       {submitted ? <p className="text-sm text-muted-foreground">Submitted work can't be edited. Request changes first.</p> : null}
-      {can.cancel ? <CancelTask api={api} onNotice={onNotice} /> : null}
     </section>
   );
 }
@@ -244,46 +245,74 @@ function useIntentKey(intent: string) {
   return key.current.value;
 }
 
-/** Where a cancel's refusal shows: beside its buttons, not only at the Sheet's top, far above. */
-const CANCEL_FAILURE_SLOT = "cancel";
+/**
+ * The header's overflow menu, for what a person rarely does: Cancel task, with its confirmation. The caller offers it only
+ * when the viewer may cancel (`viewerActions`), and the server still decides. Nothing is drawn without an item.
+ */
+export function TaskMenu({ api, onNotice, canCancel }: Pick<Props, "api" | "onNotice"> & { canCancel: boolean }) {
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [confirming, setConfirming] = useState(false);
+  if (!canCancel) return null;
+  return (
+    <>
+      <DropdownMenu modal={false}>
+        <DropdownMenuTrigger asChild>
+          <Button ref={trigger} variant="ghost" size="icon" aria-label="More task actions" title="More task actions" className="size-11 sm:size-8" disabled={api.saving}>
+            <EllipsisIcon aria-hidden />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          <DropdownMenuItem variant="destructive" className="min-h-11 sm:min-h-8" onSelect={() => setConfirming(true)}>
+            Cancel task
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <CancelTask api={api} onNotice={onNotice} open={confirming} onOpenChange={setConfirming} returnFocus={trigger} />
+    </>
+  );
+}
 
-function CancelTask({ api, onNotice }: Pick<Props, "api" | "onNotice">) {
-  const { data, run, saving } = api;
-  const [open, setOpen] = useState(false);
+/**
+ * The confirmation names the task and its room and needs a reason. A refusal shows at the top of the Sheet or page, beside
+ * the header the menu is in.
+ */
+function CancelTask({ api, onNotice, open, onOpenChange, returnFocus }: Pick<Props, "api" | "onNotice"> & { open: boolean; onOpenChange: (open: boolean) => void; returnFocus: RefObject<HTMLButtonElement | null> }) {
+  const { data, run } = api;
   const [reason, setReason] = useState("");
   const key = useIntentKey(`cancel:${data.task.version}:${reason}`);
   const trimmed = reason.trim();
 
   const cancel = async () => {
     onNotice(null);
-    const result = await run(async (binding) => asConflict(await clientCommand(taskPath(data, "cancel"), { version: binding.version, reason: trimmed }, { idempotencyKey: key })), undefined, CANCEL_FAILURE_SLOT);
+    const result = await run(async (binding) => asConflict(await clientCommand(taskPath(data, "cancel"), { version: binding.version, reason: trimmed }, { idempotencyKey: key })));
     if (result?.ok) onNotice("Canceled this task.");
   };
 
   return (
-    <div className="space-y-2">
-      <Button variant="destructive" className={PRIMARY} disabled={saving} onClick={() => setOpen(true)}>
-        Cancel task
-      </Button>
-      <AlertDialog open={open} onOpenChange={setOpen}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle className="break-words">Cancel “{plainName(data.task.title)}” in “{plainName(data.room.name)}”?</AlertDialogTitle>
-            <AlertDialogDescription>The task stops here for good, and the reason goes on its history. Its submissions stay. This can't be undone.</AlertDialogDescription>
-          </AlertDialogHeader>
-          <div className="space-y-1">
-            <Label htmlFor="cancel-reason">Reason</Label>
-            <textarea id="cancel-reason" rows={3} className={FIELD_CLASS} value={reason} onChange={(event) => setReason(event.target.value)} />
-          </div>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Keep task</AlertDialogCancel>
-            <AlertDialogAction disabled={!trimmed} onClick={cancel}>
-              Cancel task
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-      <SheetFailureSlot api={api} at={CANCEL_FAILURE_SLOT} />
-    </div>
+    <AlertDialog open={open} onOpenChange={onOpenChange}>
+      <AlertDialogContent
+        // The menu that opened it has closed, so focus goes back to its button while it's still there.
+        onCloseAutoFocus={(event) => {
+          if (!returnFocus.current?.isConnected) return;
+          event.preventDefault();
+          returnFocus.current.focus();
+        }}
+      >
+        <AlertDialogHeader>
+          <AlertDialogTitle className="break-words">Cancel “{plainName(data.task.title)}” in “{plainName(data.room.name)}”?</AlertDialogTitle>
+          <AlertDialogDescription>The task stops here for good, and the reason goes on its history. Its submissions stay. This can't be undone.</AlertDialogDescription>
+        </AlertDialogHeader>
+        <div className="space-y-1">
+          <Label htmlFor="cancel-reason">Reason</Label>
+          <textarea id="cancel-reason" rows={3} className={FIELD_CLASS} value={reason} onChange={(event) => setReason(event.target.value)} />
+        </div>
+        <AlertDialogFooter>
+          <AlertDialogCancel>Keep task</AlertDialogCancel>
+          <AlertDialogAction disabled={!trimmed} onClick={cancel}>
+            Cancel task
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   );
 }

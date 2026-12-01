@@ -21,7 +21,8 @@
 //! Tokens and keys stay here. A failure carries a status and none of GitHub's text.
 use super::*;
 use podster_core::upstream_link::{
-    access_lost, classify_fork, Fork, ForkApp, ForkSeen, UpstreamSeen, UPSTREAM_READ_PERMISSIONS,
+    access_lost, classify_fork, Fork, ForkApp, ForkSeen, UpstreamSeen, MAX_FORK_PAGES,
+    UPSTREAM_READ_PERMISSIONS,
 };
 use podster_egress::app_key::pkcs8_from_pem;
 
@@ -40,8 +41,8 @@ impl UpstreamConfig {
         UpstreamConfig::from_lookup(&|name: &str| lookup(env, name))
     }
 
-    /// `None` unless both are set and well-formed, and the App is none of the three roles' Apps: its ID and key differ from
-    /// the provisioning, agent-token and merge Apps'. The caller says only that it isn't configured.
+    /// `None` unless both are set and well-formed, and the App is none of the other four: its ID and key differ from the
+    /// provisioning, agent-token, merge and release Apps'. The caller says only that it isn't configured.
     pub fn from_lookup(get: &dyn Fn(&str) -> Option<String>) -> Option<UpstreamConfig> {
         let (app_name, key_name) = UPSTREAM_APP_NAMES;
         let app_id = get(app_name)?.parse::<i64>().ok().filter(|n| *n > 0)?;
@@ -49,10 +50,16 @@ impl UpstreamConfig {
         let key = pkcs8_from_pem(&key_pem)?;
         // The three roles' Apps. The release App reads one repository's tree at a commit and is never configured beside it
         // in a way that matters here; it isn't compared.
-        let others = Role::ALL.map(|role| {
-            let (id, _, pem) = role.names();
-            (id, pem)
-        });
+        // The three roles' Apps, and the release App, by the names its own module gives them.
+        let (release_id, _, release_key) = super::release_read::RELEASE_APP_NAMES;
+        let mut others: Vec<(&str, &str)> = Role::ALL
+            .iter()
+            .map(|role| {
+                let (id, _, pem) = role.names();
+                (id, pem)
+            })
+            .collect();
+        others.push((release_id, release_key));
         let shared = others.iter().any(|(id, pem)| {
             get(id).and_then(|v| v.parse::<i64>().ok()) == Some(app_id)
                 || get(pem).and_then(|pem| pkcs8_from_pem(&pem)).as_ref() == Some(&key)
@@ -73,6 +80,9 @@ pub struct UpstreamRead {
     pub full_name: String,
     pub owner_id: i64,
     pub default_branch: String,
+    /// When asked for, the owners of the upstream's forks, and whether that list was read to its end
+    /// (`podster_core::upstream_link::forks_listed`).
+    pub forks: Option<(Vec<i64>, bool)>,
 }
 
 /// How the reread ended.
@@ -84,13 +94,14 @@ pub enum UpstreamAnswer {
     Failed(Failure),
 }
 
-/// Reads the picked repository again, by its ID, with a token from `installation_id` narrowed to it. The token is revoked
-/// at the end, on every way out; `false` beside the answer says it couldn't be, and it lives out its hour reading one
-/// public repository.
+/// Reads the picked repository again, by its ID, with a token from `installation_id` narrowed to it, and, with
+/// `list_forks`, the owners of its forks, before a fork call. The token is revoked at the end, on every way out; `false`
+/// beside the answer says it couldn't be, and it lives out its hour reading one public repository.
 pub async fn read_upstream(
     config: &UpstreamConfig,
     installation_id: i64,
     repo_id: i64,
+    list_forks: bool,
 ) -> (UpstreamAnswer, bool) {
     let jwt = match app_jwt(config.app_id, &config.key_pem).await {
         Ok(jwt) => jwt,
@@ -135,7 +146,18 @@ pub async fn read_upstream(
         parse_time(&answer["expires_at"]),
         Date::now().as_millis() as i64,
     ) {
-        read_with(&token, repo_id).await
+        match read_with(&token, repo_id).await {
+            UpstreamAnswer::Read(mut read) if list_forks && read.seen.present => {
+                match fork_owners(&token, repo_id).await {
+                    Ok(forks) => {
+                        read.forks = Some(forks);
+                        UpstreamAnswer::Read(read)
+                    }
+                    Err(failure) => UpstreamAnswer::Failed(failure),
+                }
+            }
+            other => other,
+        }
     } else {
         console_error!("{}", json!({ "event": "upstream.token_mismatch" }));
         UpstreamAnswer::Failed(Failure::Unreadable)
@@ -169,6 +191,7 @@ async fn read_with(token: &str, repo_id: i64) -> UpstreamAnswer {
             full_name: String::new(),
             owner_id: 0,
             default_branch: String::new(),
+            forks: None,
         });
     }
     if status != 200 {
@@ -222,18 +245,46 @@ async fn read_with(token: &str, repo_id: i64) -> UpstreamAnswer {
         full_name,
         owner_id,
         default_branch: branch,
+        forks: None,
     })
 }
 
-/// How the fork call ended, as the job records it.
+/// The owners of the upstream's forks, up to `MAX_FORK_PAGES` pages of 100, and whether the list ended within them.
+async fn fork_owners(token: &str, repo_id: i64) -> std::result::Result<(Vec<i64>, bool), Failure> {
+    let mut owners = vec![];
+    for page in 1..=MAX_FORK_PAGES {
+        let (status, listed) = call(
+            Method::Get,
+            &format!("/repositories/{repo_id}/forks?per_page=100&page={page}"),
+            token,
+            None,
+        )
+        .await?;
+        if status != 200 {
+            return Err(Failure::Status(status));
+        }
+        let listed = listed.as_array().ok_or(Failure::Unreadable)?;
+        for fork in listed {
+            owners.push(id(&fork["owner"]["id"]).ok_or(Failure::Unreadable)?);
+        }
+        if listed.len() < 100 {
+            return Ok((owners, true));
+        }
+    }
+    Ok((owners, false))
+}
+
+/// How the fork call ended, before the job judges whose its answer is.
 pub enum ForkAnswer {
-    /// GitHub accepted it, with the copy's ID and owner, under the name asked for.
-    Accepted {
-        fork_id: i64,
-        owner_id: i64,
+    /// GitHub answered `202`, with what it said of the repository: its ID and owner, its name, and when it was created.
+    /// Whether it's this attempt's is the job's to decide (`podster_core::upstream_link::fork_is_ours`): GitHub answers
+    /// a fork into an organization that already holds one of the network with that one.
+    Answered {
+        fork_id: Option<i64>,
+        owner_id: Option<i64>,
+        name: Option<String>,
+        created_at_ms: Option<i64>,
     },
-    /// GitHub answered with a fork that was already there. Not adopted, and not deleted.
-    Existing,
     NotAllowed(u16),
     Refused(u16),
     /// No token could be had, so no fork call went out.
@@ -290,18 +341,17 @@ impl GitHubApp {
             }
             Err(_) => return ForkAnswer::Unknown,
         };
-        let made = id(&answer["id"]).zip(id(&answer["owner"]["id"]));
-        let same_name = answer["name"].as_str() == Some(name);
-        match (
-            classify_fork(Some(status), made.is_some(), same_name, false),
-            made,
-        ) {
-            (Fork::Accepted, Some((fork_id, owner_id))) => {
-                ForkAnswer::Accepted { fork_id, owner_id }
-            }
-            (Fork::Existing, _) => ForkAnswer::Existing,
-            (Fork::NotAllowed, _) => ForkAnswer::NotAllowed(status),
-            (Fork::Refused, _) => ForkAnswer::Refused(status),
+        if status == 202 {
+            return ForkAnswer::Answered {
+                fork_id: id(&answer["id"]),
+                owner_id: id(&answer["owner"]["id"]),
+                name: plain(&answer["name"], 100),
+                created_at_ms: parse_time(&answer["created_at"]),
+            };
+        }
+        match classify_fork(Some(status), false, false, false) {
+            Fork::NotAllowed => ForkAnswer::NotAllowed(status),
+            Fork::Refused => ForkAnswer::Refused(status),
             _ => ForkAnswer::Unknown,
         }
     }
@@ -324,14 +374,10 @@ impl GitHubApp {
     }
 
     /// Deletes a copy this room's request made and recorded by its ID (question 6), with the provisioning App's token
-    /// narrowed to it. The status GitHub answered; a token GitHub won't narrow to it reads as `404`, since the
-    /// installation no longer reaches a copy that isn't there.
+    /// narrowed to it. The status GitHub answered. A token GitHub won't narrow to it (`422`) is a failure like any other:
+    /// it says nothing definite about the copy, so the ID is kept and the delete is tried again.
     pub(crate) async fn delete_copy(&self, fork_id: i64) -> std::result::Result<u16, Failure> {
-        let token = match self.token_for(fork_id).await {
-            Ok(token) => token,
-            Err(Failure::Status(422)) => return Ok(404),
-            Err(failure) => return Err(failure),
-        };
+        let token = self.token_for(fork_id).await?;
         let (status, _) = self
             .send(
                 Method::Delete,

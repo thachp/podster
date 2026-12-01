@@ -822,9 +822,15 @@ impl Workspace {
     /// When the alarm should next come for a pending request, if there is one: at once, or after the wait a job that
     /// couldn't finish left behind.
     pub(super) fn provisioning_due_at(&self, sql: &SqlStorage, now: i64) -> R<Option<i64>> {
-        Ok(request_row(sql)?
+        let pending = request_row(sql)?
             .filter(|r| r["state"].as_str() == Some(RequestState::Pending.name()))
-            .map(|r| self.not_before(&r).max(now + 50)))
+            .map(|r| self.not_before(&r).max(now + 50));
+        // Or a failed link's copy whose delete wasn't done, tried again (issue 741).
+        let delete = Workspace::copy_delete_due_at(sql)?.map(|due| due.max(now + 50));
+        Ok(match (pending, delete) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        })
     }
 
     /// When the job may next run for this request. The wait is kept in the room, so a restart doesn't forget it. The
@@ -858,6 +864,15 @@ impl Workspace {
         let Some(request) = request_row(&sql)?
             .filter(|r| r["state"].as_str() == Some(RequestState::Pending.name()))
         else {
+            // A failed link's copy whose delete wasn't done is tried again when it's due (issue 741).
+            if let Some(due) = Workspace::copy_delete_due_at(&sql)? {
+                if now_ms() >= due {
+                    if let Some(id) = request_row(&sql)?.and_then(|r| text(&r["id"])) {
+                        let room = objects::room_id(&sql)?;
+                        self.discard_failed_copy(&id, &room).await;
+                    }
+                }
+            }
             return Ok(());
         };
         if now_ms() < self.not_before(&request) {

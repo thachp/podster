@@ -913,12 +913,18 @@ CREATE TABLE IF NOT EXISTS task_base (task_id TEXT PRIMARY KEY REFERENCES task (
 // it's ready, so a pending request held nowhere to keep the two IDs the gateway verified. A request with no row is a
 // managed repository's, as every request before it is. The upstream's ID and its installation's, from the command, and its
 // `owner/name` as the job last read it with the upstream App's token, for display only: a name never identifies it, and
-// the room's link read shows it beside the copy. IDs and a display name only. A new table, so the step runs again safely.
+// the room's link read shows it beside the copy. `created_repo_id` is the copy this request's own accepted fork recorded,
+// the only repository it may ever delete (the architect's ruling of 2026-12-01 on PR 809); `delete_attempts` and
+// `delete_next_at` keep a delete of a failed request's copy that wasn't done, to try again. IDs, a display name and times
+// only. A new table, so the step runs again safely. The room's erasure empties it.
 "
 CREATE TABLE IF NOT EXISTS repo_request_source (request_id TEXT PRIMARY KEY REFERENCES repo_request (id),
   upstream_repo_id INTEGER NOT NULL CHECK (typeof(upstream_repo_id) = 'integer' AND upstream_repo_id > 0),
   upstream_installation_id INTEGER NOT NULL CHECK (typeof(upstream_installation_id) = 'integer' AND upstream_installation_id > 0),
-  upstream_full_name TEXT CHECK (upstream_full_name IS NULL OR length(upstream_full_name) BETWEEN 3 AND 140)) WITHOUT ROWID;
+  upstream_full_name TEXT CHECK (upstream_full_name IS NULL OR length(upstream_full_name) BETWEEN 3 AND 140),
+  created_repo_id INTEGER CHECK (created_repo_id IS NULL OR (typeof(created_repo_id) = 'integer' AND created_repo_id > 0)),
+  delete_attempts INTEGER NOT NULL DEFAULT 0 CHECK (typeof(delete_attempts) = 'integer' AND delete_attempts >= 0),
+  delete_next_at INTEGER CHECK (delete_next_at IS NULL OR typeof(delete_next_at) = 'integer')) WITHOUT ROWID;
 "];
 
 /// An alarm time as the moment itself, for the objects outside the room. A wait would be counted from a clock the

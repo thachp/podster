@@ -15,8 +15,20 @@ export const FAKE_UPSTREAM_KEY_PEM = pair.privateKey.export({ type: "pkcs1", for
 
 /** How the fork side behaves for one upstream. */
 type ForkScript = {
-  /** ok; existing (answers with a fork already there, under another name); not_allowed (422); refused (403); lost (makes it, answers 500). */
+  /**
+   * ok; not_allowed (422); refused (403); lost (makes it, answers 500). Whatever it says, a fork call for an upstream
+   * whose network already has a fork in Podster's organization is answered as GitHub does: `202` with that fork, under
+   * its own name and creation time, and nothing new is made.
+   */
   fork?: string;
+  /** The existing fork a second fork call answers with carries the name that call asked for, as if it matched. */
+  existingName?: boolean;
+  /** The upstream's fork list leaves Podster's organization's fork out. */
+  hideForks?: boolean;
+  /** The upstream's fork list is longer than the job reads: every page is full, of other owners' forks. */
+  manyForks?: boolean;
+  /** Token requests narrowed to a fork answer `422` after this many, as GitHub does when it won't narrow one. */
+  refuseMintAfter?: number;
   /** How many reads of the fork's default branch answer 404 before its commit shows. */
   readyAfter?: number;
   /** The `parent` the fork reads back with, if not the upstream. */
@@ -37,7 +49,7 @@ type Upstream = {
 type Fork = {
   id: number; name: string; upstream: number; private: boolean; parent: number | null; reads: number; actionsEnabled: boolean;
   settings: Record<string, boolean>; workflow: { default_workflow_permissions: string; can_approve_pull_request_reviews: boolean };
-  rulesets: any[]; deleted: boolean;
+  rulesets: any[]; deleted: boolean; createdAt: number; mints: number;
 };
 type Call = { method: string; path: string; body: unknown; who: "upstream" | "fork" | "setup" };
 
@@ -78,6 +90,7 @@ const log = (upstream: number, call: Call) => calls.set(upstream, [...(calls.get
 const forkView = (f: Fork) => ({
   id: f.id, name: f.name, full_name: `${FAKE_GITHUB.orgLogin}/${f.name}`, private: f.private, archived: false, fork: true, default_branch: "main",
   owner: { id: FAKE_GITHUB.orgId, login: FAKE_GITHUB.orgLogin }, ...(f.parent === null ? {} : { parent: { id: f.parent, full_name: "someone/else" } }), ...f.settings,
+  created_at: new Date(Math.floor(f.createdAt / 1000) * 1000).toISOString().replace(".000Z", "Z"),
 });
 
 /** Answers a request that is this stand-in's, or returns null. */
@@ -88,6 +101,12 @@ export async function fakeGithubUpstream(request: Request): Promise<Response | n
       const { script, ...rest } = (await request.json()) as Partial<Upstream> & { id: number; installation: number };
       upstreams.set(rest.id, { name: `app-${rest.id}`, ownerId: 31_337, private: false, archived: false, fork: false, size: 2048, hasCommit: true, ...upstreams.get(rest.id), ...rest, script: { ...(upstreams.get(rest.id)?.script ?? {}), ...(script ?? {}) } } as Upstream);
       return json({ ok: true });
+    }
+    if (url.pathname === "/age") {
+      const { fork, ms } = (await request.json()) as { fork: number; ms: number };
+      const found = forks.get(fork);
+      if (found) found.createdAt -= ms;
+      return json({ ok: !!found });
     }
     if (url.pathname === "/state") {
       const id = Number(url.searchParams.get("upstream"));
@@ -127,7 +146,9 @@ export async function fakeGithubUpstream(request: Request): Promise<Response | n
     if (wanted.length === 1 && forks.has(wanted[0])) {
       const fork = forks.get(wanted[0])!;
       log(fork.upstream, { method: "POST", path: "/app/installations/:id/access_tokens", body, who: "setup" });
-      if (fork.deleted) return json({ message: "no such repository" }, 422);
+      fork.mints += 1;
+      const limit = upstreams.get(fork.upstream)?.script.refuseMintAfter;
+      if (fork.deleted || (limit && fork.mints > limit)) return json({ message: "no such repository" }, 422);
       return mint("setup", fork.upstream, wanted, body?.permissions ?? {});
     }
     return null;
@@ -152,6 +173,12 @@ export async function fakeGithubUpstream(request: Request): Promise<Response | n
     log(up.id, { method: request.method, path: `/repositories/:upstream${rest}`, body, who: "upstream" });
     if (rest === "" && request.method === "GET") return json({ id: up.id, name: up.name, full_name: `someone/${up.name}`, private: up.private, archived: up.archived, fork: up.fork, size: up.size, default_branch: "main", owner: { id: up.ownerId, login: "someone" } });
     if (rest === "/branches/main" && request.method === "GET") return up.hasCommit ? json({ name: "main", commit: { sha: "ab".repeat(20) } }) : json({ message: "Branch not found" }, 404);
+    if (rest === "/forks" && request.method === "GET") {
+      const page = Number(url.searchParams.get("page") ?? "1");
+      if (up.script.manyForks) return json(Array.from({ length: 100 }, (_, i) => ({ id: 1_000_000 + page * 100 + i, owner: { id: 5_000 + i } })));
+      const own = up.script.hideForks ? [] : [...forks.values()].filter((f) => f.upstream === up.id && !f.deleted);
+      return json(page === 1 ? own.map((f) => ({ id: f.id, owner: { id: FAKE_GITHUB.orgId } })) : []);
+    }
     return json({ message: "not the upstream App's" }, 403);
   }
 
@@ -159,11 +186,14 @@ export async function fakeGithubUpstream(request: Request): Promise<Response | n
     const up = upstreams.get(repoId);
     if (!up || rest !== "/forks" || request.method !== "POST") return json({ message: "Not Found" }, 404);
     log(up.id, { method: "POST", path: "/repositories/:upstream/forks", body, who: "fork" });
+    // An organization holds one fork of a network: GitHub answers with the one already there.
+    const existing = [...forks.values()].find((f) => f.upstream === up.id && !f.deleted);
+    if (existing) return json({ ...forkView(existing), ...(up.script.existingName ? { name: body?.name } : {}) }, 202);
     const mode = up.script.fork ?? "ok";
     if (mode === "not_allowed") return json({ message: "SECRET-PROVIDER-TEXT" }, 422);
     if (mode === "refused") return json({ message: "SECRET-PROVIDER-TEXT" }, 403);
     const fork: Fork = {
-      id: nextFork++, name: mode === "existing" ? `${body?.name}-already` : body?.name, upstream: up.id, private: up.script.private ?? up.private,
+      id: nextFork++, name: body?.name, upstream: up.id, private: up.script.private ?? up.private, createdAt: Date.now(), mints: 0,
       parent: up.script.parent === undefined ? up.id : up.script.parent, reads: 0, actionsEnabled: true,
       settings: { has_issues: false, has_wiki: true, has_projects: true, has_discussions: false, allow_auto_merge: false, delete_branch_on_merge: false },
       workflow: { default_workflow_permissions: "write", can_approve_pull_request_reviews: false }, rulesets: [], deleted: false,

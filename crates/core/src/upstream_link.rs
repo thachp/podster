@@ -100,10 +100,14 @@ pub enum UpstreamRefusal {
     NetworkChanged,
     /// `fork_not_allowed`: GitHub refused the fork as not allowed by the repository's or its organization's policy.
     ForkNotAllowed,
-    /// `fork_exists`: GitHub answered with a fork that already was in Podster's organization, under another name than
-    /// the one asked for. An organization holds one fork of a network, so another room's copy, or one an earlier
-    /// attempt left, would be adopted by its name. It isn't, and it isn't deleted: it may be someone else's.
+    /// `fork_exists`: Podster's organization already holds a fork of this network, seen before forking ([`forks_listed`]),
+    /// or GitHub answered the fork call with a repository this attempt can't show it made ([`fork_is_ours`]). An
+    /// organization holds one fork of a network, and GitHub answers a second fork call with the one already there, under
+    /// its own name: another room's copy, or one an earlier attempt left. It is never adopted, recorded or deleted.
     ForkExists,
+    /// `fork_check_incomplete`: the upstream has more forks than the job reads before forking, so it can't rule out that
+    /// Podster's organization already holds one. Nothing is forked.
+    ForkCheckIncomplete,
 }
 
 impl UpstreamRefusal {
@@ -123,6 +127,7 @@ impl UpstreamRefusal {
             UpstreamRefusal::NetworkChanged => "network_changed",
             UpstreamRefusal::ForkNotAllowed => "fork_not_allowed",
             UpstreamRefusal::ForkExists => "fork_exists",
+            UpstreamRefusal::ForkCheckIncomplete => "fork_check_incomplete",
         }
     }
 }
@@ -187,12 +192,53 @@ pub fn access_lost(token_status: u16) -> bool {
     matches!(token_status, 403 | 404 | 422)
 }
 
+/// The most pages of the upstream's forks read before forking, at GitHub's largest page of 100.
+pub const MAX_FORK_PAGES: usize = 10;
+
+/// `ForkUpstream`'s first check, before any fork call: the owners of the upstream's forks, as read with the upstream App's
+/// token, and whether that list was read to its end. One owned by Podster's organization is `fork_exists`; a list cut
+/// short at [`MAX_FORK_PAGES`] is `fork_check_incomplete`. Only a whole list with none of Podster's lets the fork go.
+pub fn forks_listed(owner_ids: &[i64], complete: bool, org_id: i64) -> Result<(), UpstreamRefusal> {
+    if owner_ids.contains(&org_id) {
+        return Err(UpstreamRefusal::ForkExists);
+    }
+    if !complete {
+        return Err(UpstreamRefusal::ForkCheckIncomplete);
+    }
+    Ok(())
+}
+
+/// Whether a `202`'s repository is one this attempt made, so it may be recorded as the request's copy (the architect's
+/// ruling of 2026-12-01 on PR 809). All of: its name is exactly the one this attempt asked for, which carries a suffix the
+/// server generated for this attempt alone ([`attempt_name`]); GitHub says it was created at or after the attempt started,
+/// to the second, since GitHub's times are whole seconds; and no other room's link records its ID. A fork GitHub answers
+/// with because it was already there fails at least the first two.
+pub fn fork_is_ours(
+    asked_name: &str,
+    answered_name: Option<&str>,
+    created_at_ms: Option<i64>,
+    attempt_started_ms: i64,
+    claimed_elsewhere: bool,
+) -> bool {
+    let started_second = attempt_started_ms.div_euclid(1000) * 1000;
+    answered_name == Some(asked_name)
+        && created_at_ms.is_some_and(|at| at >= started_second)
+        && !claimed_elsewhere
+}
+
+/// The name one fork attempt asks for: the copy's name ([`copy_name`]) with a suffix of hex digits the server generated
+/// for this attempt, always, so no fork that was already there can carry it. `None` if the suffix isn't
+/// `crate::provisioning::RETRY_SUFFIX_DIGITS` hex digits.
+pub fn attempt_name(base: &str, suffix: &str) -> Option<String> {
+    crate::provisioning::retry_name(base, suffix)
+}
+
 /// How the fork call ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fork {
-    /// GitHub accepted it (`202`), and the answer named the fork's ID, under the name asked for.
+    /// GitHub accepted it (`202`), and the answer is a fork this attempt made ([`fork_is_ours`]).
     Accepted,
-    /// GitHub accepted it with a fork under another name: one that already was there. See [`UpstreamRefusal::ForkExists`].
+    /// GitHub answered `202` with a repository this attempt can't show it made. See [`UpstreamRefusal::ForkExists`].
     Existing,
     /// Refused by the repository's or its organization's policy. Nothing was made.
     NotAllowed,
@@ -204,19 +250,15 @@ pub enum Fork {
     Unknown,
 }
 
-/// Reads a fork call's outcome. `has_id` is whether a `202` named the fork's ID and its owner, and `same_name` whether its
-/// name is the one asked for. **Unverified against GitHub:** which status a fork refused by policy gets. This reads `422`
-/// as that, and any other client error as a plain refusal.
-pub fn classify_fork(
-    status: Option<u16>,
-    has_id: bool,
-    same_name: bool,
-    rate_limited: bool,
-) -> Fork {
+/// Reads a fork call's outcome. `has_id` is whether a `202` named the fork's ID and its owner, and `ours` what
+/// [`fork_is_ours`] said of it. A `202` that isn't ours is `Existing`, whatever else it says. **Unverified against
+/// GitHub:** which status a fork refused by policy gets. This reads `422` as that, and any other client error as a plain
+/// refusal.
+pub fn classify_fork(status: Option<u16>, has_id: bool, ours: bool, rate_limited: bool) -> Fork {
     match status {
         Some(403 | 429) if rate_limited => Fork::RateLimited,
-        Some(202) if has_id && same_name => Fork::Accepted,
-        Some(202) if has_id => Fork::Existing,
+        Some(202) if has_id && ours => Fork::Accepted,
+        Some(202) => Fork::Existing,
         Some(422) => Fork::NotAllowed,
         Some(400..=499) => Fork::Refused,
         _ => Fork::Unknown,
@@ -282,16 +324,24 @@ pub fn next_upstream_step(fork_held: bool, fork_ready: bool) -> UpstreamStep {
     }
 }
 
-/// Whether a request that ended `failed` with a fork recorded has the fork deleted at once (question 6, decided by the
-/// architect on 2026-11-30): only one this request made and recorded by its ID, for a request of `upstream` source. A fork
-/// call whose answer was lost is `uncertain`, holds no ID, and is never deleted or adopted by name.
-pub fn discard_fork(upstream: bool, failed: bool, fork_held: bool) -> bool {
-    upstream && failed && fork_held
+/// Whether a request that ended `failed` has its copy deleted (question 6, decided by the architect on 2026-11-30): only
+/// for a request of `upstream` source, and only the repository it holds when that is exactly the ID this request's own
+/// accepted fork recorded (`created`). A fork call whose answer was lost is `uncertain` and holds no ID, and a fork that was
+/// already there is never recorded, so neither is ever deleted.
+pub fn discard_fork(upstream: bool, failed: bool, held: Option<i64>, created: Option<i64>) -> bool {
+    upstream && failed && held.is_some() && held == created
 }
 
-/// Whether a delete of the fork is done: `204`, or `404`, since a copy that isn't there any more needs nothing more.
+/// Whether a delete of the copy is done: `204`, or `404` to a token minted for it, since a copy that isn't there any more
+/// needs nothing more. Anything else, a token GitHub won't mint for it included, keeps the copy's ID and tries again.
 pub fn fork_deleted(status: u16) -> bool {
     matches!(status, 204 | 404)
+}
+
+/// When a delete that wasn't done is tried again: after the wait a retry of setup would take, a minute doubling to an
+/// hour.
+pub fn delete_retry_at(attempts: i64, now: i64) -> i64 {
+    now.saturating_add(crate::provisioning::retry_wait_ms(attempts.max(1)))
 }
 
 /// The copy's name in Podster's organization (section 4): the upstream's name, lower-cased, with every character a
@@ -458,10 +508,23 @@ mod tests {
     }
 
     #[test]
-    fn a_fork_is_adopted_only_by_the_id_and_name_of_its_own_answer() {
+    fn a_fork_is_adopted_only_when_this_attempt_can_show_it_made_it() {
         assert_eq!(classify_fork(Some(202), true, true, false), Fork::Accepted);
         assert_eq!(classify_fork(Some(202), true, false, false), Fork::Existing);
-        assert_eq!(classify_fork(Some(202), false, true, false), Fork::Unknown);
+        // A 202 without an ID is still nothing to adopt.
+        assert_eq!(classify_fork(Some(202), false, true, false), Fork::Existing);
+        let started = 1_800_000_000_500;
+        let ours = |name: Option<&str>, created: Option<i64>, elsewhere: bool| {
+            fork_is_ours("app-1a2b3c", name, created, started, elsewhere)
+        };
+        assert!(ours(Some("app-1a2b3c"), Some(1_800_000_000_000), false));
+        assert!(ours(Some("app-1a2b3c"), Some(1_800_000_009_000), false));
+        // Another name, made before the attempt, of unknown age, or recorded by another room: never ours.
+        assert!(!ours(Some("app"), Some(1_800_000_009_000), false));
+        assert!(!ours(None, Some(1_800_000_009_000), false));
+        assert!(!ours(Some("app-1a2b3c"), Some(1_799_999_999_000), false));
+        assert!(!ours(Some("app-1a2b3c"), None, false));
+        assert!(!ours(Some("app-1a2b3c"), Some(1_800_000_009_000), true));
         assert_eq!(
             classify_fork(Some(422), false, false, false),
             Fork::NotAllowed
@@ -559,13 +622,52 @@ mod tests {
     }
 
     #[test]
-    fn only_a_failed_upstream_request_holding_its_own_fork_deletes_it() {
-        assert!(discard_fork(true, true, true));
-        assert!(!discard_fork(false, true, true));
-        assert!(!discard_fork(true, false, true));
-        assert!(!discard_fork(true, true, false));
+    fn only_a_failed_upstream_request_holding_the_copy_it_made_deletes_it() {
+        assert!(discard_fork(true, true, Some(9), Some(9)));
+        assert!(!discard_fork(false, true, Some(9), Some(9)));
+        assert!(!discard_fork(true, false, Some(9), Some(9)));
+        assert!(!discard_fork(true, true, None, Some(9)));
+        assert!(!discard_fork(true, true, Some(9), None));
+        // Holding an ID its own accepted fork didn't record: never.
+        assert!(!discard_fork(true, true, Some(9), Some(8)));
         assert!(fork_deleted(204) && fork_deleted(404));
-        assert!(!fork_deleted(403) && !fork_deleted(500));
+        for status in [0, 403, 422, 500] {
+            assert!(!fork_deleted(status), "{status}");
+        }
+        assert_eq!(delete_retry_at(1, 0), 60_000);
+        assert_eq!(delete_retry_at(20, 0), 3_600_000);
+    }
+
+    #[test]
+    fn a_fork_already_in_podsters_organization_or_a_list_cut_short_stops_the_fork() {
+        assert_eq!(forks_listed(&[], true, 42), Ok(()));
+        assert_eq!(forks_listed(&[1, 2], true, 42), Ok(()));
+        assert_eq!(
+            forks_listed(&[1, 42], true, 42),
+            Err(UpstreamRefusal::ForkExists)
+        );
+        assert_eq!(
+            forks_listed(&[42], false, 42),
+            Err(UpstreamRefusal::ForkExists)
+        );
+        assert_eq!(
+            forks_listed(&[1], false, 42),
+            Err(UpstreamRefusal::ForkCheckIncomplete)
+        );
+        assert_eq!(
+            UpstreamRefusal::ForkCheckIncomplete.code(),
+            "fork_check_incomplete"
+        );
+    }
+
+    #[test]
+    fn every_attempt_asks_for_a_name_with_a_suffix_of_its_own() {
+        assert_eq!(attempt_name("app", "1a2b3c").as_deref(), Some("app-1a2b3c"));
+        let long = "a".repeat(64);
+        assert!(attempt_name(&long, "1a2b3c")
+            .is_some_and(|name| name.len() <= 64 && name.ends_with("-1a2b3c")));
+        assert_eq!(attempt_name("app", "XYZ123"), None);
+        assert_eq!(attempt_name("app", "1a2b"), None);
     }
 
     #[test]

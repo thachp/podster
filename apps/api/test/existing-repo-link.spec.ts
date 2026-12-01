@@ -124,7 +124,7 @@ describe("linking an existing repository: the command", () => {
     expect(asked.status, asked.text).toBe(200);
     expect(asked.body.request).toMatchObject({ state: "pending", source: "upstream", name: `copy-${u.id}`, visibility: "public", requested_by: r.owner.id, attempts_left: 5 });
     expect(asked.body.repository).toBeNull();
-    expect(await rowsOf(r.id, "repo_request_source")).toEqual([{ request_id: asked.body.request.id, upstream_repo_id: u.id, upstream_installation_id: u.installation, upstream_full_name: null }]);
+    expect(await rowsOf(r.id, "repo_request_source")).toEqual([{ request_id: asked.body.request.id, upstream_repo_id: u.id, upstream_installation_id: u.installation, upstream_full_name: null, created_repo_id: null, delete_attempts: 0, delete_next_at: null }]);
     // Recorded with its audit entry and event, and nothing went to GitHub: the command calls nothing.
     expect(await inRoom(r.id, (sql) => sql.exec("SELECT action, new_json FROM audit_event WHERE action LIKE 'repository.%'").toArray())).toEqual([
       { action: "repository.requested", new_json: JSON.stringify({ source: "upstream", upstream_repo_id: u.id }) },
@@ -216,16 +216,21 @@ describe("linking an existing repository: the job", () => {
     const state = await seen(u.id);
     expect(state.forks).toHaveLength(1);
     const fork = state.forks[0];
-    // Forked by ID with the fork App's token, which asked for exactly the fork's permissions, into the configured
-    // organization, under a name made from the upstream's, with only the default branch.
+    // Forked by ID with the fork App's token, into the configured organization, with only the default branch, under a
+    // name made from the upstream's with a suffix the server made for that attempt alone.
+    expect(fork.name).toMatch(new RegExp(`^app-${u.id}-[0-9a-f]{6}$`));
     const forked = state.calls.filter((c) => c.who === "fork");
-    expect(forked).toEqual([{ method: "POST", path: "/repositories/:upstream/forks", body: { organization: GH.orgLogin, name: `app-${u.id}`, default_branch_only: true }, who: "fork" }]);
+    expect(forked).toEqual([{ method: "POST", path: "/repositories/:upstream/forks", body: { organization: GH.orgLogin, name: fork.name, default_branch_only: true }, who: "fork" }]);
+    // Before forking, the upstream's forks were listed, to find none of Podster's organization's.
+    expect(state.calls.filter((c) => c.path === "/repositories/:upstream/forks" && c.method === "GET")).toHaveLength(1);
+    // The one copy this request may ever delete is the one its own accepted fork recorded.
+    expect((await rowsOf(r.id, "repo_request_source"))[0]).toMatchObject({ created_repo_id: fork.id, delete_attempts: 0, delete_next_at: null });
     // The upstream was read again with the upstream App's token, narrowed to it and to Contents and Metadata read, every run.
     const upstreamMints = state.calls.filter((c) => c.who === "upstream" && c.path.endsWith("access_tokens"));
     expect(upstreamMints.length).toBe(2);
     for (const mint of upstreamMints) expect(mint.body).toEqual({ repository_ids: [u.id], permissions: { contents: "read", metadata: "read" } });
     // Set up as a managed repository, with its settings set, plus the `podster/pr/*` ruleset, and nothing committed.
-    expect(fork).toMatchObject({ name: `app-${u.id}`, deleted: false, actionsEnabled: false, rulesets: ["podster-review", "podster-update", "podster-pr"] });
+    expect(fork).toMatchObject({ deleted: false, actionsEnabled: false, rulesets: ["podster-review", "podster-update", "podster-pr"] });
     expect(fork.settings).toEqual({ has_issues: false, has_wiki: false, has_projects: false, has_discussions: false, allow_auto_merge: false, delete_branch_on_merge: false });
     expect(state.calls.some((c) => c.path.includes("/contents"))).toBe(false);
     // Every token this job held was revoked.
@@ -233,7 +238,7 @@ describe("linking an existing repository: the job", () => {
     // The read says where it came from, and what the upstream is, for display.
     const after = await read(r);
     expect(after.request).toMatchObject({ state: "ready", source: "upstream", name: `app-${u.id}` });
-    expect(after.repository).toMatchObject({ provider_repo_id: fork.id, full_name: `${GH.orgLogin}/app-${u.id}`, visibility: "public", status: "ready", source: "upstream", upstream_full_name: `someone/app-${u.id}`, upstream_visibility: "public" });
+    expect(after.repository).toMatchObject({ provider_repo_id: fork.id, full_name: `${GH.orgLogin}/${fork.name}`, visibility: "public", status: "ready", source: "upstream", upstream_full_name: `someone/app-${u.id}`, upstream_visibility: "public" });
     expect(await rowsOf(r.id, "repo_link_source")).toEqual([{ link_id: after.repository.id, source: "upstream", upstream_repo_id: u.id, upstream_owner_id: 31337, upstream_installation_id: u.installation, upstream_default_branch: "main", upstream_visibility: "public", last_synced_sha: null, synced_at: null }]);
   });
 
@@ -295,24 +300,76 @@ describe("linking an existing repository: the job", () => {
     }
   });
 
-  it("keeps the copy's ID when it can't be deleted, so a retry resumes on it", async () => {
+  it("keeps the copy's ID when it can't be deleted, and tries the delete again later", async () => {
     const r = await room();
-    const u = await upstream({ script: { ruleset: 403, remove: 500 } });
+    // The delete's token is refused (`422`), which says nothing definite about the copy: it isn't taken as deleted.
+    const u = await upstream({ script: { ruleset: 403, refuseMintAfter: 1 } });
     expect((await link(r, u)).status).toBe(200);
     const ended = await settle(r);
     const fork = (await seen(u.id)).forks[0];
     expect(ended).toMatchObject({ state: "failed", reason: "setup_call_failed", provider_repo_id: fork.id });
     expect(fork.deleted).toBe(false);
+    const source = (await rowsOf(r.id, "repo_request_source"))[0];
+    expect(source).toMatchObject({ created_repo_id: fork.id, delete_attempts: 1 });
+    expect(source.delete_next_at).toBeGreaterThan(0);
+    // Once it's due and GitHub answers again, the alarm deletes it and the request holds no copy.
+    await control("/upstream", { id: u.id, installation: u.installation, script: { refuseMintAfter: 0 } });
+    await inRoom(r.id, (sql) => sql.exec("UPDATE repo_request_source SET delete_next_at = 1"));
+    await alarmPass(stub(r.id));
+    expect((await seen(u.id)).forks.map((f) => f.deleted)).toEqual([true]);
+    expect((await rowsOf(r.id, "repo_request"))[0]).toMatchObject({ state: "failed", provider_repo_id: null });
+    expect((await rowsOf(r.id, "repo_request_source"))[0]).toMatchObject({ delete_attempts: 0, delete_next_at: null });
   });
 
-  it("never adopts or deletes a fork GitHub answers with under another name", async () => {
-    const r = await room();
-    const u = await upstream({ script: { fork: "existing" } });
-    expect((await link(r, u)).status).toBe(200);
-    expect(await settle(r)).toMatchObject({ state: "failed", reason: "fork_exists", provider_repo_id: null });
+  it("never forks when Podster's organization already holds a fork of the network, and leaves that one alone", async () => {
+    const u = await upstream();
+    const first = await room();
+    expect((await link(first, u)).status).toBe(200);
+    expect(await settle(first)).toMatchObject({ state: "ready" });
+    const theirs = (await seen(u.id)).forks[0];
+    const second = await room();
+    expect((await link(second, u)).status).toBe(200);
+    expect(await settle(second)).toMatchObject({ state: "failed", reason: "fork_exists", provider_repo_id: null });
     const state = await seen(u.id);
-    expect(state.forks.map((f) => f.deleted)).toEqual([false]);
-    expect(state.calls.filter((c) => c.who === "setup")).toEqual([]);
+    // No second fork call, the first room's copy untouched, nothing deleted, and nothing recorded as the second's.
+    expect(state.calls.filter((c) => c.who === "fork")).toHaveLength(1);
+    expect(state.calls.filter((c) => c.method === "DELETE" && c.path === "/repositories/:fork")).toEqual([]);
+    expect(state.forks).toEqual([theirs]);
+    expect((await rowsOf(second.id, "repo_request_source"))[0]).toMatchObject({ created_repo_id: null });
+  });
+
+  it("never adopts the existing fork GitHub answers a fork call with, even under the very name asked for", async () => {
+    for (const existingName of [false, true]) {
+      // The list misses the existing fork, so the fork call goes out, and GitHub answers with that fork.
+      const u = await upstream();
+      const first = await room();
+      expect((await link(first, u)).status).toBe(200);
+      expect(await settle(first)).toMatchObject({ state: "ready" });
+      const theirs = (await seen(u.id)).forks[0];
+      // Made well before the second room's attempt, as another room's copy would be.
+      await control("/age", { fork: theirs.id, ms: 60_000 });
+      await control("/upstream", { id: u.id, installation: u.installation, script: { hideForks: true, existingName } });
+      const second = await room();
+      expect((await link(second, u)).status).toBe(200);
+      expect(await settle(second), String(existingName)).toMatchObject({ state: "failed", reason: "fork_exists", provider_repo_id: null });
+      const state = await seen(u.id);
+      expect(state.calls.filter((c) => c.who === "fork"), String(existingName)).toHaveLength(2);
+      // Never recorded, never set up again, never deleted: the first room's copy is as it was.
+      expect(state.calls.filter((c) => c.method === "DELETE" && c.path === "/repositories/:fork"), String(existingName)).toEqual([]);
+      expect(state.forks.map((f) => [f.id, f.deleted]), String(existingName)).toEqual([[theirs.id, false]]);
+      expect((await rowsOf(second.id, "repo_request_source"))[0], String(existingName)).toMatchObject({ created_repo_id: null });
+      expect(await rowsOf(second.id, "repo_link"), String(existingName)).toEqual([]);
+    }
+  });
+
+  it("ends fork_check_incomplete when the upstream has more forks than it reads, and forks nothing", async () => {
+    const r = await room();
+    const u = await upstream({ script: { manyForks: true } });
+    expect((await link(r, u)).status).toBe(200);
+    expect(await settle(r)).toMatchObject({ state: "failed", reason: "fork_check_incomplete" });
+    const state = await seen(u.id);
+    expect(state.calls.filter((c) => c.who === "fork")).toEqual([]);
+    expect(state.calls.filter((c) => c.path === "/repositories/:upstream/forks")).toHaveLength(10);
   });
 
   it("ends fork_not_allowed when GitHub refuses the fork by policy, and uncertain when its answer is lost", async () => {

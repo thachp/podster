@@ -26,8 +26,9 @@ use crate::github::{Config, GitHubApp, Provider};
 use podster_core::provisioning::{missing_steps, verify_ready, Expected};
 use podster_core::repositories::{RepoVisibility, RequestState};
 use podster_core::upstream_link::{
-    copy_name, discard_fork, fallback_name, fork_deleted, judge_upstream, next_upstream_step,
-    verify_fork, ForkApp, ForkExpected, UpstreamRefusal, UpstreamStep, EXISTING_REPOSITORIES_OFF,
+    attempt_name, classify_fork, copy_name, delete_retry_at, discard_fork, fallback_name,
+    fork_deleted, fork_is_ours, forks_listed, judge_upstream, next_upstream_step, verify_fork,
+    Fork, ForkApp, ForkExpected, UpstreamRefusal, UpstreamStep, EXISTING_REPOSITORIES_OFF,
     FORK_APP_NOT_CONFIGURED, PRIVATE_UPSTREAMS,
 };
 use podster_policy::repositories::{authorize_repository_admin, UpstreamPick};
@@ -303,8 +304,13 @@ impl Workspace {
 
         // The upstream, read again by its ID with the upstream App's own token, every run: before the fork, and while the
         // copy is awaited, so a change in between is seen.
-        let (answer, revoked) =
-            read_upstream(&upstream_app, source.installation_id, source.upstream_id).await;
+        let (answer, revoked) = read_upstream(
+            &upstream_app,
+            source.installation_id,
+            source.upstream_id,
+            held.is_none(),
+        )
+        .await;
         if !revoked {
             console_error!(
                 "{}",
@@ -337,6 +343,14 @@ impl Workspace {
                 other => other,
             };
             return Ok(Some(failed(refusal.code(), 0)));
+        }
+        // `ForkUpstream`'s first check: a fork of this network already in Podster's organization is never adopted, so
+        // the fork call isn't made (the architect's ruling of 2026-12-01 on PR 809).
+        if held.is_none() {
+            let (owners, complete) = read.forks.clone().unwrap_or_default();
+            if let Err(refusal) = forks_listed(&owners, complete, provider.config().org_id) {
+                return Ok(Some(failed(refusal.code(), 0)));
+            }
         }
         let upstream = Upstream {
             owner_id: read.owner_id,
@@ -491,8 +505,10 @@ impl Workspace {
         Ok((!linked).then(|| failed("authority_lost", 0)))
     }
 
-    /// `ForkUpstream`: names the copy from the upstream on the request's first run, records the attempt before the call
-    /// goes out, forks, and records how it ended. `Ok(Ok(id))` is the copy's ID from GitHub's own answer.
+    /// `ForkUpstream`: on the request's first run names the copy after the upstream; for every attempt asks for that name
+    /// with a suffix the server generates for this attempt alone; records the attempt and its start before the call goes
+    /// out; forks; and records the answer as this request's copy only if [`fork_is_ours`] says this attempt made it. The ID
+    /// it records is also kept as the one copy this request may ever delete. `Ok(Ok(id))` is that copy's ID.
     #[allow(clippy::too_many_arguments)]
     async fn fork(
         &self,
@@ -505,12 +521,18 @@ impl Workspace {
         full_name: &str,
     ) -> R<std::result::Result<i64, Ended>> {
         let attempt = int(&request["attempt"]);
+        let suffix: String = uuid::Uuid::new_v4()
+            .simple()
+            .to_string()
+            .chars()
+            .take(podster_core::provisioning::RETRY_SUFFIX_DIGITS)
+            .collect();
         let (id, derived, shown) = (
             request_id.to_string(),
             copy_name(upstream_name, source.upstream_id),
             full_name.to_string(),
         );
-        let begun: std::result::Result<String, Ended> = self.in_transaction(move |sql| {
+        let begun: std::result::Result<(String, i64), Ended> = self.in_transaction(move |sql| {
             exec(
                 sql,
                 "UPDATE repo_request_source SET upstream_full_name = ? WHERE request_id = ?",
@@ -529,7 +551,7 @@ impl Workspace {
                     ..failed("creation_outcome_unknown", 0)
                 }));
             }
-            // The first run of the request names the copy after the upstream. A retry keeps the name the retry made.
+            // The first run of the request names the copy after the upstream. A retry keeps that name.
             let first = rows(
                 sql,
                 "SELECT 1 AS any FROM repo_request_attempt WHERE request_id = ?",
@@ -539,27 +561,36 @@ impl Workspace {
             if first {
                 exec(
                     sql,
-                    "UPDATE repo_request SET name = ?1, provider_name = ?1 WHERE id = ?2",
+                    "UPDATE repo_request SET name = ? WHERE id = ?",
                     vec![derived.as_str().into(), id.as_str().into()],
                 )?;
             }
-            let name = rows(
+            let base = rows(
                 sql,
-                "SELECT provider_name FROM repo_request WHERE id = ?",
+                "SELECT name FROM repo_request WHERE id = ?",
                 vec![id.as_str().into()],
             )?
             .first()
-            .and_then(|r| text(&r["provider_name"]))
+            .and_then(|r| text(&r["name"]))
             .unwrap_or_default();
+            let Some(name) = attempt_name(&base, &suffix) else {
+                return Ok(Err(failed("internal_error", 0)));
+            };
+            let started = now_ms();
+            exec(
+                sql,
+                "UPDATE repo_request SET provider_name = ? WHERE id = ?",
+                vec![name.as_str().into(), id.as_str().into()],
+            )?;
             exec(
                 sql,
                 "INSERT INTO repo_request_attempt (request_id, attempt, provider_name, outcome, at) VALUES (?, ?, ?, ?, ?)",
-                vec![id.as_str().into(), attempt.into(), name.as_str().into(), STARTED.into(), now_ms().into()],
+                vec![id.as_str().into(), attempt.into(), name.as_str().into(), STARTED.into(), started.into()],
             )?;
-            Ok(Ok(name))
+            Ok(Ok((name, started)))
         })?;
-        let name = match begun {
-            Ok(name) => name,
+        let (name, started) = match begun {
+            Ok(begun) => begun,
             Err(ended) => return Ok(Err(ended)),
         };
         let answer = provider.fork_upstream(app, source.upstream_id, &name).await;
@@ -581,16 +612,57 @@ impl Workspace {
             return Ok(Err(failed_call(otherwise, failure)));
         }
         let org_id = provider.config().org_id;
-        let (outcome, ended, made) = match answer {
-            ForkAnswer::Accepted { owner_id, .. } if owner_id != org_id => {
-                ("wrong_owner", Some(failed("wrong_owner", 202)), None)
-            }
-            ForkAnswer::Accepted { fork_id, .. } => ("created", None, Some(fork_id)),
-            ForkAnswer::Existing => (
-                "existing",
-                Some(failed(UpstreamRefusal::ForkExists.code(), 202)),
+        let unknown = || {
+            (
+                "uncertain",
+                Some(Ended {
+                    state: RequestState::Uncertain,
+                    ..failed("creation_outcome_unknown", 0)
+                }),
                 None,
-            ),
+            )
+        };
+        let (outcome, ended, made) = match answer {
+            ForkAnswer::Answered {
+                fork_id,
+                owner_id,
+                name: answered,
+                created_at_ms,
+            } => {
+                // Whether another room's link records this repository: the routing lookup. If it can't be read, nobody
+                // knows whose the answer is, so the attempt is uncertain and nothing is recorded.
+                let elsewhere = match fork_id {
+                    Some(fork_id) => self.claimed_elsewhere(fork_id).await,
+                    None => Some(false),
+                };
+                match elsewhere {
+                    None => unknown(),
+                    Some(elsewhere) => {
+                        let ours = fork_id.is_some()
+                            && fork_is_ours(
+                                &name,
+                                answered.as_deref(),
+                                created_at_ms,
+                                started,
+                                elsewhere,
+                            );
+                        match (
+                            classify_fork(Some(202), fork_id.is_some(), ours, false),
+                            fork_id,
+                        ) {
+                            (Fork::Accepted, Some(_)) if owner_id != Some(org_id) => {
+                                ("wrong_owner", Some(failed("wrong_owner", 202)), None)
+                            }
+                            (Fork::Accepted, Some(fork_id)) => ("created", None, Some(fork_id)),
+                            _ => (
+                                "existing",
+                                Some(failed(UpstreamRefusal::ForkExists.code(), 202)),
+                                None,
+                            ),
+                        }
+                    }
+                }
+            }
             ForkAnswer::NotAllowed(status) => (
                 "refused",
                 Some(failed(UpstreamRefusal::ForkNotAllowed.code(), status)),
@@ -600,14 +672,7 @@ impl Workspace {
                 ("refused", Some(failed("provider_refused", status)), None)
             }
             ForkAnswer::NotSent(status) => (NOT_SENT, Some(failed("token_refused", status)), None),
-            ForkAnswer::Unknown | ForkAnswer::RateLimited { .. } => (
-                "uncertain",
-                Some(Ended {
-                    state: RequestState::Uncertain,
-                    ..failed("creation_outcome_unknown", 0)
-                }),
-                None,
-            ),
+            ForkAnswer::Unknown | ForkAnswer::RateLimited { .. } => unknown(),
         };
         self.in_transaction(move |sql| {
             let now = now_ms();
@@ -622,6 +687,12 @@ impl Workspace {
                     "UPDATE repo_request SET provider_repo_id = ?, updated_at = ? WHERE id = ? AND state = ?",
                     vec![fork_id.into(), now.into(), id.as_str().into(), RequestState::Pending.name().into()],
                 )?;
+                // The one copy this request may ever delete.
+                exec(
+                    sql,
+                    "UPDATE repo_request_source SET created_repo_id = ?, delete_attempts = 0, delete_next_at = NULL WHERE request_id = ?",
+                    vec![fork_id.into(), id.as_str().into()],
+                )?;
             }
             Ok(())
         })?;
@@ -632,16 +703,52 @@ impl Workspace {
         })
     }
 
-    /// Deletes the copy a request that just ended `failed` made and recorded by its ID (question 6, decided by the
-    /// architect on 2026-11-30), with the provisioning App, the one App holding Administration write on Podster's
-    /// organization. Once GitHub says it's gone the request holds no copy, so a retry forks again; if it can't be deleted
-    /// now, the request keeps the copy's ID, a retry resumes on it, and the log says so. A request that is `uncertain`
-    /// holds no ID and has nothing deleted or adopted. Logs carry IDs and a status only.
+    /// Whether another room's link records this repository in the routing lookup: `None` if that can't be read.
+    async fn claimed_elsewhere(&self, repo_id: i64) -> Option<bool> {
+        let sql = self.state.storage().sql();
+        let room = objects::room_id(&sql).ok()?;
+        let db = self.env.d1("DB").ok()?;
+        let found = db
+            .prepare("SELECT workspace_id FROM repo_room_index WHERE provider = 'github' AND provider_repo_id = ?")
+            .bind(&[JsValue::from_f64(repo_id as f64)])
+            .ok()?
+            .all()
+            .await
+            .ok()?
+            .results::<Value>()
+            .ok()?;
+        Some(
+            found
+                .iter()
+                .any(|row| row["workspace_id"].as_str() != Some(room.as_str())),
+        )
+    }
+
+    /// When a failed request's copy is next due a delete that wasn't done, if one is owed.
+    pub(super) fn copy_delete_due_at(sql: &SqlStorage) -> R<Option<i64>> {
+        Ok(rows(
+            sql,
+            "SELECT s.delete_next_at AS due FROM repo_request r JOIN repo_request_source s ON s.request_id = r.id
+             WHERE r.state = ? AND r.provider_repo_id = s.created_repo_id AND s.delete_next_at IS NOT NULL",
+            vec![RequestState::Failed.name().into()],
+        )?
+        .first()
+        .and_then(|row| row["due"].as_i64()))
+    }
+
+    /// Deletes the copy a request that ended `failed` holds, only when it is exactly the one this request's own accepted
+    /// fork recorded (question 6, decided by the architect on 2026-11-30; provenance by the ruling of 2026-12-01 on PR
+    /// 809), with the provisioning App, the one App holding Administration write on Podster's organization. Once GitHub
+    /// says it's gone the request holds no copy, so a retry forks again. Otherwise the request keeps the copy's ID, the
+    /// delete is tried again later ([`delete_retry_at`]), a retry of setup resumes on it, and the log says so. A request
+    /// that is `uncertain`, or answered with a fork that was already there, holds no ID, and nothing is deleted or
+    /// adopted. Logs carry IDs and a status only.
     pub(super) async fn discard_failed_copy(&self, request_id: &str, room: &str) {
         let sql = self.state.storage().sql();
         let held = rows(
             &sql,
-            "SELECT r.state, r.provider_repo_id, s.request_id AS upstream FROM repo_request r LEFT JOIN repo_request_source s ON s.request_id = r.id WHERE r.id = ?",
+            "SELECT r.state, r.provider_repo_id, s.request_id AS upstream, s.created_repo_id, s.delete_attempts
+             FROM repo_request r LEFT JOIN repo_request_source s ON s.request_id = r.id WHERE r.id = ?",
             vec![request_id.into()],
         )
         .ok()
@@ -652,48 +759,66 @@ impl Workspace {
         let fork_id = held["provider_repo_id"].as_i64();
         let failed = held["state"].as_str() == Some(RequestState::Failed.name());
         let (true, Some(fork_id)) = (
-            discard_fork(!held["upstream"].is_null(), failed, fork_id.is_some()),
+            discard_fork(
+                !held["upstream"].is_null(),
+                failed,
+                fork_id,
+                held["created_repo_id"].as_i64(),
+            ),
             fork_id,
         ) else {
             return;
         };
-        let Some(config) = Config::from_env(&self.env) else {
-            console_error!(
-                "{}",
-                json!({ "at": "link.copy_not_deleted", "room": room, "request": request_id, "repository": fork_id, "status": 0 })
-            );
-            return;
+        let status = match Config::from_env(&self.env) {
+            Some(config) => {
+                let provider = GitHubApp::new(config);
+                let deleted = provider.delete_copy(fork_id).await;
+                if provider.release().await > 0 {
+                    console_error!(
+                        "{}",
+                        json!({ "at": "link.delete_token_not_revoked", "room": room, "request": request_id })
+                    );
+                }
+                match deleted {
+                    Ok(status) => status,
+                    Err(failure) => failure.status(),
+                }
+            }
+            None => 0,
         };
-        let provider = GitHubApp::new(config);
-        let deleted = provider.delete_copy(fork_id).await;
-        if provider.release().await > 0 {
-            console_error!(
-                "{}",
-                json!({ "at": "link.delete_token_not_revoked", "room": room, "request": request_id })
-            );
-        }
-        let status = match deleted {
-            Ok(status) => status,
-            Err(failure) => failure.status(),
-        };
-        if !fork_deleted(status) {
-            console_error!(
-                "{}",
-                json!({ "at": "link.copy_not_deleted", "room": room, "request": request_id, "repository": fork_id, "status": status })
-            );
-            return;
-        }
         let id = request_id.to_string();
-        let cleared = self.in_transaction(move |sql| {
-            exec(
-                sql,
-                "UPDATE repo_request SET provider_repo_id = NULL WHERE id = ? AND state = ? AND provider_repo_id = ?",
-                vec![id.as_str().into(), RequestState::Failed.name().into(), fork_id.into()],
-            )
+        let done = fork_deleted(status);
+        let attempts = int(&held["delete_attempts"]) + 1;
+        let recorded = self.in_transaction(move |sql| {
+            if done {
+                exec(
+                    sql,
+                    "UPDATE repo_request SET provider_repo_id = NULL WHERE id = ? AND state = ? AND provider_repo_id = ?",
+                    vec![id.as_str().into(), RequestState::Failed.name().into(), fork_id.into()],
+                )?;
+                exec(
+                    sql,
+                    "UPDATE repo_request_source SET delete_attempts = 0, delete_next_at = NULL WHERE request_id = ?",
+                    vec![id.as_str().into()],
+                )
+            } else {
+                exec(
+                    sql,
+                    "UPDATE repo_request_source SET delete_attempts = ?, delete_next_at = ? WHERE request_id = ?",
+                    vec![attempts.into(), delete_retry_at(attempts, now_ms()).into(), id.as_str().into()],
+                )
+            }
         });
-        console_log!(
-            "{}",
-            json!({ "at": "link.copy_deleted", "room": room, "request": request_id, "repository": fork_id, "status": status, "recorded": cleared.is_ok() })
-        );
+        if done {
+            console_log!(
+                "{}",
+                json!({ "at": "link.copy_deleted", "room": room, "request": request_id, "repository": fork_id, "status": status, "recorded": recorded.is_ok() })
+            );
+        } else {
+            console_error!(
+                "{}",
+                json!({ "at": "link.copy_not_deleted", "room": room, "request": request_id, "repository": fork_id, "status": status, "attempts": attempts })
+            );
+        }
     }
 }

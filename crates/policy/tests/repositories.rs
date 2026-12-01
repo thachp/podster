@@ -2264,3 +2264,77 @@ fn the_self_merge_hint_matches_the_merge_decision_for_a_person() {
         None
     );
 }
+
+#[test]
+fn linking_an_existing_repository_needs_the_gateways_own_read_of_both_ids() {
+    use podster_core::provisioning::RepositoryRequesters;
+    let pick = UpstreamPick {
+        installation_id: 31,
+        upstream_repo_id: 5501,
+    };
+    let open = RepositoryRequesters::parse(None);
+    let owner = caller("per_owner", Person, Role::Owner);
+    let admin = caller("per_admin", Person, Role::Admin);
+    for who in [&owner, &admin] {
+        assert_eq!(
+            authorize_link_existing(who, Some(pick), pick, &open, &[]),
+            Ok(())
+        );
+        // No claim, as through the dashboard's passthrough, or either ID different: refused, whoever asks.
+        let others = [
+            None,
+            Some(UpstreamPick {
+                installation_id: 32,
+                ..pick
+            }),
+            Some(UpstreamPick {
+                upstream_repo_id: 5502,
+                ..pick
+            }),
+        ];
+        for claim in others {
+            assert_eq!(
+                authorize_link_existing(who, claim, pick, &open, &[]),
+                Err(RepoDenial::UpstreamLinkUnverified),
+                "{claim:?}"
+            );
+        }
+    }
+    // The room's rule answers first: nobody else learns about the claim. An agent never links, whatever it carries.
+    for (who, denial) in [
+        (
+            caller("per_x", Person, Role::None),
+            RepoDenial::NotParticipant,
+        ),
+        (
+            caller("per_m", Person, Role::Member),
+            RepoDenial::NotAllowed,
+        ),
+        (caller("agt_o", Agent, Role::Owner), RepoDenial::NotAllowed),
+    ] {
+        for claim in [None, Some(pick)] {
+            assert_eq!(
+                authorize_link_existing(&who, claim, pick, &open, &[]),
+                Err(denial)
+            );
+        }
+    }
+    // Then the claim, then the deployment's list of who may ask.
+    let closed = RepositoryRequesters::parse(Some("per_someone_else"));
+    assert_eq!(
+        authorize_link_existing(&owner, None, pick, &closed, &[]),
+        Err(RepoDenial::UpstreamLinkUnverified)
+    );
+    assert_eq!(
+        authorize_link_existing(&owner, Some(pick), pick, &closed, &[]),
+        Err(RepoDenial::RequestsClosed)
+    );
+    assert_eq!(
+        RepoDenial::UpstreamLinkUnverified.code(),
+        "upstream_link_unverified"
+    );
+    assert_eq!(
+        RepoDenial::UpstreamLinkUnverified.as_merge_refusal(),
+        MergeRefusal::NotAllowed
+    );
+}

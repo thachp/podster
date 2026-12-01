@@ -1267,11 +1267,19 @@ impl Workspace {
             return Readiness::CouldNotRead(0);
         };
         let provider = GitHubApp::new(config);
+        // A working copy of a person's own repository (issue 741) is judged with its third ruleset.
+        let upstream = rows(
+            &self.state.storage().sql(),
+            "SELECT 1 AS copy FROM repo_link_source s JOIN repo_link l ON l.id = s.link_id WHERE l.provider_repo_id = ? AND s.source = 'upstream'",
+            vec![repo_id.into()],
+        )
+        .is_ok_and(|found| !found.is_empty());
         let expected = Expected {
             repo_id,
             org_id: provider.config().org_id,
             merge_app_id: provider.config().merge_app_id,
             public,
+            upstream,
         };
         let read_back = provider.read_back(repo_id).await;
         // "Gone" counts only while the App's own installation reads healthy (decided by the architect on 2026-11-14): a

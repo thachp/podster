@@ -1,4 +1,5 @@
 import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type { ReactElement } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { setUrl } from "@/test/next-navigation";
@@ -30,6 +31,12 @@ vi.mock("@/lib/gateway/server", () => ({
 // Code and releases is a section of Settings since 2026-11-29; `/team/code` redirects to it.
 const { default: Settings } = await import("./page");
 const show = async () => render((await Settings({ params: Promise.resolve({ id: "ws_1" }), searchParams: Promise.resolve({ section: "code" }) })) as ReactElement);
+/** Opens Settings' Actions menu (issue 789) and the item's dialog, and gives back the dialog. */
+const openAction = async (item: string) => {
+  await userEvent.click(screen.getByRole("button", { name: "Actions" }));
+  await userEvent.click(await screen.findByRole("menuitem", { name: item }));
+  return screen.findByRole("dialog");
+};
 const grant = { id: "pg_1", principal_id: "agt_1", action: "push", delegated_by: "per_owner", created_at: 1, expires_at: null, revoked_at: null, state: "live" };
 
 describe("repository access on Code and releases", () => {
@@ -86,13 +93,18 @@ describe("repository access on Code and releases", () => {
     expect(screen.queryByText("Repository access")).toBeNull();
   });
 
-  it("shows the grants and the owner's form once the room has a repository", async () => {
+  it("shows the grants, and offers the owner's grant from Settings' Actions menu, once the room has a repository", async () => {
     state.grants = { ok: true, data: { grants: [grant] } };
     state.repository = { ok: true, data: { request: null, repository: { id: "rl_1", provider: "github", provider_repo_id: 1, full_name: "podsterdev/x", visibility: "public", default_branch: "main", status: "ready", status_reason: null, created_at: 1, verified_at: 1, updated_at: 1 } } };
     await show();
     expect(screen.getByRole("heading", { name: "Repository access" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Grant" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Grant" })).toBeNull();
     expect(screen.getByRole("button", { name: "Take back" })).toBeInTheDocument();
+    // Release isn't available here, so the menu holds only the repository grant.
+    await userEvent.click(screen.getByRole("button", { name: "Actions" }));
+    expect((await screen.findAllByRole("menuitem")).map((item) => item.textContent)).toEqual(["Grant repository access"]);
+    await userEvent.click(screen.getByRole("menuitem", { name: "Grant repository access" }));
+    expect(within(await screen.findByRole("dialog")).getByRole("button", { name: "Grant" })).toBeInTheDocument();
   });
 
   it("offers the owner themselves in the grant form, and no owner the room records as having left", async () => {
@@ -102,10 +114,12 @@ describe("repository access on Code and releases", () => {
     room.owner = "per_else";
     room.members = [...room.members, { principal_id: "per_owner", kind: "person", org_id: "org_a", role: "admin" }];
     const first = await show();
+    await openAction("Grant repository access");
     expect(within(screen.getByLabelText("Participant")).getAllByRole("option").map((option) => option.getAttribute("value"))).toEqual(["", "per_else", "agt_1", "per_owner"]);
     first.unmount();
     room.owner_left_at = 1;
     await show();
+    await openAction("Grant repository access");
     expect(within(screen.getByLabelText("Participant")).getAllByRole("option").map((option) => option.getAttribute("value"))).toEqual(["", "agt_1", "per_owner"]);
   });
 
@@ -118,12 +132,13 @@ describe("repository access on Code and releases", () => {
     state.grants = { ok: true, data: { grants: [{ ...grant, delegated_by: "per_else" }] } };
     state.repository = linked;
     const first = await show();
-    expect(screen.getByRole("button", { name: "Grant" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Take back" })).toBeInTheDocument();
+    expect(within(await openAction("Grant repository access")).getByRole("button", { name: "Grant" })).toBeInTheDocument();
     first.unmount();
-    // A plain member: no policy version, and nothing to grant or take back with.
+    // A plain member: no policy version, and nothing to grant or take back with, so no Actions menu at all.
     room.policy_version = null;
     await show();
+    expect(screen.queryByRole("button", { name: "Actions" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Grant" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Take back" })).toBeNull();
   });
@@ -152,6 +167,22 @@ describe("Code and releases, by who's looking", () => {
     expect(state.asked).toContain("/api/v1/workspaces/ws_1/release-config");
   });
 
+  it("offers both grants from one Actions menu in the header, where release takes deployment grants, and nobody who manages nothing any", async () => {
+    state.release = { ok: true, data: { enabled: true, approval_policy: "person", environments: ["production"], default_host: null, custom_host: null, version: 1, updated_at: null, set_by: null } };
+    state.visibility = { ok: true, data: { visibility: "public" } };
+    const first = await show();
+    const header = screen.getByRole("banner", { hidden: true });
+    await userEvent.click(within(header).getByRole("button", { name: "Actions" }));
+    expect((await screen.findAllByRole("menuitem")).map((item) => item.textContent)).toEqual(["Grant repository access", "Grant deployment"]);
+    await userEvent.click(screen.getByRole("menuitem", { name: "Grant deployment" }));
+    const dialog = await screen.findByRole("dialog", { name: "Give a deployment grant" });
+    expect(within(dialog).getByRole("form", { name: "Give a deployment grant" })).toBeInTheDocument();
+    first.unmount();
+    (state.room as { status: string }).status = "archived";
+    await show();
+    expect(screen.queryByRole("button", { name: "Actions" })).toBeNull();
+  });
+
   it("passes the room's visibility to the review setting: no way to turn it off once known public, and the control while unknown", async () => {
     (state.room as { require_person_review: boolean }).require_person_review = true;
     state.visibility = { ok: true, data: { visibility: "public" } };
@@ -172,7 +203,7 @@ describe("Code and releases, by who's looking", () => {
     expect(screen.queryByRole("button", { name: "Save review setting" })).toBeNull();
     expect(screen.getByText("A person must review here. Agents can't be named reviewer.")).toBeInTheDocument();
     expect(screen.getByText(/Only this workroom's owner and admins can see and change release/)).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Grant" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Actions" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Take back" })).toBeNull();
     expect(state.asked).not.toContain("/api/v1/workspaces/ws_1/release-config");
     expect(state.asked).not.toContain("/api/v1/workspaces/ws_1/visibility");

@@ -2,6 +2,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setUrl } from "@/test/next-navigation";
+import { roundTrips } from "@/components/markdown-editor/markdown";
 import { BRIEF_OUTLINE, BriefBodyEditor, briefToSend, GoalEditor, oneLine } from "./brief-editor";
 
 type Sent = { method: string; url: string; body: Record<string, unknown> };
@@ -22,7 +23,7 @@ afterEach(() => vi.unstubAllGlobals());
 const owner = { name: "You", kind: "person" as const, viewer: true };
 const common = { roomId: "ws_1", policyVersion: 7, canEdit: true };
 const goal = (value: string | null = "Ship it", canEdit = true) => render(<GoalEditor {...common} canEdit={canEdit} goal={value} />);
-const brief = (context: string | null = null, canEdit = true) => render(<BriefBodyEditor {...common} author={owner} external={false} canEdit={canEdit} context={context} viewerName="You" />);
+const brief = (context: string | null = null, canEdit = true) => render(<BriefBodyEditor {...common} author={owner} external={false} canEdit={canEdit} context={context} />);
 const refused = () => new Response(JSON.stringify({ error: { code: "not_allowed" } }), { status: 403 });
 const conflict = () => new Response(JSON.stringify({ error: { code: "version_conflict" } }), { status: 409 });
 
@@ -136,19 +137,29 @@ describe("the brief", () => {
     expect(sent).toEqual([{ method: "PUT", url: "/api/v1/workspaces/ws_1/brief", body: { policy_version: 7, context: "## Goal\nNotes" } }]);
   });
 
-  it("previews the draft as inert content, with Write and Preview as a button group", async () => {
-    brief("Old");
-    await userEvent.click(screen.getByRole("button", { name: "Edit brief" }));
+  it("edits in the Markdown field with formatting, which the outline opens in exactly", async () => {
+    brief();
+    await userEvent.click(screen.getByRole("button", { name: /Click to start with an outline/ }));
+    // The same field task instructions use (issue 782). Its formatting view loads only for text it writes back exactly.
     const field = screen.getByRole("textbox", { name: "Brief" });
-    await userEvent.clear(field);
-    await userEvent.type(field, "[x](https://example.com)");
-    const group = screen.getByRole("group", { name: "Write or preview" });
-    expect(screen.getByRole("button", { name: "Write" })).toHaveAttribute("aria-pressed", "true");
-    await userEvent.click(screen.getByRole("button", { name: "Preview" }));
-    expect(group).toBeInTheDocument();
+    expect(field.closest('[data-slot="markdown-field"]')).not.toBeNull();
+    expect(roundTrips(BRIEF_OUTLINE)).toBe(true);
+    // No separate Write and Preview: the formatting view shows it formatted.
+    expect(screen.queryByRole("group", { name: "Write or preview" })).toBeNull();
+  });
+
+  it("rewrites nothing on open: an untouched brief, even one the formatting view can't hold, sends nothing", async () => {
+    const stored = "| Day | Orders |\n| --- | --- |\n| Saturday | 60+ |\n\n- [ ] works on my phone";
+    expect(roundTrips(stored)).toBe(false);
+    brief(stored);
+    await userEvent.click(screen.getByRole("button", { name: "Edit brief" }));
+    expect(screen.getByRole("textbox", { name: "Brief" })).toHaveValue(stored);
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    await userEvent.keyboard("{Control>}{Enter}{/Control}");
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("alertdialog")).toBeNull();
     expect(screen.queryByRole("textbox", { name: "Brief" })).toBeNull();
-    expect(await screen.findByText("https://example.com/")).toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: /x/ })).toBeNull();
+    expect(sent).toEqual([]);
   });
 
   it("clears the brief when emptied", async () => {

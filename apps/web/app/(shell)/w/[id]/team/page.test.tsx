@@ -47,6 +47,21 @@ describe("Team's page", () => {
     expect(screen.getByRole("link", { name: "Agent page" })).toHaveAttribute("href", "/profiles/agents/agt_1?room=ws_1");
   });
 
+  it("names an external member from the room's own read, with no other read", async () => {
+    (state.room as { members: unknown[] }).members.push({ principal_id: "per_long", kind: "person", org_id: "org_other", role: "guest", name: "Long External" });
+    await show();
+    expect(screen.getByText("Long External")).toBeInTheDocument();
+    expect(screen.queryByText("per_long")).toBeNull();
+    expect(state.asked.filter((path) => path.startsWith("/api/orgs/"))).toEqual([]);
+  });
+
+  it("names an owner who shares no organization with the viewer from the room's own read", async () => {
+    state.room = { ...(state.room as object), owner: "per_far", owner_name: "Far Owner" };
+    await show();
+    expect(screen.getAllByText("Far Owner").length).toBeGreaterThan(0);
+    expect(screen.queryByText("per_far")).toBeNull();
+  });
+
   it("spends the room, agents, invitations and roles for someone who manages access", async () => {
     await show();
     expect(state.asked.toSorted()).toEqual(["/api/agents", "/api/v1/workspaces/ws_1", "/api/v1/workspaces/ws_1/invitations", "/api/v1/workspaces/ws_1/roles"]);

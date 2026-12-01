@@ -1,6 +1,6 @@
 "use client";
 
-import { Check, Copy } from "lucide-react";
+import { Check, ChevronDown, Copy } from "lucide-react";
 import { useId, useRef, useState } from "react";
 import { cn } from "cn";
 import { ReadFailure } from "@/components/shell/read-failure";
@@ -102,6 +102,26 @@ function DnsRecords({ request }: { request: HostnameRequest }) {
 }
 
 /**
+ * The records behind a Show/Hide control (issue 786), closed until asked for, so the hostname and its status stay what the
+ * section shows first. The button says whether the records are shown (`aria-expanded`) and names the region it opens; the
+ * closed region stays in the page, hidden, so its copy state and values are the same when it opens again.
+ */
+function DnsDisclosure({ request, open, setOpen }: { request: HostnameRequest; open: boolean; setOpen: (open: boolean) => void }) {
+  const panel = useId();
+  return (
+    <div className="space-y-3">
+      <Button type="button" variant="outline" size="sm" className={MOBILE_TARGET} aria-expanded={open} aria-controls={panel} onClick={() => setOpen(!open)}>
+        {open ? "Hide DNS records" : "Show DNS records"}
+        <ChevronDown aria-hidden className={cn("size-3.5 transition-transform", open && "rotate-180")} />
+      </Button>
+      <div id={panel} hidden={!open}>
+        <DnsRecords request={request} />
+      </div>
+    </div>
+  );
+}
+
+/**
  * Ship's Settings (DEMO-TO-WEB.md slice 7): the app's custom domain, moved here from Workroom Settings, and the preview's
  * custom hostname. Each shows what its read said, and its controls only for the owner and admins, as people, by the release
  * configuration answering them (`controls`). Rust decides every command again.
@@ -135,6 +155,8 @@ type HostnameRole = {
   remove: { label: string; title: string; description: string; confirm: string; done: string };
   /** The demo's DNS and TLS chips, and a link to open the name once Cloudflare reads it active: the preview's only. */
   chips: boolean;
+  /** Whether the records to publish sit behind Show DNS records, closed at first (issue 786): the app's custom domain's only. */
+  collapseRecords: boolean;
 };
 
 const ASKED = "Asked for the name. Publish the two records shown here; nothing is held until Podster reads the TXT record.";
@@ -161,6 +183,7 @@ const APP_ROLE: HostnameRole = {
     done: "This workroom has stopped using the name. Podster is removing it.",
   },
   chips: false,
+  collapseRecords: true,
 };
 
 /** The preview's custom hostname (M8 step 10), in the demo's words: Connect and Disconnect, with DNS and TLS apart. */
@@ -186,6 +209,7 @@ const PREVIEW_ROLE: HostnameRole = {
     done: "The preview stops answering on that name. Podster is removing it.",
   },
   chips: true,
+  collapseRecords: false,
 };
 
 /**
@@ -259,12 +283,22 @@ function HostnameControls({ role, base, request, controls, removable, connectabl
   // What the last "Check now" found, shown beside the button until another command is sent.
   const [found, setFound] = useState<ReturnType<typeof describeCheck> | null>(null);
   const [checking, setChecking] = useState(false);
+  // The records start closed, and open by themselves once a name was just asked for, since that answer says to publish them.
+  const [recordsOpen, setRecordsOpen] = useState(false);
   const problem = hostnameProblem(name);
   const held = holdsName(request);
   const shown = request ? role.describe(request) : null;
   const open = role.chips && request?.state === "claimed" && request.setup_status === "active" ? hostLink(request.hostname) : null;
 
-  const ask = () => send(base, { hostname: name.trim() }, role.ask.done, { method: "PUT", explain: role.explain, onOk: () => setName("") });
+  const ask = () =>
+    send(base, { hostname: name.trim() }, role.ask.done, {
+      method: "PUT",
+      explain: role.explain,
+      onOk: () => {
+        setName("");
+        setRecordsOpen(true);
+      },
+    });
   const checkNow = async () => {
     clear();
     setFound(null);
@@ -305,7 +339,7 @@ function HostnameControls({ role, base, request, controls, removable, connectabl
               <span className="text-muted-foreground">{OPENING_NEEDS_ACCESS}</span>
             </p>
           ) : null}
-          {request.state === "pending" || request.state === "claimed" ? <DnsRecords request={request} /> : null}
+          {request.state === "pending" || request.state === "claimed" ? role.collapseRecords ? <DnsDisclosure request={request} open={recordsOpen} setOpen={setRecordsOpen} /> : <DnsRecords request={request} /> : null}
         </>
       ) : null}
 

@@ -3021,17 +3021,20 @@ async function keyboardPaths(s) {
       await route.continue();
     });
     await tabTo(own, sheet.getByLabel("Post a message"), "the message box");
-    await own.evaluate(() => {
+    // The Sheet's own message box, so another editor on the page can't end the watch before this one arrives.
+    const ownBox = '[role="dialog"] #thread-message[data-slot="rich-editor"]';
+    ok((await own.locator(ownBox).count()) === 0, "the Sheet's editor was already there before its code was let through");
+    await own.evaluate((selector) => {
       const watch = new MutationObserver(() => {
-        if (!document.querySelector('[data-slot="rich-editor"]')) return;
+        if (!document.querySelector(selector)) return;
         watch.disconnect();
         // Somewhere that takes focus whatever's typed: the selected tab. (Post message is disabled while the box is empty.)
         document.querySelector('[role="tab"][aria-selected="true"]')?.focus();
       });
       watch.observe(document.body, { childList: true, subtree: true });
-    });
+    }, ownBox);
     release();
-    await sheet.locator('[data-slot="rich-editor"]').waitFor({ timeout: 15_000 });
+    await own.locator(ownBox).waitFor({ timeout: 15_000 });
     // Long enough for the editor's effects, an update and a selection change to land.
     await own.evaluate(() => new Promise((done) => requestAnimationFrame(() => setTimeout(done, 500))));
     const now = await own.evaluate(() => document.activeElement?.textContent?.trim() ?? document.activeElement?.tagName);

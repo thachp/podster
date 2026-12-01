@@ -29,7 +29,8 @@ export type RichEditorProps = {
   label?: string;
   describedBy?: string;
   required?: boolean;
-  autoFocus: boolean;
+  /** "free": take focus only while nothing else has it. "always": take it regardless, for a person's own switch to this view. */
+  autoFocus: "none" | "free" | "always";
   className?: string;
   /** ⌘↵ or Ctrl+↵. */
   onSubmit?: () => void;
@@ -186,7 +187,8 @@ export function RichEditor({ id, value, onChange, readOnly, labelledBy, label, d
     setEditor(next);
     // The editor takes the place of the plain box that had focus, so focus follows it, but only while nothing else has it.
     // Lexical's own focus lands a moment later, and by then the keyboard may have moved on (CI run 46551900138).
-    if (autoFocus && (document.activeElement === null || document.activeElement === document.body || element.contains(document.activeElement))) focusNow(next, element);
+    const free = document.activeElement === null || document.activeElement === document.body || element.contains(document.activeElement);
+    if (autoFocus === "always" || (autoFocus === "free" && free)) focusNow(next, element);
     return () => {
       unregister();
       element.removeEventListener("beforeinput", plainOnly, true);

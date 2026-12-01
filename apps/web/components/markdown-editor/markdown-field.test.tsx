@@ -70,6 +70,21 @@ describe("the Markdown field", () => {
     expect(screen.getByRole("button", { name: "Elsewhere" })).toHaveFocus();
   });
 
+  it("moves focus into the box that the Markdown toggle shows, each way", async () => {
+    const user = userEvent.setup();
+    render(<Field start="hello" autoFocus />);
+    await rich();
+    const toggle = screen.getByRole("button", { name: "Markdown" });
+    await user.click(toggle);
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Post a message" })).toHaveFocus());
+    expect(screen.getByRole("textbox", { name: "Post a message" }).tagName).toBe("TEXTAREA");
+    // Back to formatting: the toggle keeps focus as it's clicked, and the editor takes it anyway, because the person asked.
+    await user.click(toggle);
+    await rich();
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Post a message" })).toHaveFocus());
+    expect(screen.getByRole("textbox", { name: "Post a message" })).toHaveAttribute("contenteditable", "true");
+  });
+
   it("keeps text the editor would change in the plain box, says why, and changes nothing", async () => {
     render(<Field start={"An escape: \\_x"} autoFocus />);
     await screen.findByText(NOTES.wouldChange);

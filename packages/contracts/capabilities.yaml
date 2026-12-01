@@ -281,6 +281,10 @@ provider_only:
 # a proof signed by the submitted key, with an assertion that names no one. It is never a capability or a tool.
 pairing_only:
   - redeemPairing
+# Not a call a person or an agent makes: the gateway sends it from agent registration to spend the Agent Auth host token
+# before the plugin reads it (issue 724), with an assertion that names no one. It can only refuse. Never a capability or a tool.
+host_token_only:
+  - spendHostToken
 # Not a call a person or an agent makes: the gateway's cron, a service, sends it for the pairing expiry sweep (M7 step 5(c),
 # ruling L1 on #453), with an assertion naming only the person whose own list of sessions it reads or settles. Never a
 # capability or a tool, and a person's assertion never reaches it.

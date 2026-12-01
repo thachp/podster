@@ -438,6 +438,11 @@ async fn route(
         return provider::delivery(req, env).await;
     }
 
+    // A host token's spend (issue 724) names no one, so it has its own assertion, taken on this one route.
+    if principal::host_tokens::is_route(&req.method(), &path) {
+        return principal::host_tokens::spend(req, env).await;
+    }
+
     // Runner's pairing redemption (M7 step 5) has no identity yet, so it has its own assertion, taken on this one route.
     {
         let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();

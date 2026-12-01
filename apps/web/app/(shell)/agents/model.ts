@@ -1,3 +1,5 @@
+import { plainName } from "@/components/agent-content/text";
+
 /** What the gateway's directory says about an agent. `revoked_at` is set as soon as a disconnect starts, so it never means finished. */
 export type DirectoryAgent = { id: string; org_id: string; name: string; description: string | null; created_at: number; revoked_at: number | null };
 
@@ -105,4 +107,17 @@ export function onStatusAnnounced(listener: (id: string, status: ConnectionStatu
   };
   window.addEventListener(STATUS_EVENT, handle);
   return () => window.removeEventListener(STATUS_EVENT, handle);
+}
+
+/** An agent's own page, which anyone in its organization can open and share. It shows only what each viewer may read. */
+export const profilePath = (agent: string) => `/profiles/agents/${encodeURIComponent(agent)}`;
+
+/** Up to two letters or digits from the agent's name, for its square. The name itself is written beside it, as plain text. */
+export function initialsOf(name: string) {
+  const words = plainName(name)
+    .split(/\s+/u)
+    .map((word) => [...word].filter((c) => /[\p{L}\p{N}]/u.test(c)))
+    .filter((letters) => letters.length > 0);
+  const letters = words.length > 1 ? [words[0][0], words[1][0]] : (words[0] ?? []).slice(0, 2);
+  return letters.join("").toUpperCase();
 }

@@ -6,7 +6,7 @@ import { loadPeopleNames } from "../tasks/load-tasks";
 import { addableAgents, membersOf, toPending, type InvitationRow, type RoleRead } from "./model";
 import { TeamScreen, type AgentOption } from "./team-screen";
 
-type AgentRow = AgentOption & { revoked_at: number | null };
+type AgentRow = AgentOption & { revoked_at: number | null; description?: string | null };
 
 /**
  * Team (DEMO-TO-WEB.md slice 10, after `apps/demo`'s `team()` at `efda2c06`): who works here, the open roles and the
@@ -55,6 +55,9 @@ export default async function Team({ params }: { params: Promise<{ id: string }>
       agents={agents.ok && roomOrg ? addableAgents(agentRows, roomOrg) : null}
       agentsPartial={agents.ok && agents.data.truncated === true}
       roles={roles.ok ? roles.data : null}
+      // The directory: the agent Sheet's skills, and which agents have a page this viewer can open.
+      agentDescriptions={agents.ok ? Object.fromEntries(agentRows.flatMap((agent) => (agent.description ? [[agent.id, agent.description]] : []))) : null}
+      profiles={agents.ok ? agentRows.map((agent) => agent.id) : null}
       invitations={invitations?.ok ? { pending: invitations.data.invitations.map(toPending), complete: !invitations.data.truncated } : null}
     />
   );

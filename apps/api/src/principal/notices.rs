@@ -152,7 +152,9 @@ pub(super) fn list(sql: &SqlStorage, page: &Page, now: i64) -> R<Value> {
         "done" => "done_at IS NOT NULL",
         _ => "done_at IS NULL",
     };
-    let before = page.before.map_or(String::new(), |seq| format!(" AND seq < {seq}"));
+    let before = page
+        .before
+        .map_or(String::new(), |seq| format!(" AND seq < {seq}"));
     let found = rows(
         sql,
         &format!("SELECT seq, id, kind, workspace_id, task_id, release_id, actor_id, created_at, read_at, done_at FROM notice

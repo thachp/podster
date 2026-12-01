@@ -1,11 +1,17 @@
-import { render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it } from "vitest";
+import { renderToString } from "react-dom/server";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { currentUrl, setUrl } from "@/test/next-navigation";
-import { ExploreBrowse } from "./explore-filters";
+import { APPLY_AFTER_MS, ExploreBrowse } from "./explore-filters";
 import { NO_FILTERS, type ExploreFilters } from "./model";
 
 beforeEach(() => setUrl("/workrooms/explore"));
+afterEach(() => vi.useRealTimers());
+
+const typist = () => userEvent.setup();
+/** A choice applies after a short pause: the address changes once it has passed. */
+const lands = (url: string) => waitFor(() => expect(currentUrl()).toBe(url), { timeout: 5_000 });
 
 const browse = (applied: ExploreFilters = NO_FILTERS) => {
   const view = render(
@@ -27,12 +33,12 @@ const filters = () => within(screen.getByRole("complementary", { name: "Filters"
 
 describe("Explore's filters (issue 787)", () => {
   it("apply each choice at once, with no Show button, and say the results are updating until the page answers", async () => {
-    const user = userEvent.setup();
+    const user = typist();
     const { land } = browse();
     expect(screen.queryByRole("button", { name: "Show" })).toBeNull();
     expect(filters().getByRole("radio", { name: "Any" })).toBeChecked();
     await user.click(filters().getByRole("radio", { name: "Film" }));
-    expect(currentUrl()).toBe("/workrooms/explore?topic=film");
+    await lands("/workrooms/explore?topic=film");
     expect(filters().getByRole("radio", { name: "Film" })).toBeChecked();
     expect(screen.getByRole("status")).toHaveTextContent("Updating workrooms…");
     expect(screen.getByText("Results").closest("[aria-busy]")).toHaveAttribute("aria-busy", "true");
@@ -42,33 +48,66 @@ describe("Explore's filters (issue 787)", () => {
   });
 
   it("combines a topic with Has an open role, by keyboard, and starts again from the first page", async () => {
-    const user = userEvent.setup();
+    const user = typist();
     setUrl("/workrooms/explore?topic=film&cursor=0a1b");
     const { land } = browse({ topic: "film", open: false });
     const open = filters().getByRole("checkbox", { name: "Has an open role" });
     open.focus();
     await user.keyboard(" ");
-    expect(currentUrl()).toBe("/workrooms/explore?topic=film&open=true");
+    await lands("/workrooms/explore?topic=film&open=true");
     land({ topic: "film", open: true });
     // Arrow keys move through the topics, each applied as it's chosen.
     filters().getByRole("radio", { name: "Film" }).focus();
     await user.keyboard("{ArrowDown}");
     expect(filters().getByRole("radio", { name: "Other" })).toBeChecked();
-    expect(currentUrl()).toBe("/workrooms/explore?topic=other&open=true");
+    await lands("/workrooms/explore?topic=other&open=true");
   });
 
   it("reset clears every filter, and focus goes to the first choice", async () => {
-    const user = userEvent.setup();
+    const user = typist();
     setUrl("/workrooms/explore?topic=research&open=true");
     const { land } = browse({ topic: "research", open: true });
     const reset = filters().getByRole("button", { name: "Reset filters" });
     expect(reset).toBeEnabled();
     await user.click(reset);
-    expect(currentUrl()).toBe("/workrooms/explore");
+    await lands("/workrooms/explore");
     expect(filters().getByRole("radio", { name: "Any" })).toHaveFocus();
     expect(filters().getByRole("checkbox", { name: "Has an open role" })).not.toBeChecked();
     land(NO_FILTERS);
     expect(reset).toBeDisabled();
+  });
+
+  it("makes one read for choices made close together, such as arrowing through the topics", () => {
+    // The clock is the test's, so the pause passes only when the test says.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    browse();
+    // Engineering, Research, Business, Marketing, each well inside the pause after the one before: nothing is read yet.
+    for (const topic of ["Engineering", "Research", "Business", "Marketing"]) {
+      fireEvent.click(filters().getByRole("radio", { name: topic }));
+      act(() => vi.advanceTimersByTime(APPLY_AFTER_MS - 100));
+      expect(currentUrl()).toBe("/workrooms/explore");
+    }
+    expect(filters().getByRole("radio", { name: "Marketing" })).toBeChecked();
+    expect(screen.getByRole("status")).toHaveTextContent("Updating workrooms…");
+    // The pause after the last one passes, and the one read is for it.
+    act(() => vi.advanceTimersByTime(100));
+    expect(currentUrl()).toBe("/workrooms/explore?topic=marketing");
+  });
+
+  it("without its script, shows the filters at every width with no toggle, so the form and its Show button still work", () => {
+    const html = renderToString(
+      <ExploreBrowse applied={{ topic: "film", open: false }}>
+        <p>Results</p>
+      </ExploreBrowse>,
+    );
+    const page = document.createElement("div");
+    page.innerHTML = html;
+    const form = page.querySelector("form");
+    expect(form).toHaveAttribute("action", "/workrooms/explore");
+    expect(form?.className.split(" ")).toContain("block");
+    expect(form?.className.split(" ")).not.toContain("hidden");
+    expect(page.querySelector("button[aria-expanded]")).toBeNull();
+    expect(html).toContain("<noscript>");
   });
 
   it("follows the address when it changes from elsewhere, such as Back", () => {
@@ -80,7 +119,7 @@ describe("Explore's filters (issue 787)", () => {
   });
 
   it("on a narrow screen sits behind one Filters control that says how many are on and which panel it opens", async () => {
-    const user = userEvent.setup();
+    const user = typist();
     browse({ topic: "film", open: true });
     const toggle = screen.getByRole("button", { name: "Filters · 2 on" });
     expect(toggle).toHaveAttribute("aria-expanded", "false");

@@ -12,13 +12,27 @@ import { exploreHref, filterCount, NO_FILTERS, sameFilters, TOPICS, topicLabel, 
  * narrow one. Each choice applies at once, so there's no Show button; it changes only the address, and the page reads the
  * public listing again for it, so what can be found is the same as before. The filters come first in the page's order, so a
  * keyboard reaches them before a long list. Until the page answers for the new filters, the results say they're updating.
+ * Choices made close together, such as arrowing through the topics, make one read, `APPLY_AFTER_MS` after the last.
  */
+/** How long a choice waits for the next before the page reads for it. */
+export const APPLY_AFTER_MS = 300;
+
 export function ExploreBrowse({ applied, children }: { applied: ExploreFilters; children: React.ReactNode }) {
   const router = useRouter();
   const panel = useId();
   const [chosen, setChosen] = useState(applied);
   const [open, setOpen] = useState(false);
   const any = useRef<HTMLInputElement>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Before the script runs, the panel shows at every width and no toggle is drawn, so the form works without it.
+  const [scripted, setScripted] = useState(false);
+  useEffect(() => setScripted(true), []);
+  useEffect(
+    () => () => {
+      if (timer.current) clearTimeout(timer.current);
+    },
+    [],
+  );
 
   // The address is what the page read: Back, a link or a reset all land here as new filters.
   useEffect(() => {
@@ -30,23 +44,29 @@ export function ExploreBrowse({ applied, children }: { applied: ExploreFilters; 
 
   const apply = (next: ExploreFilters) => {
     setChosen(next);
-    router.replace(exploreHref(next), { scroll: false });
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = setTimeout(() => {
+      timer.current = null;
+      router.replace(exploreHref(next), { scroll: false });
+    }, APPLY_AFTER_MS);
   };
 
   return (
     <div className="grid gap-5 md:grid-cols-[minmax(0,1fr)_224px] md:items-start">
       <aside aria-label="Filters" className="md:sticky md:top-4 md:col-start-2 md:row-start-1">
-        <Button type="button" kind="plain" className="max-md:h-11 md:hidden" aria-expanded={open} aria-controls={panel} onClick={() => setOpen(!open)}>
-          {count ? `Filters · ${count} on` : "Filters"}
-          <ChevronDown aria-hidden className={cn("size-3.5 transition-transform", open && "rotate-180")} />
-        </Button>
+        {scripted ? (
+          <Button type="button" kind="plain" className="max-md:h-11 md:hidden" aria-expanded={open} aria-controls={panel} onClick={() => setOpen(!open)}>
+            {count ? `Filters · ${count} on` : "Filters"}
+            <ChevronDown aria-hidden className={cn("size-3.5 transition-transform", open && "rotate-180")} />
+          </Button>
+        ) : null}
         {/* A plain form, so filtering still works where the page's script doesn't run: there, Show sends it. */}
         <form
           id={panel}
           method="get"
           action="/workrooms/explore"
           onSubmit={(event) => event.preventDefault()}
-          className={cn("space-y-4 rounded-lg border border-border p-4 text-sm", open ? "mt-2 block" : "hidden", "md:mt-0 md:block")}
+          className={cn("space-y-4 rounded-lg border border-border p-4 text-sm", !scripted ? "block" : open ? "mt-2 block" : "hidden", "md:mt-0 md:block")}
         >
           <fieldset className="space-y-1.5">
             <legend className="mb-1.5 text-muted-foreground">Topic</legend>

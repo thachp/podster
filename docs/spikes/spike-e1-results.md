@@ -139,3 +139,34 @@ The test App, its two installations and the two test repositories stay for the o
 - The test account is an organization, not a personal account; the plan allows "the two throwaway repositories or the test organization".
 - Reruns 1 and 2 stopped at preflight on the test account's installation, as described above.
 - No guard refusal in any run.
+
+## E1c, 2026-12-01: which installation forks, and which opens the pull request
+
+**Approved by the owner in chat on 2026-12-01** ("Yes, run E1c"), for exactly these writes: create one public repository with a README in the test organization, fork it into `podsterdev` with T_dest, try a pull request with T_src, and delete both. The run used [`spikes/spike-e1/run-e1c.mjs`](../../spikes/spike-e1/run-e1c.mjs), whose guard allows only those writes. It started at 03:33 Pacific (11:33 UTC), against `main` at `ff6704e6e833c57fe51860d3a90df64483dd8c37`, with the App unchanged from the third rerun: Contents read, Metadata read, Pull requests write and Repository creation write on both installations.
+
+**Headline: T_dest forked a public repository that the test account's installation doesn't cover (`202`), but T_src couldn't open the pull request on it (`403`, `pull_requests=write`).** So forking a public repository doesn't need the user's installation on that repository, and opening the pull request does.
+
+The source is `<e1c-source>`, a new public repository in `<test-owner>`. It was deliberately **not** added to the App's installation there, which stays on the two selected repositories.
+
+| Step | Call | Token | Status | Accepted | What it showed |
+| --- | --- | --- | --- | --- | --- |
+| 0 | `GET` source and fork names | Fixture | 404, 404 | — | Neither existed |
+| 1 | `POST /orgs/<test-owner>/repos` (`auto_init`, public) | Fixture | 201 | — | Source created, `private: false` |
+| 1 | `GET /repos/<e1c-source>` | T_src | 200 | `metadata=read` | Readable, as any public repository is |
+| 1 | `GET /installation/repositories` | T_src | 200 | `allows_permissionless_access=true` | 2 repositories, **not including the source** |
+| 2 | `POST /repos/<e1c-source>/forks` | **T_dest** | **202** | `administration=write,contents=read; contents=read,repository_creation=write` | Fork `podsterdev/e1c-fork-public-<date>` |
+| 2 | `GET` the fork and its default branch | T_dest | 200, 200 | — | Readable after 2 seconds. `fork: true`; `parent.id` and `source.id` equal the source's ID; `private: false`, `visibility: public`; owner `podsterdev` |
+| 3 | `POST …/git/refs`, `PUT …/contents/e1c-change-<n>.md` on the fork | Fixture | 201, 201 | — | Branch `podster/pr/e1c-<n>` with one commit |
+| 3 | `POST /repos/<e1c-source>/pulls` | **T_src** | **403** | `pull_requests=write` | "Resource not accessible by integration". No pull request was made |
+| Clean-up | `DELETE` fork, then source | Fixture | 204, 204 | — | Then `GET` on each: 404, 404 |
+
+### What E1c means
+
+- **Forking a public repository is the `podsterdev` installation's call,** and it doesn't need the user's installation to cover that repository. The App that forks needs Contents read plus Repository creation write, or Contents read plus Administration write, on `podsterdev`.
+- **Opening the pull request needs the user's installation on that exact repository,** with Pull requests write. The `403` names `pull_requests=write`, which T_src holds, so it's the installation's repository list that's missing, not a permission.
+- **Caveat: the test App is still installed on the test organization,** on two other repositories. So E1c shows the fork doesn't need the source repository in the user's installation. It doesn't show that an App with **no** installation on the user's account can fork, and GitHub's docs say it must be installed on both sides. That's owed before the split in [EXISTING-REPO.md section 6](../spec/EXISTING-REPO.md#6-permissions) is relied on (section 10, E1d).
+- **Not tested:** forking with any App other than the test App; Administration write instead of Repository creation write; a private source.
+
+### Clean-up
+
+The runner deleted the fork, then the source, with the fixture (`204` each), and confirmed both with `GET` (`404` each). Afterwards, by hand, read-only `gh api` GETs under the owner's sign-in confirmed both names answer `404` and that `podsterdev` has no repository named `e1c-fork-*`. E1c created nothing else, and the test App and its installations were left unchanged.

@@ -270,13 +270,17 @@ describe("the forecast panel", () => {
     expect(screen.getByText("The start date, Saturday, Nov 7, 2026, isn't a working day, so the plan begins on Monday, Nov 9, 2026.")).toBeInTheDocument();
   });
 
-  it("names the tasks left out, so a finish doesn't look complete, and tells repeated titles apart", async () => {
+  it("names the tasks left out beside the finish, with the details closed, so a finish doesn't look complete, and tells repeated titles apart", async () => {
     const same = { ...planTask("x"), title: "Same" };
-    await planned({ left_out: ["x", "y", "z"] }, { tasks: [...fullPlan.tasks, same, { ...planTask("y"), title: "Same" }, { ...planTask("z"), title: "Other" }] });
-    expect(screen.getByText("Left out of this plan: 3 completed tasks with no estimate")).toBeInTheDocument();
-    expect(screen.getByText("Same (x)")).toBeInTheDocument();
-    expect(screen.getByText("Same (y)")).toBeInTheDocument();
-    expect(screen.getByText("Other")).toBeInTheDocument();
+    planReply = () => json(withForecast({ left_out: ["x", "y", "z"] }, { tasks: [...fullPlan.tasks, same, { ...planTask("y"), title: "Same" }, { ...planTask("z"), title: "Other" }] }));
+    show(threeTasks);
+    await screen.findByRole("heading", { name: "Baseline plan" });
+    expect(screen.getByRole("button", { name: "Plan details" })).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByText("Left out of this plan: 3 completed tasks with no estimate")).toBeVisible();
+    expect(document.getElementById("gantt-forecast-details")).not.toContainElement(screen.getByText("Left out of this plan: 3 completed tasks with no estimate"));
+    expect(screen.getByText("Same (x)")).toBeVisible();
+    expect(screen.getByText("Same (y)")).toBeVisible();
+    expect(screen.getByText("Other")).toBeVisible();
   });
 
   it("lists every tied critical path, and says when there are more", async () => {

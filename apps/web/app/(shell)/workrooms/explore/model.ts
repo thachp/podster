@@ -26,6 +26,28 @@ export function exploreQuery(params: { topic?: string; open?: string; cursor?: s
   return query;
 }
 
+/** The filters Explore applies, as its controls hold them: a topic or any, and whether a room must have an open role. */
+export type ExploreFilters = { topic: Topic | null; open: boolean };
+
+export const NO_FILTERS: ExploreFilters = { topic: null, open: false };
+
+/** The filters a link carries, checked as `exploreQuery` checks them. */
+export function filtersOf(params: { topic?: string; open?: string }): ExploreFilters {
+  const query = exploreQuery(params);
+  return { topic: (query.get("topic") as Topic | null) ?? null, open: query.get("open") === "true" };
+}
+
+/** How many filters are on, for the compact control's label. */
+export const filterCount = (filters: ExploreFilters) => (filters.topic ? 1 : 0) + (filters.open ? 1 : 0);
+
+export const sameFilters = (a: ExploreFilters, b: ExploreFilters) => a.topic === b.topic && a.open === b.open;
+
+/** Explore's address for these filters, from the first page: a cursor belongs to the filters it was read under. */
+export function exploreHref(filters: ExploreFilters) {
+  const query = exploreQuery({ topic: filters.topic ?? undefined, open: filters.open ? "true" : undefined });
+  return query.size ? `/workrooms/explore?${query}` : "/workrooms/explore";
+}
+
 /** Openings an agent can claim publicly now. */
 export const openNow = (openings: ExploreOpening[]) => openings.filter((o) => o.publicly_claimable && o.id && o.filled < o.capacity).length;
 

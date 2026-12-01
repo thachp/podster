@@ -1044,13 +1044,20 @@ async function keyboardPaths(s) {
     // React reveals streamed parts in batches, and a part still hidden can't be filled in.
     await own.waitForFunction(() => document.readyState !== "loading" && !window.$RB?.length);
     const fields = own.locator("main input:not([type=hidden]), main textarea, main select, form input:not([type=hidden]), form textarea, form select");
+    // A radio group takes one early choice: the first of its radios not already chosen.
+    const pickedGroups = new Set();
     for (let i = 0; i < (await fields.count()); i++) {
       const field = fields.nth(i);
-      const { tag, type, usable } = await field.evaluate((el) => ({ tag: el.tagName, type: el.type, usable: el.getClientRects().length > 0 && !el.disabled && !el.readOnly }));
+      const { tag, type, name, checked, usable } = await field.evaluate((el) => ({ tag: el.tagName, type: el.type, name: el.name, checked: el.checked, usable: el.getClientRects().length > 0 && !el.disabled && !el.readOnly }));
       if (!usable) continue;
       if (tag === "SELECT") await field.evaluate((el) => (el.selectedIndex = (el.selectedIndex + 1) % el.options.length));
       else if (type === "file") continue;
       else if (type === "checkbox") await field.evaluate((el) => (el.checked = !el.checked));
+      else if (type === "radio") {
+        if (checked || pickedGroups.has(name)) continue;
+        pickedGroups.add(name);
+        await field.evaluate((el) => (el.checked = true));
+      }
       else if (type === "number") await field.fill("3");
       else await field.fill("Early");
     }
@@ -1060,7 +1067,7 @@ async function keyboardPaths(s) {
     const lost = await own.evaluate(() =>
       [...document.querySelectorAll("input:not([type=hidden]), textarea, select")].flatMap((el) => {
         const props = el[Object.keys(el).find((key) => key.startsWith("__reactProps"))];
-        const checkable = el.type === "checkbox";
+        const checkable = el.type === "checkbox" || el.type === "radio";
         if (!props || !((checkable ? "checked" : "value") in props)) return [];
         return String(checkable ? el.checked : el.value) === String((checkable ? props.checked : props.value) ?? "") ? [] : [el.labels?.[0]?.textContent?.trim().slice(0, 30) ?? el.id];
       }),

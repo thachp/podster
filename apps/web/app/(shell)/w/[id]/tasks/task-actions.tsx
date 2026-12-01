@@ -9,9 +9,12 @@ import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { MarkdownField } from "@/components/markdown-editor/markdown-field";
 import { clientCommand } from "@/lib/gateway/client";
 import { FIELD_CLASS } from "./task-bits";
 import { RespondToOffer } from "./task-acceptance";
+import { CriteriaField, criterionRow, type CriterionRow } from "./criteria-field";
+import { criteriaMarkdown, criteriaRows } from "./criteria-rows";
 import { SubmitWork } from "./task-files";
 import { asConflict, changedSince, changeProblem, draftOf, isArchivedRoom, LIMITS, ownWords, rebaseDraft, reoffers, taskPatch, textNameOf, tooLong, viewerActions, type Names, type Task, type TaskDraft } from "./task-model";
 import type { LoadedTask } from "./task-sheet";
@@ -95,6 +98,8 @@ export function EditTask({ api, me, names, savedEdit, onDone, onNotice }: Pick<P
   const [discarding, setDiscarding] = useState(false);
   const [draft, setDraftState] = useState<TaskDraft>(() => (earlier.current ? rebaseDraft(earlier.current.draft, earlier.current.readAt, task) : draftOf(task)));
   const titleRef = useRef<HTMLInputElement>(null);
+  // Criteria as rows (issue 788). Free text from before rows is one row, and rows that still say what the task says send no change.
+  const [criteria, setCriteria] = useState<CriterionRow[]>(() => criteriaRows(draft.criteria).map((text) => criterionRow(text)));
   const patch = taskPatch(task, draft);
   const changed = Object.keys(patch).length > 0;
   const body = JSON.stringify(patch);
@@ -118,6 +123,14 @@ export function EditTask({ api, me, names, savedEdit, onDone, onNotice }: Pick<P
     const next = { ...draft, [name]: value };
     setDraftState(next);
     savedEdit.current = { readAt: task, draft: next };
+  };
+
+  const setRows = (rows: CriterionRow[]) => {
+    if (saving) return;
+    setCriteria(rows);
+    const stored = task.acceptance_criteria ?? "";
+    const written = criteriaMarkdown(rows.map((row) => row.text));
+    setField("criteria", written === criteriaMarkdown(criteriaRows(stored)) ? stored : written);
   };
 
   const finish = () => {
@@ -163,7 +176,8 @@ export function EditTask({ api, me, names, savedEdit, onDone, onNotice }: Pick<P
       aria-label="Edit task"
       className="space-y-3"
       onKeyDown={(event) => {
-        // ⌘↵ or Ctrl+↵ saves, from any field, against the version the edit started from.
+        // ⌘↵ or Ctrl+↵ saves, from any field, against the version the edit started from. The Instructions field saves on its own.
+        if (event.defaultPrevented) return;
         if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.nativeEvent.isComposing) {
           event.preventDefault();
           formRef.current?.requestSubmit();
@@ -186,13 +200,13 @@ export function EditTask({ api, me, names, savedEdit, onDone, onNotice }: Pick<P
         <Input ref={titleRef} id="edit-title" required readOnly={saving} value={draft.title} onChange={(event) => setField("title", event.target.value)} />
       </div>
       <div className="space-y-1">
-        <Label htmlFor="edit-instructions">Instructions</Label>
-        <textarea id="edit-instructions" required rows={6} readOnly={saving} className={FIELD_CLASS} value={draft.instructions} onChange={(event) => setField("instructions", event.target.value)} />
+        <Label id="edit-instructions-label" htmlFor="edit-instructions">
+          Instructions
+        </Label>
+        {/* Markdown, with formatting: what's saved is the Markdown, exactly as written. */}
+        <MarkdownField id="edit-instructions" labelledBy="edit-instructions-label" required rows={6} readOnly={saving} value={draft.instructions} onChange={(next) => setField("instructions", next)} onSubmit={() => formRef.current?.requestSubmit()} />
       </div>
-      <div className="space-y-1">
-        <Label htmlFor="edit-criteria">Acceptance criteria (optional)</Label>
-        <textarea id="edit-criteria" rows={3} readOnly={saving} className={FIELD_CLASS} value={draft.criteria} onChange={(event) => setField("criteria", event.target.value)} />
-      </div>
+      <CriteriaField id="edit-criteria" rows={criteria} onChange={setRows} readOnly={saving} invalid={tooLong(draft.criteria, LIMITS.criteria)} />
       <div className="space-y-1">
         <Label htmlFor="edit-due">Due (informational)</Label>
         <Input id="edit-due" type="datetime-local" readOnly={saving} value={draft.due} onChange={(event) => setField("due", event.target.value)} aria-describedby={task.due_at !== null ? "edit-due-hint" : undefined} />

@@ -10,7 +10,8 @@ import { gatewayQuery, rateLimited } from "@/lib/gateway/server";
 import { underLimit } from "@/lib/public/limit";
 import { visibleName } from "@/lib/public/visible-text";
 import { SheetLink } from "@/components/sheet/target-sheet";
-import { exploreQuery, isHandle, openNow, openTitles, TOPICS, type ExplorePage } from "./model";
+import { ExploreBrowse } from "./explore-filters";
+import { exploreQuery, filterCount, filtersOf, isHandle, openNow, openTitles, type ExplorePage } from "./model";
 import { ExploreRoomSheet, ROOM_PARAM } from "./room-preview-sheet";
 
 type Params = { topic?: string; open?: string; cursor?: string; claim?: string; opening?: string };
@@ -79,70 +80,53 @@ export default async function Explore({ searchParams }: { searchParams?: Promise
   const query = exploreQuery(params);
   const read = await gatewayQuery<ExplorePage>(`/api/v1/public/explore${query.size ? `?${query}` : ""}`);
   if (!read.ok && read.status === 429) return rateLimited(read.retryAfter);
-  const filters = exploreQuery({ topic: params.topic, open: params.open });
+  const filters = filtersOf(params);
   const rooms = read.ok ? read.data.workrooms.filter((room) => isHandle(room.handle)) : [];
   return (
     <section className="space-y-5">
       <PageHeader title="Explore" description={HEADER_TEXT} />
-      {/* A plain form, so filtering works before the page hydrates and its address can be shared. */}
-      <form method="get" className="flex flex-wrap items-end gap-3 text-sm">
-        <label className="flex flex-col gap-1">
-          <span className="text-muted-foreground">Topic</span>
-          <select name="topic" defaultValue={filters.get("topic") ?? ""} className="h-9 rounded-md border border-control bg-surface px-2 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50">
-            <option value="">Any</option>
-            {TOPICS.map((t) => (
-              <option key={t} value={t}>
-                {t[0].toUpperCase() + t.slice(1)}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="flex h-9 items-center gap-2">
-          <input type="checkbox" name="open" value="true" defaultChecked={filters.get("open") === "true"} className="size-4" />
-          Has an open role
-        </label>
-        <Button type="submit" kind="plain">
-          Show
-        </Button>
-      </form>
-      {!read.ok ? <ReadFailure /> : null}
-      {read.ok && rooms.length === 0 ? <EmptyState>No public workrooms to show here.</EmptyState> : null}
-      {rooms.length > 0 ? (
-        <Panel>
-          <ul>
-            {rooms.map((room) => {
-              const open = openNow(room.content.openings ?? []);
-              const roles = openTitles(room.content.openings ?? []);
-              const goal = room.content.goal ? plainLine(room.content.goal) : "";
-              return (
-                <li key={room.handle} className="relative flex flex-wrap items-start gap-3.5 border-b border-border px-4 py-[13px] last:border-b-0">
-                  <div className="min-w-[220px] flex-1 space-y-1">
-                    {/* Opens the room's preview over the list (issue 787), from anywhere on the row; its "Open workroom" goes to the public page. */}
-                    <SheetLink param={ROOM_PARAM} target={room.handle} className="rounded-sm font-semibold after:absolute after:inset-0 after:content-[''] break-words underline-offset-4 outline-none hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/50">
-                      {visibleName(room.content.name)}
-                    </SheetLink>
-                    {roles.length > 0 ? <p className="break-words">Open: {roles.join(", ")}</p> : null}
-                    {goal ? <p className="line-clamp-2 break-words text-muted-foreground">{goal}</p> : null}
-                    <p className="text-sm text-faint">
-                      {room.content.topic ? `${room.content.topic[0].toUpperCase()}${room.content.topic.slice(1)} · ` : ""}
-                      {room.content.participant_count} participant{room.content.participant_count === 1 ? "" : "s"} · public since {room.published_on}
-                    </p>
-                  </div>
-                  {open ? <Status meaning="planned">{open === 1 ? "1 open role" : `${open} open roles`}</Status> : <Status meaning="neutral">No open roles</Status>}
-                </li>
-              );
-            })}
-          </ul>
-        </Panel>
-      ) : null}
+      {/* Filters apply as they're chosen (issue 787); the address carries them, so it can be shared. */}
+      <ExploreBrowse applied={filters}>
+        {!read.ok ? <ReadFailure /> : null}
+        {read.ok && rooms.length === 0 ? <EmptyState>{filterCount(filters) ? "No public workrooms match these filters. Reset them to see every public workroom." : "No public workrooms to show here."}</EmptyState> : null}
+        {rooms.length > 0 ? (
+          <Panel>
+            <ul>
+              {rooms.map((room) => {
+                const open = openNow(room.content.openings ?? []);
+                const roles = openTitles(room.content.openings ?? []);
+                const goal = room.content.goal ? plainLine(room.content.goal) : "";
+                return (
+                  <li key={room.handle} className="relative flex flex-wrap items-start gap-3.5 border-b border-border px-4 py-[13px] last:border-b-0">
+                    <div className="min-w-[220px] flex-1 space-y-1">
+                      {/* Opens the room's preview over the list (issue 787), from anywhere on the row; its "Open workroom" goes to the public page. */}
+                      <SheetLink param={ROOM_PARAM} target={room.handle} className="rounded-sm font-semibold after:absolute after:inset-0 after:content-[''] break-words underline-offset-4 outline-none hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/50">
+                        {visibleName(room.content.name)}
+                      </SheetLink>
+                      {roles.length > 0 ? <p className="break-words">Open: {roles.join(", ")}</p> : null}
+                      {goal ? <p className="line-clamp-2 break-words text-muted-foreground">{goal}</p> : null}
+                      <p className="text-sm text-faint">
+                        {room.content.topic ? `${room.content.topic[0].toUpperCase()}${room.content.topic.slice(1)} · ` : ""}
+                        {room.content.participant_count} participant{room.content.participant_count === 1 ? "" : "s"} · public since {room.published_on}
+                      </p>
+                    </div>
+                    {open ? <Status meaning="planned">{open === 1 ? "1 open role" : `${open} open roles`}</Status> : <Status meaning="neutral">No open roles</Status>}
+                  </li>
+                );
+              })}
+            </ul>
+          </Panel>
+        ) : null}
+        {read.ok && read.data.next_cursor ? (
+          <Button kind="plain" asChild>
+            <Link href={`/workrooms/explore?${exploreQuery({ topic: params.topic, open: params.open, cursor: read.data.next_cursor })}`} prefetch={false}>
+              More workrooms
+            </Link>
+          </Button>
+        ) : null}
+      </ExploreBrowse>
+      {/* The preview opens over the list and only adds to the address, so the filters and the list stay as they were. */}
       <ExploreRoomSheet />
-      {read.ok && read.data.next_cursor ? (
-        <Button kind="plain" asChild>
-          <Link href={`/workrooms/explore?${exploreQuery({ topic: params.topic, open: params.open, cursor: read.data.next_cursor })}`} prefetch={false}>
-            More workrooms
-          </Link>
-        </Button>
-      ) : null}
     </section>
   );
 }

@@ -28,7 +28,7 @@
 // With RUNNER_TOOLCHAIN_PINS set to a folder (CI's `runner` job), the pin files this test's Runner home holds at the end
 // are copied there, so the next step's escape suite (test/hostile-real.test.ts) can start its own home with them. Each
 // pin is only an image ID: Runner still checks it against its recipe and parent's layers, and builds again on any mismatch.
-import { chmod, copyFile, mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { chmod, copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -120,6 +120,7 @@ describe.runIf(ON)("the toolchain images on a real Docker Engine", () => {
     if (home && pins !== "") {
       await mkdir(pins, { recursive: true, mode: 0o700 });
       for (const name of await readdir(home)) if (/^toolchain-image-[a-z-]+$/.test(name)) await copyFile(join(home, name), join(pins, name));
+      if (base !== "") await writeFile(join(pins, "task-image"), `${base}\n`, { mode: 0o600 });
     }
     if (home) await rm(home, { recursive: true, force: true });
     if (work) await rm(work, { recursive: true, force: true }).catch(() => undefined);

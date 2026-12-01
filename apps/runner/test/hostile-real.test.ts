@@ -51,7 +51,7 @@ import { egressNames, loadProxyProgram } from "../src/node/egress-network.js";
 import { FileSecretStore } from "../src/node/key-store.js";
 import { ProviderKeyTransport } from "../src/node/provider-transport.js";
 import { ensureFolder } from "../src/node/safe-fs.js";
-import { ensureToolchainImage, pinName } from "../src/node/toolchain-images.js";
+import { builtOn, ensureToolchainImage, LABEL_RECIPE, pinName, recipeOf } from "../src/node/toolchain-images.js";
 
 const OPTED_IN = process.env.RUNNER_REAL_RUN === "1" && !!process.env.RUNNER_REAL_KEY_FILE;
 const ESCAPE_ON = process.env.RUNNER_HOSTILE_DOCKER === "1" || OPTED_IN;
@@ -203,6 +203,20 @@ describe.runIf(ESCAPE_ON && DOCKER !== null)("R-08, R-30: the subprocess escape 
       const seeded = await readFile(join(pins, pinName(["python"])), "utf8").catch(() => null);
       if (seeded !== null && IMAGE_ID.test(seeded.trim())) await writeFile(join(home, pinName(["python"])), `${seeded.trim()}\n`, { mode: 0o600 });
       escape.python_pin_seeded = seeded !== null;
+      // Why a seeded pin would be rebuilt, as booleans: the task image's ID, the image, its recipe label, its layers.
+      const earlierTask = (await readFile(join(pins, "task-image"), "utf8").catch(() => "")).trim();
+      escape.task_image_same_as_earlier_step = earlierTask === taskImage;
+      if (seeded !== null && IMAGE_ID.test(seeded.trim())) {
+        const look = async (id: string) => {
+          const r = await docker(["image", "inspect", "--format", '{"labels":{{json .Config.Labels}},"layers":{{json .RootFS.Layers}}}', id], { timeoutMs: 60_000, maxOutputBytes: 64 * 1024 });
+          return r.code === 0 ? (JSON.parse(r.stdout) as { labels: Record<string, string> | null; layers: string[] }) : null;
+        };
+        const image = await look(seeded.trim());
+        const parent = await look(taskImage);
+        escape.seeded_image_present = image !== null;
+        escape.seeded_recipe_matches = image?.labels?.[LABEL_RECIPE] === (await recipeOf(taskImage, "python"));
+        escape.seeded_layers_on_task_image = image !== null && parent !== null && builtOn(parent.layers, image.layers);
+      }
     }
     proxyImage = await build(docker, "proxy-image");
     // Runner's built program when the package is built (CI builds it first); else its source with types stripped.

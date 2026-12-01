@@ -63,8 +63,10 @@ pub(super) fn store(sql: &SqlStorage, body: &Value, now: i64) -> R<()> {
     let Some(kind) = body["notice"].as_str() else {
         return Ok(());
     };
+    // A kind this object doesn't know stores nothing, and the event is still delivered: one bad mark mustn't hold up
+    // everything else queued for the person.
     if !KINDS.contains(&kind) {
-        return Err(ApiError::invalid_argument());
+        return Ok(());
     }
     exec(sql, SCHEMA, vec![])?;
     prune(sql, now)?;

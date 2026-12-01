@@ -176,6 +176,29 @@ describe("personal notifications (issue 790)", () => {
     expect(await held(REVIEWER)).toBe(kept);
   });
 
+  it("fills a page with items the person may see, so hidden ones leave no gap and no early end", async () => {
+    const { room: kept } = await submittedTask();
+    const { room: lost, task, tasks } = await submittedTask();
+    for (let i = 0; i < 4; i += 1) expect((await api(DOER, "POST", `${tasks}/${task}/messages`, { body: `note ${i}`, mentions: [REVIEWER.id] })).status).toBe(200);
+    await alarmPass(stub(lost));
+    expect((await api(OWNER, "DELETE", `/v1/workspaces/${lost}/members/${REVIEWER.id}`, { policy_version: await version(lost) })).status).toBe(200);
+    await alarmPass(stub(lost));
+    // The five newest items are hidden, and a page of one still has the newest visible one, from the room still held.
+    const first = await list(REVIEWER, "?limit=1");
+    expect(first.items.map((i) => i.workspace_id)).toEqual([kept]);
+    expect(first.next_before).toEqual(expect.any(Number));
+    expect(JSON.stringify(first)).not.toContain(lost);
+  });
+
+  it("stores nothing for a kind it doesn't know, and still delivers the event", async () => {
+    const before = await held(OUTSIDER);
+    const event = `evt_${crypto.randomUUID().replaceAll("-", "")}`;
+    const res = await principal(OUTSIDER.id).fetch("https://principal/internal/deliver", { method: "POST", body: JSON.stringify({ event_id: event, event_seq: 1, workspace_id: "ws_ntf_bogus", type: "task.message", actor_id: DOER.id, task_id: "tsk_x", created_at: Date.now(), notice: "bogus" }) });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ delivered: true });
+    expect(await held(OUTSIDER)).toBe(before);
+  });
+
   it("items are kept 90 days", async () => {
     const { room } = await submittedTask();
     const [item] = (await list(REVIEWER)).items.filter((i) => i.workspace_id === room);

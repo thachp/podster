@@ -7,12 +7,19 @@ use crate::{caller_header, forward, Caller};
 use futures_util::future::{join_all, select, Either};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use worker::{Delay, Env, Method, Response};
+use worker::{Delay, Env, Method, Response, Url};
 
 /// The Workspace's recheck, which only this Worker calls.
 const INTERNAL_NOTICE_CHECK: &str = "/internal/notice-check";
 /// How long a room has to answer, past which its items are hidden and the page says it's incomplete.
 const CHECK_TIMEOUT_MS: u64 = 5_000;
+/// The store's own default page size, when the caller names none.
+const PAGE_DEFAULT: usize = 20;
+/// Reads of the store one list answer makes at most, each with one call per room on its page: at most 5 pages of up to
+/// 50 items, so a person with many hidden items still gets an answer in bounded time.
+const MAX_PAGES: usize = 5;
+/// The store's largest page, which every read asks for.
+const READ_SIZE: &str = "50";
 
 /// `GET /v1/notifications` and `POST /v1/notifications/mark`. People only: an agent has no notifications.
 pub async fn route(
@@ -40,20 +47,74 @@ pub async fn route(
             forward(stub, path, "", headers, method, body).await
         }
         ("/v1/notifications", Method::Get) => {
-            let mut response = forward(stub, path, query, headers, method, None).await?;
-            if response.status_code() != 200 {
-                return Ok(response);
+            // The page size the caller asked for, 1 to 50; the store checks everything else on its first read.
+            let limit = match query_value(query, "limit") {
+                None => PAGE_DEFAULT,
+                Some(asked) => asked
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|n| (1..=50).contains(n))
+                    .ok_or_else(ApiError::invalid_argument)?,
+            };
+            let mut before = query_value(query, "before");
+            let mut kept: Vec<Value> = Vec::new();
+            let mut incomplete = false;
+            let mut next_before: Option<Value> = None;
+            // Pages of the store are read until the answer is full of items the person may see, or the store runs out,
+            // so a short page with a cursor never says that hidden items lie between. Past `MAX_PAGES` reads, the cursor
+            // stands where the reading stopped.
+            for _ in 0..MAX_PAGES {
+                let asked = with_before(query, before.as_deref());
+                let stub = env
+                    .durable_object("PRINCIPAL")?
+                    .id_from_name(&caller.id)?
+                    .get_stub()?;
+                let mut response = forward(
+                    stub,
+                    path,
+                    &asked,
+                    caller_header(caller)?,
+                    Method::Get,
+                    None,
+                )
+                .await?;
+                if response.status_code() != 200 {
+                    return Ok(response);
+                }
+                let page: Value = response.json().await?;
+                let (shown, unanswered) = recheck(env, caller, &page).await;
+                incomplete |= unanswered;
+                kept.extend(shown);
+                next_before = page.get("next_before").filter(|v| !v.is_null()).cloned();
+                if kept.len() >= limit {
+                    // Older items of this read that didn't fit come again from the last one shown.
+                    kept.truncate(limit);
+                    next_before = kept.last().map(|item| item["seq"].clone());
+                    break;
+                }
+                match &next_before {
+                    Some(cursor) => before = Some(cursor.to_string()),
+                    None => break,
+                }
             }
-            let page: Value = response.json().await?;
-            Ok(Response::from_json(&recheck(env, caller, page).await)?)
+            for item in &mut kept {
+                if let Some(map) = item.as_object_mut() {
+                    map.remove("seq");
+                }
+            }
+            let mut body = json!({ "items": kept, "incomplete": incomplete });
+            if let Some(cursor) = next_before {
+                body["next_before"] = cursor;
+            }
+            Ok(Response::from_json(&body)?)
         }
         _ => Err(ApiError::not_found()),
     }
 }
 
-/// Keeps only the items each room says the person may see now. A room that refuses, fails or doesn't answer in time hides
-/// all of its items; one that fails or doesn't answer also marks the page `incomplete`.
-async fn recheck(env: &Env, caller: &Caller, page: Value) -> Value {
+/// Keeps only the items each room says the person may see now, with their `seq`. A room that refuses, fails or doesn't
+/// answer in time hides all of its items; one that fails or doesn't answer also makes the answer `true`, incomplete.
+async fn recheck(env: &Env, caller: &Caller, page: &Value) -> (Vec<Value>, bool) {
     let items = page["items"].as_array().cloned().unwrap_or_default();
     let mut by_room: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (index, item) in items.iter().enumerate() {
@@ -82,22 +143,53 @@ async fn recheck(env: &Env, caller: &Caller, page: Value) -> Value {
             RoomAnswer::Unanswered => incomplete = true,
         }
     }
-    let kept: Vec<Value> = items
+    let kept = items
         .into_iter()
         .zip(shown)
         .filter(|(_, shown)| *shown)
-        .map(|(mut item, _)| {
-            if let Some(map) = item.as_object_mut() {
-                map.remove("seq");
-            }
-            item
-        })
+        .map(|(item, _)| item)
         .collect();
-    let mut body = json!({ "items": kept, "incomplete": incomplete });
-    if !page["next_before"].is_null() {
-        body["next_before"] = page["next_before"].clone();
+    (kept, incomplete)
+}
+
+/// The caller's query as pairs. The Principal has already checked them by the time any matters.
+fn pairs(query: &str) -> Vec<(String, String)> {
+    Url::parse(&format!("https://q/{query}"))
+        .map(|url| {
+            url.query_pairs()
+                .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn query_value(query: &str, name: &str) -> Option<String> {
+    pairs(query)
+        .into_iter()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value)
+}
+
+/// The caller's query with `before` replaced, so every read of the store asks for the same view and page size.
+fn with_before(query: &str, before: Option<&str>) -> String {
+    let Ok(mut url) = Url::parse("https://q/") else {
+        return String::new();
+    };
+    {
+        let mut out = url.query_pairs_mut();
+        // Each read takes the store's largest page, and the answer is cut to the caller's size after the rooms answer.
+        for (key, value) in pairs(query)
+            .iter()
+            .filter(|(key, _)| key != "before" && key != "limit")
+        {
+            out.append_pair(key, value);
+        }
+        out.append_pair("limit", READ_SIZE);
+        if let Some(before) = before {
+            out.append_pair("before", before);
+        }
     }
-    body
+    url.query().map_or(String::new(), |q| format!("?{q}"))
 }
 
 enum RoomAnswer {

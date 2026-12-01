@@ -2974,15 +2974,24 @@ async function keyboardPaths(s) {
   // full-size target. Nothing is chosen here: uploads run in their own job (run-upload-browser.mjs).
   await keyboardPath("a task's Browse files opens the file picker by keyboard, and fits a phone", async () => {
     const own = await contextFor(s.owner).newPage();
+    // Listening for the file chooser turns on Playwright's interception of it, and turning that on is a message to the
+    // browser that isn't awaited. Armed just before the key, as this path first did, it lost that race about one run in
+    // eight (PR 765's CI, run 46562233035): the input was clicked, with user activation, and no chooser event came. So it's
+    // armed here, before the page loads, and the key is pressed once the button really has focus.
+    const chooserOpened = new Promise((done) => own.once("filechooser", done));
     await own.goto(`${app}/w/${s.room}/tasks?task=${s.composeTask.id}`);
     const sheet = own.getByRole("dialog");
     const browse = sheet.getByRole("button", { name: "Browse files" });
     await browse.waitFor({ timeout: 15_000 });
     await hydrated(own);
     await tabTo(own, browse, "Browse files");
-    const chooser = own.waitForEvent("filechooser", { timeout: 5_000 });
+    ok(await browse.evaluate((el) => el === document.activeElement), "Browse files lost focus before Enter");
     await own.keyboard.press("Enter");
-    ok((await chooser).isMultiple(), "Browse files doesn't take more than one file");
+    let waited;
+    const chooser = await Promise.race([chooserOpened, new Promise((done) => (waited = setTimeout(() => done(null), 5_000)))]);
+    clearTimeout(waited);
+    ok(chooser !== null, "Enter on Browse files didn't open the file picker within 5 s");
+    ok(chooser.isMultiple(), "Browse files doesn't take more than one file");
     await audit(own, "Task Sheet, attachments");
     await own.close();
     const phone = await browser.newContext({ reducedMotion: "reduce", viewport: { width: 375, height: 800 }, storageState: await contextFor(s.owner).storageState() });

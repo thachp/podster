@@ -2642,10 +2642,10 @@ async function keyboardPaths(s) {
   // and one that doesn't fails the run.
   const MIN_STAYED_SCRIPTS = { sheet: 5, oversight: 6 };
   const ALL_STAY = "all";
-  // The task Sheet has no tabs since DEMO-TO-WEB slice 6: its messages are in one stream with its events, shown on open, so
-  // `tab` is null there and the bodies are the stream's. Oversight keeps its Thread tab.
+  // The task Sheet opens on its Discussion tab (issue 735), so its messages show on open with nothing to switch: `tab` is null
+  // there and the bodies are the Discussion's. Oversight keeps its Thread tab.
   const SHEET_STREAM = null;
-  const bodiesOf = (own, tab) => (tab === SHEET_STREAM ? own.getByRole("dialog").getByRole("list", { name: "Messages and events" }) : own.getByRole("dialog"));
+  const bodiesOf = (own, tab) => (tab === SHEET_STREAM ? own.getByRole("dialog").getByRole("list", { name: "Messages" }) : own.getByRole("dialog"));
   const openHeavy = async (label, context, path, tab, longest = LONGEST_BLOCK_MS, idleWait = 3_000, minStayed = 0) => {
     await watchBlocks(context);
     const own = await context.newPage();
@@ -2731,7 +2731,7 @@ async function keyboardPaths(s) {
         results.push({ measurement: `${label}: tab-back`, status: "skipped", detail: `${stayed} stayed laid out, under ${minStayed}` });
       }
       if (tab === SHEET_STREAM) {
-        // The Sheet has no tabs, so what's measured in their place is closing it and opening it again with Back: every body is
+        // Discussion is the tab the Sheet opens on, so what's measured in place of tabbing back is closing it and opening it again with Back: every body is
         // built and laid out again at once, under the same budget as tabbing back.
         await own.keyboard.press("Escape");
         await own.getByRole("dialog").waitFor({ state: "hidden", timeout: 15_000 });
@@ -3067,6 +3067,8 @@ async function keyboardPaths(s) {
       const sheet = own.getByRole("dialog");
       await sheet.waitFor({ timeout: 15_000 });
       await hydrated(own);
+      // Submissions are in their own tab (issue 735).
+      await sheet.getByRole("tab", { name: "Submissions" }).click();
       const mark = sheet.getByText("Approved", { exact: true }).filter({ visible: true });
       await mark.waitFor({ timeout: 15_000 });
       ok((await mark.count()) === 1, `the Sheet shows ${await mark.count()} Approved marks for one approved submission`);
@@ -3131,7 +3133,7 @@ async function keyboardPaths(s) {
     await hydrated(own);
     // Find-in-page has to reach text that hasn't been laid out yet, the address included.
     ok(await own.evaluate(() => window.find("https://example.com/5")), "find-in-page can't reach an off-screen message's address");
-    await sheet.getByRole("heading", { name: "Activity" }).scrollIntoViewIfNeeded();
+    await sheet.getByLabel("Post a message").scrollIntoViewIfNeeded();
     await sheet.getByLabel("Post a message").focus();
     const reached = new Set();
     for (let i = 0; i < 40; i++) {

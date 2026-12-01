@@ -1,0 +1,422 @@
+#!/usr/bin/env bash
+# Checks scripts/merge-queue with stand-ins for gh, git, sleep, scripts/merge-gate and scripts/deploy-staging, and no
+# network: the order it works in, its lock, its stop at the first failure and the resume after it, the stacked rebase,
+# the diff-identity check, the deploy's retries, and a dry run that changes nothing. The git stand-in makes each
+# worktree a folder whose scripts/ holds the two script stand-ins. Each pull request's state lives in $fix/pr/<n>/.
+#
+#   scripts/test/merge-queue-selftest
+set -euo pipefail
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+  cat <<'EOF'
+Usage: scripts/test/merge-queue-selftest
+
+Checks scripts/merge-queue with stand-ins for gh, git, sleep, merge-gate and deploy-staging, and no network.
+EOF
+  exit 0
+fi
+. "$(dirname "$0")/lib.sh"
+queue="$scripts/merge-queue"
+tools="$tmp/tools"
+mkdir -p "$tools"
+export TMPDIR="$tmp/t"
+mkdir -p "$TMPDIR"
+export CLOUDFLARE_ACCOUNT_ID=0123456789abcdef0123456789abcdef
+s() { printf "$1%.0s" $(seq 1 40); } # a 40-character sha of one repeated character
+never_said() { ! grep -q -i -E -- "$1" "$tmp/out"; }
+lock="$fix/gitdir/podster-merge-queue.lock"
+
+stub sleep <<'EOF'
+#!/usr/bin/env bash
+EOF
+
+# The next line of a file each time, repeating its last.
+cat > "$tools/next.sh" <<'EOF'
+next() {
+  local n=0 total
+  [ -f "$1.n" ] && n=$(cat "$1.n")
+  n=$((n + 1))
+  echo "$n" > "$1.n"
+  total=$(wc -l < "$1" | tr -d ' ')
+  [ "$n" -gt "$total" ] && n=$total
+  sed -n "${n}p" "$1"
+}
+EOF
+
+stub gh <<'EOF'
+#!/usr/bin/env bash
+fix="$(dirname "$0")/../fix"
+. "$(dirname "$0")/../tools/next.sh"
+echo "gh $*" >> "$fix/calls"
+t=$'\t'
+p() { cat "$fix/pr/$1/$2"; }
+case "$*" in
+  "pr view "*" --json state,baseRefName,headRefName,headRefOid "*)
+    n=$3; [ -d "$fix/pr/$n" ] || exit 1
+    printf '%s\t%s\t%s\t%s\n' "$(p $n state)" "$(p $n base)" "$(p $n branch)" "$(p $n head)" ;;
+  "pr view "*" --json headRefOid,statusCheckRollup "*) printf '%s\t0\t5\n' "$(p $3 head)" ;;
+  "pr update-branch "*) next "$fix/pr/$3/updates" > "$fix/pr/$3/head" ;;
+  "pr edit "*" --base main") echo main > "$fix/pr/$3/base" ;;
+  "pr list --state merged --head "*) cat "$fix/merged-$6" 2> /dev/null || echo 0 ;;
+  "run list --workflow ci.yml --commit "*" --event pull_request "*)
+    if [ -f "$fix/ci-$6" ]; then cat "$fix/ci-$6"; else printf '11\tcompleted\tsuccess\n'; fi ;;
+  "run list --workflow ci.yml --branch main --event push "*)
+    if [ -f "$fix/main-ci" ]; then cat "$fix/main-ci"; else printf '22\tcompleted\tsuccess\n'; fi ;;
+  *) echo "stand-in gh: unexpected gh $*" >&2; exit 97 ;;
+esac
+EOF
+
+stub git <<'EOF'
+#!/usr/bin/env bash
+fix="$(dirname "$0")/../fix"
+tools="$(dirname "$0")/../tools"
+echo "git $*" >> "$fix/calls"
+dir=
+while [ "${1:-}" = -C ]; do dir=$2; shift 2; done
+main=$(cat "$fix/main")
+resolve() { if [ "$1" = origin/main ]; then echo "$main"; else echo "$1"; fi; }
+case "$1" in
+  fetch | checkout | prune) exit 0 ;;
+  cat-file) exit 0 ;;
+  rev-parse)
+    case "$2" in
+      --git-common-dir) echo "$fix/gitdir" ;;
+      origin/main) echo "$main" ;;
+      HEAD) cat "$fix/rebased" ;;
+      *) exit 1 ;;
+    esac ;;
+  merge-base)
+    if [ "$2" = --is-ancestor ]; then grep -q -x -F "$(resolve "$3") $4" "$fix/ancestors" 2> /dev/null; exit; fi
+    echo "base-of-$3" ;;
+  diff) last=${*: -1}; [ -f "$fix/diff-$last" ] || exit 1; cat "$fix/diff-$last" ;;
+  worktree)
+    case "$2" in
+      add) w=${*: -2:1}; mkdir -p "$w/scripts"; ln -s "$tools/merge-gate" "$tools/deploy-staging" "$w/scripts/" ;;
+      remove) rm -rf "${*: -1}" ;;
+    esac ;;
+  rebase)
+    [ "$2" = --abort ] && exit 0
+    [ -f "$fix/rebase-conflict" ] && { echo "CONFLICT" >&2; exit 1; }
+    exit 0 ;;
+  push)
+    [ -f "$fix/push-refused" ] && exit 1
+    branch=${*: -1}; branch=${branch#HEAD:refs/heads/}
+    for d in "$fix"/pr/*; do [ "$(cat "$d/branch")" = "$branch" ] && cp "$fix/rebased" "$d/head"; done
+    exit 0 ;;
+  *) echo "stand-in git: unexpected git $*" >&2; exit 97 ;;
+esac
+EOF
+
+# merge-gate: each call takes the next line of $fix/gate-<pr>: "0", "1 behind <new main tip>" or "<code> <message>".
+cat > "$tools/merge-gate" <<'EOF'
+#!/usr/bin/env bash
+fix="$(dirname "$(readlink "$0" || echo "$0")")/../fix"
+. "$(dirname "$(readlink "$0" || echo "$0")")/next.sh"
+echo "merge-gate $*" >> "$fix/calls"
+pr=$1
+outcome=0
+[ -f "$fix/gate-$pr" ] && outcome=$(next "$fix/gate-$pr")
+set -- $outcome
+case "$1" in
+  0)
+    echo MERGED > "$fix/pr/$pr/state"
+    printf '%040d\n' "$pr" > "$fix/main"
+    echo "merged as $(cat "$fix/main"). Waiting for ci.yml on main."
+    echo "merge-gate: merged, and main's CI succeeded"
+    exit 0 ;;
+  1)
+    if [ "$2" = behind ]; then
+      echo "$3" > "$fix/main"
+      echo "REFUSE  its head is 2 commits behind main (main is at $3), so its CI never ran on the code a merge would make"
+    else
+      echo "REFUSE  check web: FAILURE"
+    fi
+    echo "merge-gate: refused, 1 problem(s). Nothing was merged."
+    exit 1 ;;
+  *) echo "merge-gate: merged, and main's CI did NOT succeed. Nothing was rerun."; exit "$1" ;;
+esac
+EOF
+# deploy-staging: each call takes the next line of $fix/deploy: "0" or "<code> <message>".
+cat > "$tools/deploy-staging" <<'EOF'
+#!/usr/bin/env bash
+fix="$(dirname "$(readlink "$0" || echo "$0")")/../fix"
+. "$(dirname "$(readlink "$0" || echo "$0")")/next.sh"
+echo "deploy-staging $*" >> "$fix/calls"
+outcome=0
+[ -f "$fix/deploy" ] && outcome=$(next "$fix/deploy")
+code=${outcome%% *}
+if [ "$code" = 0 ]; then echo "deploy-staging: deployed to account $CLOUDFLARE_ACCOUNT_ID, every probe passed"; exit 0; fi
+echo "${outcome#* }"
+echo "deploy-staging: stopped for account $CLOUDFLARE_ACCOUNT_ID"
+exit "$code"
+EOF
+chmod +x "$tools/merge-gate" "$tools/deploy-staging"
+
+main0=$(s 9)
+reset() {
+  rm -rf "$fix"
+  mkdir -p "$fix/gitdir" "$fix/pr"
+  : > "$fix/calls"
+  : > "$fix/ancestors"
+  echo "$main0" > "$fix/main"
+  s f > "$fix/rebased"
+}
+pr() { # pr N HEAD [BASE] [BRANCH]: an open pull request
+  mkdir -p "$fix/pr/$1"
+  echo OPEN > "$fix/pr/$1/state"
+  echo "$2" > "$fix/pr/$1/head"
+  echo "${3:-main}" > "$fix/pr/$1/base"
+  echo "${4:-feat/pr-$1}" > "$fix/pr/$1/branch"
+}
+current() { echo "$1 $2" >> "$fix/ancestors"; } # current TIP HEAD: HEAD contains TIP
+diff_of() { echo "${2:-+the reviewed change}" > "$fix/diff-$1"; } # diff_of SHA [TEXT]
+order() { grep -o -E '^merge-gate [0-9]+' "$fix/calls" | awk '{ printf "%s%s", sep, $2; sep = " " }'; }
+q() { printf '%s\n' "$@" > "$tmp/queue"; }
+
+# --help, and the queue file's refusals before anything runs.
+check "--help prints usage and exits 0" run 0 "$queue" --help
+check "--help names the queue line's shape" said "PR REVIEWED_SHA \[stacked OLD_BASE_SHA\] \[deploy\]"
+reset
+for bad in "12 abc" "12 $(s a) stacked" "12 $(s a) deploy later" "x $(s a)" "12 $(s A)"; do
+  q "$bad"
+  check "a bad queue line ('${bad:0:12}...') is refused with exit 2" run 2 "$queue" "$tmp/queue"
+done
+q "12 $(s a)" "12 $(s b)"
+check "a pull request queued twice is refused" run 2 "$queue" "$tmp/queue"
+check "  and says so" said "#12 is queued twice"
+q "12 $(s a)"
+check "--from a pull request not in the file is refused" run 2 "$queue" "$tmp/queue" --from 13
+check "--apply-migrations is not passed through" run 2 "$queue" "$tmp/queue" --apply-migrations 0001_x.sql
+check "a refused queue file runs nothing" bash -c "[ ! -s '$fix/calls' ]"
+
+# Order: three items, strictly in the file's order, each through merge-gate at its head.
+reset
+for n in 103 101 102; do pr $n "$(s ${n: -1})"; diff_of "$(s ${n: -1})"; current "$main0" "$(s ${n: -1})"; done
+current "$(printf '%040d' 103)" "$(s 1)"; current "$(printf '%040d' 101)" "$(s 2)"
+q "# a comment" "103 $(s 3)" "" "101 $(s 1)  # trailing" "102 $(s 2)"
+check "three plain items merge and it exits 0" run 0 "$queue" "$tmp/queue"
+check "  merge-gate runs in the file's order" test "$(order)" = "103 101 102"
+check "  each at its head, with --merge" called "^merge-gate 103 $(s 3) --merge$"
+check "  it says the queue is done" said "queue done: 103 101 102"
+check "  it never reruns a workflow or merges by itself" never_called "run rerun|pr merge"
+check "  it never updates a branch that already contains main" never_called "update-branch"
+check "  the lock is gone after" test ! -e "$lock"
+check "  the worktrees are removed" called "^git -C .* worktree remove --force "
+
+# A plain item behind main: update-branch, then the new head's diff, then merge-gate at the new head.
+reset
+pr 201 "$(s a)"; echo "$(s b)" > "$fix/pr/201/updates"
+diff_of "$(s a)"; diff_of "$(s b)"; current "$main0" "$(s b)"
+q "201 $(s a)"
+check "an item behind main is updated and merged" run 0 "$queue" "$tmp/queue"
+check "  through gh pr update-branch" called "^gh pr update-branch 201$"
+check "  merge-gate gets the new head" called "^merge-gate 201 $(s b) --merge$"
+check "  the diffs compared are the reviewed one and the new head's" called "diff --no-color --no-ext-diff base-of-$(s a) $(s a)$"
+check "  ...and" called "diff --no-color --no-ext-diff base-of-$(s b) $(s b)$"
+
+# The diff-identity check: a new head whose own diff isn't the reviewed one stops the queue before merge-gate.
+reset
+pr 211 "$(s a)"; echo "$(s b)" > "$fix/pr/211/updates"; pr 212 "$(s c)"
+diff_of "$(s a)" "+reviewed"; diff_of "$(s b)" "+something else"
+q "211 $(s a)" "212 $(s c)"
+check "an own diff that differs from the reviewed one stops with exit 1" run 1 "$queue" "$tmp/queue"
+check "  on one STOP line naming the step" said "^STOP    #211 diff: its own diff at $(s b) differs from the reviewed $(s a)"
+check "  merge-gate never runs" never_called "^merge-gate"
+check "  the later item is untouched" never_called " 212( |$)"
+check "  and is named as untouched" said "left untouched: #212"
+check "  it says how to resume" said "resume with: scripts/merge-queue $tmp/queue --from 211"
+check "  the lock is gone after" test ! -e "$lock"
+reset
+pr 213 "$(s a)"; current "$main0" "$(s a)"; : > "$fix/diff-$(s a)"
+q "213 $(s a)"
+check "a reviewed sha that changes nothing stops, rather than matching an empty diff" run 1 "$queue" "$tmp/queue"
+check "  and says so" said "STOP    #213 diff: the reviewed $(s a) changes nothing"
+reset
+pr 214 "$(s a)"; current "$main0" "$(s a)"
+q "214 $(s a)"
+check "a diff git can't make stops" run 1 "$queue" "$tmp/queue"
+check "  and says so" said "STOP    #214 diff: could not diff"
+
+# Stop at the first failure, leave the rest alone, and resume from the named item.
+reset
+for n in 301 302 303; do pr $n "$(s ${n: -1})"; diff_of "$(s ${n: -1})"; current "$main0" "$(s ${n: -1})"; done
+current "$(printf '%040d' 301)" "$(s 2)"; current "$(printf '%040d' 301)" "$(s 3)"; current "$(printf '%040d' 302)" "$(s 3)"
+printf '%s\n' "1 other" "0" > "$fix/gate-302"
+q "301 $(s 1)" "302 $(s 2) deploy" "303 $(s 3)"
+check "a merge-gate refusal stops the queue with exit 1" run 1 "$queue" "$tmp/queue" --web
+check "  on one line with its first REFUSE" said "^STOP    #302 merge-gate: merge-gate exit 1: REFUSE  check web: FAILURE"
+check "  the item before it merged" called "^merge-gate 301 "
+check "  the failed item isn't deployed" never_called "^deploy-staging"
+check "  the later item is untouched" never_called " 303( |$)"
+check "  the resume line keeps the deploy flags" said "resume with: scripts/merge-queue $tmp/queue --from 302 --web$"
+: > "$fix/calls"
+check "a run --from the stopped item finishes" run 0 "$queue" "$tmp/queue" --from 302 --web
+check "  the earlier item is not touched again" never_called " 301( |$)"
+check "  it merges from the named item on, in order" test "$(order)" = "302 303"
+check "  and deploys the item that asks, with the flags given" called "^deploy-staging --web$"
+
+# A refusal for a head behind main (main moved) goes back to the update, at most three tries.
+reset
+pr 311 "$(s a)"; printf '%s\n' "$(s b)" "$(s c)" > "$fix/pr/311/updates"
+diff_of "$(s a)"; diff_of "$(s b)"
+current "$main0" "$(s a)"
+printf '%s\n' "1 behind $(s 6)" "0" > "$fix/gate-311"
+q "311 $(s a)"
+check "a head behind main is updated and gated again" run 0 "$queue" "$tmp/queue"
+check "  it says main moved" said "#311 merge-gate: main moved"
+check "  merge-gate runs again at the updated head" called "^merge-gate 311 $(s b) --merge$"
+reset
+pr 312 "$(s a)"; printf '%s\n' "$(s b)" "$(s c)" "$(s d)" > "$fix/pr/312/updates"
+for c in a b c d; do diff_of "$(s $c)"; done
+current "$main0" "$(s a)"
+printf '%s\n' "1 behind $(s 6)" "1 behind $(s 7)" "1 behind $(s 8)" > "$fix/gate-312"
+q "312 $(s a)"
+check "main moving three times stops the queue" run 1 "$queue" "$tmp/queue"
+check "  and says so" said "STOP    #312 merge-gate: main kept moving"
+check "  after three merge-gate runs" test "$(grep -c '^merge-gate 312' "$fix/calls")" = 3
+
+# CI that fails on the new head stops the queue; nothing is rerun and merge-gate never runs.
+reset
+pr 321 "$(s a)"; diff_of "$(s a)"; current "$main0" "$(s a)"
+printf '77\tcompleted\tfailure\n' > "$fix/ci-$(s a)"
+q "321 $(s a)"
+check "a failed CI run stops the queue" run 1 "$queue" "$tmp/queue"
+check "  naming the run" said "STOP    #321 ci: ci.yml run 77 on $(s a) finished as failure; nothing was rerun"
+check "  merge-gate never runs and nothing is rerun" never_called "^merge-gate|run rerun"
+
+# The stacked path: rebase onto main, retarget, then push with a lease on the reviewed sha.
+reset
+old=$(s e) rebased=$(s f)
+pr 401 "$(s a)" feat/parent feat/child
+mkdir -p "$fix/merged-feat"; echo 1 > "$fix/merged-feat/parent"
+echo "$old $(s a)" >> "$fix/ancestors"
+diff_of "$(s a)" "+child"; diff_of "$rebased" "+child"
+q "401 $(s a) stacked $old"
+check "a stacked item is rebased, retargeted, pushed and merged" run 0 "$queue" "$tmp/queue"
+check "  its base branch's merged pull request is checked" called "^gh pr list --state merged --head feat/parent "
+check "  it rebases onto origin/main from the old base" called "^git -C .*rebase-401 rebase -q --onto origin/main $old$"
+check "  it pushes with a lease on the reviewed sha" called "^git -C .*rebase-401 push -q --force-with-lease=refs/heads/feat/child:$(s a) origin HEAD:refs/heads/feat/child$"
+check "  it retargets to main before the push" test "$(grep -n -E '^gh pr edit 401 --base main$' "$fix/calls" | cut -d: -f1)" -lt "$(grep -n -E ' push ' "$fix/calls" | cut -d: -f1)"
+check "  the reviewed diff is from the old base" called "diff --no-color --no-ext-diff $old $(s a)$"
+check "  merge-gate gets the rebased head" called "^merge-gate 401 $rebased --merge$"
+check "  no update-branch on a stacked item" never_called "update-branch"
+check "  the rebase worktree is removed" called "worktree remove --force .*rebase-401$"
+
+reset
+pr 402 "$(s a)" feat/parent feat/child; pr 403 "$(s b)"
+echo "$old $(s a)" >> "$fix/ancestors"; touch "$fix/rebase-conflict"
+mkdir -p "$fix/merged-feat"; echo 1 > "$fix/merged-feat/parent"
+q "402 $(s a) stacked $old" "403 $(s b)"
+check "a stacked rebase that conflicts stops the queue" run 1 "$queue" "$tmp/queue"
+check "  it aborts the rebase" called "rebase --abort$"
+check "  nothing is retargeted or pushed" never_called "pr edit| push "
+check "  the later item is untouched" never_called " 403( |$)"
+check "  and it says so" said "STOP    #402 update: rebasing onto main conflicts; nothing was pushed"
+
+reset
+pr 404 "$(s a)" feat/parent feat/child; echo "$old $(s a)" >> "$fix/ancestors"
+q "404 $(s a) stacked $old"
+check "a stacked item whose base branch hasn't merged stops" run 1 "$queue" "$tmp/queue"
+check "  before any rebase" never_called "rebase|pr edit| push "
+check "  and says to queue the base first" said "STOP    #404 update: it targets feat/parent, which has no merged pull request"
+
+reset
+pr 405 "$(s a)" main feat/child; echo "$old $(s a)" >> "$fix/ancestors"; touch "$fix/push-refused"
+q "405 $(s a) stacked $old"
+check "a refused push stops the queue" run 1 "$queue" "$tmp/queue"
+check "  and says the branch moved or the network failed" said "STOP    #405 update: the push of $rebased was refused"
+check "  a base already retargeted to main needs no merged base branch" never_called "pr list"
+
+reset
+pr 406 "$(s b)" feat/parent feat/child
+q "406 $(s a) stacked $old"
+check "a stacked item that moved and still targets another branch stops" run 1 "$queue" "$tmp/queue"
+check "  and says so" said "STOP    #406 update: its head $(s b) isn't the reviewed sha and it still targets feat/parent"
+
+reset
+pr 407 "$rebased" main feat/child; current "$main0" "$rebased"
+diff_of "$(s a)" "+child"; diff_of "$rebased" "+child"
+q "407 $(s a) stacked $old"
+check "a stacked item already rebased onto main (a resumed run) is merged without another rebase" run 0 "$queue" "$tmp/queue"
+check "  its reviewed diff still runs from the old base" called "diff --no-color --no-ext-diff $old $(s a)$"
+check "  and nothing is rebased again" never_called "rebase|push "
+
+# A plain item that targets another branch must be queued as stacked.
+reset
+pr 408 "$(s a)" feat/parent
+q "408 $(s a)"
+check "a plain item that targets another branch stops" run 1 "$queue" "$tmp/queue"
+check "  and says to queue it as stacked" said "queue it as stacked"
+
+# The lock: one queue at a time.
+reset
+pr 501 "$(s a)"; diff_of "$(s a)"; current "$main0" "$(s a)"
+q "501 $(s a)"
+mkdir -p "$lock"; echo $$ > "$lock/pid"
+check "a running queue's lock refuses a second with exit 3" run 3 "$queue" "$tmp/queue"
+check "  naming the running pid" said "another merge queue is running \(pid $$"
+check "  it touches nothing" never_called "^gh|^merge-gate| worktree | fetch "
+check "  and leaves the other queue's lock" test "$(cat "$lock/pid")" = "$$"
+rm -rf "$lock"; mkdir -p "$lock"
+check "a lock with no pid in it refuses too" run 3 "$queue" "$tmp/queue"
+rm -rf "$lock"; mkdir -p "$lock"
+bash -c 'echo $$' > "$lock/pid" # a process that has finished
+check "a lock left by a queue that died is taken over" run 0 "$queue" "$tmp/queue"
+check "  and says so" said "took over a lock left by pid"
+check "  and is gone after" test ! -e "$lock"
+reset
+pr 502 "$(s a)"; diff_of "$(s a)"; current "$main0" "$(s a)"
+printf '%s\n' "1 other" > "$fix/gate-502"
+q "502 $(s a)"
+check "the lock is released after a stop too" run 1 "$queue" "$tmp/queue"
+check "  ..." test ! -e "$lock"
+
+# Deploys: main's CI first, then deploy-staging with the given flags, retried on a network error only.
+reset
+pr 601 "$(s a)"; diff_of "$(s a)"; current "$main0" "$(s a)"
+printf '%s\n' "3 Error: fetch failed" "0" > "$fix/deploy"
+q "601 $(s a) deploy"
+check "a deploy that fails on a network error is retried and succeeds" run 0 "$queue" "$tmp/queue" --web --webhook-secret-set
+check "  deploy-staging runs twice with the flags given" test "$(grep -c -x 'deploy-staging --web --webhook-secret-set' "$fix/calls")" = 2
+check "  main's CI at its tip is read first" called "^gh run list --workflow ci.yml --branch main --event push --commit $(printf '%040d' 601) "
+check "  the account ID is never printed" never_said "$CLOUDFLARE_ACCOUNT_ID"
+check "  a line copied from the log is masked" said "deployed to account \[masked\]"
+reset
+pr 602 "$(s a)"; pr 603 "$(s b)"; diff_of "$(s a)"; current "$main0" "$(s a)"
+printf '%s\n' "1 REFUSE  ci.yml's run on main failed" > "$fix/deploy"
+q "602 $(s a) deploy" "603 $(s b)"
+check "a deploy that fails another way stops the queue" run 1 "$queue" "$tmp/queue"
+check "  after one try" test "$(grep -c '^deploy-staging' "$fix/calls")" = 1
+check "  on one STOP line" said "^STOP    #602 deploy: deploy-staging exit 1"
+check "  the later item is untouched" never_called " 603( |$)"
+check "  the account ID is never printed" never_said "$CLOUDFLARE_ACCOUNT_ID"
+reset
+pr 604 "$(s a)"; diff_of "$(s a)"; current "$main0" "$(s a)"
+printf '%s\n' "3 Error: ECONNRESET" > "$fix/deploy"
+q "604 $(s a) deploy"
+check "network errors three times stop the queue" run 1 "$queue" "$tmp/queue"
+check "  after three tries" test "$(grep -c '^deploy-staging' "$fix/calls")" = 3
+reset
+pr 605 "$(s a)"; diff_of "$(s a)"; current "$main0" "$(s a)"
+printf '88\tcompleted\tfailure\n' > "$fix/main-ci"
+q "605 $(s a) deploy"
+check "main's CI failing at its tip stops before the deploy" run 1 "$queue" "$tmp/queue"
+check "  nothing is deployed" never_called "^deploy-staging"
+reset
+pr 606 "$(s a)"; echo MERGED > "$fix/pr/606/state"
+q "606 $(s a) deploy"
+check "an item already merged skips its merge and still deploys" run 0 "$queue" "$tmp/queue"
+check "  merge-gate isn't run" never_called "^merge-gate"
+check "  deploy-staging is" called "^deploy-staging ?$"
+
+# A dry run reads and reports, and changes nothing.
+reset
+pr 701 "$(s a)"; echo "$(s b)" > "$fix/pr/701/updates"
+pr 702 "$(s c)" feat/parent feat/child
+q "701 $(s a) deploy" "702 $(s c) stacked $old"
+check "a dry run exits 0" run 0 "$queue" "$tmp/queue" --dry-run --web
+check "  it reports each item" said "dry run #701 at $(s a): gh pr update-branch, .*then deploy-staging --web"
+check "  ..." said "dry run #702 at $(s c): rebase onto main from $old"
+check "  it changes nothing" never_called "update-branch|pr edit|rebase|push| worktree | checkout |^merge-gate|^deploy-staging"
+check "  and takes no lock" test ! -e "$lock"
+
+finish merge-queue

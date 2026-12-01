@@ -1,0 +1,439 @@
+#!/usr/bin/env bash
+# Merges several reviewed pull requests one after another, each through scripts/merge-gate, and deploys staging after
+# the ones that ask for it. One queue runs at a time. It stops at the first failure and leaves every later item alone.
+set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+Usage: scripts/merge-queue <queue-file> [--from <pr>] [--dry-run] [--web] [--webhook-secret-set]
+
+Merges the pull requests in <queue-file> strictly in order, one at a time. Each line is
+
+  PR REVIEWED_SHA [stacked OLD_BASE_SHA] [deploy]
+
+with full 40-character lowercase shas. Blank lines and lines starting with # are ignored. A bad
+line refuses the whole file before anything runs.
+
+For each item, in order:
+  1. Bring it up to date with main. A plain item: `gh pr update-branch`, only when its head lacks
+     main's tip. A stacked item, while its head is still REVIEWED_SHA: a fresh worktree at
+     REVIEWED_SHA, `git rebase --onto origin/main OLD_BASE_SHA`, `gh pr edit --base main`, then
+     `git push --force-with-lease` against REVIEWED_SHA. The base is changed before the push,
+     because code scanning only analyses a push to a pull request based on main. While its base is
+     still another branch, that branch must have a merged pull request. A stacked item whose head
+     has already moved (a run that stopped after rebasing) must already target main, and is then
+     brought up to date like a plain one.
+  2. Check the pull request's own diff is the reviewed one: the +/- lines of
+     `git diff <base> <head>` for the new head, where <base> is its merge base with main, against
+     the same for REVIEWED_SHA, where <base> is OLD_BASE_SHA for a stacked item and its merge base
+     with main otherwise. Any difference stops the queue.
+  3. Wait for ci.yml's pull request run on the new head, and every check, to finish (60 minutes
+     at most). A run that didn't succeed stops the queue. Nothing is rerun.
+  4. `scripts/merge-gate <pr> <head> --merge`, from a worktree at origin/main's tip, which also waits
+     for main's CI. Only a refusal for a head behind main (main moved) goes back to step 1, at most
+     three tries in all; every other refusal or failure stops the queue. Its refusals are never
+     worked around.
+  5. With `deploy`: wait for ci.yml on main's current tip to succeed, then `scripts/deploy-staging`
+     from a worktree detached at that tip, with --web and --webhook-secret-set when given here. A
+     failure whose output says `fetch failed`, `Unable to resolve`, `ECONNRESET` or `ETIMEDOUT` is
+     retried, three tries in all; any other failure stops the queue. deploy-staging reads the
+     Cloudflare account itself, from CLOUDFLARE_ACCOUNT_ID or its file; this script never reads it.
+     Migrations are not passed through: a queue that needs one stops before it, and its deploy is
+     run by hand with scripts/deploy-staging --apply-migrations. Run this with the PATH
+     deploy-staging needs (rustup on it).
+
+An item whose pull request is already merged has its merge skipped, and is still deployed if it
+says `deploy`, so a queue that stopped at a deploy can be resumed at that item.
+
+--from <pr>          Start at that item, skipping the ones before it. A stopped run prints the
+                     command to resume with.
+--dry-run            Only report: reads the pull requests and prints what each item would do. It
+                     changes nothing, takes no lock and makes no worktree.
+--web, --webhook-secret-set
+                     Passed to every scripts/deploy-staging run.
+
+One queue at a time: it holds a lock in this clone's git directory (podster-merge-queue.lock),
+shared by every worktree, and refuses to start while another queue that is still running holds it.
+A lock left by a queue that is no longer running is taken over, and says so.
+
+Output is one line per step, with pull request numbers, shas and run IDs only. merge-gate's and
+deploy-staging's whole output goes to log files under $TMPDIR/podster-merge-queue/, named in the
+output. A line copied from them has any 32-hex-character string and GitHub token masked.
+
+It never reruns a workflow, never dismisses an alert and never merges any way but through
+scripts/merge-gate.
+
+Exit codes: 0 every item done; 1 stopped at an item (the line says which and why, and how to
+resume); 2 wrong usage or a bad queue file; 3 another queue is running.
+EOF
+}
+
+queue_file=
+from=
+dry=false
+deploy_flags=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -h | --help) usage; exit 0 ;;
+    --dry-run) dry=true ;;
+    --web | --webhook-secret-set) deploy_flags+=("$1") ;;
+    --from)
+      [ $# -ge 2 ] || { echo "merge-queue: --from needs a pull request number" >&2; exit 2; }
+      from=$2
+      shift
+      ;;
+    --apply-migrations)
+      echo "merge-queue: --apply-migrations isn't passed through: it names one deploy's pending set. Run that deploy by hand with scripts/deploy-staging." >&2
+      exit 2
+      ;;
+    -*) echo "merge-queue: unknown option $1" >&2; usage >&2; exit 2 ;;
+    *)
+      [ -z "$queue_file" ] || { echo "merge-queue: give one queue file" >&2; exit 2; }
+      queue_file=$1
+      ;;
+  esac
+  shift
+done
+[ -n "$queue_file" ] || { usage >&2; exit 2; }
+[ -f "$queue_file" ] || { echo "merge-queue: no queue file $queue_file" >&2; exit 2; }
+if [ -n "$from" ] && ! [[ "$from" =~ ^[1-9][0-9]*$ ]]; then echo "merge-queue: --from '$from' is not a pull request number" >&2; exit 2; fi
+
+# The queue, read and checked whole before anything runs.
+prs=() reviewed=() olds=() deploys=()
+lineno=0
+while IFS= read -r line || [ -n "$line" ]; do
+  lineno=$((lineno + 1))
+  line=${line%%#*}
+  read -r -a words <<< "$line" || true
+  [ "${#words[@]}" -gt 0 ] || continue
+  bad() { echo "merge-queue: $queue_file line $lineno: $1" >&2; exit 2; }
+  [[ "${words[0]}" =~ ^[1-9][0-9]*$ ]] || bad "'${words[0]}' is not a pull request number"
+  [[ "${words[1]:-}" =~ ^[0-9a-f]{40}$ ]] || bad "the reviewed sha must be all 40 lowercase hex characters"
+  old= deploy=false i=2
+  if [ "${words[2]:-}" = stacked ]; then
+    [[ "${words[3]:-}" =~ ^[0-9a-f]{40}$ ]] || bad "stacked needs the old base's full 40-character sha"
+    old=${words[3]}
+    i=4
+  fi
+  if [ "${words[$i]:-}" = deploy ]; then deploy=true; i=$((i + 1)); fi
+  [ "${#words[@]}" -eq "$i" ] || bad "unexpected '${words[$i]}'; a line is PR REVIEWED_SHA [stacked OLD_BASE_SHA] [deploy]"
+  for seen in "${prs[@]+"${prs[@]}"}"; do [ "$seen" != "${words[0]}" ] || bad "#${words[0]} is queued twice"; done
+  prs+=("${words[0]}") reviewed+=("${words[1]}") olds+=("$old") deploys+=("$deploy")
+done < "$queue_file"
+[ "${#prs[@]}" -gt 0 ] || { echo "merge-queue: $queue_file queues nothing" >&2; exit 2; }
+start=0
+if [ -n "$from" ]; then
+  start=-1
+  for i in "${!prs[@]}"; do [ "${prs[$i]}" != "$from" ] || start=$i; done
+  [ "$start" -ge 0 ] || { echo "merge-queue: --from #$from is not in $queue_file" >&2; exit 2; }
+fi
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+tab=$'\t'
+say() { echo "merge-queue: $*"; }
+# Lines copied from a log: an account ID's shape (32 hex characters) and GitHub tokens are masked.
+masked() { sed -E 's/(^|[^0-9a-fA-F])[0-9a-fA-F]{32}([^0-9a-fA-F]|$)/\1[masked]\2/g; s/(gh[pousr]_|github_pat_)[A-Za-z0-9_]+/[masked]/g'; }
+g() { git -C "$root" "$@"; }
+fetch() { # fetch [ARGS...]: git fetch from origin, five tries for a flaky network
+  local n
+  for n in 1 2 3 4 5; do
+    g fetch -q origin "$@" 2> /dev/null && return 0
+    sleep $((n * 5))
+  done
+  return 1
+}
+
+current=-1
+current_step=
+finish_lock=false
+lock=
+work=
+worktrees=()
+cleanup() {
+  local w
+  for w in "${worktrees[@]+"${worktrees[@]}"}"; do g worktree remove --force "$w" > /dev/null 2>&1 || true; done
+  [ "${#worktrees[@]}" -eq 0 ] || g worktree prune > /dev/null 2>&1 || true
+  if [ "$finish_lock" = true ]; then rm -rf "$lock"; fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+stop() { # stop REASON: the one-line reason, what was left alone, and how to resume
+  local pr=${prs[$current]} later=() i
+  echo "STOP    #$pr $current_step: $*"
+  for ((i = current + 1; i < ${#prs[@]}; i++)); do later+=("#${prs[$i]}"); done
+  if [ "${#later[@]}" -gt 0 ]; then say "left untouched: ${later[*]}"; fi
+  say "resume with: scripts/merge-queue $queue_file --from $pr${deploy_flags[*]:+ ${deploy_flags[*]}}"
+  exit 1
+}
+
+read_pr() { # read_pr PR: sets state base branch head
+  local out
+  out=$(gh pr view "$1" --json state,baseRefName,headRefName,headRefOid \
+    --jq '[.state, .baseRefName, .headRefName, .headRefOid] | @tsv') || return 1
+  IFS=$tab read -r state base branch head <<< "$out"
+  [[ "$head" =~ ^[0-9a-f]{40}$ ]]
+}
+
+# The lock, in the git directory every worktree of this clone shares.
+common=$(g rev-parse --git-common-dir) || { echo "merge-queue: $root is not a git checkout" >&2; exit 2; }
+case "$common" in /*) ;; *) common="$root/$common" ;; esac
+lock="$common/podster-merge-queue.lock"
+lock_holder() { local p; p=$(cat "$lock/pid" 2> /dev/null || true); [[ "$p" =~ ^[0-9]+$ ]] && echo "$p"; }
+
+if [ "$dry" = true ]; then
+  if [ -d "$lock" ]; then
+    holder=$(lock_holder || true)
+    if [ -n "$holder" ] && kill -0 "$holder" 2> /dev/null; then say "dry run: note that another queue is running (pid $holder)"; fi
+  fi
+  fetch || { echo "merge-queue: could not fetch origin" >&2; exit 1; }
+  for ((current = start; current < ${#prs[@]}; current++)); do
+    pr=${prs[$current]} sha=${reviewed[$current]} old=${olds[$current]}
+    current_step="read"
+    read_pr "$pr" || stop "could not read the pull request"
+    plan=""
+    if [ "$state" = MERGED ]; then
+      plan="already merged, merge skipped"
+    elif [ "$state" != OPEN ]; then
+      plan="it is $state: the queue would stop here"
+    elif [ -n "$old" ] && [ "$head" = "$sha" ]; then
+      plan="rebase onto main from $old, retarget $base -> main, force-push $branch, wait for CI, check its diff, merge-gate --merge"
+    elif [ -n "$old" ] && [ "$base" != main ]; then
+      plan="its head $head isn't the reviewed sha and it targets $base: the queue would stop here"
+    else
+      if g merge-base --is-ancestor origin/main "$head" 2> /dev/null; then upd="already contains main"; else upd="gh pr update-branch"; fi
+      plan="$upd, check its diff, wait for CI, merge-gate --merge"
+    fi
+    [ "${deploys[$current]}" != true ] || plan="$plan, then deploy-staging${deploy_flags[*]:+ ${deploy_flags[*]}}"
+    say "dry run #$pr at $head: $plan"
+  done
+  say "dry run: nothing was changed"
+  exit 0
+fi
+
+# Taking the lock. mkdir is atomic, so of two queues starting together one fails here.
+if ! mkdir "$lock" 2> /dev/null; then
+  holder=$(lock_holder || true)
+  if [ -z "$holder" ]; then
+    echo "merge-queue: refused: $lock is held with no pid in it, so another queue may be starting. Remove it if no queue runs." >&2
+    exit 3
+  fi
+  if kill -0 "$holder" 2> /dev/null; then
+    echo "merge-queue: refused: another merge queue is running (pid $holder, lock $lock)" >&2
+    exit 3
+  fi
+  # A lock left by a queue that died. Moving it aside is atomic, so only one starter takes it over.
+  if mv "$lock" "$lock.stale.$$" 2> /dev/null && mkdir "$lock" 2> /dev/null; then
+    rm -rf "$lock.stale.$$"
+    say "took over a lock left by pid $holder, which is no longer running"
+  else
+    echo "merge-queue: refused: another queue took the lock at the same moment" >&2
+    exit 3
+  fi
+fi
+finish_lock=true
+echo $$ > "$lock/pid"
+
+work="${TMPDIR:-/tmp}"
+work="${work%/}/podster-merge-queue/run-$(date +%Y%m%d-%H%M%S)-$$"
+mkdir -p "$work"
+say "queue ${prs[*]/#/#} from #${prs[$start]}; logs in $work"
+
+fetch || { echo "merge-queue: could not fetch origin" >&2; exit 1; }
+main_wt="$work/main"
+g worktree add -q --detach "$main_wt" origin/main > /dev/null 2>&1 || { echo "merge-queue: could not make a worktree at origin/main" >&2; exit 1; }
+worktrees+=("$main_wt")
+to_main() { # puts the main worktree at origin/main's fresh tip and prints that tip
+  fetch || return 1
+  git -C "$main_wt" checkout -q --detach origin/main || return 1
+  g rev-parse origin/main
+}
+
+own_diff() { # own_diff BASE HEAD FILE: the changed lines alone, so a move of main doesn't show. Fails if git does.
+  g diff --no-color --no-ext-diff "$1" "$2" > "$3.raw" || return 1
+  grep -E '^([-+]|(old|new|deleted file|new file) mode )' "$3.raw" > "$3" || true
+}
+
+wait_pr_ci() { # wait_pr_ci PR HEAD: ci.yml's pull request run on HEAD and every check, finished
+  local pr=$1 sha=$2 tries run id status conclusion rollup at pending total
+  for ((tries = 1; tries <= 120; tries++)); do
+    at= pending= total=
+    run=$(gh run list --workflow ci.yml --commit "$sha" --event pull_request --limit 1 \
+      --json databaseId,status,conclusion \
+      --jq '.[] | [(.databaseId | tostring), .status, (if (.conclusion // "") == "" then "none" else .conclusion end)] | @tsv' 2> /dev/null) || run=
+    rollup=$(gh pr view "$pr" --json headRefOid,statusCheckRollup --jq '[.headRefOid,
+      ([.statusCheckRollup[] | if .__typename == "StatusContext" then select(.state == "PENDING" or .state == "EXPECTED")
+        else select(.status != "COMPLETED") end] | length | tostring),
+      (.statusCheckRollup | length | tostring)] | @tsv' 2> /dev/null) || rollup=
+    IFS=$tab read -r at pending total <<< "$rollup" || true
+    if [ -n "$rollup" ] && [ "$at" != "$sha" ]; then stop "its head moved to $at while waiting for CI"; fi
+    if [ -n "$run" ]; then
+      IFS=$tab read -r id status conclusion <<< "$run"
+      if [ "$status" = completed ]; then
+        case "$conclusion" in
+          success | skipped) ;;
+          *) stop "ci.yml run $id on $sha finished as $conclusion; nothing was rerun" ;;
+        esac
+        if [ "$pending" = 0 ] && [ "${total:-0}" != 0 ]; then
+          say "#$pr CI: ci.yml run $id $conclusion, $total checks done"
+          return 0
+        fi
+      fi
+    fi
+    sleep 30
+  done
+  stop "CI on $sha did not finish in 60 minutes"
+}
+
+wait_main_ci() { # wait_main_ci TIP: ci.yml's push run on main at TIP, succeeded
+  local tip=$1 tries run id status conclusion
+  for ((tries = 1; tries <= 90; tries++)); do
+    run=$(gh run list --workflow ci.yml --branch main --event push --commit "$tip" --limit 1 \
+      --json databaseId,status,conclusion \
+      --jq '.[] | [(.databaseId | tostring), .status, (if (.conclusion // "") == "" then "none" else .conclusion end)] | @tsv' 2> /dev/null) || run=
+    if [ -n "$run" ]; then
+      IFS=$tab read -r id status conclusion <<< "$run"
+      if [ "$status" = completed ]; then
+        [ "$conclusion" = success ] || stop "ci.yml run $id on main at $tip finished as $conclusion; nothing was deployed or rerun"
+        say "#${prs[$current]} main CI: ci.yml run $id success at $tip"
+        return 0
+      fi
+    fi
+    sleep 30
+  done
+  stop "ci.yml on main at $tip did not finish in 45 minutes"
+}
+
+stacked_rebase() { # stacked_rebase PR SHA OLD BRANCH: rebases onto main, retargets, force-pushes; sets head
+  local pr=$1 sha=$2 old=$3 br=$4 w="$work/rebase-$1" merged
+  if [ "$base" != main ]; then
+    merged=$(gh pr list --state merged --head "$base" --json number --jq 'length' 2> /dev/null) || merged=
+    [[ "$merged" =~ ^[1-9] ]] || stop "it targets $base, which has no merged pull request: queue that one first"
+  fi
+  g merge-base --is-ancestor "$old" "$sha" 2> /dev/null || stop "$old is not an ancestor of the reviewed $sha"
+  g worktree add -q --detach "$w" "$sha" > /dev/null 2>&1 || stop "could not make a worktree at $sha"
+  worktrees+=("$w")
+  if ! git -C "$w" rebase -q --onto origin/main "$old" > "$work/rebase-$pr.log" 2>&1; then
+    git -C "$w" rebase --abort > /dev/null 2>&1 || true
+    stop "rebasing onto main conflicts; nothing was pushed (log $work/rebase-$pr.log)"
+  fi
+  local new
+  new=$(git -C "$w" rev-parse HEAD) || stop "could not read the rebased head"
+  gh pr edit "$pr" --base main > /dev/null 2>&1 || stop "could not retarget it to main; nothing was pushed"
+  say "#$pr retargeted $base -> main"
+  git -C "$w" push -q --force-with-lease="refs/heads/$br:$sha" origin "HEAD:refs/heads/$br" > /dev/null 2>&1 \
+    || stop "the push of $new was refused (the branch is no longer at the reviewed $sha, or the network failed)"
+  say "#$pr rebased onto main from $old and pushed $new"
+  head=$new
+  wait_head "$pr" "$new"
+}
+
+wait_head() { # wait_head PR SHA: GitHub reads the head as SHA
+  local tries
+  for ((tries = 1; tries <= 20; tries++)); do
+    if read_pr "$1" && [ "$head" = "$2" ]; then return 0; fi
+    sleep 6
+  done
+  stop "GitHub doesn't read its head as $2 after two minutes"
+}
+
+update_branch() { # update_branch PR: brings a pull request based on main up to date; sets head
+  local pr=$1 before=$head tries
+  if g merge-base --is-ancestor origin/main "$head" 2> /dev/null; then
+    say "#$pr update: $head already contains main"
+    return 0
+  fi
+  gh pr update-branch "$pr" > /dev/null 2>&1 || stop "gh pr update-branch failed (a conflict needs its author)"
+  for ((tries = 1; tries <= 20; tries++)); do
+    sleep 6
+    if read_pr "$pr" && [ "$head" != "$before" ]; then break; fi
+  done
+  [ "$head" != "$before" ] || stop "its head did not move after gh pr update-branch"
+  fetch || stop "could not fetch origin"
+  say "#$pr update: head now $head"
+}
+
+merge_item() {
+  local pr=${prs[$current]} sha=${reviewed[$current]} old=${olds[$current]} attempt reviewed_base code out log
+  for attempt in 1 2 3; do
+    current_step="update"
+    fetch || stop "could not fetch origin"
+    read_pr "$pr" || stop "could not read the pull request"
+    if [ "$state" = MERGED ]; then say "#$pr already merged at $head; merge skipped"; return 0; fi
+    [ "$state" = OPEN ] || stop "it is $state"
+    g cat-file -e "$sha^{commit}" 2> /dev/null || fetch "$sha" || stop "the reviewed $sha can't be fetched"
+    if [ -n "$old" ] && [ "$head" = "$sha" ]; then
+      g cat-file -e "$old^{commit}" 2> /dev/null || fetch "$old" || stop "the old base $old can't be fetched"
+      stacked_rebase "$pr" "$sha" "$old" "$branch"
+      fetch || stop "could not fetch origin"
+    else
+      if [ "$base" != main ]; then
+        if [ -n "$old" ]; then stop "its head $head isn't the reviewed sha and it still targets $base"; fi
+        stop "it targets $base, not main: queue it as stacked"
+      fi
+      update_branch "$pr"
+    fi
+
+    current_step="diff"
+    if [ -n "$old" ]; then reviewed_base=$old; else reviewed_base=$(g merge-base origin/main "$sha") || stop "no merge base for $sha"; fi
+    local now_base
+    now_base=$(g merge-base origin/main "$head") || stop "no merge base for $head"
+    own_diff "$reviewed_base" "$sha" "$work/diff-$pr-reviewed" || stop "could not diff the reviewed $sha"
+    own_diff "$now_base" "$head" "$work/diff-$pr-head" || stop "could not diff $head"
+    [ -s "$work/diff-$pr-reviewed" ] || stop "the reviewed $sha changes nothing against $reviewed_base"
+    if ! cmp -s "$work/diff-$pr-reviewed" "$work/diff-$pr-head"; then
+      stop "its own diff at $head differs from the reviewed $sha; review the delta and queue the new sha"
+    fi
+    say "#$pr diff: own diff at $head is the reviewed one"
+
+    current_step="ci"
+    wait_pr_ci "$pr" "$head"
+
+    current_step="merge-gate"
+    to_main > /dev/null || stop "could not bring the main worktree to origin/main"
+    log="$work/merge-gate-$pr-$attempt.log"
+    code=0
+    (cd "$main_wt" && scripts/merge-gate "$pr" "$head" --merge) > "$log" 2>&1 < /dev/null || code=$?
+    out=$(tail -n 1 "$log" | masked)
+    if [ "$code" -eq 0 ]; then
+      say "#$pr merge-gate: $out"
+      return 0
+    fi
+    if [ "$code" -eq 1 ] && grep -q -E "^REFUSE .*behind main" "$log"; then
+      say "#$pr merge-gate: main moved, refused as behind main (try $attempt of 3, log $log)"
+      continue
+    fi
+    stop "merge-gate exit $code: $(grep -m 1 -E '^REFUSE' "$log" | masked || true) $out (log $log)"
+  done
+  stop "main kept moving: merge-gate refused it as behind main three times"
+}
+
+deploy_item() {
+  local pr=${prs[$current]} tip try code log
+  current_step="deploy"
+  tip=$(to_main) || stop "could not bring the main worktree to origin/main"
+  wait_main_ci "$tip"
+  for try in 1 2 3; do
+    log="$work/deploy-$pr-$try.log"
+    code=0
+    (cd "$main_wt" && scripts/deploy-staging "${deploy_flags[@]+"${deploy_flags[@]}"}") > "$log" 2>&1 < /dev/null || code=$?
+    if [ "$code" -eq 0 ]; then
+      say "#$pr deploy: $tip, $(tail -n 1 "$log" | masked)"
+      return 0
+    fi
+    if [ "$try" -lt 3 ] && grep -q -E 'fetch failed|Unable to resolve|ECONNRESET|ETIMEDOUT' "$log"; then
+      say "#$pr deploy: exit $code on a network error, retrying (try $try of 3, log $log)"
+      sleep 30
+      continue
+    fi
+    break
+  done
+  stop "deploy-staging exit $code: $(tail -n 1 "$log" | masked) (log $log)"
+}
+
+for ((current = start; current < ${#prs[@]}; current++)); do
+  merge_item
+  if [ "${deploys[$current]}" = true ]; then deploy_item; fi
+  say "#${prs[$current]} done"
+done
+say "queue done: ${prs[*]:$start}"

@@ -49,7 +49,7 @@ Every status change is kept in `decision_status_change`: the record, who, from, 
 
 **Product and delivery (lean):** Context; Choice; Rationale; Trade-offs; Related links. Drivers and Considered options aren't offered, and the API refuses them for these categories.
 
-The web starts a new record's empty fields from an outline for its template, as the Brief does; an untouched outline saves as empty.
+The web shows each field of the record's template with a one-line prompt under its label, and leaves out the fields the category doesn't have.
 
 ## 4. Lifecycle
 

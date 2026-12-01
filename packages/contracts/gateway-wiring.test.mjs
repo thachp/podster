@@ -20,6 +20,14 @@ check("a longer prefix doesn't count", passthroughRefuses(passthrough('  return 
 check("a refusal outside the function doesn't count", passthroughRefuses(`const x = !path.startsWith("/v1/pairing");\n${passthrough("  return true;")}`, "/v1/pairing"), false);
 check("a string holding the refusal doesn't count", passthroughRefuses(passthrough('  const note = "!path.startsWith(\\"/v1/pairing\\")";\n  return true;'), "/v1/pairing"), false);
 check("no function, no refusal", passthroughRefuses('const allowedPassthrough = () => !path.startsWith("/v1/pairing");', "/v1/pairing"), false);
+const LINK = "/v1/workspaces/{ws}/repository/link";
+check("a path with a parameter passes as a regular expression's test", passthroughRefuses(passthrough('  return !path.startsWith("/v1/agents") && !/^\\/v1\\/workspaces\\/[^/]+\\/repository\\/link(?:\\/|$)/.test(path);'), LINK), true);
+check("a path with a parameter needs the whole path", passthroughRefuses(passthrough('  return !/^\\/v1\\/workspaces\\/[^/]+\\/repository/.test(path);'), LINK), false);
+check("a path with a parameter needs it anchored", passthroughRefuses(passthrough('  return !/\\/v1\\/workspaces\\/[^/]+\\/repository\\/link$/.test(path);'), LINK), false);
+check("a path with a parameter needs the refusal negated", passthroughRefuses(passthrough('  return /^\\/v1\\/workspaces\\/[^/]+\\/repository\\/link$/.test(path);'), LINK), false);
+check("a path with a parameter in a comment doesn't count", passthroughRefuses(passthrough('  // !/^\\/v1\\/workspaces\\/[^/]+\\/repository\\/link$/.test(path)\n  return true;'), LINK), false);
+check("a path with a parameter tested on something else doesn't count", passthroughRefuses(passthrough('  return !/^\\/v1\\/workspaces\\/[^/]+\\/repository\\/link$/.test(other);'), LINK), false);
+check("a parameter that may span segments doesn't count", passthroughRefuses(passthrough('  return !/^\\/v1\\/workspaces\\/.+\\/repository\\/link$/.test(path);'), LINK), false);
 check("a real call passes", calls("const r = await handlePairing(request, url, env, identity);", "handlePairing"), true);
 check("an import isn't a call", calls('import { handlePairing } from "./pairing";', "handlePairing"), false);
 check("a call in a comment doesn't count", calls("// handlePairing(request)\n/* handlePairing(x) */", "handlePairing"), false);

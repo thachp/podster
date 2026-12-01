@@ -236,6 +236,38 @@ fn a_verified_email_claim_is_read_and_is_optional() {
     assert_eq!(with.verified_email.as_deref(), Some("long@example.com"));
 }
 
+#[test]
+fn an_upstream_link_claim_is_read_and_is_optional() {
+    let without = verify(&sign(&claims()), &keys(), NOW).unwrap();
+    assert_eq!(without.upstream_link, None);
+    let mut body = claims();
+    body["upstream_link"] =
+        json!({ "installation_id": 111, "upstream_repo_id": 9_007_199_254_u64 });
+    let with = verify(&sign(&body), &keys(), NOW).unwrap();
+    assert_eq!(
+        with.upstream_link,
+        Some(UpstreamLink {
+            installation_id: 111,
+            upstream_repo_id: 9_007_199_254
+        })
+    );
+    // Its shape is exact: a name, a missing ID or a negative one is no claim at all.
+    for bad in [
+        json!({ "installation_id": 111 }),
+        json!({ "installation_id": -1, "upstream_repo_id": 2 }),
+        json!({ "installation_id": "111", "upstream_repo_id": 2 }),
+        json!({ "installation_id": 111, "upstream_repo_id": 2, "full_name": "a/b" }),
+    ] {
+        let mut c = claims();
+        c["upstream_link"] = bad.clone();
+        assert_eq!(
+            verify(&sign(&c), &keys(), NOW),
+            Err(AssertionError::Malformed),
+            "{bad}"
+        );
+    }
+}
+
 fn public_claims() -> Value {
     json!({ "iss": ISSUER, "aud": AUDIENCE, "kind": "public", "jti": "p1", "iat": NOW, "exp": NOW + 60 })
 }
@@ -267,6 +299,10 @@ fn a_public_assertion_names_no_one() {
         ("target_member", json!({ "person": "per_1", "orgs": {} })),
         ("linker", json!({ "person": "per_1", "since": 1 })),
         ("verified_email", json!("a@example.com")),
+        (
+            "upstream_link",
+            json!({ "installation_id": 1, "upstream_repo_id": 2 }),
+        ),
         ("anything", json!(true)),
     ] {
         let mut c = public_claims();

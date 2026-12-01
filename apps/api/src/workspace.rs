@@ -126,6 +126,7 @@ mod repositories;
 mod roles;
 mod room_app;
 mod room_delete;
+mod room_tags;
 mod script_bindings;
 mod store_delete;
 mod submission_files;
@@ -2520,6 +2521,8 @@ mod queries {
             "access": access_json(caller.kind, caller.role, caller.scopes),
             "policy_version": manages.then(|| room["policy_version"].clone()), "members": listed,
             "cycles_enabled": super::cycles::enabled(sql)?,
+            // Beside the brief, for everyone who reads it (issue 782). Never in a public read.
+            "tags": super::room_tags::read(sql)?,
         });
         // Who has left and why, and which organization holds the room, are for those who manage its access. An agent that
         // could hold the repository grant is also told the room's organization in `setup`, only when the room is its own
@@ -2544,6 +2547,7 @@ mod queries {
         Ok(json!({
             "name": room["name"], "goal": room["goal"], "context": room["context"], "brief_by": room["brief_by"],
             "brief_external": room["owner_org_id"].as_str() != Some(who.org.as_str()),
+            "tags": super::room_tags::read(sql)?,
         }))
     }
 
@@ -5775,6 +5779,14 @@ impl Workspace {
                 stops_when_archived,
                 test_fail,
                 move |sql, who, now| handle_set_brief(sql, &who.caller, &body, now),
+            ),
+            (Method::Put, ["tags"]) => self.command(
+                &identity,
+                key,
+                hash,
+                stops_when_archived,
+                test_fail,
+                move |sql, who, now| room_tags::handle_set(sql, &who.caller, &body, now),
             ),
             (Method::Put, ["name"]) => self.command(
                 &identity,

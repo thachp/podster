@@ -943,6 +943,15 @@ CREATE TABLE IF NOT EXISTS task_key (task_id TEXT PRIMARY KEY REFERENCES task (i
 INSERT INTO task_key (task_id, number)
   SELECT id, (SELECT coalesce(max(number), 0) FROM task_key) + row_number() OVER (ORDER BY seq)
   FROM task WHERE id NOT IN (SELECT task_id FROM task_key);
+",
+// Step 75 (issue 782; the architect's ruling 3 of 2026-12-01): the room's tags, free-text keywords beside its brief, one row
+// a tag, in the order they were given. `podster_core::tags` trims and lowercases each and caps it at 32 characters; the
+// table holds that too, and at most 10, by `position`. They're for those who read the brief and never in any public read.
+// A new table, so the step runs again safely; forward-only, and every room before it has no tags. The room's erasure
+// empties it.
+"
+CREATE TABLE IF NOT EXISTS room_tag (tag TEXT PRIMARY KEY CHECK (length(tag) BETWEEN 1 AND 32 AND tag = lower(trim(tag))),
+  position INTEGER NOT NULL UNIQUE CHECK (typeof(position) = 'integer' AND position BETWEEN 0 AND 9)) WITHOUT ROWID;
 "];
 
 /// An alarm time as the moment itself, for the objects outside the room. A wait would be counted from a clock the

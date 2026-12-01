@@ -1,4 +1,4 @@
-import { Bot, CalendarCheck, Compass, FileText, History, LayoutGrid, Plus, Rocket, Settings, SquareKanban, Users, type LucideIcon } from "lucide-react";
+import { Bot, CalendarCheck, Compass, FileText, History, LayoutGrid, Plus, Rocket, ScrollText, Settings, SquareKanban, Users, type LucideIcon } from "lucide-react";
 
 export type NavItem = { href: string; label: string; icon: LucideIcon; match: string[] };
 
@@ -65,6 +65,8 @@ export type RoomPage = { segment: string; label: string; icon: LucideIcon; /** O
  */
 export const ROOM_PAGES: RoomPage[] = [
   { segment: "overview", label: "Brief", icon: FileText },
+  // Issue 797: the decision log sits between what the room is building and its work.
+  { segment: "decisions", label: "Decisions", icon: ScrollText },
   { segment: "tasks", label: "Board", icon: SquareKanban },
   { segment: "ship", label: "Ship", icon: Rocket },
   { segment: "activity", label: "History", icon: History, also: ["collaboration"] },
@@ -97,6 +99,8 @@ const SUB_PAGES: Record<string, string> = { collaboration: "Collaboration" };
 /** Pages below a room page, by the path after it, such as an agent's page in the room. */
 const NESTED_PAGES: { segment: string; pattern: RegExp; label: string }[] = [
   { segment: "team", pattern: /^\/agents\/[\w-]{1,128}$/, label: "Agent" },
+  { segment: "decisions", pattern: /^\/new$/, label: "New decision" },
+  { segment: "decisions", pattern: /^\/[\w-]{1,128}$/, label: "Decision" },
 ];
 
 /** Pages outside a room, by path, with the page they sit under. */

@@ -2,7 +2,7 @@
 
 import { Bell, Building2, ChevronsUpDown, Keyboard, LogOut, MessagesSquare, User } from "lucide-react";
 import Link from "next/link";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Avatar } from "@/components/design-system/bits";
 import { Popover, PopoverClose } from "@/components/design-system/popover";
 import { plainName } from "@/components/agent-content/text";
@@ -55,6 +55,7 @@ export function AccountMenu({ name, email, organizations, currentOrg, onShortcut
   const { isMobile } = useSidebar();
   const [open, setOpen] = useState(false);
   const [leaving, setLeaving] = useState(false);
+  const shortcutsNext = useRef(false);
 
   function switchOrg(id: string) {
     setOpen(false);
@@ -72,9 +73,16 @@ export function AccountMenu({ name, email, organizations, currentOrg, onShortcut
   }
 
   function shortcuts() {
+    shortcutsNext.current = true;
     setOpen(false);
-    // After the menu has closed and put focus back on its button, so closing the list returns focus there.
-    requestAnimationFrame(onShortcuts);
+  }
+
+  // Opens the list only once the menu has closed, as Radix puts focus back on its button, so closing the list returns focus
+  // there. A frame's wait raced Radix's own timer for that, and lost under load.
+  function closed() {
+    if (!shortcutsNext.current) return;
+    shortcutsNext.current = false;
+    onShortcuts();
   }
 
   const current = organizations.find((org) => org.id === currentOrg) ?? organizations[0];
@@ -86,6 +94,7 @@ export function AccountMenu({ name, email, organizations, currentOrg, onShortcut
         <Popover
           open={open}
           onOpenChange={setOpen}
+          onCloseAutoFocus={closed}
           label="Account"
           {...accountMenuPlacement(isMobile)}
           // The demo's 268px, narrower than a popover's usual 380px.

@@ -262,7 +262,7 @@ const pool = (partition: ContentPartition) =>
           GITHUB_RELEASE_APP_KEY: FAKE_RELEASE_KEY_PEM,
           // The upstream App (issue 741, slice E5), pointing at its stand-in, with its own key. Test values: the App doesn't
           // exist, no environment binds these names, and each is the owner's to set. `FORK_APP` and `EXISTING_REPOSITORIES`
-          // stay unbound here, as in every deployment: a test names them for one room.
+          // stay unbound here, as at the top level, which these tests run on: a test names them for one room.
           GITHUB_UPSTREAM_APP_ID: String(FAKE_UPSTREAM.appId),
           GITHUB_UPSTREAM_APP_KEY: FAKE_UPSTREAM_KEY_PEM,
           // The content provider's configuration (M6 step 4(a)), pointing at the stand-in. Test values: no environment

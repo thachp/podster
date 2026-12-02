@@ -12,23 +12,20 @@ import { clientCommand, clientQuery } from "@/lib/gateway/client";
 import type { GatewayResult } from "@/lib/gateway/result";
 import { A2aEndpointSection } from "./a2a-endpoint";
 import { ConnectionBadge } from "./connection-badge";
-import { InboxOversight, readInbox } from "./inbox-oversight";
 import { ParticipationPolicySection } from "./participation-policy";
-import { announceStatus, isArchived, oversightPath, wakeHost, wakeLabel, type AgentConnection, type AgentRoom, type InboxPage } from "./model";
+import { announceStatus, isArchived, oversightPath, profilePath, wakeHost, wakeLabel, type AgentConnection, type AgentRoom } from "./model";
 import { Notice } from "@/components/design-system/layout";
 
 /** The server keeps retrying unreachable rooms on its own, so this only notices when it's finished. */
 export const DISCONNECT_CHECK_MS = 15_000;
 
+/** Its recent activity and technical details are on its profile (issue 840), so the Sheet doesn't read its inbox. */
 export type AgentDetail = AgentConnection & {
-  inbox: InboxPage | null;
   /** Null when the read failed, which says nothing about where the agent is. */
   rooms: AgentRoom[] | null;
   roomsTruncated: boolean;
   /** The rooms the viewer belongs to, which open as themselves. Null when the read failed, and then nothing is offered. */
   ownRooms: string[] | null;
-  /** Names the viewer can already read: the agent's room listing, where a room it left has its old name, then their own rooms, whose current name wins. */
-  roomNames: Record<string, string>;
 };
 
 const outage = (result: GatewayResult<unknown>) => !result.ok && (result.status >= 500 || result.status === 429);
@@ -47,18 +44,15 @@ export async function loadAgent(id: string, signal: AbortSignal): Promise<AgentD
 /** The rest of what its organization's admins read about an agent, once the agent's own read has answered them. */
 export async function withOwnerReads(agent: AgentConnection, signal: AbortSignal): Promise<AgentDetail> {
   const id = agent.id;
-  const [inbox, rooms, own] = await Promise.all([
-    readInbox(id, null, signal),
+  const [rooms, own] = await Promise.all([
     clientQuery<{ rooms: AgentRoom[]; truncated: boolean }>(`/api/v1/agents/${encodeURIComponent(id)}/rooms`, { signal }),
-    clientQuery<{ workspaces: { workspace_id: string; workspace_name?: string }[] }>("/api/v1/workspaces", { signal }),
+    clientQuery<{ workspaces: { workspace_id: string }[] }>("/api/v1/workspaces", { signal }),
   ]);
   return {
     ...agent,
-    inbox: inbox.ok ? inbox.data : null,
     rooms: rooms.ok ? rooms.data.rooms : null,
     roomsTruncated: rooms.ok && rooms.data.truncated,
     ownRooms: own.ok ? own.data.workspaces.map((room) => room.workspace_id) : null,
-    roomNames: Object.fromEntries([...(rooms.ok ? rooms.data.rooms : []), ...(own.ok ? own.data.workspaces : [])].flatMap((room) => (typeof room.workspace_name === "string" ? [[room.workspace_id, room.workspace_name]] : []))),
   };
 }
 
@@ -67,8 +61,9 @@ type Confirming = { kind: "disconnect" } | { kind: "archive" } | { kind: "withdr
 const roomLabel = (room: Pick<AgentRoom, "workspace_name">) => plainName(room.workspace_name);
 
 /**
- * What an agent's organization's admins see of it from Your agents, with Disconnect in its overflow menu. A room's Team shows
- * them only `AgentSettings` beside the room's access (issue 784).
+ * What an agent's organization's admins see of it from Your agents: its summary and what they manage, with Disconnect in its
+ * overflow menu. Its recent activity and technical details are on its profile, behind "Open as page" (issue 840). A room's
+ * Team shows them only `AgentSettings` beside the room's access (issue 784).
  */
 export function AgentDetails({ api, agent, organization, description, menuSlot }: { api: SheetApi<unknown>; agent: AgentDetail; organization: string | undefined; description: string | null; menuSlot: HTMLElement | null }) {
   const { run, saving } = api;
@@ -334,7 +329,12 @@ export function AgentDetails({ api, agent, organization, description, menuSlot }
         <p className="text-xs text-muted-foreground">Workroom scopes are managed by each workroom's owner and admins.</p>
       </section>
 
-      <InboxOversight key={agent.id} agent={agent} name={name} openable={agent.ownRooms ?? []} roomNames={agent.roomNames} />
+      <p className="text-sm text-muted-foreground">
+        <Link href={profilePath(agent.id)} prefetch={false} className="text-primary underline">
+          See its recent activity and technical details
+        </Link>{" "}
+        on its page.
+      </p>
 
       <AlertDialog open={confirming !== null}>
         <AlertDialogContent

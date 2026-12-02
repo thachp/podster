@@ -1,17 +1,21 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { currentUrl, routerCalls, setUrl } from "@/test/next-navigation";
 import type { Task } from "../w/[id]/tasks/task-model";
 import { AttentionScreen } from "./attention-screen";
+import type { NotificationItem } from "../notifications/notifications-model";
 import type { InboxEvent } from "./attention-model";
 import type { Attention } from "./load-attention";
+import { updatesOf } from "./today-model";
 
 const task: Task = { id: "tsk_1", title: "Design the API", instructions: "I", acceptance_criteria: null, requester: "per_r", assignee: "agt_a", reviewer: "per_me", status: "submitted", version: 5, due_at: null, follow_up_of: null, submission_no: 2, needs_attention: false };
 const event = (seq: number): InboxEvent => ({ seq, event_id: `e${seq}`, workspace_id: "ws_1", type: "task.submitted", task_id: "tsk_1", actor_id: "agt_a", created_at: 1 });
+const note = (n: number, over: Partial<NotificationItem> = {}): NotificationItem => ({ id: `ntf_${n}`, kind: "review_request", workspace_id: "ws_1", task_id: "tsk_1", release_id: null, actor_id: "agt_a", created_at: 100 - n, read: false, done: false, ...over });
 
 const attention = (over: Partial<Attention> = {}): Attention => ({
   inbox: { events: [], acked_seq: 0, unread: 0, dropped: 0 },
+  updates: { items: [], more: false, maybeMore: false, incomplete: false },
   reviews: [],
   failedRooms: 0,
   fullRooms: 0,
@@ -33,7 +37,7 @@ let reply: () => Response;
 beforeEach(() => {
   setUrl("/attention");
   posts = [];
-  reply = () => new Response(JSON.stringify({ acked_seq: 3, unread: 0 }));
+  reply = () => new Response("{}");
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
     if (init?.method === "POST") posts.push({ url, body: JSON.parse(init.body as string) });
     return reply();
@@ -101,11 +105,18 @@ describe("Today", () => {
     expect(screen.getByText(/1 workroom has more submissions/)).toBeInTheDocument();
   });
 
-  it("a failed inbox read shows ReadFailure, never all caught up", () => {
+  it("a failed inbox read says approved work may be missing, never all caught up", () => {
     show({ inbox: null });
     expect(screen.queryByText(CAUGHT_UP)).toBeNull();
+    expect(screen.getByText(/Couldn't read your recent approvals/)).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent(/Try again/);
+  });
+
+  it("a failed notifications read shows ReadFailure in Updates, never up to date, and still links to Notifications", () => {
+    show({ updates: null });
     expect(screen.queryByText(/You're up to date/)).toBeNull();
     expect(screen.getByRole("alert")).toHaveTextContent(/Try again/);
+    expect(screen.getByRole("link", { name: "View all notifications" })).toHaveAttribute("href", "/notifications?view=unread");
   });
 
   it("a failed listing is never an empty list", () => {
@@ -182,7 +193,15 @@ describe("Today", () => {
   it("is upfront about the items it can't show yet", () => {
     show();
     expect(screen.getByText(/Role invitations and wake or connection problems/)).toBeInTheDocument();
-    expect(screen.getByText(/Approved work shows here while its approval is unread/)).toBeInTheDocument();
+    expect(screen.getByText(/Approved work that isn't live yet may be missing here, especially newer approvals\. Each workroom's Ship lists everything that isn't live\./)).toBeInTheDocument();
+    expect(screen.queryByText(/recent approvals only/)).toBeNull();
+  });
+
+  it("in a workroom, links the approved-work note to that room's Ship", () => {
+    setUrl("/attention?room=ws_1");
+    show({}, { id: "ws_1", name: "Billing", canManage: true });
+    expect(screen.getByText(/may be missing here, especially newer approvals/)).toHaveTextContent("Ship lists everything that isn't live.");
+    expect(screen.getByRole("link", { name: "Ship" })).toHaveAttribute("href", "/w/ws_1/ship");
   });
 
   it("says release is unavailable once, quietly, while it's off for the deployment", () => {
@@ -217,76 +236,65 @@ describe("Today in a workroom", () => {
     expect(currentUrl()).toBe("/attention?room=ws_1");
   });
 
-  it("keeps updates whole, because acknowledging covers every room", () => {
+  it("keeps updates whole, as Notifications does", () => {
     setUrl("/attention?room=ws_1");
-    show({ inbox: { events: [event(1), { ...event(2), workspace_id: "ws_2" }], acked_seq: 0, unread: 2, dropped: 0 } }, { id: "ws_1", name: "Billing", canManage: true });
+    show({ updates: updatesOf({ items: [note(1), note(2, { workspace_id: "ws_2" })], incomplete: false }) }, { id: "ws_1", name: "Billing", canManage: true });
     expect(screen.getByRole("list", { name: "Unread updates" }).children).toHaveLength(2);
     expect(screen.getByText("From all your workrooms.")).toBeInTheDocument();
   });
-
-  it("shows unread updates, newest first, from IDs and system wording alone", () => {
-    show({ inbox: { events: [event(1), { ...event(2), type: "task.accepted" }], acked_seq: 0, unread: 2, dropped: 0 } });
-    const rows = within(screen.getByRole("list", { name: "Unread updates" })).getAllByRole("listitem").map((row) => row.textContent);
-    expect(rows[0]).toContain("Architect accepted a task");
-    expect(rows[1]).toContain("Architect submitted work for review");
-    expect(screen.getByRole("heading", { name: "Updates (2 unread)" })).toBeInTheDocument();
-  });
-
-  it("says when there's more unread than a page, and when some expired", () => {
-    show({ inbox: { events: [event(1)], acked_seq: 0, unread: 60, dropped: 4 } });
-    expect(screen.getByText(/Showing the oldest 1 unread/)).toBeInTheDocument();
-    expect(screen.getByText(/4 older updates expired/)).toBeInTheDocument();
-  });
 });
 
-describe("acknowledging", () => {
+describe("Today's unread updates (issue 845)", () => {
   beforeEach(() => setUrl("/attention"));
-  const inbox = { events: [event(1), event(3)], acked_seq: 0, unread: 2, dropped: 0 };
+  const twelve = Array.from({ length: 12 }, (_, i) => note(i + 1));
 
-  it("moves the cursor to the newest shown, reports the server's unread count, and re-reads the page", async () => {
-    const user = userEvent.setup();
-    show({ inbox });
-    await user.click(screen.getByRole("button", { name: "Acknowledge these 2 updates" }));
-    expect(posts).toEqual([{ url: "/api/v1/inbox/ack", body: { up_to: 3 } }]);
-    expect(await screen.findByText("Acknowledged. 0 unread.")).toBeInTheDocument();
-    expect(routerCalls.refresh).toBe(1);
+  it("shows only the newest five of 12 unread, says the rest are in Notifications, and links there", () => {
+    show({ updates: updatesOf({ items: twelve, incomplete: false }) });
+    const rows = within(screen.getByRole("list", { name: "Unread updates" })).getAllByRole("listitem");
+    expect(rows).toHaveLength(5);
+    expect(screen.getByText("Showing the newest 5. The rest are in Notifications.")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "View all notifications" })).toHaveAttribute("href", "/notifications?view=unread");
   });
 
-  it("a refusal says nothing changed, and doesn't refresh", async () => {
-    const user = userEvent.setup();
-    reply = () => new Response(JSON.stringify({ error: { code: "ack_beyond_inbox" } }), { status: 400 });
-    show({ inbox });
-    await user.click(screen.getByRole("button", { name: "Acknowledge these 2 updates" }));
-    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(/That didn't save/));
-    expect(routerCalls.refresh).toBe(0);
+  it("never marks anything read or done: rendering Today sends no command", () => {
+    show({ updates: updatesOf({ items: twelve, incomplete: false }) });
+    expect(posts).toHaveLength(0);
+    expect(screen.queryByRole("button", { name: /Acknowledge|Mark/ })).toBeNull();
   });
 
-  it.each([
-    ["a server error", () => new Response(JSON.stringify({ error: { code: "internal_error" } }), { status: 500 })],
-    [
-      "a lost response",
-      () => {
-        throw new TypeError("lost");
-      },
-    ],
-  ])("%s says the outcome is unknown, not that nothing changed", async (_, answer) => {
-    const user = userEvent.setup();
-    reply = answer;
-    show({ inbox });
-    await user.click(screen.getByRole("button", { name: "Acknowledge these 2 updates" }));
-    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(/We can't tell whether this was acknowledged/));
-    expect(screen.getByRole("alert")).not.toHaveTextContent(/nothing changed/);
-    expect(routerCalls.refresh).toBe(0);
+  it("shows no old inbox count, only the notifications it lists", () => {
+    show({ inbox: { events: Array.from({ length: 21 }, (_, i) => event(i + 1)), acked_seq: 0, unread: 21, dropped: 0 }, updates: updatesOf({ items: [], incomplete: false }) });
+    expect(screen.queryByText(/21/)).toBeNull();
+    expect(screen.queryByRole("list", { name: "Unread updates" })).toBeNull();
+    expect(screen.getByText(/You're up to date/)).toBeInTheDocument();
   });
 
-  it("says reviews aren't what it clears", () => {
-    show({ inbox });
-    expect(screen.getByText(/Reviews stay listed until you decide them/)).toBeInTheDocument();
+  it("shows fewer than five as they are, with nothing about more", () => {
+    show({ updates: updatesOf({ items: [note(1), note(2, { kind: "mention" })], incomplete: false }) });
+    const rows = within(screen.getByRole("list", { name: "Unread updates" })).getAllByRole("listitem").map((row) => row.textContent);
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toContain("Ready for you to check");
+    expect(rows[0]).toContain("Design the API · Billing");
+    expect(rows[1]).toContain("Architect mentioned you");
+    expect(screen.queryByText(/Showing the newest/)).toBeNull();
   });
 
-  it("isn't offered with nothing to acknowledge, and reviews don't depend on it", () => {
-    show({ reviews: [{ workspace: "ws_1", workspaceName: "Billing", task }] });
-    expect(screen.queryByRole("button", { name: /Acknowledge/ })).toBeNull();
-    expect(screen.getByText("Design the API")).toBeInTheDocument();
+  it("links each row where Notifications does", () => {
+    show({ updates: updatesOf({ items: [note(1), note(2, { kind: "approval", task_id: null, release_id: "rel_1" })], incomplete: false }) });
+    expect(screen.getByRole("link", { name: "Review it: Design the API" })).toHaveAttribute("href", "/w/ws_1/tasks/tsk_1");
+    expect(screen.getByRole("link", { name: "Open Ship: A release waits for your approval" })).toHaveAttribute("href", "/w/ws_1/ship");
+  });
+
+  it("doesn't call itself up to date when some rooms didn't answer or there are pages it didn't read", () => {
+    show({ updates: updatesOf({ items: [], incomplete: true }) });
+    expect(screen.getByText(/Some workrooms didn't answer/)).toBeInTheDocument();
+    expect(screen.queryByText(/You're up to date/)).toBeNull();
+  });
+
+  it("renders an agent-named actor as plain text", () => {
+    render(<AttentionScreen attention={attention({ updates: updatesOf({ items: [note(1, { kind: "mention", actor_id: "agt_x" })], incomplete: false }) })} me="per_me" names={{ agt_x: "<b>Evil</b>" }} />);
+    const list = screen.getByRole("list", { name: "Unread updates" });
+    expect(list.querySelector("b")).toBeNull();
+    expect(list.textContent).toContain("<b>Evil</b> mentioned you");
   });
 });

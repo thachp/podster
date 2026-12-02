@@ -48,6 +48,8 @@
   --need-foreground: #ffffff;
   --need-soft: #fff0e6;
   --need-line: #ffd2b8;
+  /* The approved logo's orange (issue 844), and its dark-theme orange from podster.dev. The logo only, never "needs you". */
+  --brand: #c2410c;
   --build: #2963cc;
   --done: #187a43;
   --done-foreground: #ffffff;
@@ -99,6 +101,7 @@
     --need-foreground: #0e1014;
     --need-soft: #2a1a11;
     --need-line: #5a2f17;
+    --brand: #ff9a65;
     --build: #6b9cff;
     --done: #3fbf78;
     --done-foreground: #0e1014;
@@ -123,6 +126,7 @@
   --need-foreground: #0e1014;
   --need-soft: #2a1a11;
   --need-line: #5a2f17;
+  --brand: #ff9a65;
   --build: #6b9cff;
   --done: #3fbf78;
   --done-foreground: #0e1014;
@@ -143,6 +147,7 @@
   --color-need-foreground: var(--need-foreground);
   --color-need-soft: var(--need-soft);
   --color-need-line: var(--need-line);
+  --color-brand: var(--brand);
   --color-build: var(--build);
   --color-done: var(--done);
   --color-done-foreground: var(--done-foreground);

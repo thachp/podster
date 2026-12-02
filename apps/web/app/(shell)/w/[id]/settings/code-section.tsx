@@ -57,7 +57,9 @@ export async function codeSection(id: string, room: Workroom, query: Record<stri
   const outcome = callbackOutcome(query.github);
   const asksRelink = query.repository === "link-refused" || outcome !== null;
   const empty = repository.kind === "on" && repository.data.request === null && repository.data.repository === null;
-  const installations = asksRelink && empty && runsRepository && !archived ? await gatewayQuery<UpstreamInstallationList>("/api/github/upstream/installations").catch(() => null) : null;
+  // A link that failed is offered the same choice without the address asking: another repository, or a new one, replaces it.
+  const failedLink = repository.kind === "on" && repository.data.repository === null && repository.data.request?.state === "failed" && repository.data.request.source === "upstream";
+  const installations = ((asksRelink && empty) || failedLink) && runsRepository && !archived ? await gatewayQuery<UpstreamInstallationList>("/api/github/upstream/installations").catch(() => null) : null;
   const offer = upstreamOffer(installations);
   const relink: Relink | null = offer.kind === "hidden" ? null : { offer, outcome };
 

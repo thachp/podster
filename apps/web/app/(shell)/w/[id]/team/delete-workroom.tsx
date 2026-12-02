@@ -92,6 +92,7 @@ export function DeleteWorkroom({ base, room, name, send, focusAfter, disabled = 
           focusAfter.current?.focus();
         }}
       >
+        {/* early-input: not needed, it's in an AlertDialog opened by a click, whose portal mounts only after hydration. */}
         <form
           className="contents"
           onSubmit={(event) => {

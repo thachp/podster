@@ -274,6 +274,7 @@ export function SubmitWork({ api, onNotice, taskPath, savedNote }: { api: SheetA
   const hint = unsettled ? "Wait for every file to finish uploading and scanning." : stuck ? "Remove or leave out each file that isn't Ready before submitting." : !trimmed && ready.length === 0 ? "Add a note or at least one file." : null;
 
   return (
+    // early-input: not needed, the task Sheet's and page's body renders only after the task loads on the client, so it's never on the page before hydration.
     <form onSubmit={submit} aria-label="Submit work" className="space-y-3">
       <h3 className="font-medium">Submit your work</h3>
       <p className="text-sm text-muted-foreground">The reviewer gets this submission&apos;s note and files, exactly as they are when you submit.</p>

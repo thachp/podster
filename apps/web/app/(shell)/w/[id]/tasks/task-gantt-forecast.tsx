@@ -189,6 +189,7 @@ function GanttStartForm({ plan, workspace, reload }: { plan: GanttPlan; workspac
         {notice}
       </p>
       {open ? (
+        // early-input: not needed, it shows only after its button is clicked; `open` starts false.
         <form onSubmit={save} aria-label="Plan start" className="space-y-3">
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="min-w-0 space-y-1">

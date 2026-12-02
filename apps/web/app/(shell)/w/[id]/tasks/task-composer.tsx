@@ -73,6 +73,7 @@ export function TaskComposer({ api, initialText = "" }: { api: SheetApi<LoadedTa
   };
 
   return (
+    // early-input: not needed, the task Sheet's and page's body renders only after the task loads on the client, so it's never on the page before hydration.
     <form onSubmit={post} aria-label="New message" className="space-y-2 border-t pt-3">
       <Label id="thread-message-label" htmlFor="thread-message">
         Post a message

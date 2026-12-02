@@ -137,6 +137,7 @@ export function DeployGrantForm({ roomId, viewerId, members, ownerId = null, roo
   };
 
   return (
+    // early-input: not needed, it opens in Settings' action-menu dialog (TeamActions) after a click, whose portal mounts only after hydration.
     <form
       aria-label="Give a deployment grant"
       className="space-y-3"

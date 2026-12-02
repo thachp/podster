@@ -207,6 +207,7 @@ function AttachForm({ file, name, choices, tasksComplete, links }: { file: RoomF
   };
   if (choices.length === 0) return <p className="text-sm text-muted-foreground">{tasksComplete ? "No open task to attach this to." : "No open task among those loaded to attach this to."}</p>;
   return (
+    // early-input: not needed, covered by InputAssets, which puts useEarlyInput's ref on the section that holds every AttachForm.
     <form onSubmit={submit} className="flex flex-wrap items-end gap-2">
       <div className="min-w-0 flex-1 space-y-1">
         <label htmlFor={selectId} className="block text-sm font-medium">

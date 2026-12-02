@@ -187,6 +187,7 @@ export function RunnerPairing({ gateway, providers }: { gateway: string; provide
   return (
     <Steps label="Add an agent with Runner">
       <Step n={1} state={state(1)} title={STEPS[0]} summary={view && chosen ? `${chosen.label} · ${plainName(view.name)}` : undefined}>
+        {/* early-input: not needed, it's inside the Add an agent Sheet, whose portal mounts only after hydration. */}
         <form
           className="space-y-3"
           onSubmit={(event) => {

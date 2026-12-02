@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { currentUrl, setUrl } from "@/test/next-navigation";
 import { CreateWorkroomForm } from "./create-form";
+import { UpstreamReturn } from "./upstream-return";
 import type { UpstreamOffer, UpstreamRepository } from "./upstream-model";
 
 const repo = (over: Partial<UpstreamRepository> & Pick<UpstreamRepository, "id" | "full_name">): UpstreamRepository => ({
@@ -140,6 +141,39 @@ describe("coming back from GitHub", () => {
     await vi.waitFor(() => expect(screen.getByLabelText("Name")).toHaveValue("Bakery preorders"));
     expect(window.sessionStorage.getItem("podster-create-draft")).toBeNull();
   });
+
+  it("drops a draft left from a trip that never came back, when someone arrives without an outcome word", async () => {
+    window.sessionStorage.setItem("podster-create-draft", JSON.stringify({ name: "Bakery preorders", goal: "Cakes", context: "", visibility: "public" }));
+    render(<CreateWorkroomForm repo="available" upstream={connected} />);
+    await vi.waitFor(() => expect(window.sessionStorage.getItem("podster-create-draft")).toBeNull());
+    expect(screen.getByLabelText("Name")).toHaveValue("");
+  });
+
+  it("sends the person back to the workroom whose panel sent them to GitHub, with GitHub's word", async () => {
+    setUrl("/workrooms/new?github=connected");
+    window.sessionStorage.setItem("podster-upstream-return", JSON.stringify({ room: "ws_9", at: Date.now() }));
+    render(<UpstreamReturn outcome="connected" />);
+    await vi.waitFor(() => expect(currentUrl()).toBe("/w/ws_9/settings?section=code&github=connected"));
+    expect(window.sessionStorage.getItem("podster-upstream-return")).toBeNull();
+  });
+
+  it("stays on Start a workroom when nothing was kept, or the person left from here", () => {
+    setUrl("/workrooms/new?github=connected");
+    // render runs the effect inside act, so a replace would already have happened.
+    render(<UpstreamReturn outcome="connected" />);
+    expect(currentUrl()).toBe("/workrooms/new?github=connected");
+  });
+
+  it("forgets a workroom's kept return when the person leaves for GitHub from here instead", async () => {
+    const assign = vi.fn();
+    vi.stubGlobal("location", { ...location, assign });
+    window.sessionStorage.setItem("podster-upstream-return", JSON.stringify({ room: "ws_9", at: Date.now() }));
+    render(<CreateWorkroomForm repo="available" upstream={{ kind: "connect" }} />);
+    await useMine();
+    await userEvent.click(within(code()).getByRole("button", { name: "Install on GitHub" }));
+    await vi.waitFor(() => expect(assign).toHaveBeenCalled());
+    expect(window.sessionStorage.getItem("podster-upstream-return")).toBeNull();
+  });
 });
 
 describe("the picker", () => {
@@ -164,6 +198,16 @@ describe("the picker", () => {
     await userEvent.type(screen.getByRole("textbox", { name: "Search repositories" }), "nothing-like-it");
     expect(code()).toHaveTextContent("No repository matches. Is it one the app can read?");
     expect(within(code()).getByRole("button", { name: "Add it on GitHub" })).toBeInTheDocument();
+  });
+
+  it("drops a listed repository that isn't the contract's shape rather than break the list", async () => {
+    reposAnswer = () => new Response(JSON.stringify({ installation_id: 7, repositories: [{ ...LIST[0], id: 20, full_name: 5 }, { ...LIST[0], id: 21, full_name: null }, LIST[0]], truncated: false }), { status: 200 });
+    render(<CreateWorkroomForm repo="available" upstream={connected} />);
+    await useMine();
+    const list = await within(code()).findByRole("list", { name: "Repositories" });
+    expect(within(list).getAllByRole("listitem")).toHaveLength(1);
+    await userEvent.type(screen.getByRole("textbox", { name: "Search repositories" }), "menu");
+    expect(within(list).getByRole("button", { name: /bakery-on-elm\/menu-site/ })).toBeInTheDocument();
   });
 
   it("says an installation the person's token doesn't list isn't theirs", async () => {
@@ -213,6 +257,7 @@ describe("the picker", () => {
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("Your workroom was created. Don't create it again.");
     expect(alert).toHaveTextContent("Your repository wasn't linked. That installation isn't one your GitHub account can use. Nothing was linked.");
+    expect(within(alert).getByRole("link", { name: "Go to Code and releases" })).toHaveAttribute("href", "/w/ws_new/settings?section=code&repository=link-refused");
     expect(sent.filter((s) => s.url === "/api/v1/workspaces")).toHaveLength(1);
   });
 

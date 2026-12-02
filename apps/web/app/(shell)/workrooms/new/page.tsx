@@ -6,6 +6,7 @@ import { AdminsOnly, createAccess } from "./access";
 import { CreateWorkroomForm } from "./create-form";
 import { repoOffer } from "./create-model";
 import { callbackOutcome, upstreamOffer, type UpstreamInstallationList } from "./upstream-model";
+import { UpstreamReturn } from "./upstream-return";
 
 /**
  * Create workroom, as the demo lays it out (DEMO-TO-WEB slice 12): two columns of panels and a create bar. The room goes
@@ -36,6 +37,8 @@ export default async function NewWorkroom({ searchParams }: { searchParams?: Pro
   const outcome = upstream.kind === "hidden" ? null : callbackOutcome(query.github);
   return (
     <section className="flex flex-col gap-7">
+      {/* A workroom's own panel may have sent the person to GitHub. Whoever may create here or not, they go back to it. */}
+      <UpstreamReturn outcome={callbackOutcome(query.github)} />
       <PageHeader
         title="Create a workroom"
         description={

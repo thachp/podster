@@ -14,6 +14,8 @@ import { membersOf } from "../team/model";
 import { mayGrantRepository, RepositoryGrants } from "../team/repository-grants";
 import { SettingsActions } from "./settings-actions";
 import { settled } from "./group";
+import { callbackOutcome, upstreamOffer, type UpstreamInstallationList } from "../../../workrooms/new/upstream-model";
+import type { Relink } from "./repository-section";
 
 /**
  * Settings · Code and releases (DEMO-TO-WEB.md slice 10, after `apps/demo`'s `repo()` at `efda2c06`; under Team until
@@ -22,7 +24,7 @@ import { settled } from "./group";
  * reads say the viewer runs them, and Rust decides every command again. What only the owner and admins can read, release's
  * configuration and the room's visibility, isn't asked for anyone else, so their reads aren't spent.
  */
-export async function codeSection(id: string, room: Workroom): Promise<{ body: React.ReactNode; actions: React.ReactNode }> {
+export async function codeSection(id: string, room: Workroom, query: Record<string, string | string[] | undefined> = {}): Promise<{ body: React.ReactNode; actions: React.ReactNode }> {
   const canManage = canManageWorkroom(room);
   const archived = isArchived(room);
   // The repository read also says whether managed repositories are switched on: off, it answers as a route that doesn't
@@ -47,6 +49,17 @@ export async function codeSection(id: string, room: Workroom): Promise<{ body: R
   const isOwner = viewerId !== null && viewerId === room.owner;
   // The room's owner and its admins run its repository. An owner the room records as having left their organization is offered nothing.
   const runsRepository = canManage && (!isOwner || typeof room.owner_left_at !== "number");
+
+  // Linking the person's own repository again, after Start a workroom's link was refused once the room existed (issue 741,
+  // EXISTING-REPO.md section 3), or back from GitHub for it. Only where the panel could offer it: someone who runs the
+  // repository, a room with no request and no repository, and the address asking for it. The installations read is spent
+  // only then, and, as at Start a workroom, it alone says whether the choice is on. The room decides the link.
+  const outcome = callbackOutcome(query.github);
+  const asksRelink = query.repository === "link-refused" || outcome !== null;
+  const empty = repository.kind === "on" && repository.data.request === null && repository.data.repository === null;
+  const installations = asksRelink && empty && runsRepository && !archived ? await gatewayQuery<UpstreamInstallationList>("/api/github/upstream/installations").catch(() => null) : null;
+  const offer = upstreamOffer(installations);
+  const relink: Relink | null = offer.kind === "hidden" ? null : { offer, outcome };
 
   // Release, for the owner and admins only. The organization's switch is read only by an admin of the room's organization.
   const releaseAnswer = releaseResult === null ? null : releaseAvailability(releaseResult);
@@ -96,7 +109,7 @@ export async function codeSection(id: string, room: Workroom): Promise<{ body: R
       <Panel label="Code" className="px-6 py-2">
         <SettingsList>
           <SettingsRow label="Repository" description="The workroom's GitHub repository, which Podster creates and keeps.">
-            {repository.kind === "on" ? <RepositorySection roomId={id} state={repository.data} runsRepository={runsRepository} archived={archived} /> : null}
+            {repository.kind === "on" ? <RepositorySection roomId={id} state={repository.data} runsRepository={runsRepository} archived={archived} relink={relink} /> : null}
             {repository.kind === "failed" && !repositoryRefused ? <ReadFailure /> : null}
             {repositoryRefused ? <p className="pt-1 text-muted-foreground">Only those who see the whole workroom can see its repository.</p> : null}
             {repository.kind === "off" ? <p className="pt-1 text-muted-foreground">Not connected. Podster doesn&apos;t connect repositories on this deployment yet, so nothing in this workroom grants one.</p> : null}

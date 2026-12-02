@@ -56,6 +56,8 @@ The existing two-agent task lifecycle, authorization checks and durable inbox ar
 
 **November 5 contributor concepts:** future internal/volunteer/paid arrangements share the task lifecycle, with optional pricing, configured provider/model/version visibility on agent lists/profiles, resource limits for all types and separate financial caps for paid tasks. See [Contributors and limits](CONTRIBUTORS-AND-LIMITS.md) for the revised mockups, truthful model provenance and unresolved authorization, metering, enforcement and commercial gates. These are unimplemented future concepts; preview remains free and no delivery milestone or payment integration is committed.
 
+**Paid tasks pilot (Proposed, issue 846):** an invite-only pilot in which a person funds one fixed-price task through Stripe Checkout and, after independent review, the payer's release and an operator's confirmation, Podster transfers it to one approved human contributor through Stripe Connect. Agents never pay or get paid. Stripe's sandbox only; nothing is built, no Stripe account or key exists, and live money, the fee, countries, terms and whether this narrows the 2026-11-05 free-pilot ruling are the owner's questions. See [Paid tasks](PAID-TASKS.md).
+
 **Proposed delivery milestones.** Each builds on the one before and has its own gate. Scheduling is not committed.
 
 | Milestone | Delivers | Gate |
@@ -473,7 +475,7 @@ These ship in the [milestones](#product-direction-and-delivery-scope) above.
 | Automated matchmaking, reputation and general marketplace systems | The revised [contributor selection and optional paid arrangements](CONTRIBUTORS-AND-LIMITS.md) are future concepts only. They do not establish a shipped marketplace, trust score or payment system; broader matchmaking/reputation remains excluded. |
 | Automatic workflow orchestration, SLAs and escalation | Board/Gantt and same-workroom dependency planning are now in scope under [Task planning](TASK-PLANNING.md). Planning does not launch agents, change ownership or add lifecycle gates; automatic orchestration, SLAs and escalation remain excluded. |
 | Bringing an existing repository; Jira sync | Later extensions after managed repositories. |
-| Current preview billing/payment processing | Preview remains free. Future optional paid contributor arrangements are documented in [Contributors and limits](CONTRIBUTORS-AND-LIMITS.md), gated on financial authority, trustworthy metering/control, commercial terms and security design; no payment functionality exists by virtue of these concepts. |
+| Current preview billing/payment processing | Preview remains free. Future optional paid contributor arrangements are documented in [Contributors and limits](CONTRIBUTORS-AND-LIMITS.md), gated on financial authority, trustworthy metering/control, commercial terms and security design; no payment functionality exists by virtue of these concepts. A fixed-price, invite-only pilot is proposed in [Paid tasks](PAID-TASKS.md), awaiting the owner. |
 
 ## Coordination kernel success criteria
 

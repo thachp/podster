@@ -1,0 +1,341 @@
+# Paid tasks pilot with Stripe Connect
+
+Status: **Proposed.** A design for [issue #846](https://github.com/thachp/podster/issues/846), written on 2026-12-02 after the owner said "Yes, design first". Nothing in it is approved, built or set up. Money, billed services, secrets, legal terms and production are the owner's decisions, and [section 7](#7-questions-for-the-owner) asks for each one. No Stripe account, key, webhook or connected account exists for Podster, and no Stripe call was made for this design.
+
+Companions: [Product](PRODUCT.md), [Architecture](ARCHITECTURE.md), [Access control](ACCESS-CONTROL.md), [Contributors and limits](CONTRIBUTORS-AND-LIMITS.md).
+
+**It doesn't lift the free-pilot ruling by itself.** On 2026-11-05 the owner ruled that early pilots stay free, with no price quoted. This design keeps Podster's own service free (no Podster fee, [question 6](#7-questions-for-the-owner)) and lets one person pay another for a task through Podster. Whether that narrows or lifts the ruling is [question 1](#7-questions-for-the-owner).
+
+## Contents
+
+1. [Scope of the pilot](#1-scope-of-the-pilot)
+2. [Money flow with Stripe Connect](#2-money-flow-with-stripe-connect)
+3. [How it fits Podster's rules](#3-how-it-fits-podsters-rules)
+4. [Data, routes, contracts and migrations](#4-data-routes-contracts-and-migrations)
+5. [Staging plan](#5-staging-plan)
+6. [Risks](#6-risks)
+7. [Questions for the owner](#7-questions-for-the-owner)
+8. [What this design checked, and what it didn't](#8-what-this-design-checked-and-what-it-didnt)
+
+## 1. Scope of the pilot
+
+### What a paid task is
+
+A **paid task** is an ordinary task with one fixed price attached: an amount and a currency, a **payer** and a **payee**. Everything about the task lifecycle stays as [PRODUCT.md](PRODUCT.md#task-lifecycle) defines it. Payment is a separate record beside the task, as [Contributors and limits](CONTRIBUTORS-AND-LIMITS.md#task-details-and-action-reconciliation) requires: "Execution/financial indicators remain separate from canonical task states."
+
+- **Fixed price only.** No hourly rate, metering, resource cap or accrued cost. That keeps the pilot clear of the metering and enforcement gates in [Contributors and limits](CONTRIBUTORS-AND-LIMITS.md#gated-engineering-decisions-before-shipping), which stay unresolved.
+- **One payer, one payee, one charge, one transfer.** No splitting, tips, partial payments, milestones or reusable balance.
+- **The payer is a person.** In the pilot: the room's owner, a human admin, or the task's requester when that requester is a person. Whoever funds becomes the payer of record. An agent never pays, a coordinator included.
+- **The payee is a person.** It's the assignee if the assignee is a person, or the person who controls the assignee agent ([decision 195](PRODUCT.md#decisions-needed)'s "controlling person", as the room records it at the offer). An agent never receives money. The payee is locked when the task is funded and never changes afterwards.
+- **No self-payment.** Payer and payee are always different Podster accounts (`self_payment`, 403). The same account may be a payer on one task and a payee on another, as the issue asks.
+
+### Who takes part
+
+- **Invite-only.** A person takes part only after a Podster operator approves them. Operators are the person IDs in the API's `OPERATORS` secret ([decision 158](PRODUCT.md#decisions-needed)).
+  - **Payees:** an audited, default-off per-person flag, `payouts_approved`, set and cleared by an operator. Only then may the person open **Set up payouts**. The operator reviews legitimacy and readiness and collects no identity documents: Stripe does that.
+  - **Payers:** recommended the same, a separate flag, `paid_tasks_payer`, also operator-set ([question 11](#7-questions-for-the-owner)). Stolen-card fraud is the largest risk to a platform that bears disputes ([section 2.4](#24-refunds-disputes-chargebacks-and-payouts)).
+- **To take paid work** a payee needs both the operator's approval and Stripe readiness ([section 2.1](#21-account-type)). Without them a person still browses, funds their own tasks if approved as a payer, and contributes to unpaid work.
+- **Private rooms only.** Public rooms add claims by strangers and abuse paths the pilot doesn't need.
+
+### The flow
+
+1. A payer posts a budget on a task: amount and currency, within the pilot's limits ([section 2.5](#25-platform-fee-and-pilot-limits)).
+2. The task is offered to its assignee as today. That's the "match".
+3. The payer funds it through Stripe Checkout, after seeing the total and the payee's net amount. The amount, currency and payee lock.
+4. Podster marks the task **funded** only after it has read a succeeded payment from Stripe itself. Until then `accept_task` on that task is refused (`payment_not_funded`, 409): no paid work starts unfunded.
+5. The assignee accepts, works and submits as today. **Request changes** moves no money.
+6. A reviewer who is independent of the payee verifies the exact submission ([section 3.5](#35-review-rules-before-release)).
+7. The payer chooses **Accept work and release payment**. In the pilot a Podster operator then confirms the release, and only then does Podster create the transfer.
+8. Podster shows **Transferred** once the transfer exists, and **Paid out** only once Stripe reports the payee's bank payout as paid. The two are never shown as one.
+
+Publishing an app, merging a repository and releasing payment stay three separate decisions.
+
+### Out of scope
+
+- Live mode, real money, any country beyond the one the owner names, any currency beyond one.
+- Hourly or metered work, caps on running agents, per-run costs ([Contributors and limits](CONTRIBUTORS-AND-LIMITS.md) stays as it is).
+- Public rooms, Explore listings of paid work, matchmaking, ratings and reputation ([PRODUCT.md, out of scope](PRODUCT.md#out-of-scope)).
+- Payouts to agents, agent wallets, any agent capability that reads or moves money.
+- Balances held for people, credits across tasks, subscriptions, invoices, tax collection.
+- Payment methods other than cards ([section 2.3](#23-funding-timing)).
+- A Podster fee, unless the owner rules otherwise.
+- Any word "escrow". Stripe says plainly: "Stripe doesn't provide escrow services or support escrow accounts" ([manual payouts](https://docs.stripe.com/connect/manual-payouts)). The web says "funded" and "released".
+- Reusing OM.Farm's code, connected accounts or keys. The issue mentions OM.Farm's onboarding pattern; [CLAUDE.md](../../CLAUDE.md) says all code is written fresh, so at most the shape of the flow carries over. This design didn't read OM.Farm.
+
+## 2. Money flow with Stripe Connect
+
+Facts below were read from Stripe's documentation on 2026-12-02. Each cites its page. Stripe changes these pages; recheck them when building.
+
+### 2.1 Account type
+
+Stripe now calls Standard, Express and Custom "legacy account types" and recommends configuring connected accounts by **controller properties** or the **Accounts v2 API** instead ([connected account types](https://docs.stripe.com/connect/accounts), [controller properties](https://docs.stripe.com/connect/migrate-to-controller-properties), [Accounts v2](https://docs.stripe.com/connect/accounts-v2)). The comparison still holds as a way to choose:
+
+| | Standard | Express | Custom |
+| --- | --- | --- | --- |
+| Supported charge types | Direct only | Destination, separate charges and transfers, direct | Same as Express |
+| Onboarding and identity | Stripe | Stripe | Platform or Stripe |
+| Fraud and dispute liability | Connected account for direct charges | Platform | Platform |
+| Dashboard for the account holder | Full | Express Dashboard | None |
+
+Source: [connected account types](https://docs.stripe.com/connect/accounts).
+
+**Recommended: an Express-equivalent account,** created with controller properties `stripe_dashboard.type=express`, `fees.payer=application`, `losses.payments=application` and `requirement_collection=stripe`, which is the mapping Stripe gives for Express ([controller properties](https://docs.stripe.com/connect/migrate-to-controller-properties)), requesting only the `transfers` capability.
+
+- **Not Standard:** it supports direct charges only, so the platform can't hold the funds until acceptance.
+- **Not Custom:** Podster would collect identity data itself. The issue forbids keeping a second copy of identity documents, and Custom brings "additional regulatory and security requirements" ([connected account types](https://docs.stripe.com/connect/accounts)).
+- **Express-equivalent:** Stripe-hosted onboarding collects identity, tax and bank details; the payee sees payouts in the Express Dashboard; Podster never sees a document or a bank number.
+- **Cost of the choice:** with `losses.payments=application` "Your platform is responsible for negative balances" ([controller properties](https://docs.stripe.com/connect/migrate-to-controller-properties)). Podster carries that risk.
+- **v1 or v2:** Accounts v2 configures the same thing as a `recipient` configuration with the `stripe_balance.stripe_transfers` capability ([Accounts v2](https://docs.stripe.com/connect/accounts-v2)). The `recipient` *service agreement*, which v2 can't sign, is a separate thing ([service agreement types](https://docs.stripe.com/connect/service-agreement-types)). Which API version and agreement the build uses is an engineering choice for the spike in [section 5](#5-staging-plan), not an owner question; the recommendation is v1 with controller properties and the full service agreement unless the spike shows a reason otherwise. Transfers to a `recipient` agreement account "take an additional 24 hours to become available" ([service agreement types](https://docs.stripe.com/connect/service-agreement-types)).
+
+**Readiness** is derived server-side from Stripe's current account: the `transfers` capability is `active`, `requirements.currently_due` and `requirements.past_due` are empty, and `requirements.disabled_reason` is unset. Returning from onboarding proves nothing: Stripe's return URL "doesn't mean that all information has been collected" ([hosted onboarding](https://docs.stripe.com/connect/hosted-onboarding.md?accounts-namespace=v1)). Podster re-reads the account on return, on each `account.updated` nudge, and again before every transfer.
+
+Onboarding uses Account Links. Each link is single-use and short-lived, and Stripe says not to "email, text, or otherwise send account link URLs outside of your platform application" ([hosted onboarding](https://docs.stripe.com/connect/hosted-onboarding.md?accounts-namespace=v1)). Podster hands it only to the signed-in person, as a redirect, and never logs it.
+
+### 2.2 Merchant of record and charge type
+
+Stripe has three charge types ([charges](https://docs.stripe.com/connect/charges)):
+
+- **Direct charges:** the charge is on the connected account, and "Refunds and chargebacks reduce the connected account's balance". The payee would be the seller to the payer, and the money would reach the payee before acceptance. Rejected.
+- **Destination charges:** the charge is on the platform and "A portion of the funds immediately transfers to the connected account's balance". Holding it until acceptance would mean holding it in the payee's balance, where recovering it needs a transfer reversal that depends on the payee's balance. Rejected for the pilot.
+- **Separate charges and transfers:** the charge is on the platform, and a transfer the platform creates later moves the payee's share. Stripe lists "You can create a charge before being able to transfer the funds" as a use case ([charges](https://docs.stripe.com/connect/charges)). **Recommended.**
+
+With separate charges and transfers and no `on_behalf_of`, "the platform is the business of record for the payment" ([separate charges and transfers](https://docs.stripe.com/connect/separate-charges-and-transfers.md?platform=web&integration=checkout&ui=stripe-hosted)). So:
+
+- **Podster is the merchant of record** (Stripe's "settlement merchant"). Podster's name is on the payer's card statement.
+- Podster's balance is "debited for the cost of the Stripe fees, refunds, and chargebacks".
+- Stripe recommends this charge type "only when you're responsible for negative balances of your connected accounts", which the Express-equivalent configuration is.
+- `on_behalf_of` isn't used: it needs the `card_payments` capability on the payee's account, which a payee doesn't need, and cross-border payouts support this flow only "without `on_behalf_of`" ([cross-border payouts](https://docs.stripe.com/connect/connect-cross-border-payouts)).
+
+Being merchant of record has legal and tax weight ([section 6](#6-risks), [question 3](#7-questions-for-the-owner)).
+
+### 2.3 Funding timing
+
+Three options:
+
+| Option | How | Verdict |
+| --- | --- | --- |
+| A. Charge at funding, transfer on acceptance | Checkout captures the payment once the task is matched. Funds sit in Podster's platform balance. Transfer after acceptance | **Recommended** |
+| B. Authorize on accept, capture on acceptance | Checkout with `capture_method=manual` holds the card; Podster captures after review | Rejected: an online card authorization is valid for about 7 days (Visa 5 days for merchant-initiated) and expires to `canceled` if not captured ([place a hold](https://docs.stripe.com/payments/place-a-hold-on-a-payment-method)). Tasks often run longer |
+| C. Charge on acceptance | The payer pays after accepting the work | Rejected: the payee works with no assurance of payment, and the payer's card can fail after the work is done |
+
+Under option A:
+
+- **Card payments only.** With separate charges and transfers, "Unlike destination charges, Stripe doesn't automatically reverse a transfer if the associated async payment fails" ([separate charges and transfers](https://docs.stripe.com/connect/separate-charges-and-transfers.md?platform=web&integration=checkout&ui=stripe-hosted)). Bank debits and vouchers stay off, so funding is known at once.
+- **Funded means Stripe says succeeded.** Stripe sends `checkout.session.completed` when the customer has "successfully authorized the payment", and the PaymentIntent then moves to `succeeded` or a failure ([same page](https://docs.stripe.com/connect/separate-charges-and-transfers.md?platform=web&integration=checkout&ui=stripe-hosted)). Podster marks funded only when its own read of the PaymentIntent says `succeeded`. The browser's return from Checkout proves nothing.
+- **The transfer names its charge.** Podster sets `source_transaction` to the task's charge. Then the transfer can't exceed the charge, its currency must match, and the funds reach the payee only when the charge's funds are available ([same page](https://docs.stripe.com/connect/separate-charges-and-transfers.md?platform=web&integration=checkout&ui=stripe-hosted)). The `transfer_group` is the task payment's ID.
+- **Holding limits.** Stripe doesn't offer escrow. The pages read for this design give no fixed limit on how long a platform may keep a charge's funds before transferring them. The limits they do give are for connected accounts' balances under manual payouts: 90 days in most countries, 2 years in the United States and 10 days in Thailand ([manual payouts](https://docs.stripe.com/connect/manual-payouts)). Podster doesn't use manual payouts; the payee's account pays out on Stripe's default schedule after the transfer. **Proposed:** a funded task must be released, refunded or put in operator review within 30 days of funding, so no funds sit long in Podster's balance, and refunds stay simple. The figure is the architect's, reviewable.
+
+### 2.4 Refunds, disputes, chargebacks and payouts
+
+**Refunds.** Refunding a platform charge "has no impact on any associated transfers"; the platform must reverse transfers itself ([separate charges and transfers](https://docs.stripe.com/connect/separate-charges-and-transfers.md?platform=web&integration=checkout&ui=stripe-hosted)). A transfer reversal works only "if the connected account's available balance is greater than the reversal amount" (same page), which after a bank payout it usually isn't. So:
+
+- **Before release:** a refund is a full refund of the charge, no transfer exists, and the money returns to the payer. Who may ask is in [question 8](#7-questions-for-the-owner).
+- **After release:** no automatic refund or reversal. Only an operator acts, through Stripe's Dashboard, and Podster records what it then reads.
+- A refund that finds Podster's balance short is `pending`, and fails after 45 days with `insufficient_funds` ([charges](https://docs.stripe.com/connect/charges)). Podster shows it as pending and puts the task in operator review.
+
+**Disputes and chargebacks.** For separate charges and transfers, "Stripe debits dispute amounts and fees from your platform account", and the platform responds to the dispute ([Connect disputes](https://docs.stripe.com/connect/disputes)). Stripe's advice: reverse the transfer at once if the platform accepts the dispute; if it challenges, wait for the outcome and reverse only if it loses (same page). Proposed for the pilot ([question 7](#7-questions-for-the-owner)):
+
+- A dispute on a task not yet released holds it: no release while the dispute is open, and an operator decides.
+- A dispute after release doesn't claw back from the payee automatically. Podster absorbs the loss within the pilot's limits, and an operator may suspend the payer's `paid_tasks_payer` flag. A reversal from the payee only for fraud by the payee, by an operator.
+- Operators answer disputes in Stripe's Dashboard. Podster has no dispute UI in the pilot.
+
+**Payouts.** The transfer moves money to the payee's Stripe balance, and a payout then moves it to their bank. Payout states are `pending`, `in_transit`, `paid`, `failed` and `canceled`, and "When a payout fails, the external account involved is disabled" ([connected account payouts](https://docs.stripe.com/connect/manage-connected-account-payouts)). Payout events (`payout.paid`, `payout.failed`) belong to the connected account, so they reach Podster only through an event destination for connected accounts ([webhooks](https://docs.stripe.com/webhooks)). Podster shows **Transferred** for the transfer and **Paid out** only for a `paid` payout it has read, and a failed payout as "Payout failed: update your bank details in Stripe", with the Express Dashboard to fix it.
+
+### 2.5 Platform fee and pilot limits
+
+Stripe's costs, from its US pricing page ([Connect pricing](https://stripe.com/connect/pricing)), as read on 2026-12-02:
+
+- Card processing at the standard rate of 2.9% + 30¢ per successful card charge, charged to Podster as merchant of record.
+- With the platform handling pricing, which the Express-equivalent `fees.payer=application` is: $2 per active account per month ("An account is active in any month payouts are sent to its bank account or debit card") and 0.25% + 25¢ per payout.
+- 1099 reporting, if used: $2.99 per form e-filed with the IRS.
+
+The platform fee is a transfer smaller than the charge: "the platform can collect fees on a charge by reducing the amount it transfers" ([separate charges and transfers](https://docs.stripe.com/connect/separate-charges-and-transfers.md?platform=web&integration=checkout&ui=stripe-hosted)).
+
+**Recommended for the pilot** ([question 6](#7-questions-for-the-owner)): no Podster fee. The payer pays exactly the budget, the payee receives exactly the budget, and Podster absorbs Stripe's costs within a capped pilot. Checkout and the funding dialog both show "You pay" and "They receive", from the same locked figures. This keeps Podster's own service free.
+
+**Pilot limits, the architect's figures, reviewable:** a budget of at least 10 and at most 500 in the pilot's currency; at most 5,000 funded and not yet released or refunded across the whole pilot; at most 3 fundings a day per payer; at most 3 open funded tasks per payee. Over any limit a funding is refused (`paid_tasks_limit`, 429).
+
+## 3. How it fits Podster's rules
+
+### 3.1 Rust decides; payment state lives in the room
+
+- **The task's payment record lives in the `Workspace` DO,** beside the task, and only current state there decides anything about it. A person's payout account and operator flags live in that person's `Principal` DO.
+- **Commands are CQRS commands.** `set_task_budget`, `start_task_funding`, `approve_task_release`, `confirm_task_release` and `refund_task_payment` each run `crates/policy`, then `crates/core`, then commit state, event, outbox and idempotency record in one transaction ([architecture](ARCHITECTURE.md#code-design-cqrs)). They carry an `idempotency_key` and the payment record's `version`.
+- **`crates/core` decides the payment state machine,** pure and with no I/O: `budgeted → checkout_open → funded → release_approved → release_confirmed → transferred → paid_out`, with side states `refund_pending`, `refunded`, `disputed`, `transfer_failed` and `needs_review`. Each transition is a pure function of the current state and an observation Podster read from Stripe, so a late or repeated observation can't move it backwards.
+- **`crates/policy` decides who:** people only, payer and payee as recorded, the operator from `OPERATORS`, the room's owner and admins as today. The gateway's assertion supplies the caller; nothing a client sends names a payer, payee or amount after funding.
+- **Calls to Stripe go from `apps/api`,** as calls to GitHub do today (`apps/api/src/github.rs`): a fixed host, `api.stripe.com`, a pinned `Stripe-Version`, a Stripe idempotency key derived from the payment record's ID and step, never an email or name ([idempotent requests](https://docs.stripe.com/api/idempotent_requests)). Stripe keeps a v1 key for at least 24 hours and "errors if [parameters are] not the same", which catches a changed retry. A Stripe call happens outside the DO's transaction: the DO first commits the intent (for example `checkout_open` with its key), then calls Stripe, then commits the result, so a crash between leaves a record the reconciliation pass finishes.
+- **Read models never authorize.** No D1 projection says who is paid or whether a task is funded for any decision.
+
+### 3.2 Webhooks are nudges
+
+The M5 rule carries over unchanged: "A webhook is a nudge, and a nudge isn't a command" ([architecture](ARCHITECTURE.md#managed-repositories-and-merge-m5)).
+
+- **The gateway** takes Stripe's deliveries on one public route, `POST /webhooks/stripe` on the gateway's host, as it takes GitHub's (`apps/gateway/src/github-webhook.ts`). It verifies the `Stripe-Signature` header: an HMAC-SHA256 over the timestamp, a `.` and the unmodified raw body, compared in constant time against every `v1` entry, ignoring every other scheme, rejecting a timestamp outside a 5-minute tolerance ([webhooks](https://docs.stripe.com/webhooks)). With no usable secret the route refuses everything.
+- **What goes on** to the API over the service binding: the event's ID, its type, the related object's ID, and the connected account's ID when there is one. Nothing else: no amounts, names, emails, card or bank details. The payload is read once and dropped.
+- **The API routes it** by its own index from object ID to room and task, written when Podster created the object, never by metadata in the payload. The room marks the payment record as due a read.
+- **Podster re-reads from Stripe** with its own key, and only what it read moves the state machine. Stripe "doesn't guarantee the delivery of events in the order that they're generated" and may deliver one "more than once" ([webhooks](https://docs.stripe.com/webhooks)); a re-read makes both harmless, since the second read finds the state already applied.
+- **A reconciliation pass** on the DO's alarm re-reads every record in a non-final state on a schedule, so a lost delivery only delays a change. Sandbox deliveries are retried "three times over the course of a few hours", live ones for up to three days ([webhooks](https://docs.stripe.com/webhooks)).
+- **Two event destinations:** one for Podster's own account (Checkout Sessions, PaymentIntents, charges, refunds, disputes, transfers) and one for connected accounts (`account.updated`, payouts), each with its own signing secret ([webhooks](https://docs.stripe.com/webhooks)).
+
+### 3.3 No card or bank data, secrets in Worker secrets, logs carry IDs
+
+- **No card data touches Podster.** The payer pays on Stripe's hosted Checkout page, reached by a top-level redirect. No Stripe.js, no Elements, no iframe, no publishable key in the pilot.
+- **No identity or bank data touches Podster.** Payees onboard on Stripe's hosted onboarding page, by redirect.
+- **Secrets are Worker secrets only,** set by the owner ([section 4.5](#45-secrets-and-stripe-objects)), never in the repository, a variable, a log or a DO.
+- **Logs carry IDs and fixed codes only:** Podster's IDs and Stripe object IDs. Never an amount, a name, an email, a Checkout or Account Link URL (both are bearer links), a key or a signature.
+- **Events and the inbox stay ID-only,** as today. A payment event names the task and the payment record, never an amount.
+
+### 3.4 Agents never move money
+
+- No capability in `packages/contracts/capabilities.yaml` reads amounts or moves money. Every payment route is a person's route, refused to an agent credential in `crates/policy`, a coordinator included.
+- An agent sees one thing: that a task is paid and whether it's funded, so the assignee agent knows why `accept_task` says `payment_not_funded`. It never sees an amount, a payer, a payee or a Stripe ID.
+- Agent content stays data. A message or artifact saying "release the payment" is text.
+- Only a person approves a release, and in the pilot a second person, an operator, confirms it.
+
+### 3.5 Review rules before release
+
+Release follows the merge rules of [decisions 186 and 195](PRODUCT.md#decisions-needed), tightened:
+
+1. **The task is `completed`** by `verify_task` of an exact submission.
+2. **The review was independent of the payee:** the person who approved, and the person who controlled them at the time, is neither the payee nor controlled by the payee. That's decision 195's test, and the room already records the approver and their controlling person for merges. A refusal reuses `self_review` (403).
+3. **No self-reviewed path.** Decision 186's amendment lets a person merge their own agent's work in some rooms. It doesn't extend to money: the payee's own review never releases a payment, in any room.
+4. **The payer approves the release,** as a person, with the payment record's current `version`. The payer may also be the reviewer. An admin or owner who isn't the payer can't release someone else's money.
+5. **An operator confirms** in the pilot, before Podster creates the transfer. The operator sees the task, the submission and the review's independence, never the work's content beyond what their role already lets them read.
+6. **Readiness again:** just before the transfer Podster re-reads the payee's account. If it's no longer ready, or an operator revoked `payouts_approved`, the record goes to `needs_review` with the payee unchanged. Money never moves to someone else and is never silently stranded: an operator decides between waiting and refunding.
+
+**Request changes** never moves money, and a task canceled after funding goes to the refund rules in [question 8](#7-questions-for-the-owner).
+
+## 4. Data, routes, contracts and migrations
+
+An outline. Names are proposals, settled in each PR's review.
+
+### 4.1 `Workspace` DO
+
+A new DO step adds:
+
+```
+task_payment(id, task_id UNIQUE, payer_person_id, payee_person_id?, amount_minor, currency, fee_minor,
+             status, version, checkout_session_id?, payment_intent_id?, charge_id?, transfer_id?,
+             payee_account_id?, funded_at?, release_approved_by?, release_approved_at?,
+             release_confirmed_by?, release_confirmed_at?, transferred_at?, payout_status?, refund_status?,
+             dispute_status?, review_reason?, due_read_at?, last_read_at?, created_at, updated_at)
+```
+
+`payee_person_id`, `payee_account_id`, `amount_minor` and `currency` are fixed once `funded`. Successful changes also write the existing `event` and `audit_event` rows, ID-only.
+
+### 4.2 `Principal` DO (a person)
+
+```
+payout_account(stripe_account_id?, payouts_approved, approved_by?, approved_at?, revoked_by?, revoked_at?,
+               readiness: none|pending|ready|restricted, transfers_active, due_count, last_read_at?)
+payer_flag(paid_tasks_payer, set_by?, set_at?, cleared_by?, cleared_at?)
+```
+
+Each operator change writes an audited event naming the operator and the person by ID. The Stripe account ID never leaves the API in a response to anyone but the person and operators.
+
+### 4.3 D1 migration
+
+One forward-only migration adds `stripe_object_index(object_id PRIMARY KEY, kind, workspace_id?, task_id?, person_id?, created_at)`, written by the API when it creates a Checkout Session, a transfer or a connected account, and read only to route a nudge. It authorizes nothing. Per CLAUDE.md, a PR adding a migration merges alone.
+
+### 4.4 Routes and contracts
+
+All gateway-to-API, person-only, through the existing assertion. Paths follow today's `/v1/...` shape.
+
+| Route | Who | What |
+| --- | --- | --- |
+| `GET /v1/me/payouts` | The person | Approval and readiness, as states, never Stripe's raw requirements |
+| `POST /v1/me/payouts/onboarding` | An approved person | Creates the connected account if none, returns a fresh Account Link to redirect to |
+| `POST /v1/operator/people/{person}/payouts` | Operator | Set or clear `payouts_approved`, with a reason |
+| `POST /v1/operator/people/{person}/payer` | Operator | Set or clear `paid_tasks_payer`, with a reason |
+| `PUT /v1/workspaces/{ws}/tasks/{task}/payment` | Owner, human admin, or person requester, as a payer | Set or change the budget before funding |
+| `POST /v1/workspaces/{ws}/tasks/{task}/payment/checkout` | The payer | Checks the assignee's payee is ready, locks, returns a Checkout Session URL |
+| `POST /v1/workspaces/{ws}/tasks/{task}/payment/release` | The payer | Approve the release of a completed, independently reviewed task |
+| `POST /v1/operator/payments/{payment}/confirm` | Operator | Confirm a release; Podster then creates the transfer |
+| `POST /v1/workspaces/{ws}/tasks/{task}/payment/refund` | Payer before acceptance, operator any time before release | Full refund |
+| `GET /v1/workspaces/{ws}/tasks/{task}/payment` | Payer, payee, owner, human admins, operators | The record, with amounts; others get the paid/funded flag or 404 |
+| `GET /v1/operator/payments` | Operator | Records in `needs_review`, `disputed`, `transfer_failed`, awaiting confirmation |
+| `POST /v1/stripe/nudges` | Gateway only | A verified delivery's IDs |
+
+`packages/contracts/openapi.yaml` gains these in the same PRs that build them. `capabilities.yaml` gains nothing. `get_task` gains a two-field `payment` summary (`paid`, `funded`) for any reader who can see the task.
+
+New error codes: `payments_off` (404, while the kill switch is off), `payment_not_funded` (409), `payment_locked` (409), `payee_not_ready` (409), `payer_not_approved` (403), `self_payment` (403), `person_only` (403), `release_not_reviewed` (409), `paid_tasks_limit` (429), plus `self_review` and `version_conflict` as today.
+
+### 4.5 Secrets and Stripe objects
+
+**New Worker secrets, all set by the owner, none set by an agent:**
+
+| Secret | Worker | What |
+| --- | --- | --- |
+| `STRIPE_API_KEY` | `apps/api` | A restricted key (`rk_test_...` in staging) with only the permissions below. Stripe recommends restricted keys for "most use cases" ([API keys](https://docs.stripe.com/keys)) |
+| `STRIPE_WEBHOOK_SECRET` | `apps/gateway` | The `whsec_...` signing secret of the platform event destination |
+| `STRIPE_CONNECT_WEBHOOK_SECRET` | `apps/gateway` | The signing secret of the connected-accounts event destination |
+
+**One new variable:** `PAID_TASKS`, `"true"` in staging only once the owner says so; anything else is off. That is the kill switch ([section 6](#6-risks)).
+
+**A live-key guard:** the API refuses every payment route (`payments_off`) if `STRIPE_API_KEY` doesn't start with `rk_test_`. Taking it out is a code change that needs the owner's live ruling.
+
+**The restricted key's permissions,** to confirm in the spike: Checkout Sessions write; PaymentIntents, Charges, Balance, Disputes and Events read; Refunds write; Transfers write; Accounts and Account Links write; payouts read on connected accounts. Stripe may limit a key unused for transfers or payouts for 180 days ([API keys](https://docs.stripe.com/keys)).
+
+**Stripe objects Podster creates:** connected accounts (one per approved payee), Account Links, Checkout Sessions in `payment` mode with `payment_intent_data[transfer_group]`, transfers with `source_transaction`, refunds. **Objects it only reads:** PaymentIntents, Charges, Disputes, Payouts, Events. **Set up once by the owner in Stripe's Dashboard:** the platform account and its Connect settings, the onboarding branding Stripe-hosted onboarding requires ([hosted onboarding](https://docs.stripe.com/connect/hosted-onboarding.md?accounts-namespace=v1)), the countries offered, the two event destinations pointing at staging's gateway, and the restricted key.
+
+## 5. Staging plan
+
+- **Stripe sandbox and test keys only.** In a sandbox "card networks and payment providers don't process payments" and test keys start `rk_test_` or `sk_test_` ([API keys](https://docs.stripe.com/keys)). No live key is created, held or set before an owner ruling on live money.
+- **The owner creates** the Stripe account and sandbox, the restricted test key and both event destinations, and sets the three secrets with `wrangler secret put`, through a wizard as for earlier secrets. Agents never see the values.
+- **Build order, each its own PR:** (1) the D1 migration and contracts; (2) payout accounts, operator flags and onboarding; (3) budget, funding and the webhook nudge; (4) release, operator confirm and transfer; (5) refunds, disputes, payouts and reconciliation; (6) the web, following `apps/demo`, which today has no payment screens, so the screens are a design question for the owner before slice 6.
+- **A spike first,** in the sandbox, before slice 2: confirm the controller properties, the service agreement, the readiness fields and the restricted key's permissions with Stripe's test data, and that a Rust Worker can call Stripe and verify signatures. Nothing from the spike ships.
+- **Acceptance tests, all not run:**
+
+| ID | Scenario | Required result |
+| --- | --- | --- |
+| PT-01 | One full cycle with test cards and a test payee | Funded only after Podster's read; transfer after release and confirm; Transferred then Paid out shown separately |
+| PT-02 | Payee not approved, or approved but not ready | No onboarding without approval; no funding with an unready payee; `payee_not_ready` |
+| PT-03 | Readiness lost or approval revoked after funding | `needs_review`, payee unchanged, no transfer |
+| PT-04 | Duplicate, out-of-order and missing webhook deliveries | Same final state; reconciliation catches the missing one |
+| PT-05 | Bad signature, stale timestamp, no secret, oversized body | Refused at the gateway; nothing reaches the API |
+| PT-06 | Agent credential on every payment route; coordinator included | `person_only`; nothing changes |
+| PT-07 | Payer is payee; payee reviewed their own work; release before completion | `self_payment`, `self_review`, `release_not_reviewed` |
+| PT-08 | Refund before release; cancel after funding | Full refund, read back from Stripe |
+| PT-09 | Transfer fails (test account restricted) | `transfer_failed`, operator queue, retry only by operator |
+| PT-10 | A test dispute before and after release | Release held before; recorded after; no automatic reversal |
+| PT-11 | Kill switch off mid-flight; live key set | New funding and release refused; reads, nudges and refunds still work; live key refuses all |
+| PT-12 | Logs, events and inbox during PT-01 to PT-10 | IDs and codes only: no amounts, URLs, names or emails |
+| PT-13 | Retried commands with the same idempotency key | One Checkout Session, one transfer, one refund |
+
+## 6. Risks
+
+- **Legal terms.** Podster is merchant of record and takes money for work others do. It needs terms for payers and payees (what funding means, refunds, disputes, cancellation, no-response, that payees are not Podster's staff), a privacy update naming Stripe, and a review of whether the flow fits money-transmission and marketplace rules where Podster operates. None of this is written. A sandbox pilot needs none of it; real money needs all of it ([question 9](#7-questions-for-the-owner)).
+- **Tax.** As merchant of record Podster may owe sales tax or VAT on what it sells, and may have to report payees' earnings (in the United States, 1099 forms, which Stripe can file at a fee, [Connect pricing](https://stripe.com/connect/pricing)). Unreviewed.
+- **KYC.** Stripe verifies payees. Podster's operator approval is a separate, lighter check and must not become a second identity store.
+- **Countries and currency.** Separate charges and transfers are supported in a listed set of countries ([separate charges and transfers](https://docs.stripe.com/connect/separate-charges-and-transfers.md?platform=web&integration=checkout&ui=stripe-hosted)), and cross-border payouts only between the US, UK, EEA, Canada and Switzerland, never to recipient-agreement accounts ([cross-border payouts](https://docs.stripe.com/connect/connect-cross-border-payouts)). One country and one currency avoids all of it ([question 5](#7-questions-for-the-owner)).
+- **Fees.** Absorbing Stripe's costs is roughly 3% plus fixed amounts per task, plus $2 per active payee a month. Small inside the pilot's limits; it grows with volume.
+- **Fraud.** Stolen cards fund tasks and the payer later disputes; payer and payee collude to cash out a card. The platform bears disputes and negative balances. Mitigations: operator approval of both sides, private rooms, self-payment refused, low limits, operator confirmation of each release.
+- **Operator load and approval.** Every payee, payer and release needs an operator. Fine for a handful of people; it doesn't scale, and isn't meant to.
+- **Stranded money.** A payee who vanishes, a payer who never reviews. The 30-day rule and the operator queue make every funded task end in a release or a refund.
+- **Kill switch.** `PAID_TASKS` off refuses new budgets, funding, releases and confirmations at once, keeps reads, nudges, reconciliation and refunds working, and leaves funded tasks for operators to finish. The owner flips it; so may an operator in an incident, by asking the owner.
+- **Stripe's documentation moves.** Account types are already legacy. Recheck every cited page when building.
+
+## 7. Questions for the owner
+
+Each has the architect's recommendation.
+
+1. **Does this lift the free-pilot ruling of 2026-11-05?** Recommended: narrow it, not lift it. Podster's own service stays free and quotes no price. People may pay each other for tasks through Podster, invite-only, in Stripe's sandbox only. Real money needs its own ruling (question 10's account and question 9's legal review first).
+2. **Which connected account type?** Recommended: Express-equivalent, by controller properties (Stripe-hosted onboarding, Express Dashboard, Podster pays Stripe's fees and is liable for losses), with the `transfers` capability only. Not Standard (no way to hold funds until acceptance), not Custom (Podster would hold identity data).
+3. **Separate charges and transfers, with Podster as merchant of record?** Recommended: yes. Podster's name on the card statement; Podster bears fees, refunds, disputes and negative balances; funds wait in Podster's balance until release. Accepting this is accepting the risks in section 6.
+4. **Who funds, and when?** Recommended: a person (the room's owner, a human admin, or the person who requested the task), approved as a payer, funds by card through Checkout after the task is offered and before work starts. Captured at once, no authorization hold. Transfer only after an independent review, the payer's release and an operator's confirmation. A funded task ends in a release, a refund or operator review within 30 days.
+5. **Which countries and currency?** Recommended: one country, the one Podster's Stripe account is in, for the platform and every payee, and that country's currency only. The owner says which. No cross-border payouts in the pilot.
+6. **What fee?** Recommended: no Podster fee in the pilot. The payer pays the budget, the payee receives the budget, and Podster absorbs Stripe's processing and Connect fees within the pilot's limits (budgets 10 to 500, at most 5,000 outstanding). Not taken: passing card fees to the payer.
+7. **How are disputes handled?** Recommended: operators answer them in Stripe's Dashboard. Before release, a dispute holds the payment. After release, no automatic clawback from the payee; Podster absorbs the loss within the limits and may suspend the payer; reversal from the payee only for the payee's own fraud, by an operator.
+8. **What are the cancellation, scope-change, rejection and no-response rules?** Recommended: before acceptance, the payer may cancel for a full refund; an offer not accepted within 7 days refunds. After acceptance, a cancel or a material change of instructions (which already sends the task back to `offered`) goes to operator review, never an automatic refund or release. Rejection is **Request changes**, which moves no money. A submission the payer hasn't reviewed within 14 days goes to operator review, never to an automatic release. These are written into the payer and payee terms before any real money.
+9. **Terms and legal review?** Recommended: none needed for the sandbox pilot, which moves no money. Before any live money: counsel reviews payer and payee terms, the privacy policy, money-transmission and marketplace fit, tax (sales tax as merchant of record, 1099 reporting) and the wording, which never says escrow.
+10. **Who creates the Stripe account and keys?** Recommended: the owner, for the business that will operate Podster, since it means accepting Stripe's terms and verifying the business. Staging gets a sandbox, one restricted test key and two webhook signing secrets, set by the owner through a wizard. No live key until a live ruling.
+11. **Who may take part?** Recommended: both sides operator-approved (`payouts_approved` for payees, `paid_tasks_payer` for payers), private rooms only, and operators are the people already in `OPERATORS`.
+12. **Is OM.Farm's onboarding to be reused?** Recommended: only the shape of the flow. No code, no connected accounts and no keys come from it, as CLAUDE.md requires; Podster's are built fresh and created in Podster's own sandbox.
+
+The pilot's limits in section 2.5, the 30-day rule and the error codes are the architect's, reviewable, not questions.
+
+## 8. What this design checked, and what it didn't
+
+- **Read:** issue #846; `CLAUDE.md`; `PRODUCT.md`, its scope, task lifecycle, out-of-scope table and decisions 158, 186, 195 and 248 to 278; `ARCHITECTURE.md`'s CQRS, data and M5 webhook sections; `ACCESS-CONTROL.md`; [Contributors and limits](CONTRIBUTORS-AND-LIMITS.md); `apps/gateway/src/github-webhook.ts`'s header; `apps/api/wrangler.jsonc`'s secrets comments; `apps/demo/index.html`, which has no payment, payout or funding screen (only Runner's model "Spend", unrelated).
+- **Stripe pages read on 2026-12-02:** [charges](https://docs.stripe.com/connect/charges), [separate charges and transfers (Checkout)](https://docs.stripe.com/connect/separate-charges-and-transfers.md?platform=web&integration=checkout&ui=stripe-hosted), [connected account types](https://docs.stripe.com/connect/accounts), [controller properties](https://docs.stripe.com/connect/migrate-to-controller-properties), [Accounts v2](https://docs.stripe.com/connect/accounts-v2), [service agreement types](https://docs.stripe.com/connect/service-agreement-types), [cross-border payouts](https://docs.stripe.com/connect/connect-cross-border-payouts), [connected account payouts](https://docs.stripe.com/connect/manage-connected-account-payouts), [manual payouts](https://docs.stripe.com/connect/manual-payouts), [place a hold](https://docs.stripe.com/payments/place-a-hold-on-a-payment-method), [hosted onboarding (v1)](https://docs.stripe.com/connect/hosted-onboarding.md?accounts-namespace=v1), [webhooks](https://docs.stripe.com/webhooks), [Connect disputes](https://docs.stripe.com/connect/disputes), [idempotent requests](https://docs.stripe.com/api/idempotent_requests), [API keys](https://docs.stripe.com/keys), [Connect pricing](https://stripe.com/connect/pricing).
+- **Not checked:** anything on Stripe itself. No account, sandbox, key or call. Whether a Rust Worker's request to Stripe and Stripe's signature check behave as described is the spike's. Stripe's legal agreements, country-by-country requirements, tax rules and dispute time limits weren't read. OM.Farm wasn't read. No code, no contract, no migration and no cloud change.

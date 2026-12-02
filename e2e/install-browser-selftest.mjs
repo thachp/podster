@@ -135,7 +135,7 @@ async function attempt(...answers) {
   check(r.ran[0].args.includes("dpkg") && r.ran[0].args.join(" ").endsWith("--configure -a") && r.ran[0].args.includes("DEBIAN_FRONTEND=noninteractive"), "first finishing anything dpkg left half done, without prompting");
   check(r.ran[1].args.join(" ") === `env APT_CONFIG=${CONFIGS.download} ${INSTALL_DEPS.join(" ")}` && r.ran[1].seconds === DOWNLOAD_SECONDS, "then install-deps downloading only, bounded by DOWNLOAD_SECONDS");
   check(r.ran[2].args.join(" ") === `env APT_CONFIG=${CONFIGS.install} ${INSTALL_DEPS.join(" ")}` && r.ran[2].seconds === INSTALL_SECONDS && INSTALL_SECONDS >= 5 * 60, "then install-deps installing, bounded only against a hang");
-  check(DOWNLOAD_SECONDS >= 150 && DOWNLOAD_SECONDS * ATTEMPTS + INSTALL_SECONDS <= 30 * 60, "the download bound covers run 46965620707's 35 MB at 250 kB/s, and three attempts stay under half an hour");
+  check(DOWNLOAD_SECONDS >= 150 && DOWNLOAD_SECONDS * ATTEMPTS + INSTALL_SECONDS <= 30 * 60, "the download bound covers run 46965620707's 35 MB at 250 kB/s, and three download bounds plus one install bound stay under half an hour");
   check(APT_SETTINGS.some((line) => /^Acquire::Retries "\d+";$/.test(line)) && APT_SETTINGS.some((line) => /^Acquire::http::Timeout "\d+";$/.test(line)) && APT_SETTINGS.some((line) => /^DPkg::Lock::Timeout "\d+";$/.test(line)), "apt retries a request itself, gives up on a silent connection and waits for its lock");
 }
 {
@@ -152,6 +152,9 @@ async function attempt(...answers) {
   check(!broken.ok && broken.retry === false && broken.ran.length === 1 && broken.why.startsWith("dpkg --configure -a:"), "a dpkg that can't finish what it has stops the attempts at once");
   const missing = await attempt({ status: 0 }, { status: 1, output: "Reading package lists...\nE: Unable to locate package libfoo1\nFailed to install browser dependencies" });
   check(!missing.ok && missing.retry === false && missing.why === "downloading the packages: exit 1: E: Unable to locate package libfoo1", "a package apt doesn't know isn't tried again, and says why");
+  const locked = await attempt({ status: 2, output: "dpkg: error: dpkg frontend lock was locked by another process with pid 1234\nNote: removing the lock file is always wrong, and can end up damaging the\nlocked area and the entire system." });
+  check(!locked.ok && locked.retry === true && locked.ran.length === 1 && /locked by another process/.test(locked.why), "a dpkg --configure -a that finds dpkg's lock held is tried again");
+  check(aptFailure({ status: 2, output: "dpkg: error: dpkg status database is locked by another process" }, 1).transient, "and so is dpkg's older wording for it");
   const sudo = await attempt({ status: 1, output: "sudo: a password is required" });
   check(!sudo.ok && sudo.retry === false, "nor is a sudo that won't run without a password");
 }

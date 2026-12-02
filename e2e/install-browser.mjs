@@ -11,10 +11,12 @@
 //      makes apt wait ten minutes before it gives up. If they install, that's the normal path and nothing below changes
 //      what the run uses. Each attempt (`depsAttempt`) has three steps, so that a timer never stops dpkg halfway:
 //        a. `dpkg --configure -a`, which finishes anything an earlier attempt left half done and does nothing otherwise.
-//        b. Playwright's `install-deps` with apt in download-only mode, bounded by DOWNLOAD_SECONDS. This is the only
-//           step that waits on the mirror, and stopping it is safe: dpkg hasn't run, and what was downloaded is kept
-//           for the next attempt.
-//        c. `install-deps` again, now installing from what (b) downloaded, bounded only against a hang.
+//        b. Playwright's `install-deps` with apt in download-only mode, bounded by DOWNLOAD_SECONDS. This is where the
+//           packages are fetched, and stopping it is safe: dpkg hasn't run, and what was downloaded is kept for the
+//           next attempt.
+//        c. `install-deps` again, installing what (b) downloaded, bounded only against a hang. It still reaches the
+//           mirror: it runs `apt-get update` again, and fetches anything (b) didn't, such as a package published in
+//           between. A network failure there is retried like one in (b).
 //      apt itself retries a request (APT_SETTINGS). An attempt is tried again only when it failed in a way another try
 //      can fix (`aptFailure`: the network, the mirror, apt's lock, our own timer, dpkg left interrupted); anything else
 //      goes straight on to step 3. On 2026-12-02 (run 46965620707) the mirror sent about 250 kB a second, and a single
@@ -71,6 +73,8 @@ export const TRANSIENT = [
   /Undetermined Error/i,
   /\b50[0234]\s+(Internal Server Error|Bad Gateway|Service Unavailable|Gateway Time-?out)/i,
   /Could not get lock/i,
+  // dpkg's own wording when another apt or dpkg holds its lock: `dpkg --configure -a` doesn't wait for it.
+  /dpkg (frontend lock|status database|lock)\b.*\blocked by another process/i,
 ];
 export const backoffMs = (attempt) => attempt * 5_000;
 /** What `playwright install-deps chromium` adds to GitHub's Ubuntu 24.04 image, as of 2026-11-11: fonts only. */
@@ -116,9 +120,10 @@ export function aptFailure({ status, output = "" }, seconds) {
 export async function depsAttempt({ root, installDeps, configs }) {
   const recovered = await root(["env", "DEBIAN_FRONTEND=noninteractive", "dpkg", "--force-confdef", "--force-confold", "--configure", "-a"], INSTALL_SECONDS);
   if (recovered.status !== 0) {
-    const { why } = aptFailure(recovered, INSTALL_SECONDS);
-    // Not tried again: a dpkg that can't finish what it has won't on the next attempt either.
-    return { ok: false, retry: false, why: `dpkg --configure -a: ${why}` };
+    // Tried again only when it's transient, such as dpkg's lock held by another apt (dpkg doesn't wait for it, whatever
+    // DPkg::Lock::Timeout says). A dpkg that can't finish what it has won't on the next attempt either.
+    const { transient, why } = aptFailure(recovered, INSTALL_SECONDS);
+    return { ok: false, retry: transient, why: `dpkg --configure -a: ${why}` };
   }
   for (const [step, config, seconds] of [
     ["downloading", configs.download, DOWNLOAD_SECONDS],

@@ -21,7 +21,7 @@ use super::*;
 use crate::github::upstream::{send_pull, SendAnswer, SendRequest, UpstreamConfig};
 use podster_core::upstream_send::{
     pr_branch, pull_body, pull_title, FoundPull, RefStep, UpstreamPrState, UPSTREAM_ACCESS_LOST,
-    UPSTREAM_ARCHIVED, UPSTREAM_GONE,
+    UPSTREAM_ARCHIVED, UPSTREAM_GONE, UPSTREAM_PR_CONFLICT,
 };
 
 /// The room's link when it is a working copy: the copy, the person's repository, the installation that reaches it, and
@@ -229,6 +229,7 @@ impl Workspace {
                 upstream_id: link.upstream_id,
                 copy_id: link.copy_id,
                 head: &head,
+                branch: &branch,
                 base: &link.base,
                 commit: &commit,
                 title: &title,
@@ -257,6 +258,8 @@ impl Workspace {
             }
             SendAnswer::Gone => MergeFailure::Upstream(UPSTREAM_GONE),
             SendAnswer::Archived => MergeFailure::Upstream(UPSTREAM_ARCHIVED),
+            // Someone else's pull request from the send's head: never adopted, and no second one beside it.
+            SendAnswer::Conflict => MergeFailure::Upstream(UPSTREAM_PR_CONFLICT),
             SendAnswer::Failed(failure) => {
                 self.log_waiting(room, task_id, "send_open", failure.status());
                 return Ok(());

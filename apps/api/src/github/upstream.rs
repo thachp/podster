@@ -29,8 +29,8 @@ use podster_core::upstream_link::{
     UPSTREAM_READ_PERMISSIONS,
 };
 use podster_core::upstream_send::{
-    adopt, classify_open, FoundPull, Opened, UpstreamPrState, UPSTREAM_OBSERVE_PERMISSIONS,
-    UPSTREAM_SEND_PERMISSIONS,
+    adoptable, bot_login, classify_open, judge_listed, FoundPull, Listed, Opened, Ours,
+    UpstreamPrState, UPSTREAM_OBSERVE_PERMISSIONS, UPSTREAM_SEND_PERMISSIONS,
 };
 use podster_egress::app_key::pkcs8_from_pem;
 
@@ -475,6 +475,7 @@ fn found_pull(answer: &Value) -> Option<FoundPull> {
     Some(FoundPull {
         number: id(&answer["number"])?,
         head_repo_id: id(&answer["head"]["repo"]["id"]),
+        head_ref: plain(&answer["head"]["ref"], 255),
         head_sha: answer["head"]["sha"]
             .as_str()
             .filter(|sha| podster_core::repositories::valid_commit_sha(sha))?
@@ -486,7 +487,26 @@ fn found_pull(answer: &Value) -> Option<FoundPull> {
                 .as_bool()
                 .or_else(|| Some(!answer["merged_at"].is_null())),
         )?,
+        author_login: answer["user"]["login"]
+            .as_str()
+            .filter(|login| login.len() <= 140)
+            .map(str::to_string),
+        author_is_bot: answer["user"]["type"].as_str() == Some("Bot"),
     })
+}
+
+/// The upstream App's own bot's login, `<slug>[bot]`, from GitHub's answer about the App itself (`GET /app`, with the
+/// App's JWT): what a pull request the App opened names as its author. Never configured or taken from a request.
+async fn own_bot(config: &UpstreamConfig) -> std::result::Result<String, Failure> {
+    let jwt = app_jwt(config.app_id, &config.key_pem).await?;
+    match call(Method::Get, "/app", &jwt, None).await? {
+        (200, app) if id(&app["id"]) == Some(config.app_id) => app["slug"]
+            .as_str()
+            .and_then(bot_login)
+            .ok_or(Failure::Unreadable),
+        (200, _) => Err(Failure::Unreadable),
+        (status, _) => Err(Failure::Status(status)),
+    }
 }
 
 /// What a send to the person's repository came to.
@@ -500,6 +520,10 @@ pub enum SendAnswer {
     Gone,
     /// It's archived, so no pull request can open: `upstream_archived`.
     Archived,
+    /// A pull request from the send's head is there that isn't exactly Podster's own: someone else opened it, or it
+    /// isn't from the send's branch at the reviewed commit into the default branch. Nothing is adopted or opened:
+    /// `upstream_pr_conflict`.
+    Conflict,
     /// Nothing to go on: the next pass tries again.
     Failed(Failure),
 }
@@ -511,6 +535,8 @@ pub struct SendRequest<'a> {
     pub copy_id: i64,
     /// `<organization>:podster/pr/<task_id>`: the copy's owner, from the Worker's configuration, and the task's branch.
     pub head: &'a str,
+    /// `podster/pr/<task_id>` alone, which a pull request found by that head must name as its own head's branch.
+    pub branch: &'a str,
     /// The upstream's default branch, as the link recorded it.
     pub base: &'a str,
     pub commit: &'a str,
@@ -523,10 +549,18 @@ pub struct SendRequest<'a> {
 /// merge. First the repository is read, so a repository that's gone or archived ends the send with that reason, and a
 /// default branch that isn't the one recorded sends nothing. Then the pull requests from the send's head are listed: one
 /// from the copy at the reviewed commit into the default branch is an earlier pass's, and is answered as it is. Only
-/// with none is one opened, with `maintainer_can_modify: false` (spike E1), and a `422` lists again. The token is revoked
+/// with none is one opened, with `maintainer_can_modify: false` (spike E1), and a `422` lists again. Adopting is exact
+/// (`podster_core::upstream_send::adoptable`): from the copy's own branch at the reviewed commit into the default branch,
+/// opened by the upstream App's own bot, read from `GET /app`. Anyone may open a pull request on a public repository
+/// from a public fork's branch, so any other from that head ends the send `upstream_pr_conflict`. The token is revoked
 /// on every way out; `false` beside the answer says it couldn't be. Unverified against GitHub: listing by `head` across
 /// a fork addressed by the repository's ID, as spike E1 did by name.
 pub async fn send_pull(config: &UpstreamConfig, send: &SendRequest<'_>) -> (SendAnswer, bool) {
+    // Who a pull request Podster opened is by, before anything is asked of the person's repository.
+    let bot = match own_bot(config).await {
+        Ok(bot) => bot,
+        Err(failure) => return (SendAnswer::Failed(failure), true),
+    };
     let token = match upstream_token(
         config,
         send.installation_id,
@@ -539,11 +573,11 @@ pub async fn send_pull(config: &UpstreamConfig, send: &SendRequest<'_>) -> (Send
         UpstreamToken::AccessLost(status) => return (SendAnswer::AccessLost(status), true),
         UpstreamToken::Failed(failure) => return (SendAnswer::Failed(failure), true),
     };
-    let answer = send_with(&token, send).await;
+    let answer = send_with(&token, send, &bot).await;
     (answer, give_back(&token).await)
 }
 
-async fn send_with(token: &str, send: &SendRequest<'_>) -> SendAnswer {
+async fn send_with(token: &str, send: &SendRequest<'_>, bot: &str) -> SendAnswer {
     let base = format!("/repositories/{}", send.upstream_id);
     match call(Method::Get, &base, token, None).await {
         // Minted for this repository a moment ago, so a `404` by its ID is the repository gone.
@@ -573,13 +607,18 @@ async fn send_with(token: &str, send: &SendRequest<'_>) -> SendAnswer {
             (status, _) => Err(Failure::Status(status)),
         }
     };
-    let ours = |found: &[FoundPull]| adopt(found, send.copy_id, send.commit, send.base).cloned();
-    match listed().await {
-        Ok(found) => {
-            if let Some(pull) = ours(&found) {
-                return SendAnswer::Opened(pull);
-            }
-        }
+    let ours = Ours {
+        copy_id: send.copy_id,
+        branch: send.branch,
+        commit: send.commit,
+        default_branch: send.base,
+        bot_login: bot,
+    };
+    // Only exactly Podster's own is adopted; any other from that head ends the send, and none is opened beside it.
+    match listed().await.map(|found| judge_listed(&found, &ours)) {
+        Ok(Listed::Ours(pull)) => return SendAnswer::Opened(pull),
+        Ok(Listed::Conflict) => return SendAnswer::Conflict,
+        Ok(Listed::Empty) => {}
         Err(failure) => return SendAnswer::Failed(failure),
     }
     let body = json!({
@@ -603,15 +642,14 @@ async fn send_with(token: &str, send: &SendRequest<'_>) -> SendAnswer {
     };
     match classify_open(status, id(&answer["number"])) {
         Opened::Made(_) => match found_pull(&answer) {
-            Some(pull) if ours(std::slice::from_ref(&pull)).is_some() => SendAnswer::Opened(pull),
+            Some(pull) if adoptable(&pull, &ours) => SendAnswer::Opened(pull),
             // An answer that isn't the pull request asked for is no answer: the next pass lists again, and finds it.
             _ => SendAnswer::Failed(Failure::Unreadable),
         },
-        Opened::Refused => match listed().await {
-            Ok(found) => match ours(&found) {
-                Some(pull) => SendAnswer::Opened(pull),
-                None => SendAnswer::Failed(Failure::Status(422)),
-            },
+        Opened::Refused => match listed().await.map(|found| judge_listed(&found, &ours)) {
+            Ok(Listed::Ours(pull)) => SendAnswer::Opened(pull),
+            Ok(Listed::Conflict) => SendAnswer::Conflict,
+            Ok(Listed::Empty) => SendAnswer::Failed(Failure::Status(422)),
             Err(failure) => SendAnswer::Failed(failure),
         },
         Opened::NotMade => SendAnswer::Failed(status.map_or(Failure::Unreachable, Failure::Status)),

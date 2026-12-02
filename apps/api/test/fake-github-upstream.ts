@@ -11,7 +11,9 @@
 import { createVerify, generateKeyPairSync } from "node:crypto";
 import { appJwtValid, FAKE_GITHUB } from "./fake-github.ts";
 
-export const FAKE_UPSTREAM = { appId: 777010 };
+export const FAKE_UPSTREAM = { appId: 777010, slug: "podster-test-upstream" };
+/** The login GitHub shows for the upstream App's bot, the author of every pull request it opens. */
+const BOT = { login: `${FAKE_UPSTREAM.slug}[bot]`, type: "Bot" };
 const pair = generateKeyPairSync("rsa", { modulusLength: 2048 });
 /** As GitHub hands an App's key out: PKCS#1 PEM. */
 export const FAKE_UPSTREAM_KEY_PEM = pair.privateKey.export({ type: "pkcs1", format: "pem" }) as string;
@@ -50,7 +52,7 @@ type ForkScript = {
 /** A pull request on an upstream, as GitHub keeps it. Its title and body are kept so a test can read what was sent. */
 type Pull = {
   number: number; title: string; body: string; head: { label: string; ref: string; sha: string; repo: { id: number } }; base: { ref: string; repo: { id: number } };
-  state: "open" | "closed"; merged: boolean; maintainer_can_modify: boolean;
+  state: "open" | "closed"; merged: boolean; maintainer_can_modify: boolean; user: { login: string; type: string };
 };
 type Upstream = {
   id: number; name: string; ownerId: number; installation: number; private: boolean; archived: boolean; fork: boolean; size: number; hasCommit: boolean;
@@ -144,6 +146,18 @@ export async function fakeGithubUpstream(request: Request): Promise<Response | n
       if (found) found.refs[branch] = sha;
       return json({ ok: !!found });
     }
+    // Someone opens a pull request on the upstream themselves: from `head` (`owner:branch`), on the fork's `ref` at `sha`.
+    if (url.pathname === "/foreign-pull") {
+      const { upstream, head, ref, sha, login, type } = (await request.json()) as { upstream: number; head: string; ref: string; sha: string; login: string; type: string };
+      const fork = [...forks.values()].find((f) => f.upstream === upstream && !f.deleted);
+      if (!fork) return json({ ok: false });
+      const made: Pull = {
+        number: nextPull++, title: "theirs", body: "", head: { label: head, ref, sha, repo: { id: fork.id } }, base: { ref: "main", repo: { id: upstream } },
+        state: "open", merged: false, maintainer_can_modify: false, user: { login, type },
+      };
+      pulls.set(upstream, [...(pulls.get(upstream) ?? []), made]);
+      return json({ ok: true, number: made.number });
+    }
     // The person merges, closes or reopens a pull request on GitHub.
     if (url.pathname === "/pull-state") {
       const { upstream, number, state } = (await request.json()) as { upstream: number; number: number; state: "open" | "closed" | "merged" };
@@ -173,6 +187,8 @@ export async function fakeGithubUpstream(request: Request): Promise<Response | n
   const bearer = request.headers.get("authorization")?.replace(/^Bearer /, "") ?? "";
   const path = url.pathname;
   const tokenRoute = path.match(/^\/app\/installations\/(\d+)\/access_tokens$/);
+  // The upstream App reading itself, by its JWT: its ID and slug, as GitHub answers `GET /app`.
+  if (path === "/app" && request.method === "GET" && upstreamJwt(bearer)) return json({ id: FAKE_UPSTREAM.appId, slug: FAKE_UPSTREAM.slug, name: "Podster test upstream" });
 
   if (tokenRoute && request.method === "POST") {
     // The upstream App: a token for one installation of a person's, narrowed to what's asked.
@@ -251,7 +267,7 @@ export async function fakeGithubUpstream(request: Request): Promise<Response | n
       if ((pulls.get(up.id) ?? []).some((p) => p.head.label === body.head && p.state === "open")) return json({ message: "A pull request already exists" }, 422);
       const made: Pull = {
         number: nextPull++, title: body?.title, body: body?.body, head: { label: body.head, ref, sha, repo: { id: fork.id } }, base: { ref: "main", repo: { id: up.id } },
-        state: "open", merged: false, maintainer_can_modify: body?.maintainer_can_modify === true,
+        state: "open", merged: false, maintainer_can_modify: body?.maintainer_can_modify === true, user: BOT,
       };
       pulls.set(up.id, [...(pulls.get(up.id) ?? []), made]);
       if (mode === "lost") return json({ message: "SECRET-PROVIDER-TEXT" }, 500);

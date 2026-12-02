@@ -215,12 +215,15 @@ describe("sending a reviewed commit to the person's repository", () => {
   it("makes every @ and # in the task's title inert, and caps it", async () => {
     const r = await room();
     const { upstream } = await linked(r);
-    const { task } = await approved(r, `Fix @alice's bug for @org/team, closes #12 and GH-7 ${"x".repeat(300)}`);
+    const { task } = await approved(r, `Fix @alice's bug for @org/team, closes #12 and GH-7, see https://github.com/acme/app/issues/3 and HTTPS://GitHub.com/acme/app/pull/4 ${"x".repeat(300)}`);
     expect((await send(r, task)).status).toBe(200);
     await pass(r);
     const [pull] = (await seen(upstream.id)).pulls;
     expect(pull.title).not.toMatch(/[@#]/);
     expect(pull.title).not.toMatch(/gh-7/i);
+    // A GitHub issue or pull request URL would cross-reference that issue: it isn't one GitHub links any more.
+    expect(pull.title).not.toMatch(/github\.com/i);
+    expect(pull.title).toContain("github\uFF0Ecom/acme/app/issues/3");
     expect(pull.title).toContain("＠alice");
     expect(pull.title).toContain("＃12");
     expect([...pull.title].length).toBeLessThanOrEqual(120);
@@ -283,6 +286,41 @@ describe("sending a reviewed commit to the person's repository", () => {
     expect(upstreamWrites(state)).toHaveLength(1);
     expect((await sent(r)).map((row) => row.pr_number)).toEqual([state.pulls[0].number]);
     expect(await change(r, task)).toEqual({ merge_state: "sent", merge_reason: null });
+  });
+
+  it("never adopts a pull request from the send's head that someone else opened, and opens none beside it", async () => {
+    const r = await room();
+    const { upstream, fork } = await linked(r);
+    const { task } = await approved(r);
+    const branch = `podster/pr/${task}`;
+    // The branch is public on the copy, so anyone may open a pull request from it on the public upstream first.
+    await control("/ref", { fork: fork.id, branch, sha: HEAD });
+    await control("/foreign-pull", { upstream: upstream.id, head: `podster-test-org:${branch}`, ref: branch, sha: HEAD, login: "mallory", type: "User" });
+    expect((await send(r, task)).status).toBe(200);
+    await pass(r);
+    expect(await change(r, task)).toEqual({ merge_state: "failed", merge_reason: "upstream_pr_conflict" });
+    expect((await events(r)).map((e) => [e.type, e.reason])).toEqual([["merge.requested", null], ["merge.failed", "upstream_pr_conflict"]]);
+    const state = await seen(upstream.id);
+    expect(state.pulls).toHaveLength(1);
+    expect(upstreamWrites(state)).toEqual([]);
+    expect(await sent(r)).toEqual([]);
+  });
+
+  it("never adopts one from the same head at the same commit whose own branch isn't the send's", async () => {
+    const r = await room();
+    const { upstream, fork } = await linked(r);
+    const { task } = await approved(r);
+    const branch = `podster/pr/${task}`;
+    await control("/ref", { fork: fork.id, branch, sha: HEAD });
+    // Listed under the send's head, by the App's own bot even, but naming another branch at the reviewed commit.
+    await control("/foreign-pull", { upstream: upstream.id, head: `podster-test-org:${branch}`, ref: "podster/pr/tsk_someone_else", sha: HEAD, login: "podster-test-upstream[bot]", type: "Bot" });
+    expect((await send(r, task)).status).toBe(200);
+    await pass(r);
+    expect(await change(r, task)).toEqual({ merge_state: "failed", merge_reason: "upstream_pr_conflict" });
+    const state = await seen(upstream.id);
+    expect(state.pulls).toHaveLength(1);
+    expect(upstreamWrites(state)).toEqual([]);
+    expect(await sent(r)).toEqual([]);
   });
 
   it("ends upstream_archived when the person's repository is archived, and writes nothing there", async () => {

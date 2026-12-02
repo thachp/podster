@@ -103,11 +103,12 @@ fn record_observed(
     let moved = observe_transition(from, seen);
     exec(
         sql,
-        "UPDATE upstream_pr SET state = ?1, observed_at = max(observed_at, ?2) WHERE task_id = ?3 AND state = 'open'",
+        "UPDATE upstream_pr SET state = ?1, observed_at = max(observed_at, ?2) WHERE task_id = ?3 AND pr_number = ?4 AND state = 'open'",
         vec![
             moved.unwrap_or(from).name().into(),
             now.into(),
             task_id.into(),
+            number.into(),
         ],
     )?;
     let Some(state) = moved else {

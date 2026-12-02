@@ -1,41 +1,10 @@
-import { eventLabel } from "../w/[id]/activity/event-labels";
-import { actorTextOf, type Names, type Task } from "../w/[id]/tasks/task-model";
+import type { Task } from "../w/[id]/tasks/task-model";
 
 export type InboxEvent = { seq: number; event_id: string; workspace_id: string; type: string; task_id: string | null; actor_id: string | null; created_at: number };
 export type Inbox = { events: InboxEvent[]; acked_seq: number; unread: number; dropped: number };
 export type RoomEntry = { workspace_id: string; workspace_name: string; role: string; status?: string | null };
 
 export type ReviewItem = { workspace: string; workspaceName: string; task: Task };
-
-/** The acknowledgement covers exactly what was on screen. The cursor can't skip, so that's everything up to the newest shown. */
-export const acknowledgeUpTo = (events: InboxEvent[]) => events.reduce((newest, event) => Math.max(newest, event.seq), 0);
-
-const SENTENCES: Record<string, string> = {
-  "task.offered": "offered a task",
-  "task.reassigned": "offered a task to someone else",
-  "task.updated": "edited a task",
-  "task.reviewer_changed": "changed who reviews a task",
-  "task.requester_changed": "changed who requested a task",
-  "task.accepted": "accepted a task",
-  "task.declined": "declined a task",
-  "task.released": "released a task",
-  "task.submitted": "submitted work for review",
-  "task.changes_requested": "requested changes",
-  "task.completed": "approved a task",
-  "task.canceled": "canceled a task",
-  "task.assignee_departed": "recorded that a task lost its assignee",
-  "task.needs_attention": "recorded that someone left, so a task needs a new reviewer or requester",
-  "task.message": "posted a message",
-};
-
-/**
- * System wording around IDs only. Inbox events carry no agent text, and none goes in here. An actor this page has no name for is
- * "Someone", "An agent" or "Podster", never its ID (`actorTextOf`). Today's own words come first; any other type gets History's
- * (`event-labels.ts`), which says "made a change" for one it doesn't know.
- */
-export function describeEvent(event: Pick<InboxEvent, "type" | "actor_id">, me: string, names: Names) {
-  return `${event.actor_id ? actorTextOf(event.actor_id, me, names) : "Someone"} ${Object.hasOwn(SENTENCES, event.type) ? SENTENCES[event.type] : eventLabel(event.type)}`;
-}
 
 /**
  * A release awaiting a person's approval, as `listReleaseApprovals` gives it (M6 step 10(b)). IDs, a commit and a time

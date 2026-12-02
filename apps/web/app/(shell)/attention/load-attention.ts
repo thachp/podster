@@ -1,29 +1,30 @@
 import type { GatewayResult } from "@/lib/gateway/result";
 import { loadTasks } from "../w/[id]/tasks/load-tasks";
 import type { Task } from "../w/[id]/tasks/task-model";
-import { flaggedFor, liveCandidates, liveStandOf, MAX_LIVE_CHECKS, movingOf, type RoomTask } from "./today-model";
+import type { NotificationPage } from "../notifications/notifications-model";
+import { flaggedFor, liveCandidates, liveStandOf, MAX_LIVE_CHECKS, movingOf, updatesOf, UPDATES_PATH, type RoomTask, type Updates } from "./today-model";
 import { asksForApprovals, parseApprovals, reviewsFor, type ApprovalItem, type Inbox, type ReviewItem, type RoomEntry } from "./attention-model";
 
 type Query = <T>(path: string) => Promise<GatewayResult<T>>;
 
 /**
  * There's no query across rooms for "reviews assigned to me", so this asks each room, against the person's limit of 600
- * calls a minute (120 until 2026-11-29). A render costs 2 for the shell (the session read isn't counted), 3 for the inbox, listing and agent
- * names, 1 per shared organization named (`MAX_NAMED_ORGS`), 1 per room asked, and up to `MAX_TITLE_READS`, plus 1 for each
- * room the listing hasn't caught up with. That's 35 at these limits. Opening and closing a task's Sheet doesn't render this
+ * calls a minute (120 until 2026-11-29). A render costs 2 for the shell (the session read isn't counted), 4 for the inbox,
+ * the unread notifications (issue 845), listing and agent names, 1 per shared organization named (`MAX_NAMED_ORGS`), 1 per room asked, and up to `MAX_TITLE_READS`, plus 1 for each
+ * room the listing hasn't caught up with. That's 36 at these limits. Opening and closing a task's Sheet doesn't render this
  * page again, but a decision does, and adds the Sheet's own reads, so about 17 decisions a minute use it all up. With 3 rooms,
- * one unread and one shared organization it's 11, the release read below included (`call-budget.test.tsx` pins it). It
+ * one unread and one shared organization it's 12, the release read below included (`call-budget.test.tsx` pins it). It
  * stops here and says so.
  *
  * Release approvals (M6 step 10(b)) add 1 read while release is off for the deployment, which is everywhere today, when
  * the first room the person owns or administers answers: it answers as a route that doesn't exist, and that says it for
  * every room. If that room can't be read (the person left it, say), the rest are asked too, so it is at most
- * `MAX_APPROVAL_ROOMS`, off or on: at most 45 a render at these limits.
+ * `MAX_APPROVAL_ROOMS`, off or on: at most 46 a render at these limits.
  *
  * Today (DEMO-TO-WEB.md slice 4) adds, only while release answers for the deployment, 1 configuration read per room and 1
  * release-status read per task for at most `MAX_LIVE_CHECKS` unread approvals, to say which are approved and not live
  * yet: at most 6. Scoped to a room, it adds that room's read, which the shell's Sidebar shares, and 1 page of its newest
- * tasks, for its flagged tasks and what's moving there: 2. At most 53 a render at these limits.
+ * tasks, for its flagged tasks and what's moving there: 2. At most 54 a render at these limits.
  */
 export const MAX_ROOMS = 20;
 
@@ -44,7 +45,13 @@ export type Approvals =
   | { state: "read"; items: ApprovalItem[]; failedRooms: number; fullRooms: number; uncheckedRooms: number };
 
 export type Attention = {
+  /**
+   * The legacy cursor inbox, read only to order cards and find approved work to check. Today never shows it, its count or
+   * a way to acknowledge it (issue 845): what's unread is the Notifications store's answer, in `updates`.
+   */
   inbox: Inbox | null;
+  /** The newest unread notifications, the same items and meaning as Notifications' Unread view, or null when that read failed. */
+  updates: Updates | null;
   reviews: ReviewItem[] | null;
   /** Rooms that couldn't be read. What's listed is then only part of the answer, and the screen must say so. */
   failedRooms: number;
@@ -82,8 +89,9 @@ export type AttentionOptions = { room?: string | null; managed?: { id: string; c
 const isGone = (result: { status: number }) => result.status === 403 || result.status === 404;
 
 export async function loadAttention(query: Query, me: string, { room = null, managed = null }: AttentionOptions = {}): Promise<Attention> {
-  const [inboxResult, roomsResult] = await Promise.all([query<Inbox>("/api/v1/inbox?limit=50"), query<{ workspaces: RoomEntry[] }>("/api/v1/workspaces")]);
+  const [inboxResult, updatesResult, roomsResult] = await Promise.all([query<Inbox>("/api/v1/inbox?limit=50"), query<NotificationPage>(UPDATES_PATH), query<{ workspaces: RoomEntry[] }>("/api/v1/workspaces")]);
   const inbox = inboxResult.ok ? inboxResult.data : null;
+  const updates = updatesResult.ok ? updatesOf(updatesResult.data) : null;
   const roomNames: Record<string, string> = {};
   const roomRoles: Record<string, string> = {};
   // Nothing can be decided in an archived room. The listing can lag, and the room would still refuse.
@@ -155,6 +163,7 @@ export async function loadAttention(query: Query, me: string, { room = null, man
 
   return {
     inbox,
+    updates,
     // Without the listing, this can't say what's in rooms it never heard of, so it says nothing rather than too little.
     reviews: roomsResult.ok ? reviews.toReversed() : null,
     failedRooms,

@@ -5,6 +5,7 @@
 import { describe, expect, it } from "vitest";
 import type { RunAdapter, RunHandle, RunReport, RunStart, StopResult } from "../src/core/adapter.js";
 import { ASK_AGAIN_MS, CHECK_IN_MS, HELD_STATUS, Lifecycle, MAX_NOTE_SCANS, REVIEW_HOLD_MS, MAX_ATTEMPTS_PER_DAY, PUBLISH_RETRY_MS, runWithLifecycle, WAIT_MS, type AskView, type OwnerAnswer, type PolicyCalls, type Publication, type PublicationView, type RepositoryPath, type RepoTask, type LifecycleDeps } from "../src/core/lifecycle.js";
+import { explain } from "../src/core/explain.js";
 import { RepoPathError } from "../src/core/repository.js";
 import { pair } from "../src/core/pairing.js";
 import { consumeRunDecision, evaluate, issueRunDecision, parsePolicyConfig, type RunDecisionRecord } from "../src/core/policy.js";
@@ -1115,6 +1116,98 @@ describe("step 10: the repository path in the lifecycle", () => {
     // One ID-only line says it ran without the repository.
     const lines = t.logged.map((l) => JSON.parse(l));
     expect(lines.find((l) => l.outcome === "without_repository")).toEqual({ at: "lifecycle.repository", outcome: "without_repository", agent: AGENT, workspace: ROOM, task: "tsk_free", code: "task_not_linked" });
+  });
+
+  it("E10 (2026-12-02): a task linked while its unlinked run went is released as `submit_task_linked`, not a bare refusal", async () => {
+    const t = await repoSetup();
+    t.prompter.reviewAnswers = ["approve"];
+    t.repo.prepareError = new RepoPathError("task_not_linked", false, { stage: "access" });
+    t.offer(detail("tsk_late"));
+    await t.pass();
+    expect(t.entry("tsk_late")).toMatchObject({ unlinked: true });
+    // The room's repository became ready during the run, and Podster linked the accepted task: no version moved.
+    t.gateway.linkedTasks.add("tsk_late");
+    await t.pass();
+    await t.pass();
+    expect(t.adapter.starts).toHaveLength(1);
+    expect(t.adapter.starts[0].facts.repository).toBeNull();
+    // Sent once, as text: Podster refuses it, and it isn't sent again.
+    const sent = t.commands("submit_task");
+    expect(sent).toHaveLength(1);
+    expect(sent[0].arguments.commit_sha).toBeUndefined();
+    expect(t.gateway.submissions).toHaveLength(0);
+    expect(t.commands("release_task").map((c) => c.arguments)).toEqual([expect.objectContaining({ task_id: "tsk_late", reason: "submit_task_linked" })]);
+    // Asked afresh, never trusting the old answer, if it comes back.
+    expect(t.entry("tsk_late").unlinked ?? null).toBeNull();
+    const lines = t.logged.map((l) => JSON.parse(l)).filter((l) => l.at === "lifecycle.submit");
+    expect(lines).toEqual([
+      expect.objectContaining({ outcome: "refused", status: 400, code: "invalid_argument" }),
+      expect.objectContaining({ outcome: "refused", code: "submit_task_linked" }),
+    ]);
+    expect(explain("submit_task_linked").what).toContain("Podster holds the task as linked");
+  });
+
+  it("E10 (2026-12-02) replayed: a degraded link at access releases the task and never runs it without the repository", async () => {
+    const t = await repoSetup();
+    t.prompter.reviewAnswers = ["approve"];
+    // Accepted, then the sync on accept degrades the link: Podster answers `repo_not_ready` at access.
+    t.repo.prepareError = new RepoPathError("repo_not_ready", false, { stage: "access" });
+    t.offer(detail("tsk_e10"));
+    for (let i = 0; i < 4; i++) await t.pass();
+    expect(t.commands("accept_task")).toHaveLength(1);
+    expect(t.adapter.starts).toHaveLength(0);
+    expect(t.repo.cleared).toHaveLength(0);
+    expect(t.commands("submit_task")).toHaveLength(0);
+    expect(t.commands("release_task").map((c) => c.arguments)).toEqual([expect.objectContaining({ task_id: "tsk_e10", reason: "repo_repo_not_ready" })]);
+    expect(t.entry("tsk_e10").unlinked ?? null).toBeNull();
+  });
+
+  const noRepoConfig = () => policyConfig("unattended", { rooms: [{ room_id: ROOM, mode: "unattended", allowed_orgs: ["org_guest"], acknowledged: { public_room_warning: false }, outputs: "share" }] });
+
+  it("E10: a room whose policy names no repository, where Podster names one, runs nothing and releases the task", async () => {
+    const t = await setup(noRepoConfig());
+    t.gateway.roomRepository = { full_name: SCOPE.full_name, provider_repo_id: SCOPE.provider_repo_id };
+    t.gateway.linkedTasks.add("tsk_scope");
+    t.offer(detail("tsk_scope"));
+    for (let i = 0; i < 3; i++) await t.pass();
+    expect(t.adapter.starts).toHaveLength(0);
+    expect(t.commands("submit_task")).toHaveLength(0);
+    // Podster hears only that Runner can't do it; the owner's record and terminal say why.
+    expect(t.commands("release_task").map((c) => c.arguments.reason)).toEqual(["runner_unavailable"]);
+    expect(t.entry("tsk_scope").outcome).toBe("repository_not_in_policy");
+    expect(budgetOf(t.lifecycle.record.ledger, t.clock.now()).reserved_micro_usd).toBe(0);
+    expect(explain("repository_not_in_policy").todo).toContain("rooms[].repository");
+  });
+
+  it("E10's safety net: a linked task run without a repository the room read didn't name is released as `submit_task_linked`", async () => {
+    const t = await setup(noRepoConfig());
+    t.gateway.linkedTasks.add("tsk_net");
+    t.offer(detail("tsk_net"));
+    for (let i = 0; i < 3; i++) await t.pass();
+    expect(t.adapter.starts).toHaveLength(1);
+    expect(t.commands("submit_task")).toHaveLength(1);
+    expect(t.gateway.submissions).toHaveLength(0);
+    expect(t.commands("release_task").map((c) => c.arguments.reason)).toEqual(["submit_task_linked"]);
+  });
+
+  it("a room read that names no repository leaves a room without one running as before", async () => {
+    const t = await setup(noRepoConfig());
+    t.offer(detail("tsk_plain"));
+    for (let i = 0; i < 2; i++) await t.pass();
+    expect(t.adapter.starts).toHaveLength(1);
+    expect(t.gateway.submissions).toHaveLength(1);
+    expect(t.commands("release_task")).toHaveLength(0);
+  });
+
+  it("any other `invalid_argument` on a submission still releases under its own code", async () => {
+    // A run with the repository, which sends a commit: the refusal says nothing about a task linked since.
+    const t = await repoSetup();
+    t.prompter.reviewAnswers = ["approve"];
+    t.gateway.submitRefusal = { status: 400, code: "invalid_argument" };
+    t.offer(detail("tsk_linked"));
+    for (let i = 0; i < 3; i++) await t.pass();
+    expect(t.commands("submit_task")).toHaveLength(1);
+    expect(t.commands("release_task").map((c) => c.arguments.reason)).toEqual(["submit_invalid_argument"]);
   });
 
   it("the same code at another stage, and every other refusal, still releases as before", async () => {

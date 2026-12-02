@@ -514,7 +514,7 @@ describe("Runner's own source", () => {
     const job = ci.slice(ci.indexOf("\n  runner:"), ci.indexOf("\n  e2e:"));
     expect(job).toContain("working-directory: apps/runner");
     expect([...job.matchAll(/- run: (.+)/g)].map((match) => match[1])).toEqual([
-      "npm ci --ignore-scripts",
+      "../../scripts/ci-npm-ci --ignore-scripts",
       "npm run typecheck",
       "npm test",
       "npm run build",

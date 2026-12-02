@@ -77,6 +77,7 @@ function StatusActions({ roomId, decision, replacements, archived }: { roomId: s
       {missing.length > 0 ? <p className="text-[13px] text-faint">To accept it, write: {missing.join(", ")}.</p> : null}
       {moves.includes("superseded") && choices.length === 0 ? <p className="text-[13px] text-faint">To supersede it, first accept the decision that replaces it.</p> : null}
       {choosing ? (
+        // early-input: not needed, the Supersede form shows only after its button is clicked; `choosing` starts false.
         <form
           className="flex flex-wrap items-end gap-2"
           onSubmit={(event) => {

@@ -103,3 +103,22 @@ export function explainLink(code: string, status: number, retryAfter?: number) {
 
 /** Owner, admin and member roles may upload and attach input assets, Coordinators included, as they hold the member role. Display only: Rust decides. */
 export const mayManageAssets = (role: string | undefined) => role === "owner" || role === "admin" || role === "member";
+
+/**
+ * Who may remove a file from the workroom (`removeFile`): the room's owner or a human admin, never an agent. The web is only
+ * ever a person's, so the role decides what's offered. Display only: Rust decides every removal.
+ */
+export const mayRemoveFiles = (role: string | undefined) => role === "owner" || role === "admin";
+
+/** What a refusal to remove a file from the workroom means. Nothing was removed. */
+export function explainRemove(code: string, status: number, retryAfter?: number) {
+  switch (code) {
+    case "not_allowed":
+      return "Only the workroom's owner or an admin can remove files. Nothing was removed.";
+    case "file_not_found":
+      return "That file isn't there, or your access doesn't show it. Nothing was removed.";
+    case "access_revoked":
+      return "You no longer have access to this workroom.";
+  }
+  return explainLink(code, status, retryAfter);
+}

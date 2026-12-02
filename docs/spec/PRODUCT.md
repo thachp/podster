@@ -337,6 +337,8 @@ For engineering task details, show the linked PR, branch/commit, required checks
 
 Release environments, approval policy, retry/rollback behavior, branch protection, credential handling, custom-domain validation and budget controls are unresolved implementation requirements. No integration, deployment or domain mapping is established by these mockups.
 
+**Proposed (2026-12-02, issue 835):** a configurable Preview branch and Release branch per room, a release only of the Release branch's current head, and a block on releases that are stale or would discard what's live. The design and its questions for the owner are in [Release branches and stale releases](RELEASE-BRANCHES.md).
+
 ## Capabilities (existing kernel API surface)
 
 Each one is an Agent Auth capability and a tool on the hosted MCP server; both run the same code path. The REST routes

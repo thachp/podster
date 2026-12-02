@@ -1,7 +1,7 @@
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { routerCalls, setUrl } from "@/test/next-navigation";
+import { currentUrl, routerCalls, setUrl } from "@/test/next-navigation";
 import { accountMenuPlacement } from "./account-menu";
 import { AppShell, type ShellRoom } from "./app-shell";
 import { forgetDeletedRoom, forgetDeletedRoomsForTests, forgetRoomList, type RoomList } from "./room-list";
@@ -322,7 +322,7 @@ describe("the workroom switcher", () => {
   };
   const groupNames = (menu: HTMLElement) => within(menu).getAllByRole("group").map((group) => group.getAttribute("aria-labelledby") && document.getElementById(group.getAttribute("aria-labelledby")!)?.textContent);
 
-  it("lists All workrooms and the start actions first, then rooms as the demo's menu groups them: Personal, then each organization (issue 743)", async () => {
+  it("lists All workrooms and Start a workroom first, then rooms as the demo's menu groups them: Personal, then each organization (issue 743)", async () => {
     shell({ at: null });
     const menu = await openSwitcher(/^Notes,/);
     expect(groupNames(menu)).toEqual(["Personal", "Acme", "Beta"]);
@@ -331,7 +331,6 @@ describe("the workroom switcher", () => {
       .map((item) => [item.textContent, item.getAttribute("href")]);
     expect(items).toEqual([
       ["All workrooms", "/workrooms"],
-      ["Create an organization", "/organizations/new"],
       ["Start a workroom", "/workrooms/new"],
       ["NNotes, Owner", "/w/ws_n/overview"],
       ["RRecipes, Owner", "/w/ws_r/overview"],
@@ -434,7 +433,9 @@ describe("the workroom switcher", () => {
     expect(rooms.className).toContain("overflow-y-auto");
     expect(menu.className).toContain("overflow-hidden");
     expect(actions.className).not.toContain("overflow");
-    for (const name of ["All workrooms", "Create an organization", "Start a workroom"]) {
+    // Create an organization is the account menu's now (issue 839).
+    expect(within(menu).queryByRole("menuitem", { name: "Create an organization" })).toBeNull();
+    for (const name of ["All workrooms", "Start a workroom"]) {
       expect(actions).toContainElement(within(menu).getByRole("menuitem", { name }));
       expect(rooms).not.toContainElement(within(menu).getByRole("menuitem", { name }));
     }
@@ -448,7 +449,7 @@ describe("the workroom switcher", () => {
     const menu = await screen.findByRole("menu", { name: "Workrooms" });
     await userEvent.keyboard("{ArrowDown}");
     expect(within(menu).getByRole("menuitem", { name: "All workrooms" })).toHaveFocus();
-    await userEvent.keyboard("{ArrowDown}{ArrowDown}{ArrowDown}");
+    await userEvent.keyboard("{ArrowDown}{ArrowDown}");
     expect(within(menu).getByRole("menuitem", { name: /Notes/ })).toHaveFocus();
     await userEvent.keyboard("{End}");
     expect(within(menu).getByRole("menuitem", { name: /Billing v2/ })).toHaveFocus();
@@ -540,31 +541,30 @@ describe("the account menu", () => {
     expect(accountMenuPlacement(false)).toEqual({ side: "right", align: "end", sideOffset: 16 });
   });
 
-  it("has what the spec lists, in order, and no billing", async () => {
+  it("has what the spec lists, in order, with no separate Organization item and no billing (issue 839)", async () => {
     shell();
     const menu = await openMenu();
-    const items = [...menu.querySelectorAll("a, button")]
-      .map((item) => item.textContent?.trim())
-      .filter((text) => text !== "Acme" && text !== "Personal" && text !== "BetaCurrent");
-    expect(items).toEqual(["Account", "Organization", "Notifications", "Connect your chat", "Keyboard shortcuts", "Sign out"]);
+    const items = [...menu.querySelectorAll("a, button")].map((item) => item.textContent?.trim());
+    expect(items).toEqual(["Personal", "Acme", "BetaCurrent", "Create an organization", "Account", "Notifications", "Connect your chat", "Keyboard shortcuts", "Sign out"]);
+    expect(within(menu).queryByRole("link", { name: "Organization" })).toBeNull();
     expect(within(menu).queryByText("Billing")).toBeNull();
     expect(within(menu).getByRole("link", { name: "Connect your chat" })).toHaveAttribute("href", "/account/connect");
   });
 
-  it("marks the organization the person is working in", async () => {
+  it("marks the organization the person is working in, and links it to its own page (issue 839)", async () => {
     shell();
     const menu = await openMenu();
-    expect(within(menu).getByRole("button", { name: /Beta/ })).toHaveAttribute("aria-pressed", "true");
-    expect(within(menu).getByRole("button", { name: /Acme/ })).toHaveAttribute("aria-pressed", "false");
+    const current = within(menu).getByRole("link", { name: /Beta/ });
+    expect(current).toHaveAttribute("aria-current", "true");
+    expect(current).toHaveAttribute("href", "/organization");
+    expect(within(menu).getByRole("button", { name: /Acme/ })).not.toHaveAttribute("aria-current");
   });
 
   it("calls the person's own organization Personal in Working in, first, and each team by its real name (issue 743)", async () => {
     shell();
     const menu = await openMenu();
-    const scopes = within(within(menu).getByRole("group", { name: "Working in" }))
-      .getAllByRole("button")
-      .map((button) => button.textContent);
-    expect(scopes).toEqual(["Personal", "Acme", "BetaCurrent"]);
+    const scopes = [...within(menu).getByRole("group", { name: "Working in" }).querySelectorAll("a, button")].map((item) => item.textContent);
+    expect(scopes).toEqual(["Personal", "Acme", "BetaCurrent", "Create an organization"]);
     expect(within(menu).queryByRole("button", { name: /Pat Lee/ })).toBeNull();
   });
 
@@ -576,14 +576,52 @@ describe("the account menu", () => {
     expect(screen.getByRole("button", { name: /^Account menu:/ })).toHaveTextContent("Acme");
   });
 
-  it("switching organization only sets a selector, and reads again", async () => {
+  it("switching organization only sets a selector, and opens that organization's own page under it (issue 839)", async () => {
+    setUrl("/w/ws_1/tasks");
     shell();
     const before = routerCalls.refresh;
     const menu = await openMenu();
     await userEvent.click(within(menu).getByRole("button", { name: /Acme/ }));
     expect(document.cookie).toContain("podster-org=org_1");
     expect(routerCalls.refresh).toBe(before + 1);
+    expect(currentUrl()).toBe("/organization");
+    expect(screen.queryByRole("dialog", { name: "Account" })).toBeNull();
     document.cookie = "podster-org=; max-age=0; path=/";
+  });
+
+  it("switches from Personal to a team, and back to Personal, each time opening the one switched to", async () => {
+    const first = shell({ currentOrg: "org_p" });
+    let menu = await openMenu();
+    expect(within(menu).getByRole("link", { name: /Personal/ })).toHaveAttribute("aria-current", "true");
+    await userEvent.click(within(menu).getByRole("button", { name: /Beta/ }));
+    expect(document.cookie).toContain("podster-org=org_2");
+    expect(currentUrl()).toBe("/organization");
+    first.unmount();
+    setUrl("/workrooms");
+    shell({ currentOrg: "org_2" });
+    menu = await openMenu();
+    await userEvent.click(within(menu).getByRole("button", { name: /Personal/ }));
+    expect(document.cookie).toContain("podster-org=org_p");
+    expect(currentUrl()).toBe("/organization");
+    document.cookie = "podster-org=; max-age=0; path=/";
+  });
+
+  it("offers Working in and Create an organization to someone with only Personal, in the same flow as before", async () => {
+    shell({ currentOrg: "org_p", menuOrgs: orgs.filter((org) => org.personal) });
+    const menu = await openMenu();
+    expect(within(menu).getByRole("link", { name: /Personal/ })).toHaveAttribute("href", "/organization");
+    expect(within(menu).getByRole("link", { name: "Create an organization" })).toHaveAttribute("href", "/organizations/new");
+  });
+
+  it("reaches Working in with the keyboard, and Create an organization closes the menu", async () => {
+    shell();
+    await openMenu();
+    const menu = screen.getByRole("dialog", { name: "Account" });
+    const create = within(menu).getByRole("link", { name: "Create an organization" });
+    for (let step = 0; step < 10 && document.activeElement !== create; step++) await userEvent.tab();
+    expect(create).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    expect(screen.queryByRole("dialog", { name: "Account" })).toBeNull();
   });
 
   it("Esc closes it and gives focus back to its button", async () => {

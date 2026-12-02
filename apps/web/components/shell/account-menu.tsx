@@ -28,6 +28,12 @@ export const initialsOf = (name: string) =>
     .slice(0, 2)
     .toUpperCase();
 
+/** The page of the organization the person is working in. It shows only that one (issue 740), so it follows a switch. */
+const ORG_PAGE = "/organization";
+
+/** Personal first, then each team in the gateway's order. */
+export const orderedOrgs = <T extends { personal: boolean }>(orgs: T[]) => [...orgs.filter((org) => org.personal), ...orgs.filter((org) => !org.personal)];
+
 const ITEM = "flex h-9 w-full items-center gap-2.5 rounded-md px-2.5 text-left text-sm text-foreground outline-none hover:bg-sunk focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:opacity-45 [&_svg]:size-4 [&_svg]:shrink-0 [&_svg]:text-muted-foreground";
 
 /**
@@ -40,7 +46,9 @@ export const accountMenuPlacement = (isMobile: boolean) =>
 
 /**
  * Bottom left of every signed-in screen, opening to its right. A Radix Popover (decision in DEMO-TO-WEB.md): Esc and an outside
- * click close it, and focus goes back to the button. Billing joins it only when billing exists.
+ * click close it, and focus goes back to the button. Billing joins it only when billing exists. Organization actions live in its
+ * Working in (issue 839): each organization by name opens its own page, switching to it first when it isn't current, and
+ * Create an organization follows them. Workroom actions stay in the workroom switcher.
  */
 export function AccountMenu({ name, email, organizations, currentOrg, onShortcuts }: AccountMenuProps & { onShortcuts: () => void }) {
   const switchTo = useSwitchOrg();
@@ -50,8 +58,8 @@ export function AccountMenu({ name, email, organizations, currentOrg, onShortcut
 
   function switchOrg(id: string) {
     setOpen(false);
-    // The page reads again under it, so Organization shows the one switched to.
-    switchTo(id);
+    // Opens the organization's own page under it, as the current one's link does. The gateway checks the switch on every read.
+    switchTo(id, ORG_PAGE);
   }
 
   async function signOut() {
@@ -103,23 +111,29 @@ export function AccountMenu({ name, email, organizations, currentOrg, onShortcut
                 <span className="truncate text-xs text-muted-foreground">{email}</span>
               </span>
             </div>
-            {organizations.length > 1 ? (
-              <div role="group" aria-labelledby="account-menu-orgs" className="flex flex-col gap-0.5 border-t border-border pt-1.5 pb-1">
-                <p id="account-menu-orgs" className="px-2.5 py-1 text-xs font-medium tracking-wide text-faint uppercase">
-                  Working in
-                </p>
-                {/* Personal first, then each team in the gateway's order, as the workroom switcher lists them. */}
-                {[...organizations.filter((org) => org.personal), ...organizations.filter((org) => !org.personal)].map((org) => (
-                  <button key={org.id} type="button" className={ITEM} aria-pressed={org.id === current?.id} onClick={() => org.id !== current?.id && switchOrg(org.id)}>
+            <div role="group" aria-labelledby="account-menu-orgs" className="flex flex-col gap-0.5 border-t border-border pt-1.5 pb-1">
+              <p id="account-menu-orgs" className="px-2.5 py-1 text-xs font-medium tracking-wide text-faint uppercase">
+                Working in
+              </p>
+              {/* Personal first, then each team in the gateway's order, as the workroom switcher lists them. Each opens its own page. */}
+              {orderedOrgs(organizations).map((org) =>
+                org.id === current?.id ? (
+                  <PopoverClose key={org.id} asChild>
+                    <Link href={ORG_PAGE} prefetch={false} className={ITEM} aria-current="true">
+                      <span className="min-w-0 flex-1 truncate">{scopeName(org)}</span>
+                      <span className="text-xs text-muted-foreground">Current</span>
+                    </Link>
+                  </PopoverClose>
+                ) : (
+                  <button key={org.id} type="button" className={ITEM} onClick={() => switchOrg(org.id)}>
                     <span className="min-w-0 flex-1 truncate">{scopeName(org)}</span>
-                    {org.id === current?.id ? <span className="text-xs text-muted-foreground">Current</span> : null}
                   </button>
-                ))}
-              </div>
-            ) : null}
+                ),
+              )}
+              <MenuLink href="/organizations/new" icon={<Building2 aria-hidden />} label="Create an organization" />
+            </div>
             <div className="flex flex-col gap-0.5 border-t border-border pt-1.5">
               <MenuLink href="/account" icon={<User aria-hidden />} label="Account" />
-              <MenuLink href="/organization" icon={<Building2 aria-hidden />} label="Organization" />
               <MenuLink href="/notifications" icon={<Bell aria-hidden />} label="Notifications" />
               <MenuLink href="/account/connect" icon={<MessagesSquare aria-hidden />} label="Connect your chat" />
             </div>

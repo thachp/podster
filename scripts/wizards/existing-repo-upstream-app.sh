@@ -205,7 +205,8 @@ finish() {
 #
 # (a) Contents read added to the provisioning App, podster-staging-provision, and the change accepted on its podsterdev
 #     installation. Checked with GET /app and GET /app/installations/{id}, signed with that App's key if a copy of it
-#     is already under ~/.podster (found by file name only), or else with two gh reads under your own sign-in.
+#     is already under ~/.podster (found by file name, and used only if GET /app signed with it answers that App's
+#     ID), or else with two gh reads under your own sign-in.
 # (b) The user-facing upstream App, podster-staging-upstream: public, Metadata read, Contents read, Pull requests
 #     write, webhooks on, callback on the staging app host, user authorization during installation on.
 # (c) Its private key and its OAuth client secret, kept in ~/.podster/existing-repo-upstream/ (mode 0700, files 0600).
@@ -258,7 +259,7 @@ The owner's steps before E10 of docs/spec/EXISTING-REPO.md (issue 741), after qu
 "Provisioning + Contents read". Eight stages:
 
 1. Checks: tools, the staging account file, and whether a copy of $PROV_SLUG's key is already under
-   ~/.podster (by file name only; it is never printed).
+   ~/.podster (by file name, then GET /app signed with it must answer $PROV_SLUG's ID; it is never printed).
 2. (a) Add Contents read to $PROV_SLUG on $UA_ORG. The wizard reads the App's permissions back:
    exactly Administration write, Contents read, Metadata read.
 3. (a) Accept the change on $UA_ORG's installation ($PROV_INSTALLATION_ID). The wizard reads the installation's
@@ -338,26 +339,46 @@ gh_ready() { command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; }
 # same_permissions JSON WANT: whether the permission objects are exactly equal.
 same_permissions() { [[ "$(jq -cS . <<<"$1" 2>/dev/null)" == "$(jq -cS . <<<"$2")" ]]; }
 
+# key_is_prov_app FILE: whether GET /app signed with FILE as App PROV_APP_ID answers 200 with that App's ID. A key of
+# another App fails GitHub's signature check and answers 401. Leaves STATUS set; prints nothing.
+key_is_prov_app() {
+  split_resp "$(gh_get /app "$PROV_APP_ID" "$1")"
+  [[ "$STATUS" == 200 && "$(jq -r '.id' <<<"$BODY" 2>/dev/null)" == "$PROV_APP_ID" ]]
+}
+
+# drop_prov_key WHAT: a signed read answered 401, so the key on file no longer signs for the App (removed, or rotated).
+# Forget it for the rest of the run, so this and later checks use gh instead.
+drop_prov_key() {
+  warn "$1 signed with $PROV_KEY_FILE answered 401: GitHub doesn't take it as $PROV_SLUG's key. Using gh instead."
+  PROV_KEY_FILE=""
+}
+
 # check_prov_app: the provisioning App's own permissions, exactly PROV_PERMISSIONS. Signed with its key when one is on
-# file, else `gh api apps/<slug>` under the owner's sign-in.
+# file, else `gh api apps/<slug>` under the owner's sign-in. A 401 on the signed read falls back to gh.
 check_prov_app() {
-  local perms
+  local perms=""
   if [[ -n "$PROV_KEY_FILE" ]]; then
     split_resp "$(gh_get /app "$PROV_APP_ID" "$PROV_KEY_FILE")"
-    if [[ "$STATUS" != 200 || "$(jq -r '.id' <<<"$BODY")" != "$PROV_APP_ID" ]]; then
+    if [[ "$STATUS" == 401 ]]; then
+      drop_prov_key "GET /app"
+    elif [[ "$STATUS" != 200 || "$(jq -r '.id' <<<"$BODY")" != "$PROV_APP_ID" ]]; then
       bad "GET /app signed with the key on file answered $STATUS, not App $PROV_APP_ID"; return 1
+    else
+      perms=$(jq -c '.permissions' <<<"$BODY")
     fi
-    perms=$(jq -c '.permissions' <<<"$BODY")
-  elif gh_ready; then
-    if ! perms=$(gh api "apps/$PROV_SLUG" --jq '.permissions' 2>/dev/null) || [[ -z "$perms" ]]; then
-      warn "gh couldn't read apps/$PROV_SLUG under your sign-in. Taking your word."
+  fi
+  if [[ -z "$PROV_KEY_FILE" ]]; then
+    if gh_ready; then
+      if ! perms=$(gh api "apps/$PROV_SLUG" --jq '.permissions' 2>/dev/null) || [[ -z "$perms" ]]; then
+        warn "gh couldn't read apps/$PROV_SLUG under your sign-in. Taking your word."
+        SKIPPED+=("reading $PROV_SLUG's permissions: gh api apps/$PROV_SLUG --jq .permissions")
+        return 0
+      fi
+    else
+      warn "No key on file and gh isn't signed in, so the App's permissions can't be read. Taking your word."
       SKIPPED+=("reading $PROV_SLUG's permissions: gh api apps/$PROV_SLUG --jq .permissions")
       return 0
     fi
-  else
-    warn "No key on file and gh isn't signed in, so the App's permissions can't be read. Taking your word."
-    SKIPPED+=("reading $PROV_SLUG's permissions: gh api apps/$PROV_SLUG --jq .permissions")
-    return 0
   fi
   if same_permissions "$perms" "$PROV_PERMISSIONS"; then
     ok "$PROV_SLUG asks exactly Administration write, Contents read, Metadata read"; return 0
@@ -367,25 +388,34 @@ check_prov_app() {
 }
 
 # check_prov_installation: what the podsterdev installation has accepted, exactly PROV_PERMISSIONS, not suspended.
+# A 401 on the signed read falls back to gh.
 check_prov_installation() {
-  local inst
+  local inst=""
   if [[ -n "$PROV_KEY_FILE" ]]; then
     split_resp "$(gh_get "/app/installations/$PROV_INSTALLATION_ID" "$PROV_APP_ID" "$PROV_KEY_FILE")"
-    [[ "$STATUS" == 200 ]] || { bad "GET /app/installations/$PROV_INSTALLATION_ID answered $STATUS"; return 1; }
-    inst="$BODY"
-  elif gh_ready; then
-    inst=$(gh api "orgs/$UA_ORG/installations?per_page=100" \
-      --jq ".installations | map(select(.id == $PROV_INSTALLATION_ID))[0] // empty" 2>/dev/null) || inst=""
-    if [[ -z "$inst" ]]; then
-      # Listing an organization's installations needs an owner's sign-in with the admin:read scope.
-      warn "gh couldn't read installation $PROV_INSTALLATION_ID on $UA_ORG under your sign-in. Taking your word."
-      SKIPPED+=("reading installation $PROV_INSTALLATION_ID's permissions: gh api orgs/$UA_ORG/installations")
+    if [[ "$STATUS" == 401 ]]; then
+      drop_prov_key "GET /app/installations/$PROV_INSTALLATION_ID"
+    elif [[ "$STATUS" != 200 ]]; then
+      bad "GET /app/installations/$PROV_INSTALLATION_ID answered $STATUS"; return 1
+    else
+      inst="$BODY"
+    fi
+  fi
+  if [[ -z "$PROV_KEY_FILE" ]]; then
+    if gh_ready; then
+      inst=$(gh api "orgs/$UA_ORG/installations?per_page=100" \
+        --jq ".installations | map(select(.id == $PROV_INSTALLATION_ID))[0] // empty" 2>/dev/null) || inst=""
+      if [[ -z "$inst" ]]; then
+        # Listing an organization's installations needs an owner's sign-in with the admin:read scope.
+        warn "gh couldn't read installation $PROV_INSTALLATION_ID on $UA_ORG under your sign-in. Taking your word."
+        SKIPPED+=("reading installation $PROV_INSTALLATION_ID's permissions: gh api orgs/$UA_ORG/installations")
+        return 0
+      fi
+    else
+      warn "No key on file and gh isn't signed in, so the installation can't be read. Taking your word."
+      SKIPPED+=("reading installation $PROV_INSTALLATION_ID: gh api orgs/$UA_ORG/installations")
       return 0
     fi
-  else
-    warn "No key on file and gh isn't signed in, so the installation can't be read. Taking your word."
-    SKIPPED+=("reading installation $PROV_INSTALLATION_ID: gh api orgs/$UA_ORG/installations")
-    return 0
   fi
   if [[ "$(jq -r '.suspended_at // empty' <<<"$inst")" != "" ]]; then bad "the installation is suspended"; return 1; fi
   if [[ "$(jq -r '.repository_selection' <<<"$inst")" != all ]]; then bad "the installation isn't on all repositories"; return 1; fi
@@ -556,21 +586,25 @@ done
 chmod 700 "$HOME/.podster" "$UA_DIR"
 ENV_FILE="$UA_DIR/upstream.env"
 ok "values go to $UA_DIR (mode 0700)"
-# A copy of the provisioning App's key, by file name only: GitHub names its download <slug>.<date>.private-key.pem.
+# A copy of the provisioning App's key: GitHub names its download <slug>.<date>.private-key.pem, but a file name can
+# belong to another App's key, so each candidate is offered only once GET /app signed with it as App $PROV_APP_ID
+# answers 200 with that ID. Notes name the file's path only, never its contents.
 # The names come on fd 3, so the yes-or-no below still reads the terminal. (Bash 3.2, as macOS ships: no mapfile.)
 while IFS= read -r -u 3 candidate; do
-  if private_file "$candidate" && key_ok "$candidate"; then
-    note "Found $candidate (mode 0600). It is read only to sign two GETs, and never printed."
-    if confirm "Use it to check $PROV_SLUG?"; then PROV_KEY_FILE="$candidate"; break; fi
-  else
+  if ! private_file "$candidate" || ! key_ok "$candidate"; then
     note "Skipping $candidate: not a mode 0600 private key of yours."
+  elif ! key_is_prov_app "$candidate"; then
+    note "Skipping $candidate: GET /app signed with it answered $STATUS, not App $PROV_APP_ID, so it isn't $PROV_SLUG's key."
+  else
+    note "Found $candidate (mode 0600): GitHub answers it as App $PROV_APP_ID. It only signs GETs, and is never printed."
+    if confirm "Use it to check $PROV_SLUG?"; then PROV_KEY_FILE="$candidate"; break; fi
   fi
 done 3< <(find "$HOME/.podster" -maxdepth 2 -type f -name '*provision*.pem' 2>/dev/null | sort)
 if [[ -z "$PROV_KEY_FILE" ]]; then
   if gh_ready; then
-    say "No key of $PROV_SLUG's under ~/.podster, so stages 2 and 3 check with gh, under your own sign-in."
+    say "No key under ~/.podster that GitHub takes as $PROV_SLUG's, so stages 2 and 3 check with gh, under your sign-in."
   else
-    warn "No key of $PROV_SLUG's under ~/.podster, and gh isn't signed in: stages 2 and 3 take your word."
+    warn "No key under ~/.podster that GitHub takes as $PROV_SLUG's, and gh isn't signed in: stages 2 and 3 take your word."
   fi
 fi
 pause "Press Enter to continue"

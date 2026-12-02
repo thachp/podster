@@ -401,8 +401,8 @@ if (api.components.parameters.appLabel?.schema?.pattern !== `^[a-z0-9]{1,${core.
 // M8 step 3 named fields that later steps build. Each is in its schema's properties and not yet required, so the contract
 // never says the API answers a field it doesn't; the step that builds one takes it off this list and makes it required.
 // M8 step 9 built ReleaseApproval's, the last of them. Issue 741's E2 named the existing-repository fields, which slices
-// E5 to E7 build: E5 built `source`, `upstream_full_name` and `upstream_visibility`.
-const PENDING = { RepoLink: ["synced_at"], RoomRepository: ["upstream_pull_requests"] };
+// E5 to E7 build: E5 built `source`, `upstream_full_name` and `upstream_visibility`, and E6 `synced_at`.
+const PENDING = { RoomRepository: ["upstream_pull_requests"] };
 for (const [schema, names] of Object.entries(PENDING)) {
   const found = api.components.schemas[schema];
   for (const name of names) {

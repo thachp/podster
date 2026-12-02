@@ -309,6 +309,9 @@ pub enum CreateAnswer {
 pub struct Described {
     pub full_name: String,
     pub default_branch: String,
+    /// The default branch's head, when the read found one. A working copy's link records it as its first sync (issue
+    /// 741, slice E6).
+    pub head: Option<String>,
 }
 
 /// The provider, as provisioning needs it.
@@ -807,6 +810,7 @@ impl Provider for GitHubApp {
             let nothing = Described {
                 full_name: String::new(),
                 default_branch: String::new(),
+                head: None,
             };
             Ok((gone(repo_id), nothing))
         };
@@ -829,9 +833,10 @@ impl Provider for GitHubApp {
         if status != 200 {
             return Err(Failure::Status(status));
         }
-        let described = Described {
+        let mut described = Described {
             full_name: plain(&repo["full_name"], 140).ok_or(Failure::Unreadable)?,
             default_branch: plain(&repo["default_branch"], 100).ok_or(Failure::Unreadable)?,
+            head: None,
         };
         let (private, archived) = repo["private"]
             .as_bool()
@@ -861,6 +866,9 @@ impl Provider for GitHubApp {
             404 => false,
             other => return Err(Failure::Status(other)),
         };
+        if default_branch_has_commit {
+            described.head = branch["commit"]["sha"].as_str().map(str::to_string);
+        }
         let (status, actions) = self
             .get(repo_id, &format!("{base}/actions/permissions"))
             .await?;
@@ -1459,6 +1467,16 @@ pub struct MergeSeen {
     pub default_branch: Option<String>,
 }
 
+/// What a sync of a working copy's default branch showed (issue 741, slice E6).
+pub struct SyncSeen {
+    /// `merge-upstream`'s status, or `None` when no answer came, it was rate-limited, or it wasn't asked.
+    pub status: Option<u16>,
+    /// The kind of merge GitHub says it made, as it names it.
+    pub merge_type: Option<String>,
+    /// The branch's head read back after a sync, if it could be.
+    pub head: Option<String>,
+}
+
 /// One call by the merge App, and whether the token made for it is gone.
 pub struct MergeStepRead<T> {
     pub answer: T,
@@ -1629,6 +1647,65 @@ impl MergeApp {
         let revoked = self.tokens.revoke_token(&token).await == Revoked::Gone;
         MergeStepRead {
             answer,
+            failed_at_mint: false,
+            revoked,
+        }
+    }
+
+    /// Syncs a working copy's default branch from the person's repository (issue 741, slice E6), with a token narrowed
+    /// to the copy that can write contents and nothing else: GitHub's `merge-upstream` on `branch`, then, after a sync, a
+    /// read of the branch's head with the same token. Nothing here ever force-updates a branch: what the answer means is
+    /// `podster_core::upstream_sync`'s to decide. Unverified against GitHub: addressing the call by the copy's ID, which
+    /// spike E1 made by name; that the merge App's Contents write is enough for it.
+    pub async fn sync_upstream(&self, repo_id: i64, branch: &str) -> MergeStepRead<SyncSeen> {
+        let nothing = SyncSeen {
+            status: None,
+            merge_type: None,
+            head: None,
+        };
+        let token = match self.narrow(repo_id, TokenPermissions::SYNCER).await {
+            Ok(token) => token,
+            Err((_, revoked)) => {
+                return MergeStepRead {
+                    answer: nothing,
+                    failed_at_mint: true,
+                    revoked,
+                }
+            }
+        };
+        let mut seen = nothing;
+        // Only a branch name plain enough to put in a path is asked about.
+        if let Some(branch) = plain(&Value::from(branch), 255) {
+            let path = format!("/repositories/{repo_id}/merge-upstream");
+            // A rate limit is no answer about the branch: the status stays `None`.
+            if let Ok((status, answer)) = call(
+                Method::Post,
+                &path,
+                &token,
+                Some(json!({ "branch": branch })),
+            )
+            .await
+            {
+                seen.status = Some(status);
+                seen.merge_type = plain(&answer["merge_type"], 32);
+                let synced = podster_core::upstream_sync::classify_sync(
+                    seen.status,
+                    seen.merge_type.as_deref(),
+                ) == podster_core::upstream_sync::SyncAnswer::Current;
+                if synced {
+                    let path = format!("/repositories/{repo_id}/branches/{branch}");
+                    if let Ok((200, found)) = call(Method::Get, &path, &token, None).await {
+                        seen.head = found["commit"]["sha"]
+                            .as_str()
+                            .filter(|sha| valid_commit_sha(sha))
+                            .map(str::to_string);
+                    }
+                }
+            }
+        }
+        let revoked = self.tokens.revoke_token(&token).await == Revoked::Gone;
+        MergeStepRead {
+            answer: seen,
             failed_at_mint: false,
             revoked,
         }

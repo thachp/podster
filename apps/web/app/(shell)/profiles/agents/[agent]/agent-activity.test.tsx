@@ -54,6 +54,36 @@ describe("who sees it (issue 840)", () => {
   });
 });
 
+describe("reading once (issue 840 review)", () => {
+  it("a server re-render with a new but equal rooms array doesn't re-read, and keeps older pages and the cursor", async () => {
+    const page = (seqs: number[], next: number | null) => ({ ...INBOX, events: seqs.map((seq) => ({ ...EVENT, seq, event_id: `e${seq}` })), next_before: next });
+    special = (url) => {
+      if (!url.includes("/inbox")) return undefined;
+      return url.includes("before=") ? Response.json(page([5, 4], 4)) : Response.json(page([7, 6], 6));
+    };
+    const { rerender } = render(<AgentActivity agentId="agt_1" name="Code Agent" ownRooms={OWN} />);
+    await screen.findByRole("heading", { name: "Recent activity" });
+    await userEvent.click(screen.getByRole("button", { name: "Load older activity" }));
+    await waitFor(() => expect(within(screen.getByRole("list", { name: "Recent activity, newest first" })).getAllByRole("listitem")).toHaveLength(4));
+    rerender(<AgentActivity agentId="agt_1" name="Code Agent" ownRooms={OWN.map((room) => ({ ...room }))} />);
+    await act(async () => undefined);
+    expect(within(screen.getByRole("list", { name: "Recent activity, newest first" })).getAllByRole("listitem")).toHaveLength(4);
+    expect(calls.filter((call) => call.url.includes("/inbox")).map((call) => call.url)).toEqual(["/api/v1/agents/agt_1/inbox?order=newest&limit=10", "/api/v1/agents/agt_1/inbox?before=6&limit=10"]);
+    // The next older read still follows the last page shown.
+    await userEvent.click(screen.getByRole("button", { name: "Load older activity" }));
+    await waitFor(() => expect(calls.at(-1)?.url).toBe("/api/v1/agents/agt_1/inbox?before=4&limit=10"));
+  });
+
+  it("a new room name from the server names rows without a re-read", async () => {
+    special = (url) => (url.includes("/inbox") ? Response.json({ ...INBOX, events: [{ ...EVENT, workspace_id: "ws_mine", task_id: null }] }) : undefined);
+    const { rerender } = render(<AgentActivity agentId="agt_1" name="Code Agent" ownRooms={OWN} />);
+    expect(await screen.findByRole("link", { name: "Platform" })).toBeInTheDocument();
+    rerender(<AgentActivity agentId="agt_1" name="Code Agent" ownRooms={[{ workspace_id: "ws_mine", workspace_name: "Platform 2" }]} />);
+    expect(screen.getByRole("link", { name: "Platform 2" })).toBeInTheDocument();
+    expect(calls.filter((call) => call.url.includes("/inbox"))).toHaveLength(1);
+  });
+});
+
 describe("UI-09: recent activity on the profile (issues 547 and 840)", () => {
   type Event = Omit<typeof EVENT, "task_id"> & { task_id: string | null };
   const at = (index: number) => Date.now() - (100 - index) * 60_000;

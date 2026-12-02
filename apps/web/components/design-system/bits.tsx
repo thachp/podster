@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { cn } from "cn";
+import { LOCKUP_VIEWBOX, MARK_DOT, MARK_PATH, MARK_VIEWBOX, WORDMARK_PATH } from "./brand-paths";
 
 /**
  * Initials for a person (round) or an agent (square and mono), so agents are visibly not people. `name` is the accessible
@@ -80,13 +81,32 @@ export function Toast({ message, onDone, ms = 4000 }: { message: string | null; 
 }
 
 /**
- * Podster's mark, from the demo: an ink square with an orange dot. It's the brand, decorative beside the word "Podster",
- * and the one orange that doesn't mean "needs you".
+ * Podster's approved icon-only mark (issue 844), for compact slots where the wordmark would be illegible. It's decorative,
+ * so it always sits beside text that names Podster or says something else. Its orange is the `brand` token, never "needs you".
  */
-export function BrandMark() {
+export function BrandMark({ className }: { className?: string }) {
   return (
-    <span aria-hidden data-slot="brand-mark" className="grid size-[22px] flex-none place-items-center rounded-[6px] bg-primary">
-      <span className="size-2 rounded-full bg-need" />
+    <svg aria-hidden focusable="false" data-slot="brand-mark" viewBox={MARK_VIEWBOX} className={cn("size-[22px] flex-none fill-current text-brand", className)}>
+      <path fillRule="evenodd" d={MARK_PATH} />
+      <circle {...MARK_DOT} />
+    </svg>
+  );
+}
+
+/**
+ * Podster's approved full logo (issue 844): the mark with the thin lowercase "podster" wordmark below its bottom-right
+ * corner, the same vector as podster.dev. It's drawn decorative and the word "Podster" is kept for assistive technology, so
+ * a link around it keeps the accessible name it had. Pass its height in `className`; the width follows the 239:128 lockup.
+ */
+export function BrandLockup({ className }: { className?: string }) {
+  return (
+    <span data-slot="brand-lockup" className="inline-flex flex-none">
+      <svg aria-hidden focusable="false" viewBox={LOCKUP_VIEWBOX} className={cn("aspect-[239/128] w-auto fill-current text-brand", className)}>
+        <path fillRule="evenodd" d={MARK_PATH} />
+        <circle {...MARK_DOT} />
+        <path d={WORDMARK_PATH} />
+      </svg>
+      <span className="sr-only">Podster</span>
     </span>
   );
 }

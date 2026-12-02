@@ -1,4 +1,4 @@
-import { BrandMark } from "./bits";
+import { BrandLockup } from "./bits";
 
 /**
  * A page at the door, outside the app: sign-in, an emailed link's landing page and the no-access page. The brand bar on
@@ -7,9 +7,8 @@ import { BrandMark } from "./bits";
 export function Door({ title, description, children }: { title: string; description?: React.ReactNode; children?: React.ReactNode }) {
   return (
     <div data-slot="door" className="flex min-h-screen flex-col bg-background">
-      <header className="flex h-[52px] items-center gap-2 px-4 font-semibold sm:px-7">
-        <BrandMark />
-        Podster
+      <header className="flex min-h-[52px] items-center px-4 py-2 sm:px-7">
+        <BrandLockup className="h-11" />
       </header>
       <main id="main-content" className="flex flex-1 items-start justify-center px-4 pt-[8vh] pb-12">
         <div className="flex w-full max-w-[420px] flex-col gap-[18px] rounded-[14px] border border-border bg-surface p-6 sm:p-[30px]">

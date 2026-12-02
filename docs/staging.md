@@ -523,7 +523,7 @@ The wizard remembers the namespace's name and the key's ID and public half, none
 
 ## Existing repositories on staging
 
-Issue 741, [EXISTING-REPO.md](spec/EXISTING-REPO.md#9-whats-new-api-contracts-migrations-and-cloud) section 9. **Off:** `EXISTING_REPOSITORIES` is set on neither Worker, so every route of it answers as a missing one. Switching it on is E10's own step ([plan](spikes/existing-repo-e10-plan.md)).
+Issue 741, [EXISTING-REPO.md](spec/EXISTING-REPO.md#9-whats-new-api-contracts-migrations-and-cloud) section 9. `EXISTING_REPOSITORIES` is `true` in the staging variables of both Workers' `wrangler.jsonc`, set by E10's switch PR ([PR SWITCHPR](https://github.com/thachp/podster/pull/SWITCHPR), [plan](spikes/existing-repo-e10-plan.md)), and on once that's deployed. Anywhere it's unset, every route of it answers as a missing one.
 
 The owner answered question 2 on 2026-12-02, "Provisioning + Contents read": `podster-staging-provision` forks, once Contents read is added to it and accepted on its `podsterdev` installation, and `apps/api/wrangler.jsonc` sets `FORK_APP` to `provisioning` for staging. A new public App, `podster-staging-upstream`, reads the person's repository and opens the pull request.
 
@@ -547,7 +547,7 @@ cd apps/api && npx wrangler secret put GITHUB_UPSTREAM_APP_KEY --env staging < ~
 | Gateway | Secret | `UPSTREAM_APP_CLIENT_ID` | Its OAuth client ID |
 | Gateway | Secret | `UPSTREAM_APP_CLIENT_SECRET` | Its OAuth client secret |
 | Gateway | Secret | `UPSTREAM_APP_SLUG` | Its slug, for the install link |
-| Both | Var | `EXISTING_REPOSITORIES` | Not set. E10's switch, for `operators,test-people` through the API's `REPOSITORY_REQUESTERS` |
+| Both | Var | `EXISTING_REPOSITORIES` | `true`, in each `wrangler.jsonc`'s staging variables. E10's switch, for `operators,test-people` through the API's `REPOSITORY_REQUESTERS` |
 
 The gateway seals the person's GitHub token with a key derived from `AUTH_SECRET`, so there's no new sealing secret. The upstream App's webhook secret is set on no Worker: no code reads one for that App yet.
 

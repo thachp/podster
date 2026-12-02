@@ -205,14 +205,14 @@ describe("a room's tags", () => {
     const latest = await inRoom(id, (sql) => sql.exec("SELECT version FROM schema_version").one().version as number);
     await inRoom(id, (sql) => {
       sql.exec("DROP TABLE room_tag");
-      // Four steps back: steps 76 (decisions), 77 (notifications) and 78 (a copy's retirement) come after this one and run
-      // again safely too.
-      sql.exec("UPDATE schema_version SET version = version - 4");
+      // Five steps back: steps 76 (decisions), 77 (notifications), 78 (a copy's retirement) and 79 (archived tasks) come after
+      // this one and run again safely too.
+      sql.exec("UPDATE schema_version SET version = version - 5");
     });
     expect((await api(OWNER, "GET", `/v1/workspaces/${id}`)).body.tags).toEqual([]);
     expect(await inRoom(id, (sql) => sql.exec("SELECT version FROM schema_version").one().version)).toBe(latest);
     await setTags(OWNER, id, ["kept"]);
-    await inRoom(id, (sql) => sql.exec("UPDATE schema_version SET version = version - 4"));
+    await inRoom(id, (sql) => sql.exec("UPDATE schema_version SET version = version - 5"));
     expect((await api(OWNER, "GET", `/v1/workspaces/${id}/brief`)).body.tags).toEqual(["kept"]);
   });
 });

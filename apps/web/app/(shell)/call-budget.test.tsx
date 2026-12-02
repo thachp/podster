@@ -150,7 +150,7 @@ describe("gateway calls per page render", () => {
 
   it("Tasks: shell 2, room 1, one page of tasks, the plan, agent names and one organization's people", async () => {
     await inRoom(() => TasksRead({ id: "ws_1" }));
-    expect(calls.toSorted()).toEqual(["/api/agents", "/api/orgs", "/api/orgs/org_a/members", "/api/v1/me", "/api/v1/workspaces/ws_1", "/api/v1/workspaces/ws_1/plan", "/api/v1/workspaces/ws_1/tasks?cursor=&order=newest"].toSorted());
+    expect(calls.toSorted()).toEqual(["/api/agents", "/api/orgs", "/api/orgs/org_a/members", "/api/v1/me", "/api/v1/workspaces/ws_1", "/api/v1/workspaces/ws_1/plan", "/api/v1/workspaces/ws_1/tasks?cursor=&order=newest&archived=exclude"].toSorted());
     expect(spent()).toBe(7);
   });
 

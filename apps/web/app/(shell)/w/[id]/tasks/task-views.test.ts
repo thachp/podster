@@ -1,17 +1,18 @@
 import { describe, expect, it } from "vitest";
 import type { Task } from "./task-model";
-import { applyReviewFilter, canceledChange, countText, groupStages, groupTasks, hrefWithChanges, isLimitedViewer, onBoard, progressOf, progressScope, readViewState, reviewChange, reviewsForMe, showChange, showValueOf, viewChange } from "./task-views";
+import { applyReviewFilter, ARCHIVED_QUERY, BOARD_QUERY, canceledChange, countText, inArchiveView, NEWEST_QUERY, REVIEW_QUERY, SHOW_CHOICES, groupStages, groupTasks, hrefWithChanges, isLimitedViewer, onBoard, progressOf, progressScope, readViewState, reviewChange, reviewsForMe, showChange, showValueOf, viewChange } from "./task-views";
 
 const task = (id: string, status: string, reviewer = "per_me") => ({ id, status, reviewer }) as Task;
 const statuses = (counts: Record<string, number>) => Object.entries(counts).flatMap(([status, count]) => Array.from({ length: count }, () => ({ status }) as Task));
 
 describe("the URL's view state", () => {
   it.each([
-    ["", { view: "list", reviewMine: false, showCanceled: false }],
-    ["view=list", { view: "list", reviewMine: false, showCanceled: false }],
-    ["view=board&review=mine&canceled=show", { view: "board", reviewMine: true, showCanceled: true }],
-    ["view=gantt&review=mine", { view: "gantt", reviewMine: true, showCanceled: false }],
-    ["view=chart&review=everyone&canceled=1", { view: "list", reviewMine: false, showCanceled: false }],
+    ["", { view: "list", reviewMine: false, showCanceled: false, archived: false }],
+    ["view=list", { view: "list", reviewMine: false, showCanceled: false, archived: false }],
+    ["view=board&review=mine&canceled=show", { view: "board", reviewMine: true, showCanceled: true, archived: false }],
+    ["view=gantt&review=mine", { view: "gantt", reviewMine: true, showCanceled: false, archived: false }],
+    ["view=chart&review=everyone&canceled=1&archived=1", { view: "list", reviewMine: false, showCanceled: false, archived: false }],
+    ["view=board&archived=show", { view: "board", reviewMine: false, showCanceled: false, archived: true }],
   ])("reads %j", (query, expected) => {
     expect(readViewState(new URLSearchParams(query))).toEqual(expected);
   });
@@ -32,6 +33,26 @@ describe("the URL's view state", () => {
     expect(hrefWithChanges("/w/1/tasks", search, showChange("canceled"))).toBe("/w/1/tasks?task=t1&canceled=show");
     expect(hrefWithChanges("/w/1/tasks", new URLSearchParams("canceled=show"), showChange("review"))).toBe("/w/1/tasks?review=mine");
     expect(hrefWithChanges("/w/1/tasks", new URLSearchParams("canceled=show&view=board"), showChange("all"))).toBe("/w/1/tasks?view=board");
+  });
+
+  it("Archived is a fourth Show choice (issue 833), on its own parameter, and every other choice clears it", () => {
+    expect(SHOW_CHOICES.map((choice) => choice.label)).toEqual(["All but canceled", "Needs my review", "Including canceled", "Archived"]);
+    expect(showValueOf({ reviewMine: false, showCanceled: false, archived: true })).toBe("archived");
+    expect(hrefWithChanges("/w/1/tasks", new URLSearchParams("view=board&canceled=show"), showChange("archived"))).toBe("/w/1/tasks?view=board&archived=show");
+    expect(hrefWithChanges("/w/1/tasks", new URLSearchParams("archived=show&task=t1"), showChange("all"))).toBe("/w/1/tasks?task=t1");
+  });
+
+  it("the Board reads without archived tasks, and the Archived filter asks for only them; other reads keep them", () => {
+    expect(BOARD_QUERY).toBe("&order=newest&archived=exclude");
+    expect(ARCHIVED_QUERY).toBe("&order=newest&archived=only");
+    expect(NEWEST_QUERY).toBe("&order=newest");
+    expect(REVIEW_QUERY).not.toContain("archived");
+  });
+
+  it("the Archived view holds only archived tasks, and every other view none, by each task's own answer", () => {
+    const rows = [{ id: "a", archived_at: 5 }, { id: "b", archived_at: null }, { id: "c" }];
+    expect(inArchiveView(rows, true).map((t) => t.id)).toEqual(["a"]);
+    expect(inArchiveView(rows, false).map((t) => t.id)).toEqual(["b", "c"]);
   });
 });
 

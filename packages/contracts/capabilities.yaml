@@ -219,6 +219,10 @@ person_only:
   - setCycles
   # A decision's status (DECISIONS.md, ruling 9 of 2026-12-01): the owner, a human admin or a person Coordinator. Never an agent.
   - setDecisionStatus
+  # Archiving a completed task and restoring it (issue 833, ruling 13 of 2026-12-02): the owner, a human admin or a person
+  # Coordinator. Never an agent, which keeps reading archived tasks as before.
+  - archiveTask
+  - restoreTask
   # Decision 275 (2026-11-29): a person who is a member reads only the room's `visibility` here. Still never an agent.
   - getRoomVisibility
   - setRoomVisibility

@@ -32,6 +32,11 @@ export type Task = {
   cycle_id?: string | null;
   /** Whether the server would let this viewer change the task's cycle. Absent while cycles are off. */
   can_set_cycle?: boolean;
+  /**
+   * When a person archived the task (issue 833), or null if it isn't archived. Only a completed task is, and it stays
+   * completed: off the Board, kept with its key, link and history. Absent from a read made before archiving existed.
+   */
+  archived_at?: number | null;
 };
 
 /** What a task is called where its ID would otherwise show: its board key, or its ID if it has none. */
@@ -79,6 +84,16 @@ export type Room = { id: string; name: string; owner: string; status?: string; r
  * `coordinates_plan` says (issue 507). It offers only the plan and the room's start, never another control. Rust decides.
  */
 export const coordinatesPlan = (room: Pick<Room, "access"> | null | undefined, role: string | undefined) => role === "member" && room?.access?.tasks === "coordinate";
+
+/** Whether a task has been archived: taken off the Board, still completed and still readable by its link (issue 833). */
+export const isArchivedTask = (task: Pick<Task, "archived_at">) => task.archived_at !== undefined && task.archived_at !== null;
+
+/**
+ * Whether this viewer may archive or restore the room's completed tasks (the architect's ruling 13 of 2026-12-02): its owner, an
+ * admin, or a member with the Coordinator preset. The web's viewer is always a person; agents never may. This shows a control,
+ * and the server decides again.
+ */
+export const mayArchiveTasks = (room: Pick<Room, "access"> | null | undefined, role: string | undefined) => role === "owner" || role === "admin" || coordinatesPlan(room, role);
 
 /** Display only. In an archived room Rust refuses every new command with `workspace_archived`. */
 export const isArchivedRoom = (room: Pick<Room, "status">) => room.status === "archived";
@@ -346,13 +361,15 @@ export function changedSince(readAt: Task, latest: Task) {
   return changed.filter((item): item is string => item !== false);
 }
 
-export type TaskChange = "edit" | "reviewer" | "requester" | "message";
+export type TaskChange = "edit" | "reviewer" | "requester" | "message" | "archive" | "restore";
 
 const LOST: Record<TaskChange, string> = {
   edit: "We can't tell whether your edit saved. Save again without changing it: that can't apply it twice.",
   reviewer: "We can't tell whether the reviewer changed, so we read the task again. Check the reviewer above before trying again.",
   requester: "We can't tell whether the requester changed, so we read the task again. Check the requester above before trying again.",
   message: "We can't tell whether this posted. Post it again without changing it: that can't post it twice.",
+  archive: "We can't tell whether this task was archived, so we read it again. Check above before trying again.",
+  restore: "We can't tell whether this task was restored, so we read it again. Check above before trying again.",
 };
 
 const REFUSED: Record<TaskChange, Record<string, string>> = {
@@ -371,6 +388,12 @@ const REFUSED: Record<TaskChange, Record<string, string>> = {
   },
   message: {
     invalid_argument: "A message can't be empty, and it can be at most 16 KB.",
+  },
+  archive: {
+    not_allowed: "Only this workroom's owner, an admin or a coordinator can archive tasks.",
+  },
+  restore: {
+    not_allowed: "Only this workroom's owner, an admin or a coordinator can restore archived tasks.",
   },
 };
 

@@ -102,6 +102,8 @@ const ERASED: &[&str] = &[
     // tasks only by ID inside its own row, so it can go before or after them.
     "decision_status_change",
     "decision",
+    // Archived tasks (issue 833): each row names a task, so it goes before the task.
+    "task_archive",
     "task",
 ];
 

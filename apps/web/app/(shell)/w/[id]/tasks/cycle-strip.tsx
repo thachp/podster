@@ -303,6 +303,7 @@ function CycleSheet({ base, editing, cycles, onClose, onSaved }: { base: string;
               <XIcon className="size-4" aria-hidden />
             </Dialog.Close>
           </div>
+          {/* early-input: not needed, it's in a dialog opened by a click, whose portal mounts only after hydration. */}
           <form onSubmit={submit} aria-label={title} noValidate className="space-y-3">
             <div className="space-y-1">
               <Label htmlFor="cycle-name">Name</Label>

@@ -100,6 +100,7 @@ export function InlineTaskEdit({ api, field, me, names, onDone, onNotice }: { ap
   const problem = empty ? copy.empty : long ? copy.tooLong : null;
   const hint = field === "title" ? "Enter saves, and Esc cancels." : "⌘↵ or Ctrl+↵ saves, and Esc cancels.";
   return (
+    // early-input: not needed, the task Sheet's and page's body renders only after the task loads on the client, so it's never on the page before hydration.
     <form
       ref={formRef}
       onSubmit={save}

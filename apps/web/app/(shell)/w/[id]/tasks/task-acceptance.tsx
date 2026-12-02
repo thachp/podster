@@ -73,6 +73,7 @@ export function RespondToOffer({ api, onNotice, taskPath }: { api: SheetApi<Load
     <div className="space-y-3">
       <p className="text-sm text-muted-foreground">This task is offered to you. Accepting commits you to it as it reads now: “{plainName(task.title)}”.</p>
       {declining ? (
+        // early-input: not needed, the task Sheet's and page's body renders only after the task loads on the client, so it's never on the page before hydration.
         <form onSubmit={decline} aria-label="Decline task" className="space-y-2">
           <Label htmlFor="decline-reason">Why are you declining?</Label>
           <textarea

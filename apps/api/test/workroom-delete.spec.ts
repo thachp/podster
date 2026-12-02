@@ -287,6 +287,9 @@ describe("a deleted workroom", () => {
   // An existing repository's per-task records (EXISTING-REPO.md, section 9), each naming the kept task: erased before it.
   // And a link request's upstream (slice E5), which names a person's own repository: erased, though its request is kept.
   const UPSTREAM_TABLES = ["upstream_pr", "task_base", "repo_request_source"];
+  // A room's decision log (DECISIONS.md, section 6): no command deletes a record, so the erasure is the only way they go. One
+  // record supersedes the other, so the erasure must clear a record that names another.
+  const DECISION_TABLES = ["decision_status_change"];
 
   it("keeps its content 7 days, then erases it, keeping only ID-only lines", async () => {
     const id = await room();
@@ -309,6 +312,11 @@ describe("a deleted workroom", () => {
       sql.exec("INSERT INTO task_base (task_id, base_sha, recorded_at) VALUES ('tsk_del_kept', ?, 1)", "b".repeat(40));
       sql.exec("INSERT INTO repo_request (id, state, name, visibility, attempt, provider_name, requested_by, requested_at, updated_at) VALUES ('rr_del_1', 'failed', 'app', 'public', 1, 'app', ?, 1, 1)", OWNER.id);
       sql.exec("INSERT INTO repo_request_source (request_id, upstream_repo_id, upstream_installation_id, upstream_full_name) VALUES ('rr_del_1', 5, 6, 'someone/SECRET-repo')");
+      const decision = (id: string, number: number, status: string, by: string | null) =>
+        sql.exec("INSERT INTO decision (id, category, number, title, status, context, drivers, options, outcome, rationale, consequences, deciders_json, task_ids_json, references_json, superseded_by, author_id, version, created_at, updated_at) VALUES (?, 'architecture', ?, 'SECRET title', ?, 'SECRET context', '', '', 'SECRET outcome', 'r', 'c', '[\"SECRET decider\"]', '[\"tsk_del_kept\"]', '[]', ?, ?, 2, 1, 1)", id, number, status, by, OWNER.id);
+      decision("dec_del_new", 2, "accepted", null);
+      decision("dec_del_old", 1, "superseded", "dec_del_new");
+      sql.exec("INSERT INTO decision_status_change (decision_id, actor_id, old_status, new_status, superseded_by, created_at) VALUES ('dec_del_old', ?, 'accepted', 'superseded', 'dec_del_new', 1)", OWNER.id);
     });
     expect((await del(id, OWNER)).status).toBe(200);
     await drain(id);
@@ -328,10 +336,11 @@ describe("a deleted workroom", () => {
     expect(await all(id, "SELECT erased_at FROM room_deletion")).toEqual([{ erased_at: null }]);
     expect(await all(id, "SELECT count(*) AS n FROM task")).toEqual([{ n: 1 }]);
     expect(await all(id, "SELECT count(*) AS n FROM message")).toEqual([{ n: 1 }]);
-    for (const table of [...APP_ENV_TABLES, ...CYCLE_TABLES, ...UPSTREAM_TABLES]) expect(await all(id, `SELECT count(*) AS n FROM ${table}`), table).toEqual([{ n: 1 }]);
+    for (const table of [...APP_ENV_TABLES, ...CYCLE_TABLES, ...UPSTREAM_TABLES, ...DECISION_TABLES]) expect(await all(id, `SELECT count(*) AS n FROM ${table}`), table).toEqual([{ n: 1 }]);
+    expect(await all(id, "SELECT count(*) AS n FROM decision")).toEqual([{ n: 2 }]);
     await at(deletedAt + sevenDays);
     expect(await all(id, "SELECT erased_at FROM room_deletion")).toEqual([{ erased_at: deletedAt + sevenDays }]);
-    for (const table of ["task", "message", "work_role", "invitation", "idempotency", ...APP_ENV_TABLES, ...CYCLE_TABLES, ...UPSTREAM_TABLES]) {
+    for (const table of ["task", "message", "work_role", "invitation", "idempotency", "decision", ...APP_ENV_TABLES, ...CYCLE_TABLES, ...UPSTREAM_TABLES, ...DECISION_TABLES]) {
       expect(await all(id, `SELECT count(*) AS n FROM ${table}`), table).toEqual([{ n: 0 }]);
     }
     expect(await all(id, "SELECT name, goal, context, status FROM workspace")).toEqual([{ name: "", goal: null, context: null, status: "deleted" }]);

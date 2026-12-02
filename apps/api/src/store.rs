@@ -952,6 +952,49 @@ INSERT INTO task_key (task_id, number)
 "
 CREATE TABLE IF NOT EXISTS room_tag (tag TEXT PRIMARY KEY CHECK (length(tag) BETWEEN 1 AND 32 AND tag = lower(trim(tag))),
   position INTEGER NOT NULL UNIQUE CHECK (typeof(position) = 'integer' AND position BETWEEN 0 AND 9)) WITHOUT ROWID;
+",
+// Step 76 (docs/spec/DECISIONS.md, issue 797; the architect's rulings 1 and 9 of 2026-12-01): the room's decision log.
+// `decision` is one row a record: its category, fixed since its `number`
+// counts per category and makes its key, such as `ADR-0001`; its title; its status; its Markdown fields, empty when not
+// written; its decider labels, linked task IDs and reference URLs as JSON arrays, which `podster_core::decisions` cleans;
+// the record that superseded it, in this room, exactly while it's superseded; and who proposed it. `version` moves on every
+// edit and status change. `decision_status_change` keeps who moved each record's status and when, IDs only. Nothing
+// deletes either but the room's erasure. New tables, so the step runs again safely.
+"
+CREATE TABLE IF NOT EXISTS decision (id TEXT PRIMARY KEY CHECK (length(id) BETWEEN 1 AND 128),
+  category TEXT NOT NULL CHECK (category IN ('architecture', 'product', 'delivery')),
+  number INTEGER NOT NULL CHECK (typeof(number) = 'integer' AND number >= 1),
+  title TEXT NOT NULL CHECK (length(title) BETWEEN 1 AND 120),
+  status TEXT NOT NULL CHECK (status IN ('proposed', 'accepted', 'rejected', 'deprecated', 'superseded')),
+  context TEXT NOT NULL, drivers TEXT NOT NULL, options TEXT NOT NULL,
+  outcome TEXT NOT NULL, rationale TEXT NOT NULL, consequences TEXT NOT NULL,
+  deciders_json TEXT NOT NULL CHECK (json_valid(deciders_json) AND json_type(deciders_json) = 'array'),
+  task_ids_json TEXT NOT NULL CHECK (json_valid(task_ids_json) AND json_type(task_ids_json) = 'array'),
+  references_json TEXT NOT NULL CHECK (json_valid(references_json) AND json_type(references_json) = 'array'),
+  superseded_by TEXT REFERENCES decision (id),
+  author_id TEXT NOT NULL CHECK (length(author_id) BETWEEN 1 AND 128),
+  version INTEGER NOT NULL CHECK (typeof(version) = 'integer' AND version >= 1),
+  created_at INTEGER NOT NULL CHECK (typeof(created_at) = 'integer'),
+  updated_at INTEGER NOT NULL CHECK (typeof(updated_at) = 'integer'),
+  UNIQUE (category, number),
+  CHECK ((status = 'superseded') = (superseded_by IS NOT NULL)),
+  CHECK (superseded_by IS NULL OR superseded_by <> id)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS decision_by_replacement ON decision (superseded_by);
+CREATE TABLE IF NOT EXISTS decision_status_change (seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  decision_id TEXT NOT NULL REFERENCES decision (id),
+  actor_id TEXT NOT NULL CHECK (length(actor_id) BETWEEN 1 AND 128),
+  old_status TEXT NOT NULL, new_status TEXT NOT NULL, superseded_by TEXT,
+  created_at INTEGER NOT NULL CHECK (typeof(created_at) = 'integer'));
+CREATE INDEX IF NOT EXISTS decision_status_change_by_decision ON decision_status_change (decision_id, seq);
+",
+// Step 77 (issue 790): the personal notification an event makes for one person it's delivered to, decided in the
+// transaction that commits the event and carried to that person's Principal with it. One row beside the outbox row it
+// rides on, and gone with it; IDs and the kind only. A new table, so the step runs again safely. Kept by the room's
+// erasure, as the outbox is.
+"
+CREATE TABLE IF NOT EXISTS outbox_notice (event_id TEXT NOT NULL, recipient_principal_id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('mention', 'review_request', 'approval')),
+  PRIMARY KEY (event_id, recipient_principal_id)) WITHOUT ROWID;
 "];
 
 /// An alarm time as the moment itself, for the objects outside the room. A wait would be counted from a clock the
@@ -1361,8 +1404,28 @@ pub fn principal_org(sql: &SqlStorage, id: &str) -> R<Option<String>> {
     })
 }
 
+/// The personal notifications an event can make (issue 790). Which one, and for whom, is the room's decision.
+pub const NOTICE_MENTION: &str = "mention";
+pub const NOTICE_REVIEW_REQUEST: &str = "review_request";
+pub const NOTICE_APPROVAL: &str = "approval";
+
+/// Makes this recipient's delivery of the event also a personal notification of `notice`, in the caller's transaction.
+/// Only a person has a notification store, and only a recipient the event already goes to gets one, so this never widens
+/// who hears of an event.
+pub fn mark_notice(sql: &SqlStorage, event_id: &str, recipient: &str, notice: &str) -> R<()> {
+    if recipient.starts_with(crate::AGENT_ID_PREFIX) {
+        return Ok(());
+    }
+    exec(
+        sql,
+        "INSERT OR REPLACE INTO outbox_notice (event_id, recipient_principal_id, kind)
+           SELECT event_id, recipient_principal_id, ? FROM outbox WHERE event_id = ? AND recipient_principal_id = ?",
+        vec![notice.into(), event_id.into(), recipient.into()],
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
-fn record_event_with_id(
+pub fn record_event_with_id(
     sql: &SqlStorage,
     kind: &str,
     actor: &str,
@@ -1449,6 +1512,12 @@ pub fn record_decision(
             .flatten()
             .filter(|to| to.starts_with(crate::AGENT_ID_PREFIX) && current.iter().any(|r| r == to))
             .map(str::to_string);
+        // A review request (issue 790): work submitted to its reviewer, or a submitted task handed to a new reviewer.
+        let review_request = (draft.kind == EventKind::TaskSubmitted
+            || (draft.kind == EventKind::TaskReviewerChanged
+                && decision.task.status == TaskStatus::Submitted))
+            .then(|| decision.task.reviewer.clone())
+            .filter(|reviewer| current.iter().any(|r| r == reviewer));
         let event_id = record_event_with_id(
             sql,
             draft.kind.name(),
@@ -1459,6 +1528,9 @@ pub fn record_decision(
             current,
             now,
         )?;
+        if let Some(reviewer) = review_request {
+            mark_notice(sql, &event_id, &reviewer, NOTICE_REVIEW_REQUEST)?;
+        }
         if let Some(agent) = offered_to {
             record_offer_attempt(sql, &decision.task.id, &agent, &event_id, now)?;
         }

@@ -15,6 +15,7 @@ mod github;
 mod hostname_claim;
 mod hostname_proof;
 mod moderation;
+mod notices;
 mod objects;
 mod org_delete;
 mod preview_access;
@@ -546,6 +547,11 @@ async fn route(
                 .id_from_name(&caller.id)?
                 .get_stub()?;
             return forward(stub, &path, &query, caller_header(&caller)?, method, body).await;
+        }
+        // A person's own notifications (issue 790), addressed by the verified caller, each item rechecked with its room.
+        ["v1", "notifications", ..] => {
+            let key = req.headers().get("idempotency-key")?;
+            return notices::route(&env, &caller, method, &path, &query, body, key).await;
         }
         // Explore needs sign-in (decision 155), so it takes only an identity.
         ["v1", "public", "explore"] if method == Method::Get => {

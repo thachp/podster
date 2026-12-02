@@ -13,7 +13,7 @@ Each must be true, in this order. None of it is the run itself.
 3. **`FORK_APP` is `provisioning`** in `apps/api/wrangler.jsonc`'s staging variables, merged.
 4. **The switch PR** sets `EXISTING_REPOSITORIES` to `true` in the staging variables of both `apps/api/wrangler.jsonc` and `apps/gateway/wrangler.jsonc`, and nowhere else, with tests saying so ([question 11](../spec/EXISTING-REPO.md#11-questions-for-the-owner), decided as recommended: after E1 to E9 and this plan's review). `REPOSITORY_REQUESTERS` stays `operators,test-people`.
 5. **Deployed** with `scripts/deploy-staging --web` (API, gateway and web together, since the API and the gateway both read the switch), and its signed-out probes pass.
-6. **A public test repository** on a GitHub account other than `podsterdev`, with a README and at least two commits, which the owner can push to and merge in. The E1 wizard's test organization and its public repository will do. It must not be a fork and must not be archived.
+6. **A new throwaway public test repository, made for E10,** on a GitHub account other than `podsterdev` (the E1 wizard's test organization will do), named for the run, such as `podster-e10-public-<date>`, with a README and at least two commits, which the owner can push to and merge in. Not E1's repositories and not anyone's real one. It must not be a fork and must not be archived. **It is deleted after the run** ([below](#after-the-run)).
 7. **A test agent** that can accept and submit in a room: a Runner paired to the room, or the e2e test agent. **Two people** who don't control each other's agents: the room's owner (an operator, or a test person), and a reviewer, so [decision 195](../spec/PRODUCT.md#decisions-needed)'s independent review can pass.
 
 ## The steps
@@ -44,6 +44,7 @@ E10 passes when steps 1 to 5 each pass on staging, in one run, recorded with dat
 ## After the run
 
 - The test pull requests stay on the test repository; they're the test user's. Close the open one by hand.
+- **Delete the throwaway test repository** (owner, in its Settings → Delete this repository), once the results are recorded and the copy has been seen archived. Podster then reads the upstream as gone, which changes nothing more: the link is already suspended. Uninstall `podster-staging-upstream` from the test account too, if step 5 didn't leave it uninstalled.
 - The copy is archived, and Podster deletes it 7 days later, unless the App was reinstalled.
 - `EXISTING_REPOSITORIES` stays on for `operators,test-people` until the architect or the owner says otherwise.
 - Not covered by E10: private repositories (E1b), the upstream App's webhooks (unrouted), the upstream deleted, archived or made private, and a renamed default branch. Each is in section 7's table and E8's tests, not on staging.

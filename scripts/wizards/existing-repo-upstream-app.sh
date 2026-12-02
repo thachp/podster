@@ -613,8 +613,10 @@ else
   chmod 600 "$UA_WEBHOOK_SECRET_FILE"
   ok "made a webhook secret in $UA_WEBHOOK_SECRET_FILE (mode 0600). It isn't shown."
 fi
+UA_CLIPBOARD=no
 if command -v pbcopy >/dev/null 2>&1; then
   pbcopy < "$UA_WEBHOOK_SECRET_FILE"
+  UA_CLIPBOARD=yes
   ok "copied the webhook secret to your clipboard, for the Webhook secret field"
 else
   note "No pbcopy: copy the webhook secret from $UA_WEBHOOK_SECRET_FILE yourself, without printing it in a shared place."
@@ -633,6 +635,11 @@ step "Subscribe to events: Pull request and Repository only."
 step "Where can this GitHub App be installed: Any account. Then Create GitHub App."
 note "Until a later slice routes this App's deliveries, the gateway refuses them, and GitHub lists them as failed."
 pause "Press Enter once it's created"
+if [[ "$UA_CLIPBOARD" == yes ]]; then
+  # The secret was pasted into the form by now: it doesn't stay on the clipboard.
+  printf '' | pbcopy
+  ok "cleared the clipboard"
+fi
 say "On the App's General page, under About: the App ID (digits) and the Client ID. The address ends in its slug."
 while :; do
   ask UA_APP_ID "App ID:" || { warn "no App ID read"; return 1; }

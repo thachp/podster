@@ -101,6 +101,10 @@ export const EVENT_LABELS = {
   "merge.failed": "recorded that merging a task failed",
   "merge.outcome_unknown": "couldn't tell yet whether a task merged",
   "merge.outcome_unknown_final": "stopped checking whether a task merged",
+  // In a room on the person's own GitHub repository (issue 741), Podster sends a pull request there in place of a merge.
+  "upstream_pr.opened": "sent a task to GitHub as a pull request",
+  "upstream_pr.merged": "saw a task's pull request merged on GitHub",
+  "upstream_pr.closed": "saw a task's pull request closed on GitHub",
 
   // The repository and access to it.
   "repository.requested": "asked for this workroom's repository",

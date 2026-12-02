@@ -296,3 +296,42 @@ describe("every code as a sentence", () => {
     expect(nameProblem("has.dot")).not.toBeNull();
   });
 });
+
+describe("a working copy of the person's own repository (issue 741)", () => {
+  it("says Setting up the working copy until the link is ready", () => {
+    show({ request: request({ source: "upstream", name: "copy-99" }), repository: null, may_request: true });
+    expect(screen.getByText("Setting up")).toBeInTheDocument();
+    expect(screen.getByText(/Setting up the working copy/)).toBeInTheDocument();
+    expect(screen.getByText("Working copy's name")).toBeInTheDocument();
+    expect(screen.getByText("Your GitHub repository, through a working copy")).toBeInTheDocument();
+  });
+
+  it("shows its source, the upstream's name and visibility, and when it last synced", () => {
+    show({ request: null, repository: link({ source: "upstream", full_name: "podsterdev/menu-site", upstream_full_name: "bakery-on-elm/menu-site", upstream_visibility: "public", synced_at: Date.UTC(2026, 11, 1, 9, 30) }), may_request: true });
+    expect(screen.getByText(/Approved work is sent to your repository on GitHub as a pull request/)).toBeInTheDocument();
+    expect(screen.getByText("Your GitHub repository, through a working copy")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "bakery-on-elm/menu-site" })).toHaveAttribute("href", "https://github.com/bakery-on-elm/menu-site");
+    expect(screen.getByRole("link", { name: "podsterdev/menu-site" })).toHaveAttribute("href", "https://github.com/podsterdev/menu-site");
+    expect(screen.getByText("Working copy")).toBeInTheDocument();
+    expect(screen.getByText("Its visibility").nextElementSibling).toHaveTextContent("Public on GitHub");
+    expect(screen.getByText("Last synced").nextElementSibling).toHaveTextContent("2026-12-01 09:30 UTC");
+  });
+
+  it("says Not yet before a first sync, and a managed repository's source as such", () => {
+    const first = show({ request: null, repository: link({ source: "upstream", upstream_full_name: "bakery-on-elm/menu-site", upstream_visibility: "public", synced_at: null }) });
+    expect(screen.getByText("Last synced").nextElementSibling).toHaveTextContent("Not yet");
+    first.unmount();
+    show({ request: null, repository: link() });
+    expect(screen.getByText("A new repository Podster set up")).toBeInTheDocument();
+    expect(screen.queryByText("Last synced")).toBeNull();
+  });
+
+  it("says why a copy is degraded or setup failed in plain words", () => {
+    const first = show({ request: null, repository: link({ source: "upstream", status: "degraded", status_reason: "sync_diverged", upstream_full_name: "a/b", upstream_visibility: "public", synced_at: 1 }) });
+    expect(screen.getByText(/no longer follows yours/)).toBeInTheDocument();
+    first.unmount();
+    show({ request: request({ source: "upstream", state: "failed", reason: "fork_not_allowed" }), repository: null });
+    expect(screen.getByText(/Your organization doesn't allow forks of private repositories. An owner can change that on GitHub./)).toBeInTheDocument();
+    expect(reasonSentence("upstream_empty")).toBe("Your repository is empty, so there was nothing to copy.");
+  });
+});

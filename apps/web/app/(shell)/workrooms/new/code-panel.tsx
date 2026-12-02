@@ -6,8 +6,10 @@ import { Notice } from "@/components/design-system/layout";
 import { FIELD } from "../../w/[id]/team/field";
 import { nameProblem, publicWarning } from "../../w/[id]/settings/repository-model";
 import type { RepoOffer } from "./create-model";
+import { UpstreamPicker } from "./upstream-picker";
+import type { CallbackOutcome, UpstreamOffer, UpstreamPick } from "./upstream-model";
 
-export type CodeSource = "new" | "none";
+export type CodeSource = "new" | "existing" | "none";
 
 const OPTION = "flex w-full cursor-pointer items-start gap-2.5 rounded-[10px] border border-border px-3 py-2.5 text-left text-[13.5px] hover:border-muted-foreground has-[:checked]:border-foreground has-[:disabled]:cursor-default has-[:disabled]:opacity-60 has-[:focus-visible]:ring-[3px] has-[:focus-visible]:ring-ring/50";
 
@@ -20,15 +22,23 @@ type Props = {
   understood: boolean;
   onUnderstood: (understood: boolean) => void;
   locked: boolean;
+  /** "Use my GitHub repository" (issue 741): shown only while the gateway's installations read answers. */
+  upstream?: UpstreamOffer;
+  outcome?: CallbackOutcome | null;
+  pick?: UpstreamPick | null;
+  onPick?: (pick: UpstreamPick | null) => void;
+  beforeLeave?: () => void;
 };
 
 /**
  * "Code": where the room's code lives, as the demo's two stacked options. A new repository is the M5 managed repository,
  * asked for with `requestRepository` once the room exists, under the same rules as Code and releases. It's public on
  * GitHub, in Podster's organization, so the confirmation the security review asked for (F11) comes before anything is
- * created. Using an existing GitHub repository isn't offered: it needs its own spec and security review first.
+ * created. "Use my GitHub repository" (issue 741, EXISTING-REPO.md section 3) is offered only while the gateway answers its
+ * installations read, which it does only with `EXISTING_REPOSITORIES` on; it asks the same delegation as a new repository,
+ * so it's unavailable for the same reason. Its link is asked for once the room exists, and the room decides.
  */
-export function CodePanel({ offer, source, onSource, repoName, onRepoName, understood, onUnderstood, locked }: Props) {
+export function CodePanel({ offer, source, onSource, repoName, onRepoName, understood, onUnderstood, locked, upstream = { kind: "hidden" }, outcome = null, pick = null, onPick = () => undefined, beforeLeave }: Props) {
   const ids = { name: useId(), problem: useId(), warning: useId() };
   const [touched, setTouched] = useState(false);
   const problem = nameProblem(repoName);
@@ -47,6 +57,15 @@ export function CodePanel({ offer, source, onSource, repoName, onRepoName, under
             <span className="block text-[12.5px] text-faint">{why}</span>
           </span>
         </label>
+        {upstream.kind !== "hidden" ? (
+          <label className={OPTION}>
+            <input type="radio" name="code-source" value="existing" className="mt-0.5 size-4 accent-foreground" checked={source === "existing"} disabled={!canAsk} onChange={() => !locked && onSource("existing")} />
+            <span>
+              <b className="font-semibold">Use my GitHub repository</b>
+              <span className="block text-[12.5px] text-faint">{canAsk ? "Agents work in a copy. You get pull requests." : why}</span>
+            </span>
+          </label>
+        ) : null}
         <label className={OPTION}>
           <input type="radio" name="code-source" value="none" className="mt-0.5 size-4 accent-foreground" checked={source === "none"} onChange={() => !locked && onSource("none")} />
           <span>
@@ -55,6 +74,12 @@ export function CodePanel({ offer, source, onSource, repoName, onRepoName, under
           </span>
         </label>
       </div>
+      {source === "existing" && upstream.kind !== "hidden" ? (
+        <>
+          {offer === "unknown" ? <p className="text-sm text-muted-foreground">We couldn&apos;t check whether repositories are available to this organization. Linking may be refused, and the workroom is still created.</p> : null}
+          <UpstreamPicker offer={upstream} outcome={outcome} pick={pick} onPick={onPick} locked={locked} beforeLeave={beforeLeave} />
+        </>
+      ) : null}
       {source === "new" ? (
         <div className="flex flex-col gap-2.5">
           {offer === "unknown" ? <p className="text-sm text-muted-foreground">We couldn&apos;t check whether managed repositories are available to this organization. Asking may be refused, and the workroom is still created.</p> : null}

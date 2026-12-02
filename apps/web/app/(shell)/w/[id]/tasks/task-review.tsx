@@ -348,6 +348,13 @@ function CompletedStep({ workspace, task, change }: { workspace?: string; task: 
   const commit = shortSha(change.reviewed_commit_sha);
   const outside = change.merge_reason === "unrequested_merge" || change.merge_reason === "unreviewed_merge";
   if (outside) return <NextStep kind="Merged outside Podster" needsYou={false}>Podster didn&apos;t merge this. Release below says what happened.</NextStep>;
+  if (change.merge_state === "sent") {
+    return (
+      <NextStep kind="Sent to GitHub" needsYou={false}>
+        {commit ? <>Commit <code className="font-mono">{commit}</code> was sent to your repository as a pull request.</> : "The approved commit was sent to your repository as a pull request."} You merge it on GitHub. Release below shows whether it&apos;s open, merged or closed there.
+      </NextStep>
+    );
+  }
   if (change.merge_state === "succeeded") {
     return (
       <NextStep kind="Approved and merged" needsYou={false}>

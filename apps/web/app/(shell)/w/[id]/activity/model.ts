@@ -73,7 +73,7 @@ export const historyShowOf = (value: string | string[] | null | undefined): Hist
 
 /** By the event type's own prefix, which is the API's constant, never anyone's words. A type in none of these shows under Everything only. */
 const SHOW_PREFIXES: Record<Exclude<HistoryShow, "all">, string[]> = {
-  tasks: ["task.", "merge.", "task_change."],
+  tasks: ["task.", "merge.", "task_change.", "upstream_pr."],
   releases: ["release.", "preview.", "app.", "app_env.", "app_hostname.", "preview_hostname."],
   team: ["member.", "role.", "owner.", "invitation.", "relationship."],
 };

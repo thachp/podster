@@ -18,6 +18,8 @@ export type DecisionSummary = {
   version: number;
   created_at: number;
   updated_at: number;
+  /** When it was archived, or null (issue 832). Apart from its status. */
+  archived_at: number | null;
 };
 
 export type DecisionLink = { id: string; key: string; title: string; status: DecisionStatus };
@@ -30,7 +32,9 @@ export type Decision = DecisionSummary &
     replacement: DecisionLink | null;
     supersedes: DecisionLink[];
     history: { from: DecisionStatus; to: DecisionStatus; superseded_by: string | null; actor_id: string | null; at: number }[];
-    can: { edit: boolean; decide: boolean };
+    archived_by: string | null;
+    /** `decide` is false while the record is archived; `archive` covers restoring too. */
+    can: { edit: boolean; decide: boolean; archive: boolean };
   };
 
 export type DecisionList = { decisions: DecisionSummary[]; can: { propose: boolean; decide: boolean } };
@@ -89,12 +93,18 @@ export function nextStatuses(status: DecisionStatus): DecisionStatus[] {
       return ["deprecated", "superseded"];
     case "deprecated":
       return ["superseded"];
+    case "rejected":
+      // Reopening (ruling 12 of 2026-12-02): the only move back, after which it's edited and accepted as any proposal.
+      return ["proposed"];
     default:
       return [];
   }
 }
 
-export const ACTION_LABELS: Partial<Record<DecisionStatus, string>> = { accepted: "Accept", rejected: "Reject", deprecated: "Deprecate", superseded: "Supersede…" };
+export const ACTION_LABELS: Partial<Record<DecisionStatus, string>> = { proposed: "Reopen", accepted: "Accept", rejected: "Reject", deprecated: "Deprecate", superseded: "Supersede…" };
+
+/** What a status history entry says: a move back to proposed is a reopen. */
+export const historyLabel = (change: { from: DecisionStatus; to: DecisionStatus }) => (change.from === "rejected" && change.to === "proposed" ? "Reopened" : STATUS_LABELS[change.to]);
 
 /** One label a line, trimmed, blanks and repeats dropped: how the form turns its boxes into the lists the API takes. */
 export function linesOf(text: string): string[] {
@@ -107,6 +117,8 @@ export function linesOf(text: string): string[] {
 }
 
 export const decisionsHref = (room: string) => `/w/${encodeURIComponent(room)}/decisions`;
+/** The archived records' list (issue 832): archived ones are left out of the default list. */
+export const archivedHref = (room: string) => `${decisionsHref(room)}?view=archived`;
 export const decisionHref = (room: string, id: string) => `${decisionsHref(room)}/${encodeURIComponent(id)}`;
 
 /** A record's date for lists, in UTC so the server and browser agree. */
@@ -115,6 +127,7 @@ export const dateOf = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 /** What each decision refusal means, in the page's words. Anything else falls back to the room's own explanations. */
 export const DECISION_REFUSALS: Record<string, string> = {
   decision_incomplete: "Write the choice, why it wins and its consequences before accepting it.",
+  decision_archived: "This decision is archived. Restore it before changing it.",
   invalid_replacement: "Choose another accepted decision in this workroom to replace it.",
   invalid_transition: "This decision's status has moved on, so that isn't possible now. Refresh to see where it stands.",
   decision_not_found: "That decision isn't in this workroom.",

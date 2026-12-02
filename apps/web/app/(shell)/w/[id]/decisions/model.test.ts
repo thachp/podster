@@ -6,7 +6,8 @@ describe("the decision model", () => {
     expect(nextStatuses("proposed")).toEqual(["accepted", "rejected"]);
     expect(nextStatuses("accepted")).toEqual(["deprecated", "superseded"]);
     expect(nextStatuses("deprecated")).toEqual(["superseded"]);
-    expect(nextStatuses("rejected")).toEqual([]);
+    // Reopening is the only move back (ruling 12).
+    expect(nextStatuses("rejected")).toEqual(["proposed"]);
     expect(nextStatuses("superseded")).toEqual([]);
   });
 

@@ -80,7 +80,7 @@ describe("proposing a decision", () => {
   });
 
   it("still saves an existing record with no context, since that's never required of what's already there", async () => {
-    const record = { id: "dec_1", key: "PDR-0001", title: "Old", category: "product", status: "proposed", superseded_by: null, author_id: null, version: 2, created_at: 0, updated_at: 0, context: "", drivers: "", options: "", outcome: "", rationale: "", consequences: "", deciders: [], references: [], tasks: [], replacement: null, supersedes: [], history: [], can: { edit: true, decide: false } } as const;
+    const record = { id: "dec_1", key: "PDR-0001", title: "Old", category: "product", status: "proposed", superseded_by: null, author_id: null, version: 2, created_at: 0, updated_at: 0, archived_at: null, archived_by: null, context: "", drivers: "", options: "", outcome: "", rationale: "", consequences: "", deciders: [], references: [], tasks: [], replacement: null, supersedes: [], history: [], can: { edit: true, decide: false, archive: false } } as const;
     render(<DecisionEditor roomId="ws_1" record={{ ...record, deciders: [], references: [], tasks: [], supersedes: [], history: [] }} tasks={[]} onDone={() => {}} />);
     expect(screen.queryByRole("radio")).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Save" }));

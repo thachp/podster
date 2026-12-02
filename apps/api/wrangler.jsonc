@@ -118,9 +118,14 @@
         // docs/spec/EXISTING-REPO.md, question 2). The owner answered on 2026-12-02, "Provisioning + Contents read": the
         // provisioning App above forks, once Contents read is added to it and accepted on its installation
         // (scripts/wizards/existing-repo-upstream-app.sh). A name grants nothing, so it's a plain setting. It does nothing
-        // while EXISTING_REPOSITORIES is off, which no environment sets: switching that on is E10's own step. Staging
-        // only: a test fails if the top level or any other environment sets it.
-        "FORK_APP": "provisioning"
+        // while EXISTING_REPOSITORIES is off. Staging only: a test fails if the top level or any other environment sets it.
+        "FORK_APP": "provisioning",
+        // EXISTING_REPOSITORIES switches "Use my GitHub repository" on (issue 741, docs/spec/EXISTING-REPO.md), for the
+        // people REPOSITORY_REQUESTERS names, so operators and test people only. The architect decided question 11 on
+        // 2026-11-30: on for staging once E1 to E9 merged and E10's plan was reviewed (E10, its staging acceptance).
+        // Exactly "true" is on; anything else, or unset, is off. The gateway reads its own copy. Production needs its
+        // own yes, and a test fails if the top level or any other environment sets it, or staging sets anything else.
+        "EXISTING_REPOSITORIES": "true"
       },
       "queues": {
         "producers": [{ "binding": "WAKE", "queue": "podster-wake-staging" }, { "binding": "SCAN", "queue": "podster-scan-staging" }, { "binding": "A2A", "queue": "podster-a2a-staging" }],

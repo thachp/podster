@@ -9,7 +9,7 @@ import { handleUpstreamApi, handleUpstreamCallback, UPSTREAM_STATE_SECONDS, UPST
 // authenticates and translates, and decides nothing about a room. GitHub is stubbed here: no real upstream App exists yet.
 
 const BASE = "https://gateway.test";
-const e = env as unknown as Env & { TEST_DIRECTORY_SCHEMA: string; TEST_AUTH_SCHEMA: string; TEST_API_SCHEMA: string; TEST_GATEWAY_SOURCES: string; API_DB: D1Database };
+const e = env as unknown as Env & { TEST_DIRECTORY_SCHEMA: string; TEST_AUTH_SCHEMA: string; TEST_API_SCHEMA: string; TEST_GATEWAY_SOURCES: string; TEST_WRANGLER: string; API_DB: D1Database };
 const statements = (sql: string) => sql.split(";").map((s) => s.trim()).filter(Boolean);
 let counter = 0;
 const unique = (prefix: string) => `${prefix}-${++counter}-${crypto.randomUUID().slice(0, 8)}`;
@@ -115,6 +115,17 @@ describe("existing repositories behind EXISTING_REPOSITORIES", () => {
       expect((await api(post("/api/github/upstream/install"), off, who())).status, String(value)).toBe(404);
       expect((await callback({ code: "good-code", state: "x" }, off, who()))?.status, String(value)).toBe(404);
     }
+  });
+
+  it("is switched on for staging only in the Worker's configuration (question 11, for E10)", () => {
+    // The architect decided question 11 on 2026-11-30: on for staging once E1 to E9 merged and E10's plan was reviewed.
+    // The top level, which these tests run on, stays off. This reads the file: a variable set by hand wouldn't show here.
+    const config = JSON.parse(e.TEST_WRANGLER.replace(/^\s*\/\/.*$/gm, ""));
+    expect(config.vars?.EXISTING_REPOSITORIES).toBeUndefined();
+    expect(Object.keys(config.env ?? {})).toContain("staging");
+    for (const [name, environment] of Object.entries<any>(config.env ?? {})) expect(environment.vars?.EXISTING_REPOSITORIES, name).toBe(name === "staging" ? "true" : undefined);
+    expect(e.TEST_WRANGLER.match(/"EXISTING_REPOSITORIES"\s*:/g)).toHaveLength(1);
+    expect(e.EXISTING_REPOSITORIES).toBeUndefined();
   });
 
   it("leaves every other path to the rest of the gateway", async () => {

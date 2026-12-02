@@ -113,7 +113,14 @@
         "GITHUB_AGENT_APP_ID": "5695079",
         "GITHUB_AGENT_INSTALLATION_ID": "180477157",
         "GITHUB_MERGE_APP_ID": "5695088",
-        "GITHUB_MERGE_INSTALLATION_ID": "180477225"
+        "GITHUB_MERGE_INSTALLATION_ID": "180477225",
+        // FORK_APP names the App whose installation on the organization forks a person's own repository (issue 741,
+        // docs/spec/EXISTING-REPO.md, question 2). The owner answered on 2026-12-02, "Provisioning + Contents read": the
+        // provisioning App above forks, once Contents read is added to it and accepted on its installation
+        // (scripts/wizards/existing-repo-upstream-app.sh). A name grants nothing, so it's a plain setting. It does nothing
+        // while EXISTING_REPOSITORIES is off, which no environment sets: switching that on is E10's own step. Staging
+        // only: a test fails if the top level or any other environment sets it.
+        "FORK_APP": "provisioning"
       },
       "queues": {
         "producers": [{ "binding": "WAKE", "queue": "podster-wake-staging" }, { "binding": "SCAN", "queue": "podster-scan-staging" }, { "binding": "A2A", "queue": "podster-a2a-staging" }],

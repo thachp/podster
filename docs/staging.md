@@ -521,6 +521,36 @@ The wizard remembers the namespace's name and the key's ID and public half, none
 
 **Previews stay off after it.** `PREVIEWS` (`"true"`) and `CONTENT_PREVIEW_NAMESPACE` (the namespace's name) under `env.staging` in `apps/api/wrangler.jsonc` are read as plain settings, never secrets, so they are a code change: the architect's PR after the wizard, which uncomments the two lines, updates `takedown.spec.ts`'s check that the file names `CONTENT_PREVIEW_NAMESPACE` only in a comment, and deploys through `scripts/deploy-staging`.
 
+## Existing repositories on staging
+
+Issue 741, [EXISTING-REPO.md](spec/EXISTING-REPO.md#9-whats-new-api-contracts-migrations-and-cloud) section 9. **Off:** `EXISTING_REPOSITORIES` is set on neither Worker, so every route of it answers as a missing one. Switching it on is E10's own step ([plan](spikes/existing-repo-e10-plan.md)).
+
+The owner answered question 2 on 2026-12-02, "Provisioning + Contents read": `podster-staging-provision` forks, once Contents read is added to it and accepted on its `podsterdev` installation, and `apps/api/wrangler.jsonc` sets `FORK_APP` to `provisioning` for staging. A new public App, `podster-staging-upstream`, reads the person's repository and opens the pull request.
+
+**The owner runs one wizard** for the GitHub changes and the secrets, from a checkout of main:
+
+```bash
+scripts/wizards/existing-repo-upstream-app.sh
+```
+
+It adds nothing on GitHub itself; the owner clicks. It keeps the upstream App's key, client secret and webhook secret in `~/.podster/existing-repo-upstream/` (mode 0600, never printed), and after a yes at a terminal sets the five secrets below, each value on standard input from its file. Said no to, it prints the same commands, for example:
+
+```bash
+cd apps/api && npx wrangler secret put GITHUB_UPSTREAM_APP_KEY --env staging < ~/.podster/existing-repo-upstream/app.pem
+```
+
+| Worker | Kind | Name | What |
+| --- | --- | --- | --- |
+| API | Var | `FORK_APP` | `provisioning`: the App whose `podsterdev` installation forks |
+| API | Secret | `GITHUB_UPSTREAM_APP_ID` | `podster-staging-upstream`'s App ID. A secret, as the release App's is, since the App isn't committed here |
+| API | Secret | `GITHUB_UPSTREAM_APP_KEY` | Its private key, the PEM GitHub gives |
+| Gateway | Secret | `UPSTREAM_APP_CLIENT_ID` | Its OAuth client ID |
+| Gateway | Secret | `UPSTREAM_APP_CLIENT_SECRET` | Its OAuth client secret |
+| Gateway | Secret | `UPSTREAM_APP_SLUG` | Its slug, for the install link |
+| Both | Var | `EXISTING_REPOSITORIES` | Not set. E10's switch, for `operators,test-people` through the API's `REPOSITORY_REQUESTERS` |
+
+The gateway seals the person's GitHub token with a key derived from `AUTH_SECRET`, so there's no new sealing secret. The upstream App's webhook secret is set on no Worker: no code reads one for that App yet.
+
 ## Operators
 
 `OPERATORS` names Podster's operators (M4 step 10, decision 158): their person IDs, separated by commas. An operator can suspend and lift a room's public surface and an agent's public claims, and reads reports. **The owner names them and runs this**, and nobody else does. It's unset until then, and while it's unset nobody is an operator, so every moderation route answers `not_allowed`. **Since 2026-11-11 it also says who may ask for a repository on staging:** the API's `REPOSITORY_REQUESTERS` there holds the entry `operators`, so each person named here may ask for a room's repository in a room they own or administer, and removing someone here takes that away ([above](#who-may-ask-for-a-repository-on-staging)).

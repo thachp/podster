@@ -878,20 +878,20 @@ impl Workspace {
                 "{}",
                 json!({ "event": "repository.copy_not_ours", "ws": room, "repository": copy_id })
             );
-            if step == RetireStep::Delete {
-                self.in_transaction(move |sql| {
-                    exec(
-                        sql,
-                        "UPDATE copy_retirement SET state = 'needs_operator', next_at = NULL, ended_at = ?
-                         WHERE copy_id = ? AND state IN ('archiving', 'archived')",
-                        vec![now_ms().into(), copy_id.into()],
-                    )
-                })?;
-                console_error!(
-                    "{}",
-                    json!({ "event": "repository.copy_needs_operator", "ws": room, "repository": copy_id, "status": 0 })
-                );
-            }
+            // Whatever the step: an archive or unarchive refused here would otherwise stay due, and bring the alarm straight
+            // back.
+            self.in_transaction(move |sql| {
+                exec(
+                    sql,
+                    "UPDATE copy_retirement SET state = 'needs_operator', next_at = NULL, ended_at = ?
+                     WHERE copy_id = ? AND state IN ('archiving', 'archived', 'unarchiving')",
+                    vec![now_ms().into(), copy_id.into()],
+                )
+            })?;
+            console_error!(
+                "{}",
+                json!({ "event": "repository.copy_needs_operator", "ws": room, "repository": copy_id, "status": 0 })
+            );
             return Ok(());
         }
         let state = retiring.state.name();
@@ -974,7 +974,17 @@ impl Workspace {
             }
             let attempts = int(&current["archive_attempts"]) + 1;
             if step == RetireStep::Unarchive && unarchive_gives_up(attempts) {
-                // Left archived, as it was, and the link suspended: its 7 days run from the first archive.
+                // A restored room's copy has no 7 days left to run: archived again it would stay so for ever, so it's left
+                // for an operator. Any other is left archived, as it was, and the link suspended: its 7 days run from the
+                // first archive.
+                if retiring.cause == RetireCause::RoomDeleted {
+                    exec(
+                        sql,
+                        "UPDATE copy_retirement SET state = 'needs_operator', archive_attempts = ?, next_at = NULL, ended_at = ? WHERE copy_id = ?",
+                        vec![attempts.into(), now.into(), copy_id.into()],
+                    )?;
+                    return Ok(Some("needs_operator"));
+                }
                 exec(
                     sql,
                     "UPDATE copy_retirement SET state = 'archived', archived_at = COALESCE(archived_at, since), archive_attempts = 0, next_at = NULL WHERE copy_id = ?",
@@ -1010,6 +1020,7 @@ impl Workspace {
             if let Some(link) = watched(&sql)? {
                 self.read_back_and_ready(&link, &room).await?;
             }
+            let cause = retiring.cause;
             self.in_transaction(move |sql| {
                 let still = rows(
                     sql,
@@ -1033,6 +1044,15 @@ impl Workspace {
                 .first()
                 .map_or(0, |row| int(&row["archive_attempts"]))
                     + 1;
+                if unarchive_gives_up(attempts) && cause == RetireCause::RoomDeleted {
+                    // A restored room's copy: archived again it would stay so for ever, so it's left for an operator.
+                    return exec(
+                        sql,
+                        "UPDATE copy_retirement SET state = 'needs_operator', archive_attempts = ?, next_at = NULL, ended_at = ?
+                         WHERE copy_id = ? AND state = 'unarchiving'",
+                        vec![attempts.into(), now_ms().into(), copy_id.into()],
+                    );
+                }
                 if unarchive_gives_up(attempts) {
                     // The copy is unarchived on GitHub now, so it's archived again, as the link is still suspended.
                     return exec(

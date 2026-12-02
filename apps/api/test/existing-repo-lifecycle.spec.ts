@@ -408,6 +408,23 @@ describe("deleting the copy", () => {
     expect(await retirement(r)).toMatchObject([{ state: "needs_operator", ended: 1 }]);
   });
 
+  it("ends an archive the provenance check refuses for an operator, rather than trying it again", async () => {
+    const r = await room();
+    const { upstream, fork } = await linked(r, { archive: 500 });
+    await upstreamIs(upstream, { access: 404 });
+    await readDue(r);
+    await alarmPass(stub(r.id));
+    expect(await retirement(r)).toMatchObject([{ copy_id: fork.id, state: "archiving" }]);
+    const archives = retireCalls(await seen(upstream.id)).length;
+    // Its record of the created copy is gone: the archive is never sent, and the retirement ends for an operator.
+    await rowsOf(r.id, "UPDATE copy_retirement SET created_repo_id = NULL, next_at = NULL");
+    await alarmPass(stub(r.id));
+    expect(await retirement(r)).toMatchObject([{ state: "needs_operator", ended: 1 }]);
+    expect(await rowsOf(r.id, "SELECT next_at FROM copy_retirement")).toEqual([{ next_at: null }]);
+    await alarmPass(stub(r.id));
+    expect(retireCalls(await seen(upstream.id)).length).toBe(archives);
+  });
+
   it("stops a delete that keeps failing after a bounded number of tries, and leaves it for an operator", async () => {
     const r = await room();
     const { upstream, fork } = await linked(r, { remove: 403 });
@@ -558,6 +575,25 @@ describe("the room is deleted", () => {
     expect(retireCalls(await seen(upstream.id)).filter((c) => c === "unarchive").length).toBe(unarchives);
     expect((await forkOf(upstream.id)).archived).toBe(true);
     expect(await link(r)).toMatchObject({ status: "suspended" });
+  });
+
+  it("leaves a restored room's copy for an operator when its unarchive keeps failing, rather than archived for ever", async () => {
+    const r = await room();
+    const { upstream, fork } = await linked(r);
+    await remove(r);
+    await alarmPass(stub(r.id));
+    await upstreamIs(upstream, { script: { archive: 500 } });
+    const restored = await stub(r.id).fetch("https://do/internal/operator-room-restore", { method: "POST", body: JSON.stringify({ operator: OPERATOR, key: `ec-restore-${crypto.randomUUID()}` }) });
+    expect(restored.status).toBe(200);
+    await alarmPass(stub(r.id));
+    expect(await rowsOf(r.id, "SELECT state, archive_attempts FROM copy_retirement")).toEqual([{ state: "unarchiving", archive_attempts: 1 }]);
+    await rowsOf(r.id, "UPDATE copy_retirement SET archive_attempts = 11, next_at = NULL");
+    await alarmPass(stub(r.id));
+    expect(await retirement(r)).toMatchObject([{ copy_id: fork.id, cause: "room_deleted", state: "needs_operator", ended: 1 }]);
+    expect(await link(r)).toMatchObject({ status: "suspended", status_reason: "room_deleted" });
+    const calls = retireCalls(await seen(upstream.id)).length;
+    await alarmPass(stub(r.id));
+    expect(retireCalls(await seen(upstream.id)).length).toBe(calls);
   });
 
   it("brings the copy back with the room: unarchived, read back, ready and routed again", async () => {

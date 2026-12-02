@@ -153,6 +153,7 @@ const REASONS: Record<string, string> = {
   fork_not_allowed: "Your organization doesn't allow forks of private repositories. An owner can change that on GitHub.",
   upstream_is_fork: "Your repository is itself a fork.",
   sync_diverged: "The copy's default branch no longer follows yours, so Podster stopped bringing it up to date. It never force-updates.",
+  sync_refused: "GitHub refused to bring the copy's default branch up to date with yours, though nothing on it had changed. Podster needs to check the copy's rules.",
 };
 
 export const reasonSentence = (code: string | null) => (code && REASONS[code]) ?? (code ? `Setup stopped (${code}).` : "Setup stopped.");

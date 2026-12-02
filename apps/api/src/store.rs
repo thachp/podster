@@ -1001,27 +1001,32 @@ CREATE TABLE IF NOT EXISTS outbox_notice (event_id TEXT NOT NULL, recipient_prin
 //
 // `upstream_check` is the daily read of the person's repository, one row a link of `upstream` source: when a read was last
 // made, and when the repository was first seen gone, while a second look a minute on is owed, apart from `repo_link`'s
-// `gone_seen_at`, which is the copy's own; and when the link's webhook routing in D1 (`repo_room_index`'s upstream columns,
-// D1 step 0011) was cleared, after the room was deleted or the copy ended. The room's erasure empties it.
+// `gone_seen_at`, which is the copy's own. The room's erasure empties it.
 //
-// `copy_retirement` is a copy being archived and deleted, one row a copy, by its ID, which is always the ID the room's own
-// request's accepted fork recorded (`repo_request_source.created_repo_id`): why (`upstream_access_lost`, `upstream_gone` or
-// `room_deleted`), where it stands, when the cause was recorded, when GitHub confirmed its archive, how many calls in a row
-// weren't done and when the next is due, and when it ended: deleted, or left for an operator after too many failed deletes. IDs, codes and times only. Kept by the room's erasure, since a deleted room's
-// copy is deleted after it, and kept after the delete as the record of it.
+// `copy_retirement` is a copy being archived and deleted, one row a copy, by its ID: why (`upstream_access_lost`,
+// `upstream_gone` or `room_deleted`), where it stands, and `created_repo_id`, the ID the room's own request's accepted fork
+// recorded (`repo_request_source.created_repo_id`), copied when the retirement is recorded and kept until it ends, since the
+// room's erasure removes the request's row before a deleted room's copy is deleted: a delete is only ever of a copy whose ID
+// equals it, and a row without it ends left for an operator. Then when the cause was recorded and GitHub confirmed the
+// archive; the archive's and unarchive's failed calls in a row, apart from the delete's, each with the next due time; when
+// the link's webhook routing in D1 (`repo_room_index`'s upstream columns, D1 step 0011) was cleared, kept here so the
+// clearing still works after the erasure; and when it ended: deleted, or left for an operator. IDs, codes and times only.
+// Kept by the room's erasure, and after the delete as its record.
 // New tables, so the step runs again safely; forward-only, and no row is written.
 "
 CREATE TABLE IF NOT EXISTS upstream_check (link_id TEXT PRIMARY KEY REFERENCES repo_link (id),
   checked_at INTEGER CHECK (checked_at IS NULL OR typeof(checked_at) = 'integer'),
-  gone_seen_at INTEGER CHECK (gone_seen_at IS NULL OR typeof(gone_seen_at) = 'integer'),
-  unrouted_at INTEGER CHECK (unrouted_at IS NULL OR typeof(unrouted_at) = 'integer')) WITHOUT ROWID;
+  gone_seen_at INTEGER CHECK (gone_seen_at IS NULL OR typeof(gone_seen_at) = 'integer')) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS copy_retirement (copy_id INTEGER PRIMARY KEY CHECK (typeof(copy_id) = 'integer' AND copy_id > 0),
+  created_repo_id INTEGER CHECK (created_repo_id IS NULL OR (typeof(created_repo_id) = 'integer' AND created_repo_id > 0)),
   cause TEXT NOT NULL CHECK (cause IN ('upstream_access_lost', 'upstream_gone', 'room_deleted')),
   state TEXT NOT NULL CHECK (state IN ('archiving', 'archived', 'unarchiving', 'deleted', 'needs_operator')),
   since INTEGER NOT NULL CHECK (typeof(since) = 'integer'),
   archived_at INTEGER CHECK (archived_at IS NULL OR typeof(archived_at) = 'integer'),
-  attempts INTEGER NOT NULL DEFAULT 0 CHECK (typeof(attempts) = 'integer' AND attempts >= 0),
+  archive_attempts INTEGER NOT NULL DEFAULT 0 CHECK (typeof(archive_attempts) = 'integer' AND archive_attempts >= 0),
+  delete_attempts INTEGER NOT NULL DEFAULT 0 CHECK (typeof(delete_attempts) = 'integer' AND delete_attempts >= 0),
   next_at INTEGER CHECK (next_at IS NULL OR typeof(next_at) = 'integer'),
+  unrouted_at INTEGER CHECK (unrouted_at IS NULL OR typeof(unrouted_at) = 'integer'),
   ended_at INTEGER CHECK (ended_at IS NULL OR typeof(ended_at) = 'integer'),
   CHECK ((ended_at IS NOT NULL) = (state IN ('deleted', 'needs_operator'))));
 "];

@@ -36,10 +36,11 @@ use crate::github::upstream::{read_upstream, UpstreamAnswer, UpstreamConfig};
 use crate::github::{Config, GitHubApp, MergeApp, MergeConfig, Provider};
 use podster_core::repositories::LinkStatus;
 use podster_core::upstream_lifecycle::{
-    copy_delete_at, delete_gives_up, judge_upstream, may_retire, read_applies, retire_step,
-    upstream_read_due_at, LinkFacts, RetireCause, RetireState, RetireStep, Retirement,
-    UpstreamRead, UpstreamVerdict, ROOM_DELETED,
+    copy_delete_at, delete_gives_up, judge_upstream, may_delete, may_retire, read_applies,
+    retire_step, unarchive_gives_up, upstream_read_due_at, LinkFacts, RetireCause, RetireState,
+    RetireStep, Retirement, UpstreamRead, UpstreamVerdict, ROOM_DELETED,
 };
+use podster_core::upstream_link::delete_retry_at;
 use podster_core::upstream_send::{RefStep, UPSTREAM_ACCESS_LOST, UPSTREAM_GONE};
 
 /// The caller recorded in `repo_read` for the daily read of the person's repository.
@@ -195,6 +196,7 @@ fn retirement(sql: &SqlStorage) -> R<Option<(i64, Retirement)>> {
         vec![],
     )?
     .is_empty();
+    let deleted = room_delete::is_deleted(sql)?;
     Ok(rows(
         sql,
         "SELECT copy_id, cause, state, since, archived_at, next_at FROM copy_retirement
@@ -212,6 +214,7 @@ fn retirement(sql: &SqlStorage) -> R<Option<(i64, Retirement)>> {
                 archived_at: row["archived_at"].as_i64(),
                 next_at: row["next_at"].as_i64(),
                 room_erased: erased,
+                room_deleted: deleted,
             },
         ))
     }))
@@ -231,20 +234,19 @@ fn retire_due(sql: &SqlStorage, env: &Env, now: i64) -> R<Option<i64>> {
     )
 }
 
-/// The link whose D1 routing is owed its clearing: the room deleted, or the copy ended, and not cleared yet.
-fn unroute_owed(sql: &SqlStorage) -> R<Option<(String, i64)>> {
+/// The copy whose link's D1 routing is owed its clearing: the room deleted, or the copy ended, and not cleared yet. Read
+/// from the retirement's own row alone, so it still works after the room's erasure has removed the link.
+fn unroute_owed(sql: &SqlStorage) -> R<Option<i64>> {
     let deleted = room_delete::is_deleted(sql)?;
     Ok(rows(
         sql,
-        "SELECT l.id, l.provider_repo_id,
-           EXISTS (SELECT 1 FROM copy_retirement r WHERE r.copy_id = l.provider_repo_id AND r.state IN ('deleted', 'needs_operator')) AS ended
-         FROM repo_link l JOIN repo_link_source s ON s.link_id = l.id LEFT JOIN upstream_check c ON c.link_id = l.id
-         WHERE l.provider = 'github' AND s.source = 'upstream' AND c.unrouted_at IS NULL",
+        "SELECT copy_id, state IN ('deleted', 'needs_operator') AS ended FROM copy_retirement
+         WHERE unrouted_at IS NULL AND state != 'unarchiving' ORDER BY since DESC LIMIT 1",
         vec![],
     )?
     .first()
     .filter(|row| deleted || int(&row["ended"]) == 1)
-    .and_then(|row| Some((text(&row["id"])?, row["provider_repo_id"].as_i64()?))))
+    .and_then(|row| row["copy_id"].as_i64()))
 }
 
 /// How long a clearing of D1's routing that's still owed waits for its next try. Every alarm tries it anyway, and one
@@ -281,12 +283,15 @@ fn retire(sql: &SqlStorage, link: &Watched, cause: RetireCause, now: i64) -> R<b
         );
         return Ok(false);
     }
+    // The created copy's ID goes on the row and stays there until the retirement ends: the room's erasure removes the
+    // request's own row before a deleted room's copy is deleted, and a delete is only ever of exactly this ID.
     exec(
         sql,
-        "INSERT INTO copy_retirement (copy_id, cause, state, since) VALUES (?1, ?2, 'archiving', ?3)
-         ON CONFLICT (copy_id) DO UPDATE SET cause = ?2, state = 'archiving', since = ?3, archived_at = NULL, attempts = 0,
-           next_at = NULL WHERE copy_retirement.state NOT IN ('deleted', 'needs_operator')",
-        vec![link.copy_id.into(), cause.name().into(), now.into()],
+        "INSERT INTO copy_retirement (copy_id, created_repo_id, cause, state, since) VALUES (?1, ?4, ?2, 'archiving', ?3)
+         ON CONFLICT (copy_id) DO UPDATE SET created_repo_id = ?4, cause = ?2, state = 'archiving', since = ?3, archived_at = NULL,
+           archive_attempts = 0, delete_attempts = 0, next_at = NULL, unrouted_at = NULL
+         WHERE copy_retirement.state NOT IN ('deleted', 'needs_operator')",
+        vec![link.copy_id.into(), cause.name().into(), now.into(), link.created.into()],
     )?;
     Ok(true)
 }
@@ -345,16 +350,19 @@ pub(super) fn gone_sighted(sql: &SqlStorage, now: i64) -> R<()> {
     )
 }
 
-/// In the room delete's own transaction (decision 276): the link of `upstream` source is suspended `room_deleted` and its
-/// copy's archive recorded, unless the link is suspended already, when the retirement under way stands. Every agent token
-/// on the copy is marked for revocation. No event: the room's own `workspace.deleted` says it.
+/// In the room delete's own transaction (decision 276): the link of `upstream` source is suspended `room_deleted` unless it
+/// is suspended already (its suspension, an operator's takedown included, stands), and its copy's `room_deleted` retirement
+/// is recorded, owed its archive, unless one is already archiving or archived, or has ended. A retirement that was
+/// unarchiving, as access came back, becomes the room's: a deleted room's copy is never unarchived, and its link never
+/// ready again (the security review of PR 823). Every agent token on the copy is marked for revocation. No event: the
+/// room's own `workspace.deleted` says it.
 pub(super) fn on_room_deleted(sql: &SqlStorage, now: i64) -> R<()> {
-    let Some(link) = watched(sql)?.filter(|l| l.status != LinkStatus::Suspended) else {
+    let Some(link) = watched(sql)? else {
         return Ok(());
     };
     exec(
         sql,
-        "UPDATE repo_link SET status = 'suspended', status_reason = ?, updated_at = ? WHERE id = ?",
+        "UPDATE repo_link SET status = 'suspended', status_reason = ?, updated_at = ? WHERE id = ? AND status != 'suspended'",
         vec![
             ROOM_DELETED.into(),
             now.into(),
@@ -362,21 +370,45 @@ pub(super) fn on_room_deleted(sql: &SqlStorage, now: i64) -> R<()> {
         ],
     )?;
     store::mark_stale_repo_tokens(sql, now)?;
-    retire(sql, &link, RetireCause::RoomDeleted, now)?;
+    let under_way = !rows(
+        sql,
+        "SELECT 1 AS held FROM copy_retirement WHERE copy_id = ? AND state IN ('archiving', 'archived', 'deleted', 'needs_operator')",
+        vec![link.copy_id.into()],
+    )?
+    .is_empty();
+    if !under_way {
+        retire(sql, &link, RetireCause::RoomDeleted, now)?;
+    }
     Ok(())
+}
+
+/// Whether a link in this state was suspended or degraded by this module, so an unarchive and a read-back may make it ready
+/// again: never an operator's takedown, or anything else.
+fn ours_to_restore(status: LinkStatus, reason: Option<&str>) -> bool {
+    podster_core::upstream_lifecycle::restorable(status, reason)
+        || (status == LinkStatus::Suspended && reason == Some(ROOM_DELETED))
 }
 
 /// In an operator's restore's own transaction: a copy archived for the room's deletion is owed its unarchive, after which
 /// it's read back and the link is ready again; and the link's D1 routing is written again.
 pub(super) fn on_room_restored(sql: &SqlStorage) -> R<()> {
+    // Only a link this module suspended comes back with its copy: one under an operator's takedown stays suspended, and
+    // its copy archived, for the operator.
+    if !watched(sql)?.is_some_and(|l| ours_to_restore(l.status, l.reason.as_deref())) {
+        return Ok(());
+    }
     exec(
         sql,
-        "UPDATE copy_retirement SET state = 'unarchiving', attempts = 0, next_at = NULL
+        "UPDATE copy_retirement SET state = 'unarchiving', archive_attempts = 0, next_at = NULL
          WHERE cause = ? AND state IN ('archiving', 'archived')",
         vec![ROOM_DELETED.into()],
     )?;
     if watched(sql)?.is_some() {
-        exec(sql, "UPDATE upstream_check SET unrouted_at = NULL", vec![])?;
+        exec(
+            sql,
+            "UPDATE copy_retirement SET unrouted_at = NULL WHERE state NOT IN ('deleted', 'needs_operator')",
+            vec![],
+        )?;
         exec(sql, "UPDATE repo_link SET indexed_at = NULL", vec![])?;
     }
     Ok(())
@@ -402,7 +434,8 @@ pub(super) fn routing_of(sql: &SqlStorage, copy_id: i64) -> R<Option<(i64, i64)>
 /// Restores the link to `ready`: only from the state it was read in, with the room's owner and admins told, and the tasks
 /// made meanwhile linked, as an operator's recheck does. In the caller's transaction.
 fn make_ready(sql: &SqlStorage, link: &Watched, now: i64) -> R<bool> {
-    if unchanged(sql, link)?.is_none() {
+    // A deleted room's link never goes back to ready.
+    if room_delete::is_deleted(sql)? || unchanged(sql, link)?.is_none() {
         return Ok(false);
     }
     exec(
@@ -427,7 +460,7 @@ fn make_ready(sql: &SqlStorage, link: &Watched, now: i64) -> R<bool> {
 /// A link a read-back of the copy found not as readiness needs, on its way back: degraded with that code, from whatever
 /// it was read in.
 fn degrade_from(sql: &SqlStorage, link: &Watched, code: &'static str, now: i64) -> R<()> {
-    if unchanged(sql, link)?.is_none() {
+    if room_delete::is_deleted(sql)? || unchanged(sql, link)?.is_none() {
         return Ok(());
     }
     exec(
@@ -523,6 +556,21 @@ impl Workspace {
         };
         let now = now_ms();
         let verdict = judge_upstream(&link.facts(), &read, now);
+        // Access lost again, or the repository gone, while a suspended link's copy was on its way back: it's archived again,
+        // and its 7 days start over from that archive.
+        if link.status == LinkStatus::Suspended
+            && matches!(read, UpstreamRead::AccessLost | UpstreamRead::Gone)
+        {
+            let copy = link.copy_id;
+            self.in_transaction(move |sql| {
+                exec(
+                    sql,
+                    "UPDATE copy_retirement SET state = 'archiving', archived_at = NULL, archive_attempts = 0, next_at = NULL
+                     WHERE copy_id = ? AND state = 'unarchiving'",
+                    vec![copy.into()],
+                )
+            })?;
+        }
         console_log!(
             "{}",
             json!({ "event": "repository.upstream_read", "ws": room, "repository": link.copy_id, "outcome": match &verdict {
@@ -604,7 +652,7 @@ impl Workspace {
             let queued = self.in_transaction(move |sql| {
                 exec(
                     sql,
-                    "UPDATE copy_retirement SET state = 'unarchiving', attempts = 0, next_at = NULL
+                    "UPDATE copy_retirement SET state = 'unarchiving', archive_attempts = 0, next_at = NULL
                      WHERE copy_id = ? AND state IN ('archiving', 'archived')",
                     vec![copy.into()],
                 )?;
@@ -627,6 +675,9 @@ impl Workspace {
     /// Reads the copy back as readiness needs it and, when it is, makes the link ready again; a definite difference
     /// degrades it with that code. Answers whether the read was made.
     async fn read_back_and_ready(&self, link: &Watched, room: &str) -> R<()> {
+        if !ours_to_restore(link.status, link.reason.as_deref()) {
+            return Ok(());
+        }
         let readiness = self
             .readiness(link.copy_id, link.copy_public, &link.copy_branch, room)
             .await;
@@ -666,9 +717,8 @@ impl Workspace {
             return Ok(false);
         };
         if link.copy_branch != branch {
-            let made = MergeApp::new(merge)
-                .follow_branch(link.copy_id, branch, &head)
-                .await;
+            let merger = MergeApp::new(merge);
+            let made = merger.follow_branch(link.copy_id, branch, &head).await;
             if !made.revoked {
                 console_error!(
                     "{}",
@@ -716,6 +766,27 @@ impl Workspace {
                     return Ok(false);
                 }
             }
+            // The old default branch, no longer protected by the rulesets now, goes too, by the App that made the new one:
+            // only while it is exactly at the copy's last synced head, which only Podster's sync put there. Anything else on
+            // it is left as it is, for the room's people to see, and logged.
+            let dropped = merger
+                .drop_old_branch(link.copy_id, &link.copy_branch, &head)
+                .await;
+            if !dropped.revoked {
+                console_error!(
+                    "{}",
+                    json!({ "event": "repository.follow_token_unrevoked", "ws": room })
+                );
+            }
+            let (outcome, status) = match dropped.answer {
+                Ok(true) => ("old_branch_deleted", 0),
+                Ok(false) => ("old_branch_kept_moved", 0),
+                Err(failure) => ("old_branch_kept_unread", failure.status()),
+            };
+            console_log!(
+                "{}",
+                json!({ "event": "repository.follow_branch", "ws": room, "repository": link.copy_id, "outcome": outcome, "status": status })
+            );
         }
         let (id, old, new) = (
             link.link_id.clone(),
@@ -783,8 +854,18 @@ impl Workspace {
         let Some(config) = Config::from_env(&self.env) else {
             return Ok(());
         };
-        // Provenance again, from the request's row while the room still holds it: never a repository it didn't make.
-        let created = rows(
+        let room = objects::room_id(&sql).unwrap_or_default();
+        // Provenance at every call: the retirement's own record of the copy the room's request made, kept on its row since
+        // the erasure removes the request's, and that request's row while the room still holds it. A delete fails closed:
+        // anything missing or different leaves the copy for an operator, and nothing is sent.
+        let recorded = rows(
+            &sql,
+            "SELECT created_repo_id FROM copy_retirement WHERE copy_id = ?",
+            vec![copy_id.into()],
+        )?
+        .first()
+        .and_then(|row| row["created_repo_id"].as_i64());
+        let request = rows(
             &sql,
             "SELECT q.created_repo_id FROM repo_link l JOIN repo_request_source q ON q.request_id = l.request_id
              WHERE l.provider_repo_id = ?",
@@ -792,16 +873,27 @@ impl Workspace {
         )?
         .first()
         .map(|row| row["created_repo_id"].as_i64());
-        if let Some(created) = created {
-            if !may_retire(copy_id, created) {
+        if !may_delete(copy_id, recorded, request) {
+            console_error!(
+                "{}",
+                json!({ "event": "repository.copy_not_ours", "ws": room, "repository": copy_id })
+            );
+            if step == RetireStep::Delete {
+                self.in_transaction(move |sql| {
+                    exec(
+                        sql,
+                        "UPDATE copy_retirement SET state = 'needs_operator', next_at = NULL, ended_at = ?
+                         WHERE copy_id = ? AND state IN ('archiving', 'archived')",
+                        vec![now_ms().into(), copy_id.into()],
+                    )
+                })?;
                 console_error!(
                     "{}",
-                    json!({ "event": "repository.copy_not_ours", "repository": copy_id })
+                    json!({ "event": "repository.copy_needs_operator", "ws": room, "repository": copy_id, "status": 0 })
                 );
-                return Ok(());
             }
+            return Ok(());
         }
-        let room = objects::room_id(&sql).unwrap_or_default();
         let state = retiring.state.name();
         let provider = GitHubApp::new(config);
         let answer = match step {
@@ -831,7 +923,7 @@ impl Workspace {
             let now = now_ms();
             let current = rows(
                 sql,
-                "SELECT state, attempts FROM copy_retirement WHERE copy_id = ?",
+                "SELECT state, archive_attempts, delete_attempts FROM copy_retirement WHERE copy_id = ?",
                 vec![copy_id.into()],
             )?;
             let Some(current) = current.first() else {
@@ -854,7 +946,7 @@ impl Workspace {
                     RetireStep::Archive => {
                         exec(
                             sql,
-                            "UPDATE copy_retirement SET state = 'archived', archived_at = ?, attempts = 0, next_at = NULL WHERE copy_id = ?",
+                            "UPDATE copy_retirement SET state = 'archived', archived_at = ?, archive_attempts = 0, next_at = NULL WHERE copy_id = ?",
                             vec![now.into(), copy_id.into()],
                         )?;
                         "archived"
@@ -862,23 +954,38 @@ impl Workspace {
                     _ => "unarchived",
                 }));
             }
-            let attempts = int(&current["attempts"]) + 1;
-            if step == RetireStep::Delete && delete_gives_up(attempts) {
+            if step == RetireStep::Delete {
+                // The delete's own count: an archive or unarchive that failed before never uses up its tries.
+                let attempts = int(&current["delete_attempts"]) + 1;
+                if delete_gives_up(attempts) {
+                    exec(
+                        sql,
+                        "UPDATE copy_retirement SET state = 'needs_operator', delete_attempts = ?, next_at = NULL, ended_at = ? WHERE copy_id = ?",
+                        vec![attempts.into(), now.into(), copy_id.into()],
+                    )?;
+                    return Ok(Some("needs_operator"));
+                }
                 exec(
                     sql,
-                    "UPDATE copy_retirement SET state = 'needs_operator', attempts = ?, next_at = NULL, ended_at = ? WHERE copy_id = ?",
-                    vec![attempts.into(), now.into(), copy_id.into()],
+                    "UPDATE copy_retirement SET delete_attempts = ?, next_at = ? WHERE copy_id = ?",
+                    vec![attempts.into(), delete_retry_at(attempts, now).into(), copy_id.into()],
                 )?;
-                return Ok(Some("needs_operator"));
+                return Ok(Some("retry"));
+            }
+            let attempts = int(&current["archive_attempts"]) + 1;
+            if step == RetireStep::Unarchive && unarchive_gives_up(attempts) {
+                // Left archived, as it was, and the link suspended: its 7 days run from the first archive.
+                exec(
+                    sql,
+                    "UPDATE copy_retirement SET state = 'archived', archived_at = COALESCE(archived_at, since), archive_attempts = 0, next_at = NULL WHERE copy_id = ?",
+                    vec![copy_id.into()],
+                )?;
+                return Ok(Some("unarchive_given_up"));
             }
             exec(
                 sql,
-                "UPDATE copy_retirement SET attempts = ?, next_at = ? WHERE copy_id = ?",
-                vec![
-                    attempts.into(),
-                    podster_core::upstream_link::delete_retry_at(attempts, now).into(),
-                    copy_id.into(),
-                ],
+                "UPDATE copy_retirement SET archive_attempts = ?, next_at = ? WHERE copy_id = ?",
+                vec![attempts.into(), delete_retry_at(attempts, now).into(), copy_id.into()],
             )?;
             Ok(Some("retry"))
         })?;
@@ -887,9 +994,9 @@ impl Workspace {
                 "{}",
                 json!({ "event": "repository.copy_needs_operator", "ws": room, "repository": copy_id, "status": status })
             ),
-            Some("retry") => console_error!(
+            Some("retry") | Some("unarchive_given_up") => console_error!(
                 "{}",
-                json!({ "event": "repository.copy_retire", "ws": room, "repository": copy_id, "step": word, "outcome": "not_done", "status": status })
+                json!({ "event": "repository.copy_retire", "ws": room, "repository": copy_id, "step": word, "outcome": recorded.unwrap_or_default(), "status": status })
             ),
             Some(outcome) => console_log!(
                 "{}",
@@ -898,9 +1005,8 @@ impl Workspace {
             None => {}
         }
         if recorded == Some("unarchived") {
-            // Unarchived: read back, and ready again if it's as readiness needs. The retirement ends once the link is
-            // no longer suspended; a read-back that couldn't be made leaves it to unarchive again next time, which is
-            // harmless on an unarchived copy.
+            // Unarchived: read back, and ready again if it's as readiness needs. The retirement ends once the link is no
+            // longer suspended; a read-back that couldn't be made is counted with the unarchive's tries, and tried again.
             if let Some(link) = watched(&sql)? {
                 self.read_back_and_ready(&link, &room).await?;
             }
@@ -912,29 +1018,46 @@ impl Workspace {
                 )?
                 .first()
                 .is_some_and(|row| row["status"].as_str() == Some("suspended"));
-                if still {
-                    exec(
-                        sql,
-                        "UPDATE copy_retirement SET attempts = attempts + 1, next_at = ? WHERE copy_id = ? AND state = 'unarchiving'",
-                        vec![(now_ms() + HOUR_MS).into(), copy_id.into()],
-                    )
-                } else {
-                    exec(
+                if !still {
+                    return exec(
                         sql,
                         "DELETE FROM copy_retirement WHERE copy_id = ? AND state = 'unarchiving'",
                         vec![copy_id.into()],
-                    )
+                    );
                 }
+                let attempts = rows(
+                    sql,
+                    "SELECT archive_attempts FROM copy_retirement WHERE copy_id = ? AND state = 'unarchiving'",
+                    vec![copy_id.into()],
+                )?
+                .first()
+                .map_or(0, |row| int(&row["archive_attempts"]))
+                    + 1;
+                if unarchive_gives_up(attempts) {
+                    // The copy is unarchived on GitHub now, so it's archived again, as the link is still suspended.
+                    return exec(
+                        sql,
+                        "UPDATE copy_retirement SET state = 'archiving', archived_at = NULL, archive_attempts = 0, next_at = NULL
+                         WHERE copy_id = ? AND state = 'unarchiving'",
+                        vec![copy_id.into()],
+                    );
+                }
+                exec(
+                    sql,
+                    "UPDATE copy_retirement SET archive_attempts = ?, next_at = ? WHERE copy_id = ? AND state = 'unarchiving'",
+                    vec![attempts.into(), (now_ms() + HOUR_MS).into(), copy_id.into()],
+                )
             })?;
         }
         Ok(())
     }
 
     /// Clears the upstream's IDs from the link's row in D1's `repo_room_index`, once the room is deleted or the copy has
-    /// ended. Only this room's row is touched.
+    /// ended. Only this room's row is touched. Everything it needs is on the retirement's row and the room's own ID, so it
+    /// still works after the room's erasure.
     async fn unroute_pass(&self) -> R<()> {
         let sql = self.state.storage().sql();
-        let Some((link_id, copy_id)) = unroute_owed(&sql)? else {
+        let Some(copy_id) = unroute_owed(&sql)? else {
             return Ok(());
         };
         let room = objects::room_id(&sql)?;
@@ -944,11 +1067,10 @@ impl Workspace {
             .run()
             .await?;
         self.in_transaction(move |sql| {
-            check_row(sql, &link_id)?;
             exec(
                 sql,
-                "UPDATE upstream_check SET unrouted_at = ? WHERE link_id = ?",
-                vec![now_ms().into(), link_id.as_str().into()],
+                "UPDATE copy_retirement SET unrouted_at = ? WHERE copy_id = ?",
+                vec![now_ms().into(), copy_id.into()],
             )
         })?;
         console_log!(

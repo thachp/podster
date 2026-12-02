@@ -122,7 +122,7 @@ const readDue = (r: Room) => rowsOf(r.id, "UPDATE repo_link SET created_at = cre
   .then(() => rowsOf(r.id, "UPDATE upstream_check SET checked_at = checked_at - ?", DAY + 1))
   .then(() => rowsOf(r.id, "DELETE FROM repo_read WHERE caller = 'upstream_read'"));
 const link = async (r: Room) => (await rowsOf(r.id, "SELECT status, status_reason, default_branch FROM repo_link"))[0];
-const retirement = async (r: Room) => (await rowsOf(r.id, "SELECT copy_id, cause, state, attempts, archived_at IS NOT NULL AS archived, ended_at IS NOT NULL AS ended FROM copy_retirement"));
+const retirement = async (r: Room) => (await rowsOf(r.id, "SELECT copy_id, cause, state, delete_attempts AS attempts, archived_at IS NOT NULL AS archived, ended_at IS NOT NULL AS ended FROM copy_retirement"));
 const events = (r: Room) => rowsOf(r.id, "SELECT type, reason FROM event WHERE type LIKE 'repository.%' AND type NOT IN ('repository.requested', 'repository.ready') ORDER BY seq");
 const routing = async (copy: number) => BINDINGS.DB.prepare("SELECT workspace_id, upstream_repo_id, upstream_installation_id FROM repo_room_index WHERE provider = 'github' AND provider_repo_id = ?").bind(copy).first();
 const forkOf = async (upstream: number) => (await seen(upstream)).forks[0];
@@ -222,6 +222,35 @@ describe("the person's repository changes on GitHub", () => {
     expect((await must(r.owner, "GET", `/v1/workspaces/${r.id}/repository`)).repository.copy_delete_at).toBeNull();
   });
 
+  it("archives the copy again when access is lost while it's being unarchived, and caps the unarchive's tries", async () => {
+    const r = await room();
+    const { upstream, fork } = await linked(r);
+    await upstreamIs(upstream, { access: 404 });
+    await readDue(r);
+    await alarmPass(stub(r.id));
+    // Access comes back, but the unarchive fails: the copy stays owed its unarchive.
+    await upstreamIs(upstream, { access: 0, script: { archive: 500 } });
+    await readDue(r);
+    await alarmPass(stub(r.id));
+    expect(await retirement(r)).toMatchObject([{ state: "unarchiving" }]);
+    expect(await rowsOf(r.id, "SELECT archive_attempts, delete_attempts FROM copy_retirement")).toEqual([{ archive_attempts: 1, delete_attempts: 0 }]);
+    // Access lost again before it went through: archived again, and its 7 days start over.
+    await upstreamIs(upstream, { access: 404, script: { archive: 200 } });
+    await readDue(r);
+    await alarmPass(stub(r.id));
+    expect(await retirement(r)).toMatchObject([{ copy_id: fork.id, state: "archived", attempts: 0 }]);
+    expect(await link(r)).toMatchObject({ status: "suspended", status_reason: "upstream_access_lost" });
+    // Back once more, and the unarchive keeps failing: after its last try the copy is left archived and the link suspended.
+    await upstreamIs(upstream, { access: 0, script: { archive: 500 } });
+    await readDue(r);
+    await alarmPass(stub(r.id));
+    await rowsOf(r.id, "UPDATE copy_retirement SET archive_attempts = 11, next_at = NULL");
+    await alarmPass(stub(r.id));
+    expect(await retirement(r)).toMatchObject([{ state: "archived", attempts: 0 }]);
+    expect(await rowsOf(r.id, "SELECT archive_attempts FROM copy_retirement")).toEqual([{ archive_attempts: 0 }]);
+    expect(await link(r)).toMatchObject({ status: "suspended" });
+  });
+
   it("suspends the link only after two looks a minute apart find the repository gone", async () => {
     const r = await room();
     const { upstream, fork } = await linked(r);
@@ -302,10 +331,12 @@ describe("the person's repository changes on GitHub", () => {
     expect(await rowsOf(r.id, "SELECT upstream_default_branch FROM repo_link_source")).toEqual([{ upstream_default_branch: "trunk" }]);
     const copy = await forkOf(upstream.id);
     expect(copy.defaultBranch).toBe("trunk");
-    // Made at the copy's last synced head, by the merge App; the old branch keeps its head under its own name.
+    // Made at the copy's last synced head, by the merge App.
     expect(copy.head).toBe(FORKED);
-    expect(copy.refs).toEqual({ main: FORKED });
     const s = await seen(upstream.id);
+    // The old default branch, at the last synced head, is gone too, removed by the App that made the new one.
+    expect(copy.refs).toEqual({});
+    expect(s.calls.filter((c) => c.method === "DELETE" && c.path.startsWith("/repositories/:fork/git/refs/")).map((c) => c.who)).toEqual(["send"]);
     expect(s.calls.filter((c) => c.path === "/repositories/:fork/git/refs").map((c) => c.body)).toEqual([{ ref: "refs/heads/trunk", sha: FORKED }]);
     expect(s.calls.filter((c) => c.who === "setup" && c.method === "PATCH").map((c) => c.body)).toContainEqual({ default_branch: "trunk" });
     expect(s.live).toEqual([]);
@@ -326,6 +357,23 @@ describe("the person's repository changes on GitHub", () => {
     expect(await link(r)).toMatchObject({ status: "ready", status_reason: null });
     expect(upstreamWrites(await seen(upstream.id))).toEqual([]);
     expect(fork.id).toBe(copy.id);
+  });
+
+  it("follows a rename the daily read finds, and keeps the old default branch when it isn't at the last synced head", async () => {
+    const r = await room();
+    const { upstream, fork } = await linked(r);
+    // Something put a commit on the copy's default branch that no sync did.
+    await control("/diverge", { fork: fork.id, sha: "ef".repeat(20) });
+    await upstreamIs(upstream, { defaultBranch: "trunk" });
+    await readDue(r);
+    await alarmPass(stub(r.id));
+    expect(await link(r)).toMatchObject({ status: "ready", default_branch: "trunk" });
+    const copy = await forkOf(upstream.id);
+    expect(copy.defaultBranch).toBe("trunk");
+    expect(copy.head).toBe(FORKED);
+    // Left as it is: never deleted, since it holds a commit Podster's sync didn't put there.
+    expect(copy.refs).toEqual({ main: "ef".repeat(20) });
+    expect((await seen(upstream.id)).calls.filter((c) => c.method === "DELETE" && c.path.startsWith("/repositories/:fork/git/refs/"))).toEqual([]);
   });
 
   it("follows a rename the daily read finds, and degrades rather than adopt a branch of that name at another commit", async () => {
@@ -352,10 +400,12 @@ describe("deleting the copy", () => {
     expect(await link(r)).toMatchObject({ status: "suspended", status_reason: "upstream_access_lost" });
     expect(await retirement(r)).toEqual([]);
     // A retirement recorded for it anyway is refused at the call, from the request's own row.
-    await rowsOf(r.id, "INSERT INTO copy_retirement (copy_id, cause, state, since, archived_at) VALUES (?, 'upstream_access_lost', 'archived', 1, 1)", fork.id);
+    await rowsOf(r.id, "INSERT INTO copy_retirement (copy_id, created_repo_id, cause, state, since, archived_at) VALUES (?, ?, 'upstream_access_lost', 'archived', 1, 1)", fork.id, fork.id);
     await alarmPass(stub(r.id));
     expect(retireCalls(await seen(upstream.id))).toEqual([]);
     expect((await forkOf(upstream.id)).deleted).toBe(false);
+    // Failing closed: left for an operator, and never tried again.
+    expect(await retirement(r)).toMatchObject([{ state: "needs_operator", ended: 1 }]);
   });
 
   it("stops a delete that keeps failing after a bounded number of tries, and leaves it for an operator", async () => {
@@ -370,7 +420,7 @@ describe("deleting the copy", () => {
     const [{ next_at }] = await rowsOf(r.id, "SELECT next_at FROM copy_retirement");
     expect(next_at).toBeGreaterThan(0);
     // The eleventh failed try in a row, then the twelfth, which is the last.
-    await rowsOf(r.id, "UPDATE copy_retirement SET attempts = 10, next_at = NULL");
+    await rowsOf(r.id, "UPDATE copy_retirement SET delete_attempts = 10, next_at = NULL");
     await alarmPass(stub(r.id));
     expect(await retirement(r)).toMatchObject([{ state: "archived", attempts: 11 }]);
     await rowsOf(r.id, "UPDATE copy_retirement SET next_at = NULL");
@@ -421,6 +471,8 @@ describe("the room is deleted", () => {
     // In the delete's own transaction.
     expect(await link(r)).toMatchObject({ status: "suspended", status_reason: "room_deleted" });
     expect(await retirement(r)).toMatchObject([{ copy_id: fork.id, cause: "room_deleted", state: "archiving" }]);
+    // The created copy's ID is on the retirement's own row, for the delete after the erasure.
+    expect(await rowsOf(r.id, "SELECT created_repo_id FROM copy_retirement")).toEqual([{ created_repo_id: fork.id }]);
     await alarmPass(stub(r.id));
     expect((await forkOf(upstream.id)).archived).toBe(true);
     expect(await retirement(r)).toMatchObject([{ state: "archived" }]);
@@ -444,6 +496,68 @@ describe("the room is deleted", () => {
     expect(await retirement(r)).toMatchObject([{ copy_id: fork.id, cause: "room_deleted", state: "deleted", ended: 1 }]);
     // The person's repository and their pull requests are theirs: nothing was written or closed there.
     expect(upstreamWrites(await seen(upstream.id))).toEqual([]);
+  });
+
+  it("never deletes after the erasure when the retirement's own record doesn't name the copy, and leaves it for an operator", async () => {
+    const r = await room();
+    const { upstream, fork } = await linked(r);
+    await remove(r);
+    await alarmPass(stub(r.id));
+    await rowsOf(r.id, "UPDATE copy_retirement SET created_repo_id = NULL");
+    const [{ deleted_at }] = await rowsOf(r.id, "SELECT deleted_at FROM room_deletion");
+    await inRoom(r.id, (sql) => {
+      sql.exec("CREATE TABLE IF NOT EXISTS test_deletion_now (at INTEGER)");
+      sql.exec("INSERT INTO test_deletion_now (at) VALUES (?)", deleted_at + WEEK);
+    });
+    await alarmPass(stub(r.id));
+    // Erased, and the request's row with it: nothing else names the copy, so nothing is deleted.
+    expect(await rowsOf(r.id, "SELECT * FROM repo_request_source")).toEqual([]);
+    expect(retireCalls(await seen(upstream.id))).toEqual(["archive"]);
+    expect((await forkOf(upstream.id)).deleted).toBe(false);
+    expect(await retirement(r)).toMatchObject([{ copy_id: fork.id, state: "needs_operator", ended: 1 }]);
+  });
+
+  it("archives the copy of a link an operator's takedown suspended, and keeps the takedown on restore", async () => {
+    const r = await room();
+    const { upstream, fork } = await linked(r);
+    await rowsOf(r.id, "UPDATE repo_link SET status = 'suspended', status_reason = 'operator_takedown'");
+    await remove(r);
+    expect(await link(r)).toMatchObject({ status: "suspended", status_reason: "operator_takedown" });
+    expect(await retirement(r)).toMatchObject([{ copy_id: fork.id, cause: "room_deleted", state: "archiving" }]);
+    await alarmPass(stub(r.id));
+    expect((await forkOf(upstream.id)).archived).toBe(true);
+    const restored = await stub(r.id).fetch("https://do/internal/operator-room-restore", { method: "POST", body: JSON.stringify({ operator: OPERATOR, key: `ec-restore-${crypto.randomUUID()}` }) });
+    expect(restored.status).toBe(200);
+    await alarmPass(stub(r.id));
+    // The takedown stands, and its copy stays archived for the operator.
+    expect(await link(r)).toMatchObject({ status: "suspended", status_reason: "operator_takedown" });
+    expect(retireCalls(await seen(upstream.id))).toEqual(["archive"]);
+  });
+
+  it("makes a retirement that was unarchiving the room's, and never unarchives a deleted room's copy or readies its link", async () => {
+    const r = await room();
+    const { upstream, fork } = await linked(r);
+    await upstreamIs(upstream, { access: 404 });
+    await readDue(r);
+    await alarmPass(stub(r.id));
+    // Access comes back, and the unarchive is under way when the room is deleted.
+    await upstreamIs(upstream, { access: 0, script: { archive: 500 } });
+    await readDue(r);
+    await alarmPass(stub(r.id));
+    expect(await retirement(r)).toMatchObject([{ state: "unarchiving" }]);
+    await upstreamIs(upstream, { script: { archive: 200 } });
+    await remove(r);
+    expect(await retirement(r)).toMatchObject([{ copy_id: fork.id, cause: "room_deleted", state: "archiving" }]);
+    await alarmPass(stub(r.id));
+    expect((await forkOf(upstream.id)).archived).toBe(true);
+    expect(await retirement(r)).toMatchObject([{ state: "archived" }]);
+    // Even a row that says unarchiving is never unarchived while the room is deleted, and the link is never ready.
+    const unarchives = retireCalls(await seen(upstream.id)).filter((c) => c === "unarchive").length;
+    await rowsOf(r.id, "UPDATE copy_retirement SET state = 'unarchiving', next_at = NULL");
+    await alarmPass(stub(r.id));
+    expect(retireCalls(await seen(upstream.id)).filter((c) => c === "unarchive").length).toBe(unarchives);
+    expect((await forkOf(upstream.id)).archived).toBe(true);
+    expect(await link(r)).toMatchObject({ status: "suspended" });
   });
 
   it("brings the copy back with the room: unarchived, read back, ready and routed again", async () => {

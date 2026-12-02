@@ -342,6 +342,16 @@ export async function fakeGithubUpstream(request: Request): Promise<Response | n
       fork.refs[name] = body?.sha;
       return json({ ref: body?.ref, object: { type: "commit", sha: body?.sha } }, 201);
     }
+    // A branch removed, as GitHub does: never the default branch.
+    const dropped = rest.match(/^\/git\/refs\/([^/]+)$/);
+    if (dropped && request.method === "DELETE") {
+      if (held.permissions.contents !== "write") return json({ message: "Resource not accessible by integration" }, 403);
+      const name = decodeURIComponent(dropped[1]).replace(/^heads\//, "");
+      if (name === fork.defaultBranch) return json({ message: "Cannot delete the default branch" }, 422);
+      if (!fork.refs[name]) return json({ message: "Reference does not exist" }, 422);
+      delete fork.refs[name];
+      return json(null, 204);
+    }
     if (rest === "/merge-upstream" && request.method === "POST") {
       const scripted = up.script.sync;
       if (typeof scripted === "number") return json({ message: "SECRET-PROVIDER-TEXT" }, scripted);

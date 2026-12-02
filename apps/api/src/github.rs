@@ -1764,6 +1764,62 @@ impl MergeApp {
         self.make_branch(repo_id, &branch, sha).await
     }
 
+    /// After the copy's default branch moved to the renamed one (slice E8), removes the old default branch, with the token
+    /// that made the new one, only while it is exactly at `sha`, the copy's last synced head: then nothing but Podster's
+    /// own sync ever put a commit there. At any other commit it is left as it is. `Ok(true)` once it's gone.
+    pub async fn drop_old_branch(
+        &self,
+        repo_id: i64,
+        branch: &str,
+        sha: &str,
+    ) -> MergeStepRead<std::result::Result<bool, Failure>> {
+        let Some(branch) = plain(&Value::from(branch), 255).filter(|_| valid_commit_sha(sha))
+        else {
+            return MergeStepRead {
+                answer: Err(Failure::Unreadable),
+                failed_at_mint: true,
+                revoked: true,
+            };
+        };
+        let token = match self.narrow(repo_id, TokenPermissions::BRANCHER).await {
+            Ok(token) => token,
+            Err((failure, revoked)) => {
+                return MergeStepRead {
+                    answer: Err(failure),
+                    failed_at_mint: true,
+                    revoked,
+                }
+            }
+        };
+        let path = format!(
+            "/repositories/{repo_id}/git/ref/{}",
+            segment(&format!("heads/{branch}"))
+        );
+        let answer = match call(Method::Get, &path, &token, None).await {
+            Ok((200, found)) if found["object"]["sha"].as_str() == Some(sha) => {
+                let path = format!(
+                    "/repositories/{repo_id}/git/refs/{}",
+                    segment(&format!("heads/{branch}"))
+                );
+                match call(Method::Delete, &path, &token, None).await {
+                    Ok((204, _)) => Ok(true),
+                    Ok((status, _)) => Err(Failure::Status(status)),
+                    Err(failure) => Err(failure),
+                }
+            }
+            Ok((200, _)) => Ok(false),
+            Ok((404, _)) => Ok(true),
+            Ok((status, _)) => Err(Failure::Status(status)),
+            Err(failure) => Err(failure),
+        };
+        let revoked = self.tokens.revoke_token(&token).await == Revoked::Gone;
+        MergeStepRead {
+            answer,
+            failed_at_mint: false,
+            revoked,
+        }
+    }
+
     async fn make_branch(
         &self,
         repo_id: i64,

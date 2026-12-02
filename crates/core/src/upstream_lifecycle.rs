@@ -38,6 +38,10 @@ pub const UPSTREAM_READ_RETRY_MS: i64 = 60 * 60 * 1000;
 /// a minute doubling to an hour, so about a working day in all. A `403` that never changes stops here, rather than
 /// trying every hour for ever.
 pub const MAX_COPY_DELETE_ATTEMPTS: i64 = 12;
+/// How many times a copy's unarchive, with the read-back after it, is tried in a row before the copy is left archived and
+/// the link suspended, as it was. Counted apart from the delete's tries, so an unarchive that keeps failing never uses
+/// up the delete's.
+pub const MAX_COPY_UNARCHIVE_ATTEMPTS: i64 = 12;
 
 /// What the day's read of the person's repository came to, as the room's job hands it over.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -279,6 +283,8 @@ pub struct Retirement {
     pub next_at: Option<i64>,
     /// For [`RetireCause::RoomDeleted`]: whether the room's content has been erased, which ends its 7 days for good.
     pub room_erased: bool,
+    /// Whether the room is deleted now: a deleted room's copy is never unarchived, whatever the cause.
+    pub room_deleted: bool,
 }
 
 /// What the room's job does next for a copy being retired.
@@ -320,6 +326,7 @@ pub fn retire_step(retirement: &Retirement, now: i64) -> RetireStep {
     };
     match retirement.state {
         RetireState::Deleted | RetireState::NeedsOperator => RetireStep::Done,
+        RetireState::Unarchiving if retirement.room_deleted => RetireStep::Done,
         RetireState::Unarchiving => at(RetireStep::Unarchive),
         RetireState::Archiving | RetireState::Archived => {
             let due = match retirement.cause {
@@ -355,6 +362,23 @@ pub fn delete_gives_up(attempts: i64) -> bool {
 /// names that same one.
 pub fn may_retire(link_repo_id: i64, created: Option<i64>) -> bool {
     link_repo_id > 0 && created == Some(link_repo_id)
+}
+
+/// Whether an unarchive that wasn't done, on its `attempts`th try, gives up and leaves the copy archived.
+pub fn unarchive_gives_up(attempts: i64) -> bool {
+    attempts >= MAX_COPY_UNARCHIVE_ATTEMPTS
+}
+
+/// Whether a delete of `copy_id` may be sent, at the moment it would be (the security review of PR 823): only when the
+/// retirement's own record of the created copy names exactly it, and, while the room still holds its request's row
+/// (`request_created`, `None` once the room's erasure has removed it), that row names exactly it too. Anything missing
+/// or different fails closed: nothing is deleted, and the copy is left for an operator.
+pub fn may_delete(
+    copy_id: i64,
+    recorded: Option<i64>,
+    request_created: Option<Option<i64>>,
+) -> bool {
+    may_retire(copy_id, recorded) && request_created.is_none_or(|created| created == Some(copy_id))
 }
 
 #[cfg(test)]
@@ -513,6 +537,7 @@ mod tests {
             archived_at: None,
             next_at: None,
             room_erased: false,
+            room_deleted: false,
         }
     }
 
@@ -583,6 +608,20 @@ mod tests {
     fn deletes_are_capped_and_only_ever_of_the_copy_made() {
         assert!(!delete_gives_up(MAX_COPY_DELETE_ATTEMPTS - 1));
         assert!(delete_gives_up(MAX_COPY_DELETE_ATTEMPTS));
+        assert!(may_delete(7, Some(7), None));
+        assert!(may_delete(7, Some(7), Some(Some(7))));
+        assert!(!may_delete(7, None, None));
+        assert!(!may_delete(7, Some(8), None));
+        assert!(!may_delete(7, Some(7), Some(None)));
+        assert!(!may_delete(7, Some(7), Some(Some(8))));
+        assert!(!unarchive_gives_up(MAX_COPY_UNARCHIVE_ATTEMPTS - 1));
+        assert!(unarchive_gives_up(MAX_COPY_UNARCHIVE_ATTEMPTS));
+        // A deleted room's copy is never unarchived.
+        let deleted = Retirement {
+            room_deleted: true,
+            ..retiring(RetireCause::AccessLost, RetireState::Unarchiving)
+        };
+        assert_eq!(retire_step(&deleted, 0), RetireStep::Done);
         assert!(may_retire(7, Some(7)));
         assert!(!may_retire(7, Some(8)));
         assert!(!may_retire(7, None));

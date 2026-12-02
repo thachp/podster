@@ -7,7 +7,21 @@ import { eventLabel } from "../activity/event-labels";
 import { forgetRoomRepositories } from "../settings/repository-read";
 import type { RoomRepository, UpstreamPullRequest } from "../settings/repository-model";
 import { mergeLabel, TaskChangePanel, type PullRequestChange } from "./task-change";
-import { failureSentence, SEND_TO_GITHUB } from "./task-merge";
+import {
+  explainMergeRefusal,
+  explainSendRefusal,
+  failureSentence,
+  PUBLIC_SELF_MERGE_ACKNOWLEDGE,
+  PUBLIC_SELF_SEND_ACKNOWLEDGE,
+  PUBLIC_SELF_SEND_WARNING,
+  REVIEW_AGAIN,
+  REVIEWER_UNKNOWN,
+  SELF_REVIEWED_SEND_WARNING,
+  SELF_REVIEWED_WARNING,
+  SELF_SEND_REASON,
+  SELF_SEND_REFUSAL,
+  SEND_TO_GITHUB,
+} from "./task-merge";
 import { verbFor, type Room, type Task, type TaskDetail } from "./task-model";
 import { TaskSheet } from "./task-sheet";
 import { UpstreamPullRequestRow } from "./upstream-pr";
@@ -95,6 +109,67 @@ describe("in a room on the person's own repository", () => {
     expect(screen.getAllByText("Sent to GitHub").length).toBeGreaterThan(0);
     expect(screen.getByRole("link", { name: "Open on GitHub" })).toHaveAttribute("href", "https://github.com/bakery-on-elm/menu-site/pull/41");
     expect(screen.queryByRole("button", { name: SEND_TO_GITHUB })).toBeNull();
+  });
+});
+
+describe("the self-merge acknowledgement and refusals in a room on the person's own repository", () => {
+  it("asks for the public acknowledgement in the send's words", async () => {
+    reads.task = () => json(200, detail({ public_acknowledgement_for_viewer: true }));
+    await open();
+    await userEvent.click(await screen.findByRole("button", { name: SEND_TO_GITHUB }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(within(dialog).getByRole("note")).toHaveTextContent(PUBLIC_SELF_SEND_WARNING);
+    expect(within(dialog).queryByRole("checkbox", { name: PUBLIC_SELF_MERGE_ACKNOWLEDGE })).toBeNull();
+    expect(within(dialog).getByRole("button", { name: "Send" })).toBeDisabled();
+    await userEvent.click(within(dialog).getByRole("checkbox", { name: PUBLIC_SELF_SEND_ACKNOWLEDGE }));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(calls.find((call) => call.method === "POST")?.body).toMatchObject({ public_repository_acknowledged: true }));
+  });
+
+  it("warns a self-reviewed send in the send's words", async () => {
+    reads.task = () => json(200, detail({ self_review_for_viewer: true }));
+    await open();
+    await userEvent.click(await screen.findByRole("button", { name: SEND_TO_GITHUB }));
+    const note = within(await screen.findByRole("alertdialog")).getByRole("note");
+    expect(note).toHaveTextContent(SELF_REVIEWED_SEND_WARNING);
+    expect(note).not.toHaveTextContent(SELF_REVIEWED_WARNING);
+  });
+
+  it("says the read's self-merge hint as sending", async () => {
+    reads.task = () => json(200, detail({ viewer_merge_refusal: "self_merge" }));
+    await open();
+    expect(await screen.findByText(SELF_SEND_REASON)).toBeInTheDocument();
+    expect(screen.getByText("Approving doesn't send anything to GitHub. Sending is a separate step.")).toBeInTheDocument();
+  });
+
+  it("says the send's refusal in the send's words", async () => {
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? "GET";
+      calls.push({ url, method, body: init?.body ? JSON.parse(init.body as string) : undefined });
+      if (url.endsWith("/repository/grants")) return json(200, { grants: [MERGE_GRANT] });
+      if (url.endsWith("/repository")) return reads.repository();
+      if (url.endsWith("/merge")) return json(403, { error: { code: "self_merge", message: "no" } });
+      return reads.task();
+    });
+    await open();
+    await userEvent.click(await screen.findByRole("button", { name: SEND_TO_GITHUB }));
+    await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Send" }));
+    expect(await screen.findByText(SELF_SEND_REFUSAL)).toBeInTheDocument();
+  });
+
+  const CODES = ["unknown", "merge_unavailable", "grant_required", "public_participant", "self_merge", "public_repository_unacknowledged", "self_review", REVIEWER_UNKNOWN, REVIEW_AGAIN, "controller_departed", "task_not_linked", "repo_not_ready", "not_approved", "commit_changed", "change_not_found", "review_required", "change_unwatched", "merge_already_requested", "already_merged", "merge_request_limit", "rate_limited", "access_revoked", "agent_disconnected", "not_found", "standing_unknown", "grant_expired", "grant_stale", "submission_mismatch", "task_not_found", "invalid_argument", "workspace_archived", "something_new"];
+
+  it.each(CODES)("%s never says merge, except the merge grant's name", (code) => {
+    const sentence = explainSendRefusal(code, 403);
+    expect(sentence.replace(/merge grant/g, "")).not.toMatch(/merg/i);
+    expect(sentence).toMatch(/\S/);
+  });
+
+  it("keeps a merge's own refusals in a managed room", () => {
+    expect(explainMergeRefusal("self_review", 403)).toMatch(/can't be merged yet/);
+    expect(explainSendRefusal("self_review", 403)).toMatch(/can't be sent to GitHub yet/);
+    expect(explainSendRefusal("something_new", 500)).toBe(explainSendRefusal("unknown"));
+    expect(explainSendRefusal("something_new", 409)).toMatch(/^Nothing was sent to GitHub\. .*something_new/);
   });
 });
 

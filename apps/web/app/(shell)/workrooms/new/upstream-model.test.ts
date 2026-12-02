@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { callbackOutcome, explainLinkRefusal, isGithubInstallUrl, outcomeNotice, refusalLine, sizeText, upstreamOffer } from "./upstream-model";
+import { afterEach, describe, expect, it } from "vitest";
+import { callbackOutcome, dropReturn, explainLinkRefusal, isGithubInstallUrl, keepReturn, linkRefusedHref, outcomeNotice, refusalLine, returnHref, sizeText, takeReturn, upstreamOffer, upstreamRepositories } from "./upstream-model";
 
 describe("upstreamOffer", () => {
   it("shows the choice only while the installations read answers", () => {
@@ -59,4 +59,46 @@ it("says a size in plain words", () => {
   expect(sizeText(12)).toBe("12 KB");
   expect(sizeText(2048)).toBe("2.0 MB");
   expect(sizeText(2 * 1024 * 1024)).toBe("2.0 GB");
+});
+
+describe("upstreamRepositories", () => {
+  const good = { id: 11, full_name: "acme/site", visibility: "public", default_branch: "main", size_kb: 10, archived: false, fork: false, pickable: true, refusal: null };
+  it("keeps entries of the contract's shape and drops the rest, so one bad entry can't break the search", () => {
+    const list = upstreamRepositories({ installation_id: 7, truncated: false, repositories: [good, { ...good, id: 12, full_name: 5 }, { ...good, id: 13, full_name: null }, { ...good, id: 0 }, { ...good, id: 14, default_branch: {} }, { ...good, id: 15, visibility: "secret" }, { ...good, id: 16, pickable: "yes" }, { ...good, id: 17, refusal: 3 }, null, "acme/x", { ...good, id: 18, refusal: "upstream_archived", pickable: false }] });
+    expect(list?.repositories.map((repo) => repo.id)).toEqual([11, 18]);
+    expect(list?.truncated).toBe(false);
+  });
+  it("is null when there's no list at all", () => {
+    expect(upstreamRepositories(null)).toBeNull();
+    expect(upstreamRepositories({ repositories: "x" })).toBeNull();
+    expect(upstreamRepositories("x")).toBeNull();
+  });
+});
+
+describe("the room to go back to after GitHub", () => {
+  afterEach(() => window.sessionStorage.clear());
+  it("is given back once, within GitHub's 10 minutes", () => {
+    keepReturn("ws_1", 1_000);
+    expect(takeReturn(1_000 + 10 * 60 * 1000)).toBe("ws_1");
+    expect(takeReturn(1_000)).toBeNull();
+  });
+  it("is dropped once it's older than that, or dropped by Start a workroom's own trip", () => {
+    keepReturn("ws_1", 1_000);
+    expect(takeReturn(1_000 + 10 * 60 * 1000 + 1)).toBeNull();
+    keepReturn("ws_1", 1_000);
+    dropReturn();
+    expect(takeReturn(1_000)).toBeNull();
+  });
+  it("is never anything but a room ID's shape", () => {
+    for (const room of ["../../evil", "//evil.example", "ws 1", "", "x".repeat(129)]) {
+      window.sessionStorage.setItem("podster-upstream-return", JSON.stringify({ room, at: 1_000 }));
+      expect(takeReturn(1_000)).toBeNull();
+    }
+    window.sessionStorage.setItem("podster-upstream-return", "{not json");
+    expect(takeReturn(1_000)).toBeNull();
+  });
+  it("leads to this site's own pages only", () => {
+    expect(returnHref("ws_1", "connected")).toBe("/w/ws_1/settings?section=code&github=connected");
+    expect(linkRefusedHref("ws_1")).toBe("/w/ws_1/settings?section=code&repository=link-refused");
+  });
 });

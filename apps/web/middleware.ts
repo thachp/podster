@@ -12,5 +12,5 @@ export function middleware(request: NextRequest) {
 }
 
 // GitHub's return from the upstream App's install (issue 741) is a route that passes it on, and its address holds a code and
-// a `state`, so nothing here copies it into a header.
-export const config = { matcher: ["/((?!api/|_next/|github/upstream/callback).*)"] };
+// a `state`, so nothing here copies it into a header. Anchored, so only that exact path is left out.
+export const config = { matcher: ["/((?!api/|_next/|github/upstream/callback$).*)"] };

@@ -22,7 +22,7 @@ import { blankRole, draftOf, suggestedRepoName, TEAMS, type RepoOffer, type Role
 import { RolesPanel } from "./roles-panel";
 import { CodePanel, type CodeSource } from "./code-panel";
 import { FilesField, MAX_FILES, type ChosenFile } from "./files-field";
-import { explainLinkRefusal, type CallbackOutcome, type UpstreamOffer, type UpstreamPick } from "./upstream-model";
+import { dropReturn, explainLinkRefusal, linkRefusedHref, type CallbackOutcome, type UpstreamOffer, type UpstreamPick } from "./upstream-model";
 
 const MAX_NAME_BYTES = 200;
 const MAX_GOAL_BYTES = 2048;
@@ -125,6 +125,8 @@ const DRAFT_KEY = "podster-create-draft";
 type Draft = { name: string; goal: string; context: string; visibility: "private" | "public" };
 
 function keepDraft(draft: Draft) {
+  // Leaving from here, so GitHub's return stays here, whatever a workroom's panel kept before.
+  dropReturn();
   try {
     window.sessionStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
   } catch {
@@ -255,10 +257,11 @@ export function CreateWorkroomForm({ release = "unknown", repo = "unknown", upst
     setRoles((all) => all.map((role) => (role.key === key ? { ...role, ...change } : role)));
   };
 
-  // Back from GitHub: what was typed before leaving comes back, once.
+  // Back from GitHub: what was typed before leaving comes back, once. Arriving any other way, a draft left from a trip that
+  // never came back is dropped, so it can't fill in a later, unrelated workroom.
   useEffect(() => {
-    if (!outcome) return;
     const draft = takeDraft();
+    if (!outcome) return;
     if (!draft) return;
     if (draft.name) setName(draft.name);
     if (draft.goal) setGoal(draft.goal);
@@ -537,7 +540,7 @@ export function CreateWorkroomForm({ release = "unknown", repo = "unknown", upst
               </p>
               {notConfirmed.length > 0 ? <p>We can&apos;t tell whether these were added, so check Team before adding them yourself: {notConfirmed.map((role) => plainName(role.title)).join(", ")}.</p> : null}
               {refused.length > 0 ? <p>These weren&apos;t added: {refused.map((role) => plainName(role.title)).join(", ")}. You can add them on Team.</p> : null}
-              {repoStep?.state === "refused" && wantsLink ? <p>Your repository wasn&apos;t linked. {repoStep.text} Linking one to a workroom that already exists isn&apos;t offered yet; the owner or an admin can ask for a new repository in Code and releases.</p> : null}
+              {repoStep?.state === "refused" && wantsLink ? <p>Your repository wasn&apos;t linked. {repoStep.text} The owner or an admin can try again, or ask for a new repository instead, in Code and releases.</p> : null}
               {repoStep?.state === "refused" && !wantsLink ? <p>The repository wasn&apos;t asked for. {repoStep.text} The owner or an admin can ask for one in Code and releases.</p> : null}
               {repoStep?.state === "unknown" ? <p>{wantsLink ? "We can't tell whether linking your repository was asked for, so check Code and releases before trying again." : "We can't tell whether the repository was asked for, so check Code and releases before asking again there."}</p> : null}
               {filesRefused.map(({ key, file }) => (
@@ -558,7 +561,7 @@ export function CreateWorkroomForm({ release = "unknown", repo = "unknown", upst
                   Go to Team
                 </a>
                 {repoIssue ? (
-                  <a href={`/w/${madeRoom}/settings?section=code`} className="underline">
+                  <a href={repoStep?.state === "refused" && wantsLink ? linkRefusedHref(madeRoom) : `/w/${madeRoom}/settings?section=code`} className="underline">
                     Go to Code and releases
                   </a>
                 ) : null}

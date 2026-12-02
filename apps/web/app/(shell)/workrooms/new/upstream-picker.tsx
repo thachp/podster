@@ -19,6 +19,7 @@ import {
   type UpstreamPick,
   type UpstreamRepository,
   type UpstreamRepositoryList,
+  upstreamRepositories,
 } from "./upstream-model";
 
 type Props = {
@@ -61,7 +62,8 @@ export function UpstreamPicker({ offer, outcome, pick, onPick, locked, beforeLea
     void clientQuery<UpstreamRepositoryList>(`/api/github/upstream/repositories?installation=${encodeURIComponent(String(installation))}`, { signal: controller.signal })
       .then((result) => {
         if (controller.signal.aborted) return;
-        if (result.ok && Array.isArray(result.data?.repositories)) setRead({ kind: "loaded", list: result.data });
+        const list = result.ok ? upstreamRepositories(result.data) : null;
+        if (list) setRead({ kind: "loaded", list });
         else if (!result.ok) setRead({ kind: "failed", code: result.code, text: explainUpstreamRead(result.code, result.status) });
         else setRead({ kind: "failed", code: "error", text: explainUpstreamRead("error", 500) });
       })

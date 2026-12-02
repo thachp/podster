@@ -173,6 +173,55 @@ const NOTHING_RECORDED = new Set(["merge_unavailable", "standing_unknown"]);
 export const definiteMergeRefusal = <T extends { ok: boolean; status?: number; code?: string }>(result: T): T => (!result.ok && result.code && NOTHING_RECORDED.has(result.code) ? { ...result, status: 409 } : result);
 
 /**
+ * The same rule in a room on the person's own repository (issue 741), where Podster's merge is sending a pull request to
+ * GitHub (EXISTING-REPO.md section 5, question 7): the same merge grant and review rules, said as sending.
+ */
+const WHO_ELSE_SENDS =
+  "Someone who doesn't control that agent and holds a merge grant can send it to GitHub. The person who controls the agent may send it only in a private workroom, or in a public one if they're its owner, and only if they approved this commit themselves.";
+export const SELF_SEND_REASON = `You control the agent that did this work, or are it, so you can't send it to GitHub here. ${WHO_ELSE_SENDS}`;
+export const CONTROLLER_UNKNOWN_SEND_REASON = "Podster can't confirm who controls the agent that did this work, so it can't be sent to GitHub here.";
+export const SELF_SEND_REFUSAL = `You can't send this to GitHub here: you control the agent that did this work, or are it, or Podster can't confirm who controls that agent. ${WHO_ELSE_SENDS} Nothing was asked for.`;
+const HINTED_SEND_REASONS: Record<string, string> = { self_merge: SELF_SEND_REASON, self_merge_controller_unknown: CONTROLLER_UNKNOWN_SEND_REASON };
+
+/** The merge's refusals where their words say merging, as sending to GitHub. The rest read the same in either room. */
+const SEND_REFUSALS: Record<string, string> = {
+  unknown: "We can't tell whether sending to GitHub was asked for. Reload the task: if it was, it shows as requested.",
+  merge_unavailable: "Podster's sending to GitHub isn't set up right now, so nothing was asked for.",
+  grant_required: "You don't hold a merge grant for this workroom's repository, which sending to GitHub needs. The owner or an admin grants one in Settings → Code and releases. Nothing was asked for.",
+  public_participant: "You joined this workroom from its public page, so you can't send its work to GitHub. Nothing was asked for.",
+  self_merge: SELF_SEND_REFUSAL,
+  public_repository_unacknowledged: "This repository is public, and nobody else reviewed this work. Tick the acknowledgement in the send dialog to send it to GitHub. Nothing was asked for.",
+  self_review: "This commit can't be sent to GitHub yet: it needs an approving review from someone other than the person who controls its submitter, or one of their agents. Nothing was asked for.",
+  [REVIEWER_UNKNOWN]: "This commit's approving review came from an agent whose controlling person isn't known, so it needs an approving review from someone else before it can be sent to GitHub. Nothing was asked for.",
+  [REVIEW_AGAIN]: "This commit was approved before Podster recorded who reviews a commit, so it needs to be reviewed again before it can be sent to GitHub. Nothing was asked for.",
+  controller_departed: "You can't send this task to GitHub: the person you act for has left the organization. Nothing was asked for.",
+  task_not_linked: "This task isn't linked to the workroom's working copy, so there's nothing to send to GitHub.",
+  repo_not_ready: "The workroom's working copy isn't ready: it may be degraded or suspended. Nothing was asked for. Its owner can see why in Settings, under Code and releases.",
+  not_approved: "This task has no approved submission yet, so there's nothing to send to GitHub.",
+  commit_changed: "The working copy's branch for this task has moved off the reviewed commit, so it can't be sent to GitHub. The way on is a follow-up task with its own review.",
+  change_not_found: "This task has no pull request on the working copy, so there's nothing to send to GitHub.",
+  review_required: "This approval was made before Podster read the pull request, so it needs a fresh review before it can be sent to GitHub.",
+  change_unwatched: "Podster stopped reading this task's pull request after GitHub kept answering that it wasn't there, so it can't be sent to GitHub.",
+  merge_already_requested: "Sending to GitHub is already under way, or its outcome isn't known yet. Reload to see where it stands.",
+  already_merged: "This task's work has already been sent to GitHub.",
+  merge_request_limit: "This task has been sent to GitHub as many times as a task is allowed. Nothing was asked for.",
+  rate_limited: "Too many tasks were sent to GitHub from this workroom in the last hour. Wait and try again. Nothing was asked for.",
+  access_revoked: "You're no longer in this workroom, so you can't send its work to GitHub.",
+  agent_disconnected: "This agent's connection has ended, so it can't send work to GitHub.",
+  not_found: "Sending to GitHub isn't available right now. Nothing was asked for.",
+};
+
+/** The merge's refusals whose words don't say merging, so they read the same in either room. */
+const SAME_IN_BOTH = new Set(["standing_unknown", "grant_expired", "grant_stale", "submission_mismatch", "task_not_found", "invalid_argument", "workspace_archived"]);
+
+/** `explainMergeRefusal` in a room on the person's own repository: the same refusals, said as sending to GitHub. */
+export function explainSendRefusal(code: string, status = 400): string {
+  if (SEND_REFUSALS[code]) return SEND_REFUSALS[code];
+  if (SAME_IN_BOTH.has(code)) return explainMergeRefusal(code, status);
+  return status >= 500 ? SEND_REFUSALS.unknown : `Nothing was sent to GitHub. You may no longer be allowed to do this. Podster refused this: ${shownCode(code)}.`;
+}
+
+/**
  * Why sending to GitHub ended without a pull request (issue 741, slice E7), where it differs from a merge's: `commit_changed`
  * there means the copy's branch for the task already holds another commit.
  */
@@ -219,6 +268,12 @@ export const SELF_REVIEWED_WARNING =
  */
 export const PUBLIC_SELF_MERGE_WARNING = "This repository is public. Merging puts your own agent's work on main without anyone else reviewing it.";
 export const PUBLIC_SELF_MERGE_ACKNOWLEDGE = "I understand, and I want to merge it without another review.";
+
+/** The three above in a room on the person's own repository (issue 741), where Podster sends a pull request and merges nothing. */
+export const SELF_REVIEWED_SEND_WARNING =
+  "Nobody else reviewed this. You control the agent that wrote it, and you approved it yourself. This workroom is private, so you may send it to GitHub, and Podster records it as self-reviewed.";
+export const PUBLIC_SELF_SEND_WARNING = "This repository is public. Sending puts your own agent's work in a pull request on your repository without anyone else reviewing it.";
+export const PUBLIC_SELF_SEND_ACKNOWLEDGE = "I understand, and I want to send it to GitHub without another review.";
 
 /** A live merge grant of the viewer's own, by the list's display state. Convenience only. */
 export const holdsMergeGrant = (grants: RepoGrant[], me: string) => grants.some((grant) => grant.principal_id === me && grant.action === "merge" && grant.state === "live");
@@ -267,12 +322,12 @@ export function MergeControl({ api, me }: { api: SheetApi<LoadedTask>; me: strin
   if (!change || !mergeOffered(data.task, change, me, holds)) return null;
   // The read's hint, from the API's own policy: this viewer would be refused, so say why and who can, not offer a button
   // that can only be refused. A hint only: the merge decides again, and its refusal still shows below if it's stale.
-  const hinted = change.viewer_merge_refusal ? (HINTED_REASONS[change.viewer_merge_refusal] ?? null) : null;
+  const hinted = change.viewer_merge_refusal ? ((upstream ? HINTED_SEND_REASONS : HINTED_REASONS)[change.viewer_merge_refusal] ?? null) : null;
   if (hinted) {
     return (
       <div className="space-y-2">
         <p className="text-sm">{hinted}</p>
-        <p className="text-sm text-muted-foreground">{APPROVING_DOESNT_MERGE}</p>
+        <p className="text-sm text-muted-foreground">{upstream ? APPROVING_DOESNT_SEND : APPROVING_DOESNT_MERGE}</p>
         <SheetFailureSlot api={api} at={MERGE_FAILURE_SLOT} />
       </div>
     );
@@ -284,7 +339,7 @@ export function MergeControl({ api, me }: { api: SheetApi<LoadedTask>; me: strin
   const merge = async () => {
     await run(
       async () => reviewAgainRefusal(definiteMergeRefusal(await clientCommand(`/api/v1/workspaces/${encodeURIComponent(data.workspace)}/tasks/${encodeURIComponent(data.task.id)}/merge`, { submission_no: data.task.approved_submission_no, commit_sha: change.reviewed_commit_sha, ...(needsAck ? { public_repository_acknowledged: acknowledged } : {}) }, { idempotencyKey: key.current.value }))),
-      explainMergeRefusal,
+      upstream ? explainSendRefusal : explainMergeRefusal,
       MERGE_FAILURE_SLOT,
     );
     setOpen(false);
@@ -330,15 +385,15 @@ export function MergeControl({ api, me }: { api: SheetApi<LoadedTask>; me: strin
             )}
             {needsAck ? (
               <Notice as="div" tone="warning" role="note" className="space-y-2 text-sm">
-                <p>{PUBLIC_SELF_MERGE_WARNING}</p>
+                <p>{upstream ? PUBLIC_SELF_SEND_WARNING : PUBLIC_SELF_MERGE_WARNING}</p>
                 <label className="flex items-start gap-2">
                   <input type="checkbox" className="mt-0.5 size-4 shrink-0" checked={acknowledged} disabled={saving} onChange={(event) => setAcknowledged(event.target.checked)} />
-                  <span>{PUBLIC_SELF_MERGE_ACKNOWLEDGE}</span>
+                  <span>{upstream ? PUBLIC_SELF_SEND_ACKNOWLEDGE : PUBLIC_SELF_MERGE_ACKNOWLEDGE}</span>
                 </label>
               </Notice>
             ) : change.self_review_for_viewer ? (
               <Notice tone="warning" role="note" className="text-sm">
-                {SELF_REVIEWED_WARNING}
+                {upstream ? SELF_REVIEWED_SEND_WARNING : SELF_REVIEWED_WARNING}
               </Notice>
             ) : null}
           </AlertDialogHeader>

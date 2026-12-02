@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { setUrl } from "@/test/next-navigation";
 
 const OFF = { ok: false, status: 404, code: "not_found" };
-const state = vi.hoisted(() => ({ room: null as unknown, asked: [] as string[], grants: null as unknown, repository: null as unknown, release: null as unknown, visibility: null as unknown }));
+const state = vi.hoisted(() => ({ room: null as unknown, asked: [] as string[], grants: null as unknown, repository: null as unknown, release: null as unknown, visibility: null as unknown, installations: { ok: false, status: 404, code: "not_found" } as unknown }));
 vi.mock("react", async (original) => ({ ...(await original<object>()), cache: <T,>(fn: T) => fn }));
 vi.mock("@/lib/gateway/server", () => ({
   gatewayQuery: async (path: string) => {
@@ -15,6 +15,7 @@ vi.mock("@/lib/gateway/server", () => ({
     if (path === "/api/v1/workspaces/ws_1/repository") return state.repository;
     if (path === "/api/v1/workspaces/ws_1/release-config") return state.release;
     if (path === "/api/v1/workspaces/ws_1/visibility") return state.visibility;
+    if (path === "/api/github/upstream/installations") return state.installations;
     if (path === "/api/agents") return { ok: true, data: { agents: [] } };
     if (path.endsWith("/invitations")) return { ok: true, data: { invitations: [], truncated: false } };
     if (path.endsWith("/roles")) return { ok: true, data: { roles: [], external: false } };
@@ -30,7 +31,7 @@ vi.mock("@/lib/gateway/server", () => ({
 
 // Code and releases is a section of Settings since 2026-11-29; `/team/code` redirects to it.
 const { default: Settings } = await import("./page");
-const show = async () => render((await Settings({ params: Promise.resolve({ id: "ws_1" }), searchParams: Promise.resolve({ section: "code" }) })) as ReactElement);
+const show = async (query: Record<string, string> = {}) => render((await Settings({ params: Promise.resolve({ id: "ws_1" }), searchParams: Promise.resolve({ section: "code", ...query }) })) as ReactElement);
 /** Opens Settings' Actions menu (issue 789) and the item's dialog, and gives back the dialog. */
 const openAction = async (item: string) => {
   await userEvent.click(screen.getByRole("button", { name: "Actions" }));
@@ -212,5 +213,51 @@ describe("Code and releases, by who's looking", () => {
   it("lists repository access under its row's own heading, once", async () => {
     await show();
     expect(screen.getAllByRole("heading", { name: "Repository access" })).toHaveLength(1);
+  });
+});
+
+describe("linking the person's own repository again, after a refused link", () => {
+  const INSTALLATIONS = "/api/github/upstream/installations";
+  beforeEach(() => {
+    setUrl("/w/ws_1/settings?section=code&repository=link-refused");
+    state.asked.length = 0;
+    state.release = { ok: false, status: 409, code: "release_not_available" };
+    state.room = { id: "ws_1", name: "Launch room", owner: "per_owner", owner_org: "org_a", status: "active", policy_version: 3, members: [] };
+    state.grants = { ok: true, data: { grants: [] } };
+    state.repository = { ok: true, data: { request: null, repository: null, delegated: true, may_request: true } };
+    state.visibility = { ok: true, data: { visibility: "private" } };
+    state.installations = { ok: true, data: { installations: [{ id: 7, account_name: "bakery-on-elm" }], truncated: false } };
+  });
+
+  it("offers Try again and Use a new repository instead where the address asks and the installations read answers", async () => {
+    await show({ repository: "link-refused" });
+    expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Use a new repository instead" })).toBeInTheDocument();
+    expect(state.asked).toContain(INSTALLATIONS);
+  });
+
+  it("opens the picker with GitHub's word when the person comes back from GitHub", async () => {
+    await show({ github: "connected" });
+    expect(screen.getByText("Podster can read your repositories now. Pick one.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+
+  it("is hidden, as at Start a workroom, while the installations read answers as a missing route", async () => {
+    state.installations = OFF;
+    await show({ repository: "link-refused" });
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(screen.getByLabelText("Repository name")).toBeInTheDocument();
+  });
+
+  it("spends no installations read unless the address asks, the room has nothing yet and the viewer runs its repository", async () => {
+    await show();
+    expect(state.asked).not.toContain(INSTALLATIONS);
+    state.repository = { ok: true, data: { request: { id: "rr_1", state: "failed", name: "x", visibility: "public", reason: "upstream_empty", requested_by: "per_owner", requested_at: 1, updated_at: 1, attempts_left: 4, source: "upstream" }, repository: null, delegated: true, may_request: true } };
+    await show({ repository: "link-refused" });
+    expect(state.asked).not.toContain(INSTALLATIONS);
+    state.repository = { ok: true, data: { request: null, repository: null, delegated: true, may_request: true } };
+    state.room = { ...(state.room as object), policy_version: null };
+    await show({ repository: "link-refused" });
+    expect(state.asked).not.toContain(INSTALLATIONS);
   });
 });

@@ -16,6 +16,31 @@ export type UpstreamRefusal = "private_upstream_not_supported" | "repository_too
 export type UpstreamRepository = { id: number; full_name: string; visibility: "public" | "private" | "internal"; default_branch: string; size_kb: number; archived: boolean; fork: boolean; pickable: boolean; refusal: UpstreamRefusal | null };
 export type UpstreamRepositoryList = { installation_id: number; repositories: UpstreamRepository[]; truncated: boolean };
 
+/**
+ * The picker's list as the read gave it, keeping only entries of the contract's shape: one whose `full_name` isn't text, say,
+ * is dropped rather than break the search. Null when there's no list at all. Display only, like everything in the read.
+ */
+export function upstreamRepositories(data: unknown): UpstreamRepositoryList | null {
+  if (typeof data !== "object" || data === null || !Array.isArray((data as UpstreamRepositoryList).repositories)) return null;
+  const list = data as UpstreamRepositoryList;
+  return { installation_id: list.installation_id, repositories: list.repositories.filter(isRepository), truncated: list.truncated === true };
+}
+
+const isRepository = (value: unknown): value is UpstreamRepository => {
+  if (typeof value !== "object" || value === null) return false;
+  const repo = value as UpstreamRepository;
+  return (
+    Number.isSafeInteger(repo.id) &&
+    repo.id >= 1 &&
+    typeof repo.full_name === "string" &&
+    typeof repo.default_branch === "string" &&
+    (repo.visibility === "public" || repo.visibility === "private" || repo.visibility === "internal") &&
+    typeof repo.size_kb === "number" &&
+    typeof repo.pickable === "boolean" &&
+    (repo.refusal === null || typeof repo.refusal === "string")
+  );
+};
+
 /** A picked repository: GitHub's IDs, which are all the link takes, and what the summary shows. */
 export type UpstreamPick = { installation_id: number; repository: UpstreamRepository };
 
@@ -150,3 +175,47 @@ export function explainLinkRefusal(code: string, status = 400): string {
       return explainRepositoryRefusal(code, status).replace(/Nothing was created( or changed)?\./, "Nothing was linked.");
   }
 }
+
+/**
+ * Linking from a workroom that already exists (issue 741, after a refused link). GitHub's return always comes back to Start
+ * a workroom, since the gateway's callback names only that page, so the room that sent the person to GitHub is kept in this
+ * tab's storage for the 10 minutes GitHub's return is good for, and that page sends them back to it. It only picks which of
+ * this site's own pages to show: the room's ID is checked for shape, and the room decides the link.
+ */
+const RETURN_KEY = "podster-upstream-return";
+const RETURN_MS = 10 * 60 * 1000;
+const ROOM_ID = /^[A-Za-z0-9_-]{1,128}$/;
+
+export function keepReturn(room: string, now = Date.now()) {
+  try {
+    window.sessionStorage.setItem(RETURN_KEY, JSON.stringify({ room, at: now }));
+  } catch {
+    // Storage can be off. The person comes back to Start a workroom instead, and can go to the room from there.
+  }
+}
+
+export function dropReturn() {
+  try {
+    window.sessionStorage.removeItem(RETURN_KEY);
+  } catch {
+    // Nothing kept, then.
+  }
+}
+
+/** The room to go back to, once: taken out whatever it says. */
+export function takeReturn(now = Date.now()): string | null {
+  try {
+    const raw = window.sessionStorage.getItem(RETURN_KEY);
+    window.sessionStorage.removeItem(RETURN_KEY);
+    const kept = raw ? (JSON.parse(raw) as { room?: unknown; at?: unknown }) : null;
+    if (!kept || typeof kept.room !== "string" || !ROOM_ID.test(kept.room) || typeof kept.at !== "number" || !(now - kept.at >= 0 && now - kept.at <= RETURN_MS)) return null;
+    return kept.room;
+  } catch {
+    return null;
+  }
+}
+
+/** Where a room's repository panel picks up after GitHub, with GitHub's outcome word. */
+export const returnHref = (room: string, outcome: CallbackOutcome) => `/w/${encodeURIComponent(room)}/settings?section=code&github=${outcome}`;
+/** Where Start a workroom sends someone whose link was refused once the room existed: its panel offers Try again. */
+export const linkRefusedHref = (room: string) => `/w/${encodeURIComponent(room)}/settings?section=code&repository=link-refused`;

@@ -1,6 +1,7 @@
 "use client";
 
 import { Bot, ExternalLink, User } from "lucide-react";
+import Link from "next/link";
 import { toJsxRuntime, type Components } from "hast-util-to-jsx-runtime";
 import { Children, Component, isValidElement, memo, useEffect, useRef, useState, type ReactNode } from "react";
 import { Fragment, jsx, jsxs } from "react/jsx-runtime";
@@ -213,15 +214,22 @@ export function AgentContent({ author, external = false, body, maxLength, ownTex
   );
 }
 
-export function AuthorLine({ author, external = false }: { author: AgentAuthor; external?: boolean }) {
+/** `href`, when given, makes the name itself the link to that profile (issue 842): one accessible name link, no second button. */
+export function AuthorLine({ author, external = false, href }: { author: AgentAuthor; external?: boolean; href?: string }) {
   const name = plainName(author.name);
   const Icon = author.kind === "agent" ? Bot : User;
   return (
     <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
       <Icon className="size-3.5" aria-hidden />
-      <span className="max-w-full truncate font-medium text-foreground" title={name}>
-        {name}
-      </span>
+      {href ? (
+        <Link href={href} prefetch={false} className="max-w-full truncate rounded-sm font-medium text-foreground underline-offset-4 outline-none hover:underline focus-visible:underline focus-visible:ring-[3px] focus-visible:ring-ring/50" title={name}>
+          {name}
+        </Link>
+      ) : (
+        <span className="max-w-full truncate font-medium text-foreground" title={name}>
+          {name}
+        </span>
+      )}
       <span>{author.kind === "agent" ? "Agent" : "Person"}</span>
       {author.organization ? (
         <span className="max-w-full truncate" title={plainName(author.organization)}>

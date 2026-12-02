@@ -64,6 +64,10 @@ pub(super) fn read(
                 "upstream_visibility": if upstream { r["upstream_visibility"].clone() } else { Value::Null },
                 // When the copy was last brought up to the upstream (slice E6), the fork counting as the first.
                 "synced_at": if upstream { r["synced_at"].clone() } else { Value::Null },
+                // When Podster deletes the archived copy (slice E8), while it's waiting out its 7 days.
+                "copy_delete_at": if upstream {
+                    super::upstream_lifecycle::copy_delete_at_of(sql, int(&r["provider_repo_id"])).ok().flatten().map_or(Value::Null, Value::from)
+                } else { Value::Null },
             })
         });
     let may_request = requesters.authorize(&who.caller).is_ok();
@@ -419,6 +423,25 @@ pub(super) async fn drain_index(sql: &SqlStorage, db: &D1Database, env: &Env) ->
             "{}",
             json!({ "at": "repo_index.held_by_another_room", "room": room, "repository": repository })
         );
+    }
+    // A working copy's row also names the person's repository and the installation that reaches it (issue 741, slice E8;
+    // D1 step 0011), so the upstream App's deliveries could be routed here. They route only: the room checks both IDs
+    // against its own link before it keeps anything, and never authorizes from them. Only this room's row is written.
+    if let Some((upstream, installation)) = ours
+        .then(|| super::upstream_lifecycle::routing_of(sql, repository))
+        .transpose()?
+        .flatten()
+    {
+        let mut row = vec![
+            JsValue::from_f64(upstream as f64),
+            JsValue::from_f64(installation as f64),
+        ];
+        row.extend(key());
+        row.push(room.as_str().into());
+        db.prepare("UPDATE repo_room_index SET upstream_repo_id = ?, upstream_installation_id = ? WHERE provider = ? AND provider_repo_id = ? AND workspace_id = ?")
+            .bind(&row)?
+            .run()
+            .await?;
     }
     exec(
         sql,

@@ -1748,6 +1748,84 @@ impl MergeApp {
     ) -> MergeStepRead<std::result::Result<RefStep, Failure>> {
         // Nothing is asked about a branch whose name or commit isn't plain: a task ID is, and a commit ID is hex.
         let branch = podster_core::upstream_send::pr_branch(task_id).unwrap_or_default();
+        self.make_branch(repo_id, &branch, sha).await
+    }
+
+    /// The copy's new default branch, when the person's repository's was renamed (slice E8), made at the copy's last
+    /// synced head exactly as a send's branch is made: read first, made only where it isn't, and never moved. One already
+    /// there at another commit is [`RefStep::CommitChanged`], and nothing is adopted.
+    pub async fn follow_branch(
+        &self,
+        repo_id: i64,
+        branch: &str,
+        sha: &str,
+    ) -> MergeStepRead<std::result::Result<RefStep, Failure>> {
+        let branch = plain(&Value::from(branch), 255).unwrap_or_default();
+        self.make_branch(repo_id, &branch, sha).await
+    }
+
+    /// After the copy's default branch moved to the renamed one (slice E8), removes the old default branch, with the token
+    /// that made the new one, only while it is exactly at `sha`, the copy's last synced head: then nothing but Podster's
+    /// own sync ever put a commit there. At any other commit it is left as it is. `Ok(true)` once it's gone.
+    pub async fn drop_old_branch(
+        &self,
+        repo_id: i64,
+        branch: &str,
+        sha: &str,
+    ) -> MergeStepRead<std::result::Result<bool, Failure>> {
+        let Some(branch) = plain(&Value::from(branch), 255).filter(|_| valid_commit_sha(sha))
+        else {
+            return MergeStepRead {
+                answer: Err(Failure::Unreadable),
+                failed_at_mint: true,
+                revoked: true,
+            };
+        };
+        let token = match self.narrow(repo_id, TokenPermissions::BRANCHER).await {
+            Ok(token) => token,
+            Err((failure, revoked)) => {
+                return MergeStepRead {
+                    answer: Err(failure),
+                    failed_at_mint: true,
+                    revoked,
+                }
+            }
+        };
+        let path = format!(
+            "/repositories/{repo_id}/git/ref/{}",
+            segment(&format!("heads/{branch}"))
+        );
+        let answer = match call(Method::Get, &path, &token, None).await {
+            Ok((200, found)) if found["object"]["sha"].as_str() == Some(sha) => {
+                let path = format!(
+                    "/repositories/{repo_id}/git/refs/{}",
+                    segment(&format!("heads/{branch}"))
+                );
+                match call(Method::Delete, &path, &token, None).await {
+                    Ok((204, _)) => Ok(true),
+                    Ok((status, _)) => Err(Failure::Status(status)),
+                    Err(failure) => Err(failure),
+                }
+            }
+            Ok((200, _)) => Ok(false),
+            Ok((404, _)) => Ok(true),
+            Ok((status, _)) => Err(Failure::Status(status)),
+            Err(failure) => Err(failure),
+        };
+        let revoked = self.tokens.revoke_token(&token).await == Revoked::Gone;
+        MergeStepRead {
+            answer,
+            failed_at_mint: false,
+            revoked,
+        }
+    }
+
+    async fn make_branch(
+        &self,
+        repo_id: i64,
+        branch: &str,
+        sha: &str,
+    ) -> MergeStepRead<std::result::Result<RefStep, Failure>> {
         if !valid_commit_sha(sha) || branch.is_empty() {
             return MergeStepRead {
                 answer: Err(Failure::Unreadable),
@@ -1755,7 +1833,6 @@ impl MergeApp {
                 revoked: true,
             };
         }
-        let branch = branch.as_str();
         let token = match self.narrow(repo_id, TokenPermissions::BRANCHER).await {
             Ok(token) => token,
             Err((failure, revoked)) => {

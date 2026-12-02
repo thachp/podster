@@ -332,6 +332,35 @@ describe("sending a reviewed commit to the person's repository", () => {
     await pass(r);
     expect(await change(r, task)).toEqual({ merge_state: "failed", merge_reason: "upstream_archived" });
     expect(upstreamWrites(await seen(upstream.id))).toEqual([]);
+    // And the link degrades with it (slice E8), so nothing more is sent until a read finds it unarchived.
+    expect(await rowsOf(r.id, "SELECT status, status_reason FROM repo_link")).toEqual([{ status: "degraded", status_reason: "upstream_archived" }]);
+  });
+
+  it("ends upstream_access_lost when the installation no longer reaches the person's repository, and suspends the link", async () => {
+    const r = await room();
+    const { upstream } = await linked(r);
+    const { task } = await approved(r);
+    await control("/upstream", { id: upstream.id, installation: upstream.installation, access: 404 });
+    expect((await send(r, task)).status).toBe(200);
+    await pass(r);
+    expect(await change(r, task)).toEqual({ merge_state: "failed", merge_reason: "upstream_access_lost" });
+    // Suspended, and the copy archived (slice E8); nothing was written to the person's repository.
+    expect(await rowsOf(r.id, "SELECT status, status_reason FROM repo_link")).toEqual([{ status: "suspended", status_reason: "upstream_access_lost" }]);
+    expect(await rowsOf(r.id, "SELECT cause, state FROM copy_retirement")).toEqual([{ cause: "upstream_access_lost", state: "archived" }]);
+    expect(upstreamWrites(await seen(upstream.id))).toEqual([]);
+  });
+
+  it("ends upstream_gone when the person's repository is gone, and counts it as a first look only", async () => {
+    const r = await room();
+    const { upstream } = await linked(r);
+    const { task } = await approved(r);
+    await control("/upstream", { id: upstream.id, installation: upstream.installation, gone: true });
+    expect((await send(r, task)).status).toBe(200);
+    await pass(r);
+    expect(await change(r, task)).toEqual({ merge_state: "failed", merge_reason: "upstream_gone" });
+    // Gone takes two looks a minute apart (slice E8): the send's is the first, and the link stays as it was.
+    expect(await rowsOf(r.id, "SELECT status FROM repo_link")).toEqual([{ status: "ready" }]);
+    expect(await rowsOf(r.id, "SELECT gone_seen_at IS NOT NULL AS seen FROM upstream_check")).toEqual([{ seen: 1 }]);
   });
 
   it("ends existing_repositories_off with the switch off, and neither sends nor merges", async () => {

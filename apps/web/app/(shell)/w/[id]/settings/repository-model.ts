@@ -153,6 +153,7 @@ const REASONS: Record<string, string> = {
   fork_not_allowed: "Your organization doesn't allow forks of private repositories. An owner can change that on GitHub.",
   upstream_is_fork: "Your repository is itself a fork.",
   sync_diverged: "The copy's default branch no longer follows yours, so Podster stopped bringing it up to date. It never force-updates.",
+  sync_refused: "GitHub refused to bring the copy's default branch up to date with yours, though nothing on it had changed. Podster needs to check the copy's rules.",
 };
 
 export const reasonSentence = (code: string | null) => (code && REASONS[code]) ?? (code ? `Setup stopped (${code}).` : "Setup stopped.");
@@ -267,3 +268,11 @@ export const dayOf = (at: number) => new Date(at).toISOString().slice(0, 10);
 
 /** A day and a time, in UTC, as the room's repository panel says when the copy last synced. */
 export const minuteOf = (at: number) => `${new Date(at).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+
+/**
+ * Whether this viewer is offered the repository grant form, as a hint: the API decides who may give each grant. Here, in a
+ * module with no "use client", because Code and releases' server render calls it: from the grant list's client module it
+ * would be a client reference on the server, not this function, and the whole section failed to load (issue 836).
+ */
+export const mayGrantRepository = ({ runsRepository, linked, archived, policyVersion }: { runsRepository: boolean; linked: boolean | null; archived: boolean; policyVersion: number | null }) =>
+  runsRepository && linked === true && !archived && policyVersion !== null;

@@ -333,5 +333,6 @@ describe("a working copy of the person's own repository (issue 741)", () => {
     show({ request: request({ source: "upstream", state: "failed", reason: "fork_not_allowed" }), repository: null });
     expect(screen.getByText(/Your organization doesn't allow forks of private repositories. An owner can change that on GitHub./)).toBeInTheDocument();
     expect(reasonSentence("upstream_empty")).toBe("Your repository is empty, so there was nothing to copy.");
+    expect(reasonSentence("sync_refused")).toMatch(/^GitHub refused to bring the copy's default branch up to date with yours/);
   });
 });

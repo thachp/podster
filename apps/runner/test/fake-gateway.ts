@@ -94,6 +94,13 @@ export class FakeGateway {
   messages: Record<string, unknown>[] = [];
   /** A refusal every submission gets, as the API's checks of the pull request would give. */
   submitRefusal: { status: number; code: string } | null = null;
+  /**
+   * Tasks linked to the room's repository: a submission of one without a full commit ID is refused `invalid_argument`,
+   * as `crates/core`'s `decide` does. Linking moves no version and shows in no `get_task` answer, as in the API.
+   */
+  readonly linkedTasks = new Set<string>();
+  /** The repository a room read names to this agent, as the API's `setup` does for an agent with a push grant on it. */
+  roomRepository: { full_name: string; provider_repo_id: number } | null = null;
   /** Capabilities whose next answer is applied, then lost on the way back, as a dropped connection would. */
   loseAnswers: string[] = [];
   /** Every call fails at the network, as Podster unreachable would. */
@@ -324,6 +331,7 @@ export class FakeGateway {
         if (detail.task.assignee !== this.identity) throw new Refusal(403, "not_allowed");
         if (args.version !== detail.task.version) throw new Refusal(409, "version_conflict");
         if (detail.task.status !== "accepted") throw new Refusal(409, "invalid_transition");
+        if (this.linkedTasks.has(String(args.task_id)) && !(typeof args.commit_sha === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(args.commit_sha))) throw new Refusal(400, "invalid_argument");
         if (this.submitRefusal) throw new Refusal(this.submitRefusal.status, this.submitRefusal.code);
         detail.task.version += 1;
         detail.task.status = "submitted";
@@ -339,6 +347,9 @@ export class FakeGateway {
       const thread = this.messages.map((m, i) => ({ id: `msg_${i + 1}`, task_id: m.task_id, from: { id: this.identity }, body: m.body })).filter((m) => m.task_id === args.task_id);
       const from = typeof args.after === "string" ? thread.findIndex((m) => m.id === args.after) + 1 : 0;
       return { messages: thread.slice(from, from + 50).map(({ task_id: _t, ...m }) => m) };
+    }
+    if (capability === "get_workspace" && this.roomRepository) {
+      return { id: args.workspace_id, setup: { room_id: args.workspace_id, org_id: "org_one", repository: structuredClone(this.roomRepository) } };
     }
     if (capability === "ack_inbox") {
       this.acked = Math.max(this.acked, Number(args.up_to));

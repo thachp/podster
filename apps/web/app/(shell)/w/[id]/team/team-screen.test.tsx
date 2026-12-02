@@ -90,6 +90,18 @@ describe("Team, as the owner", () => {
     expect(within(row("Code Agent")).queryByText("External")).not.toBeInTheDocument();
   });
 
+  it("names no raw organization ID on an external person's row or an agent's, only a neutral phrase (issue 784)", () => {
+    const outsider = { principal_id: "per_out", kind: "person" as const, org_id: "org_e08c7ba0", role: "member" as const };
+    render(<TeamScreen {...props} roomOrg="org_a" members={[...props.members, outsider]} />);
+    const person = row("Unnamed person");
+    expect(person.textContent).not.toMatch(/org_/);
+    expect(within(person).getByText("Another organization")).toBeInTheDocument();
+    expect(within(person).getByText("External")).toBeInTheDocument();
+    expect(row("agt_x").textContent).not.toMatch(/org_/);
+    expect(within(row("agt_x")).getByText("Another organization")).toBeInTheDocument();
+    expect(within(row("Mia Member")).getByText("Org A")).toBeInTheDocument();
+  });
+
   it("offers Manage access for agents, and appointing for people only", () => {
     render(<TeamScreen {...props} />);
     expect(within(row("Code Agent")).getByRole("link", { name: "Manage access" })).toHaveAttribute("href", "/w/ws_1/team?agent=agt_1");

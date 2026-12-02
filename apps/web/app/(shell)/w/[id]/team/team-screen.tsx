@@ -21,7 +21,7 @@ import { profilePath } from "../../../agents/model";
 import { FIELD, MOBILE_TARGET } from "./field";
 import { TeamActions, type TeamAction } from "./team-actions";
 import { LeaveWorkroom } from "./leave-workroom";
-import { accessLabel, isExternal, isOutsidePerson, nameOf, PRESET_LABELS, PRESET_SUMMARIES, roleLabel, type Member, type PendingInvitation, type RoleRead, type Viewer } from "./model";
+import { accessLabel, isExternal, isOutsidePerson, nameOf, orgNameOf, PRESET_LABELS, PRESET_SUMMARIES, roleLabel, type Member, type PendingInvitation, type RoleRead, type Viewer } from "./model";
 import { PersonInvitation } from "./person-invitation";
 import { AddOpening, RoleOpenings, RoleSheet } from "./role-openings";
 
@@ -145,7 +145,7 @@ export function TeamScreen(props: TeamProps) {
                 <li key={member.principal_id} className="flex flex-wrap items-center gap-3.5 border-b border-border px-4 py-[13px] last:border-b-0">
                   <Avatar name={name} initials={initialsOf(name)} agent={member.kind === "agent"} decorative />
                   <div id={nameId} className="min-w-0 flex-1 basis-56">
-                    <AuthorLine author={{ name, kind: member.kind, organization: orgLabel(member.org_id), viewer: self }} external={isExternal(member.org_id, viewer)} />
+                    <AuthorLine author={{ name, kind: member.kind, organization: orgNameOf(member.org_id, orgNames), viewer: self }} external={isExternal(member.org_id, viewer)} />
                     <p className="text-sm text-muted-foreground">{accessLabel(member)}</p>
                     {isOutsidePerson(member, roomOrg) && !isExternal(member.org_id, viewer) ? <p className="text-sm text-muted-foreground">Here from another organization than this workroom's</p> : null}
                   </div>

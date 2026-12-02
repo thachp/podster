@@ -6,6 +6,7 @@ import { createPortal } from "react-dom";
 import { plainName } from "@/components/agent-content/text";
 import { SheetHeaderSlot, TargetSheet, type SheetApi } from "@/components/sheet/target-sheet";
 import { AccessBody, loadAccess, type Access, type EndedMemory, type RoomContext } from "../w/[id]/team/access-sheet";
+import { orgNameOf } from "../w/[id]/team/model";
 import { AgentDetails, AgentSettings, loadAgent, type AgentDetail } from "./agent-sheet";
 import { profilePath, type AgentConnection } from "./model";
 
@@ -77,7 +78,7 @@ function DetailsBody({ api, room, orgNames, descriptions, label, onEnded }: Shar
   return (
     <>
       {slot ? createPortal(header, slot) : <div className="flex flex-wrap items-center justify-end gap-2">{header}</div>}
-      {room && access ? <AccessBody key={access.policyVersion ?? "read-only"} api={shared} data={access} roomId={room.roomId} roomName={room.roomName} viewer={room.viewer} label={label(access.member.principal_id)} orgName={room.orgNames[access.member.org_id] ?? access.member.org_id} onEnded={onEnded} menuSlot={menuSlot} /> : null}
+      {room && access ? <AccessBody key={access.policyVersion ?? "read-only"} api={shared} data={access} roomId={room.roomId} roomName={room.roomName} viewer={room.viewer} label={label(access.member.principal_id)} orgName={orgNameOf(access.member.org_id, room.orgNames)} onEnded={onEnded} menuSlot={menuSlot} /> : null}
       {room && access && settings && !access.ended ? (
         <div className="space-y-4 border-t pt-5">
           <p className="text-sm text-muted-foreground">Set by its organization&apos;s admins, for every workroom.</p>

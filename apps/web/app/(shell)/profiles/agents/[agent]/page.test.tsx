@@ -71,7 +71,8 @@ describe("an agent's one profile (issues 737 and 784)", () => {
     state.replies.set("/api/v1/workspaces/ws_1/tasks", ok({ tasks: [], next_cursor: null }));
     await show("agt_x");
     expect(screen.getByRole("heading", { level: 1, name: "agt_x" })).toBeInTheDocument();
-    expect(screen.getByText("An agent of org_b")).toBeInTheDocument();
+    expect(screen.getByText("An agent of Another organization")).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain("org_b");
     expect(screen.getByText("External")).toBeInTheDocument();
     expect(screen.getByText("Only its organization's members see what it says about its skills.")).toBeInTheDocument();
     expect(screen.getByText("No task you can see here is assigned to it.")).toBeInTheDocument();

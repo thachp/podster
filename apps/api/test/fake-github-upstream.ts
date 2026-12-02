@@ -1,8 +1,10 @@
 // A stand-in for GitHub's side of linking a person's own repository (issue 741, slice E5): the upstream App, which reads
 // the picked repository, and the forks the fork App makes in Podster's organization, which the provisioning App then sets
-// up, reads back and, on a failure, deletes. It runs in the test runner as the Workers' outbound service, asked before
+// up, reads back and, on a failure, deletes; and, since slice E6, the merge App's sync of a fork from its upstream
+// (`merge-upstream`) and the read of its head after. It runs in the test runner as the Workers' outbound service, asked before
 // test/fake-github.ts, so nothing reaches GitHub. It takes only what is its own: the upstream App's JWT, the provisioning
-// App's token requests for a fork (which ask for Contents) or narrowed to a fork it made, and the tokens it issued. Each
+// App's token requests for a fork (which ask for Contents) or narrowed to a fork it made, the merge App's narrowed to a
+// fork it made, and the tokens it issued. Each
 // test registers upstreams of its own, by ID, so spec files running at once never share state. Tokens are made-up values
 // and stay out of what it reports.
 import { createVerify, generateKeyPairSync } from "node:crypto";
@@ -39,9 +41,13 @@ type ForkScript = {
   ruleset?: number;
   /** A status for deleting the fork, if not 204. */
   remove?: number;
+  /** How `merge-upstream` answers, if not as GitHub would: a status (with no change), or "merge" (200, a merge commit). */
+  sync?: number | "merge";
 };
 type Upstream = {
   id: number; name: string; ownerId: number; installation: number; private: boolean; archived: boolean; fork: boolean; size: number; hasCommit: boolean;
+  /** The default branch's head. */
+  head: string;
   /** The installation is gone (404) or suspended (403), or doesn't reach this repository (422). */
   access?: number;
   script: ForkScript;
@@ -50,13 +56,15 @@ type Fork = {
   id: number; name: string; upstream: number; private: boolean; parent: number | null; reads: number; actionsEnabled: boolean;
   settings: Record<string, boolean>; workflow: { default_workflow_permissions: string; can_approve_pull_request_reviews: boolean };
   rulesets: any[]; deleted: boolean; createdAt: number; mints: number;
+  /** The default branch's head, and whether it holds a commit the upstream doesn't, so it isn't a fast-forward. */
+  head: string; diverged: boolean;
 };
-type Call = { method: string; path: string; body: unknown; who: "upstream" | "fork" | "setup" };
+type Call = { method: string; path: string; body: unknown; who: "upstream" | "fork" | "setup" | "sync" };
 
 const upstreams = new Map<number, Upstream>();
 const forks = new Map<number, Fork>();
 /** Each token this stand-in issued: what it's for, and for which upstream's test. */
-const tokens = new Map<string, { kind: "upstream" | "fork" | "setup"; upstream: number; repos: number[]; permissions: Record<string, string>; live: boolean }>();
+const tokens = new Map<string, { kind: "upstream" | "fork" | "setup" | "sync"; upstream: number; repos: number[]; permissions: Record<string, string>; live: boolean }>();
 const calls = new Map<number, Call[]>();
 let nextFork = 600_000;
 let nextRuleset = 7_000;
@@ -79,7 +87,7 @@ function upstreamJwt(bearer: string): boolean {
   }
 }
 
-const mint = (kind: "upstream" | "fork" | "setup", upstream: number, repos: number[], permissions: Record<string, string>) => {
+const mint = (kind: "upstream" | "fork" | "setup" | "sync", upstream: number, repos: number[], permissions: Record<string, string>) => {
   const token = `ghs_upfake_${crypto.randomUUID().replaceAll("-", "")}`;
   tokens.set(token, { kind, upstream, repos, permissions, live: true });
   return json({ token, expires_at: new Date(Date.now() + 3_600_000).toISOString(), permissions, repository_selection: repos.length ? "selected" : "all", ...(repos.length ? { repositories: repos.map((id) => ({ id })) } : {}) }, 201);
@@ -99,8 +107,22 @@ export async function fakeGithubUpstream(request: Request): Promise<Response | n
   if (url.hostname === "github-upstream-fake.example.com") {
     if (url.pathname === "/upstream") {
       const { script, ...rest } = (await request.json()) as Partial<Upstream> & { id: number; installation: number };
-      upstreams.set(rest.id, { name: `app-${rest.id}`, ownerId: 31_337, private: false, archived: false, fork: false, size: 2048, hasCommit: true, ...upstreams.get(rest.id), ...rest, script: { ...(upstreams.get(rest.id)?.script ?? {}), ...(script ?? {}) } } as Upstream);
+      upstreams.set(rest.id, { name: `app-${rest.id}`, ownerId: 31_337, private: false, archived: false, fork: false, size: 2048, hasCommit: true, head: "ab".repeat(20), ...upstreams.get(rest.id), ...rest, script: { ...(upstreams.get(rest.id)?.script ?? {}), ...(script ?? {}) } } as Upstream);
       return json({ ok: true });
+    }
+    // A commit lands on the upstream's default branch.
+    if (url.pathname === "/push") {
+      const { upstream, sha } = (await request.json()) as { upstream: number; sha: string };
+      const found = upstreams.get(upstream);
+      if (found) found.head = sha;
+      return json({ ok: !!found });
+    }
+    // A commit lands on the fork's default branch that the upstream doesn't have, as nothing Podster runs would do.
+    if (url.pathname === "/diverge") {
+      const { fork, sha } = (await request.json()) as { fork: number; sha: string };
+      const found = forks.get(fork);
+      if (found) Object.assign(found, { head: sha, diverged: true });
+      return json({ ok: !!found });
     }
     if (url.pathname === "/age") {
       const { fork, ms } = (await request.json()) as { fork: number; ms: number };
@@ -138,10 +160,19 @@ export async function fakeGithubUpstream(request: Request): Promise<Response | n
       if (target.access) return json({ message: "SECRET-PROVIDER-TEXT" }, target.access);
       return mint("upstream", target.id, wanted, body?.permissions ?? {});
     }
-    // The provisioning App, as the fork App (asking for Contents), or for a fork this stand-in made.
-    if (appJwtValid(bearer, tokenRoute[1]) !== "provision") return null;
+    // The provisioning App, as the fork App (asking for Contents), or for a fork this stand-in made; or the merge App, for
+    // a fork this stand-in made. Anything else is test/fake-github.ts's.
+    const app = appJwtValid(bearer, tokenRoute[1]);
+    if (app !== "provision" && app !== "merge") return null;
     const body = (await request.clone().json()) as any;
     const wanted: number[] = Array.isArray(body?.repository_ids) ? body.repository_ids : [];
+    if (app === "merge") {
+      const fork = wanted.length === 1 ? forks.get(wanted[0]) : undefined;
+      if (!fork) return null;
+      log(fork.upstream, { method: "POST", path: "/app/installations/:id/access_tokens", body, who: "sync" });
+      if (fork.deleted) return json({ message: "no such repository" }, 422);
+      return mint("sync", fork.upstream, wanted, body?.permissions ?? {});
+    }
     if (!wanted.length && body?.permissions?.contents) return mint("fork", 0, [], body.permissions);
     if (wanted.length === 1 && forks.has(wanted[0])) {
       const fork = forks.get(wanted[0])!;
@@ -172,7 +203,7 @@ export async function fakeGithubUpstream(request: Request): Promise<Response | n
     if (!up || !held.repos.includes(repoId)) return json({ message: "Not Found" }, 404);
     log(up.id, { method: request.method, path: `/repositories/:upstream${rest}`, body, who: "upstream" });
     if (rest === "" && request.method === "GET") return json({ id: up.id, name: up.name, full_name: `someone/${up.name}`, private: up.private, archived: up.archived, fork: up.fork, size: up.size, default_branch: "main", owner: { id: up.ownerId, login: "someone" } });
-    if (rest === "/branches/main" && request.method === "GET") return up.hasCommit ? json({ name: "main", commit: { sha: "ab".repeat(20) } }) : json({ message: "Branch not found" }, 404);
+    if (rest === "/branches/main" && request.method === "GET") return up.hasCommit ? json({ name: "main", commit: { sha: up.head } }) : json({ message: "Branch not found" }, 404);
     if (rest === "/forks" && request.method === "GET") {
       const page = Number(url.searchParams.get("page") ?? "1");
       if (up.script.manyForks) return json(Array.from({ length: 100 }, (_, i) => ({ id: 1_000_000 + page * 100 + i, owner: { id: 5_000 + i } })));
@@ -193,7 +224,7 @@ export async function fakeGithubUpstream(request: Request): Promise<Response | n
     if (mode === "not_allowed") return json({ message: "SECRET-PROVIDER-TEXT" }, 422);
     if (mode === "refused") return json({ message: "SECRET-PROVIDER-TEXT" }, 403);
     const fork: Fork = {
-      id: nextFork++, name: body?.name, upstream: up.id, private: up.script.private ?? up.private, createdAt: Date.now(), mints: 0,
+      id: nextFork++, name: body?.name, upstream: up.id, private: up.script.private ?? up.private, createdAt: Date.now(), mints: 0, head: up.head, diverged: false,
       parent: up.script.parent === undefined ? up.id : up.script.parent, reads: 0, actionsEnabled: true,
       settings: { has_issues: false, has_wiki: true, has_projects: true, has_discussions: false, allow_auto_merge: false, delete_branch_on_merge: false },
       workflow: { default_workflow_permissions: "write", can_approve_pull_request_reviews: false }, rulesets: [], deleted: false,
@@ -201,6 +232,30 @@ export async function fakeGithubUpstream(request: Request): Promise<Response | n
     forks.set(fork.id, fork);
     if (mode === "lost") return json({ message: "SECRET-PROVIDER-TEXT" }, 500);
     return json(forkView(fork), 202);
+  }
+
+  // The merge App's token, narrowed to one fork: `merge-upstream`, which brings the fork's default branch up to the
+  // upstream's as GitHub does, and reads of the branch. It can't do anything else here.
+  if (held.kind === "sync") {
+    const fork = forks.get(repoId);
+    if (!fork || !held.repos.includes(repoId) || fork.deleted) return json({ message: "Not Found" }, 404);
+    const up = upstreams.get(fork.upstream)!;
+    log(fork.upstream, { method: request.method, path: `/repositories/:fork${rest}`, body, who: "sync" });
+    if (rest === "/merge-upstream" && request.method === "POST") {
+      const scripted = up.script.sync;
+      if (typeof scripted === "number") return json({ message: "SECRET-PROVIDER-TEXT" }, scripted);
+      if (body?.branch !== "main") return json({ message: "Branch not found" }, 422);
+      if (fork.diverged) return json({ message: "SECRET-PROVIDER-TEXT" }, 409);
+      if (scripted === "merge") {
+        fork.head = "cd".repeat(20);
+        return json({ message: "SECRET-PROVIDER-TEXT", merge_type: "merge", base_branch: "someone:main" });
+      }
+      if (fork.head === up.head) return json({ message: "SECRET-PROVIDER-TEXT", merge_type: "none", base_branch: "someone:main" });
+      fork.head = up.head;
+      return json({ message: "SECRET-PROVIDER-TEXT", merge_type: "fast-forward", base_branch: "someone:main" });
+    }
+    if (rest === "/branches/main" && request.method === "GET") return json({ name: "main", commit: { sha: fork.head } });
+    return json({ message: "not the merge App's here" }, 403);
   }
 
   // The provisioning App's token, narrowed to one fork: setup, the read-back and the delete.
@@ -220,7 +275,7 @@ export async function fakeGithubUpstream(request: Request): Promise<Response | n
   }
   if (rest === "/branches/main" && request.method === "GET") {
     fork.reads += 1;
-    return fork.reads > (up.script.readyAfter ?? 0) ? json({ name: "main", commit: { sha: "ab".repeat(20) } }) : json({ message: "Branch not found" }, 404);
+    return fork.reads > (up.script.readyAfter ?? 0) ? json({ name: "main", commit: { sha: fork.head } }) : json({ message: "Branch not found" }, 404);
   }
   if (rest === "/actions/permissions" && request.method === "GET") return json({ enabled: fork.actionsEnabled });
   if (rest === "/actions/permissions" && request.method === "PUT") {

@@ -128,6 +128,17 @@ impl TokenPermissions {
         checks: None,
     };
 
+    /// The merge App's token for syncing a working copy's default branch from the person's repository (issue 741, slice
+    /// E6): `merge-upstream` and a read of the branch's head, on the copy alone. Contents and nothing else, which the merge
+    /// App already holds; no App gains a permission for it.
+    pub const SYNCER: TokenPermissions = TokenPermissions {
+        contents: Some(Level::Write),
+        pull_requests: None,
+        metadata: Level::Read,
+        statuses: None,
+        checks: None,
+    };
+
     /// The server's own read of a commit's statuses and check runs (M5 step 8): nothing it can write with, and no
     /// contents. The agent-token App must hold both for this to be minted, which is the owner's to add.
     pub const CHECKS_READER: TokenPermissions = TokenPermissions {

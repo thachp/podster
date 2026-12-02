@@ -466,13 +466,20 @@ impl Workspace {
                     requester.as_str().into(), now.into(), now.into(), now.into(),
                 ],
             )?;
+            // The fork counts as the first sync (slice E6): its head, as the read-back just found it, is what an accepted
+            // task starts from until a sync records another.
+            let head = podster_core::upstream_sync::synced_head(
+                podster_core::upstream_sync::SyncAnswer::Current,
+                described.head.as_deref(),
+            );
             exec(
                 sql,
-                "INSERT INTO repo_link_source (link_id, source, upstream_repo_id, upstream_owner_id, upstream_installation_id, upstream_default_branch, upstream_visibility)
-                 VALUES (?, 'upstream', ?, ?, ?, ?, ?)",
+                "INSERT INTO repo_link_source (link_id, source, upstream_repo_id, upstream_owner_id, upstream_installation_id, upstream_default_branch, upstream_visibility, last_synced_sha, synced_at)
+                 VALUES (?, 'upstream', ?, ?, ?, ?, ?, ?, ?)",
                 vec![
                     link.as_str().into(), source.upstream_id.into(), upstream.owner_id.into(), source.installation_id.into(),
                     upstream.default_branch.as_str().into(), visibility.name().into(),
+                    head.into(), head.map(|_| now).into(),
                 ],
             )?;
             exec(

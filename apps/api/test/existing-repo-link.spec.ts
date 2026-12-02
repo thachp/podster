@@ -239,7 +239,9 @@ describe("linking an existing repository: the job", () => {
     const after = await read(r);
     expect(after.request).toMatchObject({ state: "ready", source: "upstream", name: `app-${u.id}` });
     expect(after.repository).toMatchObject({ provider_repo_id: fork.id, full_name: `${GH.orgLogin}/${fork.name}`, visibility: "public", status: "ready", source: "upstream", upstream_full_name: `someone/app-${u.id}`, upstream_visibility: "public" });
-    expect(await rowsOf(r.id, "repo_link_source")).toEqual([{ link_id: after.repository.id, source: "upstream", upstream_repo_id: u.id, upstream_owner_id: 31337, upstream_installation_id: u.installation, upstream_default_branch: "main", upstream_visibility: "public", last_synced_sha: null, synced_at: null }]);
+    expect(await rowsOf(r.id, "repo_link_source")).toEqual([{ link_id: after.repository.id, source: "upstream", upstream_repo_id: u.id, upstream_owner_id: 31337, upstream_installation_id: u.installation, upstream_default_branch: "main", upstream_visibility: "public", last_synced_sha: "ab".repeat(20), synced_at: expect.any(Number) }]);
+    // The fork counts as the first sync (slice E6): its head is recorded, and the read says when.
+    expect(after.repository.synced_at).toBe((await rowsOf(r.id, "repo_link_source"))[0].synced_at);
   });
 
   it("ends private_upstream_not_supported for a private upstream, and forks nothing", async () => {

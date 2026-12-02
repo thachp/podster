@@ -283,6 +283,20 @@ describe("linking an existing repository: the job", () => {
     }
   });
 
+  it("names the provisioning App as the fork App for staging alone, by the owner's answer of 2026-12-02, with the switch still off", () => {
+    // This reads the configuration file. A variable or secret set on the deployed Worker by hand wouldn't show here.
+    const wrangler: string = BINDINGS.TEST_WRANGLER;
+    const config = JSON.parse(wrangler.replace(/^\s*\/\/.*$/gm, ""));
+    expect(config.env.staging.vars.FORK_APP).toBe("provisioning");
+    expect(Object.keys(config.vars ?? {})).not.toContain("FORK_APP");
+    for (const [name, environment] of Object.entries(config.env) as [string, any][]) if (name !== "staging") expect(Object.keys(environment.vars ?? {}), name).not.toContain("FORK_APP");
+    expect(wrangler.match(/"FORK_APP"\s*:/g)).toHaveLength(1);
+    // Switching existing repositories on is E10's own step, and the upstream App's ID and key are secrets the owner sets.
+    expect(wrangler).not.toMatch(/"EXISTING_REPOSITORIES"\s*:/);
+    expect(wrangler).not.toMatch(/"GITHUB_UPSTREAM_[A-Z_]*"\s*:/);
+    expect(BINDINGS.FORK_APP).toBeUndefined();
+  });
+
   it("deletes the copy it made when the request fails after the fork, and keeps nothing", async () => {
     const cases: [Record<string, unknown>, string][] = [
       [{ parent: IDS.next() }, "wrong_repository"],

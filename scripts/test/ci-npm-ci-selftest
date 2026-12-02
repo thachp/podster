@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# Checks scripts/ci-npm-ci with a stand-in npm: it passes its arguments to `npm ci` unchanged, runs it again only on a
+# network error code, at most three attempts in all, and otherwise exits with npm's own code. Nothing reaches the
+# network and nothing is installed.
+#
+#   scripts/test/ci-npm-ci-selftest
+set -euo pipefail
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+  cat <<'EOF'
+Usage: scripts/test/ci-npm-ci-selftest
+
+Checks scripts/ci-npm-ci with a stand-in npm: arguments pass through unchanged, only a network error
+code is retried, at most three attempts, and any other failure exits at once with npm's exit code.
+EOF
+  exit 0
+fi
+. "$(dirname "$0")/lib.sh"
+wrapper="$scripts/ci-npm-ci"
+
+# npm, answering from $fix/answers: one line per call, "ok" or "<exit> <code>", the last line repeated once they run out.
+stub npm <<'EOF'
+#!/usr/bin/env bash
+fix="$(dirname "$0")/../fix"
+echo "npm $*" >> "$fix/calls"
+n=$(grep -c . "$fix/calls")
+answer=$(sed -n "${n}p" "$fix/answers")
+[ -n "$answer" ] || answer=$(tail -n 1 "$fix/answers")
+[ "$answer" = ok ] && { echo "added 1 package"; exit 0; }
+set -- $answer
+echo "npm error code $2" >&2
+echo "npm error something went wrong" >&2
+exit "$1"
+EOF
+
+# answers ANSWERS...: the stand-in's answers, one per call, and a fresh call log.
+answers() { : > "$fix/calls"; printf '%s\n' "$@" > "$fix/answers"; }
+calls() { [ "$(grep -c . "$fix/calls")" -eq "$1" ]; }
+export CI_NPM_CI_FIRST_DELAY=0
+
+answers ok
+check "passes on the first attempt" run 0 "$wrapper" --ignore-scripts
+check "  ran npm ci once" calls 1
+check "  with the arguments unchanged" test "$(cat "$fix/calls")" = "npm ci --ignore-scripts"
+check "  said nothing of attempts" bash -c "! grep -q attempt '$tmp/out'"
+
+answers "1 EIDLETIMEOUT" ok
+check "an idle timeout is tried again and passes" run 0 "$wrapper"
+check "  ran npm ci twice" calls 2
+check "  warned, naming the code" said "::warning::ci-npm-ci: npm ci failed with EIDLETIMEOUT \(attempt 1 of 3\)"
+check "  said it passed on attempt 2" said "passed on attempt 2 of 3"
+
+answers "1 ECONNRESET" "1 E503" ok
+check "two network failures, then a pass" run 0 "$wrapper"
+check "  ran npm ci three times" calls 3
+
+answers "1 EIDLETIMEOUT"
+check "three idle timeouts fail with npm's exit code" run 1 "$wrapper"
+check "  ran npm ci three times, no more" calls 3
+check "  named the code in an error" said "::error::ci-npm-ci: npm ci failed with EIDLETIMEOUT on all 3 attempts"
+
+answers "1 EUSAGE"
+check "a lockfile out of step fails at once" run 1 "$wrapper"
+check "  ran npm ci once" calls 1
+check "  warned of no retry" bash -c "! grep -q '::warning::' '$tmp/out'"
+
+answers "1 EINTEGRITY"
+check "an integrity mismatch fails at once" run 1 "$wrapper"
+check "  ran npm ci once" calls 1
+
+answers "7 ELIFECYCLE"
+check "a failed install script fails at once with npm's exit code" run 7 "$wrapper"
+check "  ran npm ci once" calls 1
+
+answers "1 EIDLETIMEOUTX"
+check "a code that only starts like a network one isn't retried" run 1 "$wrapper"
+check "  ran npm ci once" calls 1
+
+: > "$fix/calls"
+check "--help prints usage and runs nothing" run 0 "$wrapper" --help
+check "  printed usage" said "^Usage: scripts/ci-npm-ci"
+check "  ran no npm" calls 0
+
+finish ci-npm-ci

@@ -8,6 +8,17 @@ on:
 permissions:
   contents: read
 
+# npm's registry settings for every install in every job. npm retries a request that fails before its response (an
+# EIDLETIMEOUT among them) fetch-retries times, minTimeout to maxTimeout apart; fetch-timeout is also the idle timeout
+# that ends a stalled connection, five minutes by default. A download that stalls partway isn't retried by npm at all,
+# so each `npm ci` runs through scripts/ci-npm-ci, which runs it again on a network error code (PR #848's run
+# 46953955620 failed with EIDLETIMEOUT after one five-minute stall). None of these changes what is installed.
+env:
+  npm_config_fetch_retries: "4"
+  npm_config_fetch_retry_mintimeout: "10000"
+  npm_config_fetch_retry_maxtimeout: "60000"
+  npm_config_fetch_timeout: "120000"
+
 # A newer commit on a pull request replaces the older run. Each push to main gets its own group, so none is replaced.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
@@ -55,7 +66,7 @@ jobs:
       # tests only read the pinned wrangler's source, and never start it. It and the content Worker come before the two
       # packages below, whose installs do run scripts, so no install script has run on this runner when their tests read
       # their files. Their tests pin this job's whole list of steps, in this order.
-      - run: npm ci --ignore-scripts
+      - run: ../../scripts/ci-npm-ci --ignore-scripts
         if: ${{ !cancelled() }}
         working-directory: apps/outbound
       - run: npm run typecheck
@@ -66,7 +77,7 @@ jobs:
         working-directory: apps/outbound
       # The content Worker (M6 step 4(b)): typecheck and tests only, with no install script either. It is never deployed
       # from here, and its tests fail if this job ever gains a deploy step.
-      - run: npm ci --ignore-scripts
+      - run: ../../scripts/ci-npm-ci --ignore-scripts
         if: ${{ !cancelled() }}
         working-directory: apps/content
       - run: npm run typecheck
@@ -76,7 +87,7 @@ jobs:
         if: ${{ !cancelled() }}
         working-directory: apps/content
       # The contracts.
-      - run: npm ci
+      - run: ../../scripts/ci-npm-ci
         if: ${{ !cancelled() }}
         working-directory: packages/contracts
       - run: npm test
@@ -84,7 +95,7 @@ jobs:
         working-directory: packages/contracts
       # The scanner Worker. The real image needs current signatures from the mirror, so test/local and
       # container/tests/integration.py run by hand.
-      - run: npm ci
+      - run: ../../scripts/ci-npm-ci
         if: ${{ !cancelled() }}
         working-directory: apps/scanner
       - run: npm run typecheck
@@ -127,7 +138,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
-      - run: npm ci
+      - run: ../../scripts/ci-npm-ci
         working-directory: apps/api
       # npm can skip workerd's platform package without failing; this fails here, naming it, after one more npm ci.
       - run: scripts/ci-workerd-installed apps/api
@@ -175,7 +186,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
-      - run: npm ci
+      - run: ../../scripts/ci-npm-ci
         working-directory: apps/api
       # npm can skip workerd's platform package without failing; this fails here, naming it, after one more npm ci.
       - run: scripts/ci-workerd-installed apps/api
@@ -223,7 +234,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
-      - run: npm ci
+      - run: ../../scripts/ci-npm-ci
         working-directory: apps/api
       # npm can skip workerd's platform package without failing; this fails here, naming it, after one more npm ci.
       - run: scripts/ci-workerd-installed apps/api
@@ -301,7 +312,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
-      - run: npm ci
+      - run: ../../scripts/ci-npm-ci
         working-directory: apps/web
       # npm can skip workerd's platform package without failing; this fails here, naming it, after one more npm ci.
       - run: scripts/ci-workerd-installed apps/web
@@ -325,7 +336,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
-      - run: npm ci
+      - run: ../../scripts/ci-npm-ci
         working-directory: apps/web
       # npm can skip workerd's platform package without failing; this fails here, naming it, after one more npm ci.
       - run: scripts/ci-workerd-installed apps/web
@@ -350,11 +361,11 @@ jobs:
           path: ~/.cache/worker-build
           key: worker-build-0.8.7-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: worker-build-0.8.7-${{ runner.os }}-
-      - run: npm ci
+      - run: ../../scripts/ci-npm-ci
         working-directory: apps/gateway
       # npm can skip workerd's platform package without failing; this fails here, naming it, after one more npm ci.
       - run: scripts/ci-workerd-installed apps/gateway
-      - run: npm ci
+      - run: ../scripts/ci-npm-ci
         working-directory: e2e
       # The browser from Playwright's own host, then its system packages from apt with bounded retries. If the runner's
       # package mirror is down, the job goes on only when the browser starts and has a font for each script the
@@ -385,7 +396,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
-      - run: npm ci
+      - run: ../../scripts/ci-npm-ci
         working-directory: apps/web
       # npm can skip workerd's platform package without failing; this fails here, naming it, after one more npm ci.
       - run: scripts/ci-workerd-installed apps/web
@@ -410,11 +421,11 @@ jobs:
           path: ~/.cache/worker-build
           key: worker-build-0.8.7-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: worker-build-0.8.7-${{ runner.os }}-
-      - run: npm ci
+      - run: ../../scripts/ci-npm-ci
         working-directory: apps/gateway
       # npm can skip workerd's platform package without failing; this fails here, naming it, after one more npm ci.
       - run: scripts/ci-workerd-installed apps/gateway
-      - run: npm ci
+      - run: ../scripts/ci-npm-ci
         working-directory: e2e
       # The browser from Playwright's own host, then its system packages from apt with bounded retries. If the runner's
       # package mirror is down, the job goes on only when the browser starts and has a font for each script the
@@ -437,7 +448,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
-      - run: npm ci
+      - run: ../../scripts/ci-npm-ci
         working-directory: apps/web
       # npm can skip workerd's platform package without failing; this fails here, naming it, after one more npm ci.
       - run: scripts/ci-workerd-installed apps/web
@@ -462,11 +473,11 @@ jobs:
           path: ~/.cache/worker-build
           key: worker-build-0.8.7-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: worker-build-0.8.7-${{ runner.os }}-
-      - run: npm ci
+      - run: ../../scripts/ci-npm-ci
         working-directory: apps/gateway
       # npm can skip workerd's platform package without failing; this fails here, naming it, after one more npm ci.
       - run: scripts/ci-workerd-installed apps/gateway
-      - run: npm ci
+      - run: ../scripts/ci-npm-ci
         working-directory: e2e
       # The browser from Playwright's own host, then its system packages from apt with bounded retries. If the runner's
       # package mirror is down, the job goes on only when the browser starts and has a font for each script the
@@ -509,7 +520,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
-      - run: npm ci
+      - run: ../../scripts/ci-npm-ci
         working-directory: apps/gateway
       # npm can skip workerd's platform package without failing; this fails here, naming it, after one more npm ci.
       - run: scripts/ci-workerd-installed apps/gateway
@@ -538,7 +549,7 @@ jobs:
         with:
           node-version: 22
       # No package's install script runs: Runner's dependencies are the pinned Agent Auth client, the pinned Claude Agent SDK with its peers, and build tools. CI never runs the SDK against a provider.
-      - run: npm ci --ignore-scripts
+      - run: ../../scripts/ci-npm-ci --ignore-scripts
         working-directory: apps/runner
       - run: npm run typecheck
         working-directory: apps/runner
@@ -654,11 +665,11 @@ jobs:
         with:
           node-version: 22
       # This uses the gateway's pinned wrangler.
-      - run: npm ci
+      - run: ../../scripts/ci-npm-ci
         working-directory: apps/gateway
       # npm can skip workerd's platform package without failing; this fails here, naming it, after one more npm ci.
       - run: scripts/ci-workerd-installed apps/gateway
-      - run: npm ci
+      - run: ../scripts/ci-npm-ci
         working-directory: e2e
       - run: node run-local.mjs
         working-directory: e2e
@@ -694,11 +705,11 @@ jobs:
         with:
           node-version: 22
       # This uses the gateway's pinned wrangler.
-      - run: npm ci
+      - run: ../../scripts/ci-npm-ci
         working-directory: apps/gateway
       # npm can skip workerd's platform package without failing; this fails here, naming it, after one more npm ci.
       - run: scripts/ci-workerd-installed apps/gateway
-      - run: npm ci
+      - run: ../scripts/ci-npm-ci
         working-directory: e2e
       - run: node run-local.mjs --rehearse-test-people
         working-directory: e2e
@@ -732,11 +743,11 @@ jobs:
         with:
           node-version: 22
       # This uses the gateway's pinned wrangler.
-      - run: npm ci
+      - run: ../../scripts/ci-npm-ci
         working-directory: apps/gateway
       # npm can skip workerd's platform package without failing; this fails here, naming it, after one more npm ci.
       - run: scripts/ci-workerd-installed apps/gateway
-      - run: npm ci
+      - run: ../scripts/ci-npm-ci
         working-directory: e2e
       # Every script here, read without running it: an assignment to a constant, a name nothing declares, and a
       # declaration that hides an assigned outer one. The staging scripts run nowhere else before they run on staging.
@@ -849,6 +860,8 @@ jobs:
           done
           exit "$failed"
       - run: scripts/test/with-pinned-rust-selftest
+      # CI's `npm ci` wrapper, with a stand-in npm: only a network error code is retried, at most three attempts.
+      - run: scripts/test/ci-npm-ci-selftest
       # Each suite's API build and its stamp: a build with other features, or changed since, fails the suite by name.
       - run: node scripts/build-api-worker.mjs --self-test
       - run: scripts/test/staging-probes-selftest

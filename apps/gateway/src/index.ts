@@ -1309,7 +1309,9 @@ export async function handleRename(env: Env, identity: Identity, agentId: string
   const bytes = await boundedBody(request, MAX_RENAME_BODY_BYTES);
   if (!bytes) return denied("invalid_argument", 400);
   const response = await callApi(env, identity, { method: "POST", path: `/v1/agents/${agentId}/rename`, body: new TextDecoder().decode(bytes), idempotencyKey: request.headers.get("idempotency-key") ?? undefined });
-  const body = await response.json<any>();
+  // An answer that isn't JSON copies nothing, and keeps the API's status.
+  const body = await response.json<any>().catch(() => undefined);
+  if (body === undefined) return denied("upstream_unavailable", response.status);
   if (response.status === 200 && typeof body?.name === "string" && Number.isSafeInteger(body?.name_seq)) {
     await env.DB.prepare(`UPDATE podster_agent SET name = ?, name_seq = ? WHERE id = ? AND name_seq < ? AND NOT EXISTS (SELECT 1 FROM organization o WHERE o.id = podster_agent.org_id AND o.status <> 'active')`).bind(body.name, body.name_seq, agentId, body.name_seq).run();
   }

@@ -4,7 +4,7 @@
 import { AgentAuthClient, generateKeypair, MemoryStorage, signHostJWT, type Keypair } from "@auth/agent";
 import { env, SELF } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
-import type { Env } from "../src/index";
+import { handleRename, type Env } from "../src/index";
 
 const BASE = "https://gateway.test";
 const e = env as unknown as Env & { API_DB: D1Database; TEST_DIRECTORY_SCHEMA: string; TEST_AUTH_SCHEMA: string; TEST_API_SCHEMA: string; TEST_GATEWAY_SOURCES: string };
@@ -169,6 +169,21 @@ describe("renaming a registered agent", () => {
     // An older answer arriving now changes nothing in the directory.
     await e.DB.prepare(`UPDATE podster_agent SET name = ?, name_seq = ? WHERE id = ? AND name_seq < ?`).bind("Gigi", 1, agent.id, 1).run();
     expect(await directory(agent.id)).toEqual({ name: "Third", name_seq: 2 });
+    agent.destroy();
+  });
+
+  it("copies nothing and keeps the API's status when its answer isn't JSON", async () => {
+    const owner = await signUp();
+    const agent = await pairedAgent(owner, "Hari");
+    const identity = { kind: "person" as const, id: owner.id, org: owner.personal, orgs: [owner.personal], adminOrgs: [owner.personal], orgSince: {} };
+    for (const [status, text] of [[200, "not json"], [502, "<html>bad gateway</html>"], [200, ""]] as const) {
+      const api = { fetch: async () => new Response(text, { status }) } as unknown as Fetcher;
+      const request = new Request(`${BASE}/api/agents/${agent.id}/rename`, { method: "POST", body: JSON.stringify({ name: "Gigi" }) });
+      const res = await handleRename({ ...e, API: api } as Env, identity, agent.id, request);
+      expect(res.status).toBe(status);
+      expect(((await res.json()) as any).error.code).toBe("upstream_unavailable");
+    }
+    expect(await directory(agent.id)).toEqual({ name: "Hari", name_seq: 0 });
     agent.destroy();
   });
 

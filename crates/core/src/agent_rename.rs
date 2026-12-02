@@ -6,6 +6,9 @@
 //! swapped pair can be put right in any order, through a temporary name or not. Asking for the name it already has
 //! changes nothing and is answered as it stands, so a retry is harmless.
 
+use icu_properties::props::{DefaultIgnorableCodePoint, GeneralCategory};
+use icu_properties::{CodePointMapData, CodePointSetData};
+
 /// The most a name may hold, in UTF-8 bytes: the limit registration already has, so every registered name fits.
 pub const MAX_NAME_BYTES: usize = 200;
 
@@ -40,19 +43,39 @@ pub enum RenameChange {
 }
 
 /// A character a display name mustn't hold: a control character or line break, which would break the one line it's shown
-/// on, or a bidirectional override or isolate, which can make a name read as another.
+/// on, or any Unicode format character (Cf), such as a bidirectional mark, override or isolate, U+061C, U+200B or U+FEFF,
+/// which is invisible and can make a name read as another. ZWJ and ZWNJ are kept, as the web's `plainLine` keeps them,
+/// because some scripts and emoji need them.
 fn forbidden(c: char) -> bool {
+    if matches!(c, '\u{200C}' | '\u{200D}') {
+        return false;
+    }
     c.is_control()
         || matches!(
-            c,
-            '\u{2028}' | '\u{2029}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+            CodePointMapData::<GeneralCategory>::new().get(c),
+            GeneralCategory::Format
+                | GeneralCategory::LineSeparator
+                | GeneralCategory::ParagraphSeparator
         )
 }
 
-/// A display name: trimmed, 1 to [`MAX_NAME_BYTES`] bytes on one line, with no character [`forbidden`] refuses.
+/// Whether a name shows nothing: every character is whitespace, default-ignorable (ZWJ and ZWNJ included) or the blank
+/// Braille pattern, as `plainLine` judges it.
+fn invisible(name: &str) -> bool {
+    let ignorable = CodePointSetData::new::<DefaultIgnorableCodePoint>();
+    name.chars()
+        .all(|c| c.is_whitespace() || c == '\u{2800}' || ignorable.contains(c))
+}
+
+/// A display name: trimmed, 1 to [`MAX_NAME_BYTES`] bytes on one line, with no character [`forbidden`] refuses, and not
+/// [`invisible`].
 pub fn clean_name(raw: &str) -> Result<String, RenameRefusal> {
     let name = raw.trim();
-    if name.is_empty() || name.len() > MAX_NAME_BYTES || name.chars().any(forbidden) {
+    if name.is_empty()
+        || name.len() > MAX_NAME_BYTES
+        || name.chars().any(forbidden)
+        || invisible(name)
+    {
         return Err(RenameRefusal::InvalidName);
     }
     Ok(name.to_string())
@@ -122,6 +145,42 @@ mod tests {
         ] {
             assert_eq!(clean_name(raw), Err(RenameRefusal::InvalidName), "{raw:?}");
         }
+    }
+
+    #[test]
+    fn refuses_every_format_character_but_zwj_and_zwnj() {
+        for raw in [
+            "Ha\u{061C}ri",
+            "Ha\u{200B}ri",
+            "Ha\u{FEFF}ri",
+            "Ha\u{2060}ri",
+            "Ha\u{00AD}ri",
+            "Ha\u{180E}ri",
+            "Ha\u{206A}ri",
+            "Ha\u{E0001}ri",
+        ] {
+            assert_eq!(clean_name(raw), Err(RenameRefusal::InvalidName), "{raw:?}");
+        }
+        // ZWJ and ZWNJ join emoji and some scripts, so a name may hold them.
+        assert!(clean_name("👩\u{200D}💻 coder").is_ok());
+        assert!(clean_name("می\u{200C}خواهم").is_ok());
+    }
+
+    #[test]
+    fn refuses_a_name_made_only_of_invisible_characters() {
+        for raw in [
+            "\u{200D}",
+            "\u{200C}\u{200D}",
+            "\u{2800}",
+            "\u{3164}",
+            "\u{115F}\u{1160}",
+            "\u{3000}\u{200D}",
+            "\u{FE0F}",
+        ] {
+            assert_eq!(clean_name(raw), Err(RenameRefusal::InvalidName), "{raw:?}");
+        }
+        // Something visible beside them is a name.
+        assert!(clean_name("\u{3164}a").is_ok());
     }
 
     #[test]

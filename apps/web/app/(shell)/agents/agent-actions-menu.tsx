@@ -24,7 +24,7 @@ export const RENAME_FAILURE_SLOT = "agent-rename";
 export function explainRename(code: string): string {
   switch (code) {
     case "invalid_argument":
-      return "Use a name of 1 to 200 characters on one line, without line breaks or hidden direction marks.";
+      return "Use a name of 1 to 200 characters on one line, without line breaks or hidden characters.";
     case "agent_not_found":
     case "not_allowed":
       return "Only an admin of this agent's organization can rename it.";

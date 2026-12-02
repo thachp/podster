@@ -112,7 +112,7 @@ describe("renaming", () => {
   it("refuses a name that's empty, too long, not a string or holds a control or direction override", async () => {
     const agent = await newAgent();
     const before = (await read(agent)).body.name;
-    for (const name of ["", "  ", "a".repeat(201), "\u30A8".repeat(67), "Ha\nri", "Ha\u0000ri", "Ha\u2028ri", "Hari\u202E", 7, null, undefined]) {
+    for (const name of ["", "  ", "a".repeat(201), "\u30A8".repeat(67), "Ha\nri", "Ha\u0000ri", "Ha\u2028ri", "Hari\u202E", "Ha\u200Bri", "Ha\uFEFFri", "Ha\u061Cri", "\u200D", "\u3164", 7, null, undefined]) {
       const refused = await rename(ADMIN, agent, name);
       expect([refused.status, refused.code], JSON.stringify(name)).toEqual([400, "invalid_argument"]);
     }

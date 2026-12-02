@@ -71,9 +71,16 @@ describe("the toolchain Dockerfiles", () => {
     const lines = code(text).split("\n");
     expect(lines.filter((l) => /^ARG /.test(l)).slice(0, 2)).toEqual(["ARG BASE", "ARG ARCH"]);
     expect(lines.filter((l) => /^FROM /.test(l))).toEqual(["FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc AS fetch", "FROM ${BASE}"]);
-    for (const line of lines.filter((l) => /^(COPY|ADD)\b/.test(l))) expect(line).toMatch(/^COPY --from=fetch |^ADD https:\/\/|^ADD \$\{MAVEN_URL\} /);
-    // An address held by an ARG defaults to https, and only Java's Maven has one.
-    for (const line of lines.filter((l) => /^ARG \w+_URL\b/.test(l))) expect(line).toMatch(/^ARG MAVEN_URL=https:\/\//);
+    // Every download is an ADD of an address ARG (FETCH_ARGS, this toolchain's own), whose default is a pinned https
+    // address; each is declared once, in the fetch stage, before the ADD that uses it.
+    const own = Object.keys(FETCH_ARGS).filter((arg) => FETCH_ARGS[arg] === name);
+    const adds = lines.filter((l) => /^ADD\b/.test(l));
+    expect(adds.map((l) => /^ADD \$\{([A-Z_]+_URL)\} \/fetch\/[a-z-]+\.tar\.gz$/.exec(l)?.[1])).toEqual(own);
+    for (const line of lines.filter((l) => /^COPY\b/.test(l))) expect(line).toMatch(/^COPY --from=fetch /);
+    const urlArgs = lines.filter((l) => /^ARG \w+_URL\b/.test(l));
+    expect(urlArgs.map((l) => /^ARG ([A-Z_]+_URL)=https:\/\/[^\s$]+(\$\{ARCH\}[^\s$]*)*$/.exec(l)?.[1])).toEqual(own);
+    expect(lines.indexOf(urlArgs[urlArgs.length - 1])).toBeLessThan(lines.indexOf(adds[0]));
+    expect(lines.indexOf(urlArgs[0])).toBeGreaterThan(lines.findIndex((l) => l.endsWith(" AS fetch")));
     // Never a checksum file fetched during the build, a BuildKit-only feature or a floating source.
     expect(code(text)).not.toMatch(/SHASUMS|SHA256SUMS|\.sha256\b|--checksum|TARGETARCH|rustup|curl |wget |latest/);
     expect(text).not.toMatch(/# syntax=/);
@@ -98,7 +105,11 @@ describe("the toolchain Dockerfiles", () => {
 
   it("rust: 1.100.0's rustc, cargo, rust-std, rustfmt and clippy from static.rust-lang.org, with the SHA-256s from the signed manifest", async () => {
     const text = await dockerfile("rust");
-    for (const c of ["rustc", "cargo", "rust-std", "rustfmt", "clippy"]) expect(text).toContain(`ADD https://static.rust-lang.org/dist/2026-11-12/${c}-1.100.0-\${ARCH}-unknown-linux-gnu.tar.gz /fetch/${c}.tar.gz`);
+    for (const c of ["rustc", "cargo", "rust-std", "rustfmt", "clippy"]) {
+      const arg = `${c.toUpperCase().replace("-", "_")}_URL`;
+      expect(code(text)).toContain(`ARG ${arg}=https://static.rust-lang.org/dist/2026-11-12/${c}-1.100.0-\${ARCH}-unknown-linux-gnu.tar.gz\n`);
+      expect(code(text)).toContain(`ADD \${${arg}} /fetch/${c}.tar.gz\n`);
+    }
     const sums: [string, string][] = [
       ["7ccc960846f81e016086f1931dedadd837a3317da80e0114df68651145c0f43b", "rustc"],
       ["b3acccbba065da7e97c20592442f104bd9554d54bf87a323bba8a1d6e61282eb", "cargo"],
@@ -121,8 +132,9 @@ describe("the toolchain Dockerfiles", () => {
 
   it("python: uv 0.13.9 from its GitHub release and CPython 3.14.10 from python-build-standalone 20261110, installed by uv from a local mirror", async () => {
     const text = await dockerfile("python");
-    expect(text).toContain("ADD https://github.com/astral-sh/uv/releases/download/0.13.9/uv-${ARCH}-unknown-linux-gnu.tar.gz /fetch/uv.tar.gz");
-    expect(text).toContain("ADD https://github.com/astral-sh/python-build-standalone/releases/download/20261110/cpython-3.14.10%2B20261110-${ARCH}-unknown-linux-gnu-install_only_stripped.tar.gz /fetch/python.tar.gz");
+    expect(code(text)).toContain("ARG UV_URL=https://github.com/astral-sh/uv/releases/download/0.13.9/uv-${ARCH}-unknown-linux-gnu.tar.gz\n");
+    expect(code(text)).toContain("ARG PYTHON_URL=https://github.com/astral-sh/python-build-standalone/releases/download/20261110/cpython-3.14.10%2B20261110-${ARCH}-unknown-linux-gnu-install_only_stripped.tar.gz\n");
+    expect(code(text)).toContain("ADD ${UV_URL} /fetch/uv.tar.gz\nADD ${PYTHON_URL} /fetch/python.tar.gz\n");
     for (const line of [
       "0797542018e541a9288855df555c8077eed06f7a47d206362030480e8ecc9f3d uv.tar.gz",
       "38fd50f07170adc29d481913d1c30b17ecb538fbe290315fe1f83d84fdd5b694 python.tar.gz",
@@ -139,7 +151,7 @@ describe("the toolchain Dockerfiles", () => {
 
   it("dotnet: the .NET SDK 10.0.404 from builds.dotnet.microsoft.com, with the SHA-512s from Microsoft's release metadata", async () => {
     const text = await dockerfile("dotnet");
-    expect(text).toContain("ADD https://builds.dotnet.microsoft.com/dotnet/Sdk/10.0.404/dotnet-sdk-10.0.404-linux-${ARCH}.tar.gz /fetch/dotnet.tar.gz");
+    expect(code(text)).toContain("ARG DOTNET_URL=https://builds.dotnet.microsoft.com/dotnet/Sdk/10.0.404/dotnet-sdk-10.0.404-linux-${ARCH}.tar.gz\nADD ${DOTNET_URL} /fetch/dotnet.tar.gz\n");
     for (const [arch, sum] of [
       ["arm64", "3533a3869da219cac45c567aadac3d8e96cdf1c6a04fe1c1d5fdeefea5d45af8424488f0144730d11b4a751f7ad546fb11e4c2b2725cd8401efee726711f8f11"],
       ["x64", "577d0eb17fec33d029104c5c63a1ab0accc3e28776274abef2218dbac5af18d2109b5406d26b31d76f5c245215e3ba0926a94c20246c672c41847c9e1eb1dc50"],
@@ -158,11 +170,13 @@ describe("the toolchain Dockerfiles", () => {
 
   it("java: Temurin JDK 25.0.5.1+2 from Adoptium's GitHub release and Maven 3.10.1 from Maven Central, with their checked sums", async () => {
     const text = await dockerfile("java");
-    expect(text).toContain("ADD https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/OpenJDK25U-jdk_${ARCH}_linux_hotspot_25.0.5.1_2.tar.gz /fetch/jdk.tar.gz");
-    // Maven's address is an ARG whose default is Maven Central, so Runner's real-Docker test can serve CI's cached copy.
-    expect(code(text)).toContain("ARG MAVEN_URL=https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.10.1/apache-maven-3.10.1-bin.tar.gz\nADD https://github.com/");
-    expect(code(text)).toContain("ADD ${MAVEN_URL} /fetch/maven.tar.gz");
-    expect(Object.keys(FETCH_ARGS)).toEqual(["MAVEN_URL"]);
+    // Each address is an ARG whose default is Adoptium's GitHub release or Maven Central, so Runner's real-Docker test
+    // can serve CI's cached copies.
+    expect(code(text)).toContain(
+      "ARG JDK_URL=https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/OpenJDK25U-jdk_${ARCH}_linux_hotspot_25.0.5.1_2.tar.gz\n" +
+        "ARG MAVEN_URL=https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.10.1/apache-maven-3.10.1-bin.tar.gz\n" +
+        "ADD ${JDK_URL} /fetch/jdk.tar.gz\nADD ${MAVEN_URL} /fetch/maven.tar.gz\n",
+    );
     // Never archive.apache.org, which is slow and rate-limits (CI run 45376832243).
     expect(code(text)).not.toContain("archive.apache.org");
     expect(text).toMatch(/aarch64\/arm64\) printf '%s  %s\\n' \\\n +c37879e0d08eeb1baa69fcbb7758cd455b7b1c0ceab1e2a136ccb1713c530984 jdk\.tar\.gz > sums ;;/);
@@ -346,6 +360,14 @@ describe("ensureToolchainImage", () => {
     expect(new Set(builds).size).toBe(1);
   });
 
+  it("names every address ARG the toolchain Dockerfiles have, each for its own toolchain", async () => {
+    expect(Object.keys(FETCH_ARGS).sort()).toEqual(["CARGO_URL", "CLIPPY_URL", "DOTNET_URL", "JDK_URL", "MAVEN_URL", "PYTHON_URL", "RUSTC_URL", "RUSTFMT_URL", "RUST_STD_URL", "UV_URL"]);
+    for (const name of TOOLCHAINS) {
+      const declared = [...code(await dockerfile(name)).matchAll(/^ARG ([A-Z_]+_URL)=/gm)].map((m) => m[1]);
+      expect(declared.sort()).toEqual(Object.keys(FETCH_ARGS).filter((arg) => FETCH_ARGS[arg] === name).sort());
+    }
+  });
+
   it("passes a test's loopback address for Maven to Java's build only, and refuses any other address or name", async () => {
     const url = "http://127.0.0.1:40123/apache-maven-3.10.1-bin.tar.gz";
     const { calls, docker } = fakeDocker(baseImages());
@@ -354,6 +376,14 @@ describe("ensureToolchainImage", () => {
     expect(builds[0]).toContain(`MAVEN_URL=${url}`);
     expect(builds[0].slice(-5, -3)).toEqual(["--build-arg", `MAVEN_URL=${url}`]);
     expect(builds[1].some((a) => a.startsWith("MAVEN_URL="))).toBe(false);
+    // Each toolchain's own addresses go to its own build only.
+    const jdk = "http://127.0.0.1:40123/java-jdk.tar.gz";
+    const rustc = "http://127.0.0.1:40123/rust-rustc.tar.gz";
+    const both = fakeDocker(baseImages());
+    await ensureToolchainImage(["java", "rust"], { home: await temp(), docker: both.docker, notify: () => undefined, base: BASE, fetchFrom: { JDK_URL: jdk, MAVEN_URL: url, RUSTC_URL: rustc } });
+    const [javaBuild, rustBuild] = both.calls.filter((c) => c[0] === "build");
+    expect(javaBuild.filter((a) => /^[A-Z_]+_URL=/.test(a))).toEqual([`JDK_URL=${jdk}`, `MAVEN_URL=${url}`]);
+    expect(rustBuild.filter((a) => /^[A-Z_]+_URL=/.test(a))).toEqual([`RUSTC_URL=${rustc}`]);
     const refused: Record<string, string>[] = [
       { MAVEN_URL: "https://repo.maven.apache.org/maven2/x.tar.gz" },
       { MAVEN_URL: "http://example.com:80/x.tar.gz" },

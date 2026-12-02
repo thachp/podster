@@ -21,9 +21,11 @@
 // - a room with no toolchains runs the base image itself, with the base bounds, and has no toolchain.
 //
 // With RUNNER_TOOLCHAIN_FILES set to a folder (CI's Linux job: scripts/toolchain-files.mjs fills it, from actions/cache
-// or once from Maven Central), the Java builds take Maven's tarball from that folder, served on 127.0.0.1 here, instead
-// of from Maven Central, which answers 429 to hosted CI's shared egress (CI run 45600622961). The Dockerfile still checks
-// the pinned SHA-512. Linux only: a Docker Desktop engine can't reach this machine's 127.0.0.1.
+// or, on a miss, from the Dockerfiles' own addresses), every toolchain build takes its downloads from that folder, served
+// on 127.0.0.1 here through each Dockerfile's address ARG, instead of from the download sites: a remote ADD is fetched
+// again on every build, and the sites refuse hosted CI's shared egress at times (Maven Central's 429 in CI run
+// 45600622961, GitHub's release downloads' 403 for the JDK in CI run 46897455248). Each Dockerfile still checks its
+// pinned sum. Linux only: a Docker Desktop engine can't reach this machine's 127.0.0.1.
 //
 // With RUNNER_TOOLCHAIN_PINS set to a folder (CI's `runner` job), the pin files this test's Runner home holds at the end
 // are copied there, so the next step's escape suite (test/hostile-real.test.ts) can start its own home with them. Each
@@ -40,7 +42,8 @@ import type { Toolchain } from "../src/core/toolchains.js";
 import { dockerCli, dockerHost, DockerSandbox, findDocker, IMAGE_ID, LIMITS, TOOLCHAIN_LIMITS, type DockerCli } from "../src/node/docker-sandbox.js";
 import { WORK_TREE_CACHES } from "../src/core/repository.js";
 import { ensureFolder } from "../src/node/safe-fs.js";
-import { ensureToolchainImage, pinName } from "../src/node/toolchain-images.js";
+import { ensureToolchainImage, FETCH_ARGS, pinName } from "../src/node/toolchain-images.js";
+import { pinned as pinnedFiles } from "../scripts/toolchain-files.mjs";
 
 const ON = process.env.RUNNER_TOOLCHAIN_DOCKER === "1" || (process.platform === "linux" && process.env.RUNNER_LINUX_DOCKER === "1");
 const apps = new URL("../", import.meta.url).pathname;
@@ -58,7 +61,10 @@ describe.runIf(ON)("the toolchain images on a real Docker Engine", () => {
   const files = process.env.RUNNER_TOOLCHAIN_FILES ?? "";
   let server: Server | undefined;
   let fetchFrom: Record<string, string> | undefined;
-  let served = 0;
+  /** How many times each cached file was served, by its name in the folder. */
+  const served = new Map<string, number>();
+  const servedFor = (toolchain: Toolchain) => cached.filter((p) => p.toolchain === toolchain).map((p) => served.get(p.name) ?? 0);
+  let cached: { toolchain: Toolchain; arg: string; name: string }[] = [];
 
   const facts = (ref: string, toolchains: Toolchain[]): Pick<RunFacts, "task_folder" | "network" | "caps" | "toolchains"> => ({
     task_folder: join(work, "ws_tc", ref),
@@ -89,20 +95,24 @@ describe.runIf(ON)("the toolchain images on a real Docker Engine", () => {
     expect(base).toMatch(IMAGE_ID);
     if (files !== "") {
       expect(process.platform).toBe("linux");
-      // The file the Dockerfile's MAVEN_URL names, by the same name; its SHA-512 is checked by the build.
-      const dockerfile = await readFile(join(apps, "toolchains", "java", "Dockerfile"), "utf8");
-      const name = /^ARG MAVEN_URL=https:\/\/\S+\/([A-Za-z0-9._-]+)$/m.exec(dockerfile)?.[1] ?? "";
-      expect(name).not.toBe("");
-      const tarball = await readFile(join(files, name));
+      // Every download each toolchain Dockerfile names, by the name the script keeps it under; each build checks its sum.
+      cached = await pinnedFiles();
+      expect(cached.map((p) => p.arg).sort()).toEqual(Object.keys(FETCH_ARGS).sort());
+      for (const p of cached) expect(FETCH_ARGS[p.arg]).toBe(p.toolchain);
+      const bodies = new Map<string, Buffer>();
+      for (const p of cached) bodies.set(`/${p.name}`, await readFile(join(files, p.name)));
       const local = createServer((req, res) => {
-        if (req.url !== `/${name}` || (req.method !== "GET" && req.method !== "HEAD")) return void res.writeHead(404).end();
-        served += 1;
-        res.writeHead(200, { "content-type": "application/octet-stream", "content-length": tarball.byteLength });
-        res.end(req.method === "HEAD" ? undefined : tarball);
+        const body = bodies.get(req.url ?? "");
+        if (!body || (req.method !== "GET" && req.method !== "HEAD")) return void res.writeHead(404).end();
+        const name = (req.url ?? "").slice(1);
+        served.set(name, (served.get(name) ?? 0) + 1);
+        res.writeHead(200, { "content-type": "application/octet-stream", "content-length": body.byteLength });
+        res.end(req.method === "HEAD" ? undefined : body);
       });
       server = local;
       await new Promise<void>((resolve) => local.listen(0, "127.0.0.1", resolve));
-      fetchFrom = { MAVEN_URL: `http://127.0.0.1:${(local.address() as AddressInfo).port}/${name}` };
+      const port = (local.address() as AddressInfo).port;
+      fetchFrom = Object.fromEntries(cached.map((p) => [p.arg, `http://127.0.0.1:${port}/${p.name}`]));
     }
     sandbox = new DockerSandbox({
       docker,
@@ -131,6 +141,9 @@ describe.runIf(ON)("the toolchain images on a real Docker Engine", () => {
     const ref = "tc-rust";
     await open(ref, ["rust"]);
     try {
+      // With CI's cached copies, the build took every download from them.
+      expect(servedFor("rust").length).toBe(fetchFrom === undefined ? 0 : 5);
+      for (const times of servedFor("rust")) expect(times).toBeGreaterThan(0);
       const pinned = (await readFile(join(home, pinName(["rust"])), "utf8")).trim();
       expect(pinned).toMatch(IMAGE_ID);
       expect(await inspect(ref, "{{.Image}}")).toBe(pinned);
@@ -162,6 +175,9 @@ describe.runIf(ON)("the toolchain images on a real Docker Engine", () => {
     const ref = "tc-python";
     await open(ref, ["python"]);
     try {
+      // With CI's cached copies, the build took every download from them.
+      expect(servedFor("python").length).toBe(fetchFrom === undefined ? 0 : 2);
+      for (const times of servedFor("python")) expect(times).toBeGreaterThan(0);
       expect(await inspect(ref, "{{.Image}}")).toBe((await readFile(join(home, pinName(["python"])), "utf8")).trim());
       const versions = await shell(ref, "uv --version && python --version && python3 --version && echo cache=$UV_CACHE_DIR downloads=$UV_PYTHON_DOWNLOADS");
       expect(versions.ok).toBe(true);
@@ -210,6 +226,9 @@ describe.runIf(ON)("the toolchain images on a real Docker Engine", () => {
     const ref = "tc-dotnet";
     await open(ref, ["dotnet"]);
     try {
+      // With CI's cached copies, the build took every download from them.
+      expect(servedFor("dotnet").length).toBe(fetchFrom === undefined ? 0 : 1);
+      for (const times of servedFor("dotnet")) expect(times).toBeGreaterThan(0);
       const pinned = (await readFile(join(home, pinName(["dotnet"])), "utf8")).trim();
       expect(await inspect(ref, "{{.Image}}")).toBe(pinned);
       expect(await inspect(ref, "{{.HostConfig.NetworkMode}}")).toBe("none");
@@ -246,8 +265,9 @@ describe.runIf(ON)("the toolchain images on a real Docker Engine", () => {
     const ref = "tc-java";
     await open(ref, ["java"]);
     try {
-      // With CI's cached copy, the build took Maven from it.
-      expect(served > 0).toBe(fetchFrom !== undefined);
+      // With CI's cached copies, the build took the JDK and Maven from them.
+      expect(servedFor("java").length).toBe(fetchFrom === undefined ? 0 : 2);
+      for (const times of servedFor("java")) expect(times).toBeGreaterThan(0);
       expect(await inspect(ref, "{{.Image}}")).toBe((await readFile(join(home, pinName(["java"])), "utf8")).trim());
       const versions = await shell(ref, "java -version 2>&1 && javac -version 2>&1 && mvn -v && echo home=$JAVA_HOME gradle=$GRADLE_USER_HOME opts=$MAVEN_OPTS");
       expect(versions.ok).toBe(true);

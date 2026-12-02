@@ -29,10 +29,12 @@
  *   last `BUILD_OUTPUT_TAIL_BYTES` of Docker's error output in its detail, which goes only to the local diagnostics file,
  *   redacted there (`diagnostics.ts`), as a failed `docker run` does: never a log line, Podster or the network.
  *
- * - **A local copy, for Runner's own test only.** The Java Dockerfile's Maven address is `ARG MAVEN_URL`, defaulting to
- *   Maven Central. Runner never passes it: `toolchainImages`, what Runner runs, takes no `fetchFrom`. Only the
- *   real-Docker test does, with a loopback address serving the same tarball from CI's cache, because Maven Central answers
- *   429 to hosted CI's shared egress (CI run 45600622961). The Dockerfile checks the pinned SHA-512 either way.
+ * - **A local copy, for Runner's own test only.** Each download's address in a toolchain Dockerfile is an ARG
+ *   (`FETCH_ARGS`), defaulting to its pinned https address. Runner never passes one: `toolchainImages`, what Runner runs,
+ *   takes no `fetchFrom`. Only the real-Docker test does, with loopback addresses serving the same files from CI's cache,
+ *   because a remote ADD is fetched again on every build and the download sites refuse hosted CI's shared egress at
+ *   times (Maven Central's 429 in CI run 45600622961, GitHub's release downloads' 403 in CI run 46897455248). The
+ *   Dockerfile checks its pinned sum either way.
  *
  * The `docker` program goes through Runner's own `DockerCli`. Nothing from the task or Podster reaches a build: the names
  * are the policy's known toolchains, and every argument is fixed or an image ID.
@@ -64,7 +66,18 @@ const RECIPE_VERSION = "podster-runner-toolchain-v1";
 /** A build's bound: Rust's tarballs and Debian's packages take minutes on a slow link. */
 const BUILD_TIMEOUT_MS = 30 * 60_000;
 /** The build arguments `fetchFrom` may set, each a download's address in one toolchain's Dockerfile. */
-export const FETCH_ARGS: Readonly<Record<string, Toolchain>> = Object.freeze({ MAVEN_URL: "java" });
+export const FETCH_ARGS: Readonly<Record<string, Toolchain>> = Object.freeze({
+  DOTNET_URL: "dotnet",
+  JDK_URL: "java",
+  MAVEN_URL: "java",
+  UV_URL: "python",
+  PYTHON_URL: "python",
+  RUSTC_URL: "rust",
+  CARGO_URL: "rust",
+  RUST_STD_URL: "rust",
+  RUSTFMT_URL: "rust",
+  CLIPPY_URL: "rust",
+});
 /** A `fetchFrom` address: plain HTTP on this machine's loopback, a path of plain characters with no `.` or `..` segment. */
 const LOOPBACK_URL = /^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}(\/(?!\.{1,2}(\/|$))[A-Za-z0-9._-]+)+$/;
 /** The waits before a failed build's second and third tries. */

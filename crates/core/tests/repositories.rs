@@ -332,3 +332,45 @@ fn a_task_made_before_the_repository_was_ready_is_linked_once_it_is_while_its_wo
         }
     }
 }
+
+#[test]
+fn only_a_failed_request_holding_nothing_live_gives_way_to_a_new_one() {
+    use RequestState as R;
+    let standing = |state, holds_repository, linked, retiring| {
+        Some(StandingRequest {
+            state,
+            holds_repository,
+            linked,
+            retiring,
+        })
+    };
+    assert_eq!(decide_new_request(None), Ok(NewRequest::First));
+    assert_eq!(
+        decide_new_request(standing(Some(R::Failed), false, false, false)),
+        Ok(NewRequest::ReplacesFailed)
+    );
+    for (name, case) in [
+        ("pending", standing(Some(R::Pending), false, false, false)),
+        ("ready", standing(Some(R::Ready), false, true, false)),
+        (
+            "uncertain",
+            standing(Some(R::Uncertain), false, false, false),
+        ),
+        ("unreadable", standing(None, false, false, false)),
+        (
+            "failed, a copy awaiting its delete",
+            standing(Some(R::Failed), true, false, false),
+        ),
+        (
+            "failed, a linked repository",
+            standing(Some(R::Failed), false, true, false),
+        ),
+        (
+            "failed, a copy's retirement under way",
+            standing(Some(R::Failed), false, false, true),
+        ),
+    ] {
+        assert_eq!(decide_new_request(case), Err(RequestExists), "{name}");
+    }
+    assert_eq!(RequestExists.code(), "repo_request_exists");
+}

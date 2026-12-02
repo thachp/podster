@@ -59,6 +59,9 @@ export function RepositorySection({ roomId, state, runsRepository, archived, rel
   // Display only: the API says this owner or admin isn't someone the deployment lets ask. The commands refuse it themselves.
   const closed = runsRepository && state.may_request === false;
   const mayAsk = runsRepository && !closed && !archived && !request && !repository;
+  // A link that failed (issue 741, EXISTING-REPO.md section 3): another repository, or a new one, replaces it. Display only:
+  // the room refuses it while the failed request still holds a working copy awaiting its delete, and counts it again.
+  const replaceable = runsRepository && !closed && !archived && !repository && request?.state === "failed" && request.source === "upstream";
   const fullName = repository ? visibleText(repository.full_name) : null;
   const url = repository ? repositoryUrl(repository.full_name) : null;
   // A working copy of the person's own repository (issue 741): its name and visibility are GitHub's last report, display only.
@@ -73,7 +76,8 @@ export function RepositorySection({ roomId, state, runsRepository, archived, rel
   const [relinking, setRelinking] = useState<"choose" | "link" | "new">(relink?.outcome ? "link" : "choose");
   const [pick, setPick] = useState<UpstreamPick | null>(null);
   const [linking, setLinking] = useState(false);
-  const offersRelink = relink !== null && mayAsk && delegated !== false;
+  const offersRelink = delegated !== false && ((relink !== null && mayAsk) || replaceable);
+  const mayCreate = (mayAsk || replaceable) && delegated !== false;
   // The gateway's own link route, which reads both IDs again with the person's GitHub token. A new intent gets a new key; after
   // an unknown outcome, sending the same pick again repeats it under the same one.
   const link = async () => {
@@ -192,14 +196,20 @@ export function RepositorySection({ roomId, state, runsRepository, archived, rel
       {offersRelink && relinking !== "new" ? (
         <div className="space-y-3">
           {relinking === "choose" ? (
-            <Notice tone="warning" role="note" className="text-sm">
-              Your repository wasn&apos;t linked, so this workroom has no repository yet. Nothing was recorded for it.
-            </Notice>
-          ) : (
+            replaceable ? (
+              <p className="text-sm text-muted-foreground">
+                Or start over: try again with another repository, or use a new repository instead. Either replaces this failed request and counts toward today&apos;s limit of repository requests.
+              </p>
+            ) : (
+              <Notice tone="warning" role="note" className="text-sm">
+                Your repository wasn&apos;t linked, so this workroom has no repository yet. Nothing was recorded for it.
+              </Notice>
+            )
+          ) : relink ? (
             <UpstreamPicker offer={relink.offer} outcome={relink.outcome} pick={pick} onPick={(next) => !(busy || linking) && setPick(next)} locked={busy || linking} beforeLeave={() => keepReturn(roomId)} />
-          )}
+          ) : null}
           <div className="flex flex-wrap items-center gap-2">
-            {relinking === "choose" ? (
+            {relinking === "choose" && relink ? (
               <Button type="button" kind="ink" size="sm" onClick={() => setRelinking("link")}>
                 Try again
               </Button>
@@ -216,7 +226,7 @@ export function RepositorySection({ roomId, state, runsRepository, archived, rel
           </div>
         </div>
       ) : null}
-      {mayAsk && delegated !== false && (!offersRelink || relinking === "new") ? (
+      {mayCreate && (mayAsk ? !offersRelink || relinking === "new" : relinking === "new") ? (
         <div className="space-y-2">
           {delegated === undefined ? <p className="text-sm text-muted-foreground">We couldn&apos;t check whether managed repositories are still available to this workroom&apos;s organization. Asking may be refused.</p> : null}
           <div className="space-y-1">

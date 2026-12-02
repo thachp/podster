@@ -127,10 +127,62 @@ describe("after a refused link, the room's repository panel", () => {
     ["someone the deployment doesn't let ask", { ...EMPTY, may_request: false }, {}],
     ["an organization an operator took repositories from", { ...EMPTY, delegated: false }, {}],
     ["an archived workroom", EMPTY, { archived: true }],
-    ["a room that already has a request", { ...EMPTY, request: failed }, {}],
+    ["a room whose request is pending", { ...EMPTY, request: { ...failed, state: "pending", reason: null } }, {}],
     ["a room whose installations read doesn't answer", EMPTY, { relink: null }],
   ] as const)("isn't offered to %s", (_who, state, options) => {
     const view = show(state, options);
+    expect(within(view.container).queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(within(view.container).queryByRole("button", { name: "Use a new repository instead" })).toBeNull();
+  });
+});
+
+// EXISTING-REPO.md section 3 after a link failed (the architect's ruling of 2026-12-01): the room accepts a new link or a new
+// managed request in place of a failed upstream request, so the panel offers both beside Retry setup.
+describe("after a failed link, the room's repository panel", () => {
+  const FAILED: RoomRepository = { ...EMPTY, request: failed };
+
+  it("offers Try again and Use a new repository instead, and keeps Retry setup", () => {
+    show(FAILED);
+    expect(screen.getByRole("button", { name: "Retry setup" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Use a new repository instead" })).toBeInTheDocument();
+    expect(screen.getByText(/Either replaces this failed request and counts toward today's limit/)).toBeInTheDocument();
+    expect(screen.queryByLabelText("Repository name")).toBeNull();
+  });
+
+  it("links another repository from the picker on Try again", async () => {
+    show(FAILED);
+    await pickAndLink();
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toMatchObject({ method: "POST", url: "/api/workspaces/ws_1/repository/link", body: { upstream_repo_id: 11, installation_id: 7 } });
+    expect(await screen.findByText(/Asked to link your repository/)).toBeInTheDocument();
+  });
+
+  it("asks for a new repository on Use a new repository instead", async () => {
+    show(FAILED);
+    await userEvent.click(screen.getByRole("button", { name: "Use a new repository instead" }));
+    await userEvent.type(screen.getByLabelText("Repository name"), "menu-site-2");
+    await userEvent.click(screen.getByRole("button", { name: "Create a repository" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Create public repository" }));
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toMatchObject({ method: "POST", url: "/api/v1/workspaces/ws_1/repository", body: { name: "menu-site-2", visibility: "public" } });
+  });
+
+  it("still offers a new repository when the installations read doesn't answer, without Try again", () => {
+    show(FAILED, { relink: null });
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Use a new repository instead" })).toBeInTheDocument();
+  });
+
+  it.each([
+    ["an uncertain link", { ...FAILED, request: { ...failed, state: "uncertain", reason: "creation_outcome_unknown" } }, {}],
+    ["a failed new repository", { ...FAILED, request: { ...failed, source: "managed", reason: "name_taken" } }, {}],
+    ["someone who doesn't run the repository", FAILED, { runsRepository: false }],
+    ["someone the deployment doesn't let ask", { ...FAILED, may_request: false }, {}],
+    ["an organization an operator took repositories from", { ...FAILED, delegated: false }, {}],
+    ["an archived workroom", FAILED, { archived: true }],
+  ] as const)("isn't offered for %s", (_what, state, options) => {
+    const view = show(state as RoomRepository, options);
     expect(within(view.container).queryByRole("button", { name: "Try again" })).toBeNull();
     expect(within(view.container).queryByRole("button", { name: "Use a new repository instead" })).toBeNull();
   });

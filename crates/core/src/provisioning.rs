@@ -1859,9 +1859,20 @@ pub fn decide_recheck(
 /// How many requests for a repository are accepted in [`REPOSITORY_REQUEST_WINDOW_MS`], for one organization and,
 /// separately, for one person who asks (both proposed). Every organization may have managed repositories unless an
 /// operator took that back (the owner's decision of 2026-11-11, "No gate, with limits"), so these hold abuse instead of
-/// an approval. A room has at most one request in its whole life, so a retry of a failed setup and a replayed request
-/// are the same room's request and count once.
+/// an approval. A retry of a failed setup and a replayed request are the same request and count once. A request that
+/// replaces a failed one (issue 741) is a new request and takes a place of its own: see [`request_place`].
 pub const MAX_REPOSITORY_REQUESTS_PER_DAY: i64 = 5;
+
+/// The place a request holds in the daily counts. A room's first request holds the room's own place, by its ID, as every
+/// request before issue 741 did. One that replaces a failed request holds a place named for the room and the request it
+/// replaces, so it counts again, and the failed request's place stays: nothing is ever given back. A failed request is
+/// replaced at most once, so each replacement's place is its own.
+pub fn request_place(room: &str, replaces: Option<&str>) -> String {
+    match replaces {
+        None => room.to_string(),
+        Some(replaced) => format!("{room}/{replaced}"),
+    }
+}
 /// The rolling window the cap counts over: 24 hours.
 pub const REPOSITORY_REQUEST_WINDOW_MS: i64 = 24 * 60 * 60 * 1000;
 

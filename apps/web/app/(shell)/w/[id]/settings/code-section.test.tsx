@@ -249,12 +249,27 @@ describe("linking the person's own repository again, after a refused link", () =
     expect(screen.getByLabelText("Repository name")).toBeInTheDocument();
   });
 
+  it("offers both after a failed link without the address asking, beside Retry setup", async () => {
+    setUrl("/w/ws_1/settings?section=code");
+    state.repository = { ok: true, data: { request: { id: "rr_1", state: "failed", name: "x", visibility: "public", reason: "upstream_empty", requested_by: "per_owner", requested_at: 1, updated_at: 1, attempts_left: 4, source: "upstream" }, repository: null, delegated: true, may_request: true } };
+    await show();
+    expect(state.asked).toContain(INSTALLATIONS);
+    expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Use a new repository instead" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Retry setup" })).toBeInTheDocument();
+  });
+
   it("spends no installations read unless the address asks, the room has nothing yet and the viewer runs its repository", async () => {
     await show();
     expect(state.asked).not.toContain(INSTALLATIONS);
-    state.repository = { ok: true, data: { request: { id: "rr_1", state: "failed", name: "x", visibility: "public", reason: "upstream_empty", requested_by: "per_owner", requested_at: 1, updated_at: 1, attempts_left: 4, source: "upstream" }, repository: null, delegated: true, may_request: true } };
-    await show({ repository: "link-refused" });
-    expect(state.asked).not.toContain(INSTALLATIONS);
+    for (const request of [
+      { id: "rr_1", state: "pending", name: "x", visibility: "public", reason: null, requested_by: "per_owner", requested_at: 1, updated_at: 1, attempts_left: 5, source: "upstream" },
+      { id: "rr_1", state: "failed", name: "x", visibility: "public", reason: "name_taken", requested_by: "per_owner", requested_at: 1, updated_at: 1, attempts_left: 4, source: "managed" },
+    ]) {
+      state.repository = { ok: true, data: { request, repository: null, delegated: true, may_request: true } };
+      await show({ repository: "link-refused" });
+      expect(state.asked, request.state).not.toContain(INSTALLATIONS);
+    }
     state.repository = { ok: true, data: { request: null, repository: null, delegated: true, may_request: true } };
     state.room = { ...(state.room as object), policy_version: null };
     await show({ repository: "link-refused" });

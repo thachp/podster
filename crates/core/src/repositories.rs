@@ -343,3 +343,56 @@ pub fn decide_retry(
     }
     Ok(RetryPlan::CreateUnderNewName)
 }
+
+/// The room's request as it stands, for a new one: a new repository or a link to the person's own (issue 741,
+/// EXISTING-REPO.md section 3). All of it from the room's own rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StandingRequest {
+    /// Its state, or `None` if it can't be read, which is taken as in use.
+    pub state: Option<RequestState>,
+    /// It holds a repository's ID from the provider's own answer: a copy awaiting its delete, or a repository a retry
+    /// would resume on.
+    pub holds_repository: bool,
+    /// The room has a linked repository.
+    pub linked: bool,
+    /// A copy's retirement (slice E8) hasn't ended.
+    pub retiring: bool,
+}
+
+/// What a new request does to the room's one request, when it may be recorded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NewRequest {
+    /// The room has no request.
+    First,
+    /// The room's request ended `failed` and holds nothing live, so the new one replaces it (the architect's ruling of
+    /// 2026-12-01 on issue 741). Its history stays in the room's audit and events, and its place in the daily counts is
+    /// never given back.
+    ReplacesFailed,
+}
+
+/// `repo_request_exists`: the room's request still stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RequestExists;
+
+impl RequestExists {
+    // codes: errors
+    pub fn code(self) -> &'static str {
+        "repo_request_exists"
+    }
+}
+
+/// Whether a new request may be recorded over what the room holds. Only a request that ended `failed`, holds no
+/// repository, with no linked repository and no copy's retirement still under way, gives way: so two copies never exist
+/// at once. Pending, ready and uncertain requests still stand, as does one whose state can't be read.
+pub fn decide_new_request(standing: Option<StandingRequest>) -> Result<NewRequest, RequestExists> {
+    match standing {
+        None => Ok(NewRequest::First),
+        Some(StandingRequest {
+            state: Some(RequestState::Failed),
+            holds_repository: false,
+            linked: false,
+            retiring: false,
+        }) => Ok(NewRequest::ReplacesFailed),
+        Some(_) => Err(RequestExists),
+    }
+}

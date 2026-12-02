@@ -97,7 +97,7 @@ describe("the agent Sheet", () => {
     expect(screen.getByRole("button", { name: "Withdraw from Platform" })).toBeEnabled();
     expect(screen.queryByRole("button", { name: /^Disconnect/ })).toBeNull();
     await userEvent.click(more());
-    expect((await screen.findAllByRole("menuitem")).map((item) => item.textContent)).toEqual(["Disconnect everywhere"]);
+    expect((await screen.findAllByRole("menuitem")).map((item) => item.textContent)).toEqual(["Rename agent", "Disconnect everywhere"]);
     await userEvent.keyboard("{Escape}");
     expect(screen.queryByRole("combobox")).toBeNull();
     expect(screen.queryByRole("button", { name: /role|grant|access/i })).toBeNull();
@@ -331,7 +331,7 @@ describe("archiving (issue 783)", () => {
     render(<Screen />);
     await opened();
     await userEvent.click(more());
-    expect((await screen.findAllByRole("menuitem")).map((item) => item.textContent)).toEqual(["Archive"]);
+    expect((await screen.findAllByRole("menuitem")).map((item) => item.textContent)).toEqual(["Rename agent", "Archive"]);
     await userEvent.click(screen.getByRole("menuitem", { name: "Archive" }));
     const dialog = await screen.findByRole("alertdialog");
     expect(dialog).toHaveTextContent("Archive “Code Agent”?");
@@ -345,17 +345,20 @@ describe("archiving (issue 783)", () => {
     expect(await screen.findByRole("button", { name: "Restore" })).toBeEnabled();
     expect(commands()).toEqual([{ url: "/api/agents/agt_1/archive", method: "POST" }]);
     expect(screen.getByText("Disconnected")).toBeInTheDocument();
-    // Archived: nothing more in the menu, and Reconnect is still there.
-    expect(screen.queryByRole("button", { name: "More actions" })).toBeNull();
+    // Archived: only Rename agent (issue 847) in the menu, and Reconnect is still there.
     expect(screen.getByRole("button", { name: "Reconnect" })).toBeEnabled();
+    await userEvent.click(more());
+    expect((await screen.findAllByRole("menuitem")).map((item) => item.textContent)).toEqual(["Rename agent"]);
   });
 
   it("isn't offered for a connected or disconnecting agent", async () => {
     agent = { ...AGENT, status: "disconnecting" };
     render(<Screen />);
     await opened();
-    expect(screen.queryByRole("button", { name: "More actions" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Restore" })).toBeNull();
+    // Only Rename agent (issue 847), which any status takes.
+    await userEvent.click(more());
+    expect((await screen.findAllByRole("menuitem")).map((item) => item.textContent)).toEqual(["Rename agent"]);
   });
 
   it("restore puts it back without reconnecting it", async () => {
@@ -375,7 +378,7 @@ describe("archiving (issue 783)", () => {
     expect(commands()).toEqual([{ url: "/api/agents/agt_1/restore", method: "POST" }]);
     expect(screen.getByText("Disconnected")).toBeInTheDocument();
     await userEvent.click(more());
-    expect((await screen.findAllByRole("menuitem")).map((item) => item.textContent)).toEqual(["Archive"]);
+    expect((await screen.findAllByRole("menuitem")).map((item) => item.textContent)).toEqual(["Rename agent", "Archive"]);
   });
 });
 

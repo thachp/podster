@@ -1296,6 +1296,26 @@ export async function handleArchive(env: Env, identity: Identity, agentId: strin
   return json(body, response.status);
 }
 
+/** A rename's body, `{ "name": "…" }`: room for the longest name the API takes, escaped, and nothing more. */
+const MAX_RENAME_BODY_BYTES = 2048;
+
+/**
+ * Rename (issue 847): the agent's Principal decides who may and what name, and commits it. The directory copies the
+ * answer's name, as it copies `archived_at`, so the agents list, the profile, Team and pickers show it for every member.
+ * That copy is display only and nothing that authorizes reads it. `name_seq` counts renames, so a late answer never puts
+ * back an older name, and a deleted organization's agents keep the names its erasure clears.
+ */
+export async function handleRename(env: Env, identity: Identity, agentId: string, request: Request): Promise<Response> {
+  const bytes = await boundedBody(request, MAX_RENAME_BODY_BYTES);
+  if (!bytes) return denied("invalid_argument", 400);
+  const response = await callApi(env, identity, { method: "POST", path: `/v1/agents/${agentId}/rename`, body: new TextDecoder().decode(bytes), idempotencyKey: request.headers.get("idempotency-key") ?? undefined });
+  const body = await response.json<any>();
+  if (response.status === 200 && typeof body?.name === "string" && Number.isSafeInteger(body?.name_seq)) {
+    await env.DB.prepare(`UPDATE podster_agent SET name = ?, name_seq = ? WHERE id = ? AND name_seq < ? AND NOT EXISTS (SELECT 1 FROM organization o WHERE o.id = podster_agent.org_id AND o.status <> 'active')`).bind(body.name, body.name_seq, agentId, body.name_seq).run();
+  }
+  return json(body, response.status);
+}
+
 async function handleOrganizations(request: Request, env: Env, person: string): Promise<Response> {
   if (request.method === "GET") {
     // `can_delete` mirrors the delete's rule (decision 278) so the web offers it only where it would pass. The delete decides.
@@ -1442,6 +1462,9 @@ const appHandler = {
     // Archive and restore (issue 783): decided by the agent's Principal; the directory copies the answer for display.
     const archive = url.pathname.match(/^\/api\/agents\/([\w-]+)\/(archive|restore)$/);
     if (archive && request.method === "POST") return handleArchive(env, identity, archive[1], archive[2] as "archive" | "restore", request.headers.get("idempotency-key") ?? undefined);
+    // Rename (issue 847): decided by the agent's Principal; the directory copies the name for display.
+    const rename = url.pathname.match(/^\/api\/agents\/([\w-]+)\/rename$/);
+    if (rename && request.method === "POST") return handleRename(env, identity, rename[1], request);
     if (url.pathname === "/api/agents" && request.method === "GET") return listAgents(env, (await memberships(env, person)).orgs);
     // An agent's A2A endpoint, for its organization's admins (decision 119). The API checks who may, and never returns the
     // token or, outside a set, the signing secret.

@@ -8,6 +8,7 @@ const state = vi.hoisted(() => ({
   identity: { ok: true, data: { id: "per_a", org_id: "org_a", orgs: ["org_a"], admin_orgs: ["org_a"], inbox_unread: 0 } } as unknown,
   releaseSwitch: { ok: false, status: 404, code: "not_found" } as unknown,
   provisioning: { ok: false, status: 404, code: "not_found" } as unknown,
+  installations: { ok: false, status: 404, code: "not_found" } as unknown,
 }));
 vi.mock("react", async (original) => ({ ...(await original<object>()), cache: <T,>(fn: T) => fn }));
 vi.mock("@/lib/gateway/server", () => ({
@@ -18,6 +19,10 @@ vi.mock("@/lib/gateway/server", () => ({
       return state.releaseSwitch;
     }
     if (path.endsWith("/provisioning-delegation")) return state.provisioning;
+    if (path === "/api/github/upstream/installations") {
+      if (state.installations === "throw") throw new Error("connection lost");
+      return state.installations;
+    }
     return { ok: false, status: 404, code: "not_found" };
   },
   getIdentity: async () => state.identity,
@@ -25,7 +30,7 @@ vi.mock("@/lib/gateway/server", () => ({
 }));
 
 const { default: NewWorkroom } = await import("./page");
-const show = async () => render((await NewWorkroom()) as ReactElement);
+const show = async (query: Record<string, string> = {}) => render((await NewWorkroom({ searchParams: Promise.resolve(query) })) as ReactElement);
 const release = () => screen.getByRole("region", { name: "Going live" });
 const identity = (org_id: string, admin_orgs: string[]) => ({ ok: true, data: { id: "per_a", org_id, orgs: [org_id], admin_orgs, inbox_unread: 0 } });
 
@@ -40,7 +45,7 @@ describe("release at workroom setup", () => {
 
   it("reads the acting organization's release switch, and shows Unavailable while it answers as a missing route", async () => {
     await show();
-    expect(state.asked).toEqual(["/api/v1/orgs/org_a/release-delegation", "/api/v1/orgs/org_a/provisioning-delegation"]);
+    expect(state.asked).toEqual(["/api/v1/orgs/org_a/release-delegation", "/api/v1/orgs/org_a/provisioning-delegation", "/api/github/upstream/installations"]);
     expect(release()).toHaveTextContent("Unavailable");
   });
 
@@ -68,7 +73,7 @@ describe("release at workroom setup", () => {
   it("encodes the organization's ID in the path", async () => {
     state.identity = identity("org/b c", ["org/b c"]);
     await show();
-    expect(state.asked).toEqual(["/api/v1/orgs/org%2Fb%20c/release-delegation", "/api/v1/orgs/org%2Fb%20c/provisioning-delegation"]);
+    expect(state.asked).toEqual(["/api/v1/orgs/org%2Fb%20c/release-delegation", "/api/v1/orgs/org%2Fb%20c/provisioning-delegation", "/api/github/upstream/installations"]);
   });
 
   it("reads nothing for someone refused, or whose identity couldn't be read", async () => {
@@ -91,6 +96,7 @@ describe("the rest of the page", () => {
     state.identity = identity("org_a", ["org_a"]);
     state.releaseSwitch = { ok: false, status: 404, code: "not_found" };
     state.provisioning = { ok: false, status: 404, code: "not_found" };
+    state.installations = { ok: false, status: 404, code: "not_found" };
   });
 
   it("names the owning organization as plain text, with no picker", async () => {
@@ -127,5 +133,41 @@ describe("the rest of the page", () => {
     expect(screen.queryByText(/podster\.site|own domain/i)).toBeNull();
     expect(screen.queryByText(/my GitHub repository/i)).toBeNull();
     expect(screen.queryByText(/task list first/i)).toBeNull();
+  });
+
+  describe("Use my GitHub repository (issue 741)", () => {
+    beforeEach(() => {
+      state.provisioning = { ok: true, data: { provider: "github", granted: true, set_by: null, set_at: null } };
+    });
+
+    it("is hidden while the installations read answers as a missing route, or throws, and the outcome word is then ignored", async () => {
+      const first = await show({ github: "connected" });
+      expect(screen.queryByRole("radio", { name: /Use my GitHub repository/ })).toBeNull();
+      expect(screen.queryByText(/Podster can read your repositories now/)).toBeNull();
+      first.unmount();
+      state.installations = "throw";
+      await show();
+      expect(screen.queryByRole("radio", { name: /Use my GitHub repository/ })).toBeNull();
+    });
+
+    it("is offered once the read answers, asking to install on GitHub without a GitHub token", async () => {
+      state.installations = { ok: false, status: 401, code: "upstream_authorization_required" };
+      await show();
+      expect(screen.getByRole("radio", { name: /Use my GitHub repository/ })).toBeEnabled();
+      expect(screen.getByRole("radio", { name: /Use my GitHub repository/ })).not.toBeChecked();
+    });
+
+    it("opens the picker on the way back from GitHub, with the outcome's words", async () => {
+      state.installations = { ok: false, status: 401, code: "upstream_authorization_required" };
+      await show({ github: "requested" });
+      expect(screen.getByRole("radio", { name: /Use my GitHub repository/ })).toBeChecked();
+      expect(screen.getByRole("region", { name: "Code" })).toHaveTextContent("Your GitHub organization's owner has to approve Podster. Come back once they have.");
+    });
+
+    it("ignores an outcome word it doesn't know", async () => {
+      state.installations = { ok: false, status: 401, code: "upstream_authorization_required" };
+      await show({ github: "<b>hi</b>" });
+      expect(screen.getByRole("radio", { name: /Use my GitHub repository/ })).not.toBeChecked();
+    });
   });
 });

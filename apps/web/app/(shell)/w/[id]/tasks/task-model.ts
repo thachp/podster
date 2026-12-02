@@ -161,6 +161,10 @@ const VERBS: Record<string, string> = {
   "task.a2a_response_held": "reported a finished result through its A2A endpoint before accepting, so it's held, not submitted",
   "task.a2a_remote_canceled": "reported through its A2A endpoint that it canceled its side. This task is unchanged",
   "task.a2a_remote_failed": "reported through its A2A endpoint that the work failed. The submission is still for the reviewer to decide",
+  // A room on the person's own GitHub repository (issue 741): Podster sends the reviewed commit there as a pull request.
+  "upstream_pr.opened": "sent the reviewed commit to GitHub as a pull request",
+  "upstream_pr.merged": "saw the pull request merged on GitHub",
+  "upstream_pr.closed": "saw the pull request closed on GitHub",
 };
 
 /** A merge recorded as self-reviewed (decision 186 as amended 2026-11-20). Its reason is Podster's code, not anyone's words. */

@@ -22,6 +22,7 @@ import { blankRole, draftOf, suggestedRepoName, TEAMS, type RepoOffer, type Role
 import { RolesPanel } from "./roles-panel";
 import { CodePanel, type CodeSource } from "./code-panel";
 import { FilesField, MAX_FILES, type ChosenFile } from "./files-field";
+import { explainLinkRefusal, type CallbackOutcome, type UpstreamOffer, type UpstreamPick } from "./upstream-model";
 
 const MAX_NAME_BYTES = 200;
 const MAX_GOAL_BYTES = 2048;
@@ -97,6 +98,53 @@ async function askForRepository(base: string, name: string, key: string): Promis
   }
 }
 
+/**
+ * "Use my GitHub repository" (issue 741): the link, asked for once the room exists, through the gateway's own link route,
+ * which reads both IDs again with the person's GitHub token and is the only way they reach the room. Its own key, so a
+ * retry after a lost answer is the same request. The room decides, and its job reads everything again before it forks.
+ */
+async function linkRepository(room: string, pick: UpstreamPick, key: string): Promise<Attempt | Step> {
+  try {
+    const result = await clientCommand(`/api/workspaces/${encodeURIComponent(room)}/repository/link`, { upstream_repo_id: pick.repository.id, installation_id: pick.installation_id }, { idempotencyKey: key });
+    if (result.ok || result.code === "idempotency_mismatch") return "added";
+    // The gateway answers this before calling the room, when it couldn't read GitHub: nothing was asked for.
+    if (result.code === "upstream_unavailable" && result.status === 503) return { state: "refused", text: explainLinkRefusal(result.code, result.status) };
+    if (result.code === "repository_request_limit") return { state: "refused", text: explainLinkRefusal(result.code, result.status) };
+    const attempt = outcome(result.status);
+    return attempt === "refused" ? { state: "refused", text: explainLinkRefusal(result.code, result.status) } : attempt;
+  } catch {
+    return "unknown";
+  }
+}
+
+/**
+ * What's typed here, kept in this tab while the person is on GitHub installing the App, since that trip leaves the page.
+ * Only the goal panel's text and who can see it, never a file or anything from GitHub, and only in this tab's storage.
+ */
+const DRAFT_KEY = "podster-create-draft";
+type Draft = { name: string; goal: string; context: string; visibility: "private" | "public" };
+
+function keepDraft(draft: Draft) {
+  try {
+    window.sessionStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
+  } catch {
+    // Storage can be off. The form still works; the person types it again.
+  }
+}
+
+function takeDraft(): Draft | null {
+  try {
+    const raw = window.sessionStorage.getItem(DRAFT_KEY);
+    window.sessionStorage.removeItem(DRAFT_KEY);
+    const draft = raw ? (JSON.parse(raw) as Partial<Draft>) : null;
+    if (!draft || typeof draft !== "object") return null;
+    const text = (value: unknown) => (typeof value === "string" ? value : "");
+    return { name: text(draft.name), goal: text(draft.goal), context: text(draft.context), visibility: draft.visibility === "public" ? "public" : "private" };
+  } catch {
+    return null;
+  }
+}
+
 /** Answers that leave a file's arrival unknown: it's never sent again from here, because a second upload would be a second file. */
 const FILE_UNKNOWN = new Set(["upload_outcome_unknown", "invalid_transition", "network_error", "upload_timed_out", "storage_unavailable", "upstream_unavailable", "room_unavailable"]);
 
@@ -140,9 +188,9 @@ function SetupReleaseState({ release }: { release: SetupRelease }) {
 const PANEL = "flex flex-col gap-3 rounded-[14px] border border-border bg-surface px-[22px] py-5";
 const LABEL = "text-xs font-semibold tracking-[0.05em] text-faint uppercase";
 
-type FormProps = { release?: SetupRelease; repo?: RepoOffer };
+type FormProps = { release?: SetupRelease; repo?: RepoOffer; upstream?: UpstreamOffer; outcome?: CallbackOutcome | null };
 
-export function CreateWorkroomForm({ release = "unknown", repo = "unknown" }: FormProps) {
+export function CreateWorkroomForm({ release = "unknown", repo = "unknown", upstream = { kind: "hidden" }, outcome = null }: FormProps) {
   const router = useRouter();
   const [name, setName] = useState("");
   const [goal, setGoal] = useState("");
@@ -151,7 +199,10 @@ export function CreateWorkroomForm({ release = "unknown", repo = "unknown" }: Fo
   const [team, setTeam] = useState<Team | null>("small");
   const [roles, setRoles] = useState<RoleDraft[]>(() => TEAMS.small.map((seed) => draftOf((nextKey.current += 1), seed)));
   const [visibility, setVisibility] = useState<"private" | "public">("private");
-  const [source, setSource] = useState<CodeSource>("none");
+  // Back from GitHub, the person lands in the picker they left from.
+  const offersUpstream = upstream.kind !== "hidden" && (repo === "available" || repo === "unknown");
+  const [source, setSource] = useState<CodeSource>(outcome && offersUpstream ? "existing" : "none");
+  const [pick, setPick] = useState<UpstreamPick | null>(null);
   const [repoName, setRepoName] = useState("");
   const [repoNameEdited, setRepoNameEdited] = useState(false);
   const [understood, setUnderstood] = useState(false);
@@ -180,9 +231,11 @@ export function CreateWorkroomForm({ release = "unknown", repo = "unknown" }: Fo
   const tooLong = byteLength(trimmed) > MAX_NAME_BYTES;
   const goalTooLong = byteLength(trimmedGoal) > MAX_GOAL_BYTES;
   const contextTooLong = byteLength(trimmedContext) > MAX_CONTEXT_BYTES;
-  const wantsRepo = source === "new";
+  const wantsNew = source === "new";
+  const wantsLink = source === "existing" && offersUpstream;
+  const wantsRepo = wantsNew || wantsLink;
   const shownRepoName = repoNameEdited ? repoName : suggestedRepoName(name);
-  const repoProblem = wantsRepo && (nameProblem(shownRepoName) !== null || !understood);
+  const repoProblem = (wantsNew && (nameProblem(shownRepoName) !== null || !understood)) || (wantsLink && pick === null);
   const filesTooLarge = files.some(({ file }) => file.size > MAX_FILE_BYTES);
   const unfinished = roles.filter((role) => results[role.key] !== "added");
   const notConfirmed = unfinished.filter((role) => results[role.key] === "unknown");
@@ -201,6 +254,17 @@ export function CreateWorkroomForm({ release = "unknown", repo = "unknown" }: Fo
     setTeam(null);
     setRoles((all) => all.map((role) => (role.key === key ? { ...role, ...change } : role)));
   };
+
+  // Back from GitHub: what was typed before leaving comes back, once.
+  useEffect(() => {
+    if (!outcome) return;
+    const draft = takeDraft();
+    if (!draft) return;
+    if (draft.name) setName(draft.name);
+    if (draft.goal) setGoal(draft.goal);
+    if (draft.context) setContext(draft.context);
+    setVisibility(draft.visibility);
+  }, [outcome]);
 
   // The new screen replaces this form and takes the focused control with it, which would leave focus on the page body and a
   // screen reader saying nothing. The shell's main region outlives the form. If someone has already moved on, focus stays with them.
@@ -243,11 +307,11 @@ export function CreateWorkroomForm({ release = "unknown", repo = "unknown" }: Fo
       setResults({ ...known });
     }
     if (!stopped && repoWaiting) {
-      setProgress("Asking for the repository…");
+      setProgress(wantsLink ? "Linking your repository…" : "Asking for the repository…");
       // After an unknown outcome the request is sent again with the same key, so the API answers it as the first one
       // rather than counting a second (accepted by the architect, 2026-11-29).
       repoKey.current ??= crypto.randomUUID();
-      const attempt = await askForRepository(base, shownRepoName, repoKey.current);
+      const attempt = wantsLink && pick ? await linkRepository(room, pick, repoKey.current) : await askForRepository(base, shownRepoName, repoKey.current);
       if (attempt === "limited") stopped = true;
       else {
         const step = typeof attempt === "string" ? { state: attempt } : attempt;
@@ -351,7 +415,7 @@ export function CreateWorkroomForm({ release = "unknown", repo = "unknown" }: Fo
     await finishRoom(result.data.id);
   };
 
-  const notTriedNames = [...notTried.map((role) => plainName(role.title)), ...(repoNotTried ? ["the repository"] : []), ...filesNotTried.map(({ file }) => plainName(file.name))];
+  const notTriedNames = [...notTried.map((role) => plainName(role.title)), ...(repoNotTried ? [wantsLink ? "linking your repository" : "the repository"] : []), ...filesNotTried.map(({ file }) => plainName(file.name))];
   const retryable = notConfirmed.length + notTried.length > 0 || repoNotTried || repoStep?.state === "unknown" || filesNotTried.length > 0;
   const repoIssue = wantsRepo && repoStep?.state !== "added";
   const filesIssue = files.some(({ key }) => fileSteps[key]?.state !== "added");
@@ -403,7 +467,7 @@ export function CreateWorkroomForm({ release = "unknown", repo = "unknown" }: Fo
           <dl className="flex flex-col text-sm">
             <div className="flex justify-between gap-4 border-b border-border py-[11px]">
               <dt className="text-muted-foreground">You get</dt>
-              <dd className="text-right">{wantsRepo ? "Results agents deliver, and code in the new repository" : "Results agents deliver"}</dd>
+              <dd className="text-right">{wantsLink ? "Results agents deliver, and pull requests on your repository" : wantsNew ? "Results agents deliver, and code in the new repository" : "Results agents deliver"}</dd>
             </div>
             <div className="flex justify-between gap-4 py-[11px]">
               <dt className="text-muted-foreground">Review</dt>
@@ -450,6 +514,11 @@ export function CreateWorkroomForm({ release = "unknown", repo = "unknown" }: Fo
             understood={understood}
             onUnderstood={setUnderstood}
             locked={locked}
+            upstream={upstream}
+            outcome={outcome}
+            pick={pick}
+            onPick={(next) => !locked && setPick(next)}
+            beforeLeave={() => keepDraft({ name, goal, context, visibility })}
           />
         </fieldset>
         <section aria-labelledby="create-release" className={PANEL}>
@@ -468,8 +537,9 @@ export function CreateWorkroomForm({ release = "unknown", repo = "unknown" }: Fo
               </p>
               {notConfirmed.length > 0 ? <p>We can&apos;t tell whether these were added, so check Team before adding them yourself: {notConfirmed.map((role) => plainName(role.title)).join(", ")}.</p> : null}
               {refused.length > 0 ? <p>These weren&apos;t added: {refused.map((role) => plainName(role.title)).join(", ")}. You can add them on Team.</p> : null}
-              {repoStep?.state === "refused" ? <p>The repository wasn&apos;t asked for. {repoStep.text} The owner or an admin can ask for one in Code and releases.</p> : null}
-              {repoStep?.state === "unknown" ? <p>We can&apos;t tell whether the repository was asked for, so check Code and releases before asking again there.</p> : null}
+              {repoStep?.state === "refused" && wantsLink ? <p>Your repository wasn&apos;t linked. {repoStep.text} Linking one to a workroom that already exists isn&apos;t offered yet; the owner or an admin can ask for a new repository in Code and releases.</p> : null}
+              {repoStep?.state === "refused" && !wantsLink ? <p>The repository wasn&apos;t asked for. {repoStep.text} The owner or an admin can ask for one in Code and releases.</p> : null}
+              {repoStep?.state === "unknown" ? <p>{wantsLink ? "We can't tell whether linking your repository was asked for, so check Code and releases before trying again." : "We can't tell whether the repository was asked for, so check Code and releases before asking again there."}</p> : null}
               {filesRefused.map(({ key, file }) => (
                 <p key={key} className="break-words">
                   {plainName(file.name)} wasn&apos;t uploaded. {fileSteps[key]?.text}
@@ -520,7 +590,8 @@ export function CreateWorkroomForm({ release = "unknown", repo = "unknown" }: Fo
           <div className="min-w-[220px] flex-1 space-y-1 text-[13px] text-faint">
             <p>Agents connect later, when people with agents claim or accept a role. Creating this doesn&apos;t launch agents.</p>
             {!madeRoom && roleProblems.some((rp) => rp !== null) ? <p>Finish or remove each opening above to create this workroom.</p> : null}
-            {!madeRoom && wantsRepo && repoProblem ? <p>Give the repository a valid name and confirm it&apos;s public, or choose no repository, to create this workroom.</p> : null}
+            {!madeRoom && wantsNew && repoProblem ? <p>Give the repository a valid name and confirm it&apos;s public, or choose no repository, to create this workroom.</p> : null}
+            {!madeRoom && wantsLink && repoProblem ? <p>Pick one of your repositories, or choose another option under Code, to create this workroom.</p> : null}
             {madeRoom ? <p>This workroom exists now. Change its goal and brief on its Brief, and its name in its settings.</p> : null}
           </div>
           {/* While sending this is only marked disabled: really disabling it would drop focus to the body, and a refusal needs focus to still be here. `sending` stops a second request. */}

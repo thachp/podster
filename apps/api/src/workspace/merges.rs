@@ -41,8 +41,8 @@ use crate::github::{
     PullAnswer,
 };
 use podster_core::provisioning::{
-    decide_recheck, gone_look, gone_may_count, job_backoff_ms, verify_ready, Expected, GoneLook,
-    InstallationRead, NotReady, Recheck, RecheckRead,
+    copy_review_repair, decide_recheck, gone_look, gone_may_count, job_backoff_ms, verify_ready,
+    Expected, GoneLook, InstallationRead, NotReady, Recheck, RecheckRead, SetupStep,
 };
 use podster_core::repo_grants::Grant;
 use podster_core::repo_merge::{
@@ -1272,13 +1272,24 @@ impl Workspace {
             return Readiness::CouldNotRead(0);
         };
         let provider = GitHubApp::new(config);
-        // A working copy of a person's own repository (issue 741) is judged with its third ruleset.
+        // A working copy of a person's own repository (issue 741) is judged with a copy's rulesets, not a managed one's.
         let upstream = rows(
             &self.state.storage().sql(),
             "SELECT 1 AS copy FROM repo_link_source s JOIN repo_link l ON l.id = s.link_id WHERE l.provider_repo_id = ? AND s.source = 'upstream'",
             vec![repo_id.into()],
         )
         .is_ok_and(|found| !found.is_empty());
+        // Only the copy the room's own request's accepted fork recorded is ever changed, by the same provenance rule as a
+        // copy's archive and delete (`upstream_lifecycle`): anything missing or different leaves its rules untouched.
+        let ours = upstream
+            && rows(
+                &self.state.storage().sql(),
+                "SELECT 1 AS ours FROM repo_link l JOIN repo_link_source s ON s.link_id = l.id
+                   JOIN repo_request_source q ON q.request_id = l.request_id
+                 WHERE l.provider_repo_id = ?1 AND s.source = 'upstream' AND q.created_repo_id = ?1",
+                vec![repo_id.into()],
+            )
+            .is_ok_and(|found| !found.is_empty());
         let expected = Expected {
             repo_id,
             org_id: provider.config().org_id,
@@ -1286,7 +1297,30 @@ impl Workspace {
             public,
             upstream,
         };
-        let read_back = provider.read_back(repo_id).await;
+        let mut read_back = provider.read_back(repo_id).await;
+        // The one repair a read-back makes (2026-12-02): a working copy set up with a review ruleset, which refuses the
+        // merge App's sync, has it removed when it is exactly as setup made it and is the copy's only difference, and is
+        // read back again. A removal that fails is a read that couldn't be made, which changes nothing.
+        if let Some(ruleset_id) = read_back
+            .as_ref()
+            .ok()
+            .filter(|_| ours)
+            .and_then(|(observed, _)| copy_review_repair(&expected, observed))
+        {
+            read_back = match provider
+                .apply(repo_id, SetupStep::RemoveReviewRuleset(ruleset_id))
+                .await
+            {
+                Ok(()) => {
+                    console_log!(
+                        "{}",
+                        json!({ "event": "repository.copy_review_ruleset_removed", "ws": room, "repository": repo_id })
+                    );
+                    provider.read_back(repo_id).await
+                }
+                Err(failure) => Err(failure),
+            };
+        }
         // "Gone" counts only while the App's own installation reads healthy (decided by the architect on 2026-11-14): a
         // GitHub incident, or the installation suspended or removed, would otherwise read as every repository gone.
         let installation = match &read_back {

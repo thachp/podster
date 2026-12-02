@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { clientCommand, clientQuery } from "@/lib/gateway/client";
 import { goToSignIn } from "@/app/(shell)/w/[id]/tasks/go-to-sign-in";
-import { explainLink, type FilePage, type Quota, type RoomFile } from "./model";
+import { explainLink, explainRemove, type FilePage, type Quota, type RoomFile } from "./model";
 
 const base = (workspace: string) => `/api/v1/workspaces/${encodeURIComponent(workspace)}`;
 
@@ -137,7 +137,7 @@ export function useScanWatch(workspace: string, files: RoomFile[], replace: (id:
 }
 
 /** One intent, frozen, so sending it again is the same request under the same key, and a change that committed isn't made twice. */
-type Attempt = { path: string; body?: unknown; method: "POST" | "DELETE"; key: string };
+type Attempt = { path: string; body?: unknown; method: "POST" | "DELETE"; key: string; explain?: typeof explainLink };
 
 export type LinkNotice = { kind: "ok" | "refused" | "unknown"; text: string } | null;
 
@@ -166,10 +166,10 @@ export function useLinkCommands(workspace: string, afterChange: () => Promise<vo
       goToSignIn();
     } else if (retried) {
       // A rate limit or refusal of the retry says nothing about whether the first one landed.
-      setNotice({ kind: "unknown", text: result.status === 429 ? explainLink("rate_limited", 429, result.retryAfter) : "We still can't tell whether this saved. Refresh to see where things stand." });
+      setNotice({ kind: "unknown", text: result.status === 429 ? (attempt.explain ?? explainLink)("rate_limited", 429, result.retryAfter) : "We still can't tell whether this saved. Refresh to see where things stand." });
     } else {
       pending.current = null;
-      setNotice({ kind: "refused", text: explainLink(result.code, result.status, result.retryAfter) });
+      setNotice({ kind: "refused", text: (attempt.explain ?? explainLink)(result.code, result.status, result.retryAfter) });
     }
     noticeRef.current?.focus();
   };
@@ -178,6 +178,8 @@ export function useLinkCommands(workspace: string, afterChange: () => Promise<vo
     run({ path: `${base(workspace)}/files/${encodeURIComponent(fileId)}/links`, body: { task_id: taskId }, method: "POST", key: crypto.randomUUID() }, success, false);
   const detach = (fileId: string, taskId: string, success: string) =>
     run({ path: `${base(workspace)}/files/${encodeURIComponent(fileId)}/links/${encodeURIComponent(taskId)}`, method: "DELETE", key: crypto.randomUUID() }, success, false);
+  /** Removes the file from the workroom (`removeFile`): its bytes go, its record and hash stay. Rust decides who may. */
+  const remove = (fileId: string, success: string) => run({ path: `${base(workspace)}/files/${encodeURIComponent(fileId)}/remove`, body: {}, method: "POST", key: crypto.randomUUID(), explain: explainRemove }, success, false);
   /** A refusal that isn't a command's, such as a file that went while someone downloaded it, in the same place, with focus on it. */
   const tell = (text: string) => {
     setNotice({ kind: "refused", text });
@@ -185,5 +187,5 @@ export function useLinkCommands(workspace: string, afterChange: () => Promise<vo
   };
   const tryAgain = () => (pending.current ? run(pending.current.attempt, pending.current.success, true) : undefined);
 
-  return { notice, noticeRef, busy, attach, detach, tryAgain, tell, clear: () => setNotice(null) };
+  return { notice, noticeRef, busy, attach, detach, remove, tryAgain, tell, clear: () => setNotice(null) };
 }

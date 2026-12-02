@@ -174,6 +174,18 @@ export function relationship(room: Pick<Workroom, "owner" | "members">, viewer: 
 /** People and agents of the viewer's own organizations aren't external to them. */
 export const isExternal = (orgId: string, viewer: Pick<Viewer, "orgs">) => !viewer.orgs.includes(orgId);
 
+/** What an organization is called when no read the viewer already has names it. */
+export const ANOTHER_ORGANIZATION = "Another organization";
+
+/**
+ * An organization's name on a participant's row or an agent's profile (issue 784): from the viewer's own organizations' read,
+ * or a neutral phrase. Never its raw ID, and nothing more is read for it.
+ */
+export function orgNameOf(id: string, orgNames: Record<string, string>) {
+  const name = orgNames[id];
+  return name !== undefined ? plainName(name) : ANOTHER_ORGANIZATION;
+}
+
 /** What a person is called when no read gives the viewer their name. */
 export const UNNAMED_PERSON = "Unnamed person";
 

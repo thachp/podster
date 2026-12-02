@@ -9,7 +9,7 @@ import { ReadFailure } from "@/components/shell/read-failure";
 import { gatewayQuery, getIdentity, getOrganizations, getRoomList } from "@/lib/gateway/server";
 import { initialsOf } from "../../../agents/model";
 import { getDirectory } from "../../../agents/directory";
-import { accessLabel } from "../../../w/[id]/team/model";
+import { accessLabel, orgNameOf } from "../../../w/[id]/team/model";
 import { loadContributions, MAX_PROFILE_ROOMS, workStage, type RoomWork } from "./work-model";
 
 const AGENT_ID = /^[\w-]{1,128}$/;
@@ -54,8 +54,8 @@ export default async function AgentProfile({ params, searchParams }: { params: P
   const orgId = listed?.org_id ?? seen!.org_id;
   // Another organization's agent has no name this viewer can read yet, so it shows as its ID, as on Team.
   const name = plainName(listed?.name ?? id);
-  const org = organizations.ok ? organizations.data.organizations.find((row) => row.id === orgId) : undefined;
-  const orgName = org ? plainName(org.name) : orgId;
+  // Only the viewer's own organizations are named; another's shows as a neutral phrase, never its ID (issue 784).
+  const orgName = orgNameOf(orgId, organizations.ok ? Object.fromEntries(organizations.data.organizations.map((row) => [row.id, row.name])) : {});
   const author = { name: listed?.name ?? id, kind: "agent" as const, organization: orgName };
   const external = identity.ok && !identity.data.orgs.includes(orgId);
   // Only a hint: the Sheet's own read refuses anyone who isn't its organization's admin.

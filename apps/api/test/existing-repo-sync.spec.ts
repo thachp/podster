@@ -7,13 +7,18 @@ import { fakeIds } from "./fake-ids.ts";
 // Issue 741, slice E6: keeping a working copy up to date with the person's own repository. `accept_task` on a linked task
 // queues a sync and records the task's base; a ready link is also synced once a day. The merge App calls `merge-upstream`
 // on the copy with a token narrowed to it and to Contents write, and never force-updates: a copy that has diverged
-// degrades the link `sync_diverged`. Every GitHub call lands on test/fake-github-upstream.ts, so nothing reaches GitHub.
+// degrades the link `sync_diverged`, and a fast-forward GitHub refused (E10's finding on staging, 2026-12-02: a copy's review
+// ruleset refused the merge App) degrades it `sync_refused`. Every GitHub call lands on test/fake-github-upstream.ts, so
+// nothing reaches GitHub.
 
 const BINDINGS = env as any;
 let key: any;
 type Who = { id: string; kind?: "agent" | "person"; org: string; adminOrgs?: string[] };
 const IDS = fakeIds("existing-repo-sync");
 const DAY = 24 * 60 * 60 * 1000;
+const HOUR = 60 * 60 * 1000;
+// Listed in the test configuration's OPERATORS.
+const OPERATOR: Who = { id: "per_operator_one", kind: "person", org: "org_operators" };
 const FORKED = "ab".repeat(20);
 
 async function assertion(who: Who, claims: object = {}) {
@@ -203,17 +208,127 @@ describe("syncing a working copy", () => {
       // The last synced head stays the fork's, and the task's base is that head: a sync that failed blocks nothing.
       expect((await sourceRow(r)).last_synced_sha, what).toBe(FORKED);
       expect(await bases(r), what).toEqual([{ task_id: id, base_sha: FORKED }]);
-      // One call to sync, and nothing that could rewrite the branch: no ref update, no force, no head read after it.
+      // One call to sync, and nothing that could rewrite the branch: no ref update, no force, no head read after it. A 409
+      // is followed by a compare, read with the same token, which shows the copy holding a commit the upstream doesn't.
       const state = await seen(upstream.id);
-      expect(state.calls.filter((c) => c.who === "sync").map((c) => `${c.method} ${c.path}`), what).toEqual(["POST /app/installations/:id/access_tokens", "POST /repositories/:fork/merge-upstream"]);
+      const compared = diverge ? ["GET /repositories/:fork", "GET /repositories/:fork/compare/main...someone:main"] : [];
+      expect(state.calls.filter((c) => c.who === "sync").map((c) => `${c.method} ${c.path}`), what).toEqual(["POST /app/installations/:id/access_tokens", "POST /repositories/:fork/merge-upstream", ...compared]);
       expect(forced(state), what).toEqual([]);
       if (diverge) expect(state.forks[0].head, what).toBe(own);
       expect(state.live, what).toEqual([]);
       // A degraded link is synced no more.
+      const calls = (await syncCalls(upstream.id)).length;
       await inRoom(r.id, (sql) => sql.exec("UPDATE repo_link_source SET synced_at = synced_at - ?", DAY + 1));
       await alarmPass(stub(r.id));
-      expect((await syncCalls(upstream.id)).length, what).toBe(2);
+      expect((await syncCalls(upstream.id)).length, what).toBe(calls);
     }
+  });
+
+  it("sets a copy up with no review ruleset, so the merge App's sync fast-forwards it", async () => {
+    const r = await room();
+    const { upstream, fork } = await linked(r);
+    // Only the merge App may update the copy's default branch, and nothing asks for a pull request or a status there.
+    expect(fork.rulesets).toEqual(["podster-update", "podster-pr"]);
+    const pushed = "9c".repeat(20);
+    await control("/push", { upstream: upstream.id, sha: pushed });
+    const id = await task(r);
+    await alarmPass(stub(r.id));
+    expect((await rowsOf(r.id, "repo_link"))[0]).toMatchObject({ status: "ready", status_reason: null });
+    expect(await bases(r)).toEqual([{ task_id: id, base_sha: pushed }]);
+    expect((await seen(upstream.id)).forks[0].head).toBe(pushed);
+  });
+
+  it("degrades sync_refused, not sync_diverged, when the copy's review ruleset refuses a fast-forward, and a recheck removes it", async () => {
+    const r = await room();
+    const { upstream, fork } = await linked(r);
+    // The copy as setup made it before 2026-12-02: a managed repository's review ruleset, with no bypass actor.
+    await control("/legacy-review", { fork: fork.id });
+    const pushed = "9a".repeat(20);
+    await control("/push", { upstream: upstream.id, sha: pushed });
+    const id = await task(r);
+    await alarmPass(stub(r.id));
+    const [link] = await rowsOf(r.id, "repo_link");
+    expect([link.status, link.status_reason]).toEqual(["degraded", "sync_refused"]);
+    expect(await inRoom(r.id, (sql) => sql.exec("SELECT reason FROM event WHERE type = 'repository.degraded'").toArray())).toEqual([{ reason: "sync_refused" }]);
+    // Nothing moved: the last synced head stays the fork's, and the task starts from it.
+    expect((await sourceRow(r)).last_synced_sha).toBe(FORKED);
+    expect(await bases(r)).toEqual([{ task_id: id, base_sha: FORKED }]);
+    // The refusal was followed by a read of the copy's parent and a compare, with the same token: the upstream was ahead.
+    let state = await seen(upstream.id);
+    expect(state.calls.filter((c) => c.who === "sync").map((c) => `${c.method} ${c.path}`)).toEqual([
+      "POST /app/installations/:id/access_tokens", "POST /repositories/:fork/merge-upstream", "GET /repositories/:fork", "GET /repositories/:fork/compare/main...someone:main",
+    ]);
+    expect(state.forks[0].head).toBe(FORKED);
+    expect(forced(state)).toEqual([]);
+    expect(state.live).toEqual([]);
+
+    // An operator's recheck reads the copy back, removes exactly that ruleset by its ID, reads it again, and readies it.
+    const fixed = await api(OPERATOR, "POST", `/v1/moderation/repositories/${r.id}/recheck`, {});
+    expect(fixed.body).toEqual({ status: "ready", reason: null });
+    state = await seen(upstream.id);
+    expect(state.forks[0].rulesets).toEqual(["podster-update", "podster-pr"]);
+    const removed = state.calls.filter((c) => c.who === "setup" && c.method === "DELETE");
+    expect(removed).toHaveLength(1);
+    expect(removed[0].path).toMatch(/^\/repositories\/:fork\/rulesets\/\d+$/);
+    expect(state.live).toEqual([]);
+
+    // The next sync fast-forwards it.
+    await inRoom(r.id, (sql) => {
+      sql.exec("UPDATE repo_link_source SET synced_at = synced_at - ?", DAY + 1);
+      sql.exec("UPDATE repo_read SET at = at - ?", HOUR + 1);
+    });
+    await alarmPass(stub(r.id));
+    expect((await rowsOf(r.id, "repo_link"))[0]).toMatchObject({ status: "ready", status_reason: null });
+    expect((await sourceRow(r)).last_synced_sha).toBe(pushed);
+    expect((await seen(upstream.id)).forks[0].head).toBe(pushed);
+  });
+
+  it("repairs a ready copy's review ruleset at the daily read-back, before any sync is refused", async () => {
+    const r = await room();
+    const { upstream, fork } = await linked(r);
+    await control("/legacy-review", { fork: fork.id });
+    await inRoom(r.id, (sql) => {
+      sql.exec("CREATE TABLE IF NOT EXISTS test_readiness_schedule (x INTEGER)");
+      sql.exec("UPDATE repo_link SET verified_at = ?", Date.now() - DAY - 1);
+    });
+    await alarmPass(stub(r.id));
+    expect((await rowsOf(r.id, "repo_link"))[0]).toMatchObject({ status: "ready", status_reason: null });
+    expect((await seen(upstream.id)).forks[0].rulesets).toEqual(["podster-update", "podster-pr"]);
+  });
+
+  it("never repairs a copy the room's own request's accepted fork didn't record", async () => {
+    const r = await room();
+    const { upstream, fork } = await linked(r);
+    await control("/legacy-review", { fork: fork.id });
+    // The request's record of the copy it made names another repository: the provenance rule fails, so nothing is changed.
+    await inRoom(r.id, (sql) => {
+      sql.exec("UPDATE repo_request_source SET created_repo_id = ?", fork.id + 1);
+      sql.exec("CREATE TABLE IF NOT EXISTS test_readiness_schedule (x INTEGER)");
+      sql.exec("UPDATE repo_link SET verified_at = ?", Date.now() - DAY - 1);
+    });
+    await alarmPass(stub(r.id));
+    expect((await rowsOf(r.id, "repo_link"))[0]).toMatchObject({ status: "degraded", status_reason: "unexpected_ruleset" });
+    const state = await seen(upstream.id);
+    expect(state.forks[0].rulesets).toEqual(["podster-review", "podster-update", "podster-pr"]);
+    expect(state.calls.filter((c) => c.method === "DELETE" && c.path.includes("/rulesets/"))).toEqual([]);
+    // An operator's recheck doesn't repair it either.
+    expect((await api(OPERATOR, "POST", `/v1/moderation/repositories/${r.id}/recheck`, {})).body).toEqual({ status: "degraded", reason: "unexpected_ruleset" });
+    expect((await seen(upstream.id)).forks[0].rulesets).toEqual(["podster-review", "podster-update", "podster-pr"]);
+  });
+
+  it("never removes a copy's review ruleset that isn't exactly as setup made it", async () => {
+    const r = await room();
+    const { upstream, fork } = await linked(r);
+    await control("/legacy-review", { fork: fork.id, bypassMerge: true });
+    await inRoom(r.id, (sql) => {
+      sql.exec("CREATE TABLE IF NOT EXISTS test_readiness_schedule (x INTEGER)");
+      sql.exec("UPDATE repo_link SET verified_at = ?", Date.now() - DAY - 1);
+    });
+    await alarmPass(stub(r.id));
+    expect((await rowsOf(r.id, "repo_link"))[0]).toMatchObject({ status: "degraded", status_reason: "bypass_differs" });
+    const state = await seen(upstream.id);
+    expect(state.forks[0].rulesets).toEqual(["podster-review", "podster-update", "podster-pr"]);
+    expect(state.calls.filter((c) => c.method === "DELETE" && c.path.includes("/rulesets/"))).toEqual([]);
   });
 
   it("changes nothing when a sync can't be made, and the task starts from the last synced head", async () => {

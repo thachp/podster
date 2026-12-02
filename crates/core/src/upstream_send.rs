@@ -8,7 +8,7 @@
 //!
 //! - **The branch.** Its name comes from the task's ID alone ([`pr_branch`]). A branch already there at the reviewed commit
 //!   is this send's own from an earlier pass; at any other commit it is `commit_changed`, and the way on is a follow-up task
-//!   ([`ref_step`]). The copy's third ruleset keeps every token but the merge App's off it.
+//!   ([`ref_step`]). The copy's `podster/pr/*` ruleset keeps every token but the merge App's off it.
 //! - **The text.** Podster fixes the title and the body: the task's title and links to the room and the task, each cut to a
 //!   length, with every `@` and `#` made inert so nothing mentions anyone or links an issue on the person's repository
 //!   ([`neutralize`], [`pull_title`], [`pull_body`]). A title is room content, never an instruction.
@@ -29,7 +29,7 @@ pub const UPSTREAM_SEND_PERMISSIONS: [(&str, &str); 2] =
 pub const UPSTREAM_OBSERVE_PERMISSIONS: [(&str, &str); 2] =
     [("metadata", "read"), ("pull_requests", "read")];
 
-/// Every branch a send makes on the copy is under this, which the copy's third ruleset keeps to the merge App.
+/// Every branch a send makes on the copy is under this, which the copy's `podster/pr/*` ruleset keeps to the merge App.
 pub const PR_BRANCH_PREFIX: &str = "podster/pr/";
 
 /// The longest title, in characters. GitHub allows 256.

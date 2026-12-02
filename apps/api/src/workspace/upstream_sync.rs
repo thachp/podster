@@ -9,8 +9,11 @@
 //!   with a token narrowed to the copy and to Contents write, which it already holds (spike E1's `403` named exactly
 //!   that), then reads the branch's head with the same token, and revokes it. No App gains a permission.
 //! - **What it means** is `podster_core::upstream_sync`'s: a fast-forward, or nothing to do, records the new head as the
-//!   link's last sync; a `409`, a `422` or another kind of merge degrades the link `sync_diverged`, which marks agents'
-//!   tokens for revocation in the same transaction, and nothing is ever force-updated; anything else changes nothing.
+//!   link's last sync; another kind of merge degrades the link `sync_diverged`, which marks agents' tokens for revocation
+//!   in the same transaction, and nothing is ever force-updated; anything else changes nothing. After a `409` or a `422`
+//!   the merge App compares the copy's default branch with the upstream's, with the same token: a fast-forward GitHub
+//!   refused degrades the link `sync_refused`, and only a copy holding commits the upstream doesn't, or no compare,
+//!   `sync_diverged`. An operator's recheck reads the copy back, and repairs a copy set up with a review ruleset.
 //!   GitHub's `merge_type: "merge"` means it has already written a merge commit to the copy's default branch: the degrade
 //!   stops more work on the copy, and doesn't undo that commit.
 //! - **A sync that can't be made blocks nothing.** Each task owed a base gets the head this pass recorded, or else the
@@ -34,6 +37,8 @@ struct Linked {
     link_id: String,
     repo_id: i64,
     default_branch: String,
+    upstream_id: i64,
+    upstream_branch: String,
     created_at: i64,
     last_synced_sha: Option<String>,
     synced_at: Option<i64>,
@@ -42,7 +47,8 @@ struct Linked {
 fn upstream_link(sql: &SqlStorage) -> R<Option<Linked>> {
     Ok(rows(
         sql,
-        "SELECT l.id, l.provider_repo_id, l.default_branch, l.created_at, s.last_synced_sha, s.synced_at
+        "SELECT l.id, l.provider_repo_id, l.default_branch, l.created_at, s.upstream_repo_id, s.upstream_default_branch,
+                s.last_synced_sha, s.synced_at
          FROM repo_link l JOIN repo_link_source s ON s.link_id = l.id
          WHERE l.provider = 'github' AND l.status = 'ready' AND s.source = 'upstream'",
         vec![],
@@ -52,6 +58,8 @@ fn upstream_link(sql: &SqlStorage) -> R<Option<Linked>> {
         link_id: text(&row["id"]).unwrap_or_default(),
         repo_id: int(&row["provider_repo_id"]),
         default_branch: text(&row["default_branch"]).unwrap_or_default(),
+        upstream_id: int(&row["upstream_repo_id"]),
+        upstream_branch: text(&row["upstream_default_branch"]).unwrap_or_default(),
         created_at: int(&row["created_at"]),
         last_synced_sha: text(&row["last_synced_sha"]),
         synced_at: row["synced_at"].as_i64(),
@@ -170,7 +178,11 @@ impl Workspace {
         let (answer, head) = match merge.filter(|_| counted) {
             Some(config) => {
                 let read = MergeApp::new(config)
-                    .sync_upstream(link.repo_id, &link.default_branch)
+                    .sync_upstream(
+                        link.repo_id,
+                        &link.default_branch,
+                        (link.upstream_id, &link.upstream_branch),
+                    )
                     .await;
                 if !read.revoked {
                     console_error!(
@@ -179,7 +191,11 @@ impl Workspace {
                     );
                 }
                 let seen = read.answer;
-                let mut answer = classify_sync(seen.status, seen.merge_type.as_deref());
+                let mut answer = classify_sync(
+                    seen.status,
+                    seen.merge_type.as_deref(),
+                    seen.compared.as_deref(),
+                );
                 // A copy's branch that the person's repository no longer has reads as a divergence: the upstream is read
                 // first, and a renamed default branch is followed rather than degraded (slice E8).
                 if answer == SyncAnswer::Diverged
@@ -193,6 +209,7 @@ impl Workspace {
                     json!({ "event": "repository.sync", "ws": room, "repository": link.repo_id, "status": seen.status, "outcome": match answer {
                         SyncAnswer::Current => "current",
                         SyncAnswer::Diverged => "diverged",
+                        SyncAnswer::Refused => "refused",
                         SyncAnswer::NotMade => "not_made",
                     } })
                 );

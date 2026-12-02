@@ -1,5 +1,6 @@
 import { parseTaskRelease } from "../w/[id]/tasks/release-stage";
 import type { TaskSummary } from "../w/[id]/tasks/task-model";
+import { shownItems, type NotificationItem, type NotificationPage } from "../notifications/notifications-model";
 import { asksForApprovals, type InboxEvent } from "./attention-model";
 
 /**
@@ -97,3 +98,26 @@ export function liveStandOf(body: unknown): LiveStand {
 /** The demo's heading: how many decisions wait, in words. */
 const WORDS = ["Nothing needs you", "One thing needs you", "Two things need you", "Three things need you", "Four things need you", "Five things need you", "Six things need you"];
 export const headingFor = (count: number) => (count < WORDS.length ? WORDS[count] : `${count} things need you`);
+
+/** Today is a briefing: it shows at most this many unread updates, and links to Notifications for the rest (issue 845). */
+export const UPDATES_SHOWN = 5;
+
+/**
+ * The unread notifications Today asks for: the same store, view and items as Notifications' Unread view, one more than it
+ * shows so it can tell there's more. Reading marks nothing; only Notifications' own buttons do, one item at a time.
+ */
+export const UPDATES_PATH = `/api/v1/notifications?${new URLSearchParams({ limit: String(UPDATES_SHOWN + 1), view: "unread" })}`;
+
+/**
+ * `items` are the newest unread, at most `UPDATES_SHOWN`. `more` is true when Today knows there are others it doesn't show,
+ * and `maybeMore` when the server has older pages it didn't read, which may or may not hold more. `incomplete` is the
+ * server's: some rooms didn't answer.
+ */
+export type Updates = { items: NotificationItem[]; more: boolean; maybeMore: boolean; incomplete: boolean };
+
+/** Only what Notifications itself would show as unread: kinds it knows, with their IDs, not read and not done. */
+export function updatesOf(page: NotificationPage): Updates {
+  const unread = shownItems(page).filter((item) => !item.read && !item.done);
+  const more = unread.length > UPDATES_SHOWN;
+  return { items: unread.slice(0, UPDATES_SHOWN), more, maybeMore: !more && !!page.next_before, incomplete: page.incomplete };
+}

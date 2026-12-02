@@ -1492,6 +1492,16 @@ export class Lifecycle {
           this.diagnose("lifecycle.submit", entry, error.code, error);
           // The task changed under it: read afresh. Anything else the server refused can't be submitted as it is.
           if (error.code === "version_conflict") return notSubmitted("version_conflict");
+          // A run Podster said wasn't linked (`task_not_linked`) submits only the version, a note in its bounds and a
+          // key, which Podster refuses as `invalid_argument` only for a task that needs a commit: one linked to the
+          // room's repository since, as an accepted task is once the room's link is ready (the owner's ruling of
+          // 2026-11-22; `links_existing_task`), and linking moves no version. The work was done without the
+          // repository, so it can't be submitted; released under its own code, and Podster is asked afresh if it's
+          // offered again (E10, 2026-12-02).
+          if (error.code === "invalid_argument" && pr === null && this.current(entry).unlinked === true) {
+            await this.put({ ...this.current(entry), unlinked: null });
+            return release("submit_task_linked");
+          }
           return release(`submit_${error.code}`);
         }
         if (attempt + 1 < COMMAND_TRIES) await this.backoff(attempt, signal, error);

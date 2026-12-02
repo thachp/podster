@@ -179,7 +179,15 @@ impl Workspace {
                     );
                 }
                 let seen = read.answer;
-                let answer = classify_sync(seen.status, seen.merge_type.as_deref());
+                let mut answer = classify_sync(seen.status, seen.merge_type.as_deref());
+                // A copy's branch that the person's repository no longer has reads as a divergence: the upstream is read
+                // first, and a renamed default branch is followed rather than degraded (slice E8).
+                if answer == SyncAnswer::Diverged
+                    && seen.merge_type.is_none()
+                    && self.sync_found_rename().await?
+                {
+                    answer = SyncAnswer::NotMade;
+                }
                 console_log!(
                     "{}",
                     json!({ "event": "repository.sync", "ws": room, "repository": link.repo_id, "status": seen.status, "outcome": match answer {

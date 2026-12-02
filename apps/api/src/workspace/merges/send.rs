@@ -265,6 +265,24 @@ impl Workspace {
                 return Ok(());
             }
         };
+        // What the send ran into moves the link too (slice E8, EXISTING-REPO.md section 7): access lost suspends it and
+        // has the copy archived; archived degrades it; gone is a first sighting, which the daily read looks at again a
+        // minute on, since gone takes two looks.
+        if let MergeFailure::Upstream(code) = failure {
+            let copy = link.copy_id;
+            self.in_transaction(move |sql| {
+                let now = now_ms();
+                match code {
+                    UPSTREAM_ACCESS_LOST => {
+                        upstream_lifecycle::suspend(sql, UPSTREAM_ACCESS_LOST, now)?;
+                    }
+                    UPSTREAM_ARCHIVED => degrade(sql, copy, UPSTREAM_ARCHIVED, now)?,
+                    UPSTREAM_GONE => upstream_lifecycle::gone_sighted(sql, now)?,
+                    _ => {}
+                }
+                Ok(())
+            })?;
+        }
         self.end(room, task_id, target, false, failure).await
     }
 

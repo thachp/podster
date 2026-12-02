@@ -396,6 +396,54 @@ impl GitHubApp {
             .await?;
         Ok(status)
     }
+
+    /// Archives or unarchives a copy this room's request made and recorded by its ID (slice E8, section 7), with the
+    /// provisioning App's token narrowed to it, which holds Administration write. The status GitHub answered: `200` is
+    /// done. Never called for any other repository, and never for the person's own.
+    pub(crate) async fn set_copy_archived(
+        &self,
+        fork_id: i64,
+        archived: bool,
+    ) -> std::result::Result<u16, Failure> {
+        let token = self.token_for(fork_id).await?;
+        let (status, answer) = self
+            .send(
+                Method::Patch,
+                &format!("/repositories/{fork_id}"),
+                &token,
+                Some(json!({ "archived": archived })),
+            )
+            .await?;
+        // A `200` that doesn't show the copy as asked isn't done.
+        if status == 200 && answer["archived"].as_bool() != Some(archived) {
+            return Err(Failure::Unreadable);
+        }
+        Ok(status)
+    }
+
+    /// Makes `branch` the copy's default branch (slice E8: the person's repository's default branch was renamed, and the
+    /// copy follows it), with the provisioning App's token narrowed to the copy. The branch must already be there, made
+    /// by the merge App at the copy's last synced head. The copy's rulesets name the default branch as `~DEFAULT_BRANCH`,
+    /// so they protect the new one from this call on. `200` naming that branch is done.
+    pub(crate) async fn set_copy_default_branch(
+        &self,
+        fork_id: i64,
+        branch: &str,
+    ) -> std::result::Result<u16, Failure> {
+        let token = self.token_for(fork_id).await?;
+        let (status, answer) = self
+            .send(
+                Method::Patch,
+                &format!("/repositories/{fork_id}"),
+                &token,
+                Some(json!({ "default_branch": branch })),
+            )
+            .await?;
+        if status == 200 && plain(&answer["default_branch"], 255).as_deref() != Some(branch) {
+            return Err(Failure::Unreadable);
+        }
+        Ok(status)
+    }
 }
 
 /// A token from the upstream App's installation, narrowed to one repository and to exactly `wanted`, or why there's none.

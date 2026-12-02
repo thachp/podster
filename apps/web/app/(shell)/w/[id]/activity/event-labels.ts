@@ -111,6 +111,7 @@ export const EVENT_LABELS = {
   "repository.ready": "recorded that the repository is ready",
   "repository.ready_again": "recorded that the repository is ready again",
   "repository.degraded": "recorded a problem with the repository",
+  "repository.suspended": "recorded that the repository was suspended",
   "repository.read_refused": "recorded that the repository can't be read",
   "repository.setup_failed": "recorded that setting up the repository failed",
   "repository.retry_requested": "asked to set up the repository again",

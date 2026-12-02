@@ -2,7 +2,9 @@
 // the picked repository, and the forks the fork App makes in Podster's organization, which the provisioning App then sets
 // up, reads back and, on a failure, deletes; and, since slice E6, the merge App's sync of a fork from its upstream
 // (`merge-upstream`) and the read of its head after; and, since slice E7, a send: the merge App's `podster/pr/*` branch on a
-// fork, and the upstream App's pull request from it on the upstream, with reads of it. It runs in the test runner as the Workers' outbound service, asked before
+// fork, and the upstream App's pull request from it on the upstream, with reads of it; and, since slice E8, the
+// provisioning App archiving, unarchiving and deleting a fork and setting its default branch, and an upstream that is
+// renamed, archived, deleted or loses its installation. It runs in the test runner as the Workers' outbound service, asked before
 // test/fake-github.ts, so nothing reaches GitHub. It takes only what is its own: the upstream App's JWT, the provisioning
 // App's token requests for a fork (which ask for Contents) or narrowed to a fork it made, the merge App's narrowed to a
 // fork it made, and the tokens it issued. Each
@@ -44,6 +46,8 @@ type ForkScript = {
   ruleset?: number;
   /** A status for deleting the fork, if not 204. */
   remove?: number;
+  /** A status for archiving or unarchiving the fork, if not 200. */
+  archive?: number;
   /** How `merge-upstream` answers, if not as GitHub would: a status (with no change), or "merge" (200, a merge commit). */
   sync?: number | "merge";
   /** How opening a pull request answers, if not 201: a status (nothing made), or "lost" (made, then 500). */
@@ -60,12 +64,16 @@ type Upstream = {
   head: string;
   /** The installation is gone (404) or suspended (403), or doesn't reach this repository (422). */
   access?: number;
+  /** Its default branch's name, `main` unless a test renames it. */
+  defaultBranch: string;
+  /** Deleted: a token is still minted for it, and GitHub then answers 404 by its ID. */
+  gone?: boolean;
   script: ForkScript;
 };
 type Fork = {
   id: number; name: string; upstream: number; private: boolean; parent: number | null; reads: number; actionsEnabled: boolean;
   settings: Record<string, boolean>; workflow: { default_workflow_permissions: string; can_approve_pull_request_reviews: boolean };
-  rulesets: any[]; deleted: boolean; createdAt: number; mints: number;
+  rulesets: any[]; deleted: boolean; createdAt: number; mints: number; archived: boolean; defaultBranch: string;
   /** The default branch's head, and whether it holds a commit the upstream doesn't, so it isn't a fast-forward. */
   head: string; diverged: boolean;
   /** Its other branches, by name, at their commits. */
@@ -111,7 +119,7 @@ const mint = (kind: "upstream" | "fork" | "setup" | "sync", upstream: number, re
 const log = (upstream: number, call: Call) => calls.set(upstream, [...(calls.get(upstream) ?? []), call]);
 
 const forkView = (f: Fork) => ({
-  id: f.id, name: f.name, full_name: `${FAKE_GITHUB.orgLogin}/${f.name}`, private: f.private, archived: false, fork: true, default_branch: "main",
+  id: f.id, name: f.name, full_name: `${FAKE_GITHUB.orgLogin}/${f.name}`, private: f.private, archived: f.archived, fork: true, default_branch: f.defaultBranch,
   owner: { id: FAKE_GITHUB.orgId, login: FAKE_GITHUB.orgLogin }, ...(f.parent === null ? {} : { parent: { id: f.parent, full_name: "someone/else" } }), ...f.settings,
   created_at: new Date(Math.floor(f.createdAt / 1000) * 1000).toISOString().replace(".000Z", "Z"),
 });
@@ -122,7 +130,7 @@ export async function fakeGithubUpstream(request: Request): Promise<Response | n
   if (url.hostname === "github-upstream-fake.example.com") {
     if (url.pathname === "/upstream") {
       const { script, ...rest } = (await request.json()) as Partial<Upstream> & { id: number; installation: number };
-      upstreams.set(rest.id, { name: `app-${rest.id}`, ownerId: 31_337, private: false, archived: false, fork: false, size: 2048, hasCommit: true, head: "ab".repeat(20), ...upstreams.get(rest.id), ...rest, script: { ...(upstreams.get(rest.id)?.script ?? {}), ...(script ?? {}) } } as Upstream);
+      upstreams.set(rest.id, { name: `app-${rest.id}`, ownerId: 31_337, private: false, archived: false, fork: false, size: 2048, hasCommit: true, head: "ab".repeat(20), defaultBranch: "main", ...upstreams.get(rest.id), ...rest, script: { ...(upstreams.get(rest.id)?.script ?? {}), ...(script ?? {}) } } as Upstream);
       return json({ ok: true });
     }
     // A commit lands on the upstream's default branch.
@@ -246,8 +254,9 @@ export async function fakeGithubUpstream(request: Request): Promise<Response | n
     const up = upstreams.get(repoId);
     if (!up || !held.repos.includes(repoId)) return json({ message: "Not Found" }, 404);
     log(up.id, { method: request.method, path: `/repositories/:upstream${rest}`, body, who: "upstream" });
-    if (rest === "" && request.method === "GET") return json({ id: up.id, name: up.name, full_name: `someone/${up.name}`, private: up.private, archived: up.archived, fork: up.fork, size: up.size, default_branch: "main", owner: { id: up.ownerId, login: "someone" } });
-    if (rest === "/branches/main" && request.method === "GET") return up.hasCommit ? json({ name: "main", commit: { sha: up.head } }) : json({ message: "Branch not found" }, 404);
+    if (up.gone) return json({ message: "Not Found" }, 404);
+    if (rest === "" && request.method === "GET") return json({ id: up.id, name: up.name, full_name: `someone/${up.name}`, private: up.private, archived: up.archived, fork: up.fork, size: up.size, default_branch: up.defaultBranch, owner: { id: up.ownerId, login: "someone" } });
+    if (rest === `/branches/${up.defaultBranch}` && request.method === "GET") return up.hasCommit ? json({ name: up.defaultBranch, commit: { sha: up.head } }) : json({ message: "Branch not found" }, 404);
     // A send (slice E7). Reading or listing pull requests needs Pull requests read or write, and opening one write.
     const pullRights = held.permissions.pull_requests;
     if (rest === "/pulls" && request.method === "GET") {
@@ -263,10 +272,10 @@ export async function fakeGithubUpstream(request: Request): Promise<Response | n
       const [owner, ref] = String(body?.head ?? "").split(/:(.*)/s);
       const fork = [...forks.values()].find((f) => f.upstream === up.id && !f.deleted);
       const sha = fork?.refs[ref];
-      if (owner !== FAKE_GITHUB.orgLogin || !fork || !sha || body?.base !== "main") return json({ message: "Validation Failed" }, 422);
+      if (owner !== FAKE_GITHUB.orgLogin || !fork || !sha || body?.base !== up.defaultBranch) return json({ message: "Validation Failed" }, 422);
       if ((pulls.get(up.id) ?? []).some((p) => p.head.label === body.head && p.state === "open")) return json({ message: "A pull request already exists" }, 422);
       const made: Pull = {
-        number: nextPull++, title: body?.title, body: body?.body, head: { label: body.head, ref, sha, repo: { id: fork.id } }, base: { ref: "main", repo: { id: up.id } },
+        number: nextPull++, title: body?.title, body: body?.body, head: { label: body.head, ref, sha, repo: { id: fork.id } }, base: { ref: up.defaultBranch, repo: { id: up.id } },
         state: "open", merged: false, maintainer_can_modify: body?.maintainer_can_modify === true, user: BOT,
       };
       pulls.set(up.id, [...(pulls.get(up.id) ?? []), made]);
@@ -300,6 +309,7 @@ export async function fakeGithubUpstream(request: Request): Promise<Response | n
     if (mode === "refused") return json({ message: "SECRET-PROVIDER-TEXT" }, 403);
     const fork: Fork = {
       id: nextFork++, name: body?.name, upstream: up.id, private: up.script.private ?? up.private, createdAt: Date.now(), mints: 0, head: up.head, diverged: false, refs: {},
+      archived: false, defaultBranch: up.defaultBranch,
       parent: up.script.parent === undefined ? up.id : up.script.parent, reads: 0, actionsEnabled: true,
       settings: { has_issues: false, has_wiki: true, has_projects: true, has_discussions: false, allow_auto_merge: false, delete_branch_on_merge: false },
       workflow: { default_workflow_permissions: "write", can_approve_pull_request_reviews: false }, rulesets: [], deleted: false,
@@ -327,15 +337,26 @@ export async function fakeGithubUpstream(request: Request): Promise<Response | n
     if (rest === "/git/refs" && request.method === "POST") {
       if (held.permissions.contents !== "write") return json({ message: "Resource not accessible by integration" }, 403);
       const name = String(body?.ref ?? "").replace(/^refs\/heads\//, "");
-      if (!name.startsWith("podster/pr/")) return json({ message: "not the merge App's to make here" }, 403);
-      if (fork.refs[name]) return json({ message: "Reference already exists" }, 422);
+      if (fork.archived) return json({ message: "Repository was archived so is read-only." }, 403);
+      if (fork.refs[name] || name === fork.defaultBranch) return json({ message: "Reference already exists" }, 422);
       fork.refs[name] = body?.sha;
       return json({ ref: body?.ref, object: { type: "commit", sha: body?.sha } }, 201);
+    }
+    // A branch removed, as GitHub does: never the default branch.
+    const dropped = rest.match(/^\/git\/refs\/([^/]+)$/);
+    if (dropped && request.method === "DELETE") {
+      if (held.permissions.contents !== "write") return json({ message: "Resource not accessible by integration" }, 403);
+      const name = decodeURIComponent(dropped[1]).replace(/^heads\//, "");
+      if (name === fork.defaultBranch) return json({ message: "Cannot delete the default branch" }, 422);
+      if (!fork.refs[name]) return json({ message: "Reference does not exist" }, 422);
+      delete fork.refs[name];
+      return json(null, 204);
     }
     if (rest === "/merge-upstream" && request.method === "POST") {
       const scripted = up.script.sync;
       if (typeof scripted === "number") return json({ message: "SECRET-PROVIDER-TEXT" }, scripted);
-      if (body?.branch !== "main") return json({ message: "Branch not found" }, 422);
+      // GitHub syncs a fork's branch from the upstream's branch of the same name: one the upstream doesn't have is refused.
+      if (body?.branch !== fork.defaultBranch || body?.branch !== up.defaultBranch) return json({ message: "Branch not found" }, 422);
       if (fork.diverged) return json({ message: "SECRET-PROVIDER-TEXT" }, 409);
       if (scripted === "merge") {
         fork.head = "cd".repeat(20);
@@ -345,7 +366,7 @@ export async function fakeGithubUpstream(request: Request): Promise<Response | n
       fork.head = up.head;
       return json({ message: "SECRET-PROVIDER-TEXT", merge_type: "fast-forward", base_branch: "someone:main" });
     }
-    if (rest === "/branches/main" && request.method === "GET") return json({ name: "main", commit: { sha: fork.head } });
+    if (rest === `/branches/${fork.defaultBranch}` && request.method === "GET") return json({ name: fork.defaultBranch, commit: { sha: fork.head } });
     return json({ message: "not the merge App's here" }, 403);
   }
 
@@ -361,12 +382,31 @@ export async function fakeGithubUpstream(request: Request): Promise<Response | n
     return json(null, 204);
   }
   if (rest === "" && request.method === "PATCH") {
+    // Archiving or unarchiving, as GitHub does: an archived repository takes no other change.
+    if (typeof body?.archived === "boolean") {
+      if (up.script.archive && up.script.archive !== 200) return json({ message: "SECRET-PROVIDER-TEXT" }, up.script.archive);
+      fork.archived = body.archived;
+      return json(forkView(fork));
+    }
+    if (fork.archived) return json({ message: "Repository was archived so is read-only." }, 403);
+    // A new default branch must be a branch the fork has: the old default keeps its head under its own name.
+    if (typeof body?.default_branch === "string") {
+      const next = body.default_branch;
+      if (next !== fork.defaultBranch) {
+        const sha = fork.refs[next];
+        if (!sha) return json({ message: "Validation Failed" }, 422);
+        fork.refs[fork.defaultBranch] = fork.head;
+        delete fork.refs[next];
+        Object.assign(fork, { defaultBranch: next, head: sha });
+      }
+      return json(forkView(fork));
+    }
     for (const name of Object.keys(fork.settings)) if (typeof body?.[name] === "boolean") fork.settings[name] = body[name];
     return json(forkView(fork));
   }
-  if (rest === "/branches/main" && request.method === "GET") {
+  if (rest === `/branches/${fork.defaultBranch}` && request.method === "GET") {
     fork.reads += 1;
-    return fork.reads > (up.script.readyAfter ?? 0) ? json({ name: "main", commit: { sha: fork.head } }) : json({ message: "Branch not found" }, 404);
+    return fork.reads > (up.script.readyAfter ?? 0) ? json({ name: fork.defaultBranch, commit: { sha: fork.head } }) : json({ message: "Branch not found" }, 404);
   }
   if (rest === "/actions/permissions" && request.method === "GET") return json({ enabled: fork.actionsEnabled });
   if (rest === "/actions/permissions" && request.method === "PUT") {

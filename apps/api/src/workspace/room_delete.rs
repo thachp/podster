@@ -15,6 +15,8 @@
 //!   grants they held or gave end and their tokens are marked for revoking; every opening is closed and every pending
 //!   invitation withdrawn;
 //! - one ID-only line for each approved task (`room_track_record`), so approved work outlives the erasure;
+//! - a working copy of a person's own repository suspended `room_deleted` and owed its archive, then deleted once the
+//!   erasure has run (issue 741, slice E8, `upstream_lifecycle`); the person's repository and pull requests are untouched;
 //! - the status `deleted`, and `room_deletion`'s row. From then every request answers 404 `workspace_not_found`, its public
 //!   page and Explore entry too, and the listing drops the room's rows.
 //!
@@ -82,9 +84,15 @@ const ERASED: &[&str] = &[
     // A room with an existing repository (EXISTING-REPO.md, section 9): each names a task, so it goes before the task.
     "upstream_pr",
     "task_base",
-    // A link request's upstream (slice E5): it names a person's own repository by `owner/name`. It names a request, which
-    // is kept, so it can go at any point. The requests and links themselves are still kept; their erasure is E8's.
+    // The room's repository (slice E8): a link request's upstream, which names a person's own repository by `owner/name`,
+    // and the request; the link's source, its daily read's record, and the link. Each source row names its request or link,
+    // so it goes first. A working copy's `copy_retirement` is kept: it's deleted after this, and that row is the record.
     "repo_request_source",
+    "repo_request_attempt",
+    "repo_request",
+    "upstream_check",
+    "repo_link_source",
+    "repo_link",
     // The room's tags (issue 782): words its owner or admins wrote.
     "room_tag",
     // A room's task keys (issue 793): each number names a task, so it goes before the task, with the board's prefix.
@@ -145,6 +153,9 @@ pub(super) fn handle(sql: &SqlStorage, who: &Participant, body: &Value, now: i64
         now,
     )?;
     takedown::retire_current_label(sql, now)?;
+    // A working copy of the person's own repository (issue 741, slice E8): the link suspended `room_deleted` and the copy
+    // owed its archive, deleted once the room's 7 days end. The person's repository and their pull requests are theirs.
+    upstream_lifecycle::on_room_deleted(sql, now)?;
     for role in [HostnameRole::Production, HostnameRole::Preview] {
         hostname::handle_remove(sql, who, None, role, None, now)?;
     }
@@ -411,6 +422,8 @@ fn restore(sql: &SqlStorage, now: i64) -> R<Value> {
         vec![ARCHIVED.into()],
     )?;
     exec(sql, "DELETE FROM room_deletion", vec![])?;
+    // A working copy archived for the deletion comes back with the room: unarchived, read back and ready again.
+    upstream_lifecycle::on_room_restored(sql)?;
     if released {
         owe_slot(sql, now)?;
     }

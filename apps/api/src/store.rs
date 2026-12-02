@@ -995,6 +995,35 @@ CREATE INDEX IF NOT EXISTS decision_status_change_by_decision ON decision_status
 CREATE TABLE IF NOT EXISTS outbox_notice (event_id TEXT NOT NULL, recipient_principal_id TEXT NOT NULL,
   kind TEXT NOT NULL CHECK (kind IN ('mention', 'review_request', 'approval')),
   PRIMARY KEY (event_id, recipient_principal_id)) WITHOUT ROWID;
+",
+// Step 78 (issue 741, slice E8; EXISTING-REPO.md section 7): what happens to a working copy when the person's repository
+// changes on GitHub or the room is deleted.
+//
+// `upstream_check` is the daily read of the person's repository, one row a link of `upstream` source: when a read was last
+// made, and when the repository was first seen gone, while a second look a minute on is owed, apart from `repo_link`'s
+// `gone_seen_at`, which is the copy's own; and when the link's webhook routing in D1 (`repo_room_index`'s upstream columns,
+// D1 step 0011) was cleared, after the room was deleted or the copy ended. The room's erasure empties it.
+//
+// `copy_retirement` is a copy being archived and deleted, one row a copy, by its ID, which is always the ID the room's own
+// request's accepted fork recorded (`repo_request_source.created_repo_id`): why (`upstream_access_lost`, `upstream_gone` or
+// `room_deleted`), where it stands, when the cause was recorded, when GitHub confirmed its archive, how many calls in a row
+// weren't done and when the next is due, and when it ended: deleted, or left for an operator after too many failed deletes. IDs, codes and times only. Kept by the room's erasure, since a deleted room's
+// copy is deleted after it, and kept after the delete as the record of it.
+// New tables, so the step runs again safely; forward-only, and no row is written.
+"
+CREATE TABLE IF NOT EXISTS upstream_check (link_id TEXT PRIMARY KEY REFERENCES repo_link (id),
+  checked_at INTEGER CHECK (checked_at IS NULL OR typeof(checked_at) = 'integer'),
+  gone_seen_at INTEGER CHECK (gone_seen_at IS NULL OR typeof(gone_seen_at) = 'integer'),
+  unrouted_at INTEGER CHECK (unrouted_at IS NULL OR typeof(unrouted_at) = 'integer')) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS copy_retirement (copy_id INTEGER PRIMARY KEY CHECK (typeof(copy_id) = 'integer' AND copy_id > 0),
+  cause TEXT NOT NULL CHECK (cause IN ('upstream_access_lost', 'upstream_gone', 'room_deleted')),
+  state TEXT NOT NULL CHECK (state IN ('archiving', 'archived', 'unarchiving', 'deleted', 'needs_operator')),
+  since INTEGER NOT NULL CHECK (typeof(since) = 'integer'),
+  archived_at INTEGER CHECK (archived_at IS NULL OR typeof(archived_at) = 'integer'),
+  attempts INTEGER NOT NULL DEFAULT 0 CHECK (typeof(attempts) = 'integer' AND attempts >= 0),
+  next_at INTEGER CHECK (next_at IS NULL OR typeof(next_at) = 'integer'),
+  ended_at INTEGER CHECK (ended_at IS NULL OR typeof(ended_at) = 'integer'),
+  CHECK ((ended_at IS NOT NULL) = (state IN ('deleted', 'needs_operator'))));
 "];
 
 /// An alarm time as the moment itself, for the objects outside the room. A wait would be counted from a clock the

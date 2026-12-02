@@ -1748,6 +1748,28 @@ impl MergeApp {
     ) -> MergeStepRead<std::result::Result<RefStep, Failure>> {
         // Nothing is asked about a branch whose name or commit isn't plain: a task ID is, and a commit ID is hex.
         let branch = podster_core::upstream_send::pr_branch(task_id).unwrap_or_default();
+        self.make_branch(repo_id, &branch, sha).await
+    }
+
+    /// The copy's new default branch, when the person's repository's was renamed (slice E8), made at the copy's last
+    /// synced head exactly as a send's branch is made: read first, made only where it isn't, and never moved. One already
+    /// there at another commit is [`RefStep::CommitChanged`], and nothing is adopted.
+    pub async fn follow_branch(
+        &self,
+        repo_id: i64,
+        branch: &str,
+        sha: &str,
+    ) -> MergeStepRead<std::result::Result<RefStep, Failure>> {
+        let branch = plain(&Value::from(branch), 255).unwrap_or_default();
+        self.make_branch(repo_id, &branch, sha).await
+    }
+
+    async fn make_branch(
+        &self,
+        repo_id: i64,
+        branch: &str,
+        sha: &str,
+    ) -> MergeStepRead<std::result::Result<RefStep, Failure>> {
         if !valid_commit_sha(sha) || branch.is_empty() {
             return MergeStepRead {
                 answer: Err(Failure::Unreadable),
@@ -1755,7 +1777,6 @@ impl MergeApp {
                 revoked: true,
             };
         }
-        let branch = branch.as_str();
         let token = match self.narrow(repo_id, TokenPermissions::BRANCHER).await {
             Ok(token) => token,
             Err((failure, revoked)) => {

@@ -135,6 +135,7 @@ mod submission_files;
 mod takedown;
 #[cfg(feature = "failpoints")]
 mod test_alarms;
+mod upstream_lifecycle;
 mod upstream_link;
 /// The pull requests a send opened on the person's own repository, read again (issue 741, slice E7).
 mod upstream_pr;
@@ -4148,8 +4149,13 @@ impl Workspace {
             let next = next.max(now + 10);
             due = Some(due.map_or(next, |d| d.min(next)));
         }
-        // A working copy's sync, and a read of a pull request a send opened upstream (issue 741).
+        // A working copy's sync, a read of a pull request a send opened upstream, and the person's repository's daily read and
+        // the copy's retirement (issue 741).
         for next in [
+            migrated
+                .then(|| upstream_lifecycle::next_due(&sql, &self.env, now))
+                .transpose()?
+                .flatten(),
             migrated
                 .then(|| upstream_sync::next_due(&sql, &self.env, now))
                 .transpose()?
@@ -6512,6 +6518,12 @@ impl DurableObject for Workspace {
         // A ready link's protections and settings, read back once a day (ADR 0009's drift check).
         if let Err(error) = self.readiness_upkeep().await {
             console_error!("readiness upkeep failed: {:?}", error.code());
+        }
+        // The person's own repository read again once a day, and a working copy archived, unarchived or deleted as section 7
+        // of EXISTING-REPO.md says (issue 741, slice E8). In a deleted room too, where only the copy's retirement and its
+        // routing run. Before the sync and token upkeep, so a link it suspends is neither synced nor left with live tokens.
+        if let Err(error) = self.upstream_lifecycle_upkeep().await {
+            console_error!("upstream lifecycle upkeep failed: {:?}", error.code());
         }
         // A working copy's sync from the person's repository, for an accepted task's base or once a day (issue 741). Before
         // token upkeep, so tokens on a link it degrades are revoked in this same alarm.

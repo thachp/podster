@@ -242,7 +242,7 @@ const SWITCH_741 = "`EXISTING_REPOSITORIES`";
   for (const handler of ["handleUpstreamApi", "handleUpstreamCallback"]) if (!calls(gatewayIndex, handler)) problems.push(`apps/gateway/src/index.ts: ${handler} isn't called`);
   // Section 9's reasons, and the owner's public-first refusal of 2026-12-01, each named in the contract.
   const text = readFileSync(new URL("openapi.yaml", import.meta.url), "utf8") + readFileSync(new URL("existing-repositories.yaml", import.meta.url), "utf8");
-  for (const reason of ["installation_not_yours", "fork_not_allowed", "upstream_access_lost", "upstream_gone", "upstream_archived", "network_changed", "sync_diverged", "private_upstream_public_room", "repository_too_large", "private_upstream_not_supported", "upstream_link_unverified", "upstream_authorization_required", "upstream_is_fork", "upstream_empty", "fork_exists", "fork_check_incomplete", "fork_app_not_configured", "existing_repositories_off", "upstream_pr_conflict"]) {
+  for (const reason of ["installation_not_yours", "fork_not_allowed", "upstream_access_lost", "upstream_gone", "upstream_archived", "network_changed", "sync_diverged", "private_upstream_public_room", "repository_too_large", "private_upstream_not_supported", "upstream_link_unverified", "upstream_authorization_required", "upstream_is_fork", "upstream_empty", "fork_exists", "fork_check_incomplete", "fork_app_not_configured", "existing_repositories_off", "upstream_pr_conflict", "room_deleted"]) {
     if (!text.includes(`\`${reason}\``)) problems.push(`${reason}: issue 741's reason isn't named in the contract`);
   }
 }
@@ -402,7 +402,7 @@ if (api.components.parameters.appLabel?.schema?.pattern !== `^[a-z0-9]{1,${core.
 // never says the API answers a field it doesn't; the step that builds one takes it off this list and makes it required.
 // M8 step 9 built ReleaseApproval's, the last of them. Issue 741's E2 named the existing-repository fields, which slices
 // E5 to E7 build: E5 built `source`, `upstream_full_name` and `upstream_visibility`, E6 `synced_at`, and E7
-// `upstream_pull_requests`, the last of them.
+// `upstream_pull_requests`, the last of them. E8 added `copy_delete_at`, built with it, so required at once.
 const PENDING = {};
 for (const [schema, names] of Object.entries(PENDING)) {
   const found = api.components.schemas[schema];

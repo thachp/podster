@@ -25,12 +25,13 @@ const OBSERVE_CALLER: &str = "upstream_pr";
 const HOUR_MS: i64 = 60 * 60 * 1000;
 const SYSTEM: &str = "system";
 
-/// The person's repository and the installation that reaches it, from the room's link of `upstream` source.
+/// The person's repository and the installation that reaches it, from the room's link of `upstream` source, unless the
+/// link is suspended (slice E8): access lost, the repository gone or the room deleted, when nothing more is read.
 fn upstream_of(sql: &SqlStorage) -> R<Option<(i64, i64)>> {
     Ok(rows(
         sql,
         "SELECT s.upstream_repo_id, s.upstream_installation_id FROM repo_link l JOIN repo_link_source s ON s.link_id = l.id
-         WHERE l.provider = 'github' AND s.source = 'upstream'",
+         WHERE l.provider = 'github' AND s.source = 'upstream' AND l.status != 'suspended'",
         vec![],
     )?
     .first()
@@ -220,8 +221,23 @@ impl Workspace {
                         record_observed(sql, &room, &task, number, pull.state, now_ms())
                     })?;
                 }
-                UpstreamPullRead::AccessLost(status)
-                | UpstreamPullRead::Failed(Failure::Status(status)) => {
+                UpstreamPullRead::AccessLost(status) => {
+                    // The installation no longer reaches the person's repository: the link is suspended and the copy
+                    // archived, as the daily read would (slice E8). Nothing about the pull request is concluded.
+                    console_error!(
+                        "{}",
+                        json!({ "event": "upstream_pr.unread", "ws": room, "task": task_id, "status": status })
+                    );
+                    self.in_transaction(move |sql| {
+                        super::upstream_lifecycle::suspend(
+                            sql,
+                            podster_core::upstream_send::UPSTREAM_ACCESS_LOST,
+                            now_ms(),
+                        )
+                    })?;
+                    break;
+                }
+                UpstreamPullRead::Failed(Failure::Status(status)) => {
                     console_error!(
                         "{}",
                         json!({ "event": "upstream_pr.unread", "ws": room, "task": task_id, "status": status })

@@ -25,6 +25,7 @@ use crate::github::upstream::{read_upstream, ForkAnswer, UpstreamAnswer, Upstrea
 use crate::github::{Config, GitHubApp, Provider};
 use podster_core::provisioning::{missing_steps, verify_ready, Expected};
 use podster_core::repositories::{RepoVisibility, RequestState};
+use podster_core::upstream_lifecycle::delete_gives_up;
 use podster_core::upstream_link::{
     attempt_name, classify_fork, copy_name, delete_retry_at, discard_fork, fallback_name,
     fork_deleted, fork_is_ours, forks_listed, judge_upstream, next_upstream_step, verify_fork,
@@ -749,7 +750,8 @@ impl Workspace {
     /// says it's gone the request holds no copy, so a retry forks again. Otherwise the request keeps the copy's ID, the
     /// delete is tried again later ([`delete_retry_at`]), a retry of setup resumes on it, and the log says so. A request
     /// that is `uncertain`, or answered with a fork that was already there, holds no ID, and nothing is deleted or
-    /// adopted. Logs carry IDs and a status only.
+    /// adopted. After `MAX_COPY_DELETE_ATTEMPTS` failed tries the delete stops and is left for an operator (slice E8).
+    /// Logs carry IDs and a status only.
     pub(super) async fn discard_failed_copy(&self, request_id: &str, room: &str) {
         let sql = self.state.storage().sql();
         let held = rows(
@@ -796,6 +798,9 @@ impl Workspace {
         let id = request_id.to_string();
         let done = fork_deleted(status);
         let attempts = int(&held["delete_attempts"]) + 1;
+        // A delete that keeps failing, a `403` that never changes above all, stops here and is left for an operator
+        // (slice E8): the request keeps the copy's ID and its count, with no next try.
+        let gives_up = !done && delete_gives_up(attempts);
         let recorded = self.in_transaction(move |sql| {
             if done {
                 exec(
@@ -807,6 +812,12 @@ impl Workspace {
                     sql,
                     "UPDATE repo_request_source SET delete_attempts = 0, delete_next_at = NULL WHERE request_id = ?",
                     vec![id.as_str().into()],
+                )
+            } else if gives_up {
+                exec(
+                    sql,
+                    "UPDATE repo_request_source SET delete_attempts = ?, delete_next_at = NULL WHERE request_id = ?",
+                    vec![attempts.into(), id.as_str().into()],
                 )
             } else {
                 exec(
@@ -820,6 +831,11 @@ impl Workspace {
             console_log!(
                 "{}",
                 json!({ "at": "link.copy_deleted", "room": room, "request": request_id, "repository": fork_id, "status": status, "recorded": recorded.is_ok() })
+            );
+        } else if gives_up {
+            console_error!(
+                "{}",
+                json!({ "at": "link.copy_needs_operator", "room": room, "request": request_id, "repository": fork_id, "status": status, "attempts": attempts })
             );
         } else {
             console_error!(

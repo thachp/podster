@@ -1144,7 +1144,59 @@ describe("step 10: the repository path in the lifecycle", () => {
       expect.objectContaining({ outcome: "refused", status: 400, code: "invalid_argument" }),
       expect.objectContaining({ outcome: "refused", code: "submit_task_linked" }),
     ]);
-    expect(explain("submit_task_linked").what).toContain("was linked to the repository while the run went");
+    expect(explain("submit_task_linked").what).toContain("Podster holds the task as linked");
+  });
+
+  it("E10 (2026-12-02) replayed: a degraded link at access releases the task and never runs it without the repository", async () => {
+    const t = await repoSetup();
+    t.prompter.reviewAnswers = ["approve"];
+    // Accepted, then the sync on accept degrades the link: Podster answers `repo_not_ready` at access.
+    t.repo.prepareError = new RepoPathError("repo_not_ready", false, { stage: "access" });
+    t.offer(detail("tsk_e10"));
+    for (let i = 0; i < 4; i++) await t.pass();
+    expect(t.commands("accept_task")).toHaveLength(1);
+    expect(t.adapter.starts).toHaveLength(0);
+    expect(t.repo.cleared).toHaveLength(0);
+    expect(t.commands("submit_task")).toHaveLength(0);
+    expect(t.commands("release_task").map((c) => c.arguments)).toEqual([expect.objectContaining({ task_id: "tsk_e10", reason: "repo_repo_not_ready" })]);
+    expect(t.entry("tsk_e10").unlinked ?? null).toBeNull();
+  });
+
+  const noRepoConfig = () => policyConfig("unattended", { rooms: [{ room_id: ROOM, mode: "unattended", allowed_orgs: ["org_guest"], acknowledged: { public_room_warning: false }, outputs: "share" }] });
+
+  it("E10: a room whose policy names no repository, where Podster names one, runs nothing and releases the task", async () => {
+    const t = await setup(noRepoConfig());
+    t.gateway.roomRepository = { full_name: SCOPE.full_name, provider_repo_id: SCOPE.provider_repo_id };
+    t.gateway.linkedTasks.add("tsk_scope");
+    t.offer(detail("tsk_scope"));
+    for (let i = 0; i < 3; i++) await t.pass();
+    expect(t.adapter.starts).toHaveLength(0);
+    expect(t.commands("submit_task")).toHaveLength(0);
+    // Podster hears only that Runner can't do it; the owner's record and terminal say why.
+    expect(t.commands("release_task").map((c) => c.arguments.reason)).toEqual(["runner_unavailable"]);
+    expect(t.entry("tsk_scope").outcome).toBe("repository_not_in_policy");
+    expect(budgetOf(t.lifecycle.record.ledger, t.clock.now()).reserved_micro_usd).toBe(0);
+    expect(explain("repository_not_in_policy").todo).toContain("rooms[].repository");
+  });
+
+  it("E10's safety net: a linked task run without a repository the room read didn't name is released as `submit_task_linked`", async () => {
+    const t = await setup(noRepoConfig());
+    t.gateway.linkedTasks.add("tsk_net");
+    t.offer(detail("tsk_net"));
+    for (let i = 0; i < 3; i++) await t.pass();
+    expect(t.adapter.starts).toHaveLength(1);
+    expect(t.commands("submit_task")).toHaveLength(1);
+    expect(t.gateway.submissions).toHaveLength(0);
+    expect(t.commands("release_task").map((c) => c.arguments.reason)).toEqual(["submit_task_linked"]);
+  });
+
+  it("a room read that names no repository leaves a room without one running as before", async () => {
+    const t = await setup(noRepoConfig());
+    t.offer(detail("tsk_plain"));
+    for (let i = 0; i < 2; i++) await t.pass();
+    expect(t.adapter.starts).toHaveLength(1);
+    expect(t.gateway.submissions).toHaveLength(1);
+    expect(t.commands("release_task")).toHaveLength(0);
   });
 
   it("any other `invalid_argument` on a submission still releases under its own code", async () => {

@@ -48,6 +48,11 @@ export type MarkdownFieldProps = {
   invalid?: boolean;
   required?: boolean;
   handle?: Ref<FieldHandle>;
+  /**
+   * Shown in a row above the field, with the Markdown toggle at its right, such as the field's label. Without it the toggle sits
+   * below the field, as before.
+   */
+  header?: ReactNode;
 };
 
 /**
@@ -57,7 +62,7 @@ export type MarkdownFieldProps = {
  * editor can't load, when the text wouldn't come back exactly, and when the person picks Markdown to see and edit what's
  * saved. A note says which, when it wasn't their choice.
  */
-export function MarkdownField({ id, value, onChange, readOnly = false, labelledBy, label, describedBy, rows = 3, autoFocus = false, onSubmit, invalid, required, handle }: MarkdownFieldProps) {
+export function MarkdownField({ id, value, onChange, readOnly = false, labelledBy, label, describedBy, rows = 3, autoFocus = false, onSubmit, invalid, required, handle, header }: MarkdownFieldProps) {
   const [rich, setRich] = useState<Rich | null>(null);
   const [mode, setMode] = useState<"plain" | "rich">("plain");
   const [note, setNote] = useState<keyof typeof NOTES | null>(null);
@@ -120,8 +125,20 @@ export function MarkdownField({ id, value, onChange, readOnly = false, labelledB
   };
 
   const described = [describedBy, note ? noteId : null].filter(Boolean).join(" ") || undefined;
+  // Shows exactly what's saved, and lets it be edited as such.
+  const markdownToggle = (
+    <Button type="button" variant="ghost" size="sm" className="min-h-11 sm:min-h-8" aria-pressed={mode === "plain"} aria-controls={id} onClick={toggle}>
+      Markdown
+    </Button>
+  );
   return (
     <div className="space-y-1" data-slot="markdown-field" data-mode={mode}>
+      {header !== undefined ? (
+        <div className="flex min-h-8 flex-wrap items-end justify-between gap-x-2">
+          {header}
+          {rich ? markdownToggle : null}
+        </div>
+      ) : null}
       {mode === "rich" && rich ? (
         <Boundary onFailed={fellBack}>
           <rich.RichEditor
@@ -175,12 +192,7 @@ export function MarkdownField({ id, value, onChange, readOnly = false, labelledB
         />
       )}
       <div className="flex flex-wrap items-center gap-2">
-        {rich ? (
-          // Shows exactly what's saved, and lets it be edited as such.
-          <Button type="button" variant="ghost" size="sm" className="min-h-11 sm:min-h-8" aria-pressed={mode === "plain"} aria-controls={id} onClick={toggle}>
-            Markdown
-          </Button>
-        ) : null}
+        {rich && header === undefined ? markdownToggle : null}
         {note ? (
           <p id={noteId} className="text-xs text-muted-foreground">
             {NOTES[note]}

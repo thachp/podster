@@ -18,7 +18,7 @@ export default async function NewDecision({ params, searchParams }: { params: Pr
     <section className="flex flex-col gap-6">
       <PageHeader title="New decision" description="It starts as proposed. You can leave the choice open until it's ready; an owner, admin or Coordinator accepts it." />
       {may ? (
-        <Panel className="max-w-3xl px-[22px] py-5">
+        <Panel className="w-full px-[22px] py-5">
           <DecisionEditor roomId={id} record={null} category={categoryOf(query.category)} tasks={tasks.ok ? tasks.data.tasks.map((task) => ({ id: task.id, title: task.title })) : []} />
         </Panel>
       ) : (

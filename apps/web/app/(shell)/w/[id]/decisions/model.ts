@@ -73,7 +73,12 @@ export const categoryOf = (value: unknown): Category => (CATEGORIES.includes(val
 /** Accepting needs these written (the API's `decision_incomplete`), so the page can say what's missing before it asks. */
 export const NEEDED_TO_ACCEPT: BodyField[] = ["outcome", "rationale", "consequences"];
 
-export const missingToAccept = (decision: Pick<Decision, BodyField | "category">) => NEEDED_TO_ACCEPT.filter((field) => decision[field].trim() === "").map((field) => templateOf(decision.category).find((entry) => entry.field === field)?.label ?? field);
+/** The fields accepting still needs, in the template's order. */
+export const missingFieldsToAccept = (decision: Pick<Decision, BodyField>) => NEEDED_TO_ACCEPT.filter((field) => decision[field].trim() === "");
+
+export const labelOf = (category: Category, field: BodyField) => templateOf(category).find((entry) => entry.field === field)?.label ?? field;
+
+export const missingToAccept = (decision: Pick<Decision, BodyField | "category">) => missingFieldsToAccept(decision).map((field) => labelOf(decision.category, field));
 
 /** The status moves the lifecycle has from here (DECISIONS.md, section 4). */
 export function nextStatuses(status: DecisionStatus): DecisionStatus[] {

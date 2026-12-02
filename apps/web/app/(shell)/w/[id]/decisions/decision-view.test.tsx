@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setUrl } from "@/test/next-navigation";
@@ -42,11 +42,45 @@ describe("a decision", () => {
     expect(sent).toEqual([{ method: "POST", url: "/api/v1/workspaces/ws_1/decisions/dec_1/status", body: { version: 3, status: "accepted" } }]);
   });
 
-  it("can't accept until the choice, why and consequences are written, and says which are missing", () => {
+  it("puts Accept and Reject at the top of a proposed record for someone who may decide, such as its author just after saving", () => {
+    view({ author_id: "per_1", can: { edit: true, decide: true } });
+    const bar = screen.getByRole("region", { name: "Decide" });
+    expect(within(bar).getByRole("button", { name: "Accept" })).toBeEnabled();
+    expect(within(bar).getByRole("button", { name: "Reject" })).toBeEnabled();
+    expect(within(bar).getByRole("button", { name: "Accept" })).toHaveAttribute("data-kind", "need");
+  });
+
+  it("gives an author who may only edit no Accept or Reject", () => {
+    view({ can: { edit: true, decide: false } });
+    expect(screen.getByRole("button", { name: "Edit" })).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Decide" })).toBeNull();
+    for (const name of ["Accept", "Reject"]) expect(screen.queryByRole("button", { name })).toBeNull();
+  });
+
+  it("rejects at the version it read", async () => {
+    view({ can: { edit: true, decide: true } });
+    await userEvent.click(screen.getByRole("button", { name: "Reject" }));
+    await screen.findByText("Marked ADR-0001 rejected.");
+    expect(sent).toEqual([{ method: "POST", url: "/api/v1/workspaces/ws_1/decisions/dec_1/status", body: { version: 3, status: "rejected" } }]);
+  });
+
+  it("opens what accepting still needs, rather than a disabled Accept, and focuses the first missing field", async () => {
     view({ outcome: "", consequences: "", can: { edit: true, decide: true } });
-    expect(screen.getByRole("button", { name: "Accept" })).toBeDisabled();
-    expect(screen.getByText("To accept it, write: Decision outcome, Consequences.")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Reject" })).toBeEnabled();
+    await userEvent.click(screen.getByRole("button", { name: "Accept" }));
+    expect(sent).toEqual([]);
+    expect(screen.getByRole("form", { name: "Edit decision" })).toBeInTheDocument();
+    expect(screen.getByText("To accept it, write Decision outcome, Consequences. Save, then accept it.")).toBeInTheDocument();
+    expect(screen.getByText("More details").closest("details")!.open).toBe(true);
+    const outcome = screen.getByRole("textbox", { name: "Decision outcome" });
+    expect(outcome).toHaveFocus();
+    expect(outcome).toHaveAttribute("aria-invalid", "true");
+    expect(outcome).toHaveAccessibleDescription(/Accepting needs this/);
+    expect(screen.getByRole("textbox", { name: "Consequences" })).toHaveAttribute("aria-invalid", "true");
+    expect(screen.getByRole("textbox", { name: "Why it wins" })).not.toHaveAttribute("aria-invalid");
+    await userEvent.type(outcome, "D1");
+    expect(outcome).not.toHaveAttribute("aria-invalid");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(sent[0]).toMatchObject({ url: "/api/v1/workspaces/ws_1/decisions/dec_1/update", body: { version: 3, outcome: "D1" } }));
   });
 
   it("supersedes with an accepted replacement chosen from this room", async () => {

@@ -18,5 +18,8 @@
     "vitest": "^4.1.12",
     "wrangler": "^4.157.0",
     "@types/node": "^22.0.0"
+  },
+  "overrides": {
+    "ws": "^8.23.0"
   }
 }

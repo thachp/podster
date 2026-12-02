@@ -4,7 +4,10 @@
 // (`merge-upstream`) and the read of its head after; and, since slice E7, a send: the merge App's `podster/pr/*` branch on a
 // fork, and the upstream App's pull request from it on the upstream, with reads of it; and, since slice E8, the
 // provisioning App archiving, unarchiving and deleting a fork and setting its default branch, and an upstream that is
-// renamed, archived, deleted or loses its installation. It runs in the test runner as the Workers' outbound service, asked before
+// renamed, archived, deleted or loses its installation; and, since E10's finding on staging (2026-12-02), the copy's
+// rulesets as GitHub enforces them on `merge-upstream` (a default-branch rule the merge App doesn't bypass refuses it, as a
+// managed repository's review ruleset did on every copy), the compare the merge App reads after a refusal, and the
+// provisioning App's removal of a ruleset. It runs in the test runner as the Workers' outbound service, asked before
 // test/fake-github.ts, so nothing reaches GitHub. It takes only what is its own: the upstream App's JWT, the provisioning
 // App's token requests for a fork (which ask for Contents) or narrowed to a fork it made, the merge App's narrowed to a
 // fork it made, and the tokens it issued. Each
@@ -118,9 +121,31 @@ const mint = (kind: "upstream" | "fork" | "setup" | "sync", upstream: number, re
 
 const log = (upstream: number, call: Call) => calls.set(upstream, [...(calls.get(upstream) ?? []), call]);
 
+/** The login every upstream's owner has here, as `GET /repositories/:upstream` and a fork's `parent` show it. */
+const UPSTREAM_OWNER = "someone";
+
+/**
+ * Whether GitHub's rulesets refuse the merge App an update of the fork's default branch: an active ruleset on it with a
+ * rule that an update by an App outside its bypass list breaks. `update` is one, and so are `pull_request` and
+ * `required_status_checks`, since `merge-upstream` makes no pull request and sets no status.
+ */
+const refusesMergeApp = (f: Fork) => f.rulesets.some((r) => r.enforcement === "active" && (r.conditions?.ref_name?.include ?? []).includes("~DEFAULT_BRANCH")
+  && !(r.bypass_actors ?? []).some((a: any) => a.actor_id === FAKE_GITHUB.mergeAppId && a.actor_type === "Integration" && a.bypass_mode === "always")
+  && (r.rules ?? []).some((rule: any) => ["update", "pull_request", "required_status_checks"].includes(rule.type)));
+
+/** The review ruleset a copy carried when setup made one, before 2026-12-02: a managed repository's, with no bypass actor. */
+const legacyReview = () => ({
+  name: "podster-review", target: "branch", enforcement: "active", conditions: { ref_name: { include: ["~DEFAULT_BRANCH"], exclude: [] } }, bypass_actors: [] as unknown[],
+  rules: [
+    { type: "pull_request", parameters: { required_approving_review_count: 0, dismiss_stale_reviews_on_push: false, require_code_owner_review: false, require_last_push_approval: false, required_review_thread_resolution: false } },
+    { type: "required_status_checks", parameters: { strict_required_status_checks_policy: false, required_status_checks: [{ context: "podster/review", integration_id: FAKE_GITHUB.mergeAppId }] } },
+  ],
+  id: nextRuleset++, source_type: "Repository",
+});
+
 const forkView = (f: Fork) => ({
   id: f.id, name: f.name, full_name: `${FAKE_GITHUB.orgLogin}/${f.name}`, private: f.private, archived: f.archived, fork: true, default_branch: f.defaultBranch,
-  owner: { id: FAKE_GITHUB.orgId, login: FAKE_GITHUB.orgLogin }, ...(f.parent === null ? {} : { parent: { id: f.parent, full_name: "someone/else" } }), ...f.settings,
+  owner: { id: FAKE_GITHUB.orgId, login: FAKE_GITHUB.orgLogin }, ...(f.parent === null ? {} : { parent: { id: f.parent, full_name: `${UPSTREAM_OWNER}/else`, owner: { login: UPSTREAM_OWNER } } }), ...f.settings,
   created_at: new Date(Math.floor(f.createdAt / 1000) * 1000).toISOString().replace(".000Z", "Z"),
 });
 
@@ -145,6 +170,16 @@ export async function fakeGithubUpstream(request: Request): Promise<Response | n
       const { fork, sha } = (await request.json()) as { fork: number; sha: string };
       const found = forks.get(fork);
       if (found) Object.assign(found, { head: sha, diverged: true });
+      return json({ ok: !!found });
+    }
+    // The fork as setup made it before 2026-12-02: with a managed repository's review ruleset, put first.
+    // With `bypassMerge`, someone has since added the merge App to its bypass list.
+    if (url.pathname === "/legacy-review") {
+      const { fork, bypassMerge } = (await request.json()) as { fork: number; bypassMerge?: boolean };
+      const found = forks.get(fork);
+      const made = legacyReview();
+      if (bypassMerge) made.bypass_actors = [{ actor_id: FAKE_GITHUB.mergeAppId, actor_type: "Integration", bypass_mode: "always" }];
+      if (found) found.rulesets.unshift(made);
       return json({ ok: !!found });
     }
     // A branch on the fork, as if something had made it there.
@@ -358,6 +393,8 @@ export async function fakeGithubUpstream(request: Request): Promise<Response | n
       // GitHub syncs a fork's branch from the upstream's branch of the same name: one the upstream doesn't have is refused.
       if (body?.branch !== fork.defaultBranch || body?.branch !== up.defaultBranch) return json({ message: "Branch not found" }, 422);
       if (fork.diverged) return json({ message: "SECRET-PROVIDER-TEXT" }, 409);
+      // A fast-forward the fork's rules don't let the merge App make: refused before anything is written.
+      if (fork.head !== up.head && refusesMergeApp(fork)) return json({ message: "Repository rule violations found\n\nChanges must be made through a pull request.\n\nSECRET-PROVIDER-TEXT" }, 422);
       if (scripted === "merge") {
         fork.head = "cd".repeat(20);
         return json({ message: "SECRET-PROVIDER-TEXT", merge_type: "merge", base_branch: "someone:main" });
@@ -367,6 +404,18 @@ export async function fakeGithubUpstream(request: Request): Promise<Response | n
       return json({ message: "SECRET-PROVIDER-TEXT", merge_type: "fast-forward", base_branch: "someone:main" });
     }
     if (rest === `/branches/${fork.defaultBranch}` && request.method === "GET") return json({ name: fork.defaultBranch, commit: { sha: fork.head } });
+    // The fork itself, with its parent, which reading metadata allows.
+    if (rest === "" && request.method === "GET") return json(forkView(fork));
+    // A compare on the fork, its default branch as the base and a branch of its parent's as the head, `owner:branch`, as
+    // GitHub takes a branch of another repository in the network. `ahead` is the parent holding commits the fork doesn't.
+    const compared = rest.match(/^\/compare\/([^/]+)\.\.\.([^/]+)$/);
+    if (compared && request.method === "GET") {
+      const [base, head] = [decodeURIComponent(compared[1]), decodeURIComponent(compared[2])];
+      const [owner, branch] = head.split(/:(.*)/s);
+      if (base !== fork.defaultBranch || owner !== UPSTREAM_OWNER || branch !== up.defaultBranch || fork.parent !== up.id) return json({ message: "Not Found" }, 404);
+      const status = fork.diverged ? "diverged" : fork.head === up.head ? "identical" : "ahead";
+      return json({ status, ahead_by: status === "ahead" ? 1 : 0, behind_by: fork.diverged ? 1 : 0, commits: [] });
+    }
     return json({ message: "not the merge App's here" }, 403);
   }
 
@@ -429,6 +478,12 @@ export async function fakeGithubUpstream(request: Request): Promise<Response | n
   if (one && request.method === "GET") {
     const found = fork.rulesets.find((r) => r.id === Number(one[1]));
     return found ? json(found) : json({ message: "Not Found" }, 404);
+  }
+  if (one && request.method === "DELETE") {
+    const at = fork.rulesets.findIndex((r) => r.id === Number(one[1]));
+    if (at < 0) return json({ message: "Not Found" }, 404);
+    fork.rulesets.splice(at, 1);
+    return json(null, 204);
   }
   return json({ message: "Not Found" }, 404);
 }

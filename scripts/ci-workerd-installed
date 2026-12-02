@@ -34,6 +34,7 @@ if [ "$#" -ne 1 ] || [ ! -f "$1/package.json" ]; then
   exit 2
 fi
 dir="$1"
+here=$(cd "$(dirname "$0")" && pwd)
 
 # Prints the platform package's name, then one line per copy of workerd that lacks it, its binary or its pinned version, as the path of that
 # workerd relative to <package-dir>. Exits 0 if no copy lacks it, 3 if no workerd is installed, 4 if a copy lacks it.
@@ -93,7 +94,8 @@ fi
 
 lacking="$(printf '%s\n' "$out" | tail -n +2 | paste -sd ' ' -)"
 echo "::warning::ci-workerd-installed: npm ci left out $name for $lacking in $dir; running npm ci once more"
-(cd "$dir" && npm ci)
+# Through ci-npm-ci, as CI's first install was, so a registry stall here is retried too.
+(cd "$dir" && "$here/ci-npm-ci")
 
 status=0
 out="$(check)" || status=$?

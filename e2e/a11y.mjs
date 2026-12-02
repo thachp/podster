@@ -1020,7 +1020,9 @@ async function keyboardPaths(s) {
     await page.keyboard.press("Enter");
     const menu = page.getByRole("dialog", { name: "Account" });
     await menu.waitFor({ timeout: 5_000 });
-    for (const item of ["Account", "Organization", "Notifications", "Connect your chat"]) await menu.getByRole("link", { name: item, exact: true }).waitFor({ timeout: 5_000 });
+    for (const item of ["Account", "Notifications", "Connect your chat"]) await menu.getByRole("link", { name: item, exact: true }).waitFor({ timeout: 5_000 });
+    // The separate Organization item is gone (issue 839): each organization in Working in opens its own page instead.
+    ok((await menu.getByRole("link", { name: "Organization", exact: true }).count()) === 0, "the account menu still has a separate Organization link");
     for (const item of ["Keyboard shortcuts", "Sign out"]) await menu.getByRole("button", { name: item, exact: true }).waitFor({ timeout: 5_000 });
     await audit(page, "Account menu");
     await page.keyboard.press("Escape");

@@ -196,6 +196,11 @@ describe("the person's repository changes on GitHub", () => {
     expect(upstreamWrites(await seen(upstream.id))).toEqual([]);
     expect(await link(r)).toMatchObject({ status: "suspended", status_reason: "upstream_access_lost" });
     expect((await seen(upstream.id)).live).toEqual([]);
+    // With the copy gone, nothing more is read: no daily read could bring it back.
+    const after = (await seen(upstream.id)).calls.length;
+    await readDue(r);
+    await alarmPass(stub(r.id));
+    expect((await seen(upstream.id)).calls.length).toBe(after);
   });
 
   it("unarchives the copy, reads it back and makes the link ready again when access comes back within 7 days", async () => {

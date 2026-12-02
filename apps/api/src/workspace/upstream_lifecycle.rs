@@ -154,7 +154,7 @@ fn last_attempt(sql: &SqlStorage, now: i64) -> R<Option<i64>> {
 }
 
 /// When the daily read of the person's repository is next due, or `None`: a switch off, an archived or deleted room, no
-/// upstream App, no link of `upstream` source, or one suspended for another cause.
+/// upstream App, no link of `upstream` source, one suspended for another cause, or a copy that has ended.
 fn read_due(sql: &SqlStorage, env: &Env, now: i64) -> R<Option<i64>> {
     if !switched_on(env, sql)? || room_archived(sql)? || room_delete::is_deleted(sql)? {
         return Ok(None);
@@ -165,6 +165,16 @@ fn read_due(sql: &SqlStorage, env: &Env, now: i64) -> R<Option<i64>> {
     let Some(link) = watched(sql)?.filter(|l| read_applies(l.status, l.reason.as_deref())) else {
         return Ok(None);
     };
+    // A copy that has ended, deleted or left for an operator, has nothing a read could bring back.
+    if !rows(
+        sql,
+        "SELECT 1 AS ended FROM copy_retirement WHERE copy_id = ? AND state IN ('deleted', 'needs_operator')",
+        vec![link.copy_id.into()],
+    )?
+    .is_empty()
+    {
+        return Ok(None);
+    }
     let due = upstream_read_due_at(
         link.checked_at,
         link.created_at,
@@ -237,17 +247,21 @@ fn unroute_owed(sql: &SqlStorage) -> R<Option<(String, i64)>> {
     .and_then(|row| Some((text(&row["id"])?, row["provider_repo_id"].as_i64()?))))
 }
 
+/// How long a clearing of D1's routing that's still owed waits for its next try. Every alarm tries it anyway, and one
+/// that failed (D1 unreachable) must not bring the alarm straight back.
+const UNROUTE_RETRY_MS: i64 = 60 * 1000;
+
 /// When this module next has something to do for the room, if anything.
 pub(super) fn next_due(sql: &SqlStorage, env: &Env, now: i64) -> R<Option<i64>> {
-    if unroute_owed(sql)?.is_some() {
-        return Ok(Some(now));
-    }
-    Ok(
-        match (read_due(sql, env, now)?, retire_due(sql, env, now)?) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        },
-    )
+    let unroute = unroute_owed(sql)?.map(|_| now + UNROUTE_RETRY_MS);
+    Ok([
+        unroute,
+        read_due(sql, env, now)?,
+        retire_due(sql, env, now)?,
+    ]
+    .into_iter()
+    .flatten()
+    .min())
 }
 
 /// When the copy will be deleted, for the room's repository read: while it's archived, or being archived, and waiting.

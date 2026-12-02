@@ -26,16 +26,27 @@
 # At run time Runner's fixed environment for a Rust room sets CARGO_HOME=/work/.cargo, so cargo's registry cache and
 # `cargo install` land in the task's folder. Builds go to cargo's default target folder inside the crate, under /work,
 # which can run build scripts; /tmp is noexec and can't.
+#
+# Each download's address is an ARG (RUSTC_URL, CARGO_URL, RUST_STD_URL, RUSTFMT_URL and CLIPPY_URL) whose default is
+# the address named above, and Runner never passes another. Only Runner's real-Docker test in CI does, with a loopback
+# address serving the same file from CI's cache (apps/runner/scripts/toolchain-files.mjs), since a remote ADD is fetched
+# again on every build and the download sites refuse hosted CI's shared egress at times (CI runs 45600622961,
+# 46897455248). The sums below are checked whichever address served the file.
 ARG BASE
 ARG ARCH
 
 FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc AS fetch
 ARG ARCH
-ADD https://static.rust-lang.org/dist/2026-11-12/rustc-1.100.0-${ARCH}-unknown-linux-gnu.tar.gz /fetch/rustc.tar.gz
-ADD https://static.rust-lang.org/dist/2026-11-12/cargo-1.100.0-${ARCH}-unknown-linux-gnu.tar.gz /fetch/cargo.tar.gz
-ADD https://static.rust-lang.org/dist/2026-11-12/rust-std-1.100.0-${ARCH}-unknown-linux-gnu.tar.gz /fetch/rust-std.tar.gz
-ADD https://static.rust-lang.org/dist/2026-11-12/rustfmt-1.100.0-${ARCH}-unknown-linux-gnu.tar.gz /fetch/rustfmt.tar.gz
-ADD https://static.rust-lang.org/dist/2026-11-12/clippy-1.100.0-${ARCH}-unknown-linux-gnu.tar.gz /fetch/clippy.tar.gz
+ARG RUSTC_URL=https://static.rust-lang.org/dist/2026-11-12/rustc-1.100.0-${ARCH}-unknown-linux-gnu.tar.gz
+ARG CARGO_URL=https://static.rust-lang.org/dist/2026-11-12/cargo-1.100.0-${ARCH}-unknown-linux-gnu.tar.gz
+ARG RUST_STD_URL=https://static.rust-lang.org/dist/2026-11-12/rust-std-1.100.0-${ARCH}-unknown-linux-gnu.tar.gz
+ARG RUSTFMT_URL=https://static.rust-lang.org/dist/2026-11-12/rustfmt-1.100.0-${ARCH}-unknown-linux-gnu.tar.gz
+ARG CLIPPY_URL=https://static.rust-lang.org/dist/2026-11-12/clippy-1.100.0-${ARCH}-unknown-linux-gnu.tar.gz
+ADD ${RUSTC_URL} /fetch/rustc.tar.gz
+ADD ${CARGO_URL} /fetch/cargo.tar.gz
+ADD ${RUST_STD_URL} /fetch/rust-std.tar.gz
+ADD ${RUSTFMT_URL} /fetch/rustfmt.tar.gz
+ADD ${CLIPPY_URL} /fetch/clippy.tar.gz
 RUN cd /fetch \
  && case "$ARCH/$(dpkg --print-architecture)" in \
       aarch64/arm64) printf '%s  %s\n' \

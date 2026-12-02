@@ -1,40 +1,100 @@
 #!/usr/bin/env node
-// CI's copy of the toolchain downloads that Maven Central serves, for Runner's real-Docker test
-// (test/toolchains-docker.test.ts with RUNNER_TOOLCHAIN_FILES). Maven Central answers 429 to the shared egress of
-// hosted CI (CI run 45600622961), and Sonatype asks tools to cache instead of fetching on every run, so CI's `runner`
-// job keeps the tarball in actions/cache, keyed by its pinned SHA-512, and fetches it from Maven Central only on a miss.
+// CI's copy of every toolchain download, for Runner's real-Docker test (test/toolchains-docker.test.ts with
+// RUNNER_TOOLCHAIN_FILES). A Dockerfile's remote ADD is fetched again on every build, and the download sites refuse
+// hosted CI's shared egress at times: Maven Central answered 429 (CI run 45600622961) and GitHub's release downloads 403
+// (CI run 46897455248, the Temurin JDK fetched a second time in one job). So CI's `runner` job keeps the files in
+// actions/cache, keyed by their pinned addresses and sums, fetches them only on a miss, and the test serves them to the
+// builds on 127.0.0.1 through each Dockerfile's address ARG. Runner itself never does this: it always builds from the
+// Dockerfiles' own addresses.
 //
-//   node scripts/toolchain-files.mjs key           prints `key=maven-<the pinned SHA-512>`, for $GITHUB_OUTPUT
-//   node scripts/toolchain-files.mjs fetch <dir>   makes sure <dir> holds the tarball with that SHA-512
+//   node scripts/toolchain-files.mjs key           prints `key=toolchains-<arch>-<SHA-256 of the pins>`, for $GITHUB_OUTPUT
+//   node scripts/toolchain-files.mjs fetch <dir>   makes sure <dir> holds every file, each hashing to its pin
 //
-// The address and the SHA-512 are read from toolchains/java/Dockerfile (its `ARG MAVEN_URL=` default and the sum its
-// build checks), so they can't drift from what Runner builds. A file already in <dir> is used only if it hashes to the
-// pin; otherwise it is fetched again. A fetch is tried at most three times, waiting what a 429 or 503's Retry-After
-// asks (at most two minutes) or 30 s, and the result is kept only if it hashes to the pin. Nothing else is written.
+// The addresses and sums are read from the toolchain Dockerfiles (each `ARG <NAME>_URL=` default, the `ADD ${<NAME>_URL}`
+// that names its file, and the sum written for that file, for this machine's architecture), so they can't drift from
+// what Runner builds. A file already in <dir> is used only if it hashes to its pin; otherwise it is fetched again. A
+// fetch is tried at most three times, waiting what a 429 or 503's Retry-After asks (at most two minutes) or 30 s, and
+// the result is kept only if it hashes to the pin. Nothing else is written.
 import { createHash } from "node:crypto";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { createReadStream, createWriteStream } from "node:fs";
+import { mkdir, readFile, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
+import { Readable, Transform } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
 
-const DOCKERFILE = fileURLToPath(new URL("../toolchains/java/Dockerfile", import.meta.url));
-const MAX_BYTES = 64 * 1024 * 1024;
+const TOOLCHAINS_DIR = fileURLToPath(new URL("../toolchains/", import.meta.url));
+const TOOLCHAINS = ["dotnet", "java", "python", "rust"];
+const MAX_BYTES = 1024 * 1024 * 1024;
 const TRIES = 3;
 const MAX_WAIT_MS = 120_000;
 const DEFAULT_WAIT_MS = 30_000;
+/** Docker's name for this machine's architecture, as the Dockerfiles' `case` lines spell it. */
+const DOCKER_ARCH = { x64: "amd64", arm64: "arm64" }[process.arch] ?? "";
 
 const usage = "usage: node scripts/toolchain-files.mjs key | fetch <dir>";
 
-/** Maven's pinned address and SHA-512, from the Java Dockerfile. */
-export async function pinned(dockerfile = DOCKERFILE) {
-  const text = await readFile(dockerfile, "utf8");
-  const url = /^ARG MAVEN_URL=(https:\/\/repo\.maven\.apache\.org\/\S+\/([A-Za-z0-9._-]+))$/m.exec(text);
-  const sha512 = /^ +([0-9a-f]{128}) maven\.tar\.gz > sums512 \\$/m.exec(text);
-  if (!url || !sha512) throw new Error(`${dockerfile} has no ARG MAVEN_URL on Maven Central, or no pinned SHA-512 for maven.tar.gz`);
-  return { url: url[1], name: url[2], sha512: sha512[1] };
+const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/**
+ * Every download the toolchain Dockerfiles make, for `dockerArch` (`amd64` or `arm64`): the toolchain, its address
+ * ARG, the address with ARCH filled in, the file the ADD writes, the name CI keeps it under, and its pinned sum.
+ */
+export async function pinned(dockerArch = DOCKER_ARCH, dir = TOOLCHAINS_DIR) {
+  if (dockerArch !== "amd64" && dockerArch !== "arm64") throw new Error(`no toolchain files for architecture ${dockerArch || process.arch}`);
+  const all = [];
+  for (const toolchain of TOOLCHAINS) {
+    const path = join(dir, toolchain, "Dockerfile");
+    const text = (await readFile(path, "utf8"))
+      .split("\n")
+      .filter((line) => !line.startsWith("#"))
+      .join("\n");
+    const fetchStage = text.slice(text.indexOf(" AS fetch\n"), text.indexOf("\nFROM ${BASE}"));
+    // ARCH as this toolchain spells it, from the fetch stage's `case "$ARCH/$(dpkg --print-architecture)"` branch.
+    const arch = new RegExp(`^ +([a-z0-9_]+)/${dockerArch}\\) `, "m").exec(fetchStage)?.[1];
+    if (!arch) throw new Error(`${path} has no ${dockerArch} branch in its fetch stage`);
+    const branch = fetchStage.slice(fetchStage.indexOf(`${arch}/${dockerArch}) `));
+    const ownBranch = branch.slice(0, branch.indexOf(";;"));
+    const adds = [...fetchStage.matchAll(/^ADD \$\{([A-Z_]+_URL)\} \/fetch\/([a-z-]+\.tar\.gz)$/gm)];
+    if (adds.length === 0 || /^ADD (?!\$\{[A-Z_]+_URL\} )/m.test(text)) throw new Error(`${path} has an ADD that isn't one of its address ARGs`);
+    for (const [, arg, file] of adds) {
+      const address = new RegExp(`^ARG ${arg}=(https://\\S+)$`, "m").exec(fetchStage)?.[1];
+      if (!address) throw new Error(`${path} has no https default for ${arg}`);
+      const url = address.replaceAll("${ARCH}", arch);
+      if (url.includes("$")) throw new Error(`${path}'s ${arg} names a variable other than ARCH`);
+      // The sum written for this file: in this architecture's branch if it has one there, else the one line naming it.
+      const line = new RegExp(`(?:^| )([0-9a-f]{128}|[0-9a-f]{64}) ${escape(file)}(?: |$)`, "m");
+      let sum = line.exec(ownBranch)?.[1];
+      if (!sum) {
+        const everywhere = [...fetchStage.matchAll(new RegExp(line.source, "gm"))];
+        if (everywhere.length === 1) sum = everywhere[0][1];
+      }
+      if (!sum) throw new Error(`${path} has no single pinned sum for ${file} on ${dockerArch}`);
+      all.push({ toolchain, arg, url, file, name: `${toolchain}-${file}`, algorithm: sum.length === 128 ? "sha512" : "sha256", sum });
+    }
+  }
+  return all;
 }
 
-const hashOf = (bytes) => createHash("sha512").update(bytes).digest("hex");
+/** The cache key: every pin's address and sum, for this architecture. */
+export async function cacheKey(dockerArch = DOCKER_ARCH) {
+  const pins = await pinned(dockerArch);
+  const text = pins.map((p) => `${p.arg} ${p.url} ${p.algorithm} ${p.sum}\n`).join("");
+  return `toolchains-${dockerArch}-${createHash("sha256").update(text).digest("hex")}`;
+}
+
+/** A file's hash, streamed; null when there's no file. */
+async function hashFile(path, algorithm) {
+  const hash = createHash(algorithm);
+  try {
+    await pipeline(createReadStream(path), hash);
+  } catch (error) {
+    if (error?.code === "ENOENT") return null;
+    throw error;
+  }
+  return hash.digest("hex");
+}
 
 /** Seconds or an HTTP date, as Retry-After gives it, bounded. */
 function waitFor(response) {
@@ -44,17 +104,36 @@ function waitFor(response) {
   return Number.isFinite(ms) ? Math.min(Math.max(ms, 1000), MAX_WAIT_MS) : DEFAULT_WAIT_MS;
 }
 
-async function download(url) {
+/** Streams `url` to `part`, returning its hash; throws on a refusal it won't try again or a body over the bound. */
+async function downloadTo(url, part, algorithm) {
   for (let i = 1; ; i++) {
-    const response = await fetch(url, { redirect: "follow", headers: { "user-agent": "podster-ci-toolchain-cache" } });
-    if (response.ok) {
+    let response;
+    try {
+      response = await fetch(url, { redirect: "follow", headers: { "user-agent": "podster-ci-toolchain-cache" } });
+    } catch (error) {
+      if (i >= TRIES) throw error;
+      console.log(`toolchain files - no answer on try ${i}, waiting ${DEFAULT_WAIT_MS / 1000} s`);
+      await sleep(DEFAULT_WAIT_MS);
+      continue;
+    }
+    if (response.ok && response.body) {
       if (!response.url.startsWith("https://")) throw new Error("the download was redirected off https");
-      const bytes = Buffer.from(await response.arrayBuffer());
-      if (bytes.byteLength > MAX_BYTES) throw new Error("the download is larger than expected");
-      return bytes;
+      const hash = createHash(algorithm);
+      let bytes = 0;
+      const count = new Transform({
+        transform(chunk, _encoding, done) {
+          bytes += chunk.byteLength;
+          if (bytes > MAX_BYTES) return done(new Error("the download is larger than expected"));
+          hash.update(chunk);
+          done(null, chunk);
+        },
+      });
+      await pipeline(Readable.fromWeb(response.body), count, createWriteStream(part, { mode: 0o644 }));
+      return hash.digest("hex");
     }
     await response.body?.cancel();
-    const again = (response.status === 429 || response.status >= 500) && i < TRIES;
+    // GitHub's release downloads answer 403 for a while, as Maven Central answers 429; both are tried again.
+    const again = (response.status === 403 || response.status === 429 || response.status >= 500) && i < TRIES;
     if (!again) throw new Error(`the download answered ${response.status} on try ${i}`);
     const ms = response.status === 429 || response.status === 503 ? waitFor(response) : DEFAULT_WAIT_MS;
     console.log(`toolchain files - ${response.status} on try ${i}, waiting ${Math.round(ms / 1000)} s`);
@@ -63,29 +142,29 @@ async function download(url) {
 }
 
 async function fetchInto(dir) {
-  const pin = await pinned();
-  const path = join(dir, pin.name);
-  const kept = await readFile(path).catch(() => null);
-  if (kept && hashOf(kept) === pin.sha512) {
-    console.log(`toolchain files - ${pin.name} cached, SHA-512 matches the pin`);
-    return;
-  }
   await mkdir(dir, { recursive: true });
-  const bytes = await download(pin.url);
-  if (hashOf(bytes) !== pin.sha512) throw new Error(`${pin.name} doesn't hash to the pinned SHA-512`);
-  const part = `${path}.part`;
-  await writeFile(part, bytes, { mode: 0o644 });
-  await rename(part, path).catch(async (error) => {
-    await rm(part, { force: true });
-    throw error;
-  });
-  console.log(`toolchain files - ${pin.name} fetched from Maven Central, SHA-512 matches the pin`);
+  for (const pin of await pinned()) {
+    const path = join(dir, pin.name);
+    if ((await hashFile(path, pin.algorithm)) === pin.sum) {
+      console.log(`toolchain files - ${pin.name} cached, ${pin.algorithm} matches the pin`);
+      continue;
+    }
+    const part = `${path}.part`;
+    try {
+      const sum = await downloadTo(pin.url, part, pin.algorithm);
+      if (sum !== pin.sum) throw new Error(`${pin.name} doesn't hash to its pinned ${pin.algorithm}`);
+      await rename(part, path);
+    } finally {
+      await rm(part, { force: true });
+    }
+    console.log(`toolchain files - ${pin.name} fetched from ${new URL(pin.url).host}, ${pin.algorithm} matches the pin`);
+  }
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const [command, dir] = process.argv.slice(2);
   try {
-    if (command === "key" && dir === undefined) console.log(`key=maven-${(await pinned()).sha512}`);
+    if (command === "key" && dir === undefined) console.log(`key=${await cacheKey()}`);
     else if (command === "fetch" && dir) await fetchInto(dir);
     else {
       console.log(usage);

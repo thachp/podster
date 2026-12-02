@@ -876,7 +876,7 @@ describe("the provisioning job", () => {
     expect((await api(r.owner, "POST", `/v1/workspaces/${r.id}/tasks`, { title: "Write the brief", instructions: "Write it." })).status).toBe(200);
     for (let i = 0; i < 3; i++) await alarmPass(stub(r.id));
     expect((await github()).calls).toEqual([]);
-    expect(await read(r)).toEqual({ request: null, repository: null, delegated: true, may_request: true, organization: GH_ORG });
+    expect(await read(r)).toEqual({ request: null, repository: null, delegated: true, may_request: true, organization: GH_ORG, upstream_pull_requests: [] });
   });
 
   it("refuses cleanly while the App's key isn't set, and goes on under the chosen name once it is", async () => {

@@ -845,9 +845,10 @@ pub fn is_task_change_event(kind: &str) -> bool {
     kind.starts_with("task_change.")
 }
 
-/// Whether an event is about a merge Podster was asked for (M5 step 7b).
+/// Whether an event is about a merge Podster was asked for (M5 step 7b), or, in a room on a working copy of the person's
+/// own repository, the pull request that merge sent there in its place (issue 741, slice E7): those follow a merge's.
 pub fn is_merge_event(kind: &str) -> bool {
-    kind.starts_with("merge.")
+    kind.starts_with("merge.") || kind.starts_with("upstream_pr.")
 }
 
 /// Whether an event is about the room's repository itself: its request, setup and state (M5 step 4).

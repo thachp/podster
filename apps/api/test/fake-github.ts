@@ -313,7 +313,8 @@ export async function fakeGithub(request: Request): Promise<Response | null> {
   const text = request.method === "GET" ? "" : await request.text();
   const body = text ? JSON.parse(text) : null;
   const bearer = request.headers.get("authorization")?.replace(/^Bearer /, "") ?? "";
-  const path = url.pathname;
+  // GitHub reads a percent-encoded path part as the name it encodes, as Podster sends every branch name (slice E7).
+  const path = decodeURIComponent(url.pathname);
   // The provisioning App reading its own installation, by its JWT, before a repository's "gone" counts. Always healthy
   // here: this stand-in is shared by every spec file at once, so a test that wants the installation otherwise scripts it
   // in its own room (`test_installation_answer`), never here. Kept out of the provisioning spec's call log.

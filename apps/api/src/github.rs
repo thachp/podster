@@ -29,6 +29,7 @@ use podster_core::repo_access::{installation_token_ok, minted_token_matches, Tok
 use podster_core::repo_merge::PullState;
 use podster_core::repositories::valid_commit_sha;
 use podster_core::task_change::PullSeen;
+use podster_core::upstream_send::{ref_step, RefStep};
 use podster_egress::app_key::{
     app_jwt_signing_input, base64url, pkcs8_from_pem, role_is_distinct, AppRole,
 };
@@ -519,6 +520,21 @@ fn plain(value: &Value, max: usize) -> Option<String> {
         .map(str::to_string)
 }
 
+/// One part of a path or a query, percent-encoded: everything but RFC 3986's unreserved characters, a slash included, as
+/// GitHub's own clients encode a branch or a ref in `/branches/{branch}`, `/compare/{basehead}` and `/git/ref/{ref}`. Every
+/// branch name Podster puts in a path goes through this, even one [`plain`] already let through.
+pub(crate) fn segment(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for b in text.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
 fn strings(value: &Value) -> Vec<String> {
     value
         .as_array()
@@ -856,7 +872,7 @@ impl Provider for GitHubApp {
         let (status, branch) = self
             .get(
                 repo_id,
-                &format!("{base}/branches/{}", described.default_branch),
+                &format!("{base}/branches/{}", segment(&described.default_branch)),
             )
             .await?;
         let default_branch_has_commit = match status {
@@ -1570,7 +1586,10 @@ impl MergeApp {
         let plain_branch = plain(&Value::from(default_branch), 255);
         let default_branch_has = match plain_branch.filter(|_| valid_commit_sha(sha)) {
             Some(branch) => {
-                let path = format!("/repositories/{repo_id}/compare/{branch}...{sha}");
+                let path = format!(
+                    "/repositories/{repo_id}/compare/{}...{sha}",
+                    segment(&branch)
+                );
                 // A limited compare says nothing about the branch: "unknown", as any other answer that isn't 200 is, so
                 // the merge job waits and reads again, and never ends a merge on it.
                 match call(Method::Get, &path, token, None).await {
@@ -1678,6 +1697,9 @@ impl MergeApp {
         if let Some(branch) = plain(&Value::from(branch), 255) {
             let path = format!("/repositories/{repo_id}/merge-upstream");
             // A rate limit is no answer about the branch: the status stays `None`.
+            // What GitHub answers is decided by `podster_core::upstream_sync`, never here. A `200` naming `merge_type:
+            // "merge"` means GitHub has already written a merge commit to the copy's default branch: nothing here can undo
+            // it, and the link degrades `sync_diverged` so nothing more happens on the copy until an operator has looked.
             if let Ok((status, answer)) = call(
                 Method::Post,
                 &path,
@@ -1693,7 +1715,7 @@ impl MergeApp {
                     seen.merge_type.as_deref(),
                 ) == podster_core::upstream_sync::SyncAnswer::Current;
                 if synced {
-                    let path = format!("/repositories/{repo_id}/branches/{branch}");
+                    let path = format!("/repositories/{repo_id}/branches/{}", segment(&branch));
                     if let Ok((200, found)) = call(Method::Get, &path, &token, None).await {
                         seen.head = found["commit"]["sha"]
                             .as_str()
@@ -1706,6 +1728,86 @@ impl MergeApp {
         let revoked = self.tokens.revoke_token(&token).await == Revoked::Gone;
         MergeStepRead {
             answer: seen,
+            failed_at_mint: false,
+            revoked,
+        }
+    }
+
+    /// A send's branch on a working copy (issue 741, slice E7), `podster/pr/<task_id>`, at `sha` and only `sha`, with a
+    /// token narrowed to the copy that can write contents and nothing else ([`TokenPermissions::BRANCHER`]). The branch is
+    /// read first: there at `sha` is an earlier pass's, and at any other commit is `commit_changed`, which moves nothing.
+    /// Only when it isn't there is it made, by `POST git/refs`, which never moves a branch that exists. A `422` there is a
+    /// branch made in between, read again. The answer is `podster_core::upstream_send::ref_step`'s, never
+    /// [`RefStep::Create`]: `Holds` once the branch is at `sha`. Unverified against GitHub: addressing the ref by the
+    /// copy's ID with its name encoded as one path part, which GitHub's own clients do.
+    pub async fn send_branch(
+        &self,
+        repo_id: i64,
+        task_id: &str,
+        sha: &str,
+    ) -> MergeStepRead<std::result::Result<RefStep, Failure>> {
+        // Nothing is asked about a branch whose name or commit isn't plain: a task ID is, and a commit ID is hex.
+        let branch = podster_core::upstream_send::pr_branch(task_id).unwrap_or_default();
+        if !valid_commit_sha(sha) || branch.is_empty() {
+            return MergeStepRead {
+                answer: Err(Failure::Unreadable),
+                failed_at_mint: true,
+                revoked: true,
+            };
+        }
+        let branch = branch.as_str();
+        let token = match self.narrow(repo_id, TokenPermissions::BRANCHER).await {
+            Ok(token) => token,
+            Err((failure, revoked)) => {
+                return MergeStepRead {
+                    answer: Err(failure),
+                    failed_at_mint: true,
+                    revoked,
+                }
+            }
+        };
+        let read = |token: String| async move {
+            let path = format!(
+                "/repositories/{repo_id}/git/ref/{}",
+                segment(&format!("heads/{branch}"))
+            );
+            match call(Method::Get, &path, &token, None).await? {
+                (200, found) => Ok(Some(
+                    found["object"]["sha"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string(),
+                )),
+                (404, _) => Ok(None),
+                (status, _) => Err(Failure::Status(status)),
+            }
+        };
+        let answer = {
+            match read(token.clone()).await {
+                Ok(existing) => match ref_step(existing.as_deref(), sha) {
+                    RefStep::Create => {
+                        let body = json!({ "ref": format!("refs/heads/{branch}"), "sha": sha });
+                        let path = format!("/repositories/{repo_id}/git/refs");
+                        match call(Method::Post, &path, &token, Some(body)).await {
+                            Ok((201, _)) => Ok(RefStep::Holds),
+                            // Made in between: whatever is there now decides.
+                            Ok((422, _)) => match read(token.clone()).await {
+                                Ok(Some(head)) => Ok(ref_step(Some(&head), sha)),
+                                Ok(None) => Err(Failure::Status(422)),
+                                Err(failure) => Err(failure),
+                            },
+                            Ok((status, _)) => Err(Failure::Status(status)),
+                            Err(failure) => Err(failure),
+                        }
+                    }
+                    step => Ok(step),
+                },
+                Err(failure) => Err(failure),
+            }
+        };
+        let revoked = self.tokens.revoke_token(&token).await == Revoked::Gone;
+        MergeStepRead {
+            answer,
             failed_at_mint: false,
             revoked,
         }

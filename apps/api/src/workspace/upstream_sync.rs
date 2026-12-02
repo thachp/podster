@@ -11,6 +11,8 @@
 //! - **What it means** is `podster_core::upstream_sync`'s: a fast-forward, or nothing to do, records the new head as the
 //!   link's last sync; a `409`, a `422` or another kind of merge degrades the link `sync_diverged`, which marks agents'
 //!   tokens for revocation in the same transaction, and nothing is ever force-updated; anything else changes nothing.
+//!   GitHub's `merge_type: "merge"` means it has already written a merge commit to the copy's default branch: the degrade
+//!   stops more work on the copy, and doesn't undo that commit.
 //! - **A sync that can't be made blocks nothing.** Each task owed a base gets the head this pass recorded, or else the
 //!   link's last synced head, in the transaction that records the outcome. A managed repository's link is never synced.
 //!
@@ -82,6 +84,12 @@ fn last_attempt(sql: &SqlStorage, now: i64) -> R<Option<i64>> {
 
 /// Counts one sync against the repository's hourly read cap, if there's room.
 fn count_sync(sql: &SqlStorage, now: i64) -> R<bool> {
+    count_read(sql, SYNC_CALLER, now)
+}
+
+/// Counts one job's read of GitHub for the repository against its hourly read cap (ADR 0009), under `caller`, if there's
+/// room: a sync's, and a sent pull request's read (slice E7).
+pub(super) fn count_read(sql: &SqlStorage, caller: &str, now: i64) -> R<bool> {
     exec(
         sql,
         "DELETE FROM repo_read WHERE at <= ?",
@@ -100,12 +108,12 @@ fn count_sync(sql: &SqlStorage, now: i64) -> R<bool> {
     exec(
         sql,
         "INSERT INTO repo_read (at, kind, caller) VALUES (?, 'job', ?)",
-        vec![now.into(), SYNC_CALLER.into()],
+        vec![now.into(), caller.into()],
     )?;
     Ok(true)
 }
 
-fn switched_on(env: &Env, sql: &SqlStorage) -> R<bool> {
+pub(super) fn switched_on(env: &Env, sql: &SqlStorage) -> R<bool> {
     Ok(provisioning::enabled(env, sql)? && upstream_link::enabled(env, sql)?)
 }
 

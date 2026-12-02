@@ -136,6 +136,8 @@ mod takedown;
 #[cfg(feature = "failpoints")]
 mod test_alarms;
 mod upstream_link;
+/// The pull requests a send opened on the person's own repository, read again (issue 741, slice E7).
+mod upstream_pr;
 mod upstream_sync;
 mod visibility;
 
@@ -4146,11 +4148,19 @@ impl Workspace {
             let next = next.max(now + 10);
             due = Some(due.map_or(next, |d| d.min(next)));
         }
-        // A working copy's sync (issue 741).
-        if let Some(next) = migrated
-            .then(|| upstream_sync::next_due(&sql, &self.env, now))
-            .transpose()?
-            .flatten()
+        // A working copy's sync, and a read of a pull request a send opened upstream (issue 741).
+        for next in [
+            migrated
+                .then(|| upstream_sync::next_due(&sql, &self.env, now))
+                .transpose()?
+                .flatten(),
+            migrated
+                .then(|| upstream_pr::next_due(&sql, &self.env, now))
+                .transpose()?
+                .flatten(),
+        ]
+        .into_iter()
+        .flatten()
         {
             let next = next.max(now + 10);
             due = Some(due.map_or(next, |d| d.min(next)));
@@ -6511,6 +6521,14 @@ impl DurableObject for Workspace {
             self.sync_upkeep().await
         } {
             console_error!("sync upkeep failed: {:?}", error.code());
+        }
+        // A pull request a send opened on the person's own repository, read again while it's open (issue 741).
+        if let Err(error) = if deleted {
+            Ok(())
+        } else {
+            self.upstream_pr_upkeep().await
+        } {
+            console_error!("upstream pull request upkeep failed: {:?}", error.code());
         }
         // Agent repository tokens whose authority ended are taken back. Each keeps its own backoff. After the merge
         // pass and the scheduled read-back, so a link either degraded has its tokens revoked in this same alarm.

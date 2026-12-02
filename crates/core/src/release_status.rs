@@ -169,7 +169,7 @@ pub fn report<'a>(held: Option<&Held<'a>>) -> (ChecksReport, MergeReport<'a>) {
         .and_then(MergeState::from_name)
         .unwrap_or(MergeState::NotRequested);
     let observed_at = match state {
-        MergeState::Succeeded | MergeState::Failed => held.merge_finished_at,
+        MergeState::Succeeded | MergeState::Failed | MergeState::Sent => held.merge_finished_at,
         MergeState::Requested | MergeState::OutcomeUnknown => held.merge_requested_at,
         MergeState::NotRequested => held.merge_observed_at,
     };

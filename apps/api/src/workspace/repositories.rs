@@ -67,7 +67,11 @@ pub(super) fn read(
             })
         });
     let may_request = requesters.authorize(&who.caller).is_ok();
-    Ok(json!({ "request": request, "repository": repository, "may_request": may_request }))
+    // Each task's pull request a send opened on the person's own repository, as last read (issue 741, slice E7).
+    let upstream_pull_requests = super::upstream_pr::listed(sql)?;
+    Ok(
+        json!({ "request": request, "repository": repository, "may_request": may_request, "upstream_pull_requests": upstream_pull_requests }),
+    )
 }
 
 /// The room read's `setup` (issue 523, narrowed by the architect's ruling of 2026-11-22), for an agent that could receive

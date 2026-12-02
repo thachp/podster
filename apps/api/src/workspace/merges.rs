@@ -30,7 +30,12 @@
 //!   for a second merge without having seen the pull request still open.
 //! - **Tokens** are minted per call, for the one repository, checked to be exactly as narrow as asked, and revoked on
 //!   every way out. None is stored, logged or put in an event or an error.
+//! - **In a room on a working copy** of the person's own repository (issue 741, slice E7), the job sends rather than
+//!   merges, after the same first steps: [`send`].
 use super::*;
+
+/// "Send to GitHub" (issue 741, slice E7): the job's steps in a room whose link is a working copy.
+mod send;
 use crate::github::{
     Config, GitHubApp, MergeApp, MergeConfig, MergeSeen, MergeStepRead, Merger, Provider,
     PullAnswer,
@@ -1759,7 +1764,11 @@ impl Workspace {
             self.log_waiting(room, task_id, "configuration", 0);
             return Ok(());
         };
-        let merger = MergeApp::new(merge_config);
+        // A working copy is never merged into (issue 741): its job sends instead, and does nothing with the switch off.
+        let upstream = send::send_link(&sql)?;
+        if upstream.is_some() && self.send_switched_off(room, task_id).await? {
+            return Ok(());
+        }
         match self
             .readiness(target.repo_id, target.public, &target.default_branch, room)
             .await
@@ -1782,6 +1791,12 @@ impl Workspace {
                 return self.end(room, task_id, target, pass.called, failure).await;
             }
         }
+        if let Some(link) = upstream {
+            return self
+                .send_pass(room, task_id, &pass, merge_config, link)
+                .await;
+        }
+        let merger = MergeApp::new(merge_config);
         // The pull request and the default branch, as they are now.
         let read = merger
             .observe(

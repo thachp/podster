@@ -1,7 +1,8 @@
 // A stand-in for GitHub's side of linking a person's own repository (issue 741, slice E5): the upstream App, which reads
 // the picked repository, and the forks the fork App makes in Podster's organization, which the provisioning App then sets
 // up, reads back and, on a failure, deletes; and, since slice E6, the merge App's sync of a fork from its upstream
-// (`merge-upstream`) and the read of its head after. It runs in the test runner as the Workers' outbound service, asked before
+// (`merge-upstream`) and the read of its head after; and, since slice E7, a send: the merge App's `podster/pr/*` branch on a
+// fork, and the upstream App's pull request from it on the upstream, with reads of it. It runs in the test runner as the Workers' outbound service, asked before
 // test/fake-github.ts, so nothing reaches GitHub. It takes only what is its own: the upstream App's JWT, the provisioning
 // App's token requests for a fork (which ask for Contents) or narrowed to a fork it made, the merge App's narrowed to a
 // fork it made, and the tokens it issued. Each
@@ -43,6 +44,13 @@ type ForkScript = {
   remove?: number;
   /** How `merge-upstream` answers, if not as GitHub would: a status (with no change), or "merge" (200, a merge commit). */
   sync?: number | "merge";
+  /** How opening a pull request answers, if not 201: a status (nothing made), or "lost" (made, then 500). */
+  open?: number | "lost";
+};
+/** A pull request on an upstream, as GitHub keeps it. Its title and body are kept so a test can read what was sent. */
+type Pull = {
+  number: number; title: string; body: string; head: { label: string; ref: string; sha: string; repo: { id: number } }; base: { ref: string; repo: { id: number } };
+  state: "open" | "closed"; merged: boolean; maintainer_can_modify: boolean;
 };
 type Upstream = {
   id: number; name: string; ownerId: number; installation: number; private: boolean; archived: boolean; fork: boolean; size: number; hasCommit: boolean;
@@ -58,14 +66,19 @@ type Fork = {
   rulesets: any[]; deleted: boolean; createdAt: number; mints: number;
   /** The default branch's head, and whether it holds a commit the upstream doesn't, so it isn't a fast-forward. */
   head: string; diverged: boolean;
+  /** Its other branches, by name, at their commits. */
+  refs: Record<string, string>;
 };
-type Call = { method: string; path: string; body: unknown; who: "upstream" | "fork" | "setup" | "sync" };
+type Call = { method: string; path: string; body: unknown; who: "upstream" | "fork" | "setup" | "sync" | "send" };
 
 const upstreams = new Map<number, Upstream>();
 const forks = new Map<number, Fork>();
 /** Each token this stand-in issued: what it's for, and for which upstream's test. */
 const tokens = new Map<string, { kind: "upstream" | "fork" | "setup" | "sync"; upstream: number; repos: number[]; permissions: Record<string, string>; live: boolean }>();
 const calls = new Map<number, Call[]>();
+/** Each upstream's pull requests, by number. */
+const pulls = new Map<number, Pull[]>();
+let nextPull = 40;
 let nextFork = 600_000;
 let nextRuleset = 7_000;
 
@@ -124,6 +137,20 @@ export async function fakeGithubUpstream(request: Request): Promise<Response | n
       if (found) Object.assign(found, { head: sha, diverged: true });
       return json({ ok: !!found });
     }
+    // A branch on the fork, as if something had made it there.
+    if (url.pathname === "/ref") {
+      const { fork, branch, sha } = (await request.json()) as { fork: number; branch: string; sha: string };
+      const found = forks.get(fork);
+      if (found) found.refs[branch] = sha;
+      return json({ ok: !!found });
+    }
+    // The person merges, closes or reopens a pull request on GitHub.
+    if (url.pathname === "/pull-state") {
+      const { upstream, number, state } = (await request.json()) as { upstream: number; number: number; state: "open" | "closed" | "merged" };
+      const found = pulls.get(upstream)?.find((p) => p.number === number);
+      if (found) Object.assign(found, { state: state === "open" ? "open" : "closed", merged: state === "merged" });
+      return json({ ok: !!found });
+    }
     if (url.pathname === "/age") {
       const { fork, ms } = (await request.json()) as { fork: number; ms: number };
       const found = forks.get(fork);
@@ -136,6 +163,7 @@ export async function fakeGithubUpstream(request: Request): Promise<Response | n
       return json({
         calls: calls.get(id) ?? [],
         forks: own.map(({ rulesets, ...f }) => ({ ...f, rulesets: rulesets.map((r) => r.name) })),
+        pulls: pulls.get(id) ?? [],
         live: [...tokens.values()].filter((t) => t.upstream === id && t.live).map((t) => t.kind),
       });
     }
@@ -204,6 +232,37 @@ export async function fakeGithubUpstream(request: Request): Promise<Response | n
     log(up.id, { method: request.method, path: `/repositories/:upstream${rest}`, body, who: "upstream" });
     if (rest === "" && request.method === "GET") return json({ id: up.id, name: up.name, full_name: `someone/${up.name}`, private: up.private, archived: up.archived, fork: up.fork, size: up.size, default_branch: "main", owner: { id: up.ownerId, login: "someone" } });
     if (rest === "/branches/main" && request.method === "GET") return up.hasCommit ? json({ name: "main", commit: { sha: up.head } }) : json({ message: "Branch not found" }, 404);
+    // A send (slice E7). Reading or listing pull requests needs Pull requests read or write, and opening one write.
+    const pullRights = held.permissions.pull_requests;
+    if (rest === "/pulls" && request.method === "GET") {
+      if (!pullRights) return json({ message: "Resource not accessible by integration" }, 403);
+      const head = url.searchParams.get("head");
+      return json((pulls.get(up.id) ?? []).filter((p) => !head || p.head.label === head));
+    }
+    if (rest === "/pulls" && request.method === "POST") {
+      if (pullRights !== "write") return json({ message: "Resource not accessible by integration" }, 403);
+      if (up.archived) return json({ message: "SECRET-PROVIDER-TEXT" }, 403);
+      const mode = up.script.open;
+      if (typeof mode === "number") return json({ message: "SECRET-PROVIDER-TEXT" }, mode);
+      const [owner, ref] = String(body?.head ?? "").split(/:(.*)/s);
+      const fork = [...forks.values()].find((f) => f.upstream === up.id && !f.deleted);
+      const sha = fork?.refs[ref];
+      if (owner !== FAKE_GITHUB.orgLogin || !fork || !sha || body?.base !== "main") return json({ message: "Validation Failed" }, 422);
+      if ((pulls.get(up.id) ?? []).some((p) => p.head.label === body.head && p.state === "open")) return json({ message: "A pull request already exists" }, 422);
+      const made: Pull = {
+        number: nextPull++, title: body?.title, body: body?.body, head: { label: body.head, ref, sha, repo: { id: fork.id } }, base: { ref: "main", repo: { id: up.id } },
+        state: "open", merged: false, maintainer_can_modify: body?.maintainer_can_modify === true,
+      };
+      pulls.set(up.id, [...(pulls.get(up.id) ?? []), made]);
+      if (mode === "lost") return json({ message: "SECRET-PROVIDER-TEXT" }, 500);
+      return json(made, 201);
+    }
+    const onePull = rest.match(/^\/pulls\/(\d+)$/);
+    if (onePull && request.method === "GET") {
+      if (!pullRights) return json({ message: "Resource not accessible by integration" }, 403);
+      const found = (pulls.get(up.id) ?? []).find((p) => p.number === Number(onePull[1]));
+      return found ? json(found) : json({ message: "Not Found" }, 404);
+    }
     if (rest === "/forks" && request.method === "GET") {
       const page = Number(url.searchParams.get("page") ?? "1");
       if (up.script.manyForks) return json(Array.from({ length: 100 }, (_, i) => ({ id: 1_000_000 + page * 100 + i, owner: { id: 5_000 + i } })));
@@ -224,7 +283,7 @@ export async function fakeGithubUpstream(request: Request): Promise<Response | n
     if (mode === "not_allowed") return json({ message: "SECRET-PROVIDER-TEXT" }, 422);
     if (mode === "refused") return json({ message: "SECRET-PROVIDER-TEXT" }, 403);
     const fork: Fork = {
-      id: nextFork++, name: body?.name, upstream: up.id, private: up.script.private ?? up.private, createdAt: Date.now(), mints: 0, head: up.head, diverged: false,
+      id: nextFork++, name: body?.name, upstream: up.id, private: up.script.private ?? up.private, createdAt: Date.now(), mints: 0, head: up.head, diverged: false, refs: {},
       parent: up.script.parent === undefined ? up.id : up.script.parent, reads: 0, actionsEnabled: true,
       settings: { has_issues: false, has_wiki: true, has_projects: true, has_discussions: false, allow_auto_merge: false, delete_branch_on_merge: false },
       workflow: { default_workflow_permissions: "write", can_approve_pull_request_reviews: false }, rulesets: [], deleted: false,
@@ -240,7 +299,23 @@ export async function fakeGithubUpstream(request: Request): Promise<Response | n
     const fork = forks.get(repoId);
     if (!fork || !held.repos.includes(repoId) || fork.deleted) return json({ message: "Not Found" }, 404);
     const up = upstreams.get(fork.upstream)!;
-    log(fork.upstream, { method: request.method, path: `/repositories/:fork${rest}`, body, who: "sync" });
+    const sending = rest.startsWith("/git/");
+    log(fork.upstream, { method: request.method, path: `/repositories/:fork${rest}`, body, who: sending ? "send" : "sync" });
+    // A send's branch: read by its full name, encoded as one part, and made only where it isn't, never moved.
+    const ref = rest.match(/^\/git\/ref\/([^/]+)$/);
+    if (ref && request.method === "GET") {
+      const name = decodeURIComponent(ref[1]).replace(/^heads\//, "");
+      const sha = fork.refs[name];
+      return sha ? json({ ref: `refs/heads/${name}`, object: { type: "commit", sha } }) : json({ message: "Not Found" }, 404);
+    }
+    if (rest === "/git/refs" && request.method === "POST") {
+      if (held.permissions.contents !== "write") return json({ message: "Resource not accessible by integration" }, 403);
+      const name = String(body?.ref ?? "").replace(/^refs\/heads\//, "");
+      if (!name.startsWith("podster/pr/")) return json({ message: "not the merge App's to make here" }, 403);
+      if (fork.refs[name]) return json({ message: "Reference already exists" }, 422);
+      fork.refs[name] = body?.sha;
+      return json({ ref: body?.ref, object: { type: "commit", sha: body?.sha } }, 201);
+    }
     if (rest === "/merge-upstream" && request.method === "POST") {
       const scripted = up.script.sync;
       if (typeof scripted === "number") return json({ message: "SECRET-PROVIDER-TEXT" }, scripted);

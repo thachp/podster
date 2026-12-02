@@ -18,11 +18,19 @@
 //!   policy gets; and that GitHub answers a fork into an organization that already holds one of that network with the
 //!   existing fork, under its own name.
 //!
+//! - **Sending (slice E7).** The upstream App's token, narrowed to the person's repository and to Pull requests write, opens
+//!   the send's pull request from the copy's `podster/pr/<task_id>` ([`send_pull`]), and one narrowed to Pull requests
+//!   read reads it again ([`read_pull`]). Neither can push or merge, and nothing else is ever written to that repository.
+//!
 //! Tokens and keys stay here. A failure carries a status and none of GitHub's text.
 use super::*;
 use podster_core::upstream_link::{
     access_lost, classify_fork, Fork, ForkApp, ForkSeen, UpstreamSeen, MAX_FORK_PAGES,
     UPSTREAM_READ_PERMISSIONS,
+};
+use podster_core::upstream_send::{
+    adopt, classify_open, FoundPull, Opened, UpstreamPrState, UPSTREAM_OBSERVE_PERMISSIONS,
+    UPSTREAM_SEND_PERMISSIONS,
 };
 use podster_egress::app_key::pkcs8_from_pem;
 
@@ -218,7 +226,7 @@ async fn read_with(token: &str, repo_id: i64) -> UpstreamAnswer {
     // Whether there's anything to fork: GitHub's list can't say, so the default branch is read.
     let has_commit = match call(
         Method::Get,
-        &format!("{base}/branches/{branch}"),
+        &format!("{base}/branches/{}", segment(&branch)),
         token,
         None,
     )
@@ -388,4 +396,265 @@ impl GitHubApp {
             .await?;
         Ok(status)
     }
+}
+
+/// A token from the upstream App's installation, narrowed to one repository and to exactly `wanted`, or why there's none.
+enum UpstreamToken {
+    Held(String),
+    /// The installation is gone or suspended, or doesn't reach the repository.
+    AccessLost(u16),
+    Failed(Failure),
+}
+
+async fn upstream_token(
+    config: &UpstreamConfig,
+    installation_id: i64,
+    repo_id: i64,
+    wanted: &[(&str, &str)],
+) -> UpstreamToken {
+    let jwt = match app_jwt(config.app_id, &config.key_pem).await {
+        Ok(jwt) => jwt,
+        Err(failure) => return UpstreamToken::Failed(failure),
+    };
+    let permissions: serde_json::Map<String, Value> = wanted
+        .iter()
+        .map(|(name, level)| ((*name).to_string(), Value::from(*level)))
+        .collect();
+    let answer = match call(
+        Method::Post,
+        &format!("/app/installations/{installation_id}/access_tokens"),
+        &jwt,
+        Some(json!({ "repository_ids": [repo_id], "permissions": permissions })),
+    )
+    .await
+    {
+        Ok((201, answer)) => answer,
+        Ok((status, _)) if access_lost(status) => return UpstreamToken::AccessLost(status),
+        Ok((status, _)) => return UpstreamToken::Failed(Failure::Status(status)),
+        Err(failure) => return UpstreamToken::Failed(failure),
+    };
+    let Some(token) = answer["token"]
+        .as_str()
+        .filter(|token| podster_core::repo_access::installation_token_ok(token))
+        .map(str::to_string)
+    else {
+        return UpstreamToken::Failed(Failure::Unreadable);
+    };
+    let (repo_ids, granted) = granted(&answer);
+    let granted: Vec<(&str, &str)> = granted
+        .iter()
+        .map(|(name, level)| (name.as_str(), level.as_str()))
+        .collect();
+    if token_answer_matches(
+        Some(repo_id),
+        &repo_ids,
+        &granted,
+        wanted,
+        parse_time(&answer["expires_at"]),
+        Date::now().as_millis() as i64,
+    ) {
+        return UpstreamToken::Held(token);
+    }
+    // Wider than asked, or for another repository: never used, and taken back at once.
+    console_error!("{}", json!({ "event": "upstream.token_mismatch" }));
+    let _ = call(Method::Delete, "/installation/token", &token, None).await;
+    UpstreamToken::Failed(Failure::Unreadable)
+}
+
+/// Revokes an upstream token, and says whether GitHub confirmed it.
+async fn give_back(token: &str) -> bool {
+    matches!(
+        call(Method::Delete, "/installation/token", token, None).await,
+        Ok((204, _))
+    )
+}
+
+/// One pull request from GitHub's answer, keeping only its number, its head's repository and commit, its base's name and
+/// its state. Never its title, body, branch names or author.
+fn found_pull(answer: &Value) -> Option<FoundPull> {
+    Some(FoundPull {
+        number: id(&answer["number"])?,
+        head_repo_id: id(&answer["head"]["repo"]["id"]),
+        head_sha: answer["head"]["sha"]
+            .as_str()
+            .filter(|sha| podster_core::repositories::valid_commit_sha(sha))?
+            .to_string(),
+        base_ref: plain(&answer["base"]["ref"], 255),
+        state: UpstreamPrState::from_github(
+            answer["state"].as_str()?,
+            answer["merged"]
+                .as_bool()
+                .or_else(|| Some(!answer["merged_at"].is_null())),
+        )?,
+    })
+}
+
+/// What a send to the person's repository came to.
+pub enum SendAnswer {
+    /// A pull request from the copy's branch at the reviewed commit into the default branch: one this call opened, or
+    /// one an earlier pass did, found by its head.
+    Opened(FoundPull),
+    /// The installation no longer reaches the repository: `upstream_access_lost`.
+    AccessLost(u16),
+    /// A token was minted for it, and GitHub then said it isn't there: `upstream_gone`.
+    Gone,
+    /// It's archived, so no pull request can open: `upstream_archived`.
+    Archived,
+    /// Nothing to go on: the next pass tries again.
+    Failed(Failure),
+}
+
+/// What the room's job sends, all of it from the room's own rows and the deployment's configuration.
+pub struct SendRequest<'a> {
+    pub installation_id: i64,
+    pub upstream_id: i64,
+    pub copy_id: i64,
+    /// `<organization>:podster/pr/<task_id>`: the copy's owner, from the Worker's configuration, and the task's branch.
+    pub head: &'a str,
+    /// The upstream's default branch, as the link recorded it.
+    pub base: &'a str,
+    pub commit: &'a str,
+    pub title: &'a str,
+    pub body: &'a str,
+}
+
+/// Opens the send's pull request on the person's repository (issue 741, slice E7), with a token from the upstream App's
+/// installation narrowed to that repository and to Pull requests write (`UPSTREAM_SEND_PERMISSIONS`). It can't push or
+/// merge. First the repository is read, so a repository that's gone or archived ends the send with that reason, and a
+/// default branch that isn't the one recorded sends nothing. Then the pull requests from the send's head are listed: one
+/// from the copy at the reviewed commit into the default branch is an earlier pass's, and is answered as it is. Only
+/// with none is one opened, with `maintainer_can_modify: false` (spike E1), and a `422` lists again. The token is revoked
+/// on every way out; `false` beside the answer says it couldn't be. Unverified against GitHub: listing by `head` across
+/// a fork addressed by the repository's ID, as spike E1 did by name.
+pub async fn send_pull(config: &UpstreamConfig, send: &SendRequest<'_>) -> (SendAnswer, bool) {
+    let token = match upstream_token(
+        config,
+        send.installation_id,
+        send.upstream_id,
+        &UPSTREAM_SEND_PERMISSIONS,
+    )
+    .await
+    {
+        UpstreamToken::Held(token) => token,
+        UpstreamToken::AccessLost(status) => return (SendAnswer::AccessLost(status), true),
+        UpstreamToken::Failed(failure) => return (SendAnswer::Failed(failure), true),
+    };
+    let answer = send_with(&token, send).await;
+    (answer, give_back(&token).await)
+}
+
+async fn send_with(token: &str, send: &SendRequest<'_>) -> SendAnswer {
+    let base = format!("/repositories/{}", send.upstream_id);
+    match call(Method::Get, &base, token, None).await {
+        // Minted for this repository a moment ago, so a `404` by its ID is the repository gone.
+        Ok((status, _)) if repository_gone(true, status) => return SendAnswer::Gone,
+        Ok((200, repo)) => {
+            if repo["archived"].as_bool() == Some(true) {
+                return SendAnswer::Archived;
+            }
+            if plain(&repo["default_branch"], 255).as_deref() != Some(send.base) {
+                console_error!("{}", json!({ "event": "upstream.default_branch_differs" }));
+                return SendAnswer::Failed(Failure::Unreadable);
+            }
+        }
+        Ok((status, _)) => return SendAnswer::Failed(Failure::Status(status)),
+        Err(failure) => return SendAnswer::Failed(failure),
+    }
+    let listed = || async {
+        let path = format!(
+            "{base}/pulls?head={}&state=all&per_page=30",
+            segment(send.head)
+        );
+        match call_within(Method::Get, &path, token, None, MAX_PULL_ANSWER_BYTES * 4).await? {
+            (200, Value::Array(pulls)) => {
+                Ok(pulls.iter().filter_map(found_pull).collect::<Vec<_>>())
+            }
+            (200, _) => Err(Failure::Unreadable),
+            (status, _) => Err(Failure::Status(status)),
+        }
+    };
+    let ours = |found: &[FoundPull]| adopt(found, send.copy_id, send.commit, send.base).cloned();
+    match listed().await {
+        Ok(found) => {
+            if let Some(pull) = ours(&found) {
+                return SendAnswer::Opened(pull);
+            }
+        }
+        Err(failure) => return SendAnswer::Failed(failure),
+    }
+    let body = json!({
+        "title": send.title,
+        "body": send.body,
+        "head": send.head,
+        "base": send.base,
+        "maintainer_can_modify": false,
+    });
+    let opened = call_within(
+        Method::Post,
+        &format!("{base}/pulls"),
+        token,
+        Some(body),
+        MAX_PULL_ANSWER_BYTES,
+    )
+    .await;
+    let (status, answer) = match opened {
+        Ok((status, answer)) => (Some(status), answer),
+        Err(Failure::RateLimited { .. }) | Err(_) => (None, Value::Null),
+    };
+    match classify_open(status, id(&answer["number"])) {
+        Opened::Made(_) => match found_pull(&answer) {
+            Some(pull) if ours(std::slice::from_ref(&pull)).is_some() => SendAnswer::Opened(pull),
+            // An answer that isn't the pull request asked for is no answer: the next pass lists again, and finds it.
+            _ => SendAnswer::Failed(Failure::Unreadable),
+        },
+        Opened::Refused => match listed().await {
+            Ok(found) => match ours(&found) {
+                Some(pull) => SendAnswer::Opened(pull),
+                None => SendAnswer::Failed(Failure::Status(422)),
+            },
+            Err(failure) => SendAnswer::Failed(failure),
+        },
+        Opened::NotMade => SendAnswer::Failed(status.map_or(Failure::Unreachable, Failure::Status)),
+    }
+}
+
+/// How a read of a sent pull request ended.
+pub enum UpstreamPullRead {
+    Read(FoundPull),
+    /// The installation no longer reaches the repository. Nothing about the pull request is concluded.
+    AccessLost(u16),
+    Failed(Failure),
+}
+
+/// Reads a sent pull request by its number, with a token from the upstream App's installation narrowed to the person's
+/// repository and to Pull requests read (`UPSTREAM_OBSERVE_PERMISSIONS`), revoked at the end; `false` beside the answer
+/// says it couldn't be. Webhooks would only nudge this: GitHub's answer to Podster's own read is what's recorded.
+pub async fn read_pull(
+    config: &UpstreamConfig,
+    installation_id: i64,
+    upstream_id: i64,
+    number: i64,
+) -> (UpstreamPullRead, bool) {
+    let token = match upstream_token(
+        config,
+        installation_id,
+        upstream_id,
+        &UPSTREAM_OBSERVE_PERMISSIONS,
+    )
+    .await
+    {
+        UpstreamToken::Held(token) => token,
+        UpstreamToken::AccessLost(status) => return (UpstreamPullRead::AccessLost(status), true),
+        UpstreamToken::Failed(failure) => return (UpstreamPullRead::Failed(failure), true),
+    };
+    let path = format!("/repositories/{upstream_id}/pulls/{number}");
+    let read = match call_within(Method::Get, &path, &token, None, MAX_PULL_ANSWER_BYTES).await {
+        Ok((200, answer)) => match found_pull(&answer) {
+            Some(pull) if pull.number == number => UpstreamPullRead::Read(pull),
+            _ => UpstreamPullRead::Failed(Failure::Unreadable),
+        },
+        Ok((status, _)) => UpstreamPullRead::Failed(Failure::Status(status)),
+        Err(failure) => UpstreamPullRead::Failed(failure),
+    };
+    (read, give_back(&token).await)
 }

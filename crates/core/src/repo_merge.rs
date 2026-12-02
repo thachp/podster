@@ -183,6 +183,9 @@ pub enum MergeRefusal {
     AlreadyRequested,
     /// `already_merged`
     AlreadyMerged,
+    /// `already_sent_upstream`: in a room on a working copy of the person's own repository (issue 741, slice E7), the reviewed
+    /// commit was already sent as a pull request there. That is final for the task: the way on is a follow-up task.
+    AlreadySent,
     /// `review_required`: the approval recorded no reviewed commit, as one made while managed repositories were off
     /// doesn't. Nothing was read from the provider for it, so it needs a fresh review.
     ReviewRequired,
@@ -213,6 +216,7 @@ impl MergeRefusal {
             MergeRefusal::ChangeNotFound => "change_not_found",
             MergeRefusal::AlreadyRequested => "merge_already_requested",
             MergeRefusal::AlreadyMerged => "already_merged",
+            MergeRefusal::AlreadySent => "already_sent_upstream",
             MergeRefusal::ReviewRequired => "review_required",
             MergeRefusal::ChangeUnwatched => "change_unwatched",
         }
@@ -421,6 +425,7 @@ pub fn decide_merge_request(
         // One whose outcome isn't known yet is still under way: the job is reading until it knows.
         MergeState::Requested | MergeState::OutcomeUnknown => Err(MergeRefusal::AlreadyRequested),
         MergeState::Succeeded => Err(MergeRefusal::AlreadyMerged),
+        MergeState::Sent => Err(MergeRefusal::AlreadySent),
     }
 }
 
@@ -444,7 +449,7 @@ impl MergeObserved {
     }
 }
 
-/// The three events of a merge.
+/// The events of a merge.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MergeEvent {
     Requested,
@@ -453,6 +458,9 @@ pub enum MergeEvent {
     Failed,
     /// A merge call went out, the merge was about to end, and the provider couldn't be read to see what the call did.
     OutcomeUnknown,
+    /// In a room on a working copy (issue 741, slice E7): the job sent the reviewed commit as a pull request on the
+    /// person's own repository, `upstream_pr.opened`, in place of merging it.
+    Sent,
 }
 
 impl MergeEvent {
@@ -463,6 +471,7 @@ impl MergeEvent {
             MergeEvent::Succeeded(_) => "merge.succeeded",
             MergeEvent::Failed => "merge.failed",
             MergeEvent::OutcomeUnknown => "merge.outcome_unknown",
+            MergeEvent::Sent => "upstream_pr.opened",
         }
     }
 }
@@ -484,6 +493,8 @@ pub fn merge_transition(task_id: &str, from: MergeState, event: &MergeEvent) -> 
             Some(MergeState::Failed)
         }
         (MergeState::Requested, MergeEvent::OutcomeUnknown) => Some(MergeState::OutcomeUnknown),
+        // Only a requested send is sent, and nothing leaves `sent`.
+        (MergeState::Requested, MergeEvent::Sent) => Some(MergeState::Sent),
         _ => None,
     }
 }
@@ -519,6 +530,12 @@ pub enum MergeFailure {
     /// `default_branch_changed`: the repository's default branch on the provider isn't the one the room's link holds.
     /// The rules protect whichever branch is the default now, so nothing is merged into either.
     DefaultBranchChanged,
+    /// A send on a working copy (issue 741, slice E7) that can't reach the person's repository, with the reason
+    /// `crate::upstream_send` names: `upstream_access_lost`, `upstream_gone` or `upstream_archived`.
+    Upstream(&'static str),
+    /// `existing_repositories_off`: a room on a working copy, with existing repositories switched off after the request.
+    /// Nothing is ever merged into a working copy, so nothing is sent or merged.
+    ExistingOff,
 }
 
 impl MergeFailure {
@@ -538,6 +555,8 @@ impl MergeFailure {
             MergeFailure::RoomArchived => "workspace_archived",
             MergeFailure::RoomSuspended => "room_suspended",
             MergeFailure::DefaultBranchChanged => "default_branch_changed",
+            MergeFailure::Upstream(code) => code,
+            MergeFailure::ExistingOff => crate::upstream_link::EXISTING_REPOSITORIES_OFF,
         }
     }
 
@@ -701,7 +720,10 @@ pub fn classify_observed_merge(
         MergeState::Requested | MergeState::Succeeded | MergeState::OutcomeUnknown => {
             ObservedMerge::Requested
         }
-        MergeState::NotRequested | MergeState::Failed => ObservedMerge::Unrequested,
+        // A send never merges anything on the working copy, so a merge seen there is nobody's that Podster asked for.
+        MergeState::NotRequested | MergeState::Failed | MergeState::Sent => {
+            ObservedMerge::Unrequested
+        }
     }
 }
 

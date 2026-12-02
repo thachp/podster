@@ -135,6 +135,9 @@ pub enum MergeState {
     /// A merge call went out and what it did couldn't be read. Nothing more is asked of the provider but reads, which
     /// go on until one settles it as succeeded or failed.
     OutcomeUnknown,
+    /// In a room on a working copy of the person's own repository (issue 741, slice E7): the reviewed commit was sent as a
+    /// pull request on that repository, and the person merges it there. Final for the task: nothing leaves it.
+    Sent,
 }
 
 impl MergeState {
@@ -145,6 +148,7 @@ impl MergeState {
             MergeState::Succeeded => "succeeded",
             MergeState::Failed => "failed",
             MergeState::OutcomeUnknown => "outcome_unknown",
+            MergeState::Sent => "sent",
         }
     }
 
@@ -155,6 +159,7 @@ impl MergeState {
             MergeState::Succeeded,
             MergeState::Failed,
             MergeState::OutcomeUnknown,
+            MergeState::Sent,
         ]
         .into_iter()
         .find(|s| s.name() == name)

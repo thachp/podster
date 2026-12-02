@@ -16,7 +16,14 @@ fn every_state_reads_back_from_its_name_and_nothing_else_does() {
     for name in ["push", "merge", "deploy"] {
         assert_eq!(GrantAction::from_name(name).unwrap().name(), name);
     }
-    for name in ["not_requested", "requested", "succeeded", "failed"] {
+    for name in [
+        "not_requested",
+        "requested",
+        "succeeded",
+        "failed",
+        "outcome_unknown",
+        "sent",
+    ] {
         assert_eq!(MergeState::from_name(name).unwrap().name(), name);
     }
     // A request's states aren't a link's, and nothing is read loosely.

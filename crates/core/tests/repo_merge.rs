@@ -646,6 +646,12 @@ fn a_merge_is_asked_for_once_and_again_only_after_a_failure_that_wasnt_the_commi
             Some(change(MergeState::Succeeded, None)),
             Err(MergeRefusal::AlreadyMerged),
         ),
+        // Issue 741, slice E7: a send is final for the task, whatever became of its pull request.
+        (
+            "already sent upstream",
+            Some(change(MergeState::Sent, None)),
+            Err(MergeRefusal::AlreadySent),
+        ),
         (
             "failed on GitHub's refusal",
             Some(change(MergeState::Failed, Some("provider_refused"))),
@@ -680,6 +686,49 @@ fn a_merge_is_asked_for_once_and_again_only_after_a_failure_that_wasnt_the_commi
         "merge_already_requested"
     );
     assert_eq!(MergeRefusal::AlreadyMerged.code(), "already_merged");
+    assert_eq!(MergeRefusal::AlreadySent.code(), "already_sent_upstream");
+}
+
+/// Issue 741, slice E7: only a requested merge is sent, and nothing leaves `sent`. A send's failures carry the reasons
+/// `upstream_send` names, and a branch at another commit is a changed commit, whose way on is a follow-up task.
+#[test]
+fn only_a_requested_merge_is_sent_and_sent_is_final() {
+    use MergeState as S;
+    for from in [
+        S::NotRequested,
+        S::Requested,
+        S::Succeeded,
+        S::Failed,
+        S::OutcomeUnknown,
+        S::Sent,
+    ] {
+        let expected = (from == S::Requested).then_some(S::Sent);
+        assert_eq!(
+            merge_transition("t", from, &MergeEvent::Sent),
+            expected,
+            "{from:?}"
+        );
+        for event in [
+            MergeEvent::Requested,
+            MergeEvent::Failed,
+            MergeEvent::OutcomeUnknown,
+        ] {
+            if from == S::Sent {
+                assert_eq!(merge_transition("t", from, &event), None, "{event:?}");
+            }
+        }
+    }
+    assert_eq!(MergeEvent::Sent.name(), "upstream_pr.opened");
+    assert_eq!(
+        MergeFailure::Upstream("upstream_gone").code(),
+        "upstream_gone"
+    );
+    assert!(!MergeFailure::Upstream("upstream_archived").needs_follow_up());
+    assert_eq!(
+        MergeFailure::ExistingOff.code(),
+        "existing_repositories_off"
+    );
+    assert!(MergeFailure::CommitChanged.needs_follow_up());
 }
 
 /// A change whose own reviewed commit was never written is bound by the task's approved submission alone, and by

@@ -7,7 +7,9 @@
 //!
 //! - **Only a fast-forward, or nothing to do, is a sync.** Because nothing but the merge App writes the copy's default
 //!   branch, a sync is always a fast-forward. A `409`, a `422`, or a `200` naming any other kind of merge means the
-//!   branch has diverged, which shouldn't happen: the link degrades `sync_diverged`, and Podster never force-updates.
+//!   branch has diverged, which shouldn't happen: the link degrades `sync_diverged`, and Podster never force-updates. A
+//!   `200` with GitHub's `merge_type: "merge"` means GitHub has already written a merge commit to the copy by then, which
+//!   nothing here undoes.
 //! - **A sync that can't be made blocks nothing.** No answer, a server's error, a rate limit or a refusal changes nothing
 //!   about the link, and an accepted task starts from the last synced head.
 //! - **When it runs.** For an accepted task on the link that has no base yet, at once; otherwise once a day after the last
@@ -36,6 +38,8 @@ pub enum SyncAnswer {
 pub fn classify_sync(status: Option<u16>, merge_type: Option<&str>) -> SyncAnswer {
     match (status, merge_type) {
         (Some(200), Some("fast-forward" | "none")) => SyncAnswer::Current,
+        // Any other kind of merge, `merge` above all, means GitHub has already written a merge commit to the copy's default
+        // branch by the time this is read: the copy has diverged and nothing here undoes it. Podster never force-updates.
         (Some(200), Some(_)) => SyncAnswer::Diverged,
         (Some(409 | 422), _) => SyncAnswer::Diverged,
         _ => SyncAnswer::NotMade,

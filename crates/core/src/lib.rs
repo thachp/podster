@@ -55,6 +55,7 @@ pub mod task_change;
 pub mod task_inputs;
 pub mod task_key;
 pub mod upstream_link;
+pub mod upstream_send;
 pub mod upstream_sync;
 pub mod write_budget;
 

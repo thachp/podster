@@ -1323,6 +1323,10 @@ fn every_m5_event_type_is_known_and_follows_the_switch() {
         "merge.failed",
         "merge.outcome_unknown",
         "merge.outcome_unknown_final",
+        // Issue 741, slice E7: a send's pull request on the person's own repository follows a merge's events.
+        "upstream_pr.opened",
+        "upstream_pr.merged",
+        "upstream_pr.closed",
     ] {
         assert!(is_managed_repository_event(kind), "{kind}");
         assert!(shows_with_switch(kind, true), "{kind}");

@@ -8,6 +8,7 @@ import { FileStateBadge } from "@/components/files/file-state-badge";
 import { fileSize, fileState } from "@/lib/files/files";
 import { explainUpload, fileName, MAX_FILE_BYTES, type FilePage, type RoomFile } from "@/components/files/model";
 import { LinkNoticeView } from "@/components/files/link-notice";
+import { RemoveFile } from "@/components/files/remove-file";
 import { useFileList, useLinkCommands, useScanWatch } from "@/components/files/use-files";
 import { Plus } from "lucide-react";
 import { Button as DsButton } from "@/components/design-system/button";
@@ -28,6 +29,8 @@ type Props = {
   tasksComplete: boolean;
   /** Display only. Rust decides every upload and attachment. */
   canManage: boolean;
+  /** Whether to offer removing a file from the workroom: the owner or an admin (issue 843). Display only: Rust decides. */
+  canRemove?: boolean;
   archived: boolean;
 };
 
@@ -41,9 +44,10 @@ export const NEAR_LIMIT = 0.8;
  * The room's input assets, "Files agents can read" on Brief, as a flat list like the demo's (issue 733): one row per file with
  * its name, size, state and an icon-only download (issue 782), its attachments behind the row's own disclosure, and one Upload
  * action where the viewer may add files. Removed files aren't listed (issue 782). What the limits are and how files are handled sit under "About files"; the room's use shows above the list
- * only near the limit or after an upload is refused for space.
+ * only near the limit or after an upload is refused for space. The owner and admins may remove a file from the workroom
+ * (issue 843), after a confirmation, even in an archived room (decision 93); the row goes once the list is read again.
  */
-export function InputAssets({ workspace, initial, tasks, tasksComplete, canManage, archived }: Props) {
+export function InputAssets({ workspace, initial, tasks, tasksComplete, canManage, canRemove = false, archived }: Props) {
   // Brief is on the page at first load, so an attach choice made before it hydrates is handed over, not lost.
   const early = useEarlyInput<HTMLElement>();
   const list = useFileList(workspace, initial);
@@ -89,7 +93,7 @@ export function InputAssets({ workspace, initial, tasks, tasksComplete, canManag
         {shown.length > 0 ? (
           <ul aria-label="Files agents can read">
             {shown.map((file) => (
-              <AssetRow key={file.id} workspace={workspace} file={file} byId={byId} tasks={tasks} tasksComplete={tasksComplete} add={add} links={links} onUnavailable={list.replace} />
+              <AssetRow key={file.id} workspace={workspace} file={file} byId={byId} tasks={tasks} tasksComplete={tasksComplete} add={add} removable={canRemove} links={links} onUnavailable={list.replace} />
             ))}
           </ul>
         ) : null}
@@ -131,7 +135,7 @@ function QuotaUse({ used, limit }: { used: number; limit: number }) {
 
 type Links = ReturnType<typeof useLinkCommands>;
 
-function AssetRow({ workspace, file, byId, tasks, tasksComplete, add, links, onUnavailable }: { workspace: string; file: RoomFile; byId: Map<string, TaskChoice>; tasks: TaskChoice[]; tasksComplete: boolean; add: boolean; links: Links; onUnavailable: (id: string, latest: RoomFile | null) => void }) {
+function AssetRow({ workspace, file, byId, tasks, tasksComplete, add, removable, links, onUnavailable }: { workspace: string; file: RoomFile; byId: Map<string, TaskChoice>; tasks: TaskChoice[]; tasksComplete: boolean; add: boolean; removable: boolean; links: Links; onUnavailable: (id: string, latest: RoomFile | null) => void }) {
   const name = fileName(file);
   const state = fileState(file.state);
   const headingId = useId();
@@ -156,6 +160,7 @@ function AssetRow({ workspace, file, byId, tasks, tasksComplete, add, links, onU
             onUnavailable(file.id, latest);
           }}
         />
+        {removable ? <RemoveFile name={name} disabled={links.busy} focusAfter={links.noticeRef} remove={() => links.remove(file.id, `Removed ${name} from the workroom. Nobody can download it through Podster now. Copies already downloaded aren't recalled.`)} /> : null}
       </div>
       <details className="mt-1 text-sm">
         <summary className="inline-flex cursor-pointer rounded-sm text-[12.5px] text-faint outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50">

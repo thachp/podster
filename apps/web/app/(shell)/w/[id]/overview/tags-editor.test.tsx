@@ -126,6 +126,33 @@ describe("the Tags section", () => {
     await vi.waitFor(() => expect(screen.getByRole("button", { name: "Remove tag rust" })).toHaveFocus());
   });
 
+  it("is one compact field: the chips sit inside the form with the text, and Add shows only with something to add (issue 843)", async () => {
+    editor(["rust", "api"]);
+    const form = screen.getByRole("form", { name: "Add a tag" });
+    expect(within(form).getByRole("list", { name: "Tags" })).toBeInTheDocument();
+    expect(within(form).getByRole("textbox", { name: "New tag" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Add" })).toBeNull();
+    await userEvent.type(screen.getByRole("textbox", { name: "New tag" }), "web");
+    expect(screen.getByRole("button", { name: "Add" })).toBeEnabled();
+  });
+
+  it("moves Backspace in an empty field to the last chip's remove button, removing nothing", async () => {
+    editor(["rust", "api"]);
+    await userEvent.click(screen.getByRole("textbox", { name: "New tag" }));
+    await userEvent.keyboard("{Backspace}");
+    expect(screen.getByRole("button", { name: "Remove tag api" })).toHaveFocus();
+    expect(sent).toEqual([]);
+    await userEvent.keyboard("{Enter}");
+    await vi.waitFor(() => expect(sent).toEqual([{ method: "PUT", url: "/api/v1/workspaces/ws_1/tags", body: { policy_version: 7, tags: ["rust"] } }]));
+  });
+
+  it("refuses a duplicate typed in another case, by keyboard, without sending", async () => {
+    editor(["web app"]);
+    await userEvent.type(screen.getByRole("textbox", { name: "New tag" }), "  Web App{Enter}");
+    expect(screen.getByText("This workroom already has that tag.")).toBeInTheDocument();
+    expect(sent).toEqual([]);
+  });
+
   it("says plainly when the server refuses", async () => {
     reply = () => new Response(JSON.stringify({ error: { code: "limit_exceeded" } }), { status: 409 });
     editor(["rust"]);

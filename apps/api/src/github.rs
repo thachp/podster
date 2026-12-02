@@ -92,9 +92,10 @@ const MAX_PULL_ANSWER_BYTES: usize = 1024 * 1024;
 const MAX_BRANCH_NAME_BYTES: usize = 255;
 /// A repository Podster made has two rulesets. Reading a few more is enough to see that something else is there.
 const MAX_RULESETS_READ: usize = 5;
-pub const REVIEW_RULESET_NAME: &str = "podster-review";
+pub use podster_core::provisioning::REVIEW_RULESET_NAME;
 pub const UPDATE_RULESET_NAME: &str = "podster-update";
-/// A working copy's third ruleset (issue 741): its `podster/pr/*` branches are the merge App's alone.
+/// A working copy's own ruleset (issue 741), beside its update ruleset; a copy has no review ruleset. Its `podster/pr/*`
+/// branches are the merge App's alone.
 pub const PR_RULESET_NAME: &str = "podster-pr";
 
 /// Where provisioning happens and as whom. All of it is the Worker's configuration, set by the owner.
@@ -567,6 +568,8 @@ fn ruleset(detail: &Value) -> Ruleset {
         })
         .collect();
     Ruleset {
+        id: id(&detail["id"]),
+        name: detail["name"].as_str().unwrap_or("?").to_string(),
         enforcement: detail["enforcement"].as_str().unwrap_or("?").to_string(),
         target: detail["target"].as_str().unwrap_or("?").to_string(),
         include: strings(&detail["conditions"]["ref_name"]["include"]),
@@ -1001,11 +1004,20 @@ impl Provider for GitHubApp {
                     200,
                 )
             }
+            // A working copy's review ruleset from before 2026-12-02, by the ID the read-back just found it under, and only
+            // once `core` has judged it exactly as setup made it (`podster_core::provisioning::missing_steps`).
+            SetupStep::RemoveReviewRuleset(ruleset_id) => (
+                Method::Delete,
+                format!("{base}/rulesets/{ruleset_id}"),
+                Value::Null,
+                204,
+            ),
             // Never this App's: it holds no Contents permission. The merge App seeds the file
             // (`MergeApp::seed_default_ignore`), and nothing is sent here.
             SetupStep::SeedDefaultIgnore => return Err(Failure::Unreadable),
         };
-        let (status, _) = self.send(method, &path, &token, Some(body)).await?;
+        let body = (!body.is_null()).then_some(body);
+        let (status, _) = self.send(method, &path, &token, body).await?;
         if status == expected {
             Ok(())
         } else {
@@ -1489,6 +1501,9 @@ pub struct SyncSeen {
     pub status: Option<u16>,
     /// The kind of merge GitHub says it made, as it names it.
     pub merge_type: Option<String>,
+    /// After a `409` or a `422`, GitHub's `status` for a compare with the copy's default branch as the base and the
+    /// upstream's as the head, if one could be read.
+    pub compared: Option<String>,
     /// The branch's head read back after a sync, if it could be.
     pub head: Option<String>,
 }
@@ -1676,10 +1691,16 @@ impl MergeApp {
     /// read of the branch's head with the same token. Nothing here ever force-updates a branch: what the answer means is
     /// `podster_core::upstream_sync`'s to decide. Unverified against GitHub: addressing the call by the copy's ID, which
     /// spike E1 made by name; that the merge App's Contents write is enough for it.
-    pub async fn sync_upstream(&self, repo_id: i64, branch: &str) -> MergeStepRead<SyncSeen> {
+    pub async fn sync_upstream(
+        &self,
+        repo_id: i64,
+        branch: &str,
+        upstream: (i64, &str),
+    ) -> MergeStepRead<SyncSeen> {
         let nothing = SyncSeen {
             status: None,
             merge_type: None,
+            compared: None,
             head: None,
         };
         let token = match self.narrow(repo_id, TokenPermissions::SYNCER).await {
@@ -1710,9 +1731,14 @@ impl MergeApp {
             {
                 seen.status = Some(status);
                 seen.merge_type = plain(&answer["merge_type"], 32);
+                if podster_core::upstream_sync::needs_compare(seen.status) {
+                    seen.compared =
+                        Self::compare_upstream(&token, repo_id, &branch, upstream).await;
+                }
                 let synced = podster_core::upstream_sync::classify_sync(
                     seen.status,
                     seen.merge_type.as_deref(),
+                    None,
                 ) == podster_core::upstream_sync::SyncAnswer::Current;
                 if synced {
                     let path = format!("/repositories/{repo_id}/branches/{}", segment(&branch));
@@ -1730,6 +1756,43 @@ impl MergeApp {
             answer: seen,
             failed_at_mint: false,
             revoked,
+        }
+    }
+
+    /// After a refused `merge-upstream`, whether a fast-forward was possible (E10's finding on staging, 2026-12-02): GitHub's
+    /// `status` for a compare on the copy, its default branch as the base and the upstream's as the head, named
+    /// `owner:branch` as GitHub's compare takes a branch of another repository in the same network. The owner's login is
+    /// the copy's own `parent`'s, read with the same token, and only when that parent is the upstream the link records by
+    /// its ID. `None` for anything else, which says nothing. Unverified against GitHub: that a token narrowed to the copy
+    /// may compare with a private upstream's branch.
+    async fn compare_upstream(
+        token: &str,
+        repo_id: i64,
+        branch: &str,
+        (upstream_id, upstream_branch): (i64, &str),
+    ) -> Option<String> {
+        let upstream_branch = plain(&Value::from(upstream_branch), 255)?;
+        let (status, repo) = call(
+            Method::Get,
+            &format!("/repositories/{repo_id}"),
+            token,
+            None,
+        )
+        .await
+        .ok()?;
+        if status != 200 || id(&repo["parent"]["id"]) != Some(upstream_id) {
+            return None;
+        }
+        let owner = plain(&repo["parent"]["owner"]["login"], 100)?;
+        let path = format!(
+            "/repositories/{repo_id}/compare/{}...{}:{}",
+            segment(branch),
+            segment(&owner),
+            segment(&upstream_branch)
+        );
+        match call(Method::Get, &path, token, None).await {
+            Ok((200, body)) => plain(&body["status"], 16),
+            _ => None,
         }
     }
 

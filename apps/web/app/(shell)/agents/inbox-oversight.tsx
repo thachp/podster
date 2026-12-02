@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { plainName } from "@/components/agent-content/text";
 import { Button } from "@/components/ui/button";
 import { clientQuery } from "@/lib/gateway/client";
@@ -126,8 +126,8 @@ function TechnicalDetails({ page, events }: { page: InboxPage; events: InboxEven
 type Task = { id: string; title: string };
 
 /**
- * Recent activity, newest first. Looking is read-only: it never acknowledges anything or moves this agent's cursor, so
- * unread stays as the agent left it. Events give no access to the rooms they name.
+ * Recent activity, newest first, on the agent's profile (issue 840). Looking is read-only: it never acknowledges anything
+ * or moves this agent's cursor, so unread stays as the agent left it. Events give no access to the rooms they name.
  */
 export function InboxOversight({ agent, name, openable, roomNames }: { agent: { id: string; inbox: InboxPage | null }; name: string; openable: string[]; roomNames: Record<string, string> }) {
   const [older, setOlder] = useState<InboxEvent[]>([]);
@@ -137,22 +137,8 @@ export function InboxOversight({ agent, name, openable, roomNames }: { agent: { 
   const [taskTitles, setTaskTitles] = useState<Record<string, string>>({});
   const askedRooms = useRef(new Set<string>());
 
+  // Its first page is read once, and another agent's is a new mount, so older pages always follow this one.
   const page = agent.inbox;
-  // A refetch of the same agent brings a new first page. Older pages read below the last one would leave a gap under it,
-  // so they start over from the new page's own cursor. The ref lets an older read still in flight see it's stale.
-  const [shownPage, setShownPage] = useState(page);
-  const currentPage = useRef(page);
-  // Set once the page is committed, not during render, so a render React throws away can't move it.
-  useLayoutEffect(() => {
-    currentPage.current = page;
-  }, [page]);
-  if (shownPage !== page) {
-    setShownPage(page);
-    setOlder([]);
-    setNextBefore(page?.next_before ?? null);
-    setLoading(false);
-    setFailed(false);
-  }
   const first = page?.events ?? [];
   const seen = new Set<number>();
   // A page can overlap the one before if new events arrived between reads, so each event shows once.
@@ -178,11 +164,9 @@ export function InboxOversight({ agent, name, openable, roomNames }: { agent: { 
 
   async function loadOlder() {
     if (nextBefore === null) return;
-    const from = page;
     setLoading(true);
     setFailed(false);
     const result = await readInbox(agent.id, nextBefore).catch(() => null);
-    if (currentPage.current !== from) return;
     setLoading(false);
     if (!result?.ok) return setFailed(true);
     setOlder((previous) => [...previous, ...result.data.events]);
@@ -190,11 +174,11 @@ export function InboxOversight({ agent, name, openable, roomNames }: { agent: { 
   }
 
   return (
-    <section aria-labelledby="agent-activity" className="space-y-2 rounded-lg border bg-muted/40 p-3">
+    <section aria-labelledby="agent-activity" className="space-y-3">
       <div className="flex flex-wrap items-center gap-2">
-        <h3 id="agent-activity" className="font-medium">
+        <h2 id="agent-activity" className="text-[15px] font-semibold">
           Recent activity
-        </h3>
+        </h2>
         {page !== null && page.unread > 0 ? <span className="rounded-full bg-primary px-2 text-xs font-medium text-primary-foreground">{page.unread} unread</span> : null}
       </div>
       <p className="text-sm break-words text-muted-foreground">Read-only oversight of {name}. Viewing doesn't acknowledge anything or change what's unread, and gives you no access to those workrooms.</p>

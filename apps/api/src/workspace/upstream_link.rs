@@ -114,12 +114,12 @@ pub(super) fn worth_counting(
     body: &Value,
     claim: Option<UpstreamPick>,
     deployment: &Deployment,
-) -> R<bool> {
+) -> R<Option<provisioning::Opening>> {
     let pick = pick(body)?;
     deployment
         .requesters
         .authorize_link(&who.caller, claim, pick)?;
-    Ok(rows(sql, "SELECT id FROM repo_request", vec![])?.is_empty())
+    Ok(provisioning::opening(sql)?.ok())
 }
 
 /// Whether a stored answer may be replayed to this caller: someone who may still link, with the same claim.
@@ -163,13 +163,9 @@ pub(super) fn link(
     if !delegated {
         return Err(ApiError::api(403, "not_delegated"));
     }
-    if !rows(sql, "SELECT id FROM repo_request", vec![])?.is_empty() {
-        return Err(ApiError::api(409, "repo_request_exists"));
-    }
-    let org = rows(sql, "SELECT owner_org_id FROM workspace", vec![])?
-        .first()
-        .and_then(|room| text(&room["owner_org_id"]));
-    if !counted.is_some_and(|c| c.person == who.caller.id && Some(&c.org) == org.as_ref()) {
+    // One request a room, whichever its source, unless it ended `failed` holding nothing live, which this one replaces.
+    let opening = provisioning::open_for_request(sql)?;
+    if !provisioning::counted_for(sql, who, &opening, counted)? {
         return Err(ApiError::api(503, "delegation_unavailable"));
     }
     let upstream_id =
@@ -179,6 +175,9 @@ pub(super) fn link(
     // The name until the job reads the upstream's own: public, since only a public upstream can be linked for now.
     let name = fallback_name(upstream_id);
     let id = format!("rr_{}", uuid::Uuid::new_v4().simple());
+    if let Some(replaced) = &opening.replaces {
+        provisioning::replace_failed(sql, who, replaced, &id, now)?;
+    }
     exec(
         sql,
         "INSERT INTO repo_request (id, state, name, visibility, attempt, provider_name, requested_by, requested_at, updated_at) VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?)",

@@ -20,6 +20,7 @@
 //! deletes a repository or falls back to another organization. Logs and events carry IDs, reason codes and HTTP statuses.
 use super::*;
 use crate::github::{Config, CreateAnswer, Failure, GitHubApp, MergeApp, Provider};
+use podster_core::provisioning::request_place;
 use podster_core::provisioning::{
     job_backoff_ms, missing_steps, rate_limited_run_waits, reserved_name, retry_allowed,
     retry_name, retry_wait_ms, verify_ready, Configured, Expected, RepositoryRequesters,
@@ -28,7 +29,8 @@ use podster_core::provisioning::{
 };
 use podster_core::rate_limit::limit_repeated_after_reset;
 use podster_core::repositories::{
-    decide_retry, valid_repo_name, RepoVisibility, RequestState, RetryPlan, RetryRefusal,
+    decide_new_request, decide_retry, valid_repo_name, NewRequest, RepoVisibility, RequestState,
+    RetryPlan, RetryRefusal, StandingRequest,
 };
 use podster_policy::moderation::parse_operators;
 use podster_policy::repositories::{
@@ -297,17 +299,127 @@ fn requested(body: &Value) -> R<(&str, RepoVisibility)> {
 }
 
 /// Whether a request, as far as the room alone can tell, would be recorded if the organization holds the delegation
-/// and the caps allow it: so the room knows whether to have it counted. `Ok(false)` when the room already has its one
-/// request, which the command then answers for itself.
+/// and the caps allow it: so the room knows whether to have it counted, and for which place. `Ok(None)` when the room's
+/// one request still stands, which the command then answers for itself.
 pub(super) fn worth_counting(
     sql: &SqlStorage,
     who: &Participant,
     body: &Value,
     requesters: &Requesters,
-) -> R<bool> {
+) -> R<Option<Opening>> {
     may_request(&who.caller, requesters)?;
     requested(body)?;
-    Ok(request_row(sql)?.is_none())
+    Ok(opening(sql)?.ok())
+}
+
+/// Room for a new request: the room has none, or one that ended `failed` holding nothing live, which the new one
+/// replaces (issue 741, EXISTING-REPO.md section 3; the architect's ruling of 2026-12-01).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Opening {
+    /// The failed request the new one replaces.
+    pub(super) replaces: Option<String>,
+}
+
+/// Whether the room may record a new request over what it holds now, by `podster_core::repositories::decide_new_request`:
+/// `Err(())` while its request stands (`repo_request_exists`).
+pub(super) fn opening(sql: &SqlStorage) -> R<Result<Opening, ()>> {
+    let request = request_row(sql)?;
+    let standing = match &request {
+        None => None,
+        Some(r) => Some(StandingRequest {
+            state: r["state"].as_str().and_then(RequestState::from_name),
+            holds_repository: !r["provider_repo_id"].is_null(),
+            linked: !rows(sql, "SELECT id FROM repo_link", vec![])?.is_empty(),
+            retiring: !rows(
+                sql,
+                "SELECT copy_id FROM copy_retirement WHERE ended_at IS NULL",
+                vec![],
+            )?
+            .is_empty(),
+        }),
+    };
+    Ok(match decide_new_request(standing) {
+        Ok(NewRequest::First) => Ok(Opening { replaces: None }),
+        Ok(NewRequest::ReplacesFailed) => Ok(Opening {
+            replaces: request.as_ref().and_then(|r| text(&r["id"])),
+        }),
+        Err(_) => Err(()),
+    })
+}
+
+/// The command's own look, in its transaction: the room's opening, or `repo_request_exists`.
+pub(super) fn open_for_request(sql: &SqlStorage) -> R<Opening> {
+    opening(sql)?.map_err(|()| ApiError::api(409, "repo_request_exists"))
+}
+
+/// Whether this call's count was for exactly this request: this caller, the organization the room is in now, and the
+/// place `opening` gives now. A count for another place, as when someone else's request was recorded or replaced in
+/// between, records nothing.
+pub(super) fn counted_for(
+    sql: &SqlStorage,
+    who: &Participant,
+    opening: &Opening,
+    counted: Option<&Counted>,
+) -> R<bool> {
+    let org = room_org(sql)?;
+    let place = request_place(&objects::room_id(sql)?, opening.replaces.as_deref());
+    Ok(counted.is_some_and(|c| {
+        c.person == who.caller.id && Some(&c.org) == org.as_ref() && c.place == place
+    }))
+}
+
+/// Clears the failed request a new one replaces, in the new one's transaction. Its history stays: the room's audit keeps
+/// what it was, by its ID, as `repository.request_replaced`, beside its own entries and events, and its attempts' rows
+/// stay under its ID. Its place in the daily counts is never given back. `decide_new_request` already found it holds no
+/// repository, so nothing it made is left without a record.
+pub(super) fn replace_failed(
+    sql: &SqlStorage,
+    who: &Participant,
+    replaced: &str,
+    by: &str,
+    now: i64,
+) -> R<()> {
+    let prior = rows(
+        sql,
+        "SELECT r.state, r.reason, r.requested_by, r.requested_at, s.upstream_repo_id, s.created_repo_id
+         FROM repo_request r LEFT JOIN repo_request_source s ON s.request_id = r.id WHERE r.id = ?",
+        vec![replaced.into()],
+    )?
+    .into_iter()
+    .next()
+    .ok_or_else(|| ApiError::api(409, "repo_request_exists"))?;
+    let upstream = !prior["upstream_repo_id"].is_null();
+    audit(
+        sql,
+        &who.caller,
+        "repository.request_replaced",
+        replaced,
+        Some(
+            json!({
+                "state": prior["state"], "reason": prior["reason"],
+                "requested_by": prior["requested_by"], "requested_at": prior["requested_at"],
+                "source": if upstream { "upstream" } else { "managed" },
+                "upstream_repo_id": prior["upstream_repo_id"], "created_repo_id": prior["created_repo_id"],
+            })
+            .to_string(),
+        ),
+        Some(json!({ "replaced_by": by }).to_string()),
+        now,
+    )?;
+    exec(
+        sql,
+        "DELETE FROM repo_request_source WHERE request_id = ?",
+        vec![replaced.into()],
+    )?;
+    exec(
+        sql,
+        "DELETE FROM repo_request WHERE id = ? AND state = ? AND provider_repo_id IS NULL",
+        vec![replaced.into(), RequestState::Failed.name().into()],
+    )?;
+    if request_row(sql)?.is_some() {
+        return Err(ApiError::api(409, "repo_request_exists"));
+    }
+    Ok(())
 }
 
 fn request_row(sql: &SqlStorage) -> R<Option<Value>> {
@@ -326,6 +438,8 @@ fn request_row(sql: &SqlStorage) -> R<Option<Value>> {
 pub(super) struct Counted {
     pub(super) person: String,
     pub(super) org: String,
+    /// The place held in both counts (`podster_core::provisioning::request_place`).
+    pub(super) place: String,
 }
 
 /// `delegation_unavailable`: the organization's answer and the caps' counts aren't in hand for this caller, as the room
@@ -364,15 +478,17 @@ pub(super) fn request(
     if !delegated {
         return refuse(403, "not_delegated");
     }
-    if request_row(sql)?.is_some() {
-        return refuse(409, "repo_request_exists");
-    }
-    // Last, and in this transaction: both caps were asked for this caller and this organization, by this very call.
-    let org = room_org(sql)?;
-    if !counted.is_some_and(|c| c.person == who.caller.id && Some(&c.org) == org.as_ref()) {
+    // One request a room, unless it ended `failed` holding nothing live, which this one then replaces.
+    let opening = open_for_request(sql)?;
+    // Last, and in this transaction: both caps were asked for this caller, this organization and this place, by this
+    // very call.
+    if !counted_for(sql, who, &opening, counted)? {
         return refuse(503, NOT_COUNTED);
     }
     let id = format!("rr_{}", uuid::Uuid::new_v4().simple());
+    if let Some(replaced) = &opening.replaces {
+        replace_failed(sql, who, replaced, &id, now)?;
+    }
     exec(
         sql,
         "INSERT INTO repo_request (id, state, name, visibility, attempt, provider_name, requested_by, requested_at, updated_at) VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?)",
@@ -740,7 +856,7 @@ impl Workspace {
     pub(super) async fn count_request(
         &self,
         identity: &Identity,
-        worth: impl FnOnce(&SqlStorage, &Participant, &Requesters) -> R<bool>,
+        worth: impl FnOnce(&SqlStorage, &Participant, &Requesters) -> R<Option<Opening>>,
     ) -> R<(bool, Option<Counted>)> {
         let sql = self.state.storage().sql();
         // Whoever the command would refuse costs no count. The command refuses them itself, in its transaction.
@@ -749,13 +865,13 @@ impl Workspace {
         };
         // That includes someone this deployment doesn't let ask: no place is taken for them, in either object.
         let requesters = requesters(&self.env, &sql)?;
-        if !matches!(worth(&sql, &who, &requesters), Ok(true)) {
+        let Ok(Some(opening)) = worth(&sql, &who, &requesters) else {
             let delegated = self.org_delegated().await == Some(true);
             // A test holds this call here, after it decided not to count, to change the room before its transaction.
             #[cfg(feature = "failpoints")]
             self.test_hold(&sql, "test_hold_uncounted").await;
             return Ok((delegated, None));
-        }
+        };
         #[cfg(feature = "failpoints")]
         if rows(
             &sql,
@@ -767,13 +883,15 @@ impl Workspace {
             return Ok((false, None));
         }
         let room = objects::room_id(&sql)?;
+        // A request that replaces a failed one counts again, under a place of its own.
+        let place = request_place(&room, opening.replaces.as_deref());
         let Some(org) = room_org(&sql)? else {
             return Ok((false, None));
         };
         let person = who.caller.id.clone();
         let limit = || ApiError::api(429, RequestLimitReached.code());
         // The organization first. One that can't answer is one that didn't say yes, as it was before the caps.
-        let Ok(said) = principal::reserve_repo_request(&self.env, &org, &room, true).await else {
+        let Ok(said) = principal::reserve_repo_request(&self.env, &org, &place, true).await else {
             return Ok((false, None));
         };
         if !said.granted {
@@ -784,12 +902,12 @@ impl Workspace {
         }
         // Then the person: one person can make any number of organizations, so the same cap holds for whoever asks, in
         // their own object. If it refuses or can't answer, the organization's place for this room stays where it is.
-        match principal::reserve_repo_request(&self.env, &person, &room, false).await {
+        match principal::reserve_repo_request(&self.env, &person, &place, false).await {
             Ok(theirs) if theirs.held => {
                 // A test holds this call here, counted against both caps, to change the room before its transaction.
                 #[cfg(feature = "failpoints")]
                 self.test_hold(&sql, "test_hold_counted").await;
-                Ok((true, Some(Counted { person, org })))
+                Ok((true, Some(Counted { person, org, place })))
             }
             Ok(_) => Err(limit()),
             Err(_) => Err(ApiError::api(503, NOT_COUNTED)),

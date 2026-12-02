@@ -84,7 +84,7 @@ async function room(options: { existing?: boolean; forkApp?: string | null } = {
   await known(org, id);
   return { id, org, owner };
 }
-async function roomOf(owner: Who, options: { existing?: boolean } = {}) {
+async function roomOf(owner: Who, options: { existing?: boolean; forkApp?: string | null } = {}) {
   const id: string = (await api(owner, "POST", "/v1/workspaces", { name: "Engineering" })).body.id;
   made.push(id);
   await manualAlarms(stub(id));
@@ -385,5 +385,103 @@ describe("linking an existing repository: the job", () => {
     expect(await settle(lost)).toMatchObject({ state: "uncertain", reason: "creation_outcome_unknown", provider_repo_id: null });
     // A fork whose answer was lost is nobody's to delete or adopt by name.
     expect((await seen(v.id)).forks.map((f) => f.deleted)).toEqual([false]);
+  });
+});
+
+// EXISTING-REPO.md section 3, "Try again" and "Use a new repository instead" after a request failed (the architect's ruling
+// of 2026-12-01): a request that ended `failed`, holding no copy and with no linked repository or copy being retired, gives
+// way to a new link or a new managed request, which replaces it and counts again. Anything else still blocks.
+describe("asking again after a failed request", () => {
+  const managed = (r: { id: string; owner: Who }, name = "engineering") =>
+    api(r.owner, "POST", `/v1/workspaces/${r.id}/repository`, { name, visibility: "public" });
+  const audits = (id: string) => inRoom(id, (sql) => sql.exec("SELECT action, target_id, prior_json, new_json FROM audit_event WHERE action LIKE 'repository.%' ORDER BY seq").toArray());
+
+  it("accepts a link to another repository, then a new managed one, each replacing the failed request and keeping its history", async () => {
+    const r = await room({ forkApp: null });
+    const u = await upstream();
+    const first = await link(r, u);
+    expect(first.status, first.text).toBe(200);
+    expect(await settle(r)).toMatchObject({ state: "failed", reason: "fork_app_not_configured" });
+
+    const v = await upstream();
+    const relinked = await link(r, v);
+    expect(relinked.status, relinked.text).toBe(200);
+    expect(relinked.body.request).toMatchObject({ state: "pending", source: "upstream", name: `copy-${v.id}`, attempts_left: 5 });
+    expect(relinked.body.request.id).not.toBe(first.body.request.id);
+    expect((await rowsOf(r.id, "repo_request")).map((q: any) => q.id)).toEqual([relinked.body.request.id]);
+    expect(await rowsOf(r.id, "repo_request_source")).toMatchObject([{ request_id: relinked.body.request.id, upstream_repo_id: v.id }]);
+    // The failed request's history stays: what it was, by its ID, and its own entries and events.
+    const replaced = (await audits(r.id)).find((a: any) => a.action === "repository.request_replaced");
+    expect(replaced).toMatchObject({ target_id: first.body.request.id, new_json: JSON.stringify({ replaced_by: relinked.body.request.id }) });
+    expect(JSON.parse(replaced.prior_json)).toMatchObject({ state: "failed", reason: "fork_app_not_configured", source: "upstream", upstream_repo_id: u.id, created_repo_id: null });
+    expect((await audits(r.id)).filter((a: any) => a.action === "repository.requested").map((a: any) => a.target_id)).toEqual([first.body.request.id, relinked.body.request.id]);
+    expect(await inRoom(r.id, (sql) => sql.exec("SELECT type FROM event WHERE type LIKE 'repository.%' ORDER BY seq").toArray().map((e: any) => e.type))).toEqual([
+      "repository.requested", "repository.setup_failed", "repository.requested",
+    ]);
+
+    // That one fails too, and a new managed repository is accepted in its place.
+    expect(await settle(r)).toMatchObject({ state: "failed", reason: "fork_app_not_configured" });
+    const asked = await managed(r);
+    expect(asked.status, asked.text).toBe(200);
+    expect(asked.body.request).toMatchObject({ state: "pending", source: "managed", name: "engineering" });
+    expect(await rowsOf(r.id, "repo_request_source")).toEqual([]);
+    expect((await audits(r.id)).filter((a: any) => a.action === "repository.request_replaced").map((a: any) => a.target_id)).toEqual([first.body.request.id, relinked.body.request.id]);
+  });
+
+  it("counts the new request again on decision 194's counter, and never gives the failed one's place back", async () => {
+    const first = await room();
+    const rooms = [first];
+    for (let i = 1; i < 5; i++) rooms.push(await roomOf(first.owner, { forkApp: i === 4 ? null : "provisioning" }));
+    for (let i = 0; i < 4; i++) expect((await managed(rooms[i], `many-${i}`)).status).toBe(200);
+    // The fifth place is a link that fails.
+    const failing = rooms[4];
+    const asked = await link(failing, await upstream());
+    expect(asked.status, asked.text).toBe(200);
+    expect(await settle(failing)).toMatchObject({ state: "failed", reason: "fork_app_not_configured" });
+    // Asking again in that room is a sixth request: refused at the cap, and the failed request stays as it was.
+    const relink = await link(failing, await upstream());
+    expect([relink.status, relink.code]).toEqual([429, "repository_request_limit"]);
+    const instead = await managed(failing);
+    expect([instead.status, instead.code]).toEqual([429, "repository_request_limit"]);
+    expect(await rowsOf(failing.id, "repo_request")).toMatchObject([{ id: asked.body.request.id, state: "failed" }]);
+    expect((await audits(failing.id)).map((a: any) => a.action)).toEqual(["repository.requested"]);
+  });
+
+  it("still refuses while the request is pending, ready or uncertain", async () => {
+    const r = await room();
+    const u = await upstream();
+    expect((await link(r, u)).status).toBe(200);
+    for (const state of ["pending", "ready", "uncertain"]) {
+      await inRoom(r.id, (sql) => sql.exec("UPDATE repo_request SET state = ?", state));
+      const again = await link(r, await upstream());
+      expect([again.status, again.code], state).toEqual([409, "repo_request_exists"]);
+      const instead = await managed(r);
+      expect([instead.status, instead.code], state).toEqual([409, "repo_request_exists"]);
+    }
+    expect(await rowsOf(r.id, "repo_request")).toHaveLength(1);
+  });
+
+  it("still refuses while the failed request holds a copy awaiting its delete, or a copy is being retired, and accepts once that ends", async () => {
+    const r = await room();
+    const u = await upstream({ script: { ruleset: 403, refuseMintAfter: 1 } });
+    expect((await link(r, u)).status).toBe(200);
+    const fork = await settle(r).then(async (ended) => {
+      const made = (await seen(u.id)).forks[0];
+      expect(ended).toMatchObject({ state: "failed", reason: "setup_call_failed", provider_repo_id: made.id });
+      return made;
+    });
+    for (const asked of [await link(r, await upstream()), await managed(r)]) expect([asked.status, asked.code]).toEqual([409, "repo_request_exists"]);
+    // The copy is deleted: the request holds none, but a copy's retirement that hasn't ended still blocks.
+    await control("/upstream", { id: u.id, installation: u.installation, script: { refuseMintAfter: 0 } });
+    await inRoom(r.id, (sql) => sql.exec("UPDATE repo_request_source SET delete_next_at = 1"));
+    await alarmPass(stub(r.id));
+    expect((await rowsOf(r.id, "repo_request"))[0]).toMatchObject({ state: "failed", provider_repo_id: null });
+    await inRoom(r.id, (sql) => sql.exec("INSERT INTO copy_retirement (copy_id, created_repo_id, cause, state, since) VALUES (?, ?, 'upstream_gone', 'archived', 1)", fork.id, fork.id));
+    const retiring = await link(r, await upstream());
+    expect([retiring.status, retiring.code]).toEqual([409, "repo_request_exists"]);
+    await inRoom(r.id, (sql) => sql.exec("UPDATE copy_retirement SET state = 'deleted', ended_at = 2"));
+    const relinked = await link(r, await upstream());
+    expect(relinked.status, relinked.text).toBe(200);
+    expect(relinked.body.request).toMatchObject({ state: "pending", source: "upstream" });
   });
 });

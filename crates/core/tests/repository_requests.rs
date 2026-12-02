@@ -167,3 +167,14 @@ fn the_window_starts_at_one_edge() {
         i64::MAX - REPOSITORY_REQUEST_WINDOW_MS + 1
     );
 }
+
+#[test]
+fn a_replacement_holds_a_place_of_its_own_and_the_first_request_the_rooms() {
+    use podster_core::provisioning::request_place;
+    assert_eq!(request_place("ws_a", None), "ws_a");
+    assert_eq!(request_place("ws_a", Some("rr_1")), "ws_a/rr_1");
+    assert_ne!(
+        request_place("ws_a", Some("rr_1")),
+        request_place("ws_a", Some("rr_2"))
+    );
+}

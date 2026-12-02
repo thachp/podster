@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { boundedBody, forwardedHeaders, forwardToGateway, isForwardable, MAX_FORWARDED_BODY_BYTES } from "./forward";
+import { boundedBody, forwardedHeaders, forwardToGateway, forwardUpstreamCallback, isForwardable, MAX_FORWARDED_BODY_BYTES } from "./forward";
 
 const APP = "https://app.test";
 
@@ -9,7 +9,7 @@ function gateway(response = new Response("{}")) {
 }
 
 describe("isForwardable", () => {
-  it.each(["/api/auth/sign-in/magic-link", "/api/auth/magic-link/verify", "/api/v1/me", "/api/v1/workspaces/ws_1/tasks", "/api/v1/agents/agt_1/inbox", "/api/orgs", "/api/orgs/org_1/members", "/api/orgs/org_1/members/per_1", "/api/orgs/org_1/invitations", "/api/orgs/org_1/invitations/oin_1", "/api/orgs/org_1/delete", "/api/org-invitations/preview", "/api/org-invitations/accept", "/api/agents", "/api/agents/agt_1/disconnect", "/api/auth/get-session", "/api/auth/sign-out", "/api/auth/sign-in/social", "/api/auth/callback/github", "/api/consent", "/api/claim", "/api/pairing", "/api/pairing/agt_0123456789abcdef0123456789abcdef", "/api/pairing/agt_1/cancel", "/api/pairing/agt_1/activate"])("forwards %s", (path) => expect(isForwardable(path)).toBe(true));
+  it.each(["/api/auth/sign-in/magic-link", "/api/auth/magic-link/verify", "/api/v1/me", "/api/v1/workspaces/ws_1/tasks", "/api/v1/agents/agt_1/inbox", "/api/orgs", "/api/orgs/org_1/members", "/api/orgs/org_1/members/per_1", "/api/orgs/org_1/invitations", "/api/orgs/org_1/invitations/oin_1", "/api/orgs/org_1/delete", "/api/org-invitations/preview", "/api/org-invitations/accept", "/api/agents", "/api/agents/agt_1/disconnect", "/api/auth/get-session", "/api/auth/sign-out", "/api/auth/sign-in/social", "/api/auth/callback/github", "/api/consent", "/api/claim", "/api/pairing", "/api/pairing/agt_0123456789abcdef0123456789abcdef", "/api/pairing/agt_1/cancel", "/api/pairing/agt_1/activate", "/api/github/upstream/install", "/api/github/upstream/installations", "/api/github/upstream/repositories", "/api/workspaces/ws_1/repository/link"])("forwards %s", (path) => expect(isForwardable(path)).toBe(true));
 
   it.each([
     "/api/auth/agent/register",
@@ -51,6 +51,15 @@ describe("isForwardable", () => {
     "/api/v1/uploads/ws_1",
     "/api/v1/uploads/ws_1/obj_1",
     "/api/v1/uploads/ws_1/obj_1/more",
+    "/api/github/upstream",
+    "/api/github/upstream/installx",
+    "/api/github/upstream/repositories/1",
+    "/api/github/other",
+    "/github/upstream/callback",
+    "/api/workspaces/ws_1/repository",
+    "/api/workspaces/ws_1/repository/link/x",
+    "/api/workspaces/ws_1/tasks",
+    "/api/workspaces/ws.1/repository/link",
   ])("refuses %s", (path) => expect(isForwardable(path)).toBe(false));
 });
 
@@ -232,5 +241,45 @@ describe("a body's size", () => {
 
   it("reads a request with no body as empty", async () => {
     expect(await boundedBody(new Request(`${APP}/api/v1/workspaces`, { method: "POST" }), MAX_FORWARDED_BODY_BYTES)).toEqual(new Uint8Array(0));
+  });
+});
+
+describe("forwardUpstreamCallback", () => {
+  const back = (location: string) => new Response(null, { status: 302, headers: { location } });
+  const call = (path = "/github/upstream/callback?installation_id=1&setup_action=install&code=c&state=s", init: RequestInit = {}) =>
+    new Request(`${APP}${path}`, { headers: { cookie: "better-auth.session_token=s", origin: "https://evil.example" }, ...init });
+
+  it.each(["connected", "cancelled", "requested", "refused"])("passes the gateway's %s back to Start a workroom", async (word) => {
+    const { fetch, calls } = gateway(back(`${APP}/workrooms/new?github=${word}`));
+    const response = await forwardUpstreamCallback(call(), { fetch }, APP);
+    expect(response.status).toBe(302);
+    expect(response.headers.get("location")).toBe(`${APP}/workrooms/new?github=${word}`);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(response.headers.get("referrer-policy")).toBe("no-referrer");
+    const [url, init] = calls.mock.calls[0]!;
+    // The query goes on as GitHub gave it, with the person's session, to the gateway as this host.
+    expect(url).toBe(`${APP}/github/upstream/callback?installation_id=1&setup_action=install&code=c&state=s`);
+    expect(new Headers(init.headers).get("cookie")).toContain("better-auth.session_token=s");
+    expect(init.redirect).toBe("manual");
+  });
+
+  it.each([`https://elsewhere.example/workrooms/new?github=connected`, `${APP}/somewhere?github=connected`, `${APP}/workrooms/new?github=other`, `${APP}/workrooms/new?github=connected&code=c`, "::"])("turns any other redirect into refused: %s", async (location) => {
+    const { fetch } = gateway(back(location));
+    const response = await forwardUpstreamCallback(call(), { fetch }, APP);
+    expect(response.headers.get("location")).toBe(`${APP}/workrooms/new?github=refused`);
+  });
+
+  it("passes an answer that isn't a redirect on, unkept, such as the switch being off", async () => {
+    const { fetch } = gateway(Response.json({ error: { code: "not_found" } }, { status: 404 }));
+    const response = await forwardUpstreamCallback(call(), { fetch }, APP);
+    expect(response.status).toBe(404);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+  });
+
+  it("takes only a GET on its own path", async () => {
+    const { fetch, calls } = gateway(back(`${APP}/workrooms/new?github=connected`));
+    expect((await forwardUpstreamCallback(call(undefined, { method: "POST", body: "x" }), { fetch }, APP)).status).toBe(404);
+    expect((await forwardUpstreamCallback(call("/github/upstream/callbackx"), { fetch }, APP)).status).toBe(404);
+    expect(calls).not.toHaveBeenCalled();
   });
 });

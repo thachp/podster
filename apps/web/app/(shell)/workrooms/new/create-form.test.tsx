@@ -640,7 +640,7 @@ describe("role openings when creating a workroom", () => {
       render(<CreateWorkroomForm repo="taken-back" />);
       expect(screen.getByRole("radio", { name: /New repository/ })).toBeDisabled();
       expect(screen.getByRole("region", { name: "Code" })).toHaveTextContent("taken managed repositories away");
-      // Never an existing repository: that needs its own spec first.
+      // "Use my GitHub repository" only while the gateway answers its installations read, which this page has no answer from.
       expect(screen.queryByText(/my GitHub repository/i)).toBeNull();
     });
 

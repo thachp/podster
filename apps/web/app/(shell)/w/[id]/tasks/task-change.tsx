@@ -21,7 +21,8 @@ export type PullRequestChange = {
   reviewed_commit_sha: string | null;
   reviewed_base_sha: string | null;
   commit_changed: boolean;
-  merge_state: "not_requested" | "requested" | "succeeded" | "failed" | "outcome_unknown";
+  /** `sent` (issue 741, slice E7): in a room on the person's own repository, the reviewed commit went there as a pull request, which is final for the task. */
+  merge_state: "not_requested" | "requested" | "succeeded" | "failed" | "outcome_unknown" | "sent";
   merge_reason: string | null;
   merge_sha: string | null;
   merge_observed_at: number | null;
@@ -46,8 +47,19 @@ export type PullRequestChange = {
   viewer_merge_refusal?: string | null;
 };
 
-/** docs/spec/DESIGN.md section 4's merge stage. "Commit changed" outranks the rest until a merge is recorded. */
-export function mergeLabel(change: Pick<PullRequestChange, "merge_state" | "merge_reason" | "commit_changed">) {
+/**
+ * docs/spec/DESIGN.md section 4's merge stage. "Commit changed" outranks the rest until a merge is recorded. In a room on
+ * the person's own repository (issue 741) Podster's merge is "send to GitHub", and the person merges there.
+ */
+export function mergeLabel(change: Pick<PullRequestChange, "merge_state" | "merge_reason" | "commit_changed">, upstream = false) {
+  if (change.merge_state === "sent") return "Sent to GitHub";
+  if (upstream) {
+    if (change.merge_state === "failed") return "Send failed";
+    if (change.merge_state === "outcome_unknown") return "Send outcome unknown";
+    if (change.merge_state === "requested") return "Send requested";
+    if (change.commit_changed) return "Commit changed";
+    return "Not sent";
+  }
   if (change.merge_reason === "unrequested_merge" || change.merge_reason === "unreviewed_merge") return "Merged outside Podster";
   if (change.merge_state === "succeeded") return "Merged";
   if (change.merge_state === "failed") return "Merge failed";
@@ -73,7 +85,7 @@ function Commit({ sha }: { sha: string | null }) {
  * The Release panel's pull request and merge stage, read-only. No merge control here yet: merging is M5 step 7b. Nothing
  * from the pull request's content is shown, because the API keeps none of it.
  */
-export function TaskChangePanel({ change, mergeControl, deployment }: { change: PullRequestChange; mergeControl?: ReactNode; deployment?: ReactNode }) {
+export function TaskChangePanel({ change, mergeControl, deployment, upstream = false, upstreamState }: { change: PullRequestChange; mergeControl?: ReactNode; deployment?: ReactNode; upstream?: boolean; upstreamState?: ReactNode }) {
   const pr = change.pr_state ? `${PR_STATES[change.pr_state] ?? change.pr_state}${change.pr_draft ? " · Draft" : ""}` : "Not read yet";
   return (
     <section className="space-y-2">
@@ -99,9 +111,9 @@ export function TaskChangePanel({ change, mergeControl, deployment }: { change: 
         </dd>
         <dt className="text-muted-foreground">Reviewed commit</dt>
         <dd>{change.reviewed_commit_sha ? <Commit sha={change.reviewed_commit_sha} /> : <span className="text-muted-foreground">Not approved yet</span>}</dd>
-        <dt className="text-muted-foreground">Merge</dt>
+        <dt className="text-muted-foreground">{upstream ? "Send" : "Merge"}</dt>
         <dd>
-          {mergeLabel(change)}
+          {mergeLabel(change, upstream)}
           {change.merge_self_reviewed && change.merge_state !== "not_requested" ? <span className="block text-xs text-foreground">Self-reviewed: nobody else reviewed it</span> : null}
           {change.merge_requested_at ? (
             <span className="block text-xs text-muted-foreground">
@@ -125,19 +137,25 @@ export function TaskChangePanel({ change, mergeControl, deployment }: { change: 
           ) : null}
         </dd>
       </dl>
+      {upstreamState}
       {deployment}
       {change.commit_changed ? (
         <Notice tone="warning" role="note" className="text-sm">
           Commit changed: the pull request&apos;s head moved off the reviewed commit{change.commit_changed_at ? <> <Timestamp at={change.commit_changed_at} /></> : null}. The approval stands for the commit it named, and the way on is a follow-up task.
         </Notice>
       ) : null}
-      {change.merge_state === "requested" ? <p role="status" className="text-sm">Podster is checking the pull request against the reviewed commit and merging it. Reload to see the result.</p> : null}
+      {change.merge_state === "requested" ? (
+        <p role="status" className="text-sm">
+          {upstream ? "Podster is putting the reviewed commit on its working copy and opening a pull request on your repository. Reload to see the result." : "Podster is checking the pull request against the reviewed commit and merging it. Reload to see the result."}
+        </p>
+      ) : null}
       {change.merge_state === "outcome_unknown" ? (
         <Notice tone="warning" role="note" className="text-sm">
-          Podster sent the merge, but couldn&apos;t read GitHub to see what it did. It keeps reading until it knows. Nothing new can be asked for meanwhile.
+          {upstream ? "Podster sent the pull request to GitHub, but couldn't read GitHub to see what happened. It keeps reading until it knows. Nothing new can be asked for meanwhile." : "Podster sent the merge, but couldn't read GitHub to see what it did. It keeps reading until it knows. Nothing new can be asked for meanwhile."}
         </Notice>
       ) : null}
-      {change.merge_state === "failed" || change.merge_reason === "unrequested_merge" || change.merge_reason === "unreviewed_merge" ? <p className="text-sm">{change.merge_state === "failed" ? "The merge didn't happen" : "Podster didn't merge this"}: {failureSentence(change.merge_reason)}.</p> : null}
+      {change.merge_state === "failed" && upstream ? <p className="text-sm">Nothing was sent to GitHub: {failureSentence(change.merge_reason, true)}.</p> : null}
+      {(change.merge_state === "failed" && !upstream) || change.merge_reason === "unrequested_merge" || change.merge_reason === "unreviewed_merge" ? <p className="text-sm">{change.merge_state === "failed" ? "The merge didn't happen" : "Podster didn't merge this"}: {failureSentence(change.merge_reason)}.</p> : null}
       {mergeControl}
       {change.head_in_repository === false ? <p className="text-sm text-foreground">The head branch is no longer in this workroom&apos;s repository.</p> : null}
       {change.base_is_default === false ? <p className="text-sm text-foreground">The pull request no longer targets the repository&apos;s default branch.</p> : null}

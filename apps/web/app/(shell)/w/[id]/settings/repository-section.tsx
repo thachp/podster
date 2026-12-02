@@ -7,7 +7,7 @@ import { CommandNotice, useCommands } from "../team/commands";
 import { ConfirmAction } from "../team/confirm-action";
 import { FIELD } from "../team/field";
 import { StateBadge } from "./state-badge";
-import { dayOf, describe, explainRepositoryRefusal, nameProblem, publicWarning, repositoryUrl, REQUESTS_CLOSED, retryOffered, type RoomRepository } from "./repository-model";
+import { dayOf, describe, explainRepositoryRefusal, isUpstream, minuteOf, nameProblem, publicWarning, repositoryUrl, REQUESTS_CLOSED, retryOffered, type RoomRepository } from "./repository-model";
 import { Notice } from "@/components/design-system/layout";
 
 function Warning({ name, organization }: { name?: string; organization: string | null | undefined }) {
@@ -51,6 +51,10 @@ export function RepositorySection({ roomId, state, runsRepository, archived }: {
   const mayAsk = runsRepository && !closed && !archived && !request && !repository;
   const fullName = repository ? visibleText(repository.full_name) : null;
   const url = repository ? repositoryUrl(repository.full_name) : null;
+  // A working copy of the person's own repository (issue 741): its name and visibility are GitHub's last report, display only.
+  const upstream = isUpstream(state);
+  const upstreamName = repository?.upstream_full_name ? visibleText(repository.upstream_full_name) : null;
+  const upstreamUrl = repository?.upstream_full_name ? repositoryUrl(repository.upstream_full_name) : null;
 
   const create = () => send(base, { name, visibility: "public" }, "Asked for the repository. Setup runs now; reload to see the result.", { explain: explainRepositoryRefusal, onOk: () => setName("") });
   const retry = () => send(`${base}/retry`, {}, "Setup is running again. Reload to see the result.", { explain: explainRepositoryRefusal });
@@ -67,7 +71,27 @@ export function RepositorySection({ roomId, state, runsRepository, archived }: {
 
       {repository ? (
         <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-sm">
-          <dt className="text-muted-foreground">Repository</dt>
+          <dt className="text-muted-foreground">Source</dt>
+          <dd>{upstream ? "Your GitHub repository, through a working copy" : "A new repository Podster set up"}</dd>
+          {upstream ? (
+            <>
+              <dt className="text-muted-foreground">Your repository</dt>
+              <dd className="min-w-0 break-all font-mono">
+                {upstreamName && upstreamUrl ? (
+                  <a href={upstreamUrl} target="_blank" rel="noopener noreferrer nofollow" className="text-primary underline">
+                    {upstreamName}
+                  </a>
+                ) : (
+                  (upstreamName ?? <span className="font-sans text-muted-foreground">Not read yet</span>)
+                )}
+              </dd>
+              <dt className="text-muted-foreground">Its visibility</dt>
+              <dd>{repository.upstream_visibility === "public" ? "Public on GitHub" : repository.upstream_visibility === "private" ? "Private on GitHub" : "Not read yet"}</dd>
+              <dt className="text-muted-foreground">Last synced</dt>
+              <dd>{repository.synced_at ? minuteOf(repository.synced_at) : "Not yet"}</dd>
+            </>
+          ) : null}
+          <dt className="text-muted-foreground">{upstream ? "Working copy" : "Repository"}</dt>
           <dd className="min-w-0 break-all font-mono">
             {url ? (
               <a href={url} target="_blank" rel="noopener noreferrer nofollow" className="text-primary underline">
@@ -94,7 +118,13 @@ export function RepositorySection({ roomId, state, runsRepository, archived }: {
 
       {request && !repository ? (
         <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-sm">
-          <dt className="text-muted-foreground">Name asked for</dt>
+          {upstream ? (
+            <>
+              <dt className="text-muted-foreground">Source</dt>
+              <dd>Your GitHub repository, through a working copy</dd>
+            </>
+          ) : null}
+          <dt className="text-muted-foreground">{upstream ? "Working copy's name" : "Name asked for"}</dt>
           <dd className="min-w-0 break-all font-mono">{visibleText(request.name)}</dd>
           <dt className="text-muted-foreground">Asked on</dt>
           <dd>{dayOf(request.requested_at)}</dd>

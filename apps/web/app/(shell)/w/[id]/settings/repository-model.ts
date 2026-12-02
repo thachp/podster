@@ -3,8 +3,35 @@ import type { GatewayResult } from "@/lib/gateway/result";
 import { explainRefusal } from "../team/model";
 
 /** M5 managed repositories (ADR 0009). Every field here is what the room's read said; none of it decides anything. */
-export type RepoRequest = { id: string; state: "pending" | "ready" | "failed" | "uncertain"; name: string; visibility: "public" | "private"; reason: string | null; requested_by: string; requested_at: number; updated_at: number; attempts_left: number };
-export type RepoLink = { id: string; provider: "github"; provider_repo_id: number; full_name: string; visibility: "public" | "private"; default_branch: string; status: "ready" | "degraded" | "suspended"; status_reason: string | null; created_at: number; verified_at: number | null; updated_at: number };
+/**
+ * `source` (issue 741, slice E5): `managed`, a new repository Podster made, or `upstream`, a working copy of the person's
+ * own GitHub repository. Optional, so a read from before it renders as `managed`.
+ */
+export type RepoSource = "managed" | "upstream";
+export type RepoRequest = { id: string; state: "pending" | "ready" | "failed" | "uncertain"; name: string; visibility: "public" | "private"; reason: string | null; requested_by: string; requested_at: number; updated_at: number; attempts_left: number; source?: RepoSource };
+/** For `upstream`: the upstream's name and visibility as GitHub last reported them, display only, and when the copy last synced (slice E6). */
+export type RepoLink = {
+  id: string;
+  provider: "github";
+  provider_repo_id: number;
+  full_name: string;
+  visibility: "public" | "private";
+  default_branch: string;
+  status: "ready" | "degraded" | "suspended";
+  status_reason: string | null;
+  created_at: number;
+  verified_at: number | null;
+  updated_at: number;
+  source?: RepoSource;
+  upstream_full_name?: string | null;
+  upstream_visibility?: "public" | "private" | null;
+  synced_at?: number | null;
+};
+/**
+ * A pull request Podster opened on the person's own repository for a task's reviewed commit (issue 741, slice E7), as
+ * Podster last read it. GitHub is the source of truth; display only.
+ */
+export type UpstreamPullRequest = { task_id: string; submission_no: number; pr_number: number; commit_sha: string; state: "open" | "merged" | "closed"; opened_at: number; observed_at: number };
 /**
  * `delegated` is present only for the room's owner and admins, and only when the API could read it. `may_request` is the
  * API's word on whether this person could ask for the repository or retry its setup: an owner or admin whom this
@@ -17,7 +44,12 @@ export type RoomRepository = {
   may_request?: boolean;
   /** The GitHub organization Podster's repositories are made in, as the server's configuration names it. Null or absent while it isn't configured. */
   organization?: string | null;
+  /** Each task's pull request on the upstream, in a room whose link is `upstream`. Optional, so an older read still renders. */
+  upstream_pull_requests?: UpstreamPullRequest[];
 };
+
+/** Whether the room's repository is a working copy of the person's own GitHub repository, by the link's or the request's `source`. */
+export const isUpstream = (state: Pick<RoomRepository, "request" | "repository"> | null | undefined) => (state?.repository?.source ?? state?.request?.source) === "upstream";
 
 /** Shown to an owner or admin the deployment doesn't let ask, in place of the controls. */
 export const REQUESTS_CLOSED = "Creating a repository isn't available to your account on this Podster deployment yet, so one can't be created or set up again from here.";
@@ -105,6 +137,22 @@ const REASONS: Record<string, string> = {
   retry_limit_reached: "Setup has run as many times as a workroom is allowed.",
   authority_lost: "The authority to set it up ended before setup finished.",
   internal_error: "Something went wrong in Podster.",
+  // A working copy of the person's own repository (issue 741).
+  existing_repositories_off: "Podster had switched using your own GitHub repository off when setup ran.",
+  fork_app_not_configured: "Podster's GitHub setup for copying repositories wasn't complete when this ran.",
+  fork_exists: "Podster's GitHub organization already holds a copy of this repository, so it didn't make another.",
+  fork_check_incomplete: "Your repository has more copies on GitHub than Podster reads, so it couldn't rule out one of its own.",
+  private_upstream_not_supported: "Private repositories need a plan Podster doesn't have yet.",
+  private_upstream_public_room: "A private repository can only be used by a private workroom.",
+  repository_too_large: "Your repository is over the 1 GB size limit.",
+  upstream_archived: "Your repository is archived on GitHub.",
+  upstream_empty: "Your repository is empty, so there was nothing to copy.",
+  upstream_gone: "GitHub says your repository isn't there any more.",
+  upstream_access_lost: "Podster's GitHub App no longer reaches your repository: it was uninstalled or suspended, or the repository was taken off it.",
+  network_changed: "Your repository's visibility changed on GitHub.",
+  fork_not_allowed: "Your organization doesn't allow forks of private repositories. An owner can change that on GitHub.",
+  upstream_is_fork: "Your repository is itself a fork.",
+  sync_diverged: "The copy's default branch no longer follows yours, so Podster stopped bringing it up to date. It never force-updates.",
 };
 
 export const reasonSentence = (code: string | null) => (code && REASONS[code]) ?? (code ? `Setup stopped (${code}).` : "Setup stopped.");
@@ -112,13 +160,19 @@ export const reasonSentence = (code: string | null) => (code && REASONS[code]) ?
 /** The room's repository state in plain words: a short label for the badge, and what it means. */
 export function describe(state: RoomRepository): { label: string; meaning: StatusMeaning; text: string } {
   const { request, repository } = state;
+  const upstream = isUpstream(state);
   if (repository) {
+    if (repository.status === "ready" && upstream)
+      return { label: "Ready", meaning: "done", text: "Agents with a push grant work in Podster's copy of your repository. Approved work is sent to your repository on GitHub as a pull request, and you merge it there." };
     if (repository.status === "ready") return { label: "Ready", meaning: "done", text: "Agents with a push grant can work on tasks in this repository." };
+    if (upstream && repository.status_reason && REASONS[repository.status_reason])
+      return { label: repository.status === "degraded" ? "Degraded" : "Suspended", meaning: "failed", text: `${REASONS[repository.status_reason]} Coding tasks are blocked until that's fixed. Nothing in it was deleted.` };
     if (repository.status === "degraded")
       return { label: "Degraded", meaning: "failed", text: "Podster found the repository's rules or settings differ from what it needs, so coding tasks are blocked until that's fixed." };
     return { label: "Suspended", meaning: "failed", text: "This repository is marked suspended, so coding tasks are blocked. Nothing in it was deleted." };
   }
   if (!request) return { label: "None", meaning: "neutral", text: "This workroom has no repository." };
+  if (request.state === "pending" && upstream) return { label: "Setting up", meaning: "building", text: "Setting up the working copy: Podster is copying your repository into its GitHub organization and setting its rules. This page shows the result when you reload it." };
   if (request.state === "pending") return { label: "Setting up", meaning: "building", text: "Podster is creating the repository and setting its rules. This page shows the result when you reload it." };
   if (request.state === "uncertain")
     return {
@@ -210,3 +264,6 @@ export function expiryFromDay(day: string, now: number): { at: number | null; pr
 }
 
 export const dayOf = (at: number) => new Date(at).toISOString().slice(0, 10);
+
+/** A day and a time, in UTC, as the room's repository panel says when the copy last synced. */
+export const minuteOf = (at: number) => `${new Date(at).toISOString().slice(0, 16).replace("T", " ")} UTC`;

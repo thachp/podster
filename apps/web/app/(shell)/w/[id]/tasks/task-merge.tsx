@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { clientCommand, clientQuery } from "@/lib/gateway/client";
 import { visibleText } from "@/lib/public/visible-text";
 import { SheetFailureSlot, shownCode, type SheetApi } from "@/components/sheet/target-sheet";
-import type { RepoGrant, RoomRepository } from "../settings/repository-model";
+import { isUpstream, type RepoGrant, type RoomRepository } from "../settings/repository-model";
 import type { LoadedTask } from "./task-sheet";
 import type { PullRequestChange } from "./task-change";
 import { MERGE_RELEASES_NOTHING } from "./release-stage";
@@ -107,6 +107,10 @@ const HINTED_REASONS: Record<string, string> = { self_merge: SELF_MERGE_REASON, 
 
 /** Said wherever merging is offered: approving a task and merging its commit are two separate steps. */
 export const APPROVING_DOESNT_MERGE = "Approving doesn't merge. Merging is a separate step.";
+/** The same, in a room on the person's own repository (issue 741), where Podster's merge is sending a pull request. */
+export const APPROVING_DOESNT_SEND = "Approving doesn't send anything to GitHub. Sending is a separate step.";
+/** The control's name there (EXISTING-REPO.md section 5). */
+export const SEND_TO_GITHUB = "Send to GitHub";
 
 /** Why a requested merge ended without merging, from `merge_reason`. Never the provider's own text. */
 const FAILURES: Record<string, string> = {
@@ -168,7 +172,23 @@ export const reviewAgainRefusal = <T extends { ok: boolean; code?: string; messa
 const NOTHING_RECORDED = new Set(["merge_unavailable", "standing_unknown"]);
 export const definiteMergeRefusal = <T extends { ok: boolean; status?: number; code?: string }>(result: T): T => (!result.ok && result.code && NOTHING_RECORDED.has(result.code) ? { ...result, status: 409 } : result);
 
-export const failureSentence = (code: string | null) => (code && FAILURES[code]) ?? (code ? `the merge stopped (${code})` : "the merge stopped");
+/**
+ * Why sending to GitHub ended without a pull request (issue 741, slice E7), where it differs from a merge's: `commit_changed`
+ * there means the copy's branch for the task already holds another commit.
+ */
+const SEND_FAILURES: Record<string, string> = {
+  commit_changed: "the working copy's branch for this task already holds another commit, so the way on is a follow-up task",
+  upstream_pr_conflict: "your repository already has a pull request from this task's branch that isn't Podster's own, so none was opened beside it",
+  upstream_access_lost: "Podster's GitHub App no longer reaches your repository: it was uninstalled or suspended, or the repository was taken off it",
+  upstream_gone: "GitHub says your repository isn't there any more",
+  upstream_archived: "your repository is archived on GitHub",
+  existing_repositories_off: "using your own GitHub repository was switched off after it was asked for",
+  repo_not_ready: "the working copy wasn't ready",
+  provider_refused: "GitHub refused to open the pull request",
+  merge_attempts_exhausted: "Podster tried as many times as it's allowed, so someone needs to ask again",
+};
+
+export const failureSentence = (code: string | null, upstream = false) => (code && upstream ? SEND_FAILURES[code] : undefined) ?? (code && FAILURES[code]) ?? (code && SEND_FAILURES[code]) ?? (code ? `${upstream ? "sending" : "the merge"} stopped (${code})` : upstream ? "sending stopped" : "the merge stopped");
 
 /** Commits are shown only as hex, cut to 12 characters. */
 export const shortSha = (sha: string | null | undefined) => (sha && /^[0-9a-f]{7,64}$/i.test(sha) ? sha.slice(0, 12) : null);
@@ -215,6 +235,9 @@ export function MergeControl({ api, me }: { api: SheetApi<LoadedTask>; me: strin
   const change = data.change;
   const [holds, setHolds] = useState(false);
   const [branch, setBranch] = useState<string | null>(null);
+  // In a room on the person's own repository the same command sends a pull request there (issue 741, EXISTING-REPO.md
+  // section 5). Display only: the command's job decides what it does from the room's link.
+  const [upstream, setUpstream] = useState<{ name: string | null } | null>(null);
   const [open, setOpen] = useState(false);
   const [acknowledged, setAcknowledged] = useState(false);
   const commit = change ? shortSha(change.reviewed_commit_sha) : null;
@@ -235,6 +258,7 @@ export function MergeControl({ api, me }: { api: SheetApi<LoadedTask>; me: strin
         if (controller.signal.aborted) return;
         setHolds(grants.ok && holdsMergeGrant(grants.data.grants, me));
         setBranch(repository.ok && repository.data.repository ? visibleText(repository.data.repository.default_branch) : null);
+        setUpstream(repository.ok && isUpstream(repository.data) ? { name: repository.data.repository?.upstream_full_name ? visibleText(repository.data.repository.upstream_full_name) : null } : null);
       })
       .catch(() => undefined);
     return () => controller.abort();
@@ -254,6 +278,7 @@ export function MergeControl({ api, me }: { api: SheetApi<LoadedTask>; me: strin
     );
   }
   const target = branch ? `the repository's default branch, ${branch}` : "the repository's default branch";
+  const yours = upstream?.name ? `your repository, ${upstream.name}` : "your repository";
 
   const needsAck = change.public_acknowledgement_for_viewer === true;
   const merge = async () => {
@@ -268,7 +293,15 @@ export function MergeControl({ api, me }: { api: SheetApi<LoadedTask>; me: strin
   return (
     <div className="space-y-2">
       <p id="merge-what" className="text-sm text-muted-foreground">
-        Merging asks Podster to merge reviewed commit {commit} into {target}. {APPROVING_DOESNT_MERGE} {MERGE_RELEASES_NOTHING}
+        {upstream ? (
+          <>
+            Sending asks Podster to open a pull request from reviewed commit {commit} on {yours}. You merge it on GitHub. {APPROVING_DOESNT_SEND}
+          </>
+        ) : (
+          <>
+            Merging asks Podster to merge reviewed commit {commit} into {target}. {APPROVING_DOESNT_MERGE} {MERGE_RELEASES_NOTHING}
+          </>
+        )}
       </p>
       <AlertDialog
         open={open}
@@ -280,15 +313,21 @@ export function MergeControl({ api, me }: { api: SheetApi<LoadedTask>; me: strin
       >
         <AlertDialogTrigger asChild>
           <Button type="button" size="sm" aria-describedby="merge-what" disabled={saving} className="max-md:h-11 max-md:px-4">
-            {change.merge_state === "failed" ? "Ask to merge again" : "Merge reviewed commit"}
+            {upstream ? (change.merge_state === "failed" ? `${SEND_TO_GITHUB} again` : SEND_TO_GITHUB) : change.merge_state === "failed" ? "Ask to merge again" : "Merge reviewed commit"}
           </Button>
         </AlertDialogTrigger>
         <AlertDialogContent onEscapeKeyDown={(event) => saving && event.preventDefault()}>
           <AlertDialogHeader>
-            <AlertDialogTitle className="break-words">Merge reviewed commit {commit}?</AlertDialogTitle>
-            <AlertDialogDescription className="break-words">
-              Podster merges exactly commit <code className="font-mono">{commit}</code>, the one approved in submission {data.task.approved_submission_no}, into {target}, as a merge commit. If the pull request has changed since review, nothing is merged. The repository is public, so the merge is public as soon as it lands. {MERGE_RELEASES_NOTHING}
-            </AlertDialogDescription>
+            <AlertDialogTitle className="break-words">{upstream ? <>Send reviewed commit {commit} to GitHub?</> : <>Merge reviewed commit {commit}?</>}</AlertDialogTitle>
+            {upstream ? (
+              <AlertDialogDescription className="break-words">
+                Podster puts exactly commit <code className="font-mono">{commit}</code>, the one approved in submission {data.task.approved_submission_no}, on a branch of its working copy, and opens a pull request from it into the default branch of {yours}. Podster doesn&apos;t merge it: you do, on GitHub, under your own rules and checks. If that branch already holds another commit, nothing is sent. The pull request is public, as your repository is.
+              </AlertDialogDescription>
+            ) : (
+              <AlertDialogDescription className="break-words">
+                Podster merges exactly commit <code className="font-mono">{commit}</code>, the one approved in submission {data.task.approved_submission_no}, into {target}, as a merge commit. If the pull request has changed since review, nothing is merged. The repository is public, so the merge is public as soon as it lands. {MERGE_RELEASES_NOTHING}
+              </AlertDialogDescription>
+            )}
             {needsAck ? (
               <Notice as="div" tone="warning" role="note" className="space-y-2 text-sm">
                 <p>{PUBLIC_SELF_MERGE_WARNING}</p>
@@ -312,7 +351,7 @@ export function MergeControl({ api, me }: { api: SheetApi<LoadedTask>; me: strin
                 void merge();
               }}
             >
-              {saving ? "Asking…" : "Merge"}
+              {saving ? "Asking…" : upstream ? "Send" : "Merge"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

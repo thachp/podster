@@ -20,6 +20,7 @@ import { TaskChangePanel } from "./task-change";
 import { CYCLE_FAILURE_SLOT, TaskCycleRow } from "./task-cycle";
 import type { CyclesOn } from "./cycles-model";
 import { MergeControl } from "./task-merge";
+import { TaskReleasePanel } from "./upstream-pr";
 import { DeploymentStageRow } from "./task-release-stage";
 import { mayManageAssets } from "@/components/files/model";
 import { ApprovedMark, TaskStatusBadge, Timestamp } from "./task-bits";
@@ -364,7 +365,7 @@ export function TaskBody({ api, me, names, orgNames, outside, onTaskRead, pageHr
         </div>
         <div hidden={tab !== "release"}>
           {data.change ? (
-            <TaskChangePanel change={data.change} mergeControl={isArchivedRoom(data.room) ? null : <MergeControl api={api} me={me} />} deployment={<DeploymentStageRow workspace={data.workspace} taskId={task.id} change={data.change} />} />
+            <TaskReleasePanel workspace={data.workspace} taskId={task.id} change={data.change} mergeControl={isArchivedRoom(data.room) ? null : <MergeControl api={api} me={me} />} deployment={<DeploymentStageRow workspace={data.workspace} taskId={task.id} change={data.change} />} />
           ) : (
             <p className="text-sm text-muted-foreground">No pull request is linked to this task, so there&apos;s nothing to release from here.</p>
           )}

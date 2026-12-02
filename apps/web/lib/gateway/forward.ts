@@ -7,9 +7,15 @@ const PAIRING = [/^\/api\/pairing$/, /^\/api\/pairing\/[A-Za-z0-9_-]{1,128}(\/(c
 
 /** The session paths a browser may use through this host. Agent Auth, capabilities and MCP stay on the gateway's host. */
 const PERSON_AUTH = [/^\/api\/auth\/sign-in\/(social|email|magic-link)$/, /^\/api\/auth\/magic-link\/verify$/, /^\/api\/auth\/sign-up\/email$/, /^\/api\/auth\/sign-out$/, /^\/api\/auth\/callback\/[\w-]+$/, /^\/api\/auth\/get-session$/, /^\/api\/auth\/error$/];
+/**
+ * "Use my GitHub repository" (issue 741, EXISTING-REPO.md section 9): the install start, the installations and picker
+ * reads, and the link. Exactly these. The gateway checks the session, the origin and the person's GitHub token, adds the
+ * verified IDs to the assertion only on the link route, and the room decides.
+ */
+const UPSTREAM = [/^\/api\/github\/upstream\/(install|installations|repositories)$/, /^\/api\/workspaces\/[A-Za-z0-9_-]{1,128}\/repository\/link$/];
 // An organization's delete (decision 278) is listed on its own: without it the delete dialog's request was refused here
 // with `not_found` and never reached the gateway (issue 742). The gateway takes its lock, and Rust decides.
-const DASHBOARD = [/^\/api\/v1\//, /^\/api\/orgs$/, /^\/api\/orgs\/org_[\w-]+\/(members|invitations)(\/[\w-]+)?$/, /^\/api\/orgs\/org_[\w-]+\/delete$/, /^\/api\/org-invitations\/(preview|accept)$/, /^\/api\/agents(\/|$)/, /^\/api\/consent$/, /^\/api\/claim$/, ...PAIRING];
+const DASHBOARD = [/^\/api\/v1\//, /^\/api\/orgs$/, /^\/api\/orgs\/org_[\w-]+\/(members|invitations)(\/[\w-]+)?$/, /^\/api\/orgs\/org_[\w-]+\/delete$/, /^\/api\/org-invitations\/(preview|accept)$/, /^\/api\/agents(\/|$)/, /^\/api\/consent$/, /^\/api\/claim$/, ...PAIRING, ...UPSTREAM];
 
 export function isForwardable(path: string) {
   // A collapsed slash or dot segment could reach something the gateway's prefix checks didn't look at.
@@ -18,6 +24,13 @@ export function isForwardable(path: string) {
   if (path.startsWith("/api/v1/uploads")) return false;
   return PERSON_AUTH.some((route) => route.test(path)) || DASHBOARD.some((route) => route.test(path));
 }
+
+/**
+ * GitHub's return from the upstream App's install page (issue 741). Its setup URL names this host, where the person's
+ * session lives, and the gateway's own host has none (EXISTING-REPO.md section 9), so this path alone outside `/api` is
+ * passed on, and only as a GET.
+ */
+export const UPSTREAM_CALLBACK_PATH = "/github/upstream/callback";
 
 export const ORG_COOKIE = "podster-org";
 
@@ -101,4 +114,39 @@ export async function forwardToGateway(request: Request, gateway: Pick<Fetcher, 
   const headers = new Headers(response.headers);
   headers.set("cache-control", "no-store");
   return new Response(response.body, { status: response.status, headers });
+}
+
+/** Where the callback may send the browser: Start a workroom on this host, with one outcome word (the gateway's contract). */
+const CALLBACK_OUTCOMES = new Set(["connected", "cancelled", "requested", "refused"]);
+
+/**
+ * Passes GitHub's return on to the gateway (issue 741, slice E9), with the person's cookie and the query exactly as GitHub
+ * gave it: the gateway checks the `state`, exchanges the code and decides nothing about a room. Its answer is a redirect
+ * to Start a workroom with an outcome word, and only that is passed back: any other redirect becomes `refused`, so this
+ * host never sends the browser somewhere the gateway's contract doesn't name. The address held a code and a `state`, so
+ * nothing keeps the answer and no referrer leaves it.
+ */
+export async function forwardUpstreamCallback(request: Request, gateway: Pick<Fetcher, "fetch">, appUrl: string): Promise<Response> {
+  const url = new URL(request.url);
+  const quiet = { "cache-control": "no-store", "referrer-policy": "no-referrer" };
+  if (url.pathname !== UPSTREAM_CALLBACK_PATH || request.method !== "GET") return Response.json({ error: { code: "not_found", message: "not_found" } }, { status: 404, headers: quiet });
+  const sent = forwardedHeaders(request.headers);
+  sent.delete("content-type");
+  const response = await gateway.fetch(new URL(url.pathname + url.search, appUrl).toString(), { method: "GET", headers: sent, redirect: "manual" });
+  if (response.status < 300 || response.status >= 400) {
+    const headers = new Headers(response.headers);
+    for (const [name, value] of Object.entries(quiet)) headers.set(name, value);
+    return new Response(response.body, { status: response.status, headers });
+  }
+  await response.body?.cancel().catch(() => undefined);
+  const own = new URL(appUrl);
+  let outcome = "refused";
+  try {
+    const location = new URL(response.headers.get("location") ?? "", own);
+    const word = location.searchParams.get("github") ?? "";
+    if (location.origin === own.origin && location.pathname === "/workrooms/new" && [...location.searchParams.keys()].length === 1 && CALLBACK_OUTCOMES.has(word)) outcome = word;
+  } catch {
+    // An address that doesn't parse is treated as a refusal.
+  }
+  return new Response(null, { status: 302, headers: { location: `${own.origin}/workrooms/new?github=${outcome}`, ...quiet } });
 }

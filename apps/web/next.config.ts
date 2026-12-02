@@ -10,8 +10,9 @@ const nextConfig: NextConfig = {
         // which send their own: the page's CSP allows no script at all (ADR 0008).
         // Nor the preview access page (M8 step 7), which sends its own, `no-referrer` and `no-store` among them, since its
         // answer carries a ticket in the address it sends the browser to.
-        // Exactly those four: anything else under `/p/` or `/p-assets/`, such as `/p/x/y`, is the dashboard's and gets its headers.
-        source: "/((?!api/|p/[^/]+$|p-assets/style$|robots\\.txt$|preview-access$).*)",
+        // Nor GitHub's return from the upstream App's install (issue 741), which sends its own, since its address carries a code.
+        // Exactly those: anything else under `/p/` or `/p-assets/`, such as `/p/x/y`, is the dashboard's and gets its headers.
+        source: "/((?!api/|p/[^/]+$|p-assets/style$|robots\\.txt$|preview-access$|github/upstream/callback$).*)",
         headers: SECURITY_HEADERS.map(([key, value]) => ({ key, value })),
       },
       {

@@ -24,13 +24,21 @@
 # its own bundled roots. At run time Runner's fixed environment for a Python room points uv's cache at /work/.cache/uv,
 # names this Python as the only one uv may use, and turns uv's Python downloads off. Projects make their virtual
 # environments in /work, since the image is read-only.
+#
+# Each download's address is an ARG (UV_URL and PYTHON_URL) whose default is the address named above, and Runner never
+# passes another. Only Runner's real-Docker test in CI does, with a loopback address serving the same file from CI's
+# cache (apps/runner/scripts/toolchain-files.mjs), since a remote ADD is fetched again on every build and the download
+# sites refuse hosted CI's shared egress at times (CI runs 45600622961, 46897455248). The sums below are checked
+# whichever address served the file.
 ARG BASE
 ARG ARCH
 
 FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc AS fetch
 ARG ARCH
-ADD https://github.com/astral-sh/uv/releases/download/0.13.9/uv-${ARCH}-unknown-linux-gnu.tar.gz /fetch/uv.tar.gz
-ADD https://github.com/astral-sh/python-build-standalone/releases/download/20261110/cpython-3.14.10%2B20261110-${ARCH}-unknown-linux-gnu-install_only_stripped.tar.gz /fetch/python.tar.gz
+ARG UV_URL=https://github.com/astral-sh/uv/releases/download/0.13.9/uv-${ARCH}-unknown-linux-gnu.tar.gz
+ARG PYTHON_URL=https://github.com/astral-sh/python-build-standalone/releases/download/20261110/cpython-3.14.10%2B20261110-${ARCH}-unknown-linux-gnu-install_only_stripped.tar.gz
+ADD ${UV_URL} /fetch/uv.tar.gz
+ADD ${PYTHON_URL} /fetch/python.tar.gz
 RUN cd /fetch \
  && case "$ARCH/$(dpkg --print-architecture)" in \
       aarch64/arm64) printf '%s  %s\n' \

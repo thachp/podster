@@ -523,7 +523,7 @@ describe("Runner's own source", () => {
       'node scripts/install-check.mjs "$RUNNER_TEMP/pack/podster-$(node -p "require(\'./package.json\').version").tgz"',
       // S-47's Linux Docker proof: on this runner's Docker, gated on all three of its tests having run and passed.
       "docker version --format '{{.Server.Version}}'",
-      // Maven's tarball from CI's cache, keyed by its pinned SHA-512, fetched from Maven Central only on a miss.
+      // Every toolchain download from CI's cache, keyed by the Dockerfiles' pins, fetched from their addresses only on a miss.
       'node scripts/toolchain-files.mjs fetch "$RUNNER_TEMP/runner-toolchain-files"',
       'npx vitest run --config vitest.linux.config.ts --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/linux-docker.json"',
       "|",
@@ -537,6 +537,15 @@ describe("Runner's own source", () => {
     expect(job).toContain('RUNNER_LINUX_DOCKER: "1"');
     expect(job).toContain("run: node scripts/toolchain-files.mjs key >> \"$GITHUB_OUTPUT\"");
     expect(job).toContain("key: runner-toolchain-files-${{ steps.toolchain-files-key.outputs.key }}");
+    // Restored before the fetch, and saved right after it on a miss, so a later failing step can't lose it.
+    const restore = job.indexOf("uses: actions/cache/restore@");
+    const fetch = job.indexOf('run: node scripts/toolchain-files.mjs fetch "$RUNNER_TEMP/runner-toolchain-files"');
+    const save = job.indexOf("uses: actions/cache/save@");
+    expect(restore).toBeGreaterThan(0);
+    expect(fetch).toBeGreaterThan(restore);
+    expect(save).toBeGreaterThan(fetch);
+    expect(job).toContain("- if: ${{ steps.toolchain-files-cache.outputs.cache-hit != 'true' }}\n        uses: actions/cache/save@");
+    expect(job.match(/key: runner-toolchain-files-\$\{\{ steps\.toolchain-files-key\.outputs\.key \}\}/g)?.length).toBe(2);
     expect(job).toContain("RUNNER_TOOLCHAIN_FILES: ${{ runner.temp }}/runner-toolchain-files");
     expect(job).toMatch(/r\.numPassedTests === 16 && r\.numFailedTests === 0 && r\.numPendingTests === 0/);
     expect(job.split("\n").filter((line) => !line.trim().startsWith("#")).join("\n")).not.toMatch(/deploy|wrangler|publish|secrets\./);

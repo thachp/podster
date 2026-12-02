@@ -35,12 +35,19 @@
 # the runtime's named mutexes' shared memory (~/.dotnet/corefx, kept under HOME whatever else is set) follow HOME,
 # which Runner sets to /work/.cache/home for every room. Builds go to each project's own bin and obj
 # folders under /work. NuGet reaches api.nuget.org through HTTPS_PROXY, which .NET reads, when the room's network lists it.
+#
+# Each download's address is an ARG (DOTNET_URL) whose default is the address named above, and Runner never passes
+# another. Only Runner's real-Docker test in CI does, with a loopback address serving the same file from CI's cache
+# (apps/runner/scripts/toolchain-files.mjs), since a remote ADD is fetched again on every build and the download sites
+# refuse hosted CI's shared egress at times (CI runs 45600622961, 46897455248). The sums below are checked whichever
+# address served the file.
 ARG BASE
 ARG ARCH
 
 FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc AS fetch
 ARG ARCH
-ADD https://builds.dotnet.microsoft.com/dotnet/Sdk/10.0.404/dotnet-sdk-10.0.404-linux-${ARCH}.tar.gz /fetch/dotnet.tar.gz
+ARG DOTNET_URL=https://builds.dotnet.microsoft.com/dotnet/Sdk/10.0.404/dotnet-sdk-10.0.404-linux-${ARCH}.tar.gz
+ADD ${DOTNET_URL} /fetch/dotnet.tar.gz
 RUN cd /fetch \
  && case "$ARCH/$(dpkg --print-architecture)" in \
       arm64/arm64) printf '%s  %s\n' \

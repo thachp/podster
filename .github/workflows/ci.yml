@@ -564,19 +564,29 @@ jobs:
       # And the toolchain images' proof (test/toolchains-docker.test.ts): Runner builds the Rust, Python, .NET and Java
       # images FROM its task image, and cargo, uv, dotnet, javac and mvn build and run offline in them under Runner's own run flags.
       - run: docker version --format '{{.Server.Version}}'
-      # Maven Central answers 429 to hosted CI's shared egress (run 45600622961), and Sonatype asks tools to cache rather
-      # than fetch on every run. So Maven's tarball is kept here, keyed by the SHA-512 the Java Dockerfile pins, fetched
-      # from Maven Central only on a miss, and served to the Java builds on 127.0.0.1 (RUNNER_TOOLCHAIN_FILES). The
-      # Dockerfile still checks that SHA-512; Runner itself always fetches from Maven Central.
+      # A Dockerfile's remote ADD is fetched again on every build, and the download sites refuse hosted CI's shared egress
+      # at times: Maven Central answered 429 (run 45600622961) and GitHub's release downloads 403 (run 46897455248, the
+      # Temurin JDK fetched a second time in one job). So every toolchain download (Rust, uv and CPython, the .NET SDK,
+      # the JDK and Maven) is kept here, keyed by the addresses and sums the toolchain Dockerfiles pin, fetched from those
+      # addresses only on a miss and kept only if it hashes to its pin, and served to the builds on 127.0.0.1 through each
+      # Dockerfile's address ARG (RUNNER_TOOLCHAIN_FILES). Every Dockerfile still checks its pinned sums; Runner itself
+      # always fetches from the Dockerfiles' own addresses. The cache is saved right after a miss's fetch, so a later
+      # failing step doesn't send the next run back to the download sites.
       - id: toolchain-files-key
         run: node scripts/toolchain-files.mjs key >> "$GITHUB_OUTPUT"
         working-directory: apps/runner
-      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+      - id: toolchain-files-cache
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
         with:
           path: ${{ runner.temp }}/runner-toolchain-files
           key: runner-toolchain-files-${{ steps.toolchain-files-key.outputs.key }}
       - run: node scripts/toolchain-files.mjs fetch "$RUNNER_TEMP/runner-toolchain-files"
         working-directory: apps/runner
+      - if: ${{ steps.toolchain-files-cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ${{ runner.temp }}/runner-toolchain-files
+          key: runner-toolchain-files-${{ steps.toolchain-files-key.outputs.key }}
       - run: npx vitest run --config vitest.linux.config.ts --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/linux-docker.json"
         working-directory: apps/runner
         env:

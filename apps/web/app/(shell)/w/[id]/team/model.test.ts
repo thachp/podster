@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addableAgents, explainRefusal, isExternal, memberNamesOf, relationship, roomPeopleNamesOf, toPending } from "./model";
+import { addableAgents, explainRefusal, isExternal, memberNamesOf, orgNameOf, relationship, roomPeopleNamesOf, toPending } from "./model";
 
 describe("agents that can be added directly", () => {
   const agent = (id: string, org_id: string, revoked_at: number | null = null) => ({ id, name: id, org_id, revoked_at });
@@ -28,6 +28,13 @@ describe("isExternal", () => {
   it("is relative to the viewer's organizations", () => {
     expect(isExternal("org_a", { orgs: ["org_a"] })).toBe(false);
     expect(isExternal("org_b", { orgs: ["org_a"] })).toBe(true);
+  });
+});
+
+describe("orgNameOf", () => {
+  it("names only an organization the viewer's read names, and never shows another's ID", () => {
+    expect(orgNameOf("org_a", { org_a: "Acme" })).toBe("Acme");
+    expect(orgNameOf("org_e08c7ba0", { org_a: "Acme" })).toBe("Another organization");
   });
 });
 

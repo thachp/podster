@@ -92,7 +92,7 @@ const MAX_PULL_ANSWER_BYTES: usize = 1024 * 1024;
 const MAX_BRANCH_NAME_BYTES: usize = 255;
 /// A repository Podster made has two rulesets. Reading a few more is enough to see that something else is there.
 const MAX_RULESETS_READ: usize = 5;
-pub const REVIEW_RULESET_NAME: &str = "podster-review";
+pub use podster_core::provisioning::REVIEW_RULESET_NAME;
 pub const UPDATE_RULESET_NAME: &str = "podster-update";
 /// A working copy's own ruleset (issue 741), beside its update ruleset; a copy has no review ruleset. Its `podster/pr/*`
 /// branches are the merge App's alone.
@@ -569,6 +569,7 @@ fn ruleset(detail: &Value) -> Ruleset {
         .collect();
     Ruleset {
         id: id(&detail["id"]),
+        name: detail["name"].as_str().unwrap_or("?").to_string(),
         enforcement: detail["enforcement"].as_str().unwrap_or("?").to_string(),
         target: detail["target"].as_str().unwrap_or("?").to_string(),
         include: strings(&detail["conditions"]["ref_name"]["include"]),

@@ -14,6 +14,9 @@ pub const DEFAULT_BRANCH_REF: &str = "~DEFAULT_BRANCH";
 /// section 5), as a ruleset's condition. A ruleset of its own keeps them to the merge App, so the pull request a person sees
 /// shows the reviewed commit and nothing an agent pushed after it.
 pub const PR_BRANCHES_REF: &str = "refs/heads/podster/pr/*";
+/// The name setup gave the review ruleset. Judged only on a working copy, before its review ruleset is removed
+/// ([`SetupStep::RemoveReviewRuleset`]); a managed repository's readiness doesn't read names.
+pub const REVIEW_RULESET_NAME: &str = "podster-review";
 /// How many hex digits the server adds to a name on a retry.
 pub const RETRY_SUFFIX_DIGITS: usize = 6;
 
@@ -332,6 +335,8 @@ pub struct Ruleset {
     /// The provider's ID for it, if the answer carried one. Only a working copy's review ruleset is ever asked for by it,
     /// to remove it ([`SetupStep::RemoveReviewRuleset`]).
     pub id: Option<i64>,
+    /// Its name, as read back. Judged only for a working copy's review ruleset, before it is removed.
+    pub name: String,
     pub enforcement: String,
     pub target: String,
     pub include: Vec<String>,
@@ -772,6 +777,9 @@ pub fn missing_steps(expected: &Expected, observed: &Observed) -> Result<Vec<Set
                     return Err(NotReady::UnexpectedRuleset);
                 }
                 check_ruleset(ruleset, &found, expected)?;
+                if ruleset.name != REVIEW_RULESET_NAME {
+                    return Err(NotReady::UnexpectedRuleset);
+                }
                 legacy_review = Some(ruleset.id.ok_or(NotReady::UnexpectedRuleset)?);
                 continue;
             }
@@ -856,6 +864,7 @@ mod tests {
     fn ruleset(types: &[&str]) -> Ruleset {
         Ruleset {
             id: None,
+            name: String::new(),
             enforcement: "active".to_string(),
             target: "branch".to_string(),
             include: vec![DEFAULT_BRANCH_REF.to_string()],
@@ -973,6 +982,7 @@ mod tests {
     fn legacy_review() -> Ruleset {
         Ruleset {
             id: Some(31),
+            name: REVIEW_RULESET_NAME.to_string(),
             ..review()
         }
     }
@@ -1031,6 +1041,13 @@ mod tests {
             (
                 Ruleset {
                     id: None,
+                    ..legacy_review()
+                },
+                NotReady::UnexpectedRuleset,
+            ),
+            (
+                Ruleset {
+                    name: "someone-elses-review".to_string(),
                     ..legacy_review()
                 },
                 NotReady::UnexpectedRuleset,

@@ -296,6 +296,26 @@ describe("syncing a working copy", () => {
     expect((await seen(upstream.id)).forks[0].rulesets).toEqual(["podster-update", "podster-pr"]);
   });
 
+  it("never repairs a copy the room's own request's accepted fork didn't record", async () => {
+    const r = await room();
+    const { upstream, fork } = await linked(r);
+    await control("/legacy-review", { fork: fork.id });
+    // The request's record of the copy it made names another repository: the provenance rule fails, so nothing is changed.
+    await inRoom(r.id, (sql) => {
+      sql.exec("UPDATE repo_request_source SET created_repo_id = ?", fork.id + 1);
+      sql.exec("CREATE TABLE IF NOT EXISTS test_readiness_schedule (x INTEGER)");
+      sql.exec("UPDATE repo_link SET verified_at = ?", Date.now() - DAY - 1);
+    });
+    await alarmPass(stub(r.id));
+    expect((await rowsOf(r.id, "repo_link"))[0]).toMatchObject({ status: "degraded", status_reason: "unexpected_ruleset" });
+    const state = await seen(upstream.id);
+    expect(state.forks[0].rulesets).toEqual(["podster-review", "podster-update", "podster-pr"]);
+    expect(state.calls.filter((c) => c.method === "DELETE" && c.path.includes("/rulesets/"))).toEqual([]);
+    // An operator's recheck doesn't repair it either.
+    expect((await api(OPERATOR, "POST", `/v1/moderation/repositories/${r.id}/recheck`, {})).body).toEqual({ status: "degraded", reason: "unexpected_ruleset" });
+    expect((await seen(upstream.id)).forks[0].rulesets).toEqual(["podster-review", "podster-update", "podster-pr"]);
+  });
+
   it("never removes a copy's review ruleset that isn't exactly as setup made it", async () => {
     const r = await room();
     const { upstream, fork } = await linked(r);

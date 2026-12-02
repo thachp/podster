@@ -1279,6 +1279,17 @@ impl Workspace {
             vec![repo_id.into()],
         )
         .is_ok_and(|found| !found.is_empty());
+        // Only the copy the room's own request's accepted fork recorded is ever changed, by the same provenance rule as a
+        // copy's archive and delete (`upstream_lifecycle`): anything missing or different leaves its rules untouched.
+        let ours = upstream
+            && rows(
+                &self.state.storage().sql(),
+                "SELECT 1 AS ours FROM repo_link l JOIN repo_link_source s ON s.link_id = l.id
+                   JOIN repo_request_source q ON q.request_id = l.request_id
+                 WHERE l.provider_repo_id = ?1 AND s.source = 'upstream' AND q.created_repo_id = ?1",
+                vec![repo_id.into()],
+            )
+            .is_ok_and(|found| !found.is_empty());
         let expected = Expected {
             repo_id,
             org_id: provider.config().org_id,
@@ -1293,6 +1304,7 @@ impl Workspace {
         if let Some(ruleset_id) = read_back
             .as_ref()
             .ok()
+            .filter(|_| ours)
             .and_then(|(observed, _)| copy_review_repair(&expected, observed))
         {
             read_back = match provider

@@ -191,7 +191,21 @@ export function AttentionScreen({ attention, me, names, orgNames, room = null }:
       {/* These are real items in the design, and this says so rather than letting an empty screen mean there are none. */}
       <div className="space-y-1 text-xs text-muted-foreground">
         <p>Role invitations and wake or connection problems on your agents don&apos;t show here yet. Check Your agents for those.</p>
-        <p>Approved work shows here for your recent approvals only. Ship lists everything that isn&apos;t live.</p>
+        {/* The inbox read is its oldest 50 unread, and nothing moves its cursor now (issue 845), so newer approvals can be missed. */}
+        <p>
+          Approved work that isn&apos;t live yet may be missing here, especially newer approvals.{" "}
+          {room ? (
+            <>
+              <Link href={`/w/${encodeURIComponent(room.id)}/ship`} prefetch={false} className="underline underline-offset-4">
+                Ship
+              </Link>{" "}
+              lists
+            </>
+          ) : (
+            "Each workroom's Ship lists"
+          )}{" "}
+          everything that isn&apos;t live.
+        </p>
         {approvals.state === "unavailable" ? <p>{APPROVALS_UNAVAILABLE}</p> : null}
       </div>
       <TaskSheet me={me} names={names} orgNames={orgNames} resolve={parseCrossRoomTarget} needsYou={reviewQueue} />

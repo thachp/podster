@@ -193,7 +193,15 @@ describe("Today", () => {
   it("is upfront about the items it can't show yet", () => {
     show();
     expect(screen.getByText(/Role invitations and wake or connection problems/)).toBeInTheDocument();
-    expect(screen.getByText(/Approved work shows here for your recent approvals only/)).toBeInTheDocument();
+    expect(screen.getByText(/Approved work that isn't live yet may be missing here, especially newer approvals\. Each workroom's Ship lists everything that isn't live\./)).toBeInTheDocument();
+    expect(screen.queryByText(/recent approvals only/)).toBeNull();
+  });
+
+  it("in a workroom, links the approved-work note to that room's Ship", () => {
+    setUrl("/attention?room=ws_1");
+    show({}, { id: "ws_1", name: "Billing", canManage: true });
+    expect(screen.getByText(/may be missing here, especially newer approvals/)).toHaveTextContent("Ship lists everything that isn't live.");
+    expect(screen.getByRole("link", { name: "Ship" })).toHaveAttribute("href", "/w/ws_1/ship");
   });
 
   it("says release is unavailable once, quietly, while it's off for the deployment", () => {

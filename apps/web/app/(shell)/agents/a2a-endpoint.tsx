@@ -168,6 +168,7 @@ export function A2aEndpointSection({ name, endpoint, active, saving, run, onUnco
       ) : null}
 
       {active && editing ? (
+        // early-input: not needed, it shows only after a click opens it; `editing` starts false.
         <form className="space-y-2" onSubmit={save} noValidate>
           <div className="space-y-1">
             <Label htmlFor={ids.url}>Endpoint URL</Label>

@@ -298,6 +298,7 @@ function EnvForm({
     valueProblem(draft.value) ??
     (draft.mode === "different" ? valueProblem(draft.preview) : null);
   return (
+    // early-input: not needed, EnvList renders it only after a click sets a draft, and its `draft` starts null.
     <form
       className="space-y-3 rounded-md border border-border p-3"
       aria-label={draft.editing ? `Edit ${draft.name}` : "Add a variable"}

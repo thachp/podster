@@ -102,6 +102,7 @@ export function GoalEditor({ roomId, policyVersion, canEdit, goal }: Common & { 
       <h2 className={LABEL}>Goal</h2>
       <CommandNotice commands={commands} />
       {editing ? (
+        // early-input: not needed, the goal is edited in place after a click; `draft` starts null.
         <form
           aria-label="Edit goal"
           onSubmit={save}
@@ -230,6 +231,7 @@ export function BriefBodyEditor({ roomId, policyVersion, canEdit, author, extern
       </div>
       <CommandNotice commands={commands} />
       {editing ? (
+        // early-input: not needed, the brief is edited in place after a click; `draft` starts null.
         <form
           ref={form}
           aria-label="Edit brief"

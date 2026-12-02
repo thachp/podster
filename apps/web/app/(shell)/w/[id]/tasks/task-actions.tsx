@@ -170,6 +170,7 @@ export function EditTask({ api, me, names, savedEdit, onDone, onNotice }: Pick<P
   savingRef.current = saving;
 
   return (
+    // early-input: not needed, the task Sheet's and page's body renders only after the task loads on the client, so it's never on the page before hydration.
     <form
       ref={formRef}
       onSubmit={save}

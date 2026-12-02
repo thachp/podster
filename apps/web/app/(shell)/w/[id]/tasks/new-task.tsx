@@ -147,6 +147,7 @@ function NewTaskForm({ room, me, names, cycles, defaultCycle, onCancel, onTask, 
   };
 
   return (
+    // early-input: not needed, it's in the New task dialog opened by a click, whose portal mounts only after hydration.
     <form ref={formRef} onSubmit={submit} aria-label="New task" className="space-y-3">
       <div className="space-y-1">
         <Label htmlFor="task-title">Title</Label>

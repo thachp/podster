@@ -523,7 +523,7 @@ The wizard remembers the namespace's name and the key's ID and public half, none
 
 ## Existing repositories on staging
 
-Issue 741, [EXISTING-REPO.md](spec/EXISTING-REPO.md#9-whats-new-api-contracts-migrations-and-cloud) section 9. `EXISTING_REPOSITORIES` is `true` in the staging variables of both Workers' `wrangler.jsonc`, set by E10's switch PR ([PR SWITCHPR](https://github.com/thachp/podster/pull/SWITCHPR), [plan](spikes/existing-repo-e10-plan.md)), and on once that's deployed. Anywhere it's unset, every route of it answers as a missing one.
+Issue 741, [EXISTING-REPO.md](spec/EXISTING-REPO.md#9-whats-new-api-contracts-migrations-and-cloud) section 9. `EXISTING_REPOSITORIES` is `true` in the staging variables of both Workers' `wrangler.jsonc`, set by E10's switch PR ([PR 831](https://github.com/thachp/podster/pull/831), [plan](spikes/existing-repo-e10-plan.md)), and on once that's deployed. Anywhere it's unset, every route of it answers as a missing one.
 
 The owner answered question 2 on 2026-12-02, "Provisioning + Contents read": `podster-staging-provision` forks, once Contents read is added to it and accepted on its `podsterdev` installation, and `apps/api/wrangler.jsonc` sets `FORK_APP` to `provisioning` for staging. A new public App, `podster-staging-upstream`, reads the person's repository and opens the pull request.
 

@@ -639,17 +639,21 @@ pub(super) fn record(
         Some(trail.to_string()),
         now,
     )?;
-    // About the release, by its ID, to those who may approve it.
-    store::record_event_about(
+    // About the release, by its ID, to those who may approve it, each of whom gets it as an approval to give (issue 790).
+    let approvers = roles::room_approvers(sql, &caller.id)?;
+    let event_id = store::record_event_with_id(
         sql,
         "release.requested",
         &caller.id,
         Some(&id),
         None,
         &Transition::NONE,
-        roles::room_approvers(sql, &caller.id)?,
+        approvers.clone(),
         now,
     )?;
+    for approver in &approvers {
+        store::mark_notice(sql, &event_id, approver, store::NOTICE_APPROVAL)?;
+    }
     Ok(view(&full_row(sql, &id)?))
 }
 

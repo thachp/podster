@@ -166,6 +166,8 @@ for (const [id, params] of [["listRepositoryGrants", "ws"], ["grantRepositoryAct
   else if ([...found.path.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).join() !== params) problems.push(`${id}: its path may name only ${params}`);
   if (!personOnly.includes(id)) problems.push(`${id}: must be person_only`);
 }
+// The decision log (DECISIONS.md, the architect's ruling 9 of 2026-12-01): only people decide, so no agent tool reaches a status change.
+if (!personOnly.includes("setDecisionStatus")) problems.push("setDecisionStatus: must be person_only");
 // M6 step 6 added `deploy`, given by the same people on the same route, behind RELEASES. The request takes exactly what
 // the answer names.
 if (api.components.schemas.RepoGrant?.properties?.action?.enum?.join() !== "push,merge,deploy") problems.push("RepoGrant.action: must be exactly push,merge,deploy");

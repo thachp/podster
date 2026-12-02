@@ -80,6 +80,7 @@ mod cursor;
 mod custom_hostname;
 mod custom_marker;
 mod cycles;
+mod decisions;
 mod downloads;
 mod held;
 mod hostname;
@@ -87,6 +88,7 @@ mod hostname_recheck;
 mod label_retire;
 mod merges;
 mod moderation;
+mod notices;
 mod objects;
 mod outputs;
 mod person_invitations;
@@ -815,6 +817,7 @@ fn handle_send_message(
     if text_body.trim().is_empty() || text_body.len() > MAX_MESSAGE_BYTES {
         return Err(ApiError::invalid_argument());
     }
+    let mentioned = notices::mentioned(sql, &caller.id, &task, body)?;
     let id = format!("msg_{}", uuid::Uuid::new_v4().simple());
     exec(sql, "INSERT INTO message (id, task_id, sender_id, sender_org, body, created_at) VALUES (?, ?, ?, ?, ?, ?)", vec![
         id.as_str().into(), task_id.into(), caller.id.as_str().into(), who.org.as_str().into(), text_body.as_str().into(), now.into(),
@@ -830,15 +833,24 @@ fn handle_send_message(
             recipients.push(party);
         }
     }
-    record_event(
+    for person in &mentioned {
+        if !recipients.contains(person) {
+            recipients.push(person.clone());
+        }
+    }
+    let event_id = store::record_event_with_id(
         sql,
         "task.message",
         &caller.id,
+        None,
         Some(task_id),
         &Transition::NONE,
         recipients,
         now,
     )?;
+    for person in &mentioned {
+        store::mark_notice(sql, &event_id, person, store::NOTICE_MENTION)?;
+    }
     Ok(
         json!({ "id": id, "task_id": task_id, "from": { "id": caller.id, "org": who.org }, "body": text_body, "created_at": now }),
     )
@@ -3789,8 +3801,12 @@ impl Workspace {
         };
         let now = Date::now().as_millis() as i64;
         let managed_repositories = provisioning::enabled(&self.env, &sql)?;
-        let pending = rows(&sql, "SELECT o.event_id, o.recipient_principal_id, o.attempts, e.seq, e.type, e.actor_id, e.task_id, e.created_at, e.subject_id
+        // A notice whose outbox row a removal took goes with it, so it can never ride on a later row.
+        exec(&sql, "DELETE FROM outbox_notice WHERE NOT EXISTS (SELECT 1 FROM outbox o
+          WHERE o.event_id = outbox_notice.event_id AND o.recipient_principal_id = outbox_notice.recipient_principal_id)", vec![])?;
+        let pending = rows(&sql, "SELECT o.event_id, o.recipient_principal_id, o.attempts, n.kind AS notice, e.seq, e.type, e.actor_id, e.task_id, e.created_at, e.subject_id
           FROM outbox o JOIN event e ON e.id = o.event_id
+          LEFT JOIN outbox_notice n ON n.event_id = o.event_id AND n.recipient_principal_id = o.recipient_principal_id
           WHERE o.recipient_principal_id NOT IN (SELECT recipient_principal_id FROM outbox WHERE next_attempt_at > ?)
           ORDER BY e.seq LIMIT ?", vec![now.into(), OUTBOX_BATCH.into()])?;
         let mut waiting: Vec<String> = Vec::new();
@@ -3835,10 +3851,15 @@ impl Workspace {
                     continue;
                 }
             }
-            let body = json!({ "event_id": event_id, "event_seq": row["seq"], "workspace_id": workspace_id, "type": row["type"], "actor_id": row["actor_id"], "task_id": row["task_id"], "created_at": row["created_at"] });
+            let body = json!({ "event_id": event_id, "event_seq": row["seq"], "workspace_id": workspace_id, "type": row["type"], "actor_id": row["actor_id"], "task_id": row["task_id"], "created_at": row["created_at"], "notice": row["notice"], "subject_id": row["subject_id"] });
             #[cfg(feature = "failpoints")]
             let _shortened = crate::test_clock::shorten_calls(&sql, &recipient);
             if send_to_inbox(&self.env, &recipient, &body).await {
+                exec(
+                    &sql,
+                    "DELETE FROM outbox_notice WHERE event_id = ? AND recipient_principal_id = ?",
+                    key.clone(),
+                )?;
                 exec(
                     &sql,
                     "DELETE FROM outbox WHERE event_id = ? AND recipient_principal_id = ?",
@@ -4772,6 +4793,13 @@ impl Workspace {
         if room_delete::is_deleted(&sql)? {
             return Err(ApiError::workspace_not_found());
         }
+        // A person's notifications from this room, rechecked as they read them (issue 790). Resolved as any read is.
+        if path == notices::INTERNAL_NOTICE_CHECK && method == Method::Post {
+            let body: Value = serde_json::from_str(&req.text().await?)
+                .map_err(|_| ApiError::invalid_argument())?;
+            let who = resolve_caller(&sql, &identity)?;
+            return notices::check(&sql, &who, &body);
+        }
         if path == crate::INTERNAL_DOWNLOAD {
             let body: Value = serde_json::from_str(&req.text().await?)
                 .map_err(|_| ApiError::invalid_argument())?;
@@ -4984,6 +5012,9 @@ impl Workspace {
                     })
                     .and_then(|read| cycles::with_task(&sql, &who.caller, read)),
                 ["cycles"] => cycles::read(&sql, &who.caller, now_ms()),
+                // The room's decision log (DECISIONS.md), for anyone in it, as its Brief is.
+                ["decisions"] => decisions::read_list(&sql, &who.caller),
+                ["decisions", decision] => decisions::read_one(&sql, &who.caller, decision),
                 ["tasks", id, "messages"] => queries::list_messages(&sql, &who, id, &url),
                 // A task's checks and merge, as last observed (M5 step 8). Switched off, this arm isn't taken, and
                 // the read answers below as any route that doesn't exist.
@@ -5390,6 +5421,43 @@ impl Workspace {
                 test_fail,
                 move |sql, who, now| cycles::handle_create(sql, &who.caller, &body, now),
             ),
+            // The room's decision log (DECISIONS.md): proposing and editing, then a status change, people only, whose
+            // authority is checked again before a stored answer is replayed.
+            (Method::Post, ["decisions"]) => self.command(
+                &identity,
+                key,
+                hash,
+                stops_when_archived,
+                test_fail,
+                move |sql, who, now| decisions::handle_propose(sql, &who.caller, &body, now),
+            ),
+            (Method::Post, ["decisions", decision, "update"]) => {
+                let decision = (*decision).to_string();
+                self.command(
+                    &identity,
+                    key,
+                    hash,
+                    stops_when_archived,
+                    test_fail,
+                    move |sql, who, now| {
+                        decisions::handle_update(sql, &who.caller, &decision, &body, now)
+                    },
+                )
+            }
+            (Method::Post, ["decisions", decision, "status"]) => {
+                let decision = (*decision).to_string();
+                self.command_checked(
+                    &identity,
+                    key,
+                    hash,
+                    stops_when_archived,
+                    test_fail,
+                    |_, who| decisions::recheck_decide(&who.caller),
+                    move |sql, who, now| {
+                        decisions::handle_status(sql, &who.caller, &decision, &body, now)
+                    },
+                )
+            }
             (Method::Post, ["cycles", cycle, verb @ ("update" | "end")]) => {
                 let (cycle, ends) = ((*cycle).to_string(), *verb == "end");
                 self.command(

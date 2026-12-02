@@ -5,6 +5,7 @@ describe("the room's pages", () => {
   it("are the demo's, on today's routes, with Settings for everyone in the room", () => {
     expect(visibleRoomPages(true).map((page) => [page.label, page.segment])).toEqual([
       ["Brief", "overview"],
+      ["Decisions", "decisions"],
       ["Board", "tasks"],
       ["Ship", "ship"],
       ["History", "activity"],
@@ -51,6 +52,9 @@ describe("crumbsFor", () => {
     ["/w/ws_1/team/agents/agt_1", ["Room", "Team", "Agent"]],
     ["/w/ws_1/team/agents/agt_1/more", ["Room", "Team"]],
     ["/w/ws_1/tasks/tsk_1", ["Room", "Board"]],
+    ["/w/ws_1/decisions", ["Room", "Decisions"]],
+    ["/w/ws_1/decisions/new", ["Room", "Decisions", "New decision"]],
+    ["/w/ws_1/decisions/dec_1", ["Room", "Decisions", "Decision"]],
   ])("%s", (path, labels) => {
     expect(crumbsFor(path, "Room").map((crumb) => crumb.label)).toEqual(labels);
   });

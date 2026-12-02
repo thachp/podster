@@ -6,10 +6,14 @@
 //! What that answer means, when a sync is due, and which commit an accepted task's work starts from are decided here.
 //!
 //! - **Only a fast-forward, or nothing to do, is a sync.** Because nothing but the merge App writes the copy's default
-//!   branch, a sync is always a fast-forward. A `409`, a `422`, or a `200` naming any other kind of merge means the
-//!   branch has diverged, which shouldn't happen: the link degrades `sync_diverged`, and Podster never force-updates. A
-//!   `200` with GitHub's `merge_type: "merge"` means GitHub has already written a merge commit to the copy by then, which
-//!   nothing here undoes.
+//!   branch, a sync is always a fast-forward. A `200` naming any other kind of merge means the branch has diverged, which
+//!   shouldn't happen: the link degrades `sync_diverged`, and Podster never force-updates. A `200` with GitHub's
+//!   `merge_type: "merge"` means GitHub has already written a merge commit to the copy by then, which nothing here undoes.
+//! - **A refusal isn't a divergence.** After a `409` or a `422`, the merge App compares the copy's default branch with
+//!   the upstream's. When the copy's is behind or level, a fast-forward was possible and something refused it, such as a
+//!   rule on the copy that doesn't let the merge App through (E10's finding on staging, 2026-12-02): the link degrades
+//!   `sync_refused`. Only a compare that shows the copy holding commits the upstream doesn't, or no compare to go on,
+//!   degrades it `sync_diverged`.
 //! - **A sync that can't be made blocks nothing.** No answer, a server's error, a rate limit or a refusal changes nothing
 //!   about the link, and an accepted task starts from the last synced head.
 //! - **When it runs.** For an accepted task on the link that has no base yet, at once; otherwise once a day after the last
@@ -21,6 +25,8 @@ pub const SYNC_INTERVAL_MS: i64 = 24 * 60 * 60 * 1000;
 pub const SYNC_RETRY_MS: i64 = 60 * 60 * 1000;
 /// The reason a link degrades with when its copy's default branch isn't a fast-forward of the upstream's.
 pub const SYNC_DIVERGED: &str = "sync_diverged";
+/// The reason a link degrades with when a fast-forward was possible and GitHub refused it.
+pub const SYNC_REFUSED: &str = "sync_refused";
 
 /// What GitHub's answer to `merge-upstream` comes to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,33 +35,55 @@ pub enum SyncAnswer {
     Current,
     /// The copy's default branch isn't a fast-forward of the upstream's.
     Diverged,
+    /// A fast-forward was possible, and GitHub refused it.
+    Refused,
     /// No answer to go on: nothing about the link changes.
     NotMade,
 }
 
-/// Reads the call's status and, for a `200`, its `merge_type`. `None` for the status is no answer at all, or a rate
-/// limit. A `200` whose kind of merge can't be read says nothing definite, so it is `NotMade`.
-pub fn classify_sync(status: Option<u16>, merge_type: Option<&str>) -> SyncAnswer {
+/// Whether the call's status asks for a compare of the two branches before it is read: a `409` or a `422`.
+pub fn needs_compare(status: Option<u16>) -> bool {
+    matches!(status, Some(409 | 422))
+}
+
+/// Reads the call's status and, for a `200`, its `merge_type`; and, after a `409` or a `422`, `compared`: GitHub's
+/// `status` for a compare with the copy's default branch as the base and the upstream's as the head, or `None` when there
+/// was none to go on. `None` for the status is no answer at all, or a rate limit. A `200` whose kind of merge can't be
+/// read says nothing definite, so it is `NotMade`.
+pub fn classify_sync(
+    status: Option<u16>,
+    merge_type: Option<&str>,
+    compared: Option<&str>,
+) -> SyncAnswer {
     match (status, merge_type) {
         (Some(200), Some("fast-forward" | "none")) => SyncAnswer::Current,
         // Any other kind of merge, `merge` above all, means GitHub has already written a merge commit to the copy's default
         // branch by the time this is read: the copy has diverged and nothing here undoes it. Podster never force-updates.
         (Some(200), Some(_)) => SyncAnswer::Diverged,
-        (Some(409 | 422), _) => SyncAnswer::Diverged,
+        // The upstream's branch `ahead` of the copy's, or level with it, is a fast-forward GitHub refused. `behind` or
+        // `diverged` is the copy holding commits the upstream doesn't; and with no compare, it is read as before.
+        (Some(409 | 422), _) => match compared {
+            Some("ahead" | "identical") => SyncAnswer::Refused,
+            _ => SyncAnswer::Diverged,
+        },
         _ => SyncAnswer::NotMade,
     }
 }
 
 /// The reason the link degrades with after this answer, if it does.
 pub fn degrades_with(answer: SyncAnswer) -> Option<&'static str> {
-    (answer == SyncAnswer::Diverged).then_some(SYNC_DIVERGED)
+    match answer {
+        SyncAnswer::Diverged => Some(SYNC_DIVERGED),
+        SyncAnswer::Refused => Some(SYNC_REFUSED),
+        SyncAnswer::Current | SyncAnswer::NotMade => None,
+    }
 }
 
 /// The head to record as the link's last sync: only after a sync, and only a commit ID read back from the branch.
 pub fn synced_head(answer: SyncAnswer, head: Option<&str>) -> Option<&str> {
     match answer {
         SyncAnswer::Current => head.filter(|sha| crate::repositories::valid_commit_sha(sha)),
-        SyncAnswer::Diverged | SyncAnswer::NotMade => None,
+        SyncAnswer::Diverged | SyncAnswer::Refused | SyncAnswer::NotMade => None,
     }
 }
 
@@ -108,16 +136,24 @@ mod tests {
     #[test]
     fn only_a_fast_forward_or_nothing_to_do_is_a_sync() {
         assert_eq!(
-            classify_sync(Some(200), Some("fast-forward")),
+            classify_sync(Some(200), Some("fast-forward"), None),
             SyncAnswer::Current
         );
-        assert_eq!(classify_sync(Some(200), Some("none")), SyncAnswer::Current);
         assert_eq!(
-            classify_sync(Some(200), Some("merge")),
+            classify_sync(Some(200), Some("none"), None),
+            SyncAnswer::Current
+        );
+        assert_eq!(
+            classify_sync(Some(200), Some("merge"), None),
             SyncAnswer::Diverged
         );
-        assert_eq!(classify_sync(Some(409), None), SyncAnswer::Diverged);
-        assert_eq!(classify_sync(Some(422), None), SyncAnswer::Diverged);
+        // A compare never turns a merge GitHub made into anything else.
+        assert_eq!(
+            classify_sync(Some(200), Some("merge"), Some("ahead")),
+            SyncAnswer::Diverged
+        );
+        assert_eq!(classify_sync(Some(409), None, None), SyncAnswer::Diverged);
+        assert_eq!(classify_sync(Some(422), None, None), SyncAnswer::Diverged);
         for status in [
             None,
             Some(200),
@@ -127,12 +163,13 @@ mod tests {
             Some(500),
             Some(502),
         ] {
+            assert!(!needs_compare(status));
             if status == Some(200) {
-                assert_eq!(classify_sync(status, None), SyncAnswer::NotMade);
+                assert_eq!(classify_sync(status, None, None), SyncAnswer::NotMade);
                 continue;
             }
             assert_eq!(
-                classify_sync(status, Some("fast-forward")),
+                classify_sync(status, Some("fast-forward"), Some("ahead")),
                 SyncAnswer::NotMade,
                 "{status:?}"
             );
@@ -140,8 +177,32 @@ mod tests {
     }
 
     #[test]
-    fn only_divergence_degrades() {
+    fn a_refused_fast_forward_is_told_from_a_divergence_by_the_compare() {
+        for status in [Some(409), Some(422)] {
+            assert!(needs_compare(status));
+            // The upstream ahead of the copy, or level with it: a fast-forward was possible, and it was refused.
+            for compared in ["ahead", "identical"] {
+                assert_eq!(
+                    classify_sync(status, None, Some(compared)),
+                    SyncAnswer::Refused,
+                    "{status:?} {compared}"
+                );
+            }
+            // The copy holding commits the upstream doesn't, or anything else, is a divergence, as before.
+            for compared in [Some("behind"), Some("diverged"), Some("other"), None] {
+                assert_eq!(
+                    classify_sync(status, None, compared),
+                    SyncAnswer::Diverged,
+                    "{status:?} {compared:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn only_divergence_or_a_refusal_degrades() {
         assert_eq!(degrades_with(SyncAnswer::Diverged), Some("sync_diverged"));
+        assert_eq!(degrades_with(SyncAnswer::Refused), Some("sync_refused"));
         assert_eq!(degrades_with(SyncAnswer::Current), None);
         assert_eq!(degrades_with(SyncAnswer::NotMade), None);
     }
@@ -152,6 +213,7 @@ mod tests {
         assert_eq!(synced_head(SyncAnswer::Current, Some("main")), None);
         assert_eq!(synced_head(SyncAnswer::Current, None), None);
         assert_eq!(synced_head(SyncAnswer::Diverged, Some(A)), None);
+        assert_eq!(synced_head(SyncAnswer::Refused, Some(A)), None);
         assert_eq!(synced_head(SyncAnswer::NotMade, Some(A)), None);
     }
 

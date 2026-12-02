@@ -236,7 +236,7 @@ describe("the room's repository read", () => {
     // the room. What's said of attempts is how many setup runs are left, and `delegated` is the owner's alone.
     expect(read.body).toEqual({
       request: { id: "rr_1", state: "failed", name: "engineering", visibility: "public", reason: "name_taken", requested_by: OWNER.id, requested_at: 1000, updated_at: 1500, attempts_left: 5, source: "managed" },
-      repository: { id: "rl_1", provider: "github", provider_repo_id: REPO_ID, full_name: "podsterx/engineering", visibility: "public", default_branch: "main", status: "degraded", status_reason: null, created_at: 1000, verified_at: 2000, updated_at: 2000, source: "managed", upstream_full_name: null, upstream_visibility: null },
+      repository: { id: "rl_1", provider: "github", provider_repo_id: REPO_ID, full_name: "podsterx/engineering", visibility: "public", default_branch: "main", status: "degraded", status_reason: null, created_at: 1000, verified_at: 2000, updated_at: 2000, source: "managed", upstream_full_name: null, upstream_visibility: null, synced_at: null },
       delegated: true,
       organization: GH_ORG,
       may_request: true,

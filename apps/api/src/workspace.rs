@@ -136,6 +136,7 @@ mod takedown;
 #[cfg(feature = "failpoints")]
 mod test_alarms;
 mod upstream_link;
+mod upstream_sync;
 mod visibility;
 
 pub(crate) use hostname::{suffix_rules, HOSTNAME_REQUEST_PREFIX};
@@ -4145,6 +4146,15 @@ impl Workspace {
             let next = next.max(now + 10);
             due = Some(due.map_or(next, |d| d.min(next)));
         }
+        // A working copy's sync (issue 741).
+        if let Some(next) = migrated
+            .then(|| upstream_sync::next_due(&sql, &self.env, now))
+            .transpose()?
+            .flatten()
+        {
+            let next = next.max(now + 10);
+            due = Some(due.map_or(next, |d| d.min(next)));
+        }
         // An unpublish owed for the repository's link, worked out from the room's rows, or a hold to be released: asked
         // of the deployment's ceiling (M6 step 6).
         if migrated {
@@ -6492,6 +6502,15 @@ impl DurableObject for Workspace {
         // A ready link's protections and settings, read back once a day (ADR 0009's drift check).
         if let Err(error) = self.readiness_upkeep().await {
             console_error!("readiness upkeep failed: {:?}", error.code());
+        }
+        // A working copy's sync from the person's repository, for an accepted task's base or once a day (issue 741). Before
+        // token upkeep, so tokens on a link it degrades are revoked in this same alarm.
+        if let Err(error) = if deleted {
+            Ok(())
+        } else {
+            self.sync_upkeep().await
+        } {
+            console_error!("sync upkeep failed: {:?}", error.code());
         }
         // Agent repository tokens whose authority ended are taken back. Each keeps its own backoff. After the merge
         // pass and the scheduled read-back, so a link either degraded has its tokens revoked in this same alarm.

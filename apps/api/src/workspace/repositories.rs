@@ -49,7 +49,7 @@ pub(super) fn read(
             "source": if r["upstream"].is_null() { "managed" } else { "upstream" },
         }));
     let repository = rows(sql, "SELECT l.id, l.provider, l.provider_repo_id, l.full_name, l.visibility, l.default_branch, l.status, l.status_reason, l.created_at, l.verified_at, l.updated_at,
-          s.source, s.upstream_visibility, q.upstream_full_name
+          s.source, s.upstream_visibility, s.synced_at, q.upstream_full_name
         FROM repo_link l LEFT JOIN repo_link_source s ON s.link_id = l.id LEFT JOIN repo_request_source q ON q.request_id = l.request_id", vec![])?
         .first()
         .map_or(Value::Null, |r| {
@@ -62,6 +62,8 @@ pub(super) fn read(
                 "source": if upstream { "upstream" } else { "managed" },
                 "upstream_full_name": if upstream { r["upstream_full_name"].clone() } else { Value::Null },
                 "upstream_visibility": if upstream { r["upstream_visibility"].clone() } else { Value::Null },
+                // When the copy was last brought up to the upstream (slice E6), the fork counting as the first.
+                "synced_at": if upstream { r["synced_at"].clone() } else { Value::Null },
             })
         });
     let may_request = requesters.authorize(&who.caller).is_ok();

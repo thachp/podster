@@ -21,8 +21,29 @@ export type A2aEndpoint = {
 } | null;
 export type ParticipationPolicy = "invitations_only" | "public_claims";
 
-/** `archived_at`: when its owner archived it (issue 783), a hide from this list only. It decides nothing. */
-export type AgentConnection = { id: string; org_id: string; name: string; generation: number; status: ConnectionStatus; inbox_unread: number; wake: Wake; a2a_endpoint?: A2aEndpoint; participation_policy?: ParticipationPolicy; archived_at?: number | null };
+/** How recently an agent checked in (issue 841): `never`, within three one-minute check-ins, or not since. Never about access. */
+export type Presence = "never" | "recent" | "stale";
+
+/**
+ * `archived_at`: when its owner archived it (issue 783), a hide from this list only. It decides nothing. `paired`: a Runner
+ * pairing made it. `last_seen_at` and `presence` (issue 841) come only to a person who administers its organization: its last
+ * check-in with its own credential, in milliseconds, or null if none. They say nothing about its access.
+ */
+export type AgentConnection = {
+  id: string;
+  org_id: string;
+  name: string;
+  generation: number;
+  status: ConnectionStatus;
+  inbox_unread: number;
+  wake: Wake;
+  a2a_endpoint?: A2aEndpoint;
+  participation_policy?: ParticipationPolicy;
+  archived_at?: number | null;
+  paired?: boolean;
+  last_seen_at?: number | null;
+  presence?: Presence;
+};
 
 /** Only a disconnected agent is archived: one that's connected again is never hidden, whatever a stale read said. */
 export const isArchived = (agent: Pick<AgentConnection, "status" | "archived_at">) => agent.status !== "active" && typeof agent.archived_at === "number";
@@ -31,7 +52,47 @@ export type InboxEvent = { seq: number; event_id: string; workspace_id: string; 
 /** `next_before` comes only with a newest-first read: the cursor for older events, null once nothing older follows. */
 export type InboxPage = { events: InboxEvent[]; acked_seq: number; unread: number; dropped: number; next_before?: number | null };
 
-export const CONNECTION_LABEL: Record<ConnectionStatus, string> = { active: "Connected", disconnecting: "Disconnecting", disconnected: "Disconnected" };
+/**
+ * Access, which says what the agent may do, never whether it's running (issue 841). An active agent made by a Runner pairing is
+ * Paired, and one added another way has Access enabled. Last seen says whether it's running, separately.
+ */
+export const CONNECTION_LABEL: Record<ConnectionStatus, string> = { active: "Access enabled", disconnecting: "Disconnecting", disconnected: "Access revoked" };
+
+export const accessLabel = (status: ConnectionStatus, paired?: boolean) => (status === "active" && paired ? "Paired" : CONNECTION_LABEL[status]);
+
+/** What a reader allowed to see it knows of the agent's last check-in. */
+export type Seen = { last_seen_at: number | null; presence: Presence };
+
+/** Last seen from a read, or null when the read didn't carry it, as for anyone but its organization's admins. */
+export function seenOf(agent: Pick<AgentConnection, "last_seen_at" | "presence">): Seen | null {
+  const { presence } = agent;
+  if (presence !== "never" && presence !== "recent" && presence !== "stale") return null;
+  const at = agent.last_seen_at;
+  if (presence !== "never" && (typeof at !== "number" || !Number.isFinite(at))) return null;
+  return { last_seen_at: presence === "never" ? null : (at as number), presence };
+}
+
+const relative = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
+const STEPS: [Intl.RelativeTimeFormatUnit, number][] = [
+  ["day", 86_400_000],
+  ["hour", 3_600_000],
+  ["minute", 60_000],
+  ["second", 1_000],
+];
+
+/** "30 seconds ago", "5 minutes ago", "yesterday". A time a moment ahead of this clock is "just now". */
+export function relativeTime(at: number, now: number) {
+  const elapsed = now - at;
+  if (elapsed < 5_000) return "just now";
+  const [unit, size] = STEPS.find(([, ms]) => elapsed >= ms) ?? ["second", 1_000];
+  return relative.format(-Math.floor(elapsed / size), unit);
+}
+
+/** The words for a last check-in: "Last seen 30 seconds ago", or "Never seen". */
+export const lastSeenText = (seen: Seen, now: number) => (seen.last_seen_at === null ? "Never seen" : `Last seen ${relativeTime(seen.last_seen_at, now)}`);
+
+/** Without a check-in to go on: the read didn't carry one. */
+export const NO_CHECK_IN = "No check-in available";
 
 /** Text, so color is never the only signal. */
 export function wakeLabel(wake: Wake) {
@@ -106,12 +167,12 @@ export const oversightPath = (workspace: string, agent: string) => `/oversight/$
 const STATUS_EVENT = "podster:agent-status";
 
 /** The Sheet just read this from the server, so the row behind it can show the same thing without asking again. */
-export const announceStatus = (id: string, status: ConnectionStatus, archived = false) => window.dispatchEvent(new CustomEvent(STATUS_EVENT, { detail: { id, status, archived } }));
+export const announceStatus = (id: string, status: ConnectionStatus, archived = false, seen: Seen | null = null) => window.dispatchEvent(new CustomEvent(STATUS_EVENT, { detail: { id, status, archived, seen } }));
 
-export function onStatusAnnounced(listener: (id: string, status: ConnectionStatus, archived: boolean) => void) {
+export function onStatusAnnounced(listener: (id: string, status: ConnectionStatus, archived: boolean, seen: Seen | null) => void) {
   const handle = (event: Event) => {
-    const { id, status, archived } = (event as CustomEvent<{ id: string; status: ConnectionStatus; archived: boolean }>).detail;
-    listener(id, status, archived);
+    const { id, status, archived, seen } = (event as CustomEvent<{ id: string; status: ConnectionStatus; archived: boolean; seen: Seen | null }>).detail;
+    listener(id, status, archived, seen ?? null);
   };
   window.addEventListener(STATUS_EVENT, handle);
   return () => window.removeEventListener(STATUS_EVENT, handle);

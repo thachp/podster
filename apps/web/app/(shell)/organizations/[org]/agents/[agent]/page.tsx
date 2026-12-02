@@ -5,7 +5,7 @@ import { Button } from "@/components/design-system/button";
 import { Notice, PageHeader, Panel, Row } from "@/components/design-system/layout";
 import { ReadFailure } from "@/components/shell/read-failure";
 import { gatewayQuery, getOrganizations } from "@/lib/gateway/server";
-import { CONNECTION_LABEL, type AgentConnection, type AgentRoom, type InboxPage } from "../../../../agents/model";
+import { accessLabel, CONNECTION_LABEL, type AgentConnection, type AgentRoom, type InboxPage } from "../../../../agents/model";
 import { AGENT_ID, inboxPath, ORG_ID } from "./inbox-model";
 import { OrgInbox } from "./org-inbox";
 
@@ -45,7 +45,7 @@ export default async function OrganizationAgent({ params }: { params: Promise<{ 
       <PageHeader
         eyebrow={<OrgLink org={org} name={orgName} />}
         title={name}
-        description={`${orgName} owns it · ${CONNECTION_LABEL[detail.data.status] ?? "Connection unknown"}`}
+        description={`${orgName} owns it · ${CONNECTION_LABEL[detail.data.status] ? accessLabel(detail.data.status, detail.data.paired) : "Connection unknown"}`}
         actions={
           <Button kind="plain" asChild>
             <Link href={`/agents?agent=${encodeURIComponent(agent)}`} prefetch={false}>

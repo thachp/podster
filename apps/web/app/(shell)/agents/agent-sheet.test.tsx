@@ -20,7 +20,7 @@ const ROOMS = [
 ];
 
 const calls: { url: string; method: string }[] = [];
-let agent: typeof AGENT & { archived_at?: number | null } = { ...AGENT };
+let agent: typeof AGENT & { archived_at?: number | null; paired?: boolean; last_seen_at?: number | null; presence?: string } = { ...AGENT };
 let special: Handler = () => undefined;
 
 function server(url: string, init: RequestInit = {}) {
@@ -69,7 +69,60 @@ describe("the agent Sheet", () => {
     render(<Screen />);
     expect(await opened()).toHaveFocus();
     expect(screen.getByText("Organization: Acme")).toBeInTheDocument();
-    expect(screen.getByText("Connected")).toBeInTheDocument();
+    expect(screen.getByText("Access enabled")).toBeInTheDocument();
+  });
+
+  describe("last seen, apart from access (issue 841)", () => {
+    const details = () => screen.getByText("Last seen", { selector: "dt" }).nextElementSibling as HTMLElement;
+
+    it("shows Paired for an agent a Runner pairing made, and when it was last seen, with the exact time on demand", async () => {
+      const at = Date.now() - 30_000;
+      agent = { ...AGENT, paired: true, last_seen_at: at, presence: "recent" };
+      render(<Screen />);
+      await opened();
+      expect(screen.getByText("Paired")).toBeInTheDocument();
+      expect(screen.queryByText("Access enabled")).toBeNull();
+      const time = within(details()).getByText("Last seen 30 seconds ago");
+      expect(time.tagName).toBe("TIME");
+      expect(time).toHaveAttribute("datetime", new Date(at).toISOString());
+      expect(time).toHaveAttribute("title", new Date(at).toLocaleString());
+      expect(time).toHaveAttribute("tabindex", "0");
+      expect(screen.queryByText(/hasn't checked in/)).toBeNull();
+    });
+
+    it("says Never seen for an agent that hasn't made a request of its own, newly paired included", async () => {
+      agent = { ...AGENT, paired: true, last_seen_at: null, presence: "never" };
+      render(<Screen />);
+      await opened();
+      expect(within(details()).getByText("Never seen")).toBeInTheDocument();
+      expect(screen.getByText(/Pairing or connecting it doesn't count/)).toBeInTheDocument();
+      expect(screen.getByText("Paired")).toBeInTheDocument();
+    });
+
+    it("says a stale agent hasn't checked in, and that its access is unchanged", async () => {
+      agent = { ...AGENT, last_seen_at: Date.now() - 2 * 3_600_000, presence: "stale" };
+      render(<Screen />);
+      await opened();
+      expect(within(details()).getByText("Last seen 2 hours ago")).toBeInTheDocument();
+      expect(within(details()).getByText("Last seen 2 hours ago").closest("[data-slot=status]")).toHaveAttribute("data-meaning", "neutral");
+      expect(screen.getByText(/doesn't change its access/)).toBeInTheDocument();
+      expect(screen.getByText("Access enabled")).toBeInTheDocument();
+    });
+
+    it("keeps a revoked agent's last seen as history, under Access revoked", async () => {
+      agent = { ...AGENT, status: "disconnected", last_seen_at: Date.now() - 3 * 86_400_000, presence: "stale" };
+      render(<Screen />);
+      await opened();
+      expect(screen.getByText("Access revoked")).toBeInTheDocument();
+      expect(within(details()).getByText("Last seen 3 days ago")).toBeInTheDocument();
+      expect(screen.queryByText(/hasn't checked in/)).toBeNull();
+    });
+
+    it("says no check-in is available when the read doesn't carry one, and never guesses", async () => {
+      render(<Screen />);
+      await opened();
+      expect(within(details()).getByText("No check-in available")).toBeInTheDocument();
+    });
   });
 
   it("UI-05: someone it's hidden from gets the one not-found message, and nothing about the agent", async () => {
@@ -136,7 +189,7 @@ describe("the agent Sheet", () => {
     await askToDisconnect();
     await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Keep connected" }));
     expect(commands()).toEqual([]);
-    expect(screen.getByText("Connected")).toBeInTheDocument();
+    expect(screen.getByText("Access enabled")).toBeInTheDocument();
     // The menu has closed, so focus goes back to its button.
     await waitFor(() => expect(more()).toHaveFocus());
   });
@@ -170,7 +223,7 @@ describe("UI-13: disconnecting", () => {
     await disconnect();
     expect(await screen.findByText("Disconnecting")).toBeInTheDocument();
     expect(screen.getByText(/isn't fully disconnected/)).toBeInTheDocument();
-    expect(screen.queryByText("Disconnected")).toBeNull();
+    expect(screen.queryByText("Access revoked")).toBeNull();
     expect(screen.queryByRole("button", { name: "Reconnect" })).toBeNull();
     expect(screen.queryByRole("button", { name: /^Withdraw/ })).toBeNull();
   });
@@ -195,7 +248,7 @@ describe("UI-13: disconnecting", () => {
     special = () => undefined;
     agent = { ...AGENT, status: "disconnected" };
     await userEvent.click(screen.getByRole("button", { name: "Refresh" }));
-    expect(await screen.findByText("Disconnected")).toBeInTheDocument();
+    expect(await screen.findByText("Access revoked")).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByText(/We couldn't confirm that/)).toBeNull());
   });
 
@@ -264,7 +317,7 @@ describe("UI-13: disconnecting", () => {
     expect(screen.getByText("Disconnecting")).toBeInTheDocument();
     agent = { ...AGENT, status: "disconnected" };
     await act(async () => void (await vi.advanceTimersByTimeAsync(DISCONNECT_CHECK_MS)));
-    await waitFor(() => expect(screen.getByText("Disconnected")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("Access revoked")).toBeInTheDocument());
     expect(screen.getByRole("button", { name: "Reconnect" })).toBeEnabled();
     expect(commands()).toEqual([]);
   });
@@ -281,7 +334,7 @@ describe("UI-13: disconnecting", () => {
     hidden.mockRestore();
     agent = { ...AGENT, status: "disconnected" };
     await act(async () => void (await vi.advanceTimersByTimeAsync(DISCONNECT_CHECK_MS)));
-    await waitFor(() => expect(screen.getByText("Disconnected")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("Access revoked")).toBeInTheDocument());
   });
 
   it("checks on a disconnect as soon as the tab is shown again, without waiting for the next tick", async () => {
@@ -295,7 +348,7 @@ describe("UI-13: disconnecting", () => {
     agent = { ...AGENT, status: "disconnected" };
     hidden.mockReturnValue("visible");
     act(() => void document.dispatchEvent(new Event("visibilitychange")));
-    await waitFor(() => expect(screen.getByText("Disconnected")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("Access revoked")).toBeInTheDocument());
     expect(calls.length).toBeGreaterThan(before);
     hidden.mockRestore();
   });
@@ -313,7 +366,7 @@ describe("UI-13: disconnecting", () => {
     await opened();
     expect(screen.getByText(/no workroom access back/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Reconnect" }));
-    expect(await screen.findByText("Connected")).toBeInTheDocument();
+    expect(await screen.findByText("Access enabled")).toBeInTheDocument();
     expect(commands()).toEqual([{ url: "/api/agents/agt_1/reconnect", method: "POST" }]);
   });
 });
@@ -344,7 +397,7 @@ describe("archiving (issue 783)", () => {
     await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Archive" }));
     expect(await screen.findByRole("button", { name: "Restore" })).toBeEnabled();
     expect(commands()).toEqual([{ url: "/api/agents/agt_1/archive", method: "POST" }]);
-    expect(screen.getByText("Disconnected")).toBeInTheDocument();
+    expect(screen.getByText("Access revoked")).toBeInTheDocument();
     // Archived: nothing more in the menu, and Reconnect is still there.
     expect(screen.queryByRole("button", { name: "More actions" })).toBeNull();
     expect(screen.getByRole("button", { name: "Reconnect" })).toBeEnabled();
@@ -373,7 +426,7 @@ describe("archiving (issue 783)", () => {
     await userEvent.click(screen.getByRole("button", { name: "Restore" }));
     await waitFor(() => expect(screen.queryByRole("button", { name: "Restore" })).toBeNull());
     expect(commands()).toEqual([{ url: "/api/agents/agt_1/restore", method: "POST" }]);
-    expect(screen.getByText("Disconnected")).toBeInTheDocument();
+    expect(screen.getByText("Access revoked")).toBeInTheDocument();
     await userEvent.click(more());
     expect((await screen.findAllByRole("menuitem")).map((item) => item.textContent)).toEqual(["Archive"]);
   });
@@ -700,7 +753,7 @@ describe("AC-20, AC-21: binding", () => {
     await askToDisconnect();
     await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Disconnect" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("You may no longer be allowed");
-    expect(screen.getByText("Connected")).toBeInTheDocument();
+    expect(screen.getByText("Access enabled")).toBeInTheDocument();
   });
 
   it("a command stays on its agent when the URL moves while it's out, and a late answer can't paint the new one", async () => {
@@ -730,7 +783,7 @@ describe("AC-20, AC-21: binding", () => {
     await act(async () => release());
     expect(await screen.findByRole("heading", { name: "Second Agent" })).toBeInTheDocument();
     expect(commands()).toEqual([{ url: "/api/agents/agt_1/disconnect", method: "POST" }]);
-    expect(await screen.findByText("Connected")).toBeInTheDocument();
+    expect(await screen.findByText("Access enabled")).toBeInTheDocument();
     expect(screen.queryByText("Disconnecting")).toBeNull();
   });
 });

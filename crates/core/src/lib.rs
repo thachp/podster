@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub mod a2a;
 pub mod agent_archive;
+pub mod agent_presence;
 pub mod app_bindings;
 pub mod app_code;
 pub mod app_env;

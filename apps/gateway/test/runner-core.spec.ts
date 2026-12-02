@@ -305,6 +305,9 @@ describe("Runner's core against the gateway", () => {
     const lifecycle = await Lifecycle.open({ poller, runs, config, trust, adapter, prompter, clock, log: machine.deps.log });
     const stop = new AbortController();
     const key = (ws: string, t: string) => `${ws}/${t}`;
+    // A new Poller's first poll reconciles (identity, rooms, each room's tasks) before it reads the inbox: a fixed run of
+    // requests, made here once, as the first test does, so the wait below times only inbox reads and not that run.
+    expect(await poller.pollOnce()).toBe("ok");
     // The room hands offers to the inbox a moment after the command; poll until both are recorded.
     await vi.waitFor(async () => {
       expect(await poller.pollOnce()).toBe("ok");

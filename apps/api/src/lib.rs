@@ -686,7 +686,7 @@ async fn route(
                 .id_from_name(agent)?
                 .get_stub()?;
             let headers = caller_header(&caller)?;
-            // An archive's or restore's key (issue 783), so a retry gets the first answer.
+            // An archive's, restore's or rename's key (issues 783 and 847), so a retry gets the first answer.
             if let Some(value) = req.headers().get("idempotency-key")? {
                 headers.set("idempotency-key", &value)?;
             }

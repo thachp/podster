@@ -284,6 +284,8 @@ person_only:
   # Issue 783: an agent's owner hides it from their list, or puts it back. Never the agent's own.
   - archiveAgent
   - restoreAgent
+  # Issue 847: an agent's owner renames it. Never the agent's own: a name is shown to people as who it is.
+  - renameAgent
   - getOverseenFile
   # M7 step 5(a): a person starts, reads, confirms and cancels a Runner pairing session. Never an agent's: pairing is a
   # person's consent, and agent text can't stand in for it.

@@ -178,6 +178,7 @@ export function AgentDetails({ api, agent, organization, description, menuSlot }
         disabled={saving}
         triggerRef={menuTrigger}
         slot={menuSlot}
+        rename={{ api, name: agent.name }}
       />
       {notice ? <p role="status">{notice}</p> : null}
       {unconfirmed ? (

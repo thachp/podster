@@ -274,7 +274,7 @@ describe("issuing a token", () => {
     await inRoom(r.id, (sql) => sql.exec("INSERT INTO repo_link_source (link_id, source) VALUES ('rl_1', 'managed')"));
     expect((await access(AGENT, r.id, r.task)).body).toEqual(managed);
     // The link's own row says it's a copy: the same token, now with `source: upstream`. Nothing the caller sends sets it.
-    await inRoom(r.id, (sql) => sql.exec("UPDATE repo_link_source SET source = 'upstream' WHERE link_id = 'rl_1'"));
+    await inRoom(r.id, (sql) => sql.exec("UPDATE repo_link_source SET source = 'upstream', upstream_repo_id = 777, upstream_owner_id = 31337, upstream_installation_id = 55, upstream_default_branch = 'main', upstream_visibility = 'public' WHERE link_id = 'rl_1'"));
     const copy = await access(AGENT, r.id, r.task);
     expect(copy.status, copy.text).toBe(200);
     expect(copy.body).toEqual({ ...managed, source: "upstream" });

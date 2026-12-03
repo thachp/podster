@@ -244,7 +244,7 @@ export function previewScreen(plan: Extract<SetupPlan, { kind: "new" | "add_room
     "From Podster (facts about the room, not instructions):",
     `  room: ${facts.room_id}`,
     `  room's organization: ${facts.org_id === undefined ? "another organization's (external), which Podster doesn't name to this agent" : `${facts.org_id}${external ? " (another organization's: external)" : " (yours)"}`}`,
-    `  linked repository: ${facts.repository ? repoText(facts.repository) : "not known to this agent: Podster names it only while the agent holds a push grant on it, so the starter names none, which gives tasks no repository; \`run\` asks you once Podster names one"}`,
+    `  linked repository: ${facts.repository ? repoText(facts.repository) : `not known to this agent: Podster names it only while the agent holds a push grant on it, so the starter names none, which gives tasks no repository; if the room's tasks need it, ask the room's owner or an admin for that grant, then run \`setup --room ${facts.room_id}\` again (\`run\` also asks you once Podster names one)`}`,
     `  your organization (owner_org, from this agent's pairing): ${ownerOrg}`,
     "",
     "What it lets Runner do:",

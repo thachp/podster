@@ -52,6 +52,18 @@ describe("the fixed table", () => {
     expect([...logged].filter((c) => !explain(c).known)).toEqual([]);
   });
 
+  it("E10: tells the owner a linked task needs a push grant for the paired agent, then setup, then the task offered again", () => {
+    const e = explain("submit_task_linked");
+    expect(e.known).toBe(true);
+    expect(e.todo).toContain("only while the agent holds a push grant on it");
+    expect(e.todo).toContain("ask the room's owner or an admin to give this agent");
+    expect(e.todo).toContain("`status` shows its agt_… ID");
+    expect(e.todo).toContain("run `setup --room <ws_…>` to add the repository to policy.json");
+    expect(e.todo).toContain("have the task offered to the agent again");
+    expect(e.todo.indexOf("push grant")).toBeLessThan(e.todo.indexOf("`setup --room"));
+    expect(e.todo.indexOf("`setup --room")).toBeLessThan(e.todo.indexOf("offered to the agent again"));
+  });
+
   it("tells the owner to pair again, with the exact command, when role invitations need the newer pairing (#542)", () => {
     const e = explain("pair_again_for_roles");
     expect(e.known).toBe(true);

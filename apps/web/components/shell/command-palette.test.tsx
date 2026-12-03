@@ -6,9 +6,10 @@ import { currentUrl, setUrl } from "@/test/next-navigation";
 
 const clientQuery = vi.fn();
 const clientCommand = vi.fn();
-// The Sidebar's Today count reads notifications on its own (issue 888); those reads aren't ⌘K's, so they're answered apart.
+// The Sidebar reads on its own: Today's count reads notifications (issue 888) and the agent shortcuts read the directory
+// (issue 893). Those reads aren't ⌘K's, so they're answered apart.
 vi.mock("@/lib/gateway/client", () => ({
-  clientQuery: (path: string, ...rest: unknown[]) => (path.startsWith("/api/v1/notifications") ? Promise.resolve({ ok: false, status: 503, code: "unavailable" }) : clientQuery(path, ...rest)),
+  clientQuery: (path: string, ...rest: unknown[]) => (path.startsWith("/api/v1/notifications") || path === "/api/agents" ? Promise.resolve({ ok: false, status: 503, code: "unavailable" }) : clientQuery(path, ...rest)),
   clientCommand: (...args: unknown[]) => clientCommand(...args),
 }));
 

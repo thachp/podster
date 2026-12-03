@@ -663,6 +663,9 @@ fn ac_17_only_a_merge_grant_lets_someone_who_didnt_submit_ask_for_a_merge() {
                         Err(RepoDenial::Hidden)
                     } else if party == "asg" {
                         Err(RepoDenial::SelfMerge)
+                    } else if kind == Person && role == Role::Owner {
+                        // The room's owner merges without a grant (2026-12-03).
+                        Ok(())
                     } else if held.is_none() {
                         Err(RepoDenial::Grant(GrantRefusal::GrantRequired))
                     } else {
@@ -687,12 +690,13 @@ fn ac_17_only_a_merge_grant_lets_someone_who_didnt_submit_ask_for_a_merge() {
     }
     assert_eq!(checked, 2 * 5 * 4 * 2);
 
-    // The reviewer, the requester, an admin and the owner are each refused without the grant, and a push grant isn't one.
+    // The reviewer, the requester, an admin and a member agent are each refused without the grant, and a push grant isn't
+    // one. The room's owner, a person, needs none (2026-12-03): `the_rooms_owner_merges_without_a_grant`.
     for who in [
         caller("rev", Person, Role::Member),
         caller("req", Person, Role::Member),
         caller("admin", Person, Role::Admin),
-        caller("owner", Person, Role::Owner),
+        caller("owner", Agent, Role::Member),
         caller("rev", Agent, Role::Guest),
     ] {
         let id: &'static str = match who.id.as_str() {
@@ -780,6 +784,107 @@ fn ac_17_only_a_merge_grant_lets_someone_who_didnt_submit_ask_for_a_merge() {
                 &SelfReview::default()
             ),
             Err(RepoDenial::Grant(GrantRefusal::GrantStale))
+        );
+    }
+}
+
+/// The owner's decision of 2026-12-03: the person who owns the room merges, or sends to GitHub, without a grant. It
+/// replaces the grant alone: the assignee, the submitter's controlling person, a public claim and an outside person are
+/// refused as before, and an admin or an agent stored as owner still needs a grant.
+#[test]
+fn the_rooms_owner_merges_without_a_grant() {
+    let task = task();
+    let owner = caller("owner", Person, Role::Owner);
+    assert!(merges_without_grant(&owner));
+    for not in [
+        caller("admin", Person, Role::Admin),
+        caller("owner", Agent, Role::Owner),
+        caller("m", Person, Role::Member),
+        caller("g", Person, Role::Guest),
+        caller("x", Person, Role::None),
+    ] {
+        assert!(!merges_without_grant(&not), "{:?}", not.role);
+    }
+    let merge = |caller: &Caller, person: &str, standing: &GrantStanding| {
+        authorize_merge(
+            caller,
+            Some(person),
+            &task,
+            &SUBMITTER,
+            standing,
+            &SelfReview::default(),
+        )
+    };
+    assert_eq!(merge(&owner, "owner", &standing(None)), Ok(()));
+    // A stale grant of their own doesn't matter: they need none.
+    let stale = GrantStanding {
+        delegation_holder: None,
+        ..standing(None)
+    };
+    assert_eq!(merge(&owner, "owner", &stale), Ok(()));
+    // Controlling the submitting agent is still `self_merge` without the self-reviewed exception's facts.
+    assert_eq!(
+        merge(&owner, "p-sub", &standing(None)),
+        Err(RepoDenial::SelfMerge)
+    );
+    assert_eq!(
+        merge(
+            &caller("asg", Person, Role::Owner),
+            "owner",
+            &standing(None)
+        ),
+        Err(RepoDenial::SelfMerge)
+    );
+    let public = GrantStanding {
+        through_public_claim: true,
+        ..standing(None)
+    };
+    assert_eq!(
+        merge(&owner, "owner", &public),
+        Err(RepoDenial::PublicParticipant)
+    );
+    let outside = GrantStanding {
+        outside_person: true,
+        ..standing(None)
+    };
+    assert_eq!(
+        merge(&owner, "owner", &outside),
+        Err(RepoDenial::NotAllowed)
+    );
+    let mut no_code = task.clone();
+    no_code.no_code = true;
+    assert_eq!(
+        authorize_merge(
+            &owner,
+            Some("owner"),
+            &no_code,
+            &SUBMITTER,
+            &standing(None),
+            &SelfReview::default()
+        ),
+        Err(RepoDenial::NoCodeTask)
+    );
+}
+
+/// Only the room's owner, as a person, switches "Merge when approved" (2026-12-03).
+#[test]
+fn only_the_rooms_owner_switches_merge_when_approved() {
+    assert_eq!(
+        authorize_merge_setting(&caller("owner", Person, Role::Owner)),
+        Ok(())
+    );
+    for (who, refusal) in [
+        (caller("admin", Person, Role::Admin), RepoDenial::NotAllowed),
+        (caller("owner", Agent, Role::Owner), RepoDenial::NotAllowed),
+        (caller("m", Person, Role::Member), RepoDenial::NotAllowed),
+        (caller("g", Agent, Role::Guest), RepoDenial::NotAllowed),
+        (caller("x", Person, Role::None), RepoDenial::NotParticipant),
+    ] {
+        assert_eq!(
+            authorize_merge_setting(&who),
+            Err(refusal),
+            "{:?}",
+            who.role
         );
     }
 }
@@ -1959,7 +2064,8 @@ fn a_public_rooms_owner_alone_may_self_merge_with_the_acknowledgement() {
         ),
         Err(RepoDenial::SelfMerge)
     );
-    // Every other guardrail of 2026-11-20 holds for the public room's owner: the grant, the approver, the assignee.
+    // Every other guardrail of 2026-11-20 holds for the public room's owner: the approver and the assignee. The grant
+    // isn't one any more: the room's owner needs none (2026-12-03).
     assert_eq!(
         authorize_merge(
             &owner,
@@ -1969,7 +2075,7 @@ fn a_public_rooms_owner_alone_may_self_merge_with_the_acknowledgement() {
             &standing(None),
             &claimed_owner
         ),
-        Err(RepoDenial::Grant(GrantRefusal::GrantRequired))
+        Ok(())
     );
     assert_eq!(
         authorize_merge(

@@ -1141,6 +1141,17 @@ CREATE TABLE IF NOT EXISTS public_application (id TEXT PRIMARY KEY CHECK (length
   decided_at INTEGER CHECK (decided_at IS NULL OR typeof(decided_at) = 'integer'),
   CHECK ((status = 'pending') = (decided_at IS NULL))) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS public_application_pending ON public_application (agent_id, org_id) WHERE status = 'pending';
+",
+// Step 86 (the owner's decisions of 2026-12-03; ruling 28): the room's "Merge when approved" switch
+// (`workspace::merge_when_approved`), one row once its owner changed it, with who and when, an ID and a time only. A room
+// with no row derives it from its link on every read: on for a working copy of the person's own repository, off for a
+// managed one (`podster_core::repo_merge::merge_when_approved`), so no room needs a backfill and a link made later still
+// sets the default. A new table, so the step runs again safely; forward-only. The room's erasure empties it.
+"
+CREATE TABLE IF NOT EXISTS merge_approval_setting (singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+  merge_when_approved INTEGER NOT NULL CHECK (merge_when_approved IN (0, 1)),
+  changed_by TEXT NOT NULL CHECK (length(changed_by) BETWEEN 1 AND 128),
+  changed_at INTEGER NOT NULL CHECK (typeof(changed_at) = 'integer'));
 "];
 
 /// A column, for a query over `task` by that name, saying whether the task is a no-code task (step 83). Every query whose

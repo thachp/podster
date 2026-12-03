@@ -11,7 +11,8 @@
 //! | Take a grant back | The room's owner or a room admin, as a person; a person who administers the room's organization, so a grant can be pulled when the owner has left; and the grant's holder, for their own. Nobody else, and an agent never takes back another's |
 //! | Receive a grant | A current participant, person or agent, who isn't there through a public claim |
 //! | Ask for a repository token | The agent the task is assigned to, not there through a public claim, with a `push` grant that counts |
-//! | Ask for a merge | A person or agent who can see the task, isn't there through a public claim, holds a `merge` grant that counts, and isn't controlled by the person who controls the submitter; and the commit's approving review came from someone the submitter's person doesn't control ([`independent_review`]). Or the person who controls the submitting agent and approved its reviewed commit themselves, with the same grant: a self-reviewed merge ([`self_reviewed_merge`]), in a private room (decision 186 as amended 2026-11-20), or in a public room by its owner alone, never an admin, whose request acknowledges that the repository is public (revised 2026-11-27; without it `public_repository_unacknowledged`). Never an agent for its own controller's work |
+//! | Ask for a merge | A person or agent who can see the task, isn't there through a public claim, holds a `merge` grant that counts (or is the room's owner, who needs none: [`merges_without_grant`], the owner's decision of 2026-12-03), and isn't controlled by the person who controls the submitter; and the commit's approving review came from someone the submitter's person doesn't control ([`independent_review`]). Or the person who controls the submitting agent and approved its reviewed commit themselves, with the same grant: a self-reviewed merge ([`self_reviewed_merge`]), in a private room (decision 186 as amended 2026-11-20), or in a public room by its owner alone, never an admin, whose request acknowledges that the repository is public (revised 2026-11-27; without it `public_repository_unacknowledged`). Never an agent for its own controller's work |
+//! | Switch the room's "Merge when approved" | The room's owner, as a person, alone ([`authorize_merge_setting`], 2026-12-03). Never an admin or an agent |
 //! | See the room's repository and its state | A person who sees the whole room |
 //! | See the room's setup facts (issue 523; narrowed 2026-11-22): its organization, and its linked repository's full name and numeric ID | An agent that could receive a grant here, a current participant not there through a public claim, and only what it could already see ([`setup_view`]): the organization when the room is its own organization's or it sees the whole room's member rows; the repository only while it holds a live `push` grant on it |
 //! | See who holds grants | A human owner or admin, and each participant their own |
@@ -319,17 +320,24 @@ pub struct GrantStanding<'a> {
     pub now: i64,
 }
 
-fn check_standing(
-    caller: &Caller,
-    action: GrantAction,
-    standing: &GrantStanding,
-) -> Result<(), RepoDenial> {
+/// Whether the caller's place in the room lets them use repository authority at all: not there through a public claim,
+/// and not a person from another organization (decision 239).
+fn check_place(standing: &GrantStanding) -> Result<(), RepoDenial> {
     if standing.through_public_claim {
         return Err(RepoDenial::PublicParticipant);
     }
     if standing.outside_person {
         return Err(RepoDenial::NotAllowed);
     }
+    Ok(())
+}
+
+fn check_standing(
+    caller: &Caller,
+    action: GrantAction,
+    standing: &GrantStanding,
+) -> Result<(), RepoDenial> {
+    check_place(standing)?;
     let usage = GrantUse {
         principal: &caller.id,
         action,
@@ -379,8 +387,9 @@ pub fn authorize_repo_access(
 /// a public room's admin, and anyone else, `self_merge`. The grant is still required, the task's assignee is still
 /// refused, and an agent never gets it.
 ///
-/// Being the reviewer, the requester, an admin or the owner isn't enough without the grant, and approval carries none
-/// (AC-17). The review itself and the commit are `repo_merge::check_merge_authority`, which runs after this.
+/// Being the reviewer, the requester or an admin isn't enough without the grant, and approval carries none (AC-17). The
+/// room's owner alone needs no grant ([`merges_without_grant`], 2026-12-03), and every other rule here still holds for
+/// them. The review itself and the commit are `repo_merge::check_merge_authority`, which runs after this.
 pub fn authorize_merge(
     caller: &Caller,
     caller_person: Option<&str>,
@@ -401,7 +410,38 @@ pub fn authorize_merge(
     if let Some(denial) = refuses_self_merge(caller, caller_person, task, submitter, review) {
         return Err(denial);
     }
+    if merges_without_grant(caller) {
+        return check_place(standing);
+    }
     check_standing(caller, GrantAction::Merge, standing)
+}
+
+/// Whether the caller may merge, or send to GitHub in a room on a working copy, without a `merge` grant: the person who
+/// owns the room, and so holds its repository's delegation, now, by the room's own rows. The owner's decision of
+/// 2026-12-03 ("owner implied merge"; ruling 28). The room resolves the owner role only while the owner's authority holds,
+/// so an owner who left their organization is no longer one. An admin, who also gives grants, still needs one of their own,
+/// as does everyone else, and an agent never passes, whatever role is stored for it.
+///
+/// It replaces the grant alone. Every other rule of [`authorize_merge`] and `repo_merge::check_merge_authority` still
+/// applies to the owner: the task's assignee is refused, the owner merges their own agent's work only as a self-reviewed
+/// merge (decision 186 as amended), the approving review must be independent otherwise (decision 195), and only the
+/// approved submission's reviewed commit, unchanged, on a ready repository.
+pub fn merges_without_grant(caller: &Caller) -> bool {
+    caller.role == Role::Owner && holds_repository_delegation(caller.kind, caller.role, true)
+}
+
+/// Who may switch the room's "Merge when approved" (the owner's decision of 2026-12-03; ruling 28): the room's owner, as
+/// a person, alone, by the room's own rows. Admins and agents are refused `not_allowed`, and someone not in the room
+/// `not_a_participant`.
+pub fn authorize_merge_setting(caller: &Caller) -> Result<(), RepoDenial> {
+    if caller.role == Role::None {
+        return Err(RepoDenial::NotParticipant);
+    }
+    if merges_without_grant(caller) {
+        Ok(())
+    } else {
+        Err(RepoDenial::NotAllowed)
+    }
 }
 
 /// `authorize_merge`'s submitter rule alone: the caller is the task's assignee, or is controlled by the same person as

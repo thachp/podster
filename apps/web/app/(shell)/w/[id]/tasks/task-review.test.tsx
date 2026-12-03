@@ -211,6 +211,16 @@ describe("the review popover", () => {
     expect(within(panel).getByText("Approving doesn't merge. Merging is a separate step.")).toBeInTheDocument();
   });
 
+  it("says approving asks to merge only as the approver could, where the room's Merge when approved is on (2026-12-03)", async () => {
+    answer = (url) => (url.endsWith("/repository") ? json(200, { request: null, repository: null }) : json(200, detail({}, { change: change({ merge_when_approved: true }) })));
+    const user = userEvent.setup();
+    await open();
+    await user.click(reviewButton());
+    const panel = popover()!;
+    expect(await within(panel).findByText("Approving also asks to merge, but only when the approver may merge it themselves. Otherwise merging is a separate step.")).toBeInTheDocument();
+    expect(within(panel).queryByText("Approving doesn't merge. Merging is a separate step.")).toBeNull();
+  });
+
   it("reads the repository once for the popover's opens, and not at all when Ship already shared its read", async () => {
     const repo = { request: null, repository: { id: "rep_1", provider: "github" as const, provider_repo_id: 42, full_name: "podsterdev/billing", visibility: "public" as const, default_branch: "main", status: "ready" as const, status_reason: null, created_at: 1, verified_at: 1, updated_at: 1 } };
     answer = (url) => (url.endsWith("/repository") ? json(200, repo) : json(200, detail({}, { change: change() })));

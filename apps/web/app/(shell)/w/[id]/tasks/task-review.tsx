@@ -17,7 +17,7 @@ import { repositoryUrl } from "../settings/repository-model";
 import { readRoomRepository } from "../settings/repository-read";
 import { FIELD_CLASS } from "./task-bits";
 import { approvalBlocker, definiteRefusal, verifyProblem } from "./task-files-model";
-import { APPROVING_DOESNT_MERGE, shortSha } from "./task-merge";
+import { APPROVING_DOESNT_MERGE, APPROVING_MERGES_IF_ALLOWED, shortSha } from "./task-merge";
 import { asConflict, textNameOf, type Names, type Task } from "./task-model";
 import type { PullRequestChange } from "./task-change";
 import type { LoadedTask } from "./task-sheet";
@@ -261,7 +261,7 @@ export function ReviewPopover({ api, onNotice, criteria, author, external }: { a
                 Notes go with Request changes, and say what needs to change. Approving sends none.
               </p>
             </div>
-            {data.change ? <p className="text-xs text-muted-foreground">{APPROVING_DOESNT_MERGE}</p> : null}
+            {data.change ? <p className="text-xs text-muted-foreground">{data.change.merge_when_approved === true ? APPROVING_MERGES_IF_ALLOWED : APPROVING_DOESNT_MERGE}</p> : null}
             <div className="flex flex-wrap gap-2">
               {/* Not disabled for a file that isn't ready: a refresh can find one while focus is here, and focus mustn't drop. */}
               <Button

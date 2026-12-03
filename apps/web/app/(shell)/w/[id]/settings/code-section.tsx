@@ -7,7 +7,9 @@ import { loadNames } from "../tasks/load-tasks";
 import { ReleaseSection } from "./release-section";
 import { deployGrants, releaseAvailability, releaseView, switchGranted, type ReleaseConfig, type ReleaseSwitch } from "./release-model";
 import { RepositorySection } from "./repository-section";
-import { availability, mayGrantRepository, type RepoGrant, type RoomRepository } from "./repository-model";
+import { availability, isUpstream, mayGrantRepository, type RepoGrant, type RoomRepository } from "./repository-model";
+import { PlanningSwitch } from "./planning-switch";
+import { mergeWhenApprovedText } from "./planning-text";
 import { ReviewPolicy } from "./review-policy";
 import type { RoomVisibility } from "./visibility-model";
 import { membersOf } from "../team/model";
@@ -126,7 +128,7 @@ export async function codeSection(id: string, room: Workroom, query: Record<stri
 
       <Panel label="Who can approve and merge" className="px-6 py-2">
         <SettingsList>
-          <SettingsRow label="Approve" description="A task's named reviewer approves its work or sends it back. Approving never merges or releases it.">
+          <SettingsRow label="Approve" description={room.merge_when_approved === true && repository.kind === "on" && linked ? "A task's named reviewer approves its work or sends it back. Approving never releases it, and merges it only as Merge when approved says." : "A task's named reviewer approves its work or sends it back. Approving never merges or releases it."}>
             {canManage ? (
               <ReviewPolicy roomId={id} requirePerson={room.require_person_review === true} policyVersion={room.policy_version as number} archived={archived} isPublic={visibility?.ok ? visibility.data.visibility === "public" : null} />
             ) : (
@@ -136,6 +138,20 @@ export async function codeSection(id: string, room: Workroom, query: Record<stri
               </div>
             )}
           </SettingsRow>
+          {repository.kind === "on" && linked ? (
+            // The owner's decision of 2026-12-03: the owner's alone, as a toggle row like the demo's on this page. Everyone else
+            // reads whether it's on. Rust decides the switch and every merge an approval asks for again.
+            <SettingsRow label="Merge when approved" description={mergeWhenApprovedText(room.merge_when_approved === true, isUpstream(repository.data))}>
+              <PlanningSwitch
+                setting="mergeWhenApproved"
+                roomId={id}
+                on={room.merge_when_approved === true}
+                policyVersion={room.policy_version}
+                manages={isOwner && typeof room.owner_left_at !== "number" && room.policy_version !== null}
+                archived={archived}
+              />
+            </SettingsRow>
+          ) : null}
           {showsGrants ? (
             <SettingsRow label="Repository access" description="Who may push to their task branches, and who may ask Podster to merge an approved task.">
               {grants.kind === "on" ? (

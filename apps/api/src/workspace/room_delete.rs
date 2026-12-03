@@ -116,6 +116,8 @@ const ERASED: &[&str] = &[
     // which names who last changed it.
     "public_application",
     "public_claim_setting",
+    // The room's "Merge when approved" switch (2026-12-03): who last changed it, by ID.
+    "merge_approval_setting",
     "task",
 ];
 

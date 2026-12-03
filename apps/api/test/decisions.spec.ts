@@ -85,7 +85,8 @@ const propose = (r: Room, body: object, who: Who = r.owner, idempotencyKey?: str
 const update = (r: Room, id: string, body: object, who: Who = r.owner) => api(who, "POST", path(r, `/decisions/${id}/update`), body);
 const setStatus = (r: Room, id: string, body: object, who: Who = r.owner) => api(who, "POST", path(r, `/decisions/${id}/status`), body);
 const read = (r: Room, id: string, who: Who = r.owner) => api(who, "GET", path(r, `/decisions/${id}`));
-const list = (r: Room, who: Who = r.owner) => api(who, "GET", path(r, "/decisions"));
+const list = (r: Room, who: Who = r.owner, query = "") => api(who, "GET", path(r, `/decisions${query}`));
+const archive = (r: Room, id: string, body: object, who: Who = r.owner, verb: "archive" | "restore" = "archive", idempotencyKey?: string) => api(who, "POST", path(r, `/decisions/${id}/${verb}`), body, idempotencyKey);
 const ADR = { title: "Choose D1 for persistence", category: "architecture", context: "We need durable storage.", drivers: "- Cost\n- Latency", options: "1. D1\n2. PostgreSQL" };
 const COMPLETE = { outcome: "D1", rationale: "It runs beside the Workers.", consequences: "Good: no new vendor. Bad: SQLite limits." };
 const accepted = async (r: Room, body: object = ADR) => {
@@ -123,7 +124,7 @@ describe("proposing and editing", () => {
     // A lean record counts on its own.
     const product = await propose(r, { title: "Ship public repositories first", category: "product", context: "Private needs Team." });
     expect(product.body.key).toBe("PDR-0001");
-    expect((await propose(r, { title: "Second ADR", category: "architecture" })).body.key).toBe("ADR-0002");
+    expect((await propose(r, { title: "Second ADR", category: "architecture", context: "Another." })).body.key).toBe("ADR-0002");
     // The author, an agent, completes it.
     const done = await update(r, adr.body.id, { version: 1, ...COMPLETE, deciders: ["Owner", "Architect agent"], references: ["https://github.com/o/r/pull/7"] }, agents.member);
     expect(done.status, done.text).toBe(200);
@@ -249,6 +250,149 @@ describe("the lifecycle", () => {
   });
 });
 
+describe("a new proposal's context (issue 832)", () => {
+  it("needs a non-blank context on a new proposal, and never on an edit, so older records stay valid", async () => {
+    const r = await room();
+    for (const context of [undefined, "", "   \n "]) {
+      const body = context === undefined ? { title: "x", category: "product" } : { title: "x", category: "product", context };
+      expect(refused(await propose(r, body)), JSON.stringify(context)).toEqual([400, "invalid_argument"]);
+    }
+    expect(await all(r.id, "SELECT count(*) AS n FROM decision")).toEqual([{ n: 0 }]);
+    // A record made before the rule, with no context, is still read, edited and accepted.
+    const made = await propose(r, { ...ADR, ...COMPLETE });
+    await inRoom(r.id, (sql) => sql.exec("UPDATE decision SET context = '' WHERE id = ?", made.body.id));
+    const edited = await update(r, made.body.id, { version: 1, title: "Still D1" });
+    expect(edited.status, edited.text).toBe(200);
+    expect(edited.body).toMatchObject({ context: "", version: 2 });
+    // An edit may also empty it.
+    expect((await update(r, made.body.id, { version: 2, context: "Back.", outcome: COMPLETE.outcome })).body.context).toBe("Back.");
+    expect((await update(r, made.body.id, { version: 3, context: "" })).body.context).toBe("");
+    expect((await setStatus(r, made.body.id, { version: 4, status: "accepted" })).body.status).toBe("accepted");
+  });
+});
+
+describe("reopening a rejected decision (ruling 12)", () => {
+  it("goes rejected, reopened, edited and accepted, keeping every move in its history with who and when", async () => {
+    const r = await room();
+    const before = await untouched(r);
+    const made = await propose(r, ADR, agents.member);
+    const rejected = await setStatus(r, made.body.id, { version: 1, status: "rejected" }, r.admin);
+    expect(rejected.body).toMatchObject({ status: "rejected", can: { edit: false, decide: true } });
+    const reopened = await setStatus(r, made.body.id, { version: 2, status: "proposed" }, r.coordinator);
+    expect(reopened.status, reopened.text).toBe(200);
+    // Editing comes back with it, for the author as for any decider.
+    expect(reopened.body).toMatchObject({ status: "proposed", version: 3, can: { edit: true, decide: true } });
+    expect((await read(r, made.body.id, agents.member)).body.can).toEqual({ edit: true, decide: false, archive: false });
+    // It's accepted only once it meets the usual rules.
+    expect(refused(await setStatus(r, made.body.id, { version: 3, status: "accepted" }))).toEqual([409, "decision_incomplete"]);
+    const completed = await update(r, made.body.id, { version: 3, ...COMPLETE }, agents.member);
+    expect(completed.status, completed.text).toBe(200);
+    const done = await setStatus(r, made.body.id, { version: 4, status: "accepted" });
+    expect(done.status, done.text).toBe(200);
+    expect(done.body.history.map((h: any) => [h.from, h.to, h.actor_id])).toEqual([
+      ["proposed", "rejected", r.admin.id],
+      ["rejected", "proposed", r.coordinator.id],
+      ["proposed", "accepted", r.owner.id],
+    ]);
+    expect(done.body.history.every((h: any) => typeof h.at === "number")).toBe(true);
+    expect(await all(r.id, "SELECT old_status, new_status, actor_id FROM decision_status_change WHERE decision_id = ? ORDER BY seq", made.body.id)).toEqual([
+      { old_status: "proposed", new_status: "rejected", actor_id: r.admin.id },
+      { old_status: "rejected", new_status: "proposed", actor_id: r.coordinator.id },
+      { old_status: "proposed", new_status: "accepted", actor_id: r.owner.id },
+    ]);
+    expect(await untouched(r)).toBe(before);
+  });
+
+  it("reopens only a rejected record, never by an agent or a non-decider", async () => {
+    const r = await room();
+    const made = await propose(r, { ...ADR, ...COMPLETE });
+    expect((await setStatus(r, made.body.id, { version: 1, status: "rejected" })).status).toBe(200);
+    for (const who of [agents.member, agents.coordinator, agents.admin, r.member, r.guest]) {
+      expect(refused(await setStatus(r, made.body.id, { version: 2, status: "proposed" }, who)), who.id).toEqual([403, "not_allowed"]);
+    }
+    expect(refused(await setStatus(r, made.body.id, { version: 2, status: "proposed", superseded_by: made.body.id }))).toEqual([400, "invalid_argument"]);
+    const kept = await accepted(r);
+    expect(refused(await setStatus(r, kept.id, { version: kept.version, status: "proposed" }))).toEqual([409, "invalid_transition"]);
+    const deprecated = await setStatus(r, kept.id, { version: kept.version, status: "deprecated" });
+    expect(refused(await setStatus(r, kept.id, { version: deprecated.body.version, status: "proposed" }))).toEqual([409, "invalid_transition"]);
+    expect(await all(r.id, "SELECT status FROM decision WHERE id = ?", made.body.id)).toEqual([{ status: "rejected" }]);
+  });
+});
+
+describe("archiving and restoring (ruling 12)", () => {
+  it("hides an archived record from the default list, keeps it by link and in the archived list, and restores it as it was", async () => {
+    const r = await room();
+    const before = await untouched(r);
+    const old = await accepted(r);
+    const replacement = await accepted(r, { ...ADR, title: "Move to PostgreSQL" });
+    const superseded = await setStatus(r, old.id, { version: old.version, status: "superseded", superseded_by: replacement.id });
+    const archived = await archive(r, old.id, { version: superseded.body.version }, r.coordinator);
+    expect(archived.status, archived.text).toBe(200);
+    expect(archived.body).toMatchObject({ status: "superseded", superseded_by: replacement.id, version: superseded.body.version + 1, archived_by: r.coordinator.id, can: { edit: false, decide: false, archive: true } });
+    expect(typeof archived.body.archived_at).toBe("number");
+    // Out of the default list, in the archived one, and still read by link with its status, history and links.
+    expect((await list(r)).body.decisions.map((d: any) => d.id)).toEqual([replacement.id]);
+    expect((await list(r, r.guest, "?archived=false")).body.decisions.map((d: any) => d.id)).toEqual([replacement.id]);
+    const shelf = (await list(r, r.guest, "?archived=true")).body.decisions;
+    expect(shelf.map((d: any) => [d.id, d.status, typeof d.archived_at])).toEqual([[old.id, "superseded", "number"]]);
+    expect(refused(await list(r, r.owner, "?archived=yes"))).toEqual([400, "invalid_argument"]);
+    const byLink = await read(r, old.id, r.guest);
+    expect(byLink.body).toMatchObject({ status: "superseded", archived_by: null, replacement: { id: replacement.id }, history: [{ to: "accepted" }, { to: "superseded" }] });
+    expect((await read(r, replacement.id)).body.supersedes.map((d: any) => d.id)).toEqual([old.id]);
+    // Restored, it's back in the list with the same status, history and links.
+    const restored = await archive(r, old.id, { version: archived.body.version }, r.admin, "restore");
+    expect(restored.status, restored.text).toBe(200);
+    expect(restored.body).toMatchObject({ status: "superseded", archived_at: null, archived_by: null, replacement: { id: replacement.id } });
+    expect(restored.body.history).toEqual(byLink.body.history.map((h: any) => ({ ...h, actor_id: expect.anything() })));
+    expect((await list(r)).body.decisions.map((d: any) => d.id).sort()).toEqual([old.id, replacement.id].sort());
+    expect((await list(r, r.owner, "?archived=true")).body.decisions).toEqual([]);
+    const events = await all(r.id, "SELECT type, actor_id, task_id FROM event WHERE subject_id = ? AND type IN ('decision.archived', 'decision.restored') ORDER BY seq", old.id);
+    expect(events).toEqual([
+      { type: "decision.archived", actor_id: r.coordinator.id, task_id: null },
+      { type: "decision.restored", actor_id: r.admin.id, task_id: null },
+    ]);
+    expect(await all(r.id, "SELECT count(*) AS n FROM decision_archive")).toEqual([{ n: 0 }]);
+    expect(await untouched(r)).toBe(before);
+  });
+
+  it("freezes an archived record: no edit, status change, or use as a replacement until it's restored", async () => {
+    const r = await room();
+    const draft = await propose(r, ADR);
+    const shelved = await archive(r, draft.body.id, { version: 1 });
+    expect(shelved.body).toMatchObject({ status: "proposed", can: { edit: false, decide: false } });
+    expect(refused(await update(r, draft.body.id, { version: 2, title: "Changed" }))).toEqual([409, "decision_archived"]);
+    expect(refused(await setStatus(r, draft.body.id, { version: 2, status: "rejected" }))).toEqual([409, "decision_archived"]);
+    expect(refused(await archive(r, draft.body.id, { version: 2 }))).toEqual([409, "invalid_transition"]);
+    const old = await accepted(r);
+    const other = await accepted(r, { ...ADR, title: "Other" });
+    const otherShelved = await archive(r, other.id, { version: other.version });
+    expect(refused(await setStatus(r, old.id, { version: old.version, status: "superseded", superseded_by: other.id }))).toEqual([409, "invalid_replacement"]);
+    expect(refused(await archive(r, other.id, { version: other.version }, r.owner, "restore"))).toEqual([409, "version_conflict"]);
+    expect((await archive(r, other.id, { version: otherShelved.body.version }, r.owner, "restore")).body.status).toBe("accepted");
+    expect(refused(await archive(r, other.id, { version: otherShelved.body.version + 1 }, r.owner, "restore"))).toEqual([409, "invalid_transition"]);
+    // Restored, the proposal is editable again.
+    const back = await archive(r, draft.body.id, { version: 2 }, r.owner, "restore");
+    expect(back.body).toMatchObject({ status: "proposed", version: 3, can: { edit: true, decide: true } });
+    expect(refused(await archive(r, draft.body.id, { version: 3, extra: 1 }))).toEqual([400, "invalid_argument"]);
+  });
+
+  it("is only for those who decide, never an agent, and a retry isn't replayed to someone who lost the right", async () => {
+    const r = await room();
+    const made = await propose(r, ADR, agents.member);
+    for (const who of [agents.member, agents.coordinator, agents.admin, r.member, r.guest]) {
+      expect(refused(await archive(r, made.body.id, { version: 1 }, who)), who.id).toEqual([403, "not_allowed"]);
+    }
+    expect((await read(r, made.body.id, agents.member)).body.can.archive).toBe(false);
+    expect((await archive(r, made.body.id, { version: 1 }, r.admin, "archive", "dec-archive-replay")).status).toBe(200);
+    for (const who of [agents.admin, r.member]) {
+      expect(refused(await archive(r, made.body.id, { version: 2 }, who, "restore")), who.id).toEqual([403, "not_allowed"]);
+    }
+    await inRoom(r.id, (sql) => sql.exec("UPDATE member SET role = 'member' WHERE principal_id = ?", r.admin.id));
+    expect(refused(await archive(r, made.body.id, { version: 1 }, r.admin, "archive", "dec-archive-replay"))).toEqual([403, "not_allowed"]);
+    expect(refused(await archive(r, "dec_unknown", { version: 1 }))).toEqual([404, "decision_not_found"]);
+  });
+});
+
 describe("reads and other rooms", () => {
   it("names actors and shows linked tasks only to those who may see them", async () => {
     const r = await room();
@@ -269,7 +413,7 @@ describe("reads and other rooms", () => {
     const own = await api(r.guest, "POST", path(r, "/tasks"), { title: "Guest's task", instructions: "x" });
     expect([hidden.status, own.status]).toEqual([200, 200]);
     expect(refused(await propose(r, { title: "x", category: "product", task_ids: [hidden.body.id] }, r.guest))).toEqual([404, "task_not_found"]);
-    const mine = await propose(r, { title: "x", category: "product", task_ids: [own.body.id] }, r.guest);
+    const mine = await propose(r, { title: "x", category: "product", context: "Why.", task_ids: [own.body.id] }, r.guest);
     expect(mine.status, mine.text).toBe(200);
     // The owner links its own task too; the guest's edit, sending only what it sees, keeps it.
     const linked = await update(r, mine.body.id, { version: 1, task_ids: [own.body.id, hidden.body.id] });
@@ -304,6 +448,7 @@ describe("reads and other rooms", () => {
     expect((await api(r.owner, "POST", path(r, "/archive"), { policy_version: version })).status).toBe(200);
     expect(refused(await propose(r, ADR))).toEqual([409, "workspace_archived"]);
     expect(refused(await setStatus(r, kept.id, { version: kept.version, status: "deprecated" }))).toEqual([409, "workspace_archived"]);
+    expect(refused(await archive(r, kept.id, { version: kept.version }))).toEqual([409, "workspace_archived"]);
     expect((await read(r, kept.id)).body.status).toBe("accepted");
   });
 });

@@ -94,7 +94,7 @@ describe("the package can't be deployed by accident", () => {
     const job = ci.slice(from, to);
     expect(job.split("\n").filter((line) => !line.trim().startsWith("#")).join("\n")).not.toMatch(/deploy|wrangler|secrets\./);
     // These three are every step in the workflow that runs in the package.
-    expect([...job.matchAll(/- run: (.+)\n +if: \$\{\{ !cancelled\(\) \}\}\n +working-directory: apps\/outbound\n/g)].map((match) => match[1])).toEqual(["npm ci --ignore-scripts", "npm run typecheck", "npm test"]);
+    expect([...job.matchAll(/- run: (.+)\n +if: \$\{\{ !cancelled\(\) \}\}\n +working-directory: apps\/outbound\n/g)].map((match) => match[1])).toEqual(["../../scripts/ci-npm-ci --ignore-scripts", "npm run typecheck", "npm test"]);
     expect(ci.split("apps/outbound").length - 1).toBe(job.split("working-directory: apps/outbound\n").length - 1);
     expect(job.split("working-directory: apps/outbound\n").length - 1).toBe(3);
     // Every step of the job, in order, so a step added with no folder, or another's, is seen here too. The two packages
@@ -103,15 +103,15 @@ describe("the package can't be deployed by accident", () => {
     expect([...job.matchAll(/- run: (.+)/g)].map((match) => match[1])).toEqual([
       "node .github/scripts/check-migrations.mjs --self-test",
       'node .github/scripts/check-migrations.mjs "$BASE"',
-      "npm ci --ignore-scripts",
+      "../../scripts/ci-npm-ci --ignore-scripts",
       "npm run typecheck",
       "npm test",
-      "npm ci --ignore-scripts",
+      "../../scripts/ci-npm-ci --ignore-scripts",
       "npm run typecheck",
       "npm test",
-      "npm ci",
+      "../../scripts/ci-npm-ci",
       "npm test",
-      "npm ci",
+      "../../scripts/ci-npm-ci",
       "npm run typecheck",
       "npm test",
       "npm run test:container",

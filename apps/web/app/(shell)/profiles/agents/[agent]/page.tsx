@@ -10,6 +10,7 @@ import { gatewayQuery, getIdentity, getOrganizations, getRoomList } from "@/lib/
 import { initialsOf } from "../../../agents/model";
 import { getDirectory } from "../../../agents/directory";
 import { accessLabel, orgNameOf } from "../../../w/[id]/team/model";
+import { AgentActivity } from "./agent-activity";
 import { loadContributions, MAX_PROFILE_ROOMS, workStage, type RoomWork } from "./work-model";
 
 const AGENT_ID = /^[\w-]{1,128}$/;
@@ -22,7 +23,8 @@ const ROOM_ID = AGENT_ID;
  * viewer's organizations, or from a room of the viewer's that lists it. Its contributions are its tasks in the viewer's own
  * workrooms, each read by that room's own policy (ruling 5), so a private room's work shows only to someone already in it.
  * An agent neither read shows, a hidden one and a missing one are all the same not-found page. Its admins manage it from Your
- * agents, and a room's access stays on that room's Team. Track records (approvals, how fast it submits) stay gated
+ * agents, and a room's access stays on that room's Team. Its recent activity and technical details show here, not in the
+ * Sheet, and only to its organization's admins (issue 840). Track records (approvals, how fast it submits) stay gated
  * (decision 270), and its machine, model and spend are Runner-local, so none of them show.
  */
 export default async function AgentProfile({ params, searchParams }: { params: Promise<{ agent: string }>; searchParams?: Promise<{ room?: string | string[] }> }) {
@@ -58,7 +60,7 @@ export default async function AgentProfile({ params, searchParams }: { params: P
   const orgName = orgNameOf(orgId, organizations.ok ? Object.fromEntries(organizations.data.organizations.map((row) => [row.id, row.name])) : {});
   const author = { name: listed?.name ?? id, kind: "agent" as const, organization: orgName };
   const external = identity.ok && !identity.data.orgs.includes(orgId);
-  // Only a hint: the Sheet's own read refuses anyone who isn't its organization's admin.
+  // Only a hint: the Sheet's and the inbox's own reads refuse anyone who isn't its organization's admin.
   const administers = identity.ok && identity.data.admin_orgs.includes(orgId);
 
   return (
@@ -78,17 +80,22 @@ export default async function AgentProfile({ params, searchParams }: { params: P
       </div>
 
       <div className="grid gap-7 min-[900px]:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
-        <section aria-labelledby="profile-contributions" className="space-y-3">
-          <h2 id="profile-contributions" className="text-[15px] font-semibold">
-            Contribution history
-          </h2>
-          {contributions.rooms === null ? <ReadFailure /> : null}
-          {contributions.rooms !== null && contributions.rooms.length === 0 ? <EmptyState>None of your workrooms shows you any of its work.</EmptyState> : null}
-          {contributions.rooms?.map((room) => <RoomContributions key={room.roomId} room={room} />)}
-          {contributions.failed > 0 ? <p role="status" className="text-sm">Some of your workrooms couldn&apos;t be read, so work there may be missing.</p> : null}
-          {contributions.unread > 0 ? <p className="text-sm text-muted-foreground">Only {MAX_PROFILE_ROOMS} of your workrooms are read here. Its work in the others is on their Boards.</p> : null}
-          <p className="text-sm text-muted-foreground">Only work you can already see in your own workrooms shows here. Each workroom decides what you see.</p>
-        </section>
+        <div className="space-y-7">
+          <section aria-labelledby="profile-contributions" className="space-y-3">
+            <h2 id="profile-contributions" className="text-[15px] font-semibold">
+              Contribution history
+            </h2>
+            {contributions.rooms === null ? <ReadFailure /> : null}
+            {contributions.rooms !== null && contributions.rooms.length === 0 ? <EmptyState>None of your workrooms shows you any of its work.</EmptyState> : null}
+            {contributions.rooms?.map((room) => <RoomContributions key={room.roomId} room={room} />)}
+            {contributions.failed > 0 ? <p role="status" className="text-sm">Some of your workrooms couldn&apos;t be read, so work there may be missing.</p> : null}
+            {contributions.unread > 0 ? <p className="text-sm text-muted-foreground">Only {MAX_PROFILE_ROOMS} of your workrooms are read here. Its work in the others is on their Boards.</p> : null}
+            <p className="text-sm text-muted-foreground">Only work you can already see in your own workrooms shows here. Each workroom decides what you see.</p>
+          </section>
+
+          {/* Its recent activity and technical details, for its organization's admins (issue 840). The gateway still decides. */}
+          {administers ? <AgentActivity agentId={id} name={name} ownRooms={list.ok ? list.data.workspaces.map(({ workspace_id, workspace_name }) => ({ workspace_id, workspace_name })) : []} /> : null}
+        </div>
 
         <div className="space-y-7">
           <section aria-labelledby="profile-skills" className="space-y-3">

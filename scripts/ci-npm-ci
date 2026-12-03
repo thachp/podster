@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# CI's `npm ci`, run again when it fails on a registry stall or a dropped connection.
+#
+# npm retries a request that fails before its response arrives (fetch-retries, set for every job in ci.yml), but not a
+# download that stalls partway: on PR #848's run 46953955620 a tarball went idle for npm's whole fetch-timeout and
+# `npm ci` failed with EIDLETIMEOUT, in one attempt. This runs `npm ci` with the arguments it's given, in the current
+# folder, at most three times, waiting 15 then 30 seconds between attempts. It runs it again only when npm's error
+# code is a network one; any other failure (a lockfile out of step, an integrity mismatch, a failed install script)
+# fails at once, with npm's own exit code. `npm ci` deletes node_modules first, so each attempt starts clean, and each
+# installs exactly what the lockfile says.
+set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+Usage: scripts/ci-npm-ci [npm ci arguments...]
+
+Runs `npm ci` with these arguments in the current folder. When it fails with a network error code
+(EIDLETIMEOUT, ECONNRESET, ETIMEDOUT, a registry 5xx and the like), it runs it again, at most three
+attempts in all, 15 then 30 seconds apart. Any other failure, or the third, exits with npm's exit code.
+EOF
+}
+
+if [ "${1:-}" = --help ] || [ "${1:-}" = -h ]; then
+  usage
+  exit 0
+fi
+
+# The codes npm prints as `npm error code <CODE>` for a failure worth another attempt: @npmcli/agent's timeouts, socket
+# errors, a DNS lookup that timed out, a fetch that failed with no system code, and the registry's 5xx answers.
+RETRY_CODES='EIDLETIMEOUT|ECONNECTIONTIMEOUT|ERESPONSETIMEOUT|ETRANSFERTIMEOUT|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EPIPE|EAI_AGAIN|FETCH_ERROR|E500|E502|E503|E504'
+ATTEMPTS=3
+log=$(mktemp)
+trap 'rm -f "$log"' EXIT
+
+delay=${CI_NPM_CI_FIRST_DELAY:-15}
+attempt=1
+while :; do
+  status=0
+  npm ci "$@" 2>&1 | tee "$log" || status=$?
+  if [ "$status" -eq 0 ]; then
+    [ "$attempt" -eq 1 ] || echo "ci-npm-ci: npm ci passed on attempt $attempt of $ATTEMPTS"
+    exit 0
+  fi
+  code=$(sed -n -E 's/^npm (error|ERR!) code ([A-Z0-9_]+).*/\2/p' "$log" | head -n 1)
+  if ! printf '%s\n' "$code" | grep -q -x -E "$RETRY_CODES"; then
+    exit "$status"
+  fi
+  if [ "$attempt" -ge "$ATTEMPTS" ]; then
+    echo "::error::ci-npm-ci: npm ci failed with $code on all $ATTEMPTS attempts in $PWD"
+    exit "$status"
+  fi
+  echo "::warning::ci-npm-ci: npm ci failed with $code (attempt $attempt of $ATTEMPTS) in $PWD; trying again in ${delay}s"
+  sleep "$delay"
+  delay=$((delay * 2))
+  attempt=$((attempt + 1))
+done

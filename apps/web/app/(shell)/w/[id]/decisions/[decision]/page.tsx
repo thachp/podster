@@ -35,7 +35,7 @@ export default async function DecisionPage({ params }: { params: Promise<{ id: s
   const decision = read.data;
   const archived = isArchived(room);
   const me = identity.ok ? identity.data.id : "";
-  const actors = [decision.author_id, ...decision.history.map((change) => change.actor_id)].filter((actor): actor is string => actor !== null);
+  const actors = [decision.author_id, decision.archived_by, ...decision.history.map((change) => change.actor_id)].filter((actor): actor is string => actor !== null);
   // Names only make it readable, so a failure leaves IDs.
   const names = actors.length > 0 ? await loadNames(gatewayQuery, orgRows(await getOrganizations())) : {};
   const actorNames = Object.fromEntries(actors.map((actor) => [actor, nameOf(actor, me, names)]));

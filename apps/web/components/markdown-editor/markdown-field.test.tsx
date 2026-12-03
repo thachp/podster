@@ -70,6 +70,24 @@ describe("the Markdown field", () => {
     expect(screen.getByRole("button", { name: "Elsewhere" })).toHaveFocus();
   });
 
+  it("puts the Markdown toggle at the top right, beside a header, when it's given one, and still toggles", async () => {
+    const user = userEvent.setup();
+    function Headed() {
+      const [value, setValue] = useState("hello");
+      return <MarkdownField id="box" labelledBy="label" value={value} autoFocus onChange={setValue} header={<span id="label">Context</span>} />;
+    }
+    render(<Headed />);
+    await rich();
+    const toggle = screen.getByRole("button", { name: "Markdown" });
+    const row = screen.getByText("Context").parentElement!;
+    expect(row).toContainElement(toggle);
+    expect(row.compareDocumentPosition(screen.getByRole("textbox", { name: "Context" })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: "Markdown" })).toHaveLength(1);
+    await user.click(toggle);
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Context" }).tagName).toBe("TEXTAREA"));
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+  });
+
   it("moves focus into the box that the Markdown toggle shows, each way", async () => {
     const user = userEvent.setup();
     render(<Field start="hello" autoFocus />);

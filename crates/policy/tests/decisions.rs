@@ -36,6 +36,7 @@ fn an_agent_never_decides_whatever_role_or_scope_is_stored_for_it() {
         plain("a", Agent, Role::None),
     ] {
         assert!(!may_decide(&who), "{who:?}");
+        assert!(!may_archive(&who), "{who:?}");
     }
 }
 
@@ -49,6 +50,7 @@ fn a_non_decider_person_doesnt_decide() {
         plain("p", Person, Role::None),
     ] {
         assert!(!may_decide(&who), "{who:?}");
+        assert!(!may_archive(&who), "{who:?}");
     }
 }
 
@@ -60,6 +62,8 @@ fn the_owner_human_admins_and_person_coordinators_decide() {
         with("p", Person, Role::Member, Scopes::COORDINATOR),
     ] {
         assert!(may_decide(&who), "{who:?}");
+        // Ruling 12: those who decide reopen, archive and restore, and nobody else.
+        assert!(may_archive(&who), "{who:?}");
     }
 }
 
@@ -118,5 +122,13 @@ fn every_decision_command_has_a_denial_name() {
     assert_eq!(
         denied_change_name("POST", &["decisions", "dec_1", "status"]),
         Some("decision.set_status")
+    );
+    assert_eq!(
+        denied_change_name("POST", &["decisions", "dec_1", "archive"]),
+        Some("decision.archive")
+    );
+    assert_eq!(
+        denied_change_name("POST", &["decisions", "dec_1", "restore"]),
+        Some("decision.restore")
     );
 }

@@ -4,7 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setUrl } from "@/test/next-navigation";
 import type { RepoGrant } from "../settings/repository-model";
 import { SettingsActions } from "../settings/settings-actions";
-import { mayGrantRepository, RepositoryGrants, type GrantsProps } from "./repository-grants";
+import { mayGrantRepository } from "../settings/repository-model";
+import { RepositoryGrants, type GrantsProps } from "./repository-grants";
 
 const grant = (over: Partial<RepoGrant> = {}): RepoGrant => ({ id: "pg_1", principal_id: "agt_1", action: "push", delegated_by: "per_owner", created_at: Date.UTC(2026, 10, 1), expires_at: null, revoked_at: null, state: "live", ...over });
 

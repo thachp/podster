@@ -1,6 +1,6 @@
 "use client";
 
-import { Building2, Check, ChevronsUpDown, LayoutGrid, Plus } from "lucide-react";
+import { Check, ChevronsUpDown, LayoutGrid, Plus } from "lucide-react";
 import Link from "next/link";
 import { Fragment, useEffect, useId, useState } from "react";
 import { plainLine, plainName } from "@/components/agent-content/text";
@@ -26,8 +26,8 @@ export const switcherPlacement = (isMobile: boolean) => (isMobile ? ({ side: "bo
 const ITEM = "flex min-h-9 w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-sm text-foreground outline-none focus:bg-sunk focus:text-foreground data-[highlighted]:bg-sunk";
 
 /**
- * The Sidebar's workroom card and its menu (the demo's `.room` and `roomMenu()`). All workrooms, Create an organization and
- * Start a workroom come first and stay put while the groups below them scroll (issue 743). The menu only links: each room opens at its
+ * The Sidebar's workroom card and its menu (the demo's `.room` and `roomMenu()`). All workrooms and Start a workroom come
+ * first and stay put while the groups below them scroll (issue 743). Create an organization is the account menu's (issue 839). The menu only links: each room opens at its
  * own URL, so nothing switches a target in place (AC-21), and each room still decides what it shows. Its list is the one ⌘K
  * reads, on open and kept for a minute; the card never reads.
  */
@@ -76,7 +76,6 @@ export function WorkroomSwitcher({ card, orgs, currentRoom, currentOrg }: { card
           >
             <div data-slot="switcher-actions" className="flex flex-none flex-col p-1">
               <MenuLink href="/workrooms" icon={<LayoutGrid aria-hidden className="size-4 text-muted-foreground" />} label="All workrooms" />
-              <MenuLink href="/organizations/new" icon={<Building2 aria-hidden className="size-4 text-muted-foreground" />} label="Create an organization" />
               <MenuLink href="/workrooms/new" icon={<Plus aria-hidden className="size-4 text-muted-foreground" />} label="Start a workroom" />
             </div>
             <DropdownMenuSeparator className="mx-0 my-0 flex-none" />

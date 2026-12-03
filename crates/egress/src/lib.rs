@@ -5,6 +5,7 @@ pub mod app_key;
 pub mod endpoint;
 pub mod nudge;
 pub mod preview_key;
+pub mod stripe;
 
 use hmac::{Hmac, Mac};
 use sha2::Sha256;

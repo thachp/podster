@@ -92,6 +92,7 @@ mod moderation;
 mod notices;
 mod objects;
 mod outputs;
+mod payments;
 mod person_invitations;
 mod plan;
 mod planned;
@@ -4149,6 +4150,15 @@ impl Workspace {
         if let Some(next) = removal::next_due(&sql, now, self.sweep_failures.get())? {
             due = Some(due.map_or(next, |d| d.min(next)));
         }
+        // A payment record due a read of Stripe (issue 846, slice P3), only while the key is a test key.
+        if let Some(next) = (migrated && crate::stripe::key_is_test(&self.env))
+            .then(|| payments::next_read_due(&sql))
+            .transpose()?
+            .flatten()
+        {
+            let next = next.max(now + 10);
+            due = Some(due.map_or(next, |d| d.min(next)));
+        }
         // A deleted room's slot, then its erasure (decision 276).
         if let Some(next) = room_delete::next_due(&sql, now, self.room_delete_failures.get())? {
             let next = next.max(now + 10);
@@ -4727,6 +4737,9 @@ impl Workspace {
         }
         if req.path() == repositories::INTERNAL_PROVIDER_DELIVERY {
             return self.provider_delivery(req).await;
+        }
+        if req.path() == crate::stripe::INTERNAL_STRIPE_NUDGE {
+            return self.stripe_nudge(req).await;
         }
         if req.path() == repositories::INTERNAL_LINK_HOLDS {
             return self.answer_link_holds(req).await;
@@ -6653,6 +6666,10 @@ impl DurableObject for Workspace {
             self.merge_upkeep().await
         } {
             console_error!("merge upkeep failed: {:?}", error.code());
+        }
+        // Payment records a Stripe nudge marked due, read back from Stripe (issue 846, slice P3).
+        if let Err(error) = self.payment_read_upkeep().await {
+            console_error!("payment read upkeep failed: {:?}", error.code());
         }
         // A ready link's protections and settings, read back once a day (ADR 0009's drift check).
         if let Err(error) = self.readiness_upkeep().await {

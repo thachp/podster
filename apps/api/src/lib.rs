@@ -28,6 +28,8 @@ mod releases;
 mod repo_ceiling;
 mod store;
 mod store_reconcile;
+/// Stripe's client and its nudges (issue 846, slice P3).
+mod stripe;
 mod task_keys;
 #[cfg(feature = "failpoints")]
 mod test_clock;
@@ -402,6 +404,12 @@ async fn route(
         return Ok(content_provider::test_route(&env, req.json().await?).await?);
     }
 
+    // Test builds only: one write through the Stripe client, against the test pool's stand-in (issue 846, slice P3).
+    #[cfg(feature = "failpoints")]
+    if path == "/test/stripe-write" && req.method() == Method::Post {
+        return Ok(stripe::test_write(&env, req.json().await?).await?);
+    }
+
     #[cfg(feature = "failpoints")]
     if path == "/test/dead-letter-a2a" {
         let body: Value = req.json().await?;
@@ -438,6 +446,11 @@ async fn route(
     // A provider's webhook delivery names no one, so it has its own assertion, taken on this one route (M5 step 5).
     if provider::is_delivery_route(&req.method(), &path) {
         return provider::delivery(req, env).await;
+    }
+
+    // A Stripe nudge (issue 846, slice P3) names no one either: the same kind of assertion, for `provider: stripe`.
+    if stripe::is_nudge_route(&req.method(), &path) {
+        return stripe::nudge(req, env).await;
     }
 
     // A host token's spend (issue 724) names no one, so it has its own assertion, taken on this one route.

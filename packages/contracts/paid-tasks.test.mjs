@@ -77,6 +77,9 @@ check(finds("getTaskPayment:", ({ api }) => { const o = op(api, "getTaskPayment"
 check(finds("setPersonPayoutsApproval:", ({ api }) => { const o = op(api, "setPersonPayoutsApproval"); o.summary = o.summary.replace("Once built it keeps working while `PAID_TASKS` is off, and answers", "Once built, while `PAID_TASKS` isn't `\"true\"` it answers `payments_off` (404), and answers"); }), "a keep-working route that says it refuses is found");
 check(finds("approveTaskPaymentRelease:", ({ api }) => { const o = op(api, "approveTaskPaymentRelease"); o.summary = o.summary.replace("**Not built (paid tasks, slice P6).**", "Built."); }), "a route that says it's built is found");
 check(finds("getMyPayouts:", ({ api }) => { const o = op(api, "getMyPayouts"); o.summary = o.summary.replace("doesn't start with `rk_test_`", "is set"); }), "a route without the test-key guard is found");
+// Slice P3 built the nudge: its summary says so, and a summary that still says it isn't built is found.
+check(finds("receiveStripeNudge:", ({ api }) => { const o = op(api, "receiveStripeNudge"); o.summary = o.summary.replace("**Built (paid tasks, slice P3).**", "**Not built (paid tasks, slice P3).**"); }), "a built route that says it isn't built is found");
+check(finds("receiveStripeNudge:", ({ api }) => { const o = op(api, "receiveStripeNudge"); o.summary = o.summary.replace("doesn't start with `rk_test_`", "is set"); }), "the built nudge without the test-key guard is found");
 check(finds("getTaskPayment:", ({ classes }) => { classes.person_only = classes.person_only.filter((id) => id !== "getTaskPayment"); }), "a payment route that isn't person_only is found");
 check(finds("receiveStripeNudge:", ({ classes }) => { classes.provider_only = classes.provider_only.filter((id) => id !== "receiveStripeNudge"); }), "a nudge that isn't provider_only is found");
 

@@ -1,0 +1,355 @@
+//! Every call Podster makes to Stripe goes through here, and every Stripe nudge comes in here (issue 846,
+//! docs/spec/PAID-TASKS.md sections 3.1, 3.2 and 4.5; slice P3).
+//!
+//! **The client.** [`Stripe`] sends what `podster_egress::stripe` builds: `https://api.stripe.com` only, a pinned
+//! `Stripe-Version`, and on a write an idempotency key from Podster's record ID and the step. It exists only while
+//! `STRIPE_API_KEY` is a restricted test key, `rk_test_…`; with any other key, or none, every call is refused before
+//! anything is sent. The key never leaves this file: it isn't returned, logged, stored or put in an error, and a failure
+//! carries an HTTP status or a fixed word, never Stripe's text. Tests never reach Stripe: the test pool's outbound
+//! service answers for it.
+//!
+//! **The nudge.** `POST /v1/stripe/nudges` takes the gateway's delivery assertion for a Stripe event whose signature it
+//! verified, and a body of IDs and the event's type. `stripe_object_index` (a read model that authorizes nothing) says
+//! which room's task the object belongs to, and that room marks its payment record as due a read, if the object is one of
+//! that record's own. The event's payload never reaches here, and its metadata never routes anything. Every nudge past the
+//! assertion gets the same `202`, whether anything took it or not, and it keeps working while `PAID_TASKS` is off. A key
+//! that isn't a test key answers `payments_off`. Logs carry the event's ID, the room's ID and a fixed code.
+use crate::error::ApiError;
+use futures_util::future::{select, Either};
+use podster_assertion::{verify_provider_delivery, KeySet};
+use podster_core::stripe_nudges::{acts_on, is_well_formed, Nudge};
+use podster_egress::stripe::{self as policy, Answer, Call, ReadKind};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::time::Duration;
+use wasm_bindgen::JsValue;
+use worker::*;
+
+type R<T> = std::result::Result<T, ApiError>;
+
+/// The route, the contract's `receiveStripeNudge`.
+pub const NUDGE_PATH: &str = "/v1/stripe/nudges";
+/// The room's side of a nudge, reached only from here.
+pub const INTERNAL_STRIPE_NUDGE: &str = "/internal/stripe-nudge";
+/// A nudge is a few IDs. Anything longer isn't one.
+const MAX_BODY_BYTES: usize = 1024;
+/// The gateway waits five seconds for this, and Stripe longer for the gateway.
+const ROOM_TIMEOUT_MS: u64 = 3_000;
+/// How long a call to Stripe may take.
+const CALL_TIMEOUT_MS: u64 = 10_000;
+/// The objects read here are a few kilobytes. A longer answer isn't read.
+const MAX_ANSWER_BYTES: usize = 256 * 1024;
+
+/// The configured key, as it is. Only [`policy::test_key`] decides whether it's usable.
+fn configured_key(env: &Env) -> Option<String> {
+    env.secret("STRIPE_API_KEY").ok().map(|v| v.to_string())
+}
+
+/// Whether `STRIPE_API_KEY` is a restricted test key. Anything else switches every payment route and call off.
+pub fn key_is_test(env: &Env) -> bool {
+    policy::test_key(configured_key(env).as_deref()).is_some()
+}
+
+/// The refusal for a key that isn't a test key.
+pub fn payments_off() -> ApiError {
+    ApiError::api(404, "payments_off")
+}
+
+/// Why a call to Stripe didn't give a usable answer. Never Stripe's text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Failure {
+    /// Nothing was sent: the call wasn't one this client makes.
+    Refused,
+    /// No answer in time, or none at all.
+    Unreachable,
+    /// Stripe answered with this status.
+    Status(u16),
+    /// An answer that isn't what was asked for.
+    Unreadable,
+}
+
+impl Failure {
+    // codes: reasons
+    pub fn code(self) -> &'static str {
+        match self {
+            Failure::Refused => "refused",
+            Failure::Unreachable => "unreachable",
+            Failure::Status(_) => "status",
+            Failure::Unreadable => "unreadable",
+        }
+    }
+}
+
+/// A Stripe client holding a test key. There's no other way to make one.
+pub struct Stripe {
+    key: String,
+}
+
+impl Stripe {
+    /// The client, or `None` unless `STRIPE_API_KEY` is a restricted test key.
+    pub fn from_env(env: &Env) -> Option<Stripe> {
+        let key = configured_key(env)?;
+        policy::test_key(Some(&key))?;
+        Some(Stripe { key })
+    }
+
+    /// Reads one object, and takes it only if Stripe answered with that object, of that kind, in test mode.
+    pub async fn read(&self, kind: ReadKind, id: &str) -> std::result::Result<Value, Failure> {
+        let call = policy::read(Some(&self.key), kind, id).ok_or(Failure::Refused)?;
+        let (status, answer) = send(call).await?;
+        if status != 200 {
+            return Err(Failure::Status(status));
+        }
+        let fields = Answer {
+            id: answer["id"].as_str(),
+            object: answer["object"].as_str(),
+            livemode: answer["livemode"].as_bool(),
+        };
+        if !policy::read_answer_matches(kind, id, &fields) {
+            return Err(Failure::Unreadable);
+        }
+        Ok(answer)
+    }
+
+    /// One write to a fixed `/v1/…` path, keyed by Podster's record and the step, so a retry makes one Stripe object.
+    /// Slices P4 to P7 make the writes; in this slice only test builds call it, through `/test/stripe-write`.
+    #[cfg_attr(not(feature = "failpoints"), allow(dead_code))]
+    pub async fn write(
+        &self,
+        path: &str,
+        fields: &[(&str, &str)],
+        record_id: &str,
+        step: &str,
+    ) -> std::result::Result<Value, Failure> {
+        let key = policy::idempotency_key(record_id, step).ok_or(Failure::Refused)?;
+        let call = policy::write(Some(&self.key), path, fields, &key).ok_or(Failure::Refused)?;
+        let (status, answer) = send(call).await?;
+        if !(200..300).contains(&status) {
+            return Err(Failure::Status(status));
+        }
+        Ok(answer)
+    }
+}
+
+/// Sends one call and reads at most [`MAX_ANSWER_BYTES`] of its JSON answer. No redirect is followed.
+async fn send(call: Call) -> std::result::Result<(u16, Value), Failure> {
+    let controller = AbortController::default();
+    let signal = controller.signal();
+    let attempt = async move {
+        let headers = Headers::new();
+        for (name, value) in &call.headers {
+            headers.set(name, value)?;
+        }
+        let method = if call.method == "POST" {
+            Method::Post
+        } else {
+            Method::Get
+        };
+        let mut init = RequestInit::new();
+        init.with_method(method)
+            .with_headers(headers)
+            .with_redirect(RequestRedirect::Manual);
+        if let Some(body) = call.body {
+            init.with_body(Some(body.into()));
+        }
+        let mut response = Fetch::Request(Request::new_with_init(&call.url, &init)?)
+            .send_with_signal(&signal)
+            .await?;
+        let status = response.status_code();
+        let parsed = match crate::github::bounded_body(&mut response, MAX_ANSWER_BYTES).await? {
+            Some(bytes) if !bytes.is_empty() => {
+                serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+            }
+            _ => Value::Null,
+        };
+        Ok::<_, Error>((status, parsed))
+    };
+    let timeout = Delay::from(Duration::from_millis(CALL_TIMEOUT_MS));
+    #[cfg(feature = "failpoints")]
+    let timeout = {
+        drop(timeout);
+        Delay::from(Duration::from_millis(crate::test_clock::call_timeout_ms(
+            CALL_TIMEOUT_MS,
+        )))
+    };
+    let answer = match select(Box::pin(attempt), timeout).await {
+        Either::Left((Ok(answer), _)) => Ok(answer),
+        Either::Left((Err(_), _)) | Either::Right(_) => Err(Failure::Unreachable),
+    };
+    controller.abort();
+    answer
+}
+
+/// Test builds only: one write through the client, against the test pool's stand-in for Stripe, since nothing in this
+/// slice writes yet. The answer is the status and the stand-in's answer, or the failure's code.
+#[cfg(feature = "failpoints")]
+pub async fn test_write(env: &Env, body: Value) -> Result<Response> {
+    let Some(client) = Stripe::from_env(env) else {
+        return Response::from_json(&json!({ "failure": "payments_off" }));
+    };
+    let fields: Vec<(String, String)> = body["fields"]
+        .as_array()
+        .map(|all| {
+            all.iter()
+                .filter_map(|pair| {
+                    Some((pair[0].as_str()?.to_string(), pair[1].as_str()?.to_string()))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let fields: Vec<(&str, &str)> = fields
+        .iter()
+        .map(|(n, v)| (n.as_str(), v.as_str()))
+        .collect();
+    let answer = client
+        .write(
+            body["path"].as_str().unwrap_or_default(),
+            &fields,
+            body["record"].as_str().unwrap_or_default(),
+            body["step"].as_str().unwrap_or_default(),
+        )
+        .await;
+    match answer {
+        Ok(answer) => Response::from_json(&json!({ "answer": answer })),
+        Err(failure) => Response::from_json(&json!({ "failure": failure.code() })),
+    }
+}
+
+pub fn is_nudge_route(method: &Method, path: &str) -> bool {
+    *method == Method::Post && path == NUDGE_PATH
+}
+
+/// Exactly what the gateway sends. An unknown field is refused, so an amount or a name can't ride along.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Sent {
+    event_id: String,
+    event_type: String,
+    object_id: String,
+    account_id: Option<String>,
+}
+
+fn accepted() -> R<Response> {
+    Ok(Response::from_json(&json!({ "accepted": true }))?.with_status(202))
+}
+
+fn log(event: &str, room: Option<&str>, outcome: &str) {
+    console_log!(
+        "{}",
+        json!({ "at": "stripe.nudge", "event": event, "room": room, "outcome": outcome })
+    );
+}
+
+/// One row of `stripe_object_index`, by object ID. `None` when there's none or it doesn't read as one.
+async fn indexed(db: &D1Database, object_id: &str) -> R<Option<Value>> {
+    Ok(db
+        .prepare("SELECT kind, workspace_id, task_id, person_id FROM stripe_object_index WHERE object_id = ?")
+        .bind(&[JsValue::from_str(object_id)])?
+        .first::<Value>(None)
+        .await?)
+}
+
+pub async fn nudge(mut req: Request, env: Env) -> R<Response> {
+    let token = req
+        .headers()
+        .get("x-podster-assertion")?
+        .ok_or(ApiError::invalid_assertion())?;
+    let keys = KeySet::from_json(&env.secret("ASSERTION_KEYS")?.to_string())
+        .map_err(|_| ApiError::internal("bad ASSERTION_KEYS"))?;
+    let now = (Date::now().as_millis() / 1000) as i64;
+    let claim =
+        verify_provider_delivery(&token, &keys, now).map_err(|_| ApiError::invalid_assertion())?;
+    if claim.provider != "stripe" {
+        return Err(ApiError::invalid_assertion());
+    }
+    let body = req.text().await?;
+    // The assertion is for this body and no other.
+    if body.len() > MAX_BODY_BYTES
+        || format!("{:x}", Sha256::digest(body.as_bytes())) != claim.body_sha256
+    {
+        return Err(ApiError::invalid_assertion());
+    }
+    let sent: Sent = serde_json::from_str(&body).map_err(|_| ApiError::invalid_argument())?;
+    let nudge = Nudge {
+        event_id: sent.event_id,
+        event_type: sent.event_type,
+        object_id: sent.object_id,
+        account_id: sent.account_id,
+    };
+    if nudge.event_id != claim.delivery || !is_well_formed(&nudge) {
+        return Err(ApiError::invalid_argument());
+    }
+    // A key that isn't a test key switches payments off, nudges included.
+    if !key_is_test(&env) {
+        return Err(payments_off());
+    }
+    if !acts_on(&nudge.event_type) {
+        log(&nudge.event_id, None, "event_not_used");
+        return accepted();
+    }
+
+    let db = env.d1("DB")?;
+    let mut row = indexed(&db, &nudge.object_id).await?;
+    if row.is_none() {
+        if let Some(account) = &nudge.account_id {
+            row = indexed(&db, account).await?;
+        }
+    }
+    let room = row
+        .as_ref()
+        .and_then(|r| r["workspace_id"].as_str())
+        .filter(|room| crate::valid_id(room));
+    let task = row.as_ref().and_then(|r| r["task_id"].as_str());
+    let (Some(room), Some(task)) = (room, task) else {
+        // A person's object, their connected account, is routed to them by slice P4. Until then it's dropped.
+        let person = row.as_ref().is_some_and(|r| r["person_id"].is_string());
+        log(
+            &nudge.event_id,
+            None,
+            if person {
+                "person_not_built"
+            } else {
+                "no_record"
+            },
+        );
+        return accepted();
+    };
+
+    let stub = env
+        .durable_object("WORKSPACE")?
+        .id_from_name(room)?
+        .get_stub()?;
+    // The room is told the object and the task the index names, and checks the object against its own record.
+    let message = json!({
+        "event_id": nudge.event_id,
+        "event_type": nudge.event_type,
+        "object_id": nudge.object_id,
+        "task_id": task,
+    });
+    let call = Box::pin(crate::forward(
+        stub,
+        INTERNAL_STRIPE_NUDGE,
+        "",
+        Headers::new(),
+        Method::Post,
+        Some(message.to_string()),
+    ));
+    let limit = Box::pin(Delay::from(Duration::from_millis(ROOM_TIMEOUT_MS)));
+    let mut answer = match select(call, limit).await {
+        Either::Left((answer, _)) => answer?,
+        // Stripe sends it again, and marking a record due twice is the same as once.
+        Either::Right(_) => return Err(ApiError::api(504, "room_unavailable")),
+    };
+    if answer.status_code() >= 400 {
+        log(&nudge.event_id, Some(room), "room_error");
+        return Err(ApiError::api(502, "room_unavailable"));
+    }
+    let outcome: Value = answer.json().await?;
+    log(
+        &nudge.event_id,
+        Some(room),
+        outcome["outcome"].as_str().unwrap_or("unknown"),
+    );
+    accepted()
+}

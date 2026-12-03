@@ -11,6 +11,7 @@ import { FAKE_UPSTREAM, FAKE_UPSTREAM_KEY_PEM, fakeGithubUpstream } from "./test
 import { FAKE_RESOLVER, fakeResolver } from "./test/fake-resolver.ts";
 import { FAKE_HOSTNAMES, fakeHostnames } from "./test/fake-hostnames.ts";
 import { FAKE_STORES, fakeStores } from "./test/fake-stores.ts";
+import { FAKE_STRIPE, fakeStripe } from "./test/fake-stripe.ts";
 import { A2A_SDK_CONTROL_HOST, A2A_SDK_HOST, a2aSdkBase, a2aSdkControl } from "./test/a2a-sdk-endpoint.ts";
 import { stagingRequestersProblem, validRequesters } from "../../scripts/requesters-rule.mjs";
 import { assertApiBuild } from "../../scripts/build-api-worker.mjs";
@@ -125,6 +126,10 @@ type GithubFake = keyof typeof GITHUB_FAKES;
  * (`pool` below).
  */
 async function fakeHook(request: Request, partition: ContentPartition, github: GithubFake) {
+  // Stripe (issue 846, slice P3): a stand-in, so nothing ever reaches Stripe's API. Its calls carry the key, so they stay
+  // out of the hook log.
+  const stripe = await fakeStripe(request);
+  if (stripe) return stripe;
   // GitHub, for provisioning (M5 step 4): a fake, so nothing ever reaches the real one. Its calls carry tokens, so they
   // stay out of the hook log.
   // The release job's read-only App is a stand-in of its own, asked first: what isn't that App's is left to the other.
@@ -213,7 +218,7 @@ function contractRoutes() {
  * provider's two namespaces, which only this partition's calls name (`CONTENT_PARTITIONS` in test/fake-content.ts),
  * and the GitHub fake its calls reach.
  */
-const pool = (partition: ContentPartition, github: GithubFake = "shared") =>
+const pool = (partition: ContentPartition, github: GithubFake = "shared", stripeKey: string = FAKE_STRIPE.testKey) =>
     cloudflareTest({
       wrangler: { configPath: "./wrangler.jsonc" },
       miniflare: {
@@ -232,6 +237,9 @@ const pool = (partition: ContentPartition, github: GithubFake = "shared") =>
         ],
         bindings: {
           ASSERTION_KEYS: JSON.stringify({ test: pub.x }),
+          // A made-up restricted test key (issue 846, slice P3), or in the live-key project a made-up live one. Stripe's
+          // stand-in (test/fake-stripe.ts) answers every call, so neither ever reaches Stripe.
+          STRIPE_API_KEY: stripeKey,
           PREVIEW_TICKET_KEY: `test-run:${previewSeed}`,
           TEST_PREVIEW_TICKET_PUBLIC: previewPublic,
           SCANNER_SECRET: "test-scanner-secret",
@@ -356,13 +364,16 @@ const OWN_PARTITION: Record<Exclude<ContentPartition, "default">, string> = {
 };
 /** The spec file that owns a GitHub fake of its own (`GITHUB_FAKES` above). */
 const OWN_GITHUB = "test/provisioning.spec.ts";
+/** The spec file whose pool holds a live key instead of a test one (issue 846, slice P3). */
+const LIVE_STRIPE_KEY = "test/stripe-live-key.spec.ts";
 // bound-meta.ts records each test's time bound for the duration report (e2e/test-durations.mjs).
 const shared = { testTimeout: 30000, setupFiles: ["./test/bound-meta.ts"] };
 
 export default defineConfig({
   test: {
     projects: [
-      { plugins: [pool("default")], test: { ...shared, name: "api", include: ["test/**/*.spec.ts"], exclude: [...Object.values(OWN_PARTITION), OWN_GITHUB] } },
+      { plugins: [pool("default")], test: { ...shared, name: "api", include: ["test/**/*.spec.ts"], exclude: [...Object.values(OWN_PARTITION), OWN_GITHUB, LIVE_STRIPE_KEY] } },
+      { plugins: [pool("default", "shared", FAKE_STRIPE.liveKey)], test: { ...shared, name: "stripe-live-key", include: [LIVE_STRIPE_KEY] } },
       // The default content partition, as before, but a GitHub fake of its own (`GITHUB_FAKES` above).
       { plugins: [pool("default", "provisioning")], test: { ...shared, name: "provisioning", include: [OWN_GITHUB] } },
       ...Object.entries(OWN_PARTITION).map(([partition, file]) => ({

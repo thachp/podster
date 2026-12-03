@@ -17,6 +17,7 @@ import { handleTestSignUp, isTestEmail, TEST_ID_PREFIX, TEST_SESSION_SECONDS, TE
 import { handleA2aDownload, handleAgentDownload, isFilePath, serveFile } from "./downloads";
 import { handleUpload } from "./uploads";
 import { handleGithubWebhook } from "./github-webhook";
+import { handleStripeWebhook } from "./stripe-webhook";
 import { handlePairing, handlePairingRedeem, onPairingHost, sweepPairings } from "./pairing";
 import { handleUpstreamApi, handleUpstreamCallback, UPSTREAM_CALLBACK_PATH } from "./upstream";
 import { aliasA2aPath, answerA2a, checkA2aRequest, handleA2aCard, isA2aPath, isCardPath } from "./a2a";
@@ -68,6 +69,12 @@ export interface Env {
   E2E_SIGNUP_SECRET?: string;
   /** GitHub's webhook secret, on the gateway only (M5 step 5). Unset, the webhook route refuses everything. See github-webhook.ts. */
   GITHUB_WEBHOOK_SECRET?: string;
+  /**
+   * Stripe's two event destinations' signing secrets, on the gateway only (issue 846, slice P3): Podster's own account's and
+   * the connected accounts'. Set by the owner. With neither, the Stripe webhook route refuses everything. See stripe-webhook.ts.
+   */
+  STRIPE_WEBHOOK_SECRET?: string;
+  STRIPE_CONNECT_WEBHOOK_SECRET?: string;
   /** "Use my GitHub repository" (issue 741), off unless exactly "true". Unset everywhere: see upstream.ts. */
   EXISTING_REPOSITORIES?: string;
   /** The upstream App's OAuth client and its slug on github.com (issue 741). No such App exists yet: the owner's. */
@@ -1354,6 +1361,9 @@ const appHandler = {
     // GitHub's deliveries come to the gateway's own host, never the application's.
     const webhook = onApplicationHost ? null : await handleGithubWebhook(request, url, publicEnv);
     if (webhook) return webhook;
+    // Stripe's deliveries (issue 846, slice P3) too.
+    const stripeWebhook = onApplicationHost ? null : await handleStripeWebhook(request, url, publicEnv);
+    if (stripeWebhook) return stripeWebhook;
     // Runner's pairing redemption (M7 step 5(b)) comes to the gateway's own host, with a host JWT and no session.
     const redeemed = onApplicationHost ? null : await handlePairingRedeem(request, url, publicEnv);
     if (redeemed) return redeemed;

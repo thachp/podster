@@ -572,6 +572,10 @@ const EXCLUDED_SURFACES = {
     why: "GitHub's webhook deliveries: the caller is GitHub, which reads only the status",
     codes: ["body_too_large", "event_not_used", "invalid_delivery", "invalid_payload", "invalid_signature", "method_not_allowed", "not_found", "upstream_unavailable"],
   },
+  "apps/gateway/src/stripe-webhook.ts": {
+    why: "Stripe's webhook deliveries (issue 846, slice P3): the caller is Stripe, which reads only the status",
+    codes: ["body_too_large", "invalid_payload", "invalid_signature", "method_not_allowed", "not_found", "upstream_unavailable"],
+  },
   "apps/gateway/src/a2a/": {
     why: "the A2A endpoint, with its own error profile",
     codes: ["method_not_allowed", "payload_too_large"],

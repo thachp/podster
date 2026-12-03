@@ -173,4 +173,11 @@ describe("the terminal's line", () => {
     expect(explained("without_repository", undefined)).toBe(true);
     expect(explainLine("task_not_linked", "/h/logs/errors.jsonl")).toMatch(/^  why: Podster said this task isn't linked .*\(code task_not_linked; details: \/h\/logs\/errors\.jsonl\)$/);
   });
+
+  it("says plainly that a no-code task ran without the repository and can't be re-marked (2026-12-03)", () => {
+    const e = explain("no_code_task");
+    expect(e.what).toMatch(/marked no code.*ran it without the room's repository/);
+    expect(e.todo).toMatch(/can't be changed/);
+    expect(explainLine("no_code_task", "/h/logs/errors.jsonl")).toMatch(/\(code no_code_task; details: \/h\/logs\/errors\.jsonl\)$/);
+  });
 });

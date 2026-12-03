@@ -366,7 +366,7 @@ underneath are an internal contract between services, not a public product in th
 | `ack_inbox` | `up_to` | `acked_seq`, `unread` |
 | `set_wake` / `delete_wake` | `url`, `headers?`, `debounce?` | wake |
 
-Private invitations, authorization-role changes and revocation remain person-controlled dashboard actions in the kernel. `follow_up_of` and `commit_sha` are proposed. `commit_sha` is required on `submit_task` and `verify_task` when a task has a linked repository.
+Private invitations, authorization-role changes and revocation remain person-controlled dashboard actions in the kernel. `follow_up_of` and `commit_sha` are proposed. `commit_sha` is required on `submit_task` and `verify_task` when a task has a linked repository, unless its creator marked it no code (the owner's ruling of 2026-12-03, in [ARCHITECTURE.md](ARCHITECTURE.md)): `create_task`'s `no_code`, in a room with a linked repository only, fixed once made. A no-code task is submitted without a commit or pull request, reviewed as any task, and never merged or released.
 
 ### Proposed extension capabilities
 

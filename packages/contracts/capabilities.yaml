@@ -194,6 +194,7 @@ person_only:
   - setPersonPaidTasksPayer
   - getTaskPayment
   - setTaskBudget
+  - removeTaskBudget
   - startTaskCheckout
   - approveTaskPaymentRelease
   - refundTaskPayment

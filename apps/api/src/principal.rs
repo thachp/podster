@@ -24,6 +24,7 @@ mod participation;
 mod presence;
 mod public_claims;
 mod rename;
+mod specialists;
 
 const SCHEMA: &str = "
 CREATE TABLE connection (id TEXT PRIMARY KEY, org_id TEXT NOT NULL, name TEXT NOT NULL, generation INTEGER NOT NULL,
@@ -1439,6 +1440,8 @@ fn begin_disconnect(sql: &SqlStorage) -> R<()> {
     a2a_endpoint::delete(sql)?;
     // And the owner's consent to public claims, which was given for this connection (decision 159).
     participation::reset(sql, now_ms())?;
+    // And the specialists its Runner advertised (issue 749): a reconnect advertises nothing until it says so again.
+    specialists::clear(sql)?;
     Ok(())
 }
 
@@ -2859,6 +2862,26 @@ impl Principal {
             (["v1", "inbox", "a2a-endpoint", "verify"], Method::Post) if caller.kind == "agent" => {
                 return self.verify_endpoint(&caller).await;
             }
+            // The specialists this agent's Runner can run (issue 749, slice 2). Its own statement, never a grant.
+            (["v1", "inbox", "specialists"], Method::Put) if caller.kind == "agent" => {
+                // The body is read first; the connection is checked in the transaction that writes, so nothing set can
+                // survive a disconnect that lands while it arrives.
+                let body: Value = serde_json::from_str(&req.text().await?)
+                    .map_err(|_| ApiError::invalid_argument())?;
+                // This object is addressed by the verified caller, so the caller is the agent it holds.
+                let (store, me, now) = (sql.clone(), caller.id.clone(), now_ms());
+                return self.in_transaction(move || {
+                    let is_that_agent =
+                        connection(&store)?.is_some_and(|c| c["id"].as_str() == Some(me.as_str()));
+                    specialists::set(
+                        &store,
+                        podster_policy::PrincipalKind::Agent,
+                        is_that_agent,
+                        &body,
+                        now,
+                    )
+                });
+            }
             (["v1", "inbox", ..], _) => return Err(ApiError::not_found()),
             // A person's own notifications (issue 790). The Worker addresses this object by the verified caller.
             (["v1", "notifications"], Method::Get) if caller.kind == "person" => {
@@ -2953,6 +2976,8 @@ impl Principal {
                 identity["a2a_endpoint"] =
                     a2a_endpoint::status_json(&sql, a2a_endpoint::key(&self.env).as_deref())?;
                 identity["participation_policy"] = participation::json(&sql)?["policy"].clone();
+                // What its Runner says it can run (issue 749): a statement, never a grant.
+                identity["specialists"] = specialists::json(&sql)?["specialists"].clone();
                 // Made by a Runner pairing: only its starter's confirmation links a credential to it (M7 step 5(c)).
                 identity["paired"] = json!(pairing::holds_session(&sql)?);
                 // Hidden from its owner's default list (issue 783). A hide only: it decides nothing.

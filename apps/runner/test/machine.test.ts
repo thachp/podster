@@ -307,6 +307,13 @@ describe("Runner's own source", () => {
     }
   });
 
+  it("names set_specialists only where the owner's choice is told to Podster (issue 749, slice 2)", async () => {
+    for (const { file, text } of await sources()) {
+      const named = /["']set_specialists["']/.test(text);
+      expect([file, named]).toEqual([file, file === "core/capabilities.ts" || file === "core/specialists.ts"]);
+    }
+  });
+
   it("names the endpoint calls only where the nudge registers, and closes the listener when run stops (step 14)", async () => {
     for (const { file, text } of await sources()) {
       const named = /["'](set_a2a_endpoint|verify_a2a_endpoint)["']/.test(text);
@@ -424,7 +431,7 @@ describe("Runner's own source", () => {
     const connection = { agentId: id, hostId: "B".repeat(32), providerName: "podster", issuer: STAGING_ISSUER, mode: "delegated" as const, agentKeypair: await generateKeypair(), capabilityGrants: grants, createdAt: 1_800_000_000_000 };
     await storage.setAgentConnection(id, connection);
     const line = Buffer.byteLength(lines.at(-1) as string);
-    expect(RUNNER_CAPABILITIES).toHaveLength(23);
+    expect(RUNNER_CAPABILITIES).toHaveLength(24);
     // Measured 2026-11-21 for issue 522 in the slim form: 3,539 of 3,584 bytes, 45 left. Issue 527 stores the grants as
     // a bitset and only the private key: 875 bytes, 2,709 left. Each capability in `STORED_CAPABILITY_BITS` costs at
     // most a hex digit of the bitset, twice over.
@@ -457,8 +464,9 @@ describe("Runner's own source", () => {
     const keychain = new MacKeychain(LONG_HOME, runner);
     const storage = new RunnerStorage(keychain);
     const id = "A".repeat(32);
-    // Exactly what an earlier Runner wrote: the whole keypair and each active grant as an object.
-    const slim = { agentId: id, hostId: "B".repeat(32), providerName: "podster", issuer: STAGING_ISSUER, mode: "delegated" as const, agentKeypair: await generateKeypair(), capabilityGrants: RUNNER_CAPABILITIES.map((capability) => ({ capability, status: "active" as const })), createdAt: 1_800_000_000_000 };
+    // Exactly what an earlier Runner wrote: the whole keypair and each active grant as an object, for the 23 capabilities
+    // Runner named then (issue 749's set_specialists came after the compact form, so no slim record holds it).
+    const slim = { agentId: id, hostId: "B".repeat(32), providerName: "podster", issuer: STAGING_ISSUER, mode: "delegated" as const, agentKeypair: await generateKeypair(), capabilityGrants: STORED_CAPABILITY_BITS.slice(0, 23).map((capability) => ({ capability, status: "active" as const })), createdAt: 1_800_000_000_000 };
     await keychain.set("agents", JSON.stringify([id]));
     await keychain.set(`agent:${id}`, JSON.stringify(slim));
     const before = Buffer.byteLength(lines.at(-1) as string);

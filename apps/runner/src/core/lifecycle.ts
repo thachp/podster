@@ -895,7 +895,8 @@ export class Lifecycle {
         fresh = await this.evaluateFresh(detail, entry, this.deps.poller.authorityFresh(), decision.reserved_micro_usd);
         if (signal.aborted) return "aborted" as const;
       } else if (entry.unlinked === true && decision.repository_id === null && prompt && fresh.outcome !== "refuse" && !(await this.clearUnlinked(entry, fresh.facts))) return null;
-      else if (entry.unlinked !== true && decision.repository_id === null && prompt && fresh.outcome !== "refuse" && (await this.repositoryNotInPolicy(entry, signal))) return null;
+      // A no-code task (2026-12-03) needs no repository, so a room the policy names none for runs it as it is.
+      else if (entry.unlinked !== true && task.no_code !== true && decision.repository_id === null && prompt && fresh.outcome !== "refuse" && (await this.repositoryNotInPolicy(entry, signal))) return null;
       const binding: RunBinding = { task_id: entry.task_id, workspace_id: entry.workspace_id, task_version: version, input_hash: prompt?.hash ?? "", repository_id: pinned.repository_id, base_commit: pinned.base_commit };
       const consumed = prompt ? this.policy.consumeRunDecision(pinned, fresh, binding, this.now()) : ({ ok: false, reason: "binding_changed" } as const);
       if (!consumed.ok) {
@@ -914,7 +915,7 @@ export class Lifecycle {
       if (signal.aborted) return "aborted" as const;
       const run_ref = this.newId();
       // Stored as returned, with the run's ID, before the adapter starts anything.
-      const running: RunEntry = { ...entry, phase: "running", outcome: "started", consumed: consumed.record, run_ref };
+      const running: RunEntry = { ...entry, phase: "running", outcome: "started", consumed: consumed.record, run_ref, ...(task.no_code === true ? { no_code: true } : {}) };
       await this.put(running);
       const title = prompt?.inputs.find((i) => i.input === "title")?.text;
       if (consumed.record.repository_id !== null && title !== undefined) this.titles.set(keyOf(entry.workspace_id, entry.task_id), { run_ref, title });
@@ -957,7 +958,8 @@ export class Lifecycle {
   }
 
   /**
-   * Only Podster's `task_not_linked` lets a task run without a checkout. A room the owner's policy names no repository
+   * Only Podster's `task_not_linked` or `no_code_task` lets a task run without a checkout, and a task Podster marks no code
+   * is never stopped here. A room the owner's policy names no repository
    * for may still have one in Podster, and a task linked to it needs a commit that a run in an empty folder can't make,
    * so its submission would be refused after the run (E10, 2026-12-02). Podster's room read names the room's repository
    * to an agent that holds a push grant on it: when it does, nothing runs and the task is released, and Runner's own
@@ -1029,15 +1031,16 @@ export class Lifecycle {
     } catch (error) {
       if (signal.aborted) return "aborted";
       if (!(error instanceof RepoPathError)) throw error;
-      if (error.code === "task_not_linked" && error.detail.stage === "access") {
-        // Podster's own answer to `get_repo_access`: this task has no linked repository. Not released: the decision is
-        // dropped, and the task evaluated again at once without the repository, so it runs with no checkout.
+      if ((error.code === "task_not_linked" || error.code === "no_code_task") && error.detail.stage === "access") {
+        // Podster's own answer to `get_repo_access`: this task has no linked repository, or its creator marked it no code
+        // (2026-12-03), so its work is submitted as text with no commit. Not released: the decision is dropped, and the
+        // task evaluated again at once without the repository, so it runs with no checkout.
         this.log("lifecycle.repository", "without_repository", entry, { code: error.code });
         this.diagnose("lifecycle.repository", entry, error.code);
         path.forget(entry.workspace_id, entry.task_id);
         const ledger = settle(this.state.ledger, entry.reservation, 0, this.now());
         this.state = { ...this.state, ledger };
-        await this.put({ ...entry, phase: "waiting", outcome: error.code, unlinked: true, decision: null, reservation: null, expected_version: null, retry_at: this.now() });
+        await this.put({ ...entry, phase: "waiting", outcome: error.code, unlinked: true, ...(error.code === "no_code_task" ? { no_code: true } : {}), decision: null, reservation: null, expected_version: null, retry_at: this.now() });
         return null;
       }
       this.log("lifecycle.repository", error.transient ? "unavailable" : "refused", entry, { code: error.code, stage: error.detail.stage });
@@ -1500,7 +1503,7 @@ export class Lifecycle {
       await this.put({ ...this.current(entry), submission: sub });
     }
     const words: NoteWords = !result || !cleaned ? { kind: "lost" } : !cleaned.ok ? { kind: "secret_hidden" } : sub.sharing === "share" || sub.sharing === "approved" ? { kind: "shared", ...cleaned } : { kind: "withheld" };
-    const note = composeNote({ task_id: entry.task_id, pull_request: pr, words, unlinked: pr === null && this.current(entry).unlinked === true });
+    const note = composeNote({ task_id: entry.task_id, pull_request: pr, words, unlinked: pr === null && this.current(entry).unlinked === true, no_code: pr === null && this.current(entry).no_code === true });
     const noteHash = await sha256Hex(new TextEncoder().encode(note));
     if (sub.key === null || sub.note_hash !== noteHash) {
       // Stored before it's first sent. A different note gets a new key, so a replay never carries another body.

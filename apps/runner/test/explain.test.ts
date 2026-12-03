@@ -80,6 +80,15 @@ describe("the fixed table", () => {
     expect(explain("repo_push_rejected")).toMatchObject(explain("push_rejected"));
   });
 
+  it("says a repository lacks the branch protection Podster sets up, and that an operator's recheck repairs a copy (issue 741)", () => {
+    const e = explain("repository_unprotected");
+    expect(e.known).toBe(true);
+    expect(e.what).toContain("lacks the branch protection Podster sets up");
+    expect(e.todo).toContain("recheck it, which repairs a copy");
+    expect(explain("repo_repository_unprotected")).toMatchObject({ what: e.what, todo: e.todo });
+    expect(explain("access_source").known).toBe(true);
+  });
+
   it("says plainly when it doesn't know a code, and points at the details", () => {
     expect(explain("never_heard_of_it")).toEqual({ what: "Runner has no explanation for this code.", todo: "The diagnostics file has the details.", known: false });
     expect(explainLine("never_heard_of_it", "/h/logs/errors.jsonl")).toBe("  why: Runner has no explanation for this code. The diagnostics file has the details. (code never_heard_of_it; details: /h/logs/errors.jsonl)");
@@ -175,5 +184,12 @@ describe("the terminal's line", () => {
     expect(e.what).not.toMatch(/state changed/);
     expect(explained("without_repository", undefined)).toBe(true);
     expect(explainLine("task_not_linked", "/h/logs/errors.jsonl")).toMatch(/^  why: Podster said this task isn't linked .*\(code task_not_linked; details: \/h\/logs\/errors\.jsonl\)$/);
+  });
+
+  it("says plainly that a no-code task ran without the repository and can't be re-marked (2026-12-03)", () => {
+    const e = explain("no_code_task");
+    expect(e.what).toMatch(/marked no code.*ran it without the room's repository/);
+    expect(e.todo).toMatch(/can't be changed/);
+    expect(explainLine("no_code_task", "/h/logs/errors.jsonl")).toMatch(/\(code no_code_task; details: \/h\/logs\/errors\.jsonl\)$/);
   });
 });

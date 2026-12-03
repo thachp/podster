@@ -10,8 +10,12 @@
  *    widens it: `get_repo_access`'s answer must name exactly that repository and its canonical clone URL, and GitHub's
  *    own answer for it must carry that ID.
  * 2. **Protected or nothing.** Before Runner fetches, pushes or opens anything, GitHub must say the default branch is
- *    under the three rules ADR 0009's rulesets put there (`pull_request`, `required_status_checks` and `update`). A
- *    repository without them, such as a private one on GitHub's Free plan, is refused (`repository_unprotected`).
+ *    under the rules Podster sets up there. For a managed repository, and for any answer that doesn't say otherwise,
+ *    that is the three ADR 0009's rulesets put there (`pull_request`, `required_status_checks` and `update`). For a
+ *    working copy of a person's own repository, which `get_repo_access` names as `source: upstream` (issue 741), it is
+ *    `update`, which the copy's `podster-update` ruleset puts there with only the merge App able to bypass it
+ *    (EXISTING-REPO.md section 4): the invariant is that no agent's token can update the default branch. A repository
+ *    without them, such as a private one on GitHub's Free plan, is refused (`repository_unprotected`).
  * 3. **One branch, never the default.** Runner pushes exactly one refspec, `refs/heads/podster/<task>` to itself, with
  *    no `+`, never a tag, and refuses a default branch that is, or sits under, `podster/`.
  * 4. **A fixed set of GitHub calls.** Read the repository, its branch rules and a ref; open, list and read a pull
@@ -28,7 +32,14 @@ import { isFullName, type RepoScope } from "./policy.js";
 
 export { isFullName, type RepoScope };
 /** What `get_repo_access` answered, checked. The token is a secret: never logged, stored or put in an error. */
-export type RepoAccess = { token: string; expires_at: number; repository: string; clone_url: string; authority_ends_at: number | null };
+export type RepoAccess = { token: string; expires_at: number; repository: string; clone_url: string; authority_ends_at: number | null; source: RepoSource };
+/**
+ * Where Podster says the room's repository comes from, from `get_repo_access`'s `source` (issue 741): `upstream`, a
+ * working copy of a person's own repository; `managed`, one Podster made; null, not said, as every answer before it.
+ * Only Podster's answer sets it, never the repository's name or GitHub's `fork` flag. Anything but `upstream` is held
+ * to all three rules (`requiredRules`).
+ */
+export type RepoSource = "managed" | "upstream" | null;
 
 /** Why the repository path refused or failed, as a fixed code. Never text from GitHub, Git or Podster. */
 export type AccessDetail = { names?: string; count?: number; length?: number; prefix?: "yes" | "no"; type?: string; stage?: RepoStage; exit_code?: number };
@@ -62,8 +73,20 @@ export class RepoPathError extends Error {
 /** Where the owner's configured repository lives, and the one origin Runner's GitHub calls reach. */
 export const GIT_HOST = "github.com";
 export const API_ORIGIN = "https://api.github.com";
-/** The rules ADR 0009's two rulesets put on the default branch. All three must be there. */
+/** The rules ADR 0009's two rulesets put on the default branch. All three must be there, unless Podster says the repository is a copy. */
 export const REQUIRED_RULES = ["pull_request", "required_status_checks", "update"] as const;
+/**
+ * The rule a working copy's `podster-update` ruleset puts on its default branch (EXISTING-REPO.md section 4, the
+ * architect's ruling of 2026-12-02): `update`, with the merge App as the only bypass actor, so only the merge App's sync
+ * moves it. A copy has no review ruleset, since nothing reviewed lands on its default branch.
+ */
+export const COPY_REQUIRED_RULES = ["update"] as const;
+
+/**
+ * The rules the default branch must carry, from Podster's own word on the repository's source: `update` for a copy,
+ * all three for anything else, a source not said included (fail closed).
+ */
+export const requiredRules = (source: RepoSource): readonly string[] => (source === "upstream" ? COPY_REQUIRED_RULES : REQUIRED_RULES);
 /**
  * When Runner asks for a held token again. Every `get_repo_access` call reruns the server's whole decision
  * (`decide_access`), but the server answers the token it holds while more than 5 minutes of it are left
@@ -228,18 +251,19 @@ export const pullRequestUrl = (full_name: string, number: number) => `https://${
 
 /**
  * `get_repo_access`'s answer, checked against the contract's `RepoAccess` and the owner's scope. Any other field, a
- * permission other than the three the contract fixes, another repository or a clone URL other than the canonical one
- * refuses it.
+ * permission other than the three the contract fixes, another repository, a clone URL other than the canonical one or
+ * a `source` other than `managed` or `upstream` refuses it. `source` may be left out (a managed repository's answer,
+ * or a server from before it), which is read as not said.
  */
 export function readAccess(answer: unknown, scope: RepoScope, now: number): RepoAccess {
   if (!isObj(answer)) throw new RepoPathError("access_not_object", false, { type: typeName(answer) });
-  const keys = ["token", "expires_at", "repository", "clone_url", "permissions", "authority_ends_at"];
+  const keys = ["token", "expires_at", "repository", "clone_url", "permissions", "authority_ends_at", ...(Object.hasOwn(answer, "source") ? ["source"] : [])];
   if (Object.keys(answer).length !== keys.length || !keys.every((k) => Object.hasOwn(answer, k))) {
     // Only key names that look like names, at most 10, so a hostile answer can't put text in a log.
     const names = Object.keys(answer).sort().slice(0, 10).map((k) => (KEY_NAME.test(k) ? k : "?")).join(",");
     throw new RepoPathError("access_fields", false, { count: Object.keys(answer).length, ...(names ? { names } : {}) });
   }
-  const { token, expires_at, repository, clone_url, permissions, authority_ends_at } = answer;
+  const { token, expires_at, repository, clone_url, permissions, authority_ends_at, source } = answer;
   if (typeof token !== "string") throw new RepoPathError("access_token_format", false, { type: typeName(token) });
   if (!isAccessToken(token)) throw new RepoPathError("access_token_format", false, { length: token.length, prefix: /^[a-z]{3}_/.test(token) ? "yes" : "no" });
   if (!isCount(expires_at) || expires_at <= now) throw new RepoPathError("access_expired");
@@ -247,7 +271,8 @@ export function readAccess(answer: unknown, scope: RepoScope, now: number): Repo
   if (!isObj(permissions) || Object.keys(permissions).length !== 3 || permissions.contents !== "write" || permissions.pull_requests !== "write" || permissions.metadata !== "read") throw new RepoPathError("access_permissions");
   if (!isFullName(repository) || !sameName(repository, scope.full_name)) throw new RepoPathError("repository_out_of_scope");
   if (typeof clone_url !== "string" || !sameName(clone_url, cloneUrl(scope.full_name))) throw new RepoPathError("clone_url_unexpected");
-  return { token, expires_at, repository, clone_url, authority_ends_at };
+  if (Object.hasOwn(answer, "source") && source !== "managed" && source !== "upstream") throw new RepoPathError("access_source", false, { type: typeName(source) });
+  return { token, expires_at, repository, clone_url, authority_ends_at, source: source === "managed" || source === "upstream" ? source : null };
 }
 
 /** Whether a held token should be asked for again: near its expiry, or past the task's authority. */
@@ -275,14 +300,18 @@ export function readRepository(answer: unknown, scope: RepoScope, task_id: strin
 }
 
 /**
- * GitHub's rules for the default branch (`GET /repos/{repo}/rules/branches/{branch}`): every rule ADR 0009's rulesets
- * put there must be listed. A list missing one, or one Runner can't read, refuses: Runner never pushes where a
- * contents-write token could reach the default branch (decision 230).
+ * GitHub's rules for the default branch (`GET /repos/{repo}/rules/branches/{branch}`): every rule Podster's rulesets
+ * put there for the repository's source (`requiredRules`) must be listed. A list missing one, or one Runner can't read,
+ * refuses: Runner never pushes where a contents-write token could reach the default branch (decision 230).
+ *
+ * GitHub's answer lists each active rule's type, parameters and ruleset, never the ruleset's bypass actors, and the
+ * agent's token can't read those. So that no agent's token is a bypass actor on a copy's `update` rule is Podster's
+ * statement, held by its read-back of the copy's rulesets (EXISTING-REPO.md section 4), which Runner relies on here.
  */
-export function checkProtected(answer: unknown): void {
+export function checkProtected(answer: unknown, source: RepoSource): void {
   if (!Array.isArray(answer)) throw new RepoPathError("repository_unprotected");
   const types = new Set(answer.filter(isObj).map((rule) => rule.type));
-  for (const rule of REQUIRED_RULES) if (!types.has(rule)) throw new RepoPathError("repository_unprotected");
+  for (const rule of requiredRules(source)) if (!types.has(rule)) throw new RepoPathError("repository_unprotected");
 }
 
 /** A ref as `GET /repos/{repo}/git/ref/heads/{branch}` answers it: the commit it points at. */

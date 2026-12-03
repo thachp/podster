@@ -74,6 +74,10 @@ pub enum RepoDenial {
     ReviewerUnknown,
     /// `grant_required`, `grant_expired` or `grant_stale`
     Grant(GrantRefusal),
+    /// `no_code_task`: the task's creator marked it no code (the owner's ruling of 2026-12-03), so nobody merges it, with
+    /// a grant or without. Said to anyone who may see the task, who can read the mark on it anyway, and before who they
+    /// are or what they hold is weighed, since nothing about them could change it.
+    NoCodeTask,
     /// `upstream_link_unverified`: linking an existing repository (issue 741) needs the gateway's own read of both IDs
     /// in the signed assertion, and this call's assertion has none, or names other IDs than its body (the architect's
     /// ruling of 2026-12-01 on PR 776). The dashboard's passthrough never adds the claim, so it can't link anything.
@@ -94,6 +98,7 @@ impl RepoDenial {
                 MergeRefusal::SelfReview
             }
             RepoDenial::Grant(refusal) => MergeRefusal::Grant(refusal),
+            RepoDenial::NoCodeTask => MergeRefusal::NoCodeTask,
             // Refusals of a grant or of asking for the repository, and an outside person's use of one.
             RepoDenial::NotAllowed
             | RepoDenial::GranteeNotParticipant
@@ -119,6 +124,7 @@ impl RepoDenial {
                 "self_review"
             }
             RepoDenial::Grant(refusal) => refusal.code(),
+            RepoDenial::NoCodeTask => "no_code_task",
             RepoDenial::UpstreamLinkUnverified => "upstream_link_unverified",
         }
     }
@@ -351,6 +357,10 @@ pub fn authorize_repo_access(
     if caller.kind != PrincipalKind::Agent || task.assignee.as_deref() != Some(caller.id.as_str()) {
         return Err(RepoDenial::NotAllowed);
     }
+    // A no-code task's work never touches the repository (2026-12-03), whatever grant its assignee holds.
+    if task.no_code {
+        return Err(RepoDenial::NoCodeTask);
+    }
     check_standing(caller, GrantAction::Push, standing)
 }
 
@@ -384,6 +394,9 @@ pub fn authorize_merge(
     }
     if !can_see_task(caller, task) {
         return Err(RepoDenial::Hidden);
+    }
+    if task.no_code {
+        return Err(RepoDenial::NoCodeTask);
     }
     if let Some(denial) = refuses_self_merge(caller, caller_person, task, submitter, review) {
         return Err(denial);

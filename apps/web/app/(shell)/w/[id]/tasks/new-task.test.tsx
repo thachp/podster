@@ -1,9 +1,10 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { setUrl } from "@/test/next-navigation";
 import { roundTrips, throughEditor } from "@/components/markdown-editor/markdown";
 import { NewTask } from "./new-task";
+import { forgetRoomRepositories } from "../settings/repository-read";
 import type { Room, Task } from "./task-model";
 
 const room: Room = {
@@ -20,6 +21,7 @@ const created: Task = { id: "tsk_new", title: "Write it", instructions: "I", acc
 let sent: Record<string, unknown>[];
 beforeEach(() => {
   setUrl("/w/ws_1/tasks");
+  forgetRoomRepositories();
   sent = [];
   vi.stubGlobal("fetch", async (_url: string, init?: RequestInit) => {
     if (init?.method === "POST") sent.push(JSON.parse(init.body as string));
@@ -128,5 +130,68 @@ describe("the new task's acceptance criteria (issue 788)", () => {
     await user.paste("y".repeat(9000));
     expect(screen.getByText(/Acceptance criteria can be at most 16 KB in all/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Create task" })).toBeDisabled();
+  });
+});
+
+describe("a no-code task (the owner's ruling of 2026-12-03)", () => {
+  const ready = { id: "rl_1", provider: "github", provider_repo_id: 1, full_name: "podsterdev/billing", visibility: "private", default_branch: "main", status: "ready", status_reason: null, created_at: 1, verified_at: 1, updated_at: 1 };
+  /** The room's repository read answers `repository`; every command answers the created task. */
+  let repositoryReads = 0;
+  const withRepository = (repository: object | null, status = 200) => {
+    forgetRoomRepositories();
+    repositoryReads = 0;
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        sent.push(JSON.parse(init.body as string));
+        return new Response(JSON.stringify(created), { status: 200 });
+      }
+      if (String(url).endsWith("/repository")) repositoryReads += 1;
+      if (String(url).endsWith("/repository")) return new Response(JSON.stringify(status === 200 ? { request: null, repository } : { error: { code: "not_found", message: "not_found" } }), { status });
+      return new Response(JSON.stringify(created), { status: 200 });
+    });
+  };
+  const fill = async (user: Awaited<ReturnType<typeof open>>) => {
+    await user.type(screen.getByLabelText("Title"), "Write it");
+    await user.type(screen.getByRole("textbox", { name: "Instructions" }), "Please");
+  };
+
+  it("is offered in a room whose repository is linked and ready, and goes out as no_code: true when ticked", async () => {
+    withRepository(ready);
+    const user = await open();
+    const box = await screen.findByRole("checkbox", { name: /No code \(notes or design only\)/ });
+    expect(box).not.toBeChecked();
+    expect(box).toHaveAccessibleDescription(/never merged or released/);
+    await fill(user);
+    await user.click(box);
+    await user.click(screen.getByRole("button", { name: "Create task" }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toMatchObject({ title: "Write it", no_code: true });
+  });
+
+  it("leaves no_code out when it isn't ticked", async () => {
+    withRepository(ready);
+    const user = await open();
+    await screen.findByRole("checkbox", { name: /No code/ });
+    await fill(user);
+    await user.click(screen.getByRole("button", { name: "Create task" }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).not.toHaveProperty("no_code");
+  });
+
+  it("isn't offered in a room without a ready repository, or where repositories are off", async () => {
+    for (const [repository, status] of [[null, 200], [{ ...ready, status: "degraded" }, 200], [null, 404]] as const) {
+      withRepository(repository, status);
+      const { unmount } = render(<NewTask room={room} me="per_me" names={{ agt_a: "Architect" }} />);
+      await userEvent.setup().click(screen.getByRole("button", { name: "New task" }));
+      await waitFor(() => expect(screen.getByLabelText("Title")).toBeInTheDocument());
+      // The repository read has answered, and had its turn to render, before looking.
+      await waitFor(() => expect(repositoryReads).toBe(1));
+      // Its answer is settled, and React has rendered what it set, before anything is looked for.
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(screen.queryByRole("checkbox", { name: /No code/ })).toBeNull();
+      unmount();
+    }
   });
 });

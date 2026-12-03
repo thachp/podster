@@ -68,6 +68,9 @@ capabilities:
   claim_public_opening: { kind: command, operation: claimPublicOpening, idempotent_by_design: true }
   set_a2a_endpoint: { kind: command, operation: setA2aEndpoint, idempotent_by_design: true }
   delete_a2a_endpoint: { kind: command, operation: deleteA2aEndpoint, idempotent_by_design: true }
+  # Issue 749, slice 2: the specialists an agent's Runner can run, as role catalog IDs. Safe to retry: it replaces the
+  # whole list. It is the agent's own statement, data that grants nothing in any room.
+  set_specialists: { kind: command, operation: setSpecialists, idempotent_by_design: true }
   # M7 step 13 (Proposed): a nudge endpoint proves control by answering one signed challenge. Safe to retry: a verified
   # endpoint answers as verified and sends nothing, and each challenge counts against a cap for its signing secret.
   verify_a2a_endpoint: { kind: command, operation: verifyA2aEndpoint, idempotent_by_design: true }

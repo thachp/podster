@@ -2,6 +2,7 @@ import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { alarmPass, alarmQuiet, manualAlarms } from "./alarm";
+import { recordMerges } from "./release-moves";
 
 // M6 step 6, 6f: a person approves or declines a release awaiting approval (`approveRelease`, `declineRelease`), the
 // second half of ADR 0010's "a `deploy_release` command, then a person's approval". Approval reads every outside fact
@@ -91,6 +92,7 @@ async function room(opts: { org?: string; admin?: string; requesterRole?: "membe
     sql.exec("INSERT INTO provider_grant (id, principal_id, provider, provider_repo_id, action, delegated_by, created_at) VALUES ('pgr_ra', ?, 'github', ?, 'deploy', ?, 1)", requester.id, REPO_ID, owner.id);
     sql.exec("INSERT INTO task (id, title, instructions, requester_id, reviewer_id, status, version, created_at, updated_at) VALUES (?, 'Ship it', 'x', ?, ?, 'completed', 1, 1, 1)", TASK, requester.id, admin.id);
     sql.exec("INSERT INTO task_change (task_id, provider_repo_id, pr_number, submission_no, merge_state, merge_sha, merge_called_at, merge_finished_at, reviewer_id, created_at, updated_at) VALUES (?, ?, 7, 1, 'succeeded', ?, 1, 1, ?, 1, 1)", TASK, REPO_ID, SHA, admin.id);
+    recordMerges(sql);
     sql.exec("INSERT INTO release_config (singleton, enabled, version, release_epoch, set_by, set_at, updated_at) VALUES (1, 1, 3, 2, ?, 1, 1)", owner.id);
     sql.exec("CREATE TABLE test_content_provider_off (x INTEGER)");
     sql.exec("CREATE TABLE test_release_clock (now INTEGER)");
@@ -318,6 +320,9 @@ describe("approval reads every outside fact again, and runs core's whole recheck
       // The release's configuration version and epoch must still be the room's current ones.
       ["the room's release configuration changed", (r) => inRoom(r.room, (s) => void s.exec("UPDATE release_config SET version = 4")), "release_config_changed"],
       ["the release's epoch isn't the room's", (r) => inRoom(r.room, (s) => void s.exec("UPDATE release SET release_epoch = 3 WHERE id = ?", r.release)), "release_epoch_moved"],
+      // Issue 835: another task merged on the Release branch between the request and the approval, so this release would
+      // omit it. A release of the newer merge is asked for instead.
+      ["a newer merge on the Release branch", (r) => inRoom(r.room, (s) => void s.exec("INSERT INTO release_branch_move (branch_role, sha, kind, task_id, recorded_at) VALUES ('release', ?, 'merge', 'tsk_ra_newer', 2)", "9d".repeat(20))), "release_candidate_stale"],
     ];
     for (const [why, change, code] of cases) {
       const r = await room();

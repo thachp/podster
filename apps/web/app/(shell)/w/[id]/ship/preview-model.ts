@@ -249,6 +249,10 @@ export function explainPublishRefusal(code: string, status = 400): string {
     case "preview_task_mismatch":
     case "preview_commit_mismatch":
       return "That preview's task or commit isn't the one asked for. Reload and try again. Nothing was asked for.";
+    case "release_candidate_stale":
+      // Issue 835 (RELEASE-BRANCHES.md, 3.5). The demo has no screen for this yet, so the words are the design's, without
+      // a branch name: this slice keeps both branches on the repository's default branch.
+      return "This preview isn't the newest build any more: another task merged after it, and publishing it would leave that work out. Customers still get what's live now. Preview the newest merge and publish that instead. Nothing was asked for.";
     case "release_pending":
       return "A release of this commit is already waiting for approval or going out. Nothing new was asked for.";
     case "release_limit":

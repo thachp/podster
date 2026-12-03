@@ -8,7 +8,8 @@
 //! **Where each fact is read.**
 //! - **The room's own rows, inside the transaction:** archived, public, the public surface's and the app's suspension,
 //!   release on in the room and its configuration's version, the epoch, the repository's link, the release's commit
-//!   against the room's own merge record and its task, the reviewer rule, the requester's and the approver's place in
+//!   against the room's own merge record and its task, whether it is still the release candidate (issue 835;
+//!   `release_moves`), the reviewer rule, the requester's and the approver's place in
 //!   the room, and the requester's `deploy` grant.
 //! - **Another object, asked before the transaction** ([`Workspace::release_reads`]): the stop for the whole content
 //!   domain, from the `Moderation` object; whether the room's organization holds the provisioning delegation, from the
@@ -58,6 +59,7 @@ use podster_core::release::{
     is_release_id, recheck, release_switch_now, CommitRecord, Recheck, RecheckFailure,
     ReleaseState, ReleaseSwitch, RoomReleaseFacts,
 };
+use podster_core::release_candidate::Candidate;
 use podster_policy::release::{
     authorize_approval, controller_unchanged, delegation_holder, may_release_now, DeployGrant,
     ReleaseRoom, ReleaseStanding, DEPLOY_ACTION,
@@ -328,6 +330,9 @@ struct Gathered {
     reviewer_rule_holds: bool,
     commit: Option<(String, i64, bool, bool, bool)>,
     asked_sha: String,
+    /// The Release branch's head as the room recorded it now; `None` inside `Some` when there is none. `None` for a
+    /// rollback and a preview, which aren't held to the candidate (issue 835).
+    candidate: Option<Option<String>>,
     room_repo_id: i64,
     epoch_now: u64,
     epoch_at_start: u64,
@@ -628,6 +633,14 @@ fn gather(
         reviewer_rule_holds,
         commit,
         asked_sha: text(&release["commit_sha"]).unwrap_or_default(),
+        // The release candidate (issue 835), by the room's own record of the Release branch's moves: a merge recorded
+        // since the release was asked for makes it stale. A rollback goes back on purpose, and a preview isn't a release
+        // to customers.
+        candidate: if preview || super::release_rollback::target_of(sql, id)?.is_some() {
+            None
+        } else {
+            Some(super::release_moves::release_head(sql)?)
+        },
         room_repo_id: link_repo_id,
         // An epoch the room doesn't have is never the one a release started under.
         epoch_now: config.map_or(u64::MAX, |c| as_u64(&c["release_epoch"])),
@@ -702,6 +715,10 @@ pub(super) fn judge_as(
             reviewer_rule_holds: facts.reviewer_rule_holds,
             commit: commit.as_ref(),
             asked_sha: &facts.asked_sha,
+            candidate: match &facts.candidate {
+                None => Candidate::Exempt,
+                Some(head) => Candidate::Head(head.as_deref()),
+            },
             room_repo_id: facts.room_repo_id,
             epoch_now: facts.epoch_now,
             epoch_at_start: facts.epoch_at_start,

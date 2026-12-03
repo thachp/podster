@@ -113,6 +113,7 @@ mod release_config;
 mod release_driver;
 mod release_list;
 mod release_marker;
+mod release_moves;
 mod release_recheck;
 mod release_request;
 mod release_rollback;
@@ -715,6 +716,14 @@ fn handle_task_command_with(
     let decision =
         decide(&task, &caller.id, command, &observed).map_err(|e| ApiError::from_core(&e))?;
     save_task(sql, &decision.task, now)?;
+    // Each accept starts the work afresh, so a task released and accepted again is owed a new base, synced at once (741).
+    if action == TaskAction::Accept {
+        exec(
+            sql,
+            "DELETE FROM task_base WHERE task_id = ?",
+            vec![task_id.into()],
+        )?;
+    }
     // A task sent back from review, made before the room's repository was ready, is linked now (2026-11-22).
     if action == TaskAction::RequestChanges {
         changes::link_if_due(sql, switched_on, &decision.task, now)?;

@@ -110,6 +110,8 @@ const ERASED: &[&str] = &[
     // Archived tasks (issue 833): each row names a task, so it goes before the task.
     "task_archive",
     "task_no_code",
+    // The record of the Release branch's moves (issue 835): commits and the tasks whose merges made them, by ID.
+    "release_branch_move",
     "task",
 ];
 

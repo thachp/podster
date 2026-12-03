@@ -105,6 +105,8 @@ const dies = (id: string, at: string | null) => inRoom(id, (sql) => {
   if (at) sql.exec("INSERT INTO test_merge_dies (at) VALUES (?)", at);
 });
 /** Makes the merge's next pass due now, as time passing would. */
+/** The room's record of its Release branch's moves (issue 835), oldest first. */
+const releaseMoves = (id: string) => inRoom(id, (sql) => sql.exec("SELECT kind, sha, task_id FROM release_branch_move WHERE branch_role = 'release' ORDER BY seq").toArray());
 const due = (id: string) => inRoom(id, (sql) => void sql.exec("UPDATE task_change SET merge_next_at = 0 WHERE merge_state IN ('requested', 'outcome_unknown')"));
 /**
  * One pass of the merge job, whatever its backoff says. The hold comes off, the pass is made due and the alarm runs, all
@@ -212,6 +214,9 @@ describe("asking for a merge", () => {
     const done = await change(r.id, r.task);
     expect(done).toMatchObject({ merge_state: "succeeded", merge_reason: null, merge_sha: MERGED, merged_by_id: GH.mergeBotId, merge_base_sha: BASE, pr_state: "merged", merge_step: "succeeded", merge_attempts: 1, merge_next_at: null, merge_observed_at: null, reviewed_commit_sha: HEAD });
     for (const at of [done.merge_marked_at, done.merge_mark_set_at, done.merge_called_at, done.merge_finished_at]) expect(at).toBeGreaterThan(0);
+    // The branch's move to the merge commit, recorded with the merge (issue 835): the release candidate from now on.
+    expect(await inRoom(r.id, (sql) => sql.exec("SELECT branch_role, sha, kind, task_id, recorded_at FROM release_branch_move ORDER BY seq").toArray())).toEqual(
+      ["preview", "release"].map((branch_role) => ({ branch_role, sha: MERGED, kind: "merge", task_id: r.task, recorded_at: done.merge_finished_at })));
     // Readiness first, with the provisioning App narrowed to this repository; then a read; the mark; the merge and its reads.
     const back = await readBack();
     expect(back.reads.map((read) => read.path)).toEqual([`/repositories/${REPO_ID}`, `/repositories/${REPO_ID}/branches/main`, `/repositories/${REPO_ID}/actions/permissions`, `/repositories/${REPO_ID}/actions/permissions/workflow`, `/repositories/${REPO_ID}/rulesets?per_page=100`.replace("?per_page=100", ""), `/repositories/${REPO_ID}/rulesets/1`, `/repositories/${REPO_ID}/rulesets/2`]);
@@ -975,6 +980,35 @@ describe("dying and coming back", () => {
     expect(await change(r.id, r.task)).toMatchObject({ merge_state: "succeeded", merge_sha: MERGED, merge_attempts: 2 });
     expect(await merges()).toHaveLength(1);
     expect(await marks()).toHaveLength(1);
+    // Nothing else moved the branch while it was in flight, so its merge commit is the head (issue 835).
+    expect(await releaseMoves(r.id)).toEqual([{ kind: "merge", sha: MERGED, task_id: r.task }]);
+    // Issue 835, the review of PR 880: another task's merge confirmed while this one's call was in flight. Which of the
+    // two is the branch's head isn't certain from the room's rows, so the move names none, and fails closed.
+    REPO_ID = IDS.next();
+    await fake({});
+    await ready();
+    const raced = await requested();
+    await dies(raced.id, "after_merge_call");
+    await pass(raced.id);
+    const calledAt = (await change(raced.id, raced.task)).merge_called_at as number;
+    await inRoom(raced.id, (sql) => void sql.exec("INSERT INTO release_branch_move (branch_role, sha, kind, task_id, recorded_at) VALUES ('preview', ?, 'merge', 'tsk_other', ?), ('release', ?, 'merge', 'tsk_other', ?)", "b2".repeat(20), calledAt, "b2".repeat(20), calledAt));
+    await dies(raced.id, null);
+    await pass(raced.id);
+    expect(await change(raced.id, raced.task)).toMatchObject({ merge_state: "succeeded", merge_sha: MERGED });
+    expect(await releaseMoves(raced.id)).toEqual([{ kind: "merge", sha: "b2".repeat(20), task_id: "tsk_other" }, { kind: "ambiguous", sha: null, task_id: raced.task }]);
+    // And a merge GitHub names no merge commit for: the older head mustn't stay the candidate, so the move names none.
+    REPO_ID = IDS.next();
+    await fake({});
+    await ready();
+    const unnamed = await requested();
+    await dies(unnamed.id, "after_merge_call");
+    await pass(unnamed.id);
+    await inRoom(unnamed.id, (sql) => void sql.exec("INSERT INTO release_branch_move (branch_role, sha, kind, task_id, recorded_at) VALUES ('release', ?, 'merge', 'tsk_older', 0)", "b3".repeat(20)));
+    await pull(7, { merged: true, state: "closed", merged_by: GH.mergeBotId });
+    await dies(unnamed.id, null);
+    await pass(unnamed.id);
+    expect(await change(unnamed.id, unnamed.task)).toMatchObject({ merge_state: "succeeded", merge_sha: null });
+    expect(await releaseMoves(unnamed.id)).toEqual([{ kind: "merge", sha: "b3".repeat(20), task_id: "tsk_older" }, { kind: "ambiguous", sha: null, task_id: unnamed.task }]);
     // And with the requester's authority gone in between: the call was authorized when it was made, so the next pass
     // reads GitHub before it ends the merge, and records what the call did.
     REPO_ID = IDS.next();
@@ -1261,7 +1295,7 @@ describe("the room migration", () => {
       // M6 step 4(a)'s applier and script-delete tables, the newest migration, come off first.
       // The record of release bookkeeping that keeps failing, the newest migration, comes off first.
       // The record of a release's upload, the newest migration, comes off first.
-      sql.exec("DROP TABLE hostname_provider"); sql.exec("UPDATE schema_version SET version = version - 37"); sql.exec("DROP TABLE release_uncertain"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("DROP TABLE release_drive_failure"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("DROP TABLE release_upload_attempt"); sql.exec("DROP TABLE release_job"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("DROP TABLE release_upload");
+      sql.exec("DROP TABLE hostname_provider"); sql.exec("UPDATE schema_version SET version = version - 38"); sql.exec("DROP TABLE release_uncertain"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("DROP TABLE release_drive_failure"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("DROP TABLE release_upload_attempt"); sql.exec("DROP TABLE release_job"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("DROP TABLE release_upload");
       sql.exec("UPDATE schema_version SET version = version - 1");
       // Then the hold on a room's app (step 6).
       sql.exec("DROP TABLE release_hold");
@@ -1299,7 +1333,7 @@ describe("the room migration", () => {
       // M6 step 4(a)'s applier and script-delete tables, the newest migration, come off first.
       // The record of release bookkeeping that keeps failing, the newest migration, comes off first.
       // The record of a release's upload, the newest migration, comes off first.
-      sql.exec("DROP TABLE hostname_provider"); sql.exec("UPDATE schema_version SET version = version - 37"); sql.exec("DROP TABLE release_uncertain"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("DROP TABLE release_drive_failure"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("DROP TABLE release_upload_attempt"); sql.exec("DROP TABLE release_job"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("DROP TABLE release_upload");
+      sql.exec("DROP TABLE hostname_provider"); sql.exec("UPDATE schema_version SET version = version - 38"); sql.exec("DROP TABLE release_uncertain"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("DROP TABLE release_drive_failure"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("DROP TABLE release_upload_attempt"); sql.exec("DROP TABLE release_job"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("DROP TABLE release_upload");
       sql.exec("UPDATE schema_version SET version = version - 1");
       // Then the hold on a room's app (step 6).
       sql.exec("DROP TABLE release_hold");
@@ -1835,6 +1869,9 @@ describe("the review's findings (M5 step 7b)", () => {
     const r = await counting();
     await watch(r.id);
     expect(await change(r.id, r.task)).toMatchObject({ merge_state: "succeeded", merge_reason: null, merge_sha: MERGED, pr_state: "merged", merge_next_at: null });
+    // Settled from an unknown outcome: another merge may have landed meanwhile, so the move names no head (issue 835,
+    // the review of PR 880), and nothing but a rollback is released until the next clean merge.
+    expect(await releaseMoves(r.id)).toEqual([{ kind: "ambiguous", sha: null, task_id: r.task }]);
     // The job's own read, when its time comes, finds it settled: no second outcome, no call, nothing changed.
     await fake({ mergeMint: 201 });
     const tokens = (await minted()).length;

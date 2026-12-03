@@ -4,12 +4,12 @@ import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { alarmQuiet, manualAlarms } from "./alarm.ts";
 import { rewindTo, schemaVersionOf } from "./schema-steps.ts";
 
-// The room's `task_payment` table (issue 846, docs/spec/PAID-TASKS.md section 4.1; slice P2b): room step 85. Nothing
+// The room's `task_payment` table (issue 846, docs/spec/PAID-TASKS.md section 4.1; slice P2b): room step 86. Nothing
 // writes it until slice P5, so this holds only that the step reaches a fresh room and a populated room made before it,
 // once, leaving what the room held as it was; that it runs again safely over a row it holds; that a room whose
 // migration fails keeps no part of it and answers nothing; and that its rows keep to the record's rules.
 
-const STEP = 85;
+const STEP = 86;
 const BINDINGS = env as any;
 let key: any;
 const ORG = "org_tp_room";

@@ -16,8 +16,8 @@ use podster_assertion::TargetMember;
 use podster_core::hostnames::HostnameRole;
 use podster_core::{
     apply_departure, apply_review_ended, decide, decide_claim, decide_create, validate_brief,
-    validate_planned_relationship, validate_role, Artifact, ClaimOutcome, ClaimRefusal, ClaimState,
-    Command, HandoffKind, NewTask, Observed, Task, TaskPatch, TaskStatus, MAX_MESSAGE_BYTES,
+    validate_planned_relationship, validate_role, ClaimOutcome, ClaimRefusal, ClaimState, Command,
+    HandoffKind, NewTask, Observed, Task, TaskPatch, TaskStatus, MAX_MESSAGE_BYTES,
 };
 use podster_policy::{
     authorize_requester_change, authorize_reviewer_change, authorize_task, authorize_workroom,
@@ -133,6 +133,7 @@ mod roster_names;
 mod script_bindings;
 mod store_delete;
 mod submission_files;
+mod submit_fields;
 mod takedown;
 mod task_archive;
 #[cfg(feature = "failpoints")]
@@ -595,27 +596,8 @@ fn parse_command(verb: &str, b: &Value) -> R<Command> {
             version: version(b)?,
             reason: required(b, "reason")?,
         },
-        "submit" => {
-            let artifacts = match b.get("artifacts") {
-                None | Some(Value::Null) => vec![],
-                Some(Value::Array(items)) => items
-                    .iter()
-                    .map(|a| {
-                        Ok(Artifact {
-                            uri: required(a, "uri")?,
-                            label: required(a, "label")?,
-                        })
-                    })
-                    .collect::<R<Vec<_>>>()?,
-                Some(_) => return Err(ApiError::invalid_argument()),
-            };
-            Command::Submit {
-                version: version(b)?,
-                artifacts,
-                note: field(b, "note")?,
-                commit_sha: field(b, "commit_sha")?,
-            }
-        }
+        // Each refusal names its field and rule (issue 870).
+        "submit" => submit_fields::parse(b)?,
         "request-changes" => Command::RequestChanges {
             submission_no: submission_no(b)?,
             reason: required(b, "reason")?,

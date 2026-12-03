@@ -10,7 +10,7 @@ import { schemaShapeProblems, unknownKeywordProblems } from "./schema-shape.mjs"
 import { exclusiveSchemeProblems } from "./security-classes.mjs";
 import { calls, passthroughRefuses } from "./gateway-wiring.mjs";
 import { previewAccessLogProblems } from "./no-log.mjs";
-import { catalogProblems, committedVersions, historyProblems, readCatalog, rustProblems, WEB_COPY, webCopy } from "./roles.mjs";
+import { catalogProblems, committedVersions, historyProblems, readCatalog, RUNNER_SPECIALISTS, runnerProblems, rustProblems, WEB_COPY, webCopy } from "./roles.mjs";
 
 const api = parse(readFileSync(new URL("openapi.yaml", import.meta.url), "utf8"));
 const { capabilities, person_only: personOnly = [], transfer_only: transferOnly = [], provider_only: providerOnly = [], pairing_only: pairingOnly = [], service_only: serviceOnly = [], host_token_only: hostTokenOnly = [], a2a = {} } = parse(readFileSync(new URL("capabilities.yaml", import.meta.url), "utf8"));
@@ -597,11 +597,12 @@ if (!catalogFound.length) {
   const earlier = committedVersions(new URL("../../", import.meta.url).pathname);
   problems.push(...historyProblems(earlier, roleCatalog));
   problems.push(...rustProblems(roleCatalog, readFileSync(new URL("crates/core/src/role_catalog.rs", roomRoot), "utf8")));
+  problems.push(...runnerProblems(roleCatalog, readFileSync(new URL(RUNNER_SPECIALISTS, roomRoot), "utf8")));
   let copy = null;
   try { copy = readFileSync(new URL(WEB_COPY, roomRoot), "utf8"); } catch {}
   if (copy !== webCopy(roleCatalog)) problems.push(`${WEB_COPY}: stale; run \`node roles.mjs --write\` in packages/contracts`);
 }
 
 if (problems.length) { console.error(problems.join("\n")); process.exit(1); }
-console.log(`roles.yaml: ${roleCatalog.roles.length} catalog roles agree with core and the web's copy`);
+console.log(`roles.yaml: ${roleCatalog.roles.length} catalog roles agree with core, Runner's specialists and the web's copy`);
 console.log(`${Object.keys(capabilities).length} capabilities match ${operations.size} operations; Error.code lists the ${errorCodes.size} codes the scan found in the REST error body (not OAuth's, MCP's, JSON-RPC's, A2A's or Agent Auth's, and not codes built at run time; error-codes.mjs lists what the scan can't see); ${Object.keys(INTERNAL_ONLY).length} internal-only codes, each at its pinned sites, and ${apart.length} answered only on excluded surfaces (${apart.join(", ")}) are left out, and each excluded surface answers exactly its pinned codes`);

@@ -604,6 +604,9 @@ pub(super) async fn verify_public_index(
                 tombstone: expected["resolvable"] != json!(true),
             }));
         }
+        if fill_in_tags(sql, db, &room, row, expected).await? {
+            return Ok(Some(IndexCheck::Repaired));
+        }
     }
     if found.is_some() {
         db.prepare("DELETE FROM public_workroom_index WHERE workspace_id = ?")
@@ -617,6 +620,50 @@ pub(super) async fn verify_public_index(
         vec![],
     )?;
     Ok(Some(IndexCheck::Repaired))
+}
+
+/// A row the room wrote before D1 0012 (issue 838): its copy names no tags, and D1's row has none. If the row is otherwise
+/// exactly what the room wrote and the room is listed, its tags are written in place, under the same `seq`, so the room never
+/// leaves Explore while the row is repaired. Only a write that finds the row unchanged lands. Anything else, a drifted row or
+/// one that isn't listed, answers `false`, and the caller deletes it and marks it due, failing closed as for any other repair.
+async fn fill_in_tags(
+    sql: &SqlStorage,
+    db: &D1Database,
+    room: &str,
+    row: &Value,
+    expected: &Value,
+) -> R<bool> {
+    if expected.get("tags").is_some() || expected["listed"] != json!(true) {
+        return Ok(false);
+    }
+    let mut found = d1_row_json(row);
+    if !found["tags"].is_null() {
+        return Ok(false);
+    }
+    found.as_object_mut().map(|o| o.remove("tags"));
+    if found != *expected {
+        return Ok(false);
+    }
+    // No write is due (`index_to_check`), so the room stands as its copy says, its tags included.
+    let state = room_state(sql)?;
+    let now = podster_policy::public::index_row(&state, last_published_handle(sql)?.as_deref());
+    if !now.listed {
+        return Ok(false);
+    }
+    let result = db
+        .prepare("UPDATE public_workroom_index SET tags = ? WHERE workspace_id = ? AND tags IS NULL AND listed = 1")
+        .bind(&[json!(now.tags).to_string().into(), room.into()])?
+        .run()
+        .await?;
+    if result.meta()?.and_then(|meta| meta.changes) == Some(0) {
+        return Ok(false);
+    }
+    exec(
+        sql,
+        "UPDATE public_index_outbox SET written = ? WHERE pending = 0",
+        vec![index_json(&now).to_string().as_str().into()],
+    )?;
+    Ok(true)
 }
 
 /// Whether the discovery row is due, for the alarm.

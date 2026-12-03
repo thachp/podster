@@ -18,6 +18,8 @@ const ADMIN: Who = { id: "per_tag_admin", kind: "person", org: ORG };
 const STAFF: Who = { id: "per_tag_staff", kind: "person", org: ORG };
 const AGENT: Who = { id: "agt_tag_member", org: ORG };
 const STRANGER: Who = { id: "per_tag_stranger", kind: "person", org: "org_tag_x", adminOrgs: ["org_tag_x"] };
+// Listed in the test configuration's OPERATORS.
+const OPERATOR: Who = { id: "per_operator_one", kind: "person", org: "org_podster" };
 const orgAdmin = (org: string): Who => ({ id: `per_tag_orgadmin_${org}`, kind: "person", org, adminOrgs: [org] });
 
 async function assertion(who: Who, claims: object = {}) {
@@ -124,8 +126,8 @@ describe("tags in Explore", () => {
     const id = await room("Private tagged room");
     expect((await setTags(OWNER, id, [secret])).status).toBe(200);
     await drain(id);
-    const row = await indexRow(id);
-    expect(row?.tags ?? "[]").toBe("[]");
+    // A private room never published writes no row at all, so its tags can't be in the index.
+    expect(await indexRow(id)).toBeNull();
     const page = await explore();
     expect(page.text).not.toContain(secret);
     expect(handles(await byTag(secret))).toEqual([]);
@@ -164,6 +166,24 @@ describe("tags in Explore", () => {
     expect(page.body.suggested_tags).not.toContain(tag);
     // The room still keeps them, for those who see its brief.
     expect((await api(OWNER, "GET", `/v1/workspaces/${id}/brief`)).body.tags).toEqual([tag]);
+  });
+
+  it("leave the entry, the filter, the preview and the index when an operator suspends the room", async () => {
+    const tag = unique("suspended");
+    const id = await room("Suspended tagged room");
+    expect((await setTags(OWNER, id, [tag])).status).toBe(200);
+    const handle = await publish(id);
+    expect(handles(await byTag(tag))).toEqual([handle]);
+    const suspended = await api(OPERATOR, "POST", `/v1/moderation/rooms/${handle}/suspend`, { reason: "abuse" }, { on: true });
+    expect(suspended.status, suspended.text).toBe(200);
+    // The room refuses at once, before its row is written again.
+    expect(handles(await byTag(tag))).toEqual([]);
+    expect((await preview(handle)).code).toBe("workspace_not_found");
+    await drain(id);
+    expect(await indexRow(id)).toMatchObject({ resolvable: 0, listed: 0, tags: "[]" });
+    const page = await explore();
+    expect(page.text).not.toContain(tag);
+    expect(page.body.suggested_tags).not.toContain(tag);
   });
 
   it("drop a removed tag from the filter at once and from the index and suggestions once the row is written", async () => {

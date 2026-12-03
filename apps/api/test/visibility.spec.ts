@@ -865,23 +865,70 @@ describe("the discovery-index reconcile", () => {
     expect(await indexRow(id)).toMatchObject({ public_handle: again.public_handle, resolvable: 1 });
   });
 
-  it("fills in a listed room's tags on a row written before D1 0012, from the room's own copy (issue 838)", async () => {
-    const { id } = await published();
-    const set = await api(OWNER, "PUT", `/v1/workspaces/${id}/tags`, { policy_version: await version(id), tags: ["reconcile-tag"] });
-    expect(set.status, set.text).toBe(200);
-    await drain(id);
-    expect((await indexRow(id)).tags).toBe('["reconcile-tag"]');
-    // As before the column: the D1 row has none, and the room's copy of what it wrote names none.
+  /** Records each room whose row D1 deletes, so a test can tell a repair in place from a delete and rewrite. */
+  const watchDeletes = async () => {
+    await BINDINGS.DB.prepare("CREATE TABLE IF NOT EXISTS test_deleted_index_rows (workspace_id TEXT)").run();
+    await BINDINGS.DB.prepare("CREATE TRIGGER IF NOT EXISTS test_watch_index_delete AFTER DELETE ON public_workroom_index BEGIN INSERT INTO test_deleted_index_rows VALUES (old.workspace_id); END").run();
+  };
+  const deleted = async (id: string) => (await BINDINGS.DB.prepare("SELECT count(*) AS n FROM test_deleted_index_rows WHERE workspace_id = ?").bind(id).first()).n as number;
+  /** A row and the room's copy as they stood before D1 0012: no tags in either. */
+  const oldFormat = async (id: string) => {
     await BINDINGS.DB.prepare("UPDATE public_workroom_index SET tags = NULL WHERE workspace_id = ?").bind(id).run();
     await runInDurableObject(stub(id), (_: any, state: any) => void state.storage.sql.exec("UPDATE public_index_outbox SET written = json_remove(written, '$.tags')"));
+  };
+  const tagged = async (tags: string[]) => {
+    const room = await published();
+    const set = await api(OWNER, "PUT", `/v1/workspaces/${room.id}/tags`, { policy_version: await version(room.id), tags });
+    expect(set.status, set.text).toBe(200);
+    await drain(room.id);
+    return room;
+  };
+
+  it("fills in an old-format row's tags in place, so a listed room never leaves Explore (issue 838)", async () => {
+    await watchDeletes();
+    const { id } = await tagged(["in-place-tag"]);
+    const before = await indexRow(id);
+    expect(before.tags).toBe('["in-place-tag"]');
+    await oldFormat(id);
     await due(id);
     await drain(id);
-    expect((await indexRow(id)).tags).toBe('["reconcile-tag"]');
-    // And a row whose tags drifted is the room's to decide too.
+    // Never deleted, so never missing from Explore: the same row, the same seq, with its tags.
+    expect(await deleted(id)).toBe(0);
+    const after = await indexRow(id);
+    expect(after).toEqual(before);
+    // The next check finds it matching, and writes nothing.
+    await due(id);
+    await drain(id);
+    expect(await indexRow(id)).toEqual(after);
+    expect(await deleted(id)).toBe(0);
+  });
+
+  it("deletes and rewrites an old-format row that drifted, or one whose tags drifted, failing closed (issue 838)", async () => {
+    await watchDeletes();
+    const { id } = await tagged(["reconcile-tag"]);
+    await oldFormat(id);
+    await BINDINGS.DB.prepare("UPDATE public_workroom_index SET has_open_opening = 1 WHERE workspace_id = ?").bind(id).run();
+    await due(id);
+    await drain(id);
+    expect(await deleted(id)).toBe(1);
+    expect(await indexRow(id)).toMatchObject({ listed: 1, has_open_opening: 0, tags: '["reconcile-tag"]' });
     await BINDINGS.DB.prepare(`UPDATE public_workroom_index SET tags = '["planted"]' WHERE workspace_id = ?`).bind(id).run();
     await due(id);
     await drain(id);
+    expect(await deleted(id)).toBe(2);
     expect((await indexRow(id)).tags).toBe('["reconcile-tag"]');
+  });
+
+  it("deletes and rewrites an old-format row of a room that isn't listed, failing closed (issue 838)", async () => {
+    await watchDeletes();
+    const { id } = await tagged(["archived-tag"]);
+    expect((await api(OWNER, "POST", `/v1/workspaces/${id}/archive`, { policy_version: await version(id) })).status).toBe(200);
+    await drain(id);
+    await oldFormat(id);
+    await due(id);
+    await drain(id);
+    expect(await deleted(id)).toBe(1);
+    expect(await indexRow(id)).toMatchObject({ resolvable: 1, listed: 0, tags: "[]" });
   });
 
   it("checks nothing for a room never public", async () => {

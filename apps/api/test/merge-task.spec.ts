@@ -3,6 +3,7 @@ import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { alarmPass, alarmQuiet, clearAlarm, manualAlarms, runAlarm } from "./alarm.ts";
 import { fakeIds } from "./fake-ids.ts";
+import { rewindTo } from "./schema-steps.ts";
 
 // M5 step 7b: `merge_task`. Asking for a task's reviewed commit to be merged, and the room's job that marks it and
 // merges it through the merge App, against the fake GitHub. A room's link is written straight into the room, and the
@@ -1295,24 +1296,24 @@ describe("the room migration", () => {
       // M6 step 4(a)'s applier and script-delete tables, the newest migration, come off first.
       // The record of release bookkeeping that keeps failing, the newest migration, comes off first.
       // The record of a release's upload, the newest migration, comes off first.
-      sql.exec("DROP TABLE hostname_provider"); sql.exec("UPDATE schema_version SET version = version - 38"); sql.exec("DROP TABLE release_uncertain"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("DROP TABLE release_drive_failure"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("DROP TABLE release_upload_attempt"); sql.exec("DROP TABLE release_job"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("DROP TABLE release_upload");
-      sql.exec("UPDATE schema_version SET version = version - 1");
+      sql.exec("DROP TABLE hostname_provider"); rewindTo(sql, 47); sql.exec("DROP TABLE release_uncertain"); rewindTo(sql, 46); rewindTo(sql, 45); sql.exec("DROP TABLE release_drive_failure"); rewindTo(sql, 44); sql.exec("DROP TABLE release_upload_attempt"); sql.exec("DROP TABLE release_job"); rewindTo(sql, 43); sql.exec("DROP TABLE release_upload");
+      rewindTo(sql, 42);
       // Then the hold on a room's app (step 6).
       sql.exec("DROP TABLE release_hold");
-      sql.exec("UPDATE schema_version SET version = version - 1");
+      rewindTo(sql, 41);
       // Then decision 218's applied release switch.
       sql.exec("DROP TABLE release_switch_applied");
-      sql.exec("UPDATE schema_version SET version = version - 1");
+      rewindTo(sql, 40);
       sql.exec("DROP TABLE release_bookkeeping");
-      sql.exec("UPDATE schema_version SET version = version - 1");
+      rewindTo(sql, 39);
       for (const table of ["serve_apply", "script_delete"]) sql.exec(`DROP TABLE ${table}`);
-      sql.exec("UPDATE schema_version SET version = version - 1");
+      rewindTo(sql, 38);
       for (const table of ["release_config", "serve_state", "unpublish", "release", "app_label", "hostname_request"]) sql.exec(`DROP TABLE ${table}`);
-      sql.exec("UPDATE schema_version SET version = version - 1");
+      rewindTo(sql, 37);
       for (const [table, column] of [["repo_link", "gone_seen_at"], ["repo_request", "limited_since"], ["repo_request", "limited_call"]]) sql.exec(`ALTER TABLE ${table} DROP COLUMN ${column}`);
-      sql.exec("UPDATE schema_version SET version = version - 1");
+      rewindTo(sql, 36);
       for (const column of ["reviewer_person", "reviewer_id"]) sql.exec(`ALTER TABLE task_change DROP COLUMN ${column}`);
-      sql.exec("UPDATE schema_version SET version = version - 1");
+      rewindTo(sql, 35);
     });
     await must(OWNER, "GET", `/v1/workspaces/${r.id}`);
     expect(await inRoom(r.id, (sql) => sql.exec("SELECT version FROM schema_version").one().version)).toBe(newest);
@@ -1333,26 +1334,26 @@ describe("the room migration", () => {
       // M6 step 4(a)'s applier and script-delete tables, the newest migration, come off first.
       // The record of release bookkeeping that keeps failing, the newest migration, comes off first.
       // The record of a release's upload, the newest migration, comes off first.
-      sql.exec("DROP TABLE hostname_provider"); sql.exec("UPDATE schema_version SET version = version - 38"); sql.exec("DROP TABLE release_uncertain"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("DROP TABLE release_drive_failure"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("DROP TABLE release_upload_attempt"); sql.exec("DROP TABLE release_job"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("DROP TABLE release_upload");
-      sql.exec("UPDATE schema_version SET version = version - 1");
+      sql.exec("DROP TABLE hostname_provider"); rewindTo(sql, 47); sql.exec("DROP TABLE release_uncertain"); rewindTo(sql, 46); rewindTo(sql, 45); sql.exec("DROP TABLE release_drive_failure"); rewindTo(sql, 44); sql.exec("DROP TABLE release_upload_attempt"); sql.exec("DROP TABLE release_job"); rewindTo(sql, 43); sql.exec("DROP TABLE release_upload");
+      rewindTo(sql, 42);
       // Then the hold on a room's app (step 6).
       sql.exec("DROP TABLE release_hold");
-      sql.exec("UPDATE schema_version SET version = version - 1");
+      rewindTo(sql, 41);
       // Then decision 218's applied release switch.
       sql.exec("DROP TABLE release_switch_applied");
-      sql.exec("UPDATE schema_version SET version = version - 1");
+      rewindTo(sql, 40);
       sql.exec("DROP TABLE release_bookkeeping");
-      sql.exec("UPDATE schema_version SET version = version - 1");
+      rewindTo(sql, 39);
       for (const table of ["serve_apply", "script_delete"]) sql.exec(`DROP TABLE ${table}`);
-      sql.exec("UPDATE schema_version SET version = version - 1");
+      rewindTo(sql, 38);
       for (const table of ["release_config", "serve_state", "unpublish", "release", "app_label", "hostname_request"]) sql.exec(`DROP TABLE ${table}`);
-      sql.exec("UPDATE schema_version SET version = version - 1");
+      rewindTo(sql, 37);
       for (const [table, column] of [["repo_link", "gone_seen_at"], ["repo_request", "limited_since"], ["repo_request", "limited_call"]]) sql.exec(`ALTER TABLE ${table} DROP COLUMN ${column}`);
-      sql.exec("UPDATE schema_version SET version = version - 1");
+      rewindTo(sql, 36);
       sql.exec("DROP TABLE merge_request");
       // The step after this one, which keeps an approval's reviewer (A1), goes too: a room this old has neither.
       for (const column of ["reviewer_person", "reviewer_id", "merge_finished_at", "merge_called_at", "merge_mark_set_at", "merge_marked_at", "merge_step", "merge_next_at", "merge_attempts", "merge_requester_person", "submitter_person", "submitter_id"]) sql.exec(`ALTER TABLE task_change DROP COLUMN ${column}`);
-      sql.exec("UPDATE schema_version SET version = version - 2");
+      rewindTo(sql, 34);
     });
     await must(OWNER, "GET", `/v1/workspaces/${r.id}`);
     expect(await inRoom(r.id, (sql) => sql.exec("SELECT version FROM schema_version").one().version)).toBe(newest);

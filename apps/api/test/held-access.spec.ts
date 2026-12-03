@@ -2,6 +2,7 @@ import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { alarmPass, alarmQuiet, manualAlarms, nextAlarm, runAlarm } from "./alarm.ts";
+import { holdNewestStep, releaseNewestStep } from "./schema-steps.ts";
 
 // A room whose migration fails answers every request with an error. Removing someone's access still has to reach it: a
 // disconnect's fence and an organization departure are held, acknowledged, and applied before anything else once the room
@@ -69,7 +70,7 @@ async function room() {
 const breakMigration = (id: string) =>
   inRoom(id, (sql) => {
     sql.exec("CREATE TABLE fail_migration (x INTEGER)");
-    sql.exec("UPDATE schema_version SET version = version - 1");
+    holdNewestStep(sql);
   });
 /**
  * A fixed release whose migration succeeds. Undoing a real migration would tie this test to whichever is newest, so the test
@@ -78,7 +79,7 @@ const breakMigration = (id: string) =>
 const fixMigration = (id: string) =>
   inRoom(id, (sql) => {
     sql.exec("DROP TABLE fail_migration");
-    sql.exec("UPDATE schema_version SET version = version + 1");
+    releaseNewestStep(sql);
   });
 
 const revoke = (id: string, floor: number) => stub(id).fetch("https://workspace/internal/revoke", { method: "POST", body: JSON.stringify({ principal: AGENT.id, floor }) });
@@ -196,7 +197,7 @@ describe("a room whose migration fails", () => {
     // A new release brings a migration, and no request has come since: due, but nothing has failed and nothing is held.
     await inRoom(id, (sql) => {
       sql.exec("DROP TABLE test_hold_outbox");
-      sql.exec("UPDATE schema_version SET version = version - 1");
+      holdNewestStep(sql);
     });
     await runInDurableObject(stub(id), (instance: any, state: any) => runAlarm(instance, state));
     expect(await queued()).toBe(0);

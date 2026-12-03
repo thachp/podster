@@ -3,7 +3,7 @@
 //
 //   node test-timing-check.mjs [--self-test] [--json] [file.spec.ts ...]
 //
-// It reports seven things:
+// It reports eight things:
 //
 // - sleep: a timer used as a wait.
 //   - `setTimeout` or `setInterval` inside a `new Promise(...)`, or awaited. That includes reaching it as
@@ -53,6 +53,11 @@
 //   reads null. `nextAlarm` reads the stored alarm or, when none is, the one the firing took. A bare read that is right
 //   (one in the command's or the pass's own turn, or of an object whose alarms aren't the test's) is listed with its
 //   reason. It misses a file whose rooms come from a helper it doesn't import by a relative path.
+// - relative-rewind: a string in the API's test folder that moves a room's `schema_version` by arithmetic on itself
+//   (`SET version = version - 31`). Such a rewind counts back from the newest step, so every step appended to
+//   `MIGRATIONS` changed what it meant and had to be bumped. Use `rewindTo(sql, step)` from apps/api/test/schema-steps.ts,
+//   which names the step the test puts back. Not a timing rule; it lives here because this check already reads every
+//   API test, and `npm test` and CI run it. It misses SQL built by concatenation or a template's expressions.
 //
 // It reads every file under apps/api/test and apps/gateway/test, specs and the helpers and stand-ins beside them, whether a
 // spec imports them or not, and the web app's tests: every `*.test.ts` and `*.test.tsx` in apps/web and every file under
@@ -600,6 +605,16 @@ export async function analyze(source, { api = false, file = "spec.ts", path = nu
     }
   }
 
+  // Rule 8: a room's schema moved by arithmetic on its own version counts back from the newest step, so every step
+  // appended to MIGRATIONS changes what it means. A rewind names its step with `rewindTo` (apps/api/test/schema-steps.ts).
+  if (file.startsWith("apps/api/")) {
+    const relative = /schema_version\s+SET\s+version\s*=\s*version\s*[-+]/i;
+    for (const node of every(tree)) {
+      const text = node.type === "Literal" && typeof node.value === "string" ? node.value : node.type === "TemplateElement" ? node.value.cooked ?? "" : null;
+      if (text !== null && relative.test(text)) report(node, "relative-rewind", "moves schema_version by arithmetic on itself, which a new MIGRATIONS step shifts: use rewindTo(sql, step) from schema-steps.ts");
+    }
+  }
+
   makers.delete(null);
   const seen = new Set();
   return {
@@ -813,6 +828,9 @@ async function selfTest() {
   await expect("direct-alarm: another file named alarm.ts may not", "export const pass = (instance: any) => instance.alarm();\n", ["1: direct-alarm"], { api: false, file: "apps/api/test/other/alarm.ts" });
   await expect("direct-alarm: a computed name, call, apply, bind, and the handler under another name", 'await i["alarm"]();\nawait i.alarm.call(i);\nawait i.alarm.apply(i, []);\nconst bound = i.alarm.bind(i);\nconst run = i.alarm;\nconst { alarm } = i;\nconst { alarm: due } = await pending();\n', ["1: direct-alarm", "2: direct-alarm", "3: direct-alarm", "4: direct-alarm", "5: direct-alarm", "6: direct-alarm"], { api: false });
   await expect("direct-alarm: a gateway test is outside the rule", "await i.alarm();\n", [], { api: false, file: "apps/gateway/test/x.spec.ts" });
+  await expect("relative-rewind: a room's schema moved by arithmetic on its own version, in a string or a template", 'sql.exec("UPDATE schema_version SET version = version - 31");\nstate.storage.sql.exec(`update schema_version set version=version + ${n}`);\n', ["1: relative-rewind", "2: relative-rewind"], { api: false, file: "apps/api/test/x.spec.ts" });
+  await expect("relative-rewind: rewindTo, an absolute version, another table's counter and a comment aren't", '// UPDATE schema_version SET version = version - 1\nrewindTo(sql, 47);\nsql.exec("UPDATE schema_version SET version = ?", 46);\nsql.exec("UPDATE schema_version SET version = 0");\nsql.exec("UPDATE serve_state SET version = version + 1");\n', [], { api: false, file: "apps/api/test/x.spec.ts" });
+  await expect("relative-rewind: a gateway test is outside the rule", 'sql.exec("UPDATE schema_version SET version = version - 1");\n', [], { api: false, file: "apps/gateway/test/x.spec.ts" });
   await expect("sleep: a web test in TSX, with JSX in it, is read", 'it("a", async () => {\n  render(<p>x</p>);\n  await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));\n});\n', ["3: sleep"], { api: false, file: "apps/web/components/x.test.tsx" });
   await expect("margin: a web test's wall-clock budget is a margin", 'const started = performance.now();\nshow(<p>x</p>);\nexpect(performance.now() - started).toBeLessThan(50);\n', ["3: margin"], { api: false, file: "apps/web/lib/x.test.tsx" });
   {

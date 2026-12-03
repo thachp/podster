@@ -60,13 +60,14 @@ export function Track({ stage, needsYou = false }: { stage: TrackStage; needsYou
 
 /**
  * A count, only when something there needs the viewer: zero or `needsYou={false}` draws nothing. `label` names what is counted,
- * such as "3 need you", so a screen reader doesn't hear a bare number.
+ * such as "3 need you", so a screen reader doesn't hear a bare number. `more` says there are more than `value`, which then
+ * shows as "50+", for a count read from one page.
  */
-export function Count({ value, label, needsYou }: { value: number; label: string; needsYou: boolean }) {
+export function Count({ value, label, needsYou, more = false }: { value: number; label: string; needsYou: boolean; more?: boolean }) {
   if (!needsYou || value <= 0) return null;
   return (
     <span data-slot="count" className="grid h-[22px] min-w-[22px] place-items-center rounded-full bg-need px-[7px] text-xs font-semibold text-need-foreground">
-      <span aria-hidden>{value > 99 ? "99+" : value}</span>
+      <span aria-hidden>{value > 99 ? "99+" : more ? `${value}+` : value}</span>
       <span className="sr-only">{label}</span>
     </span>
   );

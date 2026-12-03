@@ -3,6 +3,7 @@ import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { alarmPass, alarmQuiet, manualAlarms, nextAlarm } from "./alarm";
 import { recordMerges } from "./release-moves";
+import { holdNewestStep, releaseNewestStep } from "./schema-steps.ts";
 
 // M6 step 6 (6d and its follow-up): ADR 0010's trigger "nobody who may release now remains", as the architect's interim
 // rule (ruling 3, for the owner to review): no person who is the room's owner or one of its admins is in the room and
@@ -393,7 +394,7 @@ describe("ADR 0010's trigger, nobody who may release remains (M6 step 6, the int
     // The room can't migrate, as a broken release would leave it: the departure is held, not applied.
     await inRoom(r.room, (sql) => {
       sql.exec("CREATE TABLE fail_migration (x INTEGER)");
-      sql.exec("UPDATE schema_version SET version = version - 1");
+      holdNewestStep(sql);
     });
     expect(await depart(r, r.owner)).toBe(200);
     expect(await all(r.room, "SELECT kind FROM held_access ORDER BY seq")).toEqual([{ kind: "org_departure" }]);
@@ -401,7 +402,7 @@ describe("ADR 0010's trigger, nobody who may release remains (M6 step 6, the int
     // Fixed: the next request migrates, applies what was held through the same watched code, and only then answers.
     await inRoom(r.room, (sql) => {
       sql.exec("DROP TABLE fail_migration");
-      sql.exec("UPDATE schema_version SET version = version + 1");
+      releaseNewestStep(sql);
     });
     expect((await api(r.member, "GET", `/v1/workspaces/${r.room}`)).status).toBe(200);
     await expectHeld(r, "org_departure", "the held departure applied");

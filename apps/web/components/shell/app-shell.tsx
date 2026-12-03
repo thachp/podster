@@ -7,10 +7,11 @@ import { useCallback, useEffect, useState } from "react";
 import { BrandLockup, BrandMark, Kbd } from "@/components/design-system/bits";
 import { Count } from "@/components/design-system/status";
 import { plainName } from "@/components/agent-content/text";
-import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarProvider, SidebarSeparator, useSidebar } from "@/components/ui/sidebar";
+import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarMenuSub, SidebarMenuSubButton, SidebarMenuSubItem, SidebarProvider, SidebarSeparator, useSidebar } from "@/components/ui/sidebar";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ORG_COOKIE } from "@/lib/gateway/forward";
 import { AccountMenu, type AccountMenuProps } from "./account-menu";
+import { useAgentShortcuts, type AgentShortcut } from "./agent-shortcuts";
 import { CommandPalette } from "./command-palette";
 import { JumpTargetsProvider } from "./jump-targets";
 import { crumbsFor, currentItem, GLOBAL_NAV, roomPageOf, roomPath, SIDEBAR, todayRoomOf, visibleRoomPages } from "./nav";
@@ -18,6 +19,7 @@ import { FOOTER_LINKS } from "./footer-links";
 import { forgetRoomList, readRooms, seedRoomList, withoutDeleted, type RoomList } from "./room-list";
 import { RoomReport, type ShellRoom } from "./shell-room";
 import { ShortcutsDialog } from "./shortcuts-dialog";
+import { useTodayBadge } from "./today-badge";
 import { defaultRoom, LAST_ROOM_COOKIE, type MenuOrg } from "./workroom-menu";
 import { WorkroomSwitcher, type SwitcherCard } from "./workroom-switcher";
 
@@ -28,7 +30,6 @@ const YEAR_SECONDS = 60 * 60 * 24 * 365;
 const typing = (target: EventTarget | null) => target instanceof HTMLElement && (target.isContentEditable || target.closest('[contenteditable]:not([contenteditable="false"])') !== null || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
 
 export function AppShell({
-  unread,
   account,
   room = null,
   sidebarOpen = true,
@@ -38,7 +39,6 @@ export function AppShell({
   lastRoom = null,
   children,
 }: {
-  unread: number | null;
   account: AccountMenuProps;
   room?: ShellRoom | null;
   /** The person's last choice, from the Sidebar's own cookie, so a collapsed Sidebar stays collapsed across a reload. */
@@ -57,6 +57,10 @@ export function AppShell({
   const router = useRouter();
   const [palette, setPalette] = useState(false);
   const [shortcuts, setShortcuts] = useState(false);
+  // Today's count is the person's visible unread notifications, read in the browser after the shell paints (issue 888).
+  const badge = useTodayBadge(account.currentOrg);
+  // The acting organization's agents, read in the browser after the shell paints, as Your agents lists them (issue 893).
+  const agentShortcuts = useAgentShortcuts(account.currentOrg);
 
   // Links here don't prefetch. Each prefetch renders a page and spends the person's gateway rate limit, and this is on every screen.
   // A session slides forward on this read, and a server render can't pass the new cookie on to the browser.
@@ -159,17 +163,18 @@ export function AppShell({
                 </Link>
               </SidebarHeader>
               <SidebarContent className="gap-0">
-                {/* Today first: one item for everything waiting on the person, so it always opens every room's Today and its
-                    count, the person's whole inbox from getMe, matches what it opens (story 8). Inside a room, the Today page's
+                {/* Today first: one item for everything waiting on the person, so it always opens every room's Today. Its count
+                    is the person's unread notifications, the same access-checked items Notifications' Unread view shows, never
+                    getMe's old inbox count (issue 888). Unknown shows nothing, and so does zero. Inside a room, the Today page's
                     own switch narrows it to that room. */}
                 <SidebarGroup>
                   <SidebarGroupContent>
                     <nav aria-label="Today">
                       <SidebarMenu>
                         <NavLink item={SIDEBAR.today} href={SIDEBAR.today.href} current={pathname === SIDEBAR.today.href}>
-                          {unread !== null ? (
+                          {badge !== null ? (
                             <span className="ml-auto group-data-[collapsible=icon]:hidden">
-                              <Count value={unread} label={`${unread} unread`} needsYou />
+                              <Count value={badge.count} more={badge.more} label={badge.more ? `${badge.count} or more unread` : `${badge.count} unread`} needsYou />
                             </span>
                           ) : null}
                         </NavLink>
@@ -200,7 +205,7 @@ export function AppShell({
                     <nav aria-labelledby="sidebar-part-agents">
                       <SidebarMenu>
                         {SIDEBAR.agents.items.map((item) => (
-                          <NavLink key={item.href} item={item} href={item.href} current={globalItem === item} />
+                          <NavLink key={item.href} item={item} href={item.href} current={globalItem === item} sub={item === SIDEBAR.agents.shortcutsUnder && agentShortcuts.length > 0 ? <AgentShortcuts shortcuts={agentShortcuts} pathname={pathname} /> : null} />
                         ))}
                       </SidebarMenu>
                     </nav>
@@ -229,8 +234,11 @@ export function AppShell({
   );
 }
 
-/** One item in the Sidebar. A count, when there is one, comes in as `children`, from the server's answer. */
-function NavLink({ item, href, current, children }: { item: { label: string; icon: LucideIcon }; href: string; current: boolean; children?: React.ReactNode }) {
+/**
+ * One item in the Sidebar. A count, when there is one, comes in as `children`, from the server's answer. `sub` is a list
+ * indented under it, such as Your agents' shortcuts.
+ */
+function NavLink({ item, href, current, children, sub }: { item: { label: string; icon: LucideIcon }; href: string; current: boolean; children?: React.ReactNode; sub?: React.ReactNode }) {
   return (
     <SidebarMenuItem>
       <SidebarMenuButton asChild isActive={current} tooltip={item.label}>
@@ -240,7 +248,32 @@ function NavLink({ item, href, current, children }: { item: { label: string; ico
           {children}
         </Link>
       </SidebarMenuButton>
+      {sub}
     </SidebarMenuItem>
+  );
+}
+
+/**
+ * Your agents' shortcuts (issue 893): each opens that agent's profile, and is current there. An agent's name is its owner's
+ * text, so it shows as plain text, never markup. Collapsed to icons, the list hides with the other names.
+ */
+function AgentShortcuts({ shortcuts, pathname }: { shortcuts: AgentShortcut[]; pathname: string }) {
+  return (
+    <SidebarMenuSub aria-label="Agent shortcuts">
+      {shortcuts.map((shortcut) => {
+        const current = pathname === shortcut.href;
+        const name = plainName(shortcut.name);
+        return (
+          <SidebarMenuSubItem key={shortcut.id}>
+            <SidebarMenuSubButton asChild isActive={current}>
+              <Link href={shortcut.href} prefetch={false} aria-current={current ? "page" : undefined} title={name}>
+                <span>{name}</span>
+              </Link>
+            </SidebarMenuSubButton>
+          </SidebarMenuSubItem>
+        );
+      })}
+    </SidebarMenuSub>
   );
 }
 

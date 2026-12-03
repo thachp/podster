@@ -2,6 +2,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SheetLink } from "@/components/sheet/target-sheet";
+import { useAgentShortcuts } from "@/components/shell/agent-shortcuts";
 import { setUrl } from "@/test/next-navigation";
 import { AgentSheet } from "./agent-details-sheet";
 import { explainRename } from "./agent-actions-menu";
@@ -21,6 +22,8 @@ function server(url: string, init: RequestInit = {}) {
   const answered = special(url, init);
   if (answered) return Promise.resolve(answered);
   if (url === "/api/agents/agt_1") return Promise.resolve(Response.json(agent));
+  // The directory, which the Sidebar's agent shortcuts read (issue 893).
+  if (url === "/api/agents") return Promise.resolve(Response.json({ agents: [{ id: agent.id, org_id: agent.org_id, name: agent.name, description: null, created_at: 1, revoked_at: null, archived_at: null }], truncated: false }));
   if (url === "/api/v1/workspaces") return Promise.resolve(Response.json({ workspaces: [] }));
   if (url === "/api/v1/agents/agt_1/rooms") return Promise.resolve(Response.json({ rooms: [], truncated: false }));
   if (url.startsWith("/api/v1/agents/agt_1/inbox")) return Promise.resolve(Response.json({ events: [], acked_seq: 0, unread: 0, dropped: 0, next_before: null }));
@@ -78,6 +81,37 @@ describe("renaming an agent from its Sheet", () => {
     expect(await screen.findByRole("heading", { name: "Hari" })).toBeInTheDocument();
     // Focus goes back to the menu's button.
     await waitFor(() => expect(screen.getByRole("button", { name: "More actions" })).toHaveFocus());
+  });
+
+  it("has the Sidebar's agent shortcuts read again once a rename shows, so they name the agent by its new name (issue 893)", async () => {
+    special = (url, init) => {
+      if (url === "/api/agents/agt_1/rename" && init.method === "POST") {
+        agent = { ...agent, name: JSON.parse(String(init.body)).name };
+        return Response.json({ ...agent, name_seq: 1 });
+      }
+      return undefined;
+    };
+    function Shortcuts() {
+      const shortcuts = useAgentShortcuts("org_1");
+      return (
+        <ul aria-label="Agent shortcuts">
+          {shortcuts.map((shortcut) => (
+            <li key={shortcut.id}>{shortcut.name}</li>
+          ))}
+        </ul>
+      );
+    }
+    render(<Shortcuts />);
+    const list = screen.getByRole("list", { name: "Agent shortcuts" });
+    await waitFor(() => expect(list).toHaveTextContent("Gigi"));
+    const dialog = await openRename();
+    const field = within(dialog).getByRole("textbox", { name: "Name" });
+    await userEvent.clear(field);
+    await userEvent.type(field, "Hari");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Rename" }));
+    await screen.findByRole("heading", { name: "Hari" });
+    await waitFor(() => expect(list).toHaveTextContent("Hari"));
+    expect(list).not.toHaveTextContent("Gigi");
   });
 
   it("keeps the dialog open with the API's refusal beside the field, and changes nothing shown", async () => {

@@ -3,6 +3,7 @@ import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { alarmPass, alarmQuiet, manualAlarms } from "./alarm";
 import { recordMerges } from "./release-moves";
+import { rewindTo } from "./schema-steps.ts";
 
 // M6 step 6: asking for a release of a task's merged commit (`requestRelease`, `POST /v1/workspaces/{ws}/releases`),
 // the first half of ADR 0010's "a `deploy_release` command, then a person's approval". It records a release awaiting
@@ -424,7 +425,7 @@ describe("what may be asked for (podster_core::release_request)", () => {
       sql.exec("INSERT INTO task (id, title, instructions, requester_id, reviewer_id, status, version, created_at, updated_at) VALUES ('tsk_rq_open', 'Open', 'x', ?, ?, 'submitted', 1, 1, 1)", r.requester.id, r.admin.id);
       sql.exec("INSERT INTO task_change (task_id, provider_repo_id, pr_number, submission_no, merge_state, created_at, updated_at) VALUES ('tsk_rq_open', ?, 10, 1, 'requested', 0, 0)", REPO_ID);
       sql.exec("DROP TABLE release_branch_move");
-      sql.exec("UPDATE schema_version SET version = version - 1");
+      rewindTo(sql, 84);
     });
     expect((await switchedOn(() => api(r.owner, "GET", path(r)))).status).toBe(200);
     expect(await inRoom(r.room, (sql) => sql.exec("SELECT version FROM schema_version").one().version)).toBe(latest);
@@ -436,7 +437,7 @@ describe("what may be asked for (podster_core::release_request)", () => {
     ];
     expect(await moves()).toEqual(filled);
     // Again, over a table that has rows: nothing is added.
-    await inRoom(r.room, (sql) => void sql.exec("UPDATE schema_version SET version = version - 1"));
+    await inRoom(r.room, (sql) => void rewindTo(sql, 84));
     expect((await switchedOn(() => api(r.owner, "GET", path(r)))).status).toBe(200);
     expect(await moves()).toEqual(filled);
     // The newest confirmed merge is the candidate.
@@ -454,7 +455,7 @@ describe("what may be asked for (podster_core::release_request)", () => {
       sql.exec("INSERT INTO task (id, title, instructions, requester_id, reviewer_id, status, version, created_at, updated_at) VALUES ('tsk_rq_mid', 'Mid', 'x', ?, ?, 'completed', 1, 1, 1)", r.requester.id, r.admin.id);
       sql.exec("INSERT INTO task_change (task_id, provider_repo_id, pr_number, submission_no, merge_state, merge_sha, merge_called_at, merge_finished_at, created_at, updated_at) VALUES ('tsk_rq_mid', ?, 9, 1, 'succeeded', ?, 2, 2, 0, 0)", REPO_ID, OTHER_SHA);
       sql.exec("DROP TABLE release_branch_move");
-      sql.exec("UPDATE schema_version SET version = version - 1");
+      rewindTo(sql, 84);
     });
     expect((await switchedOn(() => api(r.owner, "GET", path(r)))).status).toBe(200);
     expect(await moves()).toEqual([

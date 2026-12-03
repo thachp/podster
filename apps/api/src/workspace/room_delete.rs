@@ -112,6 +112,9 @@ const ERASED: &[&str] = &[
     "task_no_code",
     // The record of the Release branch's moves (issue 835): commits and the tasks whose merges made them, by ID.
     "release_branch_move",
+    // A task's payment record (paid tasks, issue 846): it names the task, so it goes before it, and the erasure never stalls
+    // on it. Slice P5 refuses a room's deletion while any record isn't final, so only a final one is ever erased here.
+    "task_payment",
     "task",
 ];
 

@@ -22,6 +22,7 @@ pub mod provenance;
 pub mod public;
 pub mod release;
 pub mod repositories;
+pub mod task_archive;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PrincipalKind {

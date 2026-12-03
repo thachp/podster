@@ -4,13 +4,13 @@ import { GROUP_ORDER, TASK_STATUS, TASK_STATUSES, type TaskStatus, type TaskSumm
 /** What the Tasks page shows, all of it held in the URL (docs/spec/TASK-PLANNING.md). Nothing here decides anything: it arranges what the server already allowed. */
 
 export type TaskView = "list" | "board" | "gantt";
-export type TaskViewState = { view: TaskView; reviewMine: boolean; showCanceled: boolean };
+export type TaskViewState = { view: TaskView; reviewMine: boolean; showCanceled: boolean; /** The Archived tasks filter (issue 833). */ archived: boolean };
 type Changes = Record<string, string | null>;
 
 /** A missing or unknown value means the default, so an old or mistyped link still opens the page. */
 export function readViewState(search: Pick<URLSearchParams, "get">): TaskViewState {
   const view = search.get("view");
-  return { view: view === "board" || view === "gantt" ? view : "list", reviewMine: search.get("review") === "mine", showCanceled: search.get("canceled") === "show" };
+  return { view: view === "board" || view === "gantt" ? view : "list", reviewMine: search.get("review") === "mine", showCanceled: search.get("canceled") === "show", archived: search.get("archived") === "show" };
 }
 
 /** Changes only the named parameters, so `task` and anything else in the URL stay as they are. */
@@ -27,19 +27,22 @@ export function hrefWithChanges(pathname: string, search: URLSearchParams, chang
 export const viewChange = (view: TaskView): Changes => ({ view: view === "list" ? null : view });
 export const reviewChange = (reviewMine: boolean): Changes => ({ review: reviewMine ? "mine" : null });
 export const canceledChange = (showCanceled: boolean): Changes => ({ canceled: showCanceled ? "show" : null });
+export const archivedChange = (archived: boolean): Changes => ({ archived: archived ? "show" : null });
 
 /**
- * The page's one "Show" filter, over the same two URL parameters as before. Needs my review only ever holds submitted work, so
- * it leaves canceled out by itself, and one choice covers both.
+ * The page's one "Show" filter, over three URL parameters. Needs my review only ever holds submitted work, so it leaves canceled
+ * out by itself, and one choice covers both. Archived (issue 833) shows only the completed tasks people took off the Board, which
+ * every other choice leaves out.
  */
-export type ShowValue = "all" | "review" | "canceled";
+export type ShowValue = "all" | "review" | "canceled" | "archived";
 export const SHOW_CHOICES: { value: ShowValue; label: string }[] = [
   { value: "all", label: "All but canceled" },
   { value: "review", label: "Needs my review" },
   { value: "canceled", label: "Including canceled" },
+  { value: "archived", label: "Archived" },
 ];
-export const showValueOf = (state: Pick<TaskViewState, "reviewMine" | "showCanceled">): ShowValue => (state.reviewMine ? "review" : state.showCanceled ? "canceled" : "all");
-export const showChange = (value: ShowValue): Changes => ({ ...reviewChange(value === "review"), ...canceledChange(value === "canceled") });
+export const showValueOf = (state: Pick<TaskViewState, "reviewMine" | "showCanceled"> & Partial<Pick<TaskViewState, "archived">>): ShowValue => (state.reviewMine ? "review" : state.archived ? "archived" : state.showCanceled ? "canceled" : "all");
+export const showChange = (value: ShowValue): Changes => ({ ...reviewChange(value === "review"), ...canceledChange(value === "canceled"), ...archivedChange(value === "archived") });
 
 /**
  * Whether a task waits on this viewer's review: it's submitted and the server names them its reviewer. It's the only thing that
@@ -52,6 +55,16 @@ export const applyReviewFilter = (tasks: TaskSummary[], state: Pick<TaskViewStat
 /** What the server can narrow "Needs my review" to, so it finds reviews past the loaded pages. `applyReviewFilter` narrows the rest. */
 export const NEWEST_QUERY = "&order=newest";
 export const REVIEW_QUERY = `&status=submitted&mine=true${NEWEST_QUERY}`;
+/** The Board's own read leaves archived tasks out (issue 833). Every other read of a room's tasks, an agent's included, keeps them. */
+export const BOARD_QUERY = `${NEWEST_QUERY}&archived=exclude`;
+/** The Archived filter asks the server for only those, so it finds them however far back they are. */
+export const ARCHIVED_QUERY = `${NEWEST_QUERY}&archived=only`;
+
+/**
+ * The Archived filter holds only archived tasks, and every other view none. A task archived or restored here moves at once, from
+ * the command's answer, before the Board reads again.
+ */
+export const inArchiveView = <T extends Pick<TaskSummary, "archived_at">>(tasks: T[], archived: boolean) => tasks.filter((task) => (task.archived_at !== undefined && task.archived_at !== null) === archived);
 
 /** Past this many rows pushed off the first page, a long-open tab starts over from the newest rather than growing. */
 export const MAX_PUSHED_OFF = 1000;

@@ -618,6 +618,7 @@ paths:
         - { name: cursor, in: query, description: "Opaque: the next_cursor of the page before, in the same order, which is the last task that page returned. Absent or empty is the start. Anything else, a number included, answers 400 invalid_argument.", schema: { type: string } }
         - { name: order, in: query, description: "Oldest first unless asked. Any other value answers 400 invalid_argument.", schema: { type: string, enum: [oldest, newest] } }
         - { name: cycle, in: query, description: "Only tasks in this cycle, by ID, or `none` for tasks in no cycle. Left out, every task. While the room's cycles are off it answers 409 `cycles_off`, and an unknown cycle answers 404 `cycle_not_found`. While cycles are on, each task carries `cycle_id` and `can_set_cycle`.", schema: { type: string } }
+        - { name: archived, in: query, description: "Archived tasks (issue 833): `include`, the default, lists them with the rest, so an agent or any older client keeps seeing every task it could; `exclude` leaves them out, as the web's Board, List and Timeline ask by default; `only` lists only them. Any other value answers 400 invalid_argument. It narrows what the caller may already see and never widens it. Each task carries `archived_at`.", schema: { type: string, enum: [include, exclude, only] } }
       responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
     post:
       operationId: createTask
@@ -932,6 +933,24 @@ paths:
       summary: The verifyTask command
       parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/VerifyTask" } } } }
+      responses: { "200": { $ref: "#/components/responses/Task" }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/tasks/{t}/archive:
+    parameters: [{ $ref: "#/components/parameters/ws" }, { $ref: "#/components/parameters/t" }]
+    post:
+      operationId: archiveTask
+      tags: [commands]
+      summary: "Archive a completed task (issue 833, the architect's ruling 13 of 2026-12-02), at its current `version`, or 409 `version_conflict`. The room's owner, a human admin or a person member with the Coordinator preset; anyone else in the room gets `not_allowed`, and no agent ever may, whatever its role or preset. Only a `completed` task that isn't archived, or 409 `invalid_transition`. A task the caller can't see is 404 `task_not_found`. An archive is a hide only: the task stays `completed` and keeps its key, link, submissions, dependencies and history, and nothing is deleted. `listTasks` leaves it out only when asked (`archived=exclude`), and `getTask`, `getPlan` and every other read still resolve it for whoever may see it. The task's `version` moves on and nothing else about it changes. Recorded as `task.archived`, IDs only, on the task's history; it writes no outbox row and wakes nobody. 409 `workspace_archived` in an archived room. Answers the task with `archived_at`. A retry is answered from the first only while the caller may still archive and can still see the task, refused as a first call would be"
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/TaskVersion" } } } }
+      responses: { "200": { $ref: "#/components/responses/Task" }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/tasks/{t}/restore:
+    parameters: [{ $ref: "#/components/parameters/ws" }, { $ref: "#/components/parameters/t" }]
+    post:
+      operationId: restoreTask
+      tags: [commands]
+      summary: "Restore an archived task to the Board as `completed` (issue 833, ruling 13), at its current `version`, or 409 `version_conflict`. Who is `archiveTask`'s, never an agent. Only an archived task, or 409 `invalid_transition`. The task's `version` moves on and nothing else about it changes. Recorded as `task.restored`, IDs only; it writes no outbox row and wakes nobody. 409 `workspace_archived` in an archived room. Answers the task with `archived_at` null. A retry is answered from the first only while the caller may still restore and can still see the task, refused as a first call would be"
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/TaskVersion" } } } }
       responses: { "200": { $ref: "#/components/responses/Task" }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}/tasks/{t}/cancel:
     parameters: [{ $ref: "#/components/parameters/ws" }, { $ref: "#/components/parameters/t" }]
@@ -1535,6 +1554,7 @@ components:
         needs_attention: { type: boolean }
         cycle_id: { type: [string, "null"], description: "The task's cycle, or null for none. Only in `getTask`, `listTasks` and `createTask` answers, and only while the room's cycles are on." }
         can_set_cycle: { type: boolean, description: "Whether the caller may set this task's cycle now. In `getTask` and `listTasks` while cycles are on. Information only: it authorizes nothing." }
+        archived_at: { type: [integer, "null"], description: "When the task was archived (issue 833), or null if it isn't. Only in `getTask`, `listTasks`, `archiveTask` and `restoreTask` answers. Only a completed task is ever archived, and it stays completed." }
     CreateTask:
       type: object
       required: [title, instructions]
@@ -1820,6 +1840,7 @@ components:
     AssignTask: { type: object, required: [version, assignee], properties: { version: { type: integer }, assignee: { type: string } } }
     VersionedReason: { type: object, required: [version], properties: { version: { type: integer }, reason: { type: string } } }
     RequiredReason: { type: object, required: [version, reason], properties: { version: { type: integer }, reason: { type: string, minLength: 1 } } }
+    TaskVersion: { type: object, required: [version], additionalProperties: false, properties: { version: { type: integer, minimum: 1, description: "The task's version as read." } } }
     Artifact: { type: object, required: [uri, label], properties: { uri: { type: string, description: "HTTPS only, at most 2 KiB." }, label: { type: string, minLength: 1, description: "At most 256 bytes." } } }
     SubmissionFile: { type: object, required: [id], additionalProperties: false, properties: { id: { type: string, description: "A file you uploaded for this task with create_upload's task_id, which has finished scanning as ready." }, label: { type: string, minLength: 1, description: "At most 256 bytes. Left out, it's the file's name." } } }
     SubmitTask:

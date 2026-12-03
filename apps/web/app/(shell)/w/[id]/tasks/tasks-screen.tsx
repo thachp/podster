@@ -19,7 +19,7 @@ import { TaskProgress } from "./task-progress";
 import { canCreateTask, coordinatesPlan, isArchivedRoom, roleOf, summaryOf, type Names, type Room, type TaskSummary } from "./task-model";
 import { TaskSheet } from "./task-sheet";
 import { useNextNeedingYouKey } from "./task-review";
-import { advanceFirstPage, applyReviewFilter, countText, hrefWithChanges, isLimitedViewer, mergeTasks, NEWEST_QUERY, onBoard, readViewState, REVIEW_QUERY, SHOW_CHOICES, showChange, showValueOf, viewChange, type FirstPageHistory, type TaskView } from "./task-views";
+import { advanceFirstPage, applyReviewFilter, ARCHIVED_QUERY, BOARD_QUERY, countText, hrefWithChanges, inArchiveView, isLimitedViewer, mergeTasks, onBoard, readViewState, REVIEW_QUERY, SHOW_CHOICES, showChange, showValueOf, viewChange, type FirstPageHistory, type TaskView } from "./task-views";
 import { Notice } from "@/components/design-system/layout";
 import { CycleStrip } from "./cycle-strip";
 import { cycleChange, cycleQuery, cyclesOn, filterChoices, filterValue, inSelection, narrows, readCycleFilter, selectionOf, shownCycleId, type CyclesRead } from "./cycles-model";
@@ -132,13 +132,14 @@ export function TasksScreen({ room, tasks: firstPage, cursor, me, names: readNam
   const cycleNarrowed = narrows(selection);
 
   const { generation, pushedOff } = useFirstPageHistory(firstPage, role);
-  const roomPages = useTaskPages(room.id, NEWEST_QUERY, cursor, generation, firstPage);
+  const roomPages = useTaskPages(room.id, BOARD_QUERY, cursor, generation, firstPage);
   // Only a room that fits on one page is read whole every time. Any other can have reviews this screen hasn't read, so the
   // filter asks the server, each time it's turned on and each time the page reads again.
   // The Cycle filter narrows on the server the same way, so its tasks past the loaded pages are found too.
+  // The Board's read leaves archived tasks out (issue 833), so the Archived filter always asks the server for them.
   const paged = cursor !== null;
-  const askServer = (state.reviewMine || cycleQuery(selection) !== "") && paged;
-  const serverQuery = `${state.reviewMine ? REVIEW_QUERY : NEWEST_QUERY}${cycleQuery(selection)}`;
+  const askServer = state.archived || ((state.reviewMine || cycleQuery(selection) !== "") && paged);
+  const serverQuery = `${state.reviewMine ? REVIEW_QUERY : state.archived ? ARCHIVED_QUERY : BOARD_QUERY}${cycleQuery(selection)}`;
   const reviewPages = useTaskPages(room.id, serverQuery, "", generation, firstPage);
   const pages = askServer ? reviewPages : roomPages;
   const more = pages.cursor !== null;
@@ -167,13 +168,15 @@ export function TasksScreen({ room, tasks: firstPage, cursor, me, names: readNam
   // ⌘K jumps to the tasks this page has already read, and reads none itself.
   useJumpTargets(`tasks:${room.id}`, useMemo(() => taskTargets(room.id, tasks, me), [room.id, tasks, me]));
   const ganttRead = useGanttPlan(room.id, state.view === "gantt" && tasks.length > 0, firstPage);
-  const reviewed = askServer ? applyReviewFilter(current(mergeTasks(tasks, reviewPages.tasks)), state, me) : applyReviewFilter(tasks, state, me);
+  // A task archived or restored here moves at once, by the command's answer, before the Board reads again.
+  const reviewed = inArchiveView(askServer ? applyReviewFilter(current(mergeTasks(tasks, reviewPages.tasks)), state, me) : applyReviewFilter(tasks, state, me), state.archived);
   // With no cycle running, Current holds nothing, as in the demo, and the strip says so.
   const filtered = cycleNarrowed ? reviewed.filter((task) => inSelection(task, selection)) : reviewed;
   // Every view holds the same tasks. A canceled predecessor still names itself in its successor's row on the Timeline.
   const shown = onBoard(filtered, state);
   // A room that fits on one page counts what's on screen, which already has what the person just did. Any longer one counts the same way however far they've read.
-  const every = paged && plan?.countsEvery && !cycleNarrowed ? (state.reviewMine ? plan.review : plan.all) : null;
+  // The plan's counts are the whole room's, archived tasks included, so the Archived filter counts only what it shows.
+  const every = paged && plan?.countsEvery && !cycleNarrowed && !state.archived ? (state.reviewMine ? plan.review : plan.all) : null;
   const blocked = plan?.blocked ?? NOTHING_BLOCKED;
   const canceledHere = filtered.length - onBoard(filtered, { showCanceled: false }).length;
   // A task that's readable and just filtered away. One past the loaded pages can't be told apart from a match, so it says nothing.
@@ -186,7 +189,7 @@ export function TasksScreen({ room, tasks: firstPage, cursor, me, names: readNam
   const [spoken, setSpoken] = useState<number | null>(null);
   const announce = pages.announce;
   useEffect(() => setSpoken(announce?.count ?? null), [announce]);
-  useEffect(() => setSpoken(null), [firstPage, state.view, state.reviewMine, cycleFilter]);
+  useEffect(() => setSpoken(null), [firstPage, state.view, state.reviewMine, state.archived, cycleFilter]);
 
   // A later page can be the first to find access gone, and nothing already loaded stays on screen then.
   if (roomPages.lost || reviewPages.lost) return <ReadFailure />;
@@ -200,7 +203,7 @@ export function TasksScreen({ room, tasks: firstPage, cursor, me, names: readNam
           // A choice made before the page hydrates is still the person's, so the early-input hook hands it over.
           <div ref={early} className="flex flex-wrap items-center gap-2.5">
             {cycles ? <ShowFilter label="Cycle" items={filterChoices(cycles)} value={filterValue(cycleFilter, cycles)} onChange={(value) => moveUrl(hrefFor(cycleChange(value)))} /> : null}
-            {tasks.length > 0 || state.reviewMine || state.showCanceled ? <ShowFilter items={SHOW_CHOICES} value={showValueOf(state)} onChange={(value) => moveUrl(hrefFor(showChange(value)))} /> : null}
+            {tasks.length > 0 || state.reviewMine || state.showCanceled || state.archived ? <ShowFilter items={SHOW_CHOICES} value={showValueOf(state)} onChange={(value) => moveUrl(hrefFor(showChange(value)))} /> : null}
             <ViewSwitch label="Board layout" items={VIEWS} value={state.view} onChange={(view) => moveUrl(hrefFor(viewChange(view)))} />
           </div>
         }
@@ -210,7 +213,7 @@ export function TasksScreen({ room, tasks: firstPage, cursor, me, names: readNam
       {/* Says what a switch or a filter did, which nothing else on the page announces. */}
       <p aria-live="polite" aria-atomic="true" className="sr-only">
         {spoken ? `${spoken} more ${spoken === 1 ? "task" : "tasks"} loaded. ` : ""}
-        {VIEWS.find(({ value }) => value === state.view)?.label} view, showing {askServer && state.reviewMine ? `${shown.length} waiting for your review${more ? " so far" : ""}.` : askServer ? `${shown.length} in this cycle filter${more ? " so far" : ""}.` : `${shown.length} of ${tasks.length} ${roomPages.cursor !== null ? "loaded " : ""}tasks.`}
+        {VIEWS.find(({ value }) => value === state.view)?.label} view, showing {askServer && state.reviewMine ? `${shown.length} waiting for your review${more ? " so far" : ""}.` : state.archived ? `${shown.length} archived${more ? " so far" : ""}.` : askServer ? `${shown.length} in this cycle filter${more ? " so far" : ""}.` : `${shown.length} of ${tasks.length} ${roomPages.cursor !== null ? "loaded " : ""}tasks.`}
       </p>
       {stale ? (
         <Notice tone="warning" role="alert" className="text-sm">
@@ -222,9 +225,11 @@ export function TasksScreen({ room, tasks: firstPage, cursor, me, names: readNam
       ) : null}
       {cycles ? <CycleStrip workspace={room.id} read={cycles} selection={selection} view={state.view} archived={isArchivedRoom(room)} onCreated={(id) => moveUrl(hrefFor(cycleChange(id)))} /> : null}
       {cyclesRead === null && room.cycles_enabled ? <p className="text-sm text-muted-foreground">Couldn&apos;t load this workroom&apos;s cycles, so every task is shown.</p> : null}
-      <TaskProgress tasks={filtered} every={every} partial={more} state={{ reviewMine: state.reviewMine || cycleNarrowed }} limited={plan ? !plan.whole : isLimitedViewer(role)} note={tasks.length > 0 ? planNote(plan) : null} />
-      {tasks.length === 0 ? <p className="text-muted-foreground">{canCreate ? "No tasks yet. Create one and offer it to an agent in this workroom." : "No tasks you can see here yet. Tasks you're part of will show up here."}</p> : null}
+      <TaskProgress tasks={filtered} every={every} partial={more} state={{ reviewMine: state.reviewMine || cycleNarrowed || state.archived }} limited={plan ? !plan.whole : isLimitedViewer(role)} note={tasks.length > 0 ? planNote(plan) : null} />
+      {tasks.length === 0 && !state.archived ? <p className="text-muted-foreground">{canCreate ? "No tasks yet. Create one and offer it to an agent in this workroom." : "No tasks you can see here yet. Tasks you're part of will show up here."}</p> : null}
       {tasks.length > 0 && filtered.length === 0 && !state.reviewMine && cycleNarrowed ? <p className="text-muted-foreground">{selection.kind === "none" ? "Every task you can see is in a cycle." : selection.kind === "no-current" ? "No cycle is running, so Current holds no tasks. Choose All in Cycle to see every task." : `No tasks you can see are in this cycle${more ? " among those loaded" : ""}.`}</p> : null}
+      {state.archived && filtered.length === 0 && pages.status !== "loading" ? <p className="text-muted-foreground">{more ? "None of the loaded tasks are archived. There may be more that this page doesn't reach." : "No archived tasks you can see in this workroom. Archive a completed task from its menu to take it off the Board."}</p> : null}
+      {state.archived && filtered.length > 0 ? <p className="text-sm text-muted-foreground">Completed tasks taken off the Board. Open one to restore it.</p> : null}
       {tasks.length > 0 && filtered.length === 0 && state.reviewMine ? <p className="text-muted-foreground">{more ? "None of the loaded tasks are waiting for your review. There may be more that this page doesn't reach." : "No submissions are waiting for your review in this workroom."}</p> : null}
       {state.view === "board" ? <TaskBoard blocked={blocked} tasks={shown} partial={more} showCanceled={state.showCanceled} selected={search.get("task")} me={me} names={names} /> : null}
       {state.view === "gantt" && tasks.length > 0 ? <TaskGantt blocked={blocked} tasks={shown} read={ganttRead} selected={search.get("task")} me={me} names={names} role={role} coordinates={coordinatesPlan(room, role)} archived={isArchivedRoom(room)} workspace={room.id} cycles={cycles ? { list: cycles.cycles, selected: selection.kind === "cycle" ? selection.cycle.id : null } : null} /> : null}

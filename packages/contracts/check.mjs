@@ -173,6 +173,8 @@ for (const id of ["archiveDecision", "restoreDecision"]) {
   if (!operations.get(id)) problems.push(`${id}: the decision archive operation is missing`);
   if (!personOnly.includes(id)) problems.push(`${id}: must be person_only`);
 }
+// Archiving a task (issue 833, the architect's ruling 13 of 2026-12-02): people only, so no agent tool reaches either.
+for (const id of ["archiveTask", "restoreTask"]) if (!personOnly.includes(id)) problems.push(`${id}: must be person_only`);
 // M6 step 6 added `deploy`, given by the same people on the same route, behind RELEASES. The request takes exactly what
 // the answer names.
 if (api.components.schemas.RepoGrant?.properties?.action?.enum?.join() !== "push,merge,deploy") problems.push("RepoGrant.action: must be exactly push,merge,deploy");

@@ -133,6 +133,7 @@ mod script_bindings;
 mod store_delete;
 mod submission_files;
 mod takedown;
+mod task_archive;
 #[cfg(feature = "failpoints")]
 mod test_alarms;
 mod upstream_lifecycle;
@@ -2797,10 +2798,13 @@ mod queries {
         let narrow = mine || !sees_whole_room(caller);
         let cycle = super::cycles::task_filter(sql, url)?;
         let filter = super::cycles::TASK_FILTER;
+        // Archived tasks (issue 833) are left out or kept only when asked, and every task says whether it is one.
+        let archived = super::task_archive::list_filter(url)?;
+        let archived_at = super::task_archive::ARCHIVED_AT_COLUMN;
         let key_number = crate::task_keys::NUMBER_COLUMN;
         let prefix = crate::task_keys::prefix(sql)?;
-        let query = format!("SELECT *, seq AS position, {key_number} FROM task WHERE seq {comparison} ? AND (? IS NULL OR status = ?)
-            AND (? = 0 OR requester_id = ? OR assignee_id = ? OR reviewer_id = ?){filter} ORDER BY seq {direction} LIMIT ?");
+        let query = format!("SELECT *, seq AS position, {key_number}, {archived_at} FROM task WHERE seq {comparison} ? AND (? IS NULL OR status = ?)
+            AND (? = 0 OR requester_id = ? OR assignee_id = ? OR reviewer_id = ?){filter}{archived} ORDER BY seq {direction} LIMIT ?");
         let (tasks, next) = super::cursor::page(
             sql,
             from,
@@ -2825,8 +2829,12 @@ mod queries {
             },
             |row| {
                 let task = store::task_from_row(row)?;
-                Ok(can_see_task(caller, &task)
-                    .then(|| task_json(&task, crate::task_keys::from_row(prefix.as_deref(), row))))
+                Ok(can_see_task(caller, &task).then(|| {
+                    let mut json =
+                        task_json(&task, crate::task_keys::from_row(prefix.as_deref(), row));
+                    json["archived_at"] = row["archived_at"].clone();
+                    json
+                }))
             },
         )?;
         Ok(json!({ "tasks": tasks, "next_cursor": next }))
@@ -2918,8 +2926,11 @@ mod queries {
         } else {
             Value::Null
         };
+        // Archived (issue 833) or not: an archived task stays readable by link, to whoever may see it.
+        let mut task_read = task_json_in(sql, &task)?;
+        task_read["archived_at"] = json!(super::task_archive::archived_at(sql, &task.id)?);
         Ok(json!({
-            "task": task_json_in(sql, &task)?, "provenance": super::provenance::of_task(sql, who, &task)?, "expected_output": super::outputs::of_task(sql, &task.id, oversight)?, "change": change, "submissions": submissions, "artifacts": artifacts, "files": files, "messages": messages, "history": history,
+            "task": task_read, "provenance": super::provenance::of_task(sql, who, &task)?, "expected_output": super::outputs::of_task(sql, &task.id, oversight)?, "change": change, "submissions": submissions, "artifacts": artifacts, "files": files, "messages": messages, "history": history,
             // Says what's limited, so empty lists and null reasons aren't read as "none exist".
             "visible": { "submissions": if view.artifacts == ArtifactView::All { "all" } else { "own" }, "conversation": view.conversation },
         }))
@@ -5229,6 +5240,25 @@ impl Workspace {
                         preview::delete_standing(sql, who, holds)
                     },
                     move |sql, who, _| preview::handle_delete(sql, who, domain.as_deref()),
+                )
+            }
+            // Archiving a completed task and restoring it (issue 833, ruling 13): people only, whose authority is checked
+            // again before a stored answer is replayed.
+            (Method::Post, ["tasks", task, verb @ ("archive" | "restore")]) => {
+                let task = (*task).to_string();
+                let rechecked = task.clone();
+                let wanted = podster_core::task_archive::ArchiveMove::from_verb(verb)
+                    .ok_or_else(ApiError::not_found)?;
+                self.command_checked(
+                    &identity,
+                    key,
+                    hash,
+                    stops_when_archived,
+                    test_fail,
+                    move |sql, who| task_archive::recheck(sql, &who.caller, &rechecked),
+                    move |sql, who, now| {
+                        task_archive::handle(sql, &who.caller, &task, wanted, &body, now)
+                    },
                 )
             }
             (Method::Post, ["tasks", _, _]) => {

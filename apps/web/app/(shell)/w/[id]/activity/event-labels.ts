@@ -60,6 +60,8 @@ export const EVENT_LABELS = {
   "task.updated": "updated a task",
   "task.plan_changed": "changed a task's plan",
   "task.cycle_changed": "moved a task to another cycle",
+  "task.archived": "archived a task",
+  "task.restored": "restored a task to the Board",
   "task.reviewer_changed": "changed a task's reviewer",
   "task.requester_changed": "changed a task's requester",
   "task.accepted": "accepted a task",

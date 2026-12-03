@@ -89,7 +89,7 @@ describe("the Cycle filter", () => {
   it("asks the server for the cycle's tasks in a room past one page", async () => {
     show({ cursor: "a" });
     // The page reads the cycle's first page from the server, narrowed the same way.
-    await waitFor(() => expect(urls).toContain("/api/v1/workspaces/ws_1/tasks?cursor=&order=newest&cycle=c2"));
+    await waitFor(() => expect(urls).toContain("/api/v1/workspaces/ws_1/tasks?cursor=&order=newest&archived=exclude&cycle=c2"));
   });
 
   it("holds nothing under Current while no cycle is running, and says when the next one starts", () => {

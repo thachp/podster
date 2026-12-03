@@ -1038,6 +1038,16 @@ CREATE TABLE IF NOT EXISTS copy_retirement (copy_id INTEGER PRIMARY KEY CHECK (t
 CREATE TABLE IF NOT EXISTS decision_archive (decision_id TEXT PRIMARY KEY REFERENCES decision (id),
   archived_by TEXT NOT NULL CHECK (length(archived_by) BETWEEN 1 AND 128),
   archived_at INTEGER NOT NULL CHECK (typeof(archived_at) = 'integer')) WITHOUT ROWID;
+",
+// Step 80 (issue 833; the architect's ruling 13 of 2026-12-02): archived tasks (`workspace::task_archive`). One row a task while
+// it's archived: who archived it and when, IDs and a time only. Only a completed task gets one, and restoring removes it, which
+// puts the task back on the Board as completed; the task itself, its key, submissions, dependencies and history are never
+// touched, and each archive and restore is recorded as an ID-only event. A new table, so the step runs again safely;
+// forward-only, and every room before it has no archived task. The room's erasure empties it.
+"
+CREATE TABLE IF NOT EXISTS task_archive (task_id TEXT PRIMARY KEY REFERENCES task (id),
+  archived_by TEXT NOT NULL CHECK (length(archived_by) BETWEEN 1 AND 128),
+  archived_at INTEGER NOT NULL CHECK (typeof(archived_at) = 'integer')) WITHOUT ROWID;
 "];
 
 /// An alarm time as the moment itself, for the objects outside the room. A wait would be counted from a clock the

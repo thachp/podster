@@ -53,6 +53,7 @@ pub mod serve_entry;
 pub mod store_reconcile;
 pub mod submission_files;
 pub mod tags;
+pub mod task_archive;
 pub mod task_change;
 pub mod task_inputs;
 pub mod task_key;

@@ -16,7 +16,7 @@ import { RespondToOffer } from "./task-acceptance";
 import { CriteriaField, criterionRow, type CriterionRow } from "./criteria-field";
 import { criteriaMarkdown, criteriaRows } from "./criteria-rows";
 import { SubmitWork } from "./task-files";
-import { asConflict, changedSince, changeProblem, draftOf, isArchivedRoom, LIMITS, ownWords, rebaseDraft, reoffers, taskPatch, textNameOf, tooLong, viewerActions, type Names, type Task, type TaskDraft } from "./task-model";
+import { asConflict, changedSince, changeProblem, draftOf, isArchivedRoom, isArchivedTask, LIMITS, ownWords, rebaseDraft, reoffers, taskPatch, textNameOf, tooLong, viewerActions, type Names, type Task, type TaskDraft } from "./task-model";
 import type { LoadedTask } from "./task-sheet";
 import { Notice } from "@/components/design-system/layout";
 
@@ -261,13 +261,34 @@ export function useIntentKey(intent: string) {
 }
 
 /**
- * The header's overflow menu, for what a person rarely does: Cancel task, with its confirmation. The caller offers it only
- * when the viewer may cancel (`viewerActions`), and the server still decides. Nothing is drawn without an item.
+ * Archives a completed task, or restores an archived one to the Board as completed (issue 833), against the version on screen.
+ * Neither deletes anything or changes the task's status, so neither asks to confirm. The server decides who may, again.
  */
-export function TaskMenu({ api, onNotice, canCancel }: Pick<Props, "api" | "onNotice"> & { canCancel: boolean }) {
+export function useArchiveTask({ api, onNotice }: Pick<Props, "api" | "onNotice">) {
+  const { data, run } = api;
+  const restoring = isArchivedTask(data.task);
+  const verb = restoring ? "restore" : "archive";
+  const key = useIntentKey(`${verb}:${data.task.version}`);
+  return {
+    restoring,
+    act: async () => {
+      onNotice(null);
+      const result = await run(async (binding) => asConflict(await clientCommand<Task>(taskPath(data, verb), { version: binding.version }, { idempotencyKey: key })), (code, status) => changeProblem(verb, code, status));
+      if (result?.ok) onNotice(restoring ? "Restored this task to the Board. It's still completed." : "Archived this task. It's off the Board and kept with its history. Choose Archived in Show to find it.");
+    },
+  };
+}
+
+/**
+ * The header's overflow menu, for what a person rarely does: Cancel task, with its confirmation, and Archive task or Restore
+ * to Board (issue 833). The caller offers each only when the viewer may (`viewerActions`, `mayArchiveTasks`), and the server
+ * still decides. Nothing is drawn without an item.
+ */
+export function TaskMenu({ api, onNotice, canCancel, canArchive = false }: Pick<Props, "api" | "onNotice"> & { canCancel: boolean; canArchive?: boolean }) {
   const trigger = useRef<HTMLButtonElement>(null);
   const [confirming, setConfirming] = useState(false);
-  if (!canCancel) return null;
+  const archive = useArchiveTask({ api, onNotice });
+  if (!canCancel && !canArchive) return null;
   return (
     <>
       <DropdownMenu modal={false}>
@@ -277,12 +298,19 @@ export function TaskMenu({ api, onNotice, canCancel }: Pick<Props, "api" | "onNo
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
-          <DropdownMenuItem variant="destructive" className="min-h-11 sm:min-h-8" onSelect={() => setConfirming(true)}>
-            Cancel task
-          </DropdownMenuItem>
+          {canArchive ? (
+            <DropdownMenuItem className="min-h-11 sm:min-h-8" onSelect={() => void archive.act()}>
+              {archive.restoring ? "Restore to Board" : "Archive task"}
+            </DropdownMenuItem>
+          ) : null}
+          {canCancel ? (
+            <DropdownMenuItem variant="destructive" className="min-h-11 sm:min-h-8" onSelect={() => setConfirming(true)}>
+              Cancel task
+            </DropdownMenuItem>
+          ) : null}
         </DropdownMenuContent>
       </DropdownMenu>
-      <CancelTask api={api} onNotice={onNotice} open={confirming} onOpenChange={setConfirming} returnFocus={trigger} />
+      {canCancel ? <CancelTask api={api} onNotice={onNotice} open={confirming} onOpenChange={setConfirming} returnFocus={trigger} /> : null}
     </>
   );
 }

@@ -66,8 +66,8 @@ describe("Load more", () => {
 
   it("keeps going to the end, then moves focus to the line that replaces the button", async () => {
     const user = userEvent.setup();
-    replies["cursor=tsk_c50&order=newest"] = { tasks: [task("b")], next_cursor: "tsk_c100" };
-    replies["cursor=tsk_c100&order=newest"] = { tasks: [task("c")], next_cursor: null };
+    replies["cursor=tsk_c50&order=newest&archived=exclude"] = { tasks: [task("b")], next_cursor: "tsk_c100" };
+    replies["cursor=tsk_c100&order=newest&archived=exclude"] = { tasks: [task("c")], next_cursor: null };
     show();
     await user.click(button());
     expect(await screen.findByRole("link", { name: "Title b" })).toBeInTheDocument();
@@ -76,20 +76,20 @@ describe("Load more", () => {
     await user.click(button());
     const done = await screen.findByText(/End of the list when it loaded: 3 tasks/);
     await waitFor(() => expect(done).toHaveFocus());
-    expect(reads).toEqual(["cursor=tsk_c50&order=newest", "cursor=tsk_c100&order=newest"]);
+    expect(reads).toEqual(["cursor=tsk_c50&order=newest&archived=exclude", "cursor=tsk_c100&order=newest&archived=exclude"]);
     expect(screen.getByRole("progressbar")).toBeInTheDocument();
   });
 
   it("reads one page at a time, however often it's pressed", async () => {
     const user = userEvent.setup();
     let finish: (reply: Reply) => void = () => undefined;
-    replies["cursor=tsk_c50&order=newest"] = () => new Promise((resolve) => (finish = resolve));
+    replies["cursor=tsk_c50&order=newest&archived=exclude"] = () => new Promise((resolve) => (finish = resolve));
     show();
     await user.click(button());
     await user.click(button());
     expect(button()).toHaveAttribute("aria-disabled", "true");
     expect(button()).toHaveFocus();
-    expect(reads).toEqual(["cursor=tsk_c50&order=newest"]);
+    expect(reads).toEqual(["cursor=tsk_c50&order=newest&archived=exclude"]);
     await act(async () => finish({ tasks: [task("b")], next_cursor: "tsk_c100" }));
     expect(await screen.findByRole("link", { name: "Title b" })).toBeInTheDocument();
   });
@@ -101,7 +101,7 @@ describe("Load more", () => {
 
   it("puts a new page below what's there, in the order the read gave", async () => {
     const user = userEvent.setup();
-    replies["cursor=tsk_c50&order=newest"] = { tasks: [task("b")], next_cursor: null };
+    replies["cursor=tsk_c50&order=newest&archived=exclude"] = { tasks: [task("b")], next_cursor: null };
     show();
     await user.click(button());
     const later = await screen.findByRole("link", { name: "Title b" });
@@ -133,11 +133,11 @@ describe("loading as the reader scrolls", () => {
   it("reads once for a reader already near the bottom when it starts, and doesn't run on from there", async () => {
     scrolledDown(4000);
     bottomTop = 100;
-    replies["cursor=tsk_c50&order=newest"] = { tasks: [task("b")], next_cursor: "tsk_c100" };
+    replies["cursor=tsk_c50&order=newest&archived=exclude"] = { tasks: [task("b")], next_cursor: "tsk_c100" };
     show();
     expect(await screen.findByRole("link", { name: "Title b" })).toBeInTheDocument();
     await settled();
-    expect(reads).toEqual(["cursor=tsk_c50&order=newest"]);
+    expect(reads).toEqual(["cursor=tsk_c50&order=newest&archived=exclude"]);
   });
 
   it("doesn't read when it starts for a reader far from the bottom", async () => {
@@ -150,12 +150,12 @@ describe("loading as the reader scrolls", () => {
   it("makes one read when the button is pressed as it starts", async () => {
     scrolledDown(4000);
     bottomTop = 100;
-    replies["cursor=tsk_c50&order=newest"] = { tasks: [task("b")], next_cursor: "tsk_c100" };
+    replies["cursor=tsk_c50&order=newest&archived=exclude"] = { tasks: [task("b")], next_cursor: "tsk_c100" };
     show();
     fireEvent.click(button());
     expect(await screen.findByRole("link", { name: "Title b" })).toBeInTheDocument();
     await settled();
-    expect(reads).toEqual(["cursor=tsk_c50&order=newest"]);
+    expect(reads).toEqual(["cursor=tsk_c50&order=newest&archived=exclude"]);
   });
 
   it("looks only once, so a list that gains a next page later doesn't read without a move", async () => {
@@ -219,15 +219,15 @@ describe("loading as the reader scrolls", () => {
 
   it("reads nothing until they move", async () => {
     bottomTop = 100;
-    replies["cursor=tsk_c50&order=newest"] = { tasks: [task("b")], next_cursor: "tsk_c100" };
+    replies["cursor=tsk_c50&order=newest&archived=exclude"] = { tasks: [task("b")], next_cursor: "tsk_c100" };
     show();
     await settled();
     expect(reads).toEqual([]);
   });
 
   it("gives one scroll one page, even when that page lands above them and they're still at the bottom", async () => {
-    replies["cursor=tsk_c50&order=newest"] = { tasks: [task("b")], next_cursor: "tsk_c100" };
-    replies["cursor=tsk_c100&order=newest"] = { tasks: [task("c")], next_cursor: "tsk_c150" };
+    replies["cursor=tsk_c50&order=newest&archived=exclude"] = { tasks: [task("b")], next_cursor: "tsk_c100" };
+    replies["cursor=tsk_c100&order=newest&archived=exclude"] = { tasks: [task("c")], next_cursor: "tsk_c150" };
     show();
     scrollTo(500);
     expect(await screen.findByRole("link", { name: "Title b" })).toBeInTheDocument();
@@ -235,15 +235,15 @@ describe("loading as the reader scrolls", () => {
     scrollTo(500);
     scrollTo(498);
     await settled();
-    expect(reads).toEqual(["cursor=tsk_c50&order=newest"]);
+    expect(reads).toEqual(["cursor=tsk_c50&order=newest&archived=exclude"]);
     scrollTo(400);
     expect(await screen.findByRole("link", { name: "Title c" })).toBeInTheDocument();
-    expect(reads).toEqual(["cursor=tsk_c50&order=newest", "cursor=tsk_c100&order=newest"]);
+    expect(reads).toEqual(["cursor=tsk_c50&order=newest&archived=exclude", "cursor=tsk_c100&order=newest&archived=exclude"]);
   });
 
   it("reads again when a jump back to the bottom follows a page that landed below them", async () => {
-    replies["cursor=tsk_c50&order=newest"] = { tasks: [task("b")], next_cursor: "tsk_c100" };
-    replies["cursor=tsk_c100&order=newest"] = { tasks: [task("c")], next_cursor: "tsk_c150" };
+    replies["cursor=tsk_c50&order=newest&archived=exclude"] = { tasks: [task("b")], next_cursor: "tsk_c100" };
+    replies["cursor=tsk_c100&order=newest&archived=exclude"] = { tasks: [task("c")], next_cursor: "tsk_c150" };
     show();
     scrollTo(500);
     // The new rows push the bottom away before the page finishes showing.
@@ -253,11 +253,11 @@ describe("loading as the reader scrolls", () => {
     // One jump, such as the End key, lands exactly where the last scroll did.
     scrollTo(500);
     expect(await screen.findByRole("link", { name: "Title c" })).toBeInTheDocument();
-    expect(reads).toEqual(["cursor=tsk_c50&order=newest", "cursor=tsk_c100&order=newest"]);
+    expect(reads).toEqual(["cursor=tsk_c50&order=newest&archived=exclude", "cursor=tsk_c100&order=newest&archived=exclude"]);
   });
 
   it("doesn't read when they scroll up, or while still far from the bottom", async () => {
-    replies["cursor=tsk_c50&order=newest"] = { tasks: [task("b")], next_cursor: "tsk_c100" };
+    replies["cursor=tsk_c50&order=newest&archived=exclude"] = { tasks: [task("b")], next_cursor: "tsk_c100" };
     show();
     scrollTo(4000);
     await settled();
@@ -266,7 +266,7 @@ describe("loading as the reader scrolls", () => {
     await screen.findByRole("link", { name: "Title b" });
     scrollTo(700);
     await settled();
-    expect(reads).toEqual(["cursor=tsk_c50&order=newest"]);
+    expect(reads).toEqual(["cursor=tsk_c50&order=newest&archived=exclude"]);
   });
 
   it("doesn't read behind an open Sheet", async () => {
@@ -283,13 +283,13 @@ describe("loading as the reader scrolls", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't load more tasks");
     scrollTo(400);
     await settled();
-    expect(reads).toEqual(["cursor=tsk_c50&order=newest"]);
+    expect(reads).toEqual(["cursor=tsk_c50&order=newest&archived=exclude"]);
   });
 });
 
 describe("focus when the list ends", () => {
   it("moves from the button when a scroll ended the list while it held focus", async () => {
-    replies["cursor=tsk_c50&order=newest"] = { tasks: [task("b")], next_cursor: null };
+    replies["cursor=tsk_c50&order=newest&archived=exclude"] = { tasks: [task("b")], next_cursor: null };
     show();
     button().focus();
     scrollTo(500);
@@ -299,8 +299,8 @@ describe("focus when the list ends", () => {
 
   it("stays on a row when the list ends, even after the button has been pressed", async () => {
     const user = userEvent.setup();
-    replies["cursor=tsk_c50&order=newest"] = { tasks: [task("b")], next_cursor: "tsk_c100" };
-    replies["cursor=tsk_c100&order=newest"] = { tasks: [task("c")], next_cursor: null };
+    replies["cursor=tsk_c50&order=newest&archived=exclude"] = { tasks: [task("b")], next_cursor: "tsk_c100" };
+    replies["cursor=tsk_c100&order=newest&archived=exclude"] = { tasks: [task("c")], next_cursor: null };
     show();
     await user.click(button());
     await screen.findByRole("link", { name: "Title b" });
@@ -341,12 +341,12 @@ describe("focus when the list ends", () => {
 describe("failures", () => {
   it("keeps what's loaded through an outage or a rate limit, and can try again", async () => {
     const user = userEvent.setup();
-    replies["cursor=tsk_c50&order=newest"] = { status: 429 };
+    replies["cursor=tsk_c50&order=newest&archived=exclude"] = { status: 429 };
     show();
     await user.click(button());
     expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't load more tasks");
     expect(row("Title a")).toBeInTheDocument();
-    replies["cursor=tsk_c50&order=newest"] = { tasks: [task("b")], next_cursor: null };
+    replies["cursor=tsk_c50&order=newest&archived=exclude"] = { tasks: [task("b")], next_cursor: null };
     await user.click(button());
     expect(await screen.findByRole("link", { name: "Title b" })).toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
@@ -354,7 +354,7 @@ describe("failures", () => {
 
   it("signs in again on a 401, keeping nothing new", async () => {
     const user = userEvent.setup();
-    replies["cursor=tsk_c50&order=newest"] = { status: 401 };
+    replies["cursor=tsk_c50&order=newest&archived=exclude"] = { status: 401 };
     show();
     await user.click(button());
     await waitFor(() => expect(signIn).toHaveBeenCalled());
@@ -362,7 +362,7 @@ describe("failures", () => {
 
   it("calls a bad request a failed read, not lost access", async () => {
     const user = userEvent.setup();
-    replies["cursor=tsk_c50&order=newest"] = { status: 400 };
+    replies["cursor=tsk_c50&order=newest&archived=exclude"] = { status: 400 };
     show();
     await user.click(button());
     expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't load more tasks");
@@ -371,7 +371,7 @@ describe("failures", () => {
 
   it.each([403, 404])("takes everything off the screen on a %i, and Try again's good read brings the list back", async (status) => {
     const user = userEvent.setup();
-    replies["cursor=tsk_c50&order=newest"] = { status };
+    replies["cursor=tsk_c50&order=newest&archived=exclude"] = { status };
     const { rerender } = show();
     await user.click(button());
     await waitFor(() => expect(screen.queryByRole("link", { name: "Title a" })).not.toBeInTheDocument());
@@ -383,7 +383,7 @@ describe("failures", () => {
 
   it("drops the read when the person leaves", async () => {
     const user = userEvent.setup();
-    replies["cursor=tsk_c50&order=newest"] = () => new Promise(() => undefined);
+    replies["cursor=tsk_c50&order=newest&archived=exclude"] = () => new Promise(() => undefined);
     const { unmount } = show();
     await user.click(button());
     await waitFor(() => expect(signals).toHaveLength(1));
@@ -395,7 +395,7 @@ describe("failures", () => {
 describe("when the viewer's view of the room narrows", () => {
   const loaded = async () => {
     const user = userEvent.setup();
-    replies["cursor=tsk_c50&order=newest"] = { tasks: [task("later")], next_cursor: null };
+    replies["cursor=tsk_c50&order=newest&archived=exclude"] = { tasks: [task("later")], next_cursor: null };
     const view = show([task("a"), task("b")], "tsk_c50");
     await user.click(button());
     await screen.findByRole("link", { name: "Title later" });
@@ -600,7 +600,7 @@ describe("Needs my review in a room past one page", () => {
     const user = userEvent.setup();
     setUrl("/w/ws_1/tasks?review=mine");
     replies[QUERY] = { tasks: [mine], next_cursor: null };
-    replies["cursor=tsk_c50&order=newest"] = { tasks: [task("b")], next_cursor: null };
+    replies["cursor=tsk_c50&order=newest&archived=exclude"] = { tasks: [task("b")], next_cursor: null };
     show();
     await screen.findByRole("link", { name: "Title mine" });
     const filter = screen.getByRole("combobox", { name: "Show" });
@@ -608,7 +608,7 @@ describe("Needs my review in a room past one page", () => {
     await user.click(button());
     expect(await screen.findByRole("link", { name: "Title b" })).toBeInTheDocument();
     await user.selectOptions(filter, "Needs my review");
-    await waitFor(() => expect(reads).toEqual([QUERY, "cursor=tsk_c50&order=newest", QUERY]));
+    await waitFor(() => expect(reads).toEqual([QUERY, "cursor=tsk_c50&order=newest&archived=exclude", QUERY]));
   });
 
   it("never says more shown than loaded", async () => {
@@ -623,7 +623,7 @@ describe("Needs my review in a room past one page", () => {
 describe("announcing", () => {
   it("says a page arrived, once, and a later read of the first page doesn't say it again", async () => {
     const user = userEvent.setup();
-    replies["cursor=tsk_c50&order=newest"] = { tasks: [task("b"), task("c")], next_cursor: "tsk_c100" };
+    replies["cursor=tsk_c50&order=newest&archived=exclude"] = { tasks: [task("b"), task("c")], next_cursor: "tsk_c100" };
     const { rerender } = show();
     await user.click(button());
     const live = await screen.findByText(/2 more tasks loaded/);
@@ -635,7 +635,7 @@ describe("announcing", () => {
 
   it("gets one right, and stops saying it after a view change", async () => {
     const user = userEvent.setup();
-    replies["cursor=tsk_c50&order=newest"] = { tasks: [task("b")], next_cursor: "tsk_c100" };
+    replies["cursor=tsk_c50&order=newest&archived=exclude"] = { tasks: [task("b")], next_cursor: "tsk_c100" };
     show();
     await user.click(button());
     const live = await screen.findByText(/1 more task loaded/);
@@ -680,7 +680,7 @@ describe("a task past the first page", () => {
 
   it("shows what the Sheet just read, because later pages aren't read again", async () => {
     const user = userEvent.setup();
-    replies["cursor=tsk_c50&order=newest"] = { tasks: [task("b")], next_cursor: null };
+    replies["cursor=tsk_c50&order=newest&archived=exclude"] = { tasks: [task("b")], next_cursor: null };
     show();
     await user.click(button());
     await screen.findByRole("link", { name: "Title b" });
@@ -692,7 +692,7 @@ describe("a task past the first page", () => {
 
   it("takes a command's own answer, so closing before the read after it can't leave the old status", async () => {
     const user = userEvent.setup();
-    replies["cursor=tsk_c50&order=newest"] = { tasks: [task("b", { status: "submitted", reviewer: "per_me", submission_no: 1 })], next_cursor: null };
+    replies["cursor=tsk_c50&order=newest&archived=exclude"] = { tasks: [task("b", { status: "submitted", reviewer: "per_me", submission_no: 1 })], next_cursor: null };
     show();
     await user.click(button());
     await screen.findByRole("link", { name: "Title b" });
@@ -717,7 +717,7 @@ describe("progress and Blocked from the plan", () => {
 
   it("gives the whole room's count past the loaded pages, with a bar, and doesn't jump as pages load", async () => {
     const user = userEvent.setup();
-    replies["cursor=tsk_c50&order=newest"] = { tasks: [task("c")], next_cursor: null };
+    replies["cursor=tsk_c50&order=newest&archived=exclude"] = { tasks: [task("c")], next_cursor: null };
     render(withPlan(summary()));
     expect(screen.getByRole("progressbar", { name: "Progress" })).toHaveAttribute("aria-valuenow", "38");
     expect(screen.getByText("3 of 8 completed · 38%")).toBeInTheDocument();
@@ -770,7 +770,7 @@ describe("progress and Blocked from the plan", () => {
   it("finds Blocked for a row from a later page, or one pushed off the first page, by its ID wherever it sits", async () => {
     const user = userEvent.setup();
     const blocked = { later: "Blocked: waiting on “Title a”", b: "Blocked: waiting on “Title later”" };
-    replies["cursor=tsk_c50&order=newest"] = { tasks: [task("later")], next_cursor: null };
+    replies["cursor=tsk_c50&order=newest&archived=exclude"] = { tasks: [task("later")], next_cursor: null };
     const { rerender } = render(withPlan(summary({ blocked })));
     await user.click(button());
     await screen.findByRole("link", { name: "Title later" });

@@ -7,7 +7,7 @@ import { destinationHost, plainName, safeLinkUrl, truncate } from "@/components/
 import { SheetFailureSlot, SheetHeaderSlot, TargetPage, TargetSheet, type SheetApi } from "@/components/sheet/target-sheet";
 import { clientQuery } from "@/lib/gateway/client";
 import { goToSignIn } from "./go-to-sign-in";
-import { EditTask, TaskActions, TaskMenu, type SavedEdit } from "./task-actions";
+import { EditTask, TaskActions, TaskMenu, useArchiveTask, type SavedEdit } from "./task-actions";
 import { InlineTaskEdit, type InlineField } from "./task-inline-edit";
 import { PencilIcon } from "lucide-react";
 import { NextNeedingYou, ReviewPopover, TaskNextStep } from "./task-review";
@@ -24,7 +24,7 @@ import { TaskReleasePanel } from "./upstream-pr";
 import { DeploymentStageRow } from "./task-release-stage";
 import { mayManageAssets } from "@/components/files/model";
 import { ApprovedMark, TaskStatusBadge, Timestamp } from "./task-bits";
-import { briefAuthor, flagText, isArchivedRoom, isSelfReviewedMerge, kindOf, nameOf, roleOf, verbFor, viaA2a, viewerActions, type Artifact, type From, type Names, type Room, type Submission, type TaskDetail, type TaskSummary } from "./task-model";
+import { briefAuthor, flagText, isArchivedRoom, isArchivedTask, isSelfReviewedMerge, mayArchiveTasks, kindOf, nameOf, roleOf, verbFor, viaA2a, viewerActions, type Artifact, type From, type Names, type Room, type Submission, type TaskDetail, type TaskSummary } from "./task-model";
 import { Button } from "@/components/design-system/button";
 import { Notice } from "@/components/design-system/layout";
 import { SheetColumns } from "@/components/design-system/sheet-columns";
@@ -236,6 +236,8 @@ export function TaskBody({ api, me, names, orgNames, outside, onTaskRead, pageHr
       ),
   };
   const version = `${held.current.task.version}:${held.current.task.submission_no}`;
+  // Archive task and Restore to Board (issue 833): completed tasks only, for the owner, admins and coordinators.
+  const canArchive = !archived && !showEdit && showInline === null && held.current.task.status === "completed" && mayArchiveTasks(held.current.room, role);
   const brief = briefAuthor(held.current);
   const briefBy = { name: nameOf(brief.id, me, names), kind: kindOf(brief.id), organization: brief.org ? (orgNames[brief.org] ?? brief.org) : undefined, viewer: brief.id === me };
   const startEdit = () => {
@@ -308,7 +310,7 @@ export function TaskBody({ api, me, names, orgNames, outside, onTaskRead, pageHr
         ? createPortal(
             <>
               {mayInline ? pencil("title", "Edit title") : null}
-              <TaskMenu key={version} api={actionsApi} onNotice={setNotice} canCancel={can.cancel && !archived && !showEdit && showInline === null} />
+              <TaskMenu key={version} api={actionsApi} onNotice={setNotice} canCancel={can.cancel && !archived && !showEdit && showInline === null} canArchive={canArchive} />
             </>,
             header.actions,
           )
@@ -316,6 +318,7 @@ export function TaskBody({ api, me, names, orgNames, outside, onTaskRead, pageHr
       {header?.title && showInline === "title" ? createPortal(inlineEditor("title"), header.title) : null}
       {outside ? <p className="rounded-lg bg-muted p-3 text-sm">This task is outside the current filter, so it isn&apos;t shown behind this panel.</p> : null}
       {task.needs_attention ? <Notice tone="warning" className="text-sm">{flagText(task, data.room, me, roleOf(data.room, me))}</Notice> : null}
+      {isArchivedTask(task) ? <ArchivedNote key={`archived:${version}`} api={actionsApi} canRestore={canArchive} onNotice={setNotice} /> : null}
       <p ref={noticeRef} tabIndex={-1} role="status" className="rounded-sm text-sm outline-none empty:hidden focus-visible:ring-2 focus-visible:ring-ring">
         {notice}
       </p>
@@ -594,3 +597,23 @@ export function Activity({ data, me, names, orgNames }: SectionProps) {
   );
 }
 
+
+/**
+ * Says the task is archived (issue 833): off the Board, still completed, kept with its key, link and history. Whoever may
+ * restore it gets Restore to Board here too, as in the header's menu. The server decides again.
+ */
+function ArchivedNote({ api, canRestore, onNotice }: { api: SheetApi<LoadedTask>; canRestore: boolean; onNotice: (notice: string | null) => void }) {
+  const restore = useArchiveTask({ api, onNotice });
+  return (
+    <Notice as="div" tone="info" className="flex flex-wrap items-center gap-x-3 gap-y-2 text-sm text-foreground">
+      <span className="min-w-0 flex-1">
+        <b className="font-medium">Archived.</b> This completed task is off the Board and kept with its history. Find it under Show, Archived.
+      </span>
+      {canRestore ? (
+        <Button kind="plain" size="sm" className="min-h-11 sm:min-h-8" disabled={api.saving} onClick={() => void restore.act()}>
+          Restore to Board
+        </Button>
+      ) : null}
+    </Notice>
+  );
+}

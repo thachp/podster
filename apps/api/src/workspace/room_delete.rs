@@ -103,6 +103,8 @@ const ERASED: &[&str] = &[
     "decision_status_change",
     "decision_archive",
     "decision",
+    // Archived tasks (issue 833): each row names a task, so it goes before the task.
+    "task_archive",
     "task",
 ];
 

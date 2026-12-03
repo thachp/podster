@@ -1472,3 +1472,70 @@ describe("attached files", () => {
     expect(within(list).queryByRole("button", { name: /^Remove from task/ })).not.toBeInTheDocument();
   });
 });
+
+describe("archiving a completed task (issue 833)", () => {
+  const OWNER_ROOM: Room = { ...ROOM, owner: "per_me", members: ROOM.members!.slice(1) };
+  const COORDINATOR_ROOM: Room = { ...ROOM, access: { tasks: "coordinate" } };
+  const completed = (over: Partial<Task> = {}) => detail({ status: "completed", version: 7, approved_submission_no: 2, ...over });
+  const openMenu = async (user: User) => {
+    await user.click(screen.getByRole("button", { name: "More task actions" }));
+    return (await screen.findByRole("menu")) as HTMLElement;
+  };
+
+  it("offers Archive task to the owner on a completed task, and sends it at the version on screen", async () => {
+    const user = userEvent.setup();
+    let archived = false;
+    answer = (url, method) => {
+      if (method === "POST" && url.endsWith("/archive")) {
+        archived = true;
+        return json(200, { ...completed().task, version: 8, archived_at: 99 });
+      }
+      return json(200, archived ? completed({ version: 8, archived_at: 99 }) : completed());
+    };
+    await open({ room: OWNER_ROOM });
+    await user.click(within(await openMenu(user)).getByRole("menuitem", { name: "Archive task" }));
+    await waitFor(() => expect(commands()).toHaveLength(1));
+    expect(commands()[0]).toMatchObject({ method: "POST", body: { version: 7 } });
+    expect(commands()[0].url).toMatch(/\/api\/v1\/workspaces\/ws_1\/tasks\/tsk_1\/archive$/);
+    expect(commands()[0].key).toBeTruthy();
+    expect(await screen.findByText(/Archived this task\. It's off the Board/)).toBeInTheDocument();
+    // The task reads as archived now, and offers Restore to Board in its place.
+    expect(await screen.findByText(/This completed task is off the Board/)).toBeInTheDocument();
+    expect(within(await openMenu(user)).getByRole("menuitem", { name: "Restore to Board" })).toBeInTheDocument();
+  });
+
+  it("restores an archived task to the Board from its note, for a coordinator", async () => {
+    const user = userEvent.setup();
+    answer = (url, method) => (method === "POST" && url.endsWith("/restore") ? json(200, { ...completed().task, version: 9, archived_at: null }) : json(200, completed({ version: 8, archived_at: 99 })));
+    await open({ room: COORDINATOR_ROOM });
+    await user.click(await screen.findByRole("button", { name: "Restore to Board" }));
+    await waitFor(() => expect(commands()).toHaveLength(1));
+    expect(commands()[0]).toMatchObject({ method: "POST", body: { version: 8 } });
+    expect(commands()[0].url).toMatch(/\/tasks\/tsk_1\/restore$/);
+  });
+
+  it("offers neither to a member without the Coordinator preset, nor on a task that isn't completed, and an archived task still says so", async () => {
+    answer = () => json(200, completed({ archived_at: 99 }));
+    await open();
+    expect(screen.getByText(/This completed task is off the Board/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Restore to Board" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "More task actions" })).toBeNull();
+  });
+
+  it("doesn't offer Archive task on a task that isn't completed", async () => {
+    const user = userEvent.setup();
+    answer = () => json(200, detail({ status: "accepted", requester: "per_me", reviewer: "agt_b" }));
+    await open({ room: OWNER_ROOM });
+    const menu = await openMenu(user);
+    expect(within(menu).queryByRole("menuitem", { name: "Archive task" })).toBeNull();
+    expect(within(menu).getByRole("menuitem", { name: "Cancel task" })).toBeInTheDocument();
+  });
+
+  it("says who may when the server refuses", async () => {
+    const user = userEvent.setup();
+    answer = (url, method) => (method === "POST" ? refused(403, "not_allowed") : json(200, completed()));
+    await open({ room: OWNER_ROOM });
+    await user.click(within(await openMenu(user)).getByRole("menuitem", { name: "Archive task" }));
+    expect(await screen.findByText(/Only this workroom's owner, an admin or a coordinator can archive tasks\./)).toBeInTheDocument();
+  });
+});

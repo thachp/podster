@@ -64,7 +64,7 @@ Read again on 2026-12-03, after #849 and the operator's recheck: rulesets `podst
 
 - Hari pushed `63686e5b` to `podster/tsk_4724fff34b3247ccba6b8de710d3750e` on the copy, and `podster-staging-agent[bot]` opened the copy's pull request 1 (2026-12-03T13:26:20Z), into `main` at base `0b5626a0`. That pull request is still open on the copy; nothing merges it there.
 - The owner approved PW-1. A second, independent reviewer, as the plan's precondition 7 asks, didn't take part.
-- "Send to GitHub" first needed a merge grant even for the room's owner. The owner gave himself one and sent PW-1. That led to the owner's first decision [below](#owners-decisions-during-the-run).
+- "Send to GitHub" first needed a merge grant even for the room's owner. The owner took a merge grant and sent PW-1. That led to the owner's first decision [below](#owners-decisions-during-the-run).
 - On the copy: `podster/pr/tsk_4724…` at `63686e5b`, the reviewed commit. `main` stayed at `0b5626a0`, so nothing else landed on the default branch.
 - On the upstream: pull request 1, opened 2026-12-03T19:33:16Z by `podster-staging-upstream[bot]`, from `podsterdev:podster/pr/tsk_4724fff34b3247ccba6b8de710d3750e`, head `63686e5b`, base `0b5626a0`, `maintainer_can_modify` `false`. Its title and body hold no `@` mention or `#` reference, and the body links only to the room and the task on `app-staging.podster.dev`.
 - **Not read for this record:** the task's own display of the pull request as open, and the pull request number the room recorded.

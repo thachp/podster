@@ -291,8 +291,9 @@ fn filters(url: &Url, sealing: Result<&[u8], &str>) -> R<Filters> {
 async fn suggested_tags(db: &D1Database) -> R<Vec<String>> {
     let found = db
         .prepare(
-            "SELECT tag.value AS tag, count(*) AS rooms FROM public_workroom_index, json_each(public_workroom_index.tags) AS tag
-               WHERE public_workroom_index.listed = 1 AND json_valid(public_workroom_index.tags) AND tag.type = 'text'
+            "SELECT tag.value AS tag, count(*) AS rooms FROM public_workroom_index,
+               json_each(CASE WHEN json_valid(public_workroom_index.tags) THEN public_workroom_index.tags ELSE '[]' END) AS tag
+               WHERE public_workroom_index.listed = 1 AND tag.type = 'text'
                GROUP BY tag.value ORDER BY rooms DESC, tag.value LIMIT ?",
         )
         .bind(&[(MAX_TAG_SUGGESTIONS as f64).into()])?
@@ -330,7 +331,8 @@ pub async fn explore(env: &Env, caller: &Caller, url: &Url, req: &Request) -> R<
         args.push(topic.name().into());
     }
     for tag in &filters.tags {
-        sql.push_str(" AND json_valid(tags) AND EXISTS (SELECT 1 FROM json_each(public_workroom_index.tags) WHERE value = ?)");
+        // A row whose tags aren't a JSON array matches no tag, rather than failing the page.
+        sql.push_str(" AND EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(tags) THEN tags ELSE '[]' END) WHERE value = ?)");
         args.push(tag.as_str().into());
     }
     if filters.open {

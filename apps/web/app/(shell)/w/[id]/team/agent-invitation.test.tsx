@@ -54,7 +54,9 @@ describe("Invite agent → From another organization", () => {
     render(<TeamScreen {...props} />);
     const dialog = await openInviteAgent();
     const options = within(dialog.getByLabelText("Organization")).getAllByRole("option").map((option) => option.textContent);
-    expect(options).toEqual(["Organization of Sam Rivera", "Another organization (org_x)", "Another organization, by its ID", "Any organization whose admin holds the link"]);
+    expect(options).toEqual(["Organization of Sam Rivera", "Another organization 1", "Another organization, by its ID", "Any organization whose admin holds the link"]);
+    // An organization with members here is never shown by its raw ID (issue 784).
+    expect(options.join(" ")).not.toMatch(/org_/);
     expect(dialog.queryByText(/Code Agent/)).toBeNull();
     expect(dialog.getByText(/Only one of its admins can accept it, and they choose which of its agents join/)).toBeInTheDocument();
     expect(dialog.getByText(/An agent's owner who isn't an admin can't/)).toBeInTheDocument();
@@ -98,9 +100,34 @@ describe("Invite agent → From another organization", () => {
     expect(dialog.getByLabelText("Organization ID")).toBeInTheDocument();
   });
 
-  it("names a pending invitation's organization as the form did", () => {
+  it("leaves pending invitations as they were: an invited organization by its name or the ID its manager chose", () => {
     render(<TeamScreen {...props} />);
-    expect(screen.getByText(/Only Organization of Sam Rivera/)).toBeInTheDocument();
+    expect(screen.getByText(/Only org_sam/)).toBeInTheDocument();
+  });
+
+  it("when the answer is lost, retries under the same key and says the link can't be shown, focusing that", async () => {
+    const keys: (string | null)[] = [];
+    let failing = true;
+    reply = { status: 200, body: { id: "ivt_2", role: "guest", expires_at: 1 } };
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
+      keys.push(new Headers(init.headers).get("idempotency-key"));
+      sent.push({ method: init.method ?? "GET", url, body: JSON.parse(String(init.body)) });
+      if (failing) {
+        failing = false;
+        throw new TypeError("fetch failed");
+      }
+      return new Response(JSON.stringify(reply.body), { status: reply.status });
+    });
+    render(<TeamScreen {...props} />);
+    const dialog = await openInviteAgent();
+    await userEvent.click(dialog.getByRole("button", { name: "Create invitation" }));
+    await userEvent.click(await dialog.findByRole("button", { name: "Try again" }));
+    const lost = await dialog.findByText(/Withdraw ivt_2 under Pending invitations on Team and create another/);
+    expect(lost).toHaveFocus();
+    expect(dialog.queryByLabelText(/shown only once/)).toBeNull();
+    expect(keys).toHaveLength(2);
+    expect(keys[1]).toBe(keys[0]);
+    expect(sent[1]).toEqual(sent[0]);
   });
 
   it("isn't offered to someone who can't manage access", () => {

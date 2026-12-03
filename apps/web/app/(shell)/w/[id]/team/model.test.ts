@@ -82,12 +82,23 @@ describe("other organizations an agent invitation can be bound to (issue 887)", 
     expect(otherOrganizations(members, "org_a", viewer, {}, {}).map((org) => org.id)).toEqual(["org_s", "org_x", "org_k"]);
   });
 
-  it("names one by the viewer's organizations, then by its people the viewer can name, then by its ID", () => {
-    expect(otherOrganizations(members, "org_a", viewer, { org_k: "Kite Co" }, { per_s: "Sam Rivera", agt_s: "Not a person" })).toEqual([
+  it("names one by the viewer's organizations, then by the people and agents from it the viewer can name, never by its ID", () => {
+    const labels = otherOrganizations(members, "org_a", viewer, { org_k: "Kite Co" }, { per_s: "Sam Rivera" });
+    expect(labels).toEqual([
       { id: "org_s", label: "Organization of Sam Rivera" },
-      { id: "org_x", label: "Another organization (org_x)" },
+      { id: "org_x", label: "Another organization 1" },
       { id: "org_k", label: "Kite Co" },
     ]);
+    expect(labels.map((org) => org.label).join(" ")).not.toMatch(/org_/);
+  });
+
+  it("names an organization here only through an agent by that agent's name", () => {
+    expect(otherOrganizations(members, "org_a", viewer, {}, { agt_x: "Review Bot" }).find((org) => org.id === "org_x")?.label).toBe("Organization of Review Bot");
+  });
+
+  it("numbers unnameable organizations in member order, with no ID", () => {
+    const labels = otherOrganizations(members, "org_a", viewer, {}, {});
+    expect(labels.map((org) => org.label)).toEqual(["Another organization 1", "Another organization 2", "Another organization 3"]);
   });
 
   it("lists several people briefly", () => {

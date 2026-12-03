@@ -82,7 +82,8 @@ export function TeamScreen(props: TeamProps) {
   const label = (id: string) => (id === viewer.id ? "You" : nameOf(id, id === owner ? "person" : kinds.get(id), names));
   const memberIds = new Set(members.map((member) => member.principal_id));
   const others = otherOrganizations(members, roomOrg, viewer, orgNames, names);
-  const orgLabel = (id: string) => orgNames[id] ?? others.find((org) => org.id === id)?.label ?? id;
+  // A pending invitation's organization is the one its manager chose or typed, so it shows as on main: its name or its ID.
+  const orgLabel = (id: string) => orgNames[id] ?? id;
   // Each item has exactly the gate its form had on the page. Agents and people each have their own submenu (issue 887).
   const actions: TeamAction[] = canManage && !archived
     ? [

@@ -196,24 +196,27 @@ export type OtherOrganization = { id: string; label: string };
  * The organizations other than the room's own that someone here already belongs to, so an agent invitation can be bound
  * to one of them with `invited_org_id` and sent through that member. Only what the room's own read already shows the
  * viewer: never a directory of anyone's organizations or agents. Each is named by the viewer's own organizations' read,
- * then by the people from it the viewer can name, and otherwise by its ID, which managers already see on pending
- * invitations. Display only: the invited organization's admins accept, and Rust decides.
+ * then as "Organization of" the people and agents from it the viewer can already name on member rows, and otherwise as
+ * "Another organization" with an ordinal in member order. Never by its raw ID (issue 784, as `orgNameOf`). Display only:
+ * the invited organization's admins accept, and Rust decides.
  */
 export function otherOrganizations(members: Pick<Member, "principal_id" | "kind" | "org_id">[], roomOrg: string | null | undefined, viewer: Pick<Viewer, "orgs">, orgNames: Record<string, string>, names: Record<string, string>): OtherOrganization[] {
   const outside = (org: string) => (typeof roomOrg === "string" ? org !== roomOrg : !viewer.orgs.includes(org));
-  const people = new Map<string, string[]>();
+  const named = new Map<string, string[]>();
   for (const member of members) {
     if (!outside(member.org_id)) continue;
-    const named = people.get(member.org_id) ?? [];
-    const name = member.kind === "person" ? names[member.principal_id] : undefined;
-    if (name !== undefined && name.trim()) named.push(plainName(name));
-    people.set(member.org_id, named);
+    const found = named.get(member.org_id) ?? [];
+    const name = names[member.principal_id];
+    if (name !== undefined && name.trim()) found.push(plainName(name));
+    named.set(member.org_id, found);
   }
-  return [...people].map(([id, named]) => {
+  let unnamed = 0;
+  return [...named].map(([id, found]) => {
     const known = orgNames[id];
     if (known !== undefined) return { id, label: plainName(known) };
-    if (named.length > 0) return { id, label: `Organization of ${peopleList(named)}` };
-    return { id, label: `${ANOTHER_ORGANIZATION} (${id})` };
+    if (found.length > 0) return { id, label: `Organization of ${peopleList(found)}` };
+    unnamed += 1;
+    return { id, label: `${ANOTHER_ORGANIZATION} ${unnamed}` };
   });
 }
 

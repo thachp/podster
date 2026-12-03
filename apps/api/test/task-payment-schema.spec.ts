@@ -78,6 +78,9 @@ function payment(sql: any, extra: Record<string, unknown> = {}) {
 
 /** What a funded record adds. */
 const FUNDED = { status: "funded", payee_person_id: PAYEE, funded_at: 20, checkout_session_id: "cs_test_tp", payment_intent_id: "pi_tp", charge_id: "ch_tp", payee_account_id: "acct_tp" };
+/** What the payer's approval adds, and then an operator's confirmation. */
+const APPROVED = { ...FUNDED, release_approved_by: OWNER.id, release_approved_at: 30 };
+const CONFIRMED = { ...APPROVED, release_confirmed_by: "per_TpOperator", release_confirmed_at: 35 };
 
 const exists = (sql: any) => sql.exec("SELECT count(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'task_payment'").one().n === 1;
 const tasks = (sql: any) => sql.exec("SELECT * FROM task ORDER BY id").toArray();
@@ -144,11 +147,24 @@ describe(`room schema step ${STEP}, task_payment (PAID-TASKS.md section 4.1)`, (
       return {
         budgeted: tries({}),
         funded: tries(FUNDED),
-        approved: tries({ ...FUNDED, status: "release_approved", release_approved_by: OWNER.id, release_approved_at: 30 }),
-        review: tries({ status: "needs_review", review_reason: "payee_not_ready" }),
-        paidOut: tries({ ...FUNDED, status: "paid_out", transfer_id: "tr_tp", transferred_at: 40, payout_status: "paid" }),
+        approved: tries({ ...APPROVED, status: "release_approved" }),
+        confirmed: tries({ ...CONFIRMED, status: "release_confirmed" }),
+        transferred: tries({ ...CONFIRMED, status: "transferred", transfer_id: "tr_tp", transferred_at: 40 }),
+        paidOut: tries({ ...CONFIRMED, status: "paid_out", transfer_id: "tr_tp", transferred_at: 40, payout_status: "paid" }),
+        transferFailed: tries({ ...CONFIRMED, status: "transfer_failed" }),
+        review: tries({ ...FUNDED, status: "needs_review", review_reason: "payee_not_ready" }),
         refunded: tries({ ...FUNDED, status: "refunded", refund_status: "succeeded" }),
         disputed: tries({ ...FUNDED, status: "disputed", dispute_status: "open" }),
+        fee: tries({ fee_minor: 1 }),
+        approvedWithoutApproval: tries({ ...FUNDED, status: "release_approved" }),
+        confirmedWithoutApproval: tries({ ...FUNDED, status: "release_confirmed", release_confirmed_by: "per_TpOperator", release_confirmed_at: 35 }),
+        confirmedWithoutConfirmation: tries({ ...APPROVED, status: "release_confirmed" }),
+        transferredWithoutConfirmation: tries({ ...APPROVED, status: "transferred", transfer_id: "tr_tp", transferred_at: 40 }),
+        transferFailedWithoutConfirmation: tries({ ...APPROVED, status: "transfer_failed" }),
+        transferredWithoutTime: tries({ ...CONFIRMED, status: "transferred", transfer_id: "tr_tp" }),
+        paidOutWithoutTime: tries({ ...CONFIRMED, status: "paid_out", transfer_id: "tr_tp", payout_status: "paid" }),
+        reviewUnfunded: tries({ status: "needs_review", review_reason: "payee_not_ready" }),
+        reasonOutsideReview: tries({ ...FUNDED, review_reason: "payee_not_ready" }),
         unknownTask: tries({ task_id: "tsk_tp_missing" }),
         badId: tries({ id: "pay_ABC" }),
         upperHexId: tries({ id: `pay_${"AB".repeat(16)}` }),
@@ -159,7 +175,6 @@ describe(`room schema step ${STEP}, task_payment (PAID-TASKS.md section 4.1)`, (
         euro: tries({ currency: "eur" }),
         upperUsd: tries({ currency: "USD" }),
         negativeFee: tries({ fee_minor: -1 }),
-        feeOverAmount: tries({ fee_minor: 2501 }),
         unknownState: tries({ status: "escrowed" }),
         zeroVersion: tries({ version: 0 }),
         selfPayment: tries({ ...FUNDED, payee_person_id: OWNER.id }),
@@ -168,8 +183,8 @@ describe(`room schema step ${STEP}, task_payment (PAID-TASKS.md section 4.1)`, (
         budgetedButFunded: tries({ funded_at: 20 }),
         approvedWithoutTime: tries({ ...FUNDED, release_approved_by: OWNER.id }),
         confirmedWithoutWho: tries({ ...FUNDED, release_confirmed_at: 30 }),
-        reviewWithoutReason: tries({ status: "needs_review" }),
-        upperReason: tries({ status: "needs_review", review_reason: "Payee" }),
+        reviewWithoutReason: tries({ ...FUNDED, status: "needs_review" }),
+        upperReason: tries({ ...FUNDED, status: "needs_review", review_reason: "Payee" }),
         unknownPayout: tries({ ...FUNDED, payout_status: "sent" }),
         unknownRefund: tries({ ...FUNDED, refund_status: "done" }),
         unknownDispute: tries({ ...FUNDED, dispute_status: "closed" }),
@@ -179,9 +194,13 @@ describe(`room schema step ${STEP}, task_payment (PAID-TASKS.md section 4.1)`, (
       };
     });
     expect(result).toEqual({
-      budgeted: false, funded: false, approved: false, review: false, paidOut: false, refunded: false, disputed: false,
+      budgeted: false, funded: false, approved: false, confirmed: false, transferred: false, paidOut: false, transferFailed: false,
+      review: false, refunded: false, disputed: false,
+      fee: true, approvedWithoutApproval: true, confirmedWithoutApproval: true, confirmedWithoutConfirmation: true,
+      transferredWithoutConfirmation: true, transferFailedWithoutConfirmation: true, transferredWithoutTime: true,
+      paidOutWithoutTime: true, reviewUnfunded: true, reasonOutsideReview: true,
       unknownTask: true, badId: true, upperHexId: true, otherPrefix: true, zeroAmount: true, realAmount: true, textAmount: true,
-      euro: true, upperUsd: true, negativeFee: true, feeOverAmount: true, unknownState: true, zeroVersion: true, selfPayment: true,
+      euro: true, upperUsd: true, negativeFee: true, unknownState: true, zeroVersion: true, selfPayment: true,
       fundedWithoutTime: true, fundedWithoutPayee: true, budgetedButFunded: true, approvedWithoutTime: true, confirmedWithoutWho: true,
       reviewWithoutReason: true, upperReason: true, unknownPayout: true, unknownRefund: true, unknownDispute: true,
       emptyStripeId: true, longStripeId: true, textTime: true,

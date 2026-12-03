@@ -1146,10 +1146,11 @@ CREATE INDEX IF NOT EXISTS public_application_pending ON public_application (age
 // which only the room's current state decides on (section 3.1). Nothing writes it until slice P5, and nothing does while
 // `PAID_TASKS` is off, so every room before it has none and none needs a backfill. A person is named by ID; Stripe's
 // objects by their IDs (`cs_`, `pi_`, `ch_`, `tr_`, `acct_`), which no response but an operator's shows; the amount in US
-// cents, `usd` only (question 5), with Podster's fee kept apart. Never a name, an email, a URL, a key or card data. The
-// checks hold only what every slice agrees on: the section 3.1 states and the contract's sub-states, no one paying
-// themselves, a funded state's time and payee, a release's who-and-when together, and a reason for operator review;
-// `crates/core` decides each move. The task is referenced, so a payment record can't name a task the room doesn't hold.
+// cents, `usd` only (question 5), and no Podster fee (question 6: `fee_minor` is 0). Never a name, an email, a URL, a key or
+// card data. The checks tie each state to the facts section 3.1's flow gives it: a funded state's time and payee; a
+// release's approval from `release_approved` on, and its confirmation from `release_confirmed` on, `transfer_failed`
+// included, since a transfer is only tried once confirmed; the transfer's time at `transferred` and `paid_out`; and a
+// reason exactly in `needs_review`, which only a funded record reaches. `crates/core` decides each move. The task is referenced, so a payment record can't name a task the room doesn't hold.
 // The room's erasure empties it before `task` (the architect's ruling of 2026-12-03), and slice P5 refuses a room's
 // deletion while any record isn't final. A new table and its indexes, so the step runs again safely; forward-only.
 "
@@ -1160,7 +1161,7 @@ CREATE TABLE IF NOT EXISTS task_payment (
   payee_person_id TEXT CHECK (payee_person_id IS NULL OR (length(payee_person_id) BETWEEN 1 AND 128 AND payee_person_id <> payer_person_id)),
   amount_minor INTEGER NOT NULL CHECK (typeof(amount_minor) = 'integer' AND amount_minor > 0),
   currency TEXT NOT NULL CHECK (currency = 'usd'),
-  fee_minor INTEGER NOT NULL DEFAULT 0 CHECK (typeof(fee_minor) = 'integer' AND fee_minor >= 0 AND fee_minor <= amount_minor),
+  fee_minor INTEGER NOT NULL DEFAULT 0 CHECK (typeof(fee_minor) = 'integer' AND fee_minor = 0),
   status TEXT NOT NULL CHECK (status IN ('budgeted', 'checkout_open', 'funded', 'release_approved', 'release_confirmed',
     'transferred', 'paid_out', 'refund_pending', 'refunded', 'disputed', 'transfer_failed', 'needs_review')),
   version INTEGER NOT NULL CHECK (typeof(version) = 'integer' AND version >= 1),
@@ -1188,7 +1189,12 @@ CREATE TABLE IF NOT EXISTS task_payment (
     'refunded', 'disputed', 'transfer_failed') OR (funded_at IS NOT NULL AND payee_person_id IS NOT NULL)),
   CHECK ((release_approved_by IS NULL) = (release_approved_at IS NULL)),
   CHECK ((release_confirmed_by IS NULL) = (release_confirmed_at IS NULL)),
-  CHECK (status <> 'needs_review' OR review_reason IS NOT NULL));
+  CHECK (status NOT IN ('release_approved', 'release_confirmed', 'transferred', 'paid_out', 'transfer_failed')
+    OR release_approved_at IS NOT NULL),
+  CHECK (status NOT IN ('release_confirmed', 'transferred', 'paid_out', 'transfer_failed') OR release_confirmed_at IS NOT NULL),
+  CHECK (status NOT IN ('transferred', 'paid_out') OR transferred_at IS NOT NULL),
+  CHECK (status <> 'needs_review' OR funded_at IS NOT NULL),
+  CHECK ((status = 'needs_review') = (review_reason IS NOT NULL)));
 CREATE INDEX IF NOT EXISTS task_payment_status ON task_payment (status, updated_at);
 CREATE INDEX IF NOT EXISTS task_payment_due ON task_payment (due_read_at) WHERE due_read_at IS NOT NULL;
 "];

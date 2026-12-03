@@ -328,7 +328,7 @@ describe("a deleted workroom", () => {
       sql.exec("INSERT INTO decision_archive (decision_id, archived_by, archived_at) VALUES ('dec_del_old', ?, 1)", OWNER.id);
       sql.exec("INSERT INTO decision_settings (singleton, enabled, changed_by, changed_at) VALUES (1, 0, ?, 1)", OWNER.id);
       sql.exec("INSERT INTO release_branch_move (branch_role, sha, kind, task_id, recorded_at) VALUES ('release', ?, 'merge', 'tsk_del_kept', 1)", "c".repeat(40));
-      sql.exec("INSERT INTO task_payment (id, task_id, payer_person_id, payee_person_id, amount_minor, currency, fee_minor, status, version, funded_at, created_at, updated_at) VALUES (?, 'tsk_del_kept', ?, ?, 2500, 'usd', 0, 'paid_out', 7, 2, 1, 7)", `pay_${"de".repeat(16)}`, OWNER.id, MEMBER.id);
+      sql.exec("INSERT INTO task_payment (id, task_id, payer_person_id, payee_person_id, amount_minor, currency, fee_minor, status, version, funded_at, release_approved_by, release_approved_at, release_confirmed_by, release_confirmed_at, transferred_at, created_at, updated_at) VALUES (?, 'tsk_del_kept', ?, ?, 2500, 'usd', 0, 'paid_out', 7, 2, ?, 3, ?, 4, 5, 1, 7)", `pay_${"de".repeat(16)}`, OWNER.id, MEMBER.id, OWNER.id, ADMIN.id);
     });
     expect((await del(id, OWNER)).status).toBe(200);
     await drain(id);

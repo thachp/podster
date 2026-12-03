@@ -109,6 +109,24 @@ const HINTED_REASONS: Record<string, string> = { self_merge: SELF_MERGE_REASON, 
 export const APPROVING_DOESNT_MERGE = "Approving doesn't merge. Merging is a separate step.";
 /** The same, in a room on the person's own repository (issue 741), where Podster's merge is sending a pull request. */
 export const APPROVING_DOESNT_SEND = "Approving doesn't send anything to GitHub. Sending is a separate step.";
+/** The two above where the room's "Merge when approved" is on (2026-12-03): an approval asks only as its approver could. */
+export const APPROVING_MERGES_IF_ALLOWED = "Approving also asks to merge, but only when the approver may merge it themselves. Otherwise merging is a separate step.";
+export const APPROVING_SENDS_IF_ALLOWED = "Approving also sends it to GitHub, but only when the approver may send it themselves. Otherwise sending is a separate step.";
+/**
+ * The review's warning where "Merge when approved" is on and the viewer controls the agent that wrote the work (decision
+ * 186's guardrail (4), the security review of PR 911): plain Approve then merges nothing, and only the explicit action sends
+ * the acknowledgement. Never the public-room acknowledgement: in a public workroom the approval still merges nothing.
+ */
+export const APPROVE_SELF_REVIEWED_MERGE_WARNING =
+  "Nobody else reviewed this. You control the agent that wrote it. Approve and merge asks Podster to merge it as self-reviewed, in a private workroom only. Approve alone merges nothing.";
+export const APPROVE_SELF_REVIEWED_SEND_WARNING =
+  "Nobody else reviewed this. You control the agent that wrote it. Approve and send to GitHub asks Podster to send it as self-reviewed, in a private workroom only. Approve alone sends nothing.";
+export const APPROVE_AND_MERGE = "Approve and merge";
+export const APPROVE_AND_SEND = "Approve and send to GitHub";
+
+/** Which of the four a room says, by whether it's on the person's own repository and whether its switch is on. Convenience only. */
+export const approvingSays = (upstream: boolean, mergeWhenApproved: boolean) =>
+  upstream ? (mergeWhenApproved ? APPROVING_SENDS_IF_ALLOWED : APPROVING_DOESNT_SEND) : mergeWhenApproved ? APPROVING_MERGES_IF_ALLOWED : APPROVING_DOESNT_MERGE;
 /** The control's name there (EXISTING-REPO.md section 5). */
 export const SEND_TO_GITHUB = "Send to GitHub";
 
@@ -279,6 +297,12 @@ export const PUBLIC_SELF_SEND_ACKNOWLEDGE = "I understand, and I want to send it
 export const holdsMergeGrant = (grants: RepoGrant[], me: string) => grants.some((grant) => grant.principal_id === me && grant.action === "merge" && grant.state === "live");
 
 /**
+ * Whether the viewer may be offered the merge or send without a grant: the room's owner, as the task read's hint says
+ * (the owner's decision of 2026-12-03). Admins and everyone else need a grant of their own. Convenience only.
+ */
+export const canOfferMerge = (change: PullRequestChange, holdsGrant: boolean) => holdsGrant || change.viewer_merges_without_grant === true;
+
+/**
  * The merge control (M5 step 9(b), step 7b's route). It reads the viewer's grants and the repository only for a task with
  * an approved, linked change, and asks nothing while managed repositories are off, since such a task read has no `change`.
  */
@@ -319,7 +343,8 @@ export function MergeControl({ api, me }: { api: SheetApi<LoadedTask>; me: strin
     return () => controller.abort();
   }, [candidate, data.workspace, me]);
 
-  if (!change || !mergeOffered(data.task, change, me, holds)) return null;
+  if (!change || !mergeOffered(data.task, change, me, canOfferMerge(change, holds))) return null;
+  const approving = approvingSays(upstream !== null, change.merge_when_approved === true);
   // The read's hint, from the API's own policy: this viewer would be refused, so say why and who can, not offer a button
   // that can only be refused. A hint only: the merge decides again, and its refusal still shows below if it's stale.
   const hinted = change.viewer_merge_refusal ? ((upstream ? HINTED_SEND_REASONS : HINTED_REASONS)[change.viewer_merge_refusal] ?? null) : null;
@@ -327,7 +352,7 @@ export function MergeControl({ api, me }: { api: SheetApi<LoadedTask>; me: strin
     return (
       <div className="space-y-2">
         <p className="text-sm">{hinted}</p>
-        <p className="text-sm text-muted-foreground">{upstream ? APPROVING_DOESNT_SEND : APPROVING_DOESNT_MERGE}</p>
+        <p className="text-sm text-muted-foreground">{approving}</p>
         <SheetFailureSlot api={api} at={MERGE_FAILURE_SLOT} />
       </div>
     );
@@ -350,11 +375,11 @@ export function MergeControl({ api, me }: { api: SheetApi<LoadedTask>; me: strin
       <p id="merge-what" className="text-sm text-muted-foreground">
         {upstream ? (
           <>
-            Sending asks Podster to open a pull request from reviewed commit {commit} on {yours}. You merge it on GitHub. {APPROVING_DOESNT_SEND}
+            Sending asks Podster to open a pull request from reviewed commit {commit} on {yours}. You merge it on GitHub. {approving}
           </>
         ) : (
           <>
-            Merging asks Podster to merge reviewed commit {commit} into {target}. {APPROVING_DOESNT_MERGE} {MERGE_RELEASES_NOTHING}
+            Merging asks Podster to merge reviewed commit {commit} into {target}. {approving} {MERGE_RELEASES_NOTHING}
           </>
         )}
       </p>

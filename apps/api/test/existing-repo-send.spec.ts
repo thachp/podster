@@ -94,7 +94,7 @@ let orgs = 0;
  * A room with managed repositories on, existing repositories on unless asked otherwise, the provisioning App as the fork
  * App; an agent linked by a person who isn't in the room, and a person who holds no agent and will hold the merge grant.
  */
-async function room(options: { existing?: boolean } = {}) {
+async function room(options: { existing?: boolean; mergeWhenApproved?: boolean } = {}) {
   const org = `org_en_${++orgs}_${crypto.randomUUID().slice(0, 8)}`;
   const owner: Who = { id: `per_en_owner_${orgs}_${crypto.randomUUID().slice(0, 6)}`, kind: "person", org, adminOrgs: [org] };
   const merger: Who = { id: `per_en_merger_${orgs}_${crypto.randomUUID().slice(0, 6)}`, kind: "person", org };
@@ -109,6 +109,9 @@ async function room(options: { existing?: boolean } = {}) {
     if (options.existing !== false) sql.exec("CREATE TABLE IF NOT EXISTS test_existing_repositories_on (x INTEGER)");
     sql.exec("CREATE TABLE IF NOT EXISTS test_fork_app (name TEXT)");
     sql.exec("INSERT INTO test_fork_app VALUES ('provisioning')");
+    // "Merge when approved" is on by default on a working copy (2026-12-03), and the owner approves here. These tests send
+    // by hand, so it's off, as its owner may set it; the one test of sending on approval turns it back on.
+    if (!options.mergeWhenApproved) sql.exec("INSERT INTO merge_approval_setting (singleton, merge_when_approved, changed_by, changed_at) VALUES (1, 0, ?, 1)", owner.id);
   });
   const r = { id, org, owner, merger, agent };
   await must(owner, "POST", `/v1/workspaces/${id}/members`, { principal_id: agent.id, kind: "agent", org_id: org, role: "member", policy_version: await version(r) });
@@ -210,6 +213,23 @@ describe("sending a reviewed commit to the person's repository", () => {
     expect((await seen(upstream.id)).pulls).toHaveLength(1);
     const again = await send(r, task);
     expect([again.status, again.code]).toEqual([409, "already_sent_upstream"]);
+  });
+
+  it("sends on the owner's approval when Merge when approved is on, its default here, with no grant (2026-12-03)", async () => {
+    const r = await room({ mergeWhenApproved: true });
+    await linked(r);
+    expect((await must(r.owner, "GET", `/v1/workspaces/${r.id}`)).merge_when_approved).toBe(true);
+    const task = await must(r.owner, "POST", `/v1/workspaces/${r.id}/tasks`, { title: "Code", instructions: "Change the code", assignee: r.agent.id });
+    const accepted = await must(r.agent, "POST", `/v1/workspaces/${r.id}/tasks/${task.id}/accept`, { version: task.version });
+    await must(r.agent, "POST", `/v1/workspaces/${r.id}/tasks/${task.id}/submit`, { version: accepted.version, note: "Done", commit_sha: HEAD, pr_number: 7 });
+    await alarmPass(stub(r.id));
+    await hold(r);
+    // The owner holds no merge grant: owning the room is enough, and the approval asks for the send in its own command.
+    await must(r.owner, "POST", `/v1/workspaces/${r.id}/tasks/${task.id}/verify`, { submission_no: 1, commit_sha: HEAD });
+    expect(await change(r, task.id)).toEqual({ merge_state: "requested", merge_reason: null });
+    await pass(r);
+    expect(await change(r, task.id)).toEqual({ merge_state: "sent", merge_reason: null });
+    expect((await events(r)).map((e) => [e.type, e.task_id])).toEqual([["merge.requested", task.id], ["upstream_pr.opened", task.id]]);
   });
 
   it("makes every @ and # in the task's title inert, and caps it", async () => {

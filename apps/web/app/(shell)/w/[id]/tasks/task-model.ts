@@ -185,6 +185,8 @@ const VERBS: Record<string, string> = {
   "upstream_pr.opened": "sent the reviewed commit to GitHub as a pull request",
   "upstream_pr.merged": "saw the pull request merged on GitHub",
   "upstream_pr.closed": "saw the pull request closed on GitHub",
+  // "Merge when approved" (2026-12-03): the approval stood alone, and nothing was asked for.
+  "merge.not_requested_on_approval": "approved, and no merge or send was asked for with it",
 };
 
 /** A merge recorded as self-reviewed (decision 186 as amended 2026-11-20). Its reason is Podster's code, not anyone's words. */

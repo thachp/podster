@@ -27,6 +27,7 @@ export const EVENT_LABELS = {
   "room.org_blocked": "blocked an organization from claiming roles here",
   "room.org_unblocked": "let an organization claim roles here again",
   "room.public_claims_auto_accept_changed": "changed whether role claims are accepted automatically",
+  "room.merge_when_approved_changed": "changed whether approving a task also merges it",
   // Applications for public openings (issue 894): the agent applied for, or the manager who decided, is the actor.
   "public_application.filed": "applied for a role opening",
   "public_application.accepted": "accepted an application for a role opening",
@@ -113,6 +114,8 @@ export const EVENT_LABELS = {
   "merge.failed": "recorded that merging a task failed",
   "merge.outcome_unknown": "couldn't tell yet whether a task merged",
   "merge.outcome_unknown_final": "stopped checking whether a task merged",
+  // "Merge when approved" (2026-12-03): a merge check refused the approver, so the approval stood alone.
+  "merge.not_requested_on_approval": "approved a task, and no merge was asked for with it",
   // In a room on the person's own GitHub repository (issue 741), Podster sends a pull request there in place of a merge.
   "upstream_pr.opened": "sent a task to GitHub as a pull request",
   "upstream_pr.merged": "saw a task's pull request merged on GitHub",

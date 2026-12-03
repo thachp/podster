@@ -119,6 +119,8 @@ const ERASED: &[&str] = &[
     // A task's payment record (paid tasks, issue 846): it names the task, so it goes before it, and the erasure never stalls
     // on it. Slice P5 refuses a room's deletion while any record isn't final, so only a final one is ever erased here.
     "task_payment",
+    // The room's "Merge when approved" switch (2026-12-03): who last changed it, by ID.
+    "merge_approval_setting",
     "task",
 ];
 

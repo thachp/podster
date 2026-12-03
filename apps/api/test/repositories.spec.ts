@@ -434,7 +434,10 @@ describe("the routes later steps build", () => {
     }
     const contract: { path: string; operation: string }[] = JSON.parse(BINDINGS.TEST_API_ROUTES);
     // Step 7b added the merge route, which answers as above while the switch is off. Nothing for a release or a deploy.
-    expect(contract.filter((r) => /merge|release-status|deploy/i.test(r.path + r.operation)).map((r) => r.operation).sort()).toEqual(["getTaskReleaseStatus", "mergeTask"]);
+    // "Merge when approved" (2026-12-03) is a room setting behind the same switch, answering the same while it's off.
+    expect(contract.filter((r) => /merge|release-status|deploy/i.test(r.path + r.operation)).map((r) => r.operation).sort()).toEqual(["getTaskReleaseStatus", "mergeTask", "setMergeWhenApproved"]);
+    const setting = await api(OWNER, "PUT", `/v1/workspaces/${id}/merge-when-approved`, { policy_version: 1, merge_when_approved: true });
+    expect([setting.status, setting.code]).toEqual([404, "not_found"]);
     expect(contract.filter((r) => /repo-access/i.test(r.path)).map((r) => r.operation)).toEqual(["getRepoAccess"]);
   });
 });

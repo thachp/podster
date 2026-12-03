@@ -95,7 +95,7 @@ Read on docs.github.com on 2026-11-30. **None of it has been run.**
 **Proposed.** In a room whose link is an existing repository, Podster's merge becomes "send to GitHub", and the user's merge on GitHub is the second step.
 
 1. **Approve,** as today: `verify_task` at the submission's pinned commit.
-2. **Send.** `merge_task` keeps its name and its rules: a live `merge` grant, the independent-review rule (decision 195) and decision 186's self-reviewed cases, all unchanged ([question 7](#11-questions-for-the-owner)). In such a room its job doesn't merge. It:
+2. **Send.** `merge_task` keeps its name and its rules: a live `merge` grant, the independent-review rule (decision 195) and decision 186's self-reviewed cases, all unchanged ([question 7](#11-questions-for-the-owner)). Since the owner's decisions of 2026-12-03, the room's owner sends without a grant, and the room's "Merge when approved", on by default in such a room, makes the approval in step 1 also ask for the send, only as its approver could ask for it themselves (PRODUCT.md decision 186). In such a room its job doesn't merge. It:
    1. rechecks current authority in the room, as every merge pass does;
    2. with the merge App's token on the copy, creates `podster/pr/<task_id>` at the reviewed commit, and only that commit; a ref that exists at another commit fails `commit_changed`;
    3. with the upstream App's installation token on the user's repository, opens a pull request from `podsterdev:podster/pr/<task_id>` into the upstream's default branch, and records its number;

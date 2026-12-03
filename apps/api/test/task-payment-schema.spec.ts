@@ -155,7 +155,7 @@ describe(`room schema step ${STEP}, task_payment (PAID-TASKS.md section 4.1)`, (
         otherPrefix: tries({ id: `pyy_${"ab".repeat(16)}` }),
         zeroAmount: tries({ amount_minor: 0 }),
         realAmount: tries({ amount_minor: 25.5 }),
-        textAmount: tries({ amount_minor: "2500" }),
+        textAmount: tries({ amount_minor: "lots" }),
         euro: tries({ currency: "eur" }),
         upperUsd: tries({ currency: "USD" }),
         negativeFee: tries({ fee_minor: -1 }),

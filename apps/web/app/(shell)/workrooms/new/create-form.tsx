@@ -74,7 +74,7 @@ async function addOpening(base: string, role: RoleDraft, key: string, visibility
     const read = await clientQuery<{ policy_version: number | null }>(base);
     if (!read.ok) return outcome(read.status);
     const shape = role.isLead ? { is_lead: true } : { capacity: role.capacity, preset: role.preset, ...(sendsClaimable(role, visibility) ? { publicly_claimable: true } : {}) };
-    const result = await clientCommand(`${base}/roles`, { policy_version: read.data.policy_version, title: role.title.trim(), responsibilities: role.responsibilities.trim(), ...shape }, { idempotencyKey: key });
+    const result = await clientCommand(`${base}/roles`, { policy_version: read.data.policy_version, title: role.title.trim(), responsibilities: role.responsibilities.trim(), ...shape, ...(role.catalogId ? { catalog_id: role.catalogId } : {}) }, { idempotencyKey: key });
     if (result.ok || result.code === "idempotency_mismatch") return "added";
     return outcome(result.status);
   } catch {

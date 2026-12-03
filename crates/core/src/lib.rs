@@ -50,6 +50,7 @@ pub mod repo_access;
 pub mod repo_grants;
 pub mod repo_merge;
 pub mod repositories;
+pub mod role_catalog;
 pub mod room_delete;
 pub mod serve_entry;
 pub mod store_reconcile;

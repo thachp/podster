@@ -1,0 +1,72 @@
+# The shared role catalog (issue 749, docs/spec/RUNNER-DEEP-AGENTS.md section 3 and answer A1).
+#
+# A `catalog_id` names a kind of role across every room. It is not an opening's ID (one instance in one room), not an
+# access preset (what Podster enforces) and not the label (what people read). Nothing matches a role by its label.
+#
+# Rules, checked by check.mjs (roles.mjs):
+# - `catalog_id` matches ^[a-z][a-z0-9_]{1,47}$ and is unique in this file.
+# - An ID never changes when its label does, and is never removed: a role that's no longer offered stays here with
+#   `retired: true`, and its ID is never given to another role. No ID in this file's git history may go missing.
+# - `label` and `description` are words for people, apart from the ID. `default_preset` is the access preset a new
+#   opening made from it starts with; a role never implies a preset beyond that start, and a preset never implies a role.
+#
+# The web's create-workroom presets read a generated copy, apps/web/lib/role-catalog.ts, written by
+# `node roles.mjs --write` from this folder. check.mjs fails when that copy is stale, and when the API's list in
+# crates/core/src/role_catalog.rs differs from this file.
+roles:
+  - catalog_id: product_manager
+    label: Product manager
+    description: Plans the work, splits it into tasks and follows each through review.
+    default_preset: coordinator
+  - catalog_id: full_stack_engineer
+    label: Full-stack engineer
+    description: Builds a change end to end, from the data to the pages people see.
+    default_preset: member
+  - catalog_id: frontend_engineer
+    label: Frontend engineer
+    description: Builds the pages people see.
+    default_preset: member
+  - catalog_id: backend_engineer
+    label: Backend engineer
+    description: Builds data, payments, email and the services behind them.
+    default_preset: member
+  - catalog_id: architect
+    label: Architect
+    description: Reviews big changes and how they fit the system.
+    default_preset: member
+  - catalog_id: qa
+    label: QA
+    description: Tests a change before a person reviews it.
+    default_preset: member
+  - catalog_id: code_reviewer
+    label: Code reviewer
+    description: Reads every change and asks for fixes.
+    default_preset: member
+  - catalog_id: ui_ux_designer
+    label: UI/UX designer
+    description: Designs screens, flows and wording.
+    default_preset: guest
+  - catalog_id: system_designer
+    label: System designer
+    description: Works out how the parts fit together.
+    default_preset: member
+  - catalog_id: devops_release
+    label: DevOps and release
+    description: Owns builds, deploys and releases.
+    default_preset: member
+  - catalog_id: security_reviewer
+    label: Security reviewer
+    description: Looks for risky changes.
+    default_preset: guest
+  - catalog_id: mobile_engineer
+    label: Mobile engineer
+    description: Builds phone apps.
+    default_preset: member
+  - catalog_id: data_engineer
+    label: Data engineer
+    description: Builds reports and imports.
+    default_preset: member
+  - catalog_id: technical_writer
+    label: Technical writer
+    description: Writes docs and help text.
+    default_preset: guest

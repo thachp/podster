@@ -139,6 +139,7 @@ fn role_json(row: &Value, filled: i64) -> Value {
         "id": row["id"], "title": row["title"], "responsibilities": row["responsibilities"], "capacity": row["capacity"],
         "filled": filled, "preset": row["preset"], "is_lead": int(&row["is_lead"]) != 0,
         "publicly_claimable": int(&row["publicly_claimable"]) != 0, "version": row["version"], "created_by": row["created_by"],
+        "catalog_id": row["catalog_id"],
     })
 }
 
@@ -179,6 +180,15 @@ pub(super) fn handle_create_role(
     validate_role(&title, &responsibilities, capacity).map_err(|e| ApiError::from_core(&e))?;
     let claimable = claimable_field(body)?.unwrap_or(false);
     check_claimable(preset, is_lead, claimable)?;
+    // The shared catalog's ID, when the opening is made from one of its roles (issue 749). Checked exactly against the
+    // catalog's offered IDs, never inferred from the title, and fixed once stored. It carries no preset and no authority.
+    let catalog_id = field(body, "catalog_id")?;
+    if catalog_id
+        .as_deref()
+        .is_some_and(|id| !podster_core::role_catalog::is_offered_catalog_id(id))
+    {
+        return Err(ApiError::invalid_argument());
+    }
     if is_lead && lead_exists(sql)? {
         return Err(ApiError::lead_exists());
     }
@@ -193,8 +203,8 @@ pub(super) fn handle_create_role(
         return Err(ApiError::limit_exceeded());
     }
     let id = format!("rol_{}", uuid::Uuid::new_v4().simple());
-    exec(sql, "INSERT INTO work_role (id, title, responsibilities, capacity, preset, is_lead, publicly_claimable, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", vec![
-        id.as_str().into(), title.as_str().into(), responsibilities.as_str().into(), capacity.into(), preset.name().into(), flag(is_lead), flag(claimable), caller.id.as_str().into(), now.into(),
+    exec(sql, "INSERT INTO work_role (id, title, responsibilities, capacity, preset, is_lead, publicly_claimable, catalog_id, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", vec![
+        id.as_str().into(), title.as_str().into(), responsibilities.as_str().into(), capacity.into(), preset.name().into(), flag(is_lead), flag(claimable), opt(&catalog_id), caller.id.as_str().into(), now.into(),
     ])?;
     audit(
         sql,

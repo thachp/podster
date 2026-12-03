@@ -1,0 +1,45 @@
+// The role catalog's checks (roles.mjs), on catalogs of their own: each must refuse what A1 forbids, so a duplicate, a bad
+// ID, a removed ID or a reused retired one can't pass as a clean catalog.
+import { catalogProblems, historyProblems, rustIds, rustProblems, webCopy } from "./roles.mjs";
+
+let failed = 0;
+const check = (ok, what) => { console.log(`${ok ? "ok  " : "FAIL"} ${what}`); if (!ok) failed++; };
+const role = (catalog_id, extra = {}) => ({ catalog_id, label: `Label ${catalog_id}`, description: `Does ${catalog_id}.`, default_preset: "member", ...extra });
+const has = (problems, words) => problems.some((problem) => problem.includes(words));
+
+const clean = { roles: [role("product_manager", { default_preset: "coordinator" }), role("qa"), role("old_role", { retired: true })] };
+check(catalogProblems(clean).length === 0, "a clean catalog passes");
+check(has(catalogProblems({}), "no `roles` list"), "a file with no roles list is refused");
+
+check(has(catalogProblems({ roles: [role("qa"), role("qa", { label: "Other" })] }), "duplicate catalog_id qa"), "a duplicate ID is refused");
+for (const bad of ["QA", "1qa", "q", "qa-tester", "qa tester", `a${"b".repeat(48)}`, "_qa", ""]) {
+  check(has(catalogProblems({ roles: [role(bad)] }), "catalog_id must match"), `the ID ${JSON.stringify(bad)} breaks the pattern`);
+}
+check(catalogProblems({ roles: [role(`a${"b".repeat(47)}`)] }).length === 0, "a 48-character ID is allowed");
+check(has(catalogProblems({ roles: [role("old_role", { retired: true }), role("old_role", { label: "New" })] }), "reuses the retired ID old_role"), "an ID kept as retired can't be given to another role");
+check(has(catalogProblems({ roles: [role("qa"), role("tester", { label: "Label qa" })] }), "two roles offered under the label"), "two offered roles can't share a label");
+check(catalogProblems({ roles: [role("qa"), role("old_qa", { label: "Label qa", retired: true })] }).length === 0, "a retired role may keep a label now offered by another");
+check(has(catalogProblems({ roles: [role("qa", { label: "" })] }), "label must be"), "an empty label is refused");
+check(has(catalogProblems({ roles: [role("qa", { description: " x" })] }), "description must be"), "a padded description is refused");
+check(has(catalogProblems({ roles: [role("qa", { default_preset: "admin" })] }), "default_preset must be"), "a preset outside the API's is refused");
+check(has(catalogProblems({ roles: [role("qa", { retired: false })] }), "retired is either true"), "retired: false is refused");
+check(has(catalogProblems({ roles: [role("qa", { specialist: true })] }), "unknown field specialist"), "an unknown field is refused");
+
+check(historyProblems([clean], clean).length === 0, "history with every ID kept passes");
+check(has(historyProblems([clean], { roles: clean.roles.filter((r) => r.catalog_id !== "qa") }), "qa was removed"), "a removed ID is refused");
+check(has(historyProblems([clean], { roles: clean.roles.filter((r) => r.catalog_id !== "old_role") }), "old_role was removed"), "a removed retired ID is refused");
+check(has(historyProblems([clean], { roles: [...clean.roles.slice(0, 2), role("old_role")] }), "old_role was retired and is offered again"), "a retired ID offered again is refused");
+check(historyProblems([], clean).length === 0, "no history (a shallow clone) has nothing to compare");
+
+const rust = (offered, retired) => `pub const ROLE_CATALOG_IDS: [&str; ${offered.length}] = [\n${offered.map((id) => `    "${id}",`).join("\n")}\n];\npub const RETIRED_ROLE_CATALOG_IDS: [&str; ${retired.length}] = [${retired.map((id) => `"${id}"`).join(", ")}];`;
+check(rustProblems(clean, rust(["product_manager", "qa"], ["old_role"])).length === 0, "core's lists matching the catalog pass");
+check(has(rustProblems(clean, rust(["qa", "product_manager"], ["old_role"])), "ROLE_CATALOG_IDS must be exactly"), "core's list in another order is refused");
+check(has(rustProblems(clean, rust(["product_manager", "qa", "old_role"], [])), "RETIRED_ROLE_CATALOG_IDS must be exactly"), "a retired ID in core's offered list is refused");
+check(rustIds(`pub const ROLE_CATALOG_IDS: [&str; 3] = ["a", "b"];`, "ROLE_CATALOG_IDS") === null, "a list whose length doesn't match isn't read");
+
+const copy = webCopy(clean);
+check(copy.includes(`{ catalog_id: "old_role", label: "Label old_role", description: "Does old_role.", default_preset: "member", retired: true },`), "the web copy carries every role, retired ones marked");
+check(copy.includes("] as const;"), "the web copy is a const list");
+
+if (failed) { console.error(`${failed} role catalog checks failed`); process.exit(1); }
+console.log("role catalog checks passed");

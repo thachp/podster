@@ -1058,6 +1058,12 @@ CREATE TABLE IF NOT EXISTS decision_settings (singleton INTEGER PRIMARY KEY CHEC
   enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
   changed_by TEXT NOT NULL CHECK (length(changed_by) BETWEEN 1 AND 128),
   changed_at INTEGER NOT NULL CHECK (typeof(changed_at) = 'integer'));
+",
+// Step 82 (issue 749, slice 1 of docs/spec/RUNNER-DEEP-AGENTS.md): an opening's ID in the shared role catalog
+// (`packages/contracts/roles.yaml`), set only when the opening is made from one of its roles and null for a custom title.
+// Forward-only. Every opening before it stays null: none is matched to the catalog by its title, which the catalog forbids.
+"
+ALTER TABLE work_role ADD COLUMN catalog_id TEXT CHECK (catalog_id IS NULL OR length(catalog_id) BETWEEN 2 AND 48);
 "];
 
 /// An alarm time as the moment itself, for the objects outside the room. A wait would be counted from a clock the

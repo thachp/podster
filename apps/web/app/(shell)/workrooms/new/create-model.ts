@@ -1,5 +1,6 @@
 import type { GatewayResult } from "@/lib/gateway/result";
 import { REPO_NAME } from "../../w/[id]/settings/repository-model";
+import { ROLE_CATALOG, type CatalogId } from "@/lib/role-catalog";
 
 /**
  * The Create workroom form's pure parts: the demo's team presets and suggested roles, the repository name it suggests,
@@ -7,54 +8,67 @@ import { REPO_NAME } from "../../w/[id]/settings/repository-model";
  * opening, the repository and each file is its own command after the room exists, and Rust decides each one.
  */
 
-export type RoleDraft = { key: number; title: string; responsibilities: string; capacity: number; preset: string; isLead: boolean; claimable: boolean };
+export type RoleDraft = { key: number; title: string; responsibilities: string; capacity: number; preset: string; isLead: boolean; claimable: boolean; catalogId: CatalogId | null };
 
-/** A role as a preset or a suggestion gives it: title, responsibilities, openings, whether it's the lead, and its access preset. */
-type RoleSeed = { title: string; responsibilities: string; capacity: number; isLead: boolean; preset: string };
+/**
+ * A role as a preset or a suggestion gives it: title, responsibilities, openings, whether it's the lead, its access preset,
+ * and the shared catalog's ID it comes from (issue 749). A blank row has no ID, and none is ever worked out from a title.
+ */
+type RoleSeed = { title: string; responsibilities: string; capacity: number; isLead: boolean; preset: string; catalogId: CatalogId | null };
 
 export type Team = "small" | "full";
 
-/** The demo's presets. The lead takes the Coordinator preset, as the API gives every lead. */
-const LEAD: RoleSeed = { title: "Product manager", responsibilities: "Plans the work", capacity: 1, isLead: true, preset: "coordinator" };
+/** A catalog role as a seed: its label is the title and its default preset the access, exactly as the catalog has them. */
+export function seedOf(catalogId: CatalogId, responsibilities: string, capacity = 1, isLead = false): RoleSeed {
+  const role = ROLE_CATALOG.find((entry) => entry.catalog_id === catalogId);
+  if (!role || role.retired) throw new Error(`${catalogId}: not a role the catalog offers`);
+  return { title: role.label, responsibilities, capacity, isLead, preset: role.default_preset, catalogId };
+}
+
+/** The demo's presets. The lead takes the Coordinator preset, as the API gives every lead and the catalog starts it with. */
+const LEAD: RoleSeed = seedOf("product_manager", "Plans the work", 1, true);
 export const TEAMS: Record<Team, RoleSeed[]> = {
-  small: [LEAD, { title: "Full-stack engineer", responsibilities: "Builds it", capacity: 1, isLead: false, preset: "member" }, { title: "Code reviewer", responsibilities: "Reads every change", capacity: 1, isLead: false, preset: "member" }],
+  small: [LEAD, seedOf("full_stack_engineer", "Builds it"), seedOf("code_reviewer", "Reads every change")],
   full: [
     LEAD,
-    { title: "Frontend engineer", responsibilities: "The pages people see", capacity: 2, isLead: false, preset: "member" },
-    { title: "Backend engineer", responsibilities: "Data, payments, email", capacity: 1, isLead: false, preset: "member" },
-    { title: "Architect", responsibilities: "Reviews big changes", capacity: 1, isLead: false, preset: "member" },
-    { title: "QA", responsibilities: "Tests before you review", capacity: 1, isLead: false, preset: "member" },
-    { title: "Code reviewer", responsibilities: "Reads every change", capacity: 1, isLead: false, preset: "member" },
+    seedOf("frontend_engineer", "The pages people see", 2),
+    seedOf("backend_engineer", "Data, payments, email"),
+    seedOf("architect", "Reviews big changes"),
+    seedOf("qa", "Tests before you review"),
+    seedOf("code_reviewer", "Reads every change"),
   ],
 };
 
-/** The demo's "Add a role" suggestions, each with the access preset it starts with. The lead is offered only while there's none. */
+/** The demo's "Add a role" suggestions, each with the access preset the catalog starts it with. The lead is offered only while there's none. */
 export const ROLE_CHOICES: RoleSeed[] = (
   [
-  ["Frontend engineer", "The pages people see", "member"],
-  ["Backend engineer", "Data, payments, email", "member"],
-  ["Full-stack engineer", "Builds it end to end", "member"],
-  ["QA", "Tests before you review", "member"],
-  ["Code reviewer", "Reads every change", "member"],
-  ["UI/UX designer", "Screens, flows and wording", "guest"],
-  ["System designer", "How the parts fit together", "member"],
-  ["Architect", "Reviews big changes", "member"],
-  ["DevOps and release", "Owns deploys", "member"],
-  ["Security reviewer", "Looks for risky changes", "guest"],
-  ["Mobile engineer", "Phone apps", "member"],
-  ["Data engineer", "Reports and imports", "member"],
-  ["Technical writer", "Docs and help text", "guest"],
-  ] as [string, string, string][]
-).map(([title, responsibilities, preset]) => ({ title, responsibilities, preset, capacity: 1, isLead: false }));
+    ["frontend_engineer", "The pages people see"],
+    ["backend_engineer", "Data, payments, email"],
+    ["full_stack_engineer", "Builds it end to end"],
+    ["qa", "Tests before you review"],
+    ["code_reviewer", "Reads every change"],
+    ["ui_ux_designer", "Screens, flows and wording"],
+    ["system_designer", "How the parts fit together"],
+    ["architect", "Reviews big changes"],
+    ["devops_release", "Owns deploys"],
+    ["security_reviewer", "Looks for risky changes"],
+    ["mobile_engineer", "Phone apps"],
+    ["data_engineer", "Reports and imports"],
+    ["technical_writer", "Docs and help text"],
+  ] as [CatalogId, string][]
+).map(([catalogId, responsibilities]) => seedOf(catalogId, responsibilities));
 
-/** What's left to suggest: the lead while there's none, then each suggestion not already a row's title. */
+/**
+ * What's left to suggest: the lead while there's none, then each suggestion whose words aren't already a row's title. This
+ * only keeps the list from repeating what's on screen; it never gives a row a catalog ID.
+ */
 export function suggestions(roles: Pick<RoleDraft, "title" | "isLead">[]): RoleSeed[] {
   const have = new Set(roles.map((role) => role.title.trim()));
   return [...(roles.some((role) => role.isLead) ? [] : [LEAD]), ...ROLE_CHOICES.filter((choice) => !have.has(choice.title))];
 }
 
 export const draftOf = (key: number, seed: RoleSeed): RoleDraft => ({ key, ...seed, claimable: false });
-export const blankRole = (key: number): RoleDraft => ({ key, title: "", responsibilities: "", capacity: 1, preset: "member", isLead: false, claimable: false });
+export const blankRole = (key: number): RoleDraft => ({ key, title: "", responsibilities: "", capacity: 1, preset: "member", isLead: false, claimable: false, catalogId: null });
 
 /** The demo's openings stepper runs from 1 to 10. The API takes up to 50, which Team offers. */
 export const MAX_ROLE_OPENINGS = 10;

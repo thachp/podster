@@ -61,9 +61,9 @@ describe("creating a workroom", () => {
     await vi.waitFor(() => expect(currentUrl()).toBe("/w/ws_1/overview"));
     expect(sent[0]).toEqual({ url: "/api/v1/workspaces", body: { name: "Launch room" } });
     expect(sent.slice(1).map((r) => r.body)).toEqual([
-      { policy_version: 1, title: "Product manager", responsibilities: "Plans the work", is_lead: true },
-      { policy_version: 1, title: "Full-stack engineer", responsibilities: "Builds it", capacity: 1, preset: "member" },
-      { policy_version: 1, title: "Code reviewer", responsibilities: "Reads every change", capacity: 1, preset: "member" },
+      { policy_version: 1, title: "Product manager", responsibilities: "Plans the work", is_lead: true, catalog_id: "product_manager" },
+      { policy_version: 1, title: "Full-stack engineer", responsibilities: "Builds it", capacity: 1, preset: "member", catalog_id: "full_stack_engineer" },
+      { policy_version: 1, title: "Code reviewer", responsibilities: "Reads every change", capacity: 1, preset: "member", catalog_id: "code_reviewer" },
     ]);
   });
 
@@ -296,7 +296,8 @@ describe("role openings when creating a workroom", () => {
     await userEvent.click(screen.getByRole("button", { name: "Create workroom" }));
     await vi.waitFor(() => expect(currentUrl()).toBe("/w/ws_new/overview"));
     expect(sent.map((r) => r.url)).toEqual(["/api/v1/workspaces", "/api/v1/workspaces/ws_new/roles", "/api/v1/workspaces/ws_new/roles"]);
-    expect(sent[1]?.body).toEqual({ policy_version: 3, title: "Product manager", responsibilities: "Plans the work", is_lead: true });
+    // A suggestion carries its catalog ID; a blank row the person filled in carries none, whatever its title.
+    expect(sent[1]?.body).toEqual({ policy_version: 3, title: "Product manager", responsibilities: "Plans the work", is_lead: true, catalog_id: "product_manager" });
     expect(sent[2]?.body).toEqual({ policy_version: 4, title: "Engineer", responsibilities: "Builds it", capacity: 1, preset: "member" });
   });
 

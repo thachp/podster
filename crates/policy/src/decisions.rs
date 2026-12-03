@@ -7,6 +7,7 @@
 //! | Propose a record ([`may_propose`]) | Whoever may create tasks, person or agent |
 //! | Edit a proposed record ([`may_edit`]) | Its author while they still may propose, or anyone who may decide |
 //! | Accept, reject, deprecate, supersede ([`may_decide`]) | The owner, a human admin, or a person member with the Coordinator preset; never an agent (the architect's ruling 9 of 2026-12-01) |
+//! | Reopen a rejected record, archive and restore ([`may_decide`], [`may_archive`]) | The same people (the architect's ruling 12 of 2026-12-02) |
 //!
 //! Nobody deletes a decision: only the room's deletion erases them. A decider label on a record is attribution, never authority,
 //! so nothing here reads one.
@@ -21,6 +22,10 @@ pub const DECISION_PROPOSED: &str = "decision.proposed";
 pub const DECISION_UPDATED: &str = "decision.updated";
 /// A decision's status changed. Its subject is the decision's ID; which way is in the record's own history.
 pub const DECISION_STATUS_CHANGED: &str = "decision.status_changed";
+/// A decision was archived. Its subject is the decision's ID.
+pub const DECISION_ARCHIVED: &str = "decision.archived";
+/// An archived decision was restored. Its subject is the decision's ID.
+pub const DECISION_RESTORED: &str = "decision.restored";
 
 /// Whether the caller may read the room's decisions: anyone the room resolves, exactly as for its Brief.
 pub fn may_read(_caller: &Caller) -> bool {
@@ -43,6 +48,11 @@ pub fn may_propose(caller: &Caller) -> bool {
 pub fn may_decide(caller: &Caller) -> bool {
     caller.kind == PrincipalKind::Person
         && (matches!(caller.role, Role::Owner | Role::Admin) || coordinates_plan(caller))
+}
+
+/// Whether the caller may archive or restore a decision: exactly those who may decide (ruling 12). Never an agent.
+pub fn may_archive(caller: &Caller) -> bool {
+    may_decide(caller)
 }
 
 /// Whether the caller may edit a proposed record's content: its author while they still may propose, or anyone who may decide.

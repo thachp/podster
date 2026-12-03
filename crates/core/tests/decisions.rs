@@ -17,6 +17,7 @@ fn replacement(status: DecisionStatus) -> Option<Replacement> {
     Some(Replacement {
         is_same: false,
         status,
+        archived: false,
     })
 }
 
@@ -191,6 +192,7 @@ fn the_lifecycle_has_only_its_own_moves() {
     let allowed = [
         (Proposed, Accepted),
         (Proposed, Rejected),
+        (Rejected, Proposed),
         (Accepted, Deprecated),
         (Accepted, Superseded),
         (Deprecated, Superseded),
@@ -213,6 +215,64 @@ fn the_lifecycle_has_only_its_own_moves() {
     }
     assert!(decide_status(Proposed, Rejected, &Content::default(), None).is_ok());
     assert!(decide_status(Accepted, Deprecated, &Content::default(), None).is_ok());
+}
+
+#[test]
+fn a_rejected_record_reopens_as_proposed_and_nothing_else_goes_back() {
+    // Ruling 12: rejected to proposed is the only move back, and it needs nothing written.
+    assert!(decide_status(Rejected, Proposed, &Content::default(), None).is_ok());
+    for from in [Accepted, Deprecated, Superseded, Proposed] {
+        assert_eq!(
+            decide_status(from, Proposed, &complete(), None),
+            Err(DecisionError::InvalidTransition),
+            "{from:?}"
+        );
+    }
+    assert_eq!(
+        decide_status(Rejected, Proposed, &complete(), replacement(Accepted)),
+        Err(DecisionError::InvalidArgument("superseded_by"))
+    );
+    // Reopened, it's editable again and accepted as any proposal is.
+    assert!(check_editable(Proposed).is_ok());
+    assert_eq!(
+        decide_status(Proposed, Accepted, &Content::default(), None),
+        Err(DecisionError::Incomplete)
+    );
+}
+
+#[test]
+fn a_new_proposal_needs_its_context() {
+    assert!(check_proposal(&complete()).is_ok());
+    assert_eq!(
+        check_proposal(&Content::default()),
+        Err(DecisionError::InvalidArgument("context"))
+    );
+}
+
+#[test]
+fn archiving_is_apart_from_status_and_freezes_the_record() {
+    assert!(check_archive_change(false, true).is_ok());
+    assert!(check_archive_change(true, false).is_ok());
+    assert_eq!(
+        check_archive_change(true, true),
+        Err(DecisionError::InvalidTransition)
+    );
+    assert_eq!(
+        check_archive_change(false, false),
+        Err(DecisionError::InvalidTransition)
+    );
+    assert!(check_not_archived(false).is_ok());
+    assert_eq!(check_not_archived(true), Err(DecisionError::Archived));
+    // An archived record can't replace another.
+    let archived = Some(Replacement {
+        is_same: false,
+        status: Accepted,
+        archived: true,
+    });
+    assert_eq!(
+        decide_status(Accepted, Superseded, &complete(), archived),
+        Err(DecisionError::InvalidReplacement)
+    );
 }
 
 #[test]
@@ -268,6 +328,7 @@ fn superseding_needs_another_accepted_record_and_only_it_names_one() {
     let itself = Some(Replacement {
         is_same: true,
         status: Accepted,
+        archived: false,
     });
     assert_eq!(
         decide_status(Accepted, Superseded, &complete(), itself),

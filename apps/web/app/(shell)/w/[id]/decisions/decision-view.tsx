@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { Pencil } from "lucide-react";
+import { Archive, ArchiveRestore, Pencil } from "lucide-react";
 import { useId, useState } from "react";
 import { AgentContent, type AgentAuthor } from "@/components/agent-content/agent-content";
 import { plainLine } from "@/components/agent-content/text";
@@ -11,7 +11,7 @@ import { Badge } from "@/components/ui/badge";
 import { CommandNotice, useCommands } from "../team/commands";
 import { explainRefusal } from "../team/model";
 import { DecisionEditor, type TaskChoice } from "./decision-editor";
-import { ACTION_LABELS, DECISION_REFUSALS, STATUS_LABELS, CATEGORY_LABELS, dateOf, decisionHref, missingFieldsToAccept, nextStatuses, templateOf, type BodyField, type Decision, type DecisionLink, type DecisionStatus } from "./model";
+import { ACTION_LABELS, DECISION_REFUSALS, STATUS_LABELS, CATEGORY_LABELS, dateOf, decisionHref, historyLabel, missingFieldsToAccept, nextStatuses, templateOf, type BodyField, type Decision, type DecisionLink, type DecisionStatus } from "./model";
 
 const LABEL = "text-xs font-semibold tracking-wide text-faint uppercase";
 const MAX_FIELD_CHARACTERS = 16_384;
@@ -76,8 +76,9 @@ function DecideBar({ roomId, decision, commands, onComplete }: { roomId: string;
 }
 
 /**
- * The moves after acceptance, for those the server says may decide: Deprecate, and Supersede, which asks which accepted decision
- * replaces it. Each sends the record's version, so a stale page is told so.
+ * The moves after a decision, for those the server says may decide: Deprecate, and Supersede, which asks which accepted decision
+ * replaces it, and Reopen for a rejected one (ruling 12), which makes it proposed and editable again. Each sends the record's
+ * version, so a stale page is told so. The server says no one may decide while the record is archived.
  */
 function StatusActions({ roomId, decision, replacements, archived }: { roomId: string; decision: Decision; replacements: DecisionLink[]; archived: boolean }) {
   const commands = useCommands(null);
@@ -95,7 +96,7 @@ function StatusActions({ roomId, decision, replacements, archived }: { roomId: s
     await commands.send(
       `/api/v1/workspaces/${encodeURIComponent(roomId)}/decisions/${encodeURIComponent(decision.id)}/status`,
       { version: decision.version, status, ...(supersededBy ? { superseded_by: supersededBy } : {}) },
-      `Marked ${decision.key} ${STATUS_LABELS[status].toLowerCase()}.`,
+      status === "proposed" ? `Reopened ${decision.key}. It's proposed again.` : `Marked ${decision.key} ${STATUS_LABELS[status].toLowerCase()}.`,
       { focus: true, explain, conflict: "This decision changed since you opened it. Nothing was saved." },
     );
     setPending(false);
@@ -152,6 +153,36 @@ function StatusActions({ roomId, decision, replacements, archived }: { roomId: s
 }
 
 /**
+ * Archive and Restore (issue 832, ruling 12), for those the server says may: the same people who decide, never an agent.
+ * Archiving changes no status; it takes the record out of the main list and freezes it until it's restored.
+ */
+function ArchiveAction({ roomId, decision }: { roomId: string; decision: Decision }) {
+  const commands = useCommands(null);
+  const [pending, setPending] = useState(false);
+  const restoring = decision.archived_at !== null;
+  const send = async () => {
+    setPending(true);
+    await commands.send(`/api/v1/workspaces/${encodeURIComponent(roomId)}/decisions/${encodeURIComponent(decision.id)}/${restoring ? "restore" : "archive"}`, { version: decision.version }, restoring ? `Restored ${decision.key}.` : `Archived ${decision.key}.`, {
+      focus: true,
+      explain,
+      conflict: "This decision changed since you opened it. Nothing was saved.",
+    });
+    setPending(false);
+  };
+  return (
+    <div className="flex flex-col gap-2">
+      <CommandNotice commands={commands} />
+      <div>
+        <Button type="button" kind="plain" disabled={pending || commands.retrying} onClick={() => void send()}>
+          {restoring ? <ArchiveRestore aria-hidden className="size-3.5" /> : <Archive aria-hidden className="size-3.5" />}
+          {restoring ? "Restore" : "Archive"}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/**
  * One decision, readable by anyone in the room. Its fields are content written by people or agents, so they're shown through
  * the inert agent-content path: links show their address and can't be followed. References are shown as text for the same
  * reason. The record that replaced it, and those it replaced, are this room's own pages, so they're links.
@@ -176,6 +207,12 @@ export function DecisionView({ roomId, decision, author, names, tasks, replaceme
       {mayDecide ? <DecideBar roomId={roomId} decision={decision} commands={deciding} onComplete={(accepting) => setEditing({ accepting })} /> : null}
       <div className="grid items-start gap-7 min-[900px]:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
         <Panel className="flex min-w-0 flex-col gap-5 px-[22px] py-5">
+          {decision.archived_at !== null ? (
+            <p className="rounded-lg bg-sunk p-3 text-sm">
+              Archived on {dateOf(decision.archived_at)}
+              {decision.archived_by ? ` by ${plainLine(names[decision.archived_by] ?? decision.archived_by)}` : ""}. It&apos;s out of the main list and can&apos;t change until it&apos;s restored. Its status and history are kept.
+            </p>
+          ) : null}
           {decision.status === "superseded" && decision.replacement ? (
             <p className="rounded-lg bg-sunk p-3 text-sm">
               Superseded by <LinkTo roomId={roomId} link={decision.replacement} />. This record stays as it was decided.
@@ -203,6 +240,7 @@ export function DecisionView({ roomId, decision, author, names, tasks, replaceme
               <span className="text-sm text-muted-foreground">{CATEGORY_LABELS[decision.category]}</span>
             </div>
             <StatusActions roomId={roomId} decision={decision} replacements={replacements} archived={archived} />
+            {decision.can.archive && !archived ? <ArchiveAction roomId={roomId} decision={decision} /> : null}
             <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-sm">
               <dt className="text-faint">Proposed</dt>
               <dd>
@@ -249,7 +287,7 @@ export function DecisionView({ roomId, decision, author, names, tasks, replaceme
               <ol className="flex flex-col gap-1.5">
                 {decision.history.map((change, index) => (
                   <li key={index}>
-                    {STATUS_LABELS[change.to]} on {dateOf(change.at)}
+                    {historyLabel(change)} on {dateOf(change.at)}
                     {change.actor_id ? ` by ${plainLine(names[change.actor_id] ?? change.actor_id)}` : ""}
                   </li>
                 ))}

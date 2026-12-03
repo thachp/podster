@@ -2,7 +2,9 @@
 //! asks this, and writes what it decides.
 //!
 //! A decision is an architecture ADR or a lean product or delivery record. It's made `proposed`, edited only while proposed,
-//! and then accepted or rejected; an accepted one can be deprecated or superseded by another accepted record in the same room.
+//! and then accepted or rejected; a rejected one can be reopened as proposed, and an accepted one can be deprecated or
+//! superseded by another accepted record in the same room. Apart from its status, a record can be archived and restored
+//! (the architect's ruling 12 of 2026-12-02): archiving hides it from the default list and freezes it, and changes nothing else.
 //! Nothing here wakes anyone or gates a task. Who may do each is `podster_policy::decisions`'s rule, never this module's.
 
 /// Decisions in a room, whatever their status. No record is ever deleted while the room lives, so this bounds the room.
@@ -37,8 +39,10 @@ pub enum DecisionError {
     LimitExceeded,
     /// `decision_incomplete`: accepting needs the outcome, rationale and consequences.
     Incomplete,
-    /// `invalid_replacement`: superseding needs another accepted record in the same room.
+    /// `invalid_replacement`: superseding needs another accepted record in the same room, and not an archived one.
     InvalidReplacement,
+    /// `decision_archived`: an archived record changes only by being restored.
+    Archived,
 }
 
 /// A decision's category, fixed when it's made, since its key's prefix comes from it.
@@ -83,7 +87,7 @@ impl Category {
     }
 }
 
-/// A decision's status. `rejected` and `superseded` are final.
+/// A decision's status. `superseded` is final; `rejected` only goes back to `proposed` (ruling 12).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DecisionStatus {
     Proposed,
@@ -134,6 +138,8 @@ pub struct Replacement {
     /// Whether it's the record being superseded itself.
     pub is_same: bool,
     pub status: DecisionStatus,
+    /// Whether it's archived: an archived record can't replace another.
+    pub archived: bool,
 }
 
 fn has_breaks(text: &str) -> bool {
@@ -253,6 +259,34 @@ pub fn check_version(current: i64, sent: i64) -> Result<(), DecisionError> {
     Ok(())
 }
 
+/// A new proposal says why it's needed: its context can't be empty (issue 832). Only a new one: a record made before this
+/// rule, or one whose context an edit empties, stays valid.
+pub fn check_proposal(content: &Content) -> Result<(), DecisionError> {
+    if content.context.is_empty() {
+        return Err(DecisionError::InvalidArgument("context"));
+    }
+    Ok(())
+}
+
+/// An archived record is frozen: no edit and no status change until it's restored. Checked before any other rule, so an
+/// archived record is always answered as archived.
+pub fn check_not_archived(archived: bool) -> Result<(), DecisionError> {
+    if archived {
+        return Err(DecisionError::Archived);
+    }
+    Ok(())
+}
+
+/// Archiving or restoring: `archive` true archives a record that isn't archived, and false restores one that is. Any status
+/// may be archived, and restoring gives back the record as it was, its status untouched. Asking for what already holds is
+/// `invalid_transition`.
+pub fn check_archive_change(archived: bool, archive: bool) -> Result<(), DecisionError> {
+    if archived == archive {
+        return Err(DecisionError::InvalidTransition);
+    }
+    Ok(())
+}
+
 /// A record's content changes only while it's proposed. After that, only its status moves.
 pub fn check_editable(status: DecisionStatus) -> Result<(), DecisionError> {
     if status != DecisionStatus::Proposed {
@@ -268,6 +302,7 @@ pub fn can_move(from: DecisionStatus, to: DecisionStatus) -> bool {
         (from, to),
         (Proposed, Accepted)
             | (Proposed, Rejected)
+            | (Rejected, Proposed)
             | (Accepted, Deprecated)
             | (Accepted, Superseded)
             | (Deprecated, Superseded)
@@ -275,7 +310,8 @@ pub fn can_move(from: DecisionStatus, to: DecisionStatus) -> bool {
 }
 
 /// Decides a status change. Accepting needs the outcome, rationale and consequences. Superseding needs a replacement that's
-/// another accepted record in the same room, and only superseding may name one.
+/// another accepted record in the same room, not archived, and only superseding may name one. Reopening, rejected back to
+/// proposed, needs nothing: the record is then edited and accepted as any proposal is.
 pub fn decide_status(
     from: DecisionStatus,
     to: DecisionStatus,
@@ -288,7 +324,7 @@ pub fn decide_status(
     match (to, replacement) {
         (DecisionStatus::Superseded, None) => Err(DecisionError::InvalidReplacement),
         (DecisionStatus::Superseded, Some(r))
-            if r.is_same || r.status != DecisionStatus::Accepted =>
+            if r.is_same || r.archived || r.status != DecisionStatus::Accepted =>
         {
             Err(DecisionError::InvalidReplacement)
         }

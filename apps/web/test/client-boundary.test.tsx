@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ReleaseSection } from "@/app/(shell)/w/[id]/settings/release-section";
-import { boundaryProblems, clientComponents, isClientSource } from "./client-boundary";
+import { appModules, boundaryProblems, clientComponents, importedValues, importStatements, isClientSource, resolveImport, serverEntries, serverImportsOfClientCode } from "./client-boundary";
 
 const Client = (_props: Record<string, unknown>) => null;
 const Server = ({ children }: { children?: React.ReactNode }) => <section>{children}</section>;
@@ -50,5 +50,49 @@ describe("the client boundary guard", () => {
     const Wraps = ({ pick }: { pick: () => number }) => <Client n={pick()} again={pick} />;
     expect(boundaryProblems(<Wraps pick={() => 2} />, clients)).toEqual(["<Client> prop again is a function"]);
     expect(boundaryProblems(<Server>{[<Client key="a" n={1} />]}</Server>, clients)).toEqual([]);
+  });
+});
+
+describe("the server import guard", () => {
+  it("reads import statements, their values and where they come from", () => {
+    const text = 'import "./side.css";\nimport type { A } from "./a";\nimport B, { c, type D, e as f } from \'./b\';\nimport * as all from "@/lib/x";\nimport {\n  g,\n  H,\n} from "../g";\nconst s = "import x from \'y\'";';
+    expect(importStatements(text)).toEqual([
+      { clause: "type { A }", from: "./a" },
+      { clause: "B, { c, type D, e as f }", from: "./b" },
+      { clause: "* as all", from: "@/lib/x" },
+      { clause: "{\n  g,\n  H,\n}", from: "../g" },
+    ]);
+    expect(importedValues("type { A }")).toEqual([]);
+    expect(importedValues("B, { c, type D, e as f }")).toEqual(["default", "c", "e"]);
+    expect(importedValues("* as all")).toEqual(["*"]);
+    expect(importedValues("{\n  g,\n  H,\n}")).toEqual(["g", "H"]);
+  });
+
+  it("resolves relative and @/ specifiers to the app's modules, and leaves packages alone", () => {
+    const known = new Set(["/app/w/settings/model.ts", "/app/w/team/grants.tsx", "/lib/x/index.ts"]);
+    expect(resolveImport("/app/w/settings/page.tsx", "./model", known)).toBe("/app/w/settings/model.ts");
+    expect(resolveImport("/app/w/settings/page.tsx", "../team/grants", known)).toBe("/app/w/team/grants.tsx");
+    expect(resolveImport("/app/w/settings/page.tsx", "@/lib/x", known)).toBe("/lib/x/index.ts");
+    expect(resolveImport("/app/w/settings/page.tsx", "react", known)).toBeNull();
+    expect(resolveImport("/app/w/settings/page.tsx", "./missing", known)).toBeNull();
+  });
+
+  // Issue 836: Code and releases' server render called a helper exported from the grant list's "use client" module.
+  it("names a helper a server module takes from a client module, and allows components and types", () => {
+    const files = {
+      "/app/w/settings/page.tsx": 'import { codeSection } from "./code-section";',
+      "/app/w/settings/code-section.tsx": 'import { mayGrant, Grants, type Props } from "../team/grants";\nimport type { Only } from "../team/types-only";',
+      "/app/w/team/grants.tsx": '"use client";\nimport { helper } from "./helper";\nexport const mayGrant = () => true;\nexport function Grants() { return null; }',
+      "/app/w/team/helper.ts": 'import { thing } from "./client-thing";',
+      "/app/w/team/types-only.ts": 'import { thing } from "./client-thing";',
+      "/app/w/team/client-thing.ts": '"use client";\nexport const thing = 1;',
+    };
+    expect(serverImportsOfClientCode(files, ["/app/w/settings/page.tsx"])).toEqual(["app/w/settings/code-section.tsx imports mayGrant from client module app/w/team/grants.tsx"]);
+  });
+
+  it("finds no server module in this app that calls into a client module", () => {
+    expect(serverEntries.some((path) => path.endsWith("/w/[id]/settings/page.tsx"))).toBe(true);
+    expect(Object.keys(appModules).length).toBeGreaterThan(serverEntries.length);
+    expect(serverImportsOfClientCode(appModules, serverEntries)).toEqual([]);
   });
 });

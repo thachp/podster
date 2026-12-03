@@ -9,7 +9,19 @@
 //   1. The browser itself comes from Playwright's own download host, with no apt.
 //   2. The system packages are tried up to three times, each attempt bounded, because a mirror that doesn't resolve
 //      makes apt wait ten minutes before it gives up. If they install, that's the normal path and nothing below changes
-//      what the run uses.
+//      what the run uses. Each attempt (`depsAttempt`) has three steps, so that a timer never stops dpkg halfway:
+//        a. `dpkg --configure -a`, which finishes anything an earlier attempt left half done and does nothing otherwise.
+//        b. Playwright's `install-deps` with apt in download-only mode, bounded by DOWNLOAD_SECONDS. This is where the
+//           packages are fetched, and stopping it is safe: dpkg hasn't run, and what was downloaded is kept for the
+//           next attempt.
+//        c. `install-deps` again, installing what (b) downloaded, bounded only against a hang. It still reaches the
+//           mirror: it runs `apt-get update` again, and fetches anything (b) didn't, such as a package published in
+//           between. A network failure there is retried like one in (b).
+//      apt itself retries a request (APT_SETTINGS). An attempt is tried again only when it failed in a way another try
+//      can fix (`aptFailure`: the network, the mirror, apt's lock, our own timer, dpkg left interrupted); anything else
+//      goes straight on to step 3. On 2026-12-02 (run 46965620707) the mirror sent about 250 kB a second, and a single
+//      90-second timer around the whole of `install-deps` stopped dpkg while it unpacked, so the next attempt failed at
+//      once with "dpkg was interrupted".
 //   3. Whatever happened, the browser is started once (browser-launch-check.mjs), which says which font draws each
 //      script the accessibility run times (Arabic, Thai, Hebrew). If it can't start, this fails with its error.
 //   4. THE FALLBACK, only if the packages couldn't be installed. Those accessibility checks put an upper bound on how
@@ -19,9 +31,10 @@
 //      WARNING_MARK, naming where each font came from, and goes on. If one still isn't, this fails and names it.
 //
 // The decision is `install` below, with what it does passed in, so install-browser-selftest.mjs runs it with no network.
-import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { childEnv } from "./child-env.mjs";
@@ -29,8 +42,40 @@ import { childEnv } from "./child-env.mjs";
 /** The line to search a run's log for: the run used the runner image's own libraries and fonts, and any pinned ones. */
 export const WARNING_MARK = "WARNING browser-system-packages-not-installed";
 export const ATTEMPTS = 3;
-/** One attempt at the packages takes about 8 seconds when the mirror answers. */
-export const DEPS_SECONDS = 90;
+/**
+ * The bound on downloading the packages in one attempt. On GitHub's Ubuntu 26.04 image `install-deps chromium` fetches
+ * about 35 MB (fonts, and newer versions of libraries the image has): seconds from a mirror that answers well, and about
+ * two and a half minutes at the 250 kB a second of run 46965620707. A stopped download is kept, so the next attempt
+ * goes on from it.
+ */
+export const DOWNLOAD_SECONDS = 180;
+/** The bound on installing what was downloaded, and on `dpkg --configure -a`: only against a hang. */
+export const INSTALL_SECONDS = 600;
+/** apt's own settings for every attempt: retry a failed request, give up on a silent connection, wait for its lock. */
+export const APT_SETTINGS = ['Acquire::Retries "3";', 'Acquire::http::Timeout "30";', 'Acquire::https::Timeout "30";', 'DPkg::Lock::Timeout "60";'];
+/** Failures another attempt can fix: the network, the mirror (mid-sync or overloaded), or apt's lock held by another apt. */
+export const TRANSIENT = [
+  /Temporary failure resolving/i,
+  /Could not resolve/i,
+  /Could not connect to/i,
+  /Unable to connect to/i,
+  /Connection timed out/i,
+  /Connection failed/i,
+  /Connection reset/i,
+  /Network is unreachable/i,
+  /No route to host/i,
+  /Failed to fetch/i,
+  /Unable to fetch some archives/i,
+  /Some index files failed to download/i,
+  /Hash Sum mismatch/i,
+  /File has unexpected size/i,
+  /Mirror sync in progress/i,
+  /Undetermined Error/i,
+  /\b50[0234]\s+(Internal Server Error|Bad Gateway|Service Unavailable|Gateway Time-?out)/i,
+  /Could not get lock/i,
+  // dpkg's own wording when another apt or dpkg holds its lock: `dpkg --configure -a` doesn't wait for it.
+  /dpkg (frontend lock|status database|lock)\b.*\blocked by another process/i,
+];
 export const backoffMs = (attempt) => attempt * 5_000;
 /** What `playwright install-deps chromium` adds to GitHub's Ubuntu 24.04 image, as of 2026-11-11: fonts only. */
 export const FONT_PACKAGES = "fonts-freefont-ttf fonts-ipafont-gothic fonts-tlwg-loma-otf fonts-unifont fonts-wqy-zenhei xfonts-cyrillic xfonts-scalable";
@@ -51,8 +96,52 @@ const table = (found, pinned = null) =>
     .join(", ");
 
 /**
+ * Why a step that ran as root under `timeout` failed, and whether another attempt can fix it. `run` is `{ status, output }`.
+ * Our own timer (124, or 137 once `timeout -k` had to kill) is transient: on a download it's a slow mirror, and on an
+ * install the next attempt's `dpkg --configure -a` finishes what it stopped.
+ */
+export function aptFailure({ status, output = "" }, seconds) {
+  if (status === 124 || status === 137) return { transient: true, why: `no answer in ${seconds} seconds` };
+  const lines = output.split(/\r?\n/).map((line) => line.trim());
+  const interrupted = lines.find((line) => /dpkg was interrupted/i.test(line));
+  if (interrupted) return { transient: true, why: interrupted.slice(0, 200) };
+  const network = lines.find((line) => TRANSIENT.some((pattern) => pattern.test(line)));
+  if (network) return { transient: true, why: network.slice(0, 200) };
+  const error = lines.filter((line) => /^E: /.test(line)).at(-1);
+  return { transient: false, why: `exit ${status}${error ? `: ${error.slice(0, 200)}` : ""}` };
+}
+
+/**
+ * One attempt at the browser's system packages, the three steps in the header. `root(args, seconds)` runs a command as
+ * root, bounded by `timeout`, and answers `{ status, output }`. `installDeps` is the Playwright command to run, ending in
+ * "install-deps <browser>"; `configs` are the APT_CONFIG files for downloading only and for installing. Answers
+ * `{ ok, why, retry }`.
+ */
+export async function depsAttempt({ root, installDeps, configs }) {
+  const recovered = await root(["env", "DEBIAN_FRONTEND=noninteractive", "dpkg", "--force-confdef", "--force-confold", "--configure", "-a"], INSTALL_SECONDS);
+  if (recovered.status !== 0) {
+    // Tried again only when it's transient, such as dpkg's lock held by another apt (dpkg doesn't wait for it, whatever
+    // DPkg::Lock::Timeout says). A dpkg that can't finish what it has won't on the next attempt either.
+    const { transient, why } = aptFailure(recovered, INSTALL_SECONDS);
+    return { ok: false, retry: transient, why: `dpkg --configure -a: ${why}` };
+  }
+  for (const [step, config, seconds] of [
+    ["downloading", configs.download, DOWNLOAD_SECONDS],
+    ["installing", configs.install, INSTALL_SECONDS],
+  ]) {
+    const done = await root(["env", `APT_CONFIG=${config}`, ...installDeps], seconds);
+    if (done.status !== 0) {
+      const { transient, why } = aptFailure(done, seconds);
+      return { ok: false, retry: transient, why: `${step} the packages: ${why}` };
+    }
+  }
+  return { ok: true };
+}
+
+/**
  * Installs and decides. `download()`, `deps()` and `pin(scripts)` answer `{ ok, why }`, `check()` answers what
- * browser-launch-check.mjs printed, or `{ started: false, error }`. Answers `{ code, path }`, where path is "packages",
+ * browser-launch-check.mjs printed, or `{ started: false, error }`. An answer with `retry: false` isn't tried again.
+ * Answers `{ code, path }`, where path is "packages",
  * "fallback" or "no-packages" (not Linux, where there are none to install).
  */
 export async function install({ platform, download, deps, pin, check, sleep, say }) {
@@ -62,6 +151,10 @@ export async function install({ platform, download, deps, pin, check, sleep, say
       last = await attempt();
       if (last.ok) return last;
       say(`${what}: attempt ${n} of ${ATTEMPTS} failed (${last.why})`);
+      if (last.retry === false) {
+        say(`${what}: not tried again, because that isn't a failure another attempt can fix`);
+        return last;
+      }
       if (n < ATTEMPTS) await sleep(backoffMs(n));
     }
     return last;
@@ -125,6 +218,33 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   // Playwright's installer and the browser are someone else's programs: the allow-listed environment, and where the
   // browsers are kept if that was moved.
   const env = childEnv(Object.fromEntries(["PLAYWRIGHT_BROWSERS_PATH", "CI"].filter((name) => process.env[name] !== undefined).map((name) => [name, process.env[name]])));
+  // apt's settings, in a folder of our own that's removed on exit: one file to download only, one to install.
+  let configFolder;
+  const aptConfigs = () => {
+    if (!configFolder) {
+      configFolder = mkdtempSync(join(tmpdir(), "podster-apt-"));
+      process.on("exit", () => rmSync(configFolder, { recursive: true, force: true }));
+      writeFileSync(join(configFolder, "install.conf"), `${APT_SETTINGS.join("\n")}\n`);
+      writeFileSync(join(configFolder, "download.conf"), `${[...APT_SETTINGS, 'APT::Get::Download-Only "true";'].join("\n")}\n`);
+    }
+    return { download: join(configFolder, "download.conf"), install: join(configFolder, "install.conf") };
+  };
+  // A command as root under `timeout`, its output shown as it comes and kept (the last 256 kB) to say why it failed.
+  const root = (args, seconds) =>
+    new Promise((done) => {
+      const bounded = ["timeout", "-k", "10", String(seconds), ...args];
+      const [command, ...rest] = process.getuid?.() === 0 ? bounded : ["sudo", "-n", ...bounded];
+      const child = spawn(command, rest, { cwd: here, stdio: ["ignore", "pipe", "pipe"], env });
+      let output = "";
+      const keep = (to) => (chunk) => {
+        to.write(chunk);
+        output = (output + chunk.toString("utf8")).slice(-256 * 1024);
+      };
+      child.stdout.on("data", keep(process.stdout));
+      child.stderr.on("data", keep(process.stderr));
+      child.on("error", (error) => done({ status: null, output: `${output}\nE: ${error.message}` }));
+      child.on("close", (status, signal) => done({ status: status ?? signal, output }));
+    });
   const ran = (command, args, options = {}) => {
     const result = spawnSync(command, args, { cwd: here, stdio: "inherit", env, ...options });
     if (result.error) return { ok: false, why: result.error.code === "ETIMEDOUT" ? "timed out" : result.error.message, result };
@@ -133,13 +253,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const { code, path } = await install({
     platform: process.platform,
     download: () => ran(process.execPath, [cli, "install", browserName], { timeout: 5 * 60_000 }),
-    // As root under `timeout`, so a mirror that never answers costs DEPS_SECONDS, and apt and everything it started is
-    // stopped with it. Playwright would otherwise call sudo itself, and a process it started that way can't be stopped
-    // from here.
+    // Each step as root under `timeout`, so a mirror that never answers costs DOWNLOAD_SECONDS, and apt and everything it
+    // started is stopped with it. Playwright would otherwise call sudo itself, and a process it started that way can't
+    // be stopped from here. apt's settings reach it through APT_CONFIG, set inside sudo, which would otherwise drop it.
     deps: () => {
-      const bounded = ["timeout", "-k", "10", String(DEPS_SECONDS), process.execPath, cli, "install-deps", browserName];
-      const { ok, why, result } = process.getuid?.() === 0 ? ran(bounded[0], bounded.slice(1)) : ran("sudo", ["-n", ...bounded]);
-      return { ok, why: result.status === 124 || result.status === 137 ? `no answer in ${DEPS_SECONDS} seconds` : why };
+      const configs = aptConfigs();
+      return depsAttempt({ root, installDeps: [process.execPath, cli, "install-deps", browserName], configs });
     },
     // Into the user's own font folder, which fontconfig reads and the browser's allow-listed environment (HOME) reaches.
     pin: (scripts) => {

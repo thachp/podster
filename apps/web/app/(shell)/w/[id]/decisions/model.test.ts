@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { categoryOf, linesOf, missingToAccept, nextStatuses, templateOf } from "./model";
+import { categoryOf, linesOf, missingFieldsToAccept, missingToAccept, nextStatuses, templateOf } from "./model";
 
 describe("the decision model", () => {
   it("offers only the lifecycle's own moves", () => {
@@ -22,6 +22,7 @@ describe("the decision model", () => {
     const empty = { context: "", drivers: "", options: "", outcome: "", rationale: "  ", consequences: "x" };
     expect(missingToAccept({ ...empty, category: "architecture" })).toEqual(["Decision outcome", "Why it wins"]);
     expect(missingToAccept({ ...empty, category: "product" })).toEqual(["Choice", "Rationale"]);
+    expect(missingFieldsToAccept(empty)).toEqual(["outcome", "rationale"]);
   });
 
   it("turns a box into one trimmed entry a line, without blanks or repeats", () => {

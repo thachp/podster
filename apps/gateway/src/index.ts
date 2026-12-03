@@ -11,7 +11,7 @@ import { deletingNow, handleOrgPeople, retryDepartures } from "./organizations";
 import { handleOrgDelete, handleOrgRestore, sweepOrgDeletions } from "./org-delete";
 import { handleRepositoryRecheck } from "./repository-recheck";
 import { mintAssertion, mintHostTokenSpend, type Identity } from "./assertion";
-import { CAPABILITIES, capabilitiesFor, InvalidArguments, jsonSchema, routeListing, toApiCall, zodShape, type ApiCall, type Capability, type ListingOptions } from "./capabilities";
+import { CAPABILITIES, capabilitiesFor, InvalidArguments, invalidArgumentsReason, jsonSchema, refusalReason, routeListing, toApiCall, zodShape, type ApiCall, type Capability, type ListingOptions } from "./capabilities";
 import { EMAIL_LINK_ROUTE, EMAIL_LINK_SECONDS, EMAIL_VERIFY_ROUTE, emailSignInEnabled, handleEmailLink, handleEmailVerify, linkMustNotReach, linkTokenHash, sendSignInLink, type EmailBinding } from "./email-sign-in";
 import { handleTestSignUp, isTestEmail, TEST_ID_PREFIX, TEST_SESSION_SECONDS, TEST_SIGNUP_ROUTE, testPeopleAdmitted } from "./test-people";
 import { handleA2aDownload, handleAgentDownload, isFilePath, serveFile } from "./downloads";
@@ -1546,15 +1546,16 @@ const mcpHandler = {
     // `deploy_release` is a tool only while the API itself says it answers the release routes (M6 step 6, 6g).
     for (const capability of capabilitiesFor(env, await routeListing(env.API))) {
       server.registerTool(capability.name, { description: capability.description, inputSchema: zodShape(capability) as any }, async (args: Record<string, unknown>) => {
-        const fail = (code: string) => ({ isError: true, content: [{ type: "text" as const, text: code }] });
+        // The code first, alone, then any reason the refusal gave (issue 870): its field and rule, never what was sent.
+        const fail = (code: string, reason?: string) => ({ isError: true, content: [{ type: "text" as const, text: code }, ...(reason ? [{ type: "text" as const, text: reason }] : [])] });
         try {
           const identity = await resolveAgent(env, "mcp_oauth", externalId);
           const { status, body } = await runCapability(env, identity, capability, args);
-          if (status >= 400) return fail(body?.error?.code ?? "error");
+          if (status >= 400) return fail(body?.error?.code ?? "error", refusalReason(body?.error));
           return { content: [{ type: "text" as const, text: JSON.stringify(body) }] };
         } catch (error) {
           if (error instanceof AgentRefused) return fail(error.message);
-          if (error instanceof InvalidArguments) return fail("invalid_argument");
+          if (error instanceof InvalidArguments) return fail("invalid_argument", invalidArgumentsReason(error));
           throw error;
         }
       });

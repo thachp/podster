@@ -256,12 +256,10 @@ fn held_by_another(sql: &SqlStorage, repo_id: i64, number: i64, task_id: &str) -
     .is_empty())
 }
 
-/// The pull request number a submission names. Anything but a positive whole number is no number at all.
+/// The pull request number a submission names. Anything but a positive whole number is no number at all, refused naming
+/// `pr_number` and why (issue 870).
 fn named_number(body: &Value) -> R<i64> {
-    body.get("pr_number")
-        .and_then(Value::as_i64)
-        .filter(|number| *number > 0)
-        .ok_or_else(ApiError::invalid_argument)
+    super::submit_fields::pr_number(body)
 }
 
 /// The pull request an approval is of: the one on record for this submission, in the room's linked repository. A

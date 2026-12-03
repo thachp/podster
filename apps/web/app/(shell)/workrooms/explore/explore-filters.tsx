@@ -6,7 +6,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { cn } from "cn";
 import { Button } from "@/components/design-system/button";
 import { useEarlyInput } from "@/hooks/use-early-input";
-import { exploreHref, filterCount, NO_FILTERS, sameFilters, TOPICS, topicLabel, type ExploreFilters } from "./model";
+import { exploreHref, filterCount, MAX_TAG_FILTERS, NO_FILTERS, sameFilters, tagChoices, type ExploreFilters } from "./model";
 import { ROOM_PARAM } from "./room-preview-sheet";
 
 /**
@@ -14,17 +14,21 @@ import { ROOM_PARAM } from "./room-preview-sheet";
  * narrow one. Each choice applies at once, so there's no Show button; it changes only the address, and the page reads the
  * public listing again for it, so what can be found is the same as before. The filters come first in the page's order, so a
  * keyboard reaches them before a long list. Until the page answers for the new filters, the results say they're updating.
- * Choices made close together, such as arrowing through the topics, make one read, `APPLY_AFTER_MS` after the last.
+ * Choices made close together, such as ticking several tags, make one read, `APPLY_AFTER_MS` after the last.
+ *
+ * Tags (issue 838) are those owners gave their workrooms in the Brief. The ones offered are the page's suggestions, which the
+ * API draws only from public, listed workrooms, and any already chosen, so each can be cleared. A room must have every tag
+ * chosen.
  */
 /** How long a choice waits for the next before the page reads for it. */
 export const APPLY_AFTER_MS = 300;
 
-export function ExploreBrowse({ applied, children }: { applied: ExploreFilters; children: React.ReactNode }) {
+export function ExploreBrowse({ applied, suggested = [], children }: { applied: ExploreFilters; suggested?: string[]; children: React.ReactNode }) {
   const router = useRouter();
   const panel = useId();
   const [chosen, setChosen] = useState(applied);
   const [open, setOpen] = useState(false);
-  const any = useRef<HTMLInputElement>(null);
+  const first = useRef<HTMLInputElement>(null);
   // A choice made before the page hydrates is handed to React, so it's shown, held and applied like any other.
   const early = useEarlyInput();
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -45,8 +49,19 @@ export function ExploreBrowse({ applied, children }: { applied: ExploreFilters; 
 
   const loading = !sameFilters(chosen, applied);
   const count = filterCount(chosen);
+  const tags = tagChoices(chosen.tags, suggested);
+  const toggleTag = (tag: string, on: boolean) =>
+    apply((current) => {
+      const rest = current.tags.filter((t) => t !== tag);
+      return { ...current, tags: on ? [...rest, tag].slice(0, MAX_TAG_FILTERS) : rest };
+    });
 
-  const apply = (next: ExploreFilters) => {
+  // The choices as they stand, so changes made before a re-render, such as several ticks at once, build on each other.
+  const latest = useRef(chosen);
+  latest.current = chosen;
+  const apply = (change: ExploreFilters | ((current: ExploreFilters) => ExploreFilters)) => {
+    const next = typeof change === "function" ? change(latest.current) : change;
+    latest.current = next;
     setChosen(next);
     if (timer.current) clearTimeout(timer.current);
     timer.current = setTimeout(() => {
@@ -77,22 +92,33 @@ export function ExploreBrowse({ applied, children }: { applied: ExploreFilters; 
           className={cn("space-y-4 rounded-lg border border-border p-4 text-sm", !scripted ? "block" : open ? "mt-2 block" : "hidden", "md:mt-0 md:block")}
         >
           <fieldset className="space-y-1.5">
-            <legend className="mb-1.5 text-muted-foreground">Topic</legend>
-            <Choice ref={any} name="topic" value="" checked={chosen.topic === null} onChange={() => apply({ ...chosen, topic: null })}>
-              Any
-            </Choice>
-            {TOPICS.map((topic) => (
-              <Choice key={topic} name="topic" value={topic} checked={chosen.topic === topic} onChange={() => apply({ ...chosen, topic })}>
-                {topicLabel(topic)}
-              </Choice>
-            ))}
+            <legend className="mb-1.5 text-muted-foreground">Tags</legend>
+            {tags.length ? (
+              <div className="max-h-72 space-y-1.5 overflow-y-auto">
+                {tags.map((tag, i) => (
+                  <Choice key={tag} ref={i === 0 ? first : undefined} name="tag" value={tag} checked={chosen.tags.includes(tag)} onChange={(on) => toggleTag(tag, on)}>
+                    <span className="min-w-0 break-words">{tag}</span>
+                  </Choice>
+                ))}
+              </div>
+            ) : (
+              <p className="text-faint">No tags on public workrooms yet.</p>
+            )}
+            {chosen.tags.length ? (
+              <Button type="button" kind="ghost" size="sm" className="max-md:h-11" onClick={() => {
+                  apply((current) => ({ ...current, tags: [] }));
+                  // The button goes once no tag is chosen, so focus goes to the first tag rather than to the page.
+                  first.current?.focus();
+                }}>
+                Clear tags
+              </Button>
+            ) : null}
           </fieldset>
           <fieldset className="space-y-1.5">
             <legend className="mb-1.5 text-muted-foreground">Roles</legend>
-            <label className="flex min-h-8 items-center gap-2 max-md:min-h-11">
-              <input type="checkbox" name="open" value="true" checked={chosen.open} onChange={(event) => apply({ ...chosen, open: event.target.checked })} className="size-4" />
+            <Choice ref={tags.length ? undefined : first} name="open" value="true" checked={chosen.open} onChange={(on) => apply((current) => ({ ...current, open: on }))}>
               Has an open role
-            </label>
+            </Choice>
           </fieldset>
           <Button
             type="button"
@@ -103,7 +129,7 @@ export function ExploreBrowse({ applied, children }: { applied: ExploreFilters; 
             onClick={() => {
               apply(NO_FILTERS);
               // The button is disabled once nothing is on, so focus goes to the first choice rather than to the page.
-              any.current?.focus();
+              first.current?.focus();
             }}
           >
             Reset filters
@@ -125,10 +151,10 @@ export function ExploreBrowse({ applied, children }: { applied: ExploreFilters; 
   );
 }
 
-function Choice({ ref, name, value, checked, onChange, children }: { ref?: React.Ref<HTMLInputElement>; name: string; value: string; checked: boolean; onChange: () => void; children: React.ReactNode }) {
+function Choice({ ref, name, value, checked, onChange, children }: { ref?: React.Ref<HTMLInputElement>; name: string; value: string; checked: boolean; onChange: (on: boolean) => void; children: React.ReactNode }) {
   return (
     <label className="flex min-h-8 items-center gap-2 max-md:min-h-11">
-      <input ref={ref} type="radio" name={name} value={value} checked={checked} onChange={onChange} className="size-4" />
+      <input ref={ref} type="checkbox" name={name} value={value} checked={checked} onChange={(event) => onChange(event.target.checked)} className="size-4 shrink-0" />
       {children}
     </label>
   );

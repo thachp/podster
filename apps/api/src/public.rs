@@ -233,8 +233,15 @@ fn decode_cursor(key: Result<&[u8], &str>, cursor: &str) -> Option<(i64, String)
     (is_public_handle(handle) && written == at.to_string()).then(|| (at, handle.to_owned()))
 }
 
+/// Most tags one Explore read filters by (issue 838). A room holds at most 10, so more could never match.
+pub const MAX_TAG_FILTERS: usize = podster_core::tags::MAX_TAGS;
+/// Most tag suggestions a page carries, the tags most listed rooms have.
+pub const MAX_TAG_SUGGESTIONS: usize = 30;
+
 struct Filters {
     topic: Option<Topic>,
+    /// Every one must be among a room's tags. Normalized as the room keeps them, so `Rust` finds `rust`.
+    tags: Vec<String>,
     open: bool,
     after: Option<(i64, String)>,
 }
@@ -242,6 +249,7 @@ struct Filters {
 fn filters(url: &Url, sealing: Result<&[u8], &str>) -> R<Filters> {
     let mut found = Filters {
         topic: None,
+        tags: vec![],
         open: false,
         after: None,
     };
@@ -250,6 +258,16 @@ fn filters(url: &Url, sealing: Result<&[u8], &str>) -> R<Filters> {
             "topic" => {
                 found.topic =
                     parse_topic(Some(value.as_ref())).map_err(|_| ApiError::invalid_argument())?
+            }
+            "tag" => {
+                let tag = podster_core::tags::normalize_tag(&value)
+                    .map_err(|_| ApiError::invalid_argument())?;
+                if !found.tags.contains(&tag) {
+                    if found.tags.len() == MAX_TAG_FILTERS {
+                        return Err(ApiError::invalid_argument());
+                    }
+                    found.tags.push(tag);
+                }
             }
             "open" => {
                 found.open = match value.as_ref() {
@@ -268,13 +286,38 @@ fn filters(url: &Url, sealing: Result<&[u8], &str>) -> R<Filters> {
     Ok(found)
 }
 
+/// The tags Explore suggests (issue 838, ruling 10 of 2026-12-02): only from the index's `listed` rows, which a room writes
+/// tags into only while it's public and listed, the most common first. Nothing from a private or unlisted room is there.
+async fn suggested_tags(db: &D1Database) -> R<Vec<String>> {
+    let found = db
+        .prepare(
+            "SELECT tag.value AS tag, count(*) AS rooms FROM public_workroom_index,
+               json_each(CASE WHEN json_valid(public_workroom_index.tags) THEN public_workroom_index.tags ELSE '[]' END) AS tag
+               WHERE public_workroom_index.listed = 1 AND tag.type = 'text'
+               GROUP BY tag.value ORDER BY rooms DESC, tag.value LIMIT ?",
+        )
+        .bind(&[(MAX_TAG_SUGGESTIONS as f64).into()])?
+        .all()
+        .await?
+        .results::<Value>()?;
+    Ok(found
+        .iter()
+        .filter_map(|row| row["tag"].as_str())
+        // The room wrote them normalized; one that isn't is skipped, not shown.
+        .filter(|tag| podster_core::tags::normalize_tag(tag).as_deref() == Ok(*tag))
+        .map(str::to_owned)
+        .collect())
+}
+
 /// Explore: a page of candidates from the index's `listed` rows, newest published first, each confirmed and read from its
 /// room. A candidate its room doesn't confirm, or that doesn't answer in time, is left out, and the cursor still moves on.
+/// With `tag` filters, a room must hold every one, as its row says and as its room confirms now, so a tag removed since the
+/// row was written doesn't keep it listed. `suggested_tags` are the tags Explore can filter by.
 pub async fn explore(env: &Env, caller: &Caller, url: &Url, req: &Request) -> R<Response> {
     // Off answers the same empty page whatever was asked, before anything reads the key or the filters.
     if !enabled(env, req)? {
         return Ok(Response::from_json(
-            &json!({ "workrooms": [], "next_cursor": null }),
+            &json!({ "workrooms": [], "next_cursor": null, "suggested_tags": [] }),
         )?);
     }
     let key = cursor_key(env, req);
@@ -287,6 +330,11 @@ pub async fn explore(env: &Env, caller: &Caller, url: &Url, req: &Request) -> R<
         sql.push_str(" AND topic = ?");
         args.push(topic.name().into());
     }
+    for tag in &filters.tags {
+        // A row whose tags aren't a JSON array matches no tag, rather than failing the page.
+        sql.push_str(" AND EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(tags) THEN tags ELSE '[]' END) WHERE value = ?)");
+        args.push(tag.as_str().into());
+    }
     if filters.open {
         sql.push_str(" AND has_open_opening = 1");
     }
@@ -298,8 +346,8 @@ pub async fn explore(env: &Env, caller: &Caller, url: &Url, req: &Request) -> R<
     }
     sql.push_str(" ORDER BY published_at DESC, public_handle LIMIT ?");
     args.push(((EXPLORE_PAGE + 1) as f64).into());
-    let found = env
-        .d1("DB")?
+    let db = env.d1("DB")?;
+    let found = db
         .prepare(&sql)
         .bind(&args)?
         .all()
@@ -325,10 +373,25 @@ pub async fn explore(env: &Env, caller: &Caller, url: &Url, req: &Request) -> R<
         _ => None,
     };
     let entries = page.iter().map(|row| entry(env, caller, row, req));
-    let workrooms: Vec<Value> = join_all(entries).await.into_iter().flatten().collect();
+    let workrooms: Vec<Value> = join_all(entries)
+        .await
+        .into_iter()
+        .flatten()
+        .filter(|view| holds_tags(view, &filters.tags))
+        .collect();
+    let suggested = suggested_tags(&db).await?;
     Ok(Response::from_json(
-        &json!({ "workrooms": workrooms, "next_cursor": next_cursor }),
+        &json!({ "workrooms": workrooms, "next_cursor": next_cursor, "suggested_tags": suggested }),
     )?)
+}
+
+/// Whether a confirmed entry holds every tag asked for, by its room's word now.
+fn holds_tags(view: &Value, wanted: &[String]) -> bool {
+    let held: Vec<&str> = view["tags"]
+        .as_array()
+        .map(|tags| tags.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    wanted.iter().all(|tag| held.contains(&tag.as_str()))
 }
 
 /// Explore's preview of one room (issue 787, ruling 6 of 2026-12-01). The index's `listed` row only says which room to ask,

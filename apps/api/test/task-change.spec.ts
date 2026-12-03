@@ -1408,6 +1408,8 @@ describe("a no-code task (the owner's ruling of 2026-12-03, issue 870)", () => {
     const got = await api(AGENT, "POST", `/v1/workspaces/${id}/tasks/${t.task}/repo-access`, {});
     expect([got.status, got.code], got.text).toEqual([409, "no_code_task"]);
     expect(await minted()).toEqual([]);
+  });
+});
 
 describe("a refused submission names its field and rule (issue 870)", () => {
   // A design note of about 4 KB, with a table, as the agent in issue 870 sent.

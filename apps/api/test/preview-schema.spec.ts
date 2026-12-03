@@ -267,7 +267,7 @@ describe("room schema step 64: a preview label is a row of app_label (M8 step 5)
       sql.exec("SELECT version FROM schema_version").one().version,
       sql.exec("SELECT count(*) AS n FROM script_delete").one().n,
       sql.exec("PRAGMA defer_foreign_keys").one().defer_foreign_keys,
-    ])).toEqual([latest - 16, 0, 0]);
+    ])).toEqual([latest - 17, 0, 0]);
     // Without the failpoint the same migration runs.
     await inRoom(id, (sql) => sql.exec("DROP TABLE fail_migration_reference"));
     expect(await api("GET", `/v1/workspaces/${id}`)).toBe(200);
@@ -318,7 +318,7 @@ describe("room schema step 64: a preview label is a row of app_label (M8 step 5)
     });
     expect(await api("GET", `/v1/workspaces/${id}`)).not.toBe(200);
     expect(await inRoom(id, (sql) => [sql.exec("SELECT version FROM schema_version").one().version, sql.exec("SELECT label FROM app_label").toArray(), sql.exec("SELECT count(*) AS n FROM release").one().n]))
-      .toEqual([latest - 16, [{ label: LABEL }], 2]);
+      .toEqual([latest - 17, [{ label: LABEL }], 2]);
     // Step 64 failed after deferring references, and the migration still turned deferred checking off before the
     // request went on: seen in that same request, and after it.
     expect(await inRoom(id, (sql) => sql.exec("SELECT deferred FROM report_migration_deferral").toArray())).toEqual([{ deferred: 0 }]);

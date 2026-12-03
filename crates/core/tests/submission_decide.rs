@@ -8,6 +8,7 @@
 //! How `decide` treats a submission's stored files: they count as content and toward the limit, and approving a submission
 //! that has them needs proof the room checked them.
 
+use podster_core::field_rules::FieldRule;
 use podster_core::files::ObjectState;
 use podster_core::submission_files::{check_approval, PinnedFile, RoomFile};
 use podster_core::TaskStatus::*;
@@ -120,7 +121,10 @@ fn a_submission_of_files_alone_needs_no_link_or_note() {
 fn nothing_at_all_is_still_refused() {
     assert_eq!(
         decide(&task(Accepted), "asg", submit(0), &with_files(0)).unwrap_err(),
-        CoreError::InvalidArgument("artifacts")
+        CoreError::InvalidField {
+            field: "artifacts",
+            rule: FieldRule::NothingSubmitted
+        }
     );
 }
 
@@ -141,7 +145,10 @@ fn links_and_files_together_stay_within_the_limit() {
             &with_files(4)
         )
         .unwrap_err(),
-        CoreError::InvalidArgument("artifacts")
+        CoreError::InvalidField {
+            field: "artifacts",
+            rule: FieldRule::TooMany(MAX_ARTIFACTS)
+        }
     );
 }
 

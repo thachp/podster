@@ -4,6 +4,7 @@
 //! Workspace Durable Object commits both, with outbox and idempotency rows, in one transaction. Who may issue a
 //! command is decided by `podster-policy`, before this runs.
 
+use field_rules::FieldRule;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub mod a2a;
@@ -21,6 +22,7 @@ pub mod custom_marker;
 pub mod cycles;
 pub mod decisions;
 pub mod expected_outputs;
+pub mod field_rules;
 pub mod files;
 pub mod hostname_recheck;
 pub mod hostname_requests;
@@ -332,6 +334,11 @@ pub enum CoreError {
     NotAllowed,
     /// `invalid_argument`
     InvalidArgument(&'static str),
+    /// `invalid_argument`, naming the field and the rule it broke (issue 870), never what was sent.
+    InvalidField {
+        field: &'static str,
+        rule: FieldRule,
+    },
     /// `files_not_checked`: `Verify` on a submission with files, without proof they were checked. A bug in the caller, never
     /// something a client can cause.
     FilesNotChecked,
@@ -347,7 +354,7 @@ impl CoreError {
             CoreError::SubmissionMismatch => "submission_mismatch",
             CoreError::SelfSignOff => "self_sign_off",
             CoreError::NotAllowed => "not_allowed",
-            CoreError::InvalidArgument(_) => "invalid_argument",
+            CoreError::InvalidArgument(_) | CoreError::InvalidField { .. } => "invalid_argument",
             CoreError::FilesNotChecked => "files_not_checked",
         }
     }
@@ -813,22 +820,37 @@ pub fn decide(
         } => {
             require_version(task, version)?;
             require_status(task, &[TaskStatus::Accepted])?;
+            // Each refusal names its field and rule (issue 870).
+            let invalid = |field, rule| CoreError::InvalidField { field, rule };
             if artifacts.len().saturating_add(observed.submission_files) > MAX_ARTIFACTS {
-                return Err(CoreError::InvalidArgument("artifacts"));
+                return Err(invalid("artifacts", FieldRule::TooMany(MAX_ARTIFACTS)));
             }
             for artifact in &artifacts {
-                require_artifact(artifact)?;
+                require_artifact(artifact).map_err(|e| match e {
+                    CoreError::InvalidArgument("uri") => {
+                        invalid("artifacts.uri", FieldRule::HttpsLink(MAX_URI_BYTES))
+                    }
+                    _ => invalid("artifacts.label", FieldRule::Text(MAX_LABEL_BYTES)),
+                })?;
             }
             if note.as_ref().is_some_and(|n| n.len() > MAX_NOTE_BYTES) {
-                return Err(CoreError::InvalidArgument("note"));
+                return Err(invalid("note", FieldRule::TooLong(MAX_NOTE_BYTES)));
             }
             let has_note = note.as_deref().is_some_and(|n| !n.trim().is_empty());
             if artifacts.is_empty() && observed.submission_files == 0 && !has_note {
-                return Err(CoreError::InvalidArgument("artifacts"));
+                return Err(invalid("artifacts", FieldRule::NothingSubmitted));
             }
-            require_reference(&commit_sha, "commit_sha")?;
+            require_reference(&commit_sha, "commit_sha")
+                .map_err(|_| invalid("commit_sha", FieldRule::Text(MAX_REFERENCE_BYTES)))?;
             if task.has_linked_repository && !repositories::names_commit(&commit_sha) {
-                return Err(CoreError::InvalidArgument("commit_sha"));
+                // A room with a linked repository links every task made once it's ready, so a note-only task needs a
+                // commit too. Whether it should is a product question (issue 870); the rule stands and says so.
+                let rule = if commit_sha.is_none() {
+                    FieldRule::RequiredForLinkedRepository
+                } else {
+                    FieldRule::FullCommitSha
+                };
+                return Err(invalid("commit_sha", rule));
             }
             if let (Some(head), Some(sha)) = (&observed.head_sha, &commit_sha) {
                 if head != sha {

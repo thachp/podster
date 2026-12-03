@@ -89,8 +89,10 @@ function stageOf(started: Started | null): 1 | 2 | 3 | 4 | "ended" {
  * answer. An expired, locked or canceled pairing can't be confirmed, so getting a new code starts a fresh one and never
  * makes a second agent.
  */
-export function RunnerPairing({ gateway, providers }: { gateway: string; providers: RunnerProvider[] }) {
+export function RunnerPairing({ gateway, providers: named }: { gateway: string; providers: RunnerProvider[] }) {
   const router = useRouter();
+  // Ready means verified: a provider without a Runner adapter is never offered, whatever the caller names.
+  const providers = named.filter((id) => RUNNER_PROVIDERS[id]?.adapter);
   const [provider, setProvider] = useState<RunnerProvider | null>(providers[0] ?? null);
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);

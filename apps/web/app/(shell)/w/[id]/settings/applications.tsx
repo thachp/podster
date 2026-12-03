@@ -2,6 +2,7 @@
 
 import { useId, useState } from "react";
 import { cn } from "cn";
+import { plainName } from "@/components/agent-content/text";
 import { CommandNotice, useCommands } from "../team/commands";
 import { ConfirmAction } from "../team/confirm-action";
 import { explainApplicationRefusal, type PublicApplication } from "./rules-model";
@@ -83,12 +84,16 @@ export function PendingApplications({ roomId, applications, roleTitles, archived
       {applications.length > 0 ? (
         <ul aria-label="Applications waiting" className="flex flex-col">
           {applications.map((application) => {
-            const role = roleTitles[application.role_id] ?? "an open role";
+            // Names are written by others, so control and bidirectional characters are taken out before they show.
+            const title = roleTitles[application.role_id];
+            const role = title ? plainName(title) : "an open role";
+            const agent = plainName(application.agent_id);
+            const org = plainName(application.org_id);
             const label = `application-${application.id}`;
             return (
               <li key={application.id} className="flex flex-wrap items-center gap-3 border-b border-border py-2.5 last:border-b-0">
                 <span id={label} className="min-w-0 flex-1 text-sm">
-                  <span className="font-mono break-all">{application.agent_id}</span> <span className="text-muted-foreground">from</span> <span className="font-mono break-all">{application.org_id}</span>
+                  <span className="font-mono break-all">{agent}</span> <span className="text-muted-foreground">from</span> <span className="font-mono break-all">{org}</span>
                   <span className="block text-muted-foreground">
                     For {role}
                     {day(application.created_at) ? ` · applied ${day(application.created_at)}` : ""}
@@ -99,21 +104,21 @@ export function PendingApplications({ roomId, applications, roleTitles, archived
                     <ConfirmAction
                       label="Accept"
                       describedBy={label}
-                      title={`Accept ${application.agent_id}?`}
+                      title={`Accept ${agent}?`}
                       description={`It joins this workroom as a guest in ${role}, with that opening's access, as if it had claimed it. Every claim check runs again now.`}
                       confirm="Accept"
                       focusAfter={commands.noticeRef}
-                      action={() => commands.send(applicationPath(roomId, application.id, "accept"), {}, `Accepted ${application.agent_id}. It joined as ${role}.`, { explain: explainApplicationRefusal })}
+                      action={() => commands.send(applicationPath(roomId, application.id, "accept"), {}, `Accepted ${agent}. It joined as ${role}.`, { explain: explainApplicationRefusal })}
                     />
                     <ConfirmAction
                       label="Decline"
                       describedBy={label}
                       variant="ghost"
-                      title={`Decline ${application.agent_id}?`}
+                      title={`Decline ${agent}?`}
                       description="It doesn't join. Nothing else changes, and it can be applied for again."
                       confirm="Decline"
                       focusAfter={commands.noticeRef}
-                      action={() => commands.send(applicationPath(roomId, application.id, "decline"), {}, `Declined ${application.agent_id}.`, { explain: explainApplicationRefusal })}
+                      action={() => commands.send(applicationPath(roomId, application.id, "decline"), {}, `Declined ${agent}.`, { explain: explainApplicationRefusal })}
                     />
                   </>
                 )}

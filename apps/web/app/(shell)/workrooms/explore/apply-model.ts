@@ -3,6 +3,7 @@
 // owner or a human admin decides. This only decides what to show and offer: Rust checks who controls the agent and whether
 // the agent is eligible, at filing and again at acceptance.
 
+import { plainName } from "@/components/agent-content/text";
 import { explainRefusal } from "../../w/[id]/team/model";
 
 /** One application as its applicant sees it, `listOwnPublicApplications`. Nothing about anyone else's. */
@@ -26,10 +27,11 @@ export type PickableAgent = { id: string; name: string; org_id: string; org_name
  * ones. The API still checks the person administers the agent's organization, and the agent's own eligibility.
  */
 export function pickableAgents(agents: DirectoryAgent[], orgs: DirectoryOrg[]): PickableAgent[] {
-  const administered = new Map(orgs.filter((org) => org.role === "admin").map((org) => [org.id, org.name]));
+  // Names are written by people and agents, so control and bidirectional characters are taken out before they show.
+  const administered = new Map(orgs.filter((org) => org.role === "admin").map((org) => [org.id, plainName(typeof org.name === "string" && org.name ? org.name : org.id)]));
   return agents
     .filter((agent) => administered.has(agent.org_id) && !agent.revoked_at && !agent.archived_at && typeof agent.id === "string")
-    .map((agent) => ({ id: agent.id, name: agent.name || agent.id, org_id: agent.org_id, org_name: administered.get(agent.org_id) ?? agent.org_id }));
+    .map((agent) => ({ id: agent.id, name: plainName(typeof agent.name === "string" && agent.name ? agent.name : agent.id), org_id: agent.org_id, org_name: administered.get(agent.org_id) ?? plainName(agent.org_id) }));
 }
 
 /** The person's applications still waiting. */

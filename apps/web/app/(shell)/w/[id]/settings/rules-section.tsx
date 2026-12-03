@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { plainName } from "@/components/agent-content/text";
 import { ReadFailure } from "@/components/shell/read-failure";
 import { Notice, SettingsRow } from "@/components/design-system/layout";
 import { gatewayQuery } from "@/lib/gateway/server";
@@ -89,7 +90,7 @@ export async function rulesSection(id: string, room: Workroom): Promise<React.Re
   // Applications (issue 894) are read only when the claims read says some are waiting, with the openings to name them by.
   const waiting = claims?.pending_applications ?? 0;
   const [applications, roles] = waiting > 0 ? await Promise.all([settled(gatewayQuery<PublicApplications>(`/api/v1/workspaces/${id}/public-applications`)), settled(gatewayQuery<RoleRead>(`/api/v1/workspaces/${id}/roles`))]) : [null, null];
-  const roleTitles = roles?.ok && Array.isArray(roles.data?.roles) ? Object.fromEntries(roles.data.roles.map((role) => [role.id, role.title])) : {};
+  const roleTitles = roles?.ok && Array.isArray(roles.data?.roles) ? Object.fromEntries(roles.data.roles.map((role) => [role.id, plainName(role.title)])) : {};
 
   return (
     <>

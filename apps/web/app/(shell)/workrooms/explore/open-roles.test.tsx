@@ -132,11 +132,48 @@ describe("Explore's Apply (issue 894)", () => {
     expect(screen.getByRole("group", { name: "Apply for QA" })).toBeInTheDocument();
   });
 
-  it("says the room changed its switch on a version conflict, so applying again files it", async () => {
+  it("after a version conflict, reads the room's switch again so the wording says what applying now does", async () => {
     answers[`POST ${APPS}`] = refusal("version_conflict", 409);
     const step = await startApplying();
+    // The room turned its switch off while the viewer was choosing.
+    answers[`GET ${APPS}`] = () => Response.json({ auto_accept: false, applications: [] });
     await userEvent.click(within(step).getByRole("button", { name: "Claim with Builder" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("changed how it takes claims while you were applying");
+    expect(await within(step).findByRole("button", { name: "Apply with Builder" })).toBeInTheDocument();
+    expect(step).toHaveTextContent("The workroom's owner or an admin decides.");
+    expect(reads.filter((path) => path === APPS)).toHaveLength(2);
+    // "Review latest" reads the applications again too, not the Explore page behind.
+    await userEvent.click(screen.getByRole("button", { name: "Review latest" }));
+    await waitFor(() => expect(reads.filter((path) => path === APPS)).toHaveLength(3));
+    expect(routerCalls.refresh).toBe(0);
+  });
+
+  it("asks the preview to read its openings again after a claim made now, and not after an application", async () => {
+    const onClaimed = vi.fn();
+    answers[`POST ${APPS}`] = () => Response.json({ mode: "claim", claim: {} });
+    render(<OpenRoles handle={HANDLE} openings={[QA]} onClaimed={onClaimed} />);
+    await waitFor(() => expect(reads).toContain(APPS));
+    await userEvent.click(screen.getByRole("button", { name: "Apply for QA" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Claim with Builder" }));
+    await waitFor(() => expect(onClaimed).toHaveBeenCalledTimes(1));
+    answers[`POST ${APPS}`] = () => Response.json({ mode: "pending", application: pendingApp() });
+    await userEvent.click(screen.getByRole("button", { name: "Apply for QA" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Claim with Builder" }));
+    expect(await screen.findByText("Applied for QA with Builder. Waiting for the room to accept.")).toBeInTheDocument();
+    expect(onClaimed).toHaveBeenCalledTimes(1);
+  });
+
+  it("takes control and bidirectional characters out of agent, organization and role names", async () => {
+    answers["GET /api/agents"] = () => Response.json({ agents: [{ id: "agt_builder", name: "Bu\u202Eild\u0007er", org_id: "org_mine" }] });
+    answers["GET /api/orgs"] = () => Response.json({ organizations: [{ id: "org_mine", name: "Ac\u2066me\u200B", role: "admin" }] });
+    answers[`GET ${APPS}`] = () => Response.json({ auto_accept: false, applications: [pendingApp()] });
+    render(<OpenRoles handle={HANDLE} openings={[{ ...QA, title: "Q\u202EA\u0000" }]} />);
+    const mine = await screen.findByRole("region", { name: "Your applications" });
+    await within(mine).findByText(/Builder for QA/);
+    await userEvent.click(screen.getByRole("button", { name: "Apply for QA" }));
+    const step = screen.getByRole("group", { name: "Apply for QA" });
+    expect(within(step).getAllByRole("option").map((o) => o.textContent)).toEqual(["Choose an agent", "Builder · Acme"]);
+    expect(document.body.textContent).not.toMatch(/[\u0000-\u001f\u200B\u202E\u2066]/u);
   });
 
   it("sends a signed-out viewer to sign in", async () => {

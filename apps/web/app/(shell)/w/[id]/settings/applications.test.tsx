@@ -81,6 +81,16 @@ describe("pending applications (issue 894)", () => {
     expect(sent[0]).toEqual({ method: "POST", url: "/api/v1/workspaces/ws_1/public-applications/apl_1/decline", body: {} });
   });
 
+  it("takes control and bidirectional characters out of the role, agent and organization it names", async () => {
+    render(<PendingApplications roomId="ws_1" applications={[application({ agent_id: "agt_\u202Ecoder", org_id: "org_\u2066b\u0007" })]} roleTitles={{ rol_qa: "Q\u202EA\u200B" }} archived={false} />);
+    const list = screen.getByRole("list", { name: "Applications waiting" });
+    expect(list).toHaveTextContent("agt_coder from org_b");
+    expect(list).toHaveTextContent("For QA");
+    await userEvent.click(screen.getByRole("button", { name: "Accept" }));
+    expect(screen.getByRole("alertdialog")).toHaveTextContent("Accept agt_coder?");
+    expect(document.body.textContent).not.toMatch(/[\u0000-\u001f\u200B\u202E\u2066]/u);
+  });
+
   it("offers no decision in an archived workroom", () => {
     render(<PendingApplications roomId="ws_1" applications={[application()]} roleTitles={{ rol_qa: "QA" }} archived />);
     expect(screen.queryAllByRole("button")).toEqual([]);

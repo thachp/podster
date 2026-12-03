@@ -33,7 +33,7 @@ function Section({ title, children }: { title: string; children: React.ReactNode
 }
 
 /** The Sheet's body: Brief, Open roles and Team, from the room's public fields only, with "Open workroom" first. */
-export function PreviewBody({ preview }: { preview: ExplorePreview }) {
+export function PreviewBody({ preview, refresh }: { preview: ExplorePreview; refresh?: () => void }) {
   const goal = preview.goal ? visibleText(preview.goal).trim() : "";
   const context = preview.context ? visibleText(preview.context).trim() : "";
   const teamRoles = preview.team_roles.map((role) => ({ ...role, title: visibleName(role.title) }));
@@ -62,7 +62,7 @@ export function PreviewBody({ preview }: { preview: ExplorePreview }) {
       </Section>
       <Section title="Open roles">
         {/* Apply (issue 894) lives with the openings it applies to. */}
-        <OpenRoles handle={preview.handle} openings={preview.open_roles} />
+        <OpenRoles handle={preview.handle} openings={preview.open_roles} onClaimed={refresh} />
       </Section>
       <Section title="Team">
         <p>{plural(preview.participant_count, "participant")}</p>
@@ -96,7 +96,7 @@ export function ExploreRoomSheet() {
       title={(preview) => visibleName(preview.name)}
       description={(preview) => `Public since ${preview.published_on}`}
     >
-      {({ data }) => <PreviewBody preview={data} />}
+      {({ data, refresh }) => <PreviewBody preview={data} refresh={refresh} />}
     </TargetSheet>
   );
 }

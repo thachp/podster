@@ -18,6 +18,11 @@ describe("Apply's model (issue 894)", () => {
     ]);
   });
 
+  it("takes control and bidirectional characters out of agent and organization names", () => {
+    const [agent] = pickableAgents([{ id: "agt_a", name: "Ev\u202Eil\u0007", org_id: "org_a" }], [{ id: "org_a", name: "\u2066Acme\u200B", role: "admin" }]);
+    expect(agent).toEqual({ id: "agt_a", name: "Evil", org_id: "org_a", org_name: "Acme" });
+  });
+
   it("keeps only applications still waiting", () => {
     const base = { agent_id: "agt_a", role_id: "r", created_at: 1, decided_at: null };
     expect(pendingOf([{ ...base, id: "1", status: "pending" }, { ...base, id: "2", status: "declined" }, { ...base, id: "3", status: "superseded" }]).map((a) => a.id)).toEqual(["1"]);

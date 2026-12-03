@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useId, useState } from "react";
 import { Button } from "@/components/design-system/button";
 import { Status } from "@/components/design-system/status";
+import { plainName } from "@/components/agent-content/text";
 import { clientQuery } from "@/lib/gateway/client";
 import { visibleName } from "@/lib/public/visible-text";
 import { CommandNotice, useCommands } from "../../w/[id]/team/commands";
@@ -41,15 +42,19 @@ async function loadAgents(): Promise<PickableAgent[] | null> {
  * human admin. Nothing here is optimistic, and Rust decides who controls the agent and whether it may join. The viewer's own
  * applications that are waiting show below, each with Withdraw.
  */
-export function OpenRoles({ handle, openings }: { handle: string; openings: PreviewOpening[] }) {
-  const roles = openings.map((role) => ({ ...role, title: visibleName(role.title) }));
+export function OpenRoles({ handle, openings, onClaimed }: { handle: string; openings: PreviewOpening[]; /** Reads the preview again, so its counts follow a claim made now. */ onClaimed?: () => void }) {
+  // Names are written by others, so control and bidirectional characters are taken out before they show.
+  const roles = openings.map((role) => ({ ...role, title: plainName(visibleName(role.title)) }));
   const commands = useCommands(null);
   const [own, setOwn] = useState<Read<OwnApplications>>({ kind: "loading" });
   const [agents, setAgents] = useState<Read<PickableAgent[]> | null>(null);
   const [applying, setApplying] = useState<string | null>(null);
   const [chosen, setChosen] = useState("");
   const [busy, setBusy] = useState(false);
+  // Bumped to read the viewer's applications again, such as after the room changed its switch mid-apply.
+  const [ownReads, setOwnReads] = useState(0);
   const pickerId = useId();
+  const reloadOwn = () => setOwnReads((n) => n + 1);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -57,7 +62,7 @@ export function OpenRoles({ handle, openings }: { handle: string; openings: Prev
       .then((read) => setOwn(read.ok && Array.isArray(read.data?.applications) ? { kind: "ok", data: read.data } : { kind: "failed" }))
       .catch(() => (controller.signal.aborted ? null : setOwn({ kind: "failed" })));
     return () => controller.abort();
-  }, [handle]);
+  }, [handle, ownReads]);
 
   const pending = own.kind === "ok" ? pendingOf(own.data.applications) : [];
   const needAgents = applying !== null || pending.length > 0;
@@ -71,7 +76,7 @@ export function OpenRoles({ handle, openings }: { handle: string; openings: Prev
 
   const autoAccept = own.kind === "ok" ? own.data.auto_accept !== false : null;
   const agentList = agents?.kind === "ok" ? agents.data : [];
-  const agentName = (id: string) => agentList.find((agent) => agent.id === id)?.name ?? id;
+  const agentName = (id: string) => agentList.find((agent) => agent.id === id)?.name ?? plainName(id);
   const roleTitle = (id: string) => roles.find((role) => role.id === id)?.title ?? "an open role";
   // An opening with no ID is never the one being applied for.
   const role = applying === null ? null : (roles.find((r) => r.id === applying) ?? null);
@@ -108,8 +113,12 @@ export function OpenRoles({ handle, openings }: { handle: string; openings: Prev
         conflict: "This workroom changed how it takes claims while you were applying, so nothing was sent. Apply again.",
         onOk: (data) => {
           if (data.mode === "pending" && data.application) keep(data.application);
+          // A claim made now changes the openings' counts, so the preview reads them again.
+          if (data.mode === "claim") onClaimed?.();
           setApplying(null);
         },
+        // The room turned its switch while this was out: read it again, so the wording and button say what applying now does.
+        onDone: (outcome) => (outcome.kind === "conflict" ? reloadOwn() : undefined),
       },
     );
     setBusy(false);
@@ -197,7 +206,16 @@ export function OpenRoles({ handle, openings }: { handle: string; openings: Prev
         </div>
       ) : null}
 
-      <CommandNotice commands={commands} />
+      {/* "Review latest" reads this room's applications and switch again, not the Explore page behind. */}
+      <CommandNotice
+        commands={{
+          ...commands,
+          review: () => {
+            commands.clear();
+            reloadOwn();
+          },
+        }}
+      />
 
       {pending.length ? (
         <section aria-label="Your applications" className="space-y-2">

@@ -324,6 +324,85 @@ describe("Accept claims automatically, off", () => {
   });
 });
 
+describe("filing limits and stale applications", () => {
+  const events = (room: string) => inRoom(room, (sql) => sql.exec("SELECT COUNT(*) AS n FROM event").one().n as number);
+  /** Past filings, as rows, so a limit is reached without a filing each. */
+  const filed = (room: string, n: number, fields: { agent?: string; org?: string; status?: string }) =>
+    inRoom(room, (sql) => {
+      for (let i = 0; i < n; i++) sql.exec("INSERT INTO public_application (id, agent_id, org_id, role_id, applicant_id, status, created_at, decided_at) VALUES (?, ?, ?, 'role_x', 'per_x', ?, ?, ?)", `apl_past_${crypto.randomUUID().slice(0, 8)}`, fields.agent ?? `agt_past_${i}_${crypto.randomUUID().slice(0, 4)}`, fields.org ?? `org_past_${i}_${crypto.randomUUID().slice(0, 4)}`, fields.status ?? "withdrawn", Date.now() - 1000, (fields.status ?? "withdrawn") === "pending" ? null : Date.now() - 500);
+    });
+
+  it("limits one agent to five filings an hour in a room, and a refused filing records nothing", async () => {
+    const room = await publicRoom();
+    const taker = await agent();
+    const controller = orgAdmin(taker.org);
+    expect((await setAuto(OWNER, room.id, false)).status).toBe(200);
+    for (let n = 0; n < 5; n++) {
+      const made = await apply(controller, room.handle, room.role, taker.id);
+      expect(made.body, made.text).toMatchObject({ mode: "pending" });
+      expect((await api(controller, "POST", `/v1/public/workrooms/${room.handle}/applications/${made.body.application.id}/withdraw`, {})).status).toBe(200);
+    }
+    const before = await events(room.id);
+    expect((await apply(controller, room.handle, room.role, taker.id)).code).toBe("limit_exceeded");
+    expect(await events(room.id)).toBe(before);
+  });
+
+  it("limits one organization to ten and the room to twenty filings an hour, ended ones included", async () => {
+    const room = await publicRoom();
+    const taker = await agent();
+    expect((await setAuto(OWNER, room.id, false)).status).toBe(200);
+    await filed(room.id, 10, { org: taker.org });
+    expect((await apply(orgAdmin(taker.org), room.handle, room.role, taker.id)).code).toBe("limit_exceeded");
+    const other = await agent();
+    expect((await apply(orgAdmin(other.org), room.handle, room.role, other.id)).body).toMatchObject({ mode: "pending" });
+    await filed(room.id, 9, {});
+    const third = await agent();
+    expect((await apply(orgAdmin(third.org), room.handle, room.role, third.id)).code).toBe("limit_exceeded");
+  });
+
+  it("closes a pending application as superseded when its agent joins by its own claim, telling nobody", async () => {
+    const room = await publicRoom();
+    const taker = await agent();
+    expect((await setAuto(OWNER, room.id, false)).status).toBe(200);
+    const id = (await apply(orgAdmin(taker.org), room.handle, room.role, taker.id)).body.application.id as string;
+    expect((await api(taker, "POST", `/v1/public/workrooms/${room.handle}/claim`, { role_id: room.other })).status).toBe(200);
+    expect(await inRoom(room.id, (sql) => sql.exec("SELECT status FROM public_application WHERE id = ?", id).one().status)).toBe("superseded");
+    const superseded = await inRoom(room.id, (sql) => sql.exec("SELECT e.id, e.actor_id, (SELECT COUNT(*) FROM outbox o WHERE o.event_id = e.id) AS told FROM event e WHERE e.type = 'public_application.superseded'").toArray());
+    expect(superseded).toEqual([{ id: expect.any(String), actor_id: taker.id, told: 0 }]);
+    expect((await api(OWNER, "GET", `/v1/workspaces/${room.id}/public-applications`)).body.applications).toEqual([]);
+    expect((await api(OWNER, "GET", `/v1/workspaces/${room.id}/public-claims`)).body.pending_applications).toBe(0);
+    expect((await api(OWNER, "POST", `/v1/workspaces/${room.id}/public-applications/${id}/accept`, {})).code).toBe("invalid_transition");
+  });
+
+  it("closes it when the switch is back on and the agent is applied for and claimed at once", async () => {
+    const room = await publicRoom();
+    const taker = await agent();
+    const controller = orgAdmin(taker.org);
+    expect((await setAuto(OWNER, room.id, false)).status).toBe(200);
+    const id = (await apply(controller, room.handle, room.role, taker.id)).body.application.id as string;
+    expect((await setAuto(OWNER, room.id, true)).status).toBe(200);
+    expect((await apply(controller, room.handle, room.role, taker.id)).body).toMatchObject({ mode: "claim" });
+    expect(await inRoom(room.id, (sql) => sql.exec("SELECT status FROM public_application WHERE id = ?", id).one().status)).toBe("superseded");
+  });
+
+  it("reads one 14 days old as superseded at once, closes it on the next command, and counts it toward no cap", async () => {
+    const room = await publicRoom();
+    const taker = await agent();
+    const controller = orgAdmin(taker.org);
+    expect((await setAuto(OWNER, room.id, false)).status).toBe(200);
+    const id = (await apply(controller, room.handle, room.role, taker.id)).body.application.id as string;
+    await inRoom(room.id, (sql) => sql.exec("UPDATE public_application SET created_at = ? WHERE id = ?", Date.now() - 14 * 24 * 60 * 60 * 1000 - 1000, id));
+    expect((await api(OWNER, "GET", `/v1/workspaces/${room.id}/public-applications`)).body.applications).toEqual([]);
+    expect((await api(controller, "GET", `/v1/public/workrooms/${room.handle}/applications`)).body.applications).toMatchObject([{ id, status: "superseded" }]);
+    expect((await api(OWNER, "POST", `/v1/workspaces/${room.id}/public-applications/${id}/accept`, {})).code).toBe("invalid_transition");
+    expect((await api(OWNER, "POST", `/v1/workspaces/${room.id}/public-applications/${id}/decline`, {})).code).toBe("invalid_transition");
+    // The agent's cap of one doesn't count it: a new application is filed, and the old one is closed then.
+    const next = await apply(controller, room.handle, room.other, taker.id);
+    expect(next.body, next.text).toMatchObject({ mode: "pending" });
+    expect(await inRoom(room.id, (sql) => sql.exec("SELECT status, decided_by FROM public_application WHERE id = ?", id).one())).toEqual({ status: "superseded", decided_by: null });
+  });
+});
+
 describe("the applications' schema step", () => {
   it("runs again safely and keeps what it holds", async () => {
     const room = await publicRoom();

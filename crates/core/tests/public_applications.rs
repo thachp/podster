@@ -40,6 +40,17 @@ fn only_a_pending_application_moves_and_a_retry_changes_nothing() {
         decide_application(ApplicationStatus::Accepted, ApplicationVerb::Decline),
         Err(ApplicationDecided)
     );
+    // A superseded one takes no verb at all.
+    for verb in [
+        ApplicationVerb::Accept,
+        ApplicationVerb::Decline,
+        ApplicationVerb::Withdraw,
+    ] {
+        assert_eq!(
+            decide_application(ApplicationStatus::Superseded, verb),
+            Err(ApplicationDecided)
+        );
+    }
     assert_eq!(ApplicationDecided.code(), "invalid_transition");
 }
 
@@ -97,4 +108,46 @@ fn the_caps_are_small() {
     assert_eq!(MAX_ROOM_PENDING_APPLICATIONS, 20);
     assert_eq!(MAX_ORG_PENDING_APPLICATIONS_PER_ROOM, 5);
     assert_eq!(MAX_AGENT_PENDING_APPLICATIONS_PER_ROOM, 1);
+}
+
+#[test]
+fn a_pending_application_goes_stale_when_its_agent_joins_or_after_14_days() {
+    let day = 24 * 60 * 60 * 1000;
+    assert!(!is_stale(0, 13 * day, false));
+    assert!(!is_stale(0, 14 * day - 1, false));
+    assert!(is_stale(0, 14 * day, false));
+    assert!(is_stale(0, 0, true));
+    // A filing time in the future isn't stale.
+    assert!(!is_stale(5 * day, 0, false));
+    assert_eq!(STALE_AFTER_MS, 14 * day);
+}
+
+#[test]
+fn filing_is_limited_an_hour_agent_then_org_then_room() {
+    let none = FilingCounts::default();
+    assert_eq!(check_filing_rate(none), Ok(()));
+    assert_eq!(
+        check_filing_rate(FilingCounts {
+            agent: 4,
+            org: 9,
+            room: 19
+        }),
+        Ok(())
+    );
+    assert_eq!(
+        check_filing_rate(FilingCounts { agent: 5, ..none }),
+        Err(ApplicationLimit::AgentHourly)
+    );
+    assert_eq!(
+        check_filing_rate(FilingCounts { org: 10, ..none }),
+        Err(ApplicationLimit::OrgHourly)
+    );
+    assert_eq!(
+        check_filing_rate(FilingCounts { room: 20, ..none }),
+        Err(ApplicationLimit::RoomHourly)
+    );
+    assert_eq!(MAX_AGENT_FILINGS_PER_HOUR, 5);
+    assert_eq!(MAX_ORG_FILINGS_PER_HOUR, 10);
+    assert_eq!(MAX_ROOM_FILINGS_PER_HOUR, 20);
+    assert_eq!(FILING_WINDOW_MS, 60 * 60 * 1000);
 }

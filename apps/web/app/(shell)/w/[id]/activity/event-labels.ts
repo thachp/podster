@@ -32,6 +32,7 @@ export const EVENT_LABELS = {
   "public_application.accepted": "accepted an application for a role opening",
   "public_application.declined": "declined an application for a role opening",
   "public_application.withdrawn": "withdrew an application for a role opening",
+  "public_application.superseded": "had an application for a role opening closed, as no longer needed",
 
   // Files.
   "object.upload_created": "started uploading a file",

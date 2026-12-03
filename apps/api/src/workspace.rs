@@ -5056,7 +5056,7 @@ impl Workspace {
                 ["brief"] => queries::get_brief(&sql, &who),
                 ["visibility"] => visibility::read(&sql, &who, public_rooms),
                 ["public-claims"] => public_claims::read(&sql, &who.caller, now_ms()),
-                ["public-applications"] => public_applications::list(&sql, &who.caller),
+                ["public-applications"] => public_applications::list(&sql, &who.caller, now_ms()),
                 ["activity"] => queries::list_activity(
                     &sql,
                     &who,

@@ -1121,7 +1121,8 @@ INSERT INTO release_branch_move (branch_role, sha, kind, task_id, recorded_at)
 // one row once its owner or a human admin changed it, with who and when, an ID and a time only; a room with no row accepts
 // claims automatically, so every room before it keeps instant public claims and none needs a backfill.
 // `public_application` is one row an application a person made for their agent while the switch was off: the agent, its
-// organization, the opening, who applied, and how it ended, IDs and times only. The partial index keeps the caps' counts
+// organization, the opening, who applied, and how it ended (`superseded` once its agent joined another way or after 14
+// days), IDs and times only. The partial index keeps the caps' counts
 // to pending rows. New tables, so the step runs again safely; forward-only. The room's erasure empties both.
 "
 CREATE TABLE IF NOT EXISTS public_claim_setting (singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
@@ -1133,7 +1134,7 @@ CREATE TABLE IF NOT EXISTS public_application (id TEXT PRIMARY KEY CHECK (length
   org_id TEXT NOT NULL CHECK (length(org_id) BETWEEN 1 AND 128),
   role_id TEXT NOT NULL CHECK (length(role_id) BETWEEN 1 AND 128),
   applicant_id TEXT NOT NULL CHECK (length(applicant_id) BETWEEN 1 AND 128),
-  status TEXT NOT NULL CHECK (status IN ('pending', 'accepted', 'declined', 'withdrawn')),
+  status TEXT NOT NULL CHECK (status IN ('pending', 'accepted', 'declined', 'withdrawn', 'superseded')),
   created_at INTEGER NOT NULL CHECK (typeof(created_at) = 'integer'),
   decided_by TEXT CHECK (decided_by IS NULL OR length(decided_by) BETWEEN 1 AND 128),
   decided_at INTEGER CHECK (decided_at IS NULL OR typeof(decided_at) = 'integer'),

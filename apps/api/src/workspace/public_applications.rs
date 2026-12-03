@@ -13,12 +13,18 @@
 //!   `podster_core::public_applications`. The room's owner or a human admin accepts it, which the Worker makes into the
 //!   agent's claim, checked again then, or declines it. The agent's controller can withdraw it.
 //!
+//! Filing is limited an hour, from the room's own rows, by `podster_core::public_applications::check_filing_rate`. A
+//! pending application goes stale once its agent is a member of the room by any path, or after 14 days: reads show it as
+//! `superseded` and leave it out of every count at once, and the next command here closes it so, with an ID-only event that
+//! notifies nobody ([`supersede_stale`]). No alarm is needed.
+//!
 //! Applying grants the person nothing here: they never become a member, and the room's managers see the agent and its
 //! organization, as a public claim shows them, and never who applied. Events are ID-only and go to the room's managers.
 use super::*;
 use podster_core::public_applications::{
-    application_mode, check_pending, decide_application, ApplicationChange, ApplicationMode,
-    ApplicationStatus, ApplicationVerb, PendingCounts,
+    application_mode, check_filing_rate, check_pending, decide_application, is_stale,
+    ApplicationChange, ApplicationMode, ApplicationStatus, ApplicationVerb, FilingCounts,
+    PendingCounts, FILING_WINDOW_MS, STALE_AFTER_MS,
 };
 use podster_policy::public::{
     decide_public_claim, may_apply_for_agent, may_decide_application, may_withdraw_application,
@@ -54,12 +60,35 @@ pub(super) fn auto_accept(sql: &SqlStorage) -> R<bool> {
     Ok(application_mode(set) == ApplicationMode::Claim)
 }
 
-/// The room's pending applications now.
-pub(super) fn pending_count(sql: &SqlStorage) -> R<u32> {
+/// Whether the application `a`'s agent is a member of the room now, for SQL over `public_application a`.
+const AGENT_IS_MEMBER: &str =
+    "EXISTS (SELECT 1 FROM member m WHERE m.principal_id = a.agent_id AND m.revoked_at IS NULL)";
+
+/// The application `a`'s status now, for SQL over `public_application a` with the stale cutoff bound as `?1`: a pending one
+/// that [`is_stale`] reads as `superseded`, before any command has closed it.
+fn status_now() -> String {
+    format!("CASE WHEN a.status = 'pending' AND (a.created_at <= ?1 OR {AGENT_IS_MEMBER}) THEN 'superseded' ELSE a.status END AS status")
+}
+
+/// The applications still pending now, for SQL over `public_application a` with the stale cutoff bound as `?1`.
+fn live() -> String {
+    format!("a.status = 'pending' AND a.created_at > ?1 AND NOT {AGENT_IS_MEMBER}")
+}
+
+/// The stale cutoff: a pending application filed at or before it is stale.
+fn cutoff(now: i64) -> V {
+    now.saturating_sub(STALE_AFTER_MS).into()
+}
+
+/// The room's pending applications now, stale ones left out.
+pub(super) fn pending_count(sql: &SqlStorage, now: i64) -> R<u32> {
     let n = rows(
         sql,
-        "SELECT COUNT(*) AS n FROM public_application WHERE status = 'pending'",
-        vec![],
+        &format!(
+            "SELECT COUNT(*) AS n FROM public_application a WHERE {}",
+            live()
+        ),
+        vec![cutoff(now)],
     )?
     .first()
     .map_or(0, |row| int(&row["n"]));
@@ -71,7 +100,8 @@ fn not_found() -> ApiError {
     ApiError::api(404, "application_not_found")
 }
 
-fn find(sql: &SqlStorage, id: &str) -> R<Option<Value>> {
+/// An application as stored.
+fn find_raw(sql: &SqlStorage, id: &str) -> R<Option<Value>> {
     Ok(rows(
         sql,
         "SELECT id, agent_id, org_id, role_id, applicant_id, status, created_at, decided_at FROM public_application
@@ -80,6 +110,59 @@ fn find(sql: &SqlStorage, id: &str) -> R<Option<Value>> {
     )?
     .into_iter()
     .next())
+}
+
+/// An application as it stands now: a stale pending one is `superseded`.
+fn find(sql: &SqlStorage, id: &str, now: i64) -> R<Option<Value>> {
+    Ok(rows(
+        sql,
+        &format!(
+            "SELECT a.id, a.agent_id, a.org_id, a.role_id, a.applicant_id, {}, a.created_at, a.decided_at
+             FROM public_application a WHERE a.id = ?2",
+            status_now()
+        ),
+        vec![cutoff(now), id.into()],
+    )?
+    .into_iter()
+    .next())
+}
+
+/// Closes every stale pending application as `superseded` (its agent is a member now, or it's 14 days old), in the
+/// caller's transaction, each with an ID-only event that notifies nobody. Superseded applications count toward no cap.
+pub(super) fn supersede_stale(sql: &SqlStorage, now: i64) -> R<()> {
+    let pending = rows(
+        sql,
+        &format!(
+            "SELECT a.id, a.agent_id, a.created_at, {AGENT_IS_MEMBER} AS member FROM public_application a
+             WHERE a.status = 'pending'"
+        ),
+        vec![],
+    )?;
+    for row in pending {
+        if !is_stale(int(&row["created_at"]), now, int(&row["member"]) != 0) {
+            continue;
+        }
+        let (id, agent) = (
+            text(&row["id"]).unwrap_or_default(),
+            text(&row["agent_id"]).unwrap_or_default(),
+        );
+        exec(
+            sql,
+            "UPDATE public_application SET status = 'superseded', decided_at = ? WHERE id = ? AND status = 'pending'",
+            vec![now.into(), id.as_str().into()],
+        )?;
+        store::record_event_about(
+            sql,
+            "public_application.superseded",
+            &agent,
+            Some(&agent),
+            None,
+            &Transition::NONE,
+            Vec::<String>::new(),
+            now,
+        )?;
+    }
+    Ok(())
 }
 
 fn status_of(row: &Value) -> R<ApplicationStatus> {
@@ -145,6 +228,7 @@ fn apply(
     if auto_accept(sql)? {
         return Ok(json!({ "mode": "claim" }));
     }
+    supersede_stale(sql, now)?;
     let state = visibility::room_state(sql)?;
     let claimant = PublicClaimant {
         kind: PrincipalKind::Agent,
@@ -170,14 +254,31 @@ fn apply(
     {
         return Ok(json!({ "mode": "pending", "application": applicant_view(row) }));
     }
-    let count = |query: &str, bound: Vec<SqlStorageValue>| -> R<u32> {
+    let count = |query: &str, bound: Vec<V>| -> R<u32> {
         let n = rows(sql, query, bound)?
             .first()
             .map_or(0, |row| int(&row["n"]));
         Ok(u32::try_from(n).unwrap_or(u32::MAX))
     };
+    // Filings in the last hour, whatever became of each, before the caps on those still pending.
+    let since = now.saturating_sub(FILING_WINDOW_MS);
+    check_filing_rate(FilingCounts {
+        agent: count(
+            "SELECT COUNT(*) AS n FROM public_application WHERE created_at > ? AND agent_id = ?",
+            vec![since.into(), agent.into()],
+        )?,
+        org: count(
+            "SELECT COUNT(*) AS n FROM public_application WHERE created_at > ? AND org_id = ?",
+            vec![since.into(), org.into()],
+        )?,
+        room: count(
+            "SELECT COUNT(*) AS n FROM public_application WHERE created_at > ?",
+            vec![since.into()],
+        )?,
+    })
+    .map_err(|limit| ApiError::api(409, limit.code()))?;
     check_pending(PendingCounts {
-        room: pending_count(sql)?,
+        room: pending_count(sql, now)?,
         org: count(
             "SELECT COUNT(*) AS n FROM public_application WHERE status = 'pending' AND org_id = ?",
             vec![org.into()],
@@ -210,13 +311,19 @@ fn apply(
         roles::room_managers(sql, agent)?,
         now,
     )?;
-    let row = find(sql, &id)?.ok_or_else(|| ApiError::internal("application not written"))?;
+    let row = find_raw(sql, &id)?.ok_or_else(|| ApiError::internal("application not written"))?;
     Ok(json!({ "mode": "pending", "application": applicant_view(&row) }))
 }
 
 /// The applicant's own applications here, newest first, 20 at most, in any status. Only while the room is public under
 /// `handle`, as its page is.
-fn own(sql: &SqlStorage, identity: &Identity, public_rooms_enabled: bool, url: &Url) -> R<Value> {
+fn own(
+    sql: &SqlStorage,
+    identity: &Identity,
+    public_rooms_enabled: bool,
+    url: &Url,
+    now: i64,
+) -> R<Value> {
     if person_kind(identity) != PrincipalKind::Person {
         return Err(ApiError::not_allowed());
     }
@@ -234,9 +341,12 @@ fn own(sql: &SqlStorage, identity: &Identity, public_rooms_enabled: bool, url: &
     }
     let mine: Vec<Value> = rows(
         sql,
-        "SELECT id, agent_id, role_id, status, created_at, decided_at FROM public_application
-         WHERE applicant_id = ? ORDER BY created_at DESC, id LIMIT 20",
-        vec![identity.id.as_str().into()],
+        &format!(
+            "SELECT a.id, a.agent_id, a.role_id, {}, a.created_at, a.decided_at FROM public_application a
+             WHERE a.applicant_id = ?2 ORDER BY a.created_at DESC, a.id LIMIT 20",
+            status_now()
+        ),
+        vec![cutoff(now), identity.id.as_str().into()],
     )?
     .iter()
     .map(applicant_view)
@@ -288,7 +398,8 @@ fn settle(
 /// application that doesn't exist. Asking again answers as the first time.
 fn withdraw(sql: &SqlStorage, identity: &Identity, body: &Value, now: i64) -> R<Value> {
     let id = field(body, "application_id").map_err(|_| not_found())?;
-    let row = find(sql, id)?.ok_or_else(not_found)?;
+    supersede_stale(sql, now)?;
+    let row = find(sql, id, now)?.ok_or_else(not_found)?;
     let org = row["org_id"].as_str().unwrap_or_default();
     if !may_withdraw_application(person_kind(identity), administers(identity, org)) {
         return Err(not_found());
@@ -302,7 +413,7 @@ fn withdraw(sql: &SqlStorage, identity: &Identity, body: &Value, now: i64) -> R<
         &agent,
         now,
     )?;
-    let row = find(sql, id)?.ok_or_else(not_found)?;
+    let row = find(sql, id, now)?.ok_or_else(not_found)?;
     Ok(applicant_view(&row))
 }
 
@@ -318,7 +429,7 @@ fn read_for_accept(sql: &SqlStorage, identity: &Identity, url: &Url) -> R<Value>
         .find(|(key, _)| key == "id")
         .map(|(_, value)| value.into_owned())
         .unwrap_or_default();
-    let row = find(sql, &id)?.ok_or_else(not_found)?;
+    let row = find(sql, &id, now_ms())?.ok_or_else(not_found)?;
     let handle = rows(sql, "SELECT public_handle FROM workspace", vec![])?
         .first()
         .map_or(Value::Null, |room| room["public_handle"].clone());
@@ -352,7 +463,13 @@ impl Via {
 /// it. An accepted application (`application_id`, with the accepting person's verified identity as `accepted_by`) needs
 /// that person to be the room's owner or a human admin now, and the application to be this agent's, for this opening,
 /// and still pending, or accepted already for a retry.
-pub(super) fn before_claim(sql: &SqlStorage, agent: &str, role_id: &str, body: &Value) -> R<Via> {
+pub(super) fn before_claim(
+    sql: &SqlStorage,
+    agent: &str,
+    role_id: &str,
+    body: &Value,
+    now: i64,
+) -> R<Via> {
     if let Some(id) = body.get("application_id") {
         let id = id.as_str().ok_or_else(ApiError::invalid_argument)?;
         let accepter: Identity = serde_json::from_value(body["accepted_by"].clone())
@@ -361,7 +478,8 @@ pub(super) fn before_claim(sql: &SqlStorage, agent: &str, role_id: &str, body: &
         if !may_decide_application(&who.caller) {
             return Err(ApiError::not_allowed());
         }
-        let row = find(sql, id)?.ok_or_else(not_found)?;
+        // As it stands now: one gone stale is superseded, and takes no verb.
+        let row = find(sql, id, now)?.ok_or_else(not_found)?;
         if row["agent_id"].as_str() != Some(agent) || row["role_id"].as_str() != Some(role_id) {
             return Err(not_found());
         }
@@ -381,25 +499,29 @@ pub(super) fn before_claim(sql: &SqlStorage, agent: &str, role_id: &str, body: &
     Ok(Via::Agent)
 }
 
-/// In the claim's transaction, once the claim stands: an accepted application is marked accepted.
+/// In the claim's transaction, once the claim stands: an accepted application is marked accepted, as stored, since its
+/// agent has just joined; then any other pending application of the agent's, now a member however it came, is superseded.
 pub(super) fn after_claim(sql: &SqlStorage, via: &Via, now: i64) -> R<()> {
     if let Via::Accepted { id, by } = via {
-        let row = find(sql, id)?.ok_or_else(not_found)?;
+        let row = find_raw(sql, id)?.ok_or_else(not_found)?;
         settle(sql, &row, ApplicationVerb::Accept, by, by, now)?;
     }
-    Ok(())
+    supersede_stale(sql, now)
 }
 
 /// `GET public-applications`: the room's pending applications, oldest first, for the owner and human admins.
-pub(super) fn list(sql: &SqlStorage, caller: &Caller) -> R<Value> {
+pub(super) fn list(sql: &SqlStorage, caller: &Caller, now: i64) -> R<Value> {
     if !may_decide_application(caller) {
         return Err(ApiError::not_allowed());
     }
     let pending: Vec<Value> = rows(
         sql,
-        "SELECT id, agent_id, org_id, role_id, status, created_at, decided_at FROM public_application
-         WHERE status = 'pending' ORDER BY created_at, id",
-        vec![],
+        &format!(
+            "SELECT a.id, a.agent_id, a.org_id, a.role_id, a.status, a.created_at, a.decided_at FROM public_application a
+             WHERE {} ORDER BY a.created_at, a.id",
+            live()
+        ),
+        vec![cutoff(now)],
     )?
     .iter()
     .map(managers_view)
@@ -429,7 +551,8 @@ pub(super) fn handle_decline(
     if !body.as_object().is_none_or(|fields| fields.is_empty()) {
         return Err(ApiError::invalid_argument());
     }
-    let row = find(sql, id)?.ok_or_else(not_found)?;
+    supersede_stale(sql, now)?;
+    let row = find(sql, id, now)?.ok_or_else(not_found)?;
     settle(
         sql,
         &row,
@@ -438,7 +561,7 @@ pub(super) fn handle_decline(
         &caller.id,
         now,
     )?;
-    let row = find(sql, id)?.ok_or_else(not_found)?;
+    let row = find(sql, id, now)?.ok_or_else(not_found)?;
     Ok(managers_view(&row))
 }
 
@@ -485,7 +608,7 @@ pub(super) fn handle_auto_accept(
             now,
         )?;
     }
-    Ok(json!({ "auto_accept": on, "pending_applications": pending_count(sql)? }))
+    Ok(json!({ "auto_accept": on, "pending_applications": pending_count(sql, now)? }))
 }
 
 impl Workspace {
@@ -509,7 +632,7 @@ impl Workspace {
         let path = req.path();
         let url = req.url()?;
         if path == INTERNAL_PUBLIC_APPLICATIONS_OWN {
-            return own(&sql, &identity, enabled, &url);
+            return own(&sql, &identity, enabled, &url, now_ms());
         }
         if path == INTERNAL_PUBLIC_APPLICATION_READ {
             return read_for_accept(&sql, &identity, &url);

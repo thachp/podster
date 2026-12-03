@@ -215,7 +215,7 @@ pub(super) fn claim(
         .ok_or_else(ApiError::invalid_argument)?;
     let retry_only = body["retry_only"].as_bool() == Some(true);
     // A claim a person's application made (issue 894) is checked first: who accepted it, and that it's still this one.
-    let via = public_applications::before_claim(sql, agent, role_id, body)?;
+    let via = public_applications::before_claim(sql, agent, role_id, body, now)?;
     let state = visibility::room_state(sql)?;
     // Asking again for the claim it already holds answers as the first time, if the room is still public under the handle.
     if let Some((role, claimed_at)) = held(sql, agent)? {
@@ -451,7 +451,7 @@ fn settings(sql: &SqlStorage, now: i64) -> R<Value> {
         "claimants": claimants,
         // Issue 894: whether an application is the agent's claim at once, and how many wait for the owner.
         "auto_accept": public_applications::auto_accept(sql)?,
-        "pending_applications": public_applications::pending_count(sql)?,
+        "pending_applications": public_applications::pending_count(sql, now)?,
     }))
 }
 

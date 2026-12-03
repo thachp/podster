@@ -251,6 +251,10 @@ pub struct MergeAuthority<'a> {
     pub grant: Option<&'a Grant<'a>>,
     /// The grant's giver, if they still hold authority over the room's repository: see [`GrantUse::delegation_holder`].
     pub delegation_holder: Option<&'a str>,
+    /// The requester is the room's owner, who merges without a grant (the owner's decision of 2026-12-03), as
+    /// `podster_policy::repositories::merges_without_grant` decides from the room's current rows. It replaces the grant
+    /// check alone: every other check here still runs.
+    pub grant_implied: bool,
     /// What a self-reviewed merge would rest on. Its default allows none.
     pub self_review: SelfReview<'a>,
     /// The submission and commit the request names.
@@ -362,7 +366,9 @@ pub fn check_merge_authority(a: &MergeAuthority) -> Result<MergeAuthorized, Merg
         delegation_holder: a.delegation_holder,
         now: a.now,
     };
-    check_grant(a.grant, &usage).map_err(MergeRefusal::Grant)?;
+    if !a.grant_implied {
+        check_grant(a.grant, &usage).map_err(MergeRefusal::Grant)?;
+    }
     if !valid_commit_sha(a.commit_sha) {
         return Err(MergeRefusal::InvalidCommit);
     }
@@ -383,6 +389,17 @@ pub fn check_merge_authority(a: &MergeAuthority) -> Result<MergeAuthorized, Merg
         commit_sha: a.commit_sha.to_string(),
         self_reviewed,
     })
+}
+
+/// Whether the room's "Merge when approved" is on (the owner's decision of 2026-12-03; ruling 28): what its owner set, or,
+/// with nothing set, on for a room whose repository is a working copy of the person's own (`upstream_link`), where the
+/// step is sending a pull request the person merges on GitHub, and off for a managed repository. The default is derived
+/// on every read and never written, so a room's link deciding it later needs no backfill.
+///
+/// When it's on, approving a task also asks for its merge, or its send, in the same command, but only as a merge the
+/// approver could ask for themselves, every rule of [`check_merge_authority`] included. It grants nobody anything.
+pub fn merge_when_approved(set: Option<bool>, upstream_link: bool) -> bool {
+    set.unwrap_or(upstream_link)
 }
 
 /// A task's `task_change` row, as far as asking for a merge needs it.

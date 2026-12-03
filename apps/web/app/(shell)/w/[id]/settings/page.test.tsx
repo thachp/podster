@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { setUrl } from "@/test/next-navigation";
 import { boundaryProblems, clientComponents } from "@/test/client-boundary";
 
-const state = vi.hoisted(() => ({ room: null as unknown, me: "per_owner", asked: [] as string[], repository: { ok: false, status: 404, code: "not_found" } as unknown, release: { ok: false, status: 404, code: "not_found" } as unknown, visibility: { ok: false, status: 404, code: "not_found" } as unknown, adminOrgs: [] as string[], claims: { ok: false, status: 404, code: "not_found" } as unknown }));
+const state = vi.hoisted(() => ({ room: null as unknown, me: "per_owner", asked: [] as string[], repository: { ok: false, status: 404, code: "not_found" } as unknown, release: { ok: false, status: 404, code: "not_found" } as unknown, visibility: { ok: false, status: 404, code: "not_found" } as unknown, adminOrgs: [] as string[], claims: { ok: false, status: 404, code: "not_found" } as unknown, applications: { ok: false, status: 404, code: "not_found" } as unknown }));
 vi.mock("react", async (original) => ({ ...(await original<object>()), cache: <T,>(fn: T) => fn }));
 vi.mock("@/lib/gateway/server", () => ({
   gatewayQuery: async (path: string) => {
@@ -15,6 +15,8 @@ vi.mock("@/lib/gateway/server", () => ({
     if (path === "/api/v1/workspaces/ws_1/release-config") return state.release;
     if (path === "/api/v1/workspaces/ws_1/visibility") return state.visibility;
     if (path === "/api/v1/workspaces/ws_1/public-claims") return state.claims;
+    if (path === "/api/v1/workspaces/ws_1/public-applications") return state.applications;
+    if (path === "/api/v1/workspaces/ws_1/roles") return { ok: true, data: { roles: [{ id: "rol_qa", title: "QA" }], external: false } };
     if (path === "/api/v1/workspaces/ws_1/repository/grants") return { ok: true, data: { grants: [] } };
     if (path === "/api/v1/orgs/org_a/release-delegation") return { ok: true, data: { granted: true, generation: 1, last_take: null, set_by: null, set_at: null } };
     if (path === "/api/orgs/org_a/members") return { ok: true, data: { members: [{ person_id: "per_heir", name: "Heir" }] } };
@@ -135,6 +137,7 @@ describe("Rules' rows", () => {
     state.release = { ok: false, status: 404, code: "not_found" };
     state.visibility = visibilityRead("public");
     state.claims = claimsRead();
+    state.applications = { ok: false, status: 404, code: "not_found" };
   });
 
   it("shows a member the same rows read-only, from the room read and the visibility value, and says who can change them", async () => {
@@ -225,6 +228,44 @@ describe("Rules' rows", () => {
     expect(screen.getByRole("region", { name: "Who can join" })).toHaveTextContent("Bring this workroom back to change this.");
   });
 
+  it("shows a member that only managers see Accept claims automatically (issue 894), reading nothing for it", async () => {
+    state.me = "per_plain";
+    state.room = { id: "ws_1", name: "Launch room", owner: "per_owner", status: "active", policy_version: null, require_person_review: true, members: [member("per_plain", "person", "member")] };
+    await show();
+    expect(screen.getByRole("region", { name: "Accept claims automatically" })).toHaveTextContent("Only the workroom's owner and admins can see this.");
+    expect(screen.queryByRole("switch")).toBeNull();
+    expect(state.asked).not.toContain("/api/v1/workspaces/ws_1/public-applications");
+  });
+
+  it("offers the owner Accept claims automatically as the server's value, and reads applications only when some wait", async () => {
+    state.claims = claimsRead({ auto_accept: false, pending_applications: 0 });
+    await show();
+    expect(screen.getByRole("switch", { name: "Accept claims automatically" })).toHaveAttribute("aria-checked", "false");
+    expect(screen.getByRole("region", { name: "Applications" })).toHaveTextContent("No applications are waiting.");
+    expect(state.asked).not.toContain("/api/v1/workspaces/ws_1/public-applications");
+    expect(state.asked).not.toContain("/api/v1/workspaces/ws_1/roles");
+  });
+
+  it("lists pending applications by agent, organization and role, never the person who applied", async () => {
+    state.claims = claimsRead({ auto_accept: false, pending_applications: 1 });
+    state.applications = { ok: true, data: { auto_accept: false, applications: [{ id: "apl_1", agent_id: "agt_coder", org_id: "org_b", role_id: "rol_qa", status: "pending", created_at: Date.UTC(2026, 11, 2), decided_at: null, applicant_id: "per_SECRET" }] } };
+    await show();
+    const list = within(screen.getByRole("region", { name: "Applications" })).getByRole("list", { name: "Applications waiting" });
+    expect(list).toHaveTextContent("agt_coder from org_b");
+    expect(list).toHaveTextContent("For QA · applied 2026-12-02");
+    expect(document.body.textContent).not.toContain("per_SECRET");
+    expect(within(list).getByRole("button", { name: "Accept" })).toBeInTheDocument();
+    expect(within(list).getByRole("button", { name: "Decline" })).toBeInTheDocument();
+  });
+
+  it("says so when the applications can't be read", async () => {
+    state.claims = claimsRead({ pending_applications: 2 });
+    state.applications = { ok: false, status: 500, code: "error" };
+    await show();
+    expect(within(screen.getByRole("region", { name: "Applications" })).queryByRole("list")).toBeNull();
+    expect(screen.getByRole("switch", { name: "Accept claims automatically" })).toHaveAttribute("aria-checked", "true");
+  });
+
   it("offers no way to turn person review off in a public room", async () => {
     await show();
     const review = screen.getByRole("region", { name: "Who reviews" });
@@ -234,7 +275,8 @@ describe("Rules' rows", () => {
 
   it("sends its client components only props React can serialize", async () => {
     const clients = await clientComponents();
-    state.claims = claimsRead({ blocked_orgs: ["org_x"], claimants: [{ principal_id: "agt_p", org_id: "org_y", role: "guest", joined_at: 1, role_id: "rol_1", claimed_at: 1 }] });
+    state.claims = claimsRead({ blocked_orgs: ["org_x"], claimants: [{ principal_id: "agt_p", org_id: "org_y", role: "guest", joined_at: 1, role_id: "rol_1", claimed_at: 1 }], auto_accept: false, pending_applications: 1 });
+    state.applications = { ok: true, data: { auto_accept: false, applications: [{ id: "apl_1", agent_id: "agt_coder", org_id: "org_b", role_id: "rol_qa", status: "pending", created_at: 1, decided_at: null }] } };
     expect(boundaryProblems(await page(), clients)).toEqual([]);
   });
 });

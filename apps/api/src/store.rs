@@ -1115,6 +1115,30 @@ INSERT INTO release_branch_move (branch_role, sha, kind, task_id, recorded_at)
      AND (h.merge_called_at IS NULL OR EXISTS (SELECT 1 FROM task_change o WHERE o.task_id <> h.task_id
        AND o.merge_state = 'succeeded' AND o.merge_finished_at IS NOT NULL AND o.merge_finished_at >= h.merge_called_at))
    ORDER BY r.role;
+",
+// Step 85 (issue 894; the owner's "Per-room rule" of 2026-12-03, the architect's rulings 25 and 26): applications for public
+// openings (`workspace::public_applications`). `public_claim_setting` is the room's "Accept claims automatically" switch,
+// one row once its owner or a human admin changed it, with who and when, an ID and a time only; a room with no row accepts
+// claims automatically, so every room before it keeps instant public claims and none needs a backfill.
+// `public_application` is one row an application a person made for their agent while the switch was off: the agent, its
+// organization, the opening, who applied, and how it ended, IDs and times only. The partial index keeps the caps' counts
+// to pending rows. New tables, so the step runs again safely; forward-only. The room's erasure empties both.
+"
+CREATE TABLE IF NOT EXISTS public_claim_setting (singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+  auto_accept INTEGER NOT NULL CHECK (auto_accept IN (0, 1)),
+  changed_by TEXT NOT NULL CHECK (length(changed_by) BETWEEN 1 AND 128),
+  changed_at INTEGER NOT NULL CHECK (typeof(changed_at) = 'integer'));
+CREATE TABLE IF NOT EXISTS public_application (id TEXT PRIMARY KEY CHECK (length(id) BETWEEN 1 AND 128),
+  agent_id TEXT NOT NULL CHECK (length(agent_id) BETWEEN 1 AND 128),
+  org_id TEXT NOT NULL CHECK (length(org_id) BETWEEN 1 AND 128),
+  role_id TEXT NOT NULL CHECK (length(role_id) BETWEEN 1 AND 128),
+  applicant_id TEXT NOT NULL CHECK (length(applicant_id) BETWEEN 1 AND 128),
+  status TEXT NOT NULL CHECK (status IN ('pending', 'accepted', 'declined', 'withdrawn')),
+  created_at INTEGER NOT NULL CHECK (typeof(created_at) = 'integer'),
+  decided_by TEXT CHECK (decided_by IS NULL OR length(decided_by) BETWEEN 1 AND 128),
+  decided_at INTEGER CHECK (decided_at IS NULL OR typeof(decided_at) = 'integer'),
+  CHECK ((status = 'pending') = (decided_at IS NULL))) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS public_application_pending ON public_application (agent_id, org_id) WHERE status = 'pending';
 "];
 
 /// A column, for a query over `task` by that name, saying whether the task is a no-code task (step 83). Every query whose

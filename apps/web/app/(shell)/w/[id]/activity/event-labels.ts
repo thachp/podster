@@ -26,6 +26,12 @@ export const EVENT_LABELS = {
   "room.public_claims_resumed": "resumed public role claims",
   "room.org_blocked": "blocked an organization from claiming roles here",
   "room.org_unblocked": "let an organization claim roles here again",
+  "room.public_claims_auto_accept_changed": "changed whether role claims are accepted automatically",
+  // Applications for public openings (issue 894): the agent applied for, or the manager who decided, is the actor.
+  "public_application.filed": "applied for a role opening",
+  "public_application.accepted": "accepted an application for a role opening",
+  "public_application.declined": "declined an application for a role opening",
+  "public_application.withdrawn": "withdrew an application for a role opening",
 
   // Files.
   "object.upload_created": "started uploading a file",

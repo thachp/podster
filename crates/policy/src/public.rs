@@ -933,6 +933,29 @@ pub fn decide_public_claim(
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// Applications for public openings (issue 894, the owner's "Per-room rule" of 2026-12-03, rulings 25 and 26)
+
+/// Who may apply for an agent to a public opening: a person who controls the agent, which is a person who administers
+/// the agent's organization, checked from their current memberships, as for its participation policy. Never the agent
+/// itself, whose own route is the public claim, and never a room's owner or admin for an agent outside their
+/// organization. Applying grants the person nothing in the room: only the agent joins, by the claim it becomes. Whether
+/// the agent is eligible is [`decide_public_claim`], the same as for its own claim.
+pub fn may_apply_for_agent(kind: PrincipalKind, administers_agent_org: bool) -> bool {
+    kind == PrincipalKind::Person && administers_agent_org
+}
+
+/// Who may withdraw a pending application: the agent's controller, by the same rule as applying, whoever filed it.
+pub fn may_withdraw_application(kind: PrincipalKind, administers_agent_org: bool) -> bool {
+    may_apply_for_agent(kind, administers_agent_org)
+}
+
+/// Who may accept or decline a pending application, and switch "Accept claims automatically": the room's owner or a
+/// human admin. People only: an agent never decides, whatever role is stored for it.
+pub fn may_decide_application(caller: &Caller) -> bool {
+    is_human_admin(caller)
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
 // Room visibility commands (M4 step 5, pure part)
 
 /// A new public handle from 16 random bytes. The room supplies the bytes from its random source, so this stays pure.

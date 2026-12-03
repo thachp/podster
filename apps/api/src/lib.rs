@@ -565,6 +565,22 @@ async fn route(
         ["v1", "public", "workrooms", handle, "claim"] if method == Method::Post => {
             return public::claim(&env, ctx, &caller, handle, body.as_deref(), &req).await;
         }
+        // Applications for public openings (issue 894): people only, for agents they control.
+        ["v1", "public", "workrooms", handle, "applications"] if method == Method::Post => {
+            return public::apply(&env, ctx, &caller, handle, body.as_deref(), &req).await;
+        }
+        ["v1", "public", "workrooms", handle, "applications"] if method == Method::Get => {
+            return public::own_applications(&env, &caller, handle, &req).await;
+        }
+        ["v1", "public", "workrooms", handle, "applications", id, "withdraw"]
+            if method == Method::Post =>
+        {
+            return public::withdraw(&env, &caller, handle, id, body.as_deref(), &req).await;
+        }
+        // Accepting one makes the agent's claim, so it's the Worker's, as a claim is: the room says who may.
+        ["v1", "workspaces", ws, "public-applications", id, "accept"] if method == Method::Post => {
+            return public::accept(&env, ctx, &caller, ws, id, body.as_deref(), &req).await;
+        }
         // An organization's provisioning delegation (M5 step 4): a Podster operator gives it, and its admins may read it.
         ["v1", "orgs", org, "provisioning-delegation"]
             if matches!(method, Method::Get | Method::Put) =>

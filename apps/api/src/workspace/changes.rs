@@ -1597,7 +1597,8 @@ pub(super) fn release_status(
     };
     Ok(json!({
         "task_id": task.id,
-        "linked": task.has_linked_repository,
+        // A no-code task (2026-12-03) is linked, but nothing of it goes through the repository, so it reads as not.
+        "linked": task.is_code_task(),
         "pull_request": pull,
         "checks": checks,
         "merge": {

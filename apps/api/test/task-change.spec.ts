@@ -1324,9 +1324,15 @@ describe("a no-code task (the owner's ruling of 2026-12-03, issue 870)", () => {
     // Nothing was asked of the repository, and no change was linked.
     expect(await reads()).toEqual([]);
     expect(await change(id, t.task)).toBeNull();
+    // An approval naming a commit is refused as the submission's would be, and approves nothing.
+    const pinned = await verify(OWNER, id, t.task, { submission_no: 1, commit_sha: HEAD });
+    expect([pinned.status, pinned.code], pinned.text).toEqual([400, "invalid_argument"]);
+    expect(await taskRow(id, t.task)).toMatchObject({ status: "submitted" });
     const done = await verify(OWNER, id, t.task, { submission_no: 1 });
     expect(done.status, done.text).toBe(200);
     expect(done.body).toMatchObject({ status: "completed", approved_submission_no: 1, no_code: true });
+    // Its release status reads as not going through the repository: no pull request, merge, release or preview.
+    expect((await must(OWNER, "GET", `/v1/workspaces/${id}/tasks/${t.task}/release-status`)).linked).toBe(false);
     // Its read says what it is.
     expect((await must(OWNER, "GET", `/v1/workspaces/${id}/tasks/${t.task}`)).task.no_code).toBe(true);
   });

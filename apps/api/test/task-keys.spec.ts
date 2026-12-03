@@ -139,7 +139,7 @@ describe("task keys (issue 793)", () => {
     const r = await room("Release Train");
     const tasks = [await task(r), await task(r), await task(r)];
     const latest = await inRoom(r.id, (sql) => sql.exec("SELECT version FROM schema_version").one().version as number);
-    // The room as it was before step 74: no key tables, and the name changed since its tasks were made. Nine steps back, since
+    // The room as it was before step 74: no key tables, and the name changed since its tasks were made. Nine steps back, this one and the eight after it, since
     // steps 75 (room tags), 76 (decisions), 77 (notifications), 78 (a copy's retirement), 79 (an archived decision), 80
     // (an archived task), 81 (the Decisions switch) and 83 (no-code tasks) come after it and run again safely too.
     await inRoom(r.id, (sql) => {

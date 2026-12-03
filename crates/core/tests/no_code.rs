@@ -124,6 +124,27 @@ fn a_no_code_task_names_no_commit() {
 }
 
 #[test]
+fn a_no_code_tasks_approval_names_no_commit() {
+    let task = accepted(true, true);
+    let sent = decide(&task, "asg", submit("note", None), &Observed::default())
+        .unwrap()
+        .task;
+    assert_eq!(
+        decide(
+            &sent,
+            "rev",
+            Command::Verify {
+                submission_no: 1,
+                commit_sha: Some(SHA.into()),
+            },
+            &Observed::default()
+        )
+        .unwrap_err(),
+        CoreError::InvalidArgument("commit_sha")
+    );
+}
+
+#[test]
 fn a_code_task_in_a_linked_room_still_needs_its_commit() {
     let task = accepted(true, false);
     assert_eq!(

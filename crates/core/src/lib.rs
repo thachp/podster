@@ -912,6 +912,10 @@ pub fn decide(
                     return Err(CoreError::FilesNotChecked);
                 }
             }
+            // A no-code task pins no commit, so an approval naming one is refused as its submission's would be (2026-12-03).
+            if task.no_code && commit_sha.is_some() {
+                return Err(CoreError::InvalidArgument("commit_sha"));
+            }
             if task.is_code_task() {
                 if !repositories::names_commit(&commit_sha) {
                     return Err(CoreError::InvalidArgument("commit_sha"));

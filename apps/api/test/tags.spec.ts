@@ -205,7 +205,7 @@ describe("a room's tags", () => {
     const latest = await inRoom(id, (sql) => sql.exec("SELECT version FROM schema_version").one().version as number);
     await inRoom(id, (sql) => {
       sql.exec("DROP TABLE room_tag");
-      // Eight steps back: steps 76 (decisions), 77 (notifications), 78 (a copy's retirement), 79 (an archived decision), 80
+      // Eight steps back, this one and the seven after it: steps 76 (decisions), 77 (notifications), 78 (a copy's retirement), 79 (an archived decision), 80
       // (an archived task), 81 (the Decisions switch) and 83 (no-code tasks) come after this one and run again safely too.
       sql.exec("UPDATE schema_version SET version = version - 8");
     });

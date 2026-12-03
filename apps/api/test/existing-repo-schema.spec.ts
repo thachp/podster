@@ -104,7 +104,7 @@ describe("room schema step 72 (EXISTING-REPO.md, section 9)", () => {
     const before = await inRoom(id, (sql) => {
       seed(sql);
       for (const table of TABLES) sql.exec(`DROP TABLE ${table}`);
-      // Eleven steps back: steps 73 (the request's source, slice E5), 74 (task keys), 75 (room tags), 76 (decisions), 77
+      // Eleven steps back, this one and the ten after it: steps 73 (the request's source, slice E5), 74 (task keys), 75 (room tags), 76 (decisions), 77
       // (notifications), 78 (a copy's retirement, slice E8), 79 (an archived decision), 80 (an archived task), 81 (the
       // Decisions switch) and 83 (no-code tasks) come after this one, and run again safely too.
       sql.exec("UPDATE schema_version SET version = version - 11");

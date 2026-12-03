@@ -129,6 +129,7 @@ mod roles;
 mod room_app;
 mod room_delete;
 mod room_tags;
+mod roster_names;
 mod script_bindings;
 mod store_delete;
 mod submission_files;
@@ -5012,10 +5013,14 @@ impl Workspace {
                 return Ok(read);
             }
             return match tail {
-                [] => queries::get_workspace(&sql, &who).and_then(|read| {
-                    let managed = provisioning::enabled(&self.env, &sql)?;
-                    repositories::with_setup_facts(&sql, &who, read, managed, now_ms())
-                }),
+                [] => {
+                    let read = queries::get_workspace(&sql, &who).and_then(|read| {
+                        let managed = provisioning::enabled(&self.env, &sql)?;
+                        repositories::with_setup_facts(&sql, &who, read, managed, now_ms())
+                    })?;
+                    // Agents' current names, from their own Principals, on the rows already chosen (issue 867).
+                    Ok(roster_names::with_display_names(&self.env, &who, read).await)
+                }
                 ["invitations"] => queries::list_invitations(&sql, &who.caller, now_ms()),
                 ["denials"] => queries::list_denials(&sql, &who.caller, &url),
                 ["plan"] => plan::read(&sql, &who.caller, &url),

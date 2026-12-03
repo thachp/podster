@@ -30,17 +30,17 @@ async function signUp(name = "Rename person"): Promise<Person> {
 }
 
 /** Runner, holding only its key, registers its one agent on the session's host with the pinned client. */
-async function runnerAgent(key: Keypair, name: string) {
+async function runnerAgent(key: Keypair, name: string, capabilities = ["get_identity", "list_workspaces"]) {
   const storage = new MemoryStorage();
   await storage.setHostIdentity({ keypair: key, createdAt: Date.now() });
   const client = new AgentAuthClient({ storage, urls: [BASE], fetch: (input, init) => SELF.fetch(new Request(input as RequestInfo, init)), hostName: "runner" });
   await client.init();
-  const connected = await client.connectAgent({ provider: BASE, capabilities: ["get_identity", "list_workspaces"], mode: "delegated", preferredMethod: "device_authorization", name });
+  const connected = await client.connectAgent({ provider: BASE, capabilities, mode: "delegated", preferredMethod: "device_authorization", name });
   return { client, connected };
 }
 
 /** An agent paired end to end through Runner pairing, named `name`, in `org` or else `who`'s personal organization. */
-async function pairedAgent(who: Person, name: string, org?: string) {
+async function pairedAgent(who: Person, name: string, org?: string, capabilities?: string[]) {
   const as: Record<string, string> = org ? { "x-podster-org": org } : {};
   const started = await dash(who, "POST", "/pairing", { name }, as);
   expect(started.status, started.text).toBe(200);
@@ -49,14 +49,18 @@ async function pairedAgent(who: Person, name: string, org?: string) {
   const jwt = await signHostJWT({ hostKeypair: key, audience: BASE, issuer: agent } as never);
   const redeemed = await call(`/pairing/${agent}/redeem`, { method: "POST", headers: { "content-type": "application/json", "cf-connecting-ip": network(), authorization: `Bearer ${jwt}` }, body: JSON.stringify({ code: started.body.code }) });
   expect(redeemed.status).toBe(200);
-  const runner = await runnerAgent(key, name);
+  const runner = await runnerAgent(key, name, capabilities);
   const activated = await dash(who, "POST", `/pairing/${agent}/activate`, { key_thumbprint: key.publicKey.kid }, as);
   expect(activated.status, activated.text).toBe(200);
   const identity = async () => {
     const answer = await runner.client.executeCapability({ agentId: runner.connected.agentId, capability: "get_identity", arguments: {} });
     return ((answer as any).data ?? answer) as { id: string; name: string };
   };
-  return { id: agent, pluginId: runner.connected.agentId, identity, destroy: () => runner.client.destroy() };
+  const tool = async (capability: string, args: Record<string, unknown>) => {
+    const answer = await runner.client.executeCapability({ agentId: runner.connected.agentId, capability, arguments: args });
+    return ((answer as any).data ?? answer) as any;
+  };
+  return { id: agent, pluginId: runner.connected.agentId, identity, tool, destroy: () => runner.client.destroy() };
 }
 
 const rename = (who: Person, agent: string, name: unknown, headers: Record<string, string> = {}) => dash(who, "POST", `/agents/${agent}/rename`, { name }, headers);
@@ -94,9 +98,30 @@ describe("renaming a registered agent", () => {
     expect(await agent.identity()).toMatchObject({ id: agent.id, name: "Gigi" });
     // Its credential still links to the same agent, its room and task are as they were.
     expect(await e.DB.prepare(`SELECT agent_id, person_id FROM identity_link WHERE external_id = ?`).bind(agent.pluginId).first()).toEqual({ agent_id: agent.id, person_id: owner.id });
-    expect((await dash(owner, "GET", `/v1/workspaces/${room}`)).body.members).toEqual(roomBefore.members);
+    // The room's rows are as they were, but for the name the roster reads from the agent's Principal (issue 867).
+    const renamedRow = (row: any) => (row.principal_id === agent.id ? { ...row, display_name: "Gigi" } : row);
+    expect(roomBefore.members.find((row: any) => row.principal_id === agent.id).display_name).toBe("Hari");
+    expect((await dash(owner, "GET", `/v1/workspaces/${room}`)).body.members).toEqual(roomBefore.members.map(renamedRow));
     expect((await dash(owner, "GET", `/v1/workspaces/${room}/tasks/${task.body.id}`)).body).toEqual(taskBefore);
     agent.destroy();
+  });
+
+  it("shows a rename on the agents' own roster read, under the same ID (issue 867)", async () => {
+    const owner = await signUp();
+    const reader = await pairedAgent(owner, "Builder", undefined, ["get_identity", "list_workspaces", "get_workspace"]);
+    const renamed = await pairedAgent(owner, "Reviewer");
+    const room = (await dash(owner, "POST", "/v1/workspaces", { name: "Roster room" })).body.id as string;
+    for (const agent of [reader, renamed]) {
+      const version = (await dash(owner, "GET", `/v1/workspaces/${room}`)).body.policy_version;
+      const added = await dash(owner, "POST", `/v1/workspaces/${room}/members`, { principal_id: agent.id, kind: "agent", org_id: owner.personal, role: "member", policy_version: version });
+      expect(added.status, added.text).toBe(200);
+    }
+    const roster = async () => Object.fromEntries(((await reader.tool("get_workspace", { workspace_id: room })).members as any[]).map((row) => [row.principal_id, row.display_name]));
+    expect(await roster()).toEqual({ [reader.id]: "Builder", [renamed.id]: "Reviewer" });
+    expect((await rename(owner, renamed.id, "Security reviewer")).status).toBe(200);
+    expect(await roster()).toEqual({ [reader.id]: "Builder", [renamed.id]: "Security reviewer" });
+    reader.destroy();
+    renamed.destroy();
   });
 
   it("puts a swapped pair right: names needn't be unique, so straight across or through a temporary name", async () => {

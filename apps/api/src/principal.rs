@@ -268,6 +268,25 @@ pub async fn report_wake_for(env: &Env, agent: &str, ok: bool, claim: &Value) ->
     Ok(response.json().await?)
 }
 
+const DISPLAY_NAME: &str = "/internal/display-name";
+
+/// The agent's current display name, from its own Principal, the one place a rename writes it (issue 867). `None` when
+/// it has no connection, or its answer isn't this agent's name. It's display text the owner wrote, never authority.
+pub async fn display_name_of(env: &Env, agent: &str) -> R<Option<String>> {
+    let mut response = internal(env, agent, DISPLAY_NAME, &json!({})).await?;
+    if response.status_code() != 200 {
+        return Err(ApiError::internal("display name unavailable"));
+    }
+    let answer: Value = response.json().await?;
+    if answer["id"].as_str() != Some(agent) {
+        return Ok(None);
+    }
+    Ok(answer["name"]
+        .as_str()
+        .filter(|name| !name.trim().is_empty())
+        .map(str::to_string))
+}
+
 /// How many inbox events this principal hasn't acknowledged.
 pub async fn unread(env: &Env, principal: &str) -> R<i64> {
     let mut response = internal(env, principal, "/internal/unread", &json!({})).await?;
@@ -2618,6 +2637,13 @@ impl Principal {
                     }
                 }
                 return Ok(outcome);
+            }
+            // The agent's current display name, for a room's roster (issue 867). A read: it spends and records nothing.
+            DISPLAY_NAME => {
+                return Ok(match connection(&sql)? {
+                    Some(conn) => json!({ "id": conn["id"], "name": conn["name"] }),
+                    None => json!({ "id": null, "name": null }),
+                });
             }
             "/internal/wake-claim" => return claim_wake(&sql, now_ms()),
             "/internal/wake-report" => {

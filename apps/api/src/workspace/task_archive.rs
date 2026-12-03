@@ -39,9 +39,24 @@ pub(super) fn archived_at(sql: &SqlStorage, task_id: &str) -> R<Option<i64>> {
     .map(|row| int(&row["archived_at"])))
 }
 
-/// Whether the caller may still archive or restore, run again before a stored answer is replayed, so a retry can't reach
-/// someone who has since lost the right.
-pub(super) fn recheck(caller: &Caller) -> R<()> {
+/// Whether the caller may still archive or restore this task, run again before a stored answer is replayed, so a retry can't
+/// reach someone who has since lost the right or the sight of the task. It refuses as the live command does: a task the
+/// caller can't see answers as one that doesn't exist, and otherwise someone who may not archive gets `not_allowed`.
+pub(super) fn recheck(sql: &SqlStorage, caller: &Caller, task_id: &str) -> R<()> {
+    sees(sql, caller, task_id)?;
+    allowed(caller)
+}
+
+fn sees(sql: &SqlStorage, caller: &Caller, task_id: &str) -> R<Task> {
+    require_id(task_id)?;
+    let task = load_task(sql, task_id)?.ok_or_else(ApiError::task_not_found)?;
+    if !can_see_task(caller, &task) {
+        return Err(ApiError::task_not_found());
+    }
+    Ok(task)
+}
+
+fn allowed(caller: &Caller) -> R<()> {
     if may_archive_task(caller) {
         Ok(())
     } else {
@@ -59,12 +74,8 @@ pub(super) fn handle(
     body: &Value,
     now: i64,
 ) -> R<Value> {
-    require_id(task_id)?;
-    let mut task = load_task(sql, task_id)?.ok_or_else(ApiError::task_not_found)?;
-    if !can_see_task(caller, &task) {
-        return Err(ApiError::task_not_found());
-    }
-    recheck(caller)?;
+    let mut task = sees(sql, caller, task_id)?;
+    allowed(caller)?;
     let object = body.as_object().ok_or_else(ApiError::invalid_argument)?;
     if object.keys().any(|key| key != "version") {
         return Err(ApiError::invalid_argument());

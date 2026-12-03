@@ -206,6 +206,17 @@ describe("archiving and restoring a completed task", () => {
     expect(refused(await archive(r, task.id, task.version, r.coordinator, "arc-retry"))).toEqual([403, "not_allowed"]);
   });
 
+  it("answers a retry from the first only while the caller can still see the task, refusing as the live command does", async () => {
+    const r = await room();
+    const task = await completed(r);
+    const first = await archive(r, task.id, task.version, r.coordinator, "arc-sight");
+    expect(first.status, first.text).toBe(200);
+    // Narrowed to their own tasks, and party to none of this one: the task no longer exists for them, live or on a retry.
+    await inRoom(r.id, (sql) => sql.exec("UPDATE access_grant SET tasks = 'own' WHERE principal_id = ?", r.coordinator.id));
+    expect(refused(await restore(r, task.id, first.body.version, r.coordinator))).toEqual([404, "task_not_found"]);
+    expect(refused(await archive(r, task.id, task.version, r.coordinator, "arc-sight"))).toEqual([404, "task_not_found"]);
+  });
+
   it("keeps an archived task visible to agents that could see it, and in the plan and its dependencies", async () => {
     const r = await room();
     const task = await completed(r);

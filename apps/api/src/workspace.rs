@@ -5246,6 +5246,7 @@ impl Workspace {
             // again before a stored answer is replayed.
             (Method::Post, ["tasks", task, verb @ ("archive" | "restore")]) => {
                 let task = (*task).to_string();
+                let rechecked = task.clone();
                 let wanted = podster_core::task_archive::ArchiveMove::from_verb(verb)
                     .ok_or_else(ApiError::not_found)?;
                 self.command_checked(
@@ -5254,7 +5255,7 @@ impl Workspace {
                     hash,
                     stops_when_archived,
                     test_fail,
-                    |_, who| task_archive::recheck(&who.caller),
+                    move |sql, who| task_archive::recheck(sql, &who.caller, &rechecked),
                     move |sql, who, now| {
                         task_archive::handle(sql, &who.caller, &task, wanted, &body, now)
                     },

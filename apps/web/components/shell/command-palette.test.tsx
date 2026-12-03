@@ -6,7 +6,11 @@ import { currentUrl, setUrl } from "@/test/next-navigation";
 
 const clientQuery = vi.fn();
 const clientCommand = vi.fn();
-vi.mock("@/lib/gateway/client", () => ({ clientQuery: (...args: unknown[]) => clientQuery(...args), clientCommand: (...args: unknown[]) => clientCommand(...args) }));
+// The Sidebar's agent shortcuts read the directory on their own (issue 893); those reads aren't ⌘K's, so they're answered apart.
+vi.mock("@/lib/gateway/client", () => ({
+  clientQuery: (path: string, ...rest: unknown[]) => (path === "/api/agents" ? Promise.resolve({ ok: false, status: 503, code: "unavailable" }) : clientQuery(path, ...rest)),
+  clientCommand: (...args: unknown[]) => clientCommand(...args),
+}));
 
 const { AppShell } = await import("./app-shell");
 const { forgetRoomList, rank } = await import("./command-palette");

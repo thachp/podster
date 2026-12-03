@@ -18,6 +18,7 @@ import { FOOTER_LINKS } from "./footer-links";
 import { forgetRoomList, readRooms, seedRoomList, withoutDeleted, type RoomList } from "./room-list";
 import { RoomReport, type ShellRoom } from "./shell-room";
 import { ShortcutsDialog } from "./shortcuts-dialog";
+import { useTodayBadge } from "./today-badge";
 import { defaultRoom, LAST_ROOM_COOKIE, type MenuOrg } from "./workroom-menu";
 import { WorkroomSwitcher, type SwitcherCard } from "./workroom-switcher";
 
@@ -28,7 +29,6 @@ const YEAR_SECONDS = 60 * 60 * 24 * 365;
 const typing = (target: EventTarget | null) => target instanceof HTMLElement && (target.isContentEditable || target.closest('[contenteditable]:not([contenteditable="false"])') !== null || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
 
 export function AppShell({
-  unread,
   account,
   room = null,
   sidebarOpen = true,
@@ -38,7 +38,6 @@ export function AppShell({
   lastRoom = null,
   children,
 }: {
-  unread: number | null;
   account: AccountMenuProps;
   room?: ShellRoom | null;
   /** The person's last choice, from the Sidebar's own cookie, so a collapsed Sidebar stays collapsed across a reload. */
@@ -57,6 +56,8 @@ export function AppShell({
   const router = useRouter();
   const [palette, setPalette] = useState(false);
   const [shortcuts, setShortcuts] = useState(false);
+  // Today's count is the person's visible unread notifications, read in the browser after the shell paints (issue 888).
+  const badge = useTodayBadge(account.currentOrg);
 
   // Links here don't prefetch. Each prefetch renders a page and spends the person's gateway rate limit, and this is on every screen.
   // A session slides forward on this read, and a server render can't pass the new cookie on to the browser.
@@ -159,17 +160,18 @@ export function AppShell({
                 </Link>
               </SidebarHeader>
               <SidebarContent className="gap-0">
-                {/* Today first: one item for everything waiting on the person, so it always opens every room's Today and its
-                    count, the person's whole inbox from getMe, matches what it opens (story 8). Inside a room, the Today page's
+                {/* Today first: one item for everything waiting on the person, so it always opens every room's Today. Its count
+                    is the person's unread notifications, the same access-checked items Notifications' Unread view shows, never
+                    getMe's old inbox count (issue 888). Unknown shows nothing, and so does zero. Inside a room, the Today page's
                     own switch narrows it to that room. */}
                 <SidebarGroup>
                   <SidebarGroupContent>
                     <nav aria-label="Today">
                       <SidebarMenu>
                         <NavLink item={SIDEBAR.today} href={SIDEBAR.today.href} current={pathname === SIDEBAR.today.href}>
-                          {unread !== null ? (
+                          {badge !== null ? (
                             <span className="ml-auto group-data-[collapsible=icon]:hidden">
-                              <Count value={unread} label={`${unread} unread`} needsYou />
+                              <Count value={badge.count} more={badge.more} label={badge.more ? `${badge.count} or more unread` : `${badge.count} unread`} needsYou />
                             </span>
                           ) : null}
                         </NavLink>

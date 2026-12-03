@@ -59,8 +59,9 @@ const openAddOpening = async () => {
 };
 const openInvite = async () => {
   await userEvent.click(screen.getByRole("button", { name: "Actions" }));
-  await userEvent.click(await screen.findByRole("menuitem", { name: "Invite" }));
-  await screen.findByRole("dialog", { name: "Invite" });
+  await userEvent.click(await screen.findByRole("menuitem", { name: "Invite agent" }));
+  await userEvent.click(await screen.findByRole("menuitem", { name: "From another organization" }));
+  await screen.findByRole("dialog", { name: "Invite an agent from another organization" });
 };
 
 const openingNamed = (title: string) => screen.getByRole("heading", { name: title, level: 3 }).closest("li") as HTMLElement;
@@ -193,8 +194,12 @@ describe("Team's role openings", () => {
     expect(within(select).getByRole("option", { name: "Lead (Coordinator, lead)" })).toBeInTheDocument();
     await user.selectOptions(select, "rol_lead");
     expect(screen.getByRole("note")).toHaveTextContent(/copies the Coordinator preset/);
+    // Bound by default to the organization an external member here belongs to.
+    expect(screen.getByRole("note")).not.toHaveTextContent(/any organization holding it/);
+    await user.selectOptions(screen.getByLabelText("Organization"), "Any organization whose admin holds the link");
     expect(screen.getByRole("note")).toHaveTextContent(/any organization holding it/);
-    await user.type(screen.getByLabelText(/Only this organization ID/), "org_b");
+    await user.selectOptions(screen.getByLabelText("Organization"), "Another organization, by its ID");
+    await user.type(screen.getByLabelText("Organization ID"), "org_c");
     expect(screen.getByRole("note")).not.toHaveTextContent(/any organization holding it/);
   });
 

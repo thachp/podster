@@ -1058,6 +1058,31 @@ CREATE TABLE IF NOT EXISTS decision_settings (singleton INTEGER PRIMARY KEY CHEC
   enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
   changed_by TEXT NOT NULL CHECK (length(changed_by) BETWEEN 1 AND 128),
   changed_at INTEGER NOT NULL CHECK (typeof(changed_at) = 'integer'));
+",
+// Step 84 (issue 835; docs/spec/RELEASE-BRANCHES.md, 4.1, recommendations accepted by the owner 2026-12-03): the room's
+// own record of each confirmed move of its Preview and Release branches (`workspace::release_moves`), from which the
+// release candidate is read. Both are the default branch for now, so each task merge Podster confirmed is one move of
+// each. Filled once, in the order the merges were confirmed, from `task_change`'s succeeded merges; only while the table
+// is empty, so a rerun adds nothing. A task is named by ID without a reference, as `task_change` names it, so a change
+// row whose task is gone can't fail the step. Commits, task IDs and times only, never a branch name. A new table, so the step runs
+// again safely; forward-only. The room's erasure empties it. (Steps 82 and 83 are other open PRs': renumber on merge.)
+"
+CREATE TABLE IF NOT EXISTS release_branch_move (seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  branch_role TEXT NOT NULL CHECK (branch_role IN ('preview', 'release')),
+  sha TEXT NOT NULL CHECK (length(sha) BETWEEN 1 AND 64),
+  kind TEXT NOT NULL CHECK (kind IN ('merge', 'promotion', 'start')),
+  task_id TEXT CHECK (task_id IS NULL OR length(task_id) BETWEEN 1 AND 128),
+  promotion_id TEXT CHECK (promotion_id IS NULL OR length(promotion_id) BETWEEN 1 AND 128),
+  recorded_at INTEGER NOT NULL CHECK (typeof(recorded_at) = 'integer'),
+  CHECK ((kind = 'merge') = (task_id IS NOT NULL)),
+  CHECK ((kind = 'promotion') = (promotion_id IS NOT NULL)));
+INSERT INTO release_branch_move (branch_role, sha, kind, task_id, recorded_at)
+  SELECT r.role, c.merge_sha, 'merge', c.task_id, c.merge_finished_at
+    FROM task_change c JOIN (SELECT 'preview' AS role UNION ALL SELECT 'release') r
+   WHERE c.merge_state = 'succeeded' AND c.merge_sha IS NOT NULL AND length(c.merge_sha) BETWEEN 1 AND 64
+     AND c.merge_finished_at IS NOT NULL
+     AND NOT EXISTS (SELECT 1 FROM release_branch_move)
+   ORDER BY c.merge_finished_at, c.task_id, r.role;
 "];
 
 /// An alarm time as the moment itself, for the objects outside the room. A wait would be counted from a clock the

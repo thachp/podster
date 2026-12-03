@@ -291,6 +291,8 @@ describe("a deleted workroom", () => {
   // record supersedes the other, so the erasure must clear a record that names another.
   // The room's Decisions switch (issue 837) too, which names who last changed it.
   const DECISION_TABLES = ["decision_status_change", "decision_archive", "decision_settings"];
+  // The record of the Release branch's moves (issue 835), each naming a commit and the kept task whose merge made it.
+  const RELEASE_BRANCH_TABLES = ["release_branch_move"];
 
   it("keeps its content 7 days, then erases it, keeping only ID-only lines", async () => {
     const id = await room();
@@ -320,6 +322,7 @@ describe("a deleted workroom", () => {
       sql.exec("INSERT INTO decision_status_change (decision_id, actor_id, old_status, new_status, superseded_by, created_at) VALUES ('dec_del_old', ?, 'accepted', 'superseded', 'dec_del_new', 1)", OWNER.id);
       sql.exec("INSERT INTO decision_archive (decision_id, archived_by, archived_at) VALUES ('dec_del_old', ?, 1)", OWNER.id);
       sql.exec("INSERT INTO decision_settings (singleton, enabled, changed_by, changed_at) VALUES (1, 0, ?, 1)", OWNER.id);
+      sql.exec("INSERT INTO release_branch_move (branch_role, sha, kind, task_id, recorded_at) VALUES ('release', ?, 'merge', 'tsk_del_kept', 1)", "c".repeat(40));
     });
     expect((await del(id, OWNER)).status).toBe(200);
     await drain(id);
@@ -339,11 +342,11 @@ describe("a deleted workroom", () => {
     expect(await all(id, "SELECT erased_at FROM room_deletion")).toEqual([{ erased_at: null }]);
     expect(await all(id, "SELECT count(*) AS n FROM task")).toEqual([{ n: 1 }]);
     expect(await all(id, "SELECT count(*) AS n FROM message")).toEqual([{ n: 1 }]);
-    for (const table of [...APP_ENV_TABLES, ...CYCLE_TABLES, ...UPSTREAM_TABLES, ...DECISION_TABLES]) expect(await all(id, `SELECT count(*) AS n FROM ${table}`), table).toEqual([{ n: 1 }]);
+    for (const table of [...APP_ENV_TABLES, ...CYCLE_TABLES, ...UPSTREAM_TABLES, ...DECISION_TABLES, ...RELEASE_BRANCH_TABLES]) expect(await all(id, `SELECT count(*) AS n FROM ${table}`), table).toEqual([{ n: 1 }]);
     expect(await all(id, "SELECT count(*) AS n FROM decision")).toEqual([{ n: 2 }]);
     await at(deletedAt + sevenDays);
     expect(await all(id, "SELECT erased_at FROM room_deletion")).toEqual([{ erased_at: deletedAt + sevenDays }]);
-    for (const table of ["task", "message", "work_role", "invitation", "idempotency", "decision", ...APP_ENV_TABLES, ...CYCLE_TABLES, ...UPSTREAM_TABLES, ...DECISION_TABLES]) {
+    for (const table of ["task", "message", "work_role", "invitation", "idempotency", "decision", ...APP_ENV_TABLES, ...CYCLE_TABLES, ...UPSTREAM_TABLES, ...DECISION_TABLES, ...RELEASE_BRANCH_TABLES]) {
       expect(await all(id, `SELECT count(*) AS n FROM ${table}`), table).toEqual([{ n: 0 }]);
     }
     expect(await all(id, "SELECT name, goal, context, status FROM workspace")).toEqual([{ name: "", goal: null, context: null, status: "deleted" }]);

@@ -4,6 +4,7 @@ import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { alarmQuiet, manualAlarms } from "./alarm";
 import { fakeIds } from "./fake-ids";
+import { recordMerges } from "./release-moves";
 
 // M6 step 6, 6h: rolling back to an earlier release (`rollbackRelease`; ADR 0010's "Rollback", decision 203). A rollback
 // is its own release record, asked for by a person with their own live `deploy` grant and approved as any release is.
@@ -135,6 +136,7 @@ async function room(opts: { keptExists?: boolean } = {}): Promise<Room> {
     for (const [task, commit, pr] of [[OLD_TASK, OLD, 7], [NEW_TASK, NEW, 8]] as const) {
       sql.exec("INSERT INTO task (id, title, instructions, requester_id, reviewer_id, status, version, created_at, updated_at) VALUES (?, 'Ship it', 'x', ?, ?, 'completed', 1, 1, 1)", task, requester.id, admin.id);
       sql.exec("INSERT INTO task_change (task_id, provider_repo_id, pr_number, submission_no, merge_state, merge_sha, merge_called_at, merge_finished_at, reviewer_id, created_at, updated_at) VALUES (?, ?, ?, 1, 'succeeded', ?, 1, 1, ?, 1, 1)", task, REPO, pr, commit, admin.id);
+      recordMerges(sql);
     }
     sql.exec("INSERT INTO app_label (label, current, created_at, indexed_at) VALUES (?, 1, 1, 1)", label);
     sql.exec("INSERT INTO release_config (singleton, enabled, version, release_epoch, set_by, set_at, updated_at, kept_previous) VALUES (1, 1, 3, 2, ?, 1, 1, ?)", owner.id, `${label}.${old}`);

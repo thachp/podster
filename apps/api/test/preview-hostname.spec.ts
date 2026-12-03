@@ -5,6 +5,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { alarmPass, alarmQuiet, manualAlarms } from "./alarm";
 import { fakeIds } from "./fake-ids";
 import { txtData } from "./fake-resolver";
+import { recordMerges } from "./release-moves";
 
 // M8 step 10, a custom preview hostname (docs/m8-preview-plan.md, sections 5.9 and 7; decisions 201, 207 and 257):
 // `getPreviewHostname`, `requestPreviewHostname`, `removePreviewHostname` and `checkPreviewHostname`, the same TXT proof,
@@ -122,6 +123,7 @@ async function room(opts: { visibility?: "public" | "private" } = {}): Promise<R
     for (const [task, commit, pr] of [[TASK_A, COMMIT_A, 7], [TASK_B, COMMIT_B, 8]] as const) {
       sql.exec("INSERT INTO task (id, title, instructions, requester_id, reviewer_id, status, version, created_at, updated_at) VALUES (?, 'Ship it', 'x', ?, ?, 'completed', 1, 1, 1)", task, OWNER.id, ADMIN.id);
       sql.exec("INSERT INTO task_change (task_id, provider_repo_id, pr_number, submission_no, merge_state, merge_sha, merge_called_at, merge_finished_at, reviewer_id, created_at, updated_at) VALUES (?, ?, ?, 1, 'succeeded', ?, 1, 1, ?, 1, 1)", task, REPO, pr, commit, ADMIN.id);
+      recordMerges(sql);
     }
     sql.exec("INSERT INTO app_label (label, current, created_at, indexed_at) VALUES (?, 1, 1, 1)", prodLabel);
     sql.exec("INSERT INTO release_config (singleton, enabled, version, release_epoch, set_by, set_at, updated_at) VALUES (1, 1, 3, 2, ?, 1, 1)", OWNER.id);
@@ -550,7 +552,7 @@ describe("Workspace step 67 (M8 step 10)", () => {
       sql.exec("INSERT INTO hostname_provider (request_id, release_epoch, create_sent_at, provider_id, provider_status) VALUES (?, 2, 12, ?, 'active')", CLAIMED, "0123abcd-0123-4567-89ab-0123456789ab");
       sql.exec("INSERT INTO hostname_recheck (request_id, rechecked_at) VALUES (?, 13)", CLAIMED);
       sql.exec("INSERT INTO hostname_provider (request_id, release_epoch) VALUES (?, 1)", ENDED);
-      sql.exec("UPDATE schema_version SET version = version - 15");
+      sql.exec("UPDATE schema_version SET version = version - 16");
     });
     const children = (sql: any) => ({ provider: sql.exec("SELECT * FROM hostname_provider ORDER BY request_id").toArray(), recheck: sql.exec("SELECT * FROM hostname_recheck ORDER BY request_id").toArray() });
     const before = await inRoom(r.id, children);
@@ -570,7 +572,7 @@ describe("Workspace step 67 (M8 step 10)", () => {
     };
     const first = await check();
     // Run again, it changes nothing.
-    await inRoom(r.id, (sql) => sql.exec("UPDATE schema_version SET version = version - 15"));
+    await inRoom(r.id, (sql) => sql.exec("UPDATE schema_version SET version = version - 16"));
     expect(await check()).toEqual(first);
     // The live production claim still reads claimed and routed facts as before.
     expect((await api(OWNER, "GET", `/v1/workspaces/${r.id}/app-hostname`)).body.request).toMatchObject({ id: CLAIMED, state: "claimed", provider_status: "active" });
@@ -591,7 +593,7 @@ describe("Workspace step 67 (M8 step 10)", () => {
       }
     });
     expect(refuses).toBe(true);
-    await inRoom(r.id, (sql) => sql.exec("UPDATE schema_version SET version = version - 15"));
+    await inRoom(r.id, (sql) => sql.exec("UPDATE schema_version SET version = version - 16"));
     expect((await api(OWNER, "GET", path(r))).body.request.hostname).toBe(preview);
     expect(await all(r.id, "SELECT role, count(*) AS n FROM hostname_request WHERE open = 1 GROUP BY role ORDER BY role")).toEqual([{ role: "preview", n: 1 }, { role: "production", n: 1 }]);
   });

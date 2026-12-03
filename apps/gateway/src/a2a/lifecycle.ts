@@ -212,7 +212,7 @@ const REPO_ACCESS_REFUSALS = new Set([
 const RELEASE_REFUSALS = new Set([
   "agent_not_connected", "public_participant", "grant_required", "grant_expired", "grant_stale",
   "release_off_for_deployment", "release_not_delegated", "release_needs_public_room", "workspace_archived", "public_surface_suspended", "app_suspended", "repo_not_ready", "release_off",
-  "commit_not_releasable", "reviewer_rule_changed", "no_releaser", "release_pending", "release_limit", "release_not_available",
+  "commit_not_releasable", "release_candidate_stale", "reviewer_rule_changed", "no_releaser", "release_pending", "release_limit", "release_not_available",
   "not_found",
 ]);
 

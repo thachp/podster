@@ -4,6 +4,7 @@ import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { alarmPass, alarmQuiet, manualAlarms } from "./alarm";
 import { fakeIds } from "./fake-ids";
+import { recordMerges } from "./release-moves";
 
 // M8 step 6, the API side of workroom previews (docs/m8-preview-plan.md, 3.1 to 3.4 and 9.1; decisions 250 to 259):
 // `requestPreview`, `getPreview` and `deletePreview`; the release job with an environment; the preview applier writing
@@ -137,6 +138,7 @@ async function room(opts: { visibility?: "public" | "private" } = {}): Promise<R
     for (const [task, commit, pr] of [[TASK_A, COMMIT_A, 7], [TASK_B, COMMIT_B, 8]] as const) {
       sql.exec("INSERT INTO task (id, title, instructions, requester_id, reviewer_id, status, version, created_at, updated_at) VALUES (?, 'Ship it', 'x', ?, ?, 'completed', 1, 1, 1)", task, OWNER.id, ADMIN.id);
       sql.exec("INSERT INTO task_change (task_id, provider_repo_id, pr_number, submission_no, merge_state, merge_sha, merge_called_at, merge_finished_at, reviewer_id, created_at, updated_at) VALUES (?, ?, ?, 1, 'succeeded', ?, 1, 1, ?, 1, 1)", task, REPO, pr, commit, ADMIN.id);
+      recordMerges(sql);
     }
     // Production: a release served on its default host, its entry confirmed written.
     sql.exec("INSERT INTO app_label (label, current, created_at, indexed_at) VALUES (?, 1, 1, 1)", prodLabel);
@@ -538,6 +540,8 @@ describe("the release job with an environment (M8 step 6, the plan's 3.2 and 3.4
     // A production release on its way, by the room's own job: uploaded to production's namespace, then committed live.
     const REL2 = `rel_${"8c".repeat(16)}`;
     await inRoom(r.id, (sql) => {
+      // Task A's merge is the newest on the Release branch, so production's release of it is the candidate (issue 835).
+      sql.exec("UPDATE release_branch_move SET seq = seq + 100 WHERE task_id = ?", TASK_A);
       sql.exec("INSERT INTO provider_grant (id, principal_id, provider, provider_repo_id, action, delegated_by, created_at) VALUES ('pgr_pw', ?, 'github', ?, 'deploy', ?, 1)", OWNER.id, REPO, OWNER.id);
       sql.exec(`INSERT INTO release (id, commit_sha, state, label, config_version, release_epoch, task_id, script_name, script_release_id, requested_by, requested_at, approved_by, approved_at, upload_started_at, updated_at)
         VALUES (?, ?, 'uploading', ?, 3, 2, ?, ?, ?, ?, 1, ?, 1, ?, ?)`, REL2, COMMIT_A, r.prodLabel, TASK_A, `${r.prodLabel}.${REL2}`, REL2, OWNER.id, OWNER.id, T, T);
@@ -1070,6 +1074,8 @@ describe("publishing from a preview (M8 step 9, the plan's 4.3)", () => {
     expect((await approve(r, asked.body.id, { build }, OUTSIDER)).code).toBe("workspace_not_found");
     expect(await releaseOf(r, asked.body.id)).toMatchObject({ state: "awaiting_approval" });
     expect((await approve(r, asked.body.id, { build }, ADMIN)).body.state).toBe("queued");
+    // Task A's merge recorded as the Release branch's newest since, so a plain release of it is the candidate (issue 835).
+    await inRoom(r.id, (sql) => sql.exec("UPDATE release_branch_move SET seq = seq + 100 WHERE task_id = ?", TASK_A));
     // A release asked for as before has nulls for the dialog's preview fields, and refuses a build.
     const plain = await api(OWNER, "POST", `/v1/workspaces/${r.id}/releases`, { task_id: TASK_A, commit_sha: COMMIT_A });
     expect(plain.status, JSON.stringify(plain.body)).toBe(200);
@@ -1099,6 +1105,7 @@ describe("which recorded task merges a preview contains (DEMO-TO-WEB.md slice 7'
   const merged = (r: Room, task: string, commit: string, at: number, pr: number) => inRoom(r.id, (sql) => {
     sql.exec("INSERT INTO task (id, title, instructions, requester_id, reviewer_id, status, version, created_at, updated_at) VALUES (?, 'Ship it', 'x', ?, ?, 'completed', 1, 1, 1)", task, OWNER.id, ADMIN.id);
     sql.exec("INSERT INTO task_change (task_id, provider_repo_id, pr_number, submission_no, merge_state, merge_sha, merge_called_at, merge_finished_at, merge_observed_at, reviewer_id, created_at, updated_at) VALUES (?, ?, ?, 1, 'succeeded', ?, 1, 1, ?, ?, 1, 1)", task, REPO, pr, commit, at, ADMIN.id);
+    recordMerges(sql);
   });
   /** GitHub's stand-in again, now knowing which commits B holds: A, and not D. */
   const seedAncestry = (apart: string[] = [COMMIT_D]) => github("/seed", { ...repository(), ancestry: { [COMMIT_B]: [COMMIT_A] }, apart: { [COMMIT_B]: apart } });

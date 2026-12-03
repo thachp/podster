@@ -206,6 +206,7 @@ Each step its own PR. Contract and migration PRs merge one at a time.
 | R1 | Spike, in `podsterdev` on a throwaway public repository: extend the rulesets to a second branch, create it with the merge App under a `creation` rule, refuse an agent token's push, create and merge a promotion pull request, read the head and compare with the release App | Question 1 |
 | R2 | Contracts and migrations ([4.1](#41-migrations), [4.3](#43-contracts)) | R0 |
 | R3 | Same-branch staleness: `crates/core::release_candidate`, the move records, the checks in request, approval, recheck and commit live, `getReleaseCandidate`, and Ship's cards. **This alone fixes the Spanish-and-Khmer case for every room** | R2 |
+| R3a | **Built first (PR for issue 835, slice 1):** `crates/core::release_candidate`, room step 84's `release_branch_move` (filled from confirmed merges, written by each confirmed merge), and the "not the head" block from the room's rows at request, approval and every pass of the job, `release_candidate_stale`, rollback and previews exempt. Not yet: GitHub's head read and compare, `release_would_discard_live`, `getReleaseCandidate`, the other three tables, Ship's cards | Owner accepted the recommendations 2026-12-03 |
 | R4 | Separate Release branch: settings, the setup job, rulesets and readiness | R1, R2 |
 | R5 | Promotion: command, job, and Ship's Promote and Preview the release candidate | R4 |
 | R6 | Staging run of the issue's acceptance tests | R3 to R5 deployed |

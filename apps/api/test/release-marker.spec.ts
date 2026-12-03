@@ -4,6 +4,7 @@ import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { alarmPass, alarmQuiet, clearAlarm, manualAlarms, nextAlarm } from "./alarm";
 import { fakeIds } from "./fake-ids";
+import { recordMerges } from "./release-moves";
 
 // M6 step 5, the release job's marker (ADR 0010's "The release job", step 6): once the room commits a release live, its
 // alarm waits for the applier to switch the default host, fetches the release's marker through that host, and records
@@ -121,6 +122,7 @@ async function room(extra: string[] = []): Promise<Room> {
     sql.exec("INSERT INTO provider_grant (id, principal_id, provider, provider_repo_id, action, delegated_by, created_at) VALUES ('pgr_rm', ?, 'github', ?, 'deploy', ?, 1)", requester, REPO, OWNER.id);
     sql.exec("INSERT INTO task (id, title, instructions, requester_id, reviewer_id, status, version, created_at, updated_at) VALUES (?, 'Ship it', 'x', ?, ?, 'completed', 1, 1, 1)", TASK, OWNER.id, admin);
     sql.exec("INSERT INTO task_change (task_id, provider_repo_id, pr_number, submission_no, merge_state, merge_sha, merge_called_at, merge_finished_at, reviewer_id, created_at, updated_at) VALUES (?, ?, 7, 1, 'succeeded', ?, 1, 1, ?, 1, 1)", TASK, REPO, COMMIT, admin);
+    recordMerges(sql);
     sql.exec("INSERT INTO app_label (label, current, created_at) VALUES (?, 1, 1)", label);
     sql.exec("INSERT INTO release_config (singleton, enabled, version, release_epoch, set_by, set_at, updated_at) VALUES (1, 1, 3, 2, ?, 1, 1)", OWNER.id);
     sql.exec(`INSERT INTO release (id, commit_sha, state, label, config_version, release_epoch, task_id, script_name, script_release_id, requested_by, requested_at, approved_by, approved_at, upload_started_at, served_at, updated_at)
@@ -571,7 +573,7 @@ describe("room schema step 45, on a room with jobs on record", () => {
       // they aren't there, so all twelve run.
       sql.exec("DROP TABLE hostname_provider");
       sql.exec("DROP TABLE release_uncertain");
-      sql.exec("UPDATE schema_version SET version = version - 37");
+      sql.exec("UPDATE schema_version SET version = version - 38");
       return newest;
     });
     const before = await inRoom(r.room, (sql) => sql.exec(`SELECT ${COLUMNS} FROM release_job ORDER BY release_id`).toArray());

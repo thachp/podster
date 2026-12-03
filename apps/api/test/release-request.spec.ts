@@ -2,6 +2,7 @@ import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { alarmPass, alarmQuiet, manualAlarms } from "./alarm";
+import { recordMerges } from "./release-moves";
 
 // M6 step 6: asking for a release of a task's merged commit (`requestRelease`, `POST /v1/workspaces/{ws}/releases`),
 // the first half of ADR 0010's "a `deploy_release` command, then a person's approval". It records a release awaiting
@@ -82,6 +83,7 @@ async function room(opts: { org?: string } = {}): Promise<Room> {
     sql.exec("INSERT INTO provider_grant (id, principal_id, provider, provider_repo_id, action, delegated_by, created_at) VALUES ('pgr_rq', ?, 'github', ?, 'deploy', ?, 1)", requester.id, REPO_ID, owner.id);
     sql.exec("INSERT INTO task (id, title, instructions, requester_id, reviewer_id, status, version, created_at, updated_at) VALUES (?, 'Ship it', 'x', ?, ?, 'completed', 1, 1, 1)", TASK, requester.id, admin.id);
     sql.exec("INSERT INTO task_change (task_id, provider_repo_id, pr_number, submission_no, merge_state, merge_sha, merge_called_at, merge_finished_at, reviewer_id, created_at, updated_at) VALUES (?, ?, 7, 1, 'succeeded', ?, 1, 1, ?, 1, 1)", TASK, REPO_ID, SHA, admin.id);
+    recordMerges(sql);
     sql.exec("INSERT INTO release_config (singleton, enabled, version, release_epoch, set_by, set_at, updated_at) VALUES (1, 1, 3, 2, ?, 1, 1)", owner.id);
     sql.exec("CREATE TABLE test_content_provider_off (x INTEGER)");
     sql.exec("CREATE TABLE test_release_clock (now INTEGER)");
@@ -372,6 +374,72 @@ describe("what may be asked for (podster_core::release_request)", () => {
       expect(refused(answer), `${why}: ${answer.text}`).toEqual(want);
       expect(await everything(r), why).toBe(before);
     }
+  });
+
+  // Issue 835 (docs/spec/RELEASE-BRANCHES.md, 3.1 and 3.2): Spanish merges as one commit, then Khmer as a newer one whose
+  // history holds it. Only the Release branch's head, the newest merge the room recorded, may be asked for, in either
+  // order the two merged.
+  it("only the release candidate: an older merge is refused release_candidate_stale, naming the candidate, writing nothing", async () => {
+    for (const khmerFirst of [false, true]) {
+      const r = await room();
+      const KHMER = "tsk_rq_khmer";
+      await inRoom(r.room, (sql) => {
+        sql.exec("INSERT INTO task (id, title, instructions, requester_id, reviewer_id, status, version, created_at, updated_at) VALUES (?, 'Khmer', 'x', ?, ?, 'completed', 1, 1, 1)", KHMER, r.requester.id, r.admin.id);
+        sql.exec("INSERT INTO task_change (task_id, provider_repo_id, pr_number, submission_no, merge_state, merge_sha, merge_called_at, merge_finished_at, reviewer_id, created_at, updated_at) VALUES (?, ?, 8, 1, 'succeeded', ?, 2, 2, ?, 2, 2)", KHMER, REPO_ID, OTHER_SHA, r.admin.id);
+        recordMerges(sql);
+        // Merged the other way round: Khmer first, then the room's own task.
+        if (khmerFirst) sql.exec("UPDATE release_branch_move SET seq = seq + 100 WHERE task_id = ?", TASK);
+      });
+      const [older, newer] = khmerFirst ? [{ task_id: KHMER, commit_sha: OTHER_SHA }, { task_id: TASK, commit_sha: SHA }] : [{ task_id: TASK, commit_sha: SHA }, { task_id: KHMER, commit_sha: OTHER_SHA }];
+      const before = await everything(r);
+      const stale = await switchedOn(() => ask(r, older));
+      expect(refused(stale), stale.text).toEqual([409, "release_candidate_stale"]);
+      expect(stale.body.error.details).toEqual({ candidate_sha: newer.commit_sha });
+      expect(await everything(r)).toBe(before);
+      const current = await switchedOn(() => ask(r, newer));
+      expect([current.status, current.body.commit_sha, current.body.state], current.text).toEqual([200, newer.commit_sha, "awaiting_approval"]);
+    }
+  });
+
+  it("refuses every commit while the room has recorded no move of its Release branch", async () => {
+    const r = await room();
+    await inRoom(r.room, (sql) => void sql.exec("DELETE FROM release_branch_move"));
+    const answer = await switchedOn(() => ask(r));
+    expect(refused(answer), answer.text).toEqual([409, "release_candidate_stale"]);
+    expect(answer.body.error.details).toBeUndefined();
+  });
+
+  // Room step 84: a room made before it gets the record of its confirmed merges once, in the order they were confirmed,
+  // and the step runs again safely.
+  it("fills the Release branch's record from the merges confirmed before step 84, once", async () => {
+    const r = await room();
+    const latest = await inRoom(r.room, (sql) => sql.exec("SELECT version FROM schema_version").one().version as number);
+    const moves = () => all(r.room, "SELECT branch_role, sha, kind, task_id, recorded_at FROM release_branch_move ORDER BY seq");
+    await inRoom(r.room, (sql) => {
+      sql.exec("INSERT INTO task (id, title, instructions, requester_id, reviewer_id, status, version, created_at, updated_at) VALUES ('tsk_rq_old', 'Old', 'x', ?, ?, 'completed', 1, 1, 1)", r.requester.id, r.admin.id);
+      sql.exec("INSERT INTO task_change (task_id, provider_repo_id, pr_number, submission_no, merge_state, merge_sha, merge_called_at, merge_finished_at, created_at, updated_at) VALUES ('tsk_rq_old', ?, 9, 1, 'succeeded', ?, 0, 0, 0, 0)", REPO_ID, OTHER_SHA);
+      // Not merged: no move.
+      sql.exec("INSERT INTO task (id, title, instructions, requester_id, reviewer_id, status, version, created_at, updated_at) VALUES ('tsk_rq_open', 'Open', 'x', ?, ?, 'submitted', 1, 1, 1)", r.requester.id, r.admin.id);
+      sql.exec("INSERT INTO task_change (task_id, provider_repo_id, pr_number, submission_no, merge_state, created_at, updated_at) VALUES ('tsk_rq_open', ?, 10, 1, 'requested', 0, 0)", REPO_ID);
+      sql.exec("DROP TABLE release_branch_move");
+      sql.exec("UPDATE schema_version SET version = version - 1");
+    });
+    expect((await switchedOn(() => api(r.owner, "GET", path(r)))).status).toBe(200);
+    expect(await inRoom(r.room, (sql) => sql.exec("SELECT version FROM schema_version").one().version)).toBe(latest);
+    const filled = [
+      { branch_role: "preview", sha: OTHER_SHA, kind: "merge", task_id: "tsk_rq_old", recorded_at: 0 },
+      { branch_role: "release", sha: OTHER_SHA, kind: "merge", task_id: "tsk_rq_old", recorded_at: 0 },
+      { branch_role: "preview", sha: SHA, kind: "merge", task_id: TASK, recorded_at: 1 },
+      { branch_role: "release", sha: SHA, kind: "merge", task_id: TASK, recorded_at: 1 },
+    ];
+    expect(await moves()).toEqual(filled);
+    // Again, over a table that has rows: nothing is added.
+    await inRoom(r.room, (sql) => void sql.exec("UPDATE schema_version SET version = version - 1"));
+    expect((await switchedOn(() => api(r.owner, "GET", path(r)))).status).toBe(200);
+    expect(await moves()).toEqual(filled);
+    // The newest confirmed merge is the candidate.
+    expect(refused(await switchedOn(() => ask(r, { task_id: "tsk_rq_old", commit_sha: OTHER_SHA })))).toEqual([409, "release_candidate_stale"]);
+    expect((await switchedOn(() => ask(r))).status).toBe(200);
   });
 
   it("at most 20 asks in a rolling day, declined and failed ones included, by the room's clock", async () => {

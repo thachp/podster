@@ -2,6 +2,7 @@ import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { alarmPass, alarmQuiet, clearAlarm, manualAlarms, runAlarm } from "./alarm";
+import { recordMerges } from "./release-moves";
 
 // M6 step 5, the second PR: starting a release's upload, committing it live, and ending one that can't go on (ADR
 // 0010's "The release job", steps 1 and 5). Nothing takes a release's request yet (step 6) and nothing calls these
@@ -89,6 +90,7 @@ async function healthy(opts: { org?: string; state?: string } = {}): Promise<Hea
     sql.exec("INSERT INTO provider_grant (id, principal_id, provider, provider_repo_id, action, delegated_by, created_at) VALUES ('pgr_rc', ?, 'github', ?, 'deploy', ?, 1)", requester.id, REPO_ID, OWNER.id);
     sql.exec("INSERT INTO task (id, title, instructions, requester_id, reviewer_id, status, version, created_at, updated_at) VALUES (?, 'Ship it', 'x', ?, ?, 'completed', 1, 1, 1)", TASK, OWNER.id, admin.id);
     sql.exec("INSERT INTO task_change (task_id, provider_repo_id, pr_number, submission_no, merge_state, merge_sha, merge_called_at, merge_finished_at, reviewer_id, created_at, updated_at) VALUES (?, ?, 7, 1, 'succeeded', ?, 1, 1, ?, 1, 1)", TASK, REPO_ID, SHA, admin.id);
+    recordMerges(sql);
     sql.exec("INSERT INTO app_label (label, current, created_at) VALUES (?, 1, 1)", label);
     sql.exec("INSERT INTO release_config (singleton, enabled, version, release_epoch, set_by, set_at, updated_at) VALUES (1, 1, 3, 2, ?, 1, 1)", OWNER.id);
     const release = (id: string, state: string, withScript: boolean, approved: boolean) => sql.exec(

@@ -1117,6 +1117,10 @@ fn finish_succeeded(
             task_id.into(),
         ],
     )?;
+    // The branch moved to the merge commit: the room's record of it, from which the release candidate is read (issue 835).
+    if let Some(sha) = pull.merge_sha.as_deref() {
+        super::release_moves::record_merge(sql, task_id, sha, now)?;
+    }
     let requester = requester_of(sql, task_id)?;
     let self_reviewed = rows(
         sql,

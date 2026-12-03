@@ -1493,6 +1493,8 @@ pub struct Recheck<'a> {
     pub reviewer_rule_holds: bool,
     pub commit: Option<&'a CommitRecord<'a>>,
     pub asked_sha: &'a str,
+    /// The release candidate as the room's rows know it now, or exempt for a rollback and a preview (issue 835).
+    pub candidate: crate::release_candidate::Candidate<'a>,
     pub room_repo_id: i64,
     pub epoch_now: u64,
     pub epoch_at_start: u64,
@@ -1519,6 +1521,9 @@ pub enum RecheckFailure {
     /// `reviewer_rule_changed`
     ReviewerRuleChanged,
     Commit(CommitRefusal),
+    /// `release_candidate_stale`: a newer merge was recorded on the Release branch since the release was asked for
+    /// (issue 835). What is live stays live.
+    StaleCandidate,
     EpochMoved,
 }
 
@@ -1535,6 +1540,7 @@ impl RecheckFailure {
             RecheckFailure::ApproverLostAuthority => "approver_lost_authority",
             RecheckFailure::ReviewerRuleChanged => "reviewer_rule_changed",
             RecheckFailure::Commit(refusal) => refusal.code(),
+            RecheckFailure::StaleCandidate => "release_candidate_stale",
             RecheckFailure::EpochMoved => CommitLiveRefusal::EpochMoved.code(),
         }
     }
@@ -1577,7 +1583,8 @@ impl NotDelegatedCause {
 
 /// The whole recheck, in the ADR's order: deployment and stop, the organization (gone, its release switch, then its
 /// provisioning delegation), the room, the repository, the room's
-/// switch and configuration version, its app variables' version, the requester, the approver, the reviewer rule, the commit, and the epoch. The
+/// switch and configuration version, its app variables' version, the requester, the approver, the reviewer rule, the commit, the
+/// release candidate, and the epoch. The
 /// first that fails is the reason. A room where no one may release is a trigger, so it fails here too.
 pub fn recheck(r: &Recheck) -> Result<(), RecheckFailure> {
     if !r.room.deployment_allows_release {
@@ -1631,6 +1638,8 @@ pub fn recheck(r: &Recheck) -> Result<(), RecheckFailure> {
     }
     releasable_commit(r.asked_sha, ENVIRONMENT, r.commit, r.room_repo_id)
         .map_err(RecheckFailure::Commit)?;
+    crate::release_candidate::current_candidate(r.asked_sha, r.candidate)
+        .map_err(|_| RecheckFailure::StaleCandidate)?;
     if r.epoch_now != r.epoch_at_start {
         return Err(RecheckFailure::EpochMoved);
     }

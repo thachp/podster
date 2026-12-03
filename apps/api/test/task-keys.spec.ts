@@ -139,14 +139,15 @@ describe("task keys (issue 793)", () => {
     const r = await room("Release Train");
     const tasks = [await task(r), await task(r), await task(r)];
     const latest = await inRoom(r.id, (sql) => sql.exec("SELECT version FROM schema_version").one().version as number);
-    // The room as it was before step 74: no key tables, and the name changed since its tasks were made. Eight steps back, since
+    // The room as it was before step 74: no key tables, and the name changed since its tasks were made. Nine steps back, since
     // steps 75 (room tags), 76 (decisions), 77 (notifications), 78 (a copy's retirement), 79 (an archived decision), 80
-    // (an archived task) and 81 (the Decisions switch) come after it and run again safely too.
+    // (an archived task), 81 (the Decisions switch) and 84 (the Release branch's moves) come after it and run again safely
+    // too.
     await inRoom(r.id, (sql) => {
       sql.exec("DROP TABLE task_key");
       sql.exec("DROP TABLE task_key_board");
       sql.exec("UPDATE workspace SET name = 'Mobile App'");
-      sql.exec("UPDATE schema_version SET version = version - 8");
+      sql.exec("UPDATE schema_version SET version = version - 9");
     });
     expect((await api(r.owner, "GET", path(r))).status).toBe(200);
     expect(await inRoom(r.id, (sql) => sql.exec("SELECT version FROM schema_version").one().version)).toBe(latest);
@@ -155,7 +156,7 @@ describe("task keys (issue 793)", () => {
     // Again, with a task the step hasn't numbered: it gets the next number, and nothing else moves.
     await inRoom(r.id, (sql) => {
       sql.exec("INSERT INTO task (id, title, instructions, requester_id, reviewer_id, status, version, created_at, updated_at) VALUES ('tsk_tk_unkeyed', 'Task', 'x', ?, ?, 'open', 1, 1, 1)", r.owner.id, r.owner.id);
-      sql.exec("UPDATE schema_version SET version = version - 8");
+      sql.exec("UPDATE schema_version SET version = version - 9");
     });
     expect((await api(r.owner, "GET", path(r))).status).toBe(200);
     expect(await keys()).toEqual(["MA-1", "MA-2", "MA-3"]);
@@ -168,7 +169,7 @@ describe("task keys (issue 793)", () => {
     await inRoom(r.id, (sql) => {
       sql.exec("DROP TABLE task_key");
       sql.exec("DROP TABLE task_key_board");
-      sql.exec("UPDATE schema_version SET version = version - 8");
+      sql.exec("UPDATE schema_version SET version = version - 9");
     });
     expect((await api(r.owner, "GET", path(r))).status).toBe(200);
     expect(await inRoom(r.id, (sql) => sql.exec("SELECT count(*) AS n FROM task_key_board").one().n)).toBe(0);

@@ -5,6 +5,7 @@ use podster_core::release::{
     CommitRecord, CommitRefusal, ReleaseCapRefusal, ReleaseState, ENVIRONMENT,
     MAX_RELEASES_PER_ROOM_PER_DAY, RELEASE_WINDOW_MS,
 };
+use podster_core::release_candidate::{current_candidate, Candidate, StaleCandidate};
 use podster_core::release_request::{
     pending_for_commit, request_release, ReleaseRequest, RequestRefusal,
 };
@@ -29,6 +30,7 @@ fn open<'a>(commit: Option<&'a CommitRecord<'a>>, asked_at: &'a [i64]) -> Releas
         asked_sha: SHA,
         environment: ENVIRONMENT,
         commit,
+        candidate: Candidate::Head(Some(SHA)),
         room_repo_id: REPO,
         reviewer_rule_holds: true,
         app_held: false,
@@ -106,6 +108,70 @@ fn only_the_commit_podsters_merge_confirmed_for_the_task_is_releasable() {
             "{why}"
         );
     }
+}
+
+// Issue 835: Spanish merges as S, then Khmer as K, whose history holds S. Only K, the Release branch's head as the room
+// recorded it, may be asked for. Releasing S would drop Khmer for customers, or omit it silently.
+#[test]
+fn only_the_release_branchs_head_may_be_asked_for() {
+    let spanish = record(OTHER_SHA);
+    let khmer = record(SHA);
+    let head_is_khmer = Candidate::Head(Some(SHA));
+    assert_eq!(
+        request_release(&ReleaseRequest {
+            asked_sha: OTHER_SHA,
+            candidate: head_is_khmer,
+            ..open(Some(&spanish), &[])
+        }),
+        Err(RequestRefusal::Stale)
+    );
+    assert_eq!(
+        request_release(&ReleaseRequest {
+            candidate: head_is_khmer,
+            ..open(Some(&khmer), &[])
+        }),
+        Ok(())
+    );
+    // A room with no recorded head makes no commit current.
+    assert_eq!(
+        request_release(&ReleaseRequest {
+            candidate: Candidate::Head(None),
+            ..open(Some(&khmer), &[])
+        }),
+        Err(RequestRefusal::Stale)
+    );
+    // A rollback goes back on purpose, and isn't held to the head.
+    assert_eq!(
+        request_release(&ReleaseRequest {
+            asked_sha: OTHER_SHA,
+            candidate: Candidate::Exempt,
+            ..open(Some(&spanish), &[])
+        }),
+        Ok(())
+    );
+}
+
+#[test]
+fn the_candidate_is_matched_exactly() {
+    assert_eq!(current_candidate(SHA, Candidate::Head(Some(SHA))), Ok(()));
+    for (why, asked, head) in [
+        ("a prefix", &SHA[..12], Some(SHA)),
+        (
+            "another case",
+            "AB12AB12AB12AB12AB12AB12AB12AB12AB12AB12",
+            Some(SHA),
+        ),
+        ("an empty head", "", Some("")),
+        ("no head", SHA, None),
+    ] {
+        assert_eq!(
+            current_candidate(asked, Candidate::Head(head)),
+            Err(StaleCandidate),
+            "{why}"
+        );
+    }
+    assert_eq!(StaleCandidate.code(), "release_candidate_stale");
+    assert_eq!(current_candidate("", Candidate::Exempt), Ok(()));
 }
 
 #[test]
@@ -208,12 +274,13 @@ fn twenty_asks_in_a_rolling_day_and_no_more_to_the_millisecond() {
 
 #[test]
 fn the_first_fact_that_fails_is_the_answer_in_order() {
-    // Environment and commit, then the reviewer rule, then the hold, then a pending ask, then the cap.
+    // Environment and commit, then the candidate, then the reviewer rule, then the hold, then a pending ask, then the cap.
     let fine = record(SHA);
     let full: Vec<i64> = vec![NOW; MAX_RELEASES_PER_ROOM_PER_DAY];
     let everything_wrong = ReleaseRequest {
         environment: "preview",
         commit: None,
+        candidate: Candidate::Head(Some(OTHER_SHA)),
         reviewer_rule_holds: false,
         app_held: true,
         pending_for_commit: true,
@@ -225,6 +292,7 @@ fn the_first_fact_that_fails_is_the_answer_in_order() {
     );
     let steps = [
         RequestRefusal::Commit(CommitRefusal::NotReleasable),
+        RequestRefusal::Stale,
         RequestRefusal::ReviewerRuleChanged,
         RequestRefusal::Held,
         RequestRefusal::Pending,
@@ -238,6 +306,7 @@ fn the_first_fact_that_fails_is_the_answer_in_order() {
         assert_eq!(request_release(&request), Err(expected));
         match expected {
             RequestRefusal::Commit(_) => request.commit = Some(&fine),
+            RequestRefusal::Stale => request.candidate = Candidate::Head(Some(SHA)),
             RequestRefusal::ReviewerRuleChanged => request.reviewer_rule_holds = true,
             RequestRefusal::Held => request.app_held = false,
             RequestRefusal::Pending => request.pending_for_commit = false,
@@ -252,6 +321,7 @@ fn every_refusal_has_its_code() {
     let codes: Vec<&str> = [
         RequestRefusal::Commit(CommitRefusal::NotReleasable),
         RequestRefusal::Commit(CommitRefusal::UnknownEnvironment),
+        RequestRefusal::Stale,
         RequestRefusal::ReviewerRuleChanged,
         RequestRefusal::Held,
         RequestRefusal::Pending,
@@ -265,6 +335,7 @@ fn every_refusal_has_its_code() {
         [
             "commit_not_releasable",
             "invalid_argument",
+            "release_candidate_stale",
             "reviewer_rule_changed",
             "no_releaser",
             "release_pending",

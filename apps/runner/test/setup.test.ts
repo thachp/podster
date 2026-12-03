@@ -551,6 +551,15 @@ describe("the setup command", () => {
     expect(s.text()).toContain(`run setup --room ${ROOM} again to add it to policy.json`);
   });
 
+  it("E10: when the policy already names a repository and the grant has lapsed, says to check it, not to add it", async () => {
+    const s = setup({ answers: [], room: ROOM, text: policyWith(REPO), facts: { room_id: ROOM, org_id: OWNER } });
+    expect(await s.run()).toBe(0);
+    expect(s.policy.writes).toBe(0);
+    expect(s.text()).toContain("nothing to compare yet");
+    expect(s.text()).toContain(`run setup --room ${ROOM} again to check it against the repository your policy names, ${REPO.full_name}.`);
+    expect(s.text()).not.toContain("to add it to policy.json");
+  });
+
   it("explains another organization's room it isn't told the organization of, and asks nothing about it", async () => {
     const s = setup({ answers: ["y"], room: ROOM, facts: { room_id: ROOM } });
     expect(await s.run()).toBe(0);

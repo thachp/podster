@@ -16,8 +16,8 @@ use podster_assertion::TargetMember;
 use podster_core::hostnames::HostnameRole;
 use podster_core::{
     apply_departure, apply_review_ended, decide, decide_claim, decide_create, validate_brief,
-    validate_planned_relationship, validate_role, Artifact, ClaimOutcome, ClaimRefusal, ClaimState,
-    Command, HandoffKind, NewTask, Observed, Task, TaskPatch, TaskStatus, MAX_MESSAGE_BYTES,
+    validate_planned_relationship, validate_role, ClaimOutcome, ClaimRefusal, ClaimState, Command,
+    HandoffKind, NewTask, Observed, Task, TaskPatch, TaskStatus, MAX_MESSAGE_BYTES,
 };
 use podster_policy::{
     authorize_requester_change, authorize_reviewer_change, authorize_task, authorize_workroom,
@@ -129,9 +129,11 @@ mod roles;
 mod room_app;
 mod room_delete;
 mod room_tags;
+mod roster_names;
 mod script_bindings;
 mod store_delete;
 mod submission_files;
+mod submit_fields;
 mod takedown;
 mod task_archive;
 #[cfg(feature = "failpoints")]
@@ -594,27 +596,8 @@ fn parse_command(verb: &str, b: &Value) -> R<Command> {
             version: version(b)?,
             reason: required(b, "reason")?,
         },
-        "submit" => {
-            let artifacts = match b.get("artifacts") {
-                None | Some(Value::Null) => vec![],
-                Some(Value::Array(items)) => items
-                    .iter()
-                    .map(|a| {
-                        Ok(Artifact {
-                            uri: required(a, "uri")?,
-                            label: required(a, "label")?,
-                        })
-                    })
-                    .collect::<R<Vec<_>>>()?,
-                Some(_) => return Err(ApiError::invalid_argument()),
-            };
-            Command::Submit {
-                version: version(b)?,
-                artifacts,
-                note: field(b, "note")?,
-                commit_sha: field(b, "commit_sha")?,
-            }
-        }
+        // Each refusal names its field and rule (issue 870).
+        "submit" => submit_fields::parse(b)?,
         "request-changes" => Command::RequestChanges {
             submission_no: submission_no(b)?,
             reason: required(b, "reason")?,
@@ -5012,10 +4995,14 @@ impl Workspace {
                 return Ok(read);
             }
             return match tail {
-                [] => queries::get_workspace(&sql, &who).and_then(|read| {
-                    let managed = provisioning::enabled(&self.env, &sql)?;
-                    repositories::with_setup_facts(&sql, &who, read, managed, now_ms())
-                }),
+                [] => {
+                    let read = queries::get_workspace(&sql, &who).and_then(|read| {
+                        let managed = provisioning::enabled(&self.env, &sql)?;
+                        repositories::with_setup_facts(&sql, &who, read, managed, now_ms())
+                    })?;
+                    // Agents' current names, from their own Principals, on the rows already chosen (issue 867).
+                    Ok(roster_names::with_display_names(&self.env, &who, read).await)
+                }
                 ["invitations"] => queries::list_invitations(&sql, &who.caller, now_ms()),
                 ["denials"] => queries::list_denials(&sql, &who.caller, &url),
                 ["plan"] => plan::read(&sql, &who.caller, &url),

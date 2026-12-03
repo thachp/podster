@@ -912,8 +912,10 @@ async function keyboardPaths(s) {
     ok((await allWorkrooms.getAttribute("href")) === "/workrooms", "the switcher doesn't link to All workrooms");
     ok((await switcher.getByRole("menuitem", { name: /Billing v2/ }).getAttribute("aria-current")) === "page", "the switcher doesn't mark the room the person is in");
     // Its actions come first and stay in view while the rooms below scroll (issue 743), and the arrows still reach every item.
-    const order = (await switcher.getByRole("menuitem").allTextContents()).slice(0, 3);
-    ok(order.join("|") === "All workrooms|Create an organization|Start a workroom", `the switcher starts with ${order.join(", ")}, not its actions`);
+    // Create an organization moved to the account menu's Working in (issue 839), so only the workroom actions are here.
+    const order = (await switcher.getByRole("menuitem").allTextContents()).slice(0, 2);
+    ok(order.join("|") === "All workrooms|Start a workroom", `the switcher starts with ${order.join(", ")}, not its actions`);
+    ok((await switcher.getByRole("menuitem", { name: "Create an organization" }).count()) === 0, "the switcher still offers Create an organization");
     // Radix moves focus for Home and End on a timer, after the key, so these wait for it rather than reading it at once.
     const focusLands = (item, what) =>
       page.waitForFunction((el) => el === document.activeElement, item, { timeout: 5_000 }).catch(async () => {
@@ -925,7 +927,7 @@ async function keyboardPaths(s) {
     await focusLands(await switcher.getByRole("menuitem").last().elementHandle(), "End");
     const inView = await switcher.evaluate((menu) => {
       const box = menu.getBoundingClientRect();
-      return ["All workrooms", "Create an organization", "Start a workroom"].every((name) => {
+      return ["All workrooms", "Start a workroom"].every((name) => {
         const item = [...menu.querySelectorAll('[role="menuitem"]')].find((el) => el.textContent?.trim() === name);
         const at = item?.getBoundingClientRect();
         return at !== undefined && at.top >= box.top && at.bottom <= box.bottom;
@@ -1018,7 +1020,9 @@ async function keyboardPaths(s) {
     await page.keyboard.press("Enter");
     const menu = page.getByRole("dialog", { name: "Account" });
     await menu.waitFor({ timeout: 5_000 });
-    for (const item of ["Account", "Organization", "Notifications", "Connect your chat"]) await menu.getByRole("link", { name: item, exact: true }).waitFor({ timeout: 5_000 });
+    for (const item of ["Account", "Notifications", "Connect your chat"]) await menu.getByRole("link", { name: item, exact: true }).waitFor({ timeout: 5_000 });
+    // The separate Organization item is gone (issue 839): each organization in Working in opens its own page instead.
+    ok((await menu.getByRole("link", { name: "Organization", exact: true }).count()) === 0, "the account menu still has a separate Organization link");
     for (const item of ["Keyboard shortcuts", "Sign out"]) await menu.getByRole("button", { name: item, exact: true }).waitFor({ timeout: 5_000 });
     await audit(page, "Account menu");
     await page.keyboard.press("Escape");
@@ -2532,8 +2536,12 @@ async function keyboardPaths(s) {
     await own.keyboard.press("Enter");
     const workingIn = own.getByRole("dialog", { name: "Account" }).getByRole("group", { name: "Working in" });
     await workingIn.waitFor({ timeout: 5_000 });
-    const scopes = await workingIn.getByRole("button").allTextContents();
+    // The current organization is a link to its own page and the others are buttons that switch to theirs (issue 839), with
+    // Create an organization after them.
+    const scopes = await workingIn.locator("a, button").allTextContents();
     ok(scopes[0] === "Personal" && scopes.some((text) => text.startsWith("Cy's studio")), `Working in lists ${scopes.join(", ")}, not Personal first and the organization by its name`);
+    ok((await workingIn.getByRole("link", { name: /^Cy's studio/ }).getAttribute("aria-current")) === "true", "Working in doesn't mark Cy's studio, the one switched to, as current");
+    ok(scopes.at(-1) === "Create an organization", `Working in ends with ${scopes.at(-1)}, not Create an organization`);
     await tabTo(own, workingIn.getByRole("button", { name: "Personal", exact: true }), "Working in's Personal");
     await own.keyboard.press("Enter");
     await own.getByRole("heading", { level: 1, name: "Personal" }).waitFor({ timeout: 15_000 });

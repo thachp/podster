@@ -5,6 +5,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { alarmPass, alarmQuiet, clearAlarm, manualAlarms, nextAlarm } from "./alarm";
 import { fakeIds } from "./fake-ids";
 import { recordMerges } from "./release-moves";
+import { rewindTo } from "./schema-steps.ts";
 
 // M6 step 5, the release job's marker (ADR 0010's "The release job", step 6): once the room commits a release live, its
 // alarm waits for the applier to switch the default host, fetches the release's marker through that host, and records
@@ -573,7 +574,7 @@ describe("room schema step 45, on a room with jobs on record", () => {
       // they aren't there, so all twelve run.
       sql.exec("DROP TABLE hostname_provider");
       sql.exec("DROP TABLE release_uncertain");
-      sql.exec("UPDATE schema_version SET version = version - 40");
+      rewindTo(sql, 45);
       return newest;
     });
     const before = await inRoom(r.room, (sql) => sql.exec(`SELECT ${COLUMNS} FROM release_job ORDER BY release_id`).toArray());

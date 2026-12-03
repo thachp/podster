@@ -2,6 +2,7 @@ import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { alarmQuiet, manualAlarms } from "./alarm";
+import { rewindTo } from "./schema-steps.ts";
 
 // Task keys (issue 793; the architect's ruling 7 of 2026-12-01): a key such as `CE-42` on every task, from the room's prefix,
 // fixed with its first task, and a counter moved on in the transaction that makes the task. Room step 74 numbers a room's
@@ -139,15 +140,13 @@ describe("task keys (issue 793)", () => {
     const r = await room("Release Train");
     const tasks = [await task(r), await task(r), await task(r)];
     const latest = await inRoom(r.id, (sql) => sql.exec("SELECT version FROM schema_version").one().version as number);
-    // The room as it was before step 74: no key tables, and the name changed since its tasks were made. Eleven steps back,
-    // this one and the ten after it, since steps 75 (room tags), 76 (decisions), 77 (notifications), 78 (a copy's
-    // retirement), 79 (an archived decision), 80 (an archived task), 81 (the Decisions switch), 82 (an opening's catalog ID),
-    // 83 (no-code tasks) and 84 (the Release branch's moves) come after it and run again safely too.
+    // The room as it was before step 74: no key tables, and the name changed since its tasks were made. Every step after
+    // it (75, room tags, 76, decisions, and on) runs again safely too.
     await inRoom(r.id, (sql) => {
       sql.exec("DROP TABLE task_key");
       sql.exec("DROP TABLE task_key_board");
       sql.exec("UPDATE workspace SET name = 'Mobile App'");
-      sql.exec("UPDATE schema_version SET version = version - 11");
+      rewindTo(sql, 74);
     });
     expect((await api(r.owner, "GET", path(r))).status).toBe(200);
     expect(await inRoom(r.id, (sql) => sql.exec("SELECT version FROM schema_version").one().version)).toBe(latest);
@@ -156,7 +155,7 @@ describe("task keys (issue 793)", () => {
     // Again, with a task the step hasn't numbered: it gets the next number, and nothing else moves.
     await inRoom(r.id, (sql) => {
       sql.exec("INSERT INTO task (id, title, instructions, requester_id, reviewer_id, status, version, created_at, updated_at) VALUES ('tsk_tk_unkeyed', 'Task', 'x', ?, ?, 'open', 1, 1, 1)", r.owner.id, r.owner.id);
-      sql.exec("UPDATE schema_version SET version = version - 11");
+      rewindTo(sql, 74);
     });
     expect((await api(r.owner, "GET", path(r))).status).toBe(200);
     expect(await keys()).toEqual(["MA-1", "MA-2", "MA-3"]);
@@ -169,7 +168,7 @@ describe("task keys (issue 793)", () => {
     await inRoom(r.id, (sql) => {
       sql.exec("DROP TABLE task_key");
       sql.exec("DROP TABLE task_key_board");
-      sql.exec("UPDATE schema_version SET version = version - 11");
+      rewindTo(sql, 74);
     });
     expect((await api(r.owner, "GET", path(r))).status).toBe(200);
     expect(await inRoom(r.id, (sql) => sql.exec("SELECT count(*) AS n FROM task_key_board").one().n)).toBe(0);

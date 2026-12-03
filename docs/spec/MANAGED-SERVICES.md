@@ -1,0 +1,242 @@
+# Managed app services
+
+Status: **accepted by the owner on 2026-12-03,** in the words "#892 as recommended", to all five recommendations in [section 11](#11-questions-for-the-owner). It is [decision 279](PRODUCT.md#decisions-needed). Written the same day for [issue #892](https://github.com/thachp/podster/issues/892), under the architect's ruling that #892 gets a design doc and owner questions first. **Nothing is built,** and nothing has changed on any account.
+
+**What the decision settles:** D1 only, staging only behind `APP_SERVICES`; who may provision (section 3); the release-bound flow and disconnect versus delete (section 4); the binding check widened exactly (section 5); who pays and the caps the questions named (sections 6 and 7); and the lifecycle (section 8). **What stays open, and is marked so below:** the facts this design couldn't verify (section 12); spike S and slice 0's F-1, F-2 and F-4, which come before any build; the owner's spend ceiling figure; and the engineering sketches (routes, storage, codes, and the figures not named in a question), which are the architect's, reviewable, and settled in each PR's review, as APP-ENV's are. Every acceptance test is still unrun.
+
+**What it does.** Let a workroom's owner or human admins add a managed service, such as a database, to the room's published app from Ship · Infrastructure. Podster makes the resource in the second Cloudflare account and binds it to the app's scripts at upload. A person makes each change, and it reaches customers only through the approved release flow.
+
+**What it doesn't redesign.** Environment variables and secrets are [App environment variables and secrets](APP-ENV.md), [decision 277](PRODUCT.md#decisions-needed), already accepted. The issue's "secrets" item is built from that design, not from this one. This doc reuses APP-ENV's rules (who, names, versions, release binding, previews) wherever they fit and says where it differs.
+
+## Contents
+
+1. [What stands today](#1-what-stands-today)
+2. [Which services, and why or why not each](#2-which-services-and-why-or-why-not-each)
+3. [Who may do what](#3-who-may-do-what)
+4. [How a service reaches an app](#4-how-a-service-reaches-an-app)
+5. [Per-room isolation and the binding check](#5-per-room-isolation-and-the-binding-check)
+6. [Quotas and caps](#6-quotas-and-caps)
+7. [Cost and billing exposure](#7-cost-and-billing-exposure)
+8. [Lifecycle](#8-lifecycle)
+9. [What the demo shows that the specs forbid](#9-what-the-demo-shows-that-the-specs-forbid)
+10. [Slice plan](#10-slice-plan)
+11. [Questions for the owner](#11-questions-for-the-owner)
+12. [What this design checked, and what it didn't](#12-what-this-design-checked-and-what-it-didnt)
+
+## 1. What stands today
+
+Read from `main` at `e425490f` and the specs:
+
+- **Apps are Workers in the second account** ([decision 219](PRODUCT.md#decisions-needed), [ADR 0010's revision](../adr/0010-revision-apps-are-workers.md)). Each release is its own script in an untrusted dispatch namespace on `podster.site`. Each dispatch has CPU and subrequest limits, and every `fetch` goes to the outbound Worker, which refuses it.
+- **Every app with code may already have one managed service: its store.** [Decision 220](PRODUCT.md#decisions-needed) (1) and (6), and the architect's store ruling of 2026-11-16 ([M6 plan](../m6-plan.md#store-spike-results-2026-11-16)), give each app one D1 database. Podster makes it in the second account under a random name (`podster-store-<32 hex>`). The room records its kind and ID, and the database is bound as `STORE` (`crates/core/src/app_store.rs`). The manifest's `store` field may name only a kind, never an ID. **This doc generalizes that one store. It doesn't replace it.**
+- **Rule 3(a): bindings come only from the room's record.** The upload writes an app's bindings from the room's own rows, never from a release's files.
+- **Rule 3(b): the binding check after upload.** The reconcile reads each app script's bindings. It allows nothing, or exactly `STORE` with the room's recorded ID, plus the plain variables a release recorded (decision 277, `check_with_env`). It treats anything else as foreign, including a KV namespace, another D1 database, a Durable Object or a `secret_text` binding. A foreign binding suspends the app, within a ceiling (`crates/core/src/app_bindings.rs`).
+- **Two credentials.** Script uploads use Workers Scripts Edit alone. A separate D1-Edit-only credential makes and deletes stores. Store ruling item 1 notes that a KV Edit token reaches every KV namespace in the account, including the serve entries' namespace. **Still owed before production** ([M6 plan](../m6-plan.md)): F-4, a repeat on the second account with a token that has D1 Edit and nothing else.
+- **The write cap.** 300 write requests per app per 10 minutes (the owner's figure, 2026-11-16), counted by the content Worker's per-app Durable Object. **F-1, owed before production:** an app's code can write to its store while it handles a `GET`, and the cap doesn't count those writes ([M6 security review](../security/m6-review.md), T13). **F-2:** no spend ceiling is recorded on the second account.
+- **Deleting app data.** `deleteAppData` (the room's owner or an admin, as a person) and `deleteAppDataAsOperator` exist. A deletion runs only once nothing can reach the store (`app_still_served`, 409). The job confirms the database is gone with two reads of D1's own not-found, at least ten minutes apart. The owner's wording of 2026-11-17 says: "Your app’s data is deleted now, and nothing can read it. Cloudflare keeps a recoverable copy for up to 7 days; after that it’s gone for good."
+- **Room deletion** ([decision 276](PRODUCT.md#decisions-needed)) retires the app's label in the delete's own transaction. The store's deletion is then owed at once, as `deleteAppData` owes it (`apps/api/src/workspace/room_delete.rs`). The room's other content can be restored for 7 days. The app's data doesn't come back.
+- **[Decision 267](PRODUCT.md#decisions-needed)** defers Infrastructure's bindings and resources: "**Podster never reads an app's database for row counts.**" `getRoomApp` shows the owner and human admins whether the app is static or has code, whether a store is bound and its state, and the hosts. It never shows the repository's Worker configuration, a store's name or ID, a provider, a row count or a binding's internals ([ACCESS-CONTROL.md](ACCESS-CONTROL.md)).
+- **[Decision 220](PRODUCT.md#decisions-needed)'s code refuses repository configuration.** A release with code that carries a `wrangler` file, or manifest keys such as `vars`, `secrets` or bindings, is refused (`CONFIG_FILE_NAMES`, `CONFIG_KEYS` in `crates/core/src/app_code.rs`).
+- **APP-ENV § 11:** "No new billed resource ... there is no new KV, D1 or store." It also rejected a separate store product as "a new billed resource and binding kind". **#892 is the step APP-ENV chose not to take.** Decision 279 takes it, for D1 only. That's why this is the owner's call.
+- **ADR 0010's revision, stage 4,** lists "a database (D1), files (R2)" as "each on its own case", each "a new billed resource with its own caps, its own deletion at a takedown, and its own place in the reconcile". It offers **no Durable Objects**, because a `fetch` from a Durable Object gets past the outbound Worker and an alarm is a second way in without a request.
+- **Who pays.** [Decision 11](PRODUCT.md#decisions-needed): "Podster's isolated platform with budget caps first". Early pilots are free. The owner's $100 a month covers the OpenAI and Claude APIs, not app resources.
+- **Ship optional** (#891, the architect's ruling of 2026-12-03): while Ship is off, new release, preview and deploy requests get 409 `ship_off`, and nothing is unpublished.
+
+## 2. Which services, and why or why not each
+
+The issue lists a database, KV, R2, queues and secrets.
+
+| Service | Decided (decision 279) | Why |
+| --- | --- | --- |
+| **Database (D1)** | **First, and only D1 in the first build.** One or two extra databases per app, beside `STORE` ([section 6](#6-quotas-and-caps)) | The whole path exists for `STORE`: a D1-only credential, create with a lost-answer settle, binding from the room's record, the check after upload, the confirmed delete job, the orphan reconcile, and the owner's deletion wording. A second database reuses all of it. D1 is the [ADR's](../adr/0010-revision-apps-are-workers.md#what-the-templates-say-people-will-want) most-wanted binding after the build path ("an app on a SQL database") |
+| **Key-value (KV)** | **Not now.** Only after a spike shows a token held to the app's namespaces | Store ruling item 1: a token with KV Edit reaches every KV namespace in the account, **including the serve entries' namespace**, and whoever writes serve entries decides what every host serves. Podster can't make KV namespaces safely until a token can be held to some namespaces and not others, or the serve entries move out of that account's KV. A D1 table does a demo's job ("sessions") at some cost in latency |
+| **File storage (R2)** | **Later, with its own design** | Each bucket is a new resource with its own token question (bucket-scoped tokens weren't read for this). Two more reasons. Writes are bounded by the content Worker's 64 KiB body cap, so an app can't take uploads worth storing anyway until that rule changes. And an app that stores files and serves them for free egress is the abuse path most likely to draw reports naming Podster: malware, phishing kits, unlicensed media. That needs [UPLOAD-POLICY.md](UPLOAD-POLICY.md)-style scanning thought, not a binding |
+| **Queues** | **Not now** | A producer is useless without a consumer, and a consumer is another way for code to run without a request, which the ADR refuses for Durable Objects. **Not read:** whether a dispatch-namespace script can be a consumer, and whether a consumer's `fetch` goes through the dispatch's outbound Worker. The outbound Worker is set on the dispatch binding, so a consumer invocation may bypass it. Until a spike shows it doesn't, queues could reopen outbound access |
+| **Secrets** | **APP-ENV, decision 277** | Already accepted: sealed in the room's DO, written as `secret_text` at upload, never shown. Not redesigned here |
+| **Durable Objects** | **Never, for now** | ADR 0010's revision, section 6: they get past the outbound Worker and run on alarms |
+| **Outside sites** | **Not here** | Outbound access is the ADR's stage 4, (b) "a short list of hosts for each room", and the owner's. The demo's "Outside site" row isn't a managed service |
+
+**So the first build is "Databases", D1 only** (decision 279, questions 1 and 4). Each later kind is its own design, its own spike and its own owner yes. None rides on this one.
+
+## 3. Who may do what
+
+**Decided by the owner on 2026-12-03** (decision 279, question 1).
+
+As APP-ENV § 3. A service is release configuration, so [decision 215](PRODUCT.md#decisions-needed) applies: the room's owner and its admins, as people, never an agent.
+
+| Action | Owner and human admins | Member people | Agents with a role | Guests, public-claim participants | Operators |
+| --- | --- | --- | --- | --- | --- |
+| Add, rename binding, disconnect, reconnect | Yes | No | **Never** | No | No |
+| Delete a service's data | Yes, as a person, still in their organization (as `deleteAppData`) | No | **Never** | No | Yes, through the operators' route, beside a suspension |
+| List binding names, kinds and states | Yes | Yes | Yes | No | Yes, counts and states |
+| See a resource's name, ID or provider | **No one** in the product (decision 267) | | | | Operators' route only, for takedown |
+| Read a service's contents, row counts included | **No one, ever** | | | | |
+| Ask for a service | (they add it) | Later | Later, as APP-ENV's Q4: a kind, a binding name and one line of why; it grants nothing | No | No |
+
+- **Agents never provision.** No capability reaches a write command, and `crates/policy` refuses an agent whatever role is stored for it. A coding agent needs the binding name (`env.ORDERS`) and never the resource. One read capability, `list_app_services`, answers names, kinds and states.
+- **Names never appear on a public room's public surface.**
+- **Organization admins' oversight** ([decision 7](PRODUCT.md#decisions-needed)) grants nothing here. A service belongs to the room.
+- **Existing-repository rooms** keep Ship off and locked (#891). With Ship off, service changes are refused `ship_off` too. Nothing already provisioned is deleted.
+
+## 4. How a service reaches an app
+
+**People ask for a service, and the release job makes it.** This follows the path `STORE` takes today.
+
+1. **Add.** An owner or admin picks a kind (Database) and a binding name. Names follow APP-ENV § 2's pattern and reserved list. Names are unique across the room's variables, secrets, services and `STORE`, because they all share `env`. The command commits a `wanted` service row, raises the room's **services version**, and records an event, an audit entry, an outbox entry and an idempotency record in one transaction (CQRS, as every room command). **No cloud call happens here.**
+2. **Preview first.** The next preview finds a wanted service with no preview resource. It makes one in the preview environment, as M8 gives previews their own store, and binds it. This is the issue's "changes tested in preview". A preview's resource starts empty. **Production data is never copied into a preview,** since a preview runs code that no one has approved for customers ([decision 250](PRODUCT.md#decisions-needed)).
+3. **Release.** A release records the services version it was asked under, and the approval names it. The approval dialog shows the difference from the live release, by binding name and kind: added, disconnected or renamed. A change after the ask ends the release `release_services_changed`, as `release_env_changed` does in APP-ENV § 5. Approving a release creates any production resource it needs, in the upload's write check, from the room's row, as `STORE` is created today, and binds it. **Nothing is ever applied to a live script.**
+4. **Schema is the app's own.** Podster runs no migrations and reads no migration files, since those would be repository configuration (decision 220) and a build step. An app creates its own tables at run time, as the todo app's `STORE` does. Podster never queries a service.
+5. **Value-only releases.** A services-only change is a release of the live commit under the new version, as APP-ENV's value-only release is. It counts against the room's 20 asks a day.
+
+**Rollback.** A switch rollback to the kept script brings back that script's bindings. That's safe as long as the resource still exists. **If a service bound in the kept script has been disconnected or its deletion owed since, the switch is refused,** and the rollback becomes a new upload of that commit under the current services, as APP-ENV refuses a switch after a secret was replaced. A rollback still meets data the newer release wrote. The ADR says so for `STORE` already.
+
+**Disconnect is not delete.** Disconnecting removes the binding from the next release and keeps the resource and its data. The service shows "disconnected, data kept", still counts against the room's cap, and can be reconnected under the same or another binding name. Deleting is a separate command with a typed confirmation ([section 8](#8-lifecycle)).
+
+**Clear failures.** Each refusal has its own code and words: `service_name_invalid`, `service_name_taken`, `service_limit` (409), `service_kind_unavailable` (a kind not offered), `services_off` (the deployment switch), `ship_off`, `service_still_bound` (delete while reachable), `service_create_failed` (the release fails at its stage with that code and the earlier release keeps serving), `service_quota_exceeded` (the deployment-wide ceiling), `version_conflict`, `not_allowed`.
+
+## 5. Per-room isolation and the binding check
+
+**Decided by the owner on 2026-12-03** (decision 279, question 3), only after F-4's repeat and F-1's fix, with an independent security review before staging.
+
+**Isolation.**
+
+- **One resource per service per environment.** It's never shared between rooms, apps, labels or environments, and never reused after deletion. Each gets a random name, `podster-svc-<32 hex>`, that says nothing about the room. As with `STORE`, the room records a kind and an ID and looks a name up only to settle a create whose answer was lost.
+- **A preview resource is separate from production's,** made by the preview's own path from preview rows only, the same type-level split as APP-ENV § 6.
+- **Only Podster's D1-only credential makes and deletes them** (store ruling item 2). The upload credential stays Workers Scripts Edit alone. **F-4's repeat on the second account must pass before this is built,** because a credential that makes databases mustn't be able to write serve entries.
+- **Nobody outside Podster's operators has access to the second account.** Room owners don't get a Cloudflare dashboard, and the product never sends them to one ([section 9](#9-what-the-demo-shows-that-the-specs-forbid)).
+
+**The binding check, widened exactly, as decision 277 widened it for variables.**
+
+- **Rule 3(a), unchanged in kind:** the upload writes each `d1` binding from the room's service rows for that environment. A release's files can't name, add or rename one.
+- **Each release records** its services by binding name, kind and resource ID (`release_services`). IDs stay internal and are never in a read.
+- **Rule 3(b) allows exactly** `STORE` with its recorded ID, plus the recorded variables, plus each recorded service by name, type and ID. A `d1` binding under a recorded name with another ID is foreign (`ServiceChanged`). So is a recorded ID under another name, a name bound twice, or any kind not offered, such as KV, R2, a queue or a Durable Object. The result is the same finding and the same suspension ceiling as today. **Another room's database bound to this app is the exact case rule 3(b) exists for.** The store spike saw that Workers Scripts Edit can bind any database in the account, and Cloudflare checks only that it exists.
+- **The orphan reconcile** lists D1 databases named with either prefix and reports any no room claims, as it does for stores.
+
+## 6. Quotas and caps
+
+**Decided by the owner on 2026-12-03** (decision 279, questions 1 and 2): 3 databases per app with `STORE` counted, 500 MB per database, 200 databases across the deployment, and refusing writes and creates at a cap while reads go on and nothing is deleted. The 20 changes a day is the architect's figure, reviewable. All are held as settings, with no default where the money is the owner's (as `WriteCap::new` takes both its figures from the caller). **Still the owner's to set:** the spend ceiling's figure on the second account (F-2).
+
+| Cap | Value | Why |
+| --- | --- | --- |
+| Databases per app, `STORE` included | 3 | Enough for a split such as orders plus audit. Keeps the binding check's list short |
+| Disconnected services | Count toward the 3 | A disconnected database still costs storage |
+| Service changes per room | 20 a day | Each change leads to a release anyway, and creates are cloud calls |
+| Storage per database | 500 MB, read from D1's own database metadata, never from a query | Bounds storage cost. Past it, the content Worker refuses the app's write requests (`app_storage_full`) and reads go on, as the write cap does |
+| Databases per deployment | 200 across all rooms (decided 2026-12-03, decision 279) | Keeps far inside the account's included count, so a burst of rooms can't spend. At the ceiling, `service_quota_exceeded` and nothing is created |
+| Write requests per app | 300 per 10 minutes, unchanged, across all of the app's services | The existing counter. **F-1 must be fixed first**, because writes made while handling a `GET` aren't counted, and more databases make that worse |
+| A spend ceiling on the second account | The owner's (F-2) | The only real stop on cost if a cap has a hole |
+
+**What happens at a cap:** new writes or creates are refused with a code, reads go on, and nothing is deleted. Owners and admins see why on Ship.
+
+## 7. Cost and billing exposure
+
+**Decided by the owner on 2026-12-03** (decision 279, question 2): every managed service is **a new billed resource on the second Cloudflare account, paid by Podster.** Room owners don't pay during free pilots, and no price is quoted. Before any build, the owner sets a monthly spend ceiling and a billing alert on the second account (F-2); $25 a month above the Workers for Platforms subscription was the example, and the figure is still the owner's to set. Cloudflare's published prices on a paid plan, read on 2026-12-03:
+
+| Kind | Included each month | Past that | Source |
+| --- | --- | --- | --- |
+| D1 | 25 billion rows read, 50 million rows written, 5 GB stored, 100,000 databases | $0.001 a million rows read, $1.00 a million rows written, $0.75 a GB-month, $0.10 a database a month | [D1 pricing](https://developers.cloudflare.com/d1/platform/pricing/) |
+| KV (for comparison) | 10M reads, 1M writes, 1 GB | $0.50 a million reads, $5 a million writes, $0.50 a GB-month | [the ADR's cost table](../adr/0010-revision-apps-are-workers.md#what-stage-1-can-cost) |
+| R2 (for comparison) | 10 GB, 1M Class A, 10M Class B, free egress | $0.015 a GB-month, $4.50 and $0.36 a million operations | [R2 pricing](https://developers.cloudflare.com/r2/pricing/) |
+| Queues (for comparison) | 1 million operations (about 3 a message) | $0.40 a million | [Queues pricing](https://developers.cloudflare.com/queues/platform/pricing/) |
+
+**How much exposure, for D1.**
+
+- **Storage:** 3 databases × 500 MB per app is 1.5 GB per app. Ten full apps are 15 GB, about $7.50 a month past the included 5 GB. The deployment ceiling bounds the worst case.
+- **Writes:** at the cap, one app takes about 1.3 million write requests a month (300 per 10 minutes). If each request writes 10 rows, that's 13 million rows. About four such apps use up the included 50 million, and each further app costs about $13 a month. **Because of F-1, the per-request row count isn't bounded,** so this figure is only true once F-1 is fixed.
+- **Reads:** 25 billion rows a month included. A full-table scan on every `GET` from a busy app could still reach it, and no read cap exists (F-2's note).
+- **Database count:** 200 is far inside the included 100,000, so it costs nothing apart.
+
+**Said plainly:** with F-1 and F-2 open, Podster's exposure is set by D1's per-request limits and the owner's spend ceiling, not by Podster's caps. That's why section 10 puts both before any build.
+
+## 8. Lifecycle
+
+**Decided by the owner on 2026-12-03** (decision 279, question 5). The deletion wording applies to a service database only once D1's 7-day undelete window is re-confirmed (item 7 below).
+
+Built and reviewed against [the lifecycle checklist](../security/lifecycle-checklist.md).
+
+| Event | Services |
+| --- | --- |
+| **Disconnect** | The binding leaves the next release. The resource and data are kept and still counted. Reconnect is allowed |
+| **Delete a service's data** (`deleteAppService`, owner or admin as a person, the binding name typed exactly; or an operator) | Refused `service_still_bound` (409) while any live, kept, in-flight or preview script is bound to it, using the same "nothing can reach it" test as `deleteAppData`. Then deletion is owed and runs through the existing delete job: delete by ID, never trust the delete's answer, and record gone only after two not-found reads at least ten minutes apart. The row stays as `deleted` with IDs only |
+| **Unpublish for good** (the label retired, [decision 204](PRODUCT.md#decisions-needed) and the 2026-11-23 ruling) | Every service of the label is owed deletion with `label_retired`, exactly as `STORE` is |
+| **Operator suspension** | Data kept, nothing served, so nothing reads it. An operator may delete with `deleteAppServiceAsOperator`, which suspends first, as `deleteAppDataAsOperator` does |
+| **Ship switched off** (#891) | Nothing deleted. Changes refused `ship_off` |
+| **Room archived** | Kept. Nothing uploads. Delete still allowed (it only takes away) |
+| **Room deleted** ([decision 276](PRODUCT.md#decisions-needed)) | As `STORE` today: the label is retired in the delete's transaction, so each service's deletion is owed at once. **An operator's 7-day restore brings the room back without its app data,** and the restore notice says so. The service rows, with IDs only, are erased with the room's other content after 7 days (`room_delete::erase_if_due`) |
+| **Organization deleted** ([decision 278](PRODUCT.md#decisions-needed)) | Refused while rooms remain, so nothing cascades |
+| **Preview deleted** | Its preview resources are owed deletion. Production's are untouched |
+
+**The checklist, item by item:**
+
+1. **Every entry point sees the new state.** Routes, `list_app_services`, the release and preview jobs, the delete job, the reconcile, operator routes and `getRoomApp`. A deleted room answers 404 `workspace_not_found` everywhere. A create is refused at its source in an archived, deleted, suspended or Ship-off room, inside the command's own transaction and again at the upload's recheck.
+2. **Kept answers belong to one cycle.** Delete and reconnect clear the kept idempotency answers they'd otherwise replay.
+3. **Slots are returned by whoever took them.** The deployment ceiling is a counted reservation. A create that fails or gets no answer returns its slot only if it took it, and an owed slot is a durable row.
+4. **Operators act as Podster** in room events and audit.
+5. **Locks hold on every path.** Release and preview uploads assert the services version and that no deletion is owed, as `store_delete_owed` does.
+6. **Failures back off,** from 1 s to 5 min, as the room's alarm does.
+7. **The words are true for where the data lives.** The 2026-11-17 wording ("a recoverable copy for up to 7 days") was written for a deleted D1 database. It applies to a deleted service database only if D1's undelete window is still 7 days when this is built, which has to be re-read and cited then. D1 Time Travel keeps 30 days on Workers Paid, but that's within a live database, not after deletion. Any later kind (R2, KV) needs its own words checked against its own documentation. The wording lives once, in core, with the contract check.
+8. **Type-the-name dialogs.** Compare against the binding name as shown, and send it as stored.
+9. **Test-only hooks never ship.** They exist only under `failpoints`.
+10. **Stacked PRs** are retargeted to `main` before the final push.
+
+## 9. What the demo shows that the specs forbid
+
+`apps/demo` is the UI source of truth, but not for authority, data or security. Its Ship · Infrastructure tab (`infraTab()` in `apps/demo/index.html`) shows these, and the specs win. Each is a design question for the demo, not a build item:
+
+| The demo shows | The spec | What the web shows instead |
+| --- | --- | --- |
+| "This comes from `wrangler.jsonc` in the repository. To change it, an agent edits the code in a pull request", and **View wrangler.jsonc** | Decision 220: a release with code that carries a `wrangler` file is refused, and nothing in a repository becomes configuration. Decision 215: people, not agents, configure | "Services are added by the room's owner or admins here. Changes reach customers with the next release." No link to a repository file |
+| "`orders-db` has 3 tables: `orders` · 214 rows, ..." | Decision 267: "Podster never reads an app's database for row counts" | Storage used, from D1's own metadata (whether a token can read it without query access is spike S's), and no tables or rows |
+| "Use Cloudflare's dashboard for that" | Room owners have no access to the second account, which is Podster's | Nothing. Exporting data is a later question |
+| Resource names `orders-db`, `sessions`, `receipts`, `notify-ready` | Names are random and never shown (decision 267, ACCESS-CONTROL `getRoomApp`) | The binding name and an optional label the owner types, as data |
+| KV `SESSIONS`, R2 `RECEIPTS`, Queue `NOTIFY_READY` | Not offered ([section 2](#2-which-services-and-why-or-why-not-each)) | Database only |
+| "Outside site · Reaches `api.texting.example`" | Outbound is refused. Allowed hosts are the ADR's stage 4 and the owner's | Nothing |
+| "Last changed in #22", "Planned in #15" | Services are changed by a person's command, not by a task's merge | "Added by <person>, <date>" and the release that first carried it |
+
+The demo's diagram (a Worker with lines to its bindings) and its "What it uses" table fit this design once filled from `getRoomApp` and `getAppServices`.
+
+## 10. Slice plan
+
+**The owner answered [section 11](#11-questions-for-the-owner) on 2026-12-03 (decision 279). Nothing starts before slice 0 and spike S,** whose spike and tokens are still owed. Meanwhile, APP-ENV's secrets slice can be built, since it needs no new resource. Each slice below is its own PR, staging only, behind a new deployment switch `APP_SERVICES`, exactly `true` on staging alone. Contract and migration PRs merge one at a time.
+
+| # | Slice | Needs |
+| --- | --- | --- |
+| 0 | **Owed first:** F-1 (count store writes made while handling a read, or cap them otherwise), F-2 (the owner's spend ceiling and billing alert on the second account), F-4 (the D1-Edit-only token repeat on the second account) | The owner, for F-2 and F-4's tokens |
+| 1 | **Spike S** on the second account, with tokens the owner makes: bind three D1 databases to one dispatch script and read the bindings back; read a database's size from its metadata with a token that can't query it; re-read D1's undelete window; confirm `bindings_inherit=strict` carries nothing over | A cloud action, the owner's |
+| 2 | **Contracts:** `getAppServices`, `addAppService`, `updateAppService` (rename, disconnect, reconnect), `deleteAppService`, the operator's delete, `services_version` on `Release` and `approveRelease`, the `list_app_services` capability, events and codes | Merges alone |
+| 3 | **Core and policy:** `crates/policy` `authorize_app_services`, and `crates/core` `app_services` (names shared with `app_env`, caps, versions, the rollback rule, binding JSON from rows, rule 3(b) widened) | Pure, tested |
+| 4 | **Room:** a forward-only `Workspace` step (`app_service`, `app_service_state`, `release_services`), the commands, the release and preview binding, create in the upload's write check, the delete job and the reconcile's orphan list | One migration PR |
+| 5 | **The content Worker's storage cap** (`app_storage_full`), fed from the reconcile's metadata read | `apps/content`, deployed only through `scripts/deploy-content` by the owner |
+| 6 | **Web:** Ship · Infrastructure as [section 9](#9-what-the-demo-shows-that-the-specs-forbid) adjusts the demo, within section 3's visibility | |
+| 7 | **An independent security review** of the credential reach, rule 3(b), the preview split, the delete job and the caps. Then a staging run of acceptance tests SVC-01 to SVC-10 (below) and the owner's gate | |
+| Later | KV, R2 or queues, each with its own design, spike and yes | |
+
+**Acceptance tests,** the architect's, reviewable, none run:
+
+| ID | What | Expected |
+| --- | --- | --- |
+| SVC-01 | Owner adds a database, previews, then releases an app that writes and reads it | Works in the preview with a separate, empty database, then in production |
+| SVC-02 | An agent, a member, a guest and a public-claim participant call each write. MCP is listed | `not_allowed`, and no write tool exists |
+| SVC-03 | Every read, event, inbox, audit and log is read for a resource name or ID | None appears outside the operators' route |
+| SVC-04 | A service is added between a release's ask and its approval | `release_services_changed`, and nothing uploaded |
+| SVC-05 | Another room's database is bound to this app's script out of band | The reconcile reports it foreign and suspends within the ceiling |
+| SVC-06 | Delete while live, then after disconnect and a release without it | `service_still_bound`, then deleted, confirmed by two not-found reads |
+| SVC-07 | Roll back over a disconnect | The switch is refused, and a new upload runs under the current services |
+| SVC-08 | The 4th database, a reserved name, a name taken by a variable, and the deployment ceiling | Each refused by its own code |
+| SVC-09 | A database past its storage cap | Writes `app_storage_full`, and reads go on |
+| SVC-10 | The room is deleted, then restored by an operator | Services owed deletion at once. The restored room has none, and the notice says so |
+
+## 11. Questions for the owner
+
+Each had the architect's recommendation. **The owner accepted all five on 2026-12-03 ("#892 as recommended"), as decision 279.** Each is marked below as decided.
+
+1. **Should Podster make managed databases for published apps on the second Cloudflare account, reversing APP-ENV § 11's "no new KV, D1 or store" for this one kind?** **Decided by the owner on 2026-12-03, as recommended:** yes, D1 only, staging only behind `APP_SERVICES`, up to 3 databases per app with `STORE` counted, added by the room's owner or human admins on Ship and reaching customers only through an approved release. Not KV, R2 or queues now.
+2. **Who pays, and what's the ceiling?** **Decided by the owner on 2026-12-03, as recommended:** Podster pays during free pilots and quotes no price. Before any build, you set a monthly spend ceiling and a billing alert on the second account (F-2), for example $25 a month above the Workers for Platforms subscription. Caps: 500 MB per database and 200 databases across the deployment. At a cap, writes and creates are refused, reads go on, and nothing is deleted.
+3. **May the binding check admit these databases?** **Decided by the owner on 2026-12-03, as recommended:** yes, widened exactly as decision 277 did for variables: by name, type and the room's recorded ID, with anything else still foreign. Only after F-4's D1-Edit-only token repeat and F-1's fix to the write cap, and with an independent security review before staging. This needs tokens you make for spike S.
+4. **What about KV, R2 and queues?** **Decided by the owner on 2026-12-03, as recommended:** each waits for its own design and your yes. KV only once a token can be held away from the serve entries' namespace. R2 only with an upload and abuse design. Queues only once a spike shows a consumer can't get past the outbound Worker.
+5. **Disconnect, delete, and room deletion: is the lifecycle right?** **Decided by the owner on 2026-12-03, as recommended:** disconnect keeps the data and still counts toward the cap. Delete is a separate, typed confirmation, refused while anything is bound, using your 2026-11-17 app-data wording if D1's 7-day window is re-confirmed. Deleting a room owes its services' deletion at once, as `STORE` today, so an operator's 7-day restore brings the room back without its app data, and the restore notice says so.
+
+## 12. What this design checked, and what it didn't
+
+- **Read:** `CLAUDE.md`; `PRODUCT.md` decisions 11, 202 to 206, 215, 218, 219, 220, 250, 267, 276, 277 and 278; [APP-ENV.md](APP-ENV.md) in full; `ARCHITECTURE.md` (content and deployment origins, release and deployment, risks); `ACCESS-CONTROL.md`'s app rows; ADR 0010's revision, sections 1, 3.3, 3.6 and 6; the [M6 plan](../m6-plan.md)'s store ruling, S4 and what is owed before production; the [M6 security review](../security/m6-review.md)'s T3, T13 and F-1; the [lifecycle checklist](../security/lifecycle-checklist.md); `crates/core/src/app_store.rs` and `app_bindings.rs` headers; `apps/api/src/workspace/room_delete.rs`'s header; [DEMO-TO-WEB.md](DEMO-TO-WEB.md)'s Infrastructure rows; the demo's `infraTab()`. Cloudflare's D1, R2, Queues and Workers for Platforms bindings pages, read on 2026-12-03.
+- **Not checked:** anything on a Cloudflare account. Not checked either: whether a dispatch script can be a queue consumer, or whether a consumer's `fetch` reaches the outbound Worker; whether R2 or KV tokens can be scoped to single buckets or namespaces; D1's current undelete window; whether D1's size metadata can be read without query access; the per-account count of databases on the second account today. No probe, no cloud change and no code.

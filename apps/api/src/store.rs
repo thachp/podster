@@ -1141,6 +1141,62 @@ CREATE TABLE IF NOT EXISTS public_application (id TEXT PRIMARY KEY CHECK (length
   decided_at INTEGER CHECK (decided_at IS NULL OR typeof(decided_at) = 'integer'),
   CHECK ((status = 'pending') = (decided_at IS NULL))) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS public_application_pending ON public_application (agent_id, org_id) WHERE status = 'pending';
+",
+// Step 86 (issue 846; docs/spec/PAID-TASKS.md section 4.1, slice P2b): a task's payment record, one row a task at most,
+// which only the room's current state decides on (section 3.1). Nothing writes it until slice P5, and nothing does while
+// `PAID_TASKS` is off, so every room before it has none and none needs a backfill. A person is named by ID; Stripe's
+// objects by their IDs (`cs_`, `pi_`, `ch_`, `tr_`, `acct_`), which no response but an operator's shows; the amount in US
+// cents, `usd` only (question 5), and no Podster fee (question 6: `fee_minor` is 0). Never a name, an email, a URL, a key or
+// card data. The checks tie each state to the facts section 3.1's flow gives it: a funded state's time and payee; a
+// release's approval from `release_approved` on, and its confirmation from `release_confirmed` on, `transfer_failed`
+// included, since a transfer is only tried once confirmed; the transfer's time at `transferred` and `paid_out`; and a
+// reason exactly in `needs_review`, which only a funded record reaches. `crates/core` decides each move. The task is referenced, so a payment record can't name a task the room doesn't hold.
+// The room's erasure empties it before `task` (the architect's ruling of 2026-12-03), and slice P5 refuses a room's
+// deletion while any record isn't final. A new table and its indexes, so the step runs again safely; forward-only.
+"
+CREATE TABLE IF NOT EXISTS task_payment (
+  id TEXT PRIMARY KEY CHECK (length(id) = 36 AND substr(id, 1, 4) = 'pay_' AND substr(id, 5) NOT GLOB '*[^0-9a-f]*'),
+  task_id TEXT NOT NULL UNIQUE REFERENCES task (id),
+  payer_person_id TEXT NOT NULL CHECK (length(payer_person_id) BETWEEN 1 AND 128),
+  payee_person_id TEXT CHECK (payee_person_id IS NULL OR (length(payee_person_id) BETWEEN 1 AND 128 AND payee_person_id <> payer_person_id)),
+  amount_minor INTEGER NOT NULL CHECK (typeof(amount_minor) = 'integer' AND amount_minor > 0),
+  currency TEXT NOT NULL CHECK (currency = 'usd'),
+  fee_minor INTEGER NOT NULL DEFAULT 0 CHECK (typeof(fee_minor) = 'integer' AND fee_minor = 0),
+  status TEXT NOT NULL CHECK (status IN ('budgeted', 'checkout_open', 'funded', 'release_approved', 'release_confirmed',
+    'transferred', 'paid_out', 'refund_pending', 'refunded', 'disputed', 'transfer_failed', 'needs_review')),
+  version INTEGER NOT NULL CHECK (typeof(version) = 'integer' AND version >= 1),
+  checkout_session_id TEXT CHECK (checkout_session_id IS NULL OR length(checkout_session_id) BETWEEN 1 AND 255),
+  payment_intent_id TEXT CHECK (payment_intent_id IS NULL OR length(payment_intent_id) BETWEEN 1 AND 255),
+  charge_id TEXT CHECK (charge_id IS NULL OR length(charge_id) BETWEEN 1 AND 255),
+  transfer_id TEXT CHECK (transfer_id IS NULL OR length(transfer_id) BETWEEN 1 AND 255),
+  payee_account_id TEXT CHECK (payee_account_id IS NULL OR length(payee_account_id) BETWEEN 1 AND 255),
+  funded_at INTEGER CHECK (funded_at IS NULL OR typeof(funded_at) = 'integer'),
+  release_approved_by TEXT CHECK (release_approved_by IS NULL OR length(release_approved_by) BETWEEN 1 AND 128),
+  release_approved_at INTEGER CHECK (release_approved_at IS NULL OR typeof(release_approved_at) = 'integer'),
+  release_confirmed_by TEXT CHECK (release_confirmed_by IS NULL OR length(release_confirmed_by) BETWEEN 1 AND 128),
+  release_confirmed_at INTEGER CHECK (release_confirmed_at IS NULL OR typeof(release_confirmed_at) = 'integer'),
+  transferred_at INTEGER CHECK (transferred_at IS NULL OR typeof(transferred_at) = 'integer'),
+  payout_status TEXT CHECK (payout_status IS NULL OR payout_status IN ('pending', 'in_transit', 'paid', 'failed', 'canceled')),
+  refund_status TEXT CHECK (refund_status IS NULL OR refund_status IN ('pending', 'succeeded', 'failed', 'canceled')),
+  dispute_status TEXT CHECK (dispute_status IS NULL OR dispute_status IN ('open', 'won', 'lost')),
+  review_reason TEXT CHECK (review_reason IS NULL OR (length(review_reason) BETWEEN 1 AND 64 AND review_reason NOT GLOB '*[^a-z_]*')),
+  due_read_at INTEGER CHECK (due_read_at IS NULL OR typeof(due_read_at) = 'integer'),
+  last_read_at INTEGER CHECK (last_read_at IS NULL OR typeof(last_read_at) = 'integer'),
+  created_at INTEGER NOT NULL CHECK (typeof(created_at) = 'integer'),
+  updated_at INTEGER NOT NULL CHECK (typeof(updated_at) = 'integer'),
+  CHECK (status NOT IN ('budgeted', 'checkout_open') OR funded_at IS NULL),
+  CHECK (status NOT IN ('funded', 'release_approved', 'release_confirmed', 'transferred', 'paid_out', 'refund_pending',
+    'refunded', 'disputed', 'transfer_failed') OR (funded_at IS NOT NULL AND payee_person_id IS NOT NULL)),
+  CHECK ((release_approved_by IS NULL) = (release_approved_at IS NULL)),
+  CHECK ((release_confirmed_by IS NULL) = (release_confirmed_at IS NULL)),
+  CHECK (status NOT IN ('release_approved', 'release_confirmed', 'transferred', 'paid_out', 'transfer_failed')
+    OR release_approved_at IS NOT NULL),
+  CHECK (status NOT IN ('release_confirmed', 'transferred', 'paid_out', 'transfer_failed') OR release_confirmed_at IS NOT NULL),
+  CHECK (status NOT IN ('transferred', 'paid_out') OR transferred_at IS NOT NULL),
+  CHECK (status <> 'needs_review' OR funded_at IS NOT NULL),
+  CHECK ((status = 'needs_review') = (review_reason IS NOT NULL)));
+CREATE INDEX IF NOT EXISTS task_payment_status ON task_payment (status, updated_at);
+CREATE INDEX IF NOT EXISTS task_payment_due ON task_payment (due_read_at) WHERE due_read_at IS NOT NULL;
 "];
 
 /// A column, for a query over `task` by that name, saying whether the task is a no-code task (step 83). Every query whose

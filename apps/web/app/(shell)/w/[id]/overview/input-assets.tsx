@@ -42,7 +42,7 @@ export const NEAR_LIMIT = 0.8;
 
 /**
  * The room's input assets, "Files agents can read" on Brief, as a flat list like the demo's (issue 733): one row per file with
- * its name, size, state and an icon-only download (issue 782), its attachments behind the row's own disclosure, and one Upload
+ * its name, size, state and an icon-only download (issue 782), any task attachments behind the row's own disclosure (a file with none is a plain workroom file, issue 889), and one Upload
  * action where the viewer may add files. Removed files aren't listed (issue 782). What the limits are and how files are handled sit under "About files"; the room's use shows above the list
  * only near the limit or after an upload is refused for space. The owner and admins may remove a file from the workroom
  * (issue 843), after a confirmation, even in an archived room (decision 93); the row goes once the list is read again.
@@ -162,17 +162,18 @@ function AssetRow({ workspace, file, byId, tasks, tasksComplete, add, removable,
         />
         {removable ? <RemoveFile name={name} disabled={links.busy} focusAfter={links.noticeRef} remove={() => links.remove(file.id, `Removed ${name} from the workroom. Nobody can download it through Podster now. Copies already downloaded aren't recalled.`)} /> : null}
       </div>
+      {/* A Brief file is the workroom's, not a task's (issue 889): with no task attached, the row says nothing about tasks.
+          Attaching stays a separate, lower-emphasis step behind this disclosure, for those who may. Who may read a file
+          doesn't change: the API decides each download (decision 103). */}
       <details className="mt-1 text-sm">
         <summary className="inline-flex cursor-pointer rounded-sm text-[12.5px] text-faint outline-none hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50">
-          {count === 0 ? "Not attached to a task you can see" : count === 1 ? "Attached to 1 task" : `Attached to ${count} tasks`}
+          {count === 0 ? (add ? "Tasks" : "Details") : count === 1 ? "Attached to 1 task" : `Attached to ${count} tasks`}
           <span className="sr-only">, {name}</span>
         </summary>
         <div className="mt-2 space-y-2">
           <p className="text-muted-foreground">{state.detail}</p>
           {file.media_type ? <p className="text-muted-foreground">Type: {plainName(file.media_type)}</p> : null}
-          {count === 0 ? (
-            <p className="text-muted-foreground">No tasks you can see.</p>
-          ) : (
+          {count === 0 ? null : (
             <ul aria-label={`Tasks ${name} is attached to`} className="space-y-1">
               {file.linked_tasks.map((taskId) => {
                 const title = taskTitle(byId.get(taskId), taskId);

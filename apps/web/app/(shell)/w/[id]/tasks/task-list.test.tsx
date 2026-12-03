@@ -1,7 +1,7 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { routerCalls, setUrl } from "@/test/next-navigation";
+import { navigate, routerCalls, setUrl } from "@/test/next-navigation";
 import { TASK_STATUS, TASK_STATUSES, type Room, type Task } from "./task-model";
 import { TasksScreen } from "./tasks-screen";
 
@@ -90,6 +90,42 @@ describe("the list", () => {
   it("each row is a real link to the deep-linkable Sheet, and doesn't prefetch", () => {
     show("member", [task("a", "open")]);
     expect(screen.getByRole("link", { name: "Title a" })).toHaveAttribute("href", "/w/ws_1/tasks?task=a");
+  });
+
+  it("marks the row whose task is open with Gantt's left line, moves it with the selection and clears it on close (issue 890)", async () => {
+    const user = userEvent.setup();
+    const marked = () => document.querySelector("tr[aria-current]");
+    // While the Sheet is open the page behind it is hidden from the accessibility tree, so rows are found by their links' text.
+    const link = (id: string) => screen.getByRole("link", { name: `Title ${id}`, hidden: true });
+    const line = (id: string) => link(id).closest("th")!;
+    // The Sheet reads the task it opens.
+    vi.stubGlobal("fetch", async (url: string) => new Response(JSON.stringify(url.endsWith("/ws_1") ? room("member") : { task: task(url.split("/").at(-1)!, "open"), submissions: [], artifacts: [], messages: [], history: [] }), { status: 200 }));
+    setUrl("/w/ws_1/tasks?task=a");
+    render(<main id="main-content" tabIndex={-1}><TasksScreen room={room("member")} tasks={[task("a", "open"), task("b", "accepted")]} cursor={null} me="per_me" names={{ agt_a: "Architect" }} /></main>);
+    await screen.findByRole("dialog");
+    expect(marked()?.textContent).toContain("Title a");
+    expect(document.querySelectorAll("tr[aria-current]")).toHaveLength(1);
+    expect(line("a")).toHaveClass("shadow-[inset_3px_0_0]", "shadow-build");
+    expect(line("b")).not.toHaveClass("shadow-build");
+
+    // The Sheet is modal, so the selection moves with the URL, as a link to another task or Back moves it.
+    act(() => navigate("/w/ws_1/tasks?task=b"));
+    await waitFor(() => expect(marked()?.textContent).toContain("Title b"));
+    expect(line("a")).not.toHaveClass("shadow-build");
+    expect(line("b")).toHaveClass("shadow-build");
+
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(marked()).toBeNull();
+    expect(document.querySelector("th.shadow-build")).toBeNull();
+    // The line sits on the cell, so the title link keeps its own focus ring.
+    expect(screen.getByRole("link", { name: "Title b" })).toHaveClass("focus-visible:ring-[3px]");
+  });
+
+  it("marks no row while no task is open", () => {
+    show("member", [task("a", "open")]);
+    expect(document.querySelector("tr[aria-current]")).toBeNull();
+    expect(document.querySelector("th.shadow-build")).toBeNull();
   });
 
   it("shows a title as the text it is", () => {

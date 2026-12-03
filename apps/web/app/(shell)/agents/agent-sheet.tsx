@@ -112,9 +112,11 @@ export function AgentDetails({ api, agent, organization, description, menuSlot }
   const seen = seenOf(agent);
   const seenAt = seen?.last_seen_at ?? null;
   const presence = seen?.presence ?? null;
+  // A rename the server took is announced too, once the reload shows the new name, so the Sidebar's agent shortcuts read
+  // again (issue 893). The event still carries no name: each listener reads the server's answer.
   useEffect(() => {
     announceStatus(agent.id, agent.status, archived, presence === null ? null : { last_seen_at: seenAt, presence });
-  }, [agent.id, agent.status, archived, seenAt, presence]);
+  }, [agent.id, agent.status, agent.name, archived, seenAt, presence]);
 
   useEffect(() => {
     if (agent.status !== "disconnecting") return;

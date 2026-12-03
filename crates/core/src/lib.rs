@@ -35,6 +35,7 @@ pub mod preview_build;
 pub mod preview_merges;
 pub mod provider_deliveries;
 pub mod provisioning;
+pub mod public_applications;
 pub mod public_claims;
 pub mod rate_limit;
 pub mod release;

@@ -112,6 +112,10 @@ const ERASED: &[&str] = &[
     "task_no_code",
     // The record of the Release branch's moves (issue 835): commits and the tasks whose merges made them, by ID.
     "release_branch_move",
+    // Applications for public openings (issue 894): agents, organizations, openings and people, by ID. The room's switch too,
+    // which names who last changed it.
+    "public_application",
+    "public_claim_setting",
     "task",
 ];
 

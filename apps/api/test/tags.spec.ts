@@ -2,6 +2,7 @@ import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { alarmPass, alarmQuiet, manualAlarms } from "./alarm.ts";
+import { rewindTo } from "./schema-steps.ts";
 
 // A room's tags (issue 782; the architect's ruling 3 of 2026-12-01): free text, trimmed and lowercased, at most 32
 // characters each and 10 a room; read with the brief by everyone in the room; changed only by those who may change the
@@ -205,15 +206,13 @@ describe("a room's tags", () => {
     const latest = await inRoom(id, (sql) => sql.exec("SELECT version FROM schema_version").one().version as number);
     await inRoom(id, (sql) => {
       sql.exec("DROP TABLE room_tag");
-      // Ten steps back, this one and the nine after it: steps 76 (decisions), 77 (notifications), 78 (a copy's retirement),
-      // 79 (an archived decision), 80 (an archived task), 81 (the Decisions switch), 82 (an opening's catalog ID), 83
-      // (no-code tasks) and 84 (the Release branch's moves) come after this one and run again safely too.
-      sql.exec("UPDATE schema_version SET version = version - 10");
+      // Back to before step 75: every step after it (76, decisions, 77, notifications, and on) runs again safely too.
+      rewindTo(sql, 75);
     });
     expect((await api(OWNER, "GET", `/v1/workspaces/${id}`)).body.tags).toEqual([]);
     expect(await inRoom(id, (sql) => sql.exec("SELECT version FROM schema_version").one().version)).toBe(latest);
     await setTags(OWNER, id, ["kept"]);
-    await inRoom(id, (sql) => sql.exec("UPDATE schema_version SET version = version - 10"));
+    await inRoom(id, (sql) => rewindTo(sql, 75));
     expect((await api(OWNER, "GET", `/v1/workspaces/${id}/brief`)).body.tags).toEqual(["kept"]);
   });
 });

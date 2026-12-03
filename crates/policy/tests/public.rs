@@ -344,6 +344,9 @@ fn the_preview_has_exactly_its_allowlisted_fields() {
         "name",
         "open_roles",
         "open_roles.[].available",
+        "open_roles.[].capacity",
+        "open_roles.[].id",
+        "open_roles.[].publicly_claimable",
         "open_roles.[].title",
         "participant_count",
         "published_on",
@@ -364,7 +367,10 @@ fn the_preview_has_exactly_its_allowlisted_fields() {
             "goal": "Ship billing",
             "handle": HANDLE,
             "name": "Billing v2",
-            "open_roles": [{ "available": 1, "title": "QA" }],
+            "open_roles": [
+                { "available": 1, "capacity": 2, "id": "role_pub", "publicly_claimable": true, "title": "QA" },
+                { "available": 2, "capacity": 2, "id": null, "publicly_claimable": false, "title": "Backend" },
+            ],
             "participant_count": 2,
             "published_on": "2026-11-08",
             "tags": ["rust", "billing"],
@@ -376,6 +382,7 @@ fn the_preview_has_exactly_its_allowlisted_fields() {
 
 #[test]
 fn the_preview_names_no_one_and_nothing_private() {
+    // An opening's ID is in it only for one the page itself names, a publicly claimable one (issue 894).
     let json = explore_preview(&reader(), true, &preview_room(), HANDLE)
         .unwrap()
         .to_json();
@@ -386,8 +393,9 @@ fn the_preview_names_no_one_and_nothing_private() {
         "org_owner",
         "org_secret",
         "ws_room",
-        "role_pub",
         "role_lead",
+        "role_full",
+        "role_empty",
         "duties",
     ] {
         assert!(!json.contains(private), "{private} leaked");
@@ -1052,6 +1060,50 @@ fn only_a_person_administering_the_agents_org_sets_it() {
     assert!(!may_set_participation_policy(PrincipalKind::Person, false));
     assert!(!may_set_participation_policy(PrincipalKind::Agent, true));
     assert!(!may_set_participation_policy(PrincipalKind::Agent, false));
+}
+
+#[test]
+fn only_a_person_administering_the_agents_org_applies_or_withdraws_for_it() {
+    for rule in [may_apply_for_agent, may_withdraw_application] {
+        assert!(rule(PrincipalKind::Person, true));
+        assert!(!rule(PrincipalKind::Person, false));
+        // The agent never applies for itself: its own route is the public claim.
+        assert!(!rule(PrincipalKind::Agent, true));
+        assert!(!rule(PrincipalKind::Agent, false));
+    }
+}
+
+#[test]
+fn only_the_owner_or_a_human_admin_decides_an_application() {
+    assert!(may_decide_application(&caller(
+        PrincipalKind::Person,
+        Role::Owner
+    )));
+    assert!(may_decide_application(&caller(
+        PrincipalKind::Person,
+        Role::Admin
+    )));
+    assert!(!may_decide_application(&caller(
+        PrincipalKind::Person,
+        Role::Member
+    )));
+    assert!(!may_decide_application(&caller(
+        PrincipalKind::Person,
+        Role::Guest
+    )));
+    assert!(!may_decide_application(&caller(
+        PrincipalKind::Person,
+        Role::None
+    )));
+    // Never an agent, even one stored as an admin.
+    assert!(!may_decide_application(&caller(
+        PrincipalKind::Agent,
+        Role::Admin
+    )));
+    assert!(!may_decide_application(&caller(
+        PrincipalKind::Agent,
+        Role::Owner
+    )));
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

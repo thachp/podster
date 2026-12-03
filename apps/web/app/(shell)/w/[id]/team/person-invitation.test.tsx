@@ -51,8 +51,9 @@ const personForm = () => screen.getByRole("heading", { name: "Invite a person" }
 /** Invitations are made in a modal, opened from Team's action menu. */
 const openInvite = async () => {
   await userEvent.click(screen.getByRole("button", { name: "Actions" }));
-  await userEvent.click(await screen.findByRole("menuitem", { name: "Invite" }));
-  await screen.findByRole("dialog", { name: "Invite" });
+  await userEvent.click(await screen.findByRole("menuitem", { name: "Invite person" }));
+  await userEvent.click(await screen.findByRole("menuitem", { name: "From another organization" }));
+  await screen.findByRole("dialog", { name: "Invite a person from another organization" });
 };
 
 describe("inviting a person", () => {

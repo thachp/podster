@@ -21,6 +21,9 @@ use worker::*;
 
 type R<T> = std::result::Result<T, ApiError>;
 
+mod applications;
+pub use applications::{accept, apply, own as own_applications, withdraw};
+
 /// Explore pages hold 20 rooms at most, so a page wakes at most 20 rooms.
 pub const EXPLORE_PAGE: usize = 20;
 /// A room that can't answer in time is left off the page, so one stuck room doesn't hold the rest. Tests keep it, as the
@@ -663,9 +666,52 @@ pub async fn claim(
     else {
         return not_found();
     };
-    let agent = caller.id.clone();
+    claim_as(
+        env,
+        ctx,
+        caller.clone(),
+        person,
+        workspace,
+        handle,
+        &role_id,
+        serde_json::Map::new(),
+        req,
+    )
+    .await
+}
+
+/// Which room a public handle names now, from `public_workroom_index`'s resolvable rows, or `None`.
+async fn room_of_handle(env: &Env, req: &Request, handle: &str) -> R<Option<String>> {
+    if !enabled(env, req)? || !is_public_handle(handle) {
+        return Ok(None);
+    }
+    let found = env
+        .d1("DB")?
+        .prepare("SELECT workspace_id FROM public_workroom_index WHERE public_handle = ? AND resolvable = 1")
+        .bind(&[handle.into()])?
+        .first::<Value>(None)
+        .await?;
+    Ok(found.and_then(|row| row["workspace_id"].as_str().map(str::to_owned)))
+}
+
+/// A public claim for the agent `asking` names, in its organization, counted against `person` as its linking person's
+/// count: the agent's own claim, or one a person's application made (issue 894), in which `person` is who applied.
+/// `extra` goes to the room with the claim and says which. Every check and limit is the same either way.
+#[allow(clippy::too_many_arguments)]
+async fn claim_as(
+    env: &Env,
+    ctx: &Context,
+    mut asking: Caller,
+    person: String,
+    workspace: String,
+    handle: &str,
+    role_id: &str,
+    extra: serde_json::Map<String, Value>,
+    req: &Request,
+) -> R<Response> {
+    let agent = asking.id.clone();
     // The owner's consent is checked first, and the room recorded on the agent, as any join does.
-    let generation = principal::register_room(env, &agent, &caller.org, &workspace, true).await?;
+    let generation = principal::register_room(env, &agent, &asking.org, &workspace, true).await?;
     let pair = format!("{agent}:{workspace}");
     let counts = vec![
         Count {
@@ -680,7 +726,7 @@ pub async fn claim(
         },
         Count {
             whose: "org",
-            principal: caller.org.clone(),
+            principal: asking.org.clone(),
             key: pair,
         },
     ];
@@ -709,14 +755,16 @@ pub async fn claim(
         }
         reserved.push(count.clone());
     }
-    let mut asking = caller.clone();
     asking.workspace_id = workspace.clone();
     let headers = caller_header(&asking)?;
     test_headers(req, &headers)?;
     // A request some count took as a retry may only be a retry in the room. If the claim ended in the meantime, the room
     // refuses it rather than make a claim nothing counted, and asking again counts it.
-    let request = json!({ "handle": handle, "role_id": role_id, "generation": generation, "retry_only": retry_only })
-        .to_string();
+    let mut request = json!({ "handle": handle, "role_id": role_id, "generation": generation, "retry_only": retry_only });
+    if let Some(fields) = request.as_object_mut() {
+        fields.extend(extra);
+    }
+    let request = request.to_string();
     let answer = forward(
         room(env, &workspace)?,
         crate::workspace::INTERNAL_PUBLIC_CLAIM,

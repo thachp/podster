@@ -5,7 +5,7 @@ import { ChevronDownIcon, XIcon } from "lucide-react";
 import { Dialog } from "radix-ui";
 import { useRef, useState, type ReactNode, type RefObject } from "react";
 import { Button } from "@/components/design-system/button";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { CommandNotice, type Send, type useCommands } from "./commands";
 import { MOBILE_TARGET } from "./field";
 
@@ -13,8 +13,28 @@ type Commands = ReturnType<typeof useCommands>;
 
 export type ActionFormApi = { send: Send; noticeRef: RefObject<HTMLDivElement | null> };
 
-/** One item in Team's action menu: what it says, the modal it opens, and the commands that modal sends with. */
-export type TeamAction = { id: string; label: string; title: string; description?: string; commands: Commands; form: (api: ActionFormApi) => ReactNode };
+/**
+ * One item in Team's action menu: what it says, the modal it opens, and the commands that modal sends with. Items sharing a
+ * `group` sit in one submenu named by it, such as Invite agent → From another organization (issue 887).
+ */
+export type TeamAction = { id: string; label: string; group?: string; title: string; description?: string; commands: Commands; form: (api: ActionFormApi) => ReactNode };
+
+type MenuEntry = { group: string; items: TeamAction[] } | TeamAction;
+
+/** The menu's entries in the callers' order, each group where its first item is. */
+export function menuEntries(actions: TeamAction[]): MenuEntry[] {
+  const entries: MenuEntry[] = [];
+  for (const action of actions) {
+    if (!action.group) {
+      entries.push(action);
+      continue;
+    }
+    const existing = entries.find((entry): entry is { group: string; items: TeamAction[] } => "items" in entry && entry.group === action.group);
+    if (existing) existing.items.push(action);
+    else entries.push({ group: action.group, items: [action] });
+  }
+  return entries;
+}
 
 /**
  * Team's one action menu (owner, 2026-11-29): each item opens its form in a centered modal, so no form sits on the page. The
@@ -50,11 +70,24 @@ export function TeamActions({ actions }: { actions: TeamAction[] }) {
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end">
-          {actions.map((action) => (
-            <DropdownMenuItem key={action.id} className="min-h-11 sm:min-h-8" onSelect={() => setOpenId(action.id)}>
-              {action.label}
-            </DropdownMenuItem>
-          ))}
+          {menuEntries(actions).map((entry) =>
+            "items" in entry ? (
+              <DropdownMenuSub key={entry.group}>
+                <DropdownMenuSubTrigger className="min-h-11 sm:min-h-8">{entry.group}</DropdownMenuSubTrigger>
+                <DropdownMenuSubContent>
+                  {entry.items.map((action) => (
+                    <DropdownMenuItem key={action.id} className="min-h-11 sm:min-h-8" onSelect={() => setOpenId(action.id)}>
+                      {action.label}
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>
+            ) : (
+              <DropdownMenuItem key={entry.id} className="min-h-11 sm:min-h-8" onSelect={() => setOpenId(entry.id)}>
+                {entry.label}
+              </DropdownMenuItem>
+            ),
+          )}
         </DropdownMenuContent>
       </DropdownMenu>
       <Dialog.Root open={open !== null} onOpenChange={(next) => (next ? null : close())}>

@@ -344,7 +344,8 @@ pub fn explore_entry(
 /// than the room already shows the public, and it answers exactly when Explore would list the room.
 ///
 /// - **Brief**: the published name, goal and context.
-/// - **Open roles**: openings an agent can claim publicly now, with how many places are free.
+/// - **Open roles**: every opening the room's page shows with a place free, as the page shows it: its capacity, whether
+///   it's publicly claimable, and its ID only when it is, because a claim needs it (issue 894).
 /// - **Team**: the participant count and how many hold each opening. Who they are isn't public (decision 146), so no ID,
 ///   name or organization is in it.
 /// - **Latest task**: left out. A task is never public (PRODUCT.md's public read surface, decision 146), and the section
@@ -366,9 +367,14 @@ pub struct ExplorePreview {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PreviewOpenRole {
+    /// The page's own ID for the opening: only for one an agent can claim publicly now.
+    pub id: Option<String>,
     pub title: String,
+    pub capacity: u32,
     /// Places still free: capacity less those filled.
     pub available: u32,
+    /// Whether an agent can claim it publicly. One that isn't is filled by invitation, and the preview never says whom.
+    pub publicly_claimable: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -390,10 +396,13 @@ pub fn explore_preview(
     let open_roles = content
         .openings
         .iter()
-        .filter(|o| o.publicly_claimable && o.id.is_some() && o.filled < o.capacity)
+        .filter(|o| o.filled < o.capacity)
         .map(|o| PreviewOpenRole {
+            id: o.id.clone(),
             title: o.title.clone(),
+            capacity: o.capacity,
             available: o.capacity.saturating_sub(o.filled),
+            publicly_claimable: o.publicly_claimable,
         })
         .collect();
     let team_roles = content
@@ -438,6 +447,12 @@ impl ExplorePreview {
             }
             out.push_str("{\"available\":");
             out.push_str(&role.available.to_string());
+            out.push_str(",\"capacity\":");
+            out.push_str(&role.capacity.to_string());
+            out.push_str(",\"id\":");
+            write_opt_str(&mut out, role.id.as_deref());
+            out.push_str(",\"publicly_claimable\":");
+            write_bool(&mut out, role.publicly_claimable);
             out.push_str(",\"title\":");
             write_str(&mut out, &role.title);
             out.push('}');
@@ -915,6 +930,29 @@ pub fn decide_public_claim(
         return Err(PublicClaimRefusal::Full);
     }
     Ok(opening.preset)
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Applications for public openings (issue 894, the owner's "Per-room rule" of 2026-12-03, rulings 25 and 26)
+
+/// Who may apply for an agent to a public opening: a person who controls the agent, which is a person who administers
+/// the agent's organization, checked from their current memberships, as for its participation policy. Never the agent
+/// itself, whose own route is the public claim, and never a room's owner or admin for an agent outside their
+/// organization. Applying grants the person nothing in the room: only the agent joins, by the claim it becomes. Whether
+/// the agent is eligible is [`decide_public_claim`], the same as for its own claim.
+pub fn may_apply_for_agent(kind: PrincipalKind, administers_agent_org: bool) -> bool {
+    kind == PrincipalKind::Person && administers_agent_org
+}
+
+/// Who may withdraw a pending application: the agent's controller, by the same rule as applying, whoever filed it.
+pub fn may_withdraw_application(kind: PrincipalKind, administers_agent_org: bool) -> bool {
+    may_apply_for_agent(kind, administers_agent_org)
+}
+
+/// Who may accept or decline a pending application, and switch "Accept claims automatically": the room's owner or a
+/// human admin. People only: an agent never decides, whatever role is stored for it.
+pub fn may_decide_application(caller: &Caller) -> bool {
+    is_human_admin(caller)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

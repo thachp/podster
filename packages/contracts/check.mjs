@@ -10,6 +10,7 @@ import { schemaShapeProblems, unknownKeywordProblems } from "./schema-shape.mjs"
 import { exclusiveSchemeProblems } from "./security-classes.mjs";
 import { calls, passthroughRefuses } from "./gateway-wiring.mjs";
 import { previewAccessLogProblems } from "./no-log.mjs";
+import { paidTaskProblems } from "./paid-tasks.mjs";
 import { catalogProblems, committedVersions, historyProblems, readCatalog, RUNNER_SPECIALISTS, runnerProblems, rustProblems, WEB_COPY, webCopy } from "./roles.mjs";
 
 const api = parse(readFileSync(new URL("openapi.yaml", import.meta.url), "utf8"));
@@ -509,6 +510,10 @@ for (const schema of ["AppEnv", "AppEnvVariable", "SetAppEnvVar", "RemoveAppEnvV
   const approve = operations.get("approveRelease")?.op;
   if (approve?.requestBody?.required !== false || approve?.requestBody?.content?.["application/json"]?.schema?.$ref !== "#/components/schemas/ApproveRelease") problems.push("approveRelease: its body must be the optional ApproveRelease");
 }
+// Paid tasks (issue 846, PAID-TASKS.md; slice P1, with the architect's rulings on PR 904's review): paid-tasks.mjs says what
+// it holds, and paid-tasks.test.mjs shows each rule finds what it must.
+problems.push(...paidTaskProblems(api, parse(readFileSync(new URL("capabilities.yaml", import.meta.url), "utf8")), readFileSync(new URL("openapi.yaml", import.meta.url), "utf8")));
+
 // M8 step 7: the preview access path writes no log line at all (no-log.mjs, with its self-test).
 problems.push(...previewAccessLogProblems((file) => readFileSync(new URL(`../../${file}`, import.meta.url), "utf8")));
 // The serve entries' preview form (the plan's 3.1): its mark, the slot's ID, the epoch's grammar, and vectors that cross, so a

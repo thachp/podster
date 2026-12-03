@@ -85,6 +85,7 @@ Several agents may be working at once, each in its own worktree and branch.
 
 - Stay within the files your task owns. If you need a file another task owns, say so instead of editing it.
 - Only one PR at a time should change `packages/contracts` or add a migration. These merge first.
+- apps/api tests rewind a room's schema to an absolute step with `rewindTo` from `apps/api/test/schema-steps.ts`, never `version = version - N`, so a new migration step needs no edits to other tests.
 - `apps/api/src/workspace.rs`, `apps/gateway/src/index.ts`, `crates/core/src/lib.rs` and the two large test specs are where conflicts are most likely. Keep changes to them small.
 - Don't create or change cloud resources, secrets or DNS, and don't deploy, unless the owner asks in that session. There is one staging environment, and it deploys to the Cloudflare account that holds `podster.dev`.
 - Name a scratch file that sessions might share after its PR number or branch. Two sessions overwrote each other's `pr-body.md`.

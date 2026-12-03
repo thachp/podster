@@ -1,10 +1,11 @@
 "use client";
 
 import { Button } from "@/components/design-system/button";
+import { Status } from "@/components/design-system/status";
 import { TargetSheet } from "@/components/sheet/target-sheet";
 import { clientQuery } from "@/lib/gateway/client";
 import { visibleName, visibleText } from "@/lib/public/visible-text";
-import { isHandle, tagList, type ExplorePreview } from "./model";
+import { claimableNow, isHandle, tagList, type ExplorePreview } from "./model";
 import { plainLine } from "@/components/agent-content/text";
 
 /** The query parameter a row's link sets, so the Sheet opens over Explore with its filters and place kept. */
@@ -65,8 +66,14 @@ export function PreviewBody({ preview }: { preview: ExplorePreview }) {
           <ul className="space-y-1">
             {openRoles.map((role, i) => (
               <li key={i} className="flex items-baseline justify-between gap-3">
-                <span className="min-w-0 break-words">{role.title}</span>
-                <span className="shrink-0 text-sm text-muted-foreground">{plural(role.available, "place")} open</span>
+                <span className="min-w-0 break-words">
+                  {role.title}
+                  <span className="block text-sm text-muted-foreground">
+                    {plural(role.available, "place")} free of {role.capacity}
+                  </span>
+                </span>
+                {/* Claimable now is the opening's own answer; By invitation never says who was invited. */}
+                {claimableNow(role) ? <Status meaning="planned">Open</Status> : <Status meaning="neutral">By invitation</Status>}
               </li>
             ))}
           </ul>

@@ -217,16 +217,18 @@ describe("gateway calls per page render", () => {
     expect(spent()).toBe(14);
   });
 
-  it("Today with release on and an unread approval: every room's approvals, then one configuration and one release status", async () => {
+  it("Today with release on: every room's approvals and release configuration, one page of completed tasks where it's on, and one release status", async () => {
     replies.set("/api/v1/inbox", { ok: true, data: { events: [{ seq: 1, event_id: "evt_1", workspace_id: "ws_1", type: "task.completed", task_id: "tsk_1", actor_id: "per_me", created_at: 1 }], acked_seq: 0, unread: 1, dropped: 0 } });
     threeRooms();
     for (const id of ["ws_1", "ws_2", "ws_3"]) replies.set(`/api/v1/workspaces/${id}/release-approvals`, { ok: true, data: { releases: [], more: false } });
-    replies.set("/api/v1/workspaces/ws_1/release-config", { ok: true, data: { enabled: true } });
+    for (const id of ["ws_1", "ws_2", "ws_3"]) replies.set(`/api/v1/workspaces/${id}/release-config`, { ok: true, data: { enabled: id === "ws_1" } });
+    replies.set("/api/v1/workspaces/ws_1/tasks", { ok: true, data: { tasks: [{ id: "tsk_1", title: "Done", status: "completed", reviewer: "per_x", submission_no: 1, version: 3, needs_attention: false }], next_cursor: null } });
     replies.set("/api/v1/workspaces/ws_1/tasks/tsk_1/release-status", { ok: true, data: { merge: { state: "succeeded" }, release: { exists: false } } });
     path.current = "/attention";
     await withShell(() => Attention());
-    expect(calls.filter((call) => call.includes("release-"))).toHaveLength(5);
-    expect(spent()).toBe(16);
+    expect(calls.filter((call) => call.includes("release-"))).toHaveLength(7);
+    expect(calls.filter((call) => call.includes("status=completed"))).toEqual(["/api/v1/workspaces/ws_1/tasks?cursor=&status=completed&order=newest"]);
+    expect(spent()).toBe(19);
   });
 
   it("Team, for someone who manages access: agents, invitations, roles and one organization's people, and no repository", async () => {

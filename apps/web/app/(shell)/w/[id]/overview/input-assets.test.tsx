@@ -298,6 +298,58 @@ describe("attaching", () => {
   });
 });
 
+describe("removing a file from the workroom (issue 843)", () => {
+  const removeButton = (name = "brief.pdf") => screen.getByRole("button", { name: `Remove ${name} from the workroom` });
+
+  it("is offered only where the room lets the viewer remove files", () => {
+    show({ canRemove: false });
+    expect(screen.queryByRole("button", { name: /from the workroom$/ })).toBeNull();
+  });
+
+  it("asks first, saying downloaded copies aren't recalled, and sends nothing on Cancel", async () => {
+    show({ canRemove: true });
+    await userEvent.click(removeButton());
+    const dialog = await screen.findByRole("alertdialog");
+    expect(within(dialog).getByText("Remove brief.pdf?")).toBeInTheDocument();
+    expect(dialog).toHaveTextContent("Copies anyone already downloaded aren't recalled.");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(sent.filter((request) => request.method === "POST")).toEqual([]);
+    expect(row("brief.pdf")).toBeInTheDocument();
+  });
+
+  it("removes it once confirmed, reads the list again, and takes the row away with focus on the result", async () => {
+    show({ canRemove: true });
+    answer = (request) => {
+      if (request.method !== "POST" || !request.url.endsWith("/remove")) return undefined;
+      files = [file({ state: "removed", download_path: null })];
+      return json({ id: "obj_1", state: "removed" });
+    };
+    await userEvent.click(removeButton());
+    await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Remove file" }));
+    const posted = sent.filter((request) => request.method === "POST");
+    expect(posted).toEqual([{ method: "POST", url: "/api/v1/workspaces/ws_1/files/obj_1/remove", body: {}, key: expect.any(String) }]);
+    expect(await screen.findByText(/Removed brief.pdf from the workroom/)).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole("listitem", { name: "brief.pdf" })).toBeNull());
+    await waitFor(() => expect(screen.getByText(/Removed brief.pdf from the workroom/).closest("[tabindex='-1']")).toHaveFocus());
+  });
+
+  it("says plainly when the server refuses, and keeps the file", async () => {
+    show({ canRemove: true });
+    answer = (request) => (request.method === "POST" ? json({ error: { code: "not_allowed" } }, 403) : undefined);
+    await userEvent.click(removeButton());
+    await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Remove file" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Only the workroom's owner or an admin can remove files. Nothing was removed.");
+    expect(row("brief.pdf")).toBeInTheDocument();
+  });
+
+  it("is still offered in an archived room, where the API allows it (decision 93)", () => {
+    show({ canRemove: true, archived: true });
+    expect(removeButton()).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Upload a file" })).toBeNull();
+  });
+});
+
 describe("uploading", () => {
   const choose = async (name = "notes.txt", size = 10) => {
     const chosen = new File(["x".repeat(size)], name, { type: "text/plain" });

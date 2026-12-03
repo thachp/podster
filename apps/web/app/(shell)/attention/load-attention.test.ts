@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { Task } from "../w/[id]/tasks/task-model";
-import { acknowledgeUpTo, describeEvent, type InboxEvent } from "./attention-model";
+import type { InboxEvent } from "./attention-model";
 import { loadAttention, MAX_APPROVAL_ROOMS, MAX_ROOMS, MAX_TITLE_READS } from "./load-attention";
-import { headingFor, liveCandidates, liveStandOf, MAX_LIVE_CHECKS } from "./today-model";
+import { headingFor, liveCandidates, liveStandOf, MAX_LIVE_CHECKS, UPDATES_PATH, UPDATES_SHOWN, updatesOf } from "./today-model";
 
 const task = (id: string, over: Partial<Task> = {}) => ({ id, title: `Title ${id}`, status: "submitted", reviewer: "per_me", submission_no: 1, ...over });
 const ok = (data: unknown) => ({ ok: true as const, data });
@@ -124,7 +124,7 @@ describe("loadAttention", () => {
     const events = workspaces.map((room, i) => event({ seq: i + 1, event_id: `e${i}`, workspace_id: room.workspace_id }));
     const { query, asked } = stub({ "/api/v1/inbox": ok({ ...emptyInbox, events, unread: events.length }), "/api/v1/workspaces/": page([]), "/api/v1/workspaces": ok({ workspaces }) });
     await loadAttention(query, "per_me");
-    expect(asked).toHaveLength(2 + MAX_ROOMS + MAX_TITLE_READS);
+    expect(asked).toHaveLength(3 + MAX_ROOMS + MAX_TITLE_READS);
   });
 
   it("stops at its limit and says how many it didn't ask", async () => {
@@ -136,21 +136,41 @@ describe("loadAttention", () => {
   });
 });
 
-describe("inbox wording", () => {
-  it("acknowledges up to the newest shown, whatever order they're in", () => {
-    expect(acknowledgeUpTo([event({ seq: 9 }), event({ seq: 4 }), event({ seq: 7 })])).toBe(9);
+describe("Today's unread updates (issue 845)", () => {
+  const item = (n: number, over: Record<string, unknown> = {}) => ({ id: `ntf_${n}`, kind: "review_request", workspace_id: "ws_1", task_id: "tsk_1", release_id: null, actor_id: "agt_a", created_at: n, read: false, done: false, ...over });
+
+  it("asks the Notifications store for its Unread view, one more than it shows, and nothing that marks", async () => {
+    expect(UPDATES_PATH).toBe(`/api/v1/notifications?limit=${UPDATES_SHOWN + 1}&view=unread`);
+    const { query, asked } = stub({ "/api/v1/inbox": ok(emptyInbox), "/api/v1/notifications": ok({ items: [item(1)], incomplete: false }), "/api/v1/workspaces": ok({ workspaces: [] }) });
+    const result = await loadAttention(query, "per_me");
+    expect(asked).toContain(UPDATES_PATH);
+    expect(asked.some((path) => path.includes("/mark") || path.includes("/ack"))).toBe(false);
+    expect(result.updates?.items.map((i) => i.id)).toEqual(["ntf_1"]);
   });
-  it("uses names we know, and an unknown event claims nothing", () => {
-    expect(describeEvent(event(), "per_me", { agt_a: "Architect" })).toBe("Architect submitted work for review");
-    expect(describeEvent(event({ actor_id: "per_me", type: "task.canceled" }), "per_me", {})).toBe("You canceled a task");
-    expect(describeEvent(event({ type: "task.future", actor_id: null }), "per_me", {})).toBe("Someone made a change");
+
+  it("is null when the read fails, so the screen never calls it empty", async () => {
+    const { query } = stub({ "/api/v1/inbox": ok(emptyInbox), "/api/v1/notifications": fail(500), "/api/v1/workspaces": ok({ workspaces: [] }) });
+    expect((await loadAttention(query, "per_me")).updates).toBeNull();
   });
-  it("never shows an ID it has no name for as the name, and words other types as History does (issue 738)", () => {
-    expect(describeEvent(event({ actor_id: "per_zHIAq7", type: "task.future" }), "per_me", {})).toBe("Someone made a change");
-    expect(describeEvent(event({ actor_id: "agt_unknown", type: "task.canceled" }), "per_me", {})).toBe("An agent canceled a task");
-    expect(describeEvent(event({ actor_id: "per_zHIAq7", type: "workspace.created" }), "per_me", {})).toBe("Someone started this workroom");
-    expect(describeEvent(event({ actor_id: "podster", type: "release.live" }), "per_me", {})).toBe("Podster put a release live");
-    expect(describeEvent(event({ actor_id: "agt_a", type: "constructor" }), "per_me", { agt_a: "Architect" })).toBe("Architect made a change");
+
+  it("keeps five of 12 and knows there's more", () => {
+    const updates = updatesOf({ items: Array.from({ length: 12 }, (_, i) => item(i)) as never, incomplete: false });
+    expect(updates.items).toHaveLength(5);
+    expect(updates.more).toBe(true);
+  });
+
+  it("counts only what Notifications shows as unread: never read, done, unknown kinds or items without their IDs", () => {
+    const updates = updatesOf({
+      items: [item(1), item(2, { read: true }), item(3, { done: true }), item(4, { kind: "future" }), item(5, { task_id: null }), item(6, { kind: "approval", task_id: null, release_id: null }), item(7, { kind: "approval", task_id: null, release_id: "rel_1" })] as never,
+      incomplete: false,
+    });
+    expect(updates.items.map((i) => i.id)).toEqual(["ntf_1", "ntf_7"]);
+    expect(updates.more).toBe(false);
+  });
+
+  it("with an older page unread, says there may be more without claiming it", () => {
+    expect(updatesOf({ items: [item(1)] as never, incomplete: true, next_before: 9 })).toMatchObject({ more: false, maybeMore: true, incomplete: true });
+    expect(updatesOf({ items: [], incomplete: false })).toMatchObject({ items: [], more: false, maybeMore: false });
   });
 });
 
@@ -360,8 +380,8 @@ describe("Today's other cards and quiet lines (DEMO-TO-WEB.md slice 4)", () => {
     const unscoped = stub({ "/api/v1/inbox": ok(emptyInbox), "/api/v1/workspaces/ws_1/tasks": page([]), "/api/v1/workspaces": listing() });
     expect((await loadAttention(unscoped.query, "per_me")).roomTasksRead).toBeNull();
     expect(unscoped.asked.some((path) => path.includes("order=newest"))).toBe(false);
-    // Inbox, listing, the room's submissions, its newest tasks and its release approvals.
-    expect(asked).toHaveLength(5);
+    // Inbox, unread notifications, listing, the room's submissions, its newest tasks and its release approvals.
+    expect(asked).toHaveLength(6);
   });
 });
 

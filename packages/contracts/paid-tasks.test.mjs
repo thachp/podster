@@ -69,6 +69,9 @@ check(finds("removeTaskBudget:", ({ api }) => { delete api.paths["/v1/workspaces
 // L8 and the get_task field.
 check(finds("TaskDetail.payment:", ({ api }) => { const p = api.components.responses.TaskDetail.content["application/json"].schema.properties.payment; p.description = p.description.replace("Absent in a public room", "Shown everywhere"); }), "a get_task field silent on public rooms is found");
 check(finds("TaskDetail.payment:", ({ api }) => { api.components.responses.TaskDetail.content["application/json"].schema.required.push("payment"); }), "a required get_task field before it's built is found");
+// PR 904's review, N1: the record's own read tells anyone else no more than get_task does, so in a public room it answers
+// them as if there were nothing, whether or not there is.
+check(finds("getTaskPayment:", ({ api }) => { const o = op(api, "getTaskPayment"); o.summary = o.summary.replace("In a public room, where `get_task` leaves `payment` out for every reader, anyone else gets `not_found` (404)", "In a public room anyone else gets `{ paid, funded }` too"); }), "a payment read that tells others more than get_task in a public room is found");
 
 // The summaries' switch, key guard, slice and class.
 check(finds("setPersonPayoutsApproval:", ({ api }) => { const o = op(api, "setPersonPayoutsApproval"); o.summary = o.summary.replace("Once built it keeps working while `PAID_TASKS` is off, and answers", "Once built, while `PAID_TASKS` isn't `\"true\"` it answers `payments_off` (404), and answers"); }), "a keep-working route that says it refuses is found");

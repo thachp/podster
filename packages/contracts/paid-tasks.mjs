@@ -104,6 +104,9 @@ export function paidTaskProblems(api, classes, text) {
   if (!operations.get("confirmTaskPaymentRelease")?.op.summary?.includes("An operator who is the record's payer or its payee can't confirm it, `self_review` (403)")) problems.push("confirmTaskPaymentRelease: its summary must refuse an operator who is the payer or the payee, `self_review`");
   for (const id of ["setPersonPayoutsApproval", "setPersonPaidTasksPayer"]) if (!operations.get(id)?.op.summary?.includes("a path naming the caller is `not_allowed` (403)")) problems.push(`${id}: its summary must refuse an operator's own flag`);
   if (!operations.get("refundTaskPayment")?.op.summary?.includes("An operator who is the record's payee may refund")) problems.push("refundTaskPayment: its summary must say what an operator who is the payee may do");
+  // PR 904's review, N1: in a public room get_task leaves `payment` out for every reader, so the record's own read tells
+  // anyone but the record's people nothing either, whether or not there is a record.
+  if (!operations.get("getTaskPayment")?.op.summary?.includes("In a public room, where `get_task` leaves `payment` out for every reader, anyone else gets `not_found` (404), whether or not the task has a record")) problems.push("getTaskPayment: its summary must answer anyone else `not_found` in a public room, as get_task leaves `payment` out there");
   // Ruling L5: an accepted task's budget is locked, and an unfunded one can be removed.
   if (!operations.get("setTaskBudget")?.op.summary?.includes("or the task accepted, the budget and the currency are locked, `payment_locked` (409)")) problems.push("setTaskBudget: its summary must lock the budget once the task is accepted");
   // Ruling M1: a room with a payment record that isn't final doesn't go public.

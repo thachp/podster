@@ -442,6 +442,34 @@ describe("what may be asked for (podster_core::release_request)", () => {
     expect((await switchedOn(() => ask(r))).status).toBe(200);
   });
 
+  // The review of PR 880: where the rows can't say which merge is the head, the backfill fails closed.
+  it("fills an ambiguous head when the newest merge was called before another merge was confirmed", async () => {
+    const r = await room();
+    const moves = () => all(r.room, "SELECT branch_role, sha, kind, task_id FROM release_branch_move ORDER BY seq");
+    await inRoom(r.room, (sql) => {
+      // The room's task was called at 1 and confirmed at 3; another was confirmed at 2, while it was in flight.
+      sql.exec("UPDATE task_change SET merge_called_at = 1, merge_finished_at = 3 WHERE task_id = ?", TASK);
+      sql.exec("INSERT INTO task (id, title, instructions, requester_id, reviewer_id, status, version, created_at, updated_at) VALUES ('tsk_rq_mid', 'Mid', 'x', ?, ?, 'completed', 1, 1, 1)", r.requester.id, r.admin.id);
+      sql.exec("INSERT INTO task_change (task_id, provider_repo_id, pr_number, submission_no, merge_state, merge_sha, merge_called_at, merge_finished_at, created_at, updated_at) VALUES ('tsk_rq_mid', ?, 9, 1, 'succeeded', ?, 2, 2, 0, 0)", REPO_ID, OTHER_SHA);
+      sql.exec("DROP TABLE release_branch_move");
+      sql.exec("UPDATE schema_version SET version = version - 1");
+    });
+    expect((await switchedOn(() => api(r.owner, "GET", path(r)))).status).toBe(200);
+    expect(await moves()).toEqual([
+      { branch_role: "preview", sha: OTHER_SHA, kind: "merge", task_id: "tsk_rq_mid" },
+      { branch_role: "release", sha: OTHER_SHA, kind: "merge", task_id: "tsk_rq_mid" },
+      { branch_role: "preview", sha: SHA, kind: "merge", task_id: TASK },
+      { branch_role: "release", sha: SHA, kind: "merge", task_id: TASK },
+      { branch_role: "preview", sha: null, kind: "ambiguous", task_id: TASK },
+      { branch_role: "release", sha: null, kind: "ambiguous", task_id: TASK },
+    ]);
+    for (const body of [undefined, { task_id: "tsk_rq_mid", commit_sha: OTHER_SHA }]) {
+      const answer = await switchedOn(() => ask(r, body));
+      expect(refused(answer), answer.text).toEqual([409, "release_candidate_stale"]);
+      expect(answer.body.error.details).toBeUndefined();
+    }
+  });
+
   it("at most 20 asks in a rolling day, declined and failed ones included, by the room's clock", async () => {
     const r = await room();
     await inRoom(r.room, (s) => {

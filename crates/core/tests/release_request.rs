@@ -351,3 +351,55 @@ fn a_request_starts_awaiting_a_persons_approval_and_nothing_else() {
         ReleaseState::AwaitingApproval
     );
 }
+
+// The review of PR 880: a confirmed merge records a head only when the room is sure of the branch's order.
+#[test]
+fn a_merge_records_a_head_only_when_its_order_is_certain() {
+    use podster_core::release_candidate::{merge_move, ConfirmedMerge, MergeMove};
+    let clean = ConfirmedMerge {
+        merge_sha: Some(SHA),
+        from_outcome_unknown: false,
+        called_at: Some(5),
+        other_move_since_call: false,
+    };
+    assert_eq!(merge_move(clean), MergeMove::Head(SHA));
+    for (why, merge) in [
+        (
+            "no merge commit named",
+            ConfirmedMerge {
+                merge_sha: None,
+                ..clean
+            },
+        ),
+        (
+            "an empty merge commit",
+            ConfirmedMerge {
+                merge_sha: Some(""),
+                ..clean
+            },
+        ),
+        (
+            "confirmed after its outcome was unknown",
+            ConfirmedMerge {
+                from_outcome_unknown: true,
+                ..clean
+            },
+        ),
+        (
+            "no call on record",
+            ConfirmedMerge {
+                called_at: None,
+                ..clean
+            },
+        ),
+        (
+            "another merge landed while it was in flight",
+            ConfirmedMerge {
+                other_move_since_call: true,
+                ..clean
+            },
+        ),
+    ] {
+        assert_eq!(merge_move(merge), MergeMove::Ambiguous, "{why}");
+    }
+}

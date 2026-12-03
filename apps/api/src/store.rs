@@ -1064,18 +1064,24 @@ CREATE TABLE IF NOT EXISTS decision_settings (singleton INTEGER PRIMARY KEY CHEC
 // release candidate is read. Both are the default branch for now, so each task merge Podster confirmed is one move of
 // each. Filled once, in the order the merges were confirmed, from `task_change`'s succeeded merges; only while the table
 // is empty, so a rerun adds nothing. A task is named by ID without a reference, as `task_change` names it, so a change
-// row whose task is gone can't fail the step. Commits, task IDs and times only, never a branch name. A new table, so the step runs
+// row whose task is gone can't fail the step. **It fails closed where it can't be sure of the order** (the review of PR
+// 880): when the newest merge has no call on record, or another merge was confirmed at or after it was called, an
+// `ambiguous` move follows, which names no head, so nothing but a rollback is released until the next clean merge. And
+// it spans every repository the room was ever linked to: a newer merge in an earlier repository can be the head, and
+// `releasable_commit` then refuses it as not the room's repository's, so a relinked room releases nothing until it
+// merges again. Commits, task IDs and times only, never a branch name. A new table, so the step runs
 // again safely; forward-only. The room's erasure empties it. (Steps 82 and 83 are other open PRs': renumber on merge.)
 "
 CREATE TABLE IF NOT EXISTS release_branch_move (seq INTEGER PRIMARY KEY AUTOINCREMENT,
   branch_role TEXT NOT NULL CHECK (branch_role IN ('preview', 'release')),
-  sha TEXT NOT NULL CHECK (length(sha) BETWEEN 1 AND 64),
-  kind TEXT NOT NULL CHECK (kind IN ('merge', 'promotion', 'start')),
+  sha TEXT CHECK (sha IS NULL OR length(sha) BETWEEN 1 AND 64),
+  kind TEXT NOT NULL CHECK (kind IN ('merge', 'promotion', 'start', 'ambiguous')),
   task_id TEXT CHECK (task_id IS NULL OR length(task_id) BETWEEN 1 AND 128),
   promotion_id TEXT CHECK (promotion_id IS NULL OR length(promotion_id) BETWEEN 1 AND 128),
   recorded_at INTEGER NOT NULL CHECK (typeof(recorded_at) = 'integer'),
-  CHECK ((kind = 'merge') = (task_id IS NOT NULL)),
-  CHECK ((kind = 'promotion') = (promotion_id IS NOT NULL)));
+  CHECK ((kind IN ('merge', 'ambiguous')) = (task_id IS NOT NULL)),
+  CHECK ((kind = 'promotion') = (promotion_id IS NOT NULL)),
+  CHECK ((kind = 'ambiguous') = (sha IS NULL)));
 INSERT INTO release_branch_move (branch_role, sha, kind, task_id, recorded_at)
   SELECT r.role, c.merge_sha, 'merge', c.task_id, c.merge_finished_at
     FROM task_change c JOIN (SELECT 'preview' AS role UNION ALL SELECT 'release') r
@@ -1083,6 +1089,15 @@ INSERT INTO release_branch_move (branch_role, sha, kind, task_id, recorded_at)
      AND c.merge_finished_at IS NOT NULL
      AND NOT EXISTS (SELECT 1 FROM release_branch_move)
    ORDER BY c.merge_finished_at, c.task_id, r.role;
+INSERT INTO release_branch_move (branch_role, sha, kind, task_id, recorded_at)
+  SELECT r.role, NULL, 'ambiguous', h.task_id, h.merge_finished_at
+    FROM (SELECT m.task_id, c.merge_called_at, c.merge_finished_at FROM release_branch_move m JOIN task_change c ON c.task_id = m.task_id
+           WHERE m.branch_role = 'release' AND m.kind = 'merge' ORDER BY m.seq DESC LIMIT 1) h
+    JOIN (SELECT 'preview' AS role UNION ALL SELECT 'release') r
+   WHERE NOT EXISTS (SELECT 1 FROM release_branch_move WHERE kind = 'ambiguous')
+     AND (h.merge_called_at IS NULL OR EXISTS (SELECT 1 FROM task_change o WHERE o.task_id <> h.task_id
+       AND o.merge_state = 'succeeded' AND o.merge_finished_at IS NOT NULL AND o.merge_finished_at >= h.merge_called_at))
+   ORDER BY r.role;
 "];
 
 /// An alarm time as the moment itself, for the objects outside the room. A wait would be counted from a clock the

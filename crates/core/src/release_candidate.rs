@@ -46,3 +46,43 @@ pub fn current_candidate(asked_sha: &str, candidate: Candidate) -> Result<(), St
         Candidate::Head(_) => Err(StaleCandidate),
     }
 }
+
+/// A merge the room's job just confirmed, as the room's rows know it, for the move it records (issue 835's review of
+/// PR 880: the record must fail closed wherever it can't be sure of the branch's order).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ConfirmedMerge<'a> {
+    /// The merge commit GitHub named, if it named one.
+    pub merge_sha: Option<&'a str>,
+    /// The merge was `outcome_unknown` before this confirmation: its call's effect wasn't read when it was made.
+    pub from_outcome_unknown: bool,
+    /// When Podster's job called the merge, if it is on record.
+    pub called_at: Option<i64>,
+    /// Another task's move was recorded at or after `called_at`: a merge that landed while this one was in flight.
+    pub other_move_since_call: bool,
+}
+
+/// What a confirmed merge records as the branch's newest move.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MergeMove<'a> {
+    /// The merge commit is the branch's head.
+    Head(&'a str),
+    /// The room can't be sure which commit is the head: it records no head, so every release but a rollback is refused
+    /// `release_candidate_stale` until the next merge confirmed cleanly records one.
+    Ambiguous,
+}
+
+/// The move a confirmed merge records. A head only when the merge commit is known, its call is on record and was
+/// read as it happened, and no other merge landed while it was in flight; otherwise [`MergeMove::Ambiguous`].
+pub fn merge_move(m: ConfirmedMerge) -> MergeMove {
+    match m.merge_sha {
+        Some(sha)
+            if !sha.is_empty()
+                && !m.from_outcome_unknown
+                && m.called_at.is_some()
+                && !m.other_move_since_call =>
+        {
+            MergeMove::Head(sha)
+        }
+        _ => MergeMove::Ambiguous,
+    }
+}

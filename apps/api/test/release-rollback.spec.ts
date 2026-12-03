@@ -348,6 +348,26 @@ describe("switching back to the kept script", () => {
     expect(await queuedScripts(r)).toEqual([]);
   });
 
+  // Issue 835: a rollback goes back on purpose, so the release candidate never holds it, whatever merged since. Its own
+  // commit is older than the head here, a newer merge is recorded between its approval and the job's passes, and then
+  // the room's record names no head at all: it still goes live, and stays a rollback.
+  it("isn't held to the release candidate: it goes through after newer merges, and with no head recorded", async () => {
+    const r = await room();
+    const move = (kind: string, sha: string | null) => inRoom(r.room, (sql) => void sql.exec("INSERT INTO release_branch_move (branch_role, sha, kind, task_id, recorded_at) VALUES ('release', ?, ?, ?, 3)", sha, kind, NEW_TASK));
+    await move("merge", "c3".repeat(20));
+    const id = await approved(r);
+    await move("merge", "c4".repeat(20));
+    expect((await pass(r.room)).outcome).toBe("next");
+    await move("ambiguous", null);
+    const switched = await pass(r.room);
+    expect([switched.outcome, switched.state]).toEqual(["done", "live"]);
+    await switchHost(r);
+    await serve(r.host, marker(r.old, OLD));
+    expect((await pass(r.room)).outcome).toBe("served");
+    expect(await releaseOf(r, id)).toMatchObject({ state: "served", failure_code: null });
+    expect(await all(r.room, "SELECT rollback_to FROM release_rollback WHERE release_id = ?", id)).toEqual([{ rollback_to: r.old }]);
+  });
+
   it("sets back, deleting nothing, when its marker never comes", async () => {
     const r = await room();
     const id = await approved(r);

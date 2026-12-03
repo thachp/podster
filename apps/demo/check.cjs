@@ -277,7 +277,7 @@ console.log('AUTH-OK');
   location.hash = '#agent'; __t.fromHash();
   if (html.indexOf('data-act="spec-grant" data-k="product_manager"') < 0 || html.indexOf('data-act="spec-grant" data-k="full_stack_engineer"') < 0 || html.indexOf('frontend_engineer') >= 0 || html.indexOf('No specialist gives these') < 0 || html.indexOf('A way to run, not a role') < 0) throw new Error('spec panel');
   S.spec.draft = ['product_manager']; __t.render(); if (html.indexOf('Stops allowing: Full-stack engineer') < 0 || html.indexOf('#19 runs as Full-stack engineer. Its run stops') < 0 || html.indexOf('data-act="spec-save"') < 0) throw new Error('spec draft');
-  S.spec.draft = null; S.as = 'marco'; __t.render(); if (html.indexOf('data-act="spec-grant"') >= 0 || html.indexOf('Only Elena and room admins see') < 0) throw new Error('spec member panel');
+  S.spec.draft = null; S.as = 'marco'; __t.render(); if (html.indexOf('data-act="spec-grant"') >= 0 || html.indexOf('Only Elena and human admins see') < 0) throw new Error('spec member panel');
   location.hash = '#board'; __t.fromHash(); S.drawer = 19; __t.render(); if (html.indexOf('<span>Runs as</span>') >= 0) throw new Error('member sees runs-as');
   S.drawer = 18; __t.render(); if (html.indexOf('Coding Agent ran as Full-stack engineer') < 0) throw new Error('member sees what ran');
   S.as = 'elena'; S.drawer = 19; __t.render(); if (html.indexOf('<span>Runs as</span>') < 0 || html.indexOf('<span>Full-stack engineer</span>') < 0) throw new Error('owner runs-as');
@@ -287,7 +287,7 @@ console.log('AUTH-OK');
   S.spec.grant = ['product_manager', 'full_stack_engineer']; S.trouble.specGone = true; __t.render(); if (html.indexOf('data-act="assign-spec" data-v="full_stack_engineer"') >= 0 || html.indexOf('Runner doesn\'t offer this now') < 0) throw new Error('spec not offered');
   S.assignOpen = false; S.asgStep = null; S.drawer = 19; __t.render(); if (html.indexOf('Its next run stops, and the task comes back to you.') < 0) throw new Error('spec unavailable on task');
   S.drawer = null; location.hash = '#agent'; __t.fromHash(); if (html.indexOf('no task can use it until Sam offers it again') < 0) throw new Error('spec panel not offered');
-  S.agentSel = 'coder'; location.hash = '#k-agent'; __t.fromHash(); if (html.indexOf('Specialists it offers') < 0 || html.indexOf('Off on this Mac') < 0 || html.indexOf('npx podster config specialists') < 0) throw new Error('k-agent specialists');
+  S.agentSel = 'coder'; location.hash = '#k-agent'; __t.fromHash(); if (html.indexOf('Specialists it offers') < 0 || html.indexOf('No longer offered') < 0 || html.indexOf('npx podster config specialists') < 0) throw new Error('k-agent specialists');
   S.trouble.specGone = false; S.agentSel = 'planner'; __t.render(); if (html.indexOf('None. Offering none is the default.') < 0) throw new Error('planner offers none');
   S.agentSel = 'coder'; S.drawer = null;
   console.log('SPECIALISTS-OK'); }

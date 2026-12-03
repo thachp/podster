@@ -90,6 +90,41 @@ describe("RunnerPairing", () => {
     expect(screen.getByRole("radio", { name: /^Claude/ })).toBeChecked();
   });
 
+  it("can't start pairing for Codex or Grok Build even when the caller names them: readiness is Runner's verified adapter, not a setting", async () => {
+    const user = userEvent.setup();
+    render(<RunnerPairing gateway={GATEWAY} providers={["codex", "grok"]} />);
+    for (const name of [/^Codex/, /^Grok Build/]) {
+      const radio = screen.getByRole("radio", { name });
+      expect(radio).toBeDisabled();
+      expect(radio).not.toBeChecked();
+    }
+    expect(screen.getByRole("radio", { name: /^Codex/ })).toHaveAccessibleDescription("Not available yet. Podster Runner can't run Codex agents.");
+    expect(screen.getByRole("radio", { name: /^Grok Build/ })).toHaveAccessibleDescription("Not available yet. Podster Runner can't run Grok Build agents.");
+    expect(screen.getByText("Runner pairing isn't offered on this deployment.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Start pairing" })).toBeDisabled();
+    // Submitting the form another way (Enter in the name field) still starts nothing.
+    await user.type(screen.getByLabelText("Name it"), "Mac{Enter}");
+    expect(calls).toEqual([]);
+    expect(current()).toHaveTextContent(/Choose the agent, Current step/);
+  });
+
+  it("choosing Claude, the ready provider, reaches the existing pairing steps with its name", async () => {
+    const user = userEvent.setup();
+    render(<RunnerPairing gateway={GATEWAY} providers={["codex", "claude", "grok"]} />);
+    // Only Claude is offered, whatever else is named, and it carries no "not available" note.
+    expect(screen.getByRole("radio", { name: /^Codex/ })).toBeDisabled();
+    expect(screen.getByRole("radio", { name: /^Grok Build/ })).toBeDisabled();
+    const claude = screen.getByRole("radio", { name: /^Claude/ });
+    await user.click(claude);
+    expect(claude).toBeChecked();
+    expect(claude).not.toHaveAccessibleDescription();
+    await begin(user);
+    expect(calls[0]).toEqual({ path: "/api/pairing", method: "POST", body: { name: "Mac" } });
+    expect(within(list()).getAllByRole("listitem")[0]).toHaveTextContent("Claude · Mac");
+    expect(current()).toHaveTextContent(/Start Podster Runner, Current step/);
+    expect(screen.getByLabelText("Command for Runner")).toHaveTextContent(new RegExp(`^${COMMAND}$`));
+  });
+
   it("offers no pairing when the deployment names no provider, and says why Claude can't be chosen", async () => {
     render(<RunnerPairing gateway={GATEWAY} providers={[]} />);
     expect(screen.getByText("Runner pairing isn't offered on this deployment.")).toBeInTheDocument();

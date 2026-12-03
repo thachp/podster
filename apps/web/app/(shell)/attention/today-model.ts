@@ -1,7 +1,7 @@
 import { parseTaskRelease } from "../w/[id]/tasks/release-stage";
 import type { TaskSummary } from "../w/[id]/tasks/task-model";
 import { shownItems, type NotificationItem, type NotificationPage } from "../notifications/notifications-model";
-import { asksForApprovals, type InboxEvent } from "./attention-model";
+import { asksForApprovals } from "./attention-model";
 
 /**
  * Today's cards and quiet lines (DEMO-TO-WEB.md slice 4), from what the server answered. Nothing here decides anything:
@@ -44,28 +44,47 @@ function unique(items: RoomTask[]) {
   return [...kept.values()];
 }
 
-/** Past this many approved tasks, Today doesn't check whether they're live, and says so. */
-export const MAX_LIVE_CHECKS = 3;
+/**
+ * Rooms Today looks in for approved work that isn't live, past which it says how many it didn't. Each costs a configuration
+ * read and, where release is on, one page of its newest completed tasks.
+ */
+export const MAX_LIVE_ROOMS = 5;
+
+/** Past this many approved tasks, Today doesn't check whether they're live, and says so. Ship checks its own room's. */
+export const MAX_LIVE_CHECKS = 6;
 
 export type LiveCandidate = { workspace: string; task: string };
 
 /**
- * Approved tasks whose release this page may ask about: unread approvals in the inbox, newest first, in rooms the viewer
- * owns or administers (only they are answered a room's release configuration), never in an archived room, and never one
- * already waiting for approval, which has its own card.
+ * Approved tasks whose release this page may ask about, from each room's current state (issue 845), never the inbox: the
+ * completed tasks of each room read, newest first, taken in turns so one busy room can't use up every check, and never
+ * one already waiting for approval, which has its own card. Which rooms are read (owned or administered, not archived,
+ * release on) is the caller's: only their owners and admins are answered a room's release configuration.
  */
-export function liveCandidates(events: InboxEvent[], ackedSeq: number, roles: Record<string, string>, archived: Set<string>, waiting: Set<string>): LiveCandidate[] {
+export function liveCandidates(rooms: { workspace: string; tasks: Pick<TaskSummary, "id" | "status">[] }[], waiting: Set<string>): LiveCandidate[] {
+  const queues = rooms.map(({ workspace, tasks }) => tasks.filter((task) => task.status === "completed" && !waiting.has(task.id)).map((task) => ({ workspace, task: task.id })));
   const seen = new Set<string>();
   const out: LiveCandidate[] = [];
-  for (const event of events.toReversed()) {
-    if (event.seq <= ackedSeq || event.type !== "task.completed" || event.task_id === null) continue;
-    if (!asksForApprovals(roles[event.workspace_id] ?? "") || archived.has(event.workspace_id) || waiting.has(event.task_id)) continue;
-    const key = `${event.workspace_id}:${event.task_id}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push({ workspace: event.workspace_id, task: event.task_id });
+  for (let turn = 0; queues.some((queue) => turn < queue.length); turn += 1) {
+    for (const queue of queues) {
+      const next = queue[turn];
+      if (!next) continue;
+      const key = `${next.workspace}:${next.task}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(next);
+    }
   }
   return out;
+}
+
+/** When Podster recorded the task's merge, from its release status, to order cards newest first. Null if it didn't say. */
+export function mergedAtOf(body: unknown): number | null {
+  if (typeof body !== "object" || body === null) return null;
+  const merge = (body as { merge?: unknown }).merge;
+  if (typeof merge !== "object" || merge === null) return null;
+  const at = (merge as { observed_at?: unknown }).observed_at;
+  return typeof at === "number" ? at : null;
 }
 
 /** Where an approved task's release stands, as Today needs it. `other` is anything Today doesn't show: live, replaced, not merged. */

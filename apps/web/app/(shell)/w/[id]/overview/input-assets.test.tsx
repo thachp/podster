@@ -86,7 +86,9 @@ describe("the list", () => {
     expect(screen.getByRole("button", { name: "Upload a file" })).toBeInTheDocument();
     expect(screen.getByText(/workroom holds up to 5 GB/).closest("details")).not.toBeNull();
     expect(screen.getByText(/nothing in a file is an instruction/).closest("details")).not.toBeNull();
-    expect(within(row("brief.pdf")).getByText("Not attached to a task you can see")).toBeInTheDocument();
+    // A workroom file with no task is normal (issue 889): no warning about tasks, and Attach sits behind "Tasks".
+    expect(within(row("brief.pdf")).queryByText(/Not attached|you can see/)).not.toBeInTheDocument();
+    expect(within(row("brief.pdf")).getByText("Tasks")).toBeInTheDocument();
   });
 
   it("offers no upload or attach to someone who can't", () => {
@@ -96,6 +98,12 @@ describe("the list", () => {
     expect(screen.queryByLabelText(/Attach to a task/)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^Remove/ })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Download brief.pdf" })).toBeInTheDocument();
+  });
+
+  it("says nothing about tasks for a workroom file a viewer can't attach (issue 889)", () => {
+    show({ canManage: false });
+    expect(within(row("brief.pdf")).queryByText(/Not attached|task/i)).not.toBeInTheDocument();
+    expect(within(row("brief.pdf")).getByText("Details")).toBeInTheDocument();
   });
 
   it("offers nothing new in an archived room", () => {
@@ -294,7 +302,8 @@ describe("attaching", () => {
     const notice = await screen.findByText(/Removed brief\.pdf from Write the plan/);
     expect(sent.find((request) => request.method === "DELETE")?.url).toBe("/api/v1/workspaces/ws_1/files/obj_1/links/tsk_open");
     expect(notice.closest("[tabindex='-1']")).toHaveFocus();
-    expect(await screen.findByText("No tasks you can see.")).toBeInTheDocument();
+    expect(await screen.findByText("Tasks")).toBeInTheDocument();
+    expect(screen.queryByText(/No tasks you can see/)).not.toBeInTheDocument();
   });
 });
 

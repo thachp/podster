@@ -3476,7 +3476,7 @@ describe("a person's public reads (M4 step 7)", () => {
     expect(page.status).toBe(200);
     expect(page.headers.get("cache-control")).toBe("no-store");
     // Public rooms are off in this suite, so the page is empty and the room page is the one not-found.
-    expect(await page.json()).toEqual({ workrooms: [], next_cursor: null });
+    expect(await page.json()).toEqual({ workrooms: [], next_cursor: null, suggested_tags: [] });
     const room = await dashboard(who, "GET", `/v1/public/workrooms/pub_${"ab".repeat(16)}`);
     expect([room.status, room.headers.get("cache-control"), (await room.json<any>()).error.code]).toEqual([404, "no-store", "workspace_not_found"]);
   });

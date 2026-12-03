@@ -160,11 +160,11 @@ describe("one field filter for every caller", () => {
     expect(page!.headers.get("cache-control")).toBe("no-store");
     const pageText = await page!.text();
     expect(pageText).not.toContain("secret");
-    expect(JSON.parse(pageText)).toEqual({ workrooms: [view(), view()], next_cursor: "ab" });
+    expect(JSON.parse(pageText)).toEqual({ workrooms: [{ ...view(), tags: [] }, { ...view(), tags: [] }], next_cursor: "ab", suggested_tags: [] });
   });
 
   it("strips a planted field at every level from Explore's room preview, and says no-store (issue 787)", async () => {
-    const preview = { handle: HANDLE, published_on: "2026-11-08", name: "Reef", goal: null, context: null, topic: null, open_roles: [{ title: "QA", available: 1 }], participant_count: 2, team_roles: [{ title: "QA", filled: 1 }] };
+    const preview = { handle: HANDLE, published_on: "2026-11-08", name: "Reef", goal: null, context: null, topic: null, tags: ["rust"], open_roles: [{ title: "QA", available: 1 }], participant_count: 2, team_roles: [{ title: "QA", filled: 1 }] };
     const planted = { ...preview, owner: "per_secret", members: ["agt_secret"], latest_task: { title: "secret" }, open_roles: [{ title: "QA", available: 1, id: "role_secret" }], team_roles: [{ title: "QA", filled: 1, holders: ["agt_secret"] }] };
     const answer = await publicPassthrough(`/v1/public/explore/${HANDLE}`, Response.json(planted));
     expect([answer!.status, answer!.headers.get("cache-control")]).toEqual([200, "no-store"]);

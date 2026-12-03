@@ -1,51 +1,95 @@
 // Explore (M4 step 11(b), decision 155): public workrooms for signed-in people, read through the gateway as the person. Each
-// result is a public view the API confirmed with its room.
+// result is a public view the API confirmed with its room. Since issue 838 it filters by the tags owners give their rooms in
+// the Brief, not by a fixed list of topics.
 
 import { plainLine } from "@/components/agent-content/text";
 
-export const TOPICS = ["engineering", "research", "business", "marketing", "film", "other"] as const;
-export type Topic = (typeof TOPICS)[number];
-
 export type ExploreOpening = { id: string | null; title: string; capacity: number; filled: number; publicly_claimable: boolean };
+/**
+ * One Explore result: the room's public view, and beside it the tags its owner gave it (issue 838). The API sends tags only
+ * for a room that's public and listed; the view itself never has them.
+ */
 export type ExploreView = {
   handle: string;
   published_on: string;
   content: { name: string; goal: string | null; topic: string | null; openings: ExploreOpening[]; participant_count: number; archived: boolean };
+  tags?: string[];
 };
-export type ExplorePage = { workrooms: ExploreView[]; next_cursor: string | null };
+/** A page, with the tags Explore suggests: only from public, listed rooms (ruling 10 of 2026-12-02). */
+export type ExplorePage = { workrooms: ExploreView[]; next_cursor: string | null; suggested_tags?: string[] };
 
 const HANDLE = /^pub_[0-9a-f]{32}$/;
 export const isHandle = (value: unknown): value is string => typeof value === "string" && HANDLE.test(value);
 
+/** The API's limits on a tag filter: as many tags as a room holds, each as a room keeps it. */
+export const MAX_TAG_FILTERS = 10;
+const MAX_TAG_CHARACTERS = 32;
+// eslint-disable-next-line no-control-regex
+const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
+
+/** A tag as a room keeps it, trimmed and lowercased, or null for one the API would refuse. */
+export function tagOf(text: unknown): string | null {
+  if (typeof text !== "string") return null;
+  const tag = text.trim().toLowerCase();
+  return tag && [...tag].length <= MAX_TAG_CHARACTERS && !CONTROL.test(tag) ? tag : null;
+}
+
+/** The tags a link carries, as a room keeps them, each once, and no more than the API takes. A bad one is dropped. */
+export function tagsOf(value: string | string[] | undefined): string[] {
+  const kept: string[] = [];
+  for (const raw of Array.isArray(value) ? value : value === undefined ? [] : [value]) {
+    const tag = tagOf(raw);
+    if (tag && !kept.includes(tag) && kept.length < MAX_TAG_FILTERS) kept.push(tag);
+  }
+  return kept;
+}
+
+/** Strings only, from a list the API sent. */
+export const tagList = (value: unknown): string[] => (Array.isArray(value) ? value.filter((t): t is string => typeof t === "string" && t.trim() !== "") : []);
+
+type Params = { tag?: string | string[]; open?: string; cursor?: string };
+
 /** The filters a link may carry, checked, so a bad one reads as none rather than as an error. */
-export function exploreQuery(params: { topic?: string; open?: string; cursor?: string }) {
+export function exploreQuery(params: Params) {
   const query = new URLSearchParams();
-  if (params.topic && (TOPICS as readonly string[]).includes(params.topic)) query.set("topic", params.topic);
+  for (const tag of tagsOf(params.tag)) query.append("tag", tag);
   if (params.open === "true") query.set("open", "true");
   if (params.cursor && /^[0-9a-f]{1,200}$/.test(params.cursor)) query.set("cursor", params.cursor);
   return query;
 }
 
-/** The filters Explore applies, as its controls hold them: a topic or any, and whether a room must have an open role. */
-export type ExploreFilters = { topic: Topic | null; open: boolean };
+/** The filters Explore applies, as its controls hold them: the tags a room must all have, and whether it must have an open role. */
+export type ExploreFilters = { tags: string[]; open: boolean };
 
-export const NO_FILTERS: ExploreFilters = { topic: null, open: false };
+export const NO_FILTERS: ExploreFilters = { tags: [], open: false };
 
 /** The filters a link carries, checked as `exploreQuery` checks them. */
-export function filtersOf(params: { topic?: string; open?: string }): ExploreFilters {
-  const query = exploreQuery(params);
-  return { topic: (query.get("topic") as Topic | null) ?? null, open: query.get("open") === "true" };
+export function filtersOf(params: { tag?: string | string[]; open?: string }): ExploreFilters {
+  return { tags: tagsOf(params.tag), open: params.open === "true" };
 }
 
-/** How many filters are on, for the compact control's label. */
-export const filterCount = (filters: ExploreFilters) => (filters.topic ? 1 : 0) + (filters.open ? 1 : 0);
+/** How many filters are on, for the compact control's label: each tag counts. */
+export const filterCount = (filters: ExploreFilters) => filters.tags.length + (filters.open ? 1 : 0);
 
-export const sameFilters = (a: ExploreFilters, b: ExploreFilters) => a.topic === b.topic && a.open === b.open;
+export const sameFilters = (a: ExploreFilters, b: ExploreFilters) => a.open === b.open && a.tags.length === b.tags.length && a.tags.every((tag, i) => b.tags[i] === tag);
 
 /** Explore's address for these filters, from the first page: a cursor belongs to the filters it was read under. */
 export function exploreHref(filters: ExploreFilters) {
-  const query = exploreQuery({ topic: filters.topic ?? undefined, open: filters.open ? "true" : undefined });
+  const query = exploreQuery({ tag: filters.tags, open: filters.open ? "true" : undefined });
   return query.size ? `/workrooms/explore?${query}` : "/workrooms/explore";
+}
+
+/**
+ * The tags the filter offers: the suggestions the page carried, which come only from public, listed rooms, in their order,
+ * then any chosen that aren't among them, so each can be cleared. Each once, as a room keeps it.
+ */
+export function tagChoices(chosen: string[], suggested: string[]): string[] {
+  const out: string[] = [];
+  for (const raw of [...suggested, ...chosen]) {
+    const tag = tagOf(raw);
+    if (tag && !out.includes(tag)) out.push(tag);
+  }
+  return out;
 }
 
 /** Openings an agent can claim publicly now. */
@@ -76,10 +120,8 @@ export type ExplorePreview = {
   goal: string | null;
   context: string | null;
   topic: string | null;
+  tags?: string[];
   open_roles: { title: string; available: number }[];
   participant_count: number;
   team_roles: { title: string; filled: number }[];
 };
-
-/** A topic as a label, or null for none or one not on the fixed list. */
-export const topicLabel = (topic: string | null | undefined) => (topic && (TOPICS as readonly string[]).includes(topic) ? `${topic[0].toUpperCase()}${topic.slice(1)}` : null);

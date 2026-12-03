@@ -127,6 +127,7 @@ pub(super) fn room_state(sql: &SqlStorage) -> R<RoomState> {
         },
         openings,
         members,
+        tags: super::room_tags::read(sql)?,
     })
 }
 
@@ -392,7 +393,7 @@ pub(super) fn handle_set_topic(
 fn index_json(row: &podster_policy::public::PublicIndexRow) -> Value {
     json!({
         "resolvable": row.resolvable, "listed": row.listed, "public_handle": row.public_handle, "topic": row.topic.map(Topic::name),
-        "has_open_opening": row.has_open_opening, "published_at": row.published_at,
+        "has_open_opening": row.has_open_opening, "published_at": row.published_at, "tags": row.tags,
     })
 }
 
@@ -455,10 +456,12 @@ pub(super) async fn drain_public_index(sql: &SqlStorage, db: &D1Database) -> R<(
             JsValue::from_f64(f64::from(u8::from(row.resolvable))),
             JsValue::from_f64(f64::from(u8::from(row.listed))),
             JsValue::from_f64(seq as f64),
+            // A JSON array, empty for any row that isn't listed (issue 838), so a row that stops being listed drops them.
+            json!(row.tags).to_string().into(),
         ];
-        let result = db.prepare("INSERT INTO public_workroom_index (workspace_id, public_handle, topic, has_open_opening, published_at, resolvable, listed, updated_seq) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        let result = db.prepare("INSERT INTO public_workroom_index (workspace_id, public_handle, topic, has_open_opening, published_at, resolvable, listed, updated_seq, tags) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
               ON CONFLICT (workspace_id) DO UPDATE SET public_handle = excluded.public_handle, topic = excluded.topic, has_open_opening = excluded.has_open_opening,
-                published_at = excluded.published_at, resolvable = excluded.resolvable, listed = excluded.listed, updated_seq = excluded.updated_seq
+                published_at = excluded.published_at, resolvable = excluded.resolvable, listed = excluded.listed, updated_seq = excluded.updated_seq, tags = excluded.tags
               WHERE excluded.updated_seq > public_workroom_index.updated_seq")
             .bind(&args)?
             .run()
@@ -564,6 +567,8 @@ fn d1_row_json(row: &Value) -> Value {
     json!({
         "resolvable": resolvable, "listed": flag("listed"), "public_handle": row["public_handle"], "topic": row["topic"],
         "has_open_opening": flag("has_open_opening"),
+        // A row written before the column (D1 0012) has none, which no room's copy matches, so it's written again in full.
+        "tags": row["tags"].as_str().and_then(|t| serde_json::from_str::<Value>(t).ok()).unwrap_or(Value::Null),
         "published_at": if resolvable { row["published_at"].as_f64().map_or(Value::Null, |ms| json!((ms as i64).div_euclid(1000))) } else { Value::Null },
     })
 }
@@ -588,7 +593,7 @@ pub(super) async fn verify_public_index(
     };
     let room = super::objects::room_id(sql)?;
     let found = db
-        .prepare("SELECT public_handle, topic, has_open_opening, published_at, resolvable, listed FROM public_workroom_index WHERE workspace_id = ?")
+        .prepare("SELECT public_handle, topic, has_open_opening, published_at, resolvable, listed, tags FROM public_workroom_index WHERE workspace_id = ?")
         .bind(&[room.as_str().into()])?
         .first::<Value>(None)
         .await?;
@@ -598,6 +603,9 @@ pub(super) async fn verify_public_index(
             return Ok(Some(IndexCheck::Matches {
                 tombstone: expected["resolvable"] != json!(true),
             }));
+        }
+        if fill_in_tags(sql, db, &room, row, expected).await? {
+            return Ok(Some(IndexCheck::Repaired));
         }
     }
     if found.is_some() {
@@ -612,6 +620,50 @@ pub(super) async fn verify_public_index(
         vec![],
     )?;
     Ok(Some(IndexCheck::Repaired))
+}
+
+/// A row the room wrote before D1 0012 (issue 838): its copy names no tags, and D1's row has none. If the row is otherwise
+/// exactly what the room wrote and the room is listed, its tags are written in place, under the same `seq`, so the room never
+/// leaves Explore while the row is repaired. Only a write that finds the row unchanged lands. Anything else, a drifted row or
+/// one that isn't listed, answers `false`, and the caller deletes it and marks it due, failing closed as for any other repair.
+async fn fill_in_tags(
+    sql: &SqlStorage,
+    db: &D1Database,
+    room: &str,
+    row: &Value,
+    expected: &Value,
+) -> R<bool> {
+    if expected.get("tags").is_some() || expected["listed"] != json!(true) {
+        return Ok(false);
+    }
+    let mut found = d1_row_json(row);
+    if !found["tags"].is_null() {
+        return Ok(false);
+    }
+    found.as_object_mut().map(|o| o.remove("tags"));
+    if found != *expected {
+        return Ok(false);
+    }
+    // No write is due (`index_to_check`), so the room stands as its copy says, its tags included.
+    let state = room_state(sql)?;
+    let now = podster_policy::public::index_row(&state, last_published_handle(sql)?.as_deref());
+    if !now.listed {
+        return Ok(false);
+    }
+    let result = db
+        .prepare("UPDATE public_workroom_index SET tags = ? WHERE workspace_id = ? AND tags IS NULL AND listed = 1")
+        .bind(&[json!(now.tags).to_string().into(), room.into()])?
+        .run()
+        .await?;
+    if result.meta()?.and_then(|meta| meta.changes) == Some(0) {
+        return Ok(false);
+    }
+    exec(
+        sql,
+        "UPDATE public_index_outbox SET written = ? WHERE pending = 0",
+        vec![index_json(&now).to_string().as_str().into()],
+    )?;
+    Ok(true)
 }
 
 /// Whether the discovery row is due, for the alarm.

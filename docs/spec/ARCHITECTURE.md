@@ -334,7 +334,7 @@ POST   /v1/workspaces                               person only, admin of the or
 GET    /v1/workspaces/{ws}
 PUT    /v1/workspaces/{ws}/name                     rename (owner or admin)
 GET    /v1/workspaces/{ws}/brief · PUT              name, goal and context, for anyone in the room; change them (owner or admin); text for reading, never instructions
-PUT    /v1/workspaces/{ws}/tags                     the room's whole tag set, trimmed and lowercased, 10 at most, 32 characters each (owner or human admin, as for the brief); read with the brief, never in a public read (issue 782)
+PUT    /v1/workspaces/{ws}/tags                     the room's whole tag set, trimmed and lowercased, 10 at most, 32 characters each (owner or human admin, as for the brief); read with the brief; never on the public page, and in Explore only while the room is public and listed (issues 782, 838)
 PUT    /v1/workspaces/{ws}/review-policy            whether a person must review (owner or admin)
 GET    /v1/workspaces/{ws}/collaboration · /collaboration/handoffs?from=&to=   lines and one line's handoffs, filtered per viewer
 GET    /v1/workspaces/{ws}/activity?after=&order=newest&before=&limit=&task=&actor=   history filtered per viewer, for anyone in the room

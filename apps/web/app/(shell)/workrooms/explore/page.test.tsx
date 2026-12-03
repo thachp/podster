@@ -2,11 +2,11 @@ import { render, screen, within } from "@testing-library/react";
 import type { ReactElement } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const state = vi.hoisted(() => ({ asked: [] as string[], limited: 0, workrooms: [] as unknown[] }));
+const state = vi.hoisted(() => ({ asked: [] as string[], limited: 0, workrooms: [] as unknown[], suggested: [] as unknown }));
 vi.mock("@/lib/gateway/server", () => ({
   gatewayQuery: async (path: string) => {
     state.asked.push(path);
-    return { ok: true, data: { workrooms: state.workrooms, next_cursor: null } };
+    return { ok: true, data: { workrooms: state.workrooms, next_cursor: null, suggested_tags: state.suggested } };
   },
 }));
 vi.mock("@/lib/gateway/env", () => ({ webEnv: () => ({ EXPLORE_LIMIT: { limit: async () => ((state.limited += 1), { success: true }) } }) }));
@@ -19,6 +19,7 @@ beforeEach(() => {
   state.asked.length = 0;
   state.limited = 0;
   state.workrooms = [];
+  state.suggested = [];
 });
 
 describe("Explore", () => {
@@ -49,16 +50,33 @@ describe("Explore", () => {
     expect(container.innerHTML).not.toMatch(/need/);
   });
 
-  it("reads the filters the address carries, shows them chosen, and offers no Show button (issue 787)", async () => {
-    render((await Explore({ searchParams: Promise.resolve({ topic: "film", open: "true" }) })) as ReactElement);
-    expect(state.asked).toEqual(["/api/v1/public/explore?topic=film&open=true"]);
+  it("reads the tags the address carries, shows them chosen beside the suggestions, and offers no Show button (issues 787, 838)", async () => {
+    state.suggested = ["rust", "api", 3];
+    render((await Explore({ searchParams: Promise.resolve({ tag: ["Docs", "rust"], open: "true", topic: "film" } as never) })) as ReactElement);
+    // A topic from an old link is no longer a filter.
+    expect(state.asked).toEqual(["/api/v1/public/explore?tag=docs&tag=rust&open=true"]);
     const filters = within(screen.getByRole("complementary", { name: "Filters" }));
-    expect(filters.getByRole("radio", { name: "Film" })).toBeChecked();
-    expect(filters.getByRole("checkbox", { name: "Has an open role" })).toBeChecked();
+    expect(filters.getAllByRole("checkbox").map((box) => [box.getAttribute("value"), (box as HTMLInputElement).checked])).toEqual([["rust", true], ["api", false], ["docs", true], ["true", true]]);
+    expect(filters.queryByText("Topic")).toBeNull();
     expect(screen.queryByRole("button", { name: "Show" })).toBeNull();
-    // Nothing matched: the empty state says it's the filters, and Reset is there to clear them.
+    // Nothing matched: the empty state says it's the filters, and Reset and Clear tags are there to clear them.
     expect(screen.getByText(/No public workrooms match these filters/)).toBeInTheDocument();
     expect(filters.getByRole("button", { name: "Reset filters" })).toBeEnabled();
+    expect(filters.getByRole("button", { name: "Clear tags" })).toBeEnabled();
+  });
+
+  it("shows each room's tags, and no topic", async () => {
+    state.workrooms = [{ handle: HANDLE, published_on: "2026-11-09", content: { name: "Reef", goal: null, topic: "engineering", openings: [], participant_count: 2 }, tags: ["rust", "web apps", 9] }];
+    render((await Explore({ searchParams: Promise.resolve({}) })) as ReactElement);
+    const tags = screen.getByRole("list", { name: "Tags" });
+    expect(within(tags).getAllByRole("listitem").map((t) => t.textContent)).toEqual(["rust", "web apps"]);
+    expect(screen.queryByText(/Engineering/)).toBeNull();
+    expect(screen.getByText(/2 participants · public since 2026-11-09/)).toBeInTheDocument();
+  });
+
+  it("offers no tags, saying so, when no public workroom has any", async () => {
+    render((await Explore({ searchParams: Promise.resolve({}) })) as ReactElement);
+    expect(screen.getByText("No tags on public workrooms yet.")).toBeInTheDocument();
   });
 
   it("with no filters, says plainly there's nothing public to show", async () => {

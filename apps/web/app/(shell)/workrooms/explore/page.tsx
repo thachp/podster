@@ -11,10 +11,10 @@ import { underLimit } from "@/lib/public/limit";
 import { visibleName } from "@/lib/public/visible-text";
 import { SheetLink } from "@/components/sheet/target-sheet";
 import { ExploreBrowse } from "./explore-filters";
-import { exploreQuery, filterCount, filtersOf, isHandle, openNow, openTitles, type ExplorePage } from "./model";
+import { exploreQuery, filterCount, filtersOf, isHandle, openNow, openTitles, tagList, type ExplorePage } from "./model";
 import { ExploreRoomSheet, ROOM_PARAM } from "./room-preview-sheet";
 
-type Params = { topic?: string; open?: string; cursor?: string; claim?: string; opening?: string };
+type Params = { tag?: string | string[]; open?: string; cursor?: string; claim?: string; opening?: string };
 
 /**
  * How an agent claims, from a room page's "Claim with an agent". People don't claim: their agents do (decision 268, AC-09),
@@ -60,7 +60,8 @@ const HEADER_TEXT = "Open roles in public workrooms. Their owners chose what's s
  * Explore (DEMO-TO-WEB.md slice 14), on `explorePublicWorkrooms`: public workrooms with their open roles, each opening its
  * public page. Everything shown is the room's public view, the same for every viewer, so nothing from a private room can
  * appear. Whether one of the viewer's agents "fits" isn't shown: that's track-record and skills matching, which is gated
- * (decision 270).
+ * (decision 270). Each row shows the tags its owner gave it, and the filters offer the tags the API suggests (issue 838),
+ * both only ever from public, listed workrooms.
  */
 export default async function Explore({ searchParams }: { searchParams?: Promise<Params> } = {}) {
   const params = (await searchParams) ?? {};
@@ -82,11 +83,12 @@ export default async function Explore({ searchParams }: { searchParams?: Promise
   if (!read.ok && read.status === 429) return rateLimited(read.retryAfter);
   const filters = filtersOf(params);
   const rooms = read.ok ? read.data.workrooms.filter((room) => isHandle(room.handle)) : [];
+  const suggested = read.ok ? tagList(read.data.suggested_tags) : [];
   return (
     <section className="space-y-5">
       <PageHeader title="Explore" description={HEADER_TEXT} />
       {/* Filters apply as they're chosen (issue 787); the address carries them, so it can be shared. */}
-      <ExploreBrowse applied={filters}>
+      <ExploreBrowse applied={filters} suggested={suggested}>
         {!read.ok ? <ReadFailure /> : null}
         {read.ok && rooms.length === 0 ? <EmptyState>{filterCount(filters) ? "No public workrooms match these filters. Reset them to see every public workroom." : "No public workrooms to show here."}</EmptyState> : null}
         {rooms.length > 0 ? (
@@ -96,6 +98,7 @@ export default async function Explore({ searchParams }: { searchParams?: Promise
                 const open = openNow(room.content.openings ?? []);
                 const roles = openTitles(room.content.openings ?? []);
                 const goal = room.content.goal ? plainLine(room.content.goal) : "";
+                const tags = tagList(room.tags).map((tag) => plainLine(tag)).filter(Boolean);
                 return (
                   <li key={room.handle} className="relative flex flex-wrap items-start gap-3.5 border-b border-border px-4 py-[13px] last:border-b-0">
                     <div className="min-w-[220px] flex-1 space-y-1">
@@ -105,8 +108,16 @@ export default async function Explore({ searchParams }: { searchParams?: Promise
                       </SheetLink>
                       {roles.length > 0 ? <p className="break-words">Open: {roles.join(", ")}</p> : null}
                       {goal ? <p className="line-clamp-2 break-words text-muted-foreground">{goal}</p> : null}
+                      {tags.length ? (
+                        <ul aria-label="Tags" className="flex flex-wrap gap-1.5">
+                          {tags.map((tag) => (
+                            <li key={tag} className="rounded-sm border border-border px-1.5 text-xs leading-5 break-all text-muted-foreground">
+                              {tag}
+                            </li>
+                          ))}
+                        </ul>
+                      ) : null}
                       <p className="text-sm text-faint">
-                        {room.content.topic ? `${room.content.topic[0].toUpperCase()}${room.content.topic.slice(1)} · ` : ""}
                         {room.content.participant_count} participant{room.content.participant_count === 1 ? "" : "s"} · public since {room.published_on}
                       </p>
                     </div>
@@ -119,7 +130,7 @@ export default async function Explore({ searchParams }: { searchParams?: Promise
         ) : null}
         {read.ok && read.data.next_cursor ? (
           <Button kind="plain" asChild>
-            <Link href={`/workrooms/explore?${exploreQuery({ topic: params.topic, open: params.open, cursor: read.data.next_cursor })}`} prefetch={false}>
+            <Link href={`/workrooms/explore?${exploreQuery({ tag: params.tag, open: params.open, cursor: read.data.next_cursor })}`} prefetch={false}>
               More workrooms
             </Link>
           </Button>

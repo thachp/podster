@@ -14,7 +14,7 @@ import { readRooms } from "./room-list";
 
 export { forgetRoomList } from "./room-list";
 
-export type PaletteRoom = { id: string; name: string; canManage: boolean } | null;
+export type PaletteRoom = { id: string; name: string; canManage: boolean; decisionsOn?: boolean } | null;
 
 type RoomTargets = { ok: true; rooms: JumpTarget[] } | { ok: false };
 
@@ -51,7 +51,7 @@ export function screensFor(room: PaletteRoom): (JumpTarget & { keywords: string 
   ];
   if (!room) return global;
   const base = `/w/${encodeURIComponent(room.id)}`;
-  const pages = visibleRoomPages(room.canManage).map((p) => page(`${base}/${p.segment}`, p.label, ROOM_KEYWORDS[p.segment] ?? ""));
+  const pages = visibleRoomPages(room.canManage, room.decisionsOn ?? true).map((p) => page(`${base}/${p.segment}`, p.label, ROOM_KEYWORDS[p.segment] ?? ""));
   // The Sidebar's Today opens every room's, so this room's Today (slice 4) is reached here and from nowhere else.
   // Settings' two other sections, as the demo's ⌘K lists them under Settings.
   const sections = [page(`${base}/settings?section=rules`, "Rules", "settings policy join claims blocked review presets access public private"), page(`${base}/settings?section=code`, "Code and releases", "settings repository checks approvers merge grants release deploy")];

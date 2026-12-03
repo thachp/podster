@@ -105,7 +105,7 @@ export function AppShell({
   const known = [reported, room].find((candidate) => candidate && wanted !== null && candidate.id === wanted) ?? null;
   const todayInRoom = todayRoom !== null && known !== null;
   const inRoom = pathRoom ?? (todayInRoom ? { id: todayRoom, segment: null } : null);
-  const paletteRoom = inRoom ? { id: inRoom.id, name: known?.name ?? "This workroom", canManage: known?.canManage ?? false } : null;
+  const paletteRoom = inRoom ? { id: inRoom.id, name: known?.name ?? "This workroom", canManage: known?.canManage ?? false, decisionsOn: known?.decisionsOn ?? true } : null;
   const openShortcuts = useCallback(() => setShortcuts(true), []);
 
   // Outside a room the card is a Personal room (owner, 2026-11-29), from the list ⌘K shares. The shell's own read seeds it,
@@ -185,7 +185,7 @@ export function AppShell({
                       <nav aria-labelledby="sidebar-part-workroom">
                         <SidebarMenu>
                           {pagesFor
-                            ? visibleRoomPages(inRoom ? (known?.canManage ?? false) : false).map((page) => (
+                            ? visibleRoomPages(inRoom ? (known?.canManage ?? false) : false, known?.decisionsOn ?? true).map((page) => (
                                 <NavLink key={page.segment} item={page} href={`/w/${pagesFor.href}/${page.segment}`} current={inRoom !== null && !todayInRoom && roomPageOf(pagesFor.segment) === page} />
                               ))
                             : <NavLink item={SIDEBAR.workroom.start} href={SIDEBAR.workroom.start.href} current={pathname === SIDEBAR.workroom.start.href} />}

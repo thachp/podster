@@ -289,7 +289,8 @@ describe("a deleted workroom", () => {
   const UPSTREAM_TABLES = ["upstream_pr", "task_base", "repo_request_source"];
   // A room's decision log (DECISIONS.md, section 6): no command deletes a record, so the erasure is the only way they go. One
   // record supersedes the other, so the erasure must clear a record that names another.
-  const DECISION_TABLES = ["decision_status_change", "decision_archive"];
+  // The room's Decisions switch (issue 837) too, which names who last changed it.
+  const DECISION_TABLES = ["decision_status_change", "decision_archive", "decision_settings"];
 
   it("keeps its content 7 days, then erases it, keeping only ID-only lines", async () => {
     const id = await room();
@@ -318,6 +319,7 @@ describe("a deleted workroom", () => {
       decision("dec_del_old", 1, "superseded", "dec_del_new");
       sql.exec("INSERT INTO decision_status_change (decision_id, actor_id, old_status, new_status, superseded_by, created_at) VALUES ('dec_del_old', ?, 'accepted', 'superseded', 'dec_del_new', 1)", OWNER.id);
       sql.exec("INSERT INTO decision_archive (decision_id, archived_by, archived_at) VALUES ('dec_del_old', ?, 1)", OWNER.id);
+      sql.exec("INSERT INTO decision_settings (singleton, enabled, changed_by, changed_at) VALUES (1, 0, ?, 1)", OWNER.id);
     });
     expect((await del(id, OWNER)).status).toBe(200);
     await drain(id);

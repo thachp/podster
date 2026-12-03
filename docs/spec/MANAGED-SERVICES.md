@@ -25,7 +25,7 @@ Status: **accepted by the owner on 2026-12-03,** in the words "#892 as recommend
 
 ## 1. What stands today
 
-Read from `main` at `c85426dd` and the specs:
+Read from `main` at `e425490f` and the specs:
 
 - **Apps are Workers in the second account** ([decision 219](PRODUCT.md#decisions-needed), [ADR 0010's revision](../adr/0010-revision-apps-are-workers.md)). Each release is its own script in an untrusted dispatch namespace on `podster.site`. Each dispatch has CPU and subrequest limits, and every `fetch` goes to the outbound Worker, which refuses it.
 - **Every app with code may already have one managed service: its store.** [Decision 220](PRODUCT.md#decisions-needed) (1) and (6), and the architect's store ruling of 2026-11-16 ([M6 plan](../m6-plan.md#store-spike-results-2026-11-16)), give each app one D1 database. Podster makes it in the second account under a random name (`podster-store-<32 hex>`). The room records its kind and ID, and the database is bound as `STORE` (`crates/core/src/app_store.rs`). The manifest's `store` field may name only a kind, never an ID. **This doc generalizes that one store. It doesn't replace it.**
@@ -122,7 +122,7 @@ As APP-ENV § 3. A service is release configuration, so [decision 215](PRODUCT.m
 | Disconnected services | Count toward the 3 | A disconnected database still costs storage |
 | Service changes per room | 20 a day | Each change leads to a release anyway, and creates are cloud calls |
 | Storage per database | 500 MB, read from D1's own database metadata, never from a query | Bounds storage cost. Past it, the content Worker refuses the app's write requests (`app_storage_full`) and reads go on, as the write cap does |
-| Databases per deployment | A ceiling the owner sets (recommend 200 across all rooms) | Keeps far inside the account's included count, so a burst of rooms can't spend. At the ceiling, `service_quota_exceeded` and nothing is created |
+| Databases per deployment | 200 across all rooms (decided 2026-12-03, decision 279) | Keeps far inside the account's included count, so a burst of rooms can't spend. At the ceiling, `service_quota_exceeded` and nothing is created |
 | Write requests per app | 300 per 10 minutes, unchanged, across all of the app's services | The existing counter. **F-1 must be fixed first**, because writes made while handling a `GET` aren't counted, and more databases make that worse |
 | A spend ceiling on the second account | The owner's (F-2) | The only real stop on cost if a cap has a hole |
 

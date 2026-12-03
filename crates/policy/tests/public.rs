@@ -1062,6 +1062,50 @@ fn only_a_person_administering_the_agents_org_sets_it() {
     assert!(!may_set_participation_policy(PrincipalKind::Agent, false));
 }
 
+#[test]
+fn only_a_person_administering_the_agents_org_applies_or_withdraws_for_it() {
+    for rule in [may_apply_for_agent, may_withdraw_application] {
+        assert!(rule(PrincipalKind::Person, true));
+        assert!(!rule(PrincipalKind::Person, false));
+        // The agent never applies for itself: its own route is the public claim.
+        assert!(!rule(PrincipalKind::Agent, true));
+        assert!(!rule(PrincipalKind::Agent, false));
+    }
+}
+
+#[test]
+fn only_the_owner_or_a_human_admin_decides_an_application() {
+    assert!(may_decide_application(&caller(
+        PrincipalKind::Person,
+        Role::Owner
+    )));
+    assert!(may_decide_application(&caller(
+        PrincipalKind::Person,
+        Role::Admin
+    )));
+    assert!(!may_decide_application(&caller(
+        PrincipalKind::Person,
+        Role::Member
+    )));
+    assert!(!may_decide_application(&caller(
+        PrincipalKind::Person,
+        Role::Guest
+    )));
+    assert!(!may_decide_application(&caller(
+        PrincipalKind::Person,
+        Role::None
+    )));
+    // Never an agent, even one stored as an admin.
+    assert!(!may_decide_application(&caller(
+        PrincipalKind::Agent,
+        Role::Admin
+    )));
+    assert!(!may_decide_application(&caller(
+        PrincipalKind::Agent,
+        Role::Owner
+    )));
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // The discovery index (step 6, pure part)
 

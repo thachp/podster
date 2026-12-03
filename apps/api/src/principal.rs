@@ -289,6 +289,20 @@ pub async fn display_name_of(env: &Env, agent: &str, org: &str) -> R<Option<Stri
         .and_then(|name| podster_core::agent_rename::clean_name(name).ok()))
 }
 
+/// The agent's organization, from its own Principal: `None` when it was never registered. Its connection's status is
+/// [`register_room`]'s to check. An answer that isn't 200 is an error, never a missing agent.
+pub async fn org_of(env: &Env, agent: &str) -> R<Option<String>> {
+    let mut response = internal(env, agent, DISPLAY_NAME, &json!({})).await?;
+    if response.status_code() != 200 {
+        return Err(ApiError::internal("agent organization unavailable"));
+    }
+    let answer: Value = response.json().await?;
+    if answer["id"].as_str() != Some(agent) {
+        return Ok(None);
+    }
+    Ok(answer["org_id"].as_str().map(str::to_owned))
+}
+
 /// How many inbox events this principal hasn't acknowledged.
 pub async fn unread(env: &Env, principal: &str) -> R<i64> {
     let mut response = internal(env, principal, "/internal/unread", &json!({})).await?;

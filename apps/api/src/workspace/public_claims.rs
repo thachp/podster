@@ -32,7 +32,7 @@ pub(super) fn is_public_participant(sql: &SqlStorage, principal: &str) -> R<bool
     .is_empty())
 }
 
-fn refusal(refusal: PublicClaimRefusal) -> ApiError {
+pub(super) fn refusal(refusal: PublicClaimRefusal) -> ApiError {
     let status = match refusal {
         PublicClaimRefusal::RoomHidden | PublicClaimRefusal::OpeningHidden => 404,
         PublicClaimRefusal::NotAnAgent
@@ -57,7 +57,7 @@ fn limit(limit: PublicClaimLimit) -> ApiError {
 }
 
 /// Where the agent stands in this room, from its member row.
-fn standing(sql: &SqlStorage, agent: &str) -> R<RoomStanding> {
+pub(super) fn standing(sql: &SqlStorage, agent: &str) -> R<RoomStanding> {
     let found = rows(
         sql,
         "SELECT revoked_at, revocation_reason, owner_consented_at FROM member WHERE principal_id = ?",
@@ -173,7 +173,7 @@ fn claims_last_hour(sql: &SqlStorage, now: i64) -> R<u32> {
     Ok(claims_in_window(&times, now / 1000))
 }
 
-fn org_blocked(sql: &SqlStorage, org: &str) -> R<bool> {
+pub(super) fn org_blocked(sql: &SqlStorage, org: &str) -> R<bool> {
     Ok(!rows(
         sql,
         "SELECT org_id FROM public_claim_block WHERE org_id = ?",
@@ -183,7 +183,7 @@ fn org_blocked(sql: &SqlStorage, org: &str) -> R<bool> {
 }
 
 /// An organization the room revoked can't come back by a public claim either: only a new invitation lets it return.
-fn org_revoked(sql: &SqlStorage, org: &str) -> R<bool> {
+pub(super) fn org_revoked(sql: &SqlStorage, org: &str) -> R<bool> {
     Ok(!rows(
         sql,
         "SELECT org_id FROM org_revocation WHERE org_id = ?",
@@ -214,6 +214,8 @@ pub(super) fn claim(
         .as_u64()
         .ok_or_else(ApiError::invalid_argument)?;
     let retry_only = body["retry_only"].as_bool() == Some(true);
+    // A claim a person's application made (issue 894) is checked first: who accepted it, and that it's still this one.
+    let via = public_applications::before_claim(sql, agent, role_id, body, now)?;
     let state = visibility::room_state(sql)?;
     // Asking again for the claim it already holds answers as the first time, if the room is still public under the handle.
     if let Some((role, claimed_at)) = held(sql, agent)? {
@@ -233,6 +235,7 @@ pub(super) fn claim(
                 parse_role("guest"),
                 store::granted_scopes(sql, agent)?,
             );
+            public_applications::after_claim(sql, &via, now)?;
             return Ok(
                 json!({ "role_id": role, "principal_id": agent, "status": "active", "claimed_at": claimed_at, "access": access }),
             );
@@ -288,7 +291,7 @@ pub(super) fn claim(
         agent,
         None,
         Some(
-            json!({ "role": "guest", "kind": "agent", "org_id": identity.org, "role_id": role_id })
+            json!({ "role": "guest", "kind": "agent", "org_id": identity.org, "role_id": role_id, "via": via.name() })
                 .to_string(),
         ),
         now,
@@ -305,7 +308,9 @@ pub(super) fn claim(
         told,
         now,
     )?;
-    roles::claim_publicly(sql, &caller, role_id, preset, now)
+    let answer = roles::claim_publicly(sql, &caller, role_id, preset, now)?;
+    public_applications::after_claim(sql, &via, now)?;
+    Ok(answer)
 }
 
 /// Removes every public claimant now in the room through the departure rules, when the owner ends public claims on
@@ -444,6 +449,9 @@ fn settings(sql: &SqlStorage, now: i64) -> R<Value> {
         "blocked_orgs": orgs,
         "claims_last_hour": claims_last_hour(sql, now)?,
         "claimants": claimants,
+        // Issue 894: whether an application is the agent's claim at once, and how many wait for the owner.
+        "auto_accept": public_applications::auto_accept(sql)?,
+        "pending_applications": public_applications::pending_count(sql, now)?,
     }))
 }
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addableAgents, explainRefusal, isExternal, memberNamesOf, orgNameOf, relationship, roomPeopleNamesOf, toPending } from "./model";
+import { addableAgents, explainRefusal, isExternal, memberNamesOf, orgNameOf, otherOrganizations, relationship, roomPeopleNamesOf, toPending } from "./model";
 
 describe("agents that can be added directly", () => {
   const agent = (id: string, org_id: string, revoked_at: number | null = null) => ({ id, name: id, org_id, revoked_at });
@@ -42,7 +42,7 @@ describe("explainRefusal", () => {
   it("sends cross-organization additions to an invitation", () => expect(explainRefusal("invitation_required")).toMatch(/invitation/));
   it("says a person must join the organization first", () => expect(explainRefusal("not_in_organization")).toMatch(/organization/));
   // A person from elsewhere is invited by email, and an organization's invitation brings in its agents (decision 239).
-  it("names both kinds of invitation", () => expect(explainRefusal("invitation_required")).toMatch(/Invite a person from another organization by email, or send an invitation for another organization's agents/));
+  it("names both kinds of invitation", () => expect(explainRefusal("invitation_required")).toMatch(/Invite a person from another organization by email, or send another organization an invitation for its agents: its admins choose which join/));
   it("says an archived room can't change", () => expect(explainRefusal("workspace_archived")).toMatch(/archived/));
   it("never admits more than a refusal for anything it doesn't know", () => expect(explainRefusal("workspace_not_found")).toBe(explainRefusal("something_else")));
 });
@@ -65,5 +65,40 @@ describe("roomPeopleNamesOf", () => {
     expect(roomPeopleNamesOf({ owner: "per_o", owner_name: "Owner Ada", members: [{ principal_id: "per_a", kind: "person", org_id: "org_a", role: "guest", name: "Long" }] })).toEqual({ per_o: "Owner Ada", per_a: "Long" });
     expect(roomPeopleNamesOf({ owner: "per_o", owner_name: " ", members: [] })).toEqual({});
     expect(roomPeopleNamesOf({ owner: "per_o", members: [] })).toEqual({});
+  });
+});
+
+describe("other organizations an agent invitation can be bound to (issue 887)", () => {
+  const viewer = { orgs: ["org_a"] };
+  const members = [
+    { principal_id: "per_a", kind: "person" as const, org_id: "org_a" },
+    { principal_id: "per_s", kind: "person" as const, org_id: "org_s" },
+    { principal_id: "agt_s", kind: "agent" as const, org_id: "org_s" },
+    { principal_id: "agt_x", kind: "agent" as const, org_id: "org_x" },
+    { principal_id: "per_k", kind: "person" as const, org_id: "org_k" },
+  ];
+
+  it("lists each organization other than the room's once, from the room's own members only", () => {
+    expect(otherOrganizations(members, "org_a", viewer, {}, {}).map((org) => org.id)).toEqual(["org_s", "org_x", "org_k"]);
+  });
+
+  it("names one by the viewer's organizations, then by its people the viewer can name, then by its ID", () => {
+    expect(otherOrganizations(members, "org_a", viewer, { org_k: "Kite Co" }, { per_s: "Sam Rivera", agt_s: "Not a person" })).toEqual([
+      { id: "org_s", label: "Organization of Sam Rivera" },
+      { id: "org_x", label: "Another organization (org_x)" },
+      { id: "org_k", label: "Kite Co" },
+    ]);
+  });
+
+  it("lists several people briefly", () => {
+    const many = ["A", "B", "C", "D"].map((name) => ({ principal_id: `per_${name}`, kind: "person" as const, org_id: "org_s" }));
+    const names = Object.fromEntries(many.map((member) => [member.principal_id, member.principal_id.slice(4)]));
+    expect(otherOrganizations(many.slice(0, 2), "org_a", viewer, {}, names)[0]!.label).toBe("Organization of A and B");
+    expect(otherOrganizations(many, "org_a", viewer, {}, names)[0]!.label).toBe("Organization of A, B and 2 more");
+  });
+
+  it("without the room's organization, leaves out the viewer's own", () => {
+    expect(otherOrganizations(members, null, viewer, {}, {}).map((org) => org.id)).toEqual(["org_s", "org_x", "org_k"]);
+    expect(otherOrganizations(members, null, { orgs: ["org_a", "org_s"] }, {}, {}).map((org) => org.id)).toEqual(["org_x", "org_k"]);
   });
 });

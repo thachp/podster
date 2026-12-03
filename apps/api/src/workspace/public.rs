@@ -6,7 +6,7 @@
 //! invitation or event is read: only `room_state`'s rows, which the policy picks fields from.
 use super::*;
 use podster_policy::public::{
-    explore_entry, explore_preview, room_page, RoomPageReader, SignedInReader,
+    explore_entry, explore_preview, listed_tags, room_page, RoomPageReader, SignedInReader,
 };
 
 /// The room page's path: anyone, signed in or not. The Worker sends no caller header for a public reader.
@@ -54,7 +54,9 @@ pub(super) fn page(
     view_json(room_page(&reader, public_rooms_enabled, &state, &handle))
 }
 
-/// The room's Explore entry, for a signed-in reader, if it's public under `handle` now and not archived.
+/// The room's Explore entry, for a signed-in reader, if it's public under `handle` now and not archived: its public view,
+/// and beside it the tags Explore shows while the room is listed (issue 838). They're not part of the view, so the room's
+/// page never shows them.
 pub(super) fn explore(
     sql: &SqlStorage,
     reader: &Identity,
@@ -63,12 +65,14 @@ pub(super) fn explore(
 ) -> R<Value> {
     let handle = handle_of(url)?;
     let state = visibility::room_state(sql)?;
-    view_json(explore_entry(
+    let mut entry = view_json(explore_entry(
         &signed_in(reader),
         public_rooms_enabled,
         &state,
         &handle,
-    ))
+    ))?;
+    entry["tags"] = json!(listed_tags(&state));
+    Ok(entry)
 }
 
 /// The room's Explore preview, for a signed-in reader, if Explore would list it under `handle` now. It's built from the

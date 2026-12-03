@@ -136,6 +136,8 @@ const closed = (schema, at, file = "public-workroom-view.schema.json") => {
 closed(view, "view");
 // Explore's room preview (issue 787) is held to the same rule.
 closed(api.components?.schemas?.ExplorePreview, "ExplorePreview", "openapi.yaml");
+// So is Explore's entry, the view with the room's tags beside it (issue 838).
+closed(api.components?.schemas?.ExploreEntry, "ExploreEntry", "openapi.yaml");
 // The gateway copies exactly these fields, as its second filter.
 {
   const preview = api.components?.schemas?.ExplorePreview;

@@ -127,6 +127,7 @@ pub(super) fn room_state(sql: &SqlStorage) -> R<RoomState> {
         },
         openings,
         members,
+        tags: super::room_tags::read(sql)?,
     })
 }
 
@@ -392,7 +393,7 @@ pub(super) fn handle_set_topic(
 fn index_json(row: &podster_policy::public::PublicIndexRow) -> Value {
     json!({
         "resolvable": row.resolvable, "listed": row.listed, "public_handle": row.public_handle, "topic": row.topic.map(Topic::name),
-        "has_open_opening": row.has_open_opening, "published_at": row.published_at,
+        "has_open_opening": row.has_open_opening, "published_at": row.published_at, "tags": row.tags,
     })
 }
 
@@ -455,10 +456,12 @@ pub(super) async fn drain_public_index(sql: &SqlStorage, db: &D1Database) -> R<(
             JsValue::from_f64(f64::from(u8::from(row.resolvable))),
             JsValue::from_f64(f64::from(u8::from(row.listed))),
             JsValue::from_f64(seq as f64),
+            // A JSON array, empty for any row that isn't listed (issue 838), so a row that stops being listed drops them.
+            json!(row.tags).to_string().into(),
         ];
-        let result = db.prepare("INSERT INTO public_workroom_index (workspace_id, public_handle, topic, has_open_opening, published_at, resolvable, listed, updated_seq) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        let result = db.prepare("INSERT INTO public_workroom_index (workspace_id, public_handle, topic, has_open_opening, published_at, resolvable, listed, updated_seq, tags) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
               ON CONFLICT (workspace_id) DO UPDATE SET public_handle = excluded.public_handle, topic = excluded.topic, has_open_opening = excluded.has_open_opening,
-                published_at = excluded.published_at, resolvable = excluded.resolvable, listed = excluded.listed, updated_seq = excluded.updated_seq
+                published_at = excluded.published_at, resolvable = excluded.resolvable, listed = excluded.listed, updated_seq = excluded.updated_seq, tags = excluded.tags
               WHERE excluded.updated_seq > public_workroom_index.updated_seq")
             .bind(&args)?
             .run()
@@ -564,6 +567,8 @@ fn d1_row_json(row: &Value) -> Value {
     json!({
         "resolvable": resolvable, "listed": flag("listed"), "public_handle": row["public_handle"], "topic": row["topic"],
         "has_open_opening": flag("has_open_opening"),
+        // A row written before the column (D1 0012) has none, which no room's copy matches, so it's written again in full.
+        "tags": row["tags"].as_str().and_then(|t| serde_json::from_str::<Value>(t).ok()).unwrap_or(Value::Null),
         "published_at": if resolvable { row["published_at"].as_f64().map_or(Value::Null, |ms| json!((ms as i64).div_euclid(1000))) } else { Value::Null },
     })
 }
@@ -588,7 +593,7 @@ pub(super) async fn verify_public_index(
     };
     let room = super::objects::room_id(sql)?;
     let found = db
-        .prepare("SELECT public_handle, topic, has_open_opening, published_at, resolvable, listed FROM public_workroom_index WHERE workspace_id = ?")
+        .prepare("SELECT public_handle, topic, has_open_opening, published_at, resolvable, listed, tags FROM public_workroom_index WHERE workspace_id = ?")
         .bind(&[room.as_str().into()])?
         .first::<Value>(None)
         .await?;

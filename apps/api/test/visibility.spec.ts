@@ -294,8 +294,9 @@ describe("the discovery index (step 6)", () => {
     const published = (await publish(id)).body;
     await drain(id);
     const row = await indexRow(id);
-    expect(row).toMatchObject({ workspace_id: id, public_handle: published.public_handle, topic: "research", has_open_opening: 1, published_at: published.published_at, resolvable: 1, listed: 1 });
-    expect(Object.keys(row).sort()).toEqual(["has_open_opening", "listed", "public_handle", "published_at", "resolvable", "topic", "updated_seq", "workspace_id"]);
+    expect(row).toMatchObject({ workspace_id: id, public_handle: published.public_handle, topic: "research", has_open_opening: 1, published_at: published.published_at, resolvable: 1, listed: 1, tags: "[]" });
+    // Its tags are the only words a row may hold, and only while listed (issue 838): this room has none.
+    expect(Object.keys(row).sort()).toEqual(["has_open_opening", "listed", "public_handle", "published_at", "resolvable", "tags", "topic", "updated_seq", "workspace_id"]);
     expect(JSON.stringify(row)).not.toContain("Billing v2");
   });
 
@@ -862,6 +863,25 @@ describe("the discovery-index reconcile", () => {
     await due(id);
     await drain(id);
     expect(await indexRow(id)).toMatchObject({ public_handle: again.public_handle, resolvable: 1 });
+  });
+
+  it("fills in a listed room's tags on a row written before D1 0012, from the room's own copy (issue 838)", async () => {
+    const { id } = await published();
+    const set = await api(OWNER, "PUT", `/v1/workspaces/${id}/tags`, { policy_version: await version(id), tags: ["reconcile-tag"] });
+    expect(set.status, set.text).toBe(200);
+    await drain(id);
+    expect((await indexRow(id)).tags).toBe('["reconcile-tag"]');
+    // As before the column: the D1 row has none, and the room's copy of what it wrote names none.
+    await BINDINGS.DB.prepare("UPDATE public_workroom_index SET tags = NULL WHERE workspace_id = ?").bind(id).run();
+    await runInDurableObject(stub(id), (_: any, state: any) => void state.storage.sql.exec("UPDATE public_index_outbox SET written = json_remove(written, '$.tags')"));
+    await due(id);
+    await drain(id);
+    expect((await indexRow(id)).tags).toBe('["reconcile-tag"]');
+    // And a row whose tags drifted is the room's to decide too.
+    await BINDINGS.DB.prepare(`UPDATE public_workroom_index SET tags = '["planted"]' WHERE workspace_id = ?`).bind(id).run();
+    await due(id);
+    await drain(id);
+    expect((await indexRow(id)).tags).toBe('["reconcile-tag"]');
   });
 
   it("checks nothing for a room never public", async () => {

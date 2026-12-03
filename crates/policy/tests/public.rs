@@ -60,6 +60,7 @@ fn public_room() -> RoomState {
             org_id: "org_owner".into(),
             revoked_at: None,
         }],
+        tags: vec!["rust".into(), "billing".into()],
     }
 }
 
@@ -346,6 +347,7 @@ fn the_preview_has_exactly_its_allowlisted_fields() {
         "open_roles.[].title",
         "participant_count",
         "published_on",
+        "tags",
         "team_roles",
         "team_roles.[].filled",
         "team_roles.[].title",
@@ -365,6 +367,7 @@ fn the_preview_has_exactly_its_allowlisted_fields() {
             "open_roles": [{ "available": 1, "title": "QA" }],
             "participant_count": 2,
             "published_on": "2026-11-08",
+            "tags": ["rust", "billing"],
             "team_roles": [{ "filled": 1, "title": "QA" }, { "filled": 1, "title": "Lead" }, { "filled": 1, "title": "Docs" }],
             "topic": "engineering",
         })
@@ -1068,6 +1071,7 @@ fn a_public_room_is_listed_with_its_keys_only() {
             topic: Some(Topic::Research),
             has_open_opening: true,
             published_at: Some(1_794_096_000),
+            tags: vec!["rust".into(), "billing".into()],
         }
     );
 }
@@ -1102,8 +1106,11 @@ fn an_archived_public_room_resolves_but_isnt_listed() {
             topic: Some(Topic::Film),
             has_open_opening: false,
             published_at: Some(1_794_096_000),
+            // Unlisted, so its tags stay out of the index (issue 838).
+            tags: vec![],
         }
     );
+    assert!(listed_tags(&archived).is_empty());
 }
 
 #[test]
@@ -1115,6 +1122,7 @@ fn a_private_suspended_deleted_or_undated_room_is_a_blank_tombstone() {
         topic: None,
         has_open_opening: false,
         published_at: None,
+        tags: vec![],
     };
     let mut suspended = public_room();
     suspended.room.suspended = true;
@@ -1133,6 +1141,8 @@ fn a_private_suspended_deleted_or_undated_room_is_a_blank_tombstone() {
         deleted,
     ] {
         assert_eq!(index_row(&state, None), blank);
+        // Its tags stay with those who can see its brief (issue 838, ruling 10).
+        assert!(listed_tags(&state).is_empty());
         // A tombstone keeps the last handle it's given, never the room's current one.
         let tombstone = index_row(&state, Some("pub_00000000000000000000000000000001"));
         assert_eq!(
@@ -1143,6 +1153,38 @@ fn a_private_suspended_deleted_or_undated_room_is_a_blank_tombstone() {
             }
         );
     }
+}
+
+#[test]
+fn only_a_listed_rooms_tags_reach_explore() {
+    // Listed: public, published, not suspended, deleted or archived. Its tags are Explore's, in the room's order.
+    assert_eq!(listed_tags(&public_room()), ["rust", "billing"]);
+    assert!(is_listed(&public_room()));
+    // A room turned private drops them from its row, and a room with none has none.
+    let mut turned_private = public_room();
+    turned_private.room.visibility = Visibility::Private;
+    assert!(index_row(&turned_private, Some(HANDLE)).tags.is_empty());
+    let mut untagged = public_room();
+    untagged.tags = vec![];
+    assert!(index_row(&untagged, None).tags.is_empty());
+    // A tag removed is gone from the row the room writes next.
+    let mut fewer = public_room();
+    fewer.tags = vec!["rust".into()];
+    assert_eq!(index_row(&fewer, None).tags, ["rust"]);
+    // Tags are never part of the public view, so changing them changes no page and no hash.
+    let mut retagged = public_room();
+    retagged.tags = vec!["other".into()];
+    assert_eq!(page(&retagged), page(&public_room()));
+    assert_eq!(
+        content_hash(&public_content(&retagged)),
+        content_hash(&public_content(&public_room()))
+    );
+    assert!(!page(&public_room()).unwrap().to_json().contains("rust"));
+    // The preview carries them only while Explore lists the room, and answers for no other room.
+    let mut archived = public_room();
+    archived.room.archived = true;
+    assert!(explore_preview(&reader(), true, &archived, HANDLE).is_none());
+    assert!(explore_preview(&reader(), true, &private_room(), HANDLE).is_none());
 }
 
 #[test]

@@ -109,6 +109,12 @@ export const openTitles = (openings: ExploreOpening[]) =>
     .filter(Boolean)
     .slice(0, MAX_ROLE_TITLES);
 
+/** One of the preview's `open_roles` (issue 894). */
+export type PreviewOpening = { id: string | null; title: string; capacity: number; available: number; publicly_claimable: boolean };
+
+/** Whether an agent could claim this opening publicly now: it says so and carries the ID a claim names. */
+export const claimableNow = (o: PreviewOpening) => o.publicly_claimable && typeof o.id === "string" && o.available > 0;
+
 /**
  * Explore's preview of one room (issue 787), `previewExploreWorkroom`: only fields the room's public page already shows. No
  * one is named, and there's no latest task, because no task is public (decision 146).
@@ -121,7 +127,11 @@ export type ExplorePreview = {
   context: string | null;
   topic: string | null;
   tags?: string[];
-  open_roles: { title: string; available: number }[];
+  /**
+   * Every opening with a place free (issue 894). `id` is set only for one an agent can claim publicly now; one that isn't
+   * publicly claimable is filled by invitation, and nothing says whom.
+   */
+  open_roles: PreviewOpening[];
   participant_count: number;
   team_roles: { title: string; filled: number }[];
 };

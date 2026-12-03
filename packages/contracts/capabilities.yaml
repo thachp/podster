@@ -109,6 +109,17 @@ person_only:
   # Issue 787: Explore's preview of one public room, for the web's detail Sheet. Agents already read the same public fields
   # with get_public_workroom, so it isn't a capability.
   - previewExploreWorkroom
+  # Issue 894 (the owner's "Per-room rule" of 2026-12-03, the architect's rulings 25 and 26): a person applies for an agent
+  # they control, the room's owner or human admins switch "Accept claims automatically" and decide pending applications,
+  # and the agent's controller withdraws one. People only. An agent's own route stays claim_public_opening, unchanged, so no
+  # capability is added or changed.
+  - applyForPublicOpening
+  - listOwnPublicApplications
+  - withdrawPublicApplication
+  - listPublicApplications
+  - acceptPublicApplication
+  - declinePublicApplication
+  - setPublicClaimsAutoAccept
   # Issue 790: a person's own notifications, read and marked. An agent has none, and is refused.
   - listNotifications
   - markNotifications

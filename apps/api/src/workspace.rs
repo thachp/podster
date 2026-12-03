@@ -103,6 +103,7 @@ mod preview_request;
 mod provenance;
 mod provisioning;
 mod public;
+mod public_applications;
 mod public_claims;
 mod readiness_upkeep;
 mod release_approval;
@@ -154,6 +155,10 @@ pub(crate) use preview_access::{
     refused as preview_access_refused, INTERNAL_PREVIEW_ACCESS as INTERNAL_PREVIEW_ACCESS_PATH,
 };
 pub(crate) use public::{INTERNAL_EXPLORE_ENTRY, INTERNAL_EXPLORE_PREVIEW, INTERNAL_PUBLIC_PAGE};
+pub(crate) use public_applications::{
+    INTERNAL_PUBLIC_APPLICATIONS_OWN, INTERNAL_PUBLIC_APPLICATION_READ,
+    INTERNAL_PUBLIC_APPLICATION_WITHDRAW, INTERNAL_PUBLIC_APPLY,
+};
 pub(crate) use public_claims::{INTERNAL_PUBLIC_CLAIM, INTERNAL_PUBLIC_CLAIM_STATUS};
 pub(crate) use release_switch::INTERNAL_RELEASE_SWITCH_NOTICE;
 pub(crate) use room_delete::{INTERNAL_ROOM_RESTORE, INTERNAL_ROOM_RESTORE_CHECK};
@@ -4719,6 +4724,9 @@ impl Workspace {
         {
             return self.public_claim(req).await;
         }
+        if public_applications::is_internal(&req.path()) {
+            return self.public_application(req).await;
+        }
         if req.path() == "/internal/org-departure" {
             let body: Value = req.json().await?;
             return self.org_departure(&body);
@@ -5048,6 +5056,7 @@ impl Workspace {
                 ["brief"] => queries::get_brief(&sql, &who),
                 ["visibility"] => visibility::read(&sql, &who, public_rooms),
                 ["public-claims"] => public_claims::read(&sql, &who.caller, now_ms()),
+                ["public-applications"] => public_applications::list(&sql, &who.caller, now_ms()),
                 ["activity"] => queries::list_activity(
                     &sql,
                     &who,
@@ -5892,6 +5901,34 @@ impl Workspace {
                 |_: &SqlStorage, who: &Participant| public_claims::may_manage(&who.caller),
                 move |sql, who, now| public_claims::handle_end(sql, &who.caller, &body, now),
             ),
+            // Applications for public openings (issue 894): the switch, and declining. Accepting is the Worker's, as a claim is.
+            (Method::Put, ["public-claims", "auto-accept"]) => self.command_checked(
+                &identity,
+                key,
+                hash,
+                stops_when_archived,
+                test_fail,
+                |_: &SqlStorage, who: &Participant| public_applications::may_manage(&who.caller),
+                move |sql, who, now| {
+                    public_applications::handle_auto_accept(sql, &who.caller, &body, now)
+                },
+            ),
+            (Method::Post, ["public-applications", id, "decline"]) => {
+                let id = (*id).to_string();
+                self.command_checked(
+                    &identity,
+                    key,
+                    hash,
+                    stops_when_archived,
+                    test_fail,
+                    |_: &SqlStorage, who: &Participant| {
+                        public_applications::may_manage(&who.caller)
+                    },
+                    move |sql, who, now| {
+                        public_applications::handle_decline(sql, &who.caller, &id, &body, now)
+                    },
+                )
+            }
             (Method::Put, ["public-claims", "blocked-orgs", org]) => {
                 let org = (*org).to_string();
                 self.command_checked(

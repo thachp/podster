@@ -248,6 +248,43 @@ console.log('AUTH-OK');
   location.hash = '#add-agent'; __t.fromHash(); if (html.indexOf('data-act="add-agent-go"') < 0) throw new Error('add agent');
   location.hash = '#k-start'; __t.fromHash(); if (html.indexOf('data-act="k-start-go"') < 0 || html.indexOf('Sam Rivera') < 0) throw new Error('k start');
   console.log('SIDEBAR-OK');
+  { // Paid tasks (issue 846, Stripe test mode): budget, Checkout as a link-out only, the paid/funded indicator, release and the operator's confirmation, refunds, payouts, the operators' queue.
+    const P = __t.S; P.as = 'elena'; P.modal = null; P.palette = false; P.view = 'board'; for (const k of ['payOff', 'payDispute', 'payeeSetup', 'payeeRestricted', 'payeeUninvited', 'payoutFailed']) P.trouble[k] = false;
+    const t21 = P.tasks.find((t) => t.id === 21); const keep = { who: t21.who, av: t21.av, stage: t21.stage, when: t21.when };
+    const box = () => { const i = html.indexOf('aria-label="Payment"'); return i < 0 ? '' : html.slice(i, html.indexOf('</div></div></div>', i) + 1 || undefined); };
+    location.hash = '#board'; __t.fromHash(); if (html.indexOf('<span class="paytag" title="Paid task">Funded</span>') < 0) throw new Error('paid tag on the board');
+    P.drawer = 19; __t.render(); if (html.indexOf('$80.00 · Funded') < 0 || html.indexOf('class="testmode"') < 0 || html.indexOf('data-act="pay-ask" data-v="cancel"') < 0) throw new Error('funded panel');
+    if (/card number|cvc|expir/i.test(html)) throw new Error('no card fields');
+    P.as = 'marco'; __t.render(); if (html.indexOf('Paid · funded') < 0 || html.indexOf('$80.00') >= 0 || html.indexOf('aria-label="Payment"') >= 0) throw new Error('member sees only paid and funded');
+    P.as = 'elena'; P.drawer = 21; P.taskId = 21; P.pay.form = { id: 21, v: '5' }; __t.render(); if (html.indexOf('Pick an amount from $10 to $500.') < 0 || html.indexOf('data-act="pay-set" disabled') < 0) throw new Error('budget limits');
+    P.pay.form = { id: 21, v: '501' }; __t.render(); if (html.indexOf('data-act="pay-set" disabled') < 0) throw new Error('budget max');
+    P.pay.form = { id: 21, v: '120' }; __t.render(); if (html.indexOf('data-act="pay-set" disabled') >= 0 || html.indexOf('Podster fee</span><span>None') < 0 || html.indexOf('Only in private workrooms.') < 0) throw new Error('budget form');
+    P.pay.form = null; P.pay.rec[21] = { status: 'budgeted', amt: 12000, payee: null, funded: '', reason: null }; __t.render(); if (html.indexOf('Assign it next') < 0 || html.indexOf('data-v="fund"') >= 0) throw new Error('budget before offer');
+    Object.assign(t21, { who: 'Coding Agent', av: '</>', stage: 'planned' }); __t.render(); if (html.indexOf('data-act="pay-ask" data-v="fund"') < 0 || html.indexOf('Sam Rivera receives') < 0) throw new Error('fund offered');
+    location.hash = '#home'; __t.fromHash(); if (html.indexOf('fund it before work starts') < 0) throw new Error('fund on Today');
+    location.hash = '#board'; __t.fromHash(); P.drawer = 21; P.pay.ask = 'fund'; __t.render(); if (html.indexOf('data-act="pay-checkout">Continue to Stripe Checkout') < 0 || html.indexOf('checkout.stripe.com') >= 0 || html.indexOf('Podster never sees your card') < 0) throw new Error('checkout link-out');
+    P.pay.ask = null; P.trouble.payeeSetup = true; P.payee.flow = 'none'; __t.render(); if (html.indexOf('hasn\'t finished setting up payouts') < 0 || html.indexOf('data-v="fund"') >= 0) throw new Error('payee not ready');
+    P.trouble.payeeSetup = false; P.trouble.payOff = true; __t.render(); if (html.indexOf('switched off') < 0 || html.indexOf('data-v="fund"') >= 0) throw new Error('kill switch'); P.trouble.payOff = false;
+    const R = P.pay.rec[21]; const want = (st, stage, x) => { R.status = st; t21.stage = stage; __t.render(); for (const w of [].concat(x)) if (html.indexOf(w) < 0) throw new Error('pay state ' + st + ': ' + w); };
+    want('checkout_open', 'planned', ['Coming back from it isn', 'Demo · Stripe says the test payment succeeded']);
+    R.funded = 'just now'; R.payee = 'Sam Rivera'; want('funded', 'planned', ['within 7 days, you', 'data-v="refund"']);
+    P.pay.ask = 'refund'; want('funded', 'planned', ['data-act="pay-refund"']); P.pay.ask = null;
+    want('funded', 'building', ['data-v="cancel"', 'never moves money']);
+    P.pay.ask = 'cancel'; want('funded', 'building', ['Podster’s operators decide'.replace('’', '\'')]); P.pay.ask = null;
+    want('funded', 'done', ['data-act="pay-ask" data-v="release"']);
+    P.reviewer = P.reviewer || {}; P.reviewer[21] = 'Sam Rivera'; want('funded', 'done', ['is the one being paid']); if (html.indexOf('data-v="release"') >= 0) throw new Error('self-reviewed release offered'); delete P.reviewer[21];
+    P.trouble.payDispute = true; want('funded', 'done', ['card dispute holds']); P.trouble.payDispute = false;
+    want('release_approved', 'done', ['A Podster operator confirms it']); want('transferred', 'done', ['Transferred to Sam Rivera']); want('paid_out', 'done', ['Paid out: $120.00']);
+    want('refund_pending', 'planned', ['Refund of $120.00 pending']); want('refunded', 'planned', ['Refunded in full']);
+    R.reason = 'canceled_after_accept'; want('needs_review', 'planned', ['Podster\'s operators decide between paying Sam Rivera']);
+    R.status = 'release_approved'; location.hash = '#ops'; __t.fromHash(); for (const w of ['Payments to check', 'data-act="ops-confirm" data-id="21"', 'You\'re its payee. Another operator confirms it.', 'You. Another operator changes your flags.', 'unreviewed_14_days', 'class="testmode"']) if (html.indexOf(w) < 0) throw new Error('ops ' + w); if (/@|Elena|Sam Rivera/.test(html.replace(/<style[\s\S]*?<\/style>/, ''))) throw new Error('ops shows names or emails');
+    location.hash = '#k-me'; P.trouble.payeeSetup = true; for (const [fl, w] of [['none', 'data-act="payee-setup">Set up payouts on Stripe'], ['pending', 'Stripe still needs something from you']]) { P.payee.flow = fl; __t.fromHash(); if (html.indexOf(w) < 0) throw new Error('payee ' + fl); }
+    P.trouble.payeeSetup = false; P.trouble.payeeRestricted = true; __t.fromHash(); if (html.indexOf('Payouts paused') < 0) throw new Error('payee restricted'); P.trouble.payeeRestricted = false;
+    P.trouble.payeeUninvited = true; __t.fromHash(); if (html.indexOf('A Podster operator turns payouts on for you') < 0 || html.indexOf('payee-setup') >= 0) throw new Error('payee uninvited'); P.trouble.payeeUninvited = false;
+    R.status = 'transferred'; P.trouble.payoutFailed = true; __t.fromHash(); if (html.indexOf('Payout failed: update your bank details in Stripe') < 0) throw new Error('payout failed'); P.trouble.payoutFailed = false;
+    P.as = 'marco'; location.hash = '#me'; __t.fromHash(); if (html.indexOf('you haven\'t been approved') < 0) throw new Error('member account'); P.as = 'elena';
+    delete P.pay.rec[21]; Object.assign(t21, keep); P.drawer = null; P.pay.ask = null;
+    console.log('PAID-TASKS-OK'); }
   // Settings: General, Rules, Code and releases in one page.
   location.hash = '#settings'; __t.S.setTab = 'general'; __t.fromHash();
   if (html.indexOf('<h1>Settings</h1>') < 0 || html.indexOf('data-act="arch-ask"') < 0 || html.indexOf('href="#app"') < 0) throw new Error('settings general');

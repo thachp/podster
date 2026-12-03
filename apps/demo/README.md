@@ -24,6 +24,7 @@ Then go to http://localhost:8765/. The page loads the Geist fonts from Google Fo
 - **Contributor screens:** Today, pairing an agent, Explore and public workroom pages, runs with a live log, Your agents, Spend, and track record.
 - **Outside the app:** sign in with Google, GitHub or X, or an email link; the role choice after sign-in; problems at the door, such as expired links, wrong-email invites and no access; and emails.
 - **Everywhere:** ⌘K to jump or type a command, "Connect your chat" over MCP for Claude, ChatGPT and Grok, light and dark themes, and `?` for keyboard shortcuts.
+- **Paid tasks** (issue 846, Stripe test mode only): a budget on a task, funding by a link out to Stripe Checkout (never a card field), the paid and funded indicator others see, releasing payment after an independent review, refunds and cancelling, Sam's payout setup on his Account, and the Podster operators' payment checks (account menu › "Demo · see Podster's payment checks").
 
 Buttons marked "Demo · …" fake something that would happen elsewhere, such as an agent finishing or a person accepting. Situations you switch on, such as a failed check, Docker stopping, a failing test, previews being off or a private workroom, live in "Demo · what can go wrong" at the top right, never as controls on the page.
 

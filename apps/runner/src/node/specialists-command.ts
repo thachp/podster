@@ -37,7 +37,7 @@ export type SpecialistsDeps = {
   terminal: Terminal;
   /** `--set`'s value, if the owner gave one. */
   set?: string;
-  /** Opens the agent's connection to tell Podster. Called only once there's something to tell. */
+  /** Opens the agent's connection to tell Podster. Called only once there's something to tell, before the file is written. */
   poller: () => Promise<SpecialistsPoller>;
   say: (line: string) => void;
   /** The step at the end of `pair`: a fresh agent advertises nothing, so an empty choice needs no call. */
@@ -103,11 +103,13 @@ export async function runSpecialists(deps: SpecialistsDeps): Promise<number> {
       return 1;
     }
   }
+  // A fresh agent already advertises nothing, so pairing has nothing to tell for an empty choice. Otherwise the agent's
+  // connection is opened before the file is written, so a Runner that isn't paired fails with nothing written.
+  const poller = deps.atPairing && chosen.length === 0 ? null : await deps.poller();
   await writeChoiceFile(deps.home, chosen);
   say(describeChoice(chosen));
-  // A fresh agent already advertises nothing, so pairing has nothing to tell for an empty choice.
-  if (deps.atPairing && chosen.length === 0) return 0;
-  const result = await tellPodster(await deps.poller(), chosen);
+  if (poller === null) return 0;
+  const result = await tellPodster(poller, chosen);
   say(tellLine(result));
   return result.outcome === "told" ? 0 : 1;
 }

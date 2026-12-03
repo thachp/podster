@@ -46,6 +46,8 @@ check(has(runnerProblems(clean, runner([["old_role", "Label old_role", "Does old
 check(has(runnerProblems(clean, runner([["qa", "Label qa", "Does qa."], ["qa", "Label qa", "Does qa."]])), "listed twice"), "a specialist listed twice is refused");
 check(has(runnerProblems(clean, "export const SPECIALISTS = [\n  { catalog_id: \"qa\", label: LABEL, description: \"Does qa.\" },\n] as const;"), "as string literals"), "an entry that isn't plain literals is refused");
 check(has(runnerProblems(clean, ""), "no SPECIALISTS list"), "a file with no list is refused");
+check(runnerProblems(clean, runner([["product_manager", "Label product_manager", "Does product_manager."], ["qa", "Label qa", "Does qa."]])).length === 0, "Runner's specialists in the catalog's order pass");
+check(has(runnerProblems(clean, runner([["qa", "Label qa", "Does qa."], ["product_manager", "Label product_manager", "Does product_manager."]])), "in roles.yaml's order"), "Runner's specialists in another order are refused");
 
 const copy = webCopy(clean);
 check(copy.includes(`{ catalog_id: "old_role", label: "Label old_role", description: "Does old_role.", default_preset: "member", retired: true },`), "the web copy carries every role, retired ones marked");

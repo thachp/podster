@@ -88,6 +88,14 @@ describe("telling Podster", () => {
     expect(await tellPodster(fakePoller({ answer: () => ({ specialists: [] }) }), ["product_manager"])).toEqual({ outcome: "unreachable" });
   });
 
+  it("reads Podster's answer as a set: another order is the same list, a missing or extra ID isn't", async () => {
+    const both = ["product_manager", "full_stack_engineer"] as const;
+    expect(await tellPodster(fakePoller({ answer: () => ({ specialists: ["full_stack_engineer", "product_manager"] }) }), both)).toEqual({ outcome: "told" });
+    expect(await tellPodster(fakePoller({ answer: () => ({ specialists: ["full_stack_engineer"] }) }), both)).toEqual({ outcome: "unreachable" });
+    expect(await tellPodster(fakePoller({ answer: () => ({ specialists: ["product_manager", "product_manager"] }) }), both)).toEqual({ outcome: "unreachable" });
+    expect(await tellPodster(fakePoller({ answer: () => ({ specialists: ["full_stack_engineer", "qa"] }) }), both)).toEqual({ outcome: "unreachable" });
+  });
+
   it("calls nothing for a pairing that doesn't hold the capability", async () => {
     const poller = fakePoller({ held: false });
     expect(await tellPodster(poller, ["product_manager"])).toEqual({ outcome: "not_held" });
@@ -173,6 +181,16 @@ describe("config specialists", () => {
     expect(await runSpecialists({ home, terminal: terminal([]), set: "1", poller: async () => fakePoller({ held: false }), say: (l) => said.push(l) })).toBe(1);
     expect(await readChoiceFile(home)).toEqual(["product_manager"]);
     expect(said.join("\n")).toContain("Only a new pairing, which makes a new agent, can advertise them.");
+  });
+
+  it("on a Runner that isn't paired, fails before writing anything", async () => {
+    const home = await newHome();
+    const unpaired = async (): Promise<SpecialistsPoller> => {
+      throw new Error("This Runner isn't paired yet. Run `pair` first.");
+    };
+    await expect(runSpecialists({ home, terminal: terminal([]), set: "1", poller: unpaired, say: () => {} })).rejects.toThrow(/isn't paired yet/);
+    await expect(runSpecialists({ home, terminal: terminal(["2"]), poller: unpaired, say: () => {} })).rejects.toThrow(/isn't paired yet/);
+    await expect(stat(join(home, SPECIALISTS_FILE))).rejects.toThrow();
   });
 
   it("never writes over a file it can't read as its own, or through a link", async () => {

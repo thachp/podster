@@ -2,7 +2,7 @@ import type { GatewayResult } from "@/lib/gateway/result";
 import { loadTasks } from "../w/[id]/tasks/load-tasks";
 import type { Task } from "../w/[id]/tasks/task-model";
 import type { NotificationPage } from "../notifications/notifications-model";
-import { flaggedFor, liveCandidates, liveStandOf, MAX_LIVE_CHECKS, movingOf, updatesOf, UPDATES_PATH, type RoomTask, type Updates } from "./today-model";
+import { flaggedFor, liveCandidates, liveStandOf, MAX_LIVE_CHECKS, MAX_LIVE_ROOMS, mergedAtOf, movingOf, updatesOf, UPDATES_PATH, type RoomTask, type Updates } from "./today-model";
 import { asksForApprovals, parseApprovals, reviewsFor, type ApprovalItem, type Inbox, type ReviewItem, type RoomEntry } from "./attention-model";
 
 type Query = <T>(path: string) => Promise<GatewayResult<T>>;
@@ -21,10 +21,11 @@ type Query = <T>(path: string) => Promise<GatewayResult<T>>;
  * every room. If that room can't be read (the person left it, say), the rest are asked too, so it is at most
  * `MAX_APPROVAL_ROOMS`, off or on: at most 46 a render at these limits.
  *
- * Today (DEMO-TO-WEB.md slice 4) adds, only while release answers for the deployment, 1 configuration read per room and 1
- * release-status read per task for at most `MAX_LIVE_CHECKS` unread approvals, to say which are approved and not live
- * yet: at most 6. Scoped to a room, it adds that room's read, which the shell's Sidebar shares, and 1 page of its newest
- * tasks, for its flagged tasks and what's moving there: 2. At most 54 a render at these limits.
+ * Today (DEMO-TO-WEB.md slice 4) adds, only while release answers for the deployment, for at most `MAX_LIVE_ROOMS` rooms
+ * the person owns or administers, 1 configuration read each and, where release is on, 1 page of its newest completed tasks,
+ * then 1 release-status read for each of at most `MAX_LIVE_CHECKS` of those tasks, to say which are approved and not live
+ * yet: at most 16. Scoped to a room, it adds that room's read, which the shell's Sidebar shares, and 1 page of its newest
+ * tasks, for its flagged tasks and what's moving there: 2. At most 64 a render at these limits.
  */
 export const MAX_ROOMS = 20;
 
@@ -46,8 +47,9 @@ export type Approvals =
 
 export type Attention = {
   /**
-   * The legacy cursor inbox, read only to order cards and find approved work to check. Today never shows it, its count or
-   * a way to acknowledge it (issue 845): what's unread is the Notifications store's answer, in `updates`.
+   * The legacy cursor inbox, read only to order review cards and find rooms the listing hasn't caught up with. Today never
+   * shows it, its count or a way to acknowledge it (issue 845): what's unread is the Notifications store's answer, in
+   * `updates`. Nothing moves its cursor now, so it is never where approved work is found.
    */
   inbox: Inbox | null;
   /** The newest unread notifications, the same items and meaning as Notifications' Unread view, or null when that read failed. */
@@ -74,13 +76,16 @@ export type Attention = {
 };
 
 /**
- * Which unread approvals are live. `skipped` while release approvals didn't answer for the deployment, when no release can
- * be live and nothing is asked; `failed` counts the checks that didn't answer, and `unchecked` those past the limit.
+ * Which approved tasks are live, from rooms' current state. `skipped` while release approvals didn't answer for the
+ * deployment, when no release can be live and nothing is asked; `failed` counts the checks that didn't answer, and
+ * `unchecked` those past the limit; `failedRooms` the rooms whose configuration or tasks couldn't be read, and
+ * `uncheckedRooms` those past `MAX_LIVE_ROOMS`.
  */
 export type Live =
   | { state: "skipped" }
-  | { state: "read"; notLive: LiveItem[]; goingLive: LiveItem[]; failed: number; unchecked: number };
-export type LiveItem = { workspace: string; workspaceName: string; task: string };
+  | { state: "read"; notLive: LiveItem[]; goingLive: LiveItem[]; failed: number; unchecked: number; failedRooms: number; uncheckedRooms: number };
+/** `at` is when Podster recorded the task's merge, or null if its status didn't say. */
+export type LiveItem = { workspace: string; workspaceName: string; task: string; at: number | null };
 
 /** `canManage` is from the room's own read, the server's current answer, never the listing. */
 export type AttentionOptions = { room?: string | null; managed?: { id: string; canManage: boolean } | null };
@@ -159,7 +164,7 @@ export async function loadAttention(query: Query, me: string, { room = null, man
 
   if (room) keep(room, await roomPage);
   const approvals = roomsResult.ok ? await loadApprovals(query, roomsResult.data.workspaces, roomNames) : ({ state: "failed" } as const);
-  const live = inbox && approvals.state === "read" ? await loadLive(query, inbox, roomRoles, archived, approvals, roomNames) : ({ state: "skipped" } as const);
+  const live = approvals.state === "read" ? await loadLive(query, { roles: roomRoles, archived, approvals, roomNames, taskTitles, first: room }) : ({ state: "skipped" } as const);
 
   return {
     inbox,
@@ -180,41 +185,56 @@ export async function loadAttention(query: Query, me: string, { room = null, man
   };
 }
 
+type LiveInput = { roles: Record<string, string>; archived: Set<string>; approvals: Extract<Approvals, { state: "read" }>; roomNames: Record<string, string>; taskTitles: Record<string, string>; first: string | null };
+
 /**
- * Whether each unread approval is live yet. A room's release configuration answers only its owner and admins, and says
- * whether release is on for the room, which a task's own status can't: there `{ exists: false }` is both "off" and
- * "nothing asked". A room that's off has nothing to release, so its tasks aren't cards.
+ * Which approved tasks are live yet, read from each room's current state and never the inbox, whose cursor nothing moves
+ * now (issue 845): a newer approval is found however many older inbox events there are. A room's release configuration
+ * answers only its owner and admins, and says whether release is on for the room, which a task's own status can't: there
+ * `{ exists: false }` is both "off" and "nothing asked". A room that's off has nothing to release, so its tasks aren't
+ * cards. The listing's role only chooses which rooms to ask; each room's own answer decides what it shows.
  */
-async function loadLive(query: Query, inbox: Inbox, roles: Record<string, string>, archived: Set<string>, approvals: Extract<Approvals, { state: "read" }>, roomNames: Record<string, string>): Promise<Live> {
+async function loadLive(query: Query, { roles, archived, approvals, roomNames, taskTitles, first }: LiveInput): Promise<Live> {
   const waiting = new Set(approvals.items.flatMap((item) => (item.release.task_id ? [item.release.task_id] : [])));
-  const candidates = liveCandidates(inbox.events, inbox.acked_seq, roles, archived, waiting);
-  const checked = candidates.slice(0, MAX_LIVE_CHECKS);
+  const managed = Object.keys(roles).filter((workspace) => asksForApprovals(roles[workspace]) && !archived.has(workspace));
+  // The room Today is scoped to is asked first, so the limit never leaves it out.
+  const rooms = first && managed.includes(first) ? [first, ...managed.filter((workspace) => workspace !== first)] : managed;
+  const asked = rooms.slice(0, MAX_LIVE_ROOMS);
   const base = (workspace: string) => `/api/v1/workspaces/${encodeURIComponent(workspace)}`;
-  const configs = new Map<string, Promise<boolean | null>>();
-  const enabled = (workspace: string) => {
-    if (!configs.has(workspace)) configs.set(workspace, query<{ enabled?: unknown }>(`${base(workspace)}/release-config`).then((result) => (result.ok && typeof result.data?.enabled === "boolean" ? result.data.enabled : null)));
-    return configs.get(workspace)!;
-  };
+  let failedRooms = 0;
+  const read = await Promise.all(
+    asked.map(async (workspace) => {
+      const config = await query<{ enabled?: unknown }>(`${base(workspace)}/release-config`);
+      if (config.ok && config.data?.enabled === false) return { workspace, tasks: [] };
+      if (!config.ok && isGone(config)) return { workspace, tasks: [] };
+      if (!config.ok || typeof config.data?.enabled !== "boolean") {
+        failedRooms += 1;
+        return { workspace, tasks: [] };
+      }
+      const completed = await loadTasks(query, workspace, "&status=completed&order=newest", 1);
+      if (!completed.ok) {
+        if (!isGone(completed)) failedRooms += 1;
+        return { workspace, tasks: [] };
+      }
+      remember(taskTitles, completed.data.tasks);
+      return { workspace, tasks: completed.data.tasks };
+    }),
+  );
+  const candidates = liveCandidates(read, waiting);
+  const checked = candidates.slice(0, MAX_LIVE_CHECKS);
   const notLive: LiveItem[] = [];
   const goingLive: LiveItem[] = [];
   let failed = 0;
-  const stands = await Promise.all(
-    checked.map(async ({ workspace, task }) => {
-      const on = await enabled(workspace);
-      if (on === null) return "failed" as const;
-      if (!on) return "other" as const;
-      const status = await query<unknown>(`${base(workspace)}/tasks/${encodeURIComponent(task)}/release-status`);
-      return status.ok ? liveStandOf(status.data) : ("failed" as const);
-    }),
-  );
-  stands.forEach((stand, index) => {
+  const statuses = await Promise.all(checked.map(({ workspace, task }) => query<unknown>(`${base(workspace)}/tasks/${encodeURIComponent(task)}/release-status`)));
+  statuses.forEach((status, index) => {
     const { workspace, task } = checked[index];
-    const item = { workspace, workspaceName: roomNames[workspace] ?? workspace, task };
+    const stand = status.ok ? liveStandOf(status.data) : ("failed" as const);
+    const item = { workspace, workspaceName: roomNames[workspace] ?? workspace, task, at: status.ok ? mergedAtOf(status.data) : null };
     if (stand === "failed") failed += 1;
     else if (stand === "not-live") notLive.push(item);
     else if (stand === "going-live") goingLive.push(item);
   });
-  return { state: "read", notLive, goingLive, failed, unchecked: candidates.length - checked.length };
+  return { state: "read", notLive, goingLive, failed, unchecked: candidates.length - checked.length, failedRooms, uncheckedRooms: rooms.length - asked.length };
 }
 
 /** The room listing's own answer for "release is off for the deployment": the route answers exactly as one that doesn't exist. */

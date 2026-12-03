@@ -105,11 +105,10 @@ describe("Today", () => {
     expect(screen.getByText(/1 workroom has more submissions/)).toBeInTheDocument();
   });
 
-  it("a failed inbox read says approved work may be missing, never all caught up", () => {
-    show({ inbox: null });
-    expect(screen.queryByText(CAUGHT_UP)).toBeNull();
-    expect(screen.getByText(/Couldn't read your recent approvals/)).toBeInTheDocument();
-    expect(screen.getByRole("alert")).toHaveTextContent(/Try again/);
+  it("a failed inbox read finds no card of its own and hides none: approved work comes from rooms' state (issue 845)", () => {
+    show({ inbox: null, live: { state: "read", notLive: [{ workspace: "ws_1", workspaceName: "Billing", task: "tsk_1", at: 1 }], goingLive: [], failed: 0, unchecked: 0, failedRooms: 0, uncheckedRooms: 0 } });
+    expect(screen.queryByText(/Couldn't read your recent approvals/)).toBeNull();
+    expect(screen.getByRole("article", { name: "Design the API" })).toHaveAccessibleDescription("Approved, not live yet");
   });
 
   it("a failed notifications read shows ReadFailure in Updates, never up to date, and still links to Notifications", () => {
@@ -122,13 +121,14 @@ describe("Today", () => {
   it("a failed listing is never an empty list", () => {
     show({ reviews: null, inbox: null });
     expect(screen.queryByText(CAUGHT_UP)).toBeNull();
-    expect(screen.getAllByRole("alert")).toHaveLength(2);
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
   });
 
   it.each([
     ["release approvals that failed", { approvals: { state: "failed" } }],
-    ["a live check that failed", { live: { state: "read", notLive: [], goingLive: [], failed: 1, unchecked: 0 } }],
-    ["approved tasks past the limit", { live: { state: "read", notLive: [], goingLive: [], failed: 0, unchecked: 2 } }],
+    ["a live check that failed", { live: { state: "read", notLive: [], goingLive: [], failed: 1, unchecked: 0, failedRooms: 0, uncheckedRooms: 0 } }],
+    ["a workroom whose approved work couldn't be read", { live: { state: "read", notLive: [], goingLive: [], failed: 0, unchecked: 0, failedRooms: 1, uncheckedRooms: 0 } }],
+    ["workrooms past the limit for approved work", { live: { state: "read", notLive: [], goingLive: [], failed: 0, unchecked: 0, failedRooms: 0, uncheckedRooms: 2 } }],
     ["the room's tasks unread", { roomTasksRead: false }],
   ] as [string, Partial<Attention>][])("isn't all caught up with %s", (_, over) => {
     show(over);
@@ -136,8 +136,19 @@ describe("Today", () => {
     expect(screen.getByRole("heading", { level: 1, name: "Today" })).toBeInTheDocument();
   });
 
+  it("approved tasks past the check limit leave the heading's count, and say so: Today checks only the newest", () => {
+    show({ live: { state: "read", notLive: [], goingLive: [], failed: 0, unchecked: 2, failedRooms: 0, uncheckedRooms: 0 } });
+    expect(screen.getByRole("heading", { level: 1, name: "Nothing needs you" })).toBeInTheDocument();
+    expect(screen.getByText(/2 more approved tasks weren't checked/)).toBeInTheDocument();
+  });
+
+  it("orders an approved-work card by when its merge was recorded, among the others", () => {
+    show({ live: { state: "read", notLive: [{ workspace: "ws_1", workspaceName: "Billing", task: "tsk_old", at: 1 }, { workspace: "ws_1", workspaceName: "Billing", task: "tsk_new", at: 5 }], goingLive: [], failed: 0, unchecked: 0, failedRooms: 0, uncheckedRooms: 0 }, taskTitles: { tsk_old: "Older", tsk_new: "Newer" } });
+    expect(screen.getAllByRole("article").map((card) => card.textContent)).toEqual([expect.stringContaining("Newer"), expect.stringContaining("Older")]);
+  });
+
   it("shows approved work that isn't live as a neutral card that goes to Ship: release states never make orange", () => {
-    const { container } = show({ live: { state: "read", notLive: [{ workspace: "ws_1", workspaceName: "Billing", task: "tsk_1" }], goingLive: [], failed: 0, unchecked: 0 } });
+    const { container } = show({ live: { state: "read", notLive: [{ workspace: "ws_1", workspaceName: "Billing", task: "tsk_1", at: 1 }], goingLive: [], failed: 0, unchecked: 0, failedRooms: 0, uncheckedRooms: 0 } });
     const card = screen.getByRole("article", { name: "Design the API" });
     expect(card).toHaveAccessibleDescription("Approved, not live yet");
     expect(card).toHaveAttribute("data-needs-you", "false");
@@ -174,7 +185,7 @@ describe("Today", () => {
   });
 
   it("puts work moving without you in quiet sentences, never orange", () => {
-    const { container } = show({ moving: [{ workspace: "ws_1", workspaceName: "Billing", task: { ...task, status: "accepted" } }], live: { state: "read", notLive: [], goingLive: [{ workspace: "ws_1", workspaceName: "Billing", task: "tsk_2" }], failed: 0, unchecked: 0 } });
+    const { container } = show({ moving: [{ workspace: "ws_1", workspaceName: "Billing", task: { ...task, status: "accepted" } }], live: { state: "read", notLive: [], goingLive: [{ workspace: "ws_1", workspaceName: "Billing", task: "tsk_2", at: 1 }], failed: 0, unchecked: 0, failedRooms: 0, uncheckedRooms: 0 } });
     const list = screen.getByRole("list", { name: "Moving without you" });
     expect(list).toHaveTextContent("Design the API");
     expect(list).toHaveTextContent("Architect is on it · Billing");
@@ -193,14 +204,14 @@ describe("Today", () => {
   it("is upfront about the items it can't show yet", () => {
     show();
     expect(screen.getByText(/Role invitations and wake or connection problems/)).toBeInTheDocument();
-    expect(screen.getByText(/Approved work that isn't live yet may be missing here, especially newer approvals\. Each workroom's Ship lists everything that isn't live\./)).toBeInTheDocument();
+    expect(screen.getByText(/Today checks only the newest approved work in workrooms you own or administer\. Each workroom's Ship lists everything that isn't live\./)).toBeInTheDocument();
     expect(screen.queryByText(/recent approvals only/)).toBeNull();
   });
 
   it("in a workroom, links the approved-work note to that room's Ship", () => {
     setUrl("/attention?room=ws_1");
     show({}, { id: "ws_1", name: "Billing", canManage: true });
-    expect(screen.getByText(/may be missing here, especially newer approvals/)).toHaveTextContent("Ship lists everything that isn't live.");
+    expect(screen.getByText(/Today checks only the newest approved work/)).toHaveTextContent("Ship lists everything that isn't live.");
     expect(screen.getByRole("link", { name: "Ship" })).toHaveAttribute("href", "/w/ws_1/ship");
   });
 

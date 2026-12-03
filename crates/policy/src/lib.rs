@@ -23,6 +23,7 @@ pub mod public;
 pub mod release;
 pub mod repositories;
 pub mod roster_names;
+pub mod specialists;
 pub mod task_archive;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -255,10 +255,12 @@ function repoAccess(body: any): Record<string, unknown> {
   const ok =
     body && typeof body === "object" &&
     typeof body.token === "string" && Number.isSafeInteger(body.expires_at) && typeof body.repository === "string" && typeof body.clone_url === "string" &&
-    body.permissions && typeof body.permissions === "object" && (body.authority_ends_at === null || Number.isSafeInteger(body.authority_ends_at));
+    body.permissions && typeof body.permissions === "object" && (body.authority_ends_at === null || Number.isSafeInteger(body.authority_ends_at)) &&
+    (body.source === undefined || body.source === "managed" || body.source === "upstream");
   if (!ok) throw new UpstreamError(200);
-  const { token, expires_at, repository, clone_url, permissions, authority_ends_at } = body;
-  return { token, expires_at, repository, clone_url, permissions, authority_ends_at };
+  const { token, expires_at, repository, clone_url, permissions, authority_ends_at, source } = body;
+  // `source` (issue 741) only when the API names it: a working copy's answer has it, a managed repository's doesn't.
+  return { token, expires_at, repository, clone_url, permissions, authority_ends_at, ...(source === undefined ? {} : { source }) };
 }
 
 /** The release's answer, exactly the contract's `Release` fields. Anything else from the API is a failure, never passed on. */

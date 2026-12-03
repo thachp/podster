@@ -175,6 +175,9 @@ for (const id of ["archiveDecision", "restoreDecision"]) {
   if (!operations.get(id)) problems.push(`${id}: the decision archive operation is missing`);
   if (!personOnly.includes(id)) problems.push(`${id}: must be person_only`);
 }
+// The room's Decisions switch (issue 837, ruling 16 of 2026-12-02): a room setting, so no agent tool reaches it.
+if (!operations.get("setDecisions")) problems.push("setDecisions: the Decisions switch is missing");
+if (!personOnly.includes("setDecisions")) problems.push("setDecisions: must be person_only");
 // Archiving a task (issue 833, the architect's ruling 13 of 2026-12-02): people only, so no agent tool reaches either.
 for (const id of ["archiveTask", "restoreTask"]) if (!personOnly.includes(id)) problems.push(`${id}: must be person_only`);
 // M6 step 6 added `deploy`, given by the same people on the same route, behind RELEASES. The request takes exactly what

@@ -1048,6 +1048,16 @@ CREATE TABLE IF NOT EXISTS decision_archive (decision_id TEXT PRIMARY KEY REFERE
 CREATE TABLE IF NOT EXISTS task_archive (task_id TEXT PRIMARY KEY REFERENCES task (id),
   archived_by TEXT NOT NULL CHECK (length(archived_by) BETWEEN 1 AND 128),
   archived_at INTEGER NOT NULL CHECK (typeof(archived_at) = 'integer')) WITHOUT ROWID;
+",
+// Step 81 (issue 837; the architect's ruling 16 of 2026-12-02): the room's Decisions switch (`workspace::decisions`), one row
+// once someone changed it, with who and when, an ID and a time only. A room with no row has Decisions on, so every room
+// before it keeps its decision log as it was and none needs a backfill. Turning it off deletes no record. A new table, so the
+// step runs again safely; forward-only. The room's erasure empties it.
+"
+CREATE TABLE IF NOT EXISTS decision_settings (singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+  enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+  changed_by TEXT NOT NULL CHECK (length(changed_by) BETWEEN 1 AND 128),
+  changed_at INTEGER NOT NULL CHECK (typeof(changed_at) = 'integer'));
 "];
 
 /// An alarm time as the moment itself, for the objects outside the room. A wait would be counted from a clock the

@@ -28,7 +28,7 @@ export default async function Attention({ searchParams }: { searchParams?: Promi
   const [attention, names] = await Promise.all([loadAttention(query, identity.data.id, { room: room?.id ?? null, managed: room ? { id: room.id, canManage: canManageWorkroom(room) } : null }), loadNames(gatewayQuery, orgs)]);
   return (
     <>
-      {room ? <ReportRoom id={room.id} name={room.name} canManage={canManageWorkroom(room)} /> : null}
+      {room ? <ReportRoom id={room.id} name={room.name} canManage={canManageWorkroom(room)} decisionsOn={room.decisions_enabled !== false} /> : null}
       <AttentionScreen attention={attention} me={identity.data.id} names={names} orgNames={orgNamesOf(orgs)} room={room ? { id: room.id, name: room.name, canManage: canManageWorkroom(room) } : null} />
     </>
   );

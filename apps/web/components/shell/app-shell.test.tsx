@@ -142,6 +142,12 @@ describe("the Sidebar", () => {
     for (const name of ["Add an agent", "Spend", "Track record"]) expect(screen.queryByRole("link", { name })).toBeNull();
   });
 
+  it("leaves Decisions out of the room's pages while the room has it off (issue 837)", () => {
+    setUrl("/w/ws_1/tasks");
+    shell({ at: { ...room, decisionsOn: false } });
+    expect(names("Workroom")).toEqual(["Brief", "Board", "Ship", "History", "Team", "Settings"]);
+  });
+
   it("inside a room shows its card, the switcher, and its pages on today's routes", () => {
     setUrl("/w/ws_1/tasks");
     shell();

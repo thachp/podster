@@ -35,9 +35,18 @@ export type Decision = DecisionSummary &
     archived_by: string | null;
     /** `decide` is false while the record is archived; `archive` covers restoring too. */
     can: { edit: boolean; decide: boolean; archive: boolean };
+    /** Whether the room has Decisions on (issue 837). While it's off every `can` is false. */
+    enabled?: boolean;
   };
 
-export type DecisionList = { decisions: DecisionSummary[]; can: { propose: boolean; decide: boolean } };
+/** `enabled` is whether the room has Decisions on (issue 837); `can.switch`, whether the caller may turn it on or off. */
+export type DecisionList = { decisions: DecisionSummary[]; enabled?: boolean; can: { propose: boolean; decide: boolean; switch?: boolean } };
+
+/** Decisions is on unless the server says it's off, as a room made before the switch has it. */
+export const decisionsOn = (read: { enabled?: boolean }) => read.enabled !== false;
+
+/** What a reader is told while the room has Decisions off (ruling 16): the records stay readable, and nothing changes. */
+export const DECISIONS_OFF = "Decisions is off in this workroom. Its records stay readable, and nothing can be proposed or changed until the owner or an admin turns it on.";
 
 export const CATEGORY_LABELS: Record<Category, string> = { architecture: "Architecture", product: "Product", delivery: "Delivery" };
 export const CATEGORY_HINTS: Record<Category, string> = {
@@ -128,6 +137,7 @@ export const dateOf = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 export const DECISION_REFUSALS: Record<string, string> = {
   decision_incomplete: "Write the choice, why it wins and its consequences before accepting it.",
   decision_archived: "This decision is archived. Restore it before changing it.",
+  decisions_off: "Decisions is off in this workroom now, so nothing changed. The owner or an admin can turn it on in Settings.",
   invalid_replacement: "Choose another accepted decision in this workroom to replace it.",
   invalid_transition: "This decision's status has moved on, so that isn't possible now. Refresh to see where it stands.",
   decision_not_found: "That decision isn't in this workroom.",

@@ -87,6 +87,12 @@ Someone outside the room gets `workspace_not_found`. An archived room refuses ev
 - Events `decision.proposed`, `decision.updated`, `decision.status_changed`, `decision.archived` and `decision.restored` carry IDs only (the decision's ID as subject) and follow the room's rule for events without a task: those who see the whole room, admins, and the actor.
 - Records are kept for the room's life. There is no delete command. When the room is deleted, its decisions and their status history are erased with the rest of its content 7 days later.
 
+### The room's switch (issue 837, the architect's ruling 16 of 2026-12-02)
+
+- Decisions is on in every room by default, rooms made before the switch included. The owner or a human admin turns it off or on in Settings → General, as for every room setting, people only; never a Coordinator or an agent.
+- While it's off, every decision write (propose, update, status, archive, restore) answers 409 `decisions_off`, after who is asking, and changes nothing. Those who may read still read every record, with `enabled` false and every `can` false; the Sidebar and ⌘K leave Decisions out, and a direct link says Decisions is off.
+- Turning it off deletes and changes no record, status history or link; turning it on brings back the same log. Each change moves `policy_version`, writes an audit entry saying which way, and records `workspace.decisions_changed`, IDs only, which everyone in the room sees and which notifies nobody. The switch's row is erased with the room.
+
 ## 7. API
 
 | Operation | Route |
@@ -98,8 +104,9 @@ Someone outside the room gets `workspace_not_found`. An archived room refuses ev
 | `setDecisionStatus` | `POST /v1/workspaces/{ws}/decisions/{decision}/status`, people only; `proposed` reopens a rejected record |
 | `archiveDecision` | `POST /v1/workspaces/{ws}/decisions/{decision}/archive`, people only |
 | `restoreDecision` | `POST /v1/workspaces/{ws}/decisions/{decision}/restore`, people only |
+| `setDecisions` | `PUT /v1/workspaces/{ws}/decision-log`, the owner or a human admin, people only |
 
-Agents get `list_decisions` (with `archived`), `get_decision`, `propose_decision` and `update_decision`, and no status, archive or restore tool.
+Agents get `list_decisions` (with `archived`), `get_decision`, `propose_decision` and `update_decision`, and no status, archive, restore or switch tool.
 
 ## 8. Not in v1
 

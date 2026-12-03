@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { PageHeader } from "@/components/design-system/layout";
+import { Notice, PageHeader } from "@/components/design-system/layout";
 import { plainLine } from "@/components/agent-content/text";
 import { ReadFailure } from "@/components/shell/read-failure";
 import { gatewayQuery, getIdentity, getOrganizations } from "@/lib/gateway/server";
@@ -7,13 +7,14 @@ import { isArchived, loadWorkroom } from "@/lib/workroom";
 import { kindOf, nameOf } from "../../tasks/task-model";
 import { loadNames, loadTasks, orgRows } from "../../tasks/load-tasks";
 import { DecisionView } from "../decision-view";
-import { decisionsHref, type Decision, type DecisionLink, type DecisionList } from "../model";
+import { DECISIONS_OFF, decisionsHref, decisionsOn, type Decision, type DecisionLink, type DecisionList } from "../model";
 
 const TASK_PAGES = 4;
 
 /**
  * One decision, by its direct link (DECISIONS.md). Anyone in the room reads it; a superseded one stays readable and links its
- * replacement. Editing and status actions show only where the server's `can` says, and Rust decides each request.
+ * replacement. Editing and status actions show only where the server's `can` says, and Rust decides each request. While the room
+ * has Decisions off (issue 837) a direct link still reads the record, says Decisions is off, and offers nothing.
  */
 export default async function DecisionPage({ params }: { params: Promise<{ id: string; decision: string }> }) {
   const { id, decision: decisionId } = await params;
@@ -33,7 +34,9 @@ export default async function DecisionPage({ params }: { params: Promise<{ id: s
     );
   }
   const decision = read.data;
-  const archived = isArchived(room);
+  const off = !decisionsOn(decision);
+  // While Decisions is off the server's `can` is false; the page doesn't offer anything either way.
+  const archived = isArchived(room) || off;
   const me = identity.ok ? identity.data.id : "";
   const actors = [decision.author_id, decision.archived_by, ...decision.history.map((change) => change.actor_id)].filter((actor): actor is string => actor !== null);
   // Names only make it readable, so a failure leaves IDs.
@@ -48,6 +51,7 @@ export default async function DecisionPage({ params }: { params: Promise<{ id: s
   return (
     <section className="flex flex-col gap-6">
       <PageHeader eyebrow={<span className="font-mono">{decision.key}</span>} title={plainLine(decision.title)} actions={back} />
+      {off ? <Notice tone="warning">{DECISIONS_OFF}</Notice> : null}
       <DecisionView roomId={id} decision={decision} author={author} names={actorNames} tasks={tasks?.ok ? tasks.data.tasks.map((task) => ({ id: task.id, title: task.title })) : []} replacements={replacements} archived={archived} />
     </section>
   );

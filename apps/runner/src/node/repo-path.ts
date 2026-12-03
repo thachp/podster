@@ -200,13 +200,13 @@ export class GitRepositoryPath implements RepositoryPath {
     return answer.body;
   }
 
-  /** The repository as GitHub has it, held to the scope, with its default branch under ADR 0009's rules. */
+  /** The repository as GitHub has it, held to the scope, with its default branch under the rules Podster sets up for its source (`checkProtected`). */
   private async checked(task: RepoTask, access: RepoAccess, signal: AbortSignal): Promise<{ default_branch: string; public: boolean }> {
     const scope = scopeOf(task);
     const repo = readRepository(await this.read(task, access, GITHUB.repository(scope.full_name), signal, "repository_gone"), scope, task.task_id);
     // A branch with no rules is answered as an empty list, or not at all where rules aren't available: both refuse.
     const rules = await this.api(task, access, GITHUB.rules(scope.full_name, repo.default_branch), signal);
-    checkProtected(rules.status === 200 ? rules.body : null);
+    checkProtected(rules.status === 200 ? rules.body : null, access.source);
     return repo;
   }
 

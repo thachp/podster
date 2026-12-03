@@ -364,6 +364,11 @@ describe("GetRepoAccess, against a stand-in API with managed repositories on", (
   it("passes on only the contract's fields, and a body of any other shape is an internal error, never the body", async () => {
     const extra = await both(reply(200, { ...granted, installation_id: 42 }));
     expect(extra.overA2a.body.result).toEqual(granted);
+    // A working copy's `source` is the contract's (issue 741), and passes; a value it doesn't name is a failure.
+    const copy = await both(reply(200, { ...granted, source: "upstream" }));
+    expect(copy.overA2a.body.result).toEqual({ ...granted, source: "upstream" });
+    const odd = await both(reply(200, { ...granted, source: "fork" }));
+    expect(odd.overA2a.body.error).toEqual({ code: -32603, message: "Internal error" });
     const broken = await both(reply(200, { token: TOKEN }));
     expect(broken.overA2a.body.error).toEqual({ code: -32603, message: "Internal error" });
     expect(JSON.stringify(broken.overA2a.body)).not.toContain(TOKEN);

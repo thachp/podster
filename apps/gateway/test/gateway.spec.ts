@@ -2912,6 +2912,16 @@ describe("kernel journey across two organizations", () => {
     expect((await execute(architect, "get_identity")).data.wake).toBeNull();
   });
 
+  it("an agent advertises its own specialists by catalog ID, and the list grants nothing (issue 749, slice 2)", async () => {
+    const { architect } = await setup();
+    expect((await execute(architect, "get_identity")).data.specialists).toEqual([]);
+    const set = await execute(architect, "set_specialists", { specialists: ["full_stack_engineer", "product_manager"] });
+    expect(set.data.specialists).toEqual(["product_manager", "full_stack_engineer"]);
+    expect((await execute(architect, "get_identity")).data.specialists).toEqual(["product_manager", "full_stack_engineer"]);
+    expect((await execute(architect, "set_specialists", { specialists: ["Product manager"] })).code).toBe("catalog_id_unknown");
+    expect((await execute(architect, "set_specialists", { specialists: [] })).data.specialists).toEqual([]);
+  });
+
   it("oversight shows the agent's organization IDs, type and time from another organization's room, never content (decision 31)", async () => {
     const { personA, personB, lead, architect, room } = await setup();
     const task = (await lead.tool("create_task", { workspace_id: room, title: "Secret title", instructions: "Secret instructions", assignee: architect.id, idempotency_key: unique("k") })).data;

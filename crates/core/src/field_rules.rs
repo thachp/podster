@@ -26,6 +26,10 @@ pub enum FieldRule {
     RequiredForLinkedRepository,
     /// Not a full commit ID.
     FullCommitSha,
+    /// Sent for a no-code task, which names no commit and no pull request (the owner's ruling of 2026-12-03).
+    NotForNoCodeTask,
+    /// `no_code` on a task in a room with no linked repository, where there's no code to leave out (2026-12-03).
+    NeedsLinkedRepository,
 }
 
 impl FieldRule {
@@ -43,6 +47,8 @@ impl FieldRule {
             FieldRule::NothingSubmitted => "nothing_submitted",
             FieldRule::RequiredForLinkedRepository => "required_for_linked_repository",
             FieldRule::FullCommitSha => "full_commit_sha",
+            FieldRule::NotForNoCodeTask => "not_for_no_code_task",
+            FieldRule::NeedsLinkedRepository => "needs_linked_repository",
         }
     }
 
@@ -69,8 +75,10 @@ impl FieldRule {
             FieldRule::TooMany(_) => "Links and files together are at most `max`.",
             FieldRule::HttpsLink(_) => "Must be an https:// link with a host, no user part and no spaces, of at most `max` bytes.",
             FieldRule::NothingSubmitted => "A submission needs at least one link, one file or a note that isn't blank.",
-            FieldRule::RequiredForLinkedRepository => "Required because this task has a linked repository: every submission to it names the commit to review (commit_sha, a full commit ID), and while managed repositories are on its open pull request too (pr_number), even a submission that is only a note.",
+            FieldRule::RequiredForLinkedRepository => "Required because this task has a linked repository: every submission to it names the commit to review (commit_sha, a full commit ID), and while managed repositories are on its open pull request too (pr_number), even a submission that is only a note. Only a task its creator marked no code is submitted without them.",
             FieldRule::FullCommitSha => "Must be a full commit ID: 40 or 64 lower-case hex digits.",
+            FieldRule::NotForNoCodeTask => "Not taken for a no-code task: its work is a note, links or files, never a commit or a pull request, so leave this field out.",
+            FieldRule::NeedsLinkedRepository => "Only a task in a room with a linked repository that's ready can be marked no code.",
         }
     }
 }

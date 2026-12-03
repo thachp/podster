@@ -14,6 +14,7 @@ import { pair, type PairingDeps, type PairingNotice } from "../../runner/src/cor
 import { Poller } from "../../runner/src/core/poller";
 import { RoleInvites, type RoleView } from "../../runner/src/core/roles";
 import { RoomFacts } from "../../runner/src/core/room-facts";
+import { tellPodster } from "../../runner/src/core/specialists";
 import { planSetup, readRoomFacts } from "../../runner/src/core/setup";
 import { systemClock, type Clock } from "../../runner/src/core/runtime";
 import { MemoryStateStore } from "../../runner/src/core/state";
@@ -462,6 +463,39 @@ describe("Runner's core against the gateway", () => {
     // Logs carry IDs and codes only.
     expect(lines.join("\n")).not.toContain(secret);
     expect(lines.join("\n")).not.toContain("runner-nudge.example.com");
+  });
+
+  it("advertises the owner's chosen specialists as its own agent, which Podster keeps as a statement that grants nothing (issue 749, slice 2)", async () => {
+    const person = await signUp();
+    const { agent, code } = await startPairing(person);
+    const clock = new PersonClock();
+    const machine = runner(clock);
+    let confirmed = false;
+    clock.onWait = async () => {
+      if (confirmed) return;
+      const session = await dash(person, "GET", `/pairing/${agent}`);
+      if (!session.body.runner_ready) return;
+      expect((await dash(person, "POST", `/pairing/${agent}/activate`, { key_thumbprint: session.body.key_thumbprint })).status).toBe(200);
+      confirmed = true;
+    };
+    expect((await pair(machine.deps, { agentId: agent, code })).outcome).toBe("connected");
+    clock.onWait = null;
+    const record = await machine.state.load();
+    const grants = await e.DB.prepare(`SELECT capability FROM agentCapabilityGrant WHERE agentId = ? AND status = 'active'`).bind(record.plugin_agent_id).all<{ capability: string }>();
+    expect(grants.results.map((g) => g.capability)).toContain("set_specialists");
+    // A new pairing advertises nothing.
+    expect((await dash(person, "GET", `/agents/${agent}`)).body.specialists).toEqual([]);
+    const poller = await Poller.open({ ...machine.deps, intervalMs: 5_000, graceMs: 600_000 });
+    const before = (await dash(person, "GET", `/agents/${agent}`)).body;
+    expect(await tellPodster(poller, ["product_manager", "full_stack_engineer"])).toEqual({ outcome: "told" });
+    const after = (await dash(person, "GET", `/agents/${agent}`)).body;
+    expect(after.specialists).toEqual(["product_manager", "full_stack_engineer"]);
+    // Nothing else about the agent changed: no preset, status or generation moved.
+    expect([after.status, after.generation, after.org_id]).toEqual([before.status, before.generation, before.org_id]);
+    // Podster refuses what the catalog doesn't offer, Auto included, and keeps the list it had.
+    await expect(poller.request("set_specialists", { specialists: ["auto"] })).rejects.toMatchObject({ status: 400, code: "catalog_id_unknown" });
+    expect(await tellPodster(poller, [])).toEqual({ outcome: "told" });
+    expect((await dash(person, "GET", `/agents/${agent}`)).body.specialists).toEqual([]);
   });
 
   it("answers role invites as its own agent through the inbox (issue 522): claims where the owner's policy accepts, declines only on the owner's answer", async () => {

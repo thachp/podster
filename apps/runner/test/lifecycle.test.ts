@@ -1118,6 +1118,31 @@ describe("step 10: the repository path in the lifecycle", () => {
     expect(lines.find((l) => l.outcome === "without_repository")).toEqual({ at: "lifecycle.repository", outcome: "without_repository", agent: AGENT, workspace: ROOM, task: "tsk_free", code: "task_not_linked" });
   });
 
+  it("the owner's ruling of 2026-12-03: a task Podster says is no code runs without a checkout and submits as text", async () => {
+    const t = await repoSetup();
+    t.prompter.reviewAnswers = ["approve"];
+    t.repo.prepareError = new RepoPathError("no_code_task", false, { stage: "access" });
+    t.offer(detail("tsk_note"));
+    await t.pass();
+    // Not released as `repo_no_code_task`: evaluated again without the repository.
+    expect(t.entry("tsk_note")).toMatchObject({ phase: "waiting", outcome: "no_code_task", unlinked: true, no_code: true, decision: null, reservation: null });
+    await t.pass();
+    await t.pass();
+    expect(t.repo.prepared).toHaveLength(1);
+    expect(t.repo.published).toHaveLength(0);
+    expect(t.adapter.starts).toHaveLength(1);
+    expect(t.adapter.starts[0].facts.repository).toBeNull();
+    expect(t.commands("release_task")).toHaveLength(0);
+    const sent = t.commands("submit_task");
+    expect(sent).toHaveLength(1);
+    expect(Object.keys(sent[0].arguments).sort()).toEqual(["idempotency_key", "note", "task_id", "version", "workspace_id"]);
+    expect(String(sent[0].arguments.note)).toContain("marked no code");
+    expect(t.entry("tsk_note")).toMatchObject({ phase: "finished", outcome: "submitted" });
+    const lines = t.logged.map((l) => JSON.parse(l));
+    expect(lines.find((l) => l.outcome === "without_repository")).toEqual({ at: "lifecycle.repository", outcome: "without_repository", agent: AGENT, workspace: ROOM, task: "tsk_note", code: "no_code_task" });
+    expect(explain("no_code_task").what).toMatch(/marked no code/);
+  });
+
   it("E10 (2026-12-02): a task linked while its unlinked run went is released as `submit_task_linked`, not a bare refusal", async () => {
     const t = await repoSetup();
     t.prompter.reviewAnswers = ["approve"];
@@ -1177,6 +1202,21 @@ describe("step 10: the repository path in the lifecycle", () => {
     expect(t.entry("tsk_scope").outcome).toBe("repository_not_in_policy");
     expect(budgetOf(t.lifecycle.record.ledger, t.clock.now()).reserved_micro_usd).toBe(0);
     expect(explain("repository_not_in_policy").todo).toContain("rooms[].repository");
+  });
+
+  it("2026-12-03: a no-code task in a room whose policy names no repository, where Podster names one, runs and submits as text", async () => {
+    const t = await setup(noRepoConfig());
+    t.gateway.roomRepository = { full_name: SCOPE.full_name, provider_repo_id: SCOPE.provider_repo_id };
+    const offered = detail("tsk_design");
+    offered.task = { ...offered.task, no_code: true };
+    t.offer(offered);
+    for (let i = 0; i < 3; i++) await t.pass();
+    expect(t.adapter.starts).toHaveLength(1);
+    expect(t.commands("release_task")).toHaveLength(0);
+    const sent = t.commands("submit_task");
+    expect(sent).toHaveLength(1);
+    expect(String(sent[0].arguments.note)).toContain("marked no code");
+    expect(t.entry("tsk_design")).toMatchObject({ outcome: "submitted", no_code: true });
   });
 
   it("E10's safety net: a linked task run without a repository the room read didn't name is released as `submit_task_linked`", async () => {

@@ -207,3 +207,10 @@ describe("creating (decision 22)", () => {
     expect(screen.queryByLabelText("Title")).toBeNull();
   });
 });
+
+describe("a no-code task's mark (2026-12-03)", () => {
+  it("shows a No code badge on that task only", () => {
+    show("member", [task("tsk_1", "accepted", { no_code: true }), task("tsk_2", "accepted")]);
+    expect(screen.getAllByText("No code")).toHaveLength(1);
+  });
+});

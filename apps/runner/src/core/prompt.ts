@@ -18,7 +18,12 @@ export type InputName = "title" | "instructions" | "acceptance_criteria" | "chan
 const INPUTS: readonly string[] = ["title", "instructions", "acceptance_criteria", "change_request"];
 const STATUS = /^[a-z_]{1,32}$/;
 
-export type TaskView = { id: string; status: string; version: number; assignee: string | null };
+/**
+ * `no_code`: Podster marked the task no code at its creation (the owner's ruling of 2026-12-03): its work is a note or a
+ * design, submitted as text with no commit. True only when the answer says exactly `true`; Podster decides it, never the
+ * task's words.
+ */
+export type TaskView = { id: string; status: string; version: number; assignee: string | null; no_code?: boolean };
 
 export type Prompt = {
   /** The policy's `prompt` input: the names provenance lists, and the change request's event. */
@@ -77,7 +82,7 @@ export async function readTaskDetail(answer: unknown): Promise<TaskDetail | null
   const version = own(task, "version");
   const assignee = own(task, "assignee");
   if (!isId(id) || typeof status !== "string" || !STATUS.test(status) || typeof version !== "number" || !Number.isSafeInteger(version) || version < 0) return null;
-  const view: TaskView = { id, status, version, assignee: isId(assignee) ? assignee : null };
+  const view: TaskView = { id, status, version, assignee: isId(assignee) ? assignee : null, no_code: own(task, "no_code") === true };
   const provenance = own(answer, "provenance");
   const names = listed(provenance);
   if (!names) return { task: view, provenance, prompt: null };

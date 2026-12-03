@@ -7,7 +7,7 @@ import { Avatar } from "@/components/design-system/bits";
 import { BoardCard, BoardColumn } from "@/components/design-system/board";
 import { Status } from "@/components/design-system/status";
 import { SheetLink } from "@/components/sheet/target-sheet";
-import { BlockedLine, PrincipalName, TaskStatusBadge } from "./task-bits";
+import { BlockedLine, NoCodeBadge, PrincipalName, TaskStatusBadge } from "./task-bits";
 import { keyOf, kindOf, nameOf, type Names, type TaskSummary } from "./task-model";
 import { countText, groupStages, reviewsForMe } from "./task-views";
 
@@ -64,6 +64,7 @@ const TaskCard = memo(function TaskCard({ task, blocked, selected, me, names }: 
       <SheetLink param="task" target={task.id} className="block rounded-sm leading-snug font-medium break-words text-foreground outline-none after:absolute after:inset-0 after:rounded-[11px] focus-visible:ring-[3px] focus-visible:ring-ring/50">
         {plainName(task.title)}
       </SheetLink>
+      {task.no_code ? <NoCodeBadge /> : null}
       {/* Being built holds two states, so the card says which. */}
       {task.status === "offered" || task.status === "accepted" ? <TaskStatusBadge status={task.status} /> : null}
       {mine ? (

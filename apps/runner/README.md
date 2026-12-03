@@ -29,6 +29,15 @@ npx --ignore-scripts podster@test pair --agent <agt_…>
 
 The gateway is staging's, `https://gateway-staging.podster.dev`, unless you name another with `--gateway <https://…>`.
 
+Once paired, at a terminal, Runner lists the specialists it can run, each with its role catalog ID, label and description (today Product manager and Full-stack engineer), and asks which to advertise. Press Enter for none, the default. Change the choice later without pairing again:
+
+```bash
+npx --ignore-scripts podster@test config specialists            # show them and choose, at a terminal
+npx --ignore-scripts podster@test config specialists --set 1,2  # or by catalog ID, or all, or none
+```
+
+Runner keeps your choice in `specialists.json` in its home and tells Podster as your agent. Advertising a specialist only says this Runner can run it: it grants nothing, changes no preset and gives no access in any room. This version of Runner runs no specialist yet. A pairing made with an earlier Runner can't advertise: that needs a new pairing, which makes a new agent.
+
 Poll the inbox until you stop it with Ctrl-C:
 
 ```bash

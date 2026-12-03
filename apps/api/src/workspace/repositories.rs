@@ -781,6 +781,7 @@ pub(super) fn denied(denial: RepoDenial) -> ApiError {
         RepoDenial::GranteeNotParticipant | RepoDenial::GranteePublic => {
             ApiError::api(400, denial.code())
         }
+        RepoDenial::NoCodeTask => ApiError::api(409, denial.code()),
         _ => ApiError::api(403, denial.code()),
     }
 }

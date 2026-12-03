@@ -263,6 +263,9 @@ pub enum AccessRefusal {
     ControllerDeparted,
     /// `task_not_linked`: the task has no linked repository.
     TaskNotLinked,
+    /// `no_code_task`: the task's creator marked it no code, so its assignee gets no access to the repository for it
+    /// (2026-12-03).
+    NoCodeTask,
     /// `repo_not_ready`
     RepoNotReady,
     /// `task_not_active`: the task isn't accepted and being worked on: it was submitted, completed, released or canceled.
@@ -288,6 +291,7 @@ impl AccessRefusal {
             AccessRefusal::AgentDisconnected => "agent_disconnected",
             AccessRefusal::ControllerDeparted => "controller_departed",
             AccessRefusal::TaskNotLinked => "task_not_linked",
+            AccessRefusal::NoCodeTask => "no_code_task",
             AccessRefusal::RepoNotReady => "repo_not_ready",
             AccessRefusal::TaskNotActive => "task_not_active",
             AccessRefusal::DeadlinePassed => "deadline_passed",
@@ -340,6 +344,9 @@ pub fn decide_access(check: &AccessCheck) -> Result<Access, AccessRefusal> {
     }
     if !check.task.has_linked_repository {
         return Err(AccessRefusal::TaskNotLinked);
+    }
+    if check.task.no_code {
+        return Err(AccessRefusal::NoCodeTask);
     }
     coding_work_allowed(check.request, check.link).map_err(|_| AccessRefusal::RepoNotReady)?;
     let repo_id = check.link_repo_id.ok_or(AccessRefusal::RepoNotReady)?;

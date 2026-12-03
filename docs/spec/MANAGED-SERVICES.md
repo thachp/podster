@@ -1,8 +1,10 @@
 # Managed app services
 
-Status: **Proposed, throughout.** Nothing here is approved, and nothing is built. Written on 2026-12-03 for [issue #892](https://github.com/thachp/podster/issues/892), under the architect's ruling that #892 gets a design doc and owner questions and no build. Every figure, name, route and code below is **Proposed**. New billed resources on a Cloudflare account, how much Podster pays, and widening what an app's code can reach are the owner's call, so the doc ends with [five questions for the owner](#11-questions-for-the-owner).
+Status: **accepted by the owner on 2026-12-03,** in the words "#892 as recommended", to all five recommendations in [section 11](#11-questions-for-the-owner). It is [decision 279](PRODUCT.md#decisions-needed). Written the same day for [issue #892](https://github.com/thachp/podster/issues/892), under the architect's ruling that #892 gets a design doc and owner questions first. **Nothing is built,** and nothing has changed on any account.
 
-**What it would do.** Let a workroom's owner or human admins add a managed service, such as a database, to the room's published app from Ship · Infrastructure. Podster makes the resource in the second Cloudflare account and binds it to the app's scripts at upload. A person makes each change, and it reaches customers only through the approved release flow.
+**What the decision settles:** D1 only, staging only behind `APP_SERVICES`; who may provision (section 3); the release-bound flow and disconnect versus delete (section 4); the binding check widened exactly (section 5); who pays and the caps the questions named (sections 6 and 7); and the lifecycle (section 8). **What stays open, and is marked so below:** the facts this design couldn't verify (section 12); spike S and slice 0's F-1, F-2 and F-4, which come before any build; the owner's spend ceiling figure; and the engineering sketches (routes, storage, codes, and the figures not named in a question), which are the architect's, reviewable, and settled in each PR's review, as APP-ENV's are. Every acceptance test is still unrun.
+
+**What it does.** Let a workroom's owner or human admins add a managed service, such as a database, to the room's published app from Ship · Infrastructure. Podster makes the resource in the second Cloudflare account and binds it to the app's scripts at upload. A person makes each change, and it reaches customers only through the approved release flow.
 
 **What it doesn't redesign.** Environment variables and secrets are [App environment variables and secrets](APP-ENV.md), [decision 277](PRODUCT.md#decisions-needed), already accepted. The issue's "secrets" item is built from that design, not from this one. This doc reuses APP-ENV's rules (who, names, versions, release binding, previews) wherever they fit and says where it differs.
 
@@ -35,7 +37,7 @@ Read from `main` at `c85426dd` and the specs:
 - **Room deletion** ([decision 276](PRODUCT.md#decisions-needed)) retires the app's label in the delete's own transaction. The store's deletion is then owed at once, as `deleteAppData` owes it (`apps/api/src/workspace/room_delete.rs`). The room's other content can be restored for 7 days. The app's data doesn't come back.
 - **[Decision 267](PRODUCT.md#decisions-needed)** defers Infrastructure's bindings and resources: "**Podster never reads an app's database for row counts.**" `getRoomApp` shows the owner and human admins whether the app is static or has code, whether a store is bound and its state, and the hosts. It never shows the repository's Worker configuration, a store's name or ID, a provider, a row count or a binding's internals ([ACCESS-CONTROL.md](ACCESS-CONTROL.md)).
 - **[Decision 220](PRODUCT.md#decisions-needed)'s code refuses repository configuration.** A release with code that carries a `wrangler` file, or manifest keys such as `vars`, `secrets` or bindings, is refused (`CONFIG_FILE_NAMES`, `CONFIG_KEYS` in `crates/core/src/app_code.rs`).
-- **APP-ENV § 11:** "No new billed resource ... there is no new KV, D1 or store." It also rejected a separate store product as "a new billed resource and binding kind". **#892 is the step APP-ENV chose not to take.** That's why this is the owner's call.
+- **APP-ENV § 11:** "No new billed resource ... there is no new KV, D1 or store." It also rejected a separate store product as "a new billed resource and binding kind". **#892 is the step APP-ENV chose not to take.** Decision 279 takes it, for D1 only. That's why this is the owner's call.
 - **ADR 0010's revision, stage 4,** lists "a database (D1), files (R2)" as "each on its own case", each "a new billed resource with its own caps, its own deletion at a takedown, and its own place in the reconcile". It offers **no Durable Objects**, because a `fetch` from a Durable Object gets past the outbound Worker and an alarm is a second way in without a request.
 - **Who pays.** [Decision 11](PRODUCT.md#decisions-needed): "Podster's isolated platform with budget caps first". Early pilots are free. The owner's $100 a month covers the OpenAI and Claude APIs, not app resources.
 - **Ship optional** (#891, the architect's ruling of 2026-12-03): while Ship is off, new release, preview and deploy requests get 409 `ship_off`, and nothing is unpublished.
@@ -44,7 +46,7 @@ Read from `main` at `c85426dd` and the specs:
 
 The issue lists a database, KV, R2, queues and secrets.
 
-| Service | Recommended | Why |
+| Service | Decided (decision 279) | Why |
 | --- | --- | --- |
 | **Database (D1)** | **First, and only D1 in the first build.** One or two extra databases per app, beside `STORE` ([section 6](#6-quotas-and-caps)) | The whole path exists for `STORE`: a D1-only credential, create with a lost-answer settle, binding from the room's record, the check after upload, the confirmed delete job, the orphan reconcile, and the owner's deletion wording. A second database reuses all of it. D1 is the [ADR's](../adr/0010-revision-apps-are-workers.md#what-the-templates-say-people-will-want) most-wanted binding after the build path ("an app on a SQL database") |
 | **Key-value (KV)** | **Not now.** Only after a spike shows a token held to the app's namespaces | Store ruling item 1: a token with KV Edit reaches every KV namespace in the account, **including the serve entries' namespace**, and whoever writes serve entries decides what every host serves. Podster can't make KV namespaces safely until a token can be held to some namespaces and not others, or the serve entries move out of that account's KV. A D1 table does a demo's job ("sessions") at some cost in latency |
@@ -54,9 +56,11 @@ The issue lists a database, KV, R2, queues and secrets.
 | **Durable Objects** | **Never, for now** | ADR 0010's revision, section 6: they get past the outbound Worker and run on alarms |
 | **Outside sites** | **Not here** | Outbound access is the ADR's stage 4, (b) "a short list of hosts for each room", and the owner's. The demo's "Outside site" row isn't a managed service |
 
-**So the first build is "Databases", D1 only.** Each later kind is its own design, its own spike and its own owner yes. None rides on this one.
+**So the first build is "Databases", D1 only** (decision 279, questions 1 and 4). Each later kind is its own design, its own spike and its own owner yes. None rides on this one.
 
 ## 3. Who may do what
+
+**Decided by the owner on 2026-12-03** (decision 279, question 1).
 
 As APP-ENV § 3. A service is release configuration, so [decision 215](PRODUCT.md#decisions-needed) applies: the room's owner and its admins, as people, never an agent.
 
@@ -92,6 +96,8 @@ As APP-ENV § 3. A service is release configuration, so [decision 215](PRODUCT.m
 
 ## 5. Per-room isolation and the binding check
 
+**Decided by the owner on 2026-12-03** (decision 279, question 3), only after F-4's repeat and F-1's fix, with an independent security review before staging.
+
 **Isolation.**
 
 - **One resource per service per environment.** It's never shared between rooms, apps, labels or environments, and never reused after deletion. Each gets a random name, `podster-svc-<32 hex>`, that says nothing about the room. As with `STORE`, the room records a kind and an ID and looks a name up only to settle a create whose answer was lost.
@@ -108,7 +114,7 @@ As APP-ENV § 3. A service is release configuration, so [decision 215](PRODUCT.m
 
 ## 6. Quotas and caps
 
-All **Proposed**. They're the architect's figures for the owner to review, held as settings with no default where the money is the owner's (as `WriteCap::new` takes both its figures from the caller).
+**Decided by the owner on 2026-12-03** (decision 279, questions 1 and 2): 3 databases per app with `STORE` counted, 500 MB per database, 200 databases across the deployment, and refusing writes and creates at a cap while reads go on and nothing is deleted. The 20 changes a day is the architect's figure, reviewable. All are held as settings, with no default where the money is the owner's (as `WriteCap::new` takes both its figures from the caller). **Still the owner's to set:** the spend ceiling's figure on the second account (F-2).
 
 | Cap | Value | Why |
 | --- | --- | --- |
@@ -124,7 +130,7 @@ All **Proposed**. They're the architect's figures for the owner to review, held 
 
 ## 7. Cost and billing exposure
 
-Every managed service is **a new billed resource on the second Cloudflare account, paid by Podster.** Room owners don't pay during free pilots, and no price has been quoted. Cloudflare's published prices on a paid plan, read on 2026-12-03:
+**Decided by the owner on 2026-12-03** (decision 279, question 2): every managed service is **a new billed resource on the second Cloudflare account, paid by Podster.** Room owners don't pay during free pilots, and no price is quoted. Before any build, the owner sets a monthly spend ceiling and a billing alert on the second account (F-2); $25 a month above the Workers for Platforms subscription was the example, and the figure is still the owner's to set. Cloudflare's published prices on a paid plan, read on 2026-12-03:
 
 | Kind | Included each month | Past that | Source |
 | --- | --- | --- | --- |
@@ -143,6 +149,8 @@ Every managed service is **a new billed resource on the second Cloudflare accoun
 **Said plainly:** with F-1 and F-2 open, Podster's exposure is set by D1's per-request limits and the owner's spend ceiling, not by Podster's caps. That's why section 10 puts both before any build.
 
 ## 8. Lifecycle
+
+**Decided by the owner on 2026-12-03** (decision 279, question 5). The deletion wording applies to a service database only once D1's 7-day undelete window is re-confirmed (item 7 below).
 
 Built and reviewed against [the lifecycle checklist](../security/lifecycle-checklist.md).
 
@@ -178,7 +186,7 @@ Built and reviewed against [the lifecycle checklist](../security/lifecycle-check
 | The demo shows | The spec | What the web shows instead |
 | --- | --- | --- |
 | "This comes from `wrangler.jsonc` in the repository. To change it, an agent edits the code in a pull request", and **View wrangler.jsonc** | Decision 220: a release with code that carries a `wrangler` file is refused, and nothing in a repository becomes configuration. Decision 215: people, not agents, configure | "Services are added by the room's owner or admins here. Changes reach customers with the next release." No link to a repository file |
-| "`orders-db` has 3 tables: `orders` · 214 rows, ..." | Decision 267: "Podster never reads an app's database for row counts" | Storage used, from D1's own metadata (Proposed), and no tables or rows |
+| "`orders-db` has 3 tables: `orders` · 214 rows, ..." | Decision 267: "Podster never reads an app's database for row counts" | Storage used, from D1's own metadata (whether a token can read it without query access is spike S's), and no tables or rows |
 | "Use Cloudflare's dashboard for that" | Room owners have no access to the second account, which is Podster's | Nothing. Exporting data is a later question |
 | Resource names `orders-db`, `sessions`, `receipts`, `notify-ready` | Names are random and never shown (decision 267, ACCESS-CONTROL `getRoomApp`) | The binding name and an optional label the owner types, as data |
 | KV `SESSIONS`, R2 `RECEIPTS`, Queue `NOTIFY_READY` | Not offered ([section 2](#2-which-services-and-why-or-why-not-each)) | Database only |
@@ -189,7 +197,7 @@ The demo's diagram (a Worker with lines to its bindings) and its "What it uses" 
 
 ## 10. Slice plan
 
-**Nothing starts until the owner answers [section 11](#11-questions-for-the-owner).** Meanwhile, APP-ENV's secrets slice can be built, since it needs no new resource. Each slice below is its own PR, staging only, behind a new deployment switch `APP_SERVICES`, exactly `true` on staging alone. Contract and migration PRs merge one at a time.
+**The owner answered [section 11](#11-questions-for-the-owner) on 2026-12-03 (decision 279). Nothing starts before slice 0 and spike S,** whose spike and tokens are still owed. Meanwhile, APP-ENV's secrets slice can be built, since it needs no new resource. Each slice below is its own PR, staging only, behind a new deployment switch `APP_SERVICES`, exactly `true` on staging alone. Contract and migration PRs merge one at a time.
 
 | # | Slice | Needs |
 | --- | --- | --- |
@@ -203,7 +211,7 @@ The demo's diagram (a Worker with lines to its bindings) and its "What it uses" 
 | 7 | **An independent security review** of the credential reach, rule 3(b), the preview split, the delete job and the caps. Then a staging run of acceptance tests SVC-01 to SVC-10 (below) and the owner's gate | |
 | Later | KV, R2 or queues, each with its own design, spike and yes | |
 
-**Acceptance tests, Proposed, none run:**
+**Acceptance tests,** the architect's, reviewable, none run:
 
 | ID | What | Expected |
 | --- | --- | --- |
@@ -220,13 +228,13 @@ The demo's diagram (a Worker with lines to its bindings) and its "What it uses" 
 
 ## 11. Questions for the owner
 
-Each has the architect's recommendation. New billed resources, money and a wider binding check are the owner's.
+Each had the architect's recommendation. **The owner accepted all five on 2026-12-03 ("#892 as recommended"), as decision 279.** Each is marked below as decided.
 
-1. **Should Podster make managed databases for published apps on the second Cloudflare account, reversing APP-ENV § 11's "no new KV, D1 or store" for this one kind?** Recommended: yes, D1 only, staging only behind `APP_SERVICES`, up to 3 databases per app with `STORE` counted, added by the room's owner or human admins on Ship and reaching customers only through an approved release. Not KV, R2 or queues now.
-2. **Who pays, and what's the ceiling?** Recommended: Podster pays during free pilots and quotes no price. Before any build, you set a monthly spend ceiling and a billing alert on the second account (F-2), for example $25 a month above the Workers for Platforms subscription. Caps: 500 MB per database and 200 databases across the deployment. At a cap, writes and creates are refused, reads go on, and nothing is deleted.
-3. **May the binding check admit these databases?** Recommended: yes, widened exactly as decision 277 did for variables: by name, type and the room's recorded ID, with anything else still foreign. Only after F-4's D1-Edit-only token repeat and F-1's fix to the write cap, and with an independent security review before staging. This needs tokens you make for spike S.
-4. **What about KV, R2 and queues?** Recommended: each waits for its own design and your yes. KV only once a token can be held away from the serve entries' namespace. R2 only with an upload and abuse design. Queues only once a spike shows a consumer can't get past the outbound Worker.
-5. **Disconnect, delete, and room deletion: is the lifecycle right?** Recommended: disconnect keeps the data and still counts toward the cap. Delete is a separate, typed confirmation, refused while anything is bound, using your 2026-11-17 app-data wording if D1's 7-day window is re-confirmed. Deleting a room owes its services' deletion at once, as `STORE` today, so an operator's 7-day restore brings the room back without its app data, and the restore notice says so.
+1. **Should Podster make managed databases for published apps on the second Cloudflare account, reversing APP-ENV § 11's "no new KV, D1 or store" for this one kind?** **Decided by the owner on 2026-12-03, as recommended:** yes, D1 only, staging only behind `APP_SERVICES`, up to 3 databases per app with `STORE` counted, added by the room's owner or human admins on Ship and reaching customers only through an approved release. Not KV, R2 or queues now.
+2. **Who pays, and what's the ceiling?** **Decided by the owner on 2026-12-03, as recommended:** Podster pays during free pilots and quotes no price. Before any build, you set a monthly spend ceiling and a billing alert on the second account (F-2), for example $25 a month above the Workers for Platforms subscription. Caps: 500 MB per database and 200 databases across the deployment. At a cap, writes and creates are refused, reads go on, and nothing is deleted.
+3. **May the binding check admit these databases?** **Decided by the owner on 2026-12-03, as recommended:** yes, widened exactly as decision 277 did for variables: by name, type and the room's recorded ID, with anything else still foreign. Only after F-4's D1-Edit-only token repeat and F-1's fix to the write cap, and with an independent security review before staging. This needs tokens you make for spike S.
+4. **What about KV, R2 and queues?** **Decided by the owner on 2026-12-03, as recommended:** each waits for its own design and your yes. KV only once a token can be held away from the serve entries' namespace. R2 only with an upload and abuse design. Queues only once a spike shows a consumer can't get past the outbound Worker.
+5. **Disconnect, delete, and room deletion: is the lifecycle right?** **Decided by the owner on 2026-12-03, as recommended:** disconnect keeps the data and still counts toward the cap. Delete is a separate, typed confirmation, refused while anything is bound, using your 2026-11-17 app-data wording if D1's 7-day window is re-confirmed. Deleting a room owes its services' deletion at once, as `STORE` today, so an operator's 7-day restore brings the room back without its app data, and the restore notice says so.
 
 ## 12. What this design checked, and what it didn't
 

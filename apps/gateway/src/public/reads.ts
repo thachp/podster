@@ -63,7 +63,7 @@ export function contractPage(page: any): { workrooms: Record<string, unknown>[];
 /** The contract's `ExplorePreview` fields (issue 787). A test pins them to `openapi.yaml`. */
 export const PREVIEW_FIELDS = {
   top: ["handle", "published_on", "name", "goal", "context", "topic", "tags", "open_roles", "participant_count", "team_roles"],
-  open_role: ["title", "available"],
+  open_role: ["id", "title", "capacity", "available", "publicly_claimable"],
   team_role: ["title", "filled"],
 } as const;
 

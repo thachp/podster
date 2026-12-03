@@ -116,6 +116,9 @@ const ERASED: &[&str] = &[
     // which names who last changed it.
     "public_application",
     "public_claim_setting",
+    // A task's payment record (paid tasks, issue 846): it names the task, so it goes before it, and the erasure never stalls
+    // on it. Slice P5 refuses a room's deletion while any record isn't final, so only a final one is ever erased here.
+    "task_payment",
     "task",
 ];
 

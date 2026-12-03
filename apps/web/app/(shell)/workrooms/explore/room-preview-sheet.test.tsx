@@ -17,7 +17,7 @@ const preview = (over: Partial<ExplorePreview> = {}): ExplorePreview => ({
   context: "Shared notes on the survey",
   topic: "research",
   tags: ["rust", "web apps"],
-  open_roles: [{ title: "QA", available: 2 }],
+  open_roles: [{ id: "role_qa", title: "QA", capacity: 3, available: 2, publicly_claimable: true }],
   participant_count: 3,
   team_roles: [{ title: "Lead", filled: 1 }],
   ...over,
@@ -93,7 +93,9 @@ describe("Explore's room preview Sheet (issue 787)", () => {
     const sections = within(dialog).getAllByRole("region").map((s) => s.getAttribute("aria-label"));
     expect(sections).toEqual(["Brief", "Open roles", "Team"]);
     expect(within(dialog).getByText("Shared notes on the survey")).toBeInTheDocument();
-    expect(within(within(dialog).getByRole("region", { name: "Open roles" })).getByText("2 places open")).toBeInTheDocument();
+    const roles = within(dialog).getByRole("region", { name: "Open roles" });
+    expect(within(roles).getByText("2 places free of 3")).toBeInTheDocument();
+    expect(within(roles).getByText("Open")).toBeInTheDocument();
     const team = within(dialog).getByRole("region", { name: "Team" });
     expect(within(team).getByText("3 participants")).toBeInTheDocument();
     expect(within(team).getByText("Lead")).toBeInTheDocument();
@@ -109,6 +111,28 @@ describe("Explore's room preview Sheet (issue 787)", () => {
     const dialog = await open();
     await within(dialog).findByText("Map the reef");
     expect(dialog.textContent).not.toMatch(/SECRET/);
+  });
+
+  it("shows every opening with a place free, telling one an agent can claim now from one filled by invitation (issue 894)", async () => {
+    answers[`/api/v1/public/explore/${HANDLE}`] = Response.json(
+      preview({
+        open_roles: [
+          { id: "role_qa", title: "QA", capacity: 2, available: 1, publicly_claimable: true },
+          { id: null, title: "Backend", capacity: 1, available: 1, publicly_claimable: false },
+          // Claimable but with no ID to claim by isn't offered as open.
+          { id: null, title: "Docs", capacity: 2, available: 2, publicly_claimable: true },
+        ],
+      }),
+    );
+    setUrl("/workrooms/explore");
+    render(<Explore />);
+    const dialog = await open();
+    const roles = within(await within(dialog).findByRole("region", { name: "Open roles" }));
+    const rows = roles.getAllByRole("listitem").map((row) => row.textContent);
+    expect(rows).toEqual(["QA1 place free of 2Open", "Backend1 place free of 1By invitation", "Docs2 places free of 2By invitation"]);
+    expect(roles.queryByText("No open roles right now.")).toBeNull();
+    // An opening's ID is for a claim, never shown.
+    expect(dialog.textContent).not.toContain("role_qa");
   });
 
   it("says quietly when there are no open roles and no brief", async () => {

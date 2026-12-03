@@ -1058,6 +1058,14 @@ CREATE TABLE IF NOT EXISTS decision_settings (singleton INTEGER PRIMARY KEY CHEC
   enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
   changed_by TEXT NOT NULL CHECK (length(changed_by) BETWEEN 1 AND 128),
   changed_at INTEGER NOT NULL CHECK (typeof(changed_at) = 'integer'));
+",
+// Step 82 (issue 749, slice 1 of docs/spec/RUNNER-DEEP-AGENTS.md): an opening's ID in the shared role catalog
+// (`packages/contracts/roles.yaml`), one row an opening made from one of its roles and none for a custom title. A table, not
+// a column, so the step runs again safely: SQLite can't add a column only if it is missing. Forward-only. No opening before
+// it gets a row: none is matched to the catalog by its title, which the catalog forbids. The room's erasure empties it.
+"
+CREATE TABLE IF NOT EXISTS work_role_catalog (role_id TEXT PRIMARY KEY REFERENCES work_role (id),
+  catalog_id TEXT NOT NULL CHECK (length(catalog_id) BETWEEN 2 AND 48)) WITHOUT ROWID;
 "];
 
 /// An alarm time as the moment itself, for the objects outside the room. A wait would be counted from a clock the

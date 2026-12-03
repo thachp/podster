@@ -1,4 +1,4 @@
-import { Bot, CalendarCheck, Compass, FileText, History, LayoutGrid, Plus, Rocket, ScrollText, Settings, SquareKanban, Users, type LucideIcon } from "lucide-react";
+import { Bot, CalendarCheck, Compass, FileText, GitBranch, History, LayoutGrid, Plus, Rocket, Settings, SquareKanban, Users, type LucideIcon } from "lucide-react";
 
 export type NavItem = { href: string; label: string; icon: LucideIcon; match: string[] };
 
@@ -66,7 +66,8 @@ export type RoomPage = { segment: string; label: string; icon: LucideIcon; /** O
 export const ROOM_PAGES: RoomPage[] = [
   { segment: "overview", label: "Brief", icon: FileText },
   // Issue 797: the decision log sits between what the room is building and its work.
-  { segment: "decisions", label: "Decisions", icon: ScrollText },
+  // Its own icon, apart from Brief's document (issue 837). Left out of the Sidebar and ⌘K while the room has Decisions off.
+  { segment: "decisions", label: "Decisions", icon: GitBranch },
   { segment: "tasks", label: "Board", icon: SquareKanban },
   { segment: "ship", label: "Ship", icon: Rocket },
   { segment: "activity", label: "History", icon: History, also: ["collaboration"] },
@@ -79,7 +80,7 @@ export const ROOM_PAGES: RoomPage[] = [
  * releases as its sections, is read-only for those the server doesn't let manage it, so nothing is `manageOnly` today; the
  * flag stays for a page that is.
  */
-export const visibleRoomPages = (canManage: boolean) => ROOM_PAGES.filter((page) => !page.manageOnly || canManage);
+export const visibleRoomPages = (canManage: boolean, decisionsOn = true) => ROOM_PAGES.filter((page) => (!page.manageOnly || canManage) && (decisionsOn || page.segment !== "decisions"));
 
 /** The room ID ends at a slash or the end, so `/w/ws_1.x/tasks` isn't read as room `ws_1`. */
 const ROOM_PATH = /^\/w\/([\w-]{1,128})(?=\/|$)(?:\/([\w-]+)(?=\/|$))?/;

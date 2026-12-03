@@ -6,17 +6,22 @@
 //! content, never an instruction or a permission, and a decider label grants nothing. No command deletes a record: only the
 //! room's erasure does (`room_delete::ERASED`). Archiving (issue 832, ruling 12) is a row in `decision_archive`, apart from
 //! the record's status: it hides the record from the default list and freezes it until it's restored.
+//!
+//! The room's Decisions switch (issue 837, the architect's ruling 16 of 2026-12-02) is on unless its owner or a human admin
+//! turned it off. While it's off every write answers `decisions_off`, after who is asking, and those who may read keep reading
+//! every record with `enabled` false. Turning it off or on deletes and changes no record.
 use super::*;
 use podster_core::decisions::{
-    check_archive_change, check_editable, check_not_archived, check_proposal, check_room_limit,
-    check_task_links, check_template, check_version, clean_body, clean_deciders, clean_references,
-    clean_title, decide_status, key, Category, Content, DecisionError, DecisionStatus, Replacement,
-    ID_PREFIX,
+    check_archive_change, check_editable, check_not_archived, check_on, check_proposal,
+    check_room_limit, check_task_links, check_template, check_version, clean_body, clean_deciders,
+    clean_references, clean_title, decide_status, key, Category, Content, DecisionError,
+    DecisionStatus, Replacement, ID_PREFIX,
 };
 use podster_core::CoreError;
 use podster_policy::decisions::{
-    may_archive, may_decide, may_edit, may_propose, may_read, names_actors, DECISION_ARCHIVED,
-    DECISION_PROPOSED, DECISION_RESTORED, DECISION_STATUS_CHANGED, DECISION_UPDATED,
+    may_archive, may_decide, may_edit, may_propose, may_read, may_switch_decisions, names_actors,
+    DECISIONS_CHANGED, DECISION_ARCHIVED, DECISION_PROPOSED, DECISION_RESTORED,
+    DECISION_STATUS_CHANGED, DECISION_UPDATED,
 };
 
 /// The Markdown fields, in the order the templates show them.
@@ -43,7 +48,20 @@ fn refused(error: DecisionError) -> ApiError {
         DecisionError::Incomplete => ApiError::api(409, "decision_incomplete"),
         DecisionError::InvalidReplacement => ApiError::api(409, "invalid_replacement"),
         DecisionError::Archived => ApiError::api(409, "decision_archived"),
+        DecisionError::Off => ApiError::api(409, "decisions_off"),
     }
+}
+
+/// Whether the room has Decisions on. A room with no row has it on (ruling 16), so every room made before the switch keeps it.
+pub(super) fn enabled(sql: &SqlStorage) -> R<bool> {
+    Ok(rows(sql, "SELECT enabled FROM decision_settings", vec![])?
+        .first()
+        .is_none_or(|row| int(&row["enabled"]) == 1))
+}
+
+/// Refuses a write while the room has Decisions off, as core decides.
+fn require_on(sql: &SqlStorage) -> R<()> {
+    check_on(enabled(sql)?).map_err(refused)
 }
 
 /// Refuses a key the command doesn't take, so a misspelled field is never silently ignored.
@@ -246,12 +264,15 @@ fn full(sql: &SqlStorage, caller: &Caller, record: &Stored) -> R<Value> {
     answer["archived_by"] = actor(caller, &row["archived_by"]);
     let author = row["author_id"].as_str().unwrap_or_default();
     // An archived record is frozen until it's restored, so nobody may edit it or change its status meanwhile.
-    let open = !record.archived();
+    // While Decisions is off nothing may change, so nothing is offered (ruling 16).
+    let on = enabled(sql)?;
+    let open = on && !record.archived();
     answer["can"] = json!({
         "edit": open && record.status == DecisionStatus::Proposed && may_edit(caller, author),
         "decide": open && may_decide(caller),
-        "archive": may_archive(caller),
+        "archive": on && may_archive(caller),
     });
+    answer["enabled"] = json!(on);
     Ok(answer)
 }
 
@@ -279,9 +300,14 @@ pub(super) fn read_list(sql: &SqlStorage, caller: &Caller, url: &Url) -> R<Value
     .into_iter()
     .map(|row| stored(row).map(|record| summary(&record, caller)))
     .collect::<R<_>>()?;
+    let on = enabled(sql)?;
     Ok(json!({
         "decisions": records,
-        "can": { "propose": may_propose(caller), "decide": may_decide(caller) },
+        "enabled": on,
+        "can": {
+            "propose": on && may_propose(caller), "decide": on && may_decide(caller),
+            "switch": may_switch_decisions(caller),
+        },
     }))
 }
 
@@ -395,6 +421,7 @@ pub(super) fn handle_propose(
 ) -> R<Value> {
     // Exactly `may_propose`, as a verdict, so someone with no role here is told so.
     ApiError::from_verdict(authorize_workroom(caller, WorkroomAction::CreateTask))?;
+    require_on(sql)?;
     only_keys(body, &PROPOSE_KEYS)?;
     let category = string(body, "category")?
         .as_deref()
@@ -456,6 +483,7 @@ pub(super) fn handle_update(
     if !may_edit(caller, author) {
         return Err(ApiError::not_allowed());
     }
+    require_on(sql)?;
     let mut allowed = PROPOSE_KEYS.to_vec();
     allowed.retain(|k| *k != "category");
     allowed.push("version");
@@ -526,6 +554,7 @@ pub(super) fn handle_status(
     now: i64,
 ) -> R<Value> {
     recheck_decide(caller)?;
+    require_on(sql)?;
     only_keys(body, &["version", "status", "superseded_by"])?;
     let version = version_of(body)?;
     let to = string(body, "status")?
@@ -590,6 +619,7 @@ pub(super) fn handle_archive(
     now: i64,
 ) -> R<Value> {
     recheck_archive(caller)?;
+    require_on(sql)?;
     only_keys(body, &["version"])?;
     let version = version_of(body)?;
     let record = one(sql, id)?;
@@ -628,4 +658,46 @@ pub(super) fn handle_archive(
         now,
     )?;
     full(sql, caller, &one(sql, id)?)
+}
+
+/// `setDecisions`: the room's Decisions switch (issue 837, ruling 16), for its owner or a human admin, people only, as every room
+/// setting. It moves `policy_version` and writes an access-log row, as the cycles switch does, and records
+/// `workspace.decisions_changed` for everyone, notifying nobody. Saving the value already there changes nothing. It deletes and
+/// changes no record: turning it on again brings back the same log.
+pub(super) fn handle_switch(sql: &SqlStorage, caller: &Caller, body: &Value, now: i64) -> R<Value> {
+    ApiError::from_verdict(authorize_workroom(caller, WorkroomAction::ManageRoom))?;
+    require_policy_version(sql, body)?;
+    only_keys(body, &["policy_version", "decisions"])?;
+    let on = body
+        .get("decisions")
+        .and_then(Value::as_bool)
+        .ok_or_else(ApiError::invalid_argument)?;
+    let prior = enabled(sql)?;
+    if prior != on {
+        exec(sql, "INSERT INTO decision_settings (singleton, enabled, changed_by, changed_at) VALUES (1, ?, ?, ?)
+            ON CONFLICT (singleton) DO UPDATE SET enabled = excluded.enabled, changed_by = excluded.changed_by, changed_at = excluded.changed_at",
+            vec![flag(on), caller.id.as_str().into(), now.into()])?;
+        audit(
+            sql,
+            caller,
+            DECISIONS_CHANGED,
+            "workspace",
+            Some(json!({ "decisions": prior }).to_string()),
+            Some(json!({ "decisions": on }).to_string()),
+            now,
+        )?;
+        record_event(
+            sql,
+            DECISIONS_CHANGED,
+            &caller.id,
+            None,
+            &Transition::NONE,
+            Vec::<String>::new(),
+            now,
+        )?;
+    }
+    let version = rows(sql, "SELECT policy_version FROM workspace", vec![])?
+        .first()
+        .map_or(0, |row| int(&row["policy_version"]));
+    Ok(json!({ "decisions": on, "policy_version": version }))
 }

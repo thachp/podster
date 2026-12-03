@@ -272,3 +272,40 @@ describe("Planning's Cycles switch (CYCLES.md, ruling 1)", () => {
     expect(row("Cycles")).toHaveTextContent("Bring this workroom back to change this.");
   });
 });
+
+describe("Planning's Decisions switch (issue 837, ruling 16)", () => {
+  const userEvent = async () => (await import("@testing-library/user-event")).default.setup();
+
+  it("is on by default for the owner, saying turning it off keeps every record", async () => {
+    await show();
+    const decisions = row("Decisions");
+    expect(within(decisions).getByRole("switch", { name: "Decisions" })).toHaveAttribute("aria-checked", "true");
+    expect(decisions).toHaveTextContent("Turning this off hides Decisions and keeps every record.");
+    expect(decisions).toHaveTextContent("The owner and room admins can change this.");
+  });
+
+  it("sends the room's policy version and the new value to its own route, and shows the server's answer only", async () => {
+    const sent: { url: string; method?: string; body: unknown }[] = [];
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      sent.push({ url, method: init?.method, body: JSON.parse(String(init?.body ?? "null")) });
+      return new Response(JSON.stringify({ decisions: false, policy_version: 4 }), { status: 200 });
+    });
+    const user = await userEvent();
+    await show();
+    const toggle = within(row("Decisions")).getByRole("switch", { name: "Decisions" });
+    await user.click(toggle);
+    expect(sent).toEqual([{ url: "/api/v1/workspaces/ws_1/decision-log", method: "PUT", body: { policy_version: 3, decisions: false } }]);
+    expect(toggle).toHaveAttribute("aria-checked", "true");
+    expect(await within(row("Decisions")).findByText("Decisions is off. Nothing was deleted.")).toBeInTheDocument();
+  });
+
+  it("says what off means, and is read-only for someone who doesn't manage the room", async () => {
+    state.me = "per_member";
+    state.room = { id: "ws_1", name: "Launch room", owner: "per_owner", owner_org: "org_a", status: "active", policy_version: null, decisions_enabled: false, members: [{ principal_id: "per_member", kind: "person", org_id: "org_a", role: "member" }] };
+    await show();
+    const decisions = row("Decisions");
+    expect(within(decisions).queryByRole("switch")).toBeNull();
+    expect(decisions).toHaveTextContent("Off");
+    expect(decisions).toHaveTextContent("Decisions is off, so nothing can be proposed or changed. Every record is kept");
+  });
+});

@@ -43,6 +43,9 @@ pub enum DecisionError {
     InvalidReplacement,
     /// `decision_archived`: an archived record changes only by being restored.
     Archived,
+    /// `decisions_off`: the room has Decisions turned off (issue 837, the architect's ruling 16 of 2026-12-02), so no record
+    /// is proposed, edited, decided, archived or restored until it's turned on again. Every record stays.
+    Off,
 }
 
 /// A decision's category, fixed when it's made, since its key's prefix comes from it.
@@ -266,6 +269,17 @@ pub fn check_proposal(content: &Content) -> Result<(), DecisionError> {
         return Err(DecisionError::InvalidArgument("context"));
     }
     Ok(())
+}
+
+/// Whether a decision write may go ahead with the room's Decisions switch as it is (issue 837, ruling 16): only while it's on.
+/// Checked after who is asking, and before anything about the record, so a room with Decisions off always answers as off.
+/// Reads never ask this: those who may read keep reading every record while it's off.
+pub fn check_on(on: bool) -> Result<(), DecisionError> {
+    if on {
+        Ok(())
+    } else {
+        Err(DecisionError::Off)
+    }
 }
 
 /// An archived record is frozen: no edit and no status change until it's restored. Checked before any other rule, so an

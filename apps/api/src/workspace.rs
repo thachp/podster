@@ -2538,6 +2538,8 @@ mod queries {
             "access": access_json(caller.kind, caller.role, caller.scopes),
             "policy_version": manages.then(|| room["policy_version"].clone()), "members": listed,
             "cycles_enabled": super::cycles::enabled(sql)?,
+            // The room's Decisions switch (issue 837): on unless its owner or an admin turned it off.
+            "decisions_enabled": super::decisions::enabled(sql)?,
             // Beside the brief, for everyone who reads it (issue 782). Never in a public read.
             "tags": super::room_tags::read(sql)?,
         });
@@ -5476,6 +5478,15 @@ impl Workspace {
                 stops_when_archived,
                 test_fail,
                 move |sql, who, now| cycles::handle_create(sql, &who.caller, &body, now),
+            ),
+            // The room's Decisions switch (issue 837): a room setting, the owner's or a human admin's, people only.
+            (Method::Put, ["decision-log"]) => self.command(
+                &identity,
+                key,
+                hash,
+                stops_when_archived,
+                test_fail,
+                move |sql, who, now| decisions::handle_switch(sql, &who.caller, &body, now),
             ),
             // The room's decision log (DECISIONS.md): proposing and editing, then a status change, people only, whose
             // authority is checked again before a stored answer is replayed.

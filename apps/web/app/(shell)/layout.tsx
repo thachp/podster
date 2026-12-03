@@ -27,7 +27,7 @@ export default async function ShellLayout({ children }: { children: React.ReactN
       staleOrg={staleOrg}
       // Unknown isn't zero, so a failed read shows no count rather than a false one.
       unread={identity.ok ? identity.data.inbox_unread : null}
-      room={room ? { id: room.id, name: room.name, canManage: canManageWorkroom(room) } : null}
+      room={room ? { id: room.id, name: room.name, canManage: canManageWorkroom(room), decisionsOn: room.decisions_enabled !== false } : null}
       sidebarOpen={jar.get(SIDEBAR_COOKIE)?.value !== "false"}
       rooms={rooms ? (rooms.ok && Array.isArray(rooms.data?.workspaces) ? { ok: true, rows: rooms.data.workspaces } : { ok: false }) : null}
       orgs={organizations.ok ? organizations.data.organizations.map(({ id, name, personal, role }) => ({ id, name, personal: Boolean(personal), role })) : null}

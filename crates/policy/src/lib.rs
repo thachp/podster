@@ -446,6 +446,8 @@ pub fn denied_change_name(method: &str, route: &[&str]) -> Option<&'static str> 
         ("POST", ["cycles", _, "update"]) => "room.update_cycle",
         ("POST", ["cycles", _, "end"]) => "room.end_cycle",
         ("PUT", ["tasks", _, "cycle"]) => "task.set_cycle",
+        // Turning the room's Decisions on or off (issue 837): a room setting, as the cycles switch is.
+        ("PUT", ["decision-log"]) => "room.set_decisions",
         ("POST", ["decisions"]) => "decision.propose",
         ("POST", ["decisions", _, "update"]) => "decision.update",
         ("POST", ["decisions", _, "status"]) => "decision.set_status",
@@ -801,7 +803,7 @@ pub fn may_decide_review(kind: PrincipalKind, room_requires_person: bool) -> boo
 
 /// Room events anyone in the room can see, whatever their scope: what they can already read in the room's brief and
 /// openings. Everything else about the room, such as who joined or left, follows what they can see of its participants.
-pub const EVENTS_FOR_EVERYONE: [&str; 18] = [
+pub const EVENTS_FOR_EVERYONE: [&str; 19] = [
     "workspace.created",
     "workspace.archived",
     "workspace.unarchived",
@@ -815,6 +817,8 @@ pub const EVENTS_FOR_EVERYONE: [&str; 18] = [
     "workspace.review_policy_changed",
     // Cycles turned on or off change what everyone in the room sees (CYCLES.md, section 7). Which way is in the audit log.
     cycles::CYCLES_CHANGED,
+    // So does turning Decisions on or off (issue 837). Which way is in the audit log.
+    decisions::DECISIONS_CHANGED,
     // Everyone in a room should know when what it says becomes public, or stops being (ADR 0008). IDs only.
     "room.published",
     "room.unpublished",

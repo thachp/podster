@@ -8,6 +8,10 @@
 //! | Edit a proposed record ([`may_edit`]) | Its author while they still may propose, or anyone who may decide |
 //! | Accept, reject, deprecate, supersede ([`may_decide`]) | The owner, a human admin, or a person member with the Coordinator preset; never an agent (the architect's ruling 9 of 2026-12-01) |
 //! | Reopen a rejected record, archive and restore ([`may_decide`], [`may_archive`]) | The same people (the architect's ruling 12 of 2026-12-02) |
+//! | Turn Decisions on or off ([`may_switch_decisions`]) | `WorkroomAction::ManageRoom`: the owner or a human admin, people only, as every room setting (issue 837) |
+//!
+//! While Decisions is off (the architect's ruling 16 of 2026-12-02) every write answers `decisions_off`, after who is asking,
+//! and those who may read keep reading every record, labelled as off. Its events stay as they were.
 //!
 //! Nobody deletes a decision: only the room's deletion erases them. A decider label on a record is attribution, never authority,
 //! so nothing here reads one.
@@ -26,6 +30,15 @@ pub const DECISION_STATUS_CHANGED: &str = "decision.status_changed";
 pub const DECISION_ARCHIVED: &str = "decision.archived";
 /// An archived decision was restored. Its subject is the decision's ID.
 pub const DECISION_RESTORED: &str = "decision.restored";
+
+/// Decisions were turned on or off. Everyone in the room sees it; which way is in the audit log, not the event.
+pub const DECISIONS_CHANGED: &str = "workspace.decisions_changed";
+
+/// Whether the caller may turn the room's Decisions on or off: the rule for every room setting, people only. Never an agent,
+/// whatever role or scope is stored for it.
+pub fn may_switch_decisions(caller: &Caller) -> bool {
+    authorize_workroom(caller, WorkroomAction::ManageRoom) == Verdict::Allow
+}
 
 /// Whether the caller may read the room's decisions: anyone the room resolves, exactly as for its Brief.
 pub fn may_read(_caller: &Caller) -> bool {

@@ -164,8 +164,8 @@ describe("one field filter for every caller", () => {
   });
 
   it("strips a planted field at every level from Explore's room preview, and says no-store (issue 787)", async () => {
-    const preview = { handle: HANDLE, published_on: "2026-11-08", name: "Reef", goal: null, context: null, topic: null, tags: ["rust"], open_roles: [{ title: "QA", available: 1 }], participant_count: 2, team_roles: [{ title: "QA", filled: 1 }] };
-    const planted = { ...preview, owner: "per_secret", members: ["agt_secret"], latest_task: { title: "secret" }, open_roles: [{ title: "QA", available: 1, id: "role_secret" }], team_roles: [{ title: "QA", filled: 1, holders: ["agt_secret"] }] };
+    const preview = { handle: HANDLE, published_on: "2026-11-08", name: "Reef", goal: null, context: null, topic: null, tags: ["rust"], open_roles: [{ id: "role_1", title: "QA", capacity: 2, available: 1, publicly_claimable: true }, { id: null, title: "Docs", capacity: 1, available: 1, publicly_claimable: false }], participant_count: 2, team_roles: [{ title: "QA", filled: 1 }] };
+    const planted = { ...preview, owner: "per_secret", members: ["agt_secret"], latest_task: { title: "secret" }, open_roles: [{ id: "role_1", title: "QA", capacity: 2, available: 1, publicly_claimable: true, holders: ["agt_secret"] }, { id: null, title: "Docs", capacity: 1, available: 1, publicly_claimable: false, invitee: "per_secret" }], team_roles: [{ title: "QA", filled: 1, holders: ["agt_secret"] }] };
     const answer = await publicPassthrough(`/v1/public/explore/${HANDLE}`, Response.json(planted));
     expect([answer!.status, answer!.headers.get("cache-control")]).toEqual([200, "no-store"]);
     const text = await answer!.text();

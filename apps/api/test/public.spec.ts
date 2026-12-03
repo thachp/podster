@@ -263,7 +263,7 @@ describe("the canary test (M4-01)", () => {
 });
 
 describe("Explore's room preview (issue 787)", () => {
-  const FIELDS = [".context", ".goal", ".handle", ".name", ".open_roles", ".open_roles[].available", ".open_roles[].title", ".participant_count", ".published_on", ".tags", ".team_roles", ".team_roles[].filled", ".team_roles[].title", ".topic"];
+  const FIELDS = [".context", ".goal", ".handle", ".name", ".open_roles", ".open_roles[].available", ".open_roles[].capacity", ".open_roles[].id", ".open_roles[].publicly_claimable", ".open_roles[].title", ".participant_count", ".published_on", ".tags", ".team_roles", ".team_roles[].filled", ".team_roles[].title", ".topic"];
 
   it("shows a public room's public fields only, with no task, ID or private text", async () => {
     const canaries: string[] = [];
@@ -277,7 +277,8 @@ describe("Explore's room preview (issue 787)", () => {
     expect([open.status, invitedOnly.status]).toEqual([200, 200]);
     const handle = await publish(id);
 
-    const ids = [id, OWNER.id, ADMIN.id, AGENT.id, ORG, task.body.id, open.body.id, invitedOnly.body.id];
+    // The publicly claimable opening's ID is the one the room's page already gives, for a claim (issue 894). No other ID is.
+    const ids = [id, OWNER.id, ADMIN.id, AGENT.id, ORG, task.body.id, invitedOnly.body.id];
     for (const reader of [STRANGER, OUTSIDE_AGENT, OWNER]) {
       const answer = await preview(handle, reader);
       expect(answer.status, answer.text).toBe(200);
@@ -286,7 +287,12 @@ describe("Explore's room preview (issue 787)", () => {
       // Exactly the contract's top-level fields, and nothing deeper that it doesn't name.
       expect(Object.keys(answer.body).sort()).toEqual(FIELDS.filter((f) => !f.includes("[]") && f.lastIndexOf(".") === 0).map((f) => f.slice(1)));
       for (const path of keyPaths(answer.body)) expect(FIELDS, path).toContain(path);
-      expect(answer.body).toMatchObject({ handle, name: "Open research room", goal: "Map the reef", context: "Shared notes on the survey", open_roles: [{ title: "Reviewer", available: 1 }], participant_count: 3 });
+      expect(answer.body).toMatchObject({ handle, name: "Open research room", goal: "Map the reef", context: "Shared notes on the survey", participant_count: 3 });
+      // Every opening with a place free, the invited-only one marked as such with no ID (issue 894).
+      expect(answer.body.open_roles).toEqual([
+        { id: open.body.id, title: "Reviewer", capacity: 1, available: 1, publicly_claimable: true },
+        { id: null, title: "Diver", capacity: 1, available: 1, publicly_claimable: false },
+      ]);
       expect(answer.body.published_on).toBe(new Date().toISOString().slice(0, 10));
     }
   });

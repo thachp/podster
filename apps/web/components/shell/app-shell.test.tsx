@@ -62,11 +62,11 @@ describe("the Sidebar", () => {
   it("is one Sidebar for everyone: Today, then the Workroom part, then the Agents part (decision 261, the demo since 2026-11-28)", () => {
     shell({ at: null });
     const navs = screen.getAllByRole("navigation").filter((nav) => nav.getAttribute("aria-label") !== "Breadcrumb");
-    expect(navs.map((nav) => within(nav).getAllByRole("link").map((link) => link.textContent))).toEqual([["Today"], ["Brief", "Decisions", "Board", "Ship", "History", "Team", "Settings"], ["Your agents", "Explore"]]);
+    expect(navs.map((nav) => within(nav).getAllByRole("link").map((link) => link.textContent))).toEqual([["Today"], ["Brief", "Decisions", "Board", "Ship", "History", "Team", "Settings"], ["Explore", "Your agents"]]);
     expect(screen.getByRole("link", { name: "Today" })).toHaveAttribute("href", "/attention");
     // Each part is named by its visible label.
     expect(screen.getByText("Workroom")).toHaveAttribute("id", "sidebar-part-workroom");
-    expect(names("Agents")).toEqual(["Your agents", "Explore"]);
+    expect(names("Agents")).toEqual(["Explore", "Your agents"]);
   });
 
   it("outside a room keeps the workroom card and a Personal room's pages, not a Your workrooms link (owner, 2026-11-29)", () => {
@@ -162,7 +162,7 @@ describe("the Sidebar", () => {
     expect(screen.queryByRole("link", { name: "Your workrooms" })).toBeNull();
     expect(names("Today")).toEqual(["Today"]);
     expect(screen.getByRole("link", { name: "Today" })).toHaveAttribute("href", "/attention");
-    expect(names("Agents")).toEqual(["Your agents", "Explore"]);
+    expect(names("Agents")).toEqual(["Explore", "Your agents"]);
   });
 
   it("Today scoped to a room is inside it: its card, Today current, and no room page (slice 4)", () => {
@@ -538,6 +538,87 @@ describe("the workroom switcher", () => {
     setUrl("/workrooms");
     shell({ at: null });
     expect(screen.getAllByRole("link").filter((link) => link.getAttribute("aria-current") === "page")).toEqual([]);
+  });
+});
+
+describe("the agent shortcuts (issue 893)", () => {
+  const agent = (id: string, over: Record<string, unknown> = {}) => ({ id, org_id: "org_2", name: `Agent ${id}`, description: null, created_at: 1, revoked_at: null, archived_at: null, ...over });
+  const directory = (agents: unknown[]) => {
+    fetchMock.mockImplementation(async (input) => (input === "/api/agents" ? new Response(JSON.stringify({ agents, truncated: false }), { headers: { "content-type": "application/json" } }) : new Response("null")));
+  };
+  const shortcutNames = () =>
+    within(screen.getByRole("list", { name: "Agent shortcuts" }))
+      .getAllByRole("link")
+      .map((link) => link.textContent);
+
+  it("lists up to five of the acting organization's agents under Your agents, in Your agents' order, each to its profile", async () => {
+    directory([agent("agt_1"), agent("agt_x", { org_id: "org_1" }), agent("agt_2"), agent("agt_3"), agent("agt_4"), agent("agt_5"), agent("agt_6")]);
+    shell({ at: null });
+    await waitFor(() => expect(shortcutNames()).toEqual(["Agent agt_1", "Agent agt_2", "Agent agt_3", "Agent agt_4", "Agent agt_5"]));
+    expect(names("Agents")).toEqual(["Explore", "Your agents", "Agent agt_1", "Agent agt_2", "Agent agt_3", "Agent agt_4", "Agent agt_5"]);
+    expect(screen.getByRole("link", { name: "Agent agt_1" })).toHaveAttribute("href", "/profiles/agents/agt_1");
+    // Indented under Your agents, inside its item.
+    expect(screen.getByRole("link", { name: "Your agents" }).closest("li")).toContainElement(screen.getByRole("list", { name: "Agent shortcuts" }));
+    expect(fetchMock.mock.calls.filter(([url]) => url === "/api/agents")).toHaveLength(1);
+  });
+
+  it("leaves out archived and revoked agents, and shows just the two links when none is left", async () => {
+    directory([agent("agt_off", { revoked_at: 5 }), agent("agt_hid", { revoked_at: 4, archived_at: 6 }), agent("agt_ok")]);
+    const first = shell({ at: null });
+    await waitFor(() => expect(shortcutNames()).toEqual(["Agent agt_ok"]));
+    first.unmount();
+    directory([agent("agt_off", { revoked_at: 5 }), agent("agt_hid", { archived_at: 6 })]);
+    shell({ at: null });
+    await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => url === "/api/agents")).toBe(true));
+    await act(async () => undefined);
+    expect(screen.queryByRole("list", { name: "Agent shortcuts" })).toBeNull();
+    expect(names("Agents")).toEqual(["Explore", "Your agents"]);
+  });
+
+  it("shows just the two links when the directory can't be read", async () => {
+    fetchMock.mockImplementation(async (input) => (input === "/api/agents" ? new Response(JSON.stringify({ error: { code: "unavailable" } }), { status: 503, headers: { "content-type": "application/json" } }) : new Response("null")));
+    shell({ at: null });
+    await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => url === "/api/agents")).toBe(true));
+    await act(async () => undefined);
+    expect(names("Agents")).toEqual(["Explore", "Your agents"]);
+  });
+
+  it("follows an organization switch, and never shows the old organization's agents meanwhile", async () => {
+    directory([agent("agt_2"), agent("agt_1", { org_id: "org_1" })]);
+    const view = shell({ at: null });
+    await waitFor(() => expect(shortcutNames()).toEqual(["Agent agt_2"]));
+    let answer: (value: Response) => void = () => undefined;
+    fetchMock.mockImplementation((input) => (input === "/api/agents" ? new Promise<Response>((resolve) => (answer = resolve)) : Promise.resolve(new Response("null"))));
+    view.rerender(
+      <AppShell account={{ ...account, currentOrg: "org_1" }} room={null} rooms={listed} orgs={orgs}>
+        content
+      </AppShell>,
+    );
+    expect(screen.queryByRole("link", { name: "Agent agt_2" })).toBeNull();
+    await act(async () => answer(new Response(JSON.stringify({ agents: [agent("agt_2"), agent("agt_1", { org_id: "org_1" })], truncated: false }), { headers: { "content-type": "application/json" } })));
+    await waitFor(() => expect(shortcutNames()).toEqual(["Agent agt_1"]));
+  });
+
+  it("marks a shortcut current on its agent's profile, and Your agents only on the list", async () => {
+    directory([agent("agt_1"), agent("agt_2")]);
+    setUrl("/profiles/agents/agt_1");
+    const first = shell({ at: null });
+    await waitFor(() => expect(screen.getByRole("link", { name: "Agent agt_1" })).toHaveAttribute("aria-current", "page"));
+    expect(screen.getByRole("link", { name: "Agent agt_2" })).not.toHaveAttribute("aria-current");
+    expect(screen.getByRole("link", { name: "Your agents" })).not.toHaveAttribute("aria-current");
+    first.unmount();
+    setUrl("/agents");
+    shell({ at: null });
+    await waitFor(() => expect(screen.getByRole("link", { name: "Agent agt_1" })).toBeInTheDocument());
+    expect(screen.getByRole("link", { name: "Your agents" })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("link", { name: "Agent agt_1" })).not.toHaveAttribute("aria-current");
+  });
+
+  it("shows an agent's name as plain text", async () => {
+    directory([agent("agt_1", { name: "<b>Bold</b>\u202e Agent" })]);
+    shell({ at: null });
+    const link = await screen.findByRole("link", { name: "<b>Bold</b> Agent" });
+    expect(link.querySelector("b")).toBeNull();
   });
 });
 

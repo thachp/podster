@@ -100,70 +100,6 @@ type AgentScript = {
   /** Commits the default branch holds. A merge adds the pull request's head. */
   has?: string[];
 };
-/** Commit statuses set on a test's repository, and every call a merge App token made about it. */
-const statuses = new Map<number, { sha: string; state: string; context: string }[]>();
-const mergeCalls: { repo: number; method: string; path: string; permissions: Record<string, string>; status: number; body: unknown }[] = [];
-/** Every call the merge App's seeding token made at setup (the default `.gitignore`), kept apart from its merge-shaped calls. */
-const seedCalls: typeof mergeCalls = [];
-/**
- * Repositories as provisioning left them, for the merge job's readiness read-back (M5 step 7b): Actions off, the two
- * rulesets, an initial commit. Each is one test's own, with its own script, and apart from the provisioning spec's
- * repositories, tokens and call log, which that spec resets while others run.
- */
-type ReadyScript = { readRepo?: number; actionsRead?: number; hideBypass?: boolean; token?: number; workflowRead?: number; limited?: Limited; presenceRevoke?: number; hang?: boolean; gate?: boolean };
-const readyRepos = new Map<number, Repo & { script: ReadyScript }>();
-const readyTokens = new Map<string, number[]>();
-const readyIssued = new Set<string>();
-const readyReads: { repo: number; path: string; scope: number[] }[] = [];
-/**
- * Metadata-only tokens for the whole installation: they read any repository the installation reaches, by ID. Each
- * counts as live on the repository it was first used to ask about, until it's revoked, so a test sees one that wasn't.
- */
-const presenceTokens = new Map<string, number | null>();
-/** Revocations of presence tokens, by the repository each asked about, with the status each got. */
-const presenceRevokes: { repo: number | null; status: number }[] = [];
-const readyRulesets = (): Ruleset[] => [
-  { id: 1, name: "podster-review", target: "branch", enforcement: "active", conditions: { ref_name: { include: ["~DEFAULT_BRANCH"], exclude: [] } }, bypass_actors: [], source_type: "Repository",
-    rules: [{ type: "pull_request", parameters: { required_approving_review_count: 0, dismiss_stale_reviews_on_push: false, require_code_owner_review: false, require_last_push_approval: false, required_review_thread_resolution: false } },
-      { type: "required_status_checks", parameters: { strict_required_status_checks_policy: false, required_status_checks: [{ context: "podster/review", integration_id: FAKE_GITHUB.mergeAppId }] } }] },
-  { id: 2, name: "podster-update", target: "branch", enforcement: "active", conditions: { ref_name: { include: ["~DEFAULT_BRANCH"], exclude: [] } }, bypass_actors: [{ actor_id: FAKE_GITHUB.mergeAppId, actor_type: "Integration", bypass_mode: "always" }], source_type: "Repository",
-    rules: [{ type: "update" }] },
-];
-/** Mints held by `mode: "gate"`, by repository, until a test releases them. */
-const gates = new Map<number, (() => void)[]>();
-/** Tests waiting for a call to reach a gate, by the gate's number: each is answered once one is held there. */
-const gateWatchers = new Map<number, (() => void)[]>();
-/**
- * A pull request of a test's repository, for the server's own read (M5 step 7a). `head_repo` and `base_repo` default to
- * the repository itself; `head_repo: null` is a fork that's gone. `as_number` answers with another number than asked.
- * `padding` makes the description that many bytes long. A null entry removes the pull request.
- */
-type Pull = { head_sha: string; base_sha: string; base_ref?: string; head_repo?: number | null; base_repo?: number; state?: "open" | "closed"; merged?: boolean; merge_commit_sha?: string; merged_by?: number; as_number?: number; padding?: number; draft?: boolean };
-/**
- * An answer that doesn't end (`pullRead: "flood"`): 2 MB with no stated length, then nothing more until the caller gives
- * up. A reader that stops at its bound has its answer at once. One that reads to the end waits out its own time limit.
- */
-const FLOOD_CHUNK = 64 * 1024;
-const FLOOD_BYTES = 2 * 1024 * 1024;
-/** Every read an agent-token App token made, by repository: what it asked for and what the token could do. */
-const agentReads: { repo: number; path: string; permissions: Record<string, string>; status: number }[] = [];
-type AgentToken = { token: string; repo: number[] | "all"; permissions: Record<string, string>; asked: unknown; forRepo: number; app: "agent" | "merge" };
-const agentRepos = new Map<number, AgentScript>();
-const agentTokens: AgentToken[] = [];
-const agentLive = new Set<string>();
-/** `scope` is what the call's token could reach: the whole installation, or these repositories. */
-type Call = { method: string; path: string; body: unknown; auth: "app" | "token" | "bad" | "none"; scope?: "all" | number[] };
-
-let repos = new Map<number, Repo>();
-let tokens = new Map<string, "all" | number[]>();
-let calls: Call[] = [];
-let script: Script = {};
-/** The provisioning spec's script, where a local `script` hides it. */
-const provisioningScript = () => script;
-let nextId = 9000;
-let nextRuleset = 100;
-let creations = 0;
-
 /**
  * Holds a call until the caller has given up on it, so "no answer in time" never rests on this side's clock beating the
  * caller's. It ends when the caller drops the request, or well after any caller's wait, and nobody reads what follows.
@@ -211,515 +147,587 @@ const provisionTokenAnswer = (token: string, asked: any, narrowed: number[] | nu
   return { token, ...(mode === "no_expiry" ? {} : { expires_at: new Date(Date.now() + life).toISOString() }), permissions, repository_selection: reach ? "selected" : "all", ...(reach ? { repositories: reach.map((id) => ({ id, name: `repo-${id}` })) } : {}) };
 };
 
-/** Answers a request to GitHub or to the fake's control host, or returns null for any other host. */
-export async function fakeGithub(request: Request): Promise<Response | null> {
-  const url = new URL(request.url);
-  if (url.hostname === "github-fake.example.com") {
-    if (url.pathname === "/reset") {
-      script = (await request.json()) as Script;
-      repos = new Map();
-      tokens = new Map();
-      calls = [];
-      creations = 0;
-      nextId = script.nextId ?? nextId + 1000;
-      return json({ ok: true });
-    }
-    if (url.pathname === "/script") {
-      script = { ...script, ...((await request.json()) as Script) };
-      return json({ ok: true });
-    }
-    if (url.pathname === "/edit") {
-      const { id, patch } = (await request.json()) as { id: number; patch: Partial<Repo> };
-      const repo = repos.get(id);
-      if (repo) Object.assign(repo, patch);
-      return json({ ok: !!repo });
-    }
-    if (url.pathname === "/agent-repo") {
-      const { id, ...rest } = (await request.json()) as AgentScript & { id: number };
-      const before = agentRepos.get(id) ?? {};
-      agentRepos.set(id, { ...before, ...rest, pulls: { ...(before.pulls ?? {}), ...(rest.pulls ?? {}) } });
-      return json({ ok: true });
-    }
-    if (url.pathname === "/ready-repo") {
-      // Makes this test's repository as provisioning would have left it, or changes it: `actionsEnabled`, `archived`,
-      // `rulesets` (none, no_update, extra_bypass, inactive, extra), and a `script` for its reads.
-      const { id, script: readyScript, rulesets, ...patch } = (await request.json()) as { id: number; script?: ReadyScript; rulesets?: string } & Partial<Repo>;
-      const repo = readyRepos.get(id) ?? { id, name: `repo-${id}`, ownerId: FAKE_GITHUB.orgId, private: false, archived: false, actionsEnabled: false, hasCommit: true, defaultBranch: "main", rulesets: readyRulesets(), settings: { ...ASKED }, workflow: { ...READ_ONLY_WORKFLOWS }, script: {} };
-      Object.assign(repo, patch);
-      if (readyScript) repo.script = readyScript;
-      if (rulesets) {
-        const made = readyRulesets();
-        if (rulesets === "none") repo.rulesets = [];
-        if (rulesets === "no_update") repo.rulesets = [made[0]];
-        if (rulesets === "inactive") repo.rulesets = [made[0], { ...made[1], enforcement: "disabled" }];
-        if (rulesets === "extra_bypass") repo.rulesets = [made[0], { ...made[1], bypass_actors: [...(made[1].bypass_actors ?? []), { actor_id: 1, actor_type: "OrganizationAdmin", bypass_mode: "always" }] }];
-        if (rulesets === "extra") repo.rulesets = [...made, { ...made[1], id: 3, name: "someone-elses" }];
-        if (rulesets === "ready") repo.rulesets = made;
-      }
-      readyRepos.set(id, repo);
-      return json({ ok: true });
-    }
-    if (url.pathname === "/ready-reads") {
-      const repo = Number(url.searchParams.get("repo"));
-      const presence = [...presenceTokens.entries()].filter(([token, about]) => about === repo && readyTokens.has(token)).length;
-      return json({
-        reads: readyReads.filter((r) => r.repo === repo).map(({ repo: _, ...r }) => r),
-        live: [...readyTokens.values()].filter((scope) => scope.includes(repo)).length + presence,
-        presence: { live: presence, revokes: presenceRevokes.filter((r) => r.repo === repo).map((r) => r.status) },
-      });
-    }
-    if (url.pathname === "/merge-calls") {
-      const repo = Number(url.searchParams.get("repo"));
-      return json({ calls: mergeCalls.filter((c) => c.repo === repo).map(({ repo: _, ...c }) => c), seeds: seedCalls.filter((c) => c.repo === repo).map(({ repo: _, ...c }) => c), statuses: statuses.get(repo) ?? [], pulls: agentRepos.get(repo)?.pulls ?? {}, has: agentRepos.get(repo)?.has ?? [] });
-    }
-    if (url.pathname === "/agent-gate") {
-      return json({ waiting: gates.get(Number(url.searchParams.get("repo")))?.length ?? 0 });
-    }
-    // A caller that waits here until a test releases the gate of that number, as a gated mint does.
-    if (url.pathname === "/hold") {
-      const id = Number(url.searchParams.get("repo"));
-      const held = new Promise<void>((open) => gates.set(id, [...(gates.get(id) ?? []), open]));
-      for (const told of gateWatchers.get(id)?.splice(0) ?? []) told();
-      await held;
-      return json({ held: true });
-    }
-    // Answers once a call is held at that gate: at once if one already is. A test waits on this, never on a timer.
-    if (url.pathname === "/gate-reached") {
-      const id = Number(url.searchParams.get("repo"));
-      if (!gates.get(id)?.length) await new Promise<void>((told) => gateWatchers.set(id, [...(gateWatchers.get(id) ?? []), told]));
-      return json({ held: true });
-    }
-    if (url.pathname === "/agent-release") {
-      const { id } = (await request.json()) as { id: number };
-      for (const open of gates.get(id)?.splice(0) ?? []) open();
-      return json({ ok: true });
-    }
-    if (url.pathname === "/agent-reads") {
-      const repo = Number(url.searchParams.get("repo"));
-      return json(agentReads.filter((r) => r.repo === repo).map(({ repo: _, ...r }) => r));
-    }
-    if (url.pathname === "/agent-tokens") {
-      const repo = Number(url.searchParams.get("repo"));
-      return json(agentTokens.filter((t) => t.forRepo === repo).map(({ forRepo: _, app: __, ...t }) => ({ ...t, live: agentLive.has(t.token) })));
-    }
-    if (url.pathname === "/forget-calls") {
-      calls = [];
-      return json({ ok: true });
-    }
-    return json({ calls, repos: [...repos.values()], liveTokens: [...tokens.values()] });
-  }
-  if (url.hostname !== "api.github.com") return null;
-
-  const text = request.method === "GET" ? "" : await request.text();
-  const body = text ? JSON.parse(text) : null;
-  const bearer = request.headers.get("authorization")?.replace(/^Bearer /, "") ?? "";
-  // GitHub reads a percent-encoded path part as the name it encodes, as Podster sends every branch name (slice E7).
-  const path = decodeURIComponent(url.pathname);
-  // The provisioning App reading its own installation, by its JWT, before a repository's "gone" counts. Always healthy
-  // here: this stand-in is shared by every spec file at once, so a test that wants the installation otherwise scripts it
-  // in its own room (`test_installation_answer`), never here. Kept out of the provisioning spec's call log.
-  const installationRoute = request.method === "GET" ? path.match(/^\/app\/installations\/(\d+)$/) : null;
-  if (installationRoute) {
-    const versionedRead = request.headers.get("x-github-api-version") === "2022-11-28" && request.headers.get("accept") === "application/vnd.github+json" && !!request.headers.get("user-agent");
-    if (!versionedRead) return json({ message: "missing headers" }, 400);
-    if (appJwtValid(bearer, installationRoute[1]) !== "provision") return json({ message: "Bad credentials" }, 401);
-    return json({ id: Number(installationRoute[1]), app_id: FAKE_GITHUB.provisionAppId, suspended_at: null, account: { login: FAKE_GITHUB.orgLogin } });
-  }
-  const tokenRoute = path.match(/^\/app\/installations\/(\d+)\/access_tokens$/);
-  const app = tokenRoute && bearer ? appJwtValid(bearer, tokenRoute[1]) : null;
-  const auth: Call["auth"] = !bearer ? "none" : tokenRoute ? (app ? "app" : "bad") : tokens.has(bearer) ? "token" : "bad";
-  const scope = tokens.get(bearer);
-  // The agent-token App's calls are its own, apart from the provisioning tests' log.
-  const agentCall = app === "agent" || app === "merge" || agentLive.has(bearer) || agentTokens.some((t) => t.token === bearer);
-  // A read-back of one test's own repository, by the provisioning App, is that test's and not the provisioning spec's.
-  const wantedIds: unknown = body?.repository_ids;
-  const readyMint = !!tokenRoute && app === "provision" && Array.isArray(wantedIds) && wantedIds.length > 0 && wantedIds.every((id) => readyRepos.has(id as number));
-  // A token for the whole installation that can only read metadata: the read-back asking whether a repository is there.
-  const asked = body?.permissions && typeof body.permissions === "object" ? Object.entries(body.permissions) : [];
-  const presenceMint = !!tokenRoute && app === "provision" && !Array.isArray(wantedIds) && asked.length === 1 && asked[0][0] === "metadata" && asked[0][1] === "read";
-  const readyCall = readyMint || presenceMint || readyIssued.has(bearer);
-  if (!agentCall && !readyCall) calls.push({ method: request.method, path, body, auth, ...(scope ? { scope } : {}) });
-  const versioned = request.headers.get("x-github-api-version") === "2022-11-28" && request.headers.get("accept") === "application/vnd.github+json" && !!request.headers.get("user-agent");
-  if (!versioned) return json({ message: "missing headers" }, 400);
-
-  if (tokenRoute) {
-    if (request.method !== "POST" || auth !== "app") return json({ message: "Bad credentials" }, 401);
-    if (app === "agent" || app === "merge") return agentMint(body, app);
-    if (presenceMint) {
-      const token = `ghs_fake_${crypto.randomUUID().replaceAll("-", "")}`;
-      // It reaches every repository the installation does, which `readyRoute` answers for by ID. Its scope is kept empty,
-      // so it never counts as a live token on another test's repository while it's held.
-      readyTokens.set(token, []);
-      readyIssued.add(token);
-      presenceTokens.set(token, null);
-      return json({ ...provisionTokenAnswer(token, body, null), repository_selection: "all" }, 201);
-    }
-    if (readyMint) {
-      const ids = wantedIds as number[];
-      const refused = readyRepos.get(ids[0])?.script.token;
-      if (refused && refused !== 201) return json({ message: "SECRET-PROVIDER-TEXT" }, refused);
-      // GitHub won't narrow a token to a repository the installation no longer reaches.
-      if (ids.some((id) => readyRepos.get(id)?.deleted)) return json({ message: "There is at least one repository that does not exist or is not accessible to the parent installation." }, 422);
-      const token = `ghs_fake_${crypto.randomUUID().replaceAll("-", "")}`;
-      readyTokens.set(token, ids);
-      readyIssued.add(token);
-      return json(provisionTokenAnswer(token, body, ids), 201);
-    }
-    if (typeof script.token === "object") return limitedAnswer(script.token);
-    if (script.token && script.token !== 201) return json({ message: "SECRET-PROVIDER-TEXT" }, script.token);
-    const token = `ghs_fake_${crypto.randomUUID().replaceAll("-", "")}`;
-    // Narrowed to the repositories asked for, as GitHub does, or good for the whole installation.
-    const wanted = Array.isArray(body?.repository_ids) ? (body.repository_ids as number[]) : null;
-    if (wanted && wanted.some((id) => !repos.has(id))) return json({ message: "no such repository" }, 422);
-    tokens.set(token, wanted ?? "all");
-    return json(provisionTokenAnswer(token, body, wanted, script.tokenMode), 201);
-  }
-  if (agentLive.has(bearer) || agentTokens.some((t) => t.token === bearer)) return seedCall(request, path, bearer, body) ?? agentRead(request, path, bearer) ?? mergeCall(request, path, bearer, body) ?? agentRevoke(request, path, bearer);
-  if (readyIssued.has(bearer)) return readyRoute(request, path, bearer);
-  if (auth !== "token" || !scope) return json({ message: "Bad credentials" }, 401);
-  // A token revokes itself, and is refused from then on.
-  if (path === "/installation/token" && request.method === "DELETE") {
-    if (script.revoke && script.revoke !== 204) return json({ message: "no" }, script.revoke);
-    tokens.delete(bearer);
-    return json(null, 204);
-  }
-  // Nothing else Podster does deletes anything. A test fails if one of these is ever seen.
-  if (request.method === "DELETE" || request.method === "PATCH") return json({ message: "not here" }, 405);
-
-  const creating = path.match(/^\/orgs\/([^/]+)\/repos$/);
-  if (creating && request.method === "POST") {
-    if (creating[1] !== FAKE_GITHUB.orgLogin) return json({ message: "Not Found" }, 404);
-    // A token narrowed to repositories can't make one.
-    if (scope !== "all") return json({ message: "Resource not accessible by integration" }, 403);
-    const modes = script.create ?? ["ok"];
-    const mode = modes[Math.min(creations, modes.length - 1)];
-    creations += 1;
-    if (mode === "forbidden") return json({ message: "SECRET-PROVIDER-TEXT" }, 403);
-    if (mode === "limited") return limitedAnswer({ kind: "primary", seconds: 90 });
-    if (mode === "secondary") return limitedAnswer({ kind: "secondary" });
-    if (mode === "taken" || [...repos.values()].some((r) => r.name === body?.name)) return json({ message: "Repository creation failed.", errors: [{ resource: "Repository", code: "custom", field: "name", message: "name already exists on this account" }] }, 422);
-    if (mode === "error500") return json({ message: "SECRET-PROVIDER-TEXT" }, 500);
-    // Each setting takes what the call asked for, or GitHub's default for one it left out.
-    const settings = Object.fromEntries(Object.entries(GITHUB_DEFAULTS).map(([name, value]) => [name, typeof body?.[name] === "boolean" ? body[name] : value])) as Settings;
-    const repo: Repo = { id: nextId++, name: body?.name, ownerId: mode === "wrong_owner" ? 1 : FAKE_GITHUB.orgId, private: body?.private === true, archived: false, actionsEnabled: true, hasCommit: body?.auto_init === true, defaultBranch: "main", rulesets: [], settings, workflow: { ...READ_ONLY_WORKFLOWS }, ...(script.fresh ?? {}) };
-    repo.rulesets = structuredClone(repo.rulesets);
-    repos.set(repo.id, repo);
-    if (mode === "lost") return json({ message: "SECRET-PROVIDER-TEXT" }, 500);
-    if (mode === "hang") await unanswered(request);
-    if (mode === "no_id") return json({ name: repo.name }, 201);
-    return json(repoView(repo), 201);
-  }
-
-  const scoped = path.match(/^\/repositories\/(\d+)(\/.*)?$/);
-  const repo = scoped ? repos.get(Number(scoped[1])) : undefined;
-  if (!scoped || !repo) return json({ message: "Not Found" }, 404);
-  // A narrowed token sees only its own repositories.
-  if (scope !== "all" && !scope.includes(repo.id)) return json({ message: "Not Found" }, 404);
-  const rest = scoped[2] ?? "";
-  if (rest === "" && request.method === "GET") return script.readRepo ? json({ message: "SECRET-PROVIDER-TEXT" }, script.readRepo) : json(repoView(repo));
-  if (rest === `/branches/${repo.defaultBranch}` && request.method === "GET") return repo.hasCommit ? json({ name: repo.defaultBranch, commit: { sha: "c0".repeat(20) } }) : json({ message: "Branch not found" }, 404);
-  if (rest === "/actions/permissions" && request.method === "GET") return script.actionsRead ? json({ message: "no" }, script.actionsRead) : json({ enabled: repo.actionsEnabled });
-  if (rest === "/actions/permissions/workflow" && request.method === "GET") return json(repo.workflow ?? READ_ONLY_WORKFLOWS);
-  if (request.method !== "GET" && (script.setupLimited ?? 0) > 0) {
-    script.setupLimited = (script.setupLimited ?? 0) - 1;
-    return limitedAnswer(script.setupLimit ?? { kind: "secondary", seconds: 30 });
-  }
-  if (rest === "/actions/permissions/workflow" && request.method === "PUT") {
-    if (script.workflowWrite !== "ignore") repo.workflow = { default_workflow_permissions: body?.default_workflow_permissions, can_approve_pull_request_reviews: body?.can_approve_pull_request_reviews };
-    return json(null, 204);
-  }
-  if (rest === "/actions/permissions" && request.method === "PUT") {
-    if (script.disableActions === "forbidden") return json({ message: "no" }, 403);
-    if (script.disableActions !== "ignore") repo.actionsEnabled = body?.enabled !== false;
-    return json(null, 204);
-  }
-  if (rest === "/rulesets" && request.method === "GET") return json(repo.rulesets.map((r) => ({ id: r.id, name: r.name, source_type: r.source_type })));
-  if (rest === "/rulesets" && request.method === "POST") {
-    const mode = script.ruleset ?? "ok";
-    if (mode === "forbidden") return json({ message: "no" }, 403);
-    const isReview = (body?.rules ?? []).some((r: any) => r.type === "pull_request");
-    const made: Ruleset = { id: nextRuleset++, name: body?.name, target: body?.target, enforcement: mode === "inactive" ? "disabled" : body?.enforcement, conditions: body?.conditions, bypass_actors: [...(body?.bypass_actors ?? []), ...(mode === "extra_bypass" && !isReview ? [{ actor_id: 1, actor_type: "OrganizationAdmin", bypass_mode: "always" }] : [])], rules: body?.rules, source_type: "Repository" };
-    if (!(mode === "drop_review" && isReview) && !(mode === "drop_update" && !isReview)) repo.rulesets.push(made);
-    return json(made, 201);
-  }
-  const one = rest.match(/^\/rulesets\/(\d+)$/);
-  if (one && request.method === "GET") {
-    const found = repo.rulesets.find((r) => r.id === Number(one[1]));
-    if (!found) return json({ message: "Not Found" }, 404);
-    const { bypass_actors, ...visible } = found;
-    return json(script.hideBypass ? visible : found);
-  }
-  return json({ message: "Not Found" }, 404);
-}
-
-/** A token request from the agent-token App, answered as GitHub does: the permissions and repositories it granted. */
-async function agentMint(body: any, app: "agent" | "merge"): Promise<Response> {
-  const wanted = Array.isArray(body?.repository_ids) ? (body.repository_ids as number[]) : null;
-  // A repository the provisioning spec made: the merge App seeds its default `.gitignore` at setup.
-  if (app === "merge" && wanted?.length === 1 && !agentRepos.has(wanted[0]) && repos.has(wanted[0]) && provisioningScript().seed === "mint") return json({ message: "SECRET-PROVIDER-TEXT" }, 403);
-  const script = wanted?.length === 1 ? (agentRepos.get(wanted[0]) ?? (app === "merge" && repos.has(wanted[0]) ? {} : undefined)) : undefined;
-  if (!wanted || !script) return json({ message: "no such repository" }, 422);
-  const mode = script.mode ?? "ok";
-  // The gate first, so a test can change how this mint answers while it waits there.
-  if (mode === "gate") await new Promise<void>((open) => gates.set(wanted[0], [...(gates.get(wanted[0]) ?? []), open]));
-  const now = agentRepos.get(wanted[0]) ?? script;
-  const refused = app === "merge" ? now.mergeMint : now.mint;
-  if (typeof refused === "object") return limitedAnswer(refused);
-  if (refused && refused !== 201) return json({ message: "SECRET-PROVIDER-TEXT" }, refused);
-  if (mode === "slow") await new Promise((resolve) => setTimeout(resolve, 200));
-  const token = `ghs_fake_${crypto.randomUUID().replaceAll("-", "")}`;
-  const permissions: Record<string, string> = { ...(body?.permissions ?? {}), ...(mode === "extra_permission" ? { administration: "write" } : {}) };
-  const scope: number[] | "all" = mode === "wide" ? "all" : mode === "other_repo" ? [...wanted, 1] : wanted;
-  agentLive.add(token);
-  agentTokens.push({ token, repo: scope, permissions, asked: body, forRepo: wanted[0], app });
-  const life = mode === "long_life" ? 7_200_000 : 3_600_000;
-  const repositories = mode === "no_repositories" || scope === "all" ? undefined : scope.map((id) => ({ id, name: `repo-${id}` }));
-  return json({ token, expires_at: new Date(Date.now() + life).toISOString(), permissions, repository_selection: scope === "all" ? "all" : "selected", ...(repositories ? { repositories } : {}) }, 201);
-}
-
 /**
- * The merge App reading or writing a file of a repository the provisioning spec made, as GitHub's contents API answers:
- * the file's text as base64, `404` for none, and a write without a `sha` refused (`422`) where a file is already there.
- * Once any ruleset is on, a write to the default branch is refused (`409`), as the rules refuse it. Each call is logged
- * under `seeds`, apart from the merge App's merge-shaped calls. Null for anything else.
+ * A fresh stand-in with state of its own: repositories, tokens, scripts and the call log. Each Vitest project that
+ * needs its calls kept apart builds one, so one spec file's resets and reads never meet another file's jobs. The
+ * returned handler answers a request to GitHub or to the fake's control host, or returns null for any other host.
  */
-function seedCall(request: Request, path: string, bearer: string, body: any): Response | null {
-  const asked = path.match(/^\/repositories\/(\d+)\/contents\/(.+)$/);
-  const held = agentTokens.find((t) => t.token === bearer);
-  const repo = asked ? repos.get(Number(asked[1])) : undefined;
-  if (!asked || !repo || agentRepos.has(repo.id) || !held || !agentLive.has(bearer)) return null;
-  const answer = (payload: unknown, status = 200) => {
-    seedCalls.push({ repo: repo.id, method: request.method, path, permissions: held.permissions, status, body });
-    return json(payload, status);
-  };
-  const reaches = held.repo === "all" || held.repo.includes(repo.id);
-  if (!reaches || held.app !== "merge" || !held.permissions.contents) return answer({ message: "Resource not accessible by integration" }, 403);
-  const name = decodeURIComponent(asked[2]);
-  const files = (repo.files ??= {});
-  if (request.method === "GET") {
-    const text = files[name];
-    return text === undefined ? answer({ message: "Not Found" }, 404) : answer({ type: "file", path: name, sha: "f1".repeat(20), content: Buffer.from(text).toString("base64") });
-  }
-  if (request.method !== "PUT") return answer({ message: "not here" }, 405);
-  if (held.permissions.contents !== "write") return answer({ message: "Resource not accessible by integration" }, 403);
-  if (repo.rulesets.length > 0) return answer({ message: "Repository rule violations found" }, 409);
-  if (script.seed === "forbidden") return answer({ message: "SECRET-PROVIDER-TEXT" }, 403);
-  if (script.seed === "race") files[name] = "someone-elses\n";
-  if (files[name] !== undefined) return answer({ message: "Invalid request.\n\n\"sha\" wasn't supplied." }, 422);
-  files[name] = Buffer.from(String(body?.content ?? ""), "base64").toString("utf8");
-  return answer({ content: { path: name, sha: "f2".repeat(20) }, commit: { sha: "c1".repeat(20), message: body?.message } }, 201);
-}
+export function createFakeGithub(): (request: Request) => Promise<Response | null> {
+  /** Commit statuses set on a test's repository, and every call a merge App token made about it. */
+  const statuses = new Map<number, { sha: string; state: string; context: string }[]>();
+  const mergeCalls: { repo: number; method: string; path: string; permissions: Record<string, string>; status: number; body: unknown }[] = [];
+  /** Every call the merge App's seeding token made at setup (the default `.gitignore`), kept apart from its merge-shaped calls. */
+  const seedCalls: typeof mergeCalls = [];
+  /**
+   * Repositories as provisioning left them, for the merge job's readiness read-back (M5 step 7b): Actions off, the two
+   * rulesets, an initial commit. Each is one test's own, with its own script, and apart from the provisioning spec's
+   * repositories, tokens and call log, which that spec resets while others run.
+   */
+  type ReadyScript = { readRepo?: number; actionsRead?: number; hideBypass?: boolean; token?: number; workflowRead?: number; limited?: Limited; presenceRevoke?: number; hang?: boolean; gate?: boolean };
+  const readyRepos = new Map<number, Repo & { script: ReadyScript }>();
+  const readyTokens = new Map<string, number[]>();
+  const readyIssued = new Set<string>();
+  const readyReads: { repo: number; path: string; scope: number[] }[] = [];
+  /**
+   * Metadata-only tokens for the whole installation: they read any repository the installation reaches, by ID. Each
+   * counts as live on the repository it was first used to ask about, until it's revoked, so a test sees one that wasn't.
+   */
+  const presenceTokens = new Map<string, number | null>();
+  /** Revocations of presence tokens, by the repository each asked about, with the status each got. */
+  const presenceRevokes: { repo: number | null; status: number }[] = [];
+  const readyRulesets = (): Ruleset[] => [
+    { id: 1, name: "podster-review", target: "branch", enforcement: "active", conditions: { ref_name: { include: ["~DEFAULT_BRANCH"], exclude: [] } }, bypass_actors: [], source_type: "Repository",
+      rules: [{ type: "pull_request", parameters: { required_approving_review_count: 0, dismiss_stale_reviews_on_push: false, require_code_owner_review: false, require_last_push_approval: false, required_review_thread_resolution: false } },
+        { type: "required_status_checks", parameters: { strict_required_status_checks_policy: false, required_status_checks: [{ context: "podster/review", integration_id: FAKE_GITHUB.mergeAppId }] } }] },
+    { id: 2, name: "podster-update", target: "branch", enforcement: "active", conditions: { ref_name: { include: ["~DEFAULT_BRANCH"], exclude: [] } }, bypass_actors: [{ actor_id: FAKE_GITHUB.mergeAppId, actor_type: "Integration", bypass_mode: "always" }], source_type: "Repository",
+      rules: [{ type: "update" }] },
+  ];
+  /** Mints held by `mode: "gate"`, by repository, until a test releases them. */
+  const gates = new Map<number, (() => void)[]>();
+  /** Tests waiting for a call to reach a gate, by the gate's number: each is answered once one is held there. */
+  const gateWatchers = new Map<number, (() => void)[]>();
+  /**
+   * A pull request of a test's repository, for the server's own read (M5 step 7a). `head_repo` and `base_repo` default to
+   * the repository itself; `head_repo: null` is a fork that's gone. `as_number` answers with another number than asked.
+   * `padding` makes the description that many bytes long. A null entry removes the pull request.
+   */
+  type Pull = { head_sha: string; base_sha: string; base_ref?: string; head_repo?: number | null; base_repo?: number; state?: "open" | "closed"; merged?: boolean; merge_commit_sha?: string; merged_by?: number; as_number?: number; padding?: number; draft?: boolean };
+  /**
+   * An answer that doesn't end (`pullRead: "flood"`): 2 MB with no stated length, then nothing more until the caller gives
+   * up. A reader that stops at its bound has its answer at once. One that reads to the end waits out its own time limit.
+   */
+  const FLOOD_CHUNK = 64 * 1024;
+  const FLOOD_BYTES = 2 * 1024 * 1024;
+  /** Every read an agent-token App token made, by repository: what it asked for and what the token could do. */
+  const agentReads: { repo: number; path: string; permissions: Record<string, string>; status: number }[] = [];
+  type AgentToken = { token: string; repo: number[] | "all"; permissions: Record<string, string>; asked: unknown; forRepo: number; app: "agent" | "merge" };
+  const agentRepos = new Map<number, AgentScript>();
+  const agentTokens: AgentToken[] = [];
+  const agentLive = new Set<string>();
+  /** `scope` is what the call's token could reach: the whole installation, or these repositories. */
+  type Call = { method: string; path: string; body: unknown; auth: "app" | "token" | "bad" | "none"; scope?: "all" | number[] };
 
-/** An agent token revoking itself. One already revoked is refused, as GitHub refuses a token it no longer knows. */
-function agentRevoke(request: Request, path: string, bearer: string): Response {
-  if (!agentLive.has(bearer)) return json({ message: "Bad credentials" }, 401);
-  if (path !== "/installation/token" || request.method !== "DELETE") return json({ message: "not here" }, 405);
-  const repo = agentTokens.find((t) => t.token === bearer)?.forRepo;
-  const status = (repo !== undefined ? agentRepos.get(repo)?.revoke : undefined) ?? 204;
-  if (status !== 204) return json({ message: "no" }, status);
-  agentLive.delete(bearer);
-  return json(null, 204);
-}
+  let repos = new Map<number, Repo>();
+  let tokens = new Map<string, "all" | number[]>();
+  let calls: Call[] = [];
+  let script: Script = {};
+  /** The provisioning spec's script, where a local `script` hides it. */
+  const provisioningScript = () => script;
+  let nextId = 9000;
+  let nextRuleset = 100;
+  let creations = 0;
 
-/**
- * A live agent-token App token reading a pull request, as GitHub answers: only for a repository the token reaches, and
- * only with pull requests readable. The answer carries a title, a body, branch names and an author, none of which
- * Podster may keep or log. Null for anything that isn't such a read.
- */
-function agentRead(request: Request, path: string, bearer: string): Response | null {
-  const asked = path.match(/^\/repositories\/(\d+)\/pulls\/(\d+)$/);
-  const held = agentTokens.find((t) => t.token === bearer);
-  if (!asked || request.method !== "GET" || !held || !agentLive.has(bearer)) return null;
-  const repo = Number(asked[1]);
-  const answer = (body: unknown, status = 200) => {
-    agentReads.push({ repo, path, permissions: held.permissions, status });
-    return json(body, status);
-  };
-  const reaches = held.repo === "all" || held.repo.includes(repo);
-  if (!reaches || !held.permissions.pull_requests) return answer({ message: "Resource not accessible by integration" }, 403);
-  const script = agentRepos.get(repo);
-  if (script?.pullRead === "flood") {
-    agentReads.push({ repo, path, permissions: held.permissions, status: 200 });
-    const chunk = new Uint8Array(FLOOD_CHUNK).fill(0x20);
-    let sent = 0;
-    return new Response(new ReadableStream<Uint8Array>({
-      async pull(controller) {
-        if (sent >= FLOOD_BYTES) return unanswered(request);
-        controller.enqueue(sent === 0 ? new TextEncoder().encode("{") : chunk);
-        sent += sent === 0 ? 1 : chunk.length;
-      },
-    }), { status: 200, headers: { "content-type": "application/json" } });
-  }
-  if (typeof script?.pullRead === "object") {
-    agentReads.push({ repo, path, permissions: held.permissions, status: script.pullRead.kind === "429" ? 429 : 403 });
-    return limitedAnswer(script.pullRead);
-  }
-  if (script?.pullRead && script.pullRead !== 200) return answer({ message: "SECRET-PROVIDER-TEXT" }, script.pullRead);
-  const pull = script?.pulls?.[asked[2]];
-  if (!pull) return answer({ message: "Not Found" }, 404);
-  const side = (id: number | null) => (id === null ? null : { id, name: "SECRET-REPO-NAME", full_name: "SECRET-OWNER/SECRET-REPO-NAME", default_branch: script?.defaultBranch ?? repos.get(repo)?.defaultBranch ?? readyRepos.get(repo)?.defaultBranch ?? "main" });
-  const merged = pull.merged === true;
-  return answer({
-    number: pull.as_number ?? Number(asked[2]),
-    state: pull.state ?? (merged ? "closed" : "open"),
-    merged,
-    draft: pull.draft === true,
-    merge_commit_sha: merged ? (pull.merge_commit_sha ?? null) : null,
-    merged_by: merged && pull.merged_by ? { id: pull.merged_by, login: "SECRET-MERGER" } : null,
-    title: "SECRET-PR-TITLE",
-    body: `SECRET-PR-BODY${"x".repeat(pull.padding ?? 0)}`,
-    user: { id: 31337, login: "SECRET-AUTHOR" },
-    labels: [{ name: "SECRET-LABEL" }],
-    head: { ref: "SECRET-HEAD-BRANCH", label: "SECRET-OWNER:SECRET-HEAD-BRANCH", sha: pull.head_sha, repo: side(pull.head_repo === undefined ? repo : pull.head_repo) },
-    base: { ref: pull.base_ref ?? "main", sha: pull.base_sha, repo: side(pull.base_repo ?? repo) },
-  });
-}
-
-/** The provisioning App reading back one test's own repository, with a token narrowed to it. */
-async function readyRoute(request: Request, path: string, bearer: string): Promise<Response> {
-  const scope = readyTokens.get(bearer);
-  if (!scope) return json({ message: "Bad credentials" }, 401);
-  if (path === "/installation/token" && request.method === "DELETE") {
-    if (presenceTokens.has(bearer)) {
-      const about = presenceTokens.get(bearer) ?? null;
-      const script = about === null ? undefined : readyRepos.get(about)?.script;
-      // `presenceRevoke` fails this many revocations of a presence token, then they go through.
-      if (script?.presenceRevoke) {
-        script.presenceRevoke -= 1;
-        presenceRevokes.push({ repo: about, status: 500 });
-        return json({ message: "SECRET-PROVIDER-TEXT" }, 500);
+  /** Answers a request to GitHub or to the fake's control host, or returns null for any other host. */
+  async function fakeGithub(request: Request): Promise<Response | null> {
+    const url = new URL(request.url);
+    if (url.hostname === "github-fake.example.com") {
+      if (url.pathname === "/reset") {
+        script = (await request.json()) as Script;
+        repos = new Map();
+        tokens = new Map();
+        calls = [];
+        creations = 0;
+        nextId = script.nextId ?? nextId + 1000;
+        return json({ ok: true });
       }
-      presenceRevokes.push({ repo: about, status: 204 });
+      if (url.pathname === "/script") {
+        script = { ...script, ...((await request.json()) as Script) };
+        return json({ ok: true });
+      }
+      if (url.pathname === "/edit") {
+        const { id, patch } = (await request.json()) as { id: number; patch: Partial<Repo> };
+        const repo = repos.get(id);
+        if (repo) Object.assign(repo, patch);
+        return json({ ok: !!repo });
+      }
+      if (url.pathname === "/agent-repo") {
+        const { id, ...rest } = (await request.json()) as AgentScript & { id: number };
+        const before = agentRepos.get(id) ?? {};
+        agentRepos.set(id, { ...before, ...rest, pulls: { ...(before.pulls ?? {}), ...(rest.pulls ?? {}) } });
+        return json({ ok: true });
+      }
+      if (url.pathname === "/ready-repo") {
+        // Makes this test's repository as provisioning would have left it, or changes it: `actionsEnabled`, `archived`,
+        // `rulesets` (none, no_update, extra_bypass, inactive, extra), and a `script` for its reads.
+        const { id, script: readyScript, rulesets, ...patch } = (await request.json()) as { id: number; script?: ReadyScript; rulesets?: string } & Partial<Repo>;
+        const repo = readyRepos.get(id) ?? { id, name: `repo-${id}`, ownerId: FAKE_GITHUB.orgId, private: false, archived: false, actionsEnabled: false, hasCommit: true, defaultBranch: "main", rulesets: readyRulesets(), settings: { ...ASKED }, workflow: { ...READ_ONLY_WORKFLOWS }, script: {} };
+        Object.assign(repo, patch);
+        if (readyScript) repo.script = readyScript;
+        if (rulesets) {
+          const made = readyRulesets();
+          if (rulesets === "none") repo.rulesets = [];
+          if (rulesets === "no_update") repo.rulesets = [made[0]];
+          if (rulesets === "inactive") repo.rulesets = [made[0], { ...made[1], enforcement: "disabled" }];
+          if (rulesets === "extra_bypass") repo.rulesets = [made[0], { ...made[1], bypass_actors: [...(made[1].bypass_actors ?? []), { actor_id: 1, actor_type: "OrganizationAdmin", bypass_mode: "always" }] }];
+          if (rulesets === "extra") repo.rulesets = [...made, { ...made[1], id: 3, name: "someone-elses" }];
+          if (rulesets === "ready") repo.rulesets = made;
+        }
+        readyRepos.set(id, repo);
+        return json({ ok: true });
+      }
+      if (url.pathname === "/ready-reads") {
+        const repo = Number(url.searchParams.get("repo"));
+        const presence = [...presenceTokens.entries()].filter(([token, about]) => about === repo && readyTokens.has(token)).length;
+        return json({
+          reads: readyReads.filter((r) => r.repo === repo).map(({ repo: _, ...r }) => r),
+          live: [...readyTokens.values()].filter((scope) => scope.includes(repo)).length + presence,
+          presence: { live: presence, revokes: presenceRevokes.filter((r) => r.repo === repo).map((r) => r.status) },
+        });
+      }
+      if (url.pathname === "/merge-calls") {
+        const repo = Number(url.searchParams.get("repo"));
+        return json({ calls: mergeCalls.filter((c) => c.repo === repo).map(({ repo: _, ...c }) => c), seeds: seedCalls.filter((c) => c.repo === repo).map(({ repo: _, ...c }) => c), statuses: statuses.get(repo) ?? [], pulls: agentRepos.get(repo)?.pulls ?? {}, has: agentRepos.get(repo)?.has ?? [] });
+      }
+      if (url.pathname === "/agent-gate") {
+        return json({ waiting: gates.get(Number(url.searchParams.get("repo")))?.length ?? 0 });
+      }
+      // A caller that waits here until a test releases the gate of that number, as a gated mint does.
+      if (url.pathname === "/hold") {
+        const id = Number(url.searchParams.get("repo"));
+        const held = new Promise<void>((open) => gates.set(id, [...(gates.get(id) ?? []), open]));
+        for (const told of gateWatchers.get(id)?.splice(0) ?? []) told();
+        await held;
+        return json({ held: true });
+      }
+      // Answers once a call is held at that gate: at once if one already is. A test waits on this, never on a timer.
+      if (url.pathname === "/gate-reached") {
+        const id = Number(url.searchParams.get("repo"));
+        if (!gates.get(id)?.length) await new Promise<void>((told) => gateWatchers.set(id, [...(gateWatchers.get(id) ?? []), told]));
+        return json({ held: true });
+      }
+      if (url.pathname === "/agent-release") {
+        const { id } = (await request.json()) as { id: number };
+        for (const open of gates.get(id)?.splice(0) ?? []) open();
+        return json({ ok: true });
+      }
+      if (url.pathname === "/agent-reads") {
+        const repo = Number(url.searchParams.get("repo"));
+        return json(agentReads.filter((r) => r.repo === repo).map(({ repo: _, ...r }) => r));
+      }
+      if (url.pathname === "/agent-tokens") {
+        const repo = Number(url.searchParams.get("repo"));
+        return json(agentTokens.filter((t) => t.forRepo === repo).map(({ forRepo: _, app: __, ...t }) => ({ ...t, live: agentLive.has(t.token) })));
+      }
+      if (url.pathname === "/forget-calls") {
+        calls = [];
+        return json({ ok: true });
+      }
+      return json({ calls, repos: [...repos.values()], liveTokens: [...tokens.values()] });
     }
-    readyTokens.delete(bearer);
-    return json(null, 204);
-  }
-  // A read-back reads. Anything else from it would be a bug.
-  if (request.method !== "GET") return json({ message: "not here" }, 405);
-  const scoped = path.match(/^\/repositories\/(\d+)(\/.*)?$/);
-  const repo = scoped ? readyRepos.get(Number(scoped[1])) : undefined;
-  if (presenceTokens.has(bearer) && presenceTokens.get(bearer) === null && repo) presenceTokens.set(bearer, repo.id);
-  if (repo?.deleted) {
-    readyReads.push({ repo: repo.id, path, scope });
+    if (url.hostname !== "api.github.com") return null;
+
+    const text = request.method === "GET" ? "" : await request.text();
+    const body = text ? JSON.parse(text) : null;
+    const bearer = request.headers.get("authorization")?.replace(/^Bearer /, "") ?? "";
+    // GitHub reads a percent-encoded path part as the name it encodes, as Podster sends every branch name (slice E7).
+    const path = decodeURIComponent(url.pathname);
+    // The provisioning App reading its own installation, by its JWT, before a repository's "gone" counts. Always healthy
+    // here: this stand-in is shared by every spec file at once, so a test that wants the installation otherwise scripts it
+    // in its own room (`test_installation_answer`), never here. Kept out of the provisioning spec's call log.
+    const installationRoute = request.method === "GET" ? path.match(/^\/app\/installations\/(\d+)$/) : null;
+    if (installationRoute) {
+      const versionedRead = request.headers.get("x-github-api-version") === "2022-11-28" && request.headers.get("accept") === "application/vnd.github+json" && !!request.headers.get("user-agent");
+      if (!versionedRead) return json({ message: "missing headers" }, 400);
+      if (appJwtValid(bearer, installationRoute[1]) !== "provision") return json({ message: "Bad credentials" }, 401);
+      return json({ id: Number(installationRoute[1]), app_id: FAKE_GITHUB.provisionAppId, suspended_at: null, account: { login: FAKE_GITHUB.orgLogin } });
+    }
+    const tokenRoute = path.match(/^\/app\/installations\/(\d+)\/access_tokens$/);
+    const app = tokenRoute && bearer ? appJwtValid(bearer, tokenRoute[1]) : null;
+    const auth: Call["auth"] = !bearer ? "none" : tokenRoute ? (app ? "app" : "bad") : tokens.has(bearer) ? "token" : "bad";
+    const scope = tokens.get(bearer);
+    // The agent-token App's calls are its own, apart from the provisioning tests' log.
+    const agentCall = app === "agent" || app === "merge" || agentLive.has(bearer) || agentTokens.some((t) => t.token === bearer);
+    // A read-back of one test's own repository, by the provisioning App, is that test's and not the provisioning spec's.
+    const wantedIds: unknown = body?.repository_ids;
+    const readyMint = !!tokenRoute && app === "provision" && Array.isArray(wantedIds) && wantedIds.length > 0 && wantedIds.every((id) => readyRepos.has(id as number));
+    // A token for the whole installation that can only read metadata: the read-back asking whether a repository is there.
+    const asked = body?.permissions && typeof body.permissions === "object" ? Object.entries(body.permissions) : [];
+    const presenceMint = !!tokenRoute && app === "provision" && !Array.isArray(wantedIds) && asked.length === 1 && asked[0][0] === "metadata" && asked[0][1] === "read";
+    const readyCall = readyMint || presenceMint || readyIssued.has(bearer);
+    if (!agentCall && !readyCall) calls.push({ method: request.method, path, body, auth, ...(scope ? { scope } : {}) });
+    const versioned = request.headers.get("x-github-api-version") === "2022-11-28" && request.headers.get("accept") === "application/vnd.github+json" && !!request.headers.get("user-agent");
+    if (!versioned) return json({ message: "missing headers" }, 400);
+
+    if (tokenRoute) {
+      if (request.method !== "POST" || auth !== "app") return json({ message: "Bad credentials" }, 401);
+      if (app === "agent" || app === "merge") return agentMint(body, app);
+      if (presenceMint) {
+        const token = `ghs_fake_${crypto.randomUUID().replaceAll("-", "")}`;
+        // It reaches every repository the installation does, which `readyRoute` answers for by ID. Its scope is kept empty,
+        // so it never counts as a live token on another test's repository while it's held.
+        readyTokens.set(token, []);
+        readyIssued.add(token);
+        presenceTokens.set(token, null);
+        return json({ ...provisionTokenAnswer(token, body, null), repository_selection: "all" }, 201);
+      }
+      if (readyMint) {
+        const ids = wantedIds as number[];
+        const refused = readyRepos.get(ids[0])?.script.token;
+        if (refused && refused !== 201) return json({ message: "SECRET-PROVIDER-TEXT" }, refused);
+        // GitHub won't narrow a token to a repository the installation no longer reaches.
+        if (ids.some((id) => readyRepos.get(id)?.deleted)) return json({ message: "There is at least one repository that does not exist or is not accessible to the parent installation." }, 422);
+        const token = `ghs_fake_${crypto.randomUUID().replaceAll("-", "")}`;
+        readyTokens.set(token, ids);
+        readyIssued.add(token);
+        return json(provisionTokenAnswer(token, body, ids), 201);
+      }
+      if (typeof script.token === "object") return limitedAnswer(script.token);
+      if (script.token && script.token !== 201) return json({ message: "SECRET-PROVIDER-TEXT" }, script.token);
+      const token = `ghs_fake_${crypto.randomUUID().replaceAll("-", "")}`;
+      // Narrowed to the repositories asked for, as GitHub does, or good for the whole installation.
+      const wanted = Array.isArray(body?.repository_ids) ? (body.repository_ids as number[]) : null;
+      if (wanted && wanted.some((id) => !repos.has(id))) return json({ message: "no such repository" }, 422);
+      tokens.set(token, wanted ?? "all");
+      return json(provisionTokenAnswer(token, body, wanted, script.tokenMode), 201);
+    }
+    if (agentLive.has(bearer) || agentTokens.some((t) => t.token === bearer)) return seedCall(request, path, bearer, body) ?? agentRead(request, path, bearer) ?? mergeCall(request, path, bearer, body) ?? agentRevoke(request, path, bearer);
+    if (readyIssued.has(bearer)) return readyRoute(request, path, bearer);
+    if (auth !== "token" || !scope) return json({ message: "Bad credentials" }, 401);
+    // A token revokes itself, and is refused from then on.
+    if (path === "/installation/token" && request.method === "DELETE") {
+      if (script.revoke && script.revoke !== 204) return json({ message: "no" }, script.revoke);
+      tokens.delete(bearer);
+      return json(null, 204);
+    }
+    // Nothing else Podster does deletes anything. A test fails if one of these is ever seen.
+    if (request.method === "DELETE" || request.method === "PATCH") return json({ message: "not here" }, 405);
+
+    const creating = path.match(/^\/orgs\/([^/]+)\/repos$/);
+    if (creating && request.method === "POST") {
+      if (creating[1] !== FAKE_GITHUB.orgLogin) return json({ message: "Not Found" }, 404);
+      // A token narrowed to repositories can't make one.
+      if (scope !== "all") return json({ message: "Resource not accessible by integration" }, 403);
+      const modes = script.create ?? ["ok"];
+      const mode = modes[Math.min(creations, modes.length - 1)];
+      creations += 1;
+      if (mode === "forbidden") return json({ message: "SECRET-PROVIDER-TEXT" }, 403);
+      if (mode === "limited") return limitedAnswer({ kind: "primary", seconds: 90 });
+      if (mode === "secondary") return limitedAnswer({ kind: "secondary" });
+      if (mode === "taken" || [...repos.values()].some((r) => r.name === body?.name)) return json({ message: "Repository creation failed.", errors: [{ resource: "Repository", code: "custom", field: "name", message: "name already exists on this account" }] }, 422);
+      if (mode === "error500") return json({ message: "SECRET-PROVIDER-TEXT" }, 500);
+      // Each setting takes what the call asked for, or GitHub's default for one it left out.
+      const settings = Object.fromEntries(Object.entries(GITHUB_DEFAULTS).map(([name, value]) => [name, typeof body?.[name] === "boolean" ? body[name] : value])) as Settings;
+      const repo: Repo = { id: nextId++, name: body?.name, ownerId: mode === "wrong_owner" ? 1 : FAKE_GITHUB.orgId, private: body?.private === true, archived: false, actionsEnabled: true, hasCommit: body?.auto_init === true, defaultBranch: "main", rulesets: [], settings, workflow: { ...READ_ONLY_WORKFLOWS }, ...(script.fresh ?? {}) };
+      repo.rulesets = structuredClone(repo.rulesets);
+      repos.set(repo.id, repo);
+      if (mode === "lost") return json({ message: "SECRET-PROVIDER-TEXT" }, 500);
+      if (mode === "hang") await unanswered(request);
+      if (mode === "no_id") return json({ name: repo.name }, 201);
+      return json(repoView(repo), 201);
+    }
+
+    const scoped = path.match(/^\/repositories\/(\d+)(\/.*)?$/);
+    const repo = scoped ? repos.get(Number(scoped[1])) : undefined;
+    if (!scoped || !repo) return json({ message: "Not Found" }, 404);
+    // A narrowed token sees only its own repositories.
+    if (scope !== "all" && !scope.includes(repo.id)) return json({ message: "Not Found" }, 404);
+    const rest = scoped[2] ?? "";
+    if (rest === "" && request.method === "GET") return script.readRepo ? json({ message: "SECRET-PROVIDER-TEXT" }, script.readRepo) : json(repoView(repo));
+    if (rest === `/branches/${repo.defaultBranch}` && request.method === "GET") return repo.hasCommit ? json({ name: repo.defaultBranch, commit: { sha: "c0".repeat(20) } }) : json({ message: "Branch not found" }, 404);
+    if (rest === "/actions/permissions" && request.method === "GET") return script.actionsRead ? json({ message: "no" }, script.actionsRead) : json({ enabled: repo.actionsEnabled });
+    if (rest === "/actions/permissions/workflow" && request.method === "GET") return json(repo.workflow ?? READ_ONLY_WORKFLOWS);
+    if (request.method !== "GET" && (script.setupLimited ?? 0) > 0) {
+      script.setupLimited = (script.setupLimited ?? 0) - 1;
+      return limitedAnswer(script.setupLimit ?? { kind: "secondary", seconds: 30 });
+    }
+    if (rest === "/actions/permissions/workflow" && request.method === "PUT") {
+      if (script.workflowWrite !== "ignore") repo.workflow = { default_workflow_permissions: body?.default_workflow_permissions, can_approve_pull_request_reviews: body?.can_approve_pull_request_reviews };
+      return json(null, 204);
+    }
+    if (rest === "/actions/permissions" && request.method === "PUT") {
+      if (script.disableActions === "forbidden") return json({ message: "no" }, 403);
+      if (script.disableActions !== "ignore") repo.actionsEnabled = body?.enabled !== false;
+      return json(null, 204);
+    }
+    if (rest === "/rulesets" && request.method === "GET") return json(repo.rulesets.map((r) => ({ id: r.id, name: r.name, source_type: r.source_type })));
+    if (rest === "/rulesets" && request.method === "POST") {
+      const mode = script.ruleset ?? "ok";
+      if (mode === "forbidden") return json({ message: "no" }, 403);
+      const isReview = (body?.rules ?? []).some((r: any) => r.type === "pull_request");
+      const made: Ruleset = { id: nextRuleset++, name: body?.name, target: body?.target, enforcement: mode === "inactive" ? "disabled" : body?.enforcement, conditions: body?.conditions, bypass_actors: [...(body?.bypass_actors ?? []), ...(mode === "extra_bypass" && !isReview ? [{ actor_id: 1, actor_type: "OrganizationAdmin", bypass_mode: "always" }] : [])], rules: body?.rules, source_type: "Repository" };
+      if (!(mode === "drop_review" && isReview) && !(mode === "drop_update" && !isReview)) repo.rulesets.push(made);
+      return json(made, 201);
+    }
+    const one = rest.match(/^\/rulesets\/(\d+)$/);
+    if (one && request.method === "GET") {
+      const found = repo.rulesets.find((r) => r.id === Number(one[1]));
+      if (!found) return json({ message: "Not Found" }, 404);
+      const { bypass_actors, ...visible } = found;
+      return json(script.hideBypass ? visible : found);
+    }
     return json({ message: "Not Found" }, 404);
   }
-  // The presence check reads the repository itself by ID, and nothing else.
-  if (presenceTokens.has(bearer)) {
-    if (!repo || scoped?.[2]) return json({ message: "Not Found" }, 404);
-    readyReads.push({ repo: repo.id, path, scope });
-    return json(repoView(repo));
-  }
-  if (!scoped || !repo || !scope.includes(repo.id)) return json({ message: "Not Found" }, 404);
-  readyReads.push({ repo: repo.id, path, scope });
-  if (repo.script.limited) return limitedAnswer(repo.script.limited);
-  const rest = scoped[2] ?? "";
-  // `hang`: the repository's own read never answers, so the caller's wait runs out.
-  if (rest === "" && repo.script.hang) await unanswered(request);
-  // `gate`: the repository's own read waits at the gate of the repository's ID until a test releases it.
-  if (rest === "" && repo.script.gate) {
-    const held = new Promise<void>((open) => gates.set(repo.id, [...(gates.get(repo.id) ?? []), open]));
-    for (const told of gateWatchers.get(repo.id)?.splice(0) ?? []) told();
-    await held;
-  }
-  if (rest === "") return repo.script.readRepo ? json({ message: "SECRET-PROVIDER-TEXT" }, repo.script.readRepo) : json(repoView(repo));
-  if (rest === "/actions/permissions/workflow") return repo.script.workflowRead ? json({ message: "no" }, repo.script.workflowRead) : json(repo.workflow ?? READ_ONLY_WORKFLOWS);
-  if (rest === `/branches/${repo.defaultBranch}`) return repo.hasCommit ? json({ name: repo.defaultBranch, commit: { sha: "c0".repeat(20) } }) : json({ message: "Branch not found" }, 404);
-  if (rest === "/actions/permissions") return repo.script.actionsRead ? json({ message: "no" }, repo.script.actionsRead) : json({ enabled: repo.actionsEnabled });
-  if (rest.startsWith("/rulesets") && rest.replace(/\?.*$/, "") === "/rulesets") return json(repo.rulesets.map((r) => ({ id: r.id, name: r.name, source_type: r.source_type })));
-  const one = rest.match(/^\/rulesets\/(\d+)$/);
-  const found = one ? repo.rulesets.find((r) => r.id === Number(one[1])) : undefined;
-  if (!found) return json({ message: "Not Found" }, 404);
-  const { bypass_actors: _, ...visible } = found;
-  return json(repo.script.hideBypass ? visible : found);
-}
 
-/**
- * A live token setting a commit status, merging a pull request or comparing with the default branch (M5 step 7b), as
- * GitHub answers with the two rulesets in place: only the merge App's token merges, only a commit that App marked, and
- * only while the pull request's head is the commit named. A second merge call on a merged pull request answers 200
- * again, as GitHub's does. Null for anything else.
- */
-function mergeCall(request: Request, path: string, bearer: string, body: any): Response | null {
-  const held = agentTokens.find((t) => t.token === bearer);
-  const marking = path.match(/^\/repositories\/(\d+)\/statuses\/([0-9a-f]+)$/);
-  const merging = path.match(/^\/repositories\/(\d+)\/pulls\/(\d+)\/merge$/);
-  const comparing = path.match(/^\/repositories\/(\d+)\/compare\/([^.]+)\.\.\.([0-9a-f]+)$/);
-  const describing = request.method === "GET" ? path.match(/^\/repositories\/(\d+)$/) : null;
-  const pushing = path.match(/^\/repositories\/(\d+)\/(contents\/.+|git\/refs\/heads\/.+)$/);
-  const checking = request.method === "GET" ? path.match(/^\/repositories\/(\d+)\/commits\/([0-9a-f]+)\/(status|check-runs)$/) : null;
-  const asked = marking ?? merging ?? comparing ?? describing ?? pushing ?? checking;
-  if (!asked || !held || !agentLive.has(bearer)) return null;
-  const repo = Number(asked[1]);
-  const answer = (payload: unknown, status = 200) => {
-    mergeCalls.push({ repo, method: request.method, path, permissions: held.permissions, status, body });
-    return json(payload, status);
-  };
-  const denied = () => answer({ message: "Resource not accessible by integration" }, 403);
-  const reaches = held.repo === "all" || held.repo.includes(repo);
-  if (!reaches) return denied();
-  const script = agentRepos.get(repo) ?? {};
-  const defaultBranch = script.defaultBranch ?? repos.get(repo)?.defaultBranch ?? readyRepos.get(repo)?.defaultBranch ?? "main";
-  // The repository itself, for its default branch. Not counted among the calls a test lists.
-  if (describing) return script.describe && script.describe !== 200 ? json({ message: "SECRET-PROVIDER-TEXT" }, script.describe) : json({ id: repo, default_branch: defaultBranch, description: "SECRET-DESCRIPTION" });
-  // A commit's statuses or check runs, for a token that may read them. Their names and text are theirs, and Podster keeps none.
-  if (checking) {
-    const needs = checking[3] === "status" ? "statuses" : "checks";
-    if (!held.permissions[needs]) return denied();
-    if (script.checksRead && script.checksRead !== 200) return answer({ message: "SECRET-PROVIDER-TEXT" }, script.checksRead);
-    if (checking[3] === "status") return answer({ state: "SECRET-COMBINED", statuses: (script.checks?.statuses ?? []).map((state) => ({ state, context: "SECRET-CHECK-CONTEXT", description: "SECRET-CHECK-TEXT", target_url: "https://secret.example/SECRET-URL" })) });
-    return answer({ total_count: script.checks?.runs?.length ?? 0, check_runs: (script.checks?.runs ?? []).map(([status, conclusion]) => ({ status, conclusion, name: "SECRET-CHECK-NAME", output: { title: "SECRET-CHECK-TITLE" } })) });
+  /** A token request from the agent-token App, answered as GitHub does: the permissions and repositories it granted. */
+  async function agentMint(body: any, app: "agent" | "merge"): Promise<Response> {
+    const wanted = Array.isArray(body?.repository_ids) ? (body.repository_ids as number[]) : null;
+    // A repository the provisioning spec made: the merge App seeds its default `.gitignore` at setup.
+    if (app === "merge" && wanted?.length === 1 && !agentRepos.has(wanted[0]) && repos.has(wanted[0]) && provisioningScript().seed === "mint") return json({ message: "SECRET-PROVIDER-TEXT" }, 403);
+    const script = wanted?.length === 1 ? (agentRepos.get(wanted[0]) ?? (app === "merge" && repos.has(wanted[0]) ? {} : undefined)) : undefined;
+    if (!wanted || !script) return json({ message: "no such repository" }, 422);
+    const mode = script.mode ?? "ok";
+    // The gate first, so a test can change how this mint answers while it waits there.
+    if (mode === "gate") await new Promise<void>((open) => gates.set(wanted[0], [...(gates.get(wanted[0]) ?? []), open]));
+    const now = agentRepos.get(wanted[0]) ?? script;
+    const refused = app === "merge" ? now.mergeMint : now.mint;
+    if (typeof refused === "object") return limitedAnswer(refused);
+    if (refused && refused !== 201) return json({ message: "SECRET-PROVIDER-TEXT" }, refused);
+    if (mode === "slow") await new Promise((resolve) => setTimeout(resolve, 200));
+    const token = `ghs_fake_${crypto.randomUUID().replaceAll("-", "")}`;
+    const permissions: Record<string, string> = { ...(body?.permissions ?? {}), ...(mode === "extra_permission" ? { administration: "write" } : {}) };
+    const scope: number[] | "all" = mode === "wide" ? "all" : mode === "other_repo" ? [...wanted, 1] : wanted;
+    agentLive.add(token);
+    agentTokens.push({ token, repo: scope, permissions, asked: body, forRepo: wanted[0], app });
+    const life = mode === "long_life" ? 7_200_000 : 3_600_000;
+    const repositories = mode === "no_repositories" || scope === "all" ? undefined : scope.map((id) => ({ id, name: `repo-${id}` }));
+    return json({ token, expires_at: new Date(Date.now() + life).toISOString(), permissions, repository_selection: scope === "all" ? "all" : "selected", ...(repositories ? { repositories } : {}) }, 201);
   }
-  // A write straight to a branch: the update rule refuses everyone but the merge App, and Podster's merge App never asks.
-  if (pushing && request.method !== "GET") {
-    const ref = pushing[2].startsWith("git/refs/heads/");
-    return answer({ message: "Repository rule violations found" }, ref ? 422 : 409);
-  }
-  if (marking && request.method === "POST") {
-    if (held.app !== "merge" || held.permissions.statuses !== "write") return denied();
-    if (typeof script.status === "number" && script.status !== 201) return answer({ message: "SECRET-PROVIDER-TEXT" }, script.status);
-    // "drop": GitHub says done and the status isn't there. "foreign": it's there, set by some other App.
-    if (script.status === "drop" || script.status === "foreign") return answer({ state: body?.state, context: body?.context }, 201);
-    statuses.set(repo, [...(statuses.get(repo) ?? []), { sha: marking[2], state: body?.state, context: body?.context }]);
-    return answer({ state: body?.state, context: body?.context, description: "SECRET-STATUS-TEXT" }, 201);
-  }
-  if (comparing && request.method === "GET") {
-    if (!held.permissions.contents) return denied();
-    if (typeof script.compare === "number") return answer({ message: "SECRET-PROVIDER-TEXT" }, script.compare);
-    if (typeof script.compare === "object") {
-      mergeCalls.push({ repo, method: request.method, path, permissions: held.permissions, status: script.compare.kind === "429" ? 429 : 403, body });
-      return limitedAnswer(script.compare);
+
+  /**
+   * The merge App reading or writing a file of a repository the provisioning spec made, as GitHub's contents API answers:
+   * the file's text as base64, `404` for none, and a write without a `sha` refused (`422`) where a file is already there.
+   * Once any ruleset is on, a write to the default branch is refused (`409`), as the rules refuse it. Each call is logged
+   * under `seeds`, apart from the merge App's merge-shaped calls. Null for anything else.
+   */
+  function seedCall(request: Request, path: string, bearer: string, body: any): Response | null {
+    const asked = path.match(/^\/repositories\/(\d+)\/contents\/(.+)$/);
+    const held = agentTokens.find((t) => t.token === bearer);
+    const repo = asked ? repos.get(Number(asked[1])) : undefined;
+    if (!asked || !repo || agentRepos.has(repo.id) || !held || !agentLive.has(bearer)) return null;
+    const answer = (payload: unknown, status = 200) => {
+      seedCalls.push({ repo: repo.id, method: request.method, path, permissions: held.permissions, status, body });
+      return json(payload, status);
+    };
+    const reaches = held.repo === "all" || held.repo.includes(repo.id);
+    if (!reaches || held.app !== "merge" || !held.permissions.contents) return answer({ message: "Resource not accessible by integration" }, 403);
+    const name = decodeURIComponent(asked[2]);
+    const files = (repo.files ??= {});
+    if (request.method === "GET") {
+      const text = files[name];
+      return text === undefined ? answer({ message: "Not Found" }, 404) : answer({ type: "file", path: name, sha: "f1".repeat(20), content: Buffer.from(text).toString("base64") });
     }
-    const has = (script.has ?? []).includes(comparing[3]);
-    return answer({ status: script.compare ?? (has ? "behind" : "ahead"), commits: [{ commit: { message: "SECRET-COMMIT-MESSAGE" } }] });
+    if (request.method !== "PUT") return answer({ message: "not here" }, 405);
+    if (held.permissions.contents !== "write") return answer({ message: "Resource not accessible by integration" }, 403);
+    if (repo.rulesets.length > 0) return answer({ message: "Repository rule violations found" }, 409);
+    if (script.seed === "forbidden") return answer({ message: "SECRET-PROVIDER-TEXT" }, 403);
+    if (script.seed === "race") files[name] = "someone-elses\n";
+    if (files[name] !== undefined) return answer({ message: "Invalid request.\n\n\"sha\" wasn't supplied." }, 422);
+    files[name] = Buffer.from(String(body?.content ?? ""), "base64").toString("utf8");
+    return answer({ content: { path: name, sha: "f2".repeat(20) }, commit: { sha: "c1".repeat(20), message: body?.message } }, 201);
   }
-  if (merging && request.method === "PUT") {
-    // The update rule: only the merge App may change the default branch.
-    if (held.app !== "merge") return answer({ message: "Repository rule violations found" }, 405);
-    if (held.permissions.contents !== "write" || held.permissions.pull_requests !== "write") return denied();
-    const pull = script.pulls?.[merging[2]];
+
+  /** An agent token revoking itself. One already revoked is refused, as GitHub refuses a token it no longer knows. */
+  function agentRevoke(request: Request, path: string, bearer: string): Response {
+    if (!agentLive.has(bearer)) return json({ message: "Bad credentials" }, 401);
+    if (path !== "/installation/token" || request.method !== "DELETE") return json({ message: "not here" }, 405);
+    const repo = agentTokens.find((t) => t.token === bearer)?.forRepo;
+    const status = (repo !== undefined ? agentRepos.get(repo)?.revoke : undefined) ?? 204;
+    if (status !== 204) return json({ message: "no" }, status);
+    agentLive.delete(bearer);
+    return json(null, 204);
+  }
+
+  /**
+   * A live agent-token App token reading a pull request, as GitHub answers: only for a repository the token reaches, and
+   * only with pull requests readable. The answer carries a title, a body, branch names and an author, none of which
+   * Podster may keep or log. Null for anything that isn't such a read.
+   */
+  function agentRead(request: Request, path: string, bearer: string): Response | null {
+    const asked = path.match(/^\/repositories\/(\d+)\/pulls\/(\d+)$/);
+    const held = agentTokens.find((t) => t.token === bearer);
+    if (!asked || request.method !== "GET" || !held || !agentLive.has(bearer)) return null;
+    const repo = Number(asked[1]);
+    const answer = (body: unknown, status = 200) => {
+      agentReads.push({ repo, path, permissions: held.permissions, status });
+      return json(body, status);
+    };
+    const reaches = held.repo === "all" || held.repo.includes(repo);
+    if (!reaches || !held.permissions.pull_requests) return answer({ message: "Resource not accessible by integration" }, 403);
+    const script = agentRepos.get(repo);
+    if (script?.pullRead === "flood") {
+      agentReads.push({ repo, path, permissions: held.permissions, status: 200 });
+      const chunk = new Uint8Array(FLOOD_CHUNK).fill(0x20);
+      let sent = 0;
+      return new Response(new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          if (sent >= FLOOD_BYTES) return unanswered(request);
+          controller.enqueue(sent === 0 ? new TextEncoder().encode("{") : chunk);
+          sent += sent === 0 ? 1 : chunk.length;
+        },
+      }), { status: 200, headers: { "content-type": "application/json" } });
+    }
+    if (typeof script?.pullRead === "object") {
+      agentReads.push({ repo, path, permissions: held.permissions, status: script.pullRead.kind === "429" ? 429 : 403 });
+      return limitedAnswer(script.pullRead);
+    }
+    if (script?.pullRead && script.pullRead !== 200) return answer({ message: "SECRET-PROVIDER-TEXT" }, script.pullRead);
+    const pull = script?.pulls?.[asked[2]];
     if (!pull) return answer({ message: "Not Found" }, 404);
-    if (script.merge === "error") return answer({ message: "SECRET-PROVIDER-TEXT" }, 500);
-    if (script.merge === "refuse") return answer({ message: "Repository rule violations found" }, 405);
-    // Someone pushes just before the call lands: GitHub refuses, since the head isn't the commit named any more.
-    if (script.merge === "moved" && !pull.merged) pull.head_sha = "ee".repeat(20);
-    // Someone else merges a different head just before the call lands. GitHub then answers 200 to this call too.
-    if (script.merge === "merged_by_other" && !pull.merged) Object.assign(pull, { head_sha: "ee".repeat(20), merged: true, state: "closed", merge_commit_sha: "8d".repeat(20), merged_by: 31337 });
-    // Already merged: GitHub says it merged, again.
-    if (pull.merged) return answer({ sha: pull.merge_commit_sha, merged: true, message: "Pull Request successfully merged" });
-    if ((pull.state ?? "open") !== "open" || pull.draft) return answer({ message: "Pull Request is not mergeable" }, 405);
-    if (body?.sha !== pull.head_sha) return answer({ message: "Head branch was modified. Review and try the merge again." }, 409);
-    if (body?.merge_method !== "merge") return answer({ message: "merge method not allowed" }, 405);
-    // The review rule: a status the merge App set on exactly this commit.
-    const marked = (statuses.get(repo) ?? []).some((s) => s.sha === pull.head_sha && s.state === "success" && s.context === "podster/review");
-    if (!marked) return answer({ message: "Required status check \"podster/review\" is expected." }, 405);
-    Object.assign(pull, { merged: true, state: "closed", merge_commit_sha: "9e".repeat(20), merged_by: FAKE_GITHUB.mergeBotId });
-    agentRepos.set(repo, { ...script, has: [...(script.has ?? []), pull.head_sha] });
-    // The repository's default branch is changed a moment after the merge lands.
-    if (script.merge === "default_moves") agentRepos.set(repo, { ...agentRepos.get(repo), defaultBranch: "trunk" });
-    // The repository can't be read for a moment after the merge lands, so its default branch isn't known.
-    if (script.merge === "default_unreadable") agentRepos.set(repo, { ...agentRepos.get(repo), describe: 503 });
-    if (script.merge === "lost") return answer({ message: "SECRET-PROVIDER-TEXT" }, 500);
-    return answer({ sha: pull.merge_commit_sha, merged: true, message: "Pull Request successfully merged" });
+    const side = (id: number | null) => (id === null ? null : { id, name: "SECRET-REPO-NAME", full_name: "SECRET-OWNER/SECRET-REPO-NAME", default_branch: script?.defaultBranch ?? repos.get(repo)?.defaultBranch ?? readyRepos.get(repo)?.defaultBranch ?? "main" });
+    const merged = pull.merged === true;
+    return answer({
+      number: pull.as_number ?? Number(asked[2]),
+      state: pull.state ?? (merged ? "closed" : "open"),
+      merged,
+      draft: pull.draft === true,
+      merge_commit_sha: merged ? (pull.merge_commit_sha ?? null) : null,
+      merged_by: merged && pull.merged_by ? { id: pull.merged_by, login: "SECRET-MERGER" } : null,
+      title: "SECRET-PR-TITLE",
+      body: `SECRET-PR-BODY${"x".repeat(pull.padding ?? 0)}`,
+      user: { id: 31337, login: "SECRET-AUTHOR" },
+      labels: [{ name: "SECRET-LABEL" }],
+      head: { ref: "SECRET-HEAD-BRANCH", label: "SECRET-OWNER:SECRET-HEAD-BRANCH", sha: pull.head_sha, repo: side(pull.head_repo === undefined ? repo : pull.head_repo) },
+      base: { ref: pull.base_ref ?? "main", sha: pull.base_sha, repo: side(pull.base_repo ?? repo) },
+    });
   }
-  return null;
+
+  /** The provisioning App reading back one test's own repository, with a token narrowed to it. */
+  async function readyRoute(request: Request, path: string, bearer: string): Promise<Response> {
+    const scope = readyTokens.get(bearer);
+    if (!scope) return json({ message: "Bad credentials" }, 401);
+    if (path === "/installation/token" && request.method === "DELETE") {
+      if (presenceTokens.has(bearer)) {
+        const about = presenceTokens.get(bearer) ?? null;
+        const script = about === null ? undefined : readyRepos.get(about)?.script;
+        // `presenceRevoke` fails this many revocations of a presence token, then they go through.
+        if (script?.presenceRevoke) {
+          script.presenceRevoke -= 1;
+          presenceRevokes.push({ repo: about, status: 500 });
+          return json({ message: "SECRET-PROVIDER-TEXT" }, 500);
+        }
+        presenceRevokes.push({ repo: about, status: 204 });
+      }
+      readyTokens.delete(bearer);
+      return json(null, 204);
+    }
+    // A read-back reads. Anything else from it would be a bug.
+    if (request.method !== "GET") return json({ message: "not here" }, 405);
+    const scoped = path.match(/^\/repositories\/(\d+)(\/.*)?$/);
+    const repo = scoped ? readyRepos.get(Number(scoped[1])) : undefined;
+    if (presenceTokens.has(bearer) && presenceTokens.get(bearer) === null && repo) presenceTokens.set(bearer, repo.id);
+    if (repo?.deleted) {
+      readyReads.push({ repo: repo.id, path, scope });
+      return json({ message: "Not Found" }, 404);
+    }
+    // The presence check reads the repository itself by ID, and nothing else.
+    if (presenceTokens.has(bearer)) {
+      if (!repo || scoped?.[2]) return json({ message: "Not Found" }, 404);
+      readyReads.push({ repo: repo.id, path, scope });
+      return json(repoView(repo));
+    }
+    if (!scoped || !repo || !scope.includes(repo.id)) return json({ message: "Not Found" }, 404);
+    readyReads.push({ repo: repo.id, path, scope });
+    if (repo.script.limited) return limitedAnswer(repo.script.limited);
+    const rest = scoped[2] ?? "";
+    // `hang`: the repository's own read never answers, so the caller's wait runs out.
+    if (rest === "" && repo.script.hang) await unanswered(request);
+    // `gate`: the repository's own read waits at the gate of the repository's ID until a test releases it.
+    if (rest === "" && repo.script.gate) {
+      const held = new Promise<void>((open) => gates.set(repo.id, [...(gates.get(repo.id) ?? []), open]));
+      for (const told of gateWatchers.get(repo.id)?.splice(0) ?? []) told();
+      await held;
+    }
+    if (rest === "") return repo.script.readRepo ? json({ message: "SECRET-PROVIDER-TEXT" }, repo.script.readRepo) : json(repoView(repo));
+    if (rest === "/actions/permissions/workflow") return repo.script.workflowRead ? json({ message: "no" }, repo.script.workflowRead) : json(repo.workflow ?? READ_ONLY_WORKFLOWS);
+    if (rest === `/branches/${repo.defaultBranch}`) return repo.hasCommit ? json({ name: repo.defaultBranch, commit: { sha: "c0".repeat(20) } }) : json({ message: "Branch not found" }, 404);
+    if (rest === "/actions/permissions") return repo.script.actionsRead ? json({ message: "no" }, repo.script.actionsRead) : json({ enabled: repo.actionsEnabled });
+    if (rest.startsWith("/rulesets") && rest.replace(/\?.*$/, "") === "/rulesets") return json(repo.rulesets.map((r) => ({ id: r.id, name: r.name, source_type: r.source_type })));
+    const one = rest.match(/^\/rulesets\/(\d+)$/);
+    const found = one ? repo.rulesets.find((r) => r.id === Number(one[1])) : undefined;
+    if (!found) return json({ message: "Not Found" }, 404);
+    const { bypass_actors: _, ...visible } = found;
+    return json(repo.script.hideBypass ? visible : found);
+  }
+
+  /**
+   * A live token setting a commit status, merging a pull request or comparing with the default branch (M5 step 7b), as
+   * GitHub answers with the two rulesets in place: only the merge App's token merges, only a commit that App marked, and
+   * only while the pull request's head is the commit named. A second merge call on a merged pull request answers 200
+   * again, as GitHub's does. Null for anything else.
+   */
+  function mergeCall(request: Request, path: string, bearer: string, body: any): Response | null {
+    const held = agentTokens.find((t) => t.token === bearer);
+    const marking = path.match(/^\/repositories\/(\d+)\/statuses\/([0-9a-f]+)$/);
+    const merging = path.match(/^\/repositories\/(\d+)\/pulls\/(\d+)\/merge$/);
+    const comparing = path.match(/^\/repositories\/(\d+)\/compare\/([^.]+)\.\.\.([0-9a-f]+)$/);
+    const describing = request.method === "GET" ? path.match(/^\/repositories\/(\d+)$/) : null;
+    const pushing = path.match(/^\/repositories\/(\d+)\/(contents\/.+|git\/refs\/heads\/.+)$/);
+    const checking = request.method === "GET" ? path.match(/^\/repositories\/(\d+)\/commits\/([0-9a-f]+)\/(status|check-runs)$/) : null;
+    const asked = marking ?? merging ?? comparing ?? describing ?? pushing ?? checking;
+    if (!asked || !held || !agentLive.has(bearer)) return null;
+    const repo = Number(asked[1]);
+    const answer = (payload: unknown, status = 200) => {
+      mergeCalls.push({ repo, method: request.method, path, permissions: held.permissions, status, body });
+      return json(payload, status);
+    };
+    const denied = () => answer({ message: "Resource not accessible by integration" }, 403);
+    const reaches = held.repo === "all" || held.repo.includes(repo);
+    if (!reaches) return denied();
+    const script = agentRepos.get(repo) ?? {};
+    const defaultBranch = script.defaultBranch ?? repos.get(repo)?.defaultBranch ?? readyRepos.get(repo)?.defaultBranch ?? "main";
+    // The repository itself, for its default branch. Not counted among the calls a test lists.
+    if (describing) return script.describe && script.describe !== 200 ? json({ message: "SECRET-PROVIDER-TEXT" }, script.describe) : json({ id: repo, default_branch: defaultBranch, description: "SECRET-DESCRIPTION" });
+    // A commit's statuses or check runs, for a token that may read them. Their names and text are theirs, and Podster keeps none.
+    if (checking) {
+      const needs = checking[3] === "status" ? "statuses" : "checks";
+      if (!held.permissions[needs]) return denied();
+      if (script.checksRead && script.checksRead !== 200) return answer({ message: "SECRET-PROVIDER-TEXT" }, script.checksRead);
+      if (checking[3] === "status") return answer({ state: "SECRET-COMBINED", statuses: (script.checks?.statuses ?? []).map((state) => ({ state, context: "SECRET-CHECK-CONTEXT", description: "SECRET-CHECK-TEXT", target_url: "https://secret.example/SECRET-URL" })) });
+      return answer({ total_count: script.checks?.runs?.length ?? 0, check_runs: (script.checks?.runs ?? []).map(([status, conclusion]) => ({ status, conclusion, name: "SECRET-CHECK-NAME", output: { title: "SECRET-CHECK-TITLE" } })) });
+    }
+    // A write straight to a branch: the update rule refuses everyone but the merge App, and Podster's merge App never asks.
+    if (pushing && request.method !== "GET") {
+      const ref = pushing[2].startsWith("git/refs/heads/");
+      return answer({ message: "Repository rule violations found" }, ref ? 422 : 409);
+    }
+    if (marking && request.method === "POST") {
+      if (held.app !== "merge" || held.permissions.statuses !== "write") return denied();
+      if (typeof script.status === "number" && script.status !== 201) return answer({ message: "SECRET-PROVIDER-TEXT" }, script.status);
+      // "drop": GitHub says done and the status isn't there. "foreign": it's there, set by some other App.
+      if (script.status === "drop" || script.status === "foreign") return answer({ state: body?.state, context: body?.context }, 201);
+      statuses.set(repo, [...(statuses.get(repo) ?? []), { sha: marking[2], state: body?.state, context: body?.context }]);
+      return answer({ state: body?.state, context: body?.context, description: "SECRET-STATUS-TEXT" }, 201);
+    }
+    if (comparing && request.method === "GET") {
+      if (!held.permissions.contents) return denied();
+      if (typeof script.compare === "number") return answer({ message: "SECRET-PROVIDER-TEXT" }, script.compare);
+      if (typeof script.compare === "object") {
+        mergeCalls.push({ repo, method: request.method, path, permissions: held.permissions, status: script.compare.kind === "429" ? 429 : 403, body });
+        return limitedAnswer(script.compare);
+      }
+      const has = (script.has ?? []).includes(comparing[3]);
+      return answer({ status: script.compare ?? (has ? "behind" : "ahead"), commits: [{ commit: { message: "SECRET-COMMIT-MESSAGE" } }] });
+    }
+    if (merging && request.method === "PUT") {
+      // The update rule: only the merge App may change the default branch.
+      if (held.app !== "merge") return answer({ message: "Repository rule violations found" }, 405);
+      if (held.permissions.contents !== "write" || held.permissions.pull_requests !== "write") return denied();
+      const pull = script.pulls?.[merging[2]];
+      if (!pull) return answer({ message: "Not Found" }, 404);
+      if (script.merge === "error") return answer({ message: "SECRET-PROVIDER-TEXT" }, 500);
+      if (script.merge === "refuse") return answer({ message: "Repository rule violations found" }, 405);
+      // Someone pushes just before the call lands: GitHub refuses, since the head isn't the commit named any more.
+      if (script.merge === "moved" && !pull.merged) pull.head_sha = "ee".repeat(20);
+      // Someone else merges a different head just before the call lands. GitHub then answers 200 to this call too.
+      if (script.merge === "merged_by_other" && !pull.merged) Object.assign(pull, { head_sha: "ee".repeat(20), merged: true, state: "closed", merge_commit_sha: "8d".repeat(20), merged_by: 31337 });
+      // Already merged: GitHub says it merged, again.
+      if (pull.merged) return answer({ sha: pull.merge_commit_sha, merged: true, message: "Pull Request successfully merged" });
+      if ((pull.state ?? "open") !== "open" || pull.draft) return answer({ message: "Pull Request is not mergeable" }, 405);
+      if (body?.sha !== pull.head_sha) return answer({ message: "Head branch was modified. Review and try the merge again." }, 409);
+      if (body?.merge_method !== "merge") return answer({ message: "merge method not allowed" }, 405);
+      // The review rule: a status the merge App set on exactly this commit.
+      const marked = (statuses.get(repo) ?? []).some((s) => s.sha === pull.head_sha && s.state === "success" && s.context === "podster/review");
+      if (!marked) return answer({ message: "Required status check \"podster/review\" is expected." }, 405);
+      Object.assign(pull, { merged: true, state: "closed", merge_commit_sha: "9e".repeat(20), merged_by: FAKE_GITHUB.mergeBotId });
+      agentRepos.set(repo, { ...script, has: [...(script.has ?? []), pull.head_sha] });
+      // The repository's default branch is changed a moment after the merge lands.
+      if (script.merge === "default_moves") agentRepos.set(repo, { ...agentRepos.get(repo), defaultBranch: "trunk" });
+      // The repository can't be read for a moment after the merge lands, so its default branch isn't known.
+      if (script.merge === "default_unreadable") agentRepos.set(repo, { ...agentRepos.get(repo), describe: 503 });
+      if (script.merge === "lost") return answer({ message: "SECRET-PROVIDER-TEXT" }, 500);
+      return answer({ sha: pull.merge_commit_sha, merged: true, message: "Pull Request successfully merged" });
+    }
+    return null;
+  }
+  return fakeGithub;
 }

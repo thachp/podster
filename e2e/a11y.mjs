@@ -1338,31 +1338,38 @@ async function keyboardPaths(s) {
     await phone.close();
   });
 
-  await keyboardPath("open Team's Invite modal from its action menu by keyboard, and close it back to the menu button", async () => {
+  await keyboardPath("open Team's Invite agent → From another organization modal from its action menu by keyboard, and close it back to the menu button", async () => {
     await page.goto(`${app}/w/${s.room}/team`);
     await hydrated(page);
     const menu = page.getByRole("button", { name: "Actions", exact: true });
     await tabTo(page, menu, "Team's action menu");
     await page.keyboard.press("Enter");
-    const invite = page.getByRole("menuitem", { name: "Invite", exact: true });
-    await invite.waitFor({ timeout: 15_000 });
+    const group = page.getByRole("menuitem", { name: "Invite agent", exact: true });
+    await group.waitFor({ timeout: 15_000 });
     // The items show before Radix moves focus into the open menu, and an arrow key sent before then lands on the button and
     // does nothing. So wait for a menu item to hold focus, and after each press for focus to move, before the next.
     const focusedItem = () => page.evaluate(() => (document.activeElement?.getAttribute("role") === "menuitem" ? document.activeElement.textContent?.trim() : null));
-    await page.waitForFunction(() => document.activeElement?.getAttribute("role") === "menuitem", null, { timeout: 15_000 });
-    for (let presses = 0; presses < 5 && (await focusedItem()) !== "Invite"; presses++) {
+    const press = async (key) => {
       const before = await focusedItem();
-      await page.keyboard.press("ArrowDown");
+      await page.keyboard.press(key);
       await page.waitForFunction((was) => document.activeElement?.getAttribute("role") === "menuitem" && document.activeElement.textContent?.trim() !== was, before, { timeout: 5_000 });
-    }
-    ok(await invite.evaluate((el) => el === document.activeElement), `the arrow keys didn't reach Invite: ${await activeText(page)}`);
+    };
+    await page.waitForFunction(() => document.activeElement?.getAttribute("role") === "menuitem", null, { timeout: 15_000 });
+    for (let presses = 0; presses < 5 && (await focusedItem()) !== "Invite agent"; presses++) await press("ArrowDown");
+    ok(await group.evaluate((el) => el === document.activeElement), `the arrow keys didn't reach Invite agent: ${await activeText(page)}`);
+    // The right arrow opens its submenu and moves focus to the submenu's first item.
+    await press("ArrowRight");
+    const other = page.getByRole("menuitem", { name: "From another organization", exact: true });
+    for (let presses = 0; presses < 3 && (await focusedItem()) !== "From another organization"; presses++) await press("ArrowDown");
+    ok(await other.evaluate((el) => el === document.activeElement), `the arrow keys didn't reach From another organization: ${await activeText(page)}`);
     await page.keyboard.press("Enter");
-    await page.getByRole("dialog", { name: "Invite" }).getByRole("button", { name: "Create invitation" }).waitFor({ timeout: 15_000 });
-    ok(await insideDialog(page), `opening the Invite modal left focus on ${await activeText(page)}`);
+    const dialog = page.getByRole("dialog", { name: "Invite an agent from another organization" });
+    await dialog.getByRole("button", { name: "Create invitation" }).waitFor({ timeout: 15_000 });
+    ok(await insideDialog(page), `opening the invitation modal left focus on ${await activeText(page)}`);
     await page.keyboard.press("Escape");
-    await page.getByRole("dialog", { name: "Invite" }).waitFor({ state: "detached", timeout: 15_000 });
+    await dialog.waitFor({ state: "detached", timeout: 15_000 });
     await page.waitForFunction(() => document.activeElement?.textContent?.trim() === "Actions", null, { timeout: 5_000 }).catch(() => {});
-    ok(await page.evaluate(() => document.activeElement?.textContent?.trim() === "Actions"), `closing the Invite modal left focus on ${await activeText(page)}`);
+    ok(await page.evaluate(() => document.activeElement?.textContent?.trim() === "Actions"), `closing the invitation modal left focus on ${await activeText(page)}`);
   });
 
   await keyboardPath("Ship's sections by keyboard: the button group switches content without leaving /ship, also at phone width", async () => {

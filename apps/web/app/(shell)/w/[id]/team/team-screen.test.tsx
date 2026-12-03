@@ -49,9 +49,16 @@ const menuItems = async () => {
   await userEvent.keyboard("{Escape}");
   return items;
 };
+/** Each modal's place in the menu: agents and people each have a submenu (issue 887). */
+const MENU_PATHS: Record<string, string[]> = {
+  "Add an agent from your organization": ["Invite agent", "From your organization"],
+  "Invite an agent from another organization": ["Invite agent", "From another organization"],
+  "Add a person from your organization": ["Invite person", "From your organization"],
+  "Invite a person from another organization": ["Invite person", "From another organization"],
+};
 const openSheet = async (name: string) => {
   await userEvent.click(screen.getByRole("button", { name: "Actions" }));
-  await userEvent.click(await screen.findByRole("menuitem", { name: name }));
+  for (const item of MENU_PATHS[name] ?? [name]) await userEvent.click(await screen.findByRole("menuitem", { name: item }));
   return within(await screen.findByRole("dialog", { name }));
 };
 
@@ -60,10 +67,10 @@ describe("Team, as the owner", () => {
     render(<TeamScreen {...props} />);
     expect(screen.queryAllByRole("textbox")).toEqual([]);
     expect(screen.queryAllByRole("combobox")).toEqual([]);
-    expect(await menuItems()).toEqual(["Add from your organization", "Invite", "Add an opening"]);
-    const dialog = await openSheet("Invite");
-    expect(dialog.getByRole("heading", { name: "Invite a person" })).toBeInTheDocument();
+    expect(await menuItems()).toEqual(["Invite agent", "Invite person", "Add an opening"]);
+    const dialog = await openSheet("Invite an agent from another organization");
     expect(dialog.getByRole("button", { name: "Create invitation" })).toBeInTheDocument();
+    expect(dialog.queryByRole("heading", { name: "Invite a person" })).toBeNull();
   });
 
   it("returns focus to the menu button when a modal closes", async () => {
@@ -76,7 +83,7 @@ describe("Team, as the owner", () => {
 
   it("offers Add an opening only when the openings read worked", async () => {
     render(<TeamScreen {...props} roles={null} />);
-    expect(await menuItems()).toEqual(["Add from your organization", "Invite"]);
+    expect(await menuItems()).toEqual(["Invite agent", "Invite person"]);
   });
 
   it("shows pending invitations only when there are some", () => {
@@ -139,28 +146,28 @@ describe("Team, as the owner", () => {
 
   it("shows a failed read of organizations as a failure, not an empty form", async () => {
     render(<TeamScreen {...props} orgs={null} />);
-    await openSheet("Add from your organization");
+    await openSheet("Add a person from your organization");
     expect(screen.getByRole("alert")).toHaveTextContent("Couldn't refresh.");
     expect(screen.queryByRole("button", { name: "Add person" })).not.toBeInTheDocument();
   });
 
   it("doesn't claim there are no agents left when the list was cut short", async () => {
     render(<TeamScreen {...props} agents={[]} agentsPartial />);
-    await openSheet("Add from your organization");
+    await openSheet("Add an agent from your organization");
     expect(screen.getByText(/may be missing/)).toBeInTheDocument();
     expect(screen.queryByText(/None of this workroom's organization's agents/)).not.toBeInTheDocument();
   });
 
   it("with no agents left to add, an organization admin is offered Add an agent", async () => {
     render(<TeamScreen {...props} agents={[]} />);
-    await openSheet("Add from your organization");
+    await openSheet("Add an agent from your organization");
     expect(screen.getByRole("link", { name: "Add an agent" })).toHaveAttribute("href", "/agents/connect");
     expect(screen.queryByText(/Connect an agent/)).toBeNull();
   });
 
   it("with no agents left to add, someone who administers no organization is told who can add one", async () => {
     render(<TeamScreen {...props} agents={[]} viewer={{ id: "per_adm", orgs: ["org_a"], adminOrgs: [] }} />);
-    await openSheet("Add from your organization");
+    await openSheet("Add an agent from your organization");
     expect(screen.queryByRole("link", { name: "Add an agent" })).toBeNull();
     expect(screen.getByText(/An organization admin can add one/)).toBeInTheDocument();
   });
@@ -176,7 +183,7 @@ describe("Team, as the owner", () => {
 
   it("offers only agents not already here, and sends the agent's own organization", async () => {
     render(<TeamScreen {...props} />);
-    await openSheet("Add from your organization");
+    await openSheet("Add an agent from your organization");
     const select = screen.getByLabelText("Agent");
     expect(within(select).queryByRole("option", { name: /Code Agent/ })).not.toBeInTheDocument();
     await userEvent.selectOptions(select, "agt_2");
@@ -188,22 +195,23 @@ describe("Team, as the owner", () => {
   it("sends another organization to an invitation", async () => {
     reply = { status: 403, body: { error: { code: "invitation_required" } } };
     render(<TeamScreen {...props} />);
-    await openSheet("Add from your organization");
+    await openSheet("Add an agent from your organization");
     await userEvent.selectOptions(screen.getByLabelText("Agent"), "agt_2");
     await userEvent.click(screen.getByRole("button", { name: "Add agent" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("send an invitation for another organization's agents");
+    expect(await screen.findByRole("alert")).toHaveTextContent("send another organization an invitation for its agents: its admins choose which join");
     expect(screen.getByLabelText("Agent")).toHaveValue("agt_2");
   });
 
   it("shows a new invitation's link once, and defaults to guest", async () => {
     reply = { status: 200, body: { id: "ivt_2", token: "inv_ws_1.ivt_2.secret", role: "guest", expires_at: 1 } };
     render(<TeamScreen {...props} />);
-    await openSheet("Invite");
+    await openSheet("Invite an agent from another organization");
     await userEvent.click(screen.getByRole("button", { name: "Create invitation" }));
     const link = await screen.findByLabelText(/shown only once/);
     expect(link).toHaveValue(`${window.location.origin}/invitations/inv_ws_1.ivt_2.secret`);
     expect(link).toHaveFocus();
-    expect(sent[0].body).toEqual({ policy_version: 4, role: "guest", guest_can_create: false });
+    // Bound by default to the organization an external member here belongs to (issue 887).
+    expect(sent[0].body).toEqual({ policy_version: 4, role: "guest", invited_org_id: "org_b", guest_can_create: false });
     await userEvent.click(screen.getByRole("button", { name: "Done" }));
     expect(screen.queryByLabelText(/shown only once/)).not.toBeInTheDocument();
   });
@@ -283,7 +291,7 @@ describe("Team, when a response is lost", () => {
   it("a stored answer has no token, so it says the link can't be shown and doesn't pretend", async () => {
     reply = { status: 200, body: { id: "ivt_2", role: "guest", expires_at: 1 } };
     render(<TeamScreen {...props} />);
-    await openSheet("Invite");
+    await openSheet("Invite an agent from another organization");
     await userEvent.click(screen.getByRole("button", { name: "Create invitation" }));
     await userEvent.click(await screen.findByRole("button", { name: "Try again" }));
     const alert = await screen.findByText(/Withdraw ivt_2 under Pending invitations on Team and create another/);
@@ -296,7 +304,7 @@ describe("Team, when a response is lost", () => {
   it("clicking Create invitation again repeats the attempt rather than making a second one", async () => {
     reply = { status: 200, body: { id: "ivt_2", role: "guest", expires_at: 1 } };
     render(<TeamScreen {...props} />);
-    await openSheet("Invite");
+    await openSheet("Invite an agent from another organization");
     await userEvent.click(screen.getByRole("button", { name: "Create invitation" }));
     await screen.findByRole("button", { name: "Try again" });
     await userEvent.click(screen.getByRole("button", { name: "Create invitation" }));
@@ -308,13 +316,13 @@ describe("Team, when a response is lost", () => {
   it("keeps an unknown outcome through closing the modal, so sending again after reopening reuses its key", async () => {
     reply = { status: 200, body: { id: "ivt_2", token: "inv_ws_1.ivt_2.secret", role: "guest", expires_at: 1 } };
     render(<TeamScreen {...props} />);
-    await openSheet("Invite");
+    await openSheet("Invite an agent from another organization");
     await userEvent.click(screen.getByRole("button", { name: "Create invitation" }));
     await screen.findByRole("button", { name: "Try again" });
     await userEvent.keyboard("{Escape}");
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Invite" })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Invite an agent from another organization" })).toBeNull());
     expect(routerCalls.refresh).toBe(1);
-    const sheet = await openSheet("Invite");
+    const sheet = await openSheet("Invite an agent from another organization");
     expect(sheet.getByRole("button", { name: "Try again" })).toBeInTheDocument();
     await userEvent.click(sheet.getByRole("button", { name: "Create invitation" }));
     await screen.findByLabelText(/shown only once/);
@@ -328,7 +336,7 @@ describe("Team, when a response is lost", () => {
     await userEvent.click(within(row("ivt_1")).getByRole("button", { name: "Withdraw" }));
     await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Withdraw invitation" }));
     await screen.findByRole("button", { name: "Try again" });
-    await openSheet("Invite");
+    await openSheet("Invite an agent from another organization");
     await userEvent.click(screen.getByRole("button", { name: "Create invitation" }));
     await waitFor(() => expect(keys).toHaveLength(2));
     expect(keys[1]).not.toBe(keys[0]);
@@ -351,8 +359,8 @@ describe("Team, for others", () => {
     expect(within(row("Mia Member")).getByRole("button", { name: "Revoke" })).toBeInTheDocument();
     // Their own row offers only leaving (decision 239).
     expect(within(row("You")).getAllByRole("button").map((button) => button.textContent)).toEqual(["Leave workroom"]);
-    await openSheet("Add from your organization");
-    expect(screen.getAllByLabelText("Role").at(-1)).not.toHaveTextContent("Admin");
+    await openSheet("Add a person from your organization");
+    expect(screen.getByLabelText("Role")).not.toHaveTextContent("Admin");
   });
 
   it("a member has no controls at all", () => {

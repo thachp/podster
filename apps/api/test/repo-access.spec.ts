@@ -266,6 +266,21 @@ describe("issuing a token", () => {
     expect((await access(AGENT, r.id, r.task)).code).toBe("grant_required");
   });
 
+  it("names `source: upstream` only for a working copy, from the room's link, so Runner holds a copy to its own rules (issue 741)", async () => {
+    const r = await room();
+    // A managed repository's answer has no `source`, as every answer before it, with or without a `managed` row.
+    const managed = (await access(AGENT, r.id, r.task)).body;
+    expect(Object.keys(managed).sort()).toEqual(["authority_ends_at", "clone_url", "expires_at", "permissions", "repository", "token"]);
+    await inRoom(r.id, (sql) => sql.exec("INSERT INTO repo_link_source (link_id, source) VALUES ('rl_1', 'managed')"));
+    expect((await access(AGENT, r.id, r.task)).body).toEqual(managed);
+    // The link's own row says it's a copy: the same token, now with `source: upstream`. Nothing the caller sends sets it.
+    await inRoom(r.id, (sql) => sql.exec("UPDATE repo_link_source SET source = 'upstream' WHERE link_id = 'rl_1'"));
+    const copy = await access(AGENT, r.id, r.task);
+    expect(copy.status, copy.text).toBe(200);
+    expect(copy.body).toEqual({ ...managed, source: "upstream" });
+    expect(await minted()).toHaveLength(1);
+  });
+
   it("can't mint two live tokens for concurrent calls: one waits for the other's lease", async () => {
     const r = await room();
     await script({ mode: "slow" });

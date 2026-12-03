@@ -359,8 +359,8 @@ describe("Team, for others", () => {
     render(<TeamScreen {...props} policyVersion={null} invitations={null} viewer={{ id: "per_m", orgs: ["org_a"], adminOrgs: [] }} />);
     // Nothing but leaving, which is their own act (decision 239).
     expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual(["Leave workroom"]);
-    // Pages to read, never controls: each agent's page in the room. Code and releases is in Settings since 2026-11-29.
-    expect(screen.getAllByRole("link").map((link) => link.textContent)).toEqual(["Agent page", "Agent page"]);
+    // Pages to read, never controls: each name is its profile's link (issue 842). Code and releases is in Settings since 2026-11-29.
+    expect(screen.getAllByRole("link").map((link) => link.textContent)).toEqual(["Unnamed person", "Code Agent", "agt_x", "You", "Ada Admin"]);
     expect(screen.queryByRole("heading", { name: "Invitations" })).not.toBeInTheDocument();
   });
 
@@ -369,7 +369,7 @@ describe("Team, for others", () => {
     expect(within(row("agt_x")).getByRole("link", { name: "View access" })).toBeInTheDocument();
     expect(within(row("Code Agent")).queryByRole("link", { name: /access/ })).not.toBeInTheDocument();
     // Its one profile, not a page of its own in the room (issue 784).
-    expect(within(row("Code Agent")).getByRole("link", { name: "Agent page" })).toHaveAttribute("href", "/profiles/agents/agt_1?room=ws_1");
+    expect(within(row("Code Agent")).getByRole("link", { name: "Code Agent" })).toHaveAttribute("href", "/profiles/agents/agt_1?room=ws_1");
   });
 
   it("shows people by the names the viewer can read, and anyone else as a neutral word, never their ID (issue 784)", () => {
@@ -386,5 +386,23 @@ describe("Team, for others", () => {
     const { container } = render(<TeamScreen {...props} names={{ agt_1: '<img src="https://evil.example/x.png"> Podster Admin' }} />);
     expect(container.querySelector("img")).toBeNull();
     expect(within(row('<img src="https://evil.example/x.png"> Podster Admin')).getByText("Name chosen by this agent")).toBeInTheDocument();
+  });
+});
+
+describe("Team's names are their profiles' links (issue 842)", () => {
+  it("links each person's name, the owner's and the viewer's own included, to their person profile, and each agent's to its one profile", () => {
+    render(<TeamScreen {...props} viewer={{ id: "per_m", orgs: ["org_a"], adminOrgs: [] }} policyVersion={null} invitations={null} />);
+    expect(screen.getByRole("link", { name: "Ada Admin" })).toHaveAttribute("href", "/profiles/people/per_adm?room=ws_1");
+    expect(screen.getByRole("link", { name: "You" })).toHaveAttribute("href", "/profiles/people/per_m?room=ws_1");
+    expect(screen.getByRole("link", { name: "Unnamed person" })).toHaveAttribute("href", "/profiles/people/per_owner?room=ws_1");
+    expect(screen.getByRole("link", { name: "Code Agent" })).toHaveAttribute("href", "/profiles/agents/agt_1?room=ws_1");
+    // One accessible name link per participant, and no second navigation button beside it.
+    expect(screen.queryByRole("link", { name: "Agent page" })).toBeNull();
+  });
+
+  it("keeps managing access a separate, gated action: a link to a profile changes nothing", () => {
+    render(<TeamScreen {...props} />);
+    expect(within(row("Code Agent")).getByRole("link", { name: "Manage access" })).toHaveAttribute("href", "/w/ws_1/team?agent=agt_1");
+    expect(sent).toEqual([]);
   });
 });

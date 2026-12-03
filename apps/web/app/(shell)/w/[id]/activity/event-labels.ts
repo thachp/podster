@@ -89,6 +89,8 @@ export const EVENT_LABELS = {
   "decision.proposed": "proposed a decision",
   "decision.updated": "edited a proposed decision",
   "decision.status_changed": "changed a decision's status",
+  "decision.archived": "archived a decision",
+  "decision.restored": "restored an archived decision",
 
   // A task's pull request, and merging it.
   "task_change.linked": "linked a pull request to a task",

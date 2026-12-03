@@ -99,8 +99,9 @@ const ERASED: &[&str] = &[
     "task_key",
     "task_key_board",
     // A room's decision log (DECISIONS.md, section 6): each status change names a record, so it goes first. A record links
-    // tasks only by ID inside its own row, so it can go before or after them.
+    // tasks only by ID inside its own row, so it can go before or after them. An archived record's row (issue 832) too.
     "decision_status_change",
+    "decision_archive",
     "decision",
     // Archived tasks (issue 833): each row names a task, so it goes before the task.
     "task_archive",

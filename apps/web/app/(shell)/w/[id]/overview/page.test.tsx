@@ -148,6 +148,23 @@ describe("Brief", () => {
     expect(screen.getByText(/Bring it back to change these/)).toBeInTheDocument();
   });
 
+  it("offers removing a file to the owner and an admin, never to a member (issue 843)", async () => {
+    const files = { ok: true as const, data: { files: [{ id: "obj_1", name: "menu.pdf", size: 10, sha256: "a".repeat(64), media_type: "application/pdf", state: "ready", download_path: "/v1/files/ws_1/obj_1", linked_tasks: [] }], next_cursor: null, quota: { used: 10, limit: 5_000_000_000 } } };
+    replies.set("/api/v1/workspaces/ws_1/files", files);
+    const offered = async () => {
+      render(await Brief({ params }));
+      const shown = screen.queryByRole("button", { name: "Remove menu.pdf from the workroom" }) !== null;
+      cleanup();
+      return shown;
+    };
+    room = { ...room, owner: "per_me" };
+    expect(await offered()).toBe(true);
+    room = { ...room, owner: "per_owner", members: [{ principal_id: "per_me", role: "admin" }] };
+    expect(await offered()).toBe(true);
+    room = { ...room, members: [{ principal_id: "per_me", role: "member" }] };
+    expect(await offered()).toBe(false);
+  });
+
   it("shows who can see it as a short summary, and links the owner to Settings → General to change it (issue 739)", async () => {
     replies.set("/api/v1/workspaces/ws_1/visibility", visibility);
     room.owner = "per_me";

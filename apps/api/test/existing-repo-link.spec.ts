@@ -229,8 +229,9 @@ describe("linking an existing repository: the job", () => {
     const upstreamMints = state.calls.filter((c) => c.who === "upstream" && c.path.endsWith("access_tokens"));
     expect(upstreamMints.length).toBe(2);
     for (const mint of upstreamMints) expect(mint.body).toEqual({ repository_ids: [u.id], permissions: { contents: "read", metadata: "read" } });
-    // Set up as a managed repository, with its settings set, plus the `podster/pr/*` ruleset, and nothing committed.
-    expect(fork).toMatchObject({ deleted: false, actionsEnabled: false, rulesets: ["podster-review", "podster-update", "podster-pr"] });
+    // Set up as a managed repository, with its settings set and a copy's rulesets: the update ruleset and the
+    // `podster/pr/*` one, and no review ruleset, which would refuse the merge App's sync (2026-12-02). Nothing committed.
+    expect(fork).toMatchObject({ deleted: false, actionsEnabled: false, rulesets: ["podster-update", "podster-pr"] });
     expect(fork.settings).toEqual({ has_issues: false, has_wiki: false, has_projects: false, has_discussions: false, allow_auto_merge: false, delete_branch_on_merge: false });
     expect(state.calls.some((c) => c.path.includes("/contents"))).toBe(false);
     // Every token this job held was revoked.

@@ -4,17 +4,19 @@
 //!
 //! A decision is information. Nothing here wakes anyone, writes an outbox row or an inbox entry, or touches a task. Its text is
 //! content, never an instruction or a permission, and a decider label grants nothing. No command deletes a record: only the
-//! room's erasure does (`room_delete::ERASED`).
+//! room's erasure does (`room_delete::ERASED`). Archiving (issue 832, ruling 12) is a row in `decision_archive`, apart from
+//! the record's status: it hides the record from the default list and freezes it until it's restored.
 use super::*;
 use podster_core::decisions::{
-    check_editable, check_room_limit, check_task_links, check_template, check_version, clean_body,
-    clean_deciders, clean_references, clean_title, decide_status, key, Category, Content,
-    DecisionError, DecisionStatus, Replacement, ID_PREFIX,
+    check_archive_change, check_editable, check_not_archived, check_proposal, check_room_limit,
+    check_task_links, check_template, check_version, clean_body, clean_deciders, clean_references,
+    clean_title, decide_status, key, Category, Content, DecisionError, DecisionStatus, Replacement,
+    ID_PREFIX,
 };
 use podster_core::CoreError;
 use podster_policy::decisions::{
-    may_decide, may_edit, may_propose, may_read, names_actors, DECISION_PROPOSED,
-    DECISION_STATUS_CHANGED, DECISION_UPDATED,
+    may_archive, may_decide, may_edit, may_propose, may_read, names_actors, DECISION_ARCHIVED,
+    DECISION_PROPOSED, DECISION_RESTORED, DECISION_STATUS_CHANGED, DECISION_UPDATED,
 };
 
 /// The Markdown fields, in the order the templates show them.
@@ -40,6 +42,7 @@ fn refused(error: DecisionError) -> ApiError {
         DecisionError::LimitExceeded => ApiError::limit_exceeded(),
         DecisionError::Incomplete => ApiError::api(409, "decision_incomplete"),
         DecisionError::InvalidReplacement => ApiError::api(409, "invalid_replacement"),
+        DecisionError::Archived => ApiError::api(409, "decision_archived"),
     }
 }
 
@@ -89,6 +92,10 @@ fn json_list(row: &Value, column: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Every record's columns and, while it's archived, when and by whom; null otherwise.
+const SELECT: &str = "SELECT decision.*, decision_archive.archived_at AS archived_at, decision_archive.archived_by AS archived_by
+    FROM decision LEFT JOIN decision_archive ON decision_archive.decision_id = decision.id";
+
 /// A record as the room holds it.
 struct Stored {
     row: Value,
@@ -103,6 +110,10 @@ impl Stored {
 
     fn key(&self) -> String {
         key(self.category, int(&self.row["number"]))
+    }
+
+    fn archived(&self) -> bool {
+        !self.row["archived_at"].is_null()
     }
 
     fn content(&self) -> Content {
@@ -136,7 +147,11 @@ fn stored(row: Value) -> R<Stored> {
 
 fn one(sql: &SqlStorage, id: &str) -> R<Stored> {
     require_id(id)?;
-    let found = rows(sql, "SELECT * FROM decision WHERE id = ?", vec![id.into()])?;
+    let found = rows(
+        sql,
+        &format!("{SELECT} WHERE decision.id = ?"),
+        vec![id.into()],
+    )?;
     stored(found.into_iter().next().ok_or_else(decision_not_found)?)
 }
 
@@ -156,6 +171,7 @@ fn summary(record: &Stored, caller: &Caller) -> Value {
         "id": row["id"], "key": record.key(), "title": row["title"], "category": record.category.name(),
         "status": record.status.name(), "superseded_by": row["superseded_by"], "author_id": actor(caller, &row["author_id"]),
         "version": row["version"], "created_at": row["created_at"], "updated_at": row["updated_at"],
+        "archived_at": row["archived_at"],
     })
 }
 
@@ -227,23 +243,42 @@ fn full(sql: &SqlStorage, caller: &Caller, record: &Stored) -> R<Value> {
     })
     .collect();
     answer["history"] = json!(history);
+    answer["archived_by"] = actor(caller, &row["archived_by"]);
     let author = row["author_id"].as_str().unwrap_or_default();
+    // An archived record is frozen until it's restored, so nobody may edit it or change its status meanwhile.
+    let open = !record.archived();
     answer["can"] = json!({
-        "edit": record.status == DecisionStatus::Proposed && may_edit(caller, author),
-        "decide": may_decide(caller),
+        "edit": open && record.status == DecisionStatus::Proposed && may_edit(caller, author),
+        "decide": open && may_decide(caller),
+        "archive": may_archive(caller),
     });
     Ok(answer)
 }
 
-/// `listDecisions`, for anyone in the room: every record, newest first, at most `MAX_DECISIONS`.
-pub(super) fn read_list(sql: &SqlStorage, caller: &Caller) -> R<Value> {
+/// `listDecisions`, for anyone in the room: the records that aren't archived, newest first, or with `archived=true` only the
+/// archived ones; at most `MAX_DECISIONS` either way.
+pub(super) fn read_list(sql: &SqlStorage, caller: &Caller, url: &Url) -> R<Value> {
     if !may_read(caller) {
         return Err(ApiError::not_allowed());
     }
-    let records: Vec<Value> = rows(sql, "SELECT id, category, number, title, status, superseded_by, author_id, version, created_at, updated_at FROM decision ORDER BY created_at DESC, id", vec![])?
-        .into_iter()
-        .map(|row| stored(row).map(|record| summary(&record, caller)))
-        .collect::<R<_>>()?;
+    let archived = match query_str(url, "archived").as_deref() {
+        None | Some("false") => false,
+        Some("true") => true,
+        Some(_) => return Err(ApiError::invalid_argument()),
+    };
+    let filter = if archived {
+        "decision_archive.decision_id IS NOT NULL"
+    } else {
+        "decision_archive.decision_id IS NULL"
+    };
+    let records: Vec<Value> = rows(
+        sql,
+        &format!("{SELECT} WHERE {filter} ORDER BY decision.created_at DESC, decision.id"),
+        vec![],
+    )?
+    .into_iter()
+    .map(|row| stored(row).map(|record| summary(&record, caller)))
+    .collect::<R<_>>()?;
     Ok(json!({
         "decisions": records,
         "can": { "propose": may_propose(caller), "decide": may_decide(caller) },
@@ -369,6 +404,7 @@ pub(super) fn handle_propose(
     let title = given.title.clone().ok_or_else(ApiError::invalid_argument)?;
     let content = merged(Content::default(), &given.bodies);
     check_template(category, &content).map_err(refused)?;
+    check_proposal(&content).map_err(refused)?;
     let held = rows(sql, "SELECT count(*) AS n FROM decision", vec![])?
         .first()
         .map_or(0, |row| int(&row["n"]));
@@ -427,6 +463,7 @@ pub(super) fn handle_update(
     let version = version_of(body)?;
     let given = fields(sql, caller, body, &json_list(&record.row, "task_ids_json"))?;
     check_version(int(&record.row["version"]), version).map_err(refused)?;
+    check_not_archived(record.archived()).map_err(refused)?;
     check_editable(record.status).map_err(refused)?;
     let content = merged(record.content(), &given.bodies);
     check_template(record.category, &content).map_err(refused)?;
@@ -478,8 +515,9 @@ pub(super) fn recheck_decide(caller: &Caller) -> R<()> {
     }
 }
 
-/// `setDecisionStatus`: accept, reject, deprecate or supersede, at the record's current `version`. People only: the owner, a
-/// human admin or a person Coordinator (ruling 9). Superseding names an accepted replacement in this room, and links both.
+/// `setDecisionStatus`: accept, reject, deprecate or supersede, or reopen a rejected record as proposed (ruling 12), at the
+/// record's current `version`. People only: the owner, a human admin or a person Coordinator (ruling 9). Superseding names an
+/// accepted replacement in this room, and links both. Every move, a reopen included, is kept in the record's history.
 pub(super) fn handle_status(
     sql: &SqlStorage,
     caller: &Caller,
@@ -497,6 +535,7 @@ pub(super) fn handle_status(
     let by = string(body, "superseded_by")?;
     let record = one(sql, id)?;
     check_version(int(&record.row["version"]), version).map_err(refused)?;
+    check_not_archived(record.archived()).map_err(refused)?;
     // A replacement is looked up only in this room, so another room's record is unknown here.
     let replacement = match by.as_deref() {
         Some(other) => {
@@ -504,6 +543,7 @@ pub(super) fn handle_status(
             Some(Replacement {
                 is_same: found.id() == record.id(),
                 status: found.status,
+                archived: found.archived(),
             })
         }
         None => None,
@@ -518,6 +558,68 @@ pub(super) fn handle_status(
     store::record_event_about(
         sql,
         DECISION_STATUS_CHANGED,
+        &caller.id,
+        Some(id),
+        None,
+        &Transition::NONE,
+        Vec::<String>::new(),
+        now,
+    )?;
+    full(sql, caller, &one(sql, id)?)
+}
+
+/// Whether the caller may still archive and restore, for `Workspace::command_checked` to ask before a stored answer is
+/// replayed.
+pub(super) fn recheck_archive(caller: &Caller) -> R<()> {
+    if may_archive(caller) {
+        Ok(())
+    } else {
+        Err(ApiError::not_allowed())
+    }
+}
+
+/// `archiveDecision` and `restoreDecision` (issue 832, ruling 12): `archive` true hides a record from the default list and
+/// freezes it; false restores it as it was. At the record's current `version`, which moves. People only, exactly those who
+/// decide. Its status, history and supersede links never change, and nothing is deleted.
+pub(super) fn handle_archive(
+    sql: &SqlStorage,
+    caller: &Caller,
+    id: &str,
+    body: &Value,
+    archive: bool,
+    now: i64,
+) -> R<Value> {
+    recheck_archive(caller)?;
+    only_keys(body, &["version"])?;
+    let version = version_of(body)?;
+    let record = one(sql, id)?;
+    check_version(int(&record.row["version"]), version).map_err(refused)?;
+    check_archive_change(record.archived(), archive).map_err(refused)?;
+    if archive {
+        exec(
+            sql,
+            "INSERT INTO decision_archive (decision_id, archived_by, archived_at) VALUES (?, ?, ?)",
+            vec![id.into(), caller.id.as_str().into(), now.into()],
+        )?;
+    } else {
+        exec(
+            sql,
+            "DELETE FROM decision_archive WHERE decision_id = ?",
+            vec![id.into()],
+        )?;
+    }
+    exec(
+        sql,
+        "UPDATE decision SET version = version + 1, updated_at = ? WHERE id = ?",
+        vec![now.into(), id.into()],
+    )?;
+    store::record_event_about(
+        sql,
+        if archive {
+            DECISION_ARCHIVED
+        } else {
+            DECISION_RESTORED
+        },
         &caller.id,
         Some(id),
         None,

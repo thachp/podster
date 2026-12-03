@@ -5050,7 +5050,7 @@ impl Workspace {
                     .and_then(|read| cycles::with_task(&sql, &who.caller, read)),
                 ["cycles"] => cycles::read(&sql, &who.caller, now_ms()),
                 // The room's decision log (DECISIONS.md), for anyone in it, as its Brief is.
-                ["decisions"] => decisions::read_list(&sql, &who.caller),
+                ["decisions"] => decisions::read_list(&sql, &who.caller, &url),
                 ["decisions", decision] => decisions::read_one(&sql, &who.caller, decision),
                 ["tasks", id, "messages"] => queries::list_messages(&sql, &who, id, &url),
                 // A task's checks and merge, as last observed (M5 step 8). Switched off, this arm isn't taken, and
@@ -5510,6 +5510,21 @@ impl Workspace {
                     |_, who| decisions::recheck_decide(&who.caller),
                     move |sql, who, now| {
                         decisions::handle_status(sql, &who.caller, &decision, &body, now)
+                    },
+                )
+            }
+            // Archiving and restoring a decision (issue 832, ruling 12): the same people as a status change, rechecked the same way.
+            (Method::Post, ["decisions", decision, verb @ ("archive" | "restore")]) => {
+                let (decision, archive) = ((*decision).to_string(), *verb == "archive");
+                self.command_checked(
+                    &identity,
+                    key,
+                    hash,
+                    stops_when_archived,
+                    test_fail,
+                    |_, who| decisions::recheck_archive(&who.caller),
+                    move |sql, who, now| {
+                        decisions::handle_archive(sql, &who.caller, &decision, &body, archive, now)
                     },
                 )
             }

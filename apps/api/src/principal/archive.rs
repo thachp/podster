@@ -9,7 +9,8 @@ use super::*;
 use podster_core::agent_archive::{decide_archive, ArchiveChange, ArchiveCommand, ArchiveFacts};
 use sha2::{Digest, Sha256};
 
-const EVENT_SCHEMA: &str = "
+/// The agent's own events and its owner commands' kept answers, shared with a rename (issue 847).
+pub(super) const EVENT_SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS agent_event (seq INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT NOT NULL, actor_id TEXT NOT NULL,
   reason TEXT NOT NULL, created_at INTEGER NOT NULL CHECK (typeof(created_at) = 'integer'));
 CREATE TABLE IF NOT EXISTS agent_command (actor_id TEXT NOT NULL, key TEXT NOT NULL, request_hash TEXT NOT NULL, answer TEXT NOT NULL,
@@ -18,8 +19,8 @@ CREATE TABLE IF NOT EXISTS agent_command (actor_id TEXT NOT NULL, key TEXT NOT N
 /// The archive's columns on `connection`, each added if it's missing. Forward-only.
 const COLUMNS: &[(&str, &str)] = &[("archived_at", "INTEGER"), ("archived_by", "TEXT")];
 /// A kept answer lasts a day: long enough for any retry of the same intent.
-const KEPT_ANSWER_MS: i64 = 24 * 60 * 60 * 1000;
-const MAX_KEY_BYTES: usize = 200;
+pub(super) const KEPT_ANSWER_MS: i64 = 24 * 60 * 60 * 1000;
+pub(super) const MAX_KEY_BYTES: usize = 200;
 
 fn present(sql: &SqlStorage) -> R<bool> {
     Ok(!rows(
@@ -62,7 +63,7 @@ pub(super) fn archived_at(sql: &SqlStorage) -> R<Value> {
         .map_or(Value::Null, |row| row["archived_at"].clone()))
 }
 
-fn answer(sql: &SqlStorage) -> R<Value> {
+pub(super) fn answer(sql: &SqlStorage) -> R<Value> {
     let mut body =
         connection_json(&connection(sql)?.ok_or_else(|| ApiError::internal("no connection"))?);
     body["archived_at"] = archived_at(sql)?;
@@ -148,7 +149,7 @@ pub(super) fn command(
     Ok(body)
 }
 
-fn event(sql: &SqlStorage, kind: &str, actor: &str, reason: &str, now: i64) -> R<()> {
+pub(super) fn event(sql: &SqlStorage, kind: &str, actor: &str, reason: &str, now: i64) -> R<()> {
     exec(
         sql,
         "INSERT INTO agent_event (type, actor_id, reason, created_at) VALUES (?, ?, ?, ?)",

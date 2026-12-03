@@ -188,7 +188,7 @@ describe("gateway calls per page render", () => {
     expect(spent()).toBe(7);
   });
 
-  it("Attention, with three rooms and one unread: inbox, listing, a review read per room, one title read, release and names", async () => {
+  it("Attention, with three rooms and one unread: inbox, unread notifications, listing, a review read per room, one title read, release and names", async () => {
     replies.set("/api/v1/inbox", { ok: true, data: { events: [{ seq: 1, event_id: "evt_1", workspace_id: "ws_1", type: "task.submitted", task_id: "tsk_1", actor_id: "agt_1", created_at: 1 }], acked_seq: 0, unread: 1, dropped: 0 } });
     replies.set("/api/v1/workspaces", {
       ok: true,
@@ -198,7 +198,8 @@ describe("gateway calls per page render", () => {
     });
     path.current = "/attention";
     await withShell(() => Attention());
-    expect(spent()).toBe(11);
+    expect(calls).toContain("/api/v1/notifications?limit=6&view=unread");
+    expect(spent()).toBe(12);
   });
 
   const threeRooms = () => {
@@ -213,7 +214,7 @@ describe("gateway calls per page render", () => {
     await withShell(() => Attention({ searchParams: Promise.resolve({ room: "ws_1" }) }));
     expect(calls.filter((call) => call === "/api/v1/workspaces/ws_1")).toHaveLength(1);
     expect(calls).toContain("/api/v1/workspaces/ws_1/tasks?cursor=&order=newest");
-    expect(spent()).toBe(13);
+    expect(spent()).toBe(14);
   });
 
   it("Today with release on and an unread approval: every room's approvals, then one configuration and one release status", async () => {
@@ -225,7 +226,7 @@ describe("gateway calls per page render", () => {
     path.current = "/attention";
     await withShell(() => Attention());
     expect(calls.filter((call) => call.includes("release-"))).toHaveLength(5);
-    expect(spent()).toBe(15);
+    expect(spent()).toBe(16);
   });
 
   it("Team, for someone who manages access: agents, invitations, roles and one organization's people, and no repository", async () => {

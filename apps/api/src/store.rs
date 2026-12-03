@@ -1030,7 +1030,16 @@ CREATE TABLE IF NOT EXISTS copy_retirement (copy_id INTEGER PRIMARY KEY CHECK (t
   ended_at INTEGER CHECK (ended_at IS NULL OR typeof(ended_at) = 'integer'),
   CHECK ((ended_at IS NOT NULL) = (state IN ('deleted', 'needs_operator'))));
 ",
-// Step 79 (issue 833; the architect's ruling 13 of 2026-12-02): archived tasks (`workspace::task_archive`). One row a task while
+// Step 79 (issue 832; the architect's ruling 12 of 2026-12-02): an archived decision, one row a record while it's archived,
+// with who archived it and when. Archiving is apart from the record's status, which it never changes; restoring deletes
+// the row. IDs and times only. A new table, so the step runs again safely; forward-only, and no record starts archived.
+// The room's erasure empties it.
+"
+CREATE TABLE IF NOT EXISTS decision_archive (decision_id TEXT PRIMARY KEY REFERENCES decision (id),
+  archived_by TEXT NOT NULL CHECK (length(archived_by) BETWEEN 1 AND 128),
+  archived_at INTEGER NOT NULL CHECK (typeof(archived_at) = 'integer')) WITHOUT ROWID;
+",
+// Step 80 (issue 833; the architect's ruling 13 of 2026-12-02): archived tasks (`workspace::task_archive`). One row a task while
 // it's archived: who archived it and when, IDs and a time only. Only a completed task gets one, and restoring removes it, which
 // puts the task back on the Board as completed; the task itself, its key, submissions, dependencies and history are never
 // touched, and each archive and restore is recorded as an ID-only event. A new table, so the step runs again safely;

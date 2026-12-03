@@ -168,6 +168,11 @@ for (const [id, params] of [["listRepositoryGrants", "ws"], ["grantRepositoryAct
 }
 // The decision log (DECISIONS.md, the architect's ruling 9 of 2026-12-01): only people decide, so no agent tool reaches a status change.
 if (!personOnly.includes("setDecisionStatus")) problems.push("setDecisionStatus: must be person_only");
+// Ruling 12 of 2026-12-02: reopening, archiving and restoring are the same people's, so no agent tool reaches them either.
+for (const id of ["archiveDecision", "restoreDecision"]) {
+  if (!operations.get(id)) problems.push(`${id}: the decision archive operation is missing`);
+  if (!personOnly.includes(id)) problems.push(`${id}: must be person_only`);
+}
 // Archiving a task (issue 833, the architect's ruling 13 of 2026-12-02): people only, so no agent tool reaches either.
 for (const id of ["archiveTask", "restoreTask"]) if (!personOnly.includes(id)) problems.push(`${id}: must be person_only`);
 // M6 step 6 added `deploy`, given by the same people on the same route, behind RELEASES. The request takes exactly what
@@ -244,7 +249,7 @@ const SWITCH_741 = "`EXISTING_REPOSITORIES`";
   for (const handler of ["handleUpstreamApi", "handleUpstreamCallback"]) if (!calls(gatewayIndex, handler)) problems.push(`apps/gateway/src/index.ts: ${handler} isn't called`);
   // Section 9's reasons, and the owner's public-first refusal of 2026-12-01, each named in the contract.
   const text = readFileSync(new URL("openapi.yaml", import.meta.url), "utf8") + readFileSync(new URL("existing-repositories.yaml", import.meta.url), "utf8");
-  for (const reason of ["installation_not_yours", "fork_not_allowed", "upstream_access_lost", "upstream_gone", "upstream_archived", "network_changed", "sync_diverged", "private_upstream_public_room", "repository_too_large", "private_upstream_not_supported", "upstream_link_unverified", "upstream_authorization_required", "upstream_is_fork", "upstream_empty", "fork_exists", "fork_check_incomplete", "fork_app_not_configured", "existing_repositories_off", "upstream_pr_conflict", "room_deleted"]) {
+  for (const reason of ["installation_not_yours", "fork_not_allowed", "upstream_access_lost", "upstream_gone", "upstream_archived", "network_changed", "sync_diverged", "sync_refused", "private_upstream_public_room", "repository_too_large", "private_upstream_not_supported", "upstream_link_unverified", "upstream_authorization_required", "upstream_is_fork", "upstream_empty", "fork_exists", "fork_check_incomplete", "fork_app_not_configured", "existing_repositories_off", "upstream_pr_conflict", "room_deleted"]) {
     if (!text.includes(`\`${reason}\``)) problems.push(`${reason}: issue 741's reason isn't named in the contract`);
   }
 }

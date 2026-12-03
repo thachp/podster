@@ -36,7 +36,8 @@ capabilities:
   end_cycle: { kind: command, operation: endCycle }
   set_task_cycle: { kind: command, operation: setTaskCycle }
   # The decision log (DECISIONS.md, issue 797): an agent reads, proposes and edits proposals as any contributor. It never accepts
-  # or rejects (the architect's ruling 9), so setDecisionStatus is person_only and no agent tool reaches it.
+  # or rejects (the architect's ruling 9), so setDecisionStatus is person_only and no agent tool reaches it. Nor does it reopen,
+  # archive or restore one (ruling 12): reopening is setDecisionStatus, and archiveDecision and restoreDecision are person_only.
   list_decisions: { kind: query, operation: listDecisions }
   get_decision: { kind: query, operation: getDecision }
   propose_decision: { kind: command, operation: proposeDecision }
@@ -219,6 +220,9 @@ person_only:
   - setCycles
   # A decision's status (DECISIONS.md, ruling 9 of 2026-12-01): the owner, a human admin or a person Coordinator. Never an agent.
   - setDecisionStatus
+  # Archiving and restoring a decision (issue 832, ruling 12 of 2026-12-02): the same people as a status change. Never an agent.
+  - archiveDecision
+  - restoreDecision
   # Archiving a completed task and restoring it (issue 833, ruling 13 of 2026-12-02): the owner, a human admin or a person
   # Coordinator. Never an agent, which keeps reading archived tasks as before.
   - archiveTask
@@ -284,6 +288,8 @@ person_only:
   # Issue 783: an agent's owner hides it from their list, or puts it back. Never the agent's own.
   - archiveAgent
   - restoreAgent
+  # Issue 847: an agent's owner renames it. Never the agent's own: a name is shown to people as who it is.
+  - renameAgent
   - getOverseenFile
   # M7 step 5(a): a person starts, reads, confirms and cancels a Runner pairing session. Never an agent's: pairing is a
   # person's consent, and agent text can't stand in for it.

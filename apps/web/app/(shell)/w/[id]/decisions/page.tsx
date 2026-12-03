@@ -7,16 +7,20 @@ import { ReadFailure } from "@/components/shell/read-failure";
 import { gatewayQuery } from "@/lib/gateway/server";
 import { isArchived, loadWorkroom } from "@/lib/workroom";
 import { StatusBadge } from "./decision-view";
-import { CATEGORY_LABELS, dateOf, decisionHref, decisionsHref, type DecisionList } from "./model";
+import { archivedHref, CATEGORY_LABELS, dateOf, decisionHref, decisionsHref, type DecisionList } from "./model";
+
+type Search = Record<string, string | string[] | undefined>;
 
 /**
  * Decisions (issue 797, DECISIONS.md): the room's decision log, between Brief and Board. Brief says what the room is building;
  * this says why it chose what it chose. Anyone in the room reads it, as they read the Brief. Proposing is offered to those the
  * server says may propose, and never in an archived room. The demo has no decision log yet, so this follows Brief's layout.
+ * Archived records (issue 832) are left out of the default list and shown in the Archived view; each stays readable by its link.
  */
-export default async function Decisions({ params }: { params: Promise<{ id: string }> }) {
+export default async function Decisions({ params, searchParams }: { params: Promise<{ id: string }>; searchParams?: Promise<Search> }) {
   const { id } = await params;
-  const [room, read] = await Promise.all([loadWorkroom(id), gatewayQuery<DecisionList>(`/api/v1/workspaces/${encodeURIComponent(id)}/decisions`)]);
+  const showArchived = ((await searchParams) ?? {}).view === "archived";
+  const [room, read] = await Promise.all([loadWorkroom(id), gatewayQuery<DecisionList>(`/api/v1/workspaces/${encodeURIComponent(id)}/decisions${showArchived ? "?archived=true" : ""}`)]);
   const archived = isArchived(room);
   const mayPropose = read.ok && read.data.can.propose && !archived;
   const propose = mayPropose ? (
@@ -30,8 +34,23 @@ export default async function Decisions({ params }: { params: Promise<{ id: stri
   return (
     <section className="flex flex-col gap-6">
       <PageHeader title="Decisions" description="Why this workroom chose what it chose: architecture ADRs, product and delivery decisions. Everyone in it can read them." actions={propose} />
+      <nav aria-label="Decision views" className="flex gap-2">
+        {[
+          { label: "Current", href: decisionsHref(id), current: !showArchived },
+          { label: "Archived", href: archivedHref(id), current: showArchived },
+        ].map((tab) => (
+          <Link key={tab.label} href={tab.href} prefetch={false} aria-current={tab.current ? "page" : undefined} className={`rounded-md px-3 py-1.5 text-sm ${tab.current ? "bg-sunk font-medium text-foreground" : "text-muted-foreground hover:bg-sunk"}`}>
+            {tab.label}
+          </Link>
+        ))}
+      </nav>
       {!read.ok ? (
         <ReadFailure />
+      ) : read.data.decisions.length === 0 && showArchived ? (
+        <EmptyState>
+          <p className="font-medium text-foreground">No archived decisions.</p>
+          <p>Archiving takes a decision out of the main list without changing its status. It stays readable by its link, and can be restored.</p>
+        </EmptyState>
       ) : read.data.decisions.length === 0 ? (
         <EmptyState action={propose}>
           <p className="font-medium text-foreground">No decisions yet.</p>

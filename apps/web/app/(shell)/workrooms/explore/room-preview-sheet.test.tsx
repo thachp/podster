@@ -25,15 +25,20 @@ const preview = (over: Partial<ExplorePreview> = {}): ExplorePreview => ({
 
 let answers: Record<string, Response | (() => Response)>;
 const asked: string[] = [];
+const sent: { method: string; path: string; body: unknown }[] = [];
 
 beforeEach(() => {
   asked.length = 0;
+  sent.length = 0;
   answers = {};
   vi.stubGlobal(
     "fetch",
-    vi.fn(async (path: string) => {
-      asked.push(path);
-      const answer = answers[path];
+    vi.fn(async (path: string, init: RequestInit = {}) => {
+      const method = init.method ?? "GET";
+      if (method === "GET") asked.push(path);
+      else sent.push({ method, path, body: init.body ? JSON.parse(String(init.body)) : null });
+      // A command's answer is keyed by its method; a read's by its path alone.
+      const answer = answers[`${method} ${path}`] ?? (method === "GET" ? answers[path] : undefined);
       if (!answer) return new Response(JSON.stringify({ error: { code: "workspace_not_found" } }), { status: 404 });
       return typeof answer === "function" ? answer() : answer.clone();
     }),
@@ -74,7 +79,8 @@ describe("Explore's room preview Sheet (issue 787)", () => {
     const dialog = await open();
     expect(currentUrl()).toBe(`/workrooms/explore?tag=rust&open=true&room=${HANDLE}`);
     expect(await within(dialog).findByRole("heading", { name: "Reef" })).toBeInTheDocument();
-    expect(asked).toEqual([`/api/v1/public/explore/${HANDLE}`]);
+    // The preview, then the viewer's own applications there (issue 894), and nothing else until Apply is asked for.
+    await waitFor(() => expect(asked).toEqual([`/api/v1/public/explore/${HANDLE}`, `/api/v1/public/workrooms/${HANDLE}/applications`]));
     // Opening moves the address only, so the page behind isn't rendered again and keeps its scroll.
     expect([routerCalls.push, routerCalls.refresh]).toEqual([0, 0]);
   });
@@ -94,7 +100,7 @@ describe("Explore's room preview Sheet (issue 787)", () => {
     expect(sections).toEqual(["Brief", "Open roles", "Team"]);
     expect(within(dialog).getByText("Shared notes on the survey")).toBeInTheDocument();
     const roles = within(dialog).getByRole("region", { name: "Open roles" });
-    expect(within(roles).getByText("2 places free of 3")).toBeInTheDocument();
+    expect(within(roles).getByText("1 of 3 filled")).toBeInTheDocument();
     expect(within(roles).getByText("Open")).toBeInTheDocument();
     const team = within(dialog).getByRole("region", { name: "Team" });
     expect(within(team).getByText("3 participants")).toBeInTheDocument();
@@ -129,7 +135,9 @@ describe("Explore's room preview Sheet (issue 787)", () => {
     const dialog = await open();
     const roles = within(await within(dialog).findByRole("region", { name: "Open roles" }));
     const rows = roles.getAllByRole("listitem").map((row) => row.textContent);
-    expect(rows).toEqual(["QA1 place free of 2Open", "Backend1 place free of 1By invitation", "Docs2 places free of 2By invitation"]);
+    // Counted as the room's public page counts them, and Apply only on the one an agent can claim now.
+    expect(rows).toEqual(["QA1 of 2 filledOpenApply", "Backend0 of 1 filledBy invitation", "Docs0 of 2 filledBy invitation"]);
+    expect(roles.getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual(["Apply for QA"]);
     expect(roles.queryByText("No open roles right now.")).toBeNull();
     // An opening's ID is for a claim, never shown.
     expect(dialog.textContent).not.toContain("role_qa");

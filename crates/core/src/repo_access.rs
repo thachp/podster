@@ -141,7 +141,7 @@ impl TokenPermissions {
 
     /// The merge App's token for a send's branch on a working copy (issue 741, slice E7): a read of `podster/pr/<task_id>`
     /// and, when it isn't there, making it at the reviewed commit, on the copy alone. Contents and nothing else, which the
-    /// merge App already holds, and which the copy's third ruleset lets only that App use on those branches. It can't open
+    /// merge App already holds, and which the copy's `podster/pr/*` ruleset lets only that App use on those branches. It can't open
     /// a pull request, on the copy or anywhere else.
     pub const BRANCHER: TokenPermissions = TokenPermissions {
         contents: Some(Level::Write),

@@ -7,6 +7,7 @@ use podster_core::{PrincipalId, Task};
 
 pub mod agent_archive;
 pub mod agent_presence;
+pub mod agent_rename;
 pub mod app_env;
 pub mod cycles;
 pub mod decisions;
@@ -447,6 +448,8 @@ pub fn denied_change_name(method: &str, route: &[&str]) -> Option<&'static str> 
         ("POST", ["decisions"]) => "decision.propose",
         ("POST", ["decisions", _, "update"]) => "decision.update",
         ("POST", ["decisions", _, "status"]) => "decision.set_status",
+        ("POST", ["decisions", _, "archive"]) => "decision.archive",
+        ("POST", ["decisions", _, "restore"]) => "decision.restore",
         ("POST", ["uploads"]) => "upload.create",
         ("POST", ["members"]) => "member.add",
         ("POST", ["members", _, "role"]) => "member.change_role",

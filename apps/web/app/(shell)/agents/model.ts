@@ -185,6 +185,12 @@ export function onStatusAnnounced(listener: (id: string, status: ConnectionStatu
  */
 export const profilePath = (agent: string, room?: string) => `/profiles/agents/${encodeURIComponent(agent)}${room ? `?room=${encodeURIComponent(room)}` : ""}`;
 
+/**
+ * A person's profile (issue 842, ruling 15), for them and for signed-in people who share a workroom with them. `room` is
+ * where the link was followed from, read first: a hint for order, never a grant.
+ */
+export const personProfilePath = (person: string, room?: string) => `/profiles/people/${encodeURIComponent(person)}${room ? `?room=${encodeURIComponent(room)}` : ""}`;
+
 /** Up to two letters or digits from the agent's name, for its square. The name itself is written beside it, as plain text. */
 export function initialsOf(name: string) {
   const words = plainName(name)

@@ -4,7 +4,7 @@ import { ReadFailure } from "@/components/shell/read-failure";
 import { gatewayQuery, getIdentity, getOrganizations } from "@/lib/gateway/server";
 import { canManageWorkroom, isArchived, loadWorkroom } from "@/lib/workroom";
 import type { FilePage } from "@/components/files/model";
-import { mayManageAssets } from "@/components/files/model";
+import { mayManageAssets, mayRemoveFiles } from "@/components/files/model";
 import { loadNames, loadTasks, orgRows } from "../tasks/load-tasks";
 import { kindOf, nameOf, roleOf, type Room } from "../tasks/task-model";
 import Link from "next/link";
@@ -74,6 +74,7 @@ export default async function Brief({ params }: { params: Promise<{ id: string }
   const briefBy: AgentAuthor = room.brief_by ? { name: nameOf(room.brief_by, me, names), kind: kindOf(room.brief_by), viewer: room.brief_by === me } : { name: "Unknown", kind: "person" };
   const external = room.brief_external === true;
   const canManageAssets = identity.ok && mayManageAssets(roleOf(room as Room, me));
+  const canRemoveFiles = identity.ok && mayRemoveFiles(roleOf(room as Room, me));
   const isOwner = identity.ok && identity.data.id === room.owner;
   const [files, taskRead, visibility] = await Promise.all([
     gatewayQuery<FilePage>(`/api/v1/workspaces/${encodeURIComponent(id)}/files`),
@@ -103,14 +104,13 @@ export default async function Brief({ params }: { params: Promise<{ id: string }
             {(room.goal || room.context) && (room.brief_by || external) ? <AboutBrief author={room.brief_by ? briefBy : null} external={external} /> : null}
           </Panel>
           {/* Issue 782: keywords under the brief, for those who read it. The server keeps them out of Explore and the public page. */}
+          {/* Issue 843: one compact field, not a panel of its own. */}
           <Group id="brief-tags" title="Tags">
-            <Panel className="px-[18px] py-4">
-              <TagsEditor {...editable} tags={Array.isArray(room.tags) ? room.tags : []} />
-            </Panel>
+            <TagsEditor {...editable} tags={Array.isArray(room.tags) ? room.tags : []} />
           </Group>
         </div>
         <div className="flex min-w-0 flex-col gap-7">
-          <InputAssets workspace={id} initial={files.ok ? files.data : null} tasks={taskChoices} tasksComplete={tasks?.ok === true && !tasks.data.more} canManage={canManageAssets} archived={archived} />
+          <InputAssets workspace={id} initial={files.ok ? files.data : null} tasks={taskChoices} tasksComplete={tasks?.ok === true && !tasks.data.more} canManage={canManageAssets} canRemove={canRemoveFiles} archived={archived} />
           {seenRefused ? null : (
             <Group id="brief-visibility" title="Who can see it">
               <Panel className="px-[18px] py-4">{visibility.ok ? <SeenSummary roomId={id} state={visibility.data} mayChange={mayChangeSeen} /> : <ReadFailure />}</Panel>

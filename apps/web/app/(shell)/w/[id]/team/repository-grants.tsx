@@ -3,7 +3,7 @@
 import { useId, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { plainName } from "@/components/agent-content/text";
-import { ACTION_LABELS, dayOf, expiryFromDay, explainGrantRefusal, GRANT_STATE_LABELS, type RepoGrant } from "../settings/repository-model";
+import { ACTION_LABELS, dayOf, expiryFromDay, explainGrantRefusal, GRANT_STATE_LABELS, mayGrantRepository, type RepoGrant } from "../settings/repository-model";
 import { CommandNotice, useCommands, type Send } from "./commands";
 import { ConfirmAction } from "./confirm-action";
 import { FIELD, MOBILE_TARGET } from "./field";
@@ -34,9 +34,6 @@ export type GrantsProps = {
 };
 
 const MERGE_NOTE = "A merge grant never lets anyone merge work they control: the person behind a task's submitter can't merge that task.";
-
-/** Whether this viewer is offered the form, as a hint: the API decides who may give each grant. */
-export const mayGrantRepository = ({ runsRepository, linked, archived, policyVersion }: Pick<GrantsProps, "runsRepository" | "linked" | "archived" | "policyVersion">) => runsRepository && linked === true && !archived && policyVersion !== null;
 
 /**
  * Repository grants, on Code and releases (M5 step 9(b), ADR 0009). Shown only while the server answers the grants read, so with

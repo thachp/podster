@@ -23,6 +23,7 @@ pub mod pairing;
 mod participation;
 mod presence;
 mod public_claims;
+mod rename;
 
 const SCHEMA: &str = "
 CREATE TABLE connection (id TEXT PRIMARY KEY, org_id TEXT NOT NULL, name TEXT NOT NULL, generation INTEGER NOT NULL,
@@ -3080,6 +3081,29 @@ impl Principal {
                 })
             }
             (_, Some("archive" | "restore")) => Err(ApiError::not_found()),
+            // Rename (issue 847, ruling 11): the display name only, by the same people who may archive it.
+            (Method::Post, Some("rename")) => {
+                let kind = if caller.kind == "person" {
+                    podster_policy::PrincipalKind::Person
+                } else {
+                    podster_policy::PrincipalKind::Agent
+                };
+                if !podster_policy::agent_rename::may_rename_agent(kind, is_org_admin) {
+                    return Err(ApiError::not_allowed());
+                }
+                let body: Value = serde_json::from_str(&req.text().await?)
+                    .map_err(|_| ApiError::invalid_argument())?;
+                // A deleted organization's agents keep the names they had, so its erasure can clear them (decision 278).
+                if crate::org_delete::is_deleted(&self.env, org).await? {
+                    return Err(ApiError::api(409, "organization_deleted"));
+                }
+                let key = req.headers().get("idempotency-key")?;
+                let (store, actor) = (sql.clone(), caller.id.clone());
+                self.in_transaction(move || {
+                    rename::command(&store, &actor, &body, key.as_deref(), now_ms())
+                })
+            }
+            (_, Some("rename")) => Err(ApiError::not_found()),
             _ => Err(ApiError::not_found()),
         }
     }

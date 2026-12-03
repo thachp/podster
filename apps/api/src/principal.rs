@@ -21,6 +21,7 @@ mod notices;
 mod org_delete;
 pub mod pairing;
 mod participation;
+mod presence;
 mod public_claims;
 mod rename;
 
@@ -147,17 +148,22 @@ fn now_ms() -> i64 {
 }
 
 /// Asks the agent's Principal whether a request with this generation may proceed, and spends the agent token it came
-/// with. Both happen in that one object's single thread, so concurrent replays can't both pass.
+/// with. Both happen in that one object's single thread, so concurrent replays can't both pass. `check_in` is true only
+/// for a request the agent made itself with its own credential, which the Principal keeps as last seen (issue 841).
 pub async fn check_active(
     env: &Env,
     agent: &str,
     generation: Option<u64>,
     spent: Option<(&str, i64)>,
+    check_in: bool,
 ) -> R<()> {
     let Some(generation) = generation else {
         return Err(ApiError::agent_disconnected());
     };
     let mut body = json!({ "gen": generation });
+    if check_in {
+        body["check_in"] = json!(true);
+    }
     if let Some((key, expires_at)) = spent {
         body["replay_key"] = json!(key);
         body["replay_exp"] = json!(expires_at);
@@ -2572,6 +2578,10 @@ impl Principal {
                         ],
                     )?;
                 }
+                // Only once the connection and the token have passed: a refused request is no check-in.
+                if body["check_in"].as_bool() == Some(true) {
+                    presence::record(&sql, now_ms())?;
+                }
                 return Ok(json!({ "ok": true }));
             }
             "/internal/deliver" => {
@@ -2908,6 +2918,17 @@ impl Principal {
                 identity["paired"] = json!(pairing::holds_session(&sql)?);
                 // Hidden from its owner's default list (issue 783). A hide only: it decides nothing.
                 identity["archived_at"] = archive::archived_at(&sql)?;
+                // Last seen (issue 841): for the people who administer its organization only, never the agent itself.
+                let kind = if caller.kind == "person" {
+                    podster_policy::PrincipalKind::Person
+                } else {
+                    podster_policy::PrincipalKind::Agent
+                };
+                if podster_policy::agent_presence::may_see_last_seen(kind, is_org_admin) {
+                    let (last_seen_at, presence) = presence::json(&sql, now_ms())?;
+                    identity["last_seen_at"] = last_seen_at;
+                    identity["presence"] = presence;
+                }
                 Ok(identity)
             }
             // The agent and its organization's admins can read it, and the admins see its history.

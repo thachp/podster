@@ -79,7 +79,7 @@ pub async fn room_page(req: Request, env: Env, handle: &str) -> R<Response> {
             if is_agent {
                 let exp = identity.agent_jti_exp.unwrap_or(identity.exp);
                 let spent = identity.agent_jti.as_deref().map(|key| (key, exp));
-                principal::check_active(&env, &identity.sub, identity.gen, spent).await?;
+                principal::check_active(&env, &identity.sub, identity.gen, spent, true).await?;
             }
             Some(Caller {
                 id: identity.sub,

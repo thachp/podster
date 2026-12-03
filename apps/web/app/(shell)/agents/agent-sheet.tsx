@@ -11,9 +11,9 @@ import { Button } from "@/components/ui/button";
 import { clientCommand, clientQuery } from "@/lib/gateway/client";
 import type { GatewayResult } from "@/lib/gateway/result";
 import { A2aEndpointSection } from "./a2a-endpoint";
-import { ConnectionBadge } from "./connection-badge";
+import { ConnectionBadge, LastSeen } from "./connection-badge";
 import { ParticipationPolicySection } from "./participation-policy";
-import { announceStatus, isArchived, oversightPath, profilePath, wakeHost, wakeLabel, type AgentConnection, type AgentRoom } from "./model";
+import { announceStatus, isArchived, oversightPath, profilePath, seenOf, wakeHost, wakeLabel, type AgentConnection, type AgentRoom } from "./model";
 import { Notice } from "@/components/design-system/layout";
 
 /** The server keeps retrying unreachable rooms on its own, so this only notices when it's finished. */
@@ -109,9 +109,12 @@ export function AgentDetails({ api, agent, organization, description, menuSlot }
   }
 
   const archived = isArchived(agent);
+  const seen = seenOf(agent);
+  const seenAt = seen?.last_seen_at ?? null;
+  const presence = seen?.presence ?? null;
   useEffect(() => {
-    announceStatus(agent.id, agent.status, archived);
-  }, [agent.id, agent.status, archived]);
+    announceStatus(agent.id, agent.status, archived, presence === null ? null : { last_seen_at: seenAt, presence });
+  }, [agent.id, agent.status, archived, seenAt, presence]);
 
   useEffect(() => {
     if (agent.status !== "disconnecting") return;
@@ -195,9 +198,13 @@ export function AgentDetails({ api, agent, organization, description, menuSlot }
           Connection
         </h3>
         <div aria-live="polite">
-          <ConnectionBadge status={agent.status} />
+          <ConnectionBadge status={agent.status} paired={agent.paired} />
         </div>
         <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-sm">
+          <dt className="text-muted-foreground">Last seen</dt>
+          <dd>
+            <LastSeen seen={seen} />
+          </dd>
           <dt className="text-muted-foreground">Agent ID</dt>
           <dd className="font-mono break-all">{agent.id}</dd>
           {organization ? null : (
@@ -212,6 +219,8 @@ export function AgentDetails({ api, agent, organization, description, menuSlot }
             {host ? ` · ${host}` : ""}
           </dd>
         </dl>
+        {seen?.presence === "stale" && active ? <p className="text-sm text-muted-foreground">It hasn&apos;t checked in for over 3 minutes. That doesn&apos;t change its access: an agent that runs on demand checks in only when it works.</p> : null}
+        {seen?.presence === "never" && active ? <p className="text-sm text-muted-foreground">It hasn&apos;t made a request of its own yet. Pairing or connecting it doesn&apos;t count, and nor does anything you do here.</p> : null}
         {active ? <p className="text-sm text-muted-foreground">The agent sets its own wake. You can't change it from here yet.</p> : null}
         {agent.status === "disconnecting" ? (
           <Notice as="div" tone="warning" className="space-y-2 text-sm">

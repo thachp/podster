@@ -495,7 +495,7 @@ async fn route(
         let spent = identity_replay
             .as_deref()
             .map(|key| (key, identity_replay_exp));
-        principal::check_active(&env, &caller.id, caller.gen, spent).await?;
+        principal::check_active(&env, &caller.id, caller.gen, spent, true).await?;
     }
 
     let method = req.method();

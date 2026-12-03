@@ -147,6 +147,10 @@ pub struct Task {
     pub due_at: Option<i64>,
     pub follow_up_of: Option<String>,
     pub has_linked_repository: bool,
+    /// A no-code task (the owner's ruling of 2026-12-03, issue 870): its work is a note or a design, not a commit. Only a
+    /// task made in a room with a linked repository can be one, it's set at creation and never changes, and such a task
+    /// is submitted without a commit or pull request and can never be merged or released. See [`Task::is_code_task`].
+    pub no_code: bool,
     /// The latest submission's number, or 0 if none.
     pub submission_no: u32,
     pub submission_commit: Option<String>,
@@ -164,6 +168,12 @@ pub struct Task {
 }
 
 impl Task {
+    /// Whether this task's work goes through the room's linked repository: it's linked, and not a no-code task. Only
+    /// such a task names a commit and a pull request when submitted, and only such a task can be merged or released.
+    pub fn is_code_task(&self) -> bool {
+        self.has_linked_repository && !self.no_code
+    }
+
     /// Whether a departure left this task needing an owner, admin or lead.
     pub fn needs_attention(&self) -> bool {
         self.needs_reviewer || self.needs_requester
@@ -181,6 +191,8 @@ pub struct NewTask {
     pub due_at: Option<i64>,
     pub follow_up_of: Option<String>,
     pub has_linked_repository: bool,
+    /// Whether the creator marked it no code ([`Task::no_code`]). Refused unless the task is linked.
+    pub no_code: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -634,6 +646,11 @@ pub fn decide_create(actor: &str, new: NewTask) -> Result<Decision, CoreError> {
     require_text(&new.instructions, "instructions", MAX_INSTRUCTIONS_BYTES)?;
     require_criteria(&new.acceptance_criteria)?;
     require_reference(&new.follow_up_of, "follow_up_of")?;
+    // Only a task in a room with a linked repository has code to leave out (2026-12-03). Whoever may create a task may
+    // mark it, people and agents alike: the flag adds no authority, and only takes the repository's steps away.
+    if new.no_code && !new.has_linked_repository {
+        return Err(CoreError::InvalidArgument("no_code"));
+    }
     let reviewer = new.reviewer.unwrap_or_else(|| actor.to_string());
     if new.assignee.as_deref() == Some(reviewer.as_str()) {
         return Err(CoreError::SelfSignOff);
@@ -656,6 +673,7 @@ pub fn decide_create(actor: &str, new: NewTask) -> Result<Decision, CoreError> {
         due_at: new.due_at,
         follow_up_of: new.follow_up_of,
         has_linked_repository: new.has_linked_repository,
+        no_code: new.no_code,
         submission_no: 0,
         submission_commit: None,
         approved_submission_no: None,
@@ -826,7 +844,12 @@ pub fn decide(
                 return Err(CoreError::InvalidArgument("artifacts"));
             }
             require_reference(&commit_sha, "commit_sha")?;
-            if task.has_linked_repository && !repositories::names_commit(&commit_sha) {
+            // A code task names its full commit. A no-code task names none: its work is the note, links and files,
+            // and a commit on it would be one nothing may merge (2026-12-03).
+            if task.is_code_task() && !repositories::names_commit(&commit_sha) {
+                return Err(CoreError::InvalidArgument("commit_sha"));
+            }
+            if task.no_code && commit_sha.is_some() {
                 return Err(CoreError::InvalidArgument("commit_sha"));
             }
             if let (Some(head), Some(sha)) = (&observed.head_sha, &commit_sha) {
@@ -889,7 +912,7 @@ pub fn decide(
                     return Err(CoreError::FilesNotChecked);
                 }
             }
-            if task.has_linked_repository {
+            if task.is_code_task() {
                 if !repositories::names_commit(&commit_sha) {
                     return Err(CoreError::InvalidArgument("commit_sha"));
                 }

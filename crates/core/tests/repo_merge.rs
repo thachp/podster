@@ -31,6 +31,7 @@ fn accepted() -> Task {
         due_at: None,
         follow_up_of: None,
         has_linked_repository: true,
+        no_code: false,
         submission_no: 0,
         submission_commit: None,
         approved_submission_no: None,
@@ -163,6 +164,7 @@ fn every_missing_piece_of_authority_refuses_by_name() {
     let base = passing(&task, &merge);
     let unlinked = Task {
         has_linked_repository: false,
+        no_code: false,
         ..approved()
     };
     let waiting = submitted();
@@ -1907,5 +1909,24 @@ fn a_self_reviewed_merge_needs_a_private_room_the_approver_a_person_a_grant_and_
             })
         ),
         Err(MergeRefusal::CommitChanged)
+    );
+}
+
+#[test]
+fn a_no_code_task_is_never_merged_even_with_every_grant_and_its_approval() {
+    // The owner's ruling of 2026-12-03: a task marked no code at creation has nothing to merge.
+    let task = Task {
+        no_code: true,
+        ..approved()
+    };
+    let merge = grant(GrantAction::Merge);
+    assert_eq!(
+        check_merge_authority(&passing(&task, &merge)).unwrap_err(),
+        MergeRefusal::NoCodeTask
+    );
+    assert_eq!(MergeRefusal::NoCodeTask.code(), "no_code_task");
+    assert_eq!(
+        decide_merge_request(&passing(&task, &merge), Some(&FRESH)),
+        Err(MergeRefusal::NoCodeTask)
     );
 }

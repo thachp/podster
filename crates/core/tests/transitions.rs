@@ -23,6 +23,7 @@ fn task(status: TaskStatus) -> Task {
         due_at: None,
         follow_up_of: None,
         has_linked_repository: false,
+        no_code: false,
         submission_no: 2,
         submission_commit: None,
         approved_submission_no: None,
@@ -212,6 +213,7 @@ fn create_defaults_the_reviewer_and_offers_when_assigned() {
         due_at: None,
         follow_up_of: None,
         has_linked_repository: false,
+        no_code: false,
     };
     let open = decide_create("req", new(None, None)).unwrap();
     assert_eq!(
@@ -397,6 +399,7 @@ fn linked_repositories_pin_the_reviewed_commit() {
     let (abc, def) = (&*"ab".repeat(20), &*"de".repeat(20));
     let linked = Task {
         has_linked_repository: true,
+        no_code: false,
         ..task(Accepted)
     };
     let submit = |sha: Option<&str>| Command::Submit {
@@ -657,6 +660,7 @@ fn invariants_hold_across_random_command_sequences() {
             due_at: None,
             follow_up_of: None,
             has_linked_repository: false,
+            no_code: false,
         };
         let mut current = decide_create(requester, new).unwrap().task;
         for _ in 0..40 {
@@ -1006,6 +1010,7 @@ fn references_are_short_and_links_are_clean() {
         due_at: None,
         follow_up_of: Some(long),
         has_linked_repository: false,
+        no_code: false,
     };
     assert_eq!(
         decide_create("req", new).unwrap_err(),
@@ -1444,6 +1449,7 @@ fn an_agent_offered_work_by_another_accepts_it() {
         due_at: None,
         follow_up_of: None,
         has_linked_repository: false,
+        no_code: false,
     };
     let open = decide_create("agt_coord", new).unwrap().task;
     assert_eq!((open.status, open.assignee.as_deref()), (Open, None));

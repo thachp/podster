@@ -479,6 +479,7 @@ fn task_json(t: &Task, key: Option<String>) -> Value {
         "id": t.id, "key": key, "title": t.title, "instructions": t.instructions, "acceptance_criteria": t.acceptance_criteria,
         "requester": t.requester, "assignee": t.assignee, "reviewer": t.reviewer, "status": t.status.name(), "version": t.version,
         "due_at": t.due_at, "follow_up_of": t.follow_up_of, "submission_no": t.submission_no, "approved_submission_no": t.approved_submission_no, "needs_attention": t.needs_attention(),
+        "no_code": t.no_code,
     })
 }
 
@@ -500,6 +501,15 @@ fn int_field(body: &Value, name: &str) -> R<Option<i64>> {
     match body.get(name) {
         None | Some(Value::Null) => Ok(None),
         Some(v) => v.as_i64().map(Some).ok_or_else(ApiError::invalid_argument),
+    }
+}
+
+/// An optional boolean, false when absent or null. Any other type is an error.
+fn flag_field(body: &Value, name: &str) -> R<bool> {
+    match body.get(name) {
+        None | Some(Value::Null) => Ok(false),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(_) => Err(ApiError::invalid_argument()),
     }
 }
 
@@ -777,6 +787,7 @@ fn handle_create_task(
         due_at: int_field(body, "due_at")?,
         follow_up_of: field(body, "follow_up_of")?,
         has_linked_repository: changes::links_new_tasks(sql, switched_on)?,
+        no_code: flag_field(body, "no_code")?,
     };
     if let Some(assignee) = &new.assignee {
         if !may_assign_to(caller, assignee) {
@@ -1515,7 +1526,7 @@ fn review_after_change(
     }
     let named = rows(
         sql,
-        "SELECT * FROM task WHERE status NOT IN ('completed', 'canceled') AND reviewer_id = ?",
+        &format!("SELECT *, {} FROM task WHERE status NOT IN ('completed', 'canceled') AND reviewer_id = ?", store::NO_CODE_COLUMN),
         vec![principal.into()],
     )?;
     for row in &named {
@@ -1738,7 +1749,10 @@ fn handle_set_review_policy(sql: &SqlStorage, caller: &Caller, body: &Value, now
         if require_person {
             let open = rows(
                 sql,
-                "SELECT * FROM task WHERE status NOT IN ('completed', 'canceled')",
+                &format!(
+                    "SELECT *, {} FROM task WHERE status NOT IN ('completed', 'canceled')",
+                    store::NO_CODE_COLUMN
+                ),
                 vec![],
             )?;
             for row in &open {
@@ -1851,7 +1865,7 @@ fn end_invitations_of(
 
 /// Applies the departure table to a principal's open tasks, and drops anything still queued for them.
 fn apply_departure_rules(sql: &SqlStorage, actor: &Caller, principal: &str, now: i64) -> R<()> {
-    let affected = rows(sql, "SELECT * FROM task WHERE status NOT IN ('completed', 'canceled') AND (assignee_id = ? OR reviewer_id = ? OR requester_id = ?)",
+    let affected = rows(sql, &format!("SELECT *, {} FROM task WHERE status NOT IN ('completed', 'canceled') AND (assignee_id = ? OR reviewer_id = ? OR requester_id = ?)", store::NO_CODE_COLUMN),
         vec![principal.into(), principal.into(), principal.into()])?;
     for row in &affected {
         let task = store::task_from_row(row)?;
@@ -2804,8 +2818,9 @@ mod queries {
         let archived = super::task_archive::list_filter(url)?;
         let archived_at = super::task_archive::ARCHIVED_AT_COLUMN;
         let key_number = crate::task_keys::NUMBER_COLUMN;
+        let no_code = store::NO_CODE_COLUMN;
         let prefix = crate::task_keys::prefix(sql)?;
-        let query = format!("SELECT *, seq AS position, {key_number}, {archived_at} FROM task WHERE seq {comparison} ? AND (? IS NULL OR status = ?)
+        let query = format!("SELECT *, seq AS position, {key_number}, {archived_at}, {no_code} FROM task WHERE seq {comparison} ? AND (? IS NULL OR status = ?)
             AND (? = 0 OR requester_id = ? OR assignee_id = ? OR reviewer_id = ?){filter}{archived} ORDER BY seq {direction} LIMIT ?");
         let (tasks, next) = super::cursor::page(
             sql,

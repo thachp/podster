@@ -623,7 +623,10 @@ fn add_to_tasks(sql: &SqlStorage, caller: &Caller, tasks: &mut [Value]) -> R<()>
     let mut may_set: HashMap<String, bool> = HashMap::new();
     for row in &rows(
         sql,
-        "SELECT * FROM task WHERE id IN (SELECT value FROM json_each(?))",
+        &format!(
+            "SELECT *, {} FROM task WHERE id IN (SELECT value FROM json_each(?))",
+            store::NO_CODE_COLUMN
+        ),
         vec![ids.as_str().into()],
     )? {
         let found = store::task_from_row(row)?;

@@ -28,6 +28,11 @@ export type Task = {
   /** The submission a reviewer approved, or null if none has been. The Sheet reads it, and lists never need it. */
   approved_submission_no?: number | null;
   needs_attention: boolean;
+  /**
+   * Whether the task's creator marked it no code (the owner's ruling of 2026-12-03): its work is a note or a design, so it's
+   * submitted without a commit and never merged or released. Fixed at creation. Absent from a read made before it existed.
+   */
+  no_code?: boolean;
   /** Only while the room's cycles are on (CYCLES.md section 5): the task's cycle, or null for No cycle. Absent while off. */
   cycle_id?: string | null;
   /** Whether the server would let this viewer change the task's cycle. Absent while cycles are off. */

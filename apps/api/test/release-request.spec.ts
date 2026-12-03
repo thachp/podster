@@ -357,6 +357,8 @@ describe("what may be asked for (podster_core::release_request)", () => {
       ["a merge not confirmed", undefined, ["UPDATE task_change SET merge_state = 'requested'"], [409, "commit_not_releasable"]],
       ["a merge in another repository", undefined, ["UPDATE task_change SET provider_repo_id = 1"], [409, "commit_not_releasable"]],
       ["a task with no change", undefined, ["DELETE FROM task_change"], [409, "commit_not_releasable"]],
+      // A task its creator marked no code (2026-12-03) is never released, even with a merged commit on its rows.
+      ["a task marked no code", undefined, ["INSERT INTO task_no_code (task_id) SELECT id FROM task"], [409, "no_code_task"]],
       ["a task that isn't there", { task_id: "tsk_rq_none", commit_sha: SHA }, [], [404, "task_not_found"]],
       ["another environment", { task_id: TASK, commit_sha: SHA, environment: "staging" }, [], [400, "invalid_argument"]],
       ["a field the request doesn't take", { task_id: TASK, commit_sha: SHA, label: "mine" }, [], [400, "invalid_argument"]],

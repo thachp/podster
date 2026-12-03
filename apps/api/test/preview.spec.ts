@@ -323,6 +323,10 @@ describe("the preview routes (M8 step 6)", () => {
     expect((await request(r, OWNER, { body: { commit_sha: "nope" } })).code).toBe("invalid_argument");
     expect((await request(r, OWNER, { task: "tsk_pw_none" })).code).toBe("task_not_found");
     expect((await request(r, OWNER, { commit: COMMIT_B })).code).toBe("commit_not_releasable");
+    // A task its creator marked no code (2026-12-03) is never previewed, whatever its rows say.
+    await inRoom(r.id, (sql) => sql.exec("INSERT INTO task_no_code (task_id) VALUES (?)", TASK_A));
+    expect((await request(r)).code).toBe("no_code_task");
+    await inRoom(r.id, (sql) => sql.exec("DELETE FROM task_no_code WHERE task_id = ?", TASK_A));
     await inRoom(r.id, (sql) => sql.exec("UPDATE release_config SET enabled = 0"));
     expect((await request(r)).code).toBe("release_off");
     expect(await slot(r)).toBeNull();

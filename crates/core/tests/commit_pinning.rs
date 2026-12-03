@@ -30,6 +30,7 @@ fn task(status: TaskStatus, linked: bool) -> Task {
         due_at: None,
         follow_up_of: None,
         has_linked_repository: linked,
+        no_code: false,
         submission_no: 0,
         submission_commit: None,
         approved_submission_no: None,

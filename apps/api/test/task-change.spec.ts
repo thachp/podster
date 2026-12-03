@@ -1252,7 +1252,7 @@ describe("the room migration", () => {
       // M6 step 4(a)'s applier and script-delete tables, the newest migration, come off first.
       // The record of release bookkeeping that keeps failing, the newest migration, comes off first.
       // The record of a release's upload, the newest migration, comes off first.
-      sql.exec("DROP TABLE hostname_provider"); sql.exec("UPDATE schema_version SET version = version - 35"); sql.exec("DROP TABLE release_uncertain"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("DROP TABLE release_drive_failure"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("DROP TABLE release_upload_attempt"); sql.exec("DROP TABLE release_job"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("DROP TABLE release_upload");
+      sql.exec("DROP TABLE hostname_provider"); sql.exec("UPDATE schema_version SET version = version - 36"); sql.exec("DROP TABLE release_uncertain"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("DROP TABLE release_drive_failure"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("DROP TABLE release_upload_attempt"); sql.exec("DROP TABLE release_job"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("DROP TABLE release_upload");
       sql.exec("UPDATE schema_version SET version = version - 1");
       // Then the hold on a room's app (step 6).
       sql.exec("DROP TABLE release_hold");
@@ -1301,5 +1301,100 @@ describe("the room migration", () => {
     expect(await inRoom(r.id, (sql) => sql.exec("SELECT name FROM pragma_table_info('repo_read')").toArray().map((c: any) => c.name))).toEqual(["at", "kind", "caller"]);
     // A change with no read on record is due one.
     await afterPass(r.id, async () => expect((await change(r.id, r.task)).observed_head_sha).toBe(HEAD2));
+  });
+});
+
+describe("a no-code task (the owner's ruling of 2026-12-03, issue 870)", () => {
+  /** A task the owner makes for the agent, marked no code or not, accepted. The owner is its reviewer. */
+  async function acceptedNoCode(id: string, noCode = true) {
+    const made = await must(OWNER, "POST", `/v1/workspaces/${id}/tasks`, { title: "Design", instructions: "Recommend where fallback goes", assignee: AGENT.id, no_code: noCode });
+    expect(made.no_code).toBe(noCode);
+    const task = await must(AGENT, "POST", `/v1/workspaces/${id}/tasks/${made.id}/accept`, { version: made.version });
+    return { task: made.id as string, version: task.version as number };
+  }
+  const noCodeRow = (id: string, task: string) => inRoom(id, (sql) => sql.exec("SELECT EXISTS (SELECT 1 FROM task_no_code n WHERE n.task_id = task.id) AS no_code, has_linked_repository FROM task WHERE id = ?", task).one() as any);
+
+  it("submits with a note only, reads no pull request, and is approved without a commit", async () => {
+    const id = await room();
+    const t = await acceptedNoCode(id);
+    expect(await noCodeRow(id, t.task)).toEqual({ no_code: 1, has_linked_repository: 1 });
+    const sent = await submit(AGENT, id, t.task, { version: t.version, note: "Fallback goes in the router." });
+    expect(sent.status, sent.text).toBe(200);
+    expect(sent.body).toMatchObject({ status: "submitted", no_code: true });
+    // Nothing was asked of the repository, and no change was linked.
+    expect(await reads()).toEqual([]);
+    expect(await change(id, t.task)).toBeNull();
+    const done = await verify(OWNER, id, t.task, { submission_no: 1 });
+    expect(done.status, done.text).toBe(200);
+    expect(done.body).toMatchObject({ status: "completed", approved_submission_no: 1, no_code: true });
+    // Its read says what it is.
+    expect((await must(OWNER, "GET", `/v1/workspaces/${id}/tasks/${t.task}`)).task.no_code).toBe(true);
+  });
+
+  it("refuses a commit or a pull request on a no-code task's submission, and records nothing", async () => {
+    const id = await room();
+    const t = await acceptedNoCode(id);
+    for (const extra of [{ commit_sha: HEAD }, { pr_number: 7 }, { commit_sha: HEAD, pr_number: 7 }]) {
+      const got = await submit(AGENT, id, t.task, { version: t.version, ...extra });
+      expect([got.status, got.code], got.text).toEqual([400, "invalid_argument"]);
+    }
+    expect(await taskRow(id, t.task)).toMatchObject({ status: "accepted", version: t.version });
+    expect(await reads()).toEqual([]);
+  });
+
+  it("leaves a code task in the same room needing its commit and pull request", async () => {
+    const id = await room();
+    const t = await acceptedNoCode(id, false);
+    const noted = await submit(AGENT, id, t.task, { version: t.version });
+    expect([noted.status, noted.code]).toEqual([400, "invalid_argument"]);
+    const sent = await submit(AGENT, id, t.task, { version: t.version, commit_sha: HEAD, pr_number: 7 });
+    expect(sent.status, sent.text).toBe(200);
+    expect(sent.body.no_code).toBe(false);
+  });
+
+  it("can't be changed after creation, either way", async () => {
+    const id = await room();
+    for (const noCode of [true, false]) {
+      const made = await must(OWNER, "POST", `/v1/workspaces/${id}/tasks`, { title: "Design", instructions: "Notes", no_code: noCode });
+      for (const flip of [!noCode, noCode]) {
+        const got = await api(OWNER, "POST", `/v1/workspaces/${id}/tasks/${made.id}/update`, { version: made.version, no_code: flip });
+        expect([got.status, got.code], got.text).toEqual([400, "invalid_argument"]);
+      }
+      expect((await noCodeRow(id, made.id)).no_code).toBe(noCode ? 1 : 0);
+    }
+  });
+
+  it("takes only a boolean, and the agent creating a task may set it as a person may", async () => {
+    const id = await room();
+    for (const bad of ["yes", 1, {}]) {
+      const got = await api(OWNER, "POST", `/v1/workspaces/${id}/tasks`, { title: "Design", instructions: "Notes", no_code: bad });
+      expect([got.status, got.code], got.text).toEqual([400, "invalid_argument"]);
+    }
+    const byAgent = await api(AGENT, "POST", `/v1/workspaces/${id}/tasks`, { title: "Design", instructions: "Notes", no_code: true });
+    expect(byAgent.status, byAgent.text).toBe(200);
+    expect(byAgent.body.no_code).toBe(true);
+  });
+
+  it("leaves rooms without a repository as they were: the mark is refused there, and an unmarked task submits a note as before", async () => {
+    for (const options of [{ link: false }, { switchedOn: false }]) {
+      const id = await room(options);
+      const refused = await api(OWNER, "POST", `/v1/workspaces/${id}/tasks`, { title: "Design", instructions: "Notes", no_code: true });
+      expect([refused.status, refused.code], refused.text).toEqual([400, "invalid_argument"]);
+      const t = await accepted(id);
+      expect(await noCodeRow(id, t.task)).toEqual({ no_code: 0, has_linked_repository: 0 });
+      const sent = await submit(AGENT, id, t.task, { version: t.version });
+      expect(sent.status, sent.text).toBe(200);
+      expect(sent.body.no_code).toBe(false);
+    }
+  });
+
+  it("gets its assignee no repository token", async () => {
+    const id = await room();
+    const t = await acceptedNoCode(id);
+    // With a live push grant from the owner, which a code task's assignee would get a token with.
+    await must(OWNER, "POST", `/v1/workspaces/${id}/repository/grants`, { policy_version: await version(id), principal_id: AGENT.id, action: "push" });
+    const got = await api(AGENT, "POST", `/v1/workspaces/${id}/tasks/${t.task}/repo-access`, {});
+    expect([got.status, got.code], got.text).toEqual([409, "no_code_task"]);
+    expect(await minted()).toEqual([]);
   });
 });

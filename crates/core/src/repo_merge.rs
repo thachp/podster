@@ -153,6 +153,8 @@ pub enum MergeRefusal {
     NotAllowed,
     /// `task_not_linked`: the task has no linked repository.
     TaskNotLinked,
+    /// `no_code_task`: the task's creator marked it no code, so it has nothing to merge, ever (2026-12-03).
+    NoCodeTask,
     /// `repo_not_ready`
     RepoNotReady,
     /// `self_merge`: nobody merges work that the person controlling them also controls the submitter of, with a grant or
@@ -204,6 +206,7 @@ impl MergeRefusal {
             MergeRefusal::PublicParticipant => "public_participant",
             MergeRefusal::NotAllowed => "not_allowed",
             MergeRefusal::TaskNotLinked => "task_not_linked",
+            MergeRefusal::NoCodeTask => "no_code_task",
             MergeRefusal::RepoNotReady => "repo_not_ready",
             MergeRefusal::SelfMerge => "self_merge",
             MergeRefusal::PublicUnacknowledged => "public_repository_unacknowledged",
@@ -335,6 +338,9 @@ pub fn check_merge_authority(a: &MergeAuthority) -> Result<MergeAuthorized, Merg
     }
     if !a.task.has_linked_repository {
         return Err(MergeRefusal::TaskNotLinked);
+    }
+    if a.task.no_code {
+        return Err(MergeRefusal::NoCodeTask);
     }
     coding_work_allowed(a.request, a.link).map_err(|_| MergeRefusal::RepoNotReady)?;
     let repo_id = a.link_repo_id.ok_or(MergeRefusal::RepoNotReady)?;

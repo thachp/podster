@@ -2,7 +2,7 @@
 //
 //   node install-browser-selftest.mjs
 import { readFileSync } from "node:fs";
-import { ATTEMPTS, backoffMs, FONT_PACKAGES, install, PINNED, WARNING_MARK } from "./install-browser.mjs";
+import { APT_SETTINGS, aptFailure, ATTEMPTS, backoffMs, depsAttempt, DOWNLOAD_SECONDS, FONT_PACKAGES, INSTALL_SECONDS, install, PINNED, WARNING_MARK } from "./install-browser.mjs";
 
 let failed = 0;
 const check = (passed, title) => {
@@ -15,14 +15,14 @@ const starts = (glyphs = ALL, thai = "Liberation Serif") => ({ started: true, ve
 const NO_THAI = starts({ Arabic: true, Thai: false, Hebrew: true });
 const PINNED_THAI = starts(ALL, "Noto Sans Thai");
 /** One run of `install`, with each step answering from a list in turn (its last answer repeats). */
-async function run({ platform = "linux", download = [true], deps = [true], pin = [true], found = starts() }) {
+async function run({ platform = "linux", download = [true], deps = [true], pin = [true], found = starts(), depsRetry = true }) {
   const calls = { download: 0, deps: 0, pin: 0, check: 0, slept: [], pinned: [] };
   // What the browser shows each time it's started: one answer every time, or a list in turn.
   const shows = Array.isArray(found) ? found : [found];
   const lines = [];
   const answer = (name, list) => async () => {
     const ok = list[Math.min(calls[name]++, list.length - 1)];
-    return ok ? { ok: true } : { ok: false, why: `${name} said no` };
+    return ok ? { ok: true } : { ok: false, why: `${name} said no`, ...(name === "deps" && !depsRetry ? { retry: false } : {}) };
   };
   const result = await install({
     platform,
@@ -54,6 +54,13 @@ async function run({ platform = "linux", download = [true], deps = [true], pin =
   check(r.code === 0 && r.path === "fallback" && r.calls.pin === 0, "packages never installed, the browser starts and has every font: the run goes on, with no font installed");
   check(r.lines.filter((line) => line.startsWith(WARNING_MARK)).length === 1, "with the warning line, once, at the start of a line");
   check(r.text.includes("deps said no") && r.text.includes("runner image's own libraries and fonts"), "which says why and what the run is using");
+}
+{
+  const r = await run({ deps: [false], depsRetry: false });
+  check(r.calls.deps === 1 && r.calls.slept.length === 0 && r.text.includes("not tried again"), "a package failure another attempt can't fix is tried once, with no waiting");
+  check(r.code === 0 && r.path === "fallback" && r.lines.filter((line) => line.startsWith(WARNING_MARK)).length === 1, "and goes on to the same fallback, with the warning");
+  const stopped = await run({ deps: [false], depsRetry: false, found: starts(null) });
+  check(stopped.code === 1 && !stopped.text.includes(WARNING_MARK), "where fonts that can't be told still stop the run");
 }
 {
   const r = await run({ deps: [false], found: { started: false, error: "error while loading shared libraries: libnss3.so" } });
@@ -107,6 +114,70 @@ async function run({ platform = "linux", download = [true], deps = [true], pin =
 {
   const r = await run({ platform: "darwin", deps: [false] });
   check(r.code === 0 && r.path === "no-packages" && r.calls.deps === 0 && r.calls.check === 1 && !r.text.includes(WARNING_MARK), "off Linux there are no packages to install, and the browser is still started");
+}
+
+// One attempt at the packages: the steps run as root, in order, and which failures are tried again.
+const CONFIGS = { download: "/tmp/x/download.conf", install: "/tmp/x/install.conf" };
+const INSTALL_DEPS = ["node", "cli.js", "install-deps", "chromium"];
+/** depsAttempt with each root command answering from `answers` in turn (missing ones succeed). */
+async function attempt(...answers) {
+  const ran = [];
+  const result = await depsAttempt({
+    configs: CONFIGS,
+    installDeps: INSTALL_DEPS,
+    root: async (args, seconds) => (ran.push({ args, seconds }), answers[ran.length - 1] ?? { status: 0, output: "" }),
+  });
+  return { ...result, ran };
+}
+{
+  const r = await attempt();
+  check(r.ok && r.ran.length === 3, "a clean attempt runs three steps");
+  check(r.ran[0].args.includes("dpkg") && r.ran[0].args.join(" ").endsWith("--configure -a") && r.ran[0].args.includes("DEBIAN_FRONTEND=noninteractive"), "first finishing anything dpkg left half done, without prompting");
+  check(r.ran[1].args.join(" ") === `env APT_CONFIG=${CONFIGS.download} ${INSTALL_DEPS.join(" ")}` && r.ran[1].seconds === DOWNLOAD_SECONDS, "then install-deps downloading only, bounded by DOWNLOAD_SECONDS");
+  check(r.ran[2].args.join(" ") === `env APT_CONFIG=${CONFIGS.install} ${INSTALL_DEPS.join(" ")}` && r.ran[2].seconds === INSTALL_SECONDS && INSTALL_SECONDS >= 5 * 60, "then install-deps installing, bounded only against a hang");
+  check(DOWNLOAD_SECONDS >= 150 && DOWNLOAD_SECONDS * ATTEMPTS + INSTALL_SECONDS <= 30 * 60, "the download bound covers run 46965620707's 35 MB at 250 kB/s, and three download bounds plus one install bound stay under half an hour");
+  check(APT_SETTINGS.some((line) => /^Acquire::Retries "\d+";$/.test(line)) && APT_SETTINGS.some((line) => /^Acquire::http::Timeout "\d+";$/.test(line)) && APT_SETTINGS.some((line) => /^DPkg::Lock::Timeout "\d+";$/.test(line)), "apt retries a request itself, gives up on a silent connection and waits for its lock");
+}
+{
+  // Run 46965620707: the download was stopped by the timer, then dpkg had been interrupted.
+  const slow = await attempt({ status: 0 }, { status: 124, output: "Get:8 http://azure.archive.ubuntu.com/ubuntu resolute/universe amd64v3 fonts-wqy-zenhei all 0.9.45-8build1 [7863 kB]" });
+  check(!slow.ok && slow.retry === true && slow.ran.length === 2 && slow.why === `downloading the packages: no answer in ${DOWNLOAD_SECONDS} seconds`, "a download stopped by the timer is tried again, and nothing is installed in that attempt");
+  const interrupted = await attempt({ status: 0 }, { status: 0 }, { status: 1, output: "Reading package lists...\nE: dpkg was interrupted, you must manually run 'sudo dpkg --configure -a' to correct the problem.\nFailed to install browser dependencies\nError: Installation process exited with code: 100" });
+  check(!interrupted.ok && interrupted.retry === true && /dpkg was interrupted/.test(interrupted.why), "an install that finds dpkg interrupted is tried again (the next attempt starts with dpkg --configure -a)");
+  const killed = await attempt({ status: 0 }, { status: 0 }, { status: 137, output: "Unpacking mesa-libgallium:amd64 ..." });
+  check(!killed.ok && killed.retry === true, "an install stopped by its hang bound is tried again");
+}
+{
+  const broken = await attempt({ status: 1, output: "dpkg: error processing package foo (--configure):\n installed foo package post-installation script subprocess returned error exit status 1" });
+  check(!broken.ok && broken.retry === false && broken.ran.length === 1 && broken.why.startsWith("dpkg --configure -a:"), "a dpkg that can't finish what it has stops the attempts at once");
+  const missing = await attempt({ status: 0 }, { status: 1, output: "Reading package lists...\nE: Unable to locate package libfoo1\nFailed to install browser dependencies" });
+  check(!missing.ok && missing.retry === false && missing.why === "downloading the packages: exit 1: E: Unable to locate package libfoo1", "a package apt doesn't know isn't tried again, and says why");
+  const locked = await attempt({ status: 2, output: "dpkg: error: dpkg frontend lock was locked by another process with pid 1234\nNote: removing the lock file is always wrong, and can end up damaging the\nlocked area and the entire system." });
+  check(!locked.ok && locked.retry === true && locked.ran.length === 1 && /locked by another process/.test(locked.why), "a dpkg --configure -a that finds dpkg's lock held is tried again");
+  check(aptFailure({ status: 2, output: "dpkg: error: dpkg status database is locked by another process" }, 1).transient, "and so is dpkg's older wording for it");
+  const sudo = await attempt({ status: 1, output: "sudo: a password is required" });
+  check(!sudo.ok && sudo.retry === false, "nor is a sudo that won't run without a password");
+}
+{
+  const transient = [
+    "Err:3 http://azure.archive.ubuntu.com/ubuntu resolute InRelease\n  Temporary failure resolving 'azure.archive.ubuntu.com'",
+    "Err:5 http://azure.archive.ubuntu.com/ubuntu resolute/main amd64 fonts-unifont all 1:16.0.04-1build1\n  Could not connect to azure.archive.ubuntu.com:80 (10.0.0.1), connection timed out",
+    "E: Failed to fetch http://azure.archive.ubuntu.com/ubuntu/pool/main/f/fonts/x.deb  Connection failed [IP: 10.0.0.1 80]",
+    "E: Failed to fetch http://azure.archive.ubuntu.com/ubuntu/dists/resolute/InRelease  Hash Sum mismatch",
+    "Err:2 http://azure.archive.ubuntu.com/ubuntu resolute InRelease\n  503  Service Unavailable [IP: 10.0.0.1 80]",
+    "E: Could not get lock /var/lib/dpkg/lock-frontend. It is held by process 1234 (apt-get)",
+    "E: Unable to fetch some archives, maybe run apt-get update or try with --fix-missing?",
+  ];
+  check(transient.every((output) => aptFailure({ status: 100, output }, 1).transient), "network, mirror and lock failures are tried again");
+  const lasting = [
+    "Get:5 http://azure.archive.ubuntu.com/ubuntu resolute/main amd64 libfoo [503 kB]\nE: Unable to locate package libfoo1",
+    "E: Unmet dependencies. Try 'apt --fix-broken install' with no packages (or specify a solution).",
+    "E: Sub-process /usr/bin/dpkg returned an error code (1)",
+    "sudo: a password is required",
+    "",
+  ];
+  check(lasting.every((output) => !aptFailure({ status: 100, output }, 1).transient), "anything else isn't, a 503 kB download size included");
+  check(aptFailure({ status: 100, output: "E: Unmet dependencies. Try 'apt --fix-broken install'\nE: Sub-process /usr/bin/dpkg returned an error code (1)" }, 1).why === "exit 100: E: Sub-process /usr/bin/dpkg returned an error code (1)", "and its reason is apt's last error line");
 }
 
 // The letters asked about are the ones the accessibility run seeds. Read as text: importing either file would need Playwright.

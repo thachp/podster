@@ -1220,17 +1220,29 @@ pub(super) fn next_due(sql: &SqlStorage) -> R<Option<i64>> {
 }
 
 /// The answer: the token, its expiry, where to clone from and what it allows. No idempotency record keeps it.
+///
+/// `source` (issue 741) is named only for a working copy of a person's own repository, a link with a row of step 72
+/// naming `upstream`: Runner then requires only the `update` rule on the default branch, which a copy's `podster-update`
+/// ruleset carries (EXISTING-REPO.md section 4). A managed repository's answer leaves it out, as every answer before
+/// it did, so a Runner from before it still reads that answer, and a Runner that reads no `source` requires all three
+/// of ADR 0009's rules.
 fn answer(sql: &SqlStorage, token: String, expires_at: i64) -> R<Value> {
-    let full_name = rows(sql, "SELECT full_name FROM repo_link", vec![])?
+    let link = rows(
+        sql,
+        "SELECT l.full_name, s.source FROM repo_link l LEFT JOIN repo_link_source s ON s.link_id = l.id",
+        vec![],
+    )?;
+    let link = link
         .first()
-        .and_then(|l| text(&l["full_name"]))
         .ok_or_else(|| ApiError::api(409, "repo_not_ready"))?;
+    let full_name = text(&link["full_name"]).ok_or_else(|| ApiError::api(409, "repo_not_ready"))?;
+    let upstream = link["source"].as_str() == Some("upstream");
     let permissions: serde_json::Map<String, Value> = TokenPermissions::AGENT
         .pairs()
         .iter()
         .map(|(name, level)| ((*name).to_string(), Value::from(*level)))
         .collect();
-    Ok(json!({
+    let mut answer = json!({
         "token": token,
         "expires_at": expires_at,
         "repository": full_name,
@@ -1238,5 +1250,9 @@ fn answer(sql: &SqlStorage, token: String, expires_at: i64) -> R<Value> {
         "permissions": permissions,
         // A task has no deadline on the server yet, so its authority has no fixed end. Renewal rechecks everything.
         "authority_ends_at": Value::Null,
-    }))
+    });
+    if upstream {
+        answer["source"] = Value::from("upstream");
+    }
+    Ok(answer)
 }

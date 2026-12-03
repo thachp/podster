@@ -30,8 +30,11 @@ import {
   renewDue,
   RENEW_BEFORE_MS,
   RepoPathError,
+  REQUIRED_RULES,
+  requiredRules,
   WORK_TREE_DEFAULT_IGNORE,
   type GitHubRequest,
+  type RepoSource,
 } from "../src/core/repository.js";
 import { pullText } from "../src/core/pull-text.js";
 import { lineLogger } from "../src/core/runtime.js";
@@ -298,10 +301,43 @@ describe("decision 230's own rules", () => {
   });
 
   it("refuses a repository whose default branch lacks any of ADR 0009's three rules, as on a private repository on the Free plan", () => {
-    expect(() => checkProtected([{ type: "pull_request" }, { type: "required_status_checks" }, { type: "update" }, { type: "deletion" }])).not.toThrow();
-    for (const rules of [[], [{ type: "pull_request" }, { type: "required_status_checks" }], [{ type: "update" }], null, { message: "Upgrade to GitHub Pro" }]) {
-      expect(() => checkProtected(rules)).toThrow(/repository_unprotected/);
+    for (const source of ["managed", null] as const) {
+      expect(() => checkProtected([{ type: "pull_request" }, { type: "required_status_checks" }, { type: "update" }, { type: "deletion" }], source)).not.toThrow();
+      for (const rules of [[], [{ type: "pull_request" }, { type: "required_status_checks" }], [{ type: "update" }], null, { message: "Upgrade to GitHub Pro" }]) {
+        expect(() => checkProtected(rules, source)).toThrow(/repository_unprotected/);
+      }
     }
+  });
+
+  it("issue 741: holds a working copy, which Podster names `source: upstream`, to `update` alone, and anything else to all three", () => {
+    // GitHub's answer for a copy's default branch, as the live copy on staging gives it: one rule, no bypass actors.
+    const updateOnly = [{ type: "update", parameters: { update_allows_fetch_and_merge: false }, ruleset_source_type: "Repository", ruleset_source: "podsterdev/todo-app", ruleset_id: 1 }];
+    const unprotected = (rules: unknown, source: RepoSource) => { try { checkProtected(rules, source); return "taken"; } catch (e) { return (e as RepoPathError).code; } };
+    // A managed repository, a source Podster didn't say, and a copy: only the copy takes `update` alone.
+    expect(unprotected(updateOnly, "managed")).toBe("repository_unprotected");
+    expect(unprotected(updateOnly, null)).toBe("repository_unprotected");
+    expect(unprotected(updateOnly, "upstream")).toBe("taken");
+    // A copy without `update` is refused, whatever else its default branch carries.
+    for (const rules of [[], [{ type: "pull_request" }, { type: "required_status_checks" }], [{ type: "deletion" }, { type: "non_fast_forward" }], null, { message: "Upgrade to GitHub Pro" }]) {
+      expect([rules, unprotected(rules, "upstream")]).toEqual([rules, "repository_unprotected"]);
+    }
+    // A copy set up before 2026-12-02, still with its review ruleset, passes too.
+    expect(unprotected([{ type: "pull_request" }, { type: "required_status_checks" }, { type: "update" }], "upstream")).toBe("taken");
+    expect(requiredRules("upstream")).toEqual(["update"]);
+    expect(requiredRules("managed")).toEqual(REQUIRED_RULES);
+    expect(requiredRules(null)).toEqual(REQUIRED_RULES);
+  });
+
+  it("issue 741: reads `source` only from Podster's answer, as `managed` or `upstream`, and a missing one as not said", () => {
+    expect(readAccess(ACCESS, SCOPE, NOW).source).toBeNull();
+    expect(readAccess({ ...ACCESS, source: "upstream" }, SCOPE, NOW).source).toBe("upstream");
+    expect(readAccess({ ...ACCESS, source: "managed" }, SCOPE, NOW).source).toBe("managed");
+    const code = (v: unknown) => { try { readAccess(v, SCOPE, NOW); return "taken"; } catch (e) { return (e as RepoPathError).code; } };
+    for (const source of ["UPSTREAM", "fork", "", null, true, 1, ["upstream"], { source: "upstream" }, undefined]) {
+      expect([source, code({ ...ACCESS, source })]).toEqual([source, "access_source"]);
+    }
+    // Still one more field than that is refused.
+    expect(code({ ...ACCESS, source: "upstream", merge_url: "x" })).toBe("access_fields");
   });
 
   it("pushes exactly the task branch to itself, with no `+` and no tag, and fetches one branch with no tags", () => {
@@ -523,6 +559,8 @@ async function world(opts: { ignored_list_timeout_ms?: number; commit_limits?: {
   const taskFolder = join(workRoot, ROOM, TASK);
   const calls: { method: string; path: string; body?: unknown }[] = [];
   const api = { rules: [{ type: "pull_request" }, { type: "required_status_checks" }, { type: "update" }] as unknown, repoId: 9001, pullStatus: 201, revoked: false, lag: 0, private: true };
+  /** Fields `get_repo_access` answers beyond `ACCESS`, such as a copy's `source`. */
+  const accessExtra: Record<string, unknown> = {};
   const github: GitHubCall = async (request, token) => {
     calls.push({ method: request.method, path: request.path, body: request.body });
     expect(token).toBe(TOKEN);
@@ -570,14 +608,14 @@ async function world(opts: { ignored_list_timeout_ms?: number; commit_limits?: {
   const request = async (capability: string, args: Record<string, unknown>) => {
     tokens.push(capability);
     expect(args).toEqual({ workspace_id: ROOM, task_id: TASK });
-    return { ...ACCESS };
+    return { ...ACCESS, ...accessExtra };
   };
   const logged: string[] = [];
   const clock = { now: () => NOW, idle: async () => undefined };
   const broker = new RepoBroker(request, clock, lineLogger((l) => logged.push(l)));
   const path = new GitRepositoryPath({ home, broker, git, github, helper: HELPER_PATH, log: lineLogger((l) => logged.push(l)), wait: async () => undefined, ...opts });
   const task = { workspace_id: ROOM, task_id: TASK, task_folder: taskFolder, repository: { ...SCOPE, branch: "podster/task_1" } };
-  return { root, home, remote, seed, taskFolder, calls, api, gitCalls, fakes, tokens, logged, broker, path, task, signal: new AbortController().signal, head: (b: string) => sh(remote, "rev-parse", `refs/heads/${b}`) };
+  return { root, home, remote, seed, taskFolder, calls, api, accessExtra, gitCalls, fakes, tokens, logged, broker, path, task, signal: new AbortController().signal, head: (b: string) => sh(remote, "rev-parse", `refs/heads/${b}`) };
 }
 
 describe.skipIf(realGit === null)("the repository path on real Git (no network)", () => {
@@ -632,6 +670,23 @@ describe.skipIf(realGit === null)("the repository path on real Git (no network)"
     w.api.repoId = 1;
     await expect(w.path.prepare({ ...w.task, continue_from: null }, w.signal)).rejects.toMatchObject({ code: "repository_id_mismatch" });
     expect(w.gitCalls).toEqual([]);
+  });
+
+  it("issue 741: checks out a working copy whose default branch has `update` alone, and refuses a managed repository with only that", async () => {
+    const managed = await world();
+    managed.api.rules = [{ type: "update" }];
+    await expect(managed.path.prepare({ ...managed.task, continue_from: null }, managed.signal)).rejects.toMatchObject({ code: "repository_unprotected", detail: { stage: "facts" } });
+    expect(managed.gitCalls).toEqual([]);
+    const copy = await world();
+    copy.accessExtra.source = "upstream";
+    copy.api.rules = [{ type: "update" }];
+    expect(await copy.path.prepare({ ...copy.task, continue_from: null }, copy.signal)).toEqual({ repository_id: "9001", base_commit: copy.head("main") });
+    // A copy whose default branch lost `update` too is refused before any Git command.
+    const bare = await world();
+    bare.accessExtra.source = "upstream";
+    bare.api.rules = [];
+    await expect(bare.path.prepare({ ...bare.task, continue_from: null }, bare.signal)).rejects.toMatchObject({ code: "repository_unprotected" });
+    expect(bare.gitCalls).toEqual([]);
   });
 
   it("#461: a task's own `.git/hooks/post-checkout` and `.git/config` with `core.fsmonitor` are never run or read by Runner's Git", async () => {

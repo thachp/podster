@@ -15,7 +15,7 @@ Companions: [Runner](RUNNER.md) · [Runner's OpenAI adapter](RUNNER-OPENAI.md) �
 
 1. **Split the issue in two.** *Specialists* cover a stable role catalog, what a Runner advertises, assigning a specialist or **Auto**, room grants and history. They are a Podster and Runner feature that any driver can serve. *Deep Agents* is one way to run them. Build specialists first, on the Claude and OpenAI drivers Runner already has. Keep Deep Agents as an opt-in candidate driver behind them.
 2. **If Deep Agents is used, don't call `createDeepAgent`.** Assemble the graph from its parts: `createAgent` from `langchain`, and `createSubAgentMiddleware` and `createFilesystemMiddleware` from `deepagents`. Then nothing arrives by default. There is no general-purpose subagent, no summarization or eviction writes, no memory, no skills read from disk and no prompt-caching middleware. As today, every tool call passes Runner's decision point twice: once in a gate middleware, and once in Runner's `session.tool`.
-3. **Build the Deep Agents prototype in `apps/runner` only after the owner's yes to [question O1](#questions-for-the-owner).** With exact pins, the cost is lower than the 2026-11-30 draft said: 43 packages and about 62 MB unpacked, where the draft said 52 and 110 MB ([supply chain](#8-supply-chain-footprint)). It still roughly doubles the size of Runner's bundled package, and it brings weekly releases. The issue's acceptance tests for specialists, Auto and grants don't need it.
+3. **Build the Deep Agents prototype in `apps/runner` only after the owner's yes to [question O1](#questions-for-the-owner).** With exact pins, the cost is lower than the 2026-11-30 draft said: 43 packages and about 62 MB unpacked, where the draft said 52 and 110 MB ([supply chain](#8-supply-chain-footprint)). It still makes Runner's bundled package a bit more than double its size (about 2.3×), and it brings weekly releases. The issue's acceptance tests for specialists, Auto and grants don't need it.
 
 ## 1. How Deep Agents fits Runner's adapter contract
 
@@ -162,7 +162,7 @@ A skill guides behaviour and grants nothing. **A specialist only ever narrows wh
 
 **Auto is a mode, not a role.** It is never in the catalog, never advertised and never granted. Assignment carries `specialist: <catalog_id> | "auto" | null`.
 - **Explicit:** Runner runs the one named specialist directly, with no lead.
-- **Auto:** Runner runs a lead whose only tool is `task`. The lead may delegate only to specialists that are both advertised by this Runner and granted to this agent in this room, read from `get_task` at run start. The gate refuses any other name, `general-purpose` included.
+- **Auto:** Runner runs a lead whose only tool is Runner's delegation tool: `delegate` on the existing drivers, and Deep Agents' `task` under the Deep Agents driver, where `task` is backed by the same `delegate` decision. The lead may delegate only to specialists that are both advertised by this Runner and granted to this agent in this room, read from `get_task` at run start. The gate refuses any other name, `general-purpose` included.
   - Auto with no specialist granted is refused at assignment (`no_specialist_granted`).
   - It never runs as a plain agent instead.
 - **Unavailable:** a specialist that is no longer advertised, granted or switched on locally fails the run clearly with `specialist_unavailable`, then declines or releases the task. It never falls back to another specialist, to a plain run or to a wider grant.
@@ -240,14 +240,14 @@ A specialist in room A works through room A's task's `session.tool`, and that se
 
 Resolved 2026-12-02 for exact pins `deepagents@1.17.1`, `langchain@1.6.9`, `@langchain/core@1.5.1` and `@langchain/langgraph@1.7.7` (npm 11.11.0, lockfile only):
 
-- **Size:** 43 packages and about 62 MB unpacked. The largest are `js-tiktoken` (22 MB), `@langchain/core` (7.9 MB), `zod` (6.1 MB, already in Runner at the same 4.6.7), `@langchain/langgraph-sdk` (5.8 MB), `langsmith` (5.3 MB), `@langchain/langgraph` (4.7 MB), `deepagents` (3.5 MB) and `langchain` (3.4 MB). Leaving out the shared `zod`, that is about 56 MB new. Runner's package today installs about 43 MB, so this roughly doubles it, because Runner bundles its dependencies (`bundleDependencies`).
+- **Size:** 43 packages and about 62 MB unpacked. The largest are `js-tiktoken` (22 MB), `@langchain/core` (7.9 MB), `zod` (6.1 MB, already in Runner at the same 4.6.7), `@langchain/langgraph-sdk` (5.8 MB), `langsmith` (5.3 MB), `@langchain/langgraph` (4.7 MB), `deepagents` (3.5 MB) and `langchain` (3.4 MB). Leaving out the shared `zod`, that is about 56 MB new. Runner's package today installs about 43 MB, so the package becomes a bit more than double its size (about 2.3×), because Runner bundles its dependencies (`bundleDependencies`).
 - **Correction to the 2026-11-30 draft:** `@langchain/anthropic` and `@langchain/openai` are *optional* peers (`peerDependenciesMeta`), so npm 11 doesn't install them. The draft's 52 packages and 110 MB included `@langchain/anthropic` and a second `@anthropic-ai/sdk`. Runner's own chat-model class makes both unnecessary.
 - **Required peers that come along anyway:** `langsmith` (trace export) and `@langchain/langgraph-sdk` (a remote-graph `Client`).
 - **Licences:** 40 MIT and 3 ISC. All fit Podster's MIT.
 - **Install scripts:** none in the resolved tree.
 - **Churn:**
   - `deepagents` shipped 11 releases between 2026-10-05 and 2026-11-24.
-  - `@langchain/langgraph` and `langsmith` published again on 2026-12-02 or 2026-12-03, and `langchain` on 2026-12-01.
+  - The registry's last-modified times, read 2026-12-02: `langsmith` 2026-12-02 17:42 UTC, `@langchain/langgraph` 2026-12-03 03:52 UTC (a UTC date, seen on 2026-12-02 local time), and `langchain` 2026-12-01 18:24 UTC.
   - Each pin moves Runner's start check and means re-reading the items below.
 - **Remote reach in the tree:** `langsmith`, `@langchain/langgraph-sdk`'s `Client`, `ContextHubBackend` and hosted sandbox clients. None is called unless configured. *Checked offline:* `LANGSMITH_TRACING=true` with a fake key made 20 attempts to reach LangSmith, and a clean environment made none.
 
@@ -270,9 +270,9 @@ Resolved 2026-12-02 for exact pins `deepagents@1.17.1`, `langchain@1.6.9`, `@lan
 | Explicit Product manager | 2 |
 | Auto (lead plus at least one specialist) | 2 |
 | Full-stack engineer edit and test | 2 |
-| Reserve for one rerun after a fix | 2 |
+| Reserve for reruns after fixes | 4 |
 
-That makes 8 runs at most. Each run is capped by Runner's broker at 0.20 USD (`caps.spend_micro_usd: 200_000`). The trial is capped at 2.00 USD in total (`day_caps.spend_micro_usd: 2_000_000`, on one day). That is 2% of the owner's 100 USD a month for the Claude and OpenAI APIs. For comparison, the whole of step 9(b)'s real runs was capped at 0.326 USD. Under Auto, delegation shares one run's budget: the broker counts every request from the lead and the specialists together.
+That makes 10 runs at most. Each run is capped by Runner's broker at no more than 0.20 USD (`caps.spend_micro_usd: 200_000`). The trial is capped at 2.00 USD in total (`day_caps.spend_micro_usd: 2_000_000`, on one day). That is 2% of the owner's 100 USD a month for the Claude and OpenAI APIs. For comparison, the whole of step 9(b)'s real runs was capped at 0.326 USD. Under Auto, delegation shares one run's budget: the broker counts every request from the lead and the specialists together.
 
 The trial needs no OpenAI spend, no new provider and no new key. **Until the owner approves a figure, there is no spend** ([O2](#questions-for-the-owner)).
 
@@ -289,7 +289,7 @@ The trial needs no OpenAI spend, no new provider and no new key. **Until the own
    - The web's assignment control and grant control, once `apps/demo` has screens for them ([O3](#questions-for-the-owner)).
 4. **Run explicit specialists on the existing drivers** (Runner): the fixed skills and tool subsets, `specialist_unavailable` and `specialist_revoked`, and the gate checks.
 5. **History**: **contract**, plus a **migration** only if a typed table is needed. Add the optional `specialists` field on `submit_task` and `release_task`, the `task.specialist_ran` event, and its check in Rust.
-6. **Auto on the existing drivers** (Runner): a Runner-owned `delegate` tool, decided by the gate, with each delegation recorded.
+6. **Auto on the existing drivers** (Runner): a Runner-owned `delegate` tool, decided by the gate, with each delegation recorded. Under the Deep Agents driver (slice 7), the lead's `task` tool is backed by the same `delegate` decision, so the two names are one gate.
 7. **Optional, only after O1: the Deep Agents driver** (Runner):
    - exact pins, the start check, the environment refusal and the source test;
    - the `RunnerSandboxBackend`, with every gap in [section 2](#2-sandbox-backend-compared-with-runners-docker-sandbox) refused and tested;
@@ -329,7 +329,7 @@ Proposed as S-59 to S-63. Each is to be shown, not assumed.
 - **O1. Take the dependency?** Deep Agents adds 43 packages and about 56 MB new to Runner, with weekly releases, for a lead-and-subagents loop that Runner could write in its existing drivers. If yes, decide whether it ships bundled in `podster` or as a separate opt-in package.
   - *Recommendation:* not yet. Build specialists and Auto on the existing drivers (slices 1 to 6), and revisit Deep Agents only if that loop proves weak. If you say yes, ship it as a separate opt-in package.
 - **O2. Spend for a real trial.**
-  - *Recommendation:* 2.00 USD in total on the existing Claude key, 0.20 USD a run, at most 8 runs, after the scripted tests pass. That is 2% of the 100 USD monthly cap. Until you approve a figure, there is no spend.
+  - *Recommendation:* at most 10 runs at no more than 0.20 USD each, for 2.00 USD in total, on the existing Claude key, after the scripted tests pass. That is 2% of the 100 USD monthly cap. Until you approve a figure, there is no spend.
 - **O3. Screens for granting a specialist and for choosing one (or Auto) on assignment.** `apps/demo` has neither, and it is the UI source of truth, so the layout and wording need a demo change first.
   - *Recommendation:* a specialist picker beside the assignee, and the grant inside the room's agent access, drafted in the demo for your look.
 - **O4. MCP tools inside runs.** The issue mentions MCP access for specialists. Runs have no MCP today, and adding it loosens the run's isolation.

@@ -11,7 +11,7 @@ import { Badge } from "@/components/ui/badge";
 import { CommandNotice, useCommands } from "../team/commands";
 import { explainRefusal } from "../team/model";
 import { DecisionEditor, type TaskChoice } from "./decision-editor";
-import { ACTION_LABELS, DECISION_REFUSALS, STATUS_LABELS, CATEGORY_LABELS, dateOf, decisionHref, missingToAccept, nextStatuses, templateOf, type Decision, type DecisionLink, type DecisionStatus } from "./model";
+import { ACTION_LABELS, DECISION_REFUSALS, STATUS_LABELS, CATEGORY_LABELS, dateOf, decisionHref, missingFieldsToAccept, nextStatuses, templateOf, type BodyField, type Decision, type DecisionLink, type DecisionStatus } from "./model";
 
 const LABEL = "text-xs font-semibold tracking-wide text-faint uppercase";
 const MAX_FIELD_CHARACTERS = 16_384;
@@ -31,8 +31,53 @@ function LinkTo({ roomId, link }: { roomId: string; link: DecisionLink }) {
 }
 
 /**
- * The status actions, for those the server says may decide (ruling 9: the owner, human admins and person Coordinators, never an
- * agent). Supersede asks which accepted decision replaces it. Each sends the record's version, so a stale page is told so.
+ * Accept and Reject, at the top of a proposed record, for those the server says may decide (ruling 9: the owner, human admins
+ * and person Coordinators, never an agent). Accepting needs the choice, why and consequences (the API's `decision_incomplete`):
+ * when any is missing, Accept opens the editor with those fields shown as missing and the first one focused, rather than sitting
+ * disabled. Each move sends the record's version, so a stale page is told so.
+ */
+function DecideBar({ roomId, decision, commands, onComplete }: { roomId: string; decision: Decision; commands: ReturnType<typeof useCommands>; onComplete: (missing: BodyField[]) => void }) {
+  const [pending, setPending] = useState(false);
+  const busy = pending || commands.retrying;
+  const missing = missingFieldsToAccept(decision);
+
+  const move = async (status: DecisionStatus) => {
+    setPending(true);
+    await commands.send(`/api/v1/workspaces/${encodeURIComponent(roomId)}/decisions/${encodeURIComponent(decision.id)}/status`, { version: decision.version, status }, `Marked ${decision.key} ${STATUS_LABELS[status].toLowerCase()}.`, {
+      focus: true,
+      explain,
+      conflict: "This decision changed since you opened it. Nothing was saved.",
+    });
+    setPending(false);
+  };
+
+  const accept = () => {
+    // Anyone who may decide may also edit a proposed record (DECISIONS.md, section 5), so the editor is the path forward. If the
+    // server says otherwise, the request goes and its refusal says what's missing.
+    if (missing.length > 0 && decision.can.edit) return onComplete(missing);
+    void move("accepted");
+  };
+
+  return (
+    <Panel label="Decide" className="flex flex-wrap items-center gap-x-4 gap-y-3 px-[22px] py-4">
+      <p className="min-w-0 flex-1 basis-60 text-sm">
+        <span className="font-medium">This decision is proposed.</span> <span className="text-muted-foreground">Accept it to make it the room&apos;s record, or reject it.</span>
+      </p>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button type="button" kind="plain" disabled={busy} onClick={() => move("rejected")}>
+          {ACTION_LABELS.rejected}
+        </Button>
+        <Button type="button" kind="need" needsYou={decision.can.decide} disabled={busy} onClick={accept}>
+          {ACTION_LABELS.accepted}
+        </Button>
+      </div>
+    </Panel>
+  );
+}
+
+/**
+ * The moves after acceptance, for those the server says may decide: Deprecate, and Supersede, which asks which accepted decision
+ * replaces it. Each sends the record's version, so a stale page is told so.
  */
 function StatusActions({ roomId, decision, replacements, archived }: { roomId: string; decision: Decision; replacements: DecisionLink[]; archived: boolean }) {
   const commands = useCommands(null);
@@ -41,8 +86,7 @@ function StatusActions({ roomId, decision, replacements, archived }: { roomId: s
   const [replacement, setReplacement] = useState("");
   const selectId = useId();
   const moves = nextStatuses(decision.status);
-  if (!decision.can.decide || archived || moves.length === 0) return null;
-  const missing = decision.status === "proposed" ? missingToAccept(decision) : [];
+  if (!decision.can.decide || archived || moves.length === 0 || decision.status === "proposed") return null;
   const busy = pending || commands.retrying;
   const choices = replacements.filter((link) => link.id !== decision.id && link.status === "accepted");
 
@@ -68,13 +112,12 @@ function StatusActions({ roomId, decision, replacements, archived }: { roomId: s
               {ACTION_LABELS[status]}
             </Button>
           ) : (
-            <Button key={status} type="button" kind={status === "accepted" ? "ink" : "plain"} disabled={busy || (status === "accepted" && missing.length > 0)} onClick={() => move(status)}>
+            <Button key={status} type="button" kind="plain" disabled={busy} onClick={() => move(status)}>
               {ACTION_LABELS[status]}
             </Button>
           ),
         )}
       </div>
-      {missing.length > 0 ? <p className="text-[13px] text-faint">To accept it, write: {missing.join(", ")}.</p> : null}
       {moves.includes("superseded") && choices.length === 0 ? <p className="text-[13px] text-faint">To supersede it, first accept the decision that replaces it.</p> : null}
       {choosing ? (
         // early-input: not needed, the Supersede form shows only after its button is clicked; `choosing` starts false.
@@ -114,98 +157,106 @@ function StatusActions({ roomId, decision, replacements, archived }: { roomId: s
  * reason. The record that replaced it, and those it replaced, are this room's own pages, so they're links.
  */
 export function DecisionView({ roomId, decision, author, names, tasks, replacements, archived }: { roomId: string; decision: Decision; author: AgentAuthor | null; names: Record<string, string>; tasks: TaskChoice[]; replacements: DecisionLink[]; archived: boolean }) {
-  const [editing, setEditing] = useState(false);
+  // Null while reading; otherwise editing, with the fields accepting needs when Accept opened it.
+  const [editing, setEditing] = useState<{ accepting: BodyField[] } | null>(null);
+  // Outside the Decide bar, whose answer removes it: the notice stays, and focus moves to it.
+  const deciding = useCommands(null);
   const shownAuthor: AgentAuthor = author ?? { name: "A participant", kind: "person" };
   if (editing) {
     return (
       <Panel className="px-[22px] py-5">
-        <DecisionEditor roomId={roomId} record={decision} tasks={tasks} onDone={() => setEditing(false)} />
+        <DecisionEditor roomId={roomId} record={decision} tasks={tasks} accepting={editing.accepting} onDone={() => setEditing(null)} />
       </Panel>
     );
   }
+  const mayDecide = decision.can.decide && !archived && decision.status === "proposed";
   return (
-    <div className="grid items-start gap-7 min-[900px]:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
-      <Panel className="flex min-w-0 flex-col gap-5 px-[22px] py-5">
-        {decision.status === "superseded" && decision.replacement ? (
-          <p className="rounded-lg bg-sunk p-3 text-sm">
-            Superseded by <LinkTo roomId={roomId} link={decision.replacement} />. This record stays as it was decided.
-          </p>
-        ) : null}
-        {templateOf(decision.category).map(({ field, label }) => (
-          <section key={field} className="flex flex-col gap-1.5" aria-label={label}>
-            <h2 className={LABEL}>{label}</h2>
-            {decision[field] ? <AgentContent author={shownAuthor} body={decision[field]} maxLength={MAX_FIELD_CHARACTERS} bare /> : <p className="text-sm text-faint">Not written yet.</p>}
-          </section>
-        ))}
-        {decision.can.edit && !archived ? (
-          <div>
-            <Button type="button" kind="plain" onClick={() => setEditing(true)}>
-              <Pencil aria-hidden className="size-3.5" />
-              Edit
-            </Button>
-          </div>
-        ) : null}
-      </Panel>
-      <div className="flex min-w-0 flex-col gap-5">
-        <Panel className="flex flex-col gap-3 px-[18px] py-4">
-          <div className="flex flex-wrap items-center gap-2">
-            <StatusBadge status={decision.status} />
-            <span className="text-sm text-muted-foreground">{CATEGORY_LABELS[decision.category]}</span>
-          </div>
-          <StatusActions roomId={roomId} decision={decision} replacements={replacements} archived={archived} />
-          <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-sm">
-            <dt className="text-faint">Proposed</dt>
-            <dd>
-              {dateOf(decision.created_at)}
-              {author ? ` by ${plainLine(author.name)}` : ""}
-            </dd>
-            {decision.deciders.length > 0 ? (
-              <>
-                <dt className="text-faint">Deciders</dt>
-                <dd className="break-words">{decision.deciders.map((label) => plainLine(label)).join(", ")}</dd>
-              </>
-            ) : null}
-          </dl>
-          {decision.deciders.length > 0 ? <p className="text-xs text-faint">Deciders are a record of who took part. Only the owner, admins and Coordinators accept or reject, and never an agent.</p> : null}
+    <div className="flex min-w-0 flex-col gap-5">
+      <CommandNotice commands={deciding} />
+      {mayDecide ? <DecideBar roomId={roomId} decision={decision} commands={deciding} onComplete={(accepting) => setEditing({ accepting })} /> : null}
+      <div className="grid items-start gap-7 min-[900px]:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
+        <Panel className="flex min-w-0 flex-col gap-5 px-[22px] py-5">
+          {decision.status === "superseded" && decision.replacement ? (
+            <p className="rounded-lg bg-sunk p-3 text-sm">
+              Superseded by <LinkTo roomId={roomId} link={decision.replacement} />. This record stays as it was decided.
+            </p>
+          ) : null}
+          {templateOf(decision.category).map(({ field, label }) => (
+            <section key={field} className="flex flex-col gap-1.5" aria-label={label}>
+              <h2 className={LABEL}>{label}</h2>
+              {decision[field] ? <AgentContent author={shownAuthor} body={decision[field]} maxLength={MAX_FIELD_CHARACTERS} bare /> : <p className="text-sm text-faint">Not written yet.</p>}
+            </section>
+          ))}
+          {decision.can.edit && !archived ? (
+            <div>
+              <Button type="button" kind="plain" onClick={() => setEditing({ accepting: [] })}>
+                <Pencil aria-hidden className="size-3.5" />
+                Edit
+              </Button>
+            </div>
+          ) : null}
         </Panel>
-        {decision.supersedes.length > 0 ? (
-          <Panel label="Supersedes" className="flex flex-col gap-1.5 px-[18px] py-4 text-sm">
-            {decision.supersedes.map((link) => (
-              <LinkTo key={link.id} roomId={roomId} link={link} />
-            ))}
+        <div className="flex min-w-0 flex-col gap-5">
+          <Panel className="flex flex-col gap-3 px-[18px] py-4">
+            <div className="flex flex-wrap items-center gap-2">
+              <StatusBadge status={decision.status} />
+              <span className="text-sm text-muted-foreground">{CATEGORY_LABELS[decision.category]}</span>
+            </div>
+            <StatusActions roomId={roomId} decision={decision} replacements={replacements} archived={archived} />
+            <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-sm">
+              <dt className="text-faint">Proposed</dt>
+              <dd>
+                {dateOf(decision.created_at)}
+                {author ? ` by ${plainLine(author.name)}` : ""}
+              </dd>
+              {decision.deciders.length > 0 ? (
+                <>
+                  <dt className="text-faint">Deciders</dt>
+                  <dd className="break-words">{decision.deciders.map((label) => plainLine(label)).join(", ")}</dd>
+                </>
+              ) : null}
+            </dl>
+            {decision.deciders.length > 0 ? <p className="text-xs text-faint">Deciders are a record of who took part. Only the owner, admins and Coordinators accept or reject, and never an agent.</p> : null}
           </Panel>
-        ) : null}
-        {decision.tasks.length > 0 ? (
-          <Panel label="Related tasks" className="flex flex-col gap-1.5 px-[18px] py-4 text-sm">
-            {decision.tasks.map((task) => (
-              <Link key={task.id} href={`/w/${encodeURIComponent(roomId)}/tasks?task=${encodeURIComponent(task.id)}`} prefetch={false} className="truncate underline">
-                {plainLine(task.title)}
-              </Link>
-            ))}
-          </Panel>
-        ) : null}
-        {decision.references.length > 0 ? (
-          <Panel label="References" className="flex flex-col gap-1.5 px-[18px] py-4 text-sm">
-            {decision.references.map((url) => (
-              <code key={url} className="break-all text-[13px]">
-                {plainLine(url)}
-              </code>
-            ))}
-            <p className="text-xs text-faint">Shown as text. Copy a link to open it.</p>
-          </Panel>
-        ) : null}
-        {decision.history.length > 0 ? (
-          <Panel label="Status history" className="px-[18px] py-4 text-sm">
-            <ol className="flex flex-col gap-1.5">
-              {decision.history.map((change, index) => (
-                <li key={index}>
-                  {STATUS_LABELS[change.to]} on {dateOf(change.at)}
-                  {change.actor_id ? ` by ${plainLine(names[change.actor_id] ?? change.actor_id)}` : ""}
-                </li>
+          {decision.supersedes.length > 0 ? (
+            <Panel label="Supersedes" className="flex flex-col gap-1.5 px-[18px] py-4 text-sm">
+              {decision.supersedes.map((link) => (
+                <LinkTo key={link.id} roomId={roomId} link={link} />
               ))}
-            </ol>
-          </Panel>
-        ) : null}
+            </Panel>
+          ) : null}
+          {decision.tasks.length > 0 ? (
+            <Panel label="Related tasks" className="flex flex-col gap-1.5 px-[18px] py-4 text-sm">
+              {decision.tasks.map((task) => (
+                <Link key={task.id} href={`/w/${encodeURIComponent(roomId)}/tasks?task=${encodeURIComponent(task.id)}`} prefetch={false} className="truncate underline">
+                  {plainLine(task.title)}
+                </Link>
+              ))}
+            </Panel>
+          ) : null}
+          {decision.references.length > 0 ? (
+            <Panel label="References" className="flex flex-col gap-1.5 px-[18px] py-4 text-sm">
+              {decision.references.map((url) => (
+                <code key={url} className="break-all text-[13px]">
+                  {plainLine(url)}
+                </code>
+              ))}
+              <p className="text-xs text-faint">Shown as text. Copy a link to open it.</p>
+            </Panel>
+          ) : null}
+          {decision.history.length > 0 ? (
+            <Panel label="Status history" className="px-[18px] py-4 text-sm">
+              <ol className="flex flex-col gap-1.5">
+                {decision.history.map((change, index) => (
+                  <li key={index}>
+                    {STATUS_LABELS[change.to]} on {dateOf(change.at)}
+                    {change.actor_id ? ` by ${plainLine(names[change.actor_id] ?? change.actor_id)}` : ""}
+                  </li>
+                ))}
+              </ol>
+            </Panel>
+          ) : null}
+        </div>
       </div>
     </div>
   );

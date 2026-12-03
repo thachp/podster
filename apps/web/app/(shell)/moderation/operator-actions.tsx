@@ -1,10 +1,12 @@
 "use client";
 
 import { useId, useRef, useState } from "react";
+import { Input } from "@/components/ui/input";
+import { useEarlyInput } from "@/hooks/use-early-input";
 import { CommandNotice, useCommands } from "../w/[id]/team/commands";
 import { ConfirmAction } from "../w/[id]/team/confirm-action";
 import { FIELD } from "../w/[id]/team/field";
-import { explainAppRefusal, explainOperatorRefusal, reasonLabel, REASONS, type QueuedReport } from "./model";
+import { explainAppRefusal, explainOperatorRefusal, explainRecheckRefusal, reasonLabel, REASONS, recheckSaid, ROOM_ID, type QueuedReport, type RecheckAnswer } from "./model";
 
 // A lift may answer with no reason.
 type Answer = { suspended: boolean; reason: string | null };
@@ -155,5 +157,46 @@ export function AppActions({ report }: { report: Pick<QueuedReport, "id" | "reas
         />
       </div>
     </div>
+  );
+}
+
+/**
+ * An operator's repository recheck (M5 step 7b), by a workroom's ID. The room reads its repository's protections back:
+ * a degraded link becomes ready only if they're exactly right, and a ready one that isn't becomes degraded. The API decides
+ * who may and answers the link's status, which is said here as it came. One intent has one idempotency key, so Try again
+ * after a lost answer gets the first answer.
+ */
+export function RepositoryRecheck() {
+  const early = useEarlyInput();
+  const id = useId();
+  const [room, setRoom] = useState("");
+  const commands = useCommands(null);
+  const after = useRef<HTMLDivElement>(null);
+  const trimmed = room.trim();
+  const wrong = trimmed !== "" && !ROOM_ID.test(trimmed);
+  return (
+    <form ref={early} className="space-y-2" onSubmit={(event) => event.preventDefault()}>
+      <div className="space-y-1">
+        <label htmlFor={id} className="block text-sm font-medium">
+          Workroom ID
+        </label>
+        <Input id={id} className="max-w-md font-mono" value={room} aria-invalid={wrong} aria-describedby={`${id}-help`} autoComplete="off" spellCheck={false} onChange={(event) => setRoom(event.target.value)} />
+        <p id={`${id}-help`} className="text-sm text-muted-foreground">
+          {wrong ? "That isn't a workroom ID. It's ws_ and 32 characters, 0 to 9 and a to f." : "The workroom's internal ID, such as ws_…"}
+        </p>
+      </div>
+      <ConfirmAction
+        label="Recheck repository"
+        disabled={commands.retrying || !ROOM_ID.test(trimmed)}
+        title={`Recheck the repository of ${trimmed}?`}
+        description="Its repository's protections are read back from GitHub. A degraded link becomes ready only if they're exactly right. A ready link that isn't becomes degraded, and agents' tokens for it are revoked. It's recorded as your action."
+        confirm="Recheck"
+        action={() => commands.send<RecheckAnswer>(`/api/v1/moderation/repositories/${encodeURIComponent(trimmed)}/recheck`, {}, recheckSaid, { explain: explainRecheckRefusal, refresh: false })}
+        focusAfter={after}
+      />
+      <div ref={after} tabIndex={-1} className="outline-none">
+        <CommandNotice commands={commands} />
+      </div>
+    </form>
   );
 }

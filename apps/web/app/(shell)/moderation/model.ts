@@ -88,3 +88,40 @@ export function explainAppRefusal(code: string, status: number) {
       return "That didn't work, and nothing changed.";
   }
 }
+
+/** A workroom's ID as the API makes one. The gateway refuses anything else before asking the API. */
+export const ROOM_ID = /^ws_[0-9a-f]{32}$/;
+
+/** What a repository recheck answers (M5 step 7b): the link's status, and the reason code while it's degraded. */
+export type RecheckAnswer = { status: string; reason: string | null };
+
+export function recheckSaid(answer: RecheckAnswer) {
+  switch (answer.status) {
+    case "ready":
+      return "Rechecked. The repository's protections read back right, and its link is ready.";
+    case "degraded":
+      return `Rechecked. The repository's link is degraded${answer.reason ? `, because of ${answer.reason}` : ""}.`;
+    case "suspended":
+      return "The repository's link is suspended, so it wasn't read. Nothing changed.";
+    default:
+      return "Rechecked.";
+  }
+}
+
+export function explainRecheckRefusal(code: string, status: number) {
+  if (status === 429) return "Too many requests. Wait a minute and try again. Nothing changed.";
+  switch (code) {
+    case "not_allowed":
+      return "Only Podster's operators can do this. Nothing changed.";
+    case "not_found":
+      return "Managed repositories aren't switched on here, so there's nothing to recheck. Nothing changed.";
+    case "workspace_not_found":
+      return "No workroom has that ID. Nothing changed.";
+    case "repo_not_ready":
+      return "That workroom has no repository ready to read back. Nothing changed.";
+    case "invalid_argument":
+      return "That isn't a workroom ID. Nothing changed.";
+    default:
+      return "That didn't work, and nothing changed.";
+  }
+}

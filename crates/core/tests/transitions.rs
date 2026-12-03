@@ -5,6 +5,7 @@
     clippy::indexing_slicing
 )]
 
+use podster_core::field_rules::FieldRule;
 use podster_core::*;
 use TaskStatus::*;
 
@@ -354,7 +355,10 @@ fn submit_needs_content_and_respects_limits() {
     };
     assert_eq!(
         decide(&accepted, "asg", submit(vec![], None), &Observed::default()).unwrap_err(),
-        CoreError::InvalidArgument("artifacts")
+        CoreError::InvalidField {
+            field: "artifacts",
+            rule: FieldRule::NothingSubmitted
+        }
     );
     assert_eq!(
         decide(
@@ -364,7 +368,10 @@ fn submit_needs_content_and_respects_limits() {
             &Observed::default()
         )
         .unwrap_err(),
-        CoreError::InvalidArgument("artifacts")
+        CoreError::InvalidField {
+            field: "artifacts",
+            rule: FieldRule::NothingSubmitted
+        }
     );
     let artifact = Artifact {
         uri: "https://x.test".into(),
@@ -410,7 +417,10 @@ fn linked_repositories_pin_the_reviewed_commit() {
     };
     assert_eq!(
         decide(&linked, "asg", submit(None), &Observed::default()).unwrap_err(),
-        CoreError::InvalidArgument("commit_sha")
+        CoreError::InvalidField {
+            field: "commit_sha",
+            rule: FieldRule::RequiredForLinkedRepository
+        }
     );
     let moved = Observed {
         head_sha: Some(def.into()),
@@ -942,7 +952,10 @@ fn inputs_have_limits() {
                 &Observed::default()
             )
             .unwrap_err(),
-            CoreError::InvalidArgument("uri"),
+            CoreError::InvalidField {
+                field: "artifacts.uri",
+                rule: FieldRule::HttpsLink(MAX_URI_BYTES)
+            },
             "{bad}"
         );
     }
@@ -954,7 +967,10 @@ fn inputs_have_limits() {
     };
     assert_eq!(
         decide(&task(Accepted), "asg", long_note, &Observed::default()).unwrap_err(),
-        CoreError::InvalidArgument("note")
+        CoreError::InvalidField {
+            field: "note",
+            rule: FieldRule::TooLong(MAX_NOTE_BYTES)
+        }
     );
 }
 
@@ -990,7 +1006,10 @@ fn references_are_short_and_links_are_clean() {
     };
     assert_eq!(
         decide(&task(Accepted), "asg", submit, &Observed::default()).unwrap_err(),
-        CoreError::InvalidArgument("commit_sha")
+        CoreError::InvalidField {
+            field: "commit_sha",
+            rule: FieldRule::Text(MAX_REFERENCE_BYTES)
+        }
     );
     let verify = Command::Verify {
         submission_no: 2,
@@ -1035,7 +1054,10 @@ fn references_are_short_and_links_are_clean() {
         };
         assert_eq!(
             decide(&task(Accepted), "asg", cmd, &Observed::default()).unwrap_err(),
-            CoreError::InvalidArgument("uri"),
+            CoreError::InvalidField {
+                field: "artifacts.uri",
+                rule: FieldRule::HttpsLink(MAX_URI_BYTES)
+            },
             "{bad}"
         );
     }

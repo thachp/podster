@@ -4,6 +4,7 @@
 //! Workspace Durable Object commits both, with outbox and idempotency rows, in one transaction. Who may issue a
 //! command is decided by `podster-policy`, before this runs.
 
+use field_rules::FieldRule;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub mod a2a;
@@ -21,6 +22,7 @@ pub mod custom_marker;
 pub mod cycles;
 pub mod decisions;
 pub mod expected_outputs;
+pub mod field_rules;
 pub mod files;
 pub mod hostname_recheck;
 pub mod hostname_requests;
@@ -343,6 +345,11 @@ pub enum CoreError {
     NotAllowed,
     /// `invalid_argument`
     InvalidArgument(&'static str),
+    /// `invalid_argument`, naming the field and the rule it broke (issue 870), never what was sent.
+    InvalidField {
+        field: &'static str,
+        rule: FieldRule,
+    },
     /// `files_not_checked`: `Verify` on a submission with files, without proof they were checked. A bug in the caller, never
     /// something a client can cause.
     FilesNotChecked,
@@ -358,7 +365,7 @@ impl CoreError {
             CoreError::SubmissionMismatch => "submission_mismatch",
             CoreError::SelfSignOff => "self_sign_off",
             CoreError::NotAllowed => "not_allowed",
-            CoreError::InvalidArgument(_) => "invalid_argument",
+            CoreError::InvalidArgument(_) | CoreError::InvalidField { .. } => "invalid_argument",
             CoreError::FilesNotChecked => "files_not_checked",
         }
     }
@@ -649,7 +656,10 @@ pub fn decide_create(actor: &str, new: NewTask) -> Result<Decision, CoreError> {
     // Only a task in a room with a linked repository has code to leave out (2026-12-03). Whoever may create a task may
     // mark it, people and agents alike: the flag adds no authority, and only takes the repository's steps away.
     if new.no_code && !new.has_linked_repository {
-        return Err(CoreError::InvalidArgument("no_code"));
+        return Err(CoreError::InvalidField {
+            field: "no_code",
+            rule: FieldRule::NeedsLinkedRepository,
+        });
     }
     let reviewer = new.reviewer.unwrap_or_else(|| actor.to_string());
     if new.assignee.as_deref() == Some(reviewer.as_str()) {
@@ -830,27 +840,41 @@ pub fn decide(
         } => {
             require_version(task, version)?;
             require_status(task, &[TaskStatus::Accepted])?;
+            // Each refusal names its field and rule (issue 870).
+            let invalid = |field, rule| CoreError::InvalidField { field, rule };
             if artifacts.len().saturating_add(observed.submission_files) > MAX_ARTIFACTS {
-                return Err(CoreError::InvalidArgument("artifacts"));
+                return Err(invalid("artifacts", FieldRule::TooMany(MAX_ARTIFACTS)));
             }
             for artifact in &artifacts {
-                require_artifact(artifact)?;
+                require_artifact(artifact).map_err(|e| match e {
+                    CoreError::InvalidArgument("uri") => {
+                        invalid("artifacts.uri", FieldRule::HttpsLink(MAX_URI_BYTES))
+                    }
+                    _ => invalid("artifacts.label", FieldRule::Text(MAX_LABEL_BYTES)),
+                })?;
             }
             if note.as_ref().is_some_and(|n| n.len() > MAX_NOTE_BYTES) {
-                return Err(CoreError::InvalidArgument("note"));
+                return Err(invalid("note", FieldRule::TooLong(MAX_NOTE_BYTES)));
             }
             let has_note = note.as_deref().is_some_and(|n| !n.trim().is_empty());
             if artifacts.is_empty() && observed.submission_files == 0 && !has_note {
-                return Err(CoreError::InvalidArgument("artifacts"));
+                return Err(invalid("artifacts", FieldRule::NothingSubmitted));
             }
-            require_reference(&commit_sha, "commit_sha")?;
-            // A code task names its full commit. A no-code task names none: its work is the note, links and files,
-            // and a commit on it would be one nothing may merge (2026-12-03).
-            if task.is_code_task() && !repositories::names_commit(&commit_sha) {
-                return Err(CoreError::InvalidArgument("commit_sha"));
-            }
+            require_reference(&commit_sha, "commit_sha")
+                .map_err(|_| invalid("commit_sha", FieldRule::Text(MAX_REFERENCE_BYTES)))?;
+            // A no-code task names no commit: its work is the note, links and files, and a commit on it would be one
+            // nothing may merge (the owner's ruling of 2026-12-03).
             if task.no_code && commit_sha.is_some() {
-                return Err(CoreError::InvalidArgument("commit_sha"));
+                return Err(invalid("commit_sha", FieldRule::NotForNoCodeTask));
+            }
+            // A code task in a room with a linked repository names its full commit.
+            if task.is_code_task() && !repositories::names_commit(&commit_sha) {
+                let rule = if commit_sha.is_none() {
+                    FieldRule::RequiredForLinkedRepository
+                } else {
+                    FieldRule::FullCommitSha
+                };
+                return Err(invalid("commit_sha", rule));
             }
             if let (Some(head), Some(sha)) = (&observed.head_sha, &commit_sha) {
                 if head != sha {
@@ -914,7 +938,10 @@ pub fn decide(
             }
             // A no-code task pins no commit, so an approval naming one is refused as its submission's would be (2026-12-03).
             if task.no_code && commit_sha.is_some() {
-                return Err(CoreError::InvalidArgument("commit_sha"));
+                return Err(CoreError::InvalidField {
+                    field: "commit_sha",
+                    rule: FieldRule::NotForNoCodeTask,
+                });
             }
             if task.is_code_task() {
                 if !repositories::names_commit(&commit_sha) {

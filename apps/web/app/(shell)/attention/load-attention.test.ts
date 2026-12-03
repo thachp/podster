@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Task } from "../w/[id]/tasks/task-model";
 import type { InboxEvent } from "./attention-model";
 import { loadAttention, MAX_APPROVAL_ROOMS, MAX_ROOMS, MAX_TITLE_READS } from "./load-attention";
-import { headingFor, liveCandidates, liveStandOf, MAX_LIVE_CHECKS, UPDATES_PATH, UPDATES_SHOWN, updatesOf } from "./today-model";
+import { headingFor, liveCandidates, liveStandOf, MAX_LIVE_CHECKS, MAX_LIVE_ROOMS, mergedAtOf, UPDATES_PATH, UPDATES_SHOWN, updatesOf } from "./today-model";
 
 const task = (id: string, over: Partial<Task> = {}) => ({ id, title: `Title ${id}`, status: "submitted", reviewer: "per_me", submission_no: 1, ...over });
 const ok = (data: unknown) => ({ ok: true as const, data });
@@ -288,19 +288,22 @@ describe("Today's other cards and quiet lines (DEMO-TO-WEB.md slice 4)", () => {
   const status = (merge: string, release: unknown) => ok({ task_id: "x", linked: true, pull_request: null, checks: null, merge: { state: merge, reason: null, observed_at: 1, sha: SHA, requested_by: null }, release, preview: { exists: false } });
   const served = { exists: true, release_id: REL, commit_sha: SHA, state: "served", observed_at: 1, failure_code: null, served: true, result_url: null };
 
+  const COMPLETED = "/api/v1/workspaces/ws_1/tasks?cursor=&status=completed&order=newest";
+  const done = (id: string) => task(id, { status: "completed", reviewer: "per_x" });
+
   it("asks nothing about live releases while release approvals don't answer for the deployment", async () => {
     const { query, asked } = stub({ "/api/v1/inbox": ok({ ...emptyInbox, events: [completed("tsk_1")], unread: 1 }), "/api/v1/workspaces/ws_1/release-approvals": { ok: false, status: 404, code: "not_found" }, "/api/v1/workspaces/ws_1/tasks": page([]), "/api/v1/workspaces": listing() });
     const result = await loadAttention(query, "per_me");
     expect(result.live).toEqual({ state: "skipped" });
-    expect(asked.some((path) => path.includes("release-status") || path.includes("release-config"))).toBe(false);
+    expect(asked.some((path) => path.includes("release-status") || path.includes("release-config") || path.includes("status=completed"))).toBe(false);
   });
 
   it("is approved, not live yet only for a merged task with nothing released in a room where release is on", async () => {
-    const events = [completed("tsk_none", 1), completed("tsk_live", 2), completed("tsk_going", 3)];
     const { query, asked } = stub({
-      "/api/v1/inbox": ok({ ...emptyInbox, events, unread: 3 }),
+      "/api/v1/inbox": ok(emptyInbox),
       "/api/v1/workspaces/ws_1/release-approvals": approvalsOn,
       "/api/v1/workspaces/ws_1/release-config": ok({ enabled: true }),
+      [COMPLETED]: page([done("tsk_going"), done("tsk_live"), done("tsk_none")]),
       "/api/v1/workspaces/ws_1/tasks/tsk_none/release-status": status("succeeded", { exists: false }),
       "/api/v1/workspaces/ws_1/tasks/tsk_live/release-status": status("succeeded", served),
       "/api/v1/workspaces/ws_1/tasks/tsk_going/release-status": status("succeeded", { ...served, state: "uploading", served: false }),
@@ -308,39 +311,83 @@ describe("Today's other cards and quiet lines (DEMO-TO-WEB.md slice 4)", () => {
       "/api/v1/workspaces": listing(),
     });
     const result = await loadAttention(query, "per_me");
-    expect(result.live).toEqual({ state: "read", notLive: [{ workspace: "ws_1", workspaceName: "One", task: "tsk_none" }], goingLive: [{ workspace: "ws_1", workspaceName: "One", task: "tsk_going" }], failed: 0, unchecked: 0 });
-    // One configuration read for the room, however many of its tasks are checked.
+    expect(result.live).toEqual({ state: "read", notLive: [{ workspace: "ws_1", workspaceName: "One", task: "tsk_none", at: 1 }], goingLive: [{ workspace: "ws_1", workspaceName: "One", task: "tsk_going", at: 1 }], failed: 0, unchecked: 0, failedRooms: 0, uncheckedRooms: 0 });
+    expect(result.taskTitles.tsk_none).toBe("Title tsk_none");
+    // One configuration read and one page of completed tasks for the room, however many of its tasks are checked.
     expect(asked.filter((path) => path.endsWith("/release-config"))).toHaveLength(1);
+    expect(asked.filter((path) => path === COMPLETED)).toHaveLength(1);
+  });
+
+  it("still finds a new approval after more than 50 older inbox events, whose cursor nothing moves (issue 845)", async () => {
+    // The inbox's oldest 50 unread: older approvals and submissions, none of them the new one. Its cursor never moves now.
+    const events = Array.from({ length: 50 }, (_, i) => (i % 2 ? completed(`tsk_old_${i}`, i + 1) : event({ seq: i + 1, event_id: `s${i}`, task_id: `tsk_sub_${i}` })));
+    const { query, asked } = stub({
+      "/api/v1/inbox": ok({ ...emptyInbox, events, unread: 75 }),
+      "/api/v1/workspaces/ws_1/release-approvals": approvalsOn,
+      "/api/v1/workspaces/ws_1/release-config": ok({ enabled: true }),
+      [COMPLETED]: page([done("tsk_new")]),
+      "/api/v1/workspaces/ws_1/tasks/tsk_new/release-status": status("succeeded", { exists: false }),
+      "/api/v1/workspaces/ws_1/tasks": page([]),
+      "/api/v1/workspaces": listing(),
+    });
+    const result = await loadAttention(query, "per_me");
+    expect(result.live).toMatchObject({ state: "read", notLive: [{ workspace: "ws_1", task: "tsk_new" }], failed: 0 });
+    // Nothing in the inbox is asked about: approved work comes only from the room's current state.
+    expect(asked.filter((path) => path.endsWith("/release-status"))).toEqual(["/api/v1/workspaces/ws_1/tasks/tsk_new/release-status"]);
   });
 
   it("checks at most MAX_LIVE_CHECKS, newest first, and counts the rest", async () => {
-    const events = Array.from({ length: MAX_LIVE_CHECKS + 2 }, (_, i) => completed(`tsk_${i}`, i + 1));
-    const { query, asked } = stub({ "/api/v1/inbox": ok({ ...emptyInbox, events, unread: events.length }), "/api/v1/workspaces/ws_1/release-approvals": approvalsOn, "/api/v1/workspaces/ws_1/release-config": ok({ enabled: true }), "/api/v1/workspaces/ws_1/tasks/": status("succeeded", { exists: false }), "/api/v1/workspaces/ws_1/tasks": page([]), "/api/v1/workspaces": listing() });
+    const tasks = Array.from({ length: MAX_LIVE_CHECKS + 2 }, (_, i) => done(`tsk_${MAX_LIVE_CHECKS + 1 - i}`));
+    const { query, asked } = stub({ "/api/v1/inbox": ok(emptyInbox), "/api/v1/workspaces/ws_1/release-approvals": approvalsOn, "/api/v1/workspaces/ws_1/release-config": ok({ enabled: true }), [COMPLETED]: page(tasks), "/api/v1/workspaces/ws_1/tasks/": status("succeeded", { exists: false }), "/api/v1/workspaces/ws_1/tasks": page([]), "/api/v1/workspaces": listing() });
     const result = await loadAttention(query, "per_me");
     expect(result.live.state === "read" && result.live.unchecked).toBe(2);
-    expect(asked.filter((path) => path.endsWith("/release-status"))).toEqual([`/api/v1/workspaces/ws_1/tasks/tsk_${MAX_LIVE_CHECKS + 1}/release-status`, `/api/v1/workspaces/ws_1/tasks/tsk_${MAX_LIVE_CHECKS}/release-status`, `/api/v1/workspaces/ws_1/tasks/tsk_${MAX_LIVE_CHECKS - 1}/release-status`]);
+    expect(asked.filter((path) => path.endsWith("/release-status"))).toEqual(tasks.slice(0, MAX_LIVE_CHECKS).map((item) => `/api/v1/workspaces/ws_1/tasks/${item.id}/release-status`));
+  });
+
+  it("asks at most MAX_LIVE_ROOMS rooms, the scoped one first, and takes their newest in turns", async () => {
+    const workspaces = Array.from({ length: MAX_LIVE_ROOMS + 2 }, (_, i) => ({ workspace_id: `ws_${i}`, workspace_name: `Room ${i}`, role: "owner" }));
+    const scoped = `ws_${MAX_LIVE_ROOMS + 1}`;
+    const { query, asked } = stub({
+      "/api/v1/inbox": ok(emptyInbox),
+      "/api/v1/workspaces/ws_0/tasks?cursor=&status=completed": page([done("a0"), done("a1"), done("a2"), done("a3"), done("a4"), done("a5")]),
+      [`/api/v1/workspaces/${scoped}/tasks?cursor=&status=completed`]: page([done("s0")]),
+      "/api/v1/workspaces/ws_1/tasks?cursor=&status=completed": page([done("b0")]),
+      "/api/v1/workspaces/": ok({ releases: [], more: false, enabled: true, tasks: [], next_cursor: null, merge: { state: "succeeded", observed_at: 1 }, release: { exists: false } }),
+      "/api/v1/workspaces": ok({ workspaces }),
+    });
+    const result = await loadAttention(query, "per_me", { room: scoped });
+    expect(asked.filter((path) => path.endsWith("/release-config"))).toEqual([scoped, ...workspaces.slice(0, MAX_LIVE_ROOMS - 1).map((room) => room.workspace_id)].map((id) => `/api/v1/workspaces/${id}/release-config`));
+    expect(result.live).toMatchObject({ state: "read", uncheckedRooms: 2, unchecked: 2 });
+    expect(asked.filter((path) => path.endsWith("/release-status")).map((path) => path.split("/")[6])).toEqual(["s0", "a0", "b0", "a1", "a2", "a3"]);
   });
 
   it("never a card in a room where release is off, an archived room, or a room the person only belongs to", async () => {
     for (const [role, roomStatus, enabled] of [["owner", "active", false], ["owner", "archived", true], ["member", "active", true]] as const) {
-      const { query, asked } = stub({ "/api/v1/inbox": ok({ ...emptyInbox, events: [completed("tsk_1")], unread: 1 }), "/api/v1/workspaces/ws_1/release-approvals": approvalsOn, "/api/v1/workspaces/ws_1/release-config": ok({ enabled }), "/api/v1/workspaces/ws_1/tasks/": status("succeeded", { exists: false }), "/api/v1/workspaces/ws_1/tasks": page([]), "/api/v1/workspaces": listing(role, roomStatus) });
+      const { query, asked } = stub({ "/api/v1/inbox": ok(emptyInbox), "/api/v1/workspaces/ws_1/release-approvals": approvalsOn, "/api/v1/workspaces/ws_1/release-config": ok({ enabled }), [COMPLETED]: page([done("tsk_1")]), "/api/v1/workspaces/ws_1/tasks/": status("succeeded", { exists: false }), "/api/v1/workspaces/ws_1/tasks": page([]), "/api/v1/workspaces": listing(role, roomStatus) });
       const result = await loadAttention(query, "per_me");
       expect(result.live.state === "read" ? result.live.notLive : null, `${role} ${roomStatus} ${enabled}`).toEqual(role === "member" ? null : []);
-      if (!enabled) expect(asked.some((path) => path.endsWith("/release-status"))).toBe(false);
+      expect(asked.some((path) => path.endsWith("/release-status"))).toBe(false);
+      if (!enabled || roomStatus === "archived") expect(asked).not.toContain(COMPLETED);
     }
   });
 
   it("a check that fails, or answers in another shape, is counted, never not live", async () => {
-    const { query } = stub({ "/api/v1/inbox": ok({ ...emptyInbox, events: [completed("tsk_1", 1), completed("tsk_2", 2)], unread: 2 }), "/api/v1/workspaces/ws_1/release-approvals": approvalsOn, "/api/v1/workspaces/ws_1/release-config": ok({ enabled: true }), "/api/v1/workspaces/ws_1/tasks/tsk_1/": fail(500), "/api/v1/workspaces/ws_1/tasks/tsk_2/": ok({ merge: { state: "succeeded" }, release: "yes" }), "/api/v1/workspaces/ws_1/tasks": page([]), "/api/v1/workspaces": listing() });
+    const { query } = stub({ "/api/v1/inbox": ok(emptyInbox), "/api/v1/workspaces/ws_1/release-approvals": approvalsOn, "/api/v1/workspaces/ws_1/release-config": ok({ enabled: true }), [COMPLETED]: page([done("tsk_2"), done("tsk_1")]), "/api/v1/workspaces/ws_1/tasks/tsk_1/": fail(500), "/api/v1/workspaces/ws_1/tasks/tsk_2/": ok({ merge: { state: "succeeded" }, release: "yes" }), "/api/v1/workspaces/ws_1/tasks": page([]), "/api/v1/workspaces": listing() });
     expect((await loadAttention(query, "per_me")).live).toMatchObject({ state: "read", notLive: [], failed: 2 });
+  });
+
+  it("a room whose configuration or completed tasks can't be read is counted; one the person lost isn't", async () => {
+    for (const [config, tasks, failedRooms] of [[fail(500), page([]), 1], [ok({ enabled: "yes" }), page([]), 1], [ok({ enabled: true }), fail(500), 1], [fail(403), page([]), 0], [ok({ enabled: true }), fail(404), 0]] as const) {
+      const { query } = stub({ "/api/v1/inbox": ok(emptyInbox), "/api/v1/workspaces/ws_1/release-approvals": approvalsOn, "/api/v1/workspaces/ws_1/release-config": config, [COMPLETED]: tasks, "/api/v1/workspaces/ws_1/tasks": page([]), "/api/v1/workspaces": listing() });
+      expect((await loadAttention(query, "per_me")).live).toMatchObject({ state: "read", notLive: [], failedRooms });
+    }
   });
 
   it("leaves a task waiting for approval to its own card, and asks nothing about it", async () => {
     const waiting = { id: REL, task_id: "tsk_1", commit_sha: SHA, state: "awaiting_approval", requested_by: "per_r", requested_at: 1 };
-    const { query, asked } = stub({ "/api/v1/inbox": ok({ ...emptyInbox, events: [completed("tsk_1")], unread: 1 }), "/api/v1/workspaces/ws_1/release-approvals": ok({ releases: [waiting], more: false }), "/api/v1/workspaces/ws_1/tasks": page([]), "/api/v1/workspaces": listing() });
+    const { query, asked } = stub({ "/api/v1/inbox": ok(emptyInbox), "/api/v1/workspaces/ws_1/release-approvals": ok({ releases: [waiting], more: false }), "/api/v1/workspaces/ws_1/release-config": ok({ enabled: true }), [COMPLETED]: page([done("tsk_1")]), "/api/v1/workspaces/ws_1/tasks": page([]), "/api/v1/workspaces": listing() });
     const result = await loadAttention(query, "per_me");
     expect(result.live).toMatchObject({ state: "read", notLive: [], unchecked: 0 });
-    expect(asked.some((path) => path.includes("release-"))).toBe(true);
     expect(asked.some((path) => path.endsWith("/release-status"))).toBe(false);
   });
 
@@ -380,8 +427,8 @@ describe("Today's other cards and quiet lines (DEMO-TO-WEB.md slice 4)", () => {
     const unscoped = stub({ "/api/v1/inbox": ok(emptyInbox), "/api/v1/workspaces/ws_1/tasks": page([]), "/api/v1/workspaces": listing() });
     expect((await loadAttention(unscoped.query, "per_me")).roomTasksRead).toBeNull();
     expect(unscoped.asked.some((path) => path.includes("order=newest"))).toBe(false);
-    // Inbox, unread notifications, listing, the room's submissions, its newest tasks and its release approvals.
-    expect(asked).toHaveLength(6);
+    // Inbox, unread notifications, listing, the room's submissions, its newest tasks, its release approvals and its release configuration.
+    expect(asked).toHaveLength(7);
   });
 });
 
@@ -399,9 +446,21 @@ describe("today-model", () => {
     expect(liveStandOf({ merge: { state: "succeeded" }, release: { ...release, state: "failed", served: true } })).toBe("other");
   });
 
-  it("takes only unread approvals, once each", () => {
-    const events = [event({ seq: 1, type: "task.completed", task_id: "a" }), event({ seq: 2, type: "task.completed", task_id: "b" }), event({ seq: 3, type: "task.completed", task_id: "b" }), event({ seq: 4, type: "task.submitted", task_id: "c" })];
-    expect(liveCandidates(events, 1, { ws_1: "admin" }, new Set(), new Set())).toEqual([{ workspace: "ws_1", task: "b" }]);
+  it("takes completed tasks only, once each, in turns across rooms, and none waiting for approval", () => {
+    const rooms = [
+      { workspace: "ws_1", tasks: [{ id: "a", status: "completed" as const }, { id: "a", status: "completed" as const }, { id: "b", status: "submitted" as const }, { id: "c", status: "completed" as const }] },
+      { workspace: "ws_2", tasks: [{ id: "w", status: "completed" as const }, { id: "d", status: "completed" as const }] },
+    ];
+    expect(liveCandidates(rooms, new Set(["w"]))).toEqual([
+      { workspace: "ws_1", task: "a" },
+      { workspace: "ws_2", task: "d" },
+      { workspace: "ws_1", task: "c" },
+    ]);
+  });
+
+  it("reads when a merge was recorded, or null", () => {
+    expect(mergedAtOf({ merge: { observed_at: 7 } })).toBe(7);
+    expect([null, {}, { merge: null }, { merge: { observed_at: "7" } }].map(mergedAtOf)).toEqual([null, null, null, null]);
   });
 
   it("names the count in words, as the demo does", () => {

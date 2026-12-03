@@ -56,7 +56,10 @@ fn only_a_task_in_a_room_with_a_linked_repository_can_be_marked_no_code() {
     // In a room without a repository there's no code to leave out, so the mark is refused by name.
     assert_eq!(
         decide_create("req", new(false, true)).unwrap_err(),
-        CoreError::InvalidArgument("no_code")
+        CoreError::InvalidField {
+            field: "no_code",
+            rule: field_rules::FieldRule::NeedsLinkedRepository
+        }
     );
     // Unmarked tasks are code tasks in a linked room, and unaffected elsewhere.
     let code = decide_create("req", new(true, false)).unwrap().task;
@@ -119,7 +122,10 @@ fn a_no_code_task_names_no_commit() {
             &Observed::default()
         )
         .unwrap_err(),
-        CoreError::InvalidArgument("commit_sha")
+        CoreError::InvalidField {
+            field: "commit_sha",
+            rule: field_rules::FieldRule::NotForNoCodeTask
+        }
     );
 }
 
@@ -140,7 +146,10 @@ fn a_no_code_tasks_approval_names_no_commit() {
             &Observed::default()
         )
         .unwrap_err(),
-        CoreError::InvalidArgument("commit_sha")
+        CoreError::InvalidField {
+            field: "commit_sha",
+            rule: field_rules::FieldRule::NotForNoCodeTask
+        }
     );
 }
 
@@ -149,7 +158,10 @@ fn a_code_task_in_a_linked_room_still_needs_its_commit() {
     let task = accepted(true, false);
     assert_eq!(
         decide(&task, "asg", submit("note", None), &Observed::default()).unwrap_err(),
-        CoreError::InvalidArgument("commit_sha")
+        CoreError::InvalidField {
+            field: "commit_sha",
+            rule: field_rules::FieldRule::RequiredForLinkedRepository
+        }
     );
     let sent = decide(
         &task,
@@ -169,6 +181,23 @@ fn a_task_in_a_room_without_a_repository_is_unaffected() {
         .unwrap()
         .task;
     assert_eq!(sent.status, TaskStatus::Submitted);
+}
+
+#[test]
+fn the_no_code_rules_have_their_codes_and_sentences() {
+    use field_rules::FieldRule;
+    assert_eq!(FieldRule::NotForNoCodeTask.name(), "not_for_no_code_task");
+    assert_eq!(
+        FieldRule::NeedsLinkedRepository.name(),
+        "needs_linked_repository"
+    );
+    for rule in [
+        FieldRule::NotForNoCodeTask,
+        FieldRule::NeedsLinkedRepository,
+    ] {
+        assert_eq!(rule.max(), None);
+        assert!(rule.sentence().contains("no code") || rule.sentence().contains("no-code"));
+    }
 }
 
 #[test]

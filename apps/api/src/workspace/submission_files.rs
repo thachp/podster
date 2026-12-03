@@ -141,21 +141,20 @@ pub(super) fn prepare(
     body: &Value,
     links: usize,
 ) -> R<Vec<NamedFile>> {
-    let items = match body.get("files") {
-        None | Some(Value::Null) => return Ok(vec![]),
-        Some(Value::Array(items)) => items,
-        Some(_) => return Err(ApiError::invalid_argument()),
-    };
+    // Each refusal names its field and rule (issue 870).
+    let items = super::submit_fields::files(body)?;
+    if items.is_empty() {
+        return Ok(vec![]);
+    }
     let mut ids = Vec::with_capacity(items.len());
     let mut labels = Vec::with_capacity(items.len());
-    for item in items {
-        let id = item["id"].as_str().ok_or_else(ApiError::invalid_argument)?;
-        let label = match item.get("label") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(label)) => Some(label.clone()),
-            Some(_) => return Err(ApiError::invalid_argument()),
-        };
-        check_file_label(label.as_deref()).map_err(|e| ApiError::from_core(&e))?;
+    for (id, label) in items {
+        check_file_label(label.as_deref()).map_err(|_| {
+            ApiError::invalid_field(
+                "files.label",
+                podster_core::field_rules::FieldRule::Text(podster_core::MAX_LABEL_BYTES),
+            )
+        })?;
         ids.push(id);
         labels.push(label);
     }

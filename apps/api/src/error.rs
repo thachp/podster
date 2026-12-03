@@ -1,4 +1,5 @@
 //! Stable error codes. Internal details are logged, never returned.
+use podster_core::field_rules::FieldRule;
 use podster_core::CoreError;
 use podster_policy::Verdict;
 use worker::{console_error, Response, Result};
@@ -21,11 +22,13 @@ pub enum ApiError {
         code: &'static str,
         retry_after_secs: i64,
     },
-    /// A refusal with facts the contract names beside its code, under `error.details`: IDs and dates, never anything a
-    /// caller wrote. Only `cycle_overlap` carries any, the cycle it clashes with.
+    /// A refusal with facts the contract names beside its code, under `error.details`: IDs, dates, field names, rule codes
+    /// and limits, never anything a caller wrote. `cycle_overlap` carries the cycle it clashes with, and `invalid_argument`
+    /// on a submission the field and rule it broke (issue 870), with that rule's fixed sentence as its message.
     Detailed {
         status: u16,
         code: &'static str,
+        message: Option<&'static str>,
         details: serde_json::Value,
     },
     Internal(String),
@@ -59,15 +62,33 @@ impl ApiError {
     /// The same refusal, with `details` beside its code. Only a refusal with a code carries them.
     pub fn with_details(self, details: serde_json::Value) -> ApiError {
         match self {
-            ApiError::Api { status, code } | ApiError::Explained { status, code, .. } => {
-                ApiError::Detailed {
-                    status,
-                    code,
-                    details,
-                }
-            }
+            ApiError::Api { status, code } => ApiError::Detailed {
+                status,
+                code,
+                message: None,
+                details,
+            },
+            ApiError::Explained {
+                status,
+                code,
+                message,
+            } => ApiError::Detailed {
+                status,
+                code,
+                message: Some(message),
+                details,
+            },
             other => other,
         }
+    }
+    /// `invalid_argument` naming the field and the rule it broke (issue 870): `details` holds `field`, `rule` and, when the
+    /// rule has one, `max`, and the message is the rule's fixed sentence. Nothing a caller sent is in it.
+    pub fn invalid_field(field: &'static str, rule: FieldRule) -> ApiError {
+        let mut details = serde_json::json!({ "field": field, "rule": rule.name() });
+        if let Some(max) = rule.max() {
+            details["max"] = max.into();
+        }
+        ApiError::explained(400, "invalid_argument", rule.sentence()).with_details(details)
     }
     pub fn invalid_assertion() -> ApiError {
         ApiError::api(401, "invalid_assertion")
@@ -170,6 +191,9 @@ impl ApiError {
             CoreError::SelfSignOff => 422,
             CoreError::NotAllowed => 403,
             CoreError::InvalidArgument(_) => 400,
+            CoreError::InvalidField { field, rule } => {
+                return ApiError::invalid_field(field, *rule)
+            }
             // The room skipped a check it must run. Nothing a client sent causes it.
             CoreError::FilesNotChecked => 500,
         };
@@ -214,7 +238,11 @@ impl ApiError {
         }
         let (status, code) = self.status_and_code();
         let message = match &self {
-            ApiError::Explained { message, .. } => message,
+            ApiError::Explained { message, .. }
+            | ApiError::Detailed {
+                message: Some(message),
+                ..
+            } => message,
             _ => code,
         };
         let mut body = serde_json::json!({ "error": { "code": code, "message": message } });

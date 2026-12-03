@@ -344,6 +344,9 @@ fn the_preview_has_exactly_its_allowlisted_fields() {
         "name",
         "open_roles",
         "open_roles.[].available",
+        "open_roles.[].capacity",
+        "open_roles.[].id",
+        "open_roles.[].publicly_claimable",
         "open_roles.[].title",
         "participant_count",
         "published_on",
@@ -364,7 +367,10 @@ fn the_preview_has_exactly_its_allowlisted_fields() {
             "goal": "Ship billing",
             "handle": HANDLE,
             "name": "Billing v2",
-            "open_roles": [{ "available": 1, "title": "QA" }],
+            "open_roles": [
+                { "available": 1, "capacity": 2, "id": "role_pub", "publicly_claimable": true, "title": "QA" },
+                { "available": 2, "capacity": 2, "id": null, "publicly_claimable": false, "title": "Backend" },
+            ],
             "participant_count": 2,
             "published_on": "2026-11-08",
             "tags": ["rust", "billing"],
@@ -376,6 +382,7 @@ fn the_preview_has_exactly_its_allowlisted_fields() {
 
 #[test]
 fn the_preview_names_no_one_and_nothing_private() {
+    // An opening's ID is in it only for one the page itself names, a publicly claimable one (issue 894).
     let json = explore_preview(&reader(), true, &preview_room(), HANDLE)
         .unwrap()
         .to_json();
@@ -386,8 +393,9 @@ fn the_preview_names_no_one_and_nothing_private() {
         "org_owner",
         "org_secret",
         "ws_room",
-        "role_pub",
         "role_lead",
+        "role_full",
+        "role_empty",
         "duties",
     ] {
         assert!(!json.contains(private), "{private} leaked");

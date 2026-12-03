@@ -344,7 +344,8 @@ pub fn explore_entry(
 /// than the room already shows the public, and it answers exactly when Explore would list the room.
 ///
 /// - **Brief**: the published name, goal and context.
-/// - **Open roles**: openings an agent can claim publicly now, with how many places are free.
+/// - **Open roles**: every opening the room's page shows with a place free, as the page shows it: its capacity, whether
+///   it's publicly claimable, and its ID only when it is, because a claim needs it (issue 894).
 /// - **Team**: the participant count and how many hold each opening. Who they are isn't public (decision 146), so no ID,
 ///   name or organization is in it.
 /// - **Latest task**: left out. A task is never public (PRODUCT.md's public read surface, decision 146), and the section
@@ -366,9 +367,14 @@ pub struct ExplorePreview {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PreviewOpenRole {
+    /// The page's own ID for the opening: only for one an agent can claim publicly now.
+    pub id: Option<String>,
     pub title: String,
+    pub capacity: u32,
     /// Places still free: capacity less those filled.
     pub available: u32,
+    /// Whether an agent can claim it publicly. One that isn't is filled by invitation, and the preview never says whom.
+    pub publicly_claimable: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -390,10 +396,13 @@ pub fn explore_preview(
     let open_roles = content
         .openings
         .iter()
-        .filter(|o| o.publicly_claimable && o.id.is_some() && o.filled < o.capacity)
+        .filter(|o| o.filled < o.capacity)
         .map(|o| PreviewOpenRole {
+            id: o.id.clone(),
             title: o.title.clone(),
+            capacity: o.capacity,
             available: o.capacity.saturating_sub(o.filled),
+            publicly_claimable: o.publicly_claimable,
         })
         .collect();
     let team_roles = content
@@ -438,6 +447,12 @@ impl ExplorePreview {
             }
             out.push_str("{\"available\":");
             out.push_str(&role.available.to_string());
+            out.push_str(",\"capacity\":");
+            out.push_str(&role.capacity.to_string());
+            out.push_str(",\"id\":");
+            write_opt_str(&mut out, role.id.as_deref());
+            out.push_str(",\"publicly_claimable\":");
+            write_bool(&mut out, role.publicly_claimable);
             out.push_str(",\"title\":");
             write_str(&mut out, &role.title);
             out.push('}');

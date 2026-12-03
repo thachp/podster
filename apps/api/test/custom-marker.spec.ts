@@ -3,6 +3,7 @@ import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { alarmQuiet, clearAlarm, manualAlarms, runAlarm } from "./alarm";
 import { txtData } from "./fake-resolver";
+import { rewindTo } from "./schema-steps.ts";
 
 // M6 step 8e: a custom hostname's marker (ADR 0010's "Custom domains", step 5, and "The release job", step 6; the gate's
 // item "a custom hostname's marker"). Once the applier has written a custom host's entry for a release its default host's
@@ -530,8 +531,8 @@ describe("a custom hostname's marker (M6 step 8e)", () => {
     const { r, name } = await routed("org_cm_schema");
     const latest = await inRoom(r.room, (sql) => sql.exec("SELECT version FROM schema_version").one().version as number);
     const visit = async () => (await api(r.owner, "GET", `/v1/workspaces/${r.room}`)).status;
-    // A room as it was before step 56: no table, two steps behind (step 57, a person invitation's addressee, runs again safely).
-    await inRoom(r.room, (sql) => { sql.exec("DROP TABLE custom_marker"); sql.exec("UPDATE schema_version SET version = version - 29"); });
+    // A room as it was before step 56: no table (every step after it, 57, a person invitation's addressee, and on, runs again safely).
+    await inRoom(r.room, (sql) => { sql.exec("DROP TABLE custom_marker"); rewindTo(sql, 56); });
     expect(await visit()).toBe(200);
     expect(await inRoom(r.room, (sql) => sql.exec("SELECT version FROM schema_version").one().version)).toBe(latest);
     // A row, then the step again: the row is kept whole.
@@ -540,7 +541,7 @@ describe("a custom hostname's marker (M6 step 8e)", () => {
     await pass(r);
     const row = await markerRow(r, name);
     expect(row).toMatchObject({ served_at: T });
-    await inRoom(r.room, (sql) => sql.exec("UPDATE schema_version SET version = version - 29"));
+    await inRoom(r.room, (sql) => rewindTo(sql, 56));
     expect(await visit()).toBe(200);
     expect(await markerRow(r, name)).toEqual(row);
   });

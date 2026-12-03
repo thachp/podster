@@ -20,12 +20,13 @@ export const GLOBAL_NAV: NavItem[] = [TODAY, YOUR_WORKROOMS, YOUR_AGENTS, EXPLOR
  * Agents part. The Workroom part is always the workroom card, a switcher whose menu lists the person's rooms by organization
  * and links to Your workrooms ("All workrooms"), and the chosen room's pages (2026-11-29). Inside a room the card is that
  * room; outside one it's a Personal room, whichever organization the person is acting in, or Personal's "No workrooms yet"
- * with Start a workroom. Spend and Track record are deferred (decision 270).
+ * with Start a workroom. The Agents part is Explore, then Your agents with up to five of the acting organization's agents
+ * under it as shortcuts (issue 893, the owner's direction past the demo). Spend and Track record are deferred (decision 270).
  */
 export const SIDEBAR = {
   today: TODAY,
   workroom: { label: "Workroom", start: START_WORKROOM },
-  agents: { label: "Agents", items: [YOUR_AGENTS, EXPLORE] },
+  agents: { label: "Agents", items: [EXPLORE, YOUR_AGENTS], shortcutsUnder: YOUR_AGENTS },
 } as const;
 
 /**

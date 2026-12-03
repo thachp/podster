@@ -2,6 +2,7 @@ import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { alarmQuiet, manualAlarms } from "./alarm.ts";
+import { rewindTo } from "./schema-steps.ts";
 
 // M5 step 2: the room's state for managed repositories, and the person-only read of it. Nothing here reaches a provider,
 // no token exists, and no token, merge or status route exists either. Rows are written straight into the room where a test needs one, because
@@ -108,28 +109,28 @@ describe("the managed repositories migration", () => {
       // M6 step 4(a)'s applier and script-delete tables, the newest migration, come off first.
       // The record of release bookkeeping that keeps failing, the newest migration, comes off first.
       // The record of a release's upload, the newest migration, comes off first.
-      sql.exec("DROP TABLE hostname_provider"); sql.exec("UPDATE schema_version SET version = version - 38"); sql.exec("DROP TABLE release_uncertain"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("DROP TABLE release_drive_failure"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("DROP TABLE release_upload_attempt"); sql.exec("DROP TABLE release_job"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("DROP TABLE release_upload");
-      sql.exec("UPDATE schema_version SET version = version - 1");
+      sql.exec("DROP TABLE hostname_provider"); rewindTo(sql, 47); sql.exec("DROP TABLE release_uncertain"); rewindTo(sql, 46); rewindTo(sql, 45); sql.exec("DROP TABLE release_drive_failure"); rewindTo(sql, 44); sql.exec("DROP TABLE release_upload_attempt"); sql.exec("DROP TABLE release_job"); rewindTo(sql, 43); sql.exec("DROP TABLE release_upload");
+      rewindTo(sql, 42);
       // Then the hold on a room's app (step 6).
       sql.exec("DROP TABLE release_hold");
-      sql.exec("UPDATE schema_version SET version = version - 1");
+      rewindTo(sql, 41);
       // Then decision 218's applied release switch.
       sql.exec("DROP TABLE release_switch_applied");
-      sql.exec("UPDATE schema_version SET version = version - 1");
+      rewindTo(sql, 40);
       sql.exec("DROP TABLE release_bookkeeping");
-      sql.exec("UPDATE schema_version SET version = version - 1");
+      rewindTo(sql, 39);
       for (const table of ["serve_apply", "script_delete"]) sql.exec(`DROP TABLE ${table}`);
-      sql.exec("UPDATE schema_version SET version = version - 1");
+      rewindTo(sql, 38);
       for (const table of ["release_config", "serve_state", "unpublish", "release", "app_label", "hostname_request"]) sql.exec(`DROP TABLE ${table}`);
-      sql.exec("UPDATE schema_version SET version = version - 1");
+      rewindTo(sql, 37);
       sql.exec("ALTER TABLE repo_link DROP COLUMN gone_seen_at");
       sql.exec("ALTER TABLE repo_request DROP COLUMN limited_since");
       sql.exec("ALTER TABLE repo_request DROP COLUMN limited_call");
-      sql.exec("UPDATE schema_version SET version = version - 1");
+      rewindTo(sql, 36);
       // The step that keeps an approval's reviewer (A1, decision 195) comes off next.
       sql.exec("ALTER TABLE task_change DROP COLUMN reviewer_person");
       sql.exec("ALTER TABLE task_change DROP COLUMN reviewer_id");
-      sql.exec("UPDATE schema_version SET version = version - 1");
+      rewindTo(sql, 35);
       sql.exec("DROP TABLE merge_request");
       sql.exec("ALTER TABLE task_change DROP COLUMN merge_finished_at");
       sql.exec("ALTER TABLE task_change DROP COLUMN merge_called_at");
@@ -141,7 +142,7 @@ describe("the managed repositories migration", () => {
       sql.exec("ALTER TABLE task_change DROP COLUMN merge_requester_person");
       sql.exec("ALTER TABLE task_change DROP COLUMN submitter_person");
       sql.exec("ALTER TABLE task_change DROP COLUMN submitter_id");
-      sql.exec("UPDATE schema_version SET version = version - 1");
+      rewindTo(sql, 34);
       sql.exec("DROP TABLE repo_read");
       sql.exec("ALTER TABLE repo_link DROP COLUMN reads_not_before");
       sql.exec("ALTER TABLE repo_link DROP COLUMN read_failures");
@@ -154,7 +155,7 @@ describe("the managed repositories migration", () => {
       sql.exec("ALTER TABLE task_change DROP COLUMN unchanged_reads");
       sql.exec("ALTER TABLE task_change DROP COLUMN read_at");
       sql.exec("ALTER TABLE task_change DROP COLUMN observed_base_sha");
-      sql.exec("UPDATE schema_version SET version = version - 1");
+      rewindTo(sql, 33);
       sql.exec("DROP TABLE repo_token_mint");
       sql.exec("DROP TABLE repo_token");
       sql.exec("DROP TABLE provider_delivery");
@@ -163,7 +164,7 @@ describe("the managed repositories migration", () => {
       // Step 73's request source names a request, so it goes before the requests; its step runs again behind this one.
       sql.exec("DROP TABLE repo_request_source");
       for (const table of [...TABLES].reverse()) sql.exec(`DROP TABLE ${table}`);
-      sql.exec("UPDATE schema_version SET version = version - 4");
+      rewindTo(sql, 29);
     });
     expect(await inRoom(id, (sql) => sql.exec("SELECT name FROM sqlite_master WHERE name LIKE 'repo_%' OR name IN ('provider_grant', 'task_change')").toArray())).toEqual([]);
     // A read migrates the room.

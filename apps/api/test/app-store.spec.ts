@@ -4,6 +4,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { alarmQuiet, manualAlarms } from "./alarm";
 import { appStoreDeleteCases } from "./app-store-delete.cases";
 import { appCodeUploadCases, appStoreMakeCases } from "./app-store-make.cases";
+import { rewindTo } from "./schema-steps.ts";
 
 // M6 stage 1, the first PR of the store plan: the room's record of its app's store, and the client that makes, reads,
 // deletes and lists stores with its own D1 credential. The client is reached here through the test-only route
@@ -290,18 +291,17 @@ describe("the room's record of its store", () => {
   it("is added to a room made before it, and its step runs again safely", async () => {
     const r = await room();
     const latest = await inRoom(r.id, (sql) => sql.exec("SELECT version FROM schema_version").one().version as number);
-    // A room as it was before step 51: no table, six steps behind (steps 52, the record of a script's kind, 53, the
-    // record's rebuild, 54, who wrote a task's inputs, 55, the recheck's record, and 56, a custom host's marker, are
-    // after it and run again safely too).
+    // A room as it was before step 51: no table. Every step after it (52, the record of a script's kind, 53, the
+    // record's rebuild, and on) runs again safely too.
     await inRoom(r.id, (sql) => {
       sql.exec("DROP TABLE app_store");
-      sql.exec("UPDATE schema_version SET version = version - 34");
+      rewindTo(sql, 51);
     });
     expect(await visit(r)).toBe(200);
     expect(await inRoom(r.id, (sql) => sql.exec("SELECT version FROM schema_version").one().version)).toBe(latest);
     await inRoom(r.id, (sql) => insert(sql, { store_id: ID, create_sent_at: 2, made_at: 3 }));
     // The step again, over a table that is there with a row in it: the row is kept.
-    await inRoom(r.id, (sql) => sql.exec("UPDATE schema_version SET version = version - 34"));
+    await inRoom(r.id, (sql) => rewindTo(sql, 51));
     expect(await visit(r)).toBe(200);
     expect(await inRoom(r.id, (sql) => sql.exec("SELECT version FROM schema_version").one().version)).toBe(latest);
     expect(await inRoom(r.id, (sql) => sql.exec("SELECT label, store_id FROM app_store").toArray())).toEqual([{ label: "todo", store_id: ID }]);
@@ -334,7 +334,7 @@ describe("the room's record of its store", () => {
       // A store owed a deletion, and one gone.
       old("l2", NAMES[2], { store_id: IDS[0], create_sent_at: 1, made_at: 2, delete_owed_at: 3, delete_cause: "operator_takedown", updated_at: 3 });
       old("l3", NAMES[3], { store_id: IDS[1], create_sent_at: 1, made_at: 2, delete_owed_at: 3, delete_cause: "owner_deleted", gone_at: 4, updated_at: 4 });
-      sql.exec("UPDATE schema_version SET version = version - 33");
+      rewindTo(sql, 52);
     });
     expect(await visit(r)).toBe(200);
     expect(await inRoom(r.id, (sql) => sql.exec("SELECT version FROM schema_version").one().version)).toBe(latest);
@@ -350,7 +350,7 @@ describe("the room's record of its store", () => {
     const refused = await inRoom(r.id, (sql) => { try { sql.exec("UPDATE app_store SET gone_at = 9 WHERE label = 'todo'"); return null; } catch (e) { return String(e); } });
     expect(String(refused)).toMatch(/constraint/i);
     // The step again, over the rebuilt table: every row kept, the notes as they were.
-    await inRoom(r.id, (sql) => sql.exec("UPDATE schema_version SET version = version - 32"));
+    await inRoom(r.id, (sql) => rewindTo(sql, 53));
     expect(await visit(r)).toBe(200);
     expect(await read()).toEqual(rebuilt);
   });
@@ -380,8 +380,8 @@ describe("the room's record of a script's kind", () => {
       sql.exec("INSERT INTO release_upload (release_id, script_name, files, bytes, uploaded_at) VALUES (?, ?, 2, 10, 5)", UPLOADED, `todo.${UPLOADED}`);
       sql.exec("INSERT INTO release_uncertain (release_id, script_name, files, bytes, since, last_code) VALUES (?, ?, 2, 10, 6, 'x')", UNCERTAIN, `todo.${UNCERTAIN}`);
       sql.exec("DROP TABLE release_script_kind");
-      // Five steps behind: steps 53, 54, 55 and 56, after it, run again safely too.
-      sql.exec("UPDATE schema_version SET version = version - 33");
+      // Back to before step 52: every step after it runs again safely too.
+      rewindTo(sql, 52);
     });
     expect(await visit(r)).toBe(200);
     expect(await inRoom(r.id, (sql) => sql.exec("SELECT version FROM schema_version").one().version)).toBe(latest);
@@ -394,7 +394,7 @@ describe("the room's record of a script's kind", () => {
     // The step again, over a record that holds code for another script: nothing is changed or added twice.
     await inRoom(r.id, (sql) => {
       sql.exec("INSERT INTO release_script_kind (release_id, script_name, kind, recorded_at) VALUES (?, ?, 'code', 7)", OTHER, `todo.${OTHER}`);
-      sql.exec("UPDATE schema_version SET version = version - 33");
+      rewindTo(sql, 52);
     });
     expect(await visit(r)).toBe(200);
     expect(await kinds()).toEqual([...backfilled, { release_id: OTHER, script_name: `todo.${OTHER}`, kind: "code", recorded_at: 7 }]);

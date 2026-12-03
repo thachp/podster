@@ -21,6 +21,9 @@
  *                                                     acceptance only on the typed word, at a terminal (F-3).
  *   trust   <ws_…> --share                            The same for the public-sharing acknowledgement, which lets a public
  *                                                     room's outputs "share" count (the owner's ruling of 2026-11-27).
+ *   config  specialists [--set <ids>|all|none]        Choose which of Runner's specialists to advertise (issue 749,
+ *                                                     slice 2), kept in specialists.json, then tell Podster. Also
+ *                                                     asked at the end of `pair`. It grants nothing in any room.
  *   stop                                              Stop the Runner running from this home, and any run, at once.
  *   status                                            Show what this Runner's record says, by IDs.
  *   forget                                            Delete this Runner's keys and record. The agent stays connected in Podster.
@@ -61,6 +64,7 @@ import { processTerminal, runInbox } from "./run-command.js";
 import { policyText } from "./policy-file.js";
 import { runSetup } from "./setup-command.js";
 import { runTrust } from "./trust-command.js";
+import { runSpecialists } from "./specialists-command.js";
 
 const USAGE = `Podster Runner (M7: pairing, the inbox loop, and tasks through the Claude Agent SDK)
 
@@ -95,6 +99,10 @@ const USAGE = `Podster Runner (M7: pairing, the inbox loop, and tasks through th
   trust   <ws_…> --share                           Read the public-sharing acknowledgement for a public room and
                                                    accept it by typing share. Until you do, a public room set to
                                                    outputs "share" still holds the agent's words for you.
+  config  specialists [--set <ids>|all|none]       Choose which specialists this Runner advertises, by catalog ID
+                                                   or number, and tell Podster, with no new pairing. Advertising
+                                                   nothing is the default. Advertising grants nothing: a workroom's
+                                                   owner or admin decides whether this agent may use one there.
   stop                                             Stop the Runner running from this home at once, and any run.
                                                    It polls nothing until you start it again.
   status                                           Show this Runner's record, by IDs.
@@ -154,6 +162,27 @@ async function main(argv: string[]) {
     // No lock: the owner may accept while `run` goes on, which reads the record afresh at its next evaluation.
     const room = args[0] !== undefined && !args[0].startsWith("--") ? args[0] : undefined;
     return runTrust({ home, room, share: args.includes("--share"), terminal: processTerminal(), now: () => systemClock.now(), say });
+  }
+
+  if (command === "config") {
+    // No lock, like `trust`: the choice is its own file, which `run` never writes, so it can change while `run` goes on.
+    if (args[0] !== "specialists") {
+      say(USAGE);
+      return 2;
+    }
+    const keys = await chooseKeyStore(home);
+    say(keys.line);
+    return runSpecialists({
+      home,
+      terminal: processTerminal(),
+      ...(args.includes("--set") ? { set: option(args, "set") ?? "" } : {}),
+      poller: async () => {
+        const record = await state.load();
+        if (!record.gateway) throw new Error("This Runner isn't paired yet. Run `pair` first.");
+        return Poller.open({ origin: record.gateway, fetch: globalThis.fetch, secrets: keys.store, state, clock: systemClock, log });
+      },
+      say,
+    });
   }
 
   if (command === "stop") {
@@ -238,7 +267,21 @@ async function locked(command: string, args: string[], home: string, state: File
         { agentId: agent, code },
       );
       say(OUTCOMES[result.outcome]);
-      return result.outcome === "connected" ? 0 : 1;
+      if (result.outcome !== "connected") return 1;
+      // Which specialists to advertise (issue 749, slice 2): nothing unless the owner chooses here, on this terminal.
+      // The pairing stands whatever happens in this step.
+      try {
+        await runSpecialists({
+          home,
+          terminal: { inputIsTTY: process.stdin.isTTY === true, outputIsTTY: process.stdout.isTTY === true, write: (text) => void process.stdout.write(text), question: (prompt) => input.question(prompt) },
+          poller: () => Poller.open({ origin, fetch: globalThis.fetch, secrets, state, clock: systemClock, log }),
+          say,
+          atPairing: true,
+        });
+      } catch {
+        say("Specialists weren't set up. Choose them with `config specialists`, with no new pairing.");
+      }
+      return 0;
     } finally {
       input.close();
     }

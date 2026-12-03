@@ -1,6 +1,6 @@
 // The role catalog's checks (roles.mjs), on catalogs of their own: each must refuse what A1 forbids, so a duplicate, a bad
 // ID, a removed ID or a reused retired one can't pass as a clean catalog.
-import { catalogProblems, historyProblems, rustIds, rustProblems, webCopy } from "./roles.mjs";
+import { catalogProblems, historyProblems, runnerProblems, rustIds, rustProblems, webCopy } from "./roles.mjs";
 
 let failed = 0;
 const check = (ok, what) => { console.log(`${ok ? "ok  " : "FAIL"} ${what}`); if (!ok) failed++; };
@@ -36,6 +36,16 @@ check(rustProblems(clean, rust(["product_manager", "qa"], ["old_role"])).length 
 check(has(rustProblems(clean, rust(["qa", "product_manager"], ["old_role"])), "ROLE_CATALOG_IDS must be exactly"), "core's list in another order is refused");
 check(has(rustProblems(clean, rust(["product_manager", "qa", "old_role"], [])), "RETIRED_ROLE_CATALOG_IDS must be exactly"), "a retired ID in core's offered list is refused");
 check(rustIds(`pub const ROLE_CATALOG_IDS: [&str; 3] = ["a", "b"];`, "ROLE_CATALOG_IDS") === null, "a list whose length doesn't match isn't read");
+
+const runner = (rows) => `export const SPECIALISTS = [\n${rows.map(([id, label, description]) => `  { catalog_id: ${JSON.stringify(id)}, label: ${JSON.stringify(label)}, description: ${JSON.stringify(description)} },`).join("\n")}\n] as const;`;
+check(runnerProblems(clean, runner([["qa", "Label qa", "Does qa."]])).length === 0, "Runner's specialists with the catalog's words pass");
+check(has(runnerProblems(clean, runner([["qa", "QA", "Does qa."]])), "label and description exactly"), "a specialist with its own label is refused");
+check(has(runnerProblems(clean, runner([["qa", "Label qa", "Tests things."]])), "label and description exactly"), "a specialist with its own description is refused");
+check(has(runnerProblems(clean, runner([["pastry_chef", "Pastry chef", "Bakes."]])), "isn't in roles.yaml"), "a specialist the catalog doesn't have is refused");
+check(has(runnerProblems(clean, runner([["old_role", "Label old_role", "Does old_role."]])), "is retired"), "a retired role can't be a specialist");
+check(has(runnerProblems(clean, runner([["qa", "Label qa", "Does qa."], ["qa", "Label qa", "Does qa."]])), "listed twice"), "a specialist listed twice is refused");
+check(has(runnerProblems(clean, "export const SPECIALISTS = [\n  { catalog_id: \"qa\", label: LABEL, description: \"Does qa.\" },\n] as const;"), "as string literals"), "an entry that isn't plain literals is refused");
+check(has(runnerProblems(clean, ""), "no SPECIALISTS list"), "a file with no list is refused");
 
 const copy = webCopy(clean);
 check(copy.includes(`{ catalog_id: "old_role", label: "Label old_role", description: "Does old_role.", default_preset: "member", retired: true },`), "the web copy carries every role, retired ones marked");

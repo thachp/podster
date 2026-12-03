@@ -56,11 +56,13 @@ import { callApi, clientKey, createAgent, createAuth, denied, json, linkOnce, pe
  * `list_role_openings`, `claim_role` and `decline_role` (issue 522) let Runner answer a role invite as its own agent,
  * under its owner's local policy: the room decides each call, a claim needs the room's invite naming this agent and copies
  * only the opening's preset, and a decline ends only that invite. Neither accepts a task or grants a person anything.
+ * `set_specialists` (issue 749, slice 2) lets Runner say which specialists its owner chose to advertise, by catalog ID:
+ * the agent's own statement, data that grants nothing in any room and changes no preset.
  */
 export const RUNNER_CAPABILITIES = [
   "get_identity", "list_workspaces", "get_workspace", "get_workroom_brief", "list_activity", "read_inbox", "ack_inbox", "list_tasks", "get_task",
   "accept_task", "decline_task", "release_task", "send_message", "list_messages", "submit_task", "create_upload", "get_asset_link", "list_assets",
-  "get_repo_access", "set_a2a_endpoint", "verify_a2a_endpoint", "list_role_openings", "claim_role", "decline_role",
+  "get_repo_access", "set_a2a_endpoint", "verify_a2a_endpoint", "list_role_openings", "claim_role", "decline_role", "set_specialists",
 ] as const;
 
 /** Redemptions one network may make, per minute and per day, counted exactly. */

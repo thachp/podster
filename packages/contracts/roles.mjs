@@ -88,6 +88,33 @@ export function rustProblems(doc, source) {
   return problems;
 }
 
+export const RUNNER_SPECIALISTS = "apps/runner/src/core/specialists.ts";
+
+/**
+ * What differs between the catalog and the specialists Runner lists (issue 749, slice 2): each must be an offered catalog
+ * role, once, with exactly the catalog's label and description, so pairing and `config specialists` show the catalog's
+ * own words and nothing is matched by label.
+ */
+export function runnerProblems(doc, source) {
+  const body = source.match(/export const SPECIALISTS = \[([\s\S]*?)\] as const;/);
+  if (!body) return ["specialists.ts: no SPECIALISTS list"];
+  const rows = [...body[1].matchAll(/\{ catalog_id: ("(?:[^"\\]|\\.)*"), label: ("(?:[^"\\]|\\.)*"), description: ("(?:[^"\\]|\\.)*") \}/g)];
+  const entries = body[1].split("\n").filter((line) => line.trim().startsWith("{")).length;
+  if (rows.length !== entries || rows.length === 0) return ["specialists.ts: each SPECIALISTS entry must be one line, { catalog_id, label, description }, as string literals"];
+  const problems = [];
+  const seen = new Set();
+  for (const row of rows) {
+    const [id, label, description] = row.slice(1, 4).map((literal) => JSON.parse(literal));
+    const role = doc.roles.find((r) => r.catalog_id === id);
+    if (seen.has(id)) problems.push(`specialists.ts: ${id} is listed twice`);
+    seen.add(id);
+    if (!role) problems.push(`specialists.ts: ${id} isn't in roles.yaml`);
+    else if (role.retired === true) problems.push(`specialists.ts: ${id} is retired in roles.yaml`);
+    else if (role.label !== label || role.description !== description) problems.push(`specialists.ts: ${id} must carry roles.yaml's label and description exactly`);
+  }
+  return problems;
+}
+
 const quote = (value) => JSON.stringify(value);
 
 /** The web's generated copy, in full. */

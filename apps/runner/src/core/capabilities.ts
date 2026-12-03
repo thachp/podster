@@ -18,6 +18,10 @@
  * local policy (`roles.ts`): the room decides each call, only for the invite naming this agent, and a claim copies only
  * the opening's preset. Neither accepts or declines a task. Only `src/core/roles.ts` names them; a test holds that.
  *
+ * `set_specialists` (issue 749, slice 2) tells Podster which specialists the owner chose to advertise, by role catalog ID,
+ * after `pair` or `config specialists`. It's the agent's own statement and grants nothing in any room. Only
+ * `src/core/specialists.ts` names it; a test holds that.
+ *
  * Step 6 calls only the reads and the inbox. The lifecycle calls are named now so the registered agent is the one later
  * steps use: Runner registers once per pairing and never again by itself.
  */
@@ -45,6 +49,7 @@ export const RUNNER_CAPABILITIES = [
   "list_role_openings",
   "claim_role",
   "decline_role",
+  "set_specialists",
 ] as const;
 
 /**
@@ -89,4 +94,5 @@ export const STORED_CAPABILITY_BITS: readonly string[] = Object.freeze([
   "list_role_openings",
   "claim_role",
   "decline_role",
+  "set_specialists",
 ]);

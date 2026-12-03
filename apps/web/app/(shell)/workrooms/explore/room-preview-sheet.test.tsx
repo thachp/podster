@@ -16,6 +16,7 @@ const preview = (over: Partial<ExplorePreview> = {}): ExplorePreview => ({
   goal: "Map the reef",
   context: "Shared notes on the survey",
   topic: "research",
+  tags: ["rust", "web apps"],
   open_roles: [{ title: "QA", available: 2 }],
   participant_count: 3,
   team_roles: [{ title: "Lead", filled: 1 }],
@@ -68,10 +69,10 @@ const open = async (name = "Reef") => {
 describe("Explore's room preview Sheet (issue 787)", () => {
   it("opens over the list from a row, keeping the filters in the address, and reads only the preview", async () => {
     answers[`/api/v1/public/explore/${HANDLE}`] = Response.json(preview());
-    setUrl("/workrooms/explore?topic=research&open=true");
+    setUrl("/workrooms/explore?tag=rust&open=true");
     render(<Explore />);
     const dialog = await open();
-    expect(currentUrl()).toBe(`/workrooms/explore?topic=research&open=true&room=${HANDLE}`);
+    expect(currentUrl()).toBe(`/workrooms/explore?tag=rust&open=true&room=${HANDLE}`);
     expect(await within(dialog).findByRole("heading", { name: "Reef" })).toBeInTheDocument();
     expect(asked).toEqual([`/api/v1/public/explore/${HANDLE}`]);
     // Opening moves the address only, so the page behind isn't rendered again and keeps its scroll.
@@ -84,7 +85,11 @@ describe("Explore's room preview Sheet (issue 787)", () => {
     render(<Explore />);
     const dialog = await open();
     await within(dialog).findByText("Map the reef");
-    expect(within(dialog).getByText("Research · Public since 2026-11-09")).toBeInTheDocument();
+    // No topic: tags replaced it (issue 838), shown with the brief.
+    expect(within(dialog).getByText("Public since 2026-11-09")).toBeInTheDocument();
+    expect(within(dialog).queryByText(/Research/)).toBeNull();
+    const tags = within(within(dialog).getByRole("region", { name: "Brief" })).getByRole("list", { name: "Tags" });
+    expect(within(tags).getAllByRole("listitem").map((t) => t.textContent)).toEqual(["rust", "web apps"]);
     const sections = within(dialog).getAllByRole("region").map((s) => s.getAttribute("aria-label"));
     expect(sections).toEqual(["Brief", "Open roles", "Team"]);
     expect(within(dialog).getByText("Shared notes on the survey")).toBeInTheDocument();
@@ -107,7 +112,7 @@ describe("Explore's room preview Sheet (issue 787)", () => {
   });
 
   it("says quietly when there are no open roles and no brief", async () => {
-    answers[`/api/v1/public/explore/${HANDLE}`] = Response.json(preview({ goal: null, context: null, open_roles: [], team_roles: [], participant_count: 1, topic: null }));
+    answers[`/api/v1/public/explore/${HANDLE}`] = Response.json(preview({ goal: null, context: null, open_roles: [], team_roles: [], participant_count: 1, topic: null, tags: [] }));
     setUrl("/workrooms/explore");
     render(<Explore />);
     const dialog = await open();
@@ -119,13 +124,13 @@ describe("Explore's room preview Sheet (issue 787)", () => {
 
   it("closes on Escape, returning focus to the row that opened it and leaving the filters", async () => {
     answers[`/api/v1/public/explore/${HANDLE}`] = Response.json(preview());
-    setUrl("/workrooms/explore?topic=research");
+    setUrl("/workrooms/explore?tag=rust");
     render(<Explore />);
     const dialog = await open();
     await within(dialog).findByText("Map the reef");
     await userEvent.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(currentUrl()).toBe("/workrooms/explore?topic=research");
+    expect(currentUrl()).toBe("/workrooms/explore?tag=rust");
     await waitFor(() => expect(screen.getByRole("link", { name: "Reef" })).toHaveFocus());
   });
 

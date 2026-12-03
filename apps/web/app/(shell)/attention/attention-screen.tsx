@@ -49,11 +49,8 @@ export function AttentionScreen({ attention, me, names, orgNames, room = null }:
 
   // When a review arrived, from the inbox, so cards can go newest first. A card with no time keeps its place after them.
   const submittedAt = new Map<string, number>();
-  const completedAt = new Map<string, number>();
   for (const event of inbox?.events ?? []) {
-    if (!event.task_id) continue;
-    if (event.type === "task.submitted") submittedAt.set(`${event.workspace_id}:${event.task_id}`, event.created_at);
-    if (event.type === "task.completed") completedAt.set(`${event.workspace_id}:${event.task_id}`, event.created_at);
+    if (event.task_id && event.type === "task.submitted") submittedAt.set(`${event.workspace_id}:${event.task_id}`, event.created_at);
   }
 
   // `J`'s queue on Today: the reviews shown, which the server's reads name this viewer the reviewer of, in card order below.
@@ -96,12 +93,12 @@ export function AttentionScreen({ attention, me, names, orgNames, room = null }:
     }
   }
   if (live.state === "read") {
-    for (const { workspace, workspaceName, task } of live.notLive) {
+    for (const { workspace, workspaceName, task, at } of live.notLive) {
       if (!shown(workspace)) continue;
       const title = titleOf(taskTitles[task]) ?? "An approved task";
       cards.push({
         key: `live:${workspace}:${task}`,
-        at: completedAt.get(`${workspace}:${task}`) ?? null,
+        at,
         // Neutral: "not live" is read from release states, and no answer says this viewer must act. Ship asks for the release.
         needsYou: false,
         node: (
@@ -162,8 +159,9 @@ export function AttentionScreen({ attention, me, names, orgNames, room = null }:
     attention.fullRooms === 0 &&
     attention.uncheckedRooms === 0 &&
     approvalsComplete(approvals) &&
-    (live.state === "skipped" || (live.failed === 0 && live.unchecked === 0)) &&
-    inbox !== null &&
+    // Approved tasks past `MAX_LIVE_CHECKS` aren't a gap: Today checks only the most recently created, says so below, and those cards are
+    // never counted in the heading. The inbox orders review cards and finds no card of its own.
+    (live.state === "skipped" || (live.failed === 0 && live.failedRooms === 0 && live.uncheckedRooms === 0)) &&
     attention.roomTasksRead !== false;
   const roomName = room ? plainName(room.name) : null;
 
@@ -181,7 +179,14 @@ export function AttentionScreen({ attention, me, names, orgNames, room = null }:
           {ordered.map((card) => (
             <div key={card.key}>{card.node}</div>
           ))}
-          {ordered.length === 0 && complete ? <EmptyState>You&apos;re all caught up. Agents keep working; we&apos;ll put anything that needs you here.</EmptyState> : null}
+          {/* With approved tasks left unchecked, "all caught up" would claim more than Today read. */}
+          {ordered.length === 0 && complete ? (
+            live.state === "read" && live.unchecked > 0 ? (
+              <EmptyState>Nothing here needs you. Some approved tasks weren&apos;t checked, so Ship shows whether they&apos;re live.</EmptyState>
+            ) : (
+              <EmptyState>You&apos;re all caught up. Agents keep working; we&apos;ll put anything that needs you here.</EmptyState>
+            )
+          ) : null}
         </section>
         <div className="flex min-w-0 flex-col gap-7">
           <Moving attention={attention} me={me} names={names} shown={shown} />
@@ -191,9 +196,9 @@ export function AttentionScreen({ attention, me, names, orgNames, room = null }:
       {/* These are real items in the design, and this says so rather than letting an empty screen mean there are none. */}
       <div className="space-y-1 text-xs text-muted-foreground">
         <p>Role invitations and wake or connection problems on your agents don&apos;t show here yet. Check Your agents for those.</p>
-        {/* The inbox read is its oldest 50 unread, and nothing moves its cursor now (issue 845), so newer approvals can be missed. */}
+        {/* Approved work is read from each room's completed tasks newest-created first (issue 845): once those are live, an older approval can be past what's checked. */}
         <p>
-          Approved work that isn&apos;t live yet may be missing here, especially newer approvals.{" "}
+          Today checks only your most recently created completed tasks, in workrooms you own or administer.{" "}
           {room ? (
             <>
               <Link href={`/w/${encodeURIComponent(room.id)}/ship`} prefetch={false} className="underline underline-offset-4">
@@ -215,15 +220,9 @@ export function AttentionScreen({ attention, me, names, orgNames, room = null }:
 
 /** Everything that keeps the list from being whole, said plainly. With any of it, Today never says it's all caught up. */
 function Partial({ attention }: { attention: Attention }) {
-  const { reviews, failedRooms, fullRooms, uncheckedRooms, approvals, live, roomTasksRead, inbox } = attention;
+  const { reviews, failedRooms, fullRooms, uncheckedRooms, approvals, live, roomTasksRead } = attention;
   return (
     <>
-      {inbox === null ? (
-        <Notice as="div" tone="warning" className="text-sm">
-          <p>Couldn&apos;t read your recent approvals, so approved work that isn&apos;t live yet may be missing.</p>
-          <ReadFailure />
-        </Notice>
-      ) : null}
       {reviews === null ? (
         <Notice as="div" tone="warning" className="text-sm">
           <p>Couldn&apos;t list your workrooms, so Today can&apos;t say which reviews are yours.</p>
@@ -245,6 +244,13 @@ function Partial({ attention }: { attention: Attention }) {
           <ReadFailure />
         </Notice>
       ) : null}
+      {live.state === "read" && live.failedRooms > 0 ? (
+        <Notice as="div" tone="warning" className="text-sm">
+          <p>Couldn&apos;t check {live.failedRooms === 1 ? "1 workroom" : `${live.failedRooms} workrooms`} for approved work that isn&apos;t live yet.</p>
+          <ReadFailure />
+        </Notice>
+      ) : null}
+      {live.state === "read" && live.uncheckedRooms > 0 ? <p className="text-sm text-muted-foreground">{live.uncheckedRooms === 1 ? "1 more workroom wasn't" : `${live.uncheckedRooms} more workrooms weren't`} checked for approved work that isn&apos;t live yet. Each workroom&apos;s Ship lists it.</p> : null}
       {live.state === "read" && live.unchecked > 0 ? <p className="text-sm text-muted-foreground">{live.unchecked === 1 ? "1 more approved task wasn't" : `${live.unchecked} more approved tasks weren't`} checked. Ship shows whether they&apos;re live.</p> : null}
       {roomTasksRead === false ? (
         <Notice as="div" tone="warning" className="text-sm">

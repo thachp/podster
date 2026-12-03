@@ -2,10 +2,11 @@ import { env, SELF } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
 import type { Env } from "../src/index";
 import { allowedPassthrough } from "../src/index";
-import { contractPage, contractView } from "../src/public/reads";
+import { contractPage, contractPreview, contractView } from "../src/public/reads";
 
 // A room's tags (issue 782, ruling 3 of 2026-12-01) through the gateway: a person's passthrough carries the change and the
-// reads to the API, which alone decides who may change them; and the public reads' own field filter has no place for them.
+// reads to the API, which alone decides who may change them. The public room page's field filter has no place for them;
+// Explore's entries and suggestions carry them beside the view (issue 838, ruling 10 of 2026-12-02), as strings only.
 
 const BASE = "https://gateway.test";
 const e = env as unknown as Env & { TEST_DIRECTORY_SCHEMA: string; TEST_AUTH_SCHEMA: string; TEST_API_SCHEMA: string; API_DB: D1Database };
@@ -60,10 +61,21 @@ describe("a room's tags through the gateway", () => {
     expect((await dash(owner, "GET", `/v1/workspaces/${room}`)).body.tags).toEqual(["rust", "api"]);
   });
 
-  it("never pass the public reads' field filter, even if the API sent them", () => {
+  it("never pass the room page's field filter, even if the API sent them", () => {
     const view = { handle: "pub_0", published_on: "2026-12-01", tags: ["top"], content: { name: "Room", goal: "g", tags: ["leak"], openings: [{ id: "r", tags: ["x"] }] } };
     const filtered = contractView(view);
     expect(JSON.stringify(filtered)).not.toContain("tags");
-    expect(JSON.stringify(contractPage({ workrooms: [view], next_cursor: null }))).not.toContain("tags");
+  });
+
+  it("reach Explore's entries, suggestions and preview beside the view, as strings only", () => {
+    const view = { handle: "pub_0", published_on: "2026-12-01", tags: ["rust", 7, { x: 1 }, null, "api"], content: { name: "Room", goal: "g", tags: ["leak"], openings: [{ id: "r", tags: ["x"] }] } };
+    const page = contractPage({ workrooms: [view, { ...view, tags: "rust" }], next_cursor: null, suggested_tags: ["rust", 1, "api"] }) as any;
+    expect(page.workrooms.map((w: any) => w.tags)).toEqual([["rust", "api"], []]);
+    expect(page.suggested_tags).toEqual(["rust", "api"]);
+    // Inside the view they still never pass.
+    expect(JSON.stringify(page.workrooms.map((w: any) => w.content))).not.toContain("leak");
+    expect(contractPage({ workrooms: [], next_cursor: null })).toEqual({ workrooms: [], next_cursor: null, suggested_tags: [] });
+    expect((contractPreview({ handle: "pub_0", tags: ["rust", false] }) as any).tags).toEqual(["rust"]);
+    expect((contractPreview({ handle: "pub_0" }) as any).tags).toEqual([]);
   });
 });

@@ -2,8 +2,10 @@
 //! may change them (`WorkroomAction::SetTags`, those who may change the brief), core how each is kept
 //! (`podster_core::tags`), and this stores the set in the room's transaction.
 //!
-//! They're read with the brief, by everyone in the room, and never by a public read: the public view is built from its own
-//! fixed fields, which don't include them. They're text to read, so the audit entry and the event say only how many there
+//! They're read with the brief, by everyone in the room. The public view is built from its own fixed fields, which don't
+//! include them, so the public page never shows them. Explore does, only while the room is public and listed (issue 838,
+//! ruling 10 of 2026-12-02): `podster_policy::public::listed_tags` decides, the change's event marks the discovery index
+//! due, and the index's row carries them only while listed. They're text to read, so the audit entry and the event say only how many there
 //! were and are, never what they say.
 use super::*;
 use podster_core::tags::{normalize_tags, TagError};

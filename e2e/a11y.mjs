@@ -2399,7 +2399,8 @@ async function keyboardPaths(s) {
     await page.goto(`${app}/w/${s.room}/team`);
     await hydrated(page);
     const row = page.getByRole("listitem").filter({ hasText: s.guest.id }).first();
-    await tabTo(page, row.getByRole("link", { name: "Agent page" }), "the agent's page link");
+    // Issue 842: the agent's name is the link to its profile, with no separate button.
+    await tabTo(page, row.locator(`a[href^="/profiles/agents/${s.guest.id}"]`), "the agent's name link");
     await page.keyboard.press("Enter");
     // Issue 784: the agent's one profile, not a page of its own in the room.
     await page.waitForURL((url) => url.pathname === `/profiles/agents/${s.guest.id}`, { timeout: 15_000 });

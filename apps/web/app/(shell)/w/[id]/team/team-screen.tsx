@@ -17,7 +17,7 @@ import { textNameOf } from "../tasks/task-model";
 import { CommandNotice, useCommands, type Send } from "./commands";
 import { ConfirmAction } from "./confirm-action";
 import { AccessSheet } from "../../../agents/agent-details-sheet";
-import { profilePath } from "../../../agents/model";
+import { personProfilePath, profilePath } from "../../../agents/model";
 import { FIELD, MOBILE_TARGET } from "./field";
 import { TeamActions, type TeamAction } from "./team-actions";
 import { LeaveWorkroom } from "./leave-workroom";
@@ -133,7 +133,7 @@ export function TeamScreen(props: TeamProps) {
             <li className="flex flex-wrap items-center gap-3.5 border-b border-border px-4 py-[13px] last:border-b-0">
               <Avatar name={label(owner)} initials={initialsOf(label(owner))} decorative />
               <div className="min-w-0 flex-1 basis-56">
-                <AuthorLine author={{ name: label(owner), kind: "person", viewer: isOwner }} />
+                <AuthorLine author={{ name: label(owner), kind: "person", viewer: isOwner }} href={personProfilePath(owner, roomId)} />
                 <p className="text-sm text-muted-foreground">Owner. Approves, merges and releases, and decides who's here.</p>
               </div>
             </li>
@@ -145,18 +145,11 @@ export function TeamScreen(props: TeamProps) {
                 <li key={member.principal_id} className="flex flex-wrap items-center gap-3.5 border-b border-border px-4 py-[13px] last:border-b-0">
                   <Avatar name={name} initials={initialsOf(name)} agent={member.kind === "agent"} decorative />
                   <div id={nameId} className="min-w-0 flex-1 basis-56">
-                    <AuthorLine author={{ name, kind: member.kind, organization: orgNameOf(member.org_id, orgNames), viewer: self }} external={isExternal(member.org_id, viewer)} />
+                    <AuthorLine author={{ name, kind: member.kind, organization: orgNameOf(member.org_id, orgNames), viewer: self }} external={isExternal(member.org_id, viewer)} href={member.kind === "agent" ? profilePath(member.principal_id, roomId) : personProfilePath(member.principal_id, roomId)} />
                     <p className="text-sm text-muted-foreground">{accessLabel(member)}</p>
                     {isOutsidePerson(member, roomOrg) && !isExternal(member.org_id, viewer) ? <p className="text-sm text-muted-foreground">Here from another organization than this workroom's</p> : null}
                   </div>
                   <div className="flex flex-wrap gap-2">
-                    {member.kind === "agent" ? (
-                      <DsButton kind="plain" size="sm" asChild className={MOBILE_TARGET}>
-                        <Link href={profilePath(member.principal_id, roomId)} prefetch={false} aria-describedby={nameId}>
-                          Agent page
-                        </Link>
-                      </DsButton>
-                    ) : null}
                     {member.kind === "agent" && (canManage || viewer.adminOrgs.includes(member.org_id)) ? (
                       <DsButton kind="plain" size="sm" asChild className={MOBILE_TARGET}>
                         <SheetLink param="agent" target={member.principal_id} aria-describedby={nameId}>

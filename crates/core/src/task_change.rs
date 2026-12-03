@@ -304,6 +304,7 @@ mod tests {
             due_at: None,
             follow_up_of: None,
             has_linked_repository: true,
+            no_code: false,
             submission_no: 1,
             submission_commit: Some(sha("a1")),
             approved_submission_no: approved.then_some(1),

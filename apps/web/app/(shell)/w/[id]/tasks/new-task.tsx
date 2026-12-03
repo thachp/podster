@@ -17,6 +17,7 @@ import { CriteriaField, criterionRow } from "./criteria-field";
 import { criteriaMarkdown } from "./criteria-rows";
 import { Notice } from "@/components/design-system/layout";
 import { optionLabel, type CyclesOn } from "./cycles-model";
+import { readRoomRepository } from "../settings/repository-read";
 
 const PRIMARY = "min-h-11 sm:min-h-9";
 
@@ -90,6 +91,24 @@ export function CreatedNote({ created }: { created: Created | null }) {
   );
 }
 
+/**
+ * Whether the room's repository is linked and ready, as its read says: only then may a task be marked no code (2026-12-03).
+ * Display only, from the read shared for a minute with the rest of the room's screens; the server decides again on create.
+ */
+function useLinkedRepository(workspace: string) {
+  const [linked, setLinked] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    void readRoomRepository(workspace, controller.signal)
+      .then((result) => {
+        if (!controller.signal.aborted) setLinked(result.ok && result.data?.repository?.status === "ready");
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [workspace]);
+  return linked;
+}
+
 function NewTaskForm({ room, me, names, cycles, defaultCycle, onCancel, onTask, onCreated }: { room: Room; me: string; names: Names; cycles: CyclesOn | null; defaultCycle: string; onCancel: () => void; onTask?: (task: TaskSummary) => void; onCreated: (result: Created) => void }) {
   const router = useRouter();
   const [title, setTitle] = useState("");
@@ -98,6 +117,8 @@ function NewTaskForm({ room, me, names, cycles, defaultCycle, onCancel, onTask, 
   const [assignee, setAssignee] = useState("");
   const [reviewer, setReviewer] = useState(me);
   const [cycle, setCycle] = useState(() => (cycles?.cycles.some((known) => known.id === defaultCycle) ? defaultCycle : ""));
+  const linked = useLinkedRepository(room.id);
+  const [noCode, setNoCode] = useState(false);
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const titleRef = useRef<HTMLInputElement>(null);
@@ -108,7 +129,7 @@ function NewTaskForm({ room, me, names, cycles, defaultCycle, onCancel, onTask, 
   // The same form sent twice is one intent, so a retry after a lost response can't make a second task.
   // Instructions are Markdown, exactly as written. Criteria rows go out as one Markdown list, in their order, empty rows left out.
   const criteriaText = criteriaMarkdown(criteria.map((row) => row.text));
-  const body = JSON.stringify({ title: title.trim(), instructions: instructions.trim(), acceptance_criteria: criteriaText || undefined, assignee: assignee || undefined, reviewer, cycle_id: cycles && cycle ? cycle : undefined });
+  const body = JSON.stringify({ title: title.trim(), instructions: instructions.trim(), acceptance_criteria: criteriaText || undefined, assignee: assignee || undefined, reviewer, cycle_id: cycles && cycle ? cycle : undefined, no_code: linked && noCode ? true : undefined });
   const intent = useRef({ body, key: crypto.randomUUID() });
   if (intent.current.body !== body) intent.current = { body, key: crypto.randomUUID() };
 
@@ -184,6 +205,17 @@ function NewTaskForm({ room, me, names, cycles, defaultCycle, onCancel, onTask, 
           </p>
         ) : null}
       </div>
+      {linked ? (
+        <label className="flex items-start gap-2 text-sm">
+          <input type="checkbox" className="mt-0.5 size-4 shrink-0" checked={noCode} disabled={saving} aria-describedby="task-no-code-help" onChange={(event) => setNoCode(event.target.checked)} />
+          <span>
+            No code (notes or design only)
+            <span id="task-no-code-help" className="block text-xs text-muted-foreground">
+              It's submitted without a commit or pull request and is never merged or released. This can't be changed once the task is made.
+            </span>
+          </span>
+        </label>
+      ) : null}
       {cycles ? (
         <div className="space-y-1 sm:max-w-[50%] sm:pr-1.5">
           <Label htmlFor="task-cycle-new">Cycle</Label>

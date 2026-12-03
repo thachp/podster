@@ -1076,6 +1076,7 @@ fn history_task(assignee: &str, reviewer: &str) -> podster_core::Task {
             due_at: None,
             follow_up_of: None,
             has_linked_repository: true,
+            no_code: false,
         },
     )
     .unwrap()

@@ -31,7 +31,7 @@ fn refusal(refused: LinkRefusal) -> ApiError {
 pub(super) fn linked_tasks(sql: &SqlStorage, object_id: &str) -> R<Vec<Task>> {
     rows(
         sql,
-        "SELECT t.* FROM asset_link l JOIN task t ON t.id = l.task_id WHERE l.object_id = ? ORDER BY l.linked_at, l.task_id",
+        &format!("SELECT task.*, {} FROM asset_link l JOIN task ON task.id = l.task_id WHERE l.object_id = ? ORDER BY l.linked_at, l.task_id", store::NO_CODE_COLUMN),
         vec![object_id.into()],
     )?
     .iter()

@@ -71,6 +71,7 @@ fn owed(sql: &SqlStorage) -> R<Vec<String>> {
     Ok(rows(
         sql,
         "SELECT id FROM task t WHERE t.status = 'accepted' AND t.has_linked_repository = 1
+           AND NOT EXISTS (SELECT 1 FROM task_no_code n WHERE n.task_id = t.id)
            AND NOT EXISTS (SELECT 1 FROM task_base b WHERE b.task_id = t.id) ORDER BY t.id",
         vec![],
     )?

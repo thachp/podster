@@ -189,7 +189,7 @@ fn refused(refusal: RequestRefusal) -> ApiError {
     };
     // `RequestRefusal::code` is marked reasons, since its codes are data elsewhere; these are what a request answers.
     let code = refusal.code();
-    // error-codes: commit_not_releasable, invalid_argument, reviewer_rule_changed, no_releaser, release_pending, release_limit
+    // error-codes: no_code_task, commit_not_releasable, invalid_argument, reviewer_rule_changed, no_releaser, release_pending, release_limit
     ApiError::api(status, code)
 }
 
@@ -548,7 +548,13 @@ pub(super) fn record(
     .iter()
     .map(|row| int(&row["requested_at"]))
     .collect();
+    // A task its creator marked no code is never released (2026-12-03), whatever else holds.
+    let no_code_task = match asked.task_id {
+        Some(task) => load_task(sql, task)?.is_some_and(|task| task.no_code),
+        None => false,
+    };
     request_release(&ReleaseRequest {
+        no_code_task,
         asked_sha: asked.commit_sha,
         environment: asked.environment,
         commit: record.as_ref(),

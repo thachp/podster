@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { NOTIFICATIONS_CHANGED } from "@/components/shell/today-badge";
 import { routerCalls } from "@/test/next-navigation";
 import { NotificationsList, type ShownItem } from "./notifications-list";
 import type { NotificationItem } from "./notifications-model";
@@ -57,5 +58,22 @@ describe("marking a notification", () => {
     await waitFor(() => expect(routerCalls.refresh).toBe(3));
     rerender(<NotificationsList shown={[]} />);
     expect(document.activeElement).toBe(screen.getByRole("list", { name: "Notification items" }));
+  });
+
+  it("tells the Sidebar's Today count to read again after a mark the server took, and not after one it refused (issue 888)", async () => {
+    const heard = vi.fn();
+    window.addEventListener(NOTIFICATIONS_CHANGED, heard);
+    try {
+      render(<NotificationsList shown={shownOf([item({})])} />);
+      fireEvent.click(screen.getByRole("button", { name: "Mark read" }));
+      await waitFor(() => expect(routerCalls.refresh).toBe(1));
+      expect(heard).toHaveBeenCalledTimes(1);
+      vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ error: { code: "rate_limited" } }), { status: 429, headers: { "content-type": "application/json" } }));
+      fireEvent.click(screen.getByRole("button", { name: "Done" }));
+      await screen.findByRole("alert");
+      expect(heard).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener(NOTIFICATIONS_CHANGED, heard);
+    }
   });
 });

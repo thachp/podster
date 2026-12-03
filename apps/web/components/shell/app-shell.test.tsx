@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { currentUrl, routerCalls, setUrl } from "@/test/next-navigation";
 import { accountMenuPlacement } from "./account-menu";
 import { AppShell, type ShellRoom } from "./app-shell";
+import { notificationsChanged } from "./today-badge";
 import { forgetDeletedRoom, forgetDeletedRoomsForTests, forgetRoomList, type RoomList } from "./room-list";
 import type { MenuOrg } from "./workroom-menu";
 import { ReportRoom } from "./shell-room";
@@ -34,10 +35,10 @@ const listed: RoomList = {
     { workspace_id: "ws_r", workspace_name: "Recipes", role: "owner", status: "active", org_id: "org_p" },
   ],
 };
-type ShellOptions = { unread?: number | null; at?: ShellRoom | null; open?: boolean; rooms?: RoomList | null; menuOrgs?: MenuOrg[] | null; lastRoom?: string | null; currentOrg?: string };
-const shell = ({ unread = 0, at = room as ShellRoom | null, open = true, rooms = listed, menuOrgs = orgs, lastRoom = null, currentOrg = account.currentOrg }: ShellOptions = {}) =>
+type ShellOptions = { at?: ShellRoom | null; open?: boolean; rooms?: RoomList | null; menuOrgs?: MenuOrg[] | null; lastRoom?: string | null; currentOrg?: string };
+const shell = ({ at = room as ShellRoom | null, open = true, rooms = listed, menuOrgs = orgs, lastRoom = null, currentOrg = account.currentOrg }: ShellOptions = {}) =>
   render(
-    <AppShell unread={unread} account={{ ...account, currentOrg }} room={at} sidebarOpen={open} rooms={rooms} orgs={menuOrgs} lastRoom={lastRoom}>
+    <AppShell account={{ ...account, currentOrg }} room={at} sidebarOpen={open} rooms={rooms} orgs={menuOrgs} lastRoom={lastRoom}>
       content
     </AppShell>,
   );
@@ -191,7 +192,7 @@ describe("the Sidebar", () => {
   it("Today follows the room the Today page reports after a client navigation", () => {
     setUrl("/attention?room=ws_2");
     render(
-      <AppShell unread={0} account={account} room={null}>
+      <AppShell account={account} room={null}>
         <ReportRoom id="ws_2" name="Launch" canManage={false} />
       </AppShell>,
     );
@@ -216,7 +217,7 @@ describe("the Sidebar", () => {
   it("follows the room the room's layout reports, because a client navigation keeps the shell's own render", () => {
     setUrl("/w/ws_2/team");
     render(
-      <AppShell unread={0} account={account} room={room}>
+      <AppShell account={account} room={room}>
         <ReportRoom id="ws_2" name="Launch" canManage />
       </AppShell>,
     );
@@ -228,12 +229,12 @@ describe("the Sidebar", () => {
   it("forgets a reported room once its layout has gone", () => {
     setUrl("/w/ws_2/team");
     const { rerender } = render(
-      <AppShell unread={0} account={account}>
+      <AppShell account={account}>
         <ReportRoom id="ws_2" name="Launch" canManage />
       </AppShell>,
     );
     rerender(
-      <AppShell unread={0} account={account}>
+      <AppShell account={account}>
         {null}
       </AppShell>,
     );
@@ -271,15 +272,63 @@ describe("the Sidebar", () => {
     expect(marked).toEqual([current]);
   });
 
-  it("shows Today's count only when it knows one, and only when something is unread", () => {
-    const { unmount } = shell({ unread: 3, at: null });
-    expect(screen.getByRole("link", { name: /^Today/ })).toHaveTextContent("3 unread");
-    unmount();
-    const second = shell({ unread: 0, at: null });
+  it("counts Today from one page of the person's visible unread notifications, never getMe's inbox count (issue 888)", async () => {
+    const unreadItem = (id: string, over: Record<string, unknown> = {}) => ({ id, kind: "mention", workspace_id: "ws_1", task_id: "tsk_1", release_id: null, actor_id: "agt_1", created_at: 1, read: false, done: false, ...over });
+    let page: unknown = { items: [unreadItem("ntf_1"), unreadItem("ntf_2"), unreadItem("ntf_3")], incomplete: false };
+    fetchMock.mockImplementation(async (input) => (String(input).startsWith("/api/v1/notifications") ? new Response(JSON.stringify(page), { headers: { "content-type": "application/json" } }) : new Response("null")));
+    const first = shell({ at: null });
+    await waitFor(() => expect(screen.getByRole("link", { name: /^Today/ })).toHaveTextContent("3 unread"));
+    expect(fetchMock.mock.calls.filter(([url]) => url === "/api/v1/notifications?view=unread&limit=50")).toHaveLength(1);
+    first.unmount();
+
+    // A full page with more after it says so.
+    page = { items: Array.from({ length: 50 }, (_, index) => unreadItem(`ntf_${index}`)), incomplete: false, next_before: 5 };
+    const full = shell({ at: null });
+    await waitFor(() => expect(screen.getByRole("link", { name: /^Today/ })).toHaveTextContent("50 or more unread"));
+    expect(within(screen.getByRole("link", { name: /^Today/ })).getByText("50+")).toBeInTheDocument();
+    full.unmount();
+
+    // Nothing unread shows nothing, and so does a read that failed or a room that didn't answer with nothing visible.
+    for (const answer of [{ items: [], incomplete: false }, { items: [], incomplete: true }]) {
+      page = answer;
+      const { unmount } = shell({ at: null });
+      await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url).startsWith("/api/v1/notifications"))).toBe(true));
+      await act(async () => undefined);
+      expect(screen.queryByText(/unread/)).toBeNull();
+      unmount();
+      fetchMock.mockClear();
+    }
+    fetchMock.mockImplementation(async () => new Response(JSON.stringify({ error: { code: "unavailable" } }), { status: 503, headers: { "content-type": "application/json" } }));
+    shell({ at: null });
+    await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url).startsWith("/api/v1/notifications"))).toBe(true));
+    await act(async () => undefined);
     expect(screen.queryByText(/unread/)).toBeNull();
-    second.unmount();
-    shell({ unread: null, at: null });
-    expect(screen.queryByText(/unread/)).toBeNull();
+    fetchMock.mockImplementation(async () => new Response("null"));
+  });
+
+  it("reads Today's count again when a screen marks notifications and when the organization changes, and clears it when a read fails", async () => {
+    const unreadItem = (id: string) => ({ id, kind: "review_request", workspace_id: "ws_1", task_id: "tsk_1", release_id: null, actor_id: "agt_1", created_at: 1, read: false, done: false });
+    let answer = (): Response => new Response(JSON.stringify({ items: [unreadItem("ntf_1"), unreadItem("ntf_2")], incomplete: false }), { headers: { "content-type": "application/json" } });
+    fetchMock.mockImplementation(async (input) => (String(input).startsWith("/api/v1/notifications") ? answer() : new Response("null")));
+    const reads = () => fetchMock.mock.calls.filter(([url]) => String(url).startsWith("/api/v1/notifications")).length;
+    const view = shell({ at: null });
+    await waitFor(() => expect(screen.getByRole("link", { name: /^Today/ })).toHaveTextContent("2 unread"));
+
+    answer = () => new Response(JSON.stringify({ items: [unreadItem("ntf_2")], incomplete: false }), { headers: { "content-type": "application/json" } });
+    act(() => notificationsChanged());
+    await waitFor(() => expect(screen.getByRole("link", { name: /^Today/ })).toHaveTextContent("1 unread"));
+    expect(reads()).toBe(2);
+
+    // Another organization renders the shell again under it, and the count is read again rather than kept.
+    answer = () => new Response(JSON.stringify({ error: { code: "unavailable" } }), { status: 503, headers: { "content-type": "application/json" } });
+    view.rerender(
+      <AppShell account={{ ...account, currentOrg: "org_1" }} room={null} rooms={listed} orgs={orgs}>
+        content
+      </AppShell>,
+    );
+    await waitFor(() => expect(reads()).toBe(3));
+    await waitFor(() => expect(screen.queryByText(/unread/)).toBeNull());
+    fetchMock.mockImplementation(async () => new Response("null"));
   });
 
   it("collapses with ⌘B and keeps the choice in the Sidebar's cookie", async () => {
@@ -295,7 +344,7 @@ describe("the Sidebar", () => {
 
   it("leaves ⌘B to a field the person is typing in", async () => {
     render(
-      <AppShell unread={0} account={account}>
+      <AppShell account={account}>
         <input aria-label="Note" />
         <div aria-label="Editor" role="textbox" contentEditable suppressContentEditableWarning />
       </AppShell>,
@@ -383,7 +432,7 @@ describe("the workroom switcher", () => {
     const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
     fetchMock.mockImplementation(async () => new Response(JSON.stringify({ workspaces: [{ workspace_id: "ws_z", workspace_name: "Zebra", role: "owner", status: "active", org_id: "org_p" }] }), { headers: { "content-type": "application/json" } }));
     const view = (path: string) => (
-      <AppShell unread={0} account={account} room={null} rooms={listed} orgs={orgs}>
+      <AppShell account={account} room={null} rooms={listed} orgs={orgs}>
         {path}
       </AppShell>
     );
@@ -680,7 +729,7 @@ describe("the footer and the ? list", () => {
 
   it("? while typing is just a question mark", async () => {
     render(
-      <AppShell unread={0} account={account}>
+      <AppShell account={account}>
         <input aria-label="Note" />
       </AppShell>,
     );
@@ -708,7 +757,7 @@ describe("the stale organization", () => {
     document.cookie = "podster-org=org_gone; path=/";
     const before = routerCalls.refresh;
     render(
-      <AppShell unread={0} account={account} staleOrg>
+      <AppShell account={account} staleOrg>
         content
       </AppShell>,
     );

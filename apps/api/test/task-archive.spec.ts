@@ -180,14 +180,19 @@ describe("archiving and restoring a completed task", () => {
     const r = await room();
     const task = await completed(r);
     // Refused for an agent whatever its role or preset, and for a person who doesn't manage the board.
-    for (const who of [agents.member, agents.coordinator, agents.admin, r.member, r.guest]) {
+    for (const who of [agents.member, agents.coordinator, r.member]) {
       expect(refused(await archive(r, task.id, task.version, who)), who.id).toEqual([403, "not_allowed"]);
+    }
+    // An agent admin holds a guest's scope, and a guest sees only their own tasks: the task doesn't exist for either.
+    for (const who of [agents.admin, r.guest]) {
+      expect(refused(await archive(r, task.id, task.version, who)), who.id).toEqual([404, "task_not_found"]);
     }
     let version = task.version;
     for (const who of [r.admin, r.coordinator, r.owner]) {
       const archived = await archive(r, task.id, version, who);
       expect(archived.status, `${who.id} ${archived.text}`).toBe(200);
-      for (const agent of [agents.member, agents.admin]) expect(refused(await restore(r, task.id, archived.body.version, agent))).toEqual([403, "not_allowed"]);
+      expect(refused(await restore(r, task.id, archived.body.version, agents.member))).toEqual([403, "not_allowed"]);
+      expect(refused(await restore(r, task.id, archived.body.version, agents.admin))).toEqual([404, "task_not_found"]);
       const restored = await restore(r, task.id, archived.body.version, who);
       expect(restored.status, `${who.id} ${restored.text}`).toBe(200);
       version = restored.body.version;

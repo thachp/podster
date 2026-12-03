@@ -430,6 +430,17 @@ pub fn merges_without_grant(caller: &Caller) -> bool {
     caller.role == Role::Owner && holds_repository_delegation(caller.kind, caller.role, true)
 }
 
+/// Whether the caller is a person who controls the agent that submitted the work: the submitter is someone else, whose
+/// recorded controlling person is the caller. A display hint for the review (the security review of PR 911): an approval
+/// by such a person that merges or sends under "Merge when approved" would be self-reviewed, and needs their explicit
+/// acknowledgement. It never authorizes anything.
+pub fn controls_submitter(caller: &Caller, submitter: &Actor) -> bool {
+    caller.kind == PrincipalKind::Person
+        && caller.role != Role::None
+        && submitter.id != caller.id
+        && submitter.person == Some(caller.id.as_str())
+}
+
 /// Who may switch the room's "Merge when approved" (the owner's decision of 2026-12-03; ruling 28): the room's owner, as
 /// a person, alone, by the room's own rows. Admins and agents are refused `not_allowed`, and someone not in the room
 /// `not_a_participant`.

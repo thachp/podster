@@ -21,6 +21,23 @@ pub(super) const CHANGED: &str = "room.merge_when_approved_changed";
 pub(super) const NOT_REQUESTED: &str = "merge.not_requested_on_approval";
 /// The reason when what an approval's merge rests on couldn't be read before its transaction.
 const STANDING_UNKNOWN: &str = "standing_unknown";
+/// The reason when the merge would be a self-reviewed one and the approval didn't carry [`SELF_REVIEW_ACK`] (decision 186's
+/// guardrail (4), the security review of PR 911).
+const SELF_REVIEW_NEEDS_ACK: &str = "self_review_needs_acknowledgement";
+/// The approval's field by which a person who controls the submitting agent confirms they saw that nobody else reviewed the
+/// work, so it may be merged or sent with the approval. Only exactly `true` counts, and it never stands for a public room's
+/// `public_repository_acknowledged`, which an approval never carries.
+pub(super) const SELF_REVIEW_ACK: &str = "self_review_acknowledged";
+
+/// An approval's [`SELF_REVIEW_ACK`], checked before anything is decided: absent is false, and anything but a boolean is
+/// `invalid_argument`.
+pub(super) fn self_review_acknowledged(body: &Value) -> R<bool> {
+    match body.get(SELF_REVIEW_ACK) {
+        None => Ok(false),
+        Some(Value::Bool(given)) => Ok(*given),
+        Some(_) => Err(ApiError::invalid_argument()),
+    }
+}
 
 /// Whether the room's "Merge when approved" is on now: its owner's setting, or the default from its link.
 pub(super) fn enabled(sql: &SqlStorage) -> R<bool> {
@@ -134,20 +151,30 @@ impl Workspace {
 
 /// After an approval, in its transaction: with the switch on, asks for the approved task's merge as its approver, through
 /// `merge_task`'s own command, or records why it didn't. Nothing for a task with no repository or a no-code task, with the
-/// switch off, or with managed repositories off. A refusal is never the approval's: only a storage failure ends the command.
+/// switch off, or with managed repositories off, and nothing for an agent's approval: only a person's approval asks (the
+/// security review of PR 911, F2). A merge that would be self-reviewed is asked for only when the approval carried
+/// [`SELF_REVIEW_ACK`] (F1). A refusal is never the approval's: only a storage failure ends the command.
 pub(super) fn after_approval(
     sql: &SqlStorage,
     who: &Participant,
     task: &Task,
     switched_on: bool,
     reads: Reads,
+    acknowledged: bool,
     now: i64,
 ) -> R<()> {
-    if !switched_on || !task.is_code_task() || !enabled(sql)? {
+    if !switched_on
+        || who.caller.kind != PrincipalKind::Person
+        || !task.is_code_task()
+        || !enabled(sql)?
+    {
         return Ok(());
     }
     let reason = match reads {
         Reads::NotRead => STANDING_UNKNOWN,
+        Reads::Read(asked) if !acknowledged && would_self_review(sql, who, task, &asked)? => {
+            SELF_REVIEW_NEEDS_ACK
+        }
         Reads::Read(asked) => {
             let body = json!({
                 "submission_no": task.approved_submission_no,
@@ -175,4 +202,44 @@ pub(super) fn after_approval(
         Vec::<String>::new(),
         now,
     )
+}
+
+/// Whether a merge the approver asked for now would be a self-reviewed one, by the same pure rule `merge_task` records it
+/// with: the approver controls the submitting agent and approved its reviewed commit, in a private room. In a public room
+/// it is never one without `public_repository_acknowledged`, which an approval doesn't carry, so the merge request itself
+/// refuses it `public_repository_unacknowledged`.
+fn would_self_review(
+    sql: &SqlStorage,
+    who: &Participant,
+    task: &Task,
+    asked: &merges::Asked,
+) -> R<bool> {
+    let Some(row) = rows(
+        sql,
+        "SELECT * FROM task_change WHERE task_id = ?",
+        vec![task.id.as_str().into()],
+    )?
+    .into_iter()
+    .next() else {
+        return Ok(false);
+    };
+    let (submitter_id, submitter_person) = merges::submitter_of(Some(&row), task);
+    let reviewer = merges::reviewer_of(&row);
+    let review = merges::self_review_of(
+        &who.caller,
+        merges::room_is_private(sql)?,
+        false,
+        reviewer.as_ref(),
+    );
+    Ok(podster_core::repo_merge::is_self_reviewed(
+        &podster_core::repo_merge::Actor {
+            id: &who.caller.id,
+            person: asked.caller_person.as_deref(),
+        },
+        &podster_core::repo_merge::Actor {
+            id: &submitter_id,
+            person: submitter_person.as_deref(),
+        },
+        &review,
+    ))
 }

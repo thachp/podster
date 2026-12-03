@@ -2502,3 +2502,47 @@ fn a_no_code_task_is_never_merged_and_gets_no_token() {
         Err(RepoDenial::NotParticipant)
     );
 }
+
+/// The review's hint (security review of PR 911): a person who controls the submitting agent, and nobody else.
+#[test]
+fn controls_submitter_names_only_the_submitting_agents_person() {
+    let agent = Actor {
+        id: "agt",
+        person: Some("per"),
+    };
+    assert!(controls_submitter(
+        &caller("per", Person, Role::Owner),
+        &agent
+    ));
+    assert!(controls_submitter(
+        &caller("per", Person, Role::Member),
+        &agent
+    ));
+    assert!(!controls_submitter(
+        &caller("other", Person, Role::Owner),
+        &agent
+    ));
+    assert!(!controls_submitter(
+        &caller("per", Agent, Role::Member),
+        &agent
+    ));
+    assert!(!controls_submitter(
+        &caller("per", Person, Role::None),
+        &agent
+    ));
+    // The submitter themselves, and a submitter whose controlling person isn't known.
+    assert!(!controls_submitter(
+        &caller("agt", Person, Role::Member),
+        &Actor {
+            id: "agt",
+            person: Some("agt")
+        }
+    ));
+    assert!(!controls_submitter(
+        &caller("per", Person, Role::Member),
+        &Actor {
+            id: "agt",
+            person: None
+        }
+    ));
+}

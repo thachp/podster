@@ -47,6 +47,12 @@ export type PullRequestChange = {
   /** Display only: the room's "Merge when approved" is on (2026-12-03). Optional, so an older read still renders. */
   merge_when_approved?: boolean;
   /**
+   * Display only (the security review of PR 911): the viewer is a person who controls the agent that submitted this, so an
+   * approval that merges or sends with "Merge when approved" needs their explicit acknowledgement. Optional, so an older read
+   * still renders.
+   */
+  viewer_controls_submitter?: boolean;
+  /**
    * Display only (2026-11-27): `self_merge` when the API's policy says a merge this viewer asked for now would be refused
    * that, so the control says who can merge instead of offering a merge that can only be refused. Null says nothing about
    * whether a merge would go through. The API decides when asked. Optional, so an older read still renders.

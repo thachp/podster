@@ -2156,6 +2156,60 @@ describe("Merge when approved", () => {
     expect(await events(id)).toEqual([{ type: "merge.not_requested_on_approval", actor_id: LINKER.id, subject_id: null, task_id: task, reason: "self_merge" }]);
   });
 
+  // The security review of PR 911 (F1): an approval asks for a self-reviewed merge only with `self_review_acknowledged`.
+  const ownAgentsWork = async (id: string, number = 7) => {
+    const joined = await api(OWNER, "POST", `/v1/workspaces/${id}/members`, { principal_id: OWNED.id, kind: "agent", org_id: ORG, role: "member", policy_version: await version(id) });
+    if (joined.status !== 200) expect(joined.code).toBe("already_member");
+    const made = await must(OWNER, "POST", `/v1/workspaces/${id}/tasks`, { title: "Code", instructions: "Change the code", assignee: OWNED.id });
+    const accepted = await must(OWNED, "POST", `/v1/workspaces/${id}/tasks/${made.id}/accept`, { version: made.version });
+    await must(OWNED, "POST", `/v1/workspaces/${id}/tasks/${made.id}/submit`, { version: accepted.version, note: "Done", commit_sha: HEAD, pr_number: number });
+    return made.id as string;
+  };
+  const approveWith = (who: Who, id: string, task: string, extra: object) => api(who, "POST", `/v1/workspaces/${id}/tasks/${task}/verify`, { submission_no: 1, commit_sha: HEAD, ...extra });
+
+  it("on, asks for the owner's self-reviewed merge of their own agent's work only with the acknowledgement, in a private room", async () => {
+    const id = await room();
+    await switchTo(OWNER, id, true);
+    const task = await ownAgentsWork(id);
+    await hold(id);
+    // Before approving, the read tells the owner they control the submitter, so the review can say so.
+    expect((await must(OWNER, "GET", `/v1/workspaces/${id}/tasks/${task}`)).change).toMatchObject({ viewer_controls_submitter: true, merge_when_approved: true });
+    expect((await must(MERGER, "GET", `/v1/workspaces/${id}/tasks/${task}`)).change.viewer_controls_submitter).toBe(false);
+    expect((await approveWith(OWNER, id, task, { self_review_acknowledged: "yes" })).code).toBe("invalid_argument");
+    expect((await approve(OWNER, id, task)).status).toBe(200);
+    expect(await change(id, task)).toMatchObject({ merge_state: "not_requested" });
+    expect(await events(id)).toEqual([{ type: "merge.not_requested_on_approval", actor_id: OWNER.id, subject_id: null, task_id: task, reason: "self_review_needs_acknowledgement" }]);
+    // The same, acknowledged, in another task: the merge is asked for, recorded as self-reviewed.
+    await pull(8);
+    const acked = await ownAgentsWork(id, 8);
+    expect((await approveWith(OWNER, id, acked, { self_review_acknowledged: true })).status).toBe(200);
+    expect(await change(id, acked)).toMatchObject({ merge_state: "requested", merge_requested_by: OWNER.id });
+    expect((await events(id)).at(-1)).toEqual({ type: "merge.requested", actor_id: OWNER.id, subject_id: null, task_id: acked, reason: "self_reviewed" });
+  });
+
+  it("on, never asks for the owner's self-reviewed merge in a public room, acknowledged or not", async () => {
+    const id = await room();
+    await switchTo(OWNER, id, true);
+    await inRoom(id, (sql) => sql.exec("UPDATE workspace SET visibility = 'public'"));
+    const task = await ownAgentsWork(id);
+    await hold(id);
+    expect((await approveWith(OWNER, id, task, { self_review_acknowledged: true })).status).toBe(200);
+    expect(await change(id, task)).toMatchObject({ merge_state: "not_requested" });
+    expect(await events(id)).toEqual([{ type: "merge.not_requested_on_approval", actor_id: OWNER.id, subject_id: null, task_id: task, reason: "public_repository_unacknowledged" }]);
+  });
+
+  it("on, an agent's approval never asks for a merge, even with a grant, and records nothing (F2)", async () => {
+    const id = await room();
+    await switchTo(OWNER, id, true);
+    await grant(id, ROBOT);
+    const task = await submitted(id, 7, ROBOT);
+    await hold(id);
+    expect((await approveWith(ROBOT, id, task, { self_review_acknowledged: true })).status).toBe(200);
+    expect(await taskRow(id, task)).toMatchObject({ status: "completed" });
+    expect(await change(id, task)).toMatchObject({ merge_state: "not_requested" });
+    expect(await events(id)).toEqual([]);
+  });
+
   it("migrates safely a second time and keeps the owner's setting", async () => {
     const id = await room();
     await switchTo(OWNER, id, true);

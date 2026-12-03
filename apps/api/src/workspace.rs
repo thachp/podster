@@ -719,6 +719,8 @@ fn handle_task_command_with(
     }
     let switched_on = context.switched_on;
     let approval_merge = std::mem::take(&mut context.approval_merge);
+    let self_review_acknowledged =
+        verb == "verify" && merge_when_approved::self_review_acknowledged(body)?;
     let pinned = changes::before_decide(sql, context, &task, verb, body, &mut observed)?;
     let decision =
         decide(&task, &caller.id, command, &observed).map_err(|e| ApiError::from_core(&e))?;
@@ -768,6 +770,7 @@ fn handle_task_command_with(
             &decision.task,
             switched_on,
             approval_merge,
+            self_review_acknowledged,
             now,
         )?;
     }

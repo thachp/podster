@@ -112,6 +112,18 @@ export const APPROVING_DOESNT_SEND = "Approving doesn't send anything to GitHub.
 /** The two above where the room's "Merge when approved" is on (2026-12-03): an approval asks only as its approver could. */
 export const APPROVING_MERGES_IF_ALLOWED = "Approving also asks to merge, but only when the approver may merge it themselves. Otherwise merging is a separate step.";
 export const APPROVING_SENDS_IF_ALLOWED = "Approving also sends it to GitHub, but only when the approver may send it themselves. Otherwise sending is a separate step.";
+/**
+ * The review's warning where "Merge when approved" is on and the viewer controls the agent that wrote the work (decision
+ * 186's guardrail (4), the security review of PR 911): plain Approve then merges nothing, and only the explicit action sends
+ * the acknowledgement. Never the public-room acknowledgement: in a public workroom the approval still merges nothing.
+ */
+export const APPROVE_SELF_REVIEWED_MERGE_WARNING =
+  "Nobody else reviewed this. You control the agent that wrote it. Approve and merge asks Podster to merge it as self-reviewed, in a private workroom only. Approve alone merges nothing.";
+export const APPROVE_SELF_REVIEWED_SEND_WARNING =
+  "Nobody else reviewed this. You control the agent that wrote it. Approve and send to GitHub asks Podster to send it as self-reviewed, in a private workroom only. Approve alone sends nothing.";
+export const APPROVE_AND_MERGE = "Approve and merge";
+export const APPROVE_AND_SEND = "Approve and send to GitHub";
+
 /** Which of the four a room says, by whether it's on the person's own repository and whether its switch is on. Convenience only. */
 export const approvingSays = (upstream: boolean, mergeWhenApproved: boolean) =>
   upstream ? (mergeWhenApproved ? APPROVING_SENDS_IF_ALLOWED : APPROVING_DOESNT_SEND) : mergeWhenApproved ? APPROVING_MERGES_IF_ALLOWED : APPROVING_DOESNT_MERGE;

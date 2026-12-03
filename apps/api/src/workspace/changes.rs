@@ -825,6 +825,15 @@ pub(super) fn of_task(sql: &SqlStorage, task: &Task, viewer: &Caller) -> R<Value
         // Display only (2026-12-03): the viewer is the room's owner, who merges without a grant, and whether approving
         // here also asks for the merge. `merge_task` and the approval decide again from the room's rows.
         "viewer_merges_without_grant": podster_policy::repositories::merges_without_grant(viewer),
+        // Display only (the security review of PR 911): the viewer, a person, controls the agent that submitted this, so
+        // an approval that merges or sends with "Merge when approved" needs `self_review_acknowledged`.
+        "viewer_controls_submitter": podster_policy::repositories::controls_submitter(
+            viewer,
+            &podster_core::repo_merge::Actor {
+                id: &submitter_id,
+                person: submitter_person.as_deref(),
+            },
+        ),
         "merge_when_approved": super::merge_when_approved::enabled(sql)?,
     }))
 }

@@ -212,7 +212,8 @@ describe("apps' reports in the operators' queue", () => {
   ])("offers no action for %s", async (_name, odd) => {
     state.reply = { ok: true, data: { reports: [odd], next_cursor: null } };
     await show();
-    expect(screen.queryByRole("button")).toBeNull();
+    // The page's own repository recheck is outside the queue; the report offers nothing.
+    expect(within(screen.getByRole("list")).queryByRole("button")).toBeNull();
     expect(screen.getByText("Not one this page knows, so it offers no action. Nothing in it is shown as a link.")).toBeInTheDocument();
   });
 
@@ -232,3 +233,91 @@ describe("apps' reports in the operators' queue", () => {
   });
 });
 
+
+// An operator's repository recheck (M5 step 7b), by a workroom's ID. Who may is the API's; the page only says its answer.
+describe("an operator's repository recheck", () => {
+  const ROOM = `ws_${"c3".repeat(16)}`;
+  const keyed: { url: string; key: string | null; body: unknown }[] = [];
+  beforeEach(() => {
+    keyed.length = 0;
+    state.reply = { ok: true, data: { reports: [], next_cursor: null } };
+    answer = { status: 200, body: { status: "ready", reason: null } };
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
+      keyed.push({ url, key: new Headers(init.headers).get("idempotency-key"), body: JSON.parse(String(init.body)) });
+      return new Response(JSON.stringify(answer.body), { status: answer.status });
+    });
+  });
+  const field = () => screen.getByLabelText("Workroom ID");
+  const recheck = async (room = ROOM) => {
+    await userEvent.clear(field());
+    await userEvent.type(field(), room);
+    await confirm("Recheck repository", "Recheck");
+  };
+
+  it("is on the operators' page even with no reports, and asks for a well-formed workroom ID first", async () => {
+    await show();
+    expect(screen.getByRole("heading", { name: "Recheck a workroom's repository" })).toBeInTheDocument();
+    const button = screen.getByRole("button", { name: "Recheck repository" });
+    expect(button).toBeDisabled();
+    for (const wrong of ["ws_1", `ws_${"C3".repeat(16)}`, `org_${"c3".repeat(16)}`, `${ROOM}/x`]) {
+      await userEvent.clear(field());
+      await userEvent.type(field(), wrong);
+      expect(button, wrong).toBeDisabled();
+      expect(field()).toHaveAttribute("aria-invalid", "true");
+      expect(screen.getByText("That isn't a workroom ID. It's ws_ and 32 characters, 0 to 9 and a to f.")).toBeInTheDocument();
+    }
+    await userEvent.clear(field());
+    await userEvent.type(field(), `  ${ROOM} `);
+    expect(button).toBeEnabled();
+    expect(field()).toHaveAttribute("aria-invalid", "false");
+  });
+
+  it("rechecks the room by its ID with a key, after confirming, and says the link is ready", async () => {
+    await show();
+    await recheck(` ${ROOM}`);
+    expect(await screen.findByText("Rechecked. The repository's protections read back right, and its link is ready.")).toBeInTheDocument();
+    expect(keyed).toEqual([{ url: `/api/v1/moderation/repositories/${ROOM}/recheck`, key: expect.stringMatching(/.+/), body: {} }]);
+  });
+
+  it("says a degraded link's reason, and a suspended link's", async () => {
+    answer = { status: 200, body: { status: "degraded", reason: "unexpected_ruleset" } };
+    await show();
+    await recheck();
+    expect(await screen.findByText("Rechecked. The repository's link is degraded, because of unexpected_ruleset.")).toBeInTheDocument();
+    answer = { status: 200, body: { status: "suspended", reason: "abuse" } };
+    await recheck(`ws_${"d4".repeat(16)}`);
+    expect(await screen.findByText("The repository's link is suspended, so it wasn't read. Nothing changed.")).toBeInTheDocument();
+  });
+
+  it.each([
+    [403, "not_allowed", "Only Podster's operators can do this. Nothing changed."],
+    [404, "not_found", "Managed repositories aren't switched on here, so there's nothing to recheck. Nothing changed."],
+    [404, "workspace_not_found", "No workroom has that ID. Nothing changed."],
+    [409, "repo_not_ready", "That workroom has no repository ready to read back. Nothing changed."],
+    [400, "invalid_argument", "That isn't a workroom ID. Nothing changed."],
+    [429, "rate_limited", "Too many requests. Wait a minute and try again. Nothing changed."],
+  ])("explains the API's %i %s in plain words", async (status, code, text) => {
+    answer = { status, body: { error: { code } } };
+    await show();
+    await recheck();
+    expect(await screen.findByRole("alert")).toHaveTextContent(text);
+  });
+
+  it("sends the same key again on Try again after a lost answer", async () => {
+    answer = { status: 502, body: { error: { code: "provider_unavailable" } } };
+    await show();
+    await recheck();
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    answer = { status: 200, body: { status: "ready", reason: null } };
+    await userEvent.click(retry);
+    expect(await screen.findByText("Rechecked. The repository's protections read back right, and its link is ready.")).toBeInTheDocument();
+    expect(keyed).toHaveLength(2);
+    expect(keyed[1].key).toBe(keyed[0].key);
+  });
+
+  it("passes axe", async () => {
+    const { container } = await show();
+    await userEvent.type(field(), "ws_1");
+    await accessible(container);
+  });
+});

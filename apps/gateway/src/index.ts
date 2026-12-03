@@ -9,6 +9,7 @@ import { APIError } from "better-auth/api";
 import { calculateJwkThumbprint, decodeJwt, type JWK } from "jose";
 import { deletingNow, handleOrgPeople, retryDepartures } from "./organizations";
 import { handleOrgDelete, handleOrgRestore, sweepOrgDeletions } from "./org-delete";
+import { handleRepositoryRecheck } from "./repository-recheck";
 import { mintAssertion, mintHostTokenSpend, type Identity } from "./assertion";
 import { CAPABILITIES, capabilitiesFor, InvalidArguments, jsonSchema, routeListing, toApiCall, zodShape, type ApiCall, type Capability, type ListingOptions } from "./capabilities";
 import { EMAIL_LINK_ROUTE, EMAIL_LINK_SECONDS, EMAIL_VERIFY_ROUTE, emailSignInEnabled, handleEmailLink, handleEmailVerify, linkMustNotReach, linkTokenHash, sendSignInLink, type EmailBinding } from "./email-sign-in";
@@ -1459,6 +1460,9 @@ const appHandler = {
     // An operator's restore of a deleted organization (decision 278): the API decides, and the directory follows its answer.
     const orgRestore = url.pathname.match(/^\/api\/v1\/moderation\/organizations\/(org_[\w-]+)\/restore$/);
     if (orgRestore && request.method === "POST") return handleOrgRestore(request, env, identity, orgRestore[1]);
+    // An operator's repository recheck (M5 step 7b): only a malformed room ID is refused here; the API decides.
+    const recheck = handleRepositoryRecheck(request, url, env, identity);
+    if (recheck) return recheck;
     const connection = url.pathname.match(/^\/api\/agents\/([\w-]+)\/(disconnect|reconnect)$/);
     if (connection && request.method === "POST") return handleConnection(env, identity, connection[1], connection[2] as "disconnect" | "reconnect");
     // Archive and restore (issue 783): decided by the agent's Principal; the directory copies the answer for display.

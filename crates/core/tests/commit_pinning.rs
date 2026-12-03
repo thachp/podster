@@ -5,6 +5,7 @@
     clippy::indexing_slicing
 )]
 
+use podster_core::field_rules::FieldRule;
 use podster_core::*;
 use TaskStatus::*;
 
@@ -98,7 +99,15 @@ fn a_linked_task_takes_only_a_full_commit_id_on_submit_and_verify() {
                 &Observed::default()
             )
             .unwrap_err(),
-            CoreError::InvalidArgument("commit_sha"),
+            // Each says why (issue 870): none at all, blank, or not a full commit ID.
+            CoreError::InvalidField {
+                field: "commit_sha",
+                rule: match sha {
+                    None => FieldRule::RequiredForLinkedRepository,
+                    Some("") => FieldRule::Text(MAX_REFERENCE_BYTES),
+                    Some(_) => FieldRule::FullCommitSha,
+                },
+            },
             "submit {sha:?}"
         );
         assert_eq!(

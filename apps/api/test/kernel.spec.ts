@@ -3,6 +3,7 @@ import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { alarmPass, alarmQuiet, runAlarm } from "./alarm.ts";
 import { evictRoom } from "./evict.ts";
+import { rewindTo, schemaVersionOf } from "./schema-steps.ts";
 
 const BINDINGS = env as any;
 let key: any;
@@ -114,29 +115,29 @@ const undoSubmittedFlagMigration = (state: any) => {
   // M6 step 2's release tables, the newest migration, come off first.
   // M6 step 4(a)'s applier and script-delete tables, the newest migration, come off first.
   // The record of a release's upload, the newest migration, comes off first.
-  state.storage.sql.exec("DROP TABLE hostname_provider"); state.storage.sql.exec("UPDATE schema_version SET version = version - 38"); state.storage.sql.exec("DROP TABLE release_uncertain"); state.storage.sql.exec("UPDATE schema_version SET version = version - 1"); state.storage.sql.exec("UPDATE schema_version SET version = version - 1"); state.storage.sql.exec("DROP TABLE release_drive_failure"); state.storage.sql.exec("UPDATE schema_version SET version = version - 1"); state.storage.sql.exec("DROP TABLE release_upload_attempt"); state.storage.sql.exec("DROP TABLE release_job"); state.storage.sql.exec("UPDATE schema_version SET version = version - 1"); state.storage.sql.exec("DROP TABLE release_upload");
-  state.storage.sql.exec("UPDATE schema_version SET version = version - 1");
+  state.storage.sql.exec("DROP TABLE hostname_provider"); rewindTo(state.storage.sql, 47); state.storage.sql.exec("DROP TABLE release_uncertain"); rewindTo(state.storage.sql, 46); rewindTo(state.storage.sql, 45); state.storage.sql.exec("DROP TABLE release_drive_failure"); rewindTo(state.storage.sql, 44); state.storage.sql.exec("DROP TABLE release_upload_attempt"); state.storage.sql.exec("DROP TABLE release_job"); rewindTo(state.storage.sql, 43); state.storage.sql.exec("DROP TABLE release_upload");
+  rewindTo(state.storage.sql, 42);
   // Then the hold on a room's app (step 6).
   state.storage.sql.exec("DROP TABLE release_hold");
-  state.storage.sql.exec("UPDATE schema_version SET version = version - 1");
+  rewindTo(state.storage.sql, 41);
   // Then decision 218's applied release switch.
   state.storage.sql.exec("DROP TABLE release_switch_applied");
-  state.storage.sql.exec("UPDATE schema_version SET version = version - 1");
+  rewindTo(state.storage.sql, 40);
   // The record of release bookkeeping that keeps failing comes off next.
   state.storage.sql.exec("DROP TABLE release_bookkeeping");
-  state.storage.sql.exec("UPDATE schema_version SET version = version - 1");
+  rewindTo(state.storage.sql, 39);
   for (const table of ["serve_apply", "script_delete"]) state.storage.sql.exec(`DROP TABLE ${table}`);
-  state.storage.sql.exec("UPDATE schema_version SET version = version - 1");
+  rewindTo(state.storage.sql, 38);
   for (const table of ["release_config", "serve_state", "unpublish", "release", "app_label", "hostname_request"]) state.storage.sql.exec(`DROP TABLE ${table}`);
-  state.storage.sql.exec("UPDATE schema_version SET version = version - 1");
+  rewindTo(state.storage.sql, 37);
   state.storage.sql.exec("ALTER TABLE repo_link DROP COLUMN gone_seen_at");
   state.storage.sql.exec("ALTER TABLE repo_request DROP COLUMN limited_since");
   state.storage.sql.exec("ALTER TABLE repo_request DROP COLUMN limited_call");
-  state.storage.sql.exec("UPDATE schema_version SET version = version - 1");
+  rewindTo(state.storage.sql, 36);
   // The step that keeps an approval's reviewer (A1, decision 195) comes off next.
   state.storage.sql.exec("ALTER TABLE task_change DROP COLUMN reviewer_person");
   state.storage.sql.exec("ALTER TABLE task_change DROP COLUMN reviewer_id");
-  state.storage.sql.exec("UPDATE schema_version SET version = version - 1");
+  rewindTo(state.storage.sql, 35);
   state.storage.sql.exec("DROP TABLE merge_request");
   state.storage.sql.exec("ALTER TABLE task_change DROP COLUMN merge_finished_at");
   state.storage.sql.exec("ALTER TABLE task_change DROP COLUMN merge_called_at");
@@ -148,7 +149,7 @@ const undoSubmittedFlagMigration = (state: any) => {
   state.storage.sql.exec("ALTER TABLE task_change DROP COLUMN merge_requester_person");
   state.storage.sql.exec("ALTER TABLE task_change DROP COLUMN submitter_person");
   state.storage.sql.exec("ALTER TABLE task_change DROP COLUMN submitter_id");
-  state.storage.sql.exec("UPDATE schema_version SET version = version - 1");
+  rewindTo(state.storage.sql, 34);
   state.storage.sql.exec("DROP TABLE repo_read");
   state.storage.sql.exec("ALTER TABLE repo_link DROP COLUMN reads_not_before");
   state.storage.sql.exec("ALTER TABLE repo_link DROP COLUMN read_failures");
@@ -161,42 +162,42 @@ const undoSubmittedFlagMigration = (state: any) => {
   state.storage.sql.exec("ALTER TABLE task_change DROP COLUMN unchanged_reads");
   state.storage.sql.exec("ALTER TABLE task_change DROP COLUMN read_at");
   state.storage.sql.exec("ALTER TABLE task_change DROP COLUMN observed_base_sha");
-  state.storage.sql.exec("UPDATE schema_version SET version = version - 1");
+  rewindTo(state.storage.sql, 33);
   state.storage.sql.exec("DROP TABLE repo_token_mint");
   state.storage.sql.exec("DROP TABLE repo_token");
-  state.storage.sql.exec("UPDATE schema_version SET version = version - 1");
+  rewindTo(state.storage.sql, 32);
   // M5 step 4's retry columns go with the request table below, then M5 step 5's webhook deliveries come off, then M5 step 2's managed repositories, then M4 step 10's operator suspension.
-  state.storage.sql.exec("UPDATE schema_version SET version = version - 1");
+  rewindTo(state.storage.sql, 31);
   state.storage.sql.exec("DROP TABLE provider_delivery");
-  state.storage.sql.exec("UPDATE schema_version SET version = version - 1");
+  rewindTo(state.storage.sql, 30);
   state.storage.sql.exec("DROP TABLE task_change");
   state.storage.sql.exec("DROP TABLE provider_grant");
   state.storage.sql.exec("DROP TABLE repo_link");
   state.storage.sql.exec("DROP TABLE repo_request_attempt");
   state.storage.sql.exec("DROP TABLE repo_request");
-  state.storage.sql.exec("UPDATE schema_version SET version = version - 1");
+  rewindTo(state.storage.sql, 29);
   state.storage.sql.exec("ALTER TABLE workspace DROP COLUMN suspension_reason");
   state.storage.sql.exec("ALTER TABLE workspace DROP COLUMN suspended_at");
-  state.storage.sql.exec("UPDATE schema_version SET version = version - 1");
+  rewindTo(state.storage.sql, 28);
   state.storage.sql.exec("DROP TABLE public_claim_block");
   state.storage.sql.exec("DROP INDEX role_claim_public");
   state.storage.sql.exec("ALTER TABLE role_claim DROP COLUMN public");
   state.storage.sql.exec("ALTER TABLE member DROP COLUMN joined_via");
-  state.storage.sql.exec("UPDATE schema_version SET version = version - 1");
+  rewindTo(state.storage.sql, 27);
   state.storage.sql.exec("DROP TABLE public_index_outbox");
-  state.storage.sql.exec("UPDATE schema_version SET version = version - 1");
+  rewindTo(state.storage.sql, 26);
   state.storage.sql.exec("ALTER TABLE work_role DROP COLUMN publicly_claimable");
   state.storage.sql.exec("ALTER TABLE workspace DROP COLUMN public_claims_paused");
   state.storage.sql.exec("ALTER TABLE workspace DROP COLUMN topic");
   state.storage.sql.exec("ALTER TABLE workspace DROP COLUMN published_at");
   state.storage.sql.exec("ALTER TABLE workspace DROP COLUMN public_handle");
   state.storage.sql.exec("ALTER TABLE workspace DROP COLUMN visibility");
-  state.storage.sql.exec("UPDATE schema_version SET version = version - 1");
+  rewindTo(state.storage.sql, 25);
   state.storage.sql.exec("ALTER TABLE a2a_attempt DROP COLUMN kind");
   state.storage.sql.exec("ALTER TABLE a2a_attempt DROP COLUMN remote_context_id");
   state.storage.sql.exec("ALTER TABLE a2a_attempt DROP COLUMN reference_task_id");
   state.storage.sql.exec("ALTER TABLE a2a_attempt DROP COLUMN reference_context_id");
-  state.storage.sql.exec("UPDATE schema_version SET version = version - 1");
+  rewindTo(state.storage.sql, 24);
   state.storage.sql.exec("DROP INDEX a2a_attempt_reads");
   state.storage.sql.exec("DROP INDEX a2a_attempt_cancels");
   state.storage.sql.exec("DROP TABLE a2a_held");
@@ -216,12 +217,12 @@ const undoSubmittedFlagMigration = (state: any) => {
   state.storage.sql.exec("ALTER TABLE a2a_attempt DROP COLUMN working_seen");
   state.storage.sql.exec("ALTER TABLE a2a_attempt DROP COLUMN read_ended_reason");
   state.storage.sql.exec("ALTER TABLE a2a_attempt DROP COLUMN cancel_state");
-  state.storage.sql.exec("UPDATE schema_version SET version = version - 1");
+  rewindTo(state.storage.sql, 23);
   state.storage.sql.exec("DROP TABLE a2a_attempt");
-  state.storage.sql.exec("UPDATE schema_version SET version = version - 1");
+  rewindTo(state.storage.sql, 22);
   state.storage.sql.exec("DROP INDEX stored_object_unsubmitted");
   state.storage.sql.exec("ALTER TABLE stored_object DROP COLUMN submitted_at");
-  state.storage.sql.exec("UPDATE schema_version SET version = version - 1");
+  rewindTo(state.storage.sql, 21);
 };
 /** Puts a room back to before expected outputs. */
 const undoOutputMigration = (state: any) => {
@@ -230,7 +231,7 @@ const undoOutputMigration = (state: any) => {
   state.storage.sql.exec("ALTER TABLE task DROP COLUMN expected_output_id");
   state.storage.sql.exec("DROP TABLE expected_output_version");
   state.storage.sql.exec("DROP TABLE expected_output");
-  state.storage.sql.exec("UPDATE schema_version SET version = version - 1");
+  rewindTo(state.storage.sql, 20);
 };
 /** Puts a room back to before removal and retention. */
 const undoRemovalMigration = (state: any) => {
@@ -239,13 +240,13 @@ const undoRemovalMigration = (state: any) => {
   state.storage.sql.exec("DROP INDEX stored_object_abandoned");
   state.storage.sql.exec("DROP INDEX stored_object_purge");
   for (const column of ["removed_at", "removed_by", "removed_by_kind", "removed_from", "attempt_started_at", "purge_due_at"]) state.storage.sql.exec(`ALTER TABLE stored_object DROP COLUMN ${column}`);
-  state.storage.sql.exec("UPDATE schema_version SET version = version - 1");
+  rewindTo(state.storage.sql, 19);
 };
 /** Puts a room back to before input assets were linked to tasks. */
 const undoAssetLinkMigration = (state: any) => {
   undoRemovalMigration(state);
   state.storage.sql.exec("DROP TABLE asset_link");
-  state.storage.sql.exec("UPDATE schema_version SET version = version - 1");
+  rewindTo(state.storage.sql, 18);
 };
 /** Puts a room back to before submissions named files. */
 const undoSubmissionFileMigration = (state: any) => {
@@ -255,7 +256,7 @@ const undoSubmissionFileMigration = (state: any) => {
   state.storage.sql.exec("ALTER TABLE stored_object DROP COLUMN for_task");
   state.storage.sql.exec("ALTER TABLE task DROP COLUMN submission_files");
   state.storage.sql.exec("ALTER TABLE task DROP COLUMN left_accepted_at");
-  state.storage.sql.exec("UPDATE schema_version SET version = version - 1");
+  rewindTo(state.storage.sql, 17);
 };
 /** Puts a room back to before scans recorded their result. */
 const undoScanColumnsMigration = (state: any) => {
@@ -265,32 +266,32 @@ const undoScanColumnsMigration = (state: any) => {
   state.storage.sql.exec("ALTER TABLE audit_event DROP COLUMN seq");
   state.storage.sql.exec("ALTER TABLE workspace DROP COLUMN audit_seq");
   for (const column of ["scan_reason", "scan_sha256", "scan_database_json", "scanned_at"]) state.storage.sql.exec(`ALTER TABLE stored_object DROP COLUMN ${column}`);
-  state.storage.sql.exec("UPDATE schema_version SET version = version - 1");
+  rewindTo(state.storage.sql, 16);
 };
 /** Puts a room back to before it stored files. */
 const undoStoredObjectMigration = (state: any) => {
   undoScanColumnsMigration(state);
   state.storage.sql.exec("DROP TABLE stored_object");
-  state.storage.sql.exec("UPDATE schema_version SET version = version - 1");
+  rewindTo(state.storage.sql, 15);
 };
 /** Puts a room back to before it had a planning start. */
 const undoPlanStartMigration = (state: any) => {
   undoStoredObjectMigration(state);
   state.storage.sql.exec("ALTER TABLE workspace DROP COLUMN plan_start_date");
   state.storage.sql.exec("ALTER TABLE workspace DROP COLUMN plan_timezone");
-  state.storage.sql.exec("UPDATE schema_version SET version = version - 1");
+  rewindTo(state.storage.sql, 14);
 };
 /** Puts a room back to before approval recorded a submission. */
 const undoApprovedMigration = (state: any) => {
   undoPlanStartMigration(state);
   state.storage.sql.exec("ALTER TABLE task DROP COLUMN approved_submission_no");
-  state.storage.sql.exec("UPDATE schema_version SET version = version - 1");
+  rewindTo(state.storage.sql, 13);
 };
 /** Puts a room back to before events named a subject. */
 const undoSubjectMigration = (state: any) => {
   undoApprovedMigration(state);
   state.storage.sql.exec("ALTER TABLE event DROP COLUMN subject_id");
-  state.storage.sql.exec("UPDATE schema_version SET version = version - 1");
+  rewindTo(state.storage.sql, 12);
 };
 /** Puts a room back to before the plan. */
 const undoPlanMigration = (state: any) => {
@@ -301,26 +302,26 @@ const undoPlanMigration = (state: any) => {
   state.storage.sql.exec("ALTER TABLE task DROP COLUMN duration_days");
   state.storage.sql.exec("ALTER TABLE workspace DROP COLUMN plan_changed_at");
   state.storage.sql.exec("ALTER TABLE workspace DROP COLUMN plan_revision");
-  state.storage.sql.exec("UPDATE schema_version SET version = version - 1");
+  rewindTo(state.storage.sql, 11);
 };
 /** Puts a room back to before planned lines. */
 const undoPlannedMigration = (state: any) => {
   undoPlanMigration(state);
   state.storage.sql.exec("DROP TABLE relationship");
-  state.storage.sql.exec("UPDATE schema_version SET version = version - 1");
+  rewindTo(state.storage.sql, 10);
 };
 /** Puts a room back to before handoffs were recorded. */
 const undoHandoffMigration = (state: any) => {
   undoPlannedMigration(state);
   state.storage.sql.exec("DROP TABLE handoff");
   state.storage.sql.exec("DROP INDEX event_actor");
-  state.storage.sql.exec("UPDATE schema_version SET version = version - 1");
+  rewindTo(state.storage.sql, 9);
 };
 /** Puts a room back to before person review. */
 const undoReviewMigration = (state: any) => {
   undoHandoffMigration(state);
   state.storage.sql.exec("ALTER TABLE workspace DROP COLUMN require_person_review");
-  state.storage.sql.exec("UPDATE schema_version SET version = version - 1");
+  rewindTo(state.storage.sql, 8);
 };
 /** Puts a room back to before work roles. */
 const undoRolesMigration = (state: any) => {
@@ -329,7 +330,7 @@ const undoRolesMigration = (state: any) => {
   state.storage.sql.exec("DROP TABLE role_claim");
   state.storage.sql.exec("DROP TABLE role_invite");
   state.storage.sql.exec("ALTER TABLE invitation DROP COLUMN work_role_id");
-  state.storage.sql.exec("UPDATE schema_version SET version = version - 1");
+  rewindTo(state.storage.sql, 7);
 };
 /** Puts a room back to before goal, context, access grants and work roles. */
 const undoBriefMigration = (state: any) => {
@@ -338,7 +339,7 @@ const undoBriefMigration = (state: any) => {
   state.storage.sql.exec("ALTER TABLE workspace DROP COLUMN context");
   state.storage.sql.exec("ALTER TABLE workspace DROP COLUMN brief_by");
   state.storage.sql.exec("DROP TABLE access_grant");
-  state.storage.sql.exec("UPDATE schema_version SET version = version - 1");
+  rewindTo(state.storage.sql, 6);
 };
 const holdOutbox = (id: string) => runInDurableObject(stub(id), (_: any, state: any) => void state.storage.sql.exec("CREATE TABLE test_hold_outbox (x)"));
 /**
@@ -1128,11 +1129,12 @@ describe("review findings", () => {
 
   it("runs a real pending migration and then the fence it held, in the same request, before answering", async () => {
     const { id } = await room();
-    const version = await runInDurableObject(stub(id), (_: any, state: any) => {
+    const latest = await runInDurableObject(stub(id), (_: any, state: any) => {
+      const newest = schemaVersionOf(state.storage.sql);
       // The newest migration is really pending again, and the test failpoint refuses it, as a broken release would.
       undoSubmittedFlagMigration(state);
       state.storage.sql.exec("CREATE TABLE fail_migration (x INTEGER)");
-      return state.storage.sql.exec("SELECT version FROM schema_version").one().version as number;
+      return newest;
     });
     const fenced = await stub(id).fetch("https://workspace/internal/revoke", { method: "POST", body: JSON.stringify({ principal: BOB.id, floor: 99 }) });
     expect(fenced.status).toBe(200);
@@ -1146,7 +1148,7 @@ describe("review findings", () => {
       column: state.storage.sql.exec("SELECT name FROM pragma_table_info('stored_object') WHERE name = 'submitted_at'").toArray().length,
       held: state.storage.sql.exec("SELECT count(*) AS n FROM held_access").one().n as number,
     }));
-    expect(after).toEqual({ version: version + 64, column: 1, held: 0 });
+    expect(after).toEqual({ version: latest, column: 1, held: 0 });
     expect(await bob()).toMatchObject({ revoked_at: expect.any(Number), revocation_reason: "global_disconnect" });
   });
 });
@@ -3069,7 +3071,7 @@ describe("a person leaving the room's organization", () => {
       state.storage.sql.exec("ALTER TABLE workspace DROP COLUMN owner_since");
       state.storage.sql.exec("DROP TABLE org_revocation");
       state.storage.sql.exec("DROP TABLE denial");
-      state.storage.sql.exec("UPDATE schema_version SET version = version - 4");
+      rewindTo(state.storage.sql, 2);
     });
     await downgrade();
     expect((await depart(OWNER, { person: who, org: "org_a", left_at: Date.now() })).status).toBe(200);
@@ -3489,7 +3491,7 @@ describe("transferring and recovering a room's ownership", () => {
     const downgrade = (id: string) => runInDurableObject(stub(id), (_: any, state: any) => {
       undoBriefMigration(state);
       state.storage.sql.exec("UPDATE workspace SET owner_since = NULL");
-      state.storage.sql.exec("UPDATE schema_version SET version = version - 1");
+      rewindTo(state.storage.sql, 5);
     });
 
     it("sets when a room's owner membership began from when the room was made", async () => {
@@ -4841,13 +4843,14 @@ describe("rooms from before access grants", () => {
     expect((await api(OWNER, "DELETE", `/v1/workspaces/${id}/members/${gone.id}`, {})).status).toBe(200);
     const t = await offer(tasks);
     // Read in the same call as the undo, so an alarm that migrates the room before the next request can't come in between.
-    const version = await runInDurableObject(stub(id), (_: any, state: any) => {
+    const latest = await runInDurableObject(stub(id), (_: any, state: any) => {
+      const newest = schemaVersionOf(state.storage.sql);
       undoBriefMigration(state);
-      return state.storage.sql.exec("SELECT version FROM schema_version").one().version as number;
+      return newest;
     });
     const read = (await api(OWNER, "GET", `/v1/workspaces/${id}`)).body;
     expect([read.goal, read.context]).toEqual([null, null]);
-    expect(await runInDurableObject(stub(id), (_: any, state: any) => state.storage.sql.exec("SELECT version FROM schema_version").one().version as number)).toBe(version + 79);
+    expect(await runInDurableObject(stub(id), (_: any, state: any) => state.storage.sql.exec("SELECT version FROM schema_version").one().version as number)).toBe(latest);
     const accessOf = (who: Who) => read.members.find((m: any) => m.principal_id === who.id).access;
     expect(accessOf(LEAD).preset).toBe("member");
     expect(accessOf(BOB).preset).toBe("guest");
@@ -5029,15 +5032,16 @@ describe("work roles and claims", () => {
     const { id } = await room();
     expect((await api(OWNER, "PUT", `/v1/workspaces/${id}/members/${BOB.id}/access`, { preset: "public_participant", policy_version: await version(id) })).status).toBe(200);
     const before = await count(id, "access_grant");
-    const seen = await runInDurableObject(stub(id), (_: any, state: any) => {
+    const latest = await runInDurableObject(stub(id), (_: any, state: any) => {
+      const newest = schemaVersionOf(state.storage.sql);
       undoRolesMigration(state);
-      return state.storage.sql.exec("SELECT version FROM schema_version").one().version as number;
+      return newest;
     });
     const read = await api(OWNER, "GET", `/v1/workspaces/${id}`);
     expect(read.status).toBe(200);
     expect(read.body.members.find((m: any) => m.principal_id === BOB.id).access.preset).toBe("public_participant");
     expect(await count(id, "access_grant")).toBe(before);
-    expect(await runInDurableObject(stub(id), (_: any, state: any) => state.storage.sql.exec("SELECT version FROM schema_version").one().version as number)).toBe(seen + 78);
+    expect(await runInDurableObject(stub(id), (_: any, state: any) => state.storage.sql.exec("SELECT version FROM schema_version").one().version as number)).toBe(latest);
     const role = await opening(id);
     expect((await invite(id, role, BOB)).status).toBe(200);
     expect((await claim(id, role, BOB)).body.access.preset).toBe("member");
@@ -5520,12 +5524,13 @@ describe("requiring a person to review (decision 5)", () => {
     const v = await version(id);
     expect((await api(OWNER, "PUT", policy(id), { policy_version: v, require_person: true }, { fail: true })).status).toBe(500);
     expect((await api(OWNER, "GET", `/v1/workspaces/${id}`)).body.require_person_review).toBe(false);
-    const seen = await runInDurableObject(stub(id), (_: any, state: any) => {
+    const latest = await runInDurableObject(stub(id), (_: any, state: any) => {
+      const newest = schemaVersionOf(state.storage.sql);
       undoReviewMigration(state);
-      return state.storage.sql.exec("SELECT version FROM schema_version").one().version as number;
+      return newest;
     });
     expect((await api(LEAD, "GET", `/v1/workspaces/${id}`)).body.require_person_review).toBe(false);
-    expect(await runInDurableObject(stub(id), (_: any, state: any) => state.storage.sql.exec("SELECT version FROM schema_version").one().version as number)).toBe(seen + 77);
+    expect(await runInDurableObject(stub(id), (_: any, state: any) => state.storage.sql.exec("SELECT version FROM schema_version").one().version as number)).toBe(latest);
     expect((await api(OWNER, "POST", `/v1/workspaces/${id}/archive`, { policy_version: await version(id) })).status).toBe(200);
     expect((await setting(id, true)).code).toBe("workspace_archived");
   });
@@ -6018,12 +6023,13 @@ describe("planned relationships", () => {
 
   it("upgrades a room that ran the last migration, with no plans in it", async () => {
     const { id, a, b } = await twoRoles();
-    const seen = await runInDurableObject(stub(id), (_: any, state: any) => {
+    const latest = await runInDurableObject(stub(id), (_: any, state: any) => {
+      const newest = schemaVersionOf(state.storage.sql);
       undoPlannedMigration(state);
-      return state.storage.sql.exec("SELECT version FROM schema_version").one().version as number;
+      return newest;
     });
     expect((await read(OWNER, id)).planned).toEqual([]);
-    expect(await runInDurableObject(stub(id), (_: any, state: any) => state.storage.sql.exec("SELECT version FROM schema_version").one().version as number)).toBe(seen + 75);
+    expect(await runInDurableObject(stub(id), (_: any, state: any) => state.storage.sql.exec("SELECT version FROM schema_version").one().version as number)).toBe(latest);
     expect((await managed(OWNER, "POST", planned(id), id, line(a, b))).status).toBe(200);
   });
 
@@ -7524,11 +7530,12 @@ describe("the collaboration list and map", () => {
     const before = await count(id, "handoff");
     expect((await api(LEAD, "POST", tasks, { title: "x", instructions: "y", assignee: BOB.id, reviewer: REVIEWER.id }, { fail: true })).status).toBe(500);
     expect(await count(id, "handoff")).toBe(before);
-    const seen = await runInDurableObject(stub(id), (_: any, state: any) => {
+    const latest = await runInDurableObject(stub(id), (_: any, state: any) => {
+      const newest = schemaVersionOf(state.storage.sql);
       undoHandoffMigration(state);
-      return state.storage.sql.exec("SELECT version FROM schema_version").one().version as number;
+      return newest;
     });
     expect((await read(OWNER, id)).edges).toEqual([]);
-    expect(await runInDurableObject(stub(id), (_: any, state: any) => state.storage.sql.exec("SELECT version FROM schema_version").one().version as number)).toBe(seen + 76);
+    expect(await runInDurableObject(stub(id), (_: any, state: any) => state.storage.sql.exec("SELECT version FROM schema_version").one().version as number)).toBe(latest);
   });
 });

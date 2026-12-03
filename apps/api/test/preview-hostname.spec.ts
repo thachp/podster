@@ -6,6 +6,7 @@ import { alarmPass, alarmQuiet, manualAlarms } from "./alarm";
 import { fakeIds } from "./fake-ids";
 import { txtData } from "./fake-resolver";
 import { recordMerges } from "./release-moves";
+import { rewindTo } from "./schema-steps.ts";
 
 // M8 step 10, a custom preview hostname (docs/m8-preview-plan.md, sections 5.9 and 7; decisions 201, 207 and 257):
 // `getPreviewHostname`, `requestPreviewHostname`, `removePreviewHostname` and `checkPreviewHostname`, the same TXT proof,
@@ -552,7 +553,7 @@ describe("Workspace step 67 (M8 step 10)", () => {
       sql.exec("INSERT INTO hostname_provider (request_id, release_epoch, create_sent_at, provider_id, provider_status) VALUES (?, 2, 12, ?, 'active')", CLAIMED, "0123abcd-0123-4567-89ab-0123456789ab");
       sql.exec("INSERT INTO hostname_recheck (request_id, rechecked_at) VALUES (?, 13)", CLAIMED);
       sql.exec("INSERT INTO hostname_provider (request_id, release_epoch) VALUES (?, 1)", ENDED);
-      sql.exec("UPDATE schema_version SET version = version - 18");
+      rewindTo(sql, 67);
     });
     const children = (sql: any) => ({ provider: sql.exec("SELECT * FROM hostname_provider ORDER BY request_id").toArray(), recheck: sql.exec("SELECT * FROM hostname_recheck ORDER BY request_id").toArray() });
     const before = await inRoom(r.id, children);
@@ -572,7 +573,7 @@ describe("Workspace step 67 (M8 step 10)", () => {
     };
     const first = await check();
     // Run again, it changes nothing.
-    await inRoom(r.id, (sql) => sql.exec("UPDATE schema_version SET version = version - 18"));
+    await inRoom(r.id, (sql) => rewindTo(sql, 67));
     expect(await check()).toEqual(first);
     // The live production claim still reads claimed and routed facts as before.
     expect((await api(OWNER, "GET", `/v1/workspaces/${r.id}/app-hostname`)).body.request).toMatchObject({ id: CLAIMED, state: "claimed", provider_status: "active" });
@@ -593,7 +594,7 @@ describe("Workspace step 67 (M8 step 10)", () => {
       }
     });
     expect(refuses).toBe(true);
-    await inRoom(r.id, (sql) => sql.exec("UPDATE schema_version SET version = version - 18"));
+    await inRoom(r.id, (sql) => rewindTo(sql, 67));
     expect((await api(OWNER, "GET", path(r))).body.request.hostname).toBe(preview);
     expect(await all(r.id, "SELECT role, count(*) AS n FROM hostname_request WHERE open = 1 GROUP BY role ORDER BY role")).toEqual([{ role: "preview", n: 1 }, { role: "production", n: 1 }]);
   });

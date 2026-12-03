@@ -2,6 +2,7 @@ import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { alarmQuiet, manualAlarms } from "./alarm.ts";
+import { rewindTo } from "./schema-steps.ts";
 
 // The storage for linking an existing GitHub repository (docs/spec/EXISTING-REPO.md, section 9; issue 741, slice E3):
 // the room's step 72 and D1's `0011_upstream_repo_routing.sql`. Slice E5's link job writes `repo_link_source`, and the rest wait on E6 to E8, so
@@ -104,11 +105,9 @@ describe("room schema step 72 (EXISTING-REPO.md, section 9)", () => {
     const before = await inRoom(id, (sql) => {
       seed(sql);
       for (const table of TABLES) sql.exec(`DROP TABLE ${table}`);
-      // Thirteen steps back, this one and the twelve after it: steps 73 (the request's source, slice E5), 74 (task keys), 75
-      // (room tags), 76 (decisions), 77 (notifications), 78 (a copy's retirement, slice E8), 79 (an archived decision), 80 (an
-      // archived task), 81 (the Decisions switch), 82 (an opening's catalog ID), 83 (no-code tasks) and 84 (the Release
-      // branch's moves) come after this one, and run again safely too.
-      sql.exec("UPDATE schema_version SET version = version - 13");
+      // Back to before step 72: every step after it (73, the request's source, slice E5, 74, task keys, and on) runs again
+      // safely too.
+      rewindTo(sql, 72);
       return sql.exec("SELECT * FROM repo_link").toArray();
     });
     expect(await get(`/v1/workspaces/${id}`)).toBe(200);
@@ -126,7 +125,7 @@ describe("room schema step 72 (EXISTING-REPO.md, section 9)", () => {
       sql.exec("INSERT INTO task_base (task_id, base_sha, recorded_at) VALUES (?, ?, 4)", TASK, SHA);
       return TABLES.map((t) => sql.exec(`SELECT * FROM ${t}`).toArray());
     });
-    await inRoom(id, (sql) => sql.exec("UPDATE schema_version SET version = version - 13"));
+    await inRoom(id, (sql) => rewindTo(sql, 72));
     expect(await get(`/v1/workspaces/${id}`)).toBe(200);
     expect(await schemaVersion(id)).toBe(latest);
     expect(await inRoom(id, (sql) => TABLES.map((t) => sql.exec(`SELECT * FROM ${t}`).toArray()))).toEqual(rows);

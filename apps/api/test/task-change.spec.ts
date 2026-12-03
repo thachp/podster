@@ -3,6 +3,7 @@ import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { alarmPass, alarmQuiet, manualAlarms, nextAlarm } from "./alarm.ts";
 import { fakeIds } from "./fake-ids.ts";
+import { rewindTo } from "./schema-steps.ts";
 
 // M5 step 7a: a task's pull request. Linking it at submission, pinning the commit at review, and recording what Podster's
 // own reads of GitHub show, against the fake GitHub. A room's link is written straight into the room, as step 6's tests
@@ -1252,26 +1253,26 @@ describe("the room migration", () => {
       // M6 step 4(a)'s applier and script-delete tables, the newest migration, come off first.
       // The record of release bookkeeping that keeps failing, the newest migration, comes off first.
       // The record of a release's upload, the newest migration, comes off first.
-      sql.exec("DROP TABLE hostname_provider"); sql.exec("UPDATE schema_version SET version = version - 38"); sql.exec("DROP TABLE release_uncertain"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("DROP TABLE release_drive_failure"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("DROP TABLE release_upload_attempt"); sql.exec("DROP TABLE release_job"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("DROP TABLE release_upload");
-      sql.exec("UPDATE schema_version SET version = version - 1");
+      sql.exec("DROP TABLE hostname_provider"); rewindTo(sql, 47); sql.exec("DROP TABLE release_uncertain"); rewindTo(sql, 46); rewindTo(sql, 45); sql.exec("DROP TABLE release_drive_failure"); rewindTo(sql, 44); sql.exec("DROP TABLE release_upload_attempt"); sql.exec("DROP TABLE release_job"); rewindTo(sql, 43); sql.exec("DROP TABLE release_upload");
+      rewindTo(sql, 42);
       // Then the hold on a room's app (step 6).
       sql.exec("DROP TABLE release_hold");
-      sql.exec("UPDATE schema_version SET version = version - 1");
+      rewindTo(sql, 41);
       // Then decision 218's applied release switch.
       sql.exec("DROP TABLE release_switch_applied");
-      sql.exec("UPDATE schema_version SET version = version - 1");
+      rewindTo(sql, 40);
       sql.exec("DROP TABLE release_bookkeeping");
-      sql.exec("UPDATE schema_version SET version = version - 1");
+      rewindTo(sql, 39);
       for (const table of ["serve_apply", "script_delete"]) sql.exec(`DROP TABLE ${table}`);
-      sql.exec("UPDATE schema_version SET version = version - 1");
+      rewindTo(sql, 38);
       for (const table of ["release_config", "serve_state", "unpublish", "release", "app_label", "hostname_request"]) sql.exec(`DROP TABLE ${table}`);
-      sql.exec("UPDATE schema_version SET version = version - 1");
+      rewindTo(sql, 37);
       for (const [table, column] of [["repo_link", "gone_seen_at"], ["repo_request", "limited_since"], ["repo_request", "limited_call"]]) sql.exec(`ALTER TABLE ${table} DROP COLUMN ${column}`);
-      sql.exec("UPDATE schema_version SET version = version - 1");
+      rewindTo(sql, 36);
       // The step that keeps an approval's reviewer (A1, decision 195) comes off next.
       sql.exec("ALTER TABLE task_change DROP COLUMN reviewer_person");
       sql.exec("ALTER TABLE task_change DROP COLUMN reviewer_id");
-      sql.exec("UPDATE schema_version SET version = version - 1");
+      rewindTo(sql, 35);
       // M5 step 7b's merge bookkeeping comes off next.
       sql.exec("DROP TABLE merge_request");
       sql.exec("ALTER TABLE task_change DROP COLUMN merge_finished_at");
@@ -1284,11 +1285,11 @@ describe("the room migration", () => {
       sql.exec("ALTER TABLE task_change DROP COLUMN merge_requester_person");
       sql.exec("ALTER TABLE task_change DROP COLUMN submitter_person");
       sql.exec("ALTER TABLE task_change DROP COLUMN submitter_id");
-      sql.exec("UPDATE schema_version SET version = version - 1");
+      rewindTo(sql, 34);
       sql.exec("DROP TABLE repo_read");
       for (const column of ["pr_draft", "commit_changed_at", "unwatched_at", "not_found_reads", "read_failures", "merged_by_id", "unchanged_reads", "read_at", "observed_base_sha"]) sql.exec(`ALTER TABLE task_change DROP COLUMN ${column}`);
       for (const column of ["reads_not_before", "read_failures"]) sql.exec(`ALTER TABLE repo_link DROP COLUMN ${column}`);
-      sql.exec("UPDATE schema_version SET version = version - 1");
+      rewindTo(sql, 33);
     });
     // What GitHub will say is set before the request that migrates the room: with no read on record the change is due
     // one at once, and the room's own alarm may make it before this test's next line.

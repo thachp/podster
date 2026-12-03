@@ -1,7 +1,9 @@
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Avatar, CommandLine, Kbd, Toast } from "./bits";
+import { Avatar, BrandLockup, BrandMark, CommandLine, Kbd, Toast } from "./bits";
+import { LOCKUP_VIEWBOX, MARK_DOT, MARK_PATH, WORDMARK_PATH } from "./brand-paths";
 import { Popover, PopoverClose } from "./popover";
 
 afterEach(() => {
@@ -25,6 +27,37 @@ describe("Avatar", () => {
     const { container } = render(<Avatar name="Sam Rivera" initials="SR" decorative />);
     expect(screen.queryByRole("img")).toBeNull();
     expect(container.firstElementChild).toHaveAttribute("aria-hidden", "true");
+  });
+});
+
+describe("Brand", () => {
+  it("is the approved vector, byte for byte, with only its fill left to the theme", () => {
+    // podster.dev/podster-logo-lockup.svg, rebuilt from the paths the components draw (issue 844).
+    const source =
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="${LOCKUP_VIEWBOX}" role="img" aria-labelledby="title"><title id="title">Podster</title><g fill="#c2410c">\n` +
+      `  <path fill-rule="evenodd" d="${MARK_PATH}"/>\n  <circle cx="${MARK_DOT.cx}" cy="${MARK_DOT.cy}" r="${MARK_DOT.r}"/>\n<path d="${WORDMARK_PATH}"/></g></svg>\n`;
+    expect(createHash("sha256").update(source).digest("hex")).toBe("4d7d83ff69f70c74f2536b9955a04c9552d7478ddf40709f80e4f688361bfa7b");
+  });
+
+  it("draws the lockup decorative in the brand colour and keeps the name Podster", () => {
+    const { container } = render(<BrandLockup className="h-10" />);
+    const svg = container.querySelector("svg");
+    expect(svg).toHaveAttribute("aria-hidden", "true");
+    expect(svg).toHaveAttribute("viewBox", "0 0 239 128");
+    expect(svg).toHaveClass("text-brand", "fill-current", "h-10");
+    expect(svg?.querySelectorAll("path")).toHaveLength(2);
+    expect(screen.getByText("Podster")).toHaveClass("sr-only");
+    expect(screen.queryByRole("img")).toBeNull();
+  });
+
+  it("draws the icon-only mark decorative, without the wordmark", () => {
+    const { container } = render(<BrandMark />);
+    const svg = container.querySelector("svg");
+    expect(svg).toHaveAttribute("aria-hidden", "true");
+    expect(svg).toHaveAttribute("viewBox", "0 0 128 128");
+    expect(svg).toHaveClass("text-brand");
+    expect(svg?.querySelectorAll("path")).toHaveLength(1);
+    expect(container).not.toHaveTextContent("Podster");
   });
 });
 

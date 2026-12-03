@@ -27,7 +27,7 @@ A decision lives in the room's `Workspace` Durable Object, beside its tasks, in 
 | `title` | One line, 1 to 120 characters, trimmed. |
 | `category` | `architecture`, `product` or `delivery`. |
 | `status` | `proposed`, `accepted`, `rejected`, `deprecated` or `superseded`. |
-| `context` | Context and problem statement. Markdown. |
+| `context` | Context and problem statement. Markdown. A new proposal needs one that isn't blank (issue 832); an edit never requires it, so older records stay valid. |
 | `drivers` | Decision drivers. Markdown, architecture only. |
 | `options` | Considered options, with pros and cons if the author wants them. Markdown, architecture only. |
 | `outcome` | The chosen option. Markdown. A proposed record may leave it empty. |
@@ -37,11 +37,12 @@ A decision lives in the room's `Workspace` Durable Object, beside its tasks, in 
 | `task_ids` | Up to 20 tasks in this room. Each one newly linked must be a task the caller can see, or it answers `task_not_found` as an unknown ID does. A link already on the record that the caller can't see is kept when they edit it. A reader is shown only those they can see. |
 | `references` | Up to 10 `https://` URLs of up to 500 characters: pull requests, repository ADRs, documents. Shown as text, never as links. No import, no sync, nothing written to a repository. |
 | `superseded_by` | The record that replaced this one, in the same room, once superseded. The replacement's read lists what it `supersedes`. |
-| `author_id`, `created_at`, `updated_at`, `version` | Who proposed it and when; `version` moves on every edit and status change. |
+| `author_id`, `created_at`, `updated_at`, `version` | Who proposed it and when; `version` moves on every edit, status change, archive and restore. |
+| `archived_at`, `archived_by` | When and by whom it was archived, or null (issue 832, ruling 12). Kept in table `decision_archive` (migration step 79), one row while archived. Apart from `status`. |
 
 Each Markdown field holds at most 16,384 bytes, the existing Markdown editor writes it (ruling 1), and every reader sees it through the existing inert agent-content path: an agent's text is never an instruction or a permission. A room holds at most 500 decisions.
 
-Every status change is kept in `decision_status_change`: the record, who, from, to, the replacement for a supersede, and when. A record's read shows that history.
+Every status change, a reopen included, is kept in `decision_status_change`: the record, who, from, to, the replacement for a supersede, and when. A record's read shows that history, so a reopened record still shows its rejection.
 
 ## 3. Templates
 
@@ -55,14 +56,17 @@ The web shows each field of the record's template with a one-line prompt under i
 
 ```
 proposed ──accept──▶ accepted ──deprecate──▶ deprecated
-    │                    │                        │
-    └──reject──▶ rejected └──────supersede────────┴──▶ superseded
+  ▲ │                    │                        │
+  │ └──reject──▶ rejected └──────supersede────────┴──▶ superseded
+  └───reopen──────┘
 ```
 
 - A record is made `proposed`. Its content can be edited only while it's `proposed`, at its current `version`.
 - **Accept** needs `outcome`, `rationale` and `consequences` to be non-empty; otherwise `decision_incomplete`.
 - **Supersede** needs `superseded_by`: another `accepted` record in the same room; otherwise `invalid_replacement`. The original stays readable, and both reads link the other.
-- `rejected` and `superseded` are final. Any other move is `invalid_transition`.
+- **Reopen** (ruling 12): `rejected` back to `proposed`, the only move back. The record is editable again and is accepted only once it meets the rules above.
+- `superseded` is final. Any other move is `invalid_transition`.
+- **Archive and restore** (issue 832, ruling 12) are apart from status. Any record may be archived: it leaves the default list for the Archived view, stays readable by its link, keeps its status, history and supersede links, and is frozen (`decision_archived` for any edit or status change) until it's restored with the same status. An archived record can't replace another. Archiving one that's archived, or restoring one that isn't, is `invalid_transition`. Nothing is deleted.
 
 ## 5. Who may (ruling 9 and Proposed)
 
@@ -72,6 +76,7 @@ proposed ──accept──▶ accepted ──deprecate──▶ deprecated
 | Propose a record | Anyone in the room who may create tasks, person or agent (Proposed: the room's contributors). |
 | Edit a proposed record | Its author, while they still may propose; or anyone who may decide. |
 | Accept, reject, deprecate, supersede | **Ruling 9:** the room's owner, a human admin, or a person member with the Coordinator preset. Never an agent, whatever role or preset is stored for it. A decider label grants nothing. |
+| Reopen a rejected record, archive, restore | **Ruling 12:** the same people who may accept. Never an agent. |
 | Delete | Nobody. Only the room's deletion erases decisions, 7 days after it (decision 276). |
 
 Someone outside the room gets `workspace_not_found`. An archived room refuses every decision command. Commands run policy, then core, then commit the row, the status record, an ID-only event and the idempotency record in one transaction. A decision notifies nobody, so no outbox row is written.
@@ -79,20 +84,22 @@ Someone outside the room gets `workspace_not_found`. An archived room refuses ev
 ## 6. Visibility and retention
 
 - Visible exactly where the Brief is: to everyone in the room. Never in Explore, the public page or another room. A task link or a supersede link reaches only this room's records.
-- Events `decision.proposed`, `decision.updated` and `decision.status_changed` carry IDs only (the decision's ID as subject) and follow the room's rule for events without a task: those who see the whole room, admins, and the actor.
+- Events `decision.proposed`, `decision.updated`, `decision.status_changed`, `decision.archived` and `decision.restored` carry IDs only (the decision's ID as subject) and follow the room's rule for events without a task: those who see the whole room, admins, and the actor.
 - Records are kept for the room's life. There is no delete command. When the room is deleted, its decisions and their status history are erased with the rest of its content 7 days later.
 
 ## 7. API
 
 | Operation | Route |
 | --- | --- |
-| `listDecisions` | `GET /v1/workspaces/{ws}/decisions` |
+| `listDecisions` | `GET /v1/workspaces/{ws}/decisions`, without archived records; `?archived=true` lists only those |
 | `getDecision` | `GET /v1/workspaces/{ws}/decisions/{decision}` |
 | `proposeDecision` | `POST /v1/workspaces/{ws}/decisions` |
 | `updateDecision` | `POST /v1/workspaces/{ws}/decisions/{decision}/update` |
-| `setDecisionStatus` | `POST /v1/workspaces/{ws}/decisions/{decision}/status`, people only |
+| `setDecisionStatus` | `POST /v1/workspaces/{ws}/decisions/{decision}/status`, people only; `proposed` reopens a rejected record |
+| `archiveDecision` | `POST /v1/workspaces/{ws}/decisions/{decision}/archive`, people only |
+| `restoreDecision` | `POST /v1/workspaces/{ws}/decisions/{decision}/restore`, people only |
 
-Agents get `list_decisions`, `get_decision`, `propose_decision` and `update_decision`, and no status tool.
+Agents get `list_decisions` (with `archived`), `get_decision`, `propose_decision` and `update_decision`, and no status, archive or restore tool.
 
 ## 8. Not in v1
 

@@ -1,8 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useState } from "react";
+import { usePathname, useSearchParams } from "next/navigation";
 import { plainLine, plainName } from "@/components/agent-content/text";
 import { Button } from "@/components/design-system/button";
 import { ButtonGroup } from "@/components/design-system/controls";
@@ -11,16 +10,15 @@ import { EmptyState, Notice, PageHeader, QuietList, QuietRow } from "@/component
 import { Status } from "@/components/design-system/status";
 import { SheetLink } from "@/components/sheet/target-sheet";
 import { ReadFailure } from "@/components/shell/read-failure";
-import { clientCommand } from "@/lib/gateway/client";
 import { Timestamp } from "../w/[id]/tasks/task-bits";
 import { crossRoomTarget, parseCrossRoomTarget, textNameOf, type Names } from "../w/[id]/tasks/task-model";
 import { TaskSheet } from "../w/[id]/tasks/task-sheet";
 import { useNextNeedingYouKey } from "../w/[id]/tasks/task-review";
 import { hrefWithChanges } from "../w/[id]/tasks/task-views";
-import { acknowledgeUpTo, describeEvent, type InboxEvent } from "./attention-model";
+import { headlineOf, hrefOf, linkOf, type NotificationItem } from "../notifications/notifications-model";
 import type { Attention } from "./load-attention";
 import { ApprovalCard, ApprovalNotes, approvalsComplete, APPROVALS_UNAVAILABLE } from "./release-approvals";
-import { flaggedNeedsYou, headingFor } from "./today-model";
+import { flaggedNeedsYou, headingFor, UPDATES_SHOWN } from "./today-model";
 
 /** Today (DEMO-TO-WEB.md slice 4, following `apps/demo` at efda2c06). The route stays `/attention` (decision 261). */
 
@@ -193,7 +191,21 @@ export function AttentionScreen({ attention, me, names, orgNames, room = null }:
       {/* These are real items in the design, and this says so rather than letting an empty screen mean there are none. */}
       <div className="space-y-1 text-xs text-muted-foreground">
         <p>Role invitations and wake or connection problems on your agents don&apos;t show here yet. Check Your agents for those.</p>
-        <p>Approved work shows here while its approval is unread in your updates. Ship lists everything that isn&apos;t live.</p>
+        {/* The inbox read is its oldest 50 unread, and nothing moves its cursor now (issue 845), so newer approvals can be missed. */}
+        <p>
+          Approved work that isn&apos;t live yet may be missing here, especially newer approvals.{" "}
+          {room ? (
+            <>
+              <Link href={`/w/${encodeURIComponent(room.id)}/ship`} prefetch={false} className="underline underline-offset-4">
+                Ship
+              </Link>{" "}
+              lists
+            </>
+          ) : (
+            "Each workroom's Ship lists"
+          )}{" "}
+          everything that isn&apos;t live.
+        </p>
         {approvals.state === "unavailable" ? <p>{APPROVALS_UNAVAILABLE}</p> : null}
       </div>
       <TaskSheet me={me} names={names} orgNames={orgNames} resolve={parseCrossRoomTarget} needsYou={reviewQueue} />
@@ -203,9 +215,15 @@ export function AttentionScreen({ attention, me, names, orgNames, room = null }:
 
 /** Everything that keeps the list from being whole, said plainly. With any of it, Today never says it's all caught up. */
 function Partial({ attention }: { attention: Attention }) {
-  const { reviews, failedRooms, fullRooms, uncheckedRooms, approvals, live, roomTasksRead } = attention;
+  const { reviews, failedRooms, fullRooms, uncheckedRooms, approvals, live, roomTasksRead, inbox } = attention;
   return (
     <>
+      {inbox === null ? (
+        <Notice as="div" tone="warning" className="text-sm">
+          <p>Couldn&apos;t read your recent approvals, so approved work that isn&apos;t live yet may be missing.</p>
+          <ReadFailure />
+        </Notice>
+      ) : null}
       {reviews === null ? (
         <Notice as="div" tone="warning" className="text-sm">
           <p>Couldn&apos;t list your workrooms, so Today can&apos;t say which reviews are yours.</p>
@@ -294,111 +312,62 @@ function Moving({ attention, me, names, shown }: { attention: Attention; me: str
 }
 
 /**
- * The person's own inbox. It isn't narrowed to a room: acknowledging moves one cursor over every room, so it only ever
- * covers what's on screen, and that has to be all of it.
+ * The newest unread notifications (issue 845): the same store, items and meaning as Notifications' Unread view, at most
+ * `UPDATES_SHOWN`, and a link there for everything else. It isn't narrowed to a room, as Notifications isn't. Nothing here
+ * marks anything read or done: opening Today, or this list, leaves every item as it was.
  */
 function Updates({ attention, me, names, roomScoped }: { attention: Attention; me: string; names: Names; roomScoped: boolean }) {
-  const { inbox, roomNames, taskTitles } = attention;
-  const heading = (
-    <h2 id="updates-heading" className="text-[13px] font-medium text-muted-foreground">
-      Updates {inbox ? <span className="font-normal">({inbox.unread} unread)</span> : null}
-    </h2>
+  const { updates, roomNames, taskTitles } = attention;
+  const all = (
+    <Link href={hrefOf("unread")} prefetch={false} className="self-start rounded-sm text-sm text-foreground underline underline-offset-4 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50">
+      View all notifications
+    </Link>
   );
-  if (!inbox) {
-    return (
-      <section aria-labelledby="updates-heading" className="flex flex-col gap-2">
-        {heading}
-        <ReadFailure />
-      </section>
-    );
-  }
-  // Unread events only, oldest first from the API. A person reads the latest first.
-  const unread = inbox.events.filter((event) => event.seq > inbox.acked_seq).toReversed();
   return (
     <section aria-labelledby="updates-heading" className="flex flex-col gap-2">
-      {heading}
-      {roomScoped ? <p className="text-xs text-muted-foreground">From all your workrooms.</p> : null}
-      {unread.length === 0 ? <p className="text-sm text-muted-foreground">You&apos;re up to date. Changes to tasks you&apos;re part of show up here.</p> : null}
-      {unread.length > 0 ? (
-        <QuietList label="Unread updates">
-          {unread.map((event) => (
-            <UpdateRow key={event.event_id} event={event} me={me} names={names} roomName={roomNames[event.workspace_id]} taskTitle={event.task_id ? taskTitles[event.task_id] : undefined} />
-          ))}
-        </QuietList>
-      ) : null}
-      {inbox.unread > unread.length && unread.length > 0 ? <p className="text-sm text-muted-foreground">Showing the oldest {unread.length} unread. Acknowledge these to see the rest.</p> : null}
-      {inbox.dropped > 0 ? <p className="text-sm text-muted-foreground">{inbox.dropped === 1 ? "1 older update" : `${inbox.dropped} older updates`} expired before being read. Each workroom&apos;s Board has the current state.</p> : null}
-      {unread.length > 0 ? <Acknowledge events={unread} /> : null}
+      <h2 id="updates-heading" className="text-[13px] font-medium text-muted-foreground">
+        Unread updates
+      </h2>
+      {!updates ? (
+        <ReadFailure />
+      ) : (
+        <>
+          {roomScoped ? <p className="text-xs text-muted-foreground">From all your workrooms.</p> : null}
+          {updates.incomplete ? <p className="text-sm text-muted-foreground">Some workrooms didn&apos;t answer, so there may be more.</p> : null}
+          {updates.items.length === 0 && !updates.incomplete && !updates.maybeMore ? <p className="text-sm text-muted-foreground">You&apos;re up to date. Mentions, review requests and approvals for you show up here.</p> : null}
+          {updates.items.length > 0 ? (
+            <QuietList label="Unread updates">
+              {updates.items.map((item) => (
+                <UpdateRow key={item.id} item={item} actor={textNameOf(item.actor_id, me, names)} roomName={roomNames[item.workspace_id]} taskTitle={item.task_id ? taskTitles[item.task_id] : undefined} />
+              ))}
+            </QuietList>
+          ) : null}
+          {updates.more ? <p className="text-sm text-muted-foreground">Showing the newest {UPDATES_SHOWN}. The rest are in Notifications.</p> : null}
+        </>
+      )}
+      {all}
     </section>
   );
 }
 
-function UpdateRow({ event, me, names, roomName, taskTitle }: { event: InboxEvent; me: string; names: Names; roomName?: string; taskTitle?: string }) {
-  const sentence = describeEvent(event, me, names);
+function UpdateRow({ item, actor, roomName, taskTitle }: { item: NotificationItem; actor: string; roomName?: string; taskTitle?: string }) {
+  const headline = headlineOf(item, actor);
+  const link = linkOf(item);
   const title = titleOf(taskTitle);
   return (
     <QuietRow
       end={
-        event.task_id ? (
-          <SheetLink param="task" target={crossRoomTarget(event.workspace_id, event.task_id)} aria-label={`Open task: ${title ?? sentence}`} className="rounded-sm text-sm text-foreground underline-offset-4 outline-none hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/50">
-            Open
-          </SheetLink>
-        ) : undefined
+        <Link href={link.href} prefetch={false} aria-label={`${link.label}: ${title ?? headline}`} className="rounded-sm text-sm text-foreground underline-offset-4 outline-none hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/50">
+          {link.label}
+        </Link>
       }
     >
-      <span className="break-words text-foreground">{sentence}</span>
+      <span className="break-words text-foreground">{headline}</span>
       <br />
       <span className="text-sm break-words">
         {title ? <>{title} · </> : null}
-        {roomName ? plainName(roomName) : "A workroom"} · <Timestamp at={event.created_at} />
+        {roomName ? plainName(roomName) : "A workroom"} · <Timestamp at={item.created_at} />
       </span>
     </QuietRow>
-  );
-}
-
-/** A lost response may have come after the cursor moved. Moving it again to the same place does nothing, so retrying is safe. */
-const UNKNOWN_ACK = "We can't tell whether this was acknowledged. It's safe to try again.";
-const NOT_ACKED = "That didn't save, and nothing changed. Try again.";
-
-/** Moves only this person's own cursor. Reviews stay until they're decided, whatever's acknowledged. */
-function Acknowledge({ events }: { events: InboxEvent[] }) {
-  const router = useRouter();
-  const [saving, setSaving] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  const upTo = acknowledgeUpTo(events);
-
-  const acknowledge = async () => {
-    setSaving(true);
-    setProblem(null);
-    setNotice(null);
-    try {
-      const result = await clientCommand<{ acked_seq: number; unread: number }>("/api/v1/inbox/ack", { up_to: upTo });
-      if (result.ok) {
-        setNotice(`Acknowledged. ${result.data.unread} unread.`);
-        router.refresh();
-      } else setProblem(result.status >= 500 ? UNKNOWN_ACK : NOT_ACKED);
-    } catch {
-      setProblem(UNKNOWN_ACK);
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  return (
-    <div className="space-y-2">
-      <Button kind="plain" className="min-h-11 sm:min-h-9" disabled={saving} onClick={acknowledge}>
-        {saving ? "Acknowledging…" : events.length === 1 ? "Acknowledge this update" : `Acknowledge these ${events.length} updates`}
-      </Button>
-      <p className="text-xs text-muted-foreground">This clears them from your queue only, and changes nothing for anyone else. Reviews stay listed until you decide them.</p>
-      {problem ? (
-        <p role="alert" className="text-sm text-foreground">
-          {problem}
-        </p>
-      ) : null}
-      <p role="status" className="text-sm empty:hidden">
-        {notice}
-      </p>
-    </div>
   );
 }

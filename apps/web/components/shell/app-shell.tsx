@@ -4,7 +4,7 @@ import { PanelLeft, Search, type LucideIcon } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
-import { BrandMark, Kbd } from "@/components/design-system/bits";
+import { BrandLockup, BrandMark, Kbd } from "@/components/design-system/bits";
 import { Count } from "@/components/design-system/status";
 import { plainName } from "@/components/agent-content/text";
 import { Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent, SidebarGroupLabel, SidebarHeader, SidebarMenu, SidebarMenuButton, SidebarMenuItem, SidebarProvider, SidebarSeparator, useSidebar } from "@/components/ui/sidebar";
@@ -153,9 +153,9 @@ export function AppShell({
             </a>
             <Sidebar collapsible="icon">
               <SidebarHeader>
-                <Link href="/attention" prefetch={false} className="flex h-9 items-center gap-2.5 rounded-md px-2 text-[15px] font-semibold tracking-[-0.01em] outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 group-data-[collapsible=icon]:px-[7px]">
-                  <BrandMark />
-                  <span className="group-data-[collapsible=icon]:sr-only">Podster</span>
+                <Link href="/attention" prefetch={false} className="flex min-h-9 items-center rounded-md px-2 py-1 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 group-data-[collapsible=icon]:px-[7px]">
+                  <BrandLockup className="h-10 group-data-[collapsible=icon]:hidden" />
+                  <BrandMark className="hidden group-data-[collapsible=icon]:block" />
                 </Link>
               </SidebarHeader>
               <SidebarContent className="gap-0">

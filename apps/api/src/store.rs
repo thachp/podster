@@ -1029,6 +1029,15 @@ CREATE TABLE IF NOT EXISTS copy_retirement (copy_id INTEGER PRIMARY KEY CHECK (t
   unrouted_at INTEGER CHECK (unrouted_at IS NULL OR typeof(unrouted_at) = 'integer'),
   ended_at INTEGER CHECK (ended_at IS NULL OR typeof(ended_at) = 'integer'),
   CHECK ((ended_at IS NOT NULL) = (state IN ('deleted', 'needs_operator'))));
+",
+// Step 79 (issue 832; the architect's ruling 12 of 2026-12-02): an archived decision, one row a record while it's archived,
+// with who archived it and when. Archiving is apart from the record's status, which it never changes; restoring deletes
+// the row. IDs and times only. A new table, so the step runs again safely; forward-only, and no record starts archived.
+// The room's erasure empties it.
+"
+CREATE TABLE IF NOT EXISTS decision_archive (decision_id TEXT PRIMARY KEY REFERENCES decision (id),
+  archived_by TEXT NOT NULL CHECK (length(archived_by) BETWEEN 1 AND 128),
+  archived_at INTEGER NOT NULL CHECK (typeof(archived_at) = 'integer')) WITHOUT ROWID;
 "];
 
 /// An alarm time as the moment itself, for the objects outside the room. A wait would be counted from a clock the

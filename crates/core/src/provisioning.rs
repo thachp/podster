@@ -11,9 +11,12 @@ pub const STATUS_CONTEXT: &str = "podster/review";
 /// A ruleset's condition for the default branch, as the provider writes it.
 pub const DEFAULT_BRANCH_REF: &str = "~DEFAULT_BRANCH";
 /// The branches a working copy of a person's own repository sends its pull requests from (issue 741, EXISTING-REPO.md
-/// section 5), as a ruleset's condition. A third ruleset keeps them to the merge App, so the pull request a person sees
+/// section 5), as a ruleset's condition. A ruleset of its own keeps them to the merge App, so the pull request a person sees
 /// shows the reviewed commit and nothing an agent pushed after it.
 pub const PR_BRANCHES_REF: &str = "refs/heads/podster/pr/*";
+/// The name setup gave the review ruleset. Judged only on a working copy, before its review ruleset is removed
+/// ([`SetupStep::RemoveReviewRuleset`]); a managed repository's readiness doesn't read names.
+pub const REVIEW_RULESET_NAME: &str = "podster-review";
 /// How many hex digits the server adds to a name on a retry.
 pub const RETRY_SUFFIX_DIGITS: usize = 6;
 
@@ -312,8 +315,9 @@ pub struct Expected {
     pub merge_app_id: i64,
     pub public: bool,
     /// A working copy of a person's own repository (issue 741), not a repository Podster made. Its settings are set by
-    /// setup rather than at creation, nothing is committed to it, and it carries a third ruleset, on
-    /// [`PR_BRANCHES_REF`]. False for every managed repository.
+    /// setup rather than at creation, nothing is committed to it, and its rulesets differ: no review ruleset, since nothing
+    /// reviewed ever lands on its default branch, which only mirrors the person's repository and which the update ruleset
+    /// keeps to the merge App alone; and a ruleset on [`PR_BRANCHES_REF`]. False for every managed repository.
     pub upstream: bool,
 }
 
@@ -328,6 +332,11 @@ pub struct Bypass {
 /// One ruleset, as read back.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ruleset {
+    /// The provider's ID for it, if the answer carried one. Only a working copy's review ruleset is ever asked for by it,
+    /// to remove it ([`SetupStep::RemoveReviewRuleset`]).
+    pub id: Option<i64>,
+    /// Its name, as read back. Judged only for a working copy's review ruleset, before it is removed.
+    pub name: String,
     pub enforcement: String,
     pub target: String,
     pub include: Vec<String>,
@@ -512,7 +521,7 @@ pub enum SetupStep {
     DisableActions,
     /// Workflows' default token reads only, and can't approve pull requests.
     RestrictWorkflowPermissions,
-    /// A pull request and the required status from the merge App, with no bypass actor.
+    /// A pull request and the required status from the merge App, with no bypass actor. Never for [`Expected::upstream`].
     CreateReviewRuleset,
     /// No update of the default branch, with the merge App as the only bypass actor.
     CreateUpdateRuleset,
@@ -523,6 +532,12 @@ pub enum SetupStep {
     /// No creation, update or deletion of [`PR_BRANCHES_REF`], with the merge App as the only bypass actor. Only for
     /// [`Expected::upstream`].
     CreatePrRuleset,
+    /// Removes the review ruleset, by its ID, from a working copy set up before 2026-12-02, which carried one exactly as a
+    /// managed repository's. It had no bypass actor, so it refused the merge App's `merge-upstream` on the default branch
+    /// (E10's finding on staging). Only for [`Expected::upstream`], only for a review ruleset exactly as setup made it, and
+    /// always the last step, after the update ruleset that keeps the default branch to the merge App is in place. The one
+    /// rule setup ever removes: a review ruleset that differs is still refused, never repaired.
+    RemoveReviewRuleset(i64),
 }
 
 #[derive(PartialEq, Eq)]
@@ -751,9 +766,23 @@ pub fn missing_steps(expected: &Expected, observed: &Observed) -> Result<Vec<Set
     let mut review = false;
     let mut update = false;
     let mut pr_branches = false;
+    let mut legacy_review = None;
     for ruleset in &observed.rulesets {
         let found = kind(ruleset).ok_or(NotReady::UnexpectedRuleset)?;
         let seen = match found {
+            // A working copy has none: its default branch takes nothing reviewed, and a review ruleset with no bypass actor
+            // refuses the merge App's sync. One exactly as setup used to make it is removed; any other is refused.
+            Kind::Review if expected.upstream => {
+                if legacy_review.is_some() {
+                    return Err(NotReady::UnexpectedRuleset);
+                }
+                check_ruleset(ruleset, &found, expected)?;
+                if ruleset.name != REVIEW_RULESET_NAME {
+                    return Err(NotReady::UnexpectedRuleset);
+                }
+                legacy_review = Some(ruleset.id.ok_or(NotReady::UnexpectedRuleset)?);
+                continue;
+            }
             Kind::Review => &mut review,
             Kind::Update => &mut update,
             // Only a working copy has one. On a managed repository it's one Podster didn't make.
@@ -767,7 +796,7 @@ pub fn missing_steps(expected: &Expected, observed: &Observed) -> Result<Vec<Set
         *seen = true;
         check_ruleset(ruleset, &found, expected)?;
     }
-    if !review {
+    if !review && !expected.upstream {
         steps.push(SetupStep::CreateReviewRuleset);
     }
     if !update {
@@ -775,6 +804,10 @@ pub fn missing_steps(expected: &Expected, observed: &Observed) -> Result<Vec<Set
     }
     if expected.upstream && !pr_branches {
         steps.push(SetupStep::CreatePrRuleset);
+    }
+    // Last, so the update ruleset is there first: the default branch is never left to anyone but the merge App.
+    if let Some(id) = legacy_review {
+        steps.push(SetupStep::RemoveReviewRuleset(id));
     }
     Ok(steps)
 }
@@ -798,6 +831,20 @@ pub fn verify_ready(expected: &Expected, observed: &Observed) -> Result<(), NotR
             | SetupStep::CreateUpdateRuleset
             | SetupStep::CreatePrRuleset,
         ) => Err(NotReady::RulesetMissing),
+        Some(SetupStep::RemoveReviewRuleset(_)) => Err(NotReady::UnexpectedRuleset),
+    }
+}
+
+/// The one repair a read-back may make before it is judged: a working copy whose only difference is a review ruleset
+/// exactly as setup made it before 2026-12-02 has it removed, by its ID. `None` for anything else, which is judged as it
+/// is. Never for a managed repository.
+pub fn copy_review_repair(expected: &Expected, observed: &Observed) -> Option<i64> {
+    if !expected.upstream {
+        return None;
+    }
+    match missing_steps(expected, observed).ok()?.as_slice() {
+        [SetupStep::RemoveReviewRuleset(id)] => Some(*id),
+        _ => None,
     }
 }
 
@@ -816,6 +863,8 @@ mod tests {
 
     fn ruleset(types: &[&str]) -> Ruleset {
         Ruleset {
+            id: None,
+            name: String::new(),
             enforcement: "active".to_string(),
             target: "branch".to_string(),
             include: vec![DEFAULT_BRANCH_REF.to_string()],
@@ -895,25 +944,30 @@ mod tests {
     }
 
     #[test]
-    fn a_working_copy_has_its_settings_set_and_three_rulesets_and_nothing_committed() {
+    fn a_working_copy_has_its_settings_set_and_two_rulesets_and_nothing_committed() {
+        // No review ruleset: the copy's default branch takes nothing reviewed, and only the merge App may update it.
         assert_eq!(
             missing_steps(&COPY, &fresh_fork()),
             Ok(vec![
                 SetupStep::ApplySettings,
                 SetupStep::DisableActions,
-                SetupStep::CreateReviewRuleset,
                 SetupStep::CreateUpdateRuleset,
                 SetupStep::CreatePrRuleset,
             ])
         );
         let set_up = Observed {
-            rulesets: vec![review(), update(), pr_branches()],
+            rulesets: vec![update(), pr_branches()],
             ..ready()
         };
         assert_eq!(missing_steps(&COPY, &set_up), Ok(vec![]));
         assert_eq!(verify_ready(&COPY, &set_up), Ok(()));
-        // Without its third ruleset it isn't ready, and with settings someone changed it isn't either.
-        assert_eq!(verify_ready(&COPY, &ready()), Err(NotReady::RulesetMissing));
+        assert_eq!(copy_review_repair(&COPY, &set_up), None);
+        // Without its `podster/pr/*` ruleset it isn't ready, and with settings someone changed it isn't either.
+        let no_pr = Observed {
+            rulesets: vec![update()],
+            ..ready()
+        };
+        assert_eq!(verify_ready(&COPY, &no_pr), Err(NotReady::RulesetMissing));
         let drifted = Observed {
             settings: RepoSettings {
                 has_issues: true,
@@ -924,9 +978,109 @@ mod tests {
         assert_eq!(verify_ready(&COPY, &drifted), Err(NotReady::SettingsDiffer));
     }
 
+    /// The review ruleset a working copy set up before 2026-12-02 carries, with the ID GitHub gave it.
+    fn legacy_review() -> Ruleset {
+        Ruleset {
+            id: Some(31),
+            name: REVIEW_RULESET_NAME.to_string(),
+            ..review()
+        }
+    }
+
+    #[test]
+    fn a_working_copy_set_up_with_a_review_ruleset_has_it_removed_last_and_only_as_setup_made_it() {
+        let legacy = Observed {
+            rulesets: vec![legacy_review(), update(), pr_branches()],
+            ..ready()
+        };
+        assert_eq!(
+            missing_steps(&COPY, &legacy),
+            Ok(vec![SetupStep::RemoveReviewRuleset(31)])
+        );
+        // Not ready as it stands: the read-back repairs exactly this, and nothing else.
+        assert_eq!(
+            verify_ready(&COPY, &legacy),
+            Err(NotReady::UnexpectedRuleset)
+        );
+        assert_eq!(copy_review_repair(&COPY, &legacy), Some(31));
+        // The update ruleset goes on first, and the removal waits for it: never a moment with the branch unguarded.
+        let no_update = Observed {
+            rulesets: vec![legacy_review(), pr_branches()],
+            ..ready()
+        };
+        assert_eq!(
+            missing_steps(&COPY, &no_update),
+            Ok(vec![
+                SetupStep::CreateUpdateRuleset,
+                SetupStep::RemoveReviewRuleset(31)
+            ])
+        );
+        assert_eq!(copy_review_repair(&COPY, &no_update), None);
+        // Anything else different is judged as it is, and never repaired.
+        let drifted = Observed {
+            actions_enabled: Some(true),
+            ..legacy.clone()
+        };
+        assert_eq!(copy_review_repair(&COPY, &drifted), None);
+        // A review ruleset that isn't exactly as setup made it is refused, never removed.
+        for (changed, reason) in [
+            (
+                Ruleset {
+                    bypass: Some(vec![merge_app()]),
+                    ..legacy_review()
+                },
+                NotReady::BypassDiffers,
+            ),
+            (
+                Ruleset {
+                    required_statuses: vec![],
+                    ..legacy_review()
+                },
+                NotReady::RulesetDiffers,
+            ),
+            (
+                Ruleset {
+                    id: None,
+                    ..legacy_review()
+                },
+                NotReady::UnexpectedRuleset,
+            ),
+            (
+                Ruleset {
+                    name: "someone-elses-review".to_string(),
+                    ..legacy_review()
+                },
+                NotReady::UnexpectedRuleset,
+            ),
+        ] {
+            let seen = Observed {
+                rulesets: vec![changed, update(), pr_branches()],
+                ..ready()
+            };
+            assert_eq!(missing_steps(&COPY, &seen), Err(reason));
+            assert_eq!(copy_review_repair(&COPY, &seen), None);
+        }
+        // Two are one Podster didn't make.
+        let twice = Observed {
+            rulesets: vec![legacy_review(), legacy_review(), update(), pr_branches()],
+            ..ready()
+        };
+        assert_eq!(
+            missing_steps(&COPY, &twice),
+            Err(NotReady::UnexpectedRuleset)
+        );
+        // A managed repository is never repaired: its review ruleset is its own.
+        let managed = Observed {
+            rulesets: vec![legacy_review(), update()],
+            ..ready()
+        };
+        assert_eq!(missing_steps(&EXPECTED, &managed), Ok(vec![]));
+        assert_eq!(copy_review_repair(&EXPECTED, &managed), None);
+    }
+
     #[test]
     fn a_managed_repository_keeps_its_rules_and_never_takes_a_working_copys() {
-        // Settings that differ are still refused, never set, and the third ruleset is one Podster didn't make there.
+        // Settings that differ are still refused, never set, and the `podster/pr/*` ruleset is one Podster didn't make there.
         assert_eq!(
             missing_steps(&EXPECTED, &fresh_fork()),
             Err(NotReady::SettingsDiffer)
@@ -953,7 +1107,7 @@ mod tests {
     #[test]
     fn the_pr_branch_ruleset_must_be_exactly_as_setup_makes_it() {
         let with = |third: Ruleset| Observed {
-            rulesets: vec![review(), update(), third],
+            rulesets: vec![update(), third],
             ..ready()
         };
         let cases: [(Ruleset, NotReady); 5] = [
@@ -998,7 +1152,7 @@ mod tests {
         }
         // A second one of it is one Podster didn't make.
         let twice = Observed {
-            rulesets: vec![review(), update(), pr_branches(), pr_branches()],
+            rulesets: vec![update(), pr_branches(), pr_branches()],
             ..ready()
         };
         assert_eq!(

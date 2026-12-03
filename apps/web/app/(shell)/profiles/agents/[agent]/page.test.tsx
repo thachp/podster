@@ -35,6 +35,8 @@ describe("an agent's one profile (issues 737 and 784)", () => {
     state.replies.clear();
     state.directory = ok({ agents: [AGENT], truncated: false });
     state.list = ok({ workspaces: [] });
+    // The page's activity reads from the browser; nothing here answers it unless a test says so.
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ error: { code: "not_found" } }, { status: 404 })));
   });
 
   it("shows a member of its organization who it is, what it says it does, inertly, and its ID among its details", async () => {
@@ -105,6 +107,32 @@ describe("an agent's one profile (issues 737 and 784)", () => {
     state.admin = ["org_a"];
     await show("agt_1");
     expect(screen.getByRole("link", { name: "Manage in Your agents" })).toHaveAttribute("href", "/agents?agent=agt_1");
+  });
+
+  it("issue 840: shows its organization's admins its recent activity and technical details, read from the browser", async () => {
+    const fetched: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        fetched.push(url);
+        if (url.startsWith("/api/v1/agents/agt_1/inbox")) return Response.json({ events: [], acked_seq: 4, unread: 0, dropped: 0, next_before: null });
+        return Response.json({ rooms: [], truncated: false });
+      }),
+    );
+    state.admin = ["org_a"];
+    await show("agt_1");
+    expect(await screen.findByRole("heading", { level: 2, name: "Recent activity" })).toBeInTheDocument();
+    expect(screen.getByText("Technical details")).toBeInTheDocument();
+    expect(fetched).toContain("/api/v1/agents/agt_1/inbox?order=newest&limit=10");
+  });
+
+  it("issue 840: a member who doesn't administer its organization gets no activity, and nothing reads its inbox", async () => {
+    const fetched = vi.fn(async () => Response.json({}));
+    vi.stubGlobal("fetch", fetched);
+    await show("agt_1");
+    expect(screen.queryByRole("heading", { name: "Recent activity" })).toBeNull();
+    expect(screen.queryByText("Technical details")).toBeNull();
+    expect(fetched).not.toHaveBeenCalled();
   });
 
   it.each([

@@ -11,8 +11,8 @@
 //!   rechecks authority; reads the upstream again by its ID with the upstream App's own token and judges it
 //!   (`podster_core::upstream_link::judge_upstream`: public first, the room's visibility, archived, a fork, size, empty);
 //!   then follows `next_upstream_step`: `ForkUpstream` with the fork App's token, `AwaitFork` until the copy shows with a
-//!   commit, `VerifyParent`; then sets the copy up as a managed repository, plus its `podster/pr/*` ruleset, reads it all
-//!   back and links it `ready` with its source row, in one transaction. A request that ends `failed` holding a copy has it
+//!   commit, `VerifyParent`; then sets the copy up as a managed repository, with a copy's rulesets (`podster-update` and
+//!   `podster-pr`, and no review ruleset), reads it all back and links it `ready` with its source row, in one transaction. A request that ends `failed` holding a copy has it
 //!   deleted at once (question 6), by [`Workspace::discard_failed_copy`].
 //!
 //! Existing repositories have a switch of their own, `EXISTING_REPOSITORIES`, off unless exactly `true`, that counts only
@@ -408,7 +408,8 @@ impl Workspace {
         if let Err(refusal) = verify_fork(&wanted, &fork) {
             return Ok(Some(failed(refusal.code(), 0)));
         }
-        // Then a managed repository's setup, plus the `podster/pr/*` ruleset, adding only what's missing.
+        // Then a managed repository's setup with a copy's rulesets: the update ruleset and the `podster/pr/*` one, and no
+        // review ruleset, since the copy's default branch only mirrors the upstream's. Only what's missing is added.
         let steps = match missing_steps(&expected, &observed) {
             Ok(steps) => steps,
             Err(not_ready) => return Ok(Some(failed(not_ready.code(), 0))),

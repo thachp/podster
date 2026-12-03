@@ -77,6 +77,7 @@ import { acceptedRooms, isTrustRoomId, parseSightings, sharedPublicRooms, sighte
 import { consumeRunDecision, evaluate, factsKey, issueRunDecision, outputsOf, visibilityOf, parsePolicyConfig, pinRunBase, policyProblem, repositoryOf, type AskReason, type Decision, type RunBinding, type RunFacts } from "./policy.js";
 import { pullRequestUrl, RepoPathError } from "./repository.js";
 import { readTaskDetail, sha256Hex, type TaskDetail } from "./prompt.js";
+import { readRoomFacts } from "./setup.js";
 import { cleanResult, composeBlockedNote, composeNote, type NotePullRequest, type NoteWords, type ResultView } from "./results.js";
 import { parseRunResult, type RunResult } from "./tool-policy.js";
 import type { NudgeBell } from "./nudge.js";
@@ -139,6 +140,7 @@ const PRIVATE = new Set([
   "repo_repository_renamed",
   "repo_path_unsafe",
   "repo_helper_unavailable",
+  "repository_not_in_policy",
   // F-2: the owner's own answer on this machine about a held push, or its absence.
   "publish_declined",
   "publish_review_expired",
@@ -893,6 +895,7 @@ export class Lifecycle {
         fresh = await this.evaluateFresh(detail, entry, this.deps.poller.authorityFresh(), decision.reserved_micro_usd);
         if (signal.aborted) return "aborted" as const;
       } else if (entry.unlinked === true && decision.repository_id === null && prompt && fresh.outcome !== "refuse" && !(await this.clearUnlinked(entry, fresh.facts))) return null;
+      else if (entry.unlinked !== true && decision.repository_id === null && prompt && fresh.outcome !== "refuse" && (await this.repositoryNotInPolicy(entry, signal))) return null;
       const binding: RunBinding = { task_id: entry.task_id, workspace_id: entry.workspace_id, task_version: version, input_hash: prompt?.hash ?? "", repository_id: pinned.repository_id, base_commit: pinned.base_commit };
       const consumed = prompt ? this.policy.consumeRunDecision(pinned, fresh, binding, this.now()) : ({ ok: false, reason: "binding_changed" } as const);
       if (!consumed.ok) {
@@ -951,6 +954,32 @@ export class Lifecycle {
       await this.holdOrphan(running, "run_interrupted");
       throw error;
     }
+  }
+
+  /**
+   * Only Podster's `task_not_linked` lets a task run without a checkout. A room the owner's policy names no repository
+   * for may still have one in Podster, and a task linked to it needs a commit that a run in an empty folder can't make,
+   * so its submission would be refused after the run (E10, 2026-12-02). Podster's room read names the room's repository
+   * to an agent that holds a push grant on it: when it does, nothing runs and the task is released, and Runner's own
+   * room check asks the owner to add the repository. A read that fails or says nothing changes nothing here; the
+   * submission's own check (`submit_task_linked`) still says plainly what happened. True when given up.
+   */
+  private async repositoryNotInPolicy(entry: RunEntry, signal: AbortSignal): Promise<boolean> {
+    let answer: unknown;
+    try {
+      answer = await this.deps.poller.request("get_workspace", { workspace_id: entry.workspace_id });
+    } catch (error) {
+      if (!(error instanceof GatewayError)) throw error;
+      return false;
+    }
+    if (signal.aborted) return false;
+    const read = readRoomFacts(entry.workspace_id, answer);
+    if (!read.ok || !read.facts.repository) return false;
+    this.log("lifecycle.repository", "refused", entry, { code: "repository_not_in_policy" });
+    const ledger = settle(this.state.ledger, entry.reservation, 0, this.now());
+    this.state = { ...this.state, ledger };
+    await this.giveUp({ ...entry, decision: null, reservation: null, expected_version: null }, "accepted", "repository_not_in_policy");
+    return true;
   }
 
   /** An unlinked task's run starts in an empty folder: what an earlier run left is removed first. False when given up. */
@@ -1492,6 +1521,15 @@ export class Lifecycle {
           this.diagnose("lifecycle.submit", entry, error.code, error);
           // The task changed under it: read afresh. Anything else the server refused can't be submitted as it is.
           if (error.code === "version_conflict") return notSubmitted("version_conflict");
+          // A run with no pull request (a room the owner's policy names no repository for, or one Podster said wasn't
+          // linked) submits only the version, a note in its bounds and a key, which Podster refuses as `invalid_argument`
+          // only for a task that needs a commit: one linked to the room's repository. The work was done without it, so it
+          // can't be submitted; released under its own code, and Podster is asked afresh if it's offered again (E10,
+          // 2026-12-02). A safety net: `repositoryNotInPolicy` stops most such runs before they start.
+          if (error.code === "invalid_argument" && pr === null) {
+            await this.put({ ...this.current(entry), unlinked: null });
+            return release("submit_task_linked");
+          }
           return release(`submit_${error.code}`);
         }
         if (attempt + 1 < COMMAND_TRIES) await this.backoff(attempt, signal, error);

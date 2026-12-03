@@ -1,0 +1,84 @@
+// The paid-task check, on mutated copies of the real contract: each rule in paid-tasks.mjs finds what it must, so "no
+// problems" in check.mjs means something.
+import { readFileSync } from "node:fs";
+import { parse } from "yaml";
+import { operationsOf, paidTaskProblems, reachableSchemas } from "./paid-tasks.mjs";
+
+let failed = 0;
+const check = (ok, what) => { console.log(`${ok ? "ok  " : "FAIL"} ${what}`); if (!ok) failed++; };
+
+const text = readFileSync(new URL("openapi.yaml", import.meta.url), "utf8");
+const classesText = readFileSync(new URL("capabilities.yaml", import.meta.url), "utf8");
+const fresh = () => ({ api: parse(text), classes: parse(classesText), text });
+const op = (api, id) => operationsOf(api).get(id).op;
+/** Runs the check after `mutate`, and says whether a problem starting with `prefix` was found. */
+const finds = (prefix, mutate) => {
+  const input = fresh();
+  mutate(input);
+  return paidTaskProblems(input.api, input.classes, input.text).some((p) => p.startsWith(prefix));
+};
+
+{
+  const { api, classes } = fresh();
+  check(paidTaskProblems(api, classes, text).length === 0, "the contract as it is passes");
+}
+
+// L3: a capability reaching a payment by operation, path or name, with the widened words.
+check(finds("get_task_payment:", ({ classes }) => { classes.capabilities.get_task_payment = { operation: "getTaskPayment", kind: "query" }; }), "a capability reaching a payment operation is found");
+for (const word of ["pay", "charge", "transfer", "payee", "payout"]) {
+  check(finds(`x_${word}:`, ({ classes }) => { classes.capabilities[`x_${word}`] = { operation: "getMe", kind: "query" }; }), `a capability named with "${word}" is found`);
+}
+check(finds("list_tasks:", ({ api }) => { const item = api.paths["/v1/workspaces/{ws}/tasks"]; delete api.paths["/v1/workspaces/{ws}/tasks"]; api.paths["/v1/workspaces/{ws}/charges"] = item; }), "a capability whose path holds a money word is found");
+
+// L2: a person's payment schema reachable from a capability's operation, directly, through a response, or deeper.
+check(finds("get_task:", ({ api }) => { api.components.responses.TaskDetail.content["application/json"].schema.properties.record = { $ref: "#/components/schemas/TaskPayment" }; }), "TaskPayment reached through get_task's response is found");
+check(finds("get_task:", ({ api }) => { api.components.schemas.Task.properties.deep = { type: "array", items: { oneOf: [{ $ref: "#/components/schemas/OperatorPayment" }] } }; }), "OperatorPayment reached deep inside the Task schema is found");
+for (const schema of ["TaskCheckout", "PayoutOnboarding", "PayoutStanding", "PaidTasksFlag"]) {
+  check(finds("get_task:", ({ api }) => { api.components.responses.TaskDetail.content["application/json"].schema.properties.x = { $ref: `#/components/schemas/${schema}` }; }), `${schema} reached from a capability is found`);
+}
+{
+  const { api } = fresh();
+  check(reachableSchemas(api, { $ref: "#/components/responses/TaskDetail" }).has("TaskPaymentSummary"), "the walk follows a response to the summary it names");
+}
+
+// L1: the allow-lists.
+check(finds("TaskPayment:", ({ api }) => { api.components.schemas.TaskPayment.properties.payee_email = { type: "string" }; api.components.schemas.TaskPayment.required.push("payee_email"); }), "a field TaskPayment's allow-list doesn't name is found");
+check(finds("PayoutStanding:", ({ api }) => { api.components.schemas.PayoutStanding.properties.stripe_account = { type: "string" }; api.components.schemas.PayoutStanding.required.push("stripe_account"); }), "a field PayoutStanding's allow-list doesn't name is found");
+check(finds("TaskPaymentSummary:", ({ api }) => { api.components.schemas.TaskPaymentSummary.properties.amount_minor = { type: "integer" }; api.components.schemas.TaskPaymentSummary.required.push("amount_minor"); }), "an amount on the summary an agent reads is found");
+
+// L7, the currency and the states.
+check(finds("TaskPayment.fee_minor:", ({ api }) => { api.components.schemas.TaskPayment.properties.fee_minor = { type: "integer", minimum: 0 }; }), "a fee that isn't const 0 is found");
+check(finds("SetTaskBudget.currency:", ({ api }) => { api.components.schemas.SetTaskBudget.properties.currency.enum.push("eur"); }), "a currency beside usd is found");
+check(finds("TaskPayment.status:", ({ api }) => { api.components.schemas.TaskPayment.properties.status.enum.push("escrowed"); }), "a state the plan doesn't have is found");
+
+// M1: going public with an open record, and visibility never blocking what exists.
+check(finds("setRoomVisibility:", ({ api }) => { const o = op(api, "setRoomVisibility"); o.summary = o.summary.replace("`payments_open`", "`not_allowed`"); }), "a visibility change that doesn't refuse open payments is found");
+check(finds("refundTaskPayment:", ({ api }) => { const o = op(api, "refundTaskPayment"); o.summary = o.summary.replace("The room's visibility never blocks it", "A public room answers `payments_off` (404)"); }), "a refund blocked by visibility is found");
+check(finds("confirmTaskPaymentRelease:", ({ api }) => { const o = op(api, "confirmTaskPaymentRelease"); o.summary = o.summary.replace("The room's visibility never blocks it", "Private rooms only"); }), "a confirmation blocked by visibility is found");
+check(finds("startTaskCheckout:", ({ api }) => { const o = op(api, "startTaskCheckout"); o.summary = o.summary.replace("a checkout in a public room answers `payments_off` (404)", "it works anywhere"); }), "a checkout allowed in a public room is found");
+
+// M2: operators acting for themselves.
+check(finds("confirmTaskPaymentRelease:", ({ api }) => { const o = op(api, "confirmTaskPaymentRelease"); o.summary = o.summary.replace("`self_review` (403)", "allowed"); }), "an operator confirming their own payment is found");
+check(finds("setPersonPaidTasksPayer:", ({ api }) => { const o = op(api, "setPersonPaidTasksPayer"); o.summary = o.summary.replace("a path naming the caller is `not_allowed` (403)", "anyone"); }), "an operator setting their own flag is found");
+check(finds("refundTaskPayment:", ({ api }) => { const o = op(api, "refundTaskPayment"); o.summary = o.summary.replace("An operator who is the record's payee may refund", "Operators refund"); }), "a refund summary silent on an operator who is the payee is found");
+
+// L5: the budget locks at acceptance, and an unfunded one can be removed.
+check(finds("setTaskBudget:", ({ api }) => { const o = op(api, "setTaskBudget"); o.summary = o.summary.replace("or the task accepted, ", ""); }), "a budget still changeable after acceptance is found");
+check(finds("removeTaskBudget:", ({ api }) => { delete api.paths["/v1/workspaces/{ws}/tasks/{t}/payment"].delete; }), "a missing way to remove an unfunded budget is found");
+
+// L8 and the get_task field.
+check(finds("TaskDetail.payment:", ({ api }) => { const p = api.components.responses.TaskDetail.content["application/json"].schema.properties.payment; p.description = p.description.replace("Absent in a public room", "Shown everywhere"); }), "a get_task field silent on public rooms is found");
+check(finds("TaskDetail.payment:", ({ api }) => { api.components.responses.TaskDetail.content["application/json"].schema.required.push("payment"); }), "a required get_task field before it's built is found");
+
+// The summaries' switch, key guard, slice and class.
+check(finds("setPersonPayoutsApproval:", ({ api }) => { const o = op(api, "setPersonPayoutsApproval"); o.summary = o.summary.replace("Once built it keeps working while `PAID_TASKS` is off, and answers", "Once built, while `PAID_TASKS` isn't `\"true\"` it answers `payments_off` (404), and answers"); }), "a keep-working route that says it refuses is found");
+check(finds("approveTaskPaymentRelease:", ({ api }) => { const o = op(api, "approveTaskPaymentRelease"); o.summary = o.summary.replace("**Not built (paid tasks, slice P6).**", "Built."); }), "a route that says it's built is found");
+check(finds("getMyPayouts:", ({ api }) => { const o = op(api, "getMyPayouts"); o.summary = o.summary.replace("doesn't start with `rk_test_`", "is set"); }), "a route without the test-key guard is found");
+check(finds("getTaskPayment:", ({ classes }) => { classes.person_only = classes.person_only.filter((id) => id !== "getTaskPayment"); }), "a payment route that isn't person_only is found");
+check(finds("receiveStripeNudge:", ({ classes }) => { classes.provider_only = classes.provider_only.filter((id) => id !== "receiveStripeNudge"); }), "a nudge that isn't provider_only is found");
+
+// L4: a reason named only, and missing.
+check(finds("payments_open:", (input) => { input.text = input.text.replaceAll("`payments_open`", "`x`"); }), "a reason the contract doesn't name is found");
+
+if (failed) { console.error(`${failed} paid-task check(s) failed`); process.exit(1); }
+console.log("paid-task checks passed");

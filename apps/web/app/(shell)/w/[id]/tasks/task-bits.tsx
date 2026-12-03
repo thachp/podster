@@ -13,6 +13,15 @@ export function TaskStatusBadge({ status }: { status: TaskStatus }) {
   return <Status meaning={known?.meaning ?? "neutral"}>{known?.label ?? "Unknown state"}</Status>;
 }
 
+/** A no-code task's mark (2026-12-03): its work is notes or a design, never merged or released. Display only. */
+export function NoCodeBadge() {
+  return (
+    <Badge variant="outline" title="Notes or design only: submitted without a commit, never merged or released">
+      No code
+    </Badge>
+  );
+}
+
 /** The same dot-and-word rule as the status, meaning done. */
 export function ApprovedMark() {
   return <Status meaning="done">Approved</Status>;

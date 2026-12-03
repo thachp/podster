@@ -29,6 +29,7 @@ fn task(status: TaskStatus) -> Task {
         due_at: None,
         follow_up_of: None,
         has_linked_repository: true,
+        no_code: false,
         submission_no: 0,
         submission_commit: None,
         approved_submission_no: None,
@@ -110,6 +111,7 @@ fn every_missing_piece_refuses_by_name() {
     let base = passing(&accepted, &live);
     let unlinked = Task {
         has_linked_repository: false,
+        no_code: false,
         ..task(TaskStatus::Accepted)
     };
     let someone_elses = Task {
@@ -859,4 +861,19 @@ fn installation_tokens_that_could_break_a_header_or_credential_line_are_refused(
     for token in &refused {
         assert!(!installation_token_ok(token), "{:?}", token.len());
     }
+}
+
+#[test]
+fn a_no_code_tasks_assignee_gets_no_repository_token() {
+    // The owner's ruling of 2026-12-03: a no-code task's work is never a commit, so it takes nothing from the repository.
+    let task = Task {
+        no_code: true,
+        ..task(TaskStatus::Accepted)
+    };
+    let live = push(None, None);
+    assert_eq!(
+        decide_access(&passing(&task, &live)),
+        Err(AccessRefusal::NoCodeTask)
+    );
+    assert_eq!(AccessRefusal::NoCodeTask.code(), "no_code_task");
 }

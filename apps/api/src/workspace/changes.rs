@@ -312,7 +312,8 @@ pub(super) fn controller_of(identity: &Identity) -> Option<String> {
 impl Context {
     /// Whether this command's decision depends on a read of the task's pull request.
     pub(super) fn reads_for(&self, task: &Task, verb: &str) -> bool {
-        self.switched_on && task.has_linked_repository && matches!(verb, "submit" | "verify")
+        // A no-code task has no pull request to read (2026-12-03).
+        self.switched_on && task.is_code_task() && matches!(verb, "submit" | "verify")
     }
 }
 
@@ -367,7 +368,7 @@ fn plan_read(
     } else {
         TaskAction::Verify
     };
-    if !task.has_linked_repository || authorize_task(&who.caller, &task, action) != Verdict::Allow {
+    if !task.is_code_task() || authorize_task(&who.caller, &task, action) != Verdict::Allow {
         return Ok(None);
     }
     if !podster_core::repositories::names_commit(&text(&body["commit_sha"])) {
@@ -580,6 +581,14 @@ pub(super) fn before_decide(
     body: &Value,
     observed: &mut Observed,
 ) -> R<Option<Pinned>> {
+    // A no-code task names no pull request, and is never asked for one (2026-12-03): one named is refused, as a commit is
+    // by `decide`, so nothing on it can ever be merged.
+    if verb == "submit" && task.no_code && !body["pr_number"].is_null() {
+        return Err(ApiError::invalid_field(
+            "pr_number",
+            podster_core::field_rules::FieldRule::NotForNoCodeTask,
+        ));
+    }
     if !context.reads_for(task, verb) {
         return Ok(None);
     }
@@ -1589,7 +1598,8 @@ pub(super) fn release_status(
     };
     Ok(json!({
         "task_id": task.id,
-        "linked": task.has_linked_repository,
+        // A no-code task (2026-12-03) is linked, but nothing of it goes through the repository, so it reads as not.
+        "linked": task.is_code_task(),
         "pull_request": pull,
         "checks": checks,
         "merge": {

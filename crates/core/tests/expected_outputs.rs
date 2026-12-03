@@ -27,6 +27,7 @@ fn created() -> Task {
             due_at: None,
             follow_up_of: None,
             has_linked_repository: false,
+            no_code: false,
         },
     )
     .unwrap()

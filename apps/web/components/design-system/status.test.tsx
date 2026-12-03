@@ -99,4 +99,10 @@ describe("Count", () => {
     rerender(<Count value={0} label="none" needsYou />);
     expect(container).toBeEmptyDOMElement();
   });
+
+  it("shows a count read from one page with more after it as that many and a plus", () => {
+    const { container } = render(<Count value={50} label="50 or more unread" needsYou more />);
+    expect(container.querySelector('[aria-hidden="true"]')).toHaveTextContent(/^50\+$/);
+    expect(screen.getByText("50 or more unread")).toBeInTheDocument();
+  });
 });

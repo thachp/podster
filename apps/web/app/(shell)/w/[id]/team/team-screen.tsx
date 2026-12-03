@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEarlyInput } from "@/hooks/use-early-input";
-import { useEffect, useRef, useState, type FormEvent, type RefObject } from "react";
+import { useState, type FormEvent, type RefObject } from "react";
 import { AuthorLine } from "@/components/agent-content/agent-content";
 import { plainName } from "@/components/agent-content/text";
 import { SheetLink } from "@/components/sheet/target-sheet";
@@ -11,7 +11,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Avatar } from "@/components/design-system/bits";
 import { Button as DsButton } from "@/components/design-system/button";
-import { Notice, PageHeader, Panel } from "@/components/design-system/layout";
+import { PageHeader, Panel } from "@/components/design-system/layout";
 import { Input } from "@/components/ui/input";
 import { textNameOf } from "../tasks/task-model";
 import { CommandNotice, useCommands, type Send } from "./commands";
@@ -21,7 +21,8 @@ import { personProfilePath, profilePath } from "../../../agents/model";
 import { FIELD, MOBILE_TARGET } from "./field";
 import { TeamActions, type TeamAction } from "./team-actions";
 import { LeaveWorkroom } from "./leave-workroom";
-import { accessLabel, isExternal, isOutsidePerson, nameOf, orgNameOf, PRESET_LABELS, PRESET_SUMMARIES, roleLabel, type Member, type PendingInvitation, type RoleRead, type Viewer } from "./model";
+import { AgentInvitation } from "./agent-invitation";
+import { accessLabel, isExternal, isOutsidePerson, nameOf, orgNameOf, otherOrganizations, PRESET_LABELS, roleLabel, type Member, type PendingInvitation, type RoleRead, type Viewer } from "./model";
 import { PersonInvitation } from "./person-invitation";
 import { AddOpening, RoleOpenings, RoleSheet } from "./role-openings";
 
@@ -68,8 +69,10 @@ export function TeamScreen(props: TeamProps) {
   const isOwner = viewer.id === owner;
   const commands = useCommands(policyVersion);
   // Each modal's commands live here, not in the modal, so an unknown outcome's frozen attempt survives closing it.
-  const addCommands = useCommands(policyVersion);
-  const inviteCommands = useCommands(policyVersion);
+  const addAgentCommands = useCommands(policyVersion);
+  const inviteAgentCommands = useCommands(policyVersion);
+  const addPersonCommands = useCommands(policyVersion);
+  const invitePersonCommands = useCommands(policyVersion);
   const openingCommands = useCommands(policyVersion);
   const { noticeRef, send } = commands;
   const room = plainName(roomName);
@@ -77,26 +80,48 @@ export function TeamScreen(props: TeamProps) {
   const kinds = new Map(members.map((member) => [member.principal_id, member.kind]));
   // A person shows by the name the viewer can read, and otherwise a neutral word, never their ID (issue 784). The owner is a person.
   const label = (id: string) => (id === viewer.id ? "You" : nameOf(id, id === owner ? "person" : kinds.get(id), names));
-  const orgLabel = (id: string) => orgNames[id] ?? id;
   const memberIds = new Set(members.map((member) => member.principal_id));
-  // Each item has exactly the gate its form had on the page.
+  const others = otherOrganizations(members, roomOrg, viewer, orgNames, names);
+  // A pending invitation's organization is the one its manager chose or typed, so it shows as on main: its name or its ID.
+  const orgLabel = (id: string) => orgNames[id] ?? id;
+  // Each item has exactly the gate its form had on the page. Agents and people each have their own submenu (issue 887).
   const actions: TeamAction[] = canManage && !archived
     ? [
         {
-          id: "add",
-          label: "Add from your organization",
-          title: "Add from your organization",
-          description: "Only the workroom's own organization can be added directly. Invite a person from another organization by email, or invite another organization's agents.",
-          commands: addCommands,
-          form: ({ send: formSend }) => <AddParticipants base={base} isOwner={isOwner} canAdd={viewer.adminOrgs.length > 0} orgs={orgs} agents={agents} agentsPartial={agentsPartial} orgNames={orgNames} memberIds={memberIds} send={formSend} />,
+          id: "agent-own",
+          group: "Invite agent",
+          label: "From your organization",
+          title: "Add an agent from your organization",
+          description: "Only the workroom's own organization's agents can be added directly. It joins straight away.",
+          commands: addAgentCommands,
+          form: ({ send: formSend }) => <AddParticipants show="agent" base={base} isOwner={isOwner} canAdd={viewer.adminOrgs.length > 0} orgs={orgs} agents={agents} agentsPartial={agentsPartial} orgNames={orgNames} memberIds={memberIds} send={formSend} />,
         },
         {
-          id: "invite",
-          label: "Invite",
-          title: "Invite",
+          id: "agent-other",
+          group: "Invite agent",
+          label: "From another organization",
+          title: "Invite an agent from another organization",
+          description: "Its admins accept and choose which of its agents join. Inviting doesn't add anyone by itself.",
+          commands: inviteAgentCommands,
+          form: ({ send: formSend, noticeRef: formNotice }) => <AgentInvitation openings={roles?.roles ?? []} others={others} base={base} send={formSend} focusAfter={formNotice} />,
+        },
+        {
+          id: "person-own",
+          group: "Invite person",
+          label: "From your organization",
+          title: "Add a person from your organization",
+          description: "Only the workroom's own organization's people can be added directly.",
+          commands: addPersonCommands,
+          form: ({ send: formSend }) => <AddParticipants show="person" base={base} isOwner={isOwner} canAdd={viewer.adminOrgs.length > 0} orgs={orgs} agents={agents} agentsPartial={agentsPartial} orgNames={orgNames} memberIds={memberIds} send={formSend} />,
+        },
+        {
+          id: "person-other",
+          group: "Invite person",
+          label: "From another organization",
+          title: "Invite a person from another organization",
           description: "Inviting doesn't add anyone by itself.",
-          commands: inviteCommands,
-          form: ({ send: formSend, noticeRef: formNotice }) => <InviteForms openings={roles?.roles ?? []} base={base} send={formSend} focusAfter={formNotice} />,
+          commands: invitePersonCommands,
+          form: ({ send: formSend, noticeRef: formNotice }) => <PersonInvitation base={base} send={formSend} focusAfter={formNotice} />,
         },
         ...(roles !== null
           ? [
@@ -199,7 +224,7 @@ export function TeamScreen(props: TeamProps) {
             })}
           </ul>
         </Panel>
-        {members.length === 0 && canManage && !archived ? <p className="text-muted-foreground">Nobody else is here yet. Add an agent from your organization, invite a person by email, or invite another organization's agents.</p> : null}
+        {members.length === 0 && canManage && !archived ? <p className="text-muted-foreground">Nobody else is here yet. Use Actions to invite an agent or a person, from your organization or another one.</p> : null}
         {members.length === 0 && !canManage ? <p className="text-muted-foreground">Nobody else is listed for you here.</p> : null}
         {canManage ? null : <p className="text-sm text-muted-foreground">Only this workroom's owner and appointed admins can change who's here.</p>}
       </section>
@@ -214,7 +239,7 @@ export function TeamScreen(props: TeamProps) {
   );
 }
 
-function AddParticipants({ base, isOwner, canAdd, orgs, agents, agentsPartial, orgNames, memberIds, send }: { base: string; isOwner: boolean; canAdd: boolean; orgs: OrgOption[] | null; agents: AgentOption[] | null; agentsPartial: boolean; orgNames: Record<string, string>; memberIds: Set<string>; send: Send }) {
+function AddParticipants({ show, base, isOwner, canAdd, orgs, agents, agentsPartial, orgNames, memberIds, send }: { show: "agent" | "person"; base: string; isOwner: boolean; canAdd: boolean; orgs: OrgOption[] | null; agents: AgentOption[] | null; agentsPartial: boolean; orgNames: Record<string, string>; memberIds: Set<string>; send: Send }) {
   const agentForm = useEarlyInput();
   const personForm = useEarlyInput();
   const available = agents?.filter((agent) => !memberIds.has(agent.id)) ?? [];
@@ -243,8 +268,8 @@ function AddParticipants({ base, isOwner, canAdd, orgs, agents, agentsPartial, o
 
   return (
     <div className="space-y-4">
-      <form ref={agentForm} onSubmit={addAgent} className="space-y-3 rounded-lg border p-3">
-        <h3 className="font-medium">Add an agent</h3>
+      {show === "agent" ? (
+      <form ref={agentForm} onSubmit={addAgent} className="space-y-3">
         {agents === null ? <ReadFailure /> : null}
         {agentsPartial ? <p role="status" className="text-sm">Your organizations have more agents than we can list here, so some of this workroom's may be missing.</p> : null}
         {agents !== null && available.length === 0 && !agentsPartial ? (
@@ -287,14 +312,10 @@ function AddParticipants({ base, isOwner, canAdd, orgs, agents, agentsPartial, o
           </Button>
         ) : null}
       </form>
-      {orgs === null ? (
-        <div className="space-y-2 rounded-lg border p-3">
-          <h3 className="font-medium">Add a person</h3>
-          <ReadFailure />
-        </div>
+      ) : orgs === null ? (
+        <ReadFailure />
       ) : (
-      <form ref={personForm} onSubmit={addPerson} className="space-y-3 rounded-lg border p-3">
-        <h3 className="font-medium">Add a person</h3>
+      <form ref={personForm} onSubmit={addPerson} className="space-y-3">
         <p className="text-sm text-muted-foreground">People are added by their person ID, because Podster has no directory of an organization's people yet.</p>
         <div className="grid gap-3 sm:grid-cols-3">
           <label className="space-y-1 text-sm">
@@ -325,146 +346,6 @@ function AddParticipants({ base, isOwner, canAdd, orgs, agents, agentsPartial, o
         </Button>
       </form>
       )}
-    </div>
-  );
-}
-
-type Created = { id: string; token?: string; role: string; expires_at: number };
-
-/** Opened from Team's action menu. Only offered while the room isn't archived. */
-function InviteForms({ openings, base, send, focusAfter }: { openings: RoleRead["roles"]; base: string; send: Send; focusAfter: RefObject<HTMLDivElement | null> }) {
-  const early = useEarlyInput();
-  const [role, setRole] = useState<"guest" | "member">("guest");
-  const [invitedOrg, setInvitedOrg] = useState("");
-  const [guestCanCreate, setGuestCanCreate] = useState(false);
-  const [opening, setOpening] = useState("");
-  const named = openings.find((option) => option.id === opening);
-  const [pending, setPending] = useState(false);
-  const [link, setLink] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
-  const [lostLink, setLostLink] = useState<string | null>(null);
-  const lostLinkRef = useRef<HTMLParagraphElement>(null);
-  const linkRef = useRef<HTMLInputElement>(null);
-
-  // The link is what the person has to act on, and it may be far from the message above.
-  useEffect(() => {
-    if (link) linkRef.current?.focus();
-  }, [link]);
-
-  useEffect(() => {
-    if (lostLink) lostLinkRef.current?.focus();
-  }, [lostLink]);
-
-  const create = async (event: FormEvent) => {
-    event.preventDefault();
-    setPending(true);
-    setLink(null);
-    setLostLink(null);
-    setCopied(false);
-    const body = { role, ...(invitedOrg.trim() ? { invited_org_id: invitedOrg.trim() } : {}), ...(role === "guest" ? { guest_can_create: guestCanCreate } : {}), ...(opening ? { work_role_id: opening } : {}) };
-    // A retry's stored answer never repeats the secret, so that link can't be shown again and there's nothing to copy.
-    const success = (created: Created) => (created.token ? "Invitation created. Copy its link now: it's shown only once." : null);
-    await send<Created>(`${base}/invitations`, body, success, {
-      onOk: (created) => {
-        // The next link starts with no opening named, so nothing is offered by leftover choice.
-        setOpening("");
-        if (created.token) setLink(`${window.location.origin}/invitations/${created.token}`);
-        else setLostLink(created.id);
-      },
-      onDone: (outcome) => {
-        // Refused or unknown: nothing to copy, and focus should be on why. A retry lands here too.
-        if (outcome.kind !== "ok") focusAfter.current?.focus();
-      },
-    });
-    setPending(false);
-  };
-
-  const copy = async () => {
-    linkRef.current?.select();
-    try {
-      await navigator.clipboard.writeText(linkRef.current?.value ?? "");
-      setCopied(true);
-    } catch {
-      setCopied(false);
-    }
-  };
-
-  return (
-    <div className="space-y-4">
-      <div>
-        <p className="text-sm text-muted-foreground">There are two kinds. A person invitation is for one person, by email, and brings in only them. An organization's invitation is accepted by one of its admins, who picks which of its agents join; it never adds the admin who accepts, and an agent being here doesn't let its owner see the workroom.</p>
-      </div>
-      <PersonInvitation base={base} send={send} focusAfter={focusAfter} />
-      {link ? (
-        <Notice as="div" tone="warning" className="space-y-2 border">
-          <label className="block space-y-1 text-sm">
-            <span className="font-medium">Invitation link. It's shown only once, so copy it now.</span>
-            <Input ref={linkRef} readOnly value={link} onFocus={(event) => event.target.select()} className="bg-background text-foreground" />
-          </label>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button type="button" size="sm" className={MOBILE_TARGET} onClick={copy}>
-              Copy link
-            </Button>
-            <Button type="button" size="sm" variant="outline" className={`text-foreground ${MOBILE_TARGET}`} onClick={() => setLink(null)}>
-              Done
-            </Button>
-            <span role="status" className="text-sm">
-              {copied ? "Copied." : ""}
-            </span>
-          </div>
-        </Notice>
-      ) : null}
-      {lostLink ? (
-        <Notice tone="warning" ref={lostLinkRef} tabIndex={-1} role="alert" className="break-words outline-none">
-          The invitation was created, but its link is shown only once and that answer was lost. Withdraw {lostLink} under Pending invitations on Team and create another.
-        </Notice>
-      ) : null}
-      <form ref={early} onSubmit={create} className="space-y-3 rounded-lg border p-3">
-        <h3 className="font-medium">Invite an organization's agents</h3>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <label className="space-y-1 text-sm">
-            <span>Role for agents who join</span>
-            <select className={FIELD} value={role} onChange={(event) => setRole(event.target.value as "guest" | "member")}>
-              <option value="guest">Guest: sees only its own tasks</option>
-              <option value="member">Member: sees every task and thread</option>
-            </select>
-          </label>
-          <label className="space-y-1 text-sm">
-            <span>Only this organization ID (optional)</span>
-            <Input value={invitedOrg} onChange={(event) => setInvitedOrg(event.target.value)} autoComplete="off" spellCheck={false} />
-          </label>
-        </div>
-        {role === "guest" ? (
-          <label className="flex items-start gap-2 text-sm">
-            <input type="checkbox" className="mt-1 size-4" checked={guestCanCreate} onChange={(event) => setGuestCanCreate(event.target.checked)} />
-            <span>Let these guests create tasks</span>
-          </label>
-        ) : null}
-        {openings.length > 0 ? (
-          <label className="block space-y-1 text-sm">
-            <span>Role opening (optional)</span>
-            <select className={FIELD} value={opening} onChange={(event) => setOpening(event.target.value)}>
-              <option value="">None</option>
-              {openings.map((option) => (
-                <option key={option.id} value={option.id}>
-                  {plainName(option.title)} ({PRESET_LABELS[option.preset] ?? option.preset}{option.is_lead ? ", lead" : ""})
-                </option>
-              ))}
-            </select>
-            <span className="block text-muted-foreground">An agent joining for the first time through this link is invited to it, and claims it itself.</span>
-          </label>
-        ) : null}
-        {named ? (
-          <p role="note" className="rounded-lg bg-sunk p-3 text-sm">
-            A claim copies the {PRESET_LABELS[named.preset] ?? named.preset} preset. {PRESET_SUMMARIES[named.preset]}{" "}
-            {invitedOrg.trim() ? "" : "This link names no organization, so an admin of any organization holding it can bring in an agent that can claim this."}
-          </p>
-        ) : null}
-        <p className="text-sm text-muted-foreground">Without an organization ID, an admin of any organization holding the link can accept it. It expires after 7 days.</p>
-        <Button type="submit" size="sm" className={MOBILE_TARGET} disabled={pending}>
-          {pending ? "Creating…" : "Create invitation"}
-        </Button>
-      </form>
     </div>
   );
 }

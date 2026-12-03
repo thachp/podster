@@ -6,9 +6,10 @@ import { currentUrl, setUrl } from "@/test/next-navigation";
 
 const clientQuery = vi.fn();
 const clientCommand = vi.fn();
-// The Sidebar's agent shortcuts read the directory on their own (issue 893); those reads aren't ⌘K's, so they're answered apart.
+// The Sidebar reads on its own: Today's count reads notifications (issue 888) and the agent shortcuts read the directory
+// (issue 893). Those reads aren't ⌘K's, so they're answered apart.
 vi.mock("@/lib/gateway/client", () => ({
-  clientQuery: (path: string, ...rest: unknown[]) => (path === "/api/agents" ? Promise.resolve({ ok: false, status: 503, code: "unavailable" }) : clientQuery(path, ...rest)),
+  clientQuery: (path: string, ...rest: unknown[]) => (path.startsWith("/api/v1/notifications") || path === "/api/agents" ? Promise.resolve({ ok: false, status: 503, code: "unavailable" }) : clientQuery(path, ...rest)),
   clientCommand: (...args: unknown[]) => clientCommand(...args),
 }));
 
@@ -44,7 +45,7 @@ beforeEach(() => {
 
 const shell = () =>
   render(
-    <AppShell unread={0} account={account} room={{ id: "ws_1", name: "Billing v2", canManage: true }}>
+    <AppShell account={account} room={{ id: "ws_1", name: "Billing v2", canManage: true }}>
       <Board />
     </AppShell>,
   );
@@ -138,7 +139,7 @@ describe("⌘K", () => {
 
   it("forgets the room list when the person switches organization", async () => {
     render(
-      <AppShell unread={0} account={{ ...account, organizations: [{ id: "org_1", name: "Acme", personal: false }, { id: "org_2", name: "Beta", personal: false }], currentOrg: "org_1" }}>
+      <AppShell account={{ ...account, organizations: [{ id: "org_1", name: "Acme", personal: false }, { id: "org_2", name: "Beta", personal: false }], currentOrg: "org_1" }}>
         <Board />
       </AppShell>,
     );
@@ -205,7 +206,7 @@ describe("⌘K", () => {
 
   it("offers Settings and its Rules and Code and releases to everyone in the room, and finds visibility on Brief and Settings", async () => {
     render(
-      <AppShell unread={0} account={account} room={{ id: "ws_1", name: "Billing v2", canManage: false }}>
+      <AppShell account={account} room={{ id: "ws_1", name: "Billing v2", canManage: false }}>
         <Board />
       </AppShell>,
     );
@@ -223,7 +224,7 @@ describe("⌘K", () => {
   it("forgets a page's tasks once the page has gone", async () => {
     const { rerender } = shell();
     rerender(
-      <AppShell unread={0} account={account} room={{ id: "ws_1", name: "Billing v2", canManage: true }}>
+      <AppShell account={account} room={{ id: "ws_1", name: "Billing v2", canManage: true }}>
         <p>Elsewhere</p>
       </AppShell>,
     );

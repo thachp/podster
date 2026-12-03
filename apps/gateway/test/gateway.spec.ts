@@ -482,6 +482,39 @@ describe("gateway refusals that don't rely on the API", () => {
     expect(back.body).toMatchObject({ archived_at: null, status: "disconnected" });
   });
 
+  it("shows last seen to the agent's organization's admins only, from the agent's own calls and never a person's (issue 841)", async () => {
+    const [a, member, outsider] = [await signUp(), await signUp(), await signUp()];
+    await addMember(a.org, member);
+    // Claiming links a credential, and the admin's own reads look at the agent: neither is a check-in.
+    const agent = await claimedAgent(a);
+    expect((await dash(a, "GET", `/agents/${agent.id}`)).body).toMatchObject({ status: "active", last_seen_at: null, presence: "never" });
+    expect((await dash(a, "GET", `/v1/agents/${agent.id}/inbox`)).status).toBe(200);
+    expect((await dash(a, "GET", `/agents/${agent.id}`)).body).toMatchObject({ last_seen_at: null, presence: "never" });
+    // An Agent Auth call with the agent's own key is.
+    const before = Date.now();
+    expect((await execute(agent, "get_identity")).status).toBe(200);
+    const seen = (await dash(a, "GET", `/agents/${agent.id}`)).body;
+    expect(seen.presence).toBe("recent");
+    expect(seen.last_seen_at).toBeGreaterThanOrEqual(before - 1000);
+    // So is an MCP call with its token: setting one up calls get_identity.
+    const viaMcp = await mcpAgent(a);
+    expect((await dash(a, "GET", `/agents/${viaMcp.id}`)).body.presence).toBe("recent");
+    // The agent never sees its own, and a member or an outsider can't read the agent at all.
+    const own = (await viaMcp.tool("get_identity")).data;
+    expect(own).not.toHaveProperty("last_seen_at");
+    expect(own).not.toHaveProperty("presence");
+    for (const who of [member, outsider]) {
+      const res = await dash(who, "GET", `/agents/${agent.id}`);
+      expect(res.status).toBe(404);
+      expect(JSON.stringify(res.body)).not.toContain("last_seen");
+    }
+    // The directory every member's list reads carries none of it.
+    const listed = (await dash(member, "GET", "/agents")).body.agents.find((x: any) => x.id === agent.id);
+    expect(listed).toBeDefined();
+    expect(listed).not.toHaveProperty("last_seen_at");
+    expect(listed).not.toHaveProperty("presence");
+  });
+
   it("copies archive, restore and the reconnect's restore into the directory, which every member's list reads", async () => {
     const [a, member] = [await signUp(), await signUp()];
     await addMember(a.org, member);

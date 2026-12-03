@@ -10,8 +10,8 @@ import { EmptyState, Panel } from "@/components/design-system/layout";
 import { SheetLink } from "@/components/sheet/target-sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { clientQuery } from "@/lib/gateway/client";
-import { ConnectionBadge } from "./connection-badge";
-import { initialsOf, isArchived, onStatusAnnounced, type AgentConnection, type ConnectionStatus, type DirectoryAgent } from "./model";
+import { ConnectionBadge, LastSeen } from "./connection-badge";
+import { initialsOf, isArchived, onStatusAnnounced, seenOf, type AgentConnection, type ConnectionStatus, type DirectoryAgent, type Seen } from "./model";
 
 export type AgentRow = {
   agent: DirectoryAgent;
@@ -26,8 +26,9 @@ export const MAX_STATUS_READS = 12;
 /**
  * A read's answer, fetched here or announced by a Sheet, with the directory's `revoked_at` the row had when it came.
  * `archived` is the owner's hide (issue 783) as the read saw it, and `archivedUnder` the directory's `archived_at` then.
+ * `seen` is its last check-in (issue 841), which only the agent's own read carries, and only to its organization's admins.
  */
-type Read = { status: ConnectionStatus | null; archived: boolean; under: number | null; archivedUnder: number | null };
+type Read = { status: ConnectionStatus | null; archived: boolean; under: number | null; archivedUnder: number | null; seen: Seen | null };
 
 /**
  * A read still counts while the directory's `revoked_at` is what it was when the read came. Once that changes (a disconnect
@@ -75,7 +76,7 @@ function useStatuses(rows: AgentRow[]) {
       // Read under this value already, or being read under it. Anything else (never asked, or a stale read) is asked again.
       if (read ? read.under === under : askedUnder.current.get(id) === under) continue;
       if (spent.current >= MAX_STATUS_READS) {
-        setReads((previous) => (id in previous ? previous : { ...previous, [id]: { status: null, archived: false, under, archivedUnder: agent.archived_at ?? null } }));
+        setReads((previous) => (id in previous ? previous : { ...previous, [id]: { status: null, archived: false, under, archivedUnder: agent.archived_at ?? null, seen: null } }));
         continue;
       }
       spent.current += 1;
@@ -88,7 +89,7 @@ function useStatuses(rows: AgentRow[]) {
         .then((result) => {
           // A newer ask, or a Sheet's answer since, wins over this one.
           if (latest.current.get(id) !== ask) return;
-          setReads((previous) => ({ ...previous, [id]: { status: result?.ok ? result.data.status : null, archived: result?.ok ? isArchived(result.data) : false, under, archivedUnder } }));
+          setReads((previous) => ({ ...previous, [id]: { status: result?.ok ? result.data.status : null, archived: result?.ok ? isArchived(result.data) : false, under, archivedUnder, seen: result?.ok ? seenOf(result.data) : null } }));
         });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -96,9 +97,9 @@ function useStatuses(rows: AgentRow[]) {
 
   useEffect(
     () =>
-      onStatusAnnounced((id, status, archived) => {
+      onStatusAnnounced((id, status, archived, seen) => {
         latest.current.set(id, (latest.current.get(id) ?? 0) + 1);
-        setReads((previous) => ({ ...previous, [id]: { status, archived, under: revokedRef.current.get(id) ?? null, archivedUnder: archivedRef.current.get(id) ?? null } }));
+        setReads((previous) => ({ ...previous, [id]: { status, archived, under: revokedRef.current.get(id) ?? null, archivedUnder: archivedRef.current.get(id) ?? null, seen } }));
       }),
     [],
   );
@@ -106,6 +107,11 @@ function useStatuses(rows: AgentRow[]) {
     const read = reads[row.agent.id];
     if (!read) return row.canOpen ? undefined : null;
     return current(read, row.agent.revoked_at);
+  };
+  /** The last check-in, from the same read as the status, so a stale read shows neither. */
+  const seenOfRow = (row: AgentRow): Seen | null => {
+    const read = reads[row.agent.id];
+    return read && current(read, row.agent.revoked_at) !== null ? read.seen : null;
   };
   /**
    * The directory's `archived_at` groups every row, past the read cap and for members who can't read the agent. A read that
@@ -119,7 +125,7 @@ function useStatuses(rows: AgentRow[]) {
     if (read && current(read, row.agent.revoked_at) !== null && read.archivedUnder === directory) return read.archived;
     return directory !== null;
   };
-  return { statusOf, archivedOf };
+  return { statusOf, archivedOf, seenOf: seenOfRow };
 }
 
 /**
@@ -133,11 +139,12 @@ export function isDisconnected(row: AgentRow, status: ConnectionStatus | null | 
 }
 
 export function AgentList({ rows, truncated, canConnect }: { rows: AgentRow[]; truncated: boolean; canConnect: boolean }) {
-  const { statusOf, archivedOf } = useStatuses(rows);
+  const { statusOf, archivedOf, seenOf: seenOfRow } = useStatuses(rows);
   if (rows.length === 0) {
     return <EmptyState>{canConnect ? "Your organizations have no agents yet. Add one to give it an identity here." : "Your organizations have no agents yet. An organization admin can add one."}</EmptyState>;
   }
   const statuses = Object.fromEntries(rows.map((row) => [row.agent.id, statusOf(row)]));
+  const seen = Object.fromEntries(rows.map((row) => [row.agent.id, seenOfRow(row)]));
   const archived = rows.filter((row) => archivedOf(row, statuses[row.agent.id]));
   const disconnected = rows.filter((row) => isDisconnected(row, statuses[row.agent.id]) && !archivedOf(row, statuses[row.agent.id]));
   const listed = rows.filter((row) => !isDisconnected(row, statuses[row.agent.id]));
@@ -145,20 +152,20 @@ export function AgentList({ rows, truncated, canConnect }: { rows: AgentRow[]; t
     <>
       {listed.length > 0 ? (
         <Panel>
-          <Rows rows={listed} statuses={statuses} />
+          <Rows rows={listed} statuses={statuses} seen={seen} />
         </Panel>
       ) : null}
       {disconnected.length > 0 ? (
         <details className="rounded-[14px] border border-border bg-surface">
-          <summary className="min-h-6 w-fit cursor-pointer rounded-sm px-4 py-3 text-sm font-medium outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:ring-inset">Disconnected ({disconnected.length})</summary>
-          <Rows rows={disconnected} statuses={statuses} className="border-t border-border" />
+          <summary className="min-h-6 w-fit cursor-pointer rounded-sm px-4 py-3 text-sm font-medium outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:ring-inset">Access revoked ({disconnected.length})</summary>
+          <Rows rows={disconnected} statuses={statuses} seen={seen} className="border-t border-border" />
         </details>
       ) : null}
       {archived.length > 0 ? (
         <details className="rounded-[14px] border border-border bg-surface">
           <summary className="min-h-6 w-fit cursor-pointer rounded-sm px-4 py-3 text-sm font-medium outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:ring-inset">Archived ({archived.length})</summary>
           <p className="border-t border-border px-4 py-3 text-sm text-muted-foreground">Hidden from your list. Their workrooms, tasks and history are kept. Open one to restore it.</p>
-          <Rows rows={archived} statuses={statuses} className="border-t border-border" />
+          <Rows rows={archived} statuses={statuses} seen={seen} className="border-t border-border" />
         </details>
       ) : null}
       {truncated ? <p className="text-sm text-muted-foreground">Showing the newest 500 agents. There are more, and there&apos;s no way to page to them yet.</p> : null}
@@ -170,9 +177,11 @@ export { initialsOf };
 
 /**
  * The demo's agent cards as rows: the agent's square, its name and organization, what it says about itself, and its state in
- * words. Only an admin of its organization opens it, and only a read says its state: the directory never guesses it.
+ * words. Only an admin of its organization opens it, and only a read says its state: the directory never guesses it. An active
+ * agent shows when it was last seen instead of its access (issue 841), with no Paired badge: its access is in its Sheet. One
+ * whose access was revoked, or is being, shows that.
  */
-function Rows({ rows, statuses, className }: { rows: AgentRow[]; statuses: Record<string, ConnectionStatus | null | undefined>; className?: string }) {
+function Rows({ rows, statuses, seen, className }: { rows: AgentRow[]; statuses: Record<string, ConnectionStatus | null | undefined>; seen: Record<string, Seen | null>; className?: string }) {
   return (
     <ul className={className}>
       {rows.map(({ agent, organization, canOpen }) => {
@@ -198,6 +207,8 @@ function Rows({ rows, statuses, className }: { rows: AgentRow[]; statuses: Recor
                 <Skeleton aria-hidden className="h-5 w-20" />
               ) : status === null ? (
                 <span className="text-xs text-muted-foreground">Open for status</span>
+              ) : status === "active" ? (
+                <LastSeen seen={seen[agent.id] ?? null} />
               ) : (
                 <ConnectionBadge status={status} />
               )}

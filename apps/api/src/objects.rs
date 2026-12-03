@@ -322,7 +322,7 @@ pub(crate) async fn queue_scan(
 async fn uploader_still_here(env: &Env, begun: &Value) -> R<()> {
     let uploader = begun["uploader"].as_str().unwrap_or_default();
     if begun["agent"].as_bool() == Some(true) {
-        crate::principal::check_active(env, uploader, begun["gen"].as_u64(), None).await
+        crate::principal::check_active(env, uploader, begun["gen"].as_u64(), None, false).await
     } else {
         crate::principal::check_not_departed(
             env,

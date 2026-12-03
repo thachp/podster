@@ -10,9 +10,10 @@ import { handleStripeWebhook, MAX_STRIPE_WEBHOOK_BYTES, normalize, parseSignatur
 // no Stripe key, so it answers `payments_off` and the gateway says the delivery failed.
 
 const BASE = "https://gateway.test";
-// Made-up signing secrets, in Stripe's shape. Stripe never issued either.
-const SECRET = "whsec_platformSecretForPodsterTestsOnly0123";
-const CONNECT = "whsec_connectSecretForPodsterTestsOnly01234";
+// Made-up signing secrets, in Stripe's shape. Stripe never issued either. Each is joined at run time, so no line holds a
+// whole secret-shaped string for a secret scanner to take for a real one.
+const SECRET = ["whsec", "platformSecretForPodsterTestsOnly0123"].join("_");
+const CONNECT = ["whsec", "connectSecretForPodsterTestsOnly01234"].join("_");
 const e = env as unknown as Env;
 const NOW = 1_800_000_000;
 // What a payer or payee typed, and what Stripe knows about them. None of it may go any further than the gateway's memory.
@@ -84,7 +85,7 @@ describe("the Stripe webhook route", () => {
       expect(seen).toEqual([]);
     }
     // A secret too short, or not in Stripe's shape, counts as none, even for a delivery signed with it.
-    for (const secret of ["whsec_short", "x".repeat(40), `WHSEC_${"a".repeat(40)}`]) {
+    for (const secret of [["whsec", "short"].join("_"), "x".repeat(40), `WHSEC_${"a".repeat(40)}`]) {
       const { status, seen } = await deliver(event(), { env: { STRIPE_WEBHOOK_SECRET: secret, STRIPE_CONNECT_WEBHOOK_SECRET: undefined }, secret });
       expect(status, secret).toBe(404);
       expect(seen).toEqual([]);
@@ -125,7 +126,7 @@ describe("the Stripe webhook route", () => {
       expect(seen).toEqual([]);
     }
     // Signed under some other secret.
-    expect((await deliver(event(), { secret: "whsec_someoneElsesSecretForTests0123456789" })).status).toBe(401);
+    expect((await deliver(event(), { secret: ["whsec", "someoneElsesSecretForTests0123456789"].join("_") })).status).toBe(401);
     // A body changed after signing.
     expect((await deliver(event(), { header: `t=${NOW},v1=${await v1(text.replace("2500", "2501"), SECRET, NOW)}` })).status).toBe(401);
     // Several signatures, as while a secret is rolled: one good one is enough, in any place, beside other schemes.

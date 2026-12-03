@@ -128,6 +128,15 @@ impl Stripe {
         if !(200..300).contains(&status) {
             return Err(Failure::Status(status));
         }
+        // A write's answer is taken only as a test-mode object, as a read's is.
+        let fields = Answer {
+            id: answer["id"].as_str(),
+            object: answer["object"].as_str(),
+            livemode: answer["livemode"].as_bool(),
+        };
+        if !policy::write_answer_matches(&fields) {
+            return Err(Failure::Unreadable);
+        }
         Ok(answer)
     }
 }

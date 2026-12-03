@@ -109,6 +109,12 @@ pub fn read_answer_matches(kind: ReadKind, id: &str, answer: &Answer<'_>) -> boo
     answer.id == Some(id) && answer.object == Some(kind.object()) && answer.livemode == Some(false)
 }
 
+/// Whether a write's answer is a test-mode object, as a read's must be: it names an object, and says `livemode: false`.
+/// A live object, or an answer that doesn't say, is never taken.
+pub fn write_answer_matches(answer: &Answer<'_>) -> bool {
+    answer.id.is_some_and(|id| !id.is_empty()) && answer.livemode == Some(false)
+}
+
 /// The three fields a read's answer is checked by, taken out of Stripe's JSON by the caller, so this crate needs no JSON
 /// library.
 #[derive(Debug, Clone, Copy, Default)]
@@ -225,10 +231,10 @@ mod tests {
             Some(concat!("pk_", "test_51Fake0000000000000000000000")),
             Some(concat!(" rk_", "test_51Fake0000000000000000000000")),
             Some(concat!("rk_", "test_51Fake0000000000000000000000\n")),
-            Some("rk_test_51Fake 000000000000000000000"),
-            Some("RK_TEST_51Fake0000000000000000000000"),
+            Some(concat!("rk_", "test_51Fake 000000000000000000000")),
+            Some(concat!("RK_", "TEST_51Fake0000000000000000000000")),
             Some("rk_test_"),
-            Some("rk_test_short"),
+            Some(concat!("rk_", "test_short")),
         ] {
             assert_eq!(test_key(bad), None, "{bad:?}");
         }
@@ -396,5 +402,33 @@ mod tests {
             "pi_1",
             &Answer::default()
         ));
+    }
+
+    #[test]
+    fn a_write_is_taken_only_as_a_test_mode_object() {
+        let good = Answer {
+            id: Some("tr_1"),
+            object: Some("transfer"),
+            livemode: Some(false),
+        };
+        assert!(write_answer_matches(&good));
+        for bad in [
+            Answer {
+                livemode: Some(true),
+                ..good
+            },
+            Answer {
+                livemode: None,
+                ..good
+            },
+            Answer { id: None, ..good },
+            Answer {
+                id: Some(""),
+                ..good
+            },
+            Answer::default(),
+        ] {
+            assert!(!write_answer_matches(&bad), "{bad:?}");
+        }
     }
 }

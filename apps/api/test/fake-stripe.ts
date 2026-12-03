@@ -18,7 +18,7 @@ export const FAKE_STRIPE = {
   liveKey: ["rk", "live", "FakeKeyForPodsterTests000000000000"].join("_"),
 };
 
-/** How a read of one ID misbehaves, for its next `times` reads. */
+/** How a read of one ID, or a write under one idempotency key, misbehaves, for its next `times` calls. */
 type Fault = { id: string; times: number; kind: "status" | "live" | "other_id" | "wrong_object" };
 type Call = { method: string; path: string; id: string | null; version: string | null; keyed: boolean; idempotencyKey: string | null; contentType: string | null; body: string };
 
@@ -58,7 +58,12 @@ export async function fakeStripe(request: Request): Promise<Response | null> {
   };
   calls.push(call);
   if (!call.keyed) return json({ error: { type: "invalid_request_error" } }, 401);
-  if (request.method === "POST") return json({ id: "obj_FakeWrite", object: "fake", livemode: false });
+  if (request.method === "POST") {
+    // A write's fault is scripted by its idempotency key, which names Podster's record and the step.
+    const fault = faults.find((f) => f.id === call.idempotencyKey && f.times > 0);
+    if (fault) fault.times--;
+    return json({ id: "obj_FakeWrite", object: "fake", ...(fault?.kind === "live" ? { livemode: true } : fault?.kind === "wrong_object" ? {} : { livemode: false }) });
+  }
   if (request.method !== "GET" || !read) return json({ error: { type: "invalid_request_error" } }, 404);
   const [, kind, id] = read;
   const fault = faults.find((f) => f.id === id && f.times > 0);

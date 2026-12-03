@@ -231,4 +231,15 @@ describe("the Stripe client's writes", () => {
     }
     expect((await stripeCalls(`path=${path}`)).length - before).toBe(2);
   });
+
+  it("takes a write's answer only as a test-mode object, as a read's (F4.4)", async () => {
+    const write = async (body: object) => (await (await SELF.fetch("https://api.internal/test/stripe-write", { method: "POST", body: JSON.stringify(body) })).json()) as any;
+    for (const kind of ["live", "wrong_object"]) {
+      const pay = `pay_${crypto.randomUUID().replaceAll("-", "")}`;
+      await fault(`podster:${pay}:transfer`, kind);
+      expect((await write({ path: "/v1/transfers", record: pay, step: "transfer", fields: [] })).failure, kind).toBe("unreadable");
+      // The same write again, now answered in test mode, is taken.
+      expect((await write({ path: "/v1/transfers", record: pay, step: "transfer", fields: [] })).answer?.id, kind).toBe("obj_FakeWrite");
+    }
+  });
 });

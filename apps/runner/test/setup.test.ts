@@ -541,6 +541,16 @@ describe("the setup command", () => {
     expect(same.policy.writes).toBe(0);
   });
 
+  it("E10: a room already in the policy that Podster names no repository for names the paired agent and the grant it needs", async () => {
+    const s = setup({ answers: [], room: ROOM, text: policyWith(null), facts: { room_id: ROOM, org_id: OWNER } });
+    expect(await s.run()).toBe(0);
+    expect(s.policy.writes).toBe(0);
+    expect(s.text()).toContain("nothing to compare yet");
+    expect(s.text()).toContain("Runner is paired as agent agt_runner");
+    expect(s.text()).toContain("ask the room's owner or an admin to give that agent a push grant");
+    expect(s.text()).toContain(`run setup --room ${ROOM} again to add it to policy.json`);
+  });
+
   it("explains another organization's room it isn't told the organization of, and asks nothing about it", async () => {
     const s = setup({ answers: ["y"], room: ROOM, facts: { room_id: ROOM } });
     expect(await s.run()).toBe(0);
@@ -548,6 +558,7 @@ describe("the setup command", () => {
     expect([saved.owner_org, roomOf(saved).allowed_orgs, roomOf(saved).repository]).toEqual([OWNER, [], null]);
     expect(s.text()).toContain("add that organization's org_… ID to the room's allowed_orgs yourself");
     expect(s.text()).toContain("not known to this agent");
+    expect(s.text()).toContain(`ask the room's owner or an admin for that grant, then run \`setup --room ${ROOM}\` again`);
     expect(s.t.out).not.toContain("Allow tasks from");
   });
 

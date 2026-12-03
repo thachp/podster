@@ -186,6 +186,40 @@ export function orgNameOf(id: string, orgNames: Record<string, string>) {
   return name !== undefined ? plainName(name) : ANOTHER_ORGANIZATION;
 }
 
+/** "A", "A and B", or "A, B and 2 more". */
+const peopleList = (named: string[]) => (named.length === 1 ? named[0]! : named.length === 2 ? `${named[0]} and ${named[1]}` : `${named[0]}, ${named[1]} and ${named.length - 2} more`);
+
+/** Another organization the room already holds someone from, as a choice for an invitation bound to it (issue 887). */
+export type OtherOrganization = { id: string; label: string };
+
+/**
+ * The organizations other than the room's own that someone here already belongs to, so an agent invitation can be bound
+ * to one of them with `invited_org_id` and sent through that member. Only what the room's own read already shows the
+ * viewer: never a directory of anyone's organizations or agents. Each is named by the viewer's own organizations' read,
+ * then as "Organization of" the people and agents from it the viewer can already name on member rows, and otherwise as
+ * "Another organization" with an ordinal in member order. Never by its raw ID (issue 784, as `orgNameOf`). Display only:
+ * the invited organization's admins accept, and Rust decides.
+ */
+export function otherOrganizations(members: Pick<Member, "principal_id" | "kind" | "org_id">[], roomOrg: string | null | undefined, viewer: Pick<Viewer, "orgs">, orgNames: Record<string, string>, names: Record<string, string>): OtherOrganization[] {
+  const outside = (org: string) => (typeof roomOrg === "string" ? org !== roomOrg : !viewer.orgs.includes(org));
+  const named = new Map<string, string[]>();
+  for (const member of members) {
+    if (!outside(member.org_id)) continue;
+    const found = named.get(member.org_id) ?? [];
+    const name = names[member.principal_id];
+    if (name !== undefined && name.trim()) found.push(plainName(name));
+    named.set(member.org_id, found);
+  }
+  let unnamed = 0;
+  return [...named].map(([id, found]) => {
+    const known = orgNames[id];
+    if (known !== undefined) return { id, label: plainName(known) };
+    if (found.length > 0) return { id, label: `Organization of ${peopleList(found)}` };
+    unnamed += 1;
+    return { id, label: `${ANOTHER_ORGANIZATION} ${unnamed}` };
+  });
+}
+
 /** What a person is called when no read gives the viewer their name. */
 export const UNNAMED_PERSON = "Unnamed person";
 
@@ -207,7 +241,7 @@ export function explainRefusal(code: string, status = 400) {
   if (status >= 500) return "We can't tell whether this saved. Refresh before trying again.";
   switch (code) {
     case "invitation_required":
-      return "Only the workroom's own organization can be added directly. Invite a person from another organization by email, or send an invitation for another organization's agents. Nothing changed.";
+      return "Only the workroom's own organization can be added directly. Invite a person from another organization by email, or send another organization an invitation for its agents: its admins choose which join. Nothing changed.";
     case "not_in_organization":
       return "That person isn't in this workroom's organization, so they couldn't act on the role. Invite them to the organization first. Nothing changed.";
     case "workspace_archived":

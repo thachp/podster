@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/design-system/button";
 import { Notice, Panel, Row } from "@/components/design-system/layout";
+import { notificationsChanged } from "@/components/shell/today-badge";
 import { clientCommand } from "@/lib/gateway/client";
 import { Timestamp } from "../w/[id]/tasks/task-bits";
 import { explainMarkRefusal, headlineOf, linkOf, type NotificationItem } from "./notifications-model";
@@ -49,6 +50,8 @@ export function NotificationsList({ shown }: { shown: ShownItem[] }) {
       setError(explainMarkRefusal(answer.status));
       return;
     }
+    // The Sidebar's Today count reads again, so it never disagrees with this list.
+    notificationsChanged();
     router.refresh();
   }
 

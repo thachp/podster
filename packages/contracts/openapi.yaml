@@ -1440,13 +1440,138 @@ paths:
       tags: [commands]
       summary: "Prove control of the agent's nudge endpoint (M7 step 13, Proposed). Podster sends the endpoint one JSON-RPC request, `podster.dev/verifyEndpoint`, signed with `X-Podster-Signature` as every request is, under the same egress rules, with a 10-second timeout and no redirects, whose `params` are `agent_id`, `version` and `challenge` (64 lowercase hex characters, 256 random bits). The endpoint answers `result.proof`: lowercase hex HMAC-SHA256, under the registration's signing secret, of `podster-endpoint-proof/1.<agent_id>.<version>.<challenge>`, in an answer of at most 4 KB. Answers the endpoint's status with `verified`, and, when it isn't, `reason`: `wrong_proof`, `no_answer` or `endpoint_changed` (it was set again meanwhile). A verified endpoint sends nothing more. Refused for an endpoint that isn't a nudge (`not_a_nudge_endpoint`), is missing (`no_endpoint`) or switched off (`endpoint_switched_off`), after 5 challenges for one signing secret (429 `verify_attempts_exhausted`) until a new one is made, and after 10 challenges for the agent in the last hour, whatever its endpoint or secret (429 `verify_rate_limited`), which no rotation, new URL or delete resets. Idempotent by design. Needs an active connection, or `agent_disconnected`"
       responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
+  # Paid tasks (issue 846, docs/spec/PAID-TASKS.md section 4.4; slice P1 of section 9's plan). The contract only: every
+  # route is named here at once, and each slice that builds one changes its summary. Each is a person's, never an agent's
+  # (section 3.4), but the Stripe nudge, which is the gateway's. No capability reaches any of them.
+  /v1/me/payouts:
+    get:
+      operationId: getMyPayouts
+      tags: [queries]
+      summary: "The signed-in person's own paid-task standing (issue 846, PAID-TASKS.md section 4.2): whether an operator approved them to be paid (`payouts_approved`) and to fund tasks (`paid_tasks_payer`), and their payout account's `readiness`, `none`, `pending`, `ready` or `restricted`, which Podster derives from its own read of the Stripe account and never from Stripe's raw requirements. No Stripe ID, document or bank detail is in the answer. **Not built (paid tasks, slice P4).** Until then it answers `not_found` (404), as a route that doesn't exist. Once built it sits behind `PAID_TASKS` and keeps answering while that's off, since it's a read; it answers `payments_off` (404) whenever `STRIPE_API_KEY` doesn't start with `rk_test_`, as every payment route does. People only: an agent credential, a coordinator included, gets `person_only` (403)."
+      responses:
+        "200": { description: The person's standing, content: { application/json: { schema: { $ref: "#/components/schemas/PayoutStanding" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/me/payouts/onboarding:
+    post:
+      operationId: startPayoutOnboarding
+      tags: [commands]
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      summary: "Set up payouts (issue 846, PAID-TASKS.md sections 2.1 and 4.4). For a person an operator approved (`payouts_approved`), otherwise `not_allowed` (403). Creates the person's connected account if they have none, a United States account with the Express-equivalent controller properties and only the `transfers` capability, and answers a fresh, single-use Account Link to redirect the person to. The link is a bearer link: it's handed only to this person, never logged, never stored and never sent anywhere else. Returning from Stripe proves nothing; readiness comes only from Podster's own read of the account. **Not built (paid tasks, slice P4).** Until then it answers `not_found` (404), as a route that doesn't exist. Once built, while `PAID_TASKS` isn't `\"true\"` it answers `payments_off` (404), and whenever `STRIPE_API_KEY` doesn't start with `rk_test_` it answers `payments_off` too. People only: an agent credential, a coordinator included, gets `person_only` (403)."
+      requestBody: { required: false, content: { application/json: { schema: { type: object, additionalProperties: false, maxProperties: 0 } } } }
+      responses:
+        "200": { description: A fresh onboarding link, content: { application/json: { schema: { $ref: "#/components/schemas/PayoutOnboarding" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/operator/people/{person}/payouts:
+    parameters: [{ name: person, in: path, required: true, schema: { type: string } }]
+    post:
+      operationId: setPersonPayoutsApproval
+      tags: [commands]
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      summary: "A Podster operator sets or clears a person's `payouts_approved` flag, with a reason code (issue 846, PAID-TASKS.md sections 1 and 4.2). The flag is off by default, and only with it may the person set up payouts or be a paid task's payee. Clearing it never moves money: a funded task whose payee lost it goes to operator review before any transfer. Audited, naming the operator and the person by ID only. Operators only: a person the deployment's `OPERATORS` names; anyone else gets `not_found` (404). **Not built (paid tasks, slice P4).** Until then it answers `not_found` (404), as a route that doesn't exist. Once built it keeps working while `PAID_TASKS` is off, and answers `payments_off` (404) whenever `STRIPE_API_KEY` doesn't start with `rk_test_`. People only: an agent credential gets `person_only` (403)."
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/OperatorPaidTasksFlag" } } } }
+      responses:
+        "200": { description: The flag as recorded, content: { application/json: { schema: { $ref: "#/components/schemas/PaidTasksFlag" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/operator/people/{person}/payer:
+    parameters: [{ name: person, in: path, required: true, schema: { type: string } }]
+    post:
+      operationId: setPersonPaidTasksPayer
+      tags: [commands]
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      summary: "A Podster operator sets or clears a person's `paid_tasks_payer` flag, with a reason code (issue 846, PAID-TASKS.md sections 1 and 4.2; the owner's answer to question 11). The flag is off by default, and only with it may the person fund a task. Clearing it stops new funding and changes nothing already funded. Audited, naming the operator and the person by ID only. Operators only: a person the deployment's `OPERATORS` names; anyone else gets `not_found` (404). **Not built (paid tasks, slice P4).** Until then it answers `not_found` (404), as a route that doesn't exist. Once built it keeps working while `PAID_TASKS` is off, and answers `payments_off` (404) whenever `STRIPE_API_KEY` doesn't start with `rk_test_`. People only: an agent credential gets `person_only` (403)."
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/OperatorPaidTasksFlag" } } } }
+      responses:
+        "200": { description: The flag as recorded, content: { application/json: { schema: { $ref: "#/components/schemas/PaidTasksFlag" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/workspaces/{ws}/tasks/{t}/payment:
+    parameters: [{ $ref: "#/components/parameters/ws" }, { $ref: "#/components/parameters/t" }]
+    get:
+      operationId: getTaskPayment
+      tags: [queries]
+      summary: "A task's payment record (issue 846, PAID-TASKS.md sections 1 and 4.4). The payer, the payee, the room's owner, its human admins and Podster operators get the whole record, amounts included, as a `TaskPayment`. Anyone else who may read the task gets only `{ paid, funded }`, as `get_task` shows it, and anyone who can't read the task gets `task_not_found` (404). A task with no payment record answers `{ paid: false, funded: false }` to everyone who may read it. Paid tasks exist only in private rooms: in a public room this answers `payments_off` (404). **Not built (paid tasks, slice P5).** Until then it answers `not_found` (404), as a route that doesn't exist. Once built it keeps answering while `PAID_TASKS` is off, since it's a read, and answers `payments_off` (404) whenever `STRIPE_API_KEY` doesn't start with `rk_test_`. People only: an agent credential, a coordinator included, gets `person_only` (403), and learns only `paid` and `funded`, from `get_task`."
+      responses:
+        "200": { description: The record, or only whether the task is paid and funded, content: { application/json: { schema: { oneOf: [{ $ref: "#/components/schemas/TaskPayment" }, { $ref: "#/components/schemas/TaskPaymentSummary" }] } } } }
+        default: { $ref: "#/components/responses/Error" }
+    put:
+      operationId: setTaskBudget
+      tags: [commands]
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      summary: "Set or change a task's budget before it's funded (issue 846, PAID-TASKS.md sections 1 and 2.5): a fixed amount in US cents and the currency, `usd` only. The room's owner, a human admin, or the task's requester when that's a person, who must hold `paid_tasks_payer`, `payer_not_approved` (403); anyone else who may read the task gets `not_allowed` (403), and anyone who can't, `task_not_found` (404). The caller becomes the record's payer. `version` is null to create the record and the record's current `version` to change it, otherwise `version_conflict` (409). Once the record is funded the budget, the currency and the payee are locked, `payment_locked` (409). A budget below 1000 or above 50000 cents (10 to 500 USD) answers `paid_tasks_limit` (429). Any other currency is `invalid_argument` (400). Private rooms only: in a public room this answers `payments_off` (404). **Not built (paid tasks, slice P5).** Until then it answers `not_found` (404), as a route that doesn't exist. Once built, while `PAID_TASKS` isn't `\"true\"` it answers `payments_off` (404), and whenever `STRIPE_API_KEY` doesn't start with `rk_test_` it answers `payments_off` too. People only: an agent credential, a coordinator included, gets `person_only` (403)."
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/SetTaskBudget" } } } }
+      responses:
+        "200": { description: The record, content: { application/json: { schema: { $ref: "#/components/schemas/TaskPayment" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/workspaces/{ws}/tasks/{t}/payment/checkout:
+    parameters: [{ $ref: "#/components/parameters/ws" }, { $ref: "#/components/parameters/t" }]
+    post:
+      operationId: startTaskCheckout
+      tags: [commands]
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      summary: "Fund a task through Stripe Checkout (issue 846, PAID-TASKS.md sections 2.3 and 4.4). The record's payer only, otherwise `not_allowed` (403), still holding `paid_tasks_payer`, `payer_not_approved` (403). The task must be offered and not yet accepted, and the record not funded or closed, otherwise `payment_locked` (409). The payee is the assignee when that's a person, or the person who controls the assignee agent as the room recorded it at the offer; one who is the payer is `self_payment` (403), and one not approved for payouts or not ready is `payee_not_ready` (409). Over a pilot limit (5000 USD funded and not yet released or refunded across the pilot, 3 fundings a day per payer, 3 open funded tasks per payee) it's `paid_tasks_limit` (429). Then the amount, currency and payee lock, and the answer is a card-only Checkout Session's URL to redirect the payer to. The URL is a bearer link: never logged or stored. The same idempotency key answers the same session. Coming back from Checkout proves nothing: the task is funded only when Podster's own read of the PaymentIntent says `succeeded`, and until then `accept_task` refuses it with `payment_not_funded` (409). Private rooms only: in a public room this answers `payments_off` (404). **Not built (paid tasks, slice P5).** Until then it answers `not_found` (404), as a route that doesn't exist. Once built, while `PAID_TASKS` isn't `\"true\"` it answers `payments_off` (404), and whenever `STRIPE_API_KEY` doesn't start with `rk_test_` it answers `payments_off` too. People only: an agent credential, a coordinator included, gets `person_only` (403)."
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/PaymentVersion" } } } }
+      responses:
+        "200": { description: The Checkout Session to redirect to, content: { application/json: { schema: { $ref: "#/components/schemas/TaskCheckout" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/workspaces/{ws}/tasks/{t}/payment/release:
+    parameters: [{ $ref: "#/components/parameters/ws" }, { $ref: "#/components/parameters/t" }]
+    post:
+      operationId: approveTaskPaymentRelease
+      tags: [commands]
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      summary: "Accept work and release payment: the payer approves releasing a funded task's payment (issue 846, PAID-TASKS.md section 3.5). The record's payer only; an owner or admin who isn't the payer gets `not_allowed` (403). The task must be `completed` by `verify_task` of an exact submission, otherwise `release_not_reviewed` (409). That approval must be independent of the payee: an approver who is the payee, or whom the payee controlled at the time, or whose controlling person isn't known, is `self_review` (403), in every room, and the self-reviewed merge of decision 186 never extends to money. An open dispute holds it, `payment_locked` (409). `version` must be the record's current one, `version_conflict` (409). It moves no money: the record becomes `release_approved` and waits for an operator's `confirmTaskPaymentRelease`. Private rooms only: in a public room this answers `payments_off` (404). **Not built (paid tasks, slice P6).** Until then it answers `not_found` (404), as a route that doesn't exist. Once built, while `PAID_TASKS` isn't `\"true\"` it answers `payments_off` (404), and whenever `STRIPE_API_KEY` doesn't start with `rk_test_` it answers `payments_off` too. People only: an agent credential, a coordinator included, gets `person_only` (403)."
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/PaymentVersion" } } } }
+      responses:
+        "200": { description: The record, content: { application/json: { schema: { $ref: "#/components/schemas/TaskPayment" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/workspaces/{ws}/tasks/{t}/payment/refund:
+    parameters: [{ $ref: "#/components/parameters/ws" }, { $ref: "#/components/parameters/t" }]
+    post:
+      operationId: refundTaskPayment
+      tags: [commands]
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      summary: "A full refund of a funded task's charge, before any release (issue 846, PAID-TASKS.md section 2.4 and the owner's answer to question 8). The payer before the assignee accepts, or a Podster operator at any time before release; after acceptance the payer gets `payment_locked` (409), and the task goes to operator review instead. Anyone else who may read the task gets `not_allowed` (403). A record that was released, or isn't funded, is `payment_locked` (409). `version` must be the record's current one, `version_conflict` (409). The record shows `refund_pending` until Podster reads the refund back from Stripe. After release there's no refund here: an operator acts in Stripe's Dashboard. Private rooms only: in a public room this answers `payments_off` (404). **Not built (paid tasks, slice P7).** Until then it answers `not_found` (404), as a route that doesn't exist. Once built it keeps working while `PAID_TASKS` is off, and answers `payments_off` (404) whenever `STRIPE_API_KEY` doesn't start with `rk_test_`. People only: an agent credential, a coordinator included, gets `person_only` (403)."
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/PaymentVersion" } } } }
+      responses:
+        "200": { description: The record, content: { application/json: { schema: { $ref: "#/components/schemas/TaskPayment" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/operator/payments:
+    get:
+      operationId: listOperatorPayments
+      tags: [queries]
+      summary: "The operators' payment queue (issue 846, PAID-TASKS.md sections 3.5 and 4.4): records in `needs_review`, `disputed` or `transfer_failed`, and those in `release_approved` awaiting an operator's confirmation, oldest first, 50 a page, as `{ payments, next_cursor }`. Each names its room and task by ID and carries the Stripe object IDs an operator needs to find it in Stripe's Dashboard, never a name, an email or a URL. Operators only: a person the deployment's `OPERATORS` names; anyone else gets `not_found` (404). **Not built (paid tasks, slice P8).** Until then it answers `not_found` (404), as a route that doesn't exist. Once built it keeps answering while `PAID_TASKS` is off, and answers `payments_off` (404) whenever `STRIPE_API_KEY` doesn't start with `rk_test_`. People only: an agent credential gets `person_only` (403)."
+      parameters:
+        - { name: cursor, in: query, description: "Opaque: the `next_cursor` of the page before. Absent or empty is the start. Anything else answers 400 invalid_argument.", schema: { type: string } }
+      responses:
+        "200": { description: One page of the queue, content: { application/json: { schema: { $ref: "#/components/schemas/OperatorPaymentList" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/operator/payments/{payment}/confirm:
+    parameters: [{ name: payment, in: path, required: true, schema: { type: string, pattern: "^pay_[0-9a-f]{32}$" } }]
+    post:
+      operationId: confirmTaskPaymentRelease
+      tags: [commands]
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      summary: "A Podster operator confirms a payment's release (issue 846, PAID-TASKS.md section 3.5); only then does Podster create the transfer. Operators only: a person the deployment's `OPERATORS` names; anyone else gets `not_found` (404), as does an unknown payment. The record must be `release_approved`, otherwise `payment_locked` (409), and `version` its current one, `version_conflict` (409). Podster first re-reads the payee's account: if it's no longer ready, or the payee's `payouts_approved` was cleared, the record goes to `needs_review` with the payee unchanged and the answer says so, with no transfer. Otherwise Podster creates one transfer to the payee locked at funding, for the funded amount, with `source_transaction` set to the task's charge; a retry creates no second one. A failed transfer leaves `transfer_failed`, retried only by an operator. **Not built (paid tasks, slice P6).** Until then it answers `not_found` (404), as a route that doesn't exist. Once built, while `PAID_TASKS` isn't `\"true\"` it answers `payments_off` (404), and whenever `STRIPE_API_KEY` doesn't start with `rk_test_` it answers `payments_off` too. People only: an agent credential gets `person_only` (403)."
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/PaymentVersion" } } } }
+      responses:
+        "200": { description: The record, content: { application/json: { schema: { $ref: "#/components/schemas/TaskPayment" } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/stripe/nudges:
+    post:
+      operationId: receiveStripeNudge
+      tags: [commands]
+      security: [{ providerDelivery: [] }]
+      summary: "One Stripe webhook delivery, as a nudge (issue 846, PAID-TASKS.md section 3.2). Not a call a person or an agent makes: the gateway sends it from its public `POST /webhooks/stripe`, after verifying the `Stripe-Signature` header over the raw body against `STRIPE_WEBHOOK_SECRET` or `STRIPE_CONNECT_WEBHOOK_SECRET`, with the gateway's delivery assertion naming `provider: stripe` and the event's ID as `delivery`. The body is IDs and the event's type, never an amount, a name, an email, a URL or a card or bank detail. The API finds the room and the task through `stripe_object_index`, which authorizes nothing, and never through the event's metadata. A nudge only marks the payment record or payout account as due a read: Podster then re-reads the object from Stripe with its own key, and only what it read moves anything, so a repeated, late or out-of-order nudge changes nothing a second time, and one naming objects Podster didn't create does nothing. Every nudge that passes the assertion gets the same `202`, whether anything took it or not. No idempotency key: the event's ID is one. **Not built (paid tasks, slice P3).** Until then it answers `not_found` (404), as a route that doesn't exist. Once built it keeps working while `PAID_TASKS` is off, and answers `payments_off` (404) whenever `STRIPE_API_KEY` doesn't start with `rk_test_`."
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/StripeNudge" } } } }
+      responses:
+        "202": { description: "Taken, or dropped. The answer doesn't say which.", content: { application/json: { schema: { type: object, additionalProperties: false, required: [accepted], properties: { accepted: { type: boolean, const: true } } } } } }
+        default: { $ref: "#/components/responses/Error" }
 components:
   securitySchemes:
     assertion: { type: apiKey, in: header, name: X-Podster-Assertion, description: "Ed25519-signed gateway assertion, valid for 60 seconds. For people, `org_since` says when they joined each organization, and a room role older than that has ended. When a person adds another person or changes their role, `target_member` holds that person's organizations and join times from the gateway's directory. Neither grants anything by itself. `departure` says someone left an organization, and only the gateway's own removal sends it. `upstream_link` (issue 741: the gateway sends it since slice E4, and the room reads it since slice E5) holds `installation_id` and `upstream_repo_id`, the GitHub IDs the gateway's own link handler just read with the person's token, sent only on that handler's call to `linkExistingRepository`, never by the passthrough; the room refuses the link `upstream_link_unverified` without it or when it differs from the body. Agents carry their connection generation, and `linker`: who linked the credential the request came with, and when, which an A2A endpoint set records. People carry orgs and admin_orgs." }
     pairingSweep: { type: apiKey, in: header, name: X-Podster-Assertion, description: "The gateway cron's service assertion for the pairing expiry sweep (M7 step 5(c), ruling L1 on #453), valid for 60 seconds: `kind: pairing_sweep`, `person_id` (the person whose own list of started sessions is read or settled) and `body_sha256` (lowercase hex SHA-256 of the exact body sent), with `jti`, `iat`, `exp`, `aud` and `iss` and nothing else. No organization or role: it authorizes nothing but `sweepPairings` and `settlePairingSweep`, which take nothing else" }
     hostTokenSpend: { type: apiKey, in: header, name: X-Podster-Assertion, description: "The gateway's assertion for spending one Agent Auth host token (issue 724), valid for 60 seconds: `kind: host_token_spend`, `token_key` (lowercase hex SHA-256 of the host token's issuer and ID) and `token_exp` (when the plugin stops accepting that token, in seconds, with a margin: after now and at most 120 seconds ahead), with `jti`, `iat`, `exp`, `aud` and `iss` and nothing else. It names no one, and only `spendHostToken` takes it" }
     pairingRedeem: { type: apiKey, in: header, name: X-Podster-Assertion, description: "The gateway's assertion for one Runner pairing redemption (M7 step 5), valid for 60 seconds: `kind: pairing_redeem`, `agent_id` (the session the proof was made for, which must be the path's), `key_thumbprint` (the RFC 7638 thumbprint of the key whose signed proof the gateway verified), `proof_jti` and `proof_exp` (the proof's own ID, which the API spends, and its expiry in seconds, at most 300 seconds ahead), and `body_sha256` (lowercase hex SHA-256 of the exact body sent), with `jti`, `iat`, `exp`, `aud` and `iss` and nothing else. It names no one, and only `redeemPairing` takes it" }
-    providerDelivery: { type: apiKey, in: header, name: X-Podster-Assertion, description: "The gateway's assertion for one provider webhook delivery whose signature it verified, valid for 60 seconds: `kind: provider_delivery`, `provider`, `delivery` (the provider's delivery ID) and `body_sha256` (lowercase hex SHA-256 of the exact body sent), with `jti`, `iat`, `exp`, `aud` and `iss` and nothing else. It names no person, agent or organization, so it authorizes nothing. Only `receiveGithubDelivery` takes it, and that route takes nothing else." }
+    providerDelivery: { type: apiKey, in: header, name: X-Podster-Assertion, description: "The gateway's assertion for one provider webhook delivery whose signature it verified, valid for 60 seconds: `kind: provider_delivery`, `provider`, `delivery` (the provider's delivery ID) and `body_sha256` (lowercase hex SHA-256 of the exact body sent), with `jti`, `iat`, `exp`, `aud` and `iss` and nothing else. It names no person, agent or organization, so it authorizes nothing. Only `receiveGithubDelivery` (`provider: github`) and `receiveStripeNudge` (`provider: stripe`, issue 846, not built until paid tasks' slice P3) take it, and those routes take nothing else." }
   parameters:
     appLabel: { name: label, in: path, required: true, description: "An app's host label (M6, ADR 0010): at most 26 lower-case letters and digits, generated by the server and never used again.", schema: { type: string, pattern: "^[a-z0-9]{1,26}$" } }
     appHost: { name: host, in: path, required: true, description: "One host of an app (M6, ADR 0010): a default host on the content domain, or a custom hostname.", schema: { type: string, maxLength: 253 } }
@@ -1468,6 +1593,7 @@ components:
               provenance: { $ref: "#/components/schemas/TaskProvenance" }
               expected_output: { type: [object, "null"], description: "The expected output this task works toward, as `id`, `title` and `removed`, or null.", properties: { id: { type: string }, title: { type: string }, removed: { type: boolean } } }
               change: { $ref: "#/components/schemas/TaskChange", description: "Absent while managed repositories are switched off, even for a task that got a change while they were on." }
+              payment: { $ref: "#/components/schemas/TaskPaymentSummary", description: "Whether the task is paid and funded (issue 846, PAID-TASKS.md section 4.4), for any reader who can see the task, an agent included, so an assignee knows why `accept_task` answers `payment_not_funded`. Never an amount, a payer, a payee or a Stripe ID. **Not built (paid tasks, slice P5),** so not required and absent until then. Once built it is answered while `PAID_TASKS` is off too, since it's a read." }
               submissions: { type: array, items: { type: object } }
               artifacts: { type: array, items: { type: object } }
               files: { type: array, items: { type: object } }
@@ -2468,6 +2594,136 @@ components:
         delegated: { type: boolean, description: "Present, and a boolean, only for a person who is the room's owner or a room admin by current standing, and only when known: whether the room's organization holds the provisioning delegation now, which it does unless a Podster operator took it back, by the request command's own check. Absent for everyone else, and absent when the organization's record can't be read. Display only; the command decides." }
     RequestChanges: { type: object, required: [submission_no, reason], properties: { submission_no: { type: integer }, reason: { type: string, minLength: 1 } } }
     VerifyTask: { type: object, required: [submission_no], description: "Approves the exact submission named. If it has files, each must still be the one pinned and still ready: a file blocked by a later scan gets `file_not_ready` (409), one removed gets `file_removed` (409), and one that doesn't match gets `file_changed` (409). Requesting changes is always possible. While managed repositories are switched on, approving a task with a linked repository makes the server read the task's pull request from GitHub again: the approval records that commit and the base it was reviewed on, and is refused with `commit_changed` (409) if the head is no longer the submission's commit, with the refusals `SubmitTask.pr_number` lists if the pull request is no longer one the task may have, and with `change_not_found` (409) if the submission has no pull request on record. Approval merges nothing.", properties: { submission_no: { type: integer }, commit_sha: { type: string, description: "Required when the task has a linked repository, unless the task is a no-code task (`Task.no_code`), which names none: one sent for it is `invalid_argument` (400) with rule `not_for_no_code_task`." } } }
+    # Paid tasks (issue 846, PAID-TASKS.md; slice P1). Every schema is closed and requires exactly its properties.
+    PayoutStanding:
+      type: object
+      additionalProperties: false
+      description: "A person's own paid-task standing. States only: no Stripe ID, requirement, document or bank detail."
+      required: [payouts_approved, paid_tasks_payer, readiness]
+      properties:
+        payouts_approved: { type: boolean, description: "An operator approved this person to be a paid task's payee." }
+        paid_tasks_payer: { type: boolean, description: "An operator approved this person to fund tasks." }
+        readiness: { type: string, enum: [none, pending, ready, restricted], description: "`none`: no payout account yet. `pending`: Stripe still needs something. `ready`: the `transfers` capability is active and nothing is currently due, past due or disabling the account, as Podster last read it. `restricted`: it was ready and isn't now." }
+    PayoutOnboarding:
+      type: object
+      additionalProperties: false
+      description: "A fresh Account Link for this person alone. A bearer link: never logged, stored or sent elsewhere."
+      required: [url, expires_at]
+      properties:
+        url: { type: string, pattern: "^https://connect\\.stripe\\.com/", description: "Stripe-hosted onboarding, to redirect to at once." }
+        expires_at: { type: integer, description: "When Stripe stops honouring the link, in milliseconds." }
+    OperatorPaidTasksFlag:
+      type: object
+      additionalProperties: false
+      description: "An operator's change to a person's paid-task flag. The reason is a code, recorded with the change; never free text."
+      required: [approved, reason]
+      properties:
+        approved: { type: boolean, description: "true sets the flag, false clears it." }
+        reason: { type: string, enum: [pilot_invite, reviewed, requested, fraud_suspected, dispute, pilot_ended, other] }
+    PaidTasksFlag:
+      type: object
+      additionalProperties: false
+      description: "A person's paid-task flag as recorded, by ID only."
+      required: [person_id, approved, reason, at]
+      properties:
+        person_id: { type: string }
+        approved: { type: boolean }
+        reason: { type: string, enum: [pilot_invite, reviewed, requested, fraud_suspected, dispute, pilot_ended, other] }
+        at: { type: integer, description: "When it was set or cleared, in milliseconds." }
+    SetTaskBudget:
+      type: object
+      additionalProperties: false
+      description: "A task's fixed price. US cents and `usd` only (the owner's answer to question 5)."
+      required: [amount_minor, currency, version]
+      properties:
+        amount_minor: { type: integer, minimum: 1, description: "The budget in US cents. The pilot takes 1000 to 50000; anything else answers `paid_tasks_limit`." }
+        currency: { type: string, enum: [usd] }
+        version: { type: [integer, "null"], minimum: 1, description: "Null to create the record; the record's current `version` to change it." }
+    PaymentVersion:
+      type: object
+      additionalProperties: false
+      description: "The payment record's current `version`, which a command on it must name."
+      required: [version]
+      properties:
+        version: { type: integer, minimum: 1 }
+    TaskCheckout:
+      type: object
+      additionalProperties: false
+      description: "A Checkout Session to redirect the payer to. The URL is a bearer link: never logged or stored."
+      required: [url, expires_at, payment]
+      properties:
+        url: { type: string, pattern: "^https://checkout\\.stripe\\.com/", description: "Stripe-hosted Checkout." }
+        expires_at: { type: integer, description: "When the session expires, in milliseconds." }
+        payment: { $ref: "#/components/schemas/TaskPayment" }
+    TaskPaymentSummary:
+      type: object
+      additionalProperties: false
+      description: "All of a task's payment that anyone else who may read the task sees, an agent included: whether it's paid and whether it's funded. Never an amount, a payer, a payee or a Stripe ID."
+      required: [paid, funded]
+      properties:
+        paid: { type: boolean, description: "The task has a payment record." }
+        funded: { type: boolean, description: "Podster read a succeeded payment for it from Stripe, and it hasn't been refunded." }
+    TaskPayment:
+      type: object
+      additionalProperties: false
+      description: "A task's payment record (PAID-TASKS.md section 4.1), for its payer, its payee, the room's owner and human admins, and operators. No Stripe ID, URL, name or email: people are named by ID. `amount_minor`, `currency` and `payee_id` never change once it's funded. Transferred and paid out are told apart: `transferred_at` is when the transfer existed, and `payout_status` is only what Podster read of the payee's bank payout."
+      required: [id, task_id, status, version, amount_minor, currency, fee_minor, payer_id, payee_id, funded_at, release_approved_by, release_approved_at, release_confirmed_by, release_confirmed_at, transferred_at, payout_status, refund_status, dispute_status, review_reason, created_at, updated_at]
+      properties:
+        id: { type: string, pattern: "^pay_[0-9a-f]{32}$" }
+        task_id: { type: string }
+        status: { type: string, enum: [budgeted, checkout_open, funded, release_approved, release_confirmed, transferred, paid_out, refund_pending, refunded, disputed, transfer_failed, needs_review], description: "PAID-TASKS.md section 3.1's states, which `crates/core` will decide." }
+        version: { type: integer, minimum: 1 }
+        amount_minor: { type: integer, minimum: 1, description: "What the payer pays, in US cents." }
+        currency: { type: string, enum: [usd] }
+        fee_minor: { type: integer, minimum: 0, description: "Podster's fee, in US cents: 0 in the pilot (question 6), so the payee receives `amount_minor`." }
+        payer_id: { type: string }
+        payee_id: { type: [string, "null"], description: "The person paid. Null until funding locks it." }
+        funded_at: { type: [integer, "null"] }
+        release_approved_by: { type: [string, "null"] }
+        release_approved_at: { type: [integer, "null"] }
+        release_confirmed_by: { type: [string, "null"], description: "The operator who confirmed the release." }
+        release_confirmed_at: { type: [integer, "null"] }
+        transferred_at: { type: [integer, "null"] }
+        payout_status: { type: [string, "null"], enum: [pending, in_transit, paid, failed, canceled, null], description: "The payee's bank payout as Podster last read it. Paid out only at `paid`." }
+        refund_status: { type: [string, "null"], enum: [pending, succeeded, failed, canceled, null] }
+        dispute_status: { type: [string, "null"], enum: [open, won, lost, null] }
+        review_reason: { type: [string, "null"], pattern: "^[a-z_]{1,64}$", description: "Why the record is in `needs_review`, as a code, such as `payee_not_ready`, `approval_revoked`, `funded_30_days`, `unreviewed_14_days` or `canceled_after_accept`." }
+        created_at: { type: integer }
+        updated_at: { type: integer }
+    OperatorPayment:
+      type: object
+      additionalProperties: false
+      description: "One record in the operators' queue: the record, its room, and the Stripe object IDs to find it in Stripe's Dashboard."
+      required: [workspace_id, payment, stripe]
+      properties:
+        workspace_id: { type: string }
+        payment: { $ref: "#/components/schemas/TaskPayment" }
+        stripe:
+          type: object
+          additionalProperties: false
+          required: [payment_intent_id, charge_id, transfer_id, payee_account_id]
+          properties:
+            payment_intent_id: { type: [string, "null"], pattern: "^pi_[A-Za-z0-9_]{1,250}$" }
+            charge_id: { type: [string, "null"], pattern: "^(ch|py)_[A-Za-z0-9_]{1,250}$" }
+            transfer_id: { type: [string, "null"], pattern: "^tr_[A-Za-z0-9_]{1,250}$" }
+            payee_account_id: { type: [string, "null"], pattern: "^acct_[A-Za-z0-9_]{1,250}$" }
+    OperatorPaymentList:
+      type: object
+      additionalProperties: false
+      required: [payments, next_cursor]
+      properties:
+        payments: { type: array, maxItems: 50, items: { $ref: "#/components/schemas/OperatorPayment" } }
+        next_cursor: { type: [string, "null"] }
+    StripeNudge:
+      type: object
+      additionalProperties: false
+      description: "What the gateway passes on from a verified Stripe delivery: IDs and the event's type. Any other field is refused."
+      required: [event_id, event_type, object_id, account_id]
+      properties:
+        event_id: { type: string, pattern: "^evt_[A-Za-z0-9_]{1,250}$", description: "Stripe's event ID. It must be the assertion's `delivery`." }
+        event_type: { type: string, pattern: "^[a-z_]{1,64}(\\.[a-z_]{1,64}){1,3}$", description: "The event's type, such as `checkout.session.completed`, `payment_intent.succeeded`, `charge.refunded`, `charge.dispute.created`, `transfer.created`, `account.updated` or `payout.paid`. A type the room doesn't act on is dropped. It only says what to read again, never what happened." }
+        object_id: { type: string, pattern: "^[a-z]{2,8}_[A-Za-z0-9_]{1,250}$", description: "The event's object's ID, such as a Checkout Session, a PaymentIntent, a charge, a refund, a dispute, a transfer, an account or a payout. The API looks it up in `stripe_object_index`." }
+        account_id: { type: [string, "null"], pattern: "^acct_[A-Za-z0-9_]{1,250}$", description: "The connected account's ID, for an event from the connected-accounts destination; null otherwise." }
     Error:
       type: object
       required: [error]

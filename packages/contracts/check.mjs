@@ -509,6 +509,81 @@ for (const schema of ["AppEnv", "AppEnvVariable", "SetAppEnvVar", "RemoveAppEnvV
   const approve = operations.get("approveRelease")?.op;
   if (approve?.requestBody?.required !== false || approve?.requestBody?.content?.["application/json"]?.schema?.$ref !== "#/components/schemas/ApproveRelease") problems.push("approveRelease: its body must be the optional ApproveRelease");
 }
+// Paid tasks (issue 846, PAID-TASKS.md; slice P1 of section 9's plan): the contract only, every route of section 4.4 at
+// once, each built later by the slice named in its summary. Each is a person's, never an agent's (section 3.4), but the
+// Stripe nudge, which only the gateway's delivery assertion reaches. No capability reads an amount or moves money, so
+// capabilities.yaml gains no capability; an agent learns only `paid` and `funded`, on get_task. Each summary says it
+// isn't built and answers `not_found` until it is, and what it answers behind `PAID_TASKS` and the test-key guard.
+{
+  const PAYMENTS = {
+    getMyPayouts: ["get", "/v1/me/payouts", "P4"],
+    startPayoutOnboarding: ["post", "/v1/me/payouts/onboarding", "P4"],
+    setPersonPayoutsApproval: ["post", "/v1/operator/people/{person}/payouts", "P4"],
+    setPersonPaidTasksPayer: ["post", "/v1/operator/people/{person}/payer", "P4"],
+    getTaskPayment: ["get", "/v1/workspaces/{ws}/tasks/{t}/payment", "P5"],
+    setTaskBudget: ["put", "/v1/workspaces/{ws}/tasks/{t}/payment", "P5"],
+    startTaskCheckout: ["post", "/v1/workspaces/{ws}/tasks/{t}/payment/checkout", "P5"],
+    approveTaskPaymentRelease: ["post", "/v1/workspaces/{ws}/tasks/{t}/payment/release", "P6"],
+    confirmTaskPaymentRelease: ["post", "/v1/operator/payments/{payment}/confirm", "P6"],
+    refundTaskPayment: ["post", "/v1/workspaces/{ws}/tasks/{t}/payment/refund", "P7"],
+    listOperatorPayments: ["get", "/v1/operator/payments", "P8"],
+    receiveStripeNudge: ["post", "/v1/stripe/nudges", "P3"],
+  };
+  const NUDGE = "receiveStripeNudge";
+  // The kill switch (section 6): these refuse while PAID_TASKS is off; reads, refunds, nudges and operators' flags keep working.
+  const OFF_REFUSES = ["startPayoutOnboarding", "setTaskBudget", "startTaskCheckout", "approveTaskPaymentRelease", "confirmTaskPaymentRelease"];
+  for (const [id, [method, path, slice]] of Object.entries(PAYMENTS)) {
+    const found = operations.get(id);
+    if (!found) { problems.push(`${id}: the paid-task operation is missing`); continue; }
+    if (found.method !== method || found.path !== path) problems.push(`${id}: must be ${method.toUpperCase()} ${path}`);
+    const summary = found.op.summary ?? "";
+    if (!summary.includes(`**Not built (paid tasks, slice ${slice}).**`) || !summary.includes("`not_found` (404), as a route that doesn't exist")) problems.push(`${id}: its summary must say slice ${slice} builds it, and that it answers \`not_found\` until then`);
+    if (!summary.includes("`payments_off` (404) whenever `STRIPE_API_KEY` doesn't start with `rk_test_`") && !summary.includes("whenever `STRIPE_API_KEY` doesn't start with `rk_test_` it answers `payments_off` too")) problems.push(`${id}: its summary must say a key that isn't a test key answers \`payments_off\``);
+    const refuses = summary.includes("while `PAID_TASKS` isn't `\"true\"` it answers `payments_off` (404)");
+    if (refuses !== OFF_REFUSES.includes(id)) problems.push(`${id}: its summary must say ${OFF_REFUSES.includes(id) ? "it answers `payments_off` while PAID_TASKS is off" : "it keeps working while PAID_TASKS is off, and not that it refuses"}`);
+    if (id === NUDGE) {
+      if (!providerOnly.includes(id)) problems.push(`${id}: must be provider_only`);
+    } else {
+      if (!personOnly.includes(id)) problems.push(`${id}: must be person_only`);
+      if (!summary.includes("an agent credential") || !summary.includes("`person_only` (403)")) problems.push(`${id}: its summary must say an agent credential gets \`person_only\``);
+    }
+    const hasKey = (found.op.parameters ?? []).some((p) => p.$ref?.endsWith("/idempotencyKey"));
+    if (method !== "get" && hasKey !== (id !== NUDGE)) problems.push(`${id}: ${hasKey ? "takes" : "lacks"} an idempotency key`);
+  }
+  const paidPaths = new Set(Object.values(PAYMENTS).map(([, path]) => path));
+  for (const [name, cap] of Object.entries(capabilities)) {
+    const found = operations.get(cap.operation);
+    if (PAYMENTS[cap.operation] || paidPaths.has(found?.path) || /pay(ment|out|er)|stripe|budget|checkout|refund|fund/i.test(`${name} ${cap.operation} ${found?.path ?? ""}`)) problems.push(`${name}: no capability may reach a payment, a payout or Stripe (PAID-TASKS.md section 3.4)`);
+  }
+  const schemas = api.components.schemas;
+  for (const schema of ["PayoutStanding", "PayoutOnboarding", "OperatorPaidTasksFlag", "PaidTasksFlag", "SetTaskBudget", "PaymentVersion", "TaskCheckout", "TaskPaymentSummary", "TaskPayment", "OperatorPayment", "OperatorPaymentList", "StripeNudge"]) {
+    const found = schemas[schema];
+    if (found?.additionalProperties !== false) problems.push(`${schema}: isn't closed`);
+    if ((found?.required ?? []).slice().sort().join() !== Object.keys(found?.properties ?? {}).sort().join()) problems.push(`${schema}: must require exactly its properties`);
+  }
+  const stripeIds = schemas.OperatorPayment?.properties?.stripe;
+  if (stripeIds?.additionalProperties !== false || (stripeIds?.required ?? []).slice().sort().join() !== Object.keys(stripeIds?.properties ?? {}).sort().join()) problems.push("OperatorPayment.stripe: isn't closed, or doesn't require exactly its properties");
+  // US and USD only (the owner's answer to question 5).
+  for (const schema of ["SetTaskBudget", "TaskPayment"]) if (schemas[schema]?.properties?.currency?.enum?.join() !== "usd") problems.push(`${schema}.currency: must be exactly usd`);
+  const PAYMENT_STATES = "budgeted,checkout_open,funded,release_approved,release_confirmed,transferred,paid_out,refund_pending,refunded,disputed,transfer_failed,needs_review";
+  if (schemas.TaskPayment?.properties?.status?.enum?.join() !== PAYMENT_STATES) problems.push(`TaskPayment.status: must be exactly section 3.1's ${PAYMENT_STATES}`);
+  // The record people read names people by ID and holds no Stripe ID or bearer link: those are the operators' queue's alone.
+  for (const name of Object.keys(schemas.TaskPayment?.properties ?? {})) {
+    if (/url|stripe|account|intent|charge|session|_id$/.test(name) && !["task_id", "payer_id", "payee_id"].includes(name)) problems.push(`TaskPayment.${name}: the record names no Stripe object and no link`);
+  }
+  // What anyone else, an agent included, sees: whether it's paid and funded, nothing more, on get_task too, not yet built.
+  if (Object.keys(schemas.TaskPaymentSummary?.properties ?? {}).join() !== "paid,funded" || Object.values(schemas.TaskPaymentSummary?.properties ?? {}).some((p) => p.type !== "boolean")) problems.push("TaskPaymentSummary: must be exactly paid and funded, booleans");
+  const detail = api.components.responses.TaskDetail?.content?.["application/json"]?.schema;
+  if (detail?.properties?.payment?.$ref !== "#/components/schemas/TaskPaymentSummary") problems.push("TaskDetail.payment: must be the TaskPaymentSummary schema");
+  if (detail?.required?.includes("payment") || !/\*\*not built \(paid tasks, slice P5\)/i.test(detail?.properties?.payment?.description ?? "")) problems.push("TaskDetail.payment: not built until slice P5, so not required, and its description says so");
+  if (Object.keys(schemas.StripeNudge?.properties ?? {}).sort().join() !== "account_id,event_id,event_type,object_id") problems.push("StripeNudge: takes exactly event_id, event_type, object_id and account_id");
+  // Section 4.4's new reasons each named in the contract; each joins `Error.code` with the PR that first answers it.
+  const text = readFileSync(new URL("openapi.yaml", import.meta.url), "utf8");
+  for (const reason of ["payments_off", "payment_not_funded", "payment_locked", "payee_not_ready", "payer_not_approved", "self_payment", "person_only", "release_not_reviewed", "paid_tasks_limit"]) {
+    if (!text.includes(`\`${reason}\``)) problems.push(`${reason}: issue 846's reason isn't named in the contract`);
+  }
+}
+
 // M8 step 7: the preview access path writes no log line at all (no-log.mjs, with its self-test).
 problems.push(...previewAccessLogProblems((file) => readFileSync(new URL(`../../${file}`, import.meta.url), "utf8")));
 // The serve entries' preview form (the plan's 3.1): its mark, the slot's ID, the epoch's grammar, and vectors that cross, so a

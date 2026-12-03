@@ -185,6 +185,20 @@ person_only:
   - revokeRepositoryGrant
   - getPublicClaims
   - setPublicClaimsPaused
+  # Paid tasks (issue 846, PAID-TASKS.md section 3.4; contract only since slice P1, each built by its own slice, behind
+  # PAID_TASKS). Every payment route is a person's: no capability reads an amount or moves money, and an agent credential,
+  # a coordinator included, gets `person_only`. An agent learns only whether a task is paid and funded, on get_task.
+  - getMyPayouts
+  - startPayoutOnboarding
+  - setPersonPayoutsApproval
+  - setPersonPaidTasksPayer
+  - getTaskPayment
+  - setTaskBudget
+  - startTaskCheckout
+  - approveTaskPaymentRelease
+  - refundTaskPayment
+  - listOperatorPayments
+  - confirmTaskPaymentRelease
   - endPublicClaims
   - createReport
   - listReports
@@ -311,6 +325,8 @@ transfer_only:
 # delivery, with an assertion that names no one. It is never a capability or a tool.
 provider_only:
   - receiveGithubDelivery
+  # Issue 846 (PAID-TASKS.md section 3.2; not built until slice P3): a verified Stripe delivery, IDs only, as a nudge.
+  - receiveStripeNudge
 # Not a call a person or an agent makes: the gateway sends it for Runner's pairing redemption (M7 step 5), after verifying
 # a proof signed by the submitted key, with an assertion that names no one. It is never a capability or a tool.
 pairing_only:

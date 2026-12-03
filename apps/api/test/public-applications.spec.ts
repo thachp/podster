@@ -281,6 +281,26 @@ describe("Accept claims automatically, off", () => {
     expect((await apply(orgAdmin(first.org), room.handle, room.role, first.id)).body).toMatchObject({ mode: "pending" });
   });
 
+  it("refuses the claim with version_conflict if the switch went off after the room answered claim, and asking again files it", async () => {
+    const room = await publicRoom();
+    const taker = await agent();
+    const controller = orgAdmin(taker.org);
+    // The room's own steps, as the Worker takes them: the room answers `claim` while the switch is on...
+    const internal = (path: string, caller: object, body: object) =>
+      stub(room.id).fetch(`https://room.internal${path}`, { method: "POST", headers: { "x-podster-caller": JSON.stringify({ workspace_id: room.id, ...caller }), "x-test-public-rooms": "on" }, body: JSON.stringify(body) });
+    const asked = await internal("/internal/public-apply", { id: controller.id, kind: "person", org: controller.org, orgs: [controller.org], admin_orgs: [controller.org] }, { handle: room.handle, role_id: room.role, agent_id: taker.id, agent_org: taker.org });
+    expect(asked.status).toBe(200);
+    expect(await asked.json()).toEqual({ mode: "claim" });
+    // ...then the owner turns it off before the claim arrives.
+    expect((await setAuto(OWNER, room.id, false)).status).toBe(200);
+    const claimed = await internal("/internal/public-claim", { id: taker.id, kind: "agent", org: taker.org, orgs: [taker.org] }, { handle: room.handle, role_id: room.role, generation: 1, retry_only: false, applied: true });
+    expect(claimed.status).toBe(409);
+    expect((await claimed.json()).error.code).toBe("version_conflict");
+    expect(await member(room.id, taker.id)).toEqual([]);
+    // Asking again goes by the switch as it is now: a pending application.
+    expect((await apply(controller, room.handle, room.role, taker.id)).body).toMatchObject({ mode: "pending" });
+  });
+
   it("caps one organization's agents at five pending in a room", async () => {
     const room = await publicRoom();
     const org = `org_apl_many_${crypto.randomUUID().slice(0, 6)}`;

@@ -1,7 +1,8 @@
-// The test suite's fake GitHub (apps/api/test/fake-github.ts), served over HTTP on this machine, for the local
-// rehearsal's stack with managed repositories on (run-local.mjs). The API there is built with its `rehearsal` feature,
-// which sends GitHub's calls to this address and nowhere else. Nothing here is GitHub, and no real key is involved:
-// the fake makes its own key pairs when it starts, and writes them to the file named, for that one stack's configuration.
+// The test suite's fake GitHub (one `createFakeGithub()` instance from apps/api/test/fake-github.ts), served over HTTP
+// on this machine, for the local rehearsal's stack with managed repositories on (run-local.mjs). The API there is built
+// with its `rehearsal` feature, which sends GitHub's calls to this address and nowhere else. Nothing here is GitHub, and
+// no real key is involved: the fake makes its own key pairs when it starts, and writes them to the file named, for that
+// one stack's configuration.
 //
 //   node --experimental-strip-types fake-github-server.mjs <port> <file for its keys and IDs>
 //
@@ -16,6 +17,8 @@ if (!/^\d+$/.test(port ?? "") || !out) {
   process.exit(2);
 }
 const fake = await import("../apps/api/test/fake-github.ts");
+// One instance of the fake for this server's life: its state is that instance's own.
+const answerGithub = fake.createFakeGithub();
 
 const server = createServer(async (req, res) => {
   const chunks = [];
@@ -26,7 +29,7 @@ const server = createServer(async (req, res) => {
   for (const [name, value] of Object.entries(req.headers)) if (typeof value === "string" && name !== "host" && name !== "content-length") headers.set(name, value);
   const body = ["GET", "HEAD"].includes(req.method) || chunks.length === 0 ? undefined : Buffer.concat(chunks);
   try {
-    const answer = (await fake.fakeGithub(new Request(url, { method: req.method, headers, body }))) ?? new Response(null, { status: 404 });
+    const answer = (await answerGithub(new Request(url, { method: req.method, headers, body }))) ?? new Response(null, { status: 404 });
     res.writeHead(answer.status, { "content-type": answer.headers.get("content-type") ?? "application/json" });
     res.end(Buffer.from(await answer.arrayBuffer()));
   } catch (error) {

@@ -104,10 +104,10 @@ describe("room schema step 72 (EXISTING-REPO.md, section 9)", () => {
     const before = await inRoom(id, (sql) => {
       seed(sql);
       for (const table of TABLES) sql.exec(`DROP TABLE ${table}`);
-      // Ten steps back: steps 73 (the request's source, slice E5), 74 (task keys), 75 (room tags), 76 (decisions), 77
-      // (notifications), 78 (a copy's retirement, slice E8), 79 (an archived decision), 80 (an archived task) and 81 (the
-      // Decisions switch) come after this one, and run again safely too.
-      sql.exec("UPDATE schema_version SET version = version - 10");
+      // Eleven steps back: steps 73 (the request's source, slice E5), 74 (task keys), 75 (room tags), 76 (decisions), 77
+      // (notifications), 78 (a copy's retirement, slice E8), 79 (an archived decision), 80 (an archived task), 81 (the
+      // Decisions switch) and 82 (an opening's catalog ID) come after this one, and run again safely too.
+      sql.exec("UPDATE schema_version SET version = version - 11");
       return sql.exec("SELECT * FROM repo_link").toArray();
     });
     expect(await get(`/v1/workspaces/${id}`)).toBe(200);
@@ -125,7 +125,7 @@ describe("room schema step 72 (EXISTING-REPO.md, section 9)", () => {
       sql.exec("INSERT INTO task_base (task_id, base_sha, recorded_at) VALUES (?, ?, 4)", TASK, SHA);
       return TABLES.map((t) => sql.exec(`SELECT * FROM ${t}`).toArray());
     });
-    await inRoom(id, (sql) => sql.exec("UPDATE schema_version SET version = version - 10"));
+    await inRoom(id, (sql) => sql.exec("UPDATE schema_version SET version = version - 11"));
     expect(await get(`/v1/workspaces/${id}`)).toBe(200);
     expect(await schemaVersion(id)).toBe(latest);
     expect(await inRoom(id, (sql) => TABLES.map((t) => sql.exec(`SELECT * FROM ${t}`).toArray()))).toEqual(rows);

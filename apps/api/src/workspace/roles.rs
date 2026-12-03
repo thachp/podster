@@ -66,7 +66,7 @@ pub(super) fn room_approvers(sql: &SqlStorage, except: &str) -> R<Vec<String>> {
 fn open_role(sql: &SqlStorage, id: &str) -> R<Value> {
     rows(
         sql,
-        "SELECT * FROM work_role WHERE id = ? AND closed_at IS NULL",
+        "SELECT r.*, c.catalog_id FROM work_role r LEFT JOIN work_role_catalog c ON c.role_id = r.id WHERE r.id = ? AND r.closed_at IS NULL",
         vec![id.into()],
     )?
     .into_iter()
@@ -203,9 +203,16 @@ pub(super) fn handle_create_role(
         return Err(ApiError::limit_exceeded());
     }
     let id = format!("rol_{}", uuid::Uuid::new_v4().simple());
-    exec(sql, "INSERT INTO work_role (id, title, responsibilities, capacity, preset, is_lead, publicly_claimable, catalog_id, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", vec![
-        id.as_str().into(), title.as_str().into(), responsibilities.as_str().into(), capacity.into(), preset.name().into(), flag(is_lead), flag(claimable), opt(&catalog_id), caller.id.as_str().into(), now.into(),
+    exec(sql, "INSERT INTO work_role (id, title, responsibilities, capacity, preset, is_lead, publicly_claimable, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", vec![
+        id.as_str().into(), title.as_str().into(), responsibilities.as_str().into(), capacity.into(), preset.name().into(), flag(is_lead), flag(claimable), caller.id.as_str().into(), now.into(),
     ])?;
+    if let Some(catalog_id) = &catalog_id {
+        exec(
+            sql,
+            "INSERT INTO work_role_catalog (role_id, catalog_id) VALUES (?, ?)",
+            vec![id.as_str().into(), catalog_id.as_str().into()],
+        )?;
+    }
     audit(
         sql,
         caller,
@@ -973,7 +980,7 @@ pub(super) fn list_roles(sql: &SqlStorage, who: &Participant) -> R<Value> {
     let caller = &who.caller;
     let found = rows(
         sql,
-        "SELECT * FROM work_role WHERE closed_at IS NULL ORDER BY is_lead DESC, created_at, id",
+        "SELECT r.*, c.catalog_id FROM work_role r LEFT JOIN work_role_catalog c ON c.role_id = r.id WHERE r.closed_at IS NULL ORDER BY r.is_lead DESC, r.created_at, r.id",
         vec![],
     )?;
     let manages = authorize_workroom(caller, WorkroomAction::ManageAccess) == Verdict::Allow;

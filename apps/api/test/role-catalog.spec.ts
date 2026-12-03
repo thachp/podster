@@ -4,8 +4,8 @@ import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { alarmQuiet, manualAlarms } from "./alarm.ts";
 
 // The shared role catalog on openings (issue 749, slice 1 of docs/spec/RUNNER-DEEP-AGENTS.md): an opening made from a catalog
-// role stores its `catalog_id`, a custom one stores null, and only an offered ID is taken, compared exactly and never inferred
-// from the title.
+// role stores its `catalog_id` in `work_role_catalog`, a custom one reads null, and only an offered ID is taken, compared
+// exactly and never inferred from the title.
 
 const BINDINGS = env as any;
 let key: any;
@@ -69,7 +69,7 @@ describe("an opening's catalog ID", () => {
     const listed = await api("GET", `/v1/workspaces/${id}/roles`);
     const byId = Object.fromEntries(listed.body.roles.map((role: any) => [role.id, role.catalog_id]));
     expect(byId).toEqual({ [lead.body.id]: "product_manager", [renamed.body.id]: "qa", [custom.body.id]: null });
-    const stored = await inRoom(id, (sql) => sql.exec("SELECT id, catalog_id FROM work_role ORDER BY created_at, id").toArray());
+    const stored = await inRoom(id, (sql) => sql.exec("SELECT r.id, c.catalog_id FROM work_role r LEFT JOIN work_role_catalog c ON c.role_id = r.id ORDER BY r.created_at, r.id").toArray());
     expect(stored.map((row: any) => row.catalog_id).sort()).toEqual([null, "product_manager", "qa"].sort());
   });
 

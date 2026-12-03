@@ -4,6 +4,7 @@ import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { alarmQuiet, manualAlarms } from "./alarm";
 import { fakeIds } from "./fake-ids";
+import { recordMerges } from "./release-moves";
 
 // M6 stage 1, S2 of the store plan: the release job makes its app's store, for a release whose manifest asks for one,
 // once its recheck holds and before its upload. The room records the name it drew and when it sent the create before
@@ -134,6 +135,7 @@ async function uploading(opts: { open?: boolean; driver?: boolean; code?: boolea
     sql.exec("INSERT INTO provider_grant (id, principal_id, provider, provider_repo_id, action, delegated_by, created_at) VALUES ('pgr_as', ?, 'github', ?, 'deploy', ?, 1)", requester, REPO, OWNER.id);
     sql.exec("INSERT INTO task (id, title, instructions, requester_id, reviewer_id, status, version, created_at, updated_at) VALUES (?, 'Ship it', 'x', ?, ?, 'completed', 1, 1, 1)", TASK, OWNER.id, admin);
     sql.exec("INSERT INTO task_change (task_id, provider_repo_id, pr_number, submission_no, merge_state, merge_sha, merge_called_at, merge_finished_at, reviewer_id, created_at, updated_at) VALUES (?, ?, 7, 1, 'succeeded', ?, 1, 1, ?, 1, 1)", TASK, REPO, COMMIT, admin);
+    recordMerges(sql);
     sql.exec("INSERT INTO app_label (label, current, created_at) VALUES (?, 1, 1)", label);
     sql.exec("INSERT INTO release_config (singleton, enabled, version, release_epoch, set_by, set_at, updated_at) VALUES (1, 1, 3, 2, ?, 1, 1)", OWNER.id);
     const release = (id: string, state: string) => sql.exec(

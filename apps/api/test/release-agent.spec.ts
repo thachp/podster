@@ -2,6 +2,7 @@ import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { alarmQuiet, manualAlarms } from "./alarm";
+import { recordMerges } from "./release-moves";
 
 // M6 step 6, 6g: an agent asks for a release, the `deploy_release` capability, through `requestRelease`'s route and
 // its `record`. The release keeps the person who controls the agent (`release_requester`): who linked the credential it
@@ -93,6 +94,7 @@ async function room(opts: { linker?: string; agent?: string } = {}): Promise<Roo
     // The agent did the task, so it sees it.
     sql.exec("INSERT INTO task (id, title, instructions, requester_id, reviewer_id, assignee_id, status, version, created_at, updated_at) VALUES (?, 'Ship it', 'x', ?, ?, ?, 'completed', 1, 1, 1)", TASK, owner.id, admin.id, agent.id);
     sql.exec("INSERT INTO task_change (task_id, provider_repo_id, pr_number, submission_no, merge_state, merge_sha, merge_called_at, merge_finished_at, reviewer_id, created_at, updated_at) VALUES (?, ?, 7, 1, 'succeeded', ?, 1, 1, ?, 1, 1)", TASK, REPO_ID, SHA, admin.id);
+    recordMerges(sql);
     sql.exec("INSERT INTO release_config (singleton, enabled, version, release_epoch, set_by, set_at, updated_at) VALUES (1, 1, 3, 2, ?, 1, 1)", owner.id);
     sql.exec("CREATE TABLE test_content_provider_off (x INTEGER)");
     sql.exec("CREATE TABLE test_release_clock (now INTEGER)");

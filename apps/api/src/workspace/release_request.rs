@@ -13,7 +13,8 @@
 //! and the approval's and the job's recheck (`release_recheck`). A rollback stays a person's ([`Asking::Rollback`]).
 //!
 //! **What** is `podster_core::release_request::request_release`: exactly the commit Podster's own merge confirmed for
-//! the task named, on the room's own repository, the room's reviewer rule as it is now, no hold because nobody may
+//! the task named, on the room's own repository, which must be the release candidate, the Release branch's head as the
+//! room recorded it, unless it is a rollback (issue 835; `release_moves`), the room's reviewer rule as it is now, no hold because nobody may
 //! release, no release of the same commit already waiting or on its way, and the room's 20 asks a rolling day.
 //!
 //! **What is read outside the room, and when,** before the transaction, as every release command reads it: first the
@@ -50,6 +51,7 @@ use super::release_recheck::{
 };
 use super::*;
 use podster_core::release::{label_acceptable, label_from_random, CommitRecord, ReleaseState};
+use podster_core::release_candidate::Candidate;
 use podster_core::release_request::{
     pending_for_commit, request_release, ReleaseRequest, RequestRefusal, REQUESTED_STATE,
 };
@@ -180,8 +182,9 @@ fn denied(denial: ReleaseDenial) -> ApiError {
     }
 }
 
-/// A refusal of core's, as the API answers it.
-fn refused(refusal: RequestRefusal) -> ApiError {
+/// A refusal of core's, as the API answers it. A stale request's answer names the candidate's commit, so the asker can
+/// ask again for it (issue 835): a commit, never a branch name.
+fn refused(refusal: RequestRefusal, head: Option<&str>) -> ApiError {
     let status = match refusal {
         RequestRefusal::Commit(podster_core::release::CommitRefusal::UnknownEnvironment) => 400,
         RequestRefusal::Limit(_) => 429,
@@ -189,8 +192,12 @@ fn refused(refusal: RequestRefusal) -> ApiError {
     };
     // `RequestRefusal::code` is marked reasons, since its codes are data elsewhere; these are what a request answers.
     let code = refusal.code();
-    // error-codes: no_code_task, commit_not_releasable, invalid_argument, reviewer_rule_changed, no_releaser, release_pending, release_limit
-    ApiError::api(status, code)
+    // error-codes: no_code_task, commit_not_releasable, invalid_argument, release_candidate_stale, reviewer_rule_changed, no_releaser, release_pending, release_limit
+    let error = ApiError::api(status, code);
+    match (refusal, head) {
+        (RequestRefusal::Stale, Some(head)) => error.with_details(json!({ "candidate_sha": head })),
+        _ => error,
+    }
 }
 
 /// What the request names: `{ task_id, commit_sha }`, `environment` only if it is the one there is, and `from_preview`
@@ -537,6 +544,13 @@ pub(super) fn record(
     .filter_map(|row| row["state"].as_str())
     .filter_map(|name| ReleaseState::ALL.into_iter().find(|s| s.name() == name))
     .any(pending_for_commit);
+    // The release candidate (issue 835): the Release branch's head as the room recorded it. A rollback goes back on
+    // purpose, and isn't held to it.
+    let head = super::release_moves::release_head(sql)?;
+    let candidate = match asked.rollback_to {
+        Some(_) => Candidate::Exempt,
+        None => Candidate::Head(head.as_deref()),
+    };
     let asked_at: Vec<i64> = rows(
         sql,
         "SELECT requested_at FROM release WHERE requested_at >= ?",
@@ -558,6 +572,7 @@ pub(super) fn record(
         asked_sha: asked.commit_sha,
         environment: asked.environment,
         commit: record.as_ref(),
+        candidate,
         room_repo_id: link_repo_id,
         reviewer_rule_holds,
         app_held: releasers::held_until(sql)?.is_some(),
@@ -565,7 +580,7 @@ pub(super) fn record(
         asked_at: &asked_at,
         now,
     })
-    .map_err(refused)?;
+    .map_err(|refusal| refused(refusal, head.as_deref()))?;
 
     // Recorded, awaiting a person's approval, under the configuration and the epoch the room has now.
     let config = rows(

@@ -2,6 +2,7 @@ import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { alarmQuiet, manualAlarms } from "./alarm";
+import { recordMerges } from "./release-moves";
 
 // M6 step 5, the first PR: the room's recheck of a release (ADR 0010's "The release job", step 1). On every pass the
 // room gathers every fact `podster_core::release::recheck` asks for, from current state, and fails the release when
@@ -79,6 +80,7 @@ async function healthy(opts: { org?: string; state?: string } = {}): Promise<Hea
     sql.exec("INSERT INTO provider_grant (id, principal_id, provider, provider_repo_id, action, delegated_by, created_at) VALUES ('pgr_rr', ?, 'github', ?, 'deploy', ?, 1)", requester.id, REPO_ID, OWNER.id);
     sql.exec("INSERT INTO task (id, title, instructions, requester_id, reviewer_id, status, version, created_at, updated_at) VALUES (?, 'Ship it', 'x', ?, ?, 'completed', 1, 1, 1)", TASK, OWNER.id, admin.id);
     sql.exec("INSERT INTO task_change (task_id, provider_repo_id, pr_number, submission_no, merge_state, merge_sha, merge_called_at, merge_finished_at, reviewer_id, created_at, updated_at) VALUES (?, ?, 7, 1, 'succeeded', ?, 1, 1, ?, 1, 1)", TASK, REPO_ID, SHA, admin.id);
+    recordMerges(sql);
     sql.exec("INSERT INTO app_label (label, current, created_at) VALUES ('rrlabel', 1, 1)");
     // No provider for this room: with one, and release switched on, the gate on the release path refuses every
     // release command (`release-commit.spec.ts`).
@@ -152,6 +154,8 @@ describe("the room's recheck of a release", () => {
     ["no repository linked at all", "repo_not_ready", sql("DELETE FROM repo_link")],
     ["release switched off in the room", "release_off", sql("UPDATE release_config SET enabled = 0")],
     ["the room's release configuration changed since it was asked for", "release_config_changed", sql("UPDATE release_config SET version = version + 1")],
+    // Issue 835: a newer merge recorded on the Release branch since it was asked for. What is live stays live.
+    ["a newer merge on the Release branch", "release_candidate_stale", sql("INSERT INTO release_branch_move (branch_role, sha, kind, task_id, recorded_at) VALUES ('release', ?, 'merge', 'tsk_rr_newer', 2)", "9d".repeat(20))],
     ["the room unpublished since it started", "release_epoch_moved", sql("UPDATE release_config SET release_epoch = release_epoch + 1")],
     ["the release naming a higher epoch than the room has reached", "release_epoch_moved", sql("UPDATE release SET release_epoch = release_epoch + 1")],
     // Whoever asked for it.

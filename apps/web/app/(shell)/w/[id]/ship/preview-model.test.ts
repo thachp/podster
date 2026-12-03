@@ -106,6 +106,7 @@ describe("refusals, each saying nothing changed", () => {
     ["preview_build_missing", /didn't record a build/],
     ["preview_commit_mismatch", /isn't the one asked for/],
     ["release_pending", /already waiting/],
+    ["release_candidate_stale", /isn't the newest build any more/],
     ["release_limit", /20 asks/],
     ["preview_in_flight", /still being made/],
     ["access_revoked", /place in this workroom has ended/],

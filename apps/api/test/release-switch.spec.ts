@@ -2,6 +2,7 @@ import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { alarmQuiet, clearAlarm, manualAlarms, nextAlarm, runAlarm } from "./alarm";
+import { recordMerges } from "./release-moves";
 
 // Decision 218's release switch, PR C: what a room does when an operator takes release from its organization or gives
 // it back. The organization's own object sends each room it lists a notice, again until the room acknowledges it; a
@@ -95,6 +96,7 @@ async function room(org: string, opts: { state?: string } = {}): Promise<Room> {
     sql.exec("INSERT INTO provider_grant (id, principal_id, provider, provider_repo_id, action, delegated_by, created_at) VALUES ('pgr_rs', ?, 'github', ?, 'deploy', ?, 1)", requester.id, REPO_ID, owner.id);
     sql.exec("INSERT INTO task (id, title, instructions, requester_id, reviewer_id, status, version, created_at, updated_at) VALUES (?, 'Ship it', 'x', ?, ?, 'completed', 1, 1, 1)", TASK, owner.id, admin.id);
     sql.exec("INSERT INTO task_change (task_id, provider_repo_id, pr_number, submission_no, merge_state, merge_sha, merge_called_at, merge_finished_at, reviewer_id, created_at, updated_at) VALUES (?, ?, 7, 1, 'succeeded', ?, 1, 1, ?, 1, 1)", TASK, REPO_ID, SHA, admin.id);
+    recordMerges(sql);
     sql.exec("INSERT INTO app_label (label, current, created_at) VALUES (?, 1, 1)", label);
     // The label's store, so the unpublish for good is seen to owe its deletion (2026-11-23). The store provider is off,
     // so the deletion job stays owed and calls nothing, and the room's alarm is as it was.

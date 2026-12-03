@@ -113,6 +113,7 @@ mod release_config;
 mod release_driver;
 mod release_list;
 mod release_marker;
+mod release_moves;
 mod release_recheck;
 mod release_request;
 mod release_rollback;

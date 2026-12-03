@@ -1150,6 +1150,7 @@ fn open_recheck<'a>(commit: &'a CommitRecord<'a>) -> Recheck<'a> {
         reviewer_rule_holds: true,
         commit: Some(commit),
         asked_sha: "abc123",
+        candidate: podster_core::release_candidate::Candidate::Head(Some("abc123")),
         room_repo_id: 7,
         epoch_now: 2,
         epoch_at_start: 2,
@@ -1160,7 +1161,7 @@ fn open_recheck<'a>(commit: &'a CommitRecord<'a>) -> Recheck<'a> {
 fn the_recheck_passes_only_when_everything_still_holds() {
     let commit = MERGED;
     assert_eq!(recheck(&open_recheck(&commit)), Ok(()));
-    let cases: [(RecheckChange, RecheckFailure); 20] = [
+    let cases: [(RecheckChange, RecheckFailure); 22] = [
         (
             |r| r.room.deployment_allows_release = false,
             RecheckFailure::Trigger(UnpublishTrigger::ReleaseOffForDeployment),
@@ -1228,6 +1229,15 @@ fn the_recheck_passes_only_when_everything_still_holds() {
             |r| r.commit = None,
             RecheckFailure::Commit(CommitRefusal::NotReleasable),
         ),
+        // A newer merge recorded on the Release branch since the release was asked for (issue 835).
+        (
+            |r| r.candidate = podster_core::release_candidate::Candidate::Head(Some("def456")),
+            RecheckFailure::StaleCandidate,
+        ),
+        (
+            |r| r.candidate = podster_core::release_candidate::Candidate::Head(None),
+            RecheckFailure::StaleCandidate,
+        ),
         (|r| r.epoch_now = 3, RecheckFailure::EpochMoved),
     ];
     for (i, (change, expected)) in cases.iter().enumerate() {
@@ -1242,6 +1252,24 @@ fn the_recheck_passes_only_when_everything_still_holds() {
         assert_eq!(recheck(&with_later), Err(*expected), "{expected:?} first");
     }
     assert_eq!(RecheckFailure::EpochMoved.code(), "release_epoch_moved");
+    assert_eq!(
+        RecheckFailure::StaleCandidate.code(),
+        "release_candidate_stale"
+    );
+}
+
+#[test]
+fn a_rollback_or_a_preview_is_not_held_to_the_candidate() {
+    let commit = MERGED;
+    let mut exempt = open_recheck(&commit);
+    exempt.candidate = podster_core::release_candidate::Candidate::Exempt;
+    assert_eq!(recheck(&exempt), Ok(()));
+    // Exempt from the candidate only: everything else still holds it to the rules.
+    exempt.commit = None;
+    assert_eq!(
+        recheck(&exempt),
+        Err(RecheckFailure::Commit(CommitRefusal::NotReleasable))
+    );
 }
 
 // --- the organization's two facts, and the operator's release switch (decision 218) -------------------------------

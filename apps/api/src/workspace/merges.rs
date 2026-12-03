@@ -1117,6 +1117,15 @@ fn finish_succeeded(
             task_id.into(),
         ],
     )?;
+    // The branch moved: the room's record of it, from which the release candidate is read (issue 835). A move whose order
+    // isn't certain, or with no merge commit named, records no head, so it fails closed.
+    super::release_moves::record_merge(
+        sql,
+        task_id,
+        pull.merge_sha.as_deref(),
+        from == Some(MergeState::OutcomeUnknown),
+        now,
+    )?;
     let requester = requester_of(sql, task_id)?;
     let self_reviewed = rows(
         sql,

@@ -68,6 +68,8 @@ const ERASED: &[&str] = &[
     "relationship",
     "role_invite",
     "role_claim",
+    // An opening's catalog ID (issue 749) names the opening, so it goes first.
+    "work_role_catalog",
     "work_role",
     "expected_output_version",
     "expected_output",

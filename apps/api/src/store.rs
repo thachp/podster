@@ -1059,6 +1059,14 @@ CREATE TABLE IF NOT EXISTS decision_settings (singleton INTEGER PRIMARY KEY CHEC
   changed_by TEXT NOT NULL CHECK (length(changed_by) BETWEEN 1 AND 128),
   changed_at INTEGER NOT NULL CHECK (typeof(changed_at) = 'integer'));
 ",
+// Step 82 (issue 749, slice 1 of docs/spec/RUNNER-DEEP-AGENTS.md): an opening's ID in the shared role catalog
+// (`packages/contracts/roles.yaml`), one row an opening made from one of its roles and none for a custom title. A table, not
+// a column, so the step runs again safely: SQLite can't add a column only if it is missing. Forward-only. No opening before
+// it gets a row: none is matched to the catalog by its title, which the catalog forbids. The room's erasure empties it.
+"
+CREATE TABLE IF NOT EXISTS work_role_catalog (role_id TEXT PRIMARY KEY REFERENCES work_role (id),
+  catalog_id TEXT NOT NULL CHECK (length(catalog_id) BETWEEN 2 AND 48)) WITHOUT ROWID;
+",
 // Step 83 (issue 870; the owner's ruling of 2026-12-03): no-code tasks, one row a task whose work is a note or a design and
 // never a commit, by its ID only. Its creator marks it when making it, in a room with a linked repository only, and the row
 // is written in the transaction that makes the task and never written or deleted after (`podster_core::Task::no_code`). Such

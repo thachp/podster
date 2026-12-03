@@ -12,9 +12,10 @@ import { NextStep } from "@/components/design-system/next-step";
 import { Popover, PopoverClose } from "@/components/design-system/popover";
 import { Label } from "@/components/ui/label";
 import { SheetFailureSlot, type SheetApi } from "@/components/sheet/target-sheet";
-import { clientCommand } from "@/lib/gateway/client";
+import { clientCommand, clientQuery } from "@/lib/gateway/client";
 import { isUpstream, repositoryUrl } from "../settings/repository-model";
 import { readRoomRepository } from "../settings/repository-read";
+import type { RoomVisibilityValue } from "../settings/visibility-model";
 import { FIELD_CLASS } from "./task-bits";
 import { approvalBlocker, definiteRefusal, verifyProblem } from "./task-files-model";
 import { APPROVE_AND_MERGE, APPROVE_AND_SEND, APPROVE_SELF_REVIEWED_MERGE_WARNING, APPROVE_SELF_REVIEWED_SEND_WARNING, APPROVING_DOESNT_MERGE, APPROVING_MERGES_IF_ALLOWED, shortSha } from "./task-merge";
@@ -95,6 +96,27 @@ function useChangesLink(workspace: string, change: PullRequestChange | null | un
 }
 
 /**
+ * Whether the room is private, by `getRoomVisibility`'s value, which a human member may read (the owner's ruling of
+ * 2026-11-29). Read only when `wanted`: the self-reviewed approval below is offered only in a private room, as decision 186
+ * allows it there alone, and the task screen's room read doesn't carry visibility. Anything but an answer of `private`,
+ * a refusal or a failed read included, is not private, so the action stays hidden.
+ */
+function useRoomPrivate(workspace: string, wanted: boolean) {
+  const [isPrivate, setPrivate] = useState(false);
+  useEffect(() => {
+    if (!wanted) return;
+    const controller = new AbortController();
+    void clientQuery<RoomVisibilityValue>(`/api/v1/workspaces/${encodeURIComponent(workspace)}/visibility`, { signal: controller.signal })
+      .then((result) => {
+        if (!controller.signal.aborted) setPrivate(result.ok && result.data.visibility === "private");
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [workspace, wanted]);
+  return isPrivate;
+}
+
+/**
  * The Review button and its "Finish your review" popover (Radix, through the design system): the criteria, notes, and
  * Approve or Request changes. Approving is `verifyTask` alone and merges nothing (decision 264); a merge is its own step,
  * offered only where the server says the viewer may. `]` toggles it from anywhere outside a field, Esc closes it after any
@@ -123,6 +145,9 @@ export function ReviewPopover({ api, onNotice, criteria, author, external }: { a
   // "Merge when approved" is on and the viewer controls the agent that wrote this (the security review of PR 911): the
   // approval would be self-reviewed, so plain Approve merges nothing and only the explicit action acknowledges it.
   const selfReviewed = data.change?.merge_when_approved === true && data.change.viewer_controls_submitter === true;
+  // Offered in a private room only: a public room's self-reviewed merge never comes from an approval (decision 186).
+  const roomPrivate = useRoomPrivate(data.workspace, open && selfReviewed);
+  const offerSelfReviewed = selfReviewed && roomPrivate;
   const short = shortSha(commit);
   const checklist = criteriaChecklist(criteria);
   const [checked, setChecked] = useState<readonly boolean[]>([]);
@@ -272,7 +297,7 @@ export function ReviewPopover({ api, onNotice, criteria, author, external }: { a
                 Notes go with Request changes, and say what needs to change. Approving sends none.
               </p>
             </div>
-            {data.change && selfReviewed ? (
+            {data.change && offerSelfReviewed ? (
               <Notice tone="warning" role="note" id="approve-self-reviewed" className="text-sm">
                 {upstream ? APPROVE_SELF_REVIEWED_SEND_WARNING : APPROVE_SELF_REVIEWED_MERGE_WARNING}
               </Notice>
@@ -292,7 +317,7 @@ export function ReviewPopover({ api, onNotice, criteria, author, external }: { a
               >
                 {saving ? "Approving…" : `Approve submission ${submission}`}
               </Button>
-              {selfReviewed ? (
+              {offerSelfReviewed ? (
                 <Button
                   kind="plain"
                   aria-disabled={blocker !== null || undefined}

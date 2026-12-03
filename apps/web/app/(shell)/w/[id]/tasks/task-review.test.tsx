@@ -261,8 +261,13 @@ describe("the review popover", () => {
       answer = (url, method) => {
         if (method === "POST") return json(200, task({ status: "completed", version: 6, approved_submission_no: 2 }));
         if (url.includes("/repository")) return json(404, { error: { code: "not_found", message: "x" } });
+        if (url.endsWith("/visibility")) return json(200, { visibility });
         return json(200, linked());
       };
+    });
+    let visibility = "private";
+    beforeEach(() => {
+      visibility = "private";
     });
 
     it("says nobody else reviewed it, and plain Approve sends no acknowledgement", async () => {
@@ -270,7 +275,7 @@ describe("the review popover", () => {
       await open();
       await user.click(reviewButton());
       const panel = popover()!;
-      expect(within(panel).getByRole("note")).toHaveTextContent("Nobody else reviewed this. You control the agent that wrote it.");
+      expect(await within(panel).findByRole("note")).toHaveTextContent("Nobody else reviewed this. You control the agent that wrote it.");
       expect(within(panel).getByRole("button", { name: "Approve and merge" })).toBeInTheDocument();
       await user.click(within(panel).getByRole("button", { name: "Approve submission 2" }));
       expect(commands()).toHaveLength(1);
@@ -282,9 +287,20 @@ describe("the review popover", () => {
       const user = userEvent.setup();
       await open();
       await user.click(reviewButton());
-      await user.click(within(popover()!).getByRole("button", { name: "Approve and merge" }));
+      await user.click(await within(popover()!).findByRole("button", { name: "Approve and merge" }));
       expect(commands()).toHaveLength(1);
       expect(commands()[0]).toMatchObject({ url: "/api/v1/workspaces/ws_1/tasks/tsk_1/verify", body: { submission_no: 2, commit_sha: SHA, self_review_acknowledged: true } });
+    });
+
+    it("offers no such action, and no warning, in a public room, where an approval never merges self-reviewed", async () => {
+      visibility = "public";
+      const user = userEvent.setup();
+      await open();
+      await user.click(reviewButton());
+      await waitFor(() => expect(calls.some((call) => call.url.endsWith("/visibility"))).toBe(true));
+      expect(within(popover()!).queryByRole("button", { name: "Approve and merge" })).toBeNull();
+      expect(within(popover()!).queryByRole("note")).toBeNull();
+      expect(within(popover()!).getByRole("button", { name: "Approve submission 2" })).toBeInTheDocument();
     });
 
     it("offers no such action where the switch is off or the viewer doesn't control the submitter", async () => {

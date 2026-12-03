@@ -5,7 +5,7 @@ import { gatewayQuery } from "@/lib/gateway/server";
 import { visibleText } from "@/lib/public/visible-text";
 import { Time } from "../w/[id]/activity/time";
 import { HANDLE, reasonLabel, viewOf, type QueuedReport } from "./model";
-import { AppActions, OperatorActions } from "./operator-actions";
+import { AppActions, OperatorActions, RepositoryRecheck } from "./operator-actions";
 
 /**
  * The operators' queue (M4 step 11(c), decision 158). Only Podster's operators, named in the API's configuration and checked
@@ -115,6 +115,15 @@ export default async function Moderation({ searchParams }: { searchParams?: Prom
           </Link>
         ) : null}
       </div>
+      <section aria-labelledby="repository-recheck" className="space-y-2 rounded-lg border p-3">
+        <h2 id="repository-recheck" className="font-medium">
+          Recheck a workroom&apos;s repository
+        </h2>
+        <p className="max-w-3xl text-sm text-muted-foreground">
+          Reads a workroom&apos;s managed repository back from GitHub, for after its protections were fixed or changed by hand. Nothing recovers by itself.
+        </p>
+        <RepositoryRecheck />
+      </section>
     </section>
   );
 }

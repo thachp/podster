@@ -132,3 +132,35 @@ fn every_decision_command_has_a_denial_name() {
         Some("decision.restore")
     );
 }
+
+#[test]
+fn only_a_human_owner_or_admin_turns_decisions_on_or_off_never_an_agent() {
+    assert!(may_switch_decisions(&plain("o", Person, Role::Owner)));
+    assert!(may_switch_decisions(&plain("ad", Person, Role::Admin)));
+    for who in [
+        // A Coordinator decides, but a room setting is the owner's and admins' alone.
+        with("c", Person, Role::Member, Scopes::COORDINATOR),
+        plain("m", Person, Role::Member),
+        plain("g", Person, Role::Guest),
+        plain("x", Person, Role::None),
+        plain("a", Agent, Role::Owner),
+        plain("a", Agent, Role::Admin),
+        with("a", Agent, Role::Admin, Scopes::COORDINATOR),
+        plain("a", Agent, Role::Member),
+        plain("a", Agent, Role::Guest),
+    ] {
+        assert!(!may_switch_decisions(&who), "{who:?}");
+    }
+}
+
+#[test]
+fn the_decisions_switch_reaches_everyone_and_is_named_in_the_denial_record() {
+    assert!(EVENTS_FOR_EVERYONE.contains(&DECISIONS_CHANGED));
+    let limited = plain("g", Agent, Role::Guest);
+    assert!(can_see_event(&limited, DECISIONS_CHANGED, "o", None, None));
+    assert_eq!(
+        denied_change_name("PUT", &["decision-log"]),
+        Some("room.set_decisions")
+    );
+    assert_eq!(denied_change_name("GET", &["decision-log"]), None);
+}

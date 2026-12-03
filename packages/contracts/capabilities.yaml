@@ -218,6 +218,8 @@ person_only:
   - setReviewPolicy
   # The room's cycles switch (CYCLES.md, ruling 1): a room setting, the owner's or a human admin's, never an agent's.
   - setCycles
+  # The room's Decisions switch (issue 837, ruling 16 of 2026-12-02): a room setting, the owner's or a human admin's, never an agent's.
+  - setDecisions
   # A decision's status (DECISIONS.md, ruling 9 of 2026-12-01): the owner, a human admin or a person Coordinator. Never an agent.
   - setDecisionStatus
   # Archiving and restoring a decision (issue 832, ruling 12 of 2026-12-02): the same people as a status change. Never an agent.

@@ -8,4 +8,13 @@ export const planningText = (on: boolean) =>
     ? "The Board shows the current cycle, and tasks can be put in one. Turning this off hides cycles and keeps each task's cycle."
     : "Group tasks into a week or two with a name, a goal and dates. Off until you need it. Turning it off hides cycles and keeps each task's cycle, so they come back when it's on.";
 
+/**
+ * The Decisions row's wording (issue 837). The demo has no Decisions switch, so this follows the Cycles row's pattern. Turning it
+ * off hides Decisions and keeps every record, its history and its links, for when it's on again (ruling 16).
+ */
+export const decisionsText = (on: boolean) =>
+  on
+    ? "The workroom's decision log: architecture, product and delivery decisions. Turning this off hides Decisions and keeps every record."
+    : "Decisions is off, so nothing can be proposed or changed. Every record is kept, with its history, and comes back when it's on.";
+
 export const WHO_SWITCHES = "The owner and room admins can change this.";

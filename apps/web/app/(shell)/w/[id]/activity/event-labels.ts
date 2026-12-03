@@ -17,6 +17,7 @@ export const EVENT_LABELS = {
   "workspace.plan_start_changed": "changed this workroom's planning start",
   "workspace.review_policy_changed": "changed whether this workroom requires a person to review",
   "workspace.cycles_changed": "turned cycles on or off",
+  "workspace.decisions_changed": "turned Decisions on or off",
   "room.published": "made this workroom public",
   "room.unpublished": "made this workroom private",
   "room.suspended": "suspended this workroom",

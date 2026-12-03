@@ -11,7 +11,7 @@ import { releaseAvailability, type ReleaseConfig } from "./release-model";
 import { CompactRow } from "./compact-row";
 import { availability, type RoomRepository } from "./repository-model";
 import { PlanningSwitch } from "./planning-switch";
-import { planningText } from "./planning-text";
+import { decisionsText, planningText } from "./planning-text";
 import { RoomControls } from "./room-controls";
 import { settingsHref } from "./settings-model";
 import { OwnershipRow } from "./transfer-ownership";
@@ -26,7 +26,7 @@ const visibilityAction = (isOwner: boolean, isPublic: boolean) => (isOwner || is
 
 /**
  * Settings · General (after `apps/demo`'s `generalTab()`, 2026-11-29; compact rows since issue 739): the workroom at a glance,
- * its name and owner, Planning's Cycles switch, and "When it's done". Every value comes from a read another screen already
+ * its name and owner, Planning's Cycles and Decisions switches, and "When it's done". Every value comes from a read another screen already
  * makes, and is shown only where that read answers this viewer: who can see it from the visibility read (a member gets the
  * value alone, decision 275; a guest is refused), the repository from its read (refused to anyone who doesn't see the whole
  * room), and where it goes live and who approves a release from release's configuration, which answers only the owner and
@@ -143,10 +143,15 @@ export async function generalSection(id: string, room: Workroom): Promise<React.
         ) : null}
       </Group>
 
-      {/* Cycles (CYCLES.md): off until the owner or a human admin turns them on, and read by everyone else in the room. */}
+      {/* Cycles (CYCLES.md): off until the owner or a human admin turns them on, and read by everyone else in the room. Decisions
+          (issue 837) sits beside it with the same switch. */}
       <Group id="general-planning" label="Planning">
         <CompactRow label="Cycles" description={planningText(room.cycles_enabled === true)}>
           <PlanningSwitch roomId={id} on={room.cycles_enabled === true} policyVersion={room.policy_version} manages={manages} archived={archived} />
+        </CompactRow>
+        {/* Decisions (issue 837, ruling 16): on unless the owner or a human admin turned it off. Off keeps every record. */}
+        <CompactRow label="Decisions" description={decisionsText(room.decisions_enabled !== false)}>
+          <PlanningSwitch setting="decisions" roomId={id} on={room.decisions_enabled !== false} policyVersion={room.policy_version} manages={manages} archived={archived} />
         </CompactRow>
       </Group>
 

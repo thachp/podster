@@ -339,3 +339,9 @@ fn superseding_needs_another_accepted_record_and_only_it_names_one() {
         Err(DecisionError::InvalidArgument("superseded_by"))
     );
 }
+
+#[test]
+fn a_write_goes_ahead_only_while_decisions_is_on() {
+    assert_eq!(check_on(true), Ok(()));
+    assert_eq!(check_on(false), Err(DecisionError::Off));
+}

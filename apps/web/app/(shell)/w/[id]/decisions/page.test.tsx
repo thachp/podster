@@ -82,6 +82,30 @@ describe("Decisions", () => {
     expect(screen.getByText(/This workroom is archived/)).toBeInTheDocument();
   });
 
+  it("lists the records under a notice while Decisions is off, offering nothing, and the way back only to those who may switch (issue 837)", async () => {
+    replies.set(LIST, { ok: true, data: { decisions: [summary(1)], enabled: false, can: { propose: false, decide: false, switch: true } } });
+    const { unmount } = render(await Decisions({ params }));
+    expect(screen.getByText(/Decisions is off in this workroom\. Its records stay readable/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Turn it on in Settings" })).toHaveAttribute("href", "/w/ws_1/settings");
+    expect(within(screen.getByRole("list", { name: "Decisions" })).getByRole("link")).toHaveAttribute("href", "/w/ws_1/decisions/dec_1");
+    expect(screen.queryByRole("link", { name: "New decision" })).toBeNull();
+    unmount();
+    replies.set(LIST, { ok: true, data: { decisions: [], enabled: false, can: { propose: true, decide: false, switch: false } } });
+    render(await Decisions({ params }));
+    expect(screen.getByText(/Decisions is off in this workroom/)).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Turn it on in Settings" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "New decision" })).toBeNull();
+  });
+
+  it("reads a record by its direct link while Decisions is off, saying so and offering no action (issue 837)", async () => {
+    const record = { ...summary(1), context: "Why", drivers: "", options: "", outcome: "", rationale: "", consequences: "", deciders: [], references: [], tasks: [], replacement: null, supersedes: [], history: [], archived_by: null, enabled: false, can: { edit: true, decide: true, archive: true } };
+    replies.set(`${LIST}/dec_1`, { ok: true, data: record });
+    render(await DecisionPage({ params: Promise.resolve({ id: "ws_1", decision: "dec_1" }) }));
+    expect(screen.getByText(/Decisions is off in this workroom/)).toBeInTheDocument();
+    expect(screen.getByText("Decision 1")).toBeInTheDocument();
+    for (const name of [/edit/i, /accept/i, /reject/i, /archive/i]) expect(screen.queryByRole("button", { name })).toBeNull();
+  });
+
   it("says a record from elsewhere isn't in this workroom", async () => {
     render(await DecisionPage({ params: Promise.resolve({ id: "ws_1", decision: "dec_other" }) }));
     expect(screen.getByText("That decision isn't in this workroom.")).toBeInTheDocument();

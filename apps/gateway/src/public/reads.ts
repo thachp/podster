@@ -40,14 +40,29 @@ export function normalizeHandle(handle: unknown): string | null {
   return typeof handle === "string" && HANDLE.test(handle) ? handle : null;
 }
 
-/** An Explore page with only the contract's fields in each entry. */
-export function contractPage(page: any): { workrooms: Record<string, unknown>[]; next_cursor: string | null } {
-  return { workrooms: (Array.isArray(page?.workrooms) ? page.workrooms : []).map(contractView), next_cursor: typeof page?.next_cursor === "string" ? page.next_cursor : null };
+/** Strings only, from a list the API sent: a room's tags as Explore shows them (issue 838). */
+const strings = (value: unknown): string[] => (Array.isArray(value) ? value.filter((t): t is string => typeof t === "string") : []);
+
+/**
+ * One Explore entry: the room's public view, copied as the page copies it, and beside it the tags Explore shows (issue 838,
+ * ruling 10 of 2026-12-02). The API sends tags only for a room that's public and listed; the view itself never has them.
+ */
+export function contractEntry(entry: any): Record<string, unknown> {
+  return { ...contractView(entry), tags: strings(entry?.tags) };
+}
+
+/** An Explore page with only the contract's fields in each entry, and the tags Explore suggests, from listed rooms only. */
+export function contractPage(page: any): { workrooms: Record<string, unknown>[]; next_cursor: string | null; suggested_tags: string[] } {
+  return {
+    workrooms: (Array.isArray(page?.workrooms) ? page.workrooms : []).map(contractEntry),
+    next_cursor: typeof page?.next_cursor === "string" ? page.next_cursor : null,
+    suggested_tags: strings(page?.suggested_tags),
+  };
 }
 
 /** The contract's `ExplorePreview` fields (issue 787). A test pins them to `openapi.yaml`. */
 export const PREVIEW_FIELDS = {
-  top: ["handle", "published_on", "name", "goal", "context", "topic", "open_roles", "participant_count", "team_roles"],
+  top: ["handle", "published_on", "name", "goal", "context", "topic", "tags", "open_roles", "participant_count", "team_roles"],
   open_role: ["title", "available"],
   team_role: ["title", "filled"],
 } as const;
@@ -56,6 +71,7 @@ export const PREVIEW_FIELDS = {
 export function contractPreview(preview: any): Record<string, unknown> {
   const top = pick(preview, PREVIEW_FIELDS.top);
   top.open_roles = Array.isArray(preview?.open_roles) ? preview.open_roles.map((r: any) => pick(r, PREVIEW_FIELDS.open_role)) : [];
+  top.tags = strings(preview?.tags);
   top.team_roles = Array.isArray(preview?.team_roles) ? preview.team_roles.map((r: any) => pick(r, PREVIEW_FIELDS.team_role)) : [];
   return top;
 }

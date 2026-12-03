@@ -294,8 +294,9 @@ describe("the discovery index (step 6)", () => {
     const published = (await publish(id)).body;
     await drain(id);
     const row = await indexRow(id);
-    expect(row).toMatchObject({ workspace_id: id, public_handle: published.public_handle, topic: "research", has_open_opening: 1, published_at: published.published_at, resolvable: 1, listed: 1 });
-    expect(Object.keys(row).sort()).toEqual(["has_open_opening", "listed", "public_handle", "published_at", "resolvable", "topic", "updated_seq", "workspace_id"]);
+    expect(row).toMatchObject({ workspace_id: id, public_handle: published.public_handle, topic: "research", has_open_opening: 1, published_at: published.published_at, resolvable: 1, listed: 1, tags: "[]" });
+    // Its tags are the only words a row may hold, and only while listed (issue 838): this room has none.
+    expect(Object.keys(row).sort()).toEqual(["has_open_opening", "listed", "public_handle", "published_at", "resolvable", "tags", "topic", "updated_seq", "workspace_id"]);
     expect(JSON.stringify(row)).not.toContain("Billing v2");
   });
 
@@ -405,7 +406,7 @@ describe("the discovery index (step 6)", () => {
       // M6 step 4(a)'s applier and script-delete tables, the newest migration, come off first.
       // The record of release bookkeeping that keeps failing, the newest migration, comes off first.
       // The record of a release's upload, the newest migration, comes off first.
-      sql.exec("DROP TABLE hostname_provider"); sql.exec("UPDATE schema_version SET version = version - 34"); sql.exec("DROP TABLE release_uncertain"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("DROP TABLE release_drive_failure"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("DROP TABLE release_upload_attempt"); sql.exec("DROP TABLE release_job"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("DROP TABLE release_upload");
+      sql.exec("DROP TABLE hostname_provider"); sql.exec("UPDATE schema_version SET version = version - 35"); sql.exec("DROP TABLE release_uncertain"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("DROP TABLE release_drive_failure"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("DROP TABLE release_upload_attempt"); sql.exec("DROP TABLE release_job"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("DROP TABLE release_upload");
       sql.exec("UPDATE schema_version SET version = version - 1");
       // Then the hold on a room's app (step 6).
       sql.exec("DROP TABLE release_hold");
@@ -494,7 +495,7 @@ describe("the discovery index (step 6)", () => {
       // M6 step 4(a)'s applier and script-delete tables, the newest migration, come off first.
       // The record of release bookkeeping that keeps failing, the newest migration, comes off first.
       // The record of a release's upload, the newest migration, comes off first.
-      sql.exec("DROP TABLE hostname_provider"); sql.exec("UPDATE schema_version SET version = version - 34"); sql.exec("DROP TABLE release_uncertain"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("DROP TABLE release_drive_failure"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("DROP TABLE release_upload_attempt"); sql.exec("DROP TABLE release_job"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("DROP TABLE release_upload");
+      sql.exec("DROP TABLE hostname_provider"); sql.exec("UPDATE schema_version SET version = version - 35"); sql.exec("DROP TABLE release_uncertain"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("DROP TABLE release_drive_failure"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("DROP TABLE release_upload_attempt"); sql.exec("DROP TABLE release_job"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("DROP TABLE release_upload");
       sql.exec("UPDATE schema_version SET version = version - 1");
       // Then the hold on a room's app (step 6).
       sql.exec("DROP TABLE release_hold");
@@ -862,6 +863,72 @@ describe("the discovery-index reconcile", () => {
     await due(id);
     await drain(id);
     expect(await indexRow(id)).toMatchObject({ public_handle: again.public_handle, resolvable: 1 });
+  });
+
+  /** Records each room whose row D1 deletes, so a test can tell a repair in place from a delete and rewrite. */
+  const watchDeletes = async () => {
+    await BINDINGS.DB.prepare("CREATE TABLE IF NOT EXISTS test_deleted_index_rows (workspace_id TEXT)").run();
+    await BINDINGS.DB.prepare("CREATE TRIGGER IF NOT EXISTS test_watch_index_delete AFTER DELETE ON public_workroom_index BEGIN INSERT INTO test_deleted_index_rows VALUES (old.workspace_id); END").run();
+  };
+  const deleted = async (id: string) => (await BINDINGS.DB.prepare("SELECT count(*) AS n FROM test_deleted_index_rows WHERE workspace_id = ?").bind(id).first()).n as number;
+  /** A row and the room's copy as they stood before D1 0012: no tags in either. */
+  const oldFormat = async (id: string) => {
+    await BINDINGS.DB.prepare("UPDATE public_workroom_index SET tags = NULL WHERE workspace_id = ?").bind(id).run();
+    await runInDurableObject(stub(id), (_: any, state: any) => void state.storage.sql.exec("UPDATE public_index_outbox SET written = json_remove(written, '$.tags')"));
+  };
+  const tagged = async (tags: string[]) => {
+    const room = await published();
+    const set = await api(OWNER, "PUT", `/v1/workspaces/${room.id}/tags`, { policy_version: await version(room.id), tags });
+    expect(set.status, set.text).toBe(200);
+    await drain(room.id);
+    return room;
+  };
+
+  it("fills in an old-format row's tags in place, so a listed room never leaves Explore (issue 838)", async () => {
+    await watchDeletes();
+    const { id } = await tagged(["in-place-tag"]);
+    const before = await indexRow(id);
+    expect(before.tags).toBe('["in-place-tag"]');
+    await oldFormat(id);
+    await due(id);
+    await drain(id);
+    // Never deleted, so never missing from Explore: the same row, the same seq, with its tags.
+    expect(await deleted(id)).toBe(0);
+    const after = await indexRow(id);
+    expect(after).toEqual(before);
+    // The next check finds it matching, and writes nothing.
+    await due(id);
+    await drain(id);
+    expect(await indexRow(id)).toEqual(after);
+    expect(await deleted(id)).toBe(0);
+  });
+
+  it("deletes and rewrites an old-format row that drifted, or one whose tags drifted, failing closed (issue 838)", async () => {
+    await watchDeletes();
+    const { id } = await tagged(["reconcile-tag"]);
+    await oldFormat(id);
+    await BINDINGS.DB.prepare("UPDATE public_workroom_index SET has_open_opening = 1 WHERE workspace_id = ?").bind(id).run();
+    await due(id);
+    await drain(id);
+    expect(await deleted(id)).toBe(1);
+    expect(await indexRow(id)).toMatchObject({ listed: 1, has_open_opening: 0, tags: '["reconcile-tag"]' });
+    await BINDINGS.DB.prepare(`UPDATE public_workroom_index SET tags = '["planted"]' WHERE workspace_id = ?`).bind(id).run();
+    await due(id);
+    await drain(id);
+    expect(await deleted(id)).toBe(2);
+    expect((await indexRow(id)).tags).toBe('["reconcile-tag"]');
+  });
+
+  it("deletes and rewrites an old-format row of a room that isn't listed, failing closed (issue 838)", async () => {
+    await watchDeletes();
+    const { id } = await tagged(["archived-tag"]);
+    expect((await api(OWNER, "POST", `/v1/workspaces/${id}/archive`, { policy_version: await version(id) })).status).toBe(200);
+    await drain(id);
+    await oldFormat(id);
+    await due(id);
+    await drain(id);
+    expect(await deleted(id)).toBe(1);
+    expect(await indexRow(id)).toMatchObject({ resolvable: 1, listed: 0, tags: "[]" });
   });
 
   it("checks nothing for a room never public", async () => {

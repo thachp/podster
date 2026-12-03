@@ -5,7 +5,8 @@ import { alarmPass, alarmQuiet, manualAlarms } from "./alarm.ts";
 
 // A room's tags (issue 782; the architect's ruling 3 of 2026-12-01): free text, trimmed and lowercased, at most 32
 // characters each and 10 a room; read with the brief by everyone in the room; changed only by those who may change the
-// brief; and never in the public page, its preview or Explore.
+// brief; and never in the public page or its publish preview. Explore shows them only for a room that's public and listed
+// (issue 838, ruling 10 of 2026-12-02): see explore-tags.spec.ts.
 
 const BINDINGS = env as any;
 let key: any;
@@ -63,6 +64,13 @@ const setTags = async (who: Who, id: string, tags: unknown, opts: Opts = {}) => 
 const drain = async (id: string) => {
   for (let n = 0; n < 5; n++) await alarmPass(stub(id));
 };
+async function publish(id: string) {
+  const hash = (await api(OWNER, "GET", `/v1/workspaces/${id}/visibility`)).body.view_hash;
+  const done = await api(OWNER, "PUT", `/v1/workspaces/${id}/visibility`, { visibility: "public", view_hash: hash }, { on: true });
+  expect(done.status, done.text).toBe(200);
+  await drain(id);
+  return done.body.public_handle as string;
+}
 
 const madeRooms: string[] = [];
 afterEach(async () => {
@@ -172,28 +180,20 @@ describe("a room's tags", () => {
     });
   });
 
-  it("are absent from the public preview, the public page and Explore", async () => {
+  it("stay out of the publish preview and the public page, and changing them needs no new hash", async () => {
     const id = await room();
     expect((await setTags(OWNER, id, ["canary-tag"])).status).toBe(200);
     const preview = await api(OWNER, "GET", `/v1/workspaces/${id}/visibility`);
     expect(preview.status, preview.text).toBe(200);
     expect(JSON.stringify(preview.body)).not.toContain("canary-tag");
     expect(preview.body.preview).not.toHaveProperty("tags");
-    const published = await api(OWNER, "PUT", `/v1/workspaces/${id}/visibility`, { visibility: "public", view_hash: preview.body.view_hash }, { on: true });
-    expect(published.status, published.text).toBe(200);
-    await drain(id);
-    const handle = published.body.public_handle as string;
+    const handle = await publish(id);
     const page = await api("public", "GET", `/v1/public/workrooms/${handle}`, undefined, { on: true });
     expect(page.status, page.text).toBe(200);
     expect(page.body.content.goal).toBe("Ship the tracker");
-    const explore = await api(STRANGER, "GET", "/v1/public/explore", undefined, { on: true });
-    expect(explore.status, explore.text).toBe(200);
-    expect(explore.body.workrooms.some((w: any) => w.handle === handle)).toBe(true);
-    for (const read of [page, explore]) {
-      expect(read.text).not.toContain("canary-tag");
-      expect(read.text).not.toContain('"tags"');
-    }
-    // Changing them while public changes nothing a public read shows, so the published view needs no new hash.
+    expect(page.text).not.toContain("canary-tag");
+    expect(page.text).not.toContain('"tags"');
+    // Changing them while public changes nothing the public page shows, so the published view needs no new hash.
     expect((await setTags(OWNER, id, ["another-canary"])).status).toBe(200);
     await drain(id);
     const again = await api("public", "GET", `/v1/public/workrooms/${handle}`, undefined, { on: true });
@@ -205,14 +205,14 @@ describe("a room's tags", () => {
     const latest = await inRoom(id, (sql) => sql.exec("SELECT version FROM schema_version").one().version as number);
     await inRoom(id, (sql) => {
       sql.exec("DROP TABLE room_tag");
-      // Six steps back: steps 76 (decisions), 77 (notifications), 78 (a copy's retirement), 79 (an archived decision) and
-      // 80 (an archived task) come after this one and run again safely too.
-      sql.exec("UPDATE schema_version SET version = version - 6");
+      // Seven steps back: steps 76 (decisions), 77 (notifications), 78 (a copy's retirement), 79 (an archived decision), 80
+      // (an archived task) and 81 (the Decisions switch) come after this one and run again safely too.
+      sql.exec("UPDATE schema_version SET version = version - 7");
     });
     expect((await api(OWNER, "GET", `/v1/workspaces/${id}`)).body.tags).toEqual([]);
     expect(await inRoom(id, (sql) => sql.exec("SELECT version FROM schema_version").one().version)).toBe(latest);
     await setTags(OWNER, id, ["kept"]);
-    await inRoom(id, (sql) => sql.exec("UPDATE schema_version SET version = version - 6"));
+    await inRoom(id, (sql) => sql.exec("UPDATE schema_version SET version = version - 7"));
     expect((await api(OWNER, "GET", `/v1/workspaces/${id}/brief`)).body.tags).toEqual(["kept"]);
   });
 });

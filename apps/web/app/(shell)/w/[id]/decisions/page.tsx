@@ -1,28 +1,46 @@
 import Link from "next/link";
 import { Plus } from "lucide-react";
 import { Button } from "@/components/design-system/button";
-import { EmptyState, PageHeader, Panel } from "@/components/design-system/layout";
+import { EmptyState, Notice, PageHeader, Panel } from "@/components/design-system/layout";
 import { plainLine } from "@/components/agent-content/text";
 import { ReadFailure } from "@/components/shell/read-failure";
 import { gatewayQuery } from "@/lib/gateway/server";
 import { isArchived, loadWorkroom } from "@/lib/workroom";
 import { StatusBadge } from "./decision-view";
-import { archivedHref, CATEGORY_LABELS, dateOf, decisionHref, decisionsHref, type DecisionList } from "./model";
+import { settingsHref } from "../settings/settings-model";
+import { archivedHref, CATEGORY_LABELS, dateOf, DECISIONS_OFF, decisionHref, decisionsHref, decisionsOn, type DecisionList } from "./model";
 
 type Search = Record<string, string | string[] | undefined>;
+
+/** Decisions is off (issue 837, ruling 16): the records are still listed, labelled, and the owner and admins are told where to turn it on. */
+export function OffNotice({ roomId, canSwitch }: { roomId: string; canSwitch: boolean }) {
+  return (
+    <Notice tone="warning">
+      {DECISIONS_OFF}{" "}
+      {canSwitch ? (
+        <Link href={settingsHref(roomId)} prefetch={false} className="underline">
+          Turn it on in Settings
+        </Link>
+      ) : null}
+    </Notice>
+  );
+}
 
 /**
  * Decisions (issue 797, DECISIONS.md): the room's decision log, between Brief and Board. Brief says what the room is building;
  * this says why it chose what it chose. Anyone in the room reads it, as they read the Brief. Proposing is offered to those the
  * server says may propose, and never in an archived room. The demo has no decision log yet, so this follows Brief's layout.
  * Archived records (issue 832) are left out of the default list and shown in the Archived view; each stays readable by its link.
+ * While the room has Decisions off (issue 837) the records are still listed for anyone who may read them, under a notice saying
+ * so, and nothing is offered: the server's `can` is false, and Rust refuses every write with `decisions_off`.
  */
 export default async function Decisions({ params, searchParams }: { params: Promise<{ id: string }>; searchParams?: Promise<Search> }) {
   const { id } = await params;
   const showArchived = ((await searchParams) ?? {}).view === "archived";
   const [room, read] = await Promise.all([loadWorkroom(id), gatewayQuery<DecisionList>(`/api/v1/workspaces/${encodeURIComponent(id)}/decisions${showArchived ? "?archived=true" : ""}`)]);
   const archived = isArchived(room);
-  const mayPropose = read.ok && read.data.can.propose && !archived;
+  const off = read.ok && !decisionsOn(read.data);
+  const mayPropose = read.ok && read.data.can.propose && !archived && !off;
   const propose = mayPropose ? (
     <Button asChild>
       <Link href={`${decisionsHref(id)}/new`} prefetch={false}>
@@ -44,6 +62,7 @@ export default async function Decisions({ params, searchParams }: { params: Prom
           </Link>
         ))}
       </nav>
+      {off ? <OffNotice roomId={id} canSwitch={read.ok && read.data.can.switch === true} /> : null}
       {!read.ok ? (
         <ReadFailure />
       ) : read.data.decisions.length === 0 && showArchived ? (

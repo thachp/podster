@@ -9,6 +9,7 @@ use worker::{SqlStorage, SqlStorageValue as V, State};
 
 type R<T> = std::result::Result<T, ApiError>;
 
+/// Every step from 48 on must run safely a second time, as tests rewind and re-run steps; apps/api/test/migration-rerun.spec.ts enforces it.
 const MIGRATIONS: &[&str] = &["
 CREATE TABLE workspace (id TEXT PRIMARY KEY, name TEXT NOT NULL, owner_org_id TEXT NOT NULL, owner_person_id TEXT NOT NULL,
   policy_version INTEGER NOT NULL DEFAULT 1, status TEXT NOT NULL, created_at INTEGER NOT NULL);

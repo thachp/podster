@@ -140,6 +140,9 @@ describe("Today", () => {
     show({ live: { state: "read", notLive: [], goingLive: [], failed: 0, unchecked: 2, failedRooms: 0, uncheckedRooms: 0 } });
     expect(screen.getByRole("heading", { level: 1, name: "Nothing needs you" })).toBeInTheDocument();
     expect(screen.getByText(/2 more approved tasks weren't checked/)).toBeInTheDocument();
+    // Never "all caught up" beside tasks it didn't check.
+    expect(screen.queryByText(CAUGHT_UP)).toBeNull();
+    expect(screen.getByText(/Nothing here needs you\. Some approved tasks weren't checked/).closest('[data-slot="empty-state"]')).not.toBeNull();
   });
 
   it("orders an approved-work card by when its merge was recorded, among the others", () => {
@@ -204,14 +207,14 @@ describe("Today", () => {
   it("is upfront about the items it can't show yet", () => {
     show();
     expect(screen.getByText(/Role invitations and wake or connection problems/)).toBeInTheDocument();
-    expect(screen.getByText(/Today checks only the newest approved work in workrooms you own or administer\. Each workroom's Ship lists everything that isn't live\./)).toBeInTheDocument();
+    expect(screen.getByText(/Today checks only your most recently created completed tasks, in workrooms you own or administer\. Each workroom's Ship lists everything that isn't live\./)).toBeInTheDocument();
     expect(screen.queryByText(/recent approvals only/)).toBeNull();
   });
 
   it("in a workroom, links the approved-work note to that room's Ship", () => {
     setUrl("/attention?room=ws_1");
     show({}, { id: "ws_1", name: "Billing", canManage: true });
-    expect(screen.getByText(/Today checks only the newest approved work/)).toHaveTextContent("Ship lists everything that isn't live.");
+    expect(screen.getByText(/Today checks only your most recently created completed tasks/)).toHaveTextContent("Ship lists everything that isn't live.");
     expect(screen.getByRole("link", { name: "Ship" })).toHaveAttribute("href", "/w/ws_1/ship");
   });
 

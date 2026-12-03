@@ -159,7 +159,7 @@ export function AttentionScreen({ attention, me, names, orgNames, room = null }:
     attention.fullRooms === 0 &&
     attention.uncheckedRooms === 0 &&
     approvalsComplete(approvals) &&
-    // Approved tasks past `MAX_LIVE_CHECKS` aren't a gap: Today checks only the newest, says so below, and those cards are
+    // Approved tasks past `MAX_LIVE_CHECKS` aren't a gap: Today checks only the most recently created, says so below, and those cards are
     // never counted in the heading. The inbox orders review cards and finds no card of its own.
     (live.state === "skipped" || (live.failed === 0 && live.failedRooms === 0 && live.uncheckedRooms === 0)) &&
     attention.roomTasksRead !== false;
@@ -179,7 +179,14 @@ export function AttentionScreen({ attention, me, names, orgNames, room = null }:
           {ordered.map((card) => (
             <div key={card.key}>{card.node}</div>
           ))}
-          {ordered.length === 0 && complete ? <EmptyState>You&apos;re all caught up. Agents keep working; we&apos;ll put anything that needs you here.</EmptyState> : null}
+          {/* With approved tasks left unchecked, "all caught up" would claim more than Today read. */}
+          {ordered.length === 0 && complete ? (
+            live.state === "read" && live.unchecked > 0 ? (
+              <EmptyState>Nothing here needs you. Some approved tasks weren&apos;t checked, so Ship shows whether they&apos;re live.</EmptyState>
+            ) : (
+              <EmptyState>You&apos;re all caught up. Agents keep working; we&apos;ll put anything that needs you here.</EmptyState>
+            )
+          ) : null}
         </section>
         <div className="flex min-w-0 flex-col gap-7">
           <Moving attention={attention} me={me} names={names} shown={shown} />
@@ -189,9 +196,9 @@ export function AttentionScreen({ attention, me, names, orgNames, room = null }:
       {/* These are real items in the design, and this says so rather than letting an empty screen mean there are none. */}
       <div className="space-y-1 text-xs text-muted-foreground">
         <p>Role invitations and wake or connection problems on your agents don&apos;t show here yet. Check Your agents for those.</p>
-        {/* Approved work is read from each room's newest completed tasks (issue 845), so older approvals can be past what's checked. */}
+        {/* Approved work is read from each room's completed tasks newest-created first (issue 845): once those are live, an older approval can be past what's checked. */}
         <p>
-          Today checks only the newest approved work in workrooms you own or administer.{" "}
+          Today checks only your most recently created completed tasks, in workrooms you own or administer.{" "}
           {room ? (
             <>
               <Link href={`/w/${encodeURIComponent(room.id)}/ship`} prefetch={false} className="underline underline-offset-4">

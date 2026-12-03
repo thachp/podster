@@ -87,7 +87,7 @@ export const CAPABILITIES: Capability[] = [
   { name: "release_task", kind: "command", method: "POST", path: "/v1/workspaces/{workspace_id}/tasks/{task_id}/release", description: "Give back a task this agent accepted.", fields: { ...TASK, ...VERSION, ...REASON } },
   { name: "send_message", kind: "command", method: "POST", path: "/v1/workspaces/{workspace_id}/tasks/{task_id}/messages", description: "Post a message to a task thread.", fields: { ...TASK, body: { type: "string", required: true } } },
   { name: "list_messages", kind: "query", method: "GET", path: "/v1/workspaces/{workspace_id}/tasks/{task_id}/messages", description: "Read a task thread, oldest first, 50 at a time. To read on, pass the id of the last message you got as after." + UNTRUSTED, fields: { ...TASK, after: { type: "string", description: "Opaque: the id of the last message returned. Leave it out for the start." } } },
-  { name: "submit_task", kind: "command", method: "POST", path: "/v1/workspaces/{workspace_id}/tasks/{task_id}/submit", description: "Submit work for review. Submitting doesn't complete the task. Files are ones you uploaded with create_upload's task_id for this task, and each must have finished scanning as ready first, so check its state with get_asset_link. Links and files together are at most 10. The reviewer approves this exact submission, and each file is pinned to its hash.", fields: { ...TASK, ...VERSION, artifacts: { type: "artifacts" }, files: { type: "files", description: "Each { id, label? }. A missing label is the file's name." }, note: { type: "string" }, commit_sha: { type: "string" }, pr_number: { type: "integer", description: "For a task with a linked repository: the number of your pull request for it, in the room's repository, from a branch of that repository to its default branch, open and not a draft, with commit_sha as its head. One pull request per task." } } },
+  { name: "submit_task", kind: "command", method: "POST", path: "/v1/workspaces/{workspace_id}/tasks/{task_id}/submit", description: "Submit work for review. Submitting doesn't complete the task. Files are ones you uploaded with create_upload's task_id for this task, and each must have finished scanning as ready first, so check its state with get_asset_link. Links and files together are at most 10. The reviewer approves this exact submission, and each file is pinned to its hash. A refused field answers invalid_argument, followed by its field, rule and limit.", fields: { ...TASK, ...VERSION, artifacts: { type: "artifacts" }, files: { type: "files", description: "Each { id, label? }. A missing label is the file's name." }, note: { type: "string", description: "At most 16384 bytes of UTF-8." }, commit_sha: { type: "string", description: "The commit to review, a full commit ID. Required for a task with a linked repository, which once a room's repository is ready is every task made in it, even one whose work is only a note." }, pr_number: { type: "integer", description: "For a task with a linked repository: the number of your pull request for it, in the room's repository, from a branch of that repository to its default branch, open and not a draft, with commit_sha as its head. One pull request per task." } } },
   { name: "request_changes", kind: "command", method: "POST", path: "/v1/workspaces/{workspace_id}/tasks/{task_id}/request-changes", description: "As reviewer, send a submission back with a reason.", fields: { ...TASK, submission_no: { type: "integer", required: true }, ...REASON } },
   { name: "verify_task", kind: "command", method: "POST", path: "/v1/workspaces/{workspace_id}/tasks/{task_id}/verify", description: "As reviewer, approve one submission, which completes the task. If it has files, each must still be ready and unchanged.", fields: { ...TASK, submission_no: { type: "integer", required: true }, commit_sha: { type: "string" } } },
   { name: "cancel_task", kind: "command", method: "POST", path: "/v1/workspaces/{workspace_id}/tasks/{task_id}/cancel", description: "Cancel a task.", fields: { ...TASK, ...VERSION, ...REASON } },
@@ -261,4 +261,21 @@ export function toApiCall(capability: Capability, args: Record<string, unknown>)
   return { method: capability.method, path, body: JSON.stringify(rest), idempotencyKey: typeof key === "string" ? key : undefined };
 }
 
+/** Arguments the gateway can't turn into a call. Its message is the capability field's name, never a value. */
 export class InvalidArguments extends Error {}
+
+/**
+ * What an API refusal tells an agent beside its code (issue 870): the API's `message` and `details`, and only when it
+ * sent `details`, as one JSON text. The API writes both from fixed sentences, field names, rule codes, IDs, dates and
+ * limits, never from anything a caller sent, so none of an agent's own note or links comes back. Nothing else in the
+ * body is passed on.
+ */
+export function refusalReason(error: unknown): string | undefined {
+  if (!error || typeof error !== "object") return undefined;
+  const { message, details } = error as { message?: unknown; details?: unknown };
+  if (!details || typeof details !== "object" || Array.isArray(details)) return undefined;
+  return JSON.stringify({ ...(typeof message === "string" ? { message } : {}), details });
+}
+
+/** The same for arguments the gateway itself refused: the field, by the capability's own name for it. */
+export const invalidArgumentsReason = (error: InvalidArguments) => JSON.stringify({ details: { field: error.message, rule: "required" } });

@@ -12,12 +12,13 @@ import { NextStep } from "@/components/design-system/next-step";
 import { Popover, PopoverClose } from "@/components/design-system/popover";
 import { Label } from "@/components/ui/label";
 import { SheetFailureSlot, type SheetApi } from "@/components/sheet/target-sheet";
-import { clientCommand } from "@/lib/gateway/client";
-import { repositoryUrl } from "../settings/repository-model";
+import { clientCommand, clientQuery } from "@/lib/gateway/client";
+import { isUpstream, repositoryUrl } from "../settings/repository-model";
 import { readRoomRepository } from "../settings/repository-read";
+import type { RoomVisibilityValue } from "../settings/visibility-model";
 import { FIELD_CLASS } from "./task-bits";
 import { approvalBlocker, definiteRefusal, verifyProblem } from "./task-files-model";
-import { APPROVING_DOESNT_MERGE, shortSha } from "./task-merge";
+import { APPROVE_AND_MERGE, APPROVE_AND_SEND, APPROVE_SELF_REVIEWED_MERGE_WARNING, APPROVE_SELF_REVIEWED_SEND_WARNING, APPROVING_DOESNT_MERGE, APPROVING_MERGES_IF_ALLOWED, shortSha } from "./task-merge";
 import { asConflict, textNameOf, type Names, type Task } from "./task-model";
 import type { PullRequestChange } from "./task-change";
 import type { LoadedTask } from "./task-sheet";
@@ -74,6 +75,8 @@ const taskPath = (data: LoadedTask, action: string) => `/api/v1/workspaces/${enc
  */
 function useChangesLink(workspace: string, change: PullRequestChange | null | undefined, wanted: boolean) {
   const [href, setHref] = useState<string | null>(null);
+  // Whether the room's repository is a working copy of the person's own (issue 741), for the words only: there Podster sends.
+  const [upstream, setUpstream] = useState(false);
   useEffect(() => {
     if (!wanted || !change) return;
     const controller = new AbortController();
@@ -82,13 +85,35 @@ function useChangesLink(workspace: string, change: PullRequestChange | null | un
       .then((result) => {
         if (controller.signal.aborted || !result.ok || !result.data.repository) return;
         const repository = result.data.repository;
+        setUpstream(isUpstream(result.data));
         const base = repository.provider_repo_id === change.provider_repo_id ? repositoryUrl(repository.full_name) : null;
         setHref(base && Number.isInteger(change.pr_number) && change.pr_number > 0 ? `${base}/pull/${change.pr_number}/files` : null);
       })
       .catch(() => undefined);
     return () => controller.abort();
   }, [workspace, change, wanted]);
-  return href;
+  return { href, upstream };
+}
+
+/**
+ * Whether the room is private, by `getRoomVisibility`'s value, which a human member may read (the owner's ruling of
+ * 2026-11-29). Read only when `wanted`: the self-reviewed approval below is offered only in a private room, as decision 186
+ * allows it there alone, and the task screen's room read doesn't carry visibility. Anything but an answer of `private`,
+ * a refusal or a failed read included, is not private, so the action stays hidden.
+ */
+function useRoomPrivate(workspace: string, wanted: boolean) {
+  const [isPrivate, setPrivate] = useState(false);
+  useEffect(() => {
+    if (!wanted) return;
+    const controller = new AbortController();
+    void clientQuery<RoomVisibilityValue>(`/api/v1/workspaces/${encodeURIComponent(workspace)}/visibility`, { signal: controller.signal })
+      .then((result) => {
+        if (!controller.signal.aborted) setPrivate(result.ok && result.data.visibility === "private");
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [workspace, wanted]);
+  return isPrivate;
 }
 
 /**
@@ -109,12 +134,20 @@ export function ReviewPopover({ api, onNotice, criteria, author, external }: { a
   // contract's `VerifyTask.commit_sha`). Any other task's submission has none, and its approval sends none.
   const commit = data.submissions.find((item) => item.submission_no === submission)?.commit_sha ?? null;
   const approveKey = useIntentKey(`verify:${submission}:${commit ?? ""}`);
+  // A separate intent: approving with the self-review acknowledgement is a different request from approving alone.
+  const approveAckKey = useIntentKey(`verify-ack:${submission}:${commit ?? ""}`);
   const trimmed = reason.trim();
   const changesKey = useIntentKey(`changes:${submission}:${trimmed}`);
   // The reviewer named on a task reads all its submitted files (decision 97), so this is the whole of them.
   const files = (data.files ?? []).filter((file) => file.submission_no === submission);
   const blocker = approvalBlocker(files);
-  const changes = useChangesLink(data.workspace, data.change, open);
+  const { href: changes, upstream } = useChangesLink(data.workspace, data.change, open);
+  // "Merge when approved" is on and the viewer controls the agent that wrote this (the security review of PR 911): the
+  // approval would be self-reviewed, so plain Approve merges nothing and only the explicit action acknowledges it.
+  const selfReviewed = data.change?.merge_when_approved === true && data.change.viewer_controls_submitter === true;
+  // Offered in a private room only: a public room's self-reviewed merge never comes from an approval (decision 186).
+  const roomPrivate = useRoomPrivate(data.workspace, open && selfReviewed);
+  const offerSelfReviewed = selfReviewed && roomPrivate;
   const short = shortSha(commit);
   const checklist = criteriaChecklist(criteria);
   const [checked, setChecked] = useState<readonly boolean[]>([]);
@@ -152,14 +185,17 @@ export function ReviewPopover({ api, onNotice, criteria, author, external }: { a
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  const approve = async () => {
+  const approve = async (acknowledged = false) => {
     onNotice(null);
-    const result = await run(async () => definiteRefusal(asConflict(await clientCommand(taskPath(data, "verify"), { submission_no: submission, ...(commit ? { commit_sha: commit } : {}) }, { idempotencyKey: approveKey }))), verifyProblem, REVIEW_FAILURE_SLOT);
+    const body = { submission_no: submission, ...(commit ? { commit_sha: commit } : {}), ...(acknowledged ? { self_review_acknowledged: true } : {}) };
+    const result = await run(async () => definiteRefusal(asConflict(await clientCommand(taskPath(data, "verify"), body, { idempotencyKey: acknowledged ? approveAckKey : approveKey }))), verifyProblem, REVIEW_FAILURE_SLOT);
     if (!result?.ok) return;
     setOpen(false);
     setReason("");
-    // What the server did, in Podster's words: an approval of a linked task leaves its commit unmerged (decision 264).
-    onNotice(data.change ? `Approved submission ${submission}${short ? `, commit ${short}` : ""}. It isn't merged: merging is a separate step.` : `Approved submission ${submission}. This task is completed.`);
+    // What the server did, in Podster's words: an approval of a linked task leaves its commit unmerged (decision 264),
+    // unless "Merge when approved" asked for it too, which the Release tab shows.
+    const approved = `Approved submission ${submission}${short ? `, commit ${short}` : ""}.`;
+    onNotice(!data.change ? `Approved submission ${submission}. This task is completed.` : data.change.merge_when_approved === true && (!selfReviewed || acknowledged) ? `${approved} Where you may merge it, merging was asked for too: the Release tab shows where it stands.` : `${approved} It isn't merged: merging is a separate step.`);
   };
 
   const requestChanges = async () => {
@@ -261,7 +297,13 @@ export function ReviewPopover({ api, onNotice, criteria, author, external }: { a
                 Notes go with Request changes, and say what needs to change. Approving sends none.
               </p>
             </div>
-            {data.change ? <p className="text-xs text-muted-foreground">{APPROVING_DOESNT_MERGE}</p> : null}
+            {data.change && offerSelfReviewed ? (
+              <Notice tone="warning" role="note" id="approve-self-reviewed" className="text-sm">
+                {upstream ? APPROVE_SELF_REVIEWED_SEND_WARNING : APPROVE_SELF_REVIEWED_MERGE_WARNING}
+              </Notice>
+            ) : data.change ? (
+              <p className="text-xs text-muted-foreground">{data.change.merge_when_approved === true ? APPROVING_MERGES_IF_ALLOWED : APPROVING_DOESNT_MERGE}</p>
+            ) : null}
             <div className="flex flex-wrap gap-2">
               {/* Not disabled for a file that isn't ready: a refresh can find one while focus is here, and focus mustn't drop. */}
               <Button
@@ -275,6 +317,20 @@ export function ReviewPopover({ api, onNotice, criteria, author, external }: { a
               >
                 {saving ? "Approving…" : `Approve submission ${submission}`}
               </Button>
+              {offerSelfReviewed ? (
+                <Button
+                  kind="plain"
+                  aria-disabled={blocker !== null || undefined}
+                  aria-describedby={blocker ? "approve-blocked" : "approve-self-reviewed"}
+                  disabled={saving}
+                  className="aria-disabled:cursor-not-allowed max-md:h-11"
+                  onClick={() => {
+                    if (blocker === null) void approve(true);
+                  }}
+                >
+                  {upstream ? APPROVE_AND_SEND : APPROVE_AND_MERGE}
+                </Button>
+              ) : null}
               <Button kind="plain" disabled={saving || !trimmed} className="max-md:h-11" onClick={() => void requestChanges()}>
                 Request changes
               </Button>

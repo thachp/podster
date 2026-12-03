@@ -4,13 +4,25 @@ import { useId, useState } from "react";
 import { cn } from "cn";
 import { CommandNotice, useCommands } from "../team/commands";
 import { explainRefusal } from "../team/model";
-import { WHO_SWITCHES } from "./planning-text";
+import { MERGE_WHEN_APPROVED_WHO, WHO_SWITCHES } from "./planning-text";
 
-/** Each room switch Settings → General's Planning group holds: where it's sent, what it's called, and what it says once saved. */
+/**
+ * Each room switch Settings holds: where it's sent and under which field, what it's called, what it says once saved, and
+ * who may change it.
+ */
 const SWITCHES = {
-  cycles: { path: "planning", label: "Cycles", off: "Cycles are off. Nothing was deleted.", on: "Cycles are on. The Board shows the current cycle." },
+  cycles: { path: "planning", field: "cycles", label: "Cycles", off: "Cycles are off. Nothing was deleted.", on: "Cycles are on. The Board shows the current cycle.", who: WHO_SWITCHES },
   // Issue 837: the demo has no Decisions switch, so it's the Cycles switch's pattern, sent to its own route.
-  decisions: { path: "decision-log", label: "Decisions", off: "Decisions is off. Nothing was deleted.", on: "Decisions is on. Every record is back as it was." },
+  decisions: { path: "decision-log", field: "decisions", label: "Decisions", off: "Decisions is off. Nothing was deleted.", on: "Decisions is on. Every record is back as it was.", who: WHO_SWITCHES },
+  // The owner's decision of 2026-12-03, on Code and releases, as the demo's toggles there: the owner's alone.
+  mergeWhenApproved: {
+    path: "merge-when-approved",
+    field: "merge_when_approved",
+    label: "Merge when approved",
+    off: "Merge when approved is off. Merging is a separate step.",
+    on: "Merge when approved is on. Approving asks to merge when the approver may.",
+    who: MERGE_WHEN_APPROVED_WHO,
+  },
 } as const;
 
 const explain = (code: string, status: number) => (code === "workspace_archived" ? "This workroom is archived, so nothing changed. Bring it back to change this." : explainRefusal(code, status));
@@ -31,7 +43,7 @@ export function PlanningSwitch({ roomId, on, policyVersion, manages, archived, s
     return (
       <div className="flex flex-col gap-0.5 min-[560px]:items-end">
         <p>{on ? "On" : "Off"}</p>
-        <p className="text-[12.5px] text-faint">{archived && manages ? "Bring this workroom back to change this." : WHO_SWITCHES}</p>
+        <p className="text-[12.5px] text-faint">{archived && manages ? "Bring this workroom back to change this." : which.who}</p>
       </div>
     );
   }
@@ -39,7 +51,7 @@ export function PlanningSwitch({ roomId, on, policyVersion, manages, archived, s
   const flip = async () => {
     if (pending || commands.retrying) return;
     setPending(true);
-    await commands.send(`/api/v1/workspaces/${encodeURIComponent(roomId)}/${which.path}`, { [setting]: !on }, on ? which.off : which.on, { method: "PUT", focus: true, explain });
+    await commands.send(`/api/v1/workspaces/${encodeURIComponent(roomId)}/${which.path}`, { [which.field]: !on }, on ? which.off : which.on, { method: "PUT", focus: true, explain });
     setPending(false);
   };
 
@@ -61,7 +73,7 @@ export function PlanningSwitch({ roomId, on, policyVersion, manages, archived, s
         <span aria-hidden>{pending ? "Saving…" : on ? "On" : "Off"}</span>
       </div>
       <p id={who} className="text-[12.5px] text-faint">
-        {WHO_SWITCHES}
+        {which.who}
       </p>
       <CommandNotice commands={commands} />
     </div>

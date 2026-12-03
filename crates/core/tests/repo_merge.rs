@@ -111,6 +111,7 @@ fn passing<'a>(task: &'a Task, grant: &'a Grant<'a>) -> MergeAuthority<'a> {
         submitter: SUBMITTER,
         grant: Some(grant),
         delegation_holder: Some("owner"),
+        grant_implied: false,
         self_review: SelfReview::default(),
         submission_no: 1,
         commit_sha: ABC,
@@ -1929,4 +1930,73 @@ fn a_no_code_task_is_never_merged_even_with_every_grant_and_its_approval() {
         decide_merge_request(&passing(&task, &merge), Some(&FRESH)),
         Err(MergeRefusal::NoCodeTask)
     );
+}
+
+/// The owner's decision of 2026-12-03: the room's owner merges without a grant. Only the grant is replaced; every other
+/// check still refuses them.
+#[test]
+fn an_implied_grant_replaces_the_grant_alone() {
+    let (task, merge) = (approved(), grant(GrantAction::Merge));
+    let owner = MergeAuthority {
+        requester: actor("owner", "owner"),
+        grant: None,
+        delegation_holder: None,
+        grant_implied: true,
+        ..passing(&task, &merge)
+    };
+    assert!(check_merge_authority(&owner).is_ok());
+    // Without it, the same owner with no grant is refused as anyone is.
+    assert_eq!(
+        check_merge_authority(&MergeAuthority {
+            grant_implied: false,
+            ..owner
+        }),
+        Err(MergeRefusal::Grant(GrantRefusal::GrantRequired))
+    );
+    // Controlling the submitter is still refused, and so is the assignee.
+    assert_eq!(
+        check_merge_authority(&MergeAuthority {
+            requester: actor("owner", "p-sub"),
+            ..owner
+        }),
+        Err(MergeRefusal::SelfMerge)
+    );
+    assert_eq!(
+        check_merge_authority(&MergeAuthority {
+            requester: actor("asg", "owner"),
+            ..owner
+        }),
+        Err(MergeRefusal::SelfMerge)
+    );
+    // A repository that isn't ready, a commit that isn't the approved one, or no approval at all still refuse.
+    assert_eq!(
+        check_merge_authority(&MergeAuthority {
+            link: Some(LinkStatus::Degraded),
+            ..owner
+        }),
+        Err(MergeRefusal::RepoNotReady)
+    );
+    assert_eq!(
+        check_merge_authority(&MergeAuthority {
+            commit_sha: DEF,
+            ..owner
+        }),
+        Err(MergeRefusal::CommitChanged)
+    );
+    let unapproved = accepted();
+    assert_eq!(
+        check_merge_authority(&MergeAuthority {
+            task: &unapproved,
+            ..owner
+        }),
+        Err(MergeRefusal::NotApproved)
+    );
+}
+
+#[test]
+fn merge_when_approved_is_on_for_a_working_copy_and_off_for_a_managed_repository_until_set() {
+    assert!(merge_when_approved(None, true));
+    assert!(!merge_when_approved(None, false));
+    assert!(!merge_when_approved(Some(false), true));
+    assert!(merge_when_approved(Some(true), false));
 }

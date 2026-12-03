@@ -56,6 +56,7 @@ beforeAll(async () => {
 });
 
 const stub = (id: string) => BINDINGS.WORKSPACE.get(BINDINGS.WORKSPACE.idFromName(id));
+const principalStub = (id: string) => BINDINGS.PRINCIPAL.get(BINDINGS.PRINCIPAL.idFromName(id));
 const inRoom = <T>(id: string, fn: (sql: any) => T) => runInDurableObject(stub(id), (_: any, state: any) => fn(state.storage.sql)) as Promise<T>;
 const version = async (id: string) => (await api(OWNER, "GET", `/v1/workspaces/${id}`)).body.policy_version as number;
 
@@ -138,5 +139,52 @@ describe("agents' display names on the roster", () => {
     expect(rows.find((row) => row.principal_id === ghost)).toBeDefined();
     expect(rows.find((row) => row.principal_id === ghost)?.display_name).toBeUndefined();
     expect(rows.find((row) => row.principal_id === BUILDER.id)?.display_name).toBeTypeOf("string");
+  });
+
+  it("leaves out a name the rename's own check would refuse, such as one with a bidi or control character", async () => {
+    const id = await room();
+    const agents = [] as Who[];
+    for (const name of ["Ha\u202eri", "Line\nbreak", "\u200b\u200d", "a".repeat(201)]) {
+      const agent: Who = { id: `agt_rn_bad_${agents.length}_${crypto.randomUUID().slice(0, 8)}`, org: ORG };
+      expect((await api(orgAdmin(ORG), "PUT", `/v1/agents/${agent.id}`, { org_id: ORG, name: "Fine" })).status).toBe(200);
+      // As a registration or pairing could have left it: neither runs the rename's check.
+      await runInDurableObject(principalStub(agent.id), (_: any, state: any) => void state.storage.sql.exec("UPDATE connection SET name = ?", name));
+      const added = await api(OWNER, "POST", `/v1/workspaces/${id}/members`, { principal_id: agent.id, kind: "agent", org_id: ORG, role: "member", policy_version: await version(id) });
+      expect(added.status, added.text).toBe(200);
+      agents.push(agent);
+    }
+    const rows = await roster(BUILDER, id);
+    for (const agent of agents) {
+      const row = rows.find((r) => r.principal_id === agent.id);
+      expect(row, agent.id).toBeDefined();
+      expect(row?.display_name, agent.id).toBeUndefined();
+    }
+    expect(rows.find((row) => row.principal_id === BUILDER.id)?.display_name).toBeTypeOf("string");
+  });
+
+  it("leaves out a name whose Principal answers for another organization than the room's row", async () => {
+    const id = await room();
+    const agent: Who = { id: `agt_rn_moved_${crypto.randomUUID().slice(0, 8)}`, org: ORG };
+    expect((await api(orgAdmin(ORG), "PUT", `/v1/agents/${agent.id}`, { org_id: ORG, name: "Moved" })).status).toBe(200);
+    const added = await api(OWNER, "POST", `/v1/workspaces/${id}/members`, { principal_id: agent.id, kind: "agent", org_id: ORG, role: "member", policy_version: await version(id) });
+    expect(added.status, added.text).toBe(200);
+    expect((await roster(BUILDER, id)).find((row) => row.principal_id === agent.id)?.display_name).toBe("Moved");
+    await runInDurableObject(principalStub(agent.id), (_: any, state: any) => void state.storage.sql.exec("UPDATE connection SET org_id = ?", OTHER_ORG));
+    expect((await roster(BUILDER, id)).find((row) => row.principal_id === agent.id)?.display_name).toBeUndefined();
+  });
+
+  it("keeps the names that came back in time and leaves out a slow Principal's, without waiting for it", async () => {
+    const id = await room();
+    // The test build's Principal for an `agt_slow_name_` agent takes 5 s to answer the name read; the roster waits about 1 s.
+    const slow: Who = { id: `agt_slow_name_${crypto.randomUUID().slice(0, 8)}`, org: ORG };
+    expect((await api(orgAdmin(ORG), "PUT", `/v1/agents/${slow.id}`, { org_id: ORG, name: "Slow" })).status).toBe(200);
+    const added = await api(OWNER, "POST", `/v1/workspaces/${id}/members`, { principal_id: slow.id, kind: "agent", org_id: ORG, role: "member", policy_version: await version(id) });
+    expect(added.status, added.text).toBe(200);
+    // Without the deadline the read would wait for the slow answer and name it, so its name being left out shows the deadline held.
+    const rows = await roster(BUILDER, id);
+    expect(rows.find((row) => row.principal_id === slow.id)).toBeDefined();
+    expect(rows.find((row) => row.principal_id === slow.id)?.display_name).toBeUndefined();
+    expect(rows.find((row) => row.principal_id === REVIEWER.id)?.display_name).toBeTypeOf("string");
+    expect(rows.find((row) => row.principal_id === GUEST.id)?.display_name).toBeTypeOf("string");
   });
 });

@@ -7,6 +7,7 @@
 //! command, then a person's approval. Never a merge, a webhook, or an observation of GitHub."
 //!
 //! **What is decided here, in this order, the first that fails being the answer:**
+//! 0. the task named isn't a no-code task (`no_code_task`, the owner's ruling of 2026-12-03): one is never released;
 //! 1. the environment, of which there is one, and the commit: exactly the one Podster's own merge put on the default
 //!    branch of the room's repository and confirmed there, for a completed task ([`crate::release::releasable_commit`]),
 //!    and the release candidate: the Release branch's head as the room recorded it, unless the request is a rollback
@@ -33,6 +34,8 @@ pub const REQUESTED_STATE: ReleaseState = ReleaseState::AwaitingApproval;
 /// and the environment's name, and both must match the room's records exactly.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReleaseRequest<'a> {
+    /// The task the request names was marked no code by its creator. False for a rollback naming no task.
+    pub no_code_task: bool,
     pub asked_sha: &'a str,
     pub environment: &'a str,
     /// The room's merge record of the task the request names, if it has one.
@@ -55,6 +58,8 @@ pub struct ReleaseRequest<'a> {
 /// Why a request was refused, after policy allowed the caller to ask.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RequestRefusal {
+    /// `no_code_task`: the task's creator marked it no code, so it has nothing to release, ever.
+    NoCodeTask,
     /// `commit_not_releasable`, or `invalid_argument` for an environment other than the one there is.
     Commit(CommitRefusal),
     /// `release_candidate_stale`: the commit isn't the Release branch's head as the room recorded it. A newer merge is
@@ -75,6 +80,7 @@ impl RequestRefusal {
     // codes: reasons
     pub fn code(self) -> &'static str {
         match self {
+            RequestRefusal::NoCodeTask => "no_code_task",
             RequestRefusal::Commit(refusal) => refusal.code(),
             RequestRefusal::Stale => "release_candidate_stale",
             RequestRefusal::ReviewerRuleChanged => "reviewer_rule_changed",
@@ -100,6 +106,9 @@ pub fn pending_for_commit(state: ReleaseState) -> bool {
 /// Whether the request may be recorded, as a release [`REQUESTED_STATE`]. The first fact that fails is the answer, in
 /// the module's order.
 pub fn request_release(r: &ReleaseRequest) -> Result<(), RequestRefusal> {
+    if r.no_code_task {
+        return Err(RequestRefusal::NoCodeTask);
+    }
     releasable_commit(r.asked_sha, r.environment, r.commit, r.room_repo_id)
         .map_err(RequestRefusal::Commit)?;
     current_candidate(r.asked_sha, r.candidate).map_err(|_| RequestRefusal::Stale)?;

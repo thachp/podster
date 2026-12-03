@@ -30,6 +30,7 @@ fn task() -> Task {
             due_at: None,
             follow_up_of: None,
             has_linked_repository: true,
+            no_code: false,
         },
     )
     .unwrap()
@@ -2340,5 +2341,58 @@ fn linking_an_existing_repository_needs_the_gateways_own_read_of_both_ids() {
     assert_eq!(
         RepoDenial::UpstreamLinkUnverified.as_merge_refusal(),
         MergeRefusal::NotAllowed
+    );
+}
+
+/// The owner's ruling of 2026-12-03: a no-code task is never merged and its assignee gets no token, whatever grant is
+/// held. Anyone who can't see the task still learns nothing, and anyone but its assignee is still refused as before.
+#[test]
+fn a_no_code_task_is_never_merged_and_gets_no_token() {
+    let task = Task {
+        no_code: true,
+        ..task()
+    };
+    let merge = grant("rev", GrantAction::Merge);
+    let reviewer = caller("rev", Agent, Role::Guest);
+    assert_eq!(
+        authorize_merge(
+            &reviewer,
+            Some("p-rev"),
+            &task,
+            &SUBMITTER,
+            &standing(Some(&merge)),
+            &SelfReview::default()
+        ),
+        Err(RepoDenial::NoCodeTask)
+    );
+    assert_eq!(RepoDenial::NoCodeTask.code(), "no_code_task");
+    assert_eq!(
+        RepoDenial::NoCodeTask.as_merge_refusal(),
+        MergeRefusal::NoCodeTask
+    );
+    let push = grant("asg", GrantAction::Push);
+    assert_eq!(
+        authorize_repo_access(
+            &caller("asg", Agent, Role::Guest),
+            &task,
+            &standing(Some(&push))
+        ),
+        Err(RepoDenial::NoCodeTask)
+    );
+    assert_eq!(
+        authorize_repo_access(
+            &caller("other", Agent, Role::Member),
+            &task,
+            &standing(Some(&push))
+        ),
+        Err(RepoDenial::NotAllowed)
+    );
+    assert_eq!(
+        authorize_repo_access(
+            &caller("asg", Agent, Role::None),
+            &task,
+            &standing(Some(&push))
+        ),
+        Err(RepoDenial::NotParticipant)
     );
 }

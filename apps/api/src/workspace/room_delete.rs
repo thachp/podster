@@ -68,6 +68,8 @@ const ERASED: &[&str] = &[
     "relationship",
     "role_invite",
     "role_claim",
+    // An opening's catalog ID (issue 749) names the opening, so it goes first.
+    "work_role_catalog",
     "work_role",
     "expected_output_version",
     "expected_output",
@@ -107,6 +109,7 @@ const ERASED: &[&str] = &[
     "decision_settings",
     // Archived tasks (issue 833): each row names a task, so it goes before the task.
     "task_archive",
+    "task_no_code",
     // The record of the Release branch's moves (issue 835): commits and the tasks whose merges made them, by ID.
     "release_branch_move",
     "task",

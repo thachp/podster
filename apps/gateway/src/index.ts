@@ -9,8 +9,9 @@ import { APIError } from "better-auth/api";
 import { calculateJwkThumbprint, decodeJwt, type JWK } from "jose";
 import { deletingNow, handleOrgPeople, retryDepartures } from "./organizations";
 import { handleOrgDelete, handleOrgRestore, sweepOrgDeletions } from "./org-delete";
+import { handleRepositoryRecheck } from "./repository-recheck";
 import { mintAssertion, mintHostTokenSpend, type Identity } from "./assertion";
-import { CAPABILITIES, capabilitiesFor, InvalidArguments, jsonSchema, routeListing, toApiCall, zodShape, type ApiCall, type Capability, type ListingOptions } from "./capabilities";
+import { CAPABILITIES, capabilitiesFor, InvalidArguments, invalidArgumentsReason, jsonSchema, refusalReason, routeListing, toApiCall, zodShape, type ApiCall, type Capability, type ListingOptions } from "./capabilities";
 import { EMAIL_LINK_ROUTE, EMAIL_LINK_SECONDS, EMAIL_VERIFY_ROUTE, emailSignInEnabled, handleEmailLink, handleEmailVerify, linkMustNotReach, linkTokenHash, sendSignInLink, type EmailBinding } from "./email-sign-in";
 import { handleTestSignUp, isTestEmail, TEST_ID_PREFIX, TEST_SESSION_SECONDS, TEST_SIGNUP_ROUTE, testPeopleAdmitted } from "./test-people";
 import { handleA2aDownload, handleAgentDownload, isFilePath, serveFile } from "./downloads";
@@ -1459,6 +1460,9 @@ const appHandler = {
     // An operator's restore of a deleted organization (decision 278): the API decides, and the directory follows its answer.
     const orgRestore = url.pathname.match(/^\/api\/v1\/moderation\/organizations\/(org_[\w-]+)\/restore$/);
     if (orgRestore && request.method === "POST") return handleOrgRestore(request, env, identity, orgRestore[1]);
+    // An operator's repository recheck (M5 step 7b): only a malformed room ID is refused here; the API decides.
+    const recheck = handleRepositoryRecheck(request, url, env, identity);
+    if (recheck) return recheck;
     const connection = url.pathname.match(/^\/api\/agents\/([\w-]+)\/(disconnect|reconnect)$/);
     if (connection && request.method === "POST") return handleConnection(env, identity, connection[1], connection[2] as "disconnect" | "reconnect");
     // Archive and restore (issue 783): decided by the agent's Principal; the directory copies the answer for display.
@@ -1542,15 +1546,16 @@ const mcpHandler = {
     // `deploy_release` is a tool only while the API itself says it answers the release routes (M6 step 6, 6g).
     for (const capability of capabilitiesFor(env, await routeListing(env.API))) {
       server.registerTool(capability.name, { description: capability.description, inputSchema: zodShape(capability) as any }, async (args: Record<string, unknown>) => {
-        const fail = (code: string) => ({ isError: true, content: [{ type: "text" as const, text: code }] });
+        // The code first, alone, then any reason the refusal gave (issue 870): its field and rule, never what was sent.
+        const fail = (code: string, reason?: string) => ({ isError: true, content: [{ type: "text" as const, text: code }, ...(reason ? [{ type: "text" as const, text: reason }] : [])] });
         try {
           const identity = await resolveAgent(env, "mcp_oauth", externalId);
           const { status, body } = await runCapability(env, identity, capability, args);
-          if (status >= 400) return fail(body?.error?.code ?? "error");
+          if (status >= 400) return fail(body?.error?.code ?? "error", refusalReason(body?.error));
           return { content: [{ type: "text" as const, text: JSON.stringify(body) }] };
         } catch (error) {
           if (error instanceof AgentRefused) return fail(error.message);
-          if (error instanceof InvalidArguments) return fail("invalid_argument");
+          if (error instanceof InvalidArguments) return fail("invalid_argument", invalidArgumentsReason(error));
           throw error;
         }
       });

@@ -27,6 +27,7 @@ fn record(sha: &str) -> CommitRecord<'_> {
 
 fn open<'a>(commit: Option<&'a CommitRecord<'a>>, asked_at: &'a [i64]) -> ReleaseRequest<'a> {
     ReleaseRequest {
+        no_code_task: false,
         asked_sha: SHA,
         environment: ENVIRONMENT,
         commit,
@@ -44,6 +45,16 @@ fn open<'a>(commit: Option<&'a CommitRecord<'a>>, asked_at: &'a [i64]) -> Releas
 fn a_reviewed_merged_commit_of_a_completed_task_may_be_asked_for() {
     let commit = record(SHA);
     assert_eq!(request_release(&open(Some(&commit), &[])), Ok(()));
+}
+
+#[test]
+fn a_no_code_task_is_never_released_even_with_a_releasable_commit() {
+    let commit = record(SHA);
+    let request = ReleaseRequest {
+        no_code_task: true,
+        ..open(Some(&commit), &[])
+    };
+    assert_eq!(request_release(&request), Err(RequestRefusal::NoCodeTask));
 }
 
 #[test]
@@ -274,9 +285,20 @@ fn twenty_asks_in_a_rolling_day_and_no_more_to_the_millisecond() {
 
 #[test]
 fn the_first_fact_that_fails_is_the_answer_in_order() {
-    // Environment and commit, then the candidate, then the reviewer rule, then the hold, then a pending ask, then the cap.
+    // A no-code task, then environment and commit, then the candidate, then the reviewer rule, then the hold, then a pending
+    // ask, then the cap.
     let fine = record(SHA);
     let full: Vec<i64> = vec![NOW; MAX_RELEASES_PER_ROOM_PER_DAY];
+    let no_code = ReleaseRequest {
+        no_code_task: true,
+        environment: "preview",
+        commit: None,
+        reviewer_rule_holds: false,
+        app_held: true,
+        pending_for_commit: true,
+        ..open(None, &full)
+    };
+    assert_eq!(request_release(&no_code), Err(RequestRefusal::NoCodeTask));
     let everything_wrong = ReleaseRequest {
         environment: "preview",
         commit: None,
@@ -311,6 +333,7 @@ fn the_first_fact_that_fails_is_the_answer_in_order() {
             RequestRefusal::Held => request.app_held = false,
             RequestRefusal::Pending => request.pending_for_commit = false,
             RequestRefusal::Limit(_) => request.asked_at = &[],
+            RequestRefusal::NoCodeTask => unreachable!("not a step here"),
         }
     }
     assert_eq!(request_release(&request), Ok(()));
@@ -319,6 +342,7 @@ fn the_first_fact_that_fails_is_the_answer_in_order() {
 #[test]
 fn every_refusal_has_its_code() {
     let codes: Vec<&str> = [
+        RequestRefusal::NoCodeTask,
         RequestRefusal::Commit(CommitRefusal::NotReleasable),
         RequestRefusal::Commit(CommitRefusal::UnknownEnvironment),
         RequestRefusal::Stale,
@@ -333,6 +357,7 @@ fn every_refusal_has_its_code() {
     assert_eq!(
         codes,
         [
+            "no_code_task",
             "commit_not_releasable",
             "invalid_argument",
             "release_candidate_stale",

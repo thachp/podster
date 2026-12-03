@@ -1059,6 +1059,23 @@ CREATE TABLE IF NOT EXISTS decision_settings (singleton INTEGER PRIMARY KEY CHEC
   changed_by TEXT NOT NULL CHECK (length(changed_by) BETWEEN 1 AND 128),
   changed_at INTEGER NOT NULL CHECK (typeof(changed_at) = 'integer'));
 ",
+// Step 82 (issue 749, slice 1 of docs/spec/RUNNER-DEEP-AGENTS.md): an opening's ID in the shared role catalog
+// (`packages/contracts/roles.yaml`), one row an opening made from one of its roles and none for a custom title. A table, not
+// a column, so the step runs again safely: SQLite can't add a column only if it is missing. Forward-only. No opening before
+// it gets a row: none is matched to the catalog by its title, which the catalog forbids. The room's erasure empties it.
+"
+CREATE TABLE IF NOT EXISTS work_role_catalog (role_id TEXT PRIMARY KEY REFERENCES work_role (id),
+  catalog_id TEXT NOT NULL CHECK (length(catalog_id) BETWEEN 2 AND 48)) WITHOUT ROWID;
+",
+// Step 83 (issue 870; the owner's ruling of 2026-12-03): no-code tasks, one row a task whose work is a note or a design and
+// never a commit, by its ID only. Its creator marks it when making it, in a room with a linked repository only, and the row
+// is written in the transaction that makes the task and never written or deleted after (`podster_core::Task::no_code`). Such
+// a task is submitted without a commit or pull request and is never merged, released or previewed, and its assignee gets no
+// repository token for it. A task with no row is a code task, so every task before this step is one and none needs a
+// backfill. A new table, so the step runs again safely; forward-only. The room's erasure empties it.
+"
+CREATE TABLE IF NOT EXISTS task_no_code (task_id TEXT PRIMARY KEY REFERENCES task (id)) WITHOUT ROWID;
+",
 // Step 84 (issue 835; docs/spec/RELEASE-BRANCHES.md, 4.1, recommendations accepted by the owner 2026-12-03): the room's
 // own record of each confirmed move of its Preview and Release branches (`workspace::release_moves`), from which the
 // release candidate is read. Both are the default branch for now, so each task merge Podster confirmed is one move of
@@ -1070,7 +1087,7 @@ CREATE TABLE IF NOT EXISTS decision_settings (singleton INTEGER PRIMARY KEY CHEC
 // it spans every repository the room was ever linked to: a newer merge in an earlier repository can be the head, and
 // `releasable_commit` then refuses it as not the room's repository's, so a relinked room releases nothing until it
 // merges again. Commits, task IDs and times only, never a branch name. A new table, so the step runs
-// again safely; forward-only. The room's erasure empties it. (Steps 82 and 83 are other open PRs': renumber on merge.)
+// again safely; forward-only. The room's erasure empties it.
 "
 CREATE TABLE IF NOT EXISTS release_branch_move (seq INTEGER PRIMARY KEY AUTOINCREMENT,
   branch_role TEXT NOT NULL CHECK (branch_role IN ('preview', 'release')),
@@ -1099,6 +1116,11 @@ INSERT INTO release_branch_move (branch_role, sha, kind, task_id, recorded_at)
        AND o.merge_state = 'succeeded' AND o.merge_finished_at IS NOT NULL AND o.merge_finished_at >= h.merge_called_at))
    ORDER BY r.role;
 "];
+
+/// A column, for a query over `task` by that name, saying whether the task is a no-code task (step 83). Every query whose
+/// rows [`task_from_row`] reads selects it, and a row without it is refused rather than read as a code task.
+pub const NO_CODE_COLUMN: &str =
+    "EXISTS (SELECT 1 FROM task_no_code n WHERE n.task_id = task.id) AS no_code";
 
 /// An alarm time as the moment itself, for the objects outside the room. A wait would be counted from a clock the
 /// runtime reads later than the one the moment was worked out from, so the time kept would trail the time meant.
@@ -1371,6 +1393,11 @@ pub fn task_from_row(row: &Value) -> R<Task> {
         due_at: row["due_at"].is_number().then(|| int(&row["due_at"])),
         follow_up_of: text(&row["follow_up_of"]),
         has_linked_repository: int(&row["has_linked_repository"]) != 0,
+        no_code: match &row["no_code"] {
+            Value::Number(n) => n.as_i64() != Some(0),
+            Value::Bool(b) => *b,
+            _ => return Err(ApiError::internal("task row without no_code")),
+        },
         submission_no: int(&row["submission_no"]) as u32,
         submission_commit: text(&row["submission_commit"]),
         approved_submission_no: row["approved_submission_no"]
@@ -1384,10 +1411,14 @@ pub fn task_from_row(row: &Value) -> R<Task> {
 }
 
 pub fn load_task(sql: &SqlStorage, id: &str) -> R<Option<Task>> {
-    rows(sql, "SELECT * FROM task WHERE id = ?", vec![id.into()])?
-        .first()
-        .map(task_from_row)
-        .transpose()
+    rows(
+        sql,
+        &format!("SELECT *, {NO_CODE_COLUMN} FROM task WHERE id = ?"),
+        vec![id.into()],
+    )?
+    .first()
+    .map(task_from_row)
+    .transpose()
 }
 
 /// Inserts a new task and gives it its key in the same transaction, answering the key.
@@ -1398,6 +1429,13 @@ pub fn insert_task(sql: &SqlStorage, t: &Task, now: i64) -> R<String> {
         opt(&t.assignee), t.reviewer.as_str().into(), t.status.name().into(), (t.version as i64).into(), opt_int(t.due_at), opt(&t.follow_up_of),
         flag(t.has_linked_repository), now.into(), now.into(),
     ])?;
+    if t.no_code {
+        exec(
+            sql,
+            "INSERT INTO task_no_code (task_id) VALUES (?)",
+            vec![t.id.as_str().into()],
+        )?;
+    }
     crate::task_keys::assign(sql, &t.id)
 }
 
@@ -1737,7 +1775,7 @@ pub fn mark_stale_repo_tokens(sql: &SqlStorage, now: i64) -> R<()> {
         "UPDATE repo_token SET state = 'revoke', revoke_next_at = ?1 WHERE state = 'held' AND (
            expires_at <= ?1
            OR NOT EXISTS (SELECT 1 FROM task t WHERE t.id = repo_token.task_id AND t.status = 'accepted' AND t.assignee_id = repo_token.agent_id
-             AND t.has_linked_repository = 1)
+             AND t.has_linked_repository = 1 AND NOT EXISTS (SELECT 1 FROM task_no_code n WHERE n.task_id = t.id))
            OR NOT EXISTS (SELECT 1 FROM member m WHERE m.principal_id = repo_token.agent_id AND m.revoked_at IS NULL
              AND NOT (m.joined_via IS 'public' AND m.role = 'guest'))
            OR NOT EXISTS (SELECT 1 FROM provider_grant g WHERE g.id = repo_token.grant_id AND g.principal_id = repo_token.agent_id

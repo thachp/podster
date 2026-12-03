@@ -218,6 +218,11 @@ pub(super) fn handle(
     let task = load_task(sql, task_id)?
         .filter(|task| can_see_task(&who.caller, task))
         .ok_or_else(ApiError::task_not_found)?;
+    // A task its creator marked no code has nothing to preview, ever (2026-12-03), as it has nothing to release.
+    if task.no_code {
+        // error-codes: no_code_task
+        return Err(ApiError::api(409, "no_code_task"));
+    }
     // What, on the room's own rows: production's rule for what is releasable, exactly.
     let change = rows(
         sql,

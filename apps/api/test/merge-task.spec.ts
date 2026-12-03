@@ -2159,7 +2159,7 @@ describe("Merge when approved", () => {
   it("migrates safely a second time and keeps the owner's setting", async () => {
     const id = await room();
     await switchTo(OWNER, id, true);
-    await inRoom(id, (sql) => rewindTo(sql, 86));
+    await inRoom(id, (sql) => rewindTo(sql, 87));
     expect((await must(OWNER, "GET", `/v1/workspaces/${id}`)).merge_when_approved).toBe(true);
     expect(await setting(id)).toEqual([{ merge_when_approved: 1, changed_by: OWNER.id }]);
   });

@@ -171,6 +171,35 @@ describe("syncing a working copy", () => {
     expect(await bases(r)).toHaveLength(1);
   });
 
+  it("syncs again at once when a released task is accepted again, and records the new head as its base", async () => {
+    const r = await room();
+    const { upstream } = await linked(r);
+    const first = "1a".repeat(20);
+    await control("/push", { upstream: upstream.id, sha: first });
+    const id = await task(r);
+    await alarmPass(stub(r.id));
+    expect(await bases(r)).toEqual([{ task_id: id, base_sha: first }]);
+    expect(await syncCalls(upstream.id)).toHaveLength(3);
+
+    // The agent gives the task back, the upstream moves on, and the task is offered and accepted again.
+    const version = async () => (await must(r.owner, "GET", `/v1/workspaces/${r.id}/tasks/${id}`)).task.version;
+    await must(r.agent, "POST", `/v1/workspaces/${r.id}/tasks/${id}/release`, { version: await version(), reason: "Giving it back." });
+    expect(await bases(r)).toEqual([{ task_id: id, base_sha: first }]);
+    const second = "2b".repeat(20);
+    await control("/push", { upstream: upstream.id, sha: second });
+    await must(r.owner, "POST", `/v1/workspaces/${r.id}/tasks/${id}/assign`, { version: await version(), assignee: r.agent.id });
+    await must(r.agent, "POST", `/v1/workspaces/${r.id}/tasks/${id}/accept`, { version: await version() });
+
+    // The earlier attempt's base is gone, so a base is owed again, and the alarm after the accept syncs at once, within
+    // the hour of the last sync and a day before the daily one.
+    expect(await bases(r)).toEqual([]);
+    await alarmPass(stub(r.id));
+    expect((await syncCalls(upstream.id)).map((c) => c.path).slice(3)).toEqual(["/app/installations/:id/access_tokens", "/repositories/:fork/merge-upstream", "/repositories/:fork/branches/main"]);
+    expect(await bases(r)).toEqual([{ task_id: id, base_sha: second }]);
+    expect((await sourceRow(r)).last_synced_sha).toBe(second);
+    expect((await seen(upstream.id)).live).toEqual([]);
+  });
+
   it("runs the daily sync a day after the last, with no task", async () => {
     const r = await room();
     const { upstream } = await linked(r);

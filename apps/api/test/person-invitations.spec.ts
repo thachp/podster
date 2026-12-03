@@ -2,6 +2,7 @@ import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { alarmPass, alarmQuiet, manualAlarms } from "./alarm.ts";
+import { rewindTo } from "./schema-steps.ts";
 
 // Inviting a person from another organization by email (docs/spec/CROSS-ORG-PEOPLE.md, decisions 239 to 247), AC-34 to
 // AC-37. The gateway states a signed-in person's verified email on the preview and accept routes only; here the test
@@ -391,13 +392,13 @@ describe("room schema step 57", () => {
   it("adds the addressee's record to a room made before it, runs again safely, and keeps a pending invitation whole", async () => {
     const id = await room();
     const latest = await inRoom(id, (sql) => sql.exec("SELECT version FROM schema_version").one().version as number);
-    await inRoom(id, (sql) => { sql.exec("DROP TABLE invitation_invitee"); sql.exec("UPDATE schema_version SET version = version - 28"); });
+    await inRoom(id, (sql) => { sql.exec("DROP TABLE invitation_invitee"); rewindTo(sql, 57); });
     expect((await api(OWNER, "GET", `/v1/workspaces/${id}`)).status).toBe(200);
     expect(await inRoom(id, (sql) => sql.exec("SELECT version FROM schema_version").one().version)).toBe(latest);
     // An organization's invitation from before the step is still one: it has no addressee row.
     expect((await api(OWNER, "GET", `/v1/workspaces/${id}/invitations`)).body.invitations.every((i: any) => i.invitee_kind === "organization")).toBe(true);
     const made = await invite(id, ADDRESS);
-    await inRoom(id, (sql) => sql.exec("UPDATE schema_version SET version = version - 28"));
+    await inRoom(id, (sql) => rewindTo(sql, 57));
     expect((await api(OWNER, "GET", `/v1/workspaces/${id}`)).status).toBe(200);
     expect((await invitationRows(id)).find((r) => r.id === made.body.id)).toMatchObject({ kind: "person", email: ADDRESS });
   });

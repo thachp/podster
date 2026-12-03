@@ -3,6 +3,7 @@ import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { alarmQuiet, clearAlarm, manualAlarms, nextAlarm, runAlarm } from "./alarm";
 import { recordMerges } from "./release-moves";
+import { rewindTo } from "./schema-steps.ts";
 
 // Decision 218's release switch, PR C: what a room does when an operator takes release from its organization or gives
 // it back. The organization's own object sends each room it lists a notice, again until the room acknowledges it; a
@@ -265,7 +266,7 @@ describe("a take of an organization's release switch, carried to its rooms (deci
     await unlisted(org);
     const [unset, older] = [await room(org), await room(org)];
     // As each was before room schema step 40: no applied switch at all.
-    for (const r of [unset, older]) await inRoom(r.room, (sql) => { sql.exec("DROP TABLE hostname_provider"); sql.exec("DROP TABLE release_uncertain"); sql.exec("DROP TABLE release_drive_failure"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("DROP TABLE release_upload_attempt"); sql.exec("DROP TABLE release_job"); sql.exec("UPDATE schema_version SET version = version - 1"); sql.exec("DROP TABLE release_upload"); sql.exec("DROP TABLE release_hold"); sql.exec("DROP TABLE release_switch_applied"); sql.exec("UPDATE schema_version SET version = 39"); });
+    for (const r of [unset, older]) await inRoom(r.room, (sql) => { sql.exec("DROP TABLE hostname_provider"); sql.exec("DROP TABLE release_uncertain"); sql.exec("DROP TABLE release_drive_failure"); rewindTo(sql, 84); sql.exec("DROP TABLE release_upload_attempt"); sql.exec("DROP TABLE release_job"); rewindTo(sql, 83); sql.exec("DROP TABLE release_upload"); sql.exec("DROP TABLE release_hold"); sql.exec("DROP TABLE release_switch_applied"); rewindTo(sql, 40); });
     // Migrated while nothing was ever taken: unset, as the step's defaults make it, and nothing changes.
     await check(unset);
     expect(await inRoom(unset.room, (sql) => sql.exec("SELECT singleton, granted, generation, last_take, applied_at FROM release_switch_applied").toArray()))

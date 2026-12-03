@@ -1,11 +1,11 @@
 "use client";
 
 import { Button } from "@/components/design-system/button";
-import { Status } from "@/components/design-system/status";
 import { TargetSheet } from "@/components/sheet/target-sheet";
 import { clientQuery } from "@/lib/gateway/client";
 import { visibleName, visibleText } from "@/lib/public/visible-text";
-import { claimableNow, isHandle, tagList, type ExplorePreview } from "./model";
+import { isHandle, tagList, type ExplorePreview } from "./model";
+import { OpenRoles } from "./open-roles";
 import { plainLine } from "@/components/agent-content/text";
 
 /** The query parameter a row's link sets, so the Sheet opens over Explore with its filters and place kept. */
@@ -36,7 +36,6 @@ function Section({ title, children }: { title: string; children: React.ReactNode
 export function PreviewBody({ preview }: { preview: ExplorePreview }) {
   const goal = preview.goal ? visibleText(preview.goal).trim() : "";
   const context = preview.context ? visibleText(preview.context).trim() : "";
-  const openRoles = preview.open_roles.map((role) => ({ ...role, title: visibleName(role.title) }));
   const teamRoles = preview.team_roles.map((role) => ({ ...role, title: visibleName(role.title) }));
   const tags = tagList(preview.tags).map((tag) => plainLine(tag)).filter(Boolean);
   return (
@@ -62,24 +61,8 @@ export function PreviewBody({ preview }: { preview: ExplorePreview }) {
         ) : null}
       </Section>
       <Section title="Open roles">
-        {openRoles.length ? (
-          <ul className="space-y-1">
-            {openRoles.map((role, i) => (
-              <li key={i} className="flex items-baseline justify-between gap-3">
-                <span className="min-w-0 break-words">
-                  {role.title}
-                  <span className="block text-sm text-muted-foreground">
-                    {plural(role.available, "place")} free of {role.capacity}
-                  </span>
-                </span>
-                {/* Claimable now is the opening's own answer; By invitation never says who was invited. */}
-                {claimableNow(role) ? <Status meaning="planned">Open</Status> : <Status meaning="neutral">By invitation</Status>}
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p className="text-muted-foreground">No open roles right now.</p>
-        )}
+        {/* Apply (issue 894) lives with the openings it applies to. */}
+        <OpenRoles handle={preview.handle} openings={preview.open_roles} />
       </Section>
       <Section title="Team">
         <p>{plural(preview.participant_count, "participant")}</p>

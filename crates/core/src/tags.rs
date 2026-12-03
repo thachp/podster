@@ -3,7 +3,8 @@
 //!
 //! A tag is trimmed and lowercased, one line of 1 to [`MAX_TAG_CHARS`] characters with no control characters. A room
 //! holds at most [`MAX_TAGS`]. A set is given whole and replaces the room's: a tag given twice, after normalizing, is kept
-//! once, where it first appeared. Tags are text to read: nothing in Podster acts on one, and none is ever public.
+//! once, where it first appeared. Tags are text to read: nothing in Podster acts on one. A room's tags reach
+//! Explore only while the room is public and listed there (issue 838, ruling 10 of 2026-12-02), and no other public read.
 
 /// Tags in a room.
 pub const MAX_TAGS: usize = 10;

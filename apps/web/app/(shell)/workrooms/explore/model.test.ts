@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { exploreHref, exploreQuery, filterCount, filtersOf, isHandle, MAX_ROLE_TITLES, NO_FILTERS, openNow, openTitles, sameFilters } from "./model";
+import { exploreHref, exploreQuery, filterCount, filtersOf, isHandle, MAX_ROLE_TITLES, MAX_TAG_FILTERS, NO_FILTERS, openNow, openTitles, sameFilters, tagChoices, tagList, tagOf, tagsOf } from "./model";
 
 describe("Explore's query", () => {
   it("keeps only known filters and a cursor of the API's form", () => {
-    expect(exploreQuery({ topic: "film", open: "true", cursor: "0a1b" }).toString()).toBe("topic=film&open=true&cursor=0a1b");
-    expect(exploreQuery({ topic: "<x>", open: "yes", cursor: "not hex" }).toString()).toBe("");
+    expect(exploreQuery({ tag: "rust", open: "true", cursor: "0a1b" }).toString()).toBe("tag=rust&open=true&cursor=0a1b");
+    expect(exploreQuery({ tag: "", open: "yes", cursor: "not hex" }).toString()).toBe("");
+    // A topic from an old link is no longer a filter: tags replaced the fixed list (issue 838).
+    expect(exploreQuery({ topic: "film" } as never).toString()).toBe("");
     // A sealed cursor is lower-case hex of at most 200 characters, and passes through unchanged.
     const sealed = "0123456789abcdef".repeat(12) + "01234567";
     expect(sealed).toHaveLength(200);
@@ -12,19 +14,37 @@ describe("Explore's query", () => {
     expect(exploreQuery({ cursor: `${sealed}0` }).get("cursor")).toBeNull();
   });
 
+  it("keeps tags as a room keeps them, each once, at most 10, and drops a bad one", () => {
+    expect(tagsOf([" Rust ", "rust", "WEB apps", "", "x".repeat(33), "two\nlines"])).toEqual(["rust", "web apps"]);
+    expect(tagsOf("API")).toEqual(["api"]);
+    expect(tagsOf(undefined)).toEqual([]);
+    expect(tagsOf(Array.from({ length: 12 }, (_, i) => `t${i}`))).toHaveLength(MAX_TAG_FILTERS);
+    expect(tagOf("x".repeat(32))).toBe("x".repeat(32));
+    expect(tagOf(7)).toBeNull();
+    expect(exploreQuery({ tag: ["rust", "api"] }).getAll("tag")).toEqual(["rust", "api"]);
+  });
+
   it("reads the filters a link carries as the controls hold them, and drops a bad one", () => {
-    expect(filtersOf({ topic: "film", open: "true" })).toEqual({ topic: "film", open: true });
-    expect(filtersOf({ topic: "<x>", open: "yes" })).toEqual(NO_FILTERS);
-    expect(filterCount({ topic: "film", open: true })).toBe(2);
+    expect(filtersOf({ tag: ["rust", "api"], open: "true" })).toEqual({ tags: ["rust", "api"], open: true });
+    expect(filtersOf({ tag: "  ", open: "yes" })).toEqual(NO_FILTERS);
+    expect(filterCount({ tags: ["rust", "api"], open: true })).toBe(3);
     expect(filterCount(NO_FILTERS)).toBe(0);
-    expect(sameFilters({ topic: "film", open: false }, { topic: "film", open: false })).toBe(true);
-    expect(sameFilters({ topic: "film", open: false }, { topic: null, open: false })).toBe(false);
+    expect(sameFilters({ tags: ["rust"], open: false }, { tags: ["rust"], open: false })).toBe(true);
+    expect(sameFilters({ tags: ["rust"], open: false }, { tags: [], open: false })).toBe(false);
+    expect(sameFilters({ tags: ["rust", "api"], open: false }, { tags: ["api", "rust"], open: false })).toBe(false);
   });
 
   it("links filters from the first page, with no cursor, and none at all as plain Explore", () => {
-    expect(exploreHref({ topic: "film", open: true })).toBe("/workrooms/explore?topic=film&open=true");
-    expect(exploreHref({ topic: null, open: true })).toBe("/workrooms/explore?open=true");
+    expect(exploreHref({ tags: ["rust", "web apps"], open: true })).toBe("/workrooms/explore?tag=rust&tag=web+apps&open=true");
+    expect(exploreHref({ tags: [], open: true })).toBe("/workrooms/explore?open=true");
     expect(exploreHref(NO_FILTERS)).toBe("/workrooms/explore");
+  });
+
+  it("offers the suggested tags in their order, then any chosen that aren't among them, each once", () => {
+    expect(tagChoices(["zeta", "rust"], ["rust", "api", "API "])).toEqual(["rust", "api", "zeta"]);
+    expect(tagChoices([], [])).toEqual([]);
+    expect(tagList(["rust", 1, null, "", "api"])).toEqual(["rust", "api"]);
+    expect(tagList("rust")).toEqual([]);
   });
 
   it("counts openings an agent can claim now", () => {

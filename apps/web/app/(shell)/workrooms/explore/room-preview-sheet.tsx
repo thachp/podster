@@ -4,7 +4,8 @@ import { Button } from "@/components/design-system/button";
 import { TargetSheet } from "@/components/sheet/target-sheet";
 import { clientQuery } from "@/lib/gateway/client";
 import { visibleName, visibleText } from "@/lib/public/visible-text";
-import { isHandle, topicLabel, type ExplorePreview } from "./model";
+import { isHandle, tagList, type ExplorePreview } from "./model";
+import { plainLine } from "@/components/agent-content/text";
 
 /** The query parameter a row's link sets, so the Sheet opens over Explore with its filters and place kept. */
 export const ROOM_PARAM = "room";
@@ -36,6 +37,7 @@ export function PreviewBody({ preview }: { preview: ExplorePreview }) {
   const context = preview.context ? visibleText(preview.context).trim() : "";
   const openRoles = preview.open_roles.map((role) => ({ ...role, title: visibleName(role.title) }));
   const teamRoles = preview.team_roles.map((role) => ({ ...role, title: visibleName(role.title) }));
+  const tags = tagList(preview.tags).map((tag) => plainLine(tag)).filter(Boolean);
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap gap-2">
@@ -48,6 +50,15 @@ export function PreviewBody({ preview }: { preview: ExplorePreview }) {
         {goal ? <p className="font-semibold break-words whitespace-pre-line">{goal}</p> : null}
         {context ? <p className="line-clamp-6 break-words whitespace-pre-line text-muted-foreground">{context}</p> : null}
         {!goal && !context ? <p className="text-muted-foreground">No brief published.</p> : null}
+        {tags.length ? (
+          <ul aria-label="Tags" className="flex flex-wrap gap-1.5">
+            {tags.map((tag) => (
+              <li key={tag} className="rounded-sm border border-border px-1.5 text-xs leading-5 break-all text-muted-foreground">
+                {tag}
+              </li>
+            ))}
+          </ul>
+        ) : null}
       </Section>
       <Section title="Open roles">
         {openRoles.length ? (
@@ -93,7 +104,7 @@ export function ExploreRoomSheet() {
       noun="workroom"
       load={(handle, { signal }) => loadPreview(handle, signal)}
       title={(preview) => visibleName(preview.name)}
-      description={(preview) => [topicLabel(preview.topic), `Public since ${preview.published_on}`].filter(Boolean).join(" · ")}
+      description={(preview) => `Public since ${preview.published_on}`}
     >
       {({ data }) => <PreviewBody preview={data} />}
     </TargetSheet>

@@ -190,6 +190,9 @@ pub struct RoomState {
     pub room: RoomRow,
     pub openings: Vec<OpeningRow>,
     pub members: Vec<MemberRow>,
+    /// The room's tags as it keeps them (issue 782), in their order. Never part of the public view or its hash: they reach
+    /// only Explore, and only while the room is listed there ([`listed_tags`], issue 838, ruling 10 of 2026-12-02).
+    pub tags: Vec<String>,
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -354,6 +357,8 @@ pub struct ExplorePreview {
     pub goal: Option<String>,
     pub context: Option<String>,
     pub topic: Option<Topic>,
+    /// The room's tags, as Explore lists them (issue 838). The preview answers only when Explore lists the room.
+    pub tags: Vec<String>,
     pub open_roles: Vec<PreviewOpenRole>,
     pub participant_count: u32,
     pub team_roles: Vec<PreviewTeamRole>,
@@ -407,6 +412,7 @@ pub fn explore_preview(
         goal: content.goal,
         context: content.context,
         topic: content.topic,
+        tags: listed_tags(state),
         open_roles,
         participant_count: content.participant_count,
         team_roles,
@@ -440,6 +446,8 @@ impl ExplorePreview {
         out.push_str(&self.participant_count.to_string());
         out.push_str(",\"published_on\":");
         write_str(&mut out, &self.published_on);
+        out.push_str(",\"tags\":");
+        write_str_list(&mut out, &self.tags);
         out.push_str(",\"team_roles\":[");
         for (i, role) in self.team_roles.iter().enumerate() {
             if i > 0 {
@@ -532,6 +540,17 @@ impl PublicOpening {
         write_str(out, &self.title);
         out.push('}');
     }
+}
+
+fn write_str_list(out: &mut String, list: &[String]) {
+    out.push('[');
+    for (i, s) in list.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        write_str(out, s);
+    }
+    out.push(']');
 }
 
 fn write_bool(out: &mut String, b: bool) {
@@ -1084,6 +1103,9 @@ pub struct PublicIndexRow {
     pub has_open_opening: bool,
     /// In whole seconds, as `RoomRow::published_at`.
     pub published_at: Option<i64>,
+    /// The room's tags while it's listed, and none otherwise ([`listed_tags`]), so a private, unpublished, suspended,
+    /// deleted or archived room's tags never reach the index, and a row that stops being listed drops them.
+    pub tags: Vec<String>,
 }
 
 /// The index row for a room as it stands now. `last_published_handle` is the handle the room's latest publish made, from
@@ -1103,6 +1125,7 @@ pub fn index_row(state: &RoomState, last_published_handle: Option<&str>) -> Publ
             topic: None,
             has_open_opening: false,
             published_at: None,
+            tags: vec![],
         };
     }
     let listed = !room.archived;
@@ -1118,5 +1141,27 @@ pub fn index_row(state: &RoomState, last_published_handle: Option<&str>) -> Publ
                 opening_publicly_claimable(o) && count(o.active_holders.len()) < o.capacity
             }),
         published_at: room.published_at,
+        tags: listed_tags(state),
+    }
+}
+
+/// Whether Explore lists the room now: public under a handle, with a publish time, and not suspended, deleted or archived.
+pub fn is_listed(state: &RoomState) -> bool {
+    let room = &state.room;
+    room.visibility == Visibility::Public
+        && room.public_handle.is_some()
+        && room.published_at.is_some()
+        && !room.suspended
+        && !room.deleted
+        && !room.archived
+}
+
+/// The tags Explore may show and filter by for this room (issue 838, ruling 10 of 2026-12-02): its tags while it's listed,
+/// and none for any other room. A private or unlisted room's tags stay with those who can see its brief.
+pub fn listed_tags(state: &RoomState) -> Vec<String> {
+    if is_listed(state) {
+        state.tags.clone()
+    } else {
+        vec![]
     }
 }

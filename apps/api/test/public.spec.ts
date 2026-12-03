@@ -256,13 +256,14 @@ describe("the canary test (M4-01)", () => {
     // The JSON's field names are exactly the contract's.
     const schema = JSON.parse(BINDINGS.TEST_PUBLIC_VIEW_SCHEMA);
     expect([...new Set(keyPaths(view))].sort()).toEqual([...new Set(schemaPaths(schema))].sort());
+    // An Explore entry is the same view, with the room's tags beside it (issue 838): none here.
     const fromExplore = responses[3].body.workrooms.find((w: any) => w.handle === handle);
-    expect(fromExplore).toEqual(view);
+    expect(fromExplore).toEqual({ ...view, tags: [] });
   });
 });
 
 describe("Explore's room preview (issue 787)", () => {
-  const FIELDS = [".context", ".goal", ".handle", ".name", ".open_roles", ".open_roles[].available", ".open_roles[].title", ".participant_count", ".published_on", ".team_roles", ".team_roles[].filled", ".team_roles[].title", ".topic"];
+  const FIELDS = [".context", ".goal", ".handle", ".name", ".open_roles", ".open_roles[].available", ".open_roles[].title", ".participant_count", ".published_on", ".tags", ".team_roles", ".team_roles[].filled", ".team_roles[].title", ".topic"];
 
   it("shows a public room's public fields only, with no task, ID or private text", async () => {
     const canaries: string[] = [];
@@ -458,7 +459,7 @@ describe("Explore", () => {
       expect(first.body.next_cursor).toMatch(/^[0-9a-f]+$/);
       expect(first.text).not.toContain("ws_explore_fake");
       const second = await explore(STRANGER, `?topic=film&cursor=${first.body.next_cursor}`);
-      expect(second.body).toEqual({ workrooms: [], next_cursor: null });
+      expect(second.body).toMatchObject({ workrooms: [], next_cursor: null });
       const everything: string[] = [];
       let cursor: string | null = null;
       for (let n = 0; n < 50; n++) {
@@ -548,11 +549,11 @@ describe("Explore", () => {
   it("is empty with public rooms off", async () => {
     const id = await room("Explore while off");
     await publish(id);
-    expect((await explore(STRANGER, "", { on: false })).body).toEqual({ workrooms: [], next_cursor: null });
+    expect((await explore(STRANGER, "", { on: false })).body).toEqual({ workrooms: [], next_cursor: null, suggested_tags: [] });
     // Off is checked first: a bad cursor or an unset key isn't read, or refused, while public rooms are off.
     for (const query of ["?cursor=zz", "?topic=nonsense"]) {
       const off = await explore(STRANGER, query, { on: false, cursorKey: "unset" });
-      expect([off.status, off.body], query).toEqual([200, { workrooms: [], next_cursor: null }]);
+      expect([off.status, off.body], query).toEqual([200, { workrooms: [], next_cursor: null, suggested_tags: [] }]);
     }
   });
 });

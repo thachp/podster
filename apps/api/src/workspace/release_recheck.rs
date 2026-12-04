@@ -618,8 +618,19 @@ fn gather(
             row["status"].as_str() == Some("completed"),
         ))
     });
+    // A release that names no task is of a promotion's merge commit, or of nothing Podster's (issue 835, slice R5).
+    let commit = match commit {
+        Some(commit) => Some(commit),
+        None if release["task_id"].is_null() => super::release_request::promoted_record(
+            sql,
+            release["commit_sha"].as_str().unwrap_or_default(),
+        )?,
+        None => None,
+    };
     // The rule the room has now: if it requires a person as reviewer, the task's reviewer was one.
-    let reviewer_rule_holds = !store::requires_person_review(sql)?
+    // A promotion's merge commit was held to the rule merge by merge, as `release_request::promoted_record` says.
+    let reviewer_rule_holds = (change.is_none() && commit.is_some())
+        || !store::requires_person_review(sql)?
         || change
             .and_then(|row| row["reviewer_id"].as_str())
             .is_some_and(|reviewer| parse_kind_of(reviewer) == PrincipalKind::Person);

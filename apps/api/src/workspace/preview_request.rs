@@ -265,6 +265,87 @@ pub(super) fn handle(
         // error-codes: reviewer_rule_changed
         return Err(ApiError::api(409, "reviewer_rule_changed"));
     }
+    record_preview(sql, who, reads, Some(&task.id), &commit_sha, now)
+}
+
+/// The body of a preview of the release candidate: `{ expected_sha }` and nothing else.
+fn expected_named(body: &Value) -> R<String> {
+    let fields = body.as_object().ok_or_else(ApiError::invalid_argument)?;
+    if fields.keys().any(|key| key != "expected_sha") {
+        return Err(ApiError::invalid_argument());
+    }
+    body["expected_sha"]
+        .as_str()
+        .filter(|sha| {
+            sha.len() == 40 && sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        })
+        .map(str::to_owned)
+        .ok_or_else(ApiError::invalid_argument)
+}
+
+/// `POST release-candidate/preview` (issue 835, slice R5; RELEASE-BRANCHES.md 3.4, "Preview the release candidate"), in
+/// the room's transaction, after [`Workspace::preview_reads`]. **Run only as the handler of `command_checked` whose recheck
+/// is [`standing`].** The commit is the Release branch's head as the room recorded it, which must be the `expected_sha`
+/// the person saw (`release_candidate_stale`, naming the head, otherwise). It is held to production's commit rule like
+/// any preview: a task's merge Podster confirmed, or a promotion's merge commit Podster confirmed on the Release branch.
+/// Everything after that is a task preview's, the same slot, limits and records; the preview names no task when the head
+/// is a promotion's.
+pub(super) fn handle_candidate(
+    sql: &SqlStorage,
+    who: &Participant,
+    body: &Value,
+    reads: &PreviewReads,
+) -> R<Value> {
+    let now = release_now(sql);
+    super::ship::require_on(sql)?;
+    release_commit::end_stale(sql, now)?;
+    let expected = expected_named(body)?;
+    let head = super::release_moves::release_head(sql)?;
+    if head.as_deref() != Some(expected.as_str()) {
+        let error = ApiError::api(409, "release_candidate_stale");
+        return Err(match head {
+            Some(head) => error.with_details(json!({ "candidate_sha": head })),
+            None => error,
+        });
+    }
+    let link_repo_id = rows(sql, "SELECT provider_repo_id FROM repo_link", vec![])?
+        .first()
+        .map_or(0, |link| int(&link["provider_repo_id"]));
+    // A task's merge that is the head names its task, when the caller may see it; a promotion's names none.
+    let (task_id, merged, reviewer_rule_holds) =
+        super::release_request::candidate_record(sql, &who.caller, &expected)?;
+    let record = merged.as_ref().map(|m| CommitRecord {
+        sha: &m.0,
+        provider_repo_id: m.1,
+        merged_by_podster: m.2,
+        confirmed_on_default_branch: m.3,
+        task_completed: m.4,
+    });
+    releasable_commit(&expected, ENVIRONMENT, record.as_ref(), link_repo_id)
+        .map_err(refused_commit)?;
+    if !reviewer_rule_holds {
+        // error-codes: reviewer_rule_changed
+        return Err(ApiError::api(409, "reviewer_rule_changed"));
+    }
+    if let Some(task) = &task_id {
+        if load_task(sql, task)?.is_some_and(|task| task.no_code) {
+            // error-codes: no_code_task
+            return Err(ApiError::api(409, "no_code_task"));
+        }
+    }
+    record_preview(sql, who, reads, task_id.as_deref(), &expected, now)
+}
+
+/// Records a preview of `commit_sha`, its task's if it has one, once what is asked held: core's plan, the slot, the
+/// release queued at once, its records, the audit entry and the event.
+fn record_preview(
+    sql: &SqlStorage,
+    who: &Participant,
+    reads: &PreviewReads,
+    task_id: Option<&str>,
+    commit_sha: &str,
+    now: i64,
+) -> R<Value> {
     let status = super::preview::slot_status(sql)?;
     let attempts: Vec<ReleaseState> = rows(
         sql,
@@ -324,8 +405,8 @@ pub(super) fn handle(
            approved_by, approved_at, updated_at) VALUES (?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?)",
         vec![
             id.as_str().into(),
-            commit_sha.as_str().into(),
-            task.id.as_str().into(),
+            commit_sha.into(),
+            task_id.map_or(V::Null, V::from),
             label.as_str().into(),
             int(&config["version"]).into(),
             int(&config["release_epoch"]).into(),
@@ -355,7 +436,7 @@ pub(super) fn handle(
         "preview.requested",
         &id,
         None,
-        Some(json!({ "state": "queued", "task_id": task.id, "commit_sha": commit_sha, "created": created }).to_string()),
+        Some(json!({ "state": "queued", "task_id": task_id, "commit_sha": commit_sha, "created": created }).to_string()),
         now,
     )?;
     store::record_event_about(

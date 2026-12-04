@@ -210,10 +210,15 @@ fn refused(refusal: RequestRefusal, head: Option<&str>) -> ApiError {
     }
 }
 
-/// What the request names: `{ task_id, commit_sha }`, `environment` only if it is the one there is, and `from_preview`
-/// for a publish of a preview's build (M8 step 9). Nothing else.
+/// The request form that names the Release branch's head instead of a task (issue 835, slice R5; the design's 3.1).
+const CANDIDATE_FORM: &str = "release_branch_head";
+
+/// What the request names: `{ task_id, commit_sha }`, or `{ candidate: "release_branch_head", expected_sha }` (issue 835,
+/// slice R5, a person's only); `environment` only if it is the one there is, and `from_preview` for a publish of a
+/// preview's build (M8 step 9). Nothing else.
 struct Named {
-    task_id: String,
+    /// `None` for the candidate form, which names the head the person saw and no task.
+    task_id: Option<String>,
     commit_sha: String,
     environment: String,
     from_preview: Option<String>,
@@ -221,21 +226,38 @@ struct Named {
 
 fn parse(body: &Value) -> R<Named> {
     let fields = body.as_object().ok_or_else(ApiError::invalid_argument)?;
+    let candidate = fields.contains_key("candidate");
     if fields.keys().any(|key| {
         !matches!(
-            key.as_str(),
-            "task_id" | "commit_sha" | "environment" | "from_preview"
+            (candidate, key.as_str()),
+            (false, "task_id" | "commit_sha")
+                | (true, "candidate" | "expected_sha")
+                | (_, "environment" | "from_preview")
         )
     }) {
         return Err(ApiError::invalid_argument());
     }
-    let task_id = body["task_id"]
-        .as_str()
-        .filter(|id| !id.is_empty() && id.len() <= MAX_TASK_ID)
-        .ok_or_else(ApiError::invalid_argument)?;
-    let commit_sha = body["commit_sha"]
-        .as_str()
-        .ok_or_else(ApiError::invalid_argument)?;
+    let (task_id, commit_sha) = if candidate {
+        if body["candidate"].as_str() != Some(CANDIDATE_FORM) {
+            return Err(ApiError::invalid_argument());
+        }
+        let expected = body["expected_sha"]
+            .as_str()
+            .filter(|sha| {
+                sha.len() == 40 && sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            })
+            .ok_or_else(ApiError::invalid_argument)?;
+        (None, expected)
+    } else {
+        let task_id = body["task_id"]
+            .as_str()
+            .filter(|id| !id.is_empty() && id.len() <= MAX_TASK_ID)
+            .ok_or_else(ApiError::invalid_argument)?;
+        let commit_sha = body["commit_sha"]
+            .as_str()
+            .ok_or_else(ApiError::invalid_argument)?;
+        (Some(task_id.to_owned()), commit_sha)
+    };
     let environment = match body.get("environment") {
         None => podster_core::release::ENVIRONMENT,
         Some(value) => value.as_str().ok_or_else(ApiError::invalid_argument)?,
@@ -252,7 +274,7 @@ fn parse(body: &Value) -> R<Named> {
         ),
     };
     Ok(Named {
-        task_id: task_id.to_owned(),
+        task_id,
         commit_sha: commit_sha.to_owned(),
         environment: environment.to_owned(),
         from_preview,
@@ -283,7 +305,7 @@ pub(super) fn view(release: &Value) -> Value {
 /// The task's merge record, as the job's recheck reads it (`release_recheck::gather`): the commit, its repository,
 /// whether Podster's merge job called and confirmed it, and whether the task is completed. And whether the task's
 /// review meets the room's reviewer rule now.
-type Merged = (String, i64, bool, bool, bool);
+pub(super) type Merged = (String, i64, bool, bool, bool);
 
 fn commit_of(sql: &SqlStorage, task_id: &str) -> R<(Option<Merged>, bool)> {
     let change = rows(
@@ -308,6 +330,39 @@ fn commit_of(sql: &SqlStorage, task_id: &str) -> R<(Option<Merged>, bool)> {
             .and_then(|row| row["reviewer_id"].as_str())
             .is_some_and(|reviewer| parse_kind_of(reviewer) == PrincipalKind::Person);
     Ok((commit, reviewer_rule_holds))
+}
+
+/// The record of a commit no task names (issue 835, slice R5): a promotion's merge commit Podster confirmed on the
+/// separate Release branch, the second way a commit is Podster's (RELEASE-BRANCHES.md 4.4). It counts as merged by Podster,
+/// confirmed and of completed work: each task in it was merged under review, and the promotion's own merge was the room
+/// owner's or an admin's, made at exactly the commit they named. The reviewer rule holds: every merge in it was held to
+/// the rule when it merged. Nothing for any other commit, a rollback's to a release with no task among them.
+pub(super) fn promoted_record(sql: &SqlStorage, sha: &str) -> R<Option<Merged>> {
+    Ok(super::release_promotion::promoted(sql, sha)?
+        .map(|(sha, repo)| (sha, repo, true, true, true)))
+}
+
+/// What the candidate form names, on the room's rows: the task whose confirmed merge is `sha` when the caller may see
+/// it, with its record and reviewer rule; else a promotion's record. `(None, None, true)` for a commit that is neither.
+pub(super) fn candidate_record(
+    sql: &SqlStorage,
+    caller: &Caller,
+    sha: &str,
+) -> R<(Option<String>, Option<Merged>, bool)> {
+    let task = rows(
+        sql,
+        "SELECT task_id FROM task_change WHERE merge_sha = ? AND merge_state = 'succeeded' LIMIT 1",
+        vec![sha.into()],
+    )?
+    .first()
+    .and_then(|row| text(&row["task_id"]));
+    if let Some(task) = task {
+        if load_task(sql, &task)?.is_some_and(|t| can_see_task(caller, &t)) {
+            let (commit, holds) = commit_of(sql, &task)?;
+            return Ok((Some(task), commit, holds));
+        }
+    }
+    Ok((None, promoted_record(sql, sha)?, true))
 }
 
 /// The room's current label, or a new one made from the randomness read before the transaction. A new label is the
@@ -480,15 +535,25 @@ fn asked_by<T>(
     then: impl FnOnce(&AskedFor) -> R<T>,
 ) -> R<T> {
     let named = parse(body)?;
-    // A publish of a preview's build is a person's, as everything of a preview is (decision 253): an agent's request
-    // naming one is refused as a field its route doesn't take, with the rest of the body's form.
-    if named.from_preview.is_some() && who.caller.kind != PrincipalKind::Person {
+    // A publish of a preview's build is a person's, as everything of a preview is (decision 253), and so is the candidate
+    // form (issue 835, slice R5): an agent's `deploy_release` names a task. Either from an agent is refused as a field its
+    // route doesn't take, with the rest of the body's form.
+    if (named.from_preview.is_some() || named.task_id.is_none())
+        && who.caller.kind != PrincipalKind::Person
+    {
         return Err(ApiError::invalid_argument());
     }
-    // The task, as the caller may see it: one they can't see is one that isn't there.
-    let task = load_task(sql, &named.task_id)?
-        .filter(|task| can_see_task(&who.caller, task))
-        .ok_or_else(ApiError::task_not_found)?;
+    // The task, as the caller may see it: one they can't see is one that isn't there. The candidate form names the head
+    // the person saw: its task, when it is a task's merge they may see, else none (a promotion's merge commit).
+    let task_id = match &named.task_id {
+        Some(task_id) => Some(
+            load_task(sql, task_id)?
+                .filter(|task| can_see_task(&who.caller, task))
+                .ok_or_else(ApiError::task_not_found)?
+                .id,
+        ),
+        None => candidate_record(sql, &who.caller, &named.commit_sha)?.0,
+    };
     // A publish of a preview's build (M8 step 9; the plan's 4.3): the preview release, which must have reached `served`
     // with its build recorded, of this very task and commit. Every rule of a request still applies after this, a public
     // room among them (decision 251).
@@ -497,12 +562,12 @@ fn asked_by<T>(
         Some(id) => Some(super::release_build::preview_source(
             sql,
             id,
-            &task.id,
+            task_id.as_deref().unwrap_or_default(),
             &named.commit_sha,
         )?),
     };
     let asked = AskedFor {
-        task_id: Some(&task.id),
+        task_id: task_id.as_deref(),
         commit_sha: &named.commit_sha,
         environment: &named.environment,
         rollback_to: None,
@@ -665,9 +730,10 @@ fn decide(sql: &SqlStorage, asked: &AskedFor, now: i64) -> R<Option<String>> {
         .map_or(0, |link| int(&link["provider_repo_id"]));
 
     // What, on the room's own rows.
+    // A commit no task names is a promotion's merge commit or nothing (issue 835, slice R5).
     let (commit, reviewer_rule_holds) = match asked.task_id {
         Some(task) => commit_of(sql, task)?,
-        None => (None, true),
+        None => (promoted_record(sql, asked.commit_sha)?, true),
     };
     let record = commit.as_ref().map(|c| CommitRecord {
         sha: &c.0,

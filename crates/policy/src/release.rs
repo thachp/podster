@@ -10,6 +10,7 @@
 //! | Ask for a release (`deploy_release`) | Someone who may release now: a current participant, not there through a public claim, holding a live `deploy` grant on the room's repository whose giver still holds authority; for an agent, also its connection and the person who linked it still in the organization (AC-17). Only where release may happen at all, a public room first (decision 213) |
 //! | Ask for a release (`requestRelease`, M6 step 6; an agent through `deploy_release`, 6g) | The same, the requester's controlling person still in their organization: a person themselves, an agent the person who linked its credential, whose link must be the one recorded at the request ([`authorize_release_request`], [`controller_unchanged`]). A rollback is a person's alone ([`may_ask_for_release`]) |
 //! | Approve a release | A person who is the room's owner or a room admin, with that authority holding, where release may happen at all. Never an agent, whatever role is stored for it, and the grant doesn't matter. Self-approval is allowed, and so is approving a release one's own agent asked for (the owner's decision of 2026-11-16) |
+//! | Promote the Preview branch into a separate Release branch (issue 835, slice R5) | The same people as approve a release, where release may happen now ([`authorize_promotion`]). Never an agent |
 //! | Decline a release | The same people, wherever they may still act on the room: only a deleted room or organization refuses ([`authorize_decline`]) |
 //! | See the room's release configuration and every release | A human owner or admin |
 //! | See a task's release status | Whoever can see the task |
@@ -405,6 +406,18 @@ pub fn authorize_approval(
     room: &ReleaseRoom,
 ) -> Result<(), ReleaseDenial> {
     authorize_release_config(caller, authority_holds, room, ConfigChange::Change)
+}
+
+/// Who may promote the Preview branch into a separate Release branch (issue 835, slice R5; RELEASE-BRANCHES.md question
+/// 6, accepted 2026-12-03): exactly who may approve a release, where release may happen now. A promotion publishes
+/// nothing, but it is a merge into the branch customers get, so it is a person's: never an agent, whatever role or grant
+/// is stored for it.
+pub fn authorize_promotion(
+    caller: &Caller,
+    authority_holds: bool,
+    room: &ReleaseRoom,
+) -> Result<(), ReleaseDenial> {
+    authorize_approval(caller, authority_holds, room)
 }
 
 /// Who may decline a release, and where: the same people as approve it, wherever they may still act on the room at all.

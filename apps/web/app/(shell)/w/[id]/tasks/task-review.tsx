@@ -12,6 +12,7 @@ import { NextStep } from "@/components/design-system/next-step";
 import { Popover, PopoverClose } from "@/components/design-system/popover";
 import { Label } from "@/components/ui/label";
 import { SheetFailureSlot, type SheetApi } from "@/components/sheet/target-sheet";
+import { useShipOff } from "@/components/shell/shell-room";
 import { clientCommand, clientQuery } from "@/lib/gateway/client";
 import { isUpstream, repositoryUrl } from "../settings/repository-model";
 import { readRoomRepository } from "../settings/repository-read";
@@ -399,6 +400,8 @@ export function TaskNextStep({ workspace, task, change, me, names, can, review }
  * until the merge succeeds, and names the commit that was approved. A release is a third decision, on Ship.
  */
 function CompletedStep({ workspace, task, change }: { workspace?: string; task: Task; change: PullRequestChange | null | undefined }) {
+  // Ship off (issue 891, the demo's task page): approved work is in the code, and Podster doesn't release it.
+  const shipOff = useShipOff(workspace);
   const approved = typeof task.approved_submission_no === "number" ? task.approved_submission_no : null;
   if (!change) return <NextStep kind="Done" needsYou={false}>{approved ? `Submission ${approved} was approved.` : "This task is completed."}</NextStep>;
   const commit = shortSha(change.reviewed_commit_sha);
@@ -408,6 +411,13 @@ function CompletedStep({ workspace, task, change }: { workspace?: string; task: 
     return (
       <NextStep kind="Sent to GitHub" needsYou={false}>
         {commit ? <>Commit <code className="font-mono">{commit}</code> was sent to your repository as a pull request.</> : "The approved commit was sent to your repository as a pull request."} You merge it on GitHub. Release below shows whether it&apos;s open, merged or closed there.
+      </NextStep>
+    );
+  }
+  if (change.merge_state === "succeeded" && shipOff) {
+    return (
+      <NextStep kind="Approved" needsYou={false}>
+        {commit ? <>Commit <code className="font-mono">{commit}</code> is merged.</> : "The approved commit is merged."} It&apos;s in your code. Ship is off in this workroom, so Podster doesn&apos;t release it.
       </NextStep>
     );
   }

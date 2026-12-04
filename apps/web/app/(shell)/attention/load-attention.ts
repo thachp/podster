@@ -73,6 +73,8 @@ export type Attention = {
   live: Live;
   /** Whether the scoped room's page of newest tasks answered; null when Today isn't scoped to a room. */
   roomTasksRead: boolean | null;
+  /** Rooms whose release configuration said Ship is off (issue 891), so their approval cards offer Decline only (ruling 40). */
+  shipOff?: string[];
 };
 
 /**
@@ -164,7 +166,9 @@ export async function loadAttention(query: Query, me: string, { room = null, man
 
   if (room) keep(room, await roomPage);
   const approvals = roomsResult.ok ? await loadApprovals(query, roomsResult.data.workspaces, roomNames) : ({ state: "failed" } as const);
-  const live = approvals.state === "read" ? await loadLive(query, { roles: roomRoles, archived, approvals, roomNames, taskTitles, first: room }) : ({ state: "skipped" } as const);
+  const shipOn = new Map<string, boolean>();
+  const live = approvals.state === "read" ? await loadLive(query, { roles: roomRoles, archived, approvals, roomNames, taskTitles, first: room, shipOn }) : ({ state: "skipped" } as const);
+  const shipOff = approvals.state === "read" ? await shipOffRooms(query, approvals, shipOn) : [];
 
   return {
     inbox,
@@ -182,19 +186,38 @@ export async function loadAttention(query: Query, me: string, { room = null, man
     moving: movingOf(seen, archived),
     live,
     roomTasksRead,
+    shipOff,
   };
 }
 
-type LiveInput = { roles: Record<string, string>; archived: Set<string>; approvals: Extract<Approvals, { state: "read" }>; roomNames: Record<string, string>; taskTitles: Record<string, string>; first: string | null };
+/**
+ * The rooms with a waiting approval whose release configuration says Ship is off (issue 891, ruling 40). Reuses what
+ * `loadLive` read, and asks only a room with an approval it didn't ask. A failed read leaves the room as on: the card's
+ * Approve is then refused `ship_off` by Rust, never let through.
+ */
+async function shipOffRooms(query: Query, approvals: Extract<Approvals, { state: "read" }>, shipOn: Map<string, boolean>): Promise<string[]> {
+  const rooms = [...new Set(approvals.items.map((item) => item.workspace))];
+  await Promise.all(
+    rooms
+      .filter((workspace) => !shipOn.has(workspace))
+      .map(async (workspace) => {
+        const config = await query<{ ship_enabled?: unknown }>(`/api/v1/workspaces/${encodeURIComponent(workspace)}/release-config`).catch(() => null);
+        if (config?.ok && config.data?.ship_enabled === false) shipOn.set(workspace, false);
+      }),
+  );
+  return rooms.filter((workspace) => shipOn.get(workspace) === false);
+}
+
+type LiveInput = { roles: Record<string, string>; archived: Set<string>; approvals: Extract<Approvals, { state: "read" }>; roomNames: Record<string, string>; taskTitles: Record<string, string>; first: string | null; /** Filled with each room's Ship state as its configuration said it. */ shipOn?: Map<string, boolean> };
 
 /**
  * Which approved tasks are live yet, read from each room's current state and never the inbox, whose cursor nothing moves
  * now (issue 845): a newer approval is found however many older inbox events there are. A room's release configuration
  * answers only its owner and admins, and says whether release is on for the room, which a task's own status can't: there
  * `{ exists: false }` is both "off" and "nothing asked". A room that's off has nothing to release, so its tasks aren't
- * cards. The listing's role only chooses which rooms to ask; each room's own answer decides what it shows.
+ * cards, nor are a room's with Ship off (issue 891). The listing's role only chooses which rooms to ask; each room's own answer decides what it shows.
  */
-async function loadLive(query: Query, { roles, archived, approvals, roomNames, taskTitles, first }: LiveInput): Promise<Live> {
+async function loadLive(query: Query, { roles, archived, approvals, roomNames, taskTitles, first, shipOn }: LiveInput): Promise<Live> {
   const waiting = new Set(approvals.items.flatMap((item) => (item.release.task_id ? [item.release.task_id] : [])));
   const managed = Object.keys(roles).filter((workspace) => asksForApprovals(roles[workspace]) && !archived.has(workspace));
   // The room Today is scoped to is asked first, so the limit never leaves it out.
@@ -204,8 +227,11 @@ async function loadLive(query: Query, { roles, archived, approvals, roomNames, t
   let failedRooms = 0;
   const read = await Promise.all(
     asked.map(async (workspace) => {
-      const config = await query<{ enabled?: unknown }>(`${base(workspace)}/release-config`);
+      const config = await query<{ enabled?: unknown; ship_enabled?: unknown }>(`${base(workspace)}/release-config`);
+      if (config.ok) shipOn?.set(workspace, config.data?.ship_enabled !== false);
       if (config.ok && config.data?.enabled === false) return { workspace, tasks: [] };
+      // A room with Ship off (issue 891) releases nothing, so its approved tasks aren't "not live yet" cards.
+      if (config.ok && config.data?.ship_enabled === false) return { workspace, tasks: [] };
       if (!config.ok && isGone(config)) return { workspace, tasks: [] };
       if (!config.ok || typeof config.data?.enabled !== "boolean") {
         failedRooms += 1;

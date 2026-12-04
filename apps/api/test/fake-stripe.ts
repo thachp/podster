@@ -21,7 +21,7 @@ export const FAKE_STRIPE = {
 };
 
 /** How a read of one ID, or a write under one idempotency key, misbehaves, for its next `times` calls. */
-type Fault = { id: string; times: number; kind: "status" | "declined" | "live" | "other_id" | "wrong_object" | "hold" };
+type Fault = { id: string; times: number; kind: "status" | "declined" | "idempotency" | "live" | "other_id" | "wrong_object" | "hold" };
 type Call = { method: string; path: string; id: string | null; version: string | null; keyed: boolean; idempotencyKey: string | null; contentType: string | null; body: string };
 
 const calls: Call[] = [];
@@ -68,7 +68,7 @@ const sessionFor = async (key: string) => `cs_test_Fake${[...new Uint8Array(awai
 /**
  * Transfers made (slice P6), by idempotency key: one per key, as Stripe replays a key's answer. A `declined` fault answers
  * a 400, as Stripe refuses a transfer it won't make (a restricted account, a short balance), and makes nothing; a
- * `status` fault answers a 500 and makes nothing, so a test sees an unknown outcome and its retry under the same key.
+ * `status` fault answers a 500, and an `idempotency` one a 400 `idempotency_error`, and neither makes anything, so a test sees an unknown outcome and its retry under the same key.
  */
 const transfers = new Map<string, Record<string, unknown>>();
 
@@ -174,6 +174,9 @@ async function written(call: Call, url: URL, fault: Fault | undefined): Promise<
     // with no account, and keep the made-up answer below.
     if (url.pathname === "/v1/transfers" && new URLSearchParams(call.body).has("destination")) {
       if (fault?.kind === "declined") return json({ error: { type: "invalid_request_error", code: "account_invalid" } }, 400);
+      // Stripe refuses a key it's still working on, or one reused with other parameters, as an `idempotency_error`: it
+      // says nothing of what the key's first request made. This one makes nothing.
+      if (fault?.kind === "idempotency") return json({ error: { type: "idempotency_error" } }, 400);
       const key = call.idempotencyKey ?? "";
       if (!transfers.has(key)) {
         const asked = new URLSearchParams(call.body);

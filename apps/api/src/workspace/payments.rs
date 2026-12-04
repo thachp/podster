@@ -767,10 +767,16 @@ fn settle(sql: &SqlStorage, due: &Due, started: i64, read: Option<&Read>) -> R<R
             )?;
         }
         ReadMove::FailedAfterFunding => {
+            // Once a transfer attempt may have made one (slice P6), the review is the transfer's to settle: its row and key
+            // stay as they are.
+            let reason = podster_core::payment_release::review_reason_for(
+                REVIEW_PAYMENT_FAILED,
+                super::payment_release::transfer_of(sql, id)?,
+            );
             exec(
                 sql,
                 "UPDATE task_payment SET status = 'needs_review', review_reason = ?, version = version + 1, updated_at = ? WHERE id = ?",
-                vec![REVIEW_PAYMENT_FAILED.into(), now.into(), id.into()],
+                vec![reason.into(), now.into(), id.into()],
             )?;
             event(
                 sql,

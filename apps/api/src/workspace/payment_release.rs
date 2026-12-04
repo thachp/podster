@@ -29,9 +29,9 @@ use super::*;
 use crate::principal::payouts::PAYEE_STANDING;
 use crate::stripe::{key_is_test, paid_tasks_on, payments_off, Failure, Stripe};
 use podster_core::payment_release::{
-    decide_confirm, decide_release, gate_transfer, transfer_outcome, transfer_step, BeforeTransfer,
-    ConfirmFacts, ConfirmMove, ReleaseFacts, Review, TransferGate, TransferOutcome, TransferStage,
-    REVIEW_TRANSFER_UNKNOWN,
+    decide_confirm, decide_release, gate_transfer, review_reason_for, transfer_outcome,
+    transfer_step, BeforeTransfer, ConfirmFacts, ConfirmMove, ReleaseFacts, Review, TransferGate,
+    TransferOutcome, TransferStage, REVIEW_TRANSFER_UNKNOWN,
 };
 use podster_core::payments::PaymentRefusal;
 use podster_egress::stripe::{self as policy, Answer, ReadKind, TransferAnswer};
@@ -86,7 +86,7 @@ fn review_of(sql: &SqlStorage, payment: &str) -> R<Option<(u32, String, Option<S
 }
 
 /// Where the record's transfer stands, from its attempt row.
-fn transfer_of(sql: &SqlStorage, payment: &str) -> R<TransferStage> {
+pub(super) fn transfer_of(sql: &SqlStorage, payment: &str) -> R<TransferStage> {
     let found = rows(
         sql,
         "SELECT attempt, first_called_at, outcome FROM task_payment_transfer WHERE payment_id = ?",
@@ -222,7 +222,7 @@ fn to_review(
     sql: &SqlStorage,
     confirm: &Confirm,
     expected: ConfirmMove,
-    reason: &str,
+    reason: &'static str,
     now: i64,
 ) -> R<Value> {
     let (made, row) = confirm_rows(
@@ -236,6 +236,9 @@ fn to_review(
     if made != expected {
         return Err(refused(PaymentRefusal::VersionConflict));
     }
+    // Once an attempt may have made a transfer, the review is the transfer's to settle, whatever stopped this one. The
+    // attempt's row, and so its key, stays as it is.
+    let reason = review_reason_for(reason, transfer_of(sql, &confirm.payment)?);
     exec(
         sql,
         "UPDATE task_payment SET status = 'needs_review', review_reason = ?, version = version + 1, updated_at = ? WHERE id = ?",
@@ -325,11 +328,14 @@ fn begin_attempt(
     )
 }
 
-/// Commits what the call came to. A transfer that was made is always recorded, even on a record a read moved meanwhile, so
-/// money that moved is never unrecorded. Answers the record, or `None` for an unknown outcome.
+/// Commits what attempt `attempt` came to. A transfer that was made is always recorded, its ID, its attempt's outcome and
+/// its event, even on a record a read moved meanwhile, so money that moved is never unrecorded; the record becomes
+/// `transferred` only from `release_confirmed`, and one in `needs_review` keeps its state and reason for an operator. Its
+/// place in the pilot's ledger closes only once it's `transferred`. Answers the record, or `None` for an unknown outcome.
 fn finish_attempt(
     sql: &SqlStorage,
     confirm: &Confirm,
+    attempt: i64,
     outcome: TransferOutcome,
     transfer: Option<&str>,
     now: i64,
@@ -341,16 +347,21 @@ fn finish_attempt(
     let payer = text(&row["payer_person_id"]).unwrap_or_default();
     match (outcome, transfer) {
         (TransferOutcome::Created, Some(transfer)) => {
+            let became = status_of(&row)? == podster_core::payments::Status::ReleaseConfirmed;
+            // Each value is read before the row changes, so the status and its time move together.
             exec(
                 sql,
-                "UPDATE task_payment SET status = 'transferred', transfer_id = ?, transferred_at = ?, review_reason = NULL,
+                "UPDATE task_payment SET transfer_id = ?,
+                   transferred_at = CASE WHEN status = 'release_confirmed' THEN ? ELSE transferred_at END,
+                   status = CASE WHEN status = 'release_confirmed' THEN 'transferred' ELSE status END,
+                   review_reason = CASE WHEN status = 'release_confirmed' THEN NULL ELSE review_reason END,
                    version = version + 1, updated_at = ? WHERE id = ? AND transfer_id IS NULL",
                 vec![transfer.into(), now.into(), now.into(), pay.into()],
             )?;
             exec(
                 sql,
-                "UPDATE task_payment_transfer SET outcome = 'created', updated_at = ? WHERE payment_id = ?",
-                vec![now.into(), pay.into()],
+                "UPDATE task_payment_transfer SET outcome = 'created', updated_at = ? WHERE payment_id = ? AND attempt = ?",
+                vec![now.into(), pay.into(), attempt.into()],
             )?;
             event(
                 sql,
@@ -361,8 +372,11 @@ fn finish_attempt(
                 Some(&payer),
                 now,
             )?;
-            // The record's place in the pilot's ledger: released, so no longer outstanding.
-            owe_ledger_close(sql, pay, now)?;
+            // The record's place in the pilot's ledger: released, so no longer outstanding. A record an operator still
+            // has to settle keeps counting, which fails closed.
+            if became {
+                owe_ledger_close(sql, pay, now)?;
+            }
         }
         (TransferOutcome::Failed, _) => {
             exec(
@@ -373,8 +387,8 @@ fn finish_attempt(
             )?;
             exec(
                 sql,
-                "UPDATE task_payment_transfer SET outcome = 'failed', updated_at = ? WHERE payment_id = ?",
-                vec![now.into(), pay.into()],
+                "UPDATE task_payment_transfer SET outcome = 'failed', updated_at = ? WHERE payment_id = ? AND attempt = ?",
+                vec![now.into(), pay.into(), attempt.into()],
             )?;
             event(
                 sql,
@@ -564,7 +578,7 @@ impl Workspace {
         }
         let (store, held) = (sql.clone(), confirm.clone());
         let answer = in_transaction(&self.state, move || {
-            finish_attempt(&store, &held, outcome, transfer.as_deref(), now())
+            finish_attempt(&store, &held, attempt, outcome, transfer.as_deref(), now())
         })?;
         log(
             &confirm.payment,
@@ -677,7 +691,7 @@ impl Workspace {
         let Some(fields) =
             policy::transfer_fields(payment, ready.amount, &ready.account, &ready.charge)
         else {
-            return (transfer_outcome(false, None, false), None);
+            return (transfer_outcome(false, None, None, false), None);
         };
         let fields: Vec<(&str, &str)> = fields.iter().map(|(n, v)| (*n, v.as_str())).collect();
         let answer = stripe
@@ -707,11 +721,20 @@ impl Workspace {
             )
             .await;
         match answer {
-            Ok(answer) => (transfer_outcome(true, Some(200), true), text(&answer["id"])),
-            Err(Failure::Refused) => (transfer_outcome(false, None, false), None),
-            Err(Failure::Status(status)) => (transfer_outcome(true, Some(status), false), None),
-            Err(Failure::Unreadable) => (transfer_outcome(true, Some(200), false), None),
-            Err(Failure::Unreachable) => (transfer_outcome(true, None, false), None),
+            Ok(answer) => (
+                transfer_outcome(true, Some(200), None, true),
+                text(&answer["id"]),
+            ),
+            Err(Failure::Refused) => (transfer_outcome(false, None, None, false), None),
+            Err(Failure::Status(status)) => {
+                (transfer_outcome(true, Some(status), None, false), None)
+            }
+            Err(Failure::Idempotency(status)) => (
+                transfer_outcome(true, Some(status), Some("idempotency_error"), false),
+                None,
+            ),
+            Err(Failure::Unreadable) => (transfer_outcome(true, Some(200), None, false), None),
+            Err(Failure::Unreachable) => (transfer_outcome(true, None, None, false), None),
         }
     }
 }

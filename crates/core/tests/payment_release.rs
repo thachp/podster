@@ -363,18 +363,18 @@ fn the_transfer_waits_on_a_succeeded_charge_and_a_payee_ready_on_the_locked_acco
 #[test]
 fn only_a_definite_refusal_fails_a_transfer_and_anything_unclear_is_unknown() {
     assert_eq!(
-        transfer_outcome(true, Some(200), true),
+        transfer_outcome(true, Some(200), None, true),
         TransferOutcome::Created
     );
     for code in [400, 402, 403, 404] {
         assert_eq!(
-            transfer_outcome(true, Some(code), false),
+            transfer_outcome(true, Some(code), None, false),
             TransferOutcome::Failed,
             "{code}"
         );
     }
     assert_eq!(
-        transfer_outcome(false, None, false),
+        transfer_outcome(false, None, None, false),
         TransferOutcome::Failed
     );
     for (status, ok) in [
@@ -386,11 +386,47 @@ fn only_a_definite_refusal_fails_a_transfer_and_anything_unclear_is_unknown() {
         (Some(503), false),
     ] {
         assert_eq!(
-            transfer_outcome(true, status, ok),
+            transfer_outcome(true, status, None, ok),
             TransferOutcome::Unknown,
             "{status:?}"
         );
     }
     assert_eq!(transfer_step(1), "transfer_1");
     assert_eq!(transfer_step(12), "transfer_12");
+}
+
+#[test]
+fn an_idempotency_error_is_unknown_never_a_refusal() {
+    for status in [Some(400), Some(409), None] {
+        assert_eq!(
+            transfer_outcome(true, status, Some("idempotency_error"), false),
+            TransferOutcome::Unknown,
+            "{status:?}"
+        );
+    }
+    assert_eq!(
+        transfer_outcome(true, Some(400), Some("invalid_request_error"), false),
+        TransferOutcome::Failed
+    );
+}
+
+#[test]
+fn once_a_transfer_may_exist_every_review_says_so() {
+    use podster_core::payments::REVIEW_PAYMENT_FAILED;
+    let unknown = TransferStage::Unknown {
+        attempt: 1,
+        first_called_at: 5,
+    };
+    for reason in [REVIEW_PAYMENT_FAILED, REVIEW_PAYEE_NOT_READY] {
+        assert_eq!(review_reason_for(reason, unknown), REVIEW_TRANSFER_UNKNOWN);
+        assert_eq!(
+            review_reason_for(reason, TransferStage::Created),
+            REVIEW_TRANSFER_UNKNOWN
+        );
+        assert_eq!(review_reason_for(reason, TransferStage::None), reason);
+        assert_eq!(
+            review_reason_for(reason, TransferStage::Failed { attempt: 1 }),
+            reason
+        );
+    }
 }

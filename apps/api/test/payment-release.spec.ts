@@ -54,6 +54,8 @@ const principal = (id: string) => BINDINGS.PRINCIPAL.get(BINDINGS.PRINCIPAL.idFr
 const stripeCalls = async (query: string) => (await (await fetch(`https://stripe-fake.example.com/calls?${query}`)).json()) as any[];
 const script = (what: "session" | "intent" | "account", state: object) => fetch(`https://stripe-fake.example.com/${what}`, { method: "POST", body: JSON.stringify(state) });
 const fault = (id: string, kind: string, times = 1) => fetch("https://stripe-fake.example.com/fault", { method: "POST", body: JSON.stringify({ id, kind, times }) });
+const releaseHeld = (id: string) => fetch("https://stripe-fake.example.com/release", { method: "POST", body: JSON.stringify({ id, all: true }) });
+const transferRow = (r: { id: string }, pay: string) => inRoom(r.id, (sql) => ({ ...sql.exec("SELECT attempt, outcome FROM task_payment_transfer WHERE payment_id = ?", pay).toArray()[0] }) as any);
 const refused = (answer: { status: number; code?: string }) => [answer.status, answer.code];
 const sha256 = async (text: string) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)))].map((b) => b.toString(16).padStart(2, "0")).join("");
 const form = (call: { body: string }) => Object.fromEntries(new URLSearchParams(call.body));
@@ -388,5 +390,73 @@ describe("an operator's confirmation", () => {
     expect(settled.status, settled.text).toBe(200);
     expect(settled.body).toMatchObject({ status: "needs_review", review_reason: "transfer_outcome_unknown" });
     expect(await own()).toBe(calls);
+  });
+
+  it("treats a 400 idempotency_error as unknown, never a refusal, and repeats the same attempt", async () => {
+    const r = await room();
+    const a = await approved(r);
+    await fault(`podster:${a.pay}:transfer_1`, "idempotency");
+    expect(refused(await confirm(a.pay, a.version))).toEqual([502, "provider_unavailable"]);
+    const held = await row(r, a.task);
+    expect(held.status).toBe("release_confirmed");
+    expect(await transferRow(r, a.pay)).toEqual({ attempt: 1, outcome: "unknown" });
+    const again = await confirm(a.pay, held.version);
+    expect(again.body.status, again.text).toBe("transferred");
+    expect((await transfers(a.pay)).map((c) => c.idempotencyKey)).toEqual([`podster:${a.pay}:transfer_1`, `podster:${a.pay}:transfer_1`]);
+  });
+});
+
+describe("a transfer attempt whose outcome isn't known (PR 956's review)", () => {
+  it("makes a confirm's review the transfer's, keeping the attempt and its key", async () => {
+    const r = await room();
+    const a = await approved(r);
+    await fault(`podster:${a.pay}:transfer_1`, "status");
+    expect(refused(await confirm(a.pay, a.version))).toEqual([502, "provider_unavailable"]);
+    // The charge now reads as failed: on its own that's payment_failed_after_funding, but a transfer may exist.
+    await script("intent", { id: a.intent, status: "requires_payment_method" });
+    const reviewed = await confirm(a.pay, (await row(r, a.task)).version);
+    expect(reviewed.status, reviewed.text).toBe(200);
+    expect(reviewed.body).toMatchObject({ status: "needs_review", review_reason: "transfer_outcome_unknown" });
+    expect(await transferRow(r, a.pay)).toEqual({ attempt: 1, outcome: "unknown" });
+  });
+
+  it("makes the hourly read's review the transfer's too, keeping the attempt and its key", async () => {
+    const r = await room();
+    const a = await approved(r);
+    await fault(`podster:${a.pay}:transfer_1`, "status");
+    expect(refused(await confirm(a.pay, a.version))).toEqual([502, "provider_unavailable"]);
+    await script("intent", { id: a.intent, status: "requires_payment_method" });
+    await nudge(a.intent, "payment_intent.payment_failed");
+    await alarmPass(stub(r.id));
+    const held = await row(r, a.task);
+    expect([held.status, held.review_reason]).toEqual(["needs_review", "transfer_outcome_unknown"]);
+    expect(await transferRow(r, a.pay)).toEqual({ attempt: 1, outcome: "unknown" });
+  });
+
+  it("records a transfer made while a read moved the record to review, and leaves it in review", async () => {
+    const r = await room();
+    const a = await approved(r);
+    const stripeKey = `podster:${a.pay}:transfer_1`;
+    await fault(stripeKey, "hold");
+    const pending = confirm(a.pay, a.version);
+    await vi.waitFor(async () => expect(await transfers(a.pay)).toHaveLength(1), { timeout: 15_000, interval: 25 });
+    // While Stripe answers, the hourly read finds the charge failed and moves the record.
+    await script("intent", { id: a.intent, status: "requires_payment_method" });
+    await nudge(a.intent, "payment_intent.payment_failed");
+    await alarmPass(stub(r.id));
+    expect((await row(r, a.task)).status).toBe("needs_review");
+    await releaseHeld(stripeKey);
+    const answer = await pending;
+    expect(answer.status, answer.text).toBe(200);
+    expect(answer.body).toMatchObject({ status: "needs_review", review_reason: "transfer_outcome_unknown", transferred_at: null });
+    const held = await row(r, a.task);
+    expect(held.transfer_id).toMatch(/^tr_Fake/);
+    expect(await transferRow(r, a.pay)).toEqual({ attempt: 1, outcome: "created" });
+    const events = await inRoom(r.id, (sql) => sql.exec("SELECT actor_id FROM event WHERE type = 'payment.transferred'").toArray().map((e: any) => e.actor_id));
+    expect(events).toEqual([OP.id]);
+    // Still the operator's to settle: no second confirm moves it, and the ledger keeps counting it.
+    expect(refused(await confirm(a.pay, held.version))).toEqual([409, "payment_locked"]);
+    const open = await runInDurableObject(principal(r.ledger), (_: any, state: any) => state.storage.sql.exec("SELECT open FROM payment_ledger WHERE payment_id = ?", a.pay).one().open);
+    expect(open).toBe(1);
   });
 });

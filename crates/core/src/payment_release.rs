@@ -237,13 +237,22 @@ pub enum TransferOutcome {
     Unknown,
 }
 
-/// How a transfer call ended. `status` is Stripe's HTTP status, `None` when no answer came; `sent` is false when the
-/// client refused to send it; `answer_ok` whether a 2xx answer was the transfer asked for. A 4xx other than 409 (a request
-/// still running under the same key) and 429 (rate limited) is a definite refusal, which Stripe replays for the key and
-/// which made nothing. Everything else is unknown.
-pub fn transfer_outcome(sent: bool, status: Option<u16>, answer_ok: bool) -> TransferOutcome {
+/// How a transfer call ended. `status` is Stripe's HTTP status, `None` when no answer came; `error_type` is the `type` of
+/// Stripe's error answer, if any; `sent` is false when the client refused to send it; `answer_ok` whether a 2xx answer was
+/// the transfer asked for. A 4xx other than 409 (a request still running under the same key) and 429 (rate limited) is a
+/// definite refusal, which Stripe replays for the key and which made nothing, unless its type is `idempotency_error`: that
+/// says the key was refused, not what became of the transfer it first made, so it's unknown. Everything else is unknown.
+pub fn transfer_outcome(
+    sent: bool,
+    status: Option<u16>,
+    error_type: Option<&str>,
+    answer_ok: bool,
+) -> TransferOutcome {
     if !sent {
         return TransferOutcome::Failed;
+    }
+    if error_type == Some("idempotency_error") {
+        return TransferOutcome::Unknown;
     }
     match status {
         Some(200..=299) if answer_ok => TransferOutcome::Created,
@@ -251,6 +260,16 @@ pub fn transfer_outcome(sent: bool, status: Option<u16>, answer_ok: bool) -> Tra
             TransferOutcome::Failed
         }
         _ => TransferOutcome::Unknown,
+    }
+}
+
+/// The reason a record goes to `needs_review` with, given where its transfer stands: once an attempt was made whose
+/// outcome isn't known, or a transfer exists, the reason is always [`REVIEW_TRANSFER_UNKNOWN`], so an operator settles the
+/// transfer (by its kept attempt and key) before anything else is done to the money. Otherwise `reason` as it is.
+pub fn review_reason_for(reason: &'static str, transfer: TransferStage) -> &'static str {
+    match transfer {
+        TransferStage::Unknown { .. } | TransferStage::Created => REVIEW_TRANSFER_UNKNOWN,
+        TransferStage::None | TransferStage::Failed { .. } => reason,
     }
 }
 

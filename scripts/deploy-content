@@ -227,7 +227,8 @@ Then it checks by Cloudflare's API, with the token: podster-outbound exists, has
 preview address, and no route on the content domain's zone names it (other zones the token can't
 see, and can't add routes on); that podster-content's routes on that zone are exactly the two
 deployed, the two no-Worker routes are there, and no route there runs another Worker; and, from
-podster-content's deployed settings, that its APPS binding names podster-outbound as outbound; and
+podster-content's deployed settings, that its APPS binding names podster-outbound as outbound, and
+that the dispatch's limits and the write and read-dispatch caps are the committed figures; and
 that no custom domain on the account runs podster-outbound; and that the zone's rate limiting rule
 is there exactly as deployed. A route someone adds on the zone during
 a deploy is reported by that check, never prevented.
@@ -1127,6 +1128,16 @@ if [ "$status" = 200 ] && shaped '(.result | type) == "object" and (.result.bind
   else
     fail "podster-content's deployed settings don't hold APP_LIMIT_CPU_MS $cpu_ms and APP_LIMIT_SUBREQUESTS $subrequests as plain text"
   fi
+  # The write cap and the read-dispatch cap (F-1), as the deployed Worker holds them: all four plain-text variables,
+  # exactly the committed figures. Without the write cap every write to an app with code is refused, and without the
+  # read cap every read that would run an app's code is, so a deploy that lost or changed them is a failure.
+  if jq -e --arg w "$writes" --arg ww "$window_ms" --arg r "$reads" --arg rw "$reads_window_ms" '[.result.bindings[] | select(type == "object")] as $b
+      | def held($n; $t): [$b[] | select(.name == $n)] == [{"type": "plain_text", "name": $n, "text": $t}];
+      held("WRITE_BUDGET_WRITES"; $w) and held("WRITE_BUDGET_WINDOW_MS"; $ww) and held("READ_BUDGET_READS"; $r) and held("READ_BUDGET_WINDOW_MS"; $rw)' "$work/body" > /dev/null; then
+    pass "podster-content's deployed caps for each app are $writes writes per $window_ms ms and $reads code-running reads per $reads_window_ms ms"
+  else
+    fail "podster-content's deployed settings don't hold WRITE_BUDGET_WRITES $writes, WRITE_BUDGET_WINDOW_MS $window_ms, READ_BUDGET_READS $reads and READ_BUDGET_WINDOW_MS $reads_window_ms as plain text"
+  fi
   # The preview binding, as configured: there with the preview namespace and the same outbound Worker, or not at all.
   preview_binding=$(jq -c '[.result.bindings[] | select(type == "object" and .name == "PREVIEW_APPS")]' "$work/body")
   if [ "$previews" = true ]; then
@@ -1155,6 +1166,7 @@ if [ "$status" = 200 ] && shaped '(.result | type) == "object" and (.result.bind
 else
   not_shown "whether podster-content's deployed binding names $OUTBOUND as outbound: its settings couldn't be read in the shape expected (HTTP $status). Check it in the dashboard."
   not_shown "whether podster-content's deployed limits are $cpu_ms CPU ms and $subrequests subrequests: its settings couldn't be read"
+  not_shown "whether podster-content's deployed caps are $writes writes per $window_ms ms and $reads code-running reads per $reads_window_ms ms: its settings couldn't be read"
   if [ "$previews" = true ]; then not_shown "whether podster-content's deployed binding PREVIEW_APPS names the preview namespace and its two preview variables are the configuration's: its settings couldn't be read"; fi
 fi
 cf "/accounts/$account/workers/domains"

@@ -119,10 +119,10 @@ describe("the package can't be deployed by accident", () => {
     const config = JSON.parse(read("wrangler.jsonc").replace(/^\s*\/\/.*$/gm, ""));
     expect(Object.keys(config).sort()).toEqual(["account_id", "compatibility_date", "dispatch_namespaces", "durable_objects", "kv_namespaces", "main", "migrations", "name", "preview_urls", "vars", "workers_dev"]);
     // Its variables: the content domain, a placeholder under `.invalid` that nobody can hold; the write cap's two
-    // settings, the owner's figures of 2026-11-16; the read-dispatch cap's two settings, 3,000 per 10 minutes (F-1,
+    // settings, the owner's figures of 2026-11-16; the read-dispatch cap's two settings, 20,000 per 10 minutes (F-1,
     // option A, 2026-12-03); and the dispatch's two limits, the architect's figures of 2026-11-25.
     // Each a decimal string. The code holds no default for any of them.
-    expect(config.vars).toEqual({ CONTENT_DOMAIN: "content-domain.invalid", WRITE_BUDGET_WRITES: "300", WRITE_BUDGET_WINDOW_MS: "600000", READ_BUDGET_READS: "3000", READ_BUDGET_WINDOW_MS: "600000", APP_LIMIT_CPU_MS: "50", APP_LIMIT_SUBREQUESTS: "50" });
+    expect(config.vars).toEqual({ CONTENT_DOMAIN: "content-domain.invalid", WRITE_BUDGET_WRITES: "300", WRITE_BUDGET_WINDOW_MS: "600000", READ_BUDGET_READS: "20000", READ_BUDGET_WINDOW_MS: "600000", APP_LIMIT_CPU_MS: "50", APP_LIMIT_SUBREQUESTS: "50" });
     expect([config.workers_dev, config.preview_urls]).toEqual([false, false]);
     for (const key of ["route", "routes", "env", "triggers", "services", "d1_databases", "r2_buckets", "queues", "tail_consumers", "secrets_store_secrets", "assets", "build"]) expect(config, key).not.toHaveProperty(key);
     // The write counter: one class, this Worker's own (no `script_name`, so it binds no other Worker's class), made

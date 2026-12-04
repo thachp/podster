@@ -279,7 +279,7 @@ describe("the content Worker's side of the counter", () => {
 // The read-dispatch counter (F-1 of the M6 security review, option A, the owner's choice of 2026-12-03): the same class
 // and rule, in a second object for each app, counting the reads that reach its code against their own cap.
 describe("the content Worker's read-dispatch counter", () => {
-  const READS = capFromSettings("3000", "600000") as WriteCap;
+  const READS = capFromSettings("20000", "600000") as WriteCap;
   const READ_OK: ReadAdmission = { ok: true };
   const READ_UNKNOWN: ReadAdmission = { ok: false, refusal: { code: "read_budget_unknown" } };
   const readSpent = (retryAfterMs: bigint): ReadAdmission => ({ ok: false, refusal: { code: "read_budget_spent", retryAfterMs } });
@@ -299,13 +299,13 @@ describe("the content Worker's read-dispatch counter", () => {
     expect(readObjectName("k3v9q2")).toBe("reads:k3v9q2");
   });
 
-  it("holds the owner's figure at its boundary: the 3,000th read in a window passes and the 3,001st is refused", async () => {
+  it("holds the owner's figure at its boundary: the 20,000th read in a window passes and the 20,001st is refused", async () => {
     const n = namespace();
     const reads = readCounter(n, READS);
     n.clock.now = T + 10n;
-    for (let i = 0; i < 3000; i += 1) expect(await reads.admit("k3v9q2")).toEqual(READ_OK);
+    for (let i = 0; i < 20000; i += 1) expect(await reads.admit("k3v9q2")).toEqual(READ_OK);
     expect(await reads.admit("k3v9q2")).toEqual(readSpent(MINUTES_10 - 10n));
-    expect(n.objects.get("reads:k3v9q2")?.storage.held.get(COUNT_KEY)).toEqual({ window_start_ms: String(T), writes: 3000 });
+    expect(n.objects.get("reads:k3v9q2")?.storage.held.get(COUNT_KEY)).toEqual({ window_start_ms: String(T), writes: 20000 });
     // The next window starts afresh.
     n.clock.now = T + MINUTES_10;
     expect(await reads.admit("k3v9q2")).toEqual(READ_OK);
@@ -319,11 +319,11 @@ describe("the content Worker's read-dispatch counter", () => {
       return new Response('{"admitted":true}');
     };
     expect(await readCounter(n, READS).admit("k3v9q2")).toEqual(READ_OK);
-    expect(sent).toEqual([["POST", "https://write-counter.invalid/admit", { writes: "3000", window_ms: "600000" }]]);
+    expect(sent).toEqual([["POST", "https://write-counter.invalid/admit", { writes: "20000", window_ms: "600000" }]]);
   });
 
   it("refuses as unknown, asking no object, with no cap; and as unknown for any answer the write side takes as unknown", async () => {
-    for (const [reads, window] of [[undefined, "600000"], ["3000", undefined], ["", "600000"], ["3000", "0"], [3000, 600000]]) {
+    for (const [reads, window] of [[undefined, "600000"], ["20000", undefined], ["", "600000"], ["20000", "0"], [20000, 600000]]) {
       const n = namespace();
       expect(await readCounter(n, capFromSettings(reads, window)).admit("k3v9q2"), `${reads} ${window}`).toEqual(READ_UNKNOWN);
       expect([n.names, n.objects.size], `${reads} ${window}`).toEqual([[], 0]);

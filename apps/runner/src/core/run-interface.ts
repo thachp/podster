@@ -35,6 +35,7 @@ import { RunBroker, type BrokerRefusal, type BrokerRequest, type Forward, type H
 import type { Adapter, RunFacts } from "./policy.js";
 import { CHANGE_TYPES } from "./pull-text.js";
 import type { Clock, Diagnostics, Logger } from "./runtime.js";
+import { specialistFactsHold, specialistSkill } from "./specialists.js";
 import { isToolchainList, toolchainEnv, toolchainLine, type Toolchain } from "./toolchains.js";
 import { decideToolCall, MAX_RESULT_FILES, MAX_SUMMARY_CHARS, parseRunResult, TASK_FOLDER_IN_CONTAINER, type AllowedCall, type ToolCall, type ToolDecision } from "./tool-policy.js";
 
@@ -98,12 +99,15 @@ export const LIMITS_GUIDANCE = [
  * owner's own policy, as the policy checked it, never the task's words), the fixed lines for a run with or without the
  * room's repository checked out, and the fixed guidance on limits. A run with no toolchains gets no toolchain line.
  */
-export function runFrame(facts: Pick<RunFacts, "tools" | "shell" | "network"> & { toolchains?: readonly Toolchain[]; repository?: RunFacts["repository"] }): string {
+export function runFrame(facts: Pick<RunFacts, "tools" | "shell" | "network"> & { toolchains?: readonly Toolchain[]; repository?: RunFacts["repository"]; specialist?: string }): string {
   const tools = facts.tools.filter((t) => t !== "shell" || facts.shell);
   const shell = tools.includes("shell");
   const toolchains = toolchainLine(facts.toolchains ?? [], shell);
+  // A specialist's skill is Runner's own fixed text for its catalog ID (`specialists.ts`), never Podster's or the task's.
+  const skill = specialistSkill(facts.specialist);
   return [
     UNTRUSTED_FRAME,
+    ...(skill === null ? [] : [skill]),
     `Your tools in this run: ${tools.length > 0 ? tools.join(", ") : "none"}, and the structured result.${shell ? "" : " There is no shell: you can't run commands, tests, builds, package managers or tools such as wrangler."}`,
     facts.network.length > 0
       ? `Network: only HTTPS, on port 443, to exactly these hosts: ${facts.network.join(", ")}. It goes through Runner's proxy, which the container's HTTPS_PROXY already names, so tools that read it, such as npm, use it without setup. Nothing else is reachable: no other host or subdomain, no plain HTTP, no other port and no IP address.`
@@ -393,6 +397,8 @@ export class SupervisedAdapter implements RunAdapter {
     if (!transport) throw new Error("transport_unavailable");
     const prompt = markUntrusted(run.prompt);
     if (!prompt) throw new Error("prompt_invalid");
+    // A specialist's run holds only its own tools, whatever reached here: one Runner doesn't implement never starts.
+    if (!specialistFactsHold(run.facts)) throw new Error("specialist_unavailable");
     const spec = containerSpec(run.run_ref, run.facts);
     if (checkContainerSpec(spec) !== null) throw new Error("container_invalid");
     let broker: RunBroker;

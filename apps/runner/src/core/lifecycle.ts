@@ -83,6 +83,7 @@ import { parseRunResult, type RunResult } from "./tool-policy.js";
 import type { NudgeBell } from "./nudge.js";
 import { AuthorityEnded, waitForNext, type Poller } from "./poller.js";
 import { MAX_PROMPT_BYTES } from "./run-interface.js";
+import { advertisedOf, chooseSpecialist, specialistFacts } from "./specialists.js";
 import type { Offer } from "./state.js";
 import type { Clock, Diagnostics, Logger } from "./runtime.js";
 import { budgetOf, clockWentBack, dayOf, newEntry, owedReport, owedSubmission, reserve, settle, type After, type BlockedReport, type GiveUp, type Published, type PublishReview, type RunEntry, type RunsState, type RunStore, type Submission } from "./runs.js";
@@ -146,6 +147,8 @@ const PRIVATE = new Set([
   "publish_review_expired",
 ]);
 export const GENERIC_REASON = "runner_unavailable";
+/** A task's specialist this Runner can't run, or that the room no longer grants: the task goes back, never run plainly. */
+const SPECIALIST_REFUSALS = new Set(["specialist_unavailable", "specialist_revoked"]);
 /** Events that count as a new attempt at a task: an offer or re-offer, and a change request (L6 on #458). */
 const TRIGGERS = new Set(["task.offered", "task.changes_requested", "offered"]);
 /**
@@ -167,6 +170,8 @@ export type AskView = {
   requester: string;
   authors: RunFacts["authors"];
   tools: RunFacts["tools"];
+  /** The specialist the run would be, by catalog ID (issue 749, slice 4); absent for a plain run. */
+  specialist?: string;
   network: string[];
   caps: RunFacts["caps"];
   /** The owner's repository for the room, which the run is checked out from and published to (step 10). */
@@ -294,6 +299,12 @@ export type LifecycleDeps = {
   roles?: { pass(signal: AbortSignal): Promise<void> };
   /** Room changes after setup (issue 523, `room-facts.ts`), seen to after role invites, without waiting for the owner. */
   rooms?: { pass(signal: AbortSignal): Promise<void> };
+  /**
+   * The specialists the owner advertises on this machine (`specialists.json`, slice 2), read afresh on every evaluation,
+   * as a list of catalog IDs. Missing, unreadable or a read that throws is none, so every task that runs as a specialist
+   * is refused with `specialist_unavailable`, and plain tasks run as before.
+   */
+  specialists?: unknown | (() => unknown | Promise<unknown>);
 };
 
 export type TickOutcome = "idle" | "revoked" | "stopped";
@@ -639,7 +650,23 @@ export class Lifecycle {
     // Podster said this task has no linked repository (`task_not_linked`, the owner's ruling of 2026-11-22): it runs as a
     // task in a room without one, in an empty folder, with no token, commit, push or pull request. Only a server answer
     // sets this, never the task's words; everything else the room's policy says is unchanged.
-    return entry.unlinked === true && decision.facts && decision.facts.repository !== null ? { ...decision, facts: { ...decision.facts, repository: null } } : decision;
+    const linked = entry.unlinked === true && decision.facts && decision.facts.repository !== null ? { ...decision, facts: { ...decision.facts, repository: null } } : decision;
+    return this.asSpecialist(detail, linked, ids);
+  }
+
+  /**
+   * The decision for a task that runs as a specialist (issue 749, slice 4), from this same fresh `get_task` and the
+   * owner's advertised choice read afresh: the specialist's own narrower facts, or a refusal with no fallback to a plain
+   * run. Every evaluation passes here, so the grant is checked again before the accept, at the run's start and at each
+   * check-in, and a change shows as different facts or a refusal. A plain task's decision is exactly the policy's.
+   */
+  private async asSpecialist(detail: TaskDetail, decision: Decision, ids: { task_id: string; workspace_id: string }): Promise<Decision> {
+    if (decision.outcome === "refuse") return decision;
+    if (detail.task.specialist === undefined || detail.task.specialist === null) return decision;
+    const choice = chooseSpecialist(detail.task, advertisedOf(await readConfig(this.deps.specialists)));
+    if (choice.kind === "refused") return { outcome: "refuse", reason: choice.reason, ...ids };
+    if (choice.kind === "plain") return decision;
+    return { ...decision, facts: specialistFacts(decision.facts, choice.catalog_id) };
   }
 
   /** A new event for a task, or a wait that's over: a fresh read and a fresh evaluation. */
@@ -1274,6 +1301,8 @@ export class Lifecycle {
     if (!detail.prompt || detail.prompt.hash !== consumed.input_hash) return { outcome: "inputs_changed", after: { kind: "reconsider" } };
     // The read just made was answered as this agent, so its authority is fresh for this evaluation.
     const fresh = await this.evaluateFresh(detail, entry, true, consumed.reserved_micro_usd);
+    // The task's specialist is no longer granted or available: the run stops and the task goes back, with no fallback.
+    if (fresh.outcome === "refuse" && SPECIALIST_REFUSALS.has(fresh.reason)) return { outcome: fresh.reason, after: { kind: "release", reason: fresh.reason } };
     if (fresh.outcome === "refuse") return { outcome: `policy_${fresh.reason}`, after: { kind: "reconsider" } };
     if (consumed.mode === "unattended" && fresh.outcome !== "run") return { outcome: "policy_changed", after: { kind: "reconsider" } };
     if (factsKey(fresh) !== consumed.facts_key) return { outcome: "policy_changed", after: { kind: "reconsider" } };
@@ -1772,6 +1801,7 @@ function askView(entry: RunEntry, decision: Decision & { outcome: "ask" }, detai
     requester: facts.requester,
     authors: facts.authors,
     tools: facts.tools,
+    ...(facts.specialist === undefined ? {} : { specialist: facts.specialist }),
     network: facts.network,
     caps: facts.caps,
     repository: facts.repository,

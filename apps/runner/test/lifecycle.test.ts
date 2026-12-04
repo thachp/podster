@@ -128,7 +128,7 @@ class FakePrompter {
   };
 }
 
-async function setup(config: unknown | (() => unknown) = policyConfig(), extra: { repository?: RepositoryPath; roles?: { pass(signal: AbortSignal): Promise<void> }; publicShare?: unknown; sightings?: LifecycleDeps["sightings"] } = {}) {
+async function setup(config: unknown | (() => unknown) = policyConfig(), extra: { repository?: RepositoryPath; roles?: { pass(signal: AbortSignal): Promise<void> }; publicShare?: unknown; sightings?: LifecycleDeps["sightings"]; specialists?: LifecycleDeps["specialists"] } = {}) {
   const clock = new TestClock();
   const gateway = new FakeGateway(clock);
   const secrets = new MemorySecretStore();
@@ -2414,5 +2414,138 @@ describe("the owner's ruling of 2026-11-27: a public room shares only with the p
     held.offer(publicDetail("tsk_one"));
     await held.pass();
     expect(held.prompter.asked.at(-1)?.public_share_held).toBeUndefined();
+  });
+});
+
+describe("a task that runs as a specialist (issue 749, slice 4)", () => {
+  /** A task offered as `specialist`, with the room's grant to the agent, as only the assignee's `get_task` answers it. */
+  const asSpecialist = (id: string, specialist: unknown, granted: unknown = ["product_manager", "full_stack_engineer"]) => {
+    const d = detail(id);
+    d.task.specialist = specialist;
+    d.task.granted_specialists = granted;
+    return d;
+  };
+  const shellPolicy = () => policyConfig("unattended", { rooms: [{ room_id: ROOM, mode: "unattended", allowed_orgs: ["org_guest"], acknowledged: { public_room_warning: false }, tools: ["read", "search", "write", "edit", "shell"] }] });
+
+  it("runs an explicit product_manager with only read and search, and names it in the run's facts", async () => {
+    const t = await setup(shellPolicy(), { specialists: ["product_manager"] });
+    t.offer(asSpecialist("tsk_pm", "product_manager"));
+    await t.pass();
+    expect(t.adapter.starts).toHaveLength(1);
+    const facts = t.adapter.starts[0].facts;
+    expect(facts).toMatchObject({ specialist: "product_manager", tools: ["read", "search"], shell: false });
+    // The consumed record's facts name it too, so a check-in or a restart compares against the specialist's facts.
+    expect(JSON.parse(t.entry("tsk_pm").consumed?.facts_key ?? "{}")).toMatchObject({ specialist: "product_manager", tools: ["read", "search"] });
+  });
+
+  it("runs a full_stack_engineer with the room's tools, its shell only where the room lists it", async () => {
+    const t = await setup(shellPolicy(), { specialists: async () => ["full_stack_engineer"] });
+    t.offer(asSpecialist("tsk_fs", "full_stack_engineer"));
+    await t.pass();
+    expect(t.adapter.starts[0].facts).toMatchObject({ specialist: "full_stack_engineer", tools: ["read", "search", "write", "edit", "shell"], shell: true });
+
+    const u = await setup(policyConfig(), { specialists: ["full_stack_engineer"] });
+    u.offer(asSpecialist("tsk_fs", "full_stack_engineer"));
+    await u.pass();
+    // A specialist never widens: the room gave no shell, so neither does the specialist.
+    expect(u.adapter.starts[0].facts).toMatchObject({ specialist: "full_stack_engineer", shell: false });
+    expect(u.adapter.starts[0].facts.tools).not.toContain("shell");
+  });
+
+  it("runs a task with no specialist exactly as before, with no specialist in its facts", async () => {
+    const t = await setup(policyConfig(), { specialists: ["product_manager"] });
+    t.offer(detail("tsk_plain"));
+    await t.pass();
+    expect(t.adapter.starts[0].facts).not.toHaveProperty("specialist");
+    const n = await setup(policyConfig(), { specialists: ["product_manager"] });
+    n.offer(asSpecialist("tsk_null", null, undefined));
+    await n.pass();
+    expect(n.adapter.starts[0].facts).not.toHaveProperty("specialist");
+  });
+
+  it("declines with specialist_unavailable, never a plain run, when the owner doesn't advertise it here, Runner doesn't implement it, or it's malformed", async () => {
+    for (const [advertised, specialist, granted] of [
+      [[], "product_manager", ["product_manager"]],
+      [undefined, "product_manager", ["product_manager"]],
+      [["product_manager"], "architect", ["architect"]],
+      [["product_manager"], { id: "product_manager" }, ["product_manager"]],
+    ] as const) {
+      const t = await setup(policyConfig(), advertised === undefined ? {} : { specialists: [...advertised] });
+      t.offer(asSpecialist("tsk_one", specialist, [...granted]));
+      await t.pass();
+      expect(t.adapter.starts).toHaveLength(0);
+      expect(t.commands("accept_task")).toHaveLength(0);
+      expect(t.commands("decline_task").map((c) => c.arguments)).toEqual([expect.objectContaining({ task_id: "tsk_one", reason: "specialist_unavailable" })]);
+    }
+  });
+
+  it("declines with specialist_revoked when the room no longer grants it", async () => {
+    const t = await setup(policyConfig(), { specialists: ["product_manager"] });
+    t.offer(asSpecialist("tsk_one", "product_manager", ["full_stack_engineer"]));
+    await t.pass();
+    expect(t.adapter.starts).toHaveLength(0);
+    expect(t.commands("decline_task").map((c) => c.arguments)).toEqual([expect.objectContaining({ reason: "specialist_revoked" })]);
+  });
+
+  it("doesn't run Auto yet: specialist_unavailable with a grant, specialist_revoked with none, and never a plain run", async () => {
+    const t = await setup(policyConfig(), { specialists: ["product_manager", "full_stack_engineer"] });
+    t.offer(asSpecialist("tsk_auto", "auto"));
+    await t.pass();
+    expect(t.adapter.starts).toHaveLength(0);
+    expect(t.commands("decline_task").map((c) => c.arguments)).toEqual([expect.objectContaining({ reason: "specialist_unavailable" })]);
+
+    const u = await setup(policyConfig(), { specialists: ["product_manager"] });
+    u.offer(asSpecialist("tsk_auto", "auto", []));
+    await u.pass();
+    expect(u.adapter.starts).toHaveLength(0);
+    expect(u.commands("decline_task").map((c) => c.arguments)).toEqual([expect.objectContaining({ reason: "specialist_revoked" })]);
+  });
+
+  it("checks the grant again at the run's start: revoked after the accept, nothing starts and the task is released", async () => {
+    const t = await setup(policyConfig(), { specialists: ["product_manager"] });
+    t.offer(asSpecialist("tsk_one", "product_manager"));
+    t.gateway.onCall = (capability) => {
+      if (capability === "accept_task") t.gateway.details.tsk_one.task.granted_specialists = [];
+    };
+    await t.pass();
+    expect(t.adapter.starts).toHaveLength(0);
+    expect(t.entry("tsk_one").outcome).toBe("specialist_revoked");
+    await t.lifecycle.tick(t.stop.signal);
+    expect(t.commands("release_task").map((c) => c.arguments)).toEqual([expect.objectContaining({ reason: "specialist_revoked" })]);
+  });
+
+  it("stops a running specialist at the next check-in once its grant is gone, and releases the task with specialist_revoked", async () => {
+    const t = await setup(policyConfig(), { specialists: ["product_manager"] });
+    t.adapter.finishWith = null;
+    t.offer(asSpecialist("tsk_one", "product_manager"));
+    t.clock.onIdle = () => {
+      if (t.adapter.starts.length === 1) t.gateway.details.tsk_one.task.granted_specialists = ["full_stack_engineer"];
+    };
+    await t.pass();
+    expect(t.adapter.stops).toBe(1);
+    expect(t.entry("tsk_one").outcome).toBe("specialist_revoked");
+    await t.lifecycle.tick(t.stop.signal);
+    expect(t.commands("release_task").map((c) => c.arguments)).toEqual([expect.objectContaining({ task_id: "tsk_one", reason: "specialist_revoked" })]);
+    expect(t.adapter.starts).toHaveLength(1);
+  });
+
+  it("stops a running specialist when the owner stops advertising it on this machine", async () => {
+    let advertised = ["product_manager"];
+    const t = await setup(policyConfig(), { specialists: () => advertised });
+    t.adapter.finishWith = null;
+    t.offer(asSpecialist("tsk_one", "product_manager"));
+    t.clock.onIdle = () => {
+      if (t.adapter.starts.length === 1) advertised = [];
+    };
+    await t.pass();
+    expect(t.adapter.stops).toBe(1);
+    expect(t.entry("tsk_one").outcome).toBe("specialist_unavailable");
+    await t.lifecycle.tick(t.stop.signal);
+    expect(t.commands("release_task").map((c) => c.arguments)).toEqual([expect.objectContaining({ reason: "specialist_unavailable" })]);
+  });
+
+  it("explains both refusals", () => {
+    expect(explain("specialist_unavailable").known).toBe(true);
+    expect(explain("specialist_revoked").known).toBe(true);
   });
 });

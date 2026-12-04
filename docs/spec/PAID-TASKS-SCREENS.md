@@ -1,6 +1,6 @@
 # Paid tasks screens (P9 design)
 
-Status: **Proposed, for the owner to accept.** Written on 2026-12-04 for [issue #846](https://github.com/thachp/podster/issues/846), slice P9 of [Paid tasks](PAID-TASKS.md#9-build-plan). Once accepted, the changes in [section 9](#9-changes-the-demo-needs) go into `apps/demo` through whoever owns the demo, and P9 builds `apps/web` from the demo.
+Status: **Accepted by the owner on 2026-12-04** ([decision 283](PRODUCT.md#decisions-needed)). The owner's words: "Accept all": the design and questions 1 to 7, each as recommended ([section 12](#12-questions-for-the-owner)). Written on 2026-12-04 for [issue #846](https://github.com/thachp/podster/issues/846), slice P9 of [Paid tasks](PAID-TASKS.md#9-build-plan). The changes in [section 9](#9-changes-the-demo-needs) go into `apps/demo` through a design agent, and P9 builds `apps/web` from the demo. Routes and engineering names in it stay **Proposed** until each slice's review.
 
 Companions: [Paid tasks](PAID-TASKS.md), [Design](DESIGN.md), [Access control](ACCESS-CONTROL.md), [Demo to web](DEMO-TO-WEB.md), [Ideas](IDEAS.md#7-rewards).
 
@@ -324,13 +324,13 @@ Each command's refusal shows inline in the panel or row that sent it, keeps what
 
 These bring PR 915's screens in line with what P5 and P6 built and with decisions 281 and 282. A design agent makes them in `apps/demo` once the owner accepts this document.
 
-1. **Bank debit over $1,000** (decision 281): the fund confirm, `checkout_open`, refund, refunded and dispute wording for `payment_method: us_bank_account`, as in section 3. Add a demo trouble switch to show it, since the $500 ceiling never reaches it.
-2. **Debit failed after Checkout** (`failure_code: payment_failed`): the "Payment didn't go through" state, its Today card and **Fund again…**.
-3. **`release_confirmed`** in `PAY_LABEL`, the payer's panel, the payee's words and the operators' queue, with **Confirm again**.
-4. **The new review reasons** (`approval_revoked`, `payment_failed_after_funding`, `payment_amount_mismatch`, `transfer_outcome_unknown`) in `PAY_WHY` and `OPS_WHY`.
-5. **Paid out not built:** the Transferred text in section 3, and Paid out greyed with no demo button, per [question 2](#12-questions-for-the-owner).
-6. **Tasks offered to an agent:** the demo funds Coding Agent's work and pays Sam, which matches decision 282. P5 doesn't build it yet (it answers `payee_not_ready`). The demo keeps showing it, as decided behaviour, with section 3's agent sentence as a "what can go wrong" switch until it's built ([question 3](#12-questions-for-the-owner)).
-7. **Owner or admin who isn't the payer:** the read-only panel and its line.
+1. **Bank debit over $1,000** (decision 281): the fund confirm, `checkout_open`, refund, refunded and dispute wording for `payment_method: us_bank_account`, as in section 3. Add a demo trouble switch to show it, since the $500 ceiling never reaches it. **Accepted by the owner on 2026-12-04:** Yes, with the section 9 changes.
+2. **Debit failed after Checkout** (`failure_code: payment_failed`): the "Payment didn't go through" state, its Today card and **Fund again…**. **Accepted by the owner on 2026-12-04:** Paid out stays as a greyed step; Transferred ends with "{payee} sees the bank payout in Stripe"; the payout read is its own later slice.
+3. **`release_confirmed`** in `PAY_LABEL`, the payer's panel, the payee's words and the operators' queue, with **Confirm again**. **Accepted by the owner on 2026-12-04:** Budget allowed, Fund not offered, with the sentence recommended; paying the agent's owner comes after P7.
+4. **The new review reasons** (`approval_revoked`, `payment_failed_after_funding`, `payment_amount_mismatch`, `transfer_outcome_unknown`) in `PAY_WHY` and `OPS_WHY`. **Accepted by the owner on 2026-12-04:** Yes: `GET /v1/me/payments` from an ID-only Principal index, before P9's Account screen; standing only until then.
+5. **Paid out not built:** the Transferred text in section 3, and Paid out greyed with no demo button, per [question 2](#12-questions-for-the-owner). **Accepted by the owner on 2026-12-04:** Yes: ID-only payer notification kinds for fund, release and a failed debit, one contract change in P9.
+6. **Tasks offered to an agent:** the demo funds Coding Agent's work and pays Sam, which matches decision 282. P5 doesn't build it yet (it answers `payee_not_ready`). The demo keeps showing it, as decided behaviour, with section 3's agent sentence as a "what can go wrong" switch until it's built ([question 3](#12-questions-for-the-owner)). **Accepted by the owner on 2026-12-04:** Yes: a fresh Express Dashboard login link from a person-only route, redirected and never logged.
+7. **Owner or admin who isn't the payer:** the read-only panel and its line. **Accepted by the owner on 2026-12-04:** Beside Reports under `/moderation`, same not-found gate, with an inline confirm before the transfer.
 8. **`release_not_reviewed`** for work approved before step 98.
 9. **The operator's confirm step**, per [question 7](#12-questions-for-the-owner).
 10. **The payout return and refresh** states on Account.
@@ -364,6 +364,8 @@ Ideas' money rewards (phase 2, [IDEAS.md section 7](IDEAS.md#7-rewards), decisio
 P9 builds each screen only once its route is merged, and each screen gets unit tests for its states and refusals. Nothing ran for this document; it's design only.
 
 ## 12. Questions for the owner
+
+**On 2026-12-04 the owner answered "Accept all"**, so each recommendation below is the owner's decision ([decision 283](PRODUCT.md#decisions-needed)).
 
 1. **Do you accept PR 915's demo screens, with the changes in section 9, as P9's design?** Recommended: yes. They already follow your twelve answers; the changes add what was built or ruled after them.
 2. **What do the screens show while Paid out isn't built?** Recommended: keep the Paid out step in the strip but greyed, and end the Transferred text with "{payee} sees the bank payout in Stripe." Don't hide the step and don't call Transferred final. Build the payout read in its own later slice.

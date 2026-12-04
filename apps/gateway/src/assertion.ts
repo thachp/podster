@@ -63,9 +63,10 @@ export async function mintPublicAssertion(jwkJson: string): Promise<string> {
 /**
  * A provider webhook delivery's assertion (M5 step 5, ADR 0009): `kind: "provider_delivery"`, the provider, its delivery ID
  * and the SHA-256 of the exact body sent with it. It names no one. Only the webhook route mints it, after the provider's
- * signature checks out, and the API takes it on its one delivery route.
+ * signature checks out, and the API takes it on its one delivery route for that provider: GitHub's deliveries, and Stripe's
+ * nudges (issue 846, slice P3), where `delivery` is the event's ID.
  */
-export async function mintProviderDelivery(provider: "github", delivery: string, bodySha256: string, jwkJson: string): Promise<string> {
+export async function mintProviderDelivery(provider: "github" | "stripe", delivery: string, bodySha256: string, jwkJson: string): Promise<string> {
   const { key, kid } = await signingKey(jwkJson);
   const now = Math.floor(Date.now() / 1000);
   return new SignJWT({ kind: "provider_delivery", provider, delivery, body_sha256: bodySha256 })

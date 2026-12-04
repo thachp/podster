@@ -29,6 +29,8 @@ export const PAYMENTS = {
   receiveStripeNudge: ["post", "/v1/stripe/nudges", "P3"],
 };
 const NUDGE = "receiveStripeNudge";
+/** The operations a merged slice built. Each summary says so, and no longer that it answers `not_found` until then. */
+const BUILT = ["receiveStripeNudge"];
 /** The kill switch (section 6): these refuse while PAID_TASKS is off; reads, removals, refunds, nudges and operators' flags keep working. */
 const OFF_REFUSES = ["startPayoutOnboarding", "setTaskBudget", "startTaskCheckout", "approveTaskPaymentRelease", "confirmTaskPaymentRelease"];
 /** New money goes in only in a private room; what already exists is never blocked by the room's visibility (ruling M1). */
@@ -84,7 +86,9 @@ export function paidTaskProblems(api, classes, text) {
     if (!found) { problems.push(`${id}: the paid-task operation is missing`); continue; }
     if (found.method !== method || found.path !== path) problems.push(`${id}: must be ${method.toUpperCase()} ${path}`);
     const summary = found.op.summary ?? "";
-    if (!summary.includes(`**Not built (paid tasks, slice ${slice}).**`) || !summary.includes("`not_found` (404), as a route that doesn't exist")) problems.push(`${id}: its summary must say slice ${slice} builds it, and that it answers \`not_found\` until then`);
+    if (BUILT.includes(id)) {
+      if (!summary.includes(`**Built (paid tasks, slice ${slice}).**`) || summary.includes("Not built")) problems.push(`${id}: its summary must say slice ${slice} built it`);
+    } else if (!summary.includes(`**Not built (paid tasks, slice ${slice}).**`) || !summary.includes("`not_found` (404), as a route that doesn't exist")) problems.push(`${id}: its summary must say slice ${slice} builds it, and that it answers \`not_found\` until then`);
     if (!summary.includes("`payments_off` (404) whenever `STRIPE_API_KEY` doesn't start with `rk_test_`") && !summary.includes("whenever `STRIPE_API_KEY` doesn't start with `rk_test_` it answers `payments_off` too")) problems.push(`${id}: its summary must say a key that isn't a test key answers \`payments_off\``);
     const refuses = summary.includes("while `PAID_TASKS` isn't `\"true\"` it answers `payments_off` (404)");
     if (refuses !== OFF_REFUSES.includes(id)) problems.push(`${id}: its summary must say ${OFF_REFUSES.includes(id) ? "it answers `payments_off` while PAID_TASKS is off" : "it keeps working while PAID_TASKS is off, and not that it refuses"}`);

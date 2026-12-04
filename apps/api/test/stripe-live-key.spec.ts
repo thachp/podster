@@ -1,0 +1,81 @@
+import { env, runInDurableObject, SELF } from "cloudflare:test";
+import { importJWK, SignJWT } from "jose";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { alarmPass, alarmQuiet, manualAlarms, nextAlarm } from "./alarm.ts";
+
+// A key that isn't a restricted test key refuses everything (issue 846, docs/spec/PAID-TASKS.md section 4.5; slice P3).
+// This file's pool holds a made-up live key, `rk_live_…` (vitest.config.ts), where every other file's holds a test one:
+// the nudge route answers `payments_off` once the assertion and the body check out, a record already due is never read,
+// the alarm isn't woken for it, and the client makes no write. Stripe's stand-in records every call it gets, so "no
+// call" is seen, not assumed. The pure guard's every other shape of key (none, `sk_…`, padded) is in
+// crates/egress/src/stripe.rs.
+
+const BINDINGS = env as any;
+let key: any;
+const ORG = "org_slk_room";
+const OWNER = "per_SlkOwner";
+
+const signed = (claims: object) => {
+  const at = Math.floor(Date.now() / 1000);
+  return new SignJWT({ ...claims }).setProtectedHeader({ alg: "EdDSA", kid: "test" }).setIssuer("podster-gateway").setAudience("podster-api").setIssuedAt(at).setExpirationTime(at + 60).setJti(crypto.randomUUID());
+};
+const person = () => signed({ kind: "person", org: ORG, orgs: [ORG], admin_orgs: [ORG], org_since: { [ORG]: 1 } }).setSubject(OWNER).sign(key);
+const sha256 = async (text: string) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)))].map((b) => b.toString(16).padStart(2, "0")).join("");
+const stub = (id: string) => BINDINGS.WORKSPACE.get(BINDINGS.WORKSPACE.idFromName(id));
+const inRoom = <T>(id: string, fn: (sql: any) => T) => runInDurableObject(stub(id), (_: any, state: any) => fn(state.storage.sql)) as Promise<T>;
+const stripeCalls = async (query: string) => (await (await fetch(`https://stripe-fake.example.com/calls?${query}`)).json()) as any[];
+
+const madeRooms: string[] = [];
+afterEach(async () => {
+  for (const id of madeRooms.splice(0)) await alarmQuiet(stub(id));
+});
+
+beforeAll(async () => {
+  key = await importJWK(JSON.parse(BINDINGS.TEST_SIGNING_JWK), "EdDSA");
+  for (const statement of BINDINGS.TEST_D1_SCHEMA.split(";").map((x: string) => x.trim()).filter(Boolean)) await BINDINGS.DB.prepare(statement).run();
+});
+
+describe("a live key", () => {
+  it("refuses every nudge, reads nothing and writes nothing", async () => {
+    const made = await SELF.fetch("https://api.internal/v1/workspaces", {
+      method: "POST",
+      headers: { "x-podster-assertion": await person(), "content-type": "application/json", "idempotency-key": "slk-key-1" },
+      body: JSON.stringify({ name: "Live key" }),
+    });
+    expect(made.status).toBe(200);
+    const id: string = ((await made.json()) as any).id;
+    madeRooms.push(id);
+    await manualAlarms(stub(id));
+    const pay = `pay_${"cd".repeat(16)}`;
+    await inRoom(id, (sql) => {
+      sql.exec("INSERT INTO task (id, title, instructions, requester_id, reviewer_id, status, version, created_at, updated_at) VALUES ('tsk_slk', 'Task', 'x', ?, ?, 'open', 1, 1, 1)", OWNER, OWNER);
+      sql.exec(
+        `INSERT INTO task_payment (id, task_id, payer_person_id, payee_person_id, amount_minor, currency, fee_minor, status, version, checkout_session_id,
+           payment_intent_id, funded_at, due_read_at, created_at, updated_at) VALUES (?, 'tsk_slk', ?, 'per_SlkPayee', 2500, 'usd', 0, 'funded', 2, 'cs_test_slk', 'pi_slk', 20, 1, 10, 20)`,
+        pay, OWNER);
+    });
+    await BINDINGS.DB.prepare("INSERT INTO stripe_object_index (object_id, kind, workspace_id, task_id, created_at) VALUES ('cs_test_slk', 'checkout_session', ?, 'tsk_slk', 1)").bind(id).run();
+
+    const nudge = JSON.stringify({ event_id: "evt_slk1", event_type: "checkout.session.completed", object_id: "cs_test_slk", account_id: null });
+    const assertion = await signed({ kind: "provider_delivery", provider: "stripe", delivery: "evt_slk1", body_sha256: await sha256(nudge) }).sign(key);
+    const answer = await SELF.fetch("https://api.internal/v1/stripe/nudges", { method: "POST", headers: { "x-podster-assertion": assertion, "content-type": "application/json" }, body: nudge });
+    expect([answer.status, ((await answer.json()) as any).error?.code]).toEqual([404, "payments_off"]);
+    // The assertion is still checked first: a caller without it learns nothing about the key.
+    const bare = await SELF.fetch("https://api.internal/v1/stripe/nudges", { method: "POST", headers: { "content-type": "application/json" }, body: nudge });
+    expect(((await bare.json()) as any).error?.code).toBe("invalid_assertion");
+
+    // A record already due isn't read, and the room's alarm isn't set for it.
+    await alarmPass(stub(id));
+    expect(await stripeCalls("id=cs_test_slk")).toEqual([]);
+    expect(await stripeCalls("id=pi_slk")).toEqual([]);
+    expect(await nextAlarm(stub(id))).toBeNull();
+    const row = await inRoom(id, (sql) => sql.exec("SELECT due_read_at, last_read_at FROM task_payment WHERE id = ?", pay).toArray()[0] as any);
+    expect(row).toEqual({ due_read_at: 1, last_read_at: null });
+
+    // The client makes no write either.
+    const write = await SELF.fetch("https://api.internal/test/stripe-write", { method: "POST", body: JSON.stringify({ path: "/v1/transfers", record: pay, step: "transfer", fields: [] }) });
+    expect(((await write.json()) as any).failure).toBe("payments_off");
+    // The stand-in is shared with the other projects' files, which do write: only this record's calls count.
+    expect((await stripeCalls("path=/v1/transfers")).filter((c) => c.idempotencyKey?.includes(pay) || c.body.includes(pay))).toEqual([]);
+  });
+});

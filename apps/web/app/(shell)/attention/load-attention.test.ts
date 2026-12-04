@@ -270,6 +270,19 @@ describe("release approvals (M6 step 10(b))", () => {
     expect((await loadAttention(failed.query, "per_me")).approvals).toEqual({ state: "failed" });
   });
 
+  it("names the rooms with a waiting approval whose Ship is off, reusing the configuration it read (issue 891, ruling 40)", async () => {
+    const { query, asked } = stub({
+      "/api/v1/inbox": ok(emptyInbox),
+      "/api/v1/workspaces/ws_1/release-approvals": ok({ releases: [approval("1", 10)], more: false }),
+      "/api/v1/workspaces/ws_1/release-config": ok({ enabled: true, ship_enabled: false }),
+      "/api/v1/workspaces/ws_1/tasks": ok({ tasks: [], next_cursor: null }),
+      "/api/v1/workspaces": ok({ workspaces: [room("ws_1", "owner")] }),
+    });
+    const result = await loadAttention(query, "per_me");
+    expect(result.shipOff).toEqual(["ws_1"]);
+    expect(asked.filter((path) => path.endsWith("/release-config"))).toHaveLength(1);
+  });
+
   it("asks at most MAX_APPROVAL_ROOMS rooms and says how many it didn't", async () => {
     const list = Array.from({ length: MAX_APPROVAL_ROOMS + 2 }, (_, n) => room(`ws_${n}`, "owner"));
     const { query, asked } = stub({ "/api/v1/inbox": ok(emptyInbox), "/api/v1/workspaces/ws_": ok({ releases: [], more: false, tasks: [], next_cursor: null }), "/api/v1/workspaces": ok({ workspaces: list }) });

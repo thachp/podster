@@ -686,6 +686,11 @@ fn handle_task_command_with(
     }
 
     let command = parse_command(verb, body)?;
+    // The assignee's record of the specialists that ran, with its submit or release (issue 749, slice 5).
+    let ran = match action {
+        TaskAction::Submit | TaskAction::Release => specialists::record_of(body)?,
+        _ => vec![],
+    };
     if let Command::Assign { assignee, .. } = &command {
         if !may_assign_to(caller, assignee) {
             return Err(ApiError::self_assignment());
@@ -743,6 +748,7 @@ fn handle_task_command_with(
     let pinned = changes::before_decide(sql, context, &task, verb, body, &mut observed)?;
     let decision =
         decide(&task, &caller.id, command, &observed).map_err(|e| ApiError::from_core(&e))?;
+    specialists::check_record(sql, &task, &ran)?;
     save_task(sql, &decision.task, now)?;
     if let (TaskAction::Assign, Some(assignee)) = (action, &decision.task.assignee) {
         specialists::record_choice(sql, task_id, assignee, chosen.as_deref(), &caller.id, now)?;
@@ -782,6 +788,8 @@ fn handle_task_command_with(
     if task.status == TaskStatus::Accepted && decision.task.status != TaskStatus::Accepted {
         objects::drop_uploads_for_task(sql, &caller.id, kind_name(caller), task_id, now)?;
     }
+    // Each specialist that ran, before the submission or release it led to (slice 5).
+    specialists::record_runs(sql, &caller.id, task_id, decision.task.version, &ran, now)?;
     record_decision(sql, &decision, task.status, &caller.id, now)?;
     provenance::record(sql, Some(&task), &decision, &caller.id, now)?;
     // "Merge when approved" (2026-12-03): the approval may also ask for the merge, as its approver, in this transaction.
@@ -2789,12 +2797,14 @@ mod queries {
             } else {
                 json!({ "id": actor })
             };
-            events.push(json!({
+            let mut event = json!({
                 "id": row["id"], "type": kind, "from": from,
                 "external": row["actor_org"].as_str() != Some(who.org.as_str()),
                 "task_id": row["task_id"], "task_title": task.as_ref().map(|t| t.title.clone()), "subject": row["subject_id"],
                 "reason": reason, "prior_status": row["prior_status"], "new_status": row["new_status"], "created_at": row["created_at"],
-            }));
+            });
+            specialists::describe_event(sql, kind, &mut event)?;
+            events.push(event);
         }
         let next = more.then_some(last).flatten();
         Ok(if newest {
@@ -2983,8 +2993,12 @@ mod queries {
                     r["subject_id"].as_str(),
                 )
             })
-            .map(|r| marked(r, "actor_id", "actor_org"))
-            .collect();
+            .map(|r| {
+                let mut entry = marked(r, "actor_id", "actor_org");
+                specialists::describe_event(sql, r["type"].as_str().unwrap_or_default(), &mut entry)
+                    .map(|()| entry)
+            })
+            .collect::<R<_>>()?;
         let files = super::submission_files::for_task(sql, who, &task, oversight)?;
         // A task's pull request is for people who see the task and for its assignee and reviewer, not everyone who may read it.
         let change = if shown_change {
@@ -3907,9 +3921,13 @@ impl Workspace {
         // A notice whose outbox row a removal took goes with it, so it can never ride on a later row.
         exec(&sql, "DELETE FROM outbox_notice WHERE NOT EXISTS (SELECT 1 FROM outbox o
           WHERE o.event_id = outbox_notice.event_id AND o.recipient_principal_id = outbox_notice.recipient_principal_id)", vec![])?;
-        let pending = rows(&sql, "SELECT o.event_id, o.recipient_principal_id, o.attempts, n.kind AS notice, e.seq, e.type, e.actor_id, e.task_id, e.created_at, e.subject_id
+        exec(&sql, "DELETE FROM outbox_idea_notice WHERE NOT EXISTS (SELECT 1 FROM outbox o
+          WHERE o.event_id = outbox_idea_notice.event_id AND o.recipient_principal_id = outbox_idea_notice.recipient_principal_id)", vec![])?;
+        // An Ideas notice is in its own table (step 95); a delivery has at most one notice, in one table or the other.
+        let pending = rows(&sql, "SELECT o.event_id, o.recipient_principal_id, o.attempts, COALESCE(n.kind, i.kind) AS notice, e.seq, e.type, e.actor_id, e.task_id, e.created_at, e.subject_id
           FROM outbox o JOIN event e ON e.id = o.event_id
           LEFT JOIN outbox_notice n ON n.event_id = o.event_id AND n.recipient_principal_id = o.recipient_principal_id
+          LEFT JOIN outbox_idea_notice i ON i.event_id = o.event_id AND i.recipient_principal_id = o.recipient_principal_id
           WHERE o.recipient_principal_id NOT IN (SELECT recipient_principal_id FROM outbox WHERE next_attempt_at > ?)
           ORDER BY e.seq LIMIT ?", vec![now.into(), OUTBOX_BATCH.into()])?;
         let mut waiting: Vec<String> = Vec::new();
@@ -3961,6 +3979,11 @@ impl Workspace {
                 exec(
                     &sql,
                     "DELETE FROM outbox_notice WHERE event_id = ? AND recipient_principal_id = ?",
+                    key.clone(),
+                )?;
+                exec(
+                    &sql,
+                    "DELETE FROM outbox_idea_notice WHERE event_id = ? AND recipient_principal_id = ?",
                     key.clone(),
                 )?;
                 exec(
@@ -5742,6 +5765,17 @@ impl Workspace {
                     stops_when_archived,
                     test_fail,
                     move |sql, who, now| ideas::handle_update(sql, &who.caller, &idea, &body, now),
+                )
+            }
+            (Method::Delete, ["ideas", idea, "attachments", file]) => {
+                let (idea, file) = ((*idea).to_string(), (*file).to_string());
+                self.command(
+                    &identity,
+                    key,
+                    hash,
+                    stops_when_archived,
+                    test_fail,
+                    move |sql, who, now| ideas::handle_detach(sql, &who.caller, &idea, &file, now),
                 )
             }
             (Method::Post, ["ideas", idea, verb @ ("withdraw" | "erase")]) => {

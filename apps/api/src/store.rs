@@ -1385,6 +1385,33 @@ CREATE TABLE IF NOT EXISTS task_from_idea (idea_id TEXT PRIMARY KEY REFERENCES i
   task_id TEXT NOT NULL REFERENCES task (id),
   linked_at INTEGER NOT NULL CHECK (typeof(linked_at) = 'integer')) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS task_from_idea_by_task ON task_from_idea (task_id);
+",
+// Step 94 (issue 749, slice 5; docs/spec/RUNNER-DEEP-AGENTS.md section 5, answer A6 and the architect's ruling 41). What each
+// `task.specialist_ran` event says (`workspace::specialists`), one row an event, written in the same transaction as the
+// submit or release that carried it: the specialist's catalog ID, `explicit` or `auto`, its place in the run's order, a
+// fixed outcome code and its gate's counts of tool calls and refusals. The `event` table has no column for any of these,
+// and events stay IDs only. Never anything the model wrote. Kept with the room's events, which are its record and outlive
+// the erasure, so it names the event and no task. A new table, so the step runs again safely; forward-only: no event
+// before it has a row.
+"
+CREATE TABLE IF NOT EXISTS task_specialist_run (event_id TEXT PRIMARY KEY REFERENCES event (id),
+  catalog_id TEXT NOT NULL CHECK (length(catalog_id) BETWEEN 2 AND 48 AND catalog_id NOT GLOB '*[^a-z0-9_]*' AND substr(catalog_id, 1, 1) GLOB '[a-z]'),
+  mode TEXT NOT NULL CHECK (mode IN ('explicit', 'auto')),
+  seq INTEGER NOT NULL CHECK (typeof(seq) = 'integer' AND seq BETWEEN 1 AND 20),
+  outcome TEXT NOT NULL CHECK (outcome IN ('completed', 'blocked', 'refused', 'revoked', 'cap_reached', 'failed')),
+  tool_calls INTEGER NOT NULL CHECK (typeof(tool_calls) = 'integer' AND tool_calls BETWEEN 0 AND 100000),
+  refusals INTEGER NOT NULL CHECK (typeof(refusals) = 'integer' AND refusals BETWEEN 0 AND 100000)) WITHOUT ROWID;
+",
+// Step 95 (issue 919, Ideas phase 1, slice I5; IDEAS.md section 11.3): the Ideas kinds of a
+// person's notification, beside step 77's `outbox_notice`, whose check allows the first three kinds only and can't change
+// without rebuilding it. A side table instead, so nothing is rebuilt: one row beside the outbox row it rides on, gone with it,
+// IDs and the kind only, never an idea's text. A recipient has at most one notice an event, so a row is in one table or the
+// other. `idea_submitted` goes to triagers; the outcomes go to the idea's sender. A new table, so the step runs again safely;
+// forward-only. Kept by the room's erasure, as the outbox is.
+"
+CREATE TABLE IF NOT EXISTS outbox_idea_notice (event_id TEXT NOT NULL, recipient_principal_id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('idea_submitted', 'idea_accepted', 'idea_rejected', 'idea_duplicate', 'idea_reopened')),
+  PRIMARY KEY (event_id, recipient_principal_id)) WITHOUT ROWID;
 "];
 
 /// A column, for a query over `task` by that name, saying whether the task is a no-code task (step 83). Every query whose
@@ -1831,6 +1858,35 @@ pub fn mark_notice(sql: &SqlStorage, event_id: &str, recipient: &str, notice: &s
     exec(
         sql,
         "INSERT OR REPLACE INTO outbox_notice (event_id, recipient_principal_id, kind)
+           SELECT event_id, recipient_principal_id, ? FROM outbox WHERE event_id = ? AND recipient_principal_id = ?",
+        vec![notice.into(), event_id.into(), recipient.into()],
+    )
+}
+
+/// The Ideas kinds of a personal notification (IDEAS.md section 11.3, step 95): a new idea, for triagers, and what became of
+/// one, for its sender. Each names the idea by its event's subject, an ID.
+pub const NOTICE_IDEA_SUBMITTED: &str = "idea_submitted";
+pub const NOTICE_IDEA_ACCEPTED: &str = "idea_accepted";
+pub const NOTICE_IDEA_REJECTED: &str = "idea_rejected";
+pub const NOTICE_IDEA_DUPLICATE: &str = "idea_duplicate";
+pub const NOTICE_IDEA_REOPENED: &str = "idea_reopened";
+pub const IDEA_NOTICES: [&str; 5] = [
+    NOTICE_IDEA_SUBMITTED,
+    NOTICE_IDEA_ACCEPTED,
+    NOTICE_IDEA_REJECTED,
+    NOTICE_IDEA_DUPLICATE,
+    NOTICE_IDEA_REOPENED,
+];
+
+/// [`mark_notice`] for an Ideas kind, kept in its own table (step 95). Only a person, and only a recipient the event already
+/// goes to.
+pub fn mark_idea_notice(sql: &SqlStorage, event_id: &str, recipient: &str, notice: &str) -> R<()> {
+    if recipient.starts_with(crate::AGENT_ID_PREFIX) || !IDEA_NOTICES.contains(&notice) {
+        return Ok(());
+    }
+    exec(
+        sql,
+        "INSERT OR REPLACE INTO outbox_idea_notice (event_id, recipient_principal_id, kind)
            SELECT event_id, recipient_principal_id, ? FROM outbox WHERE event_id = ? AND recipient_principal_id = ?",
         vec![notice.into(), event_id.into(), recipient.into()],
     )

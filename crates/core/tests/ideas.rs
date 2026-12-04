@@ -293,3 +293,18 @@ fn statuses_round_trip_by_name() {
     }
     assert_eq!(IdeaStatus::from_name("under_review"), None);
 }
+
+#[test]
+fn an_idea_carries_at_most_three_files_of_100_mb_together() {
+    assert_eq!(check_attachment(0, 0, 1), Ok(()));
+    assert_eq!(check_attachment(2, 10, MAX_ATTACHMENT_BYTES - 10), Ok(()));
+    assert_eq!(check_attachment(3, 0, 1), Err(IdeaError::AttachmentsFull));
+    assert_eq!(
+        check_attachment(1, MAX_ATTACHMENT_BYTES - 10, 11),
+        Err(IdeaError::AttachmentsFull)
+    );
+    assert_eq!(
+        check_attachment(0, u64::MAX, 1),
+        Err(IdeaError::AttachmentsFull)
+    );
+}

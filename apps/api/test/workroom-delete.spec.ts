@@ -344,6 +344,8 @@ describe("a deleted workroom", () => {
       sql.exec("INSERT INTO idea_settings (singleton, enabled, monthly_limit, changed_by, changed_at) VALUES (1, 1, 3, ?, 1)", OWNER.id);
       sql.exec("INSERT INTO idea (id, number, title, description, status, submitter_id, task_id, version, created_at, updated_at) VALUES ('idea_del_1', 1, 'SECRET idea', 'SECRET description', 'accepted', ?, 'tsk_del_kept', 2, 1, 1)", MEMBER.id);
       sql.exec("INSERT INTO idea (id, number, title, description, status, submitter_id, duplicate_of_idea, version, created_at, updated_at) VALUES ('idea_del_2', 2, 'SECRET again', 'SECRET', 'duplicate', ?, 'idea_del_1', 2, 1, 1)", MEMBER.id);
+      // An idea's file names a stored file: one with no row under it is an upload that was dropped, which the room forgets.
+      sql.exec("INSERT INTO stored_object (id, name, size, sha256, state, token_hash, uploaded_by, created_at, upload_expires_at, removed_at) VALUES ('ast_del_1', '', 1, ?, 'removed', '', 'per_del_x', 1, 1, 1)", "0".repeat(64));
       sql.exec("INSERT INTO idea_attachment (idea_id, asset_id) VALUES ('idea_del_1', 'ast_del_1')");
       sql.exec("INSERT INTO idea_status_change (idea_id, actor_id, old_status, new_status, created_at) VALUES ('idea_del_1', ?, 'new', 'accepted', 1)", OWNER.id);
       sql.exec("INSERT INTO idea_block (person_id, blocked_by, blocked_at) VALUES ('per_del_blocked', ?, 1)", OWNER.id);

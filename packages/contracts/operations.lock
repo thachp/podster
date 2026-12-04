@@ -158,6 +158,7 @@ releaseTask POST /v1/workspaces/{ws}/tasks/{t}/release
 removeAppEnvVar DELETE /v1/workspaces/{ws}/app-env/{name}
 removeAppHostname DELETE /v1/workspaces/{ws}/app-hostname
 removeFile POST /v1/workspaces/{ws}/files/{file}/remove
+removeIdeaAttachment DELETE /v1/workspaces/{ws}/ideas/{idea}/attachments/{file}
 removeOutput DELETE /v1/workspaces/{ws}/outputs/{output}
 removePlannedRelationship DELETE /v1/workspaces/{ws}/collaboration/planned/{relationship}
 removePreviewHostname DELETE /v1/workspaces/{ws}/preview-hostname

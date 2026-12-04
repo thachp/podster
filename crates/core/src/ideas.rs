@@ -28,6 +28,10 @@ pub const MAX_TITLE_CHARS: usize = 120;
 pub const MAX_DESCRIPTION_BYTES: usize = 8_192;
 /// A reject reason, in Unicode scalar values, after trimming.
 pub const MAX_REASON_CHARS: usize = 280;
+/// Files one idea may carry at once (IDEAS.md, section 8).
+pub const MAX_ATTACHMENTS: usize = 3;
+/// The bytes one idea's files may hold together, within the upload policy's own 100 MB a file.
+pub const MAX_ATTACHMENT_BYTES: u64 = 100_000_000;
 /// What every idea's ID starts with.
 pub const ID_PREFIX: &str = "idea_";
 /// What every idea's key starts with, before its number.
@@ -55,6 +59,8 @@ pub enum IdeaError {
     Full,
     /// `self_triage`: a triager never triages their own idea.
     SelfTriage,
+    /// `limit_exceeded`: the idea already carries as many files, or as many bytes, as it may.
+    AttachmentsFull,
 }
 
 /// An idea's status. `accepted` is final; `rejected` and `duplicate` only go back to `new`; `withdrawn` is final.
@@ -336,6 +342,16 @@ pub fn check_submit(facts: &SubmitFacts) -> Result<(), IdeaError> {
         || facts.room_total >= MAX_IDEAS
     {
         return Err(IdeaError::Full);
+    }
+    Ok(())
+}
+
+/// Whether a file of `size` bytes may be added to an idea that already holds `held` files of `held_bytes` together. Files
+/// that were removed, blocked or failed hold nothing and aren't counted by the caller. Whether the idea may still change is
+/// [`check_editable`]'s, asked first.
+pub fn check_attachment(held: usize, held_bytes: u64, size: u64) -> Result<(), IdeaError> {
+    if held >= MAX_ATTACHMENTS || held_bytes.saturating_add(size) > MAX_ATTACHMENT_BYTES {
+        return Err(IdeaError::AttachmentsFull);
     }
     Ok(())
 }

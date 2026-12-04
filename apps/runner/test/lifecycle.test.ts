@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import type { RunAdapter, RunHandle, RunReport, RunStart, StopResult } from "../src/core/adapter.js";
 import { ASK_AGAIN_MS, CHECK_IN_MS, HELD_STATUS, Lifecycle, MAX_NOTE_SCANS, REVIEW_HOLD_MS, MAX_ATTEMPTS_PER_DAY, PUBLISH_RETRY_MS, runWithLifecycle, WAIT_MS, type AskView, type OwnerAnswer, type PolicyCalls, type Publication, type PublicationView, type RepositoryPath, type RepoTask, type LifecycleDeps } from "../src/core/lifecycle.js";
 import { explain } from "../src/core/explain.js";
+import { explicitRun, isSpecialistRun } from "../src/core/specialists.js";
 import { RepoPathError } from "../src/core/repository.js";
 import { pair } from "../src/core/pairing.js";
 import { consumeRunDecision, evaluate, issueRunDecision, parsePolicyConfig, type RunDecisionRecord } from "../src/core/policy.js";
@@ -76,6 +77,8 @@ class FakeAdapter implements RunAdapter {
   confirmAsked: string[] = [];
   /** Ends each run as soon as it starts, with this report, unless null. */
   finishWith: RunReport | null = { status: "succeeded", spent_micro_usd: 500_000, result: RESULT };
+  /** The gate's counts the handle answers for a run Runner stops, when set (issue 749, slice 5). */
+  gateCounts: { tool_calls: number; refusals: number } | null = null;
   private finish: ((report: RunReport) => void) | null = null;
   readonly timeline: string[];
   constructor(timeline: string[]) {
@@ -86,6 +89,7 @@ class FakeAdapter implements RunAdapter {
     this.timeline.push("adapter:start");
     const done = new Promise<RunReport>((resolve) => (this.finish = resolve));
     if (this.finishWith) this.finish?.(this.finishWith);
+    const counts = this.gateCounts;
     return {
       done,
       stop: async () => {
@@ -93,6 +97,7 @@ class FakeAdapter implements RunAdapter {
         this.timeline.push("adapter:stop");
         return this.stopResult;
       },
+      ...(counts ? { gate: () => ({ ...counts }) } : {}),
     };
   }
   end(report: RunReport) {
@@ -2547,5 +2552,96 @@ describe("a task that runs as a specialist (issue 749, slice 4)", () => {
   it("explains both refusals", () => {
     expect(explain("specialist_unavailable").known).toBe(true);
     expect(explain("specialist_revoked").known).toBe(true);
+  });
+});
+
+describe("recording what a specialist did (issue 749, slice 5)", () => {
+  const asSpecialist = (id: string, specialist: unknown, granted: unknown = ["product_manager", "full_stack_engineer"]) => {
+    const d = detail(id);
+    d.task.specialist = specialist;
+    d.task.granted_specialists = granted;
+    return d;
+  };
+
+  it("submits a completed explicit run with its record: the catalog ID, explicit, seq 1, completed and the gate's counts", async () => {
+    const t = await setup(policyConfig(), { specialists: ["product_manager"] });
+    t.adapter.finishWith = { status: "succeeded", spent_micro_usd: 500_000, result: RESULT, gate: { tool_calls: 4, refusals: 1 } };
+    t.prompter.reviewAnswers = ["approve"];
+    t.offer(asSpecialist("tsk_pm", "product_manager"));
+    await t.pass();
+    await t.pass();
+    const sent = t.commands("submit_task");
+    expect(sent).toHaveLength(1);
+    expect(sent[0].arguments.specialists).toEqual([{ catalog_id: "product_manager", mode: "explicit", seq: 1, outcome: "completed", tool_calls: 4, refusals: 1 }]);
+    // Codes and counts only: nothing the model wrote.
+    expect(JSON.stringify(sent[0].arguments.specialists)).not.toContain(RESULT.summary);
+  });
+
+  it("sends no record for a plain run", async () => {
+    const t = await setup(policyConfig(), { specialists: ["product_manager"] });
+    t.prompter.reviewAnswers = ["approve"];
+    t.offer(detail("tsk_plain"));
+    await t.pass();
+    await t.pass();
+    const sent = t.commands("submit_task");
+    expect(sent).toHaveLength(1);
+    expect(sent[0].arguments).not.toHaveProperty("specialists");
+  });
+
+  it("releases a run stopped for a revoked grant with a revoked record and the counts so far; a decline carries none", async () => {
+    const t = await setup(policyConfig(), { specialists: ["product_manager"] });
+    t.adapter.finishWith = null;
+    t.adapter.gateCounts = { tool_calls: 2, refusals: 0 };
+    t.offer(asSpecialist("tsk_one", "product_manager"));
+    t.clock.onIdle = () => {
+      if (t.adapter.starts.length === 1) t.gateway.details.tsk_one.task.granted_specialists = ["full_stack_engineer"];
+    };
+    await t.pass();
+    await t.lifecycle.tick(t.stop.signal);
+    expect(t.commands("release_task").map((c) => c.arguments)).toEqual([
+      expect.objectContaining({ reason: "specialist_revoked", specialists: [{ catalog_id: "product_manager", mode: "explicit", seq: 1, outcome: "revoked", tool_calls: 2, refusals: 0 }] }),
+    ]);
+
+    const u = await setup(policyConfig(), { specialists: [] });
+    u.offer(asSpecialist("tsk_two", "product_manager"));
+    await u.pass();
+    expect(u.commands("decline_task").map((c) => c.arguments)).toEqual([expect.not.objectContaining({ specialists: expect.anything() })]);
+  });
+
+  it("releases a run that failed or hit a cap with failed or cap_reached", async () => {
+    for (const [status, outcome] of [["failed", "failed"], ["budget_stopped", "cap_reached"], ["timed_out", "cap_reached"]] as const) {
+      const t = await setup(policyConfig(), { specialists: ["product_manager"] });
+      t.adapter.finishWith = { status, spent_micro_usd: 100, gate: { tool_calls: 1, refusals: 3 } };
+      t.offer(asSpecialist("tsk_one", "product_manager"));
+      await t.pass();
+      await t.lifecycle.tick(t.stop.signal);
+      const released = t.commands("release_task").map((c) => c.arguments);
+      expect(released, status).toEqual([expect.objectContaining({ specialists: [{ catalog_id: "product_manager", mode: "explicit", seq: 1, outcome, tool_calls: 1, refusals: 3 }] })]);
+    }
+  });
+
+  it("sends the release again without the record when Podster refuses the record, so the task still comes back", async () => {
+    const t = await setup(policyConfig(), { specialists: ["product_manager"] });
+    t.adapter.finishWith = { status: "failed", spent_micro_usd: 100 };
+    t.offer(asSpecialist("tsk_one", "product_manager"));
+    t.gateway.refuseRecords = 1;
+    await t.pass();
+    await t.lifecycle.tick(t.stop.signal);
+    const released = t.commands("release_task").map((c) => c.arguments);
+    expect(released.at(-1)).not.toHaveProperty("specialists");
+    expect(released.at(-1)?.idempotency_key).not.toBe(released[0].idempotency_key);
+    expect(t.entry("tsk_one").phase).toBe("done");
+  });
+
+  it("keeps a record from disk only in Runner's own shape", () => {
+    expect(isSpecialistRun({ catalog_id: "product_manager", mode: "explicit", seq: 1, outcome: "completed", tool_calls: 0, refusals: 0 })).toBe(true);
+    for (const bad of [
+      { catalog_id: "architect", mode: "explicit", seq: 1, outcome: "completed", tool_calls: 0, refusals: 0 },
+      { catalog_id: "product_manager", mode: "explicit", seq: 1, outcome: "done", tool_calls: 0, refusals: 0 },
+      { catalog_id: "product_manager", mode: "explicit", seq: 1, outcome: "completed", tool_calls: -1, refusals: 0 },
+      { catalog_id: "product_manager", mode: "explicit", seq: 1, outcome: "completed", tool_calls: 0, refusals: 0, note: "x" },
+    ]) expect(isSpecialistRun(bad), JSON.stringify(bad)).toBe(false);
+    expect(explicitRun(JSON.stringify({ tools: [] }), "succeeded", null)).toBeNull();
+    expect(explicitRun(JSON.stringify({ specialist: "full_stack_engineer" }), "run_blocked", { tool_calls: 10 ** 9, refusals: 0 })).toEqual({ catalog_id: "full_stack_engineer", mode: "explicit", seq: 1, outcome: "blocked", tool_calls: 100_000, refusals: 0 });
   });
 });

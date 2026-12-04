@@ -1,7 +1,8 @@
 //! Asking for a release of a task's merged commit (`requestRelease`, `POST /v1/workspaces/{ws}/releases`; M6 step 6,
 //! ADR 0010's "Authority, approval and triggers"). This is the first half of "a `deploy_release` command, then a
-//! person's approval": it records a release `awaiting_approval` and nothing else. **Nothing is read from a repository,
-//! uploaded or served by it,** and the release job never takes up a release a person hasn't approved
+//! person's approval": it records a release `awaiting_approval` and nothing else. **Nothing is uploaded or served by it,
+//! and nothing of the repository is read but the Release branch's head and one compare** (issue 835, slice R3;
+//! `release_branch_check`), and the release job never takes up a release a person hasn't approved
 //! (`release_recheck::job_owns`). Approving and declining are `release_approval`'s.
 //!
 //! **Who** is `podster_policy::release::authorize_release_request`: someone in the room, not there through a public
@@ -21,7 +22,9 @@
 //! release path's gate, which refuses the whole command as a route that isn't built while `RELEASE_PATH_COMPLETE` is
 //! false in a deployment with release on and a provider configured; then the deployment's setting, the organization's
 //! provisioning delegation and release switch (each applied as read); then the requester's own `Principal` and the
-//! grant giver's. Inside the transaction an answer about anyone or anything the rows no longer name says nothing. **A
+//! grant giver's; last, for a request the room's rows already let through, GitHub's head of the Release branch and, with
+//! a release live, one compare of its commit with the candidate (`Workspace::with_branch_read`). Inside the transaction
+//! an answer about anyone or anything the rows no longer name says nothing. **A
 //! fact that was read and fails refuses; one that couldn't be read, with nothing read failing, is `standing_unknown`
 //! (503), which writes nothing.** The content domain's stop isn't read: a request publishes nothing, and the approval
 //! and every pass of the job read it.

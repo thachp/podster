@@ -60,9 +60,13 @@ export function contractPage(page: any): { workrooms: Record<string, unknown>[];
   };
 }
 
-/** The contract's `ExplorePreview` fields (issue 787). A test pins them to `openapi.yaml`. */
+/**
+ * The contract's `ExplorePreview` fields (issue 787). A test pins them to `openapi.yaml`. `member_workspace_id` is the
+ * caller's own room, set by the room only when the caller is already in it (issue 894); it reaches only that caller, through
+ * the passthrough, which says `no-store`.
+ */
 export const PREVIEW_FIELDS = {
-  top: ["handle", "published_on", "name", "goal", "context", "topic", "tags", "open_roles", "participant_count", "team_roles"],
+  top: ["handle", "published_on", "name", "goal", "context", "topic", "tags", "open_roles", "participant_count", "team_roles", "member_workspace_id"],
   open_role: ["id", "title", "capacity", "available", "publicly_claimable"],
   team_role: ["title", "filled"],
 } as const;
@@ -73,6 +77,7 @@ export function contractPreview(preview: any): Record<string, unknown> {
   top.open_roles = Array.isArray(preview?.open_roles) ? preview.open_roles.map((r: any) => pick(r, PREVIEW_FIELDS.open_role)) : [];
   top.tags = strings(preview?.tags);
   top.team_roles = Array.isArray(preview?.team_roles) ? preview.team_roles.map((r: any) => pick(r, PREVIEW_FIELDS.team_role)) : [];
+  top.member_workspace_id = typeof preview?.member_workspace_id === "string" ? preview.member_workspace_id : null;
   return top;
 }
 

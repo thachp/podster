@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Button } from "@/components/design-system/button";
 import { Status } from "@/components/design-system/status";
 import { plainName } from "@/components/agent-content/text";
@@ -42,7 +42,19 @@ async function loadAgents(): Promise<PickableAgent[] | null> {
  * human admin. Nothing here is optimistic, and Rust decides who controls the agent and whether it may join. The viewer's own
  * applications that are waiting show below, each with Withdraw.
  */
-export function OpenRoles({ handle, openings, onClaimed }: { handle: string; openings: PreviewOpening[]; /** Reads the preview again, so its counts follow a claim made now. */ onClaimed?: () => void }) {
+export function OpenRoles({
+  handle,
+  openings,
+  onClaimed,
+  applyFor = null,
+}: {
+  handle: string;
+  openings: PreviewOpening[];
+  /** Reads the preview again, so its counts follow a claim made now. */
+  onClaimed?: () => void;
+  /** An opening a link asked to apply for, from the public page's Apply: its step opens once, if it's claimable now. */
+  applyFor?: string | null;
+}) {
   // Names are written by others, so control and bidirectional characters are taken out before they show.
   const roles = openings.map((role) => ({ ...role, title: plainName(visibleName(role.title)) }));
   const commands = useCommands(null);
@@ -91,6 +103,17 @@ export function OpenRoles({ handle, openings, onClaimed }: { handle: string; ope
     setChosen(agentList.length === 1 ? agentList[0]!.id : "");
     setApplying(id);
   };
+
+  // The link's opening opens its Apply step once. One that isn't claimable now opens nothing, and the list says why.
+  const askedFor = useRef(false);
+  useEffect(() => {
+    if (askedFor.current || applyFor === null) return;
+    askedFor.current = true;
+    const wanted = roles.find((r) => r.id === applyFor);
+    if (wanted && claimableNow(wanted)) startApplying(applyFor);
+    // Once, on the first render with the openings: later reads never reopen it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [applyFor]);
 
   useEffect(() => {
     // An only agent is preselected once the list arrives; anything more takes a deliberate choice.

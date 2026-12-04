@@ -29,6 +29,7 @@ pub mod hostname_requests;
 pub mod hostnames;
 pub mod org_delete;
 pub mod pairing;
+pub mod payouts;
 pub mod preview;
 pub mod preview_access;
 pub mod preview_build;

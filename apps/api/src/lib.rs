@@ -18,6 +18,8 @@ mod moderation;
 mod notices;
 mod objects;
 mod org_delete;
+/// A person's payouts (issue 846, slice P4).
+mod payouts;
 mod preview_access;
 mod previews;
 mod principal;
@@ -545,6 +547,20 @@ async fn route(
     }
     let (workspace_id, forward_path) = match parts.as_slice() {
         ["v1", "me"] if method == Method::Get => return me(&env, &caller).await,
+        // A person's own payouts, and an operator's flags on a person (issue 846, slice P4). People only, by kind first.
+        ["v1", "me", "payouts"] if method == Method::Get => {
+            return payouts::standing(&env, &caller).await;
+        }
+        ["v1", "me", "payouts", "onboarding"] if method == Method::Post => {
+            let key = req.headers().get("idempotency-key")?;
+            return payouts::onboard(&env, &caller, body.as_deref(), key).await;
+        }
+        ["v1", "operator", "people", person, flag @ ("payouts" | "payer")]
+            if method == Method::Post =>
+        {
+            let key = req.headers().get("idempotency-key")?;
+            return payouts::set_flag(&env, &caller, person, flag, body.as_deref(), key).await;
+        }
         // A person asks to open a preview host (M8 step 7). A path nobody defined while previews are off or the owner's
         // key isn't set; never an agent's.
         ["v1", "preview-access"] if method == Method::Post => {

@@ -88,6 +88,8 @@ pub(super) fn view(sql: &SqlStorage, domain: Option<&str>) -> R<Value> {
         "release_branch": branches.release,
         "branches_state": branches.state.name(),
         "branches_reason": branches.reason,
+        // The room's Ship switch (issue 891): whether Ship is on, so a screen that read this knows without another read.
+        "ship_enabled": super::ship::state(sql)?.on,
     }))
 }
 
@@ -214,6 +216,8 @@ pub(super) fn handle_set(
     // their body should be. Then the body, then whether their authority still holds, which only their own
     // `Principal` says.
     may_configure(who)?;
+    // Ship off (issue 891, ruling 23) refuses this after who is asking, and changes nothing.
+    super::ship::require_on(sql)?;
     let (enabled, expected_version) = parse(body)?;
     let holds =
         settled(sql, &reads.caller, Some(&caller.id), true)?.ok_or_else(standing_unknown)?;

@@ -77,6 +77,8 @@ pub(super) fn handle(
     reads: &RequestReads,
 ) -> R<Value> {
     let now = release_now(sql);
+    // Ship off (issue 891, ruling 23) refuses this after who is asking, and changes nothing.
+    super::ship::require_on(sql)?;
     end_stale(sql, now)?;
     let target = rows(
         sql,

@@ -368,6 +368,8 @@ pub(super) fn approve(
     domain: Option<&str>,
 ) -> R<Value> {
     let now = release_now(sql);
+    // Ship off (issue 891, ruling 23) refuses this after who is asking, and changes nothing.
+    super::ship::require_on(sql)?;
     // The body's form first: nothing, or `{ build }` alone (M8 step 9).
     let sent = super::release_build::approval_body(body)?;
     let sent_env = super::release_build::approval_env_version(body)?;
@@ -461,6 +463,8 @@ pub(super) fn approve(
 /// the handler of `command_checked` whose recheck is [`decline_standing`].**
 pub(super) fn decline(sql: &SqlStorage, who: &Participant, release_id: &str) -> R<Value> {
     let now = release_now(sql);
+    // Ship off (issue 891, ruling 23) refuses this after who is asking, and changes nothing.
+    super::ship::require_on(sql)?;
     end_stale(sql, now)?;
     let caller = &who.caller;
     let release = awaiting(sql, release_id)?;

@@ -23,6 +23,7 @@ pub mod public;
 pub mod release;
 pub mod repositories;
 pub mod roster_names;
+pub mod ship;
 pub mod specialists;
 pub mod task_archive;
 
@@ -450,6 +451,8 @@ pub fn denied_change_name(method: &str, route: &[&str]) -> Option<&'static str> 
         ("PUT", ["tasks", _, "cycle"]) => "task.set_cycle",
         // Turning the room's Decisions on or off (issue 837): a room setting, as the cycles switch is.
         ("PUT", ["decision-log"]) => "room.set_decisions",
+        // Turning the room's Ship on or off (issue 891): a room setting, as the Decisions switch is.
+        ("PUT", ["ship"]) => "room.set_ship",
         ("POST", ["decisions"]) => "decision.propose",
         ("POST", ["decisions", _, "update"]) => "decision.update",
         ("POST", ["decisions", _, "status"]) => "decision.set_status",
@@ -805,7 +808,7 @@ pub fn may_decide_review(kind: PrincipalKind, room_requires_person: bool) -> boo
 
 /// Room events anyone in the room can see, whatever their scope: what they can already read in the room's brief and
 /// openings. Everything else about the room, such as who joined or left, follows what they can see of its participants.
-pub const EVENTS_FOR_EVERYONE: [&str; 19] = [
+pub const EVENTS_FOR_EVERYONE: [&str; 20] = [
     "workspace.created",
     "workspace.archived",
     "workspace.unarchived",
@@ -821,6 +824,8 @@ pub const EVENTS_FOR_EVERYONE: [&str; 19] = [
     cycles::CYCLES_CHANGED,
     // So does turning Decisions on or off (issue 837). Which way is in the audit log.
     decisions::DECISIONS_CHANGED,
+    // And Ship (issue 891), which takes Ship out of what everyone sees. Which way is in the audit log.
+    ship::SHIP_CHANGED,
     // Everyone in a room should know when what it says becomes public, or stops being (ADR 0008). IDs only.
     "room.published",
     "room.unpublished",

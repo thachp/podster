@@ -618,6 +618,8 @@ pub(super) fn apply_deployment(sql: &SqlStorage, previews: DeploymentPreviews, n
 /// [`delete_standing`],** which runs first on every attempt, a replay too. A room with no preview answers
 /// `{ preview: null }`.
 pub(super) fn handle_delete(sql: &SqlStorage, who: &Participant, domain: Option<&str>) -> R<Value> {
+    // Ship off (issue 891, ruling 23) refuses this after who is asking, and changes nothing.
+    super::ship::require_on(sql)?;
     let now = release_now(sql);
     delete_for(
         sql,

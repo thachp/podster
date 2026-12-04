@@ -56,6 +56,7 @@ pub mod repositories;
 pub mod role_catalog;
 pub mod room_delete;
 pub mod serve_entry;
+pub mod ship;
 pub mod specialist_grants;
 pub mod store_reconcile;
 pub mod stripe_nudges;

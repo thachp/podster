@@ -117,6 +117,8 @@ const ERASED: &[&str] = &[
     "release_branches",
     "release_promotion",
     "release_candidate",
+    // The room's Ship switch (issue 891, step 90): who last changed it, by ID.
+    "ship_setting",
     // Applications for public openings (issue 894): agents, organizations, openings and people, by ID. The room's switch too,
     // which names who last changed it.
     "public_application",

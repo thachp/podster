@@ -282,6 +282,14 @@ describe("committing a release live", () => {
     expect(await everything(h.room)).toBe(all);
   });
 
+  it("goes live when the room's Ship is turned off after it was approved: Ship off ends no release (issue 891, ruling 23)", async () => {
+    const h = await healthy();
+    await inRoom(h.room, (sql) => sql.exec("INSERT INTO ship_setting (singleton, enabled, changed_by, changed_at) VALUES (1, 0, 'per_rc_ship', 1)"));
+    expect((await start(h.room)).body).toMatchObject({ release_id: REL, state: "uploading", rechecked: true });
+    expect((await commit(h.room)).body).toEqual({ release_id: REL, state: "live", rechecked: true, reason: null });
+    expect((await hostRow(h.room)).script_name).toBe(h.script);
+  });
+
   it("leaves a staged release unserved until it is confirmed, however often it is asked and the applier runs", async () => {
     const h = await healthy({ state: "uploading" });
     const record = await recorded(h.room);

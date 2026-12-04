@@ -40,8 +40,8 @@ export function ShipOffNotice({ roomId, offBy, offByName, me, manages, waiting }
         {who ? `${who} turned it off. ` : null}
         Podster refuses new previews, releases, rollbacks and approvals, and changes to the release settings, the preview hostname and the app&apos;s variables, including when an agent asks. Turning Ship off takes nothing down. Nothing was unpublished or deleted: customers still get the live release, and the app, its domains, variables and history come back as they were when Ship is on again.
       </p>
-      <p className="text-sm text-muted-foreground">A running preview stays up until it expires. It can&apos;t be updated while Ship is off, and a custom hostname stays connected but can&apos;t be changed or checked.</p>
-      {waiting > 0 ? <p className="text-sm text-muted-foreground">{waiting === 1 ? "A release waits for approval." : `${waiting} releases wait for approval.`} It isn&apos;t cancelled, but it can&apos;t be approved while Ship is off.</p> : null}
+      <p className="text-sm text-muted-foreground">A running preview stays up until it expires. It can&apos;t be updated while Ship is off, and a custom hostname stays connected but can&apos;t be changed or checked. Taking things down still works: the preview and a custom domain can be removed.</p>
+      {waiting > 0 ? <p className="text-sm text-muted-foreground">{waiting === 1 ? "A release waits for approval." : `${waiting} releases wait for approval.`} It isn&apos;t cancelled, but it can&apos;t be approved while Ship is off. It can still be declined.</p> : null}
       {manages ? (
         <div>
           <Button kind="ink" asChild>

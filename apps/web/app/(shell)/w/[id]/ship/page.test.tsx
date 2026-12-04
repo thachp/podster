@@ -643,3 +643,29 @@ describe("Ship turned off (issue 891, ruling 23)", () => {
     expect(state.asked).toEqual(["/api/v1/workspaces/ws_1"]);
   });
 });
+
+describe("Ship turned off: takedowns stay (ruling 36)", () => {
+  const waiting = { id: `rel_${"0f".repeat(16)}`, task_id: "tsk_a", commit_sha: SHA_A, state: "awaiting_approval", requested_by: "per_owner", requested_at: 500, from_preview: null, build_id: null, preview_served_at: null, storage_warning: false, preview_replaced: false, preview_notice: null, storage_notice: null, env_version: 2, env_changes: { added: [], changed: [], removed: [] }, env_static: false };
+
+  it("offers Decline but no Approve on a waiting release, Delete on the running preview, and no new preview", async () => {
+    owner();
+    state.replies.set("/api/v1/workspaces/ws_1", { ok: true, data: { ...room, ship_enabled: false, ship_off_by: "per_owner" } });
+    state.replies.set("/api/v1/workspaces/ws_1/release-approvals", { ok: true, data: { releases: [waiting], more: false } });
+    await show();
+    const list = screen.getByRole("list", { name: "Releases waiting for approval" });
+    expect(within(list).getByRole("button", { name: /Decline release of commit/ })).toBeInTheDocument();
+    expect(within(list).queryByRole("button", { name: /Approve release of commit/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "Delete preview" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Preview this|Ask for a preview|Make a preview/ })).toBeNull();
+  });
+
+  it("offers Remove on a connected custom domain, and no check or change", async () => {
+    owner();
+    state.replies.set("/api/v1/workspaces/ws_1", { ok: true, data: { ...room, ship_enabled: false, ship_off_by: "per_owner" } });
+    state.replies.set("/api/v1/workspaces/ws_1/app-hostname", { ok: true, data: { request: { id: "hr_1", hostname: "shop.example.com", state: "claimed", setup_status: "active", challenge_name: "_podster-challenge.shop.example.com", challenge_value: "c2b1f0e9d8", cname_target: "fallback.apps.example", requested_by: "per_owner", requested_at: 1, expires_at: 9, end_reason: null, checked_at: 2, next_check_at: 3, provider_status: "active" } } });
+    await show();
+    const domains = screen.getByRole("region", { name: "Domains" });
+    expect(within(domains).getByRole("button", { name: /Remove|Disconnect/ })).toBeInTheDocument();
+    expect(within(domains).queryByRole("button", { name: /Check now|Connect/ })).toBeNull();
+  });
+});

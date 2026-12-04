@@ -43,7 +43,8 @@ export type TaskChoice = { id: string; title: string };
  * - `archived`: the room's status. An archived room takes no new preview.
  * - `repository`: the room's repository's `owner/name`, for commit links only.
  */
-export type PreviewSectionProps = { roomId: string; read: PreviewRead; manages: boolean; archived: boolean; repository: string | null; tasks: TaskChoice[]; taskTitles: Record<string, string> };
+/** `shipOff`: the room has Ship off (issue 891, ruling 36), so no preview is asked for, and the running one can still be deleted. */
+export type PreviewSectionProps = { roomId: string; read: PreviewRead; manages: boolean; archived: boolean; repository: string | null; tasks: TaskChoice[]; taskTitles: Record<string, string>; shipOff?: boolean };
 
 const Row = ({ term, children }: { term: string; children: React.ReactNode }) => (
   <>
@@ -115,7 +116,7 @@ export function PreviewSection(props: PreviewSectionProps) {
   return <PreviewCard {...props} preview={read.preview} />;
 }
 
-function PreviewCard({ roomId, preview, manages, archived, repository, tasks, taskTitles }: PreviewSectionProps & { preview: Preview | null }) {
+function PreviewCard({ roomId, preview, manages, archived, repository, tasks, taskTitles, shipOff = false }: PreviewSectionProps & { preview: Preview | null }) {
   const commands = useCommands(null);
   const { send, retrying } = commands;
   const after = useRef<HTMLDivElement>(null);
@@ -127,7 +128,7 @@ function PreviewCard({ roomId, preview, manages, archived, repository, tasks, ta
   const link = hostLink(preview?.default_host ?? null);
   // Only while the read says nothing is in flight or being deleted; the API refuses `preview_in_flight` either way.
   const settled = shown.state === "none" || shown.state === "ready" || shown.state === "replacement-failed" || shown.state === "first-failed";
-  const mayAsk = manages && !archived && settled;
+  const mayAsk = manages && !archived && !shipOff && settled;
   const mayDelete = manages && preview !== null && preview.state === "active";
 
   const remove = () => send(`${base}/preview`, {}, "The preview is being deleted. Its addresses stop answering, and production is unchanged.", { method: "DELETE", explain: explainPreviewRefusal });

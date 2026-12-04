@@ -224,7 +224,40 @@ export default async function Ship({ params }: { params: Promise<{ id: string }>
         {releaseExists ? nowRead === null ? <PartFailed message={LIVE_FAILED} /> : <LiveBanner roomId={id} now={now} mayGoBack={false} /> : null}
         {now.going ? <ReleaseGoing going={now.going} /> : null}
         <ShipOffNotice roomId={id} offBy={room.ship_off_by ?? null} offByName={room.ship_off_by_name ?? null} me={me} manages={room.policy_version !== null && !archived} waiting={approvals.length} />
+        {/* Takedowns stay allowed while Ship is off (ruling 36): a waiting release can be declined, and the preview and the
+            custom domains removed. Nothing here asks for, approves or changes anything that goes live. */}
+        {approvals.length > 0 && me ? (
+          <ul aria-label="Releases waiting for approval" className="flex flex-col gap-2">
+            {approvals.map((item) => (
+              <li key={item.release.id}>
+                <ApprovalCard item={item} me={me} names={names} taskTitle={item.release.task_id ? titles[item.release.task_id] : undefined} declineOnly />
+              </li>
+            ))}
+          </ul>
+        ) : null}
+        {releaseExists && read.kind === "read" && read.preview ? (
+          <Step n={1} id="ship-preview" title="Preview" chip={<Status meaning={shown.meaning}>{shown.label}</Status>}>
+            <PreviewSection roomId={id} read={read} manages={manages} archived={archived} repository={fullName} tasks={[]} taskTitles={titles} shipOff />
+          </Step>
+        ) : null}
+        {manages && (domainRequest !== null || previewHostRequest !== null) ? (
+          <section aria-label="Domains" data-slot="panel" className="rounded-[14px] border border-border bg-surface px-5 py-2">
+            <SettingsList>
+              {domainRequest !== null ? (
+                <SettingsRow label="App's custom domain" description="Stays connected while Ship is off. It can be removed, not changed or checked.">
+                  <AppDomain roomId={id} hostname={hostname} controls={false} removable requestedByName={requestedByName} />
+                </SettingsRow>
+              ) : null}
+              {previewHostRequest !== null ? (
+                <SettingsRow label="Preview's custom hostname" description="Stays connected while Ship is off. It can be removed, not changed or checked.">
+                  <PreviewHostname roomId={id} read={read} hostname={previewHost} controls={false} removable requestedByName={nameOf(previewHostRequest.requested_by)} />
+                </SettingsRow>
+              ) : null}
+            </SettingsList>
+          </section>
+        ) : null}
         {history ? <ReleaseHistory roomId={id} history={history} titles={titles} mayGoBack={false} repository={fullName} /> : null}
+        {approvals.length > 0 && me ? <ShipTaskSheet me={me} names={names} orgNames={orgNamesOf(orgs)} /> : null}
       </div>
     );
   }

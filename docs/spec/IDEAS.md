@@ -158,7 +158,6 @@ The issue wants a "funded workroom ideas budget" before submissions open, and pa
 - The round is **funded** only on Podster's own read of a succeeded PaymentIntent. `checkout.session.completed` and the browser's return from Checkout prove nothing, and `processing` isn't funded.
 - No reward is committed against, and no transfer is created from, the charge until it has succeeded. A transfer with `source_transaction` can't precede it.
 - A charge that fails after processing leaves the round unfunded, notifies the owner (IDs only) and moves nothing. The owner may start a new Checkout.
-- The 30-day holding rule counts from the day the charge succeeded, not the day Checkout was opened.
 
 At the accepted round cap of 25 to 500 USD (Q6) this rule doesn't arise for Ideas, since no round goes over $1,000. It applies only if the owner raises the cap, and the code for it comes with the paid-tasks slice that builds it, not a separate path.
 

@@ -235,7 +235,8 @@ ST_KEY_NAME="podster-api-staging"
 # 2026-12-02. Your account: Checkout, PaymentIntents, refunds, disputes and transfers of the platform's own charges.
 ST_ACCOUNT_EVENTS=(
   checkout.session.completed checkout.session.expired
-  payment_intent.succeeded payment_intent.payment_failed payment_intent.canceled
+  checkout.session.async_payment_succeeded checkout.session.async_payment_failed
+  payment_intent.processing payment_intent.succeeded payment_intent.payment_failed payment_intent.canceled
   charge.refunded refund.created refund.updated refund.failed
   charge.dispute.created charge.dispute.updated charge.dispute.closed
   transfer.created transfer.updated transfer.reversed

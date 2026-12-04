@@ -1,0 +1,483 @@
+//! A task's payment record: its budget, its funding through Stripe Checkout, and what Podster's own reads of Stripe do to
+//! it (issue 846, docs/spec/PAID-TASKS.md sections 2.3, 2.5, 3.1 and 4.4; slice P5). No I/O.
+//!
+//! - **The states** are section 3.1's. This slice moves a record between `budgeted`, `checkout_open` and `funded`, and
+//!   from a funded state to `needs_review` when Stripe reports a debit that failed after funding. Later slices move the
+//!   rest. Each move here is a pure function of the record's current state and either a person's command or an
+//!   observation Podster read from Stripe, so a late or repeated observation can't move a record backwards.
+//! - **Card or ACH** (the owner's decision of 2026-12-04, ruling 43): a funding charge of $1,000 or less is paid by card,
+//!   one over $1,000 by ACH Direct Debit (`us_bank_account`). Checkout offers one method, chosen from the locked amount.
+//! - **Funded means succeeded.** Only a read of the PaymentIntent that says `succeeded` funds a record. An ACH debit that
+//!   is `processing` leaves it `checkout_open`, and `accept_task` keeps refusing `payment_not_funded`. A debit that fails
+//!   after Checkout completed sends the record back to `checkout_open` with the fixed code [`FAILURE_PAYMENT_FAILED`], and
+//!   the payer may open a new Checkout. One that fails after funding takes it to `needs_review` and holds any release.
+//! - **Pilot limits** (section 2.5, the architect's figures, reviewable): a budget of 10 to 500 USD; at most 5,000 USD
+//!   reserved and not yet released or refunded across the pilot; at most 3 fundings a day per payer; at most 3 open funded
+//!   tasks per payee. Over any of them: `paid_tasks_limit`.
+
+/// The only currency (the owner's answer to question 5).
+pub const CURRENCY: &str = "usd";
+/// The pilot's smallest budget, in US cents.
+pub const MIN_BUDGET_MINOR: i64 = 1_000;
+/// The pilot's largest budget, in US cents.
+pub const MAX_BUDGET_MINOR: i64 = 50_000;
+/// The largest charge paid by card, in US cents: $1,000. Anything over it is paid by ACH Direct Debit (ruling 43).
+pub const CARD_MAX_MINOR: i64 = 100_000;
+/// What may be reserved and not yet released or refunded across the whole pilot, in US cents.
+pub const PILOT_OUTSTANDING_MAX_MINOR: i64 = 500_000;
+/// Fundings a payer may start in a day.
+pub const PAYER_FUNDINGS_PER_DAY: i64 = 3;
+/// Open funded tasks a payee may hold.
+pub const PAYEE_OPEN_MAX: i64 = 3;
+pub const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+/// While a record waits on Stripe (a Checkout Session open, or an ACH debit processing), it's read again this often even
+/// with no nudge: the reconciliation that catches a lost delivery.
+pub const OPEN_RECHECK_MS: i64 = 60 * 60 * 1000;
+/// Failed reads in a row after which a record stops being due, until the next nudge (PR 916's review, F4.1).
+pub const MAX_FAILED_READS: i64 = 12;
+/// The one failure code a debit that failed after Checkout completed leaves on the record. Never Stripe's own text.
+pub const FAILURE_PAYMENT_FAILED: &str = "payment_failed";
+/// Why a record that was funded is in `needs_review` after Stripe reported its debit failed.
+pub const REVIEW_PAYMENT_FAILED: &str = "payment_failed_after_funding";
+
+/// A payment record's state, section 3.1's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    Budgeted,
+    CheckoutOpen,
+    Funded,
+    ReleaseApproved,
+    ReleaseConfirmed,
+    Transferred,
+    PaidOut,
+    RefundPending,
+    Refunded,
+    Disputed,
+    TransferFailed,
+    NeedsReview,
+}
+
+impl Status {
+    pub const ALL: [Status; 12] = [
+        Status::Budgeted,
+        Status::CheckoutOpen,
+        Status::Funded,
+        Status::ReleaseApproved,
+        Status::ReleaseConfirmed,
+        Status::Transferred,
+        Status::PaidOut,
+        Status::RefundPending,
+        Status::Refunded,
+        Status::Disputed,
+        Status::TransferFailed,
+        Status::NeedsReview,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Status::Budgeted => "budgeted",
+            Status::CheckoutOpen => "checkout_open",
+            Status::Funded => "funded",
+            Status::ReleaseApproved => "release_approved",
+            Status::ReleaseConfirmed => "release_confirmed",
+            Status::Transferred => "transferred",
+            Status::PaidOut => "paid_out",
+            Status::RefundPending => "refund_pending",
+            Status::Refunded => "refunded",
+            Status::Disputed => "disputed",
+            Status::TransferFailed => "transfer_failed",
+            Status::NeedsReview => "needs_review",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Status> {
+        Status::ALL.into_iter().find(|s| s.name() == name)
+    }
+
+    /// Final: nothing more happens to it. A room with any record that isn't final can't go public or be deleted
+    /// (`payments_open`).
+    pub fn is_final(self) -> bool {
+        matches!(self, Status::PaidOut | Status::Refunded)
+    }
+}
+
+/// How Checkout lets the payer pay: one method, from the amount.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Method {
+    Card,
+    /// ACH Direct Debit, Stripe's `us_bank_account`.
+    UsBankAccount,
+}
+
+impl Method {
+    /// Stripe's name for it, which is also the contract's `TaskPayment.payment_method`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Method::Card => "card",
+            Method::UsBankAccount => "us_bank_account",
+        }
+    }
+}
+
+/// The method for a charge of `amount_minor` US cents: card up to $1,000, ACH Direct Debit over it (ruling 43).
+pub fn method_for(amount_minor: i64) -> Method {
+    if amount_minor > CARD_MAX_MINOR {
+        Method::UsBankAccount
+    } else {
+        Method::Card
+    }
+}
+
+/// What everyone else who may read the task sees: whether it's paid and whether it's funded. Funded means Podster read a
+/// succeeded payment, and it hasn't been refunded or found failed since.
+pub fn summary_funded(status: Status, funded_at: Option<i64>, review_reason: Option<&str>) -> bool {
+    funded_at.is_some()
+        && status != Status::Refunded
+        && !(status == Status::NeedsReview && review_reason == Some(REVIEW_PAYMENT_FAILED))
+}
+
+/// Whether `accept_task` may go through: a task with no payment record, or one whose record is `funded`. Anything else,
+/// an ACH debit still processing included, is `payment_not_funded`.
+pub fn accept_allowed(status: Option<Status>) -> bool {
+    matches!(status, None | Some(Status::Funded))
+}
+
+/// Why a payment command is refused. `code` and `status` are the API's answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PaymentRefusal {
+    /// A field isn't what the contract takes, such as another currency.
+    InvalidArgument,
+    /// The task has no payment record.
+    NotFound,
+    /// The caller may not do this to this record.
+    NotAllowed,
+    /// The record's `version` isn't the one named.
+    VersionConflict,
+    /// The record, or the task, is past the point where this is allowed.
+    Locked,
+    /// Over a pilot limit.
+    Limit,
+    /// The payee would be the payer.
+    SelfPayment,
+    /// No payee who can be paid: none yet, or one who isn't approved or ready.
+    PayeeNotReady,
+    /// The payer doesn't hold `paid_tasks_payer`.
+    PayerNotApproved,
+}
+
+impl PaymentRefusal {
+    // codes: errors
+    pub fn code(self) -> &'static str {
+        match self {
+            PaymentRefusal::InvalidArgument => "invalid_argument",
+            PaymentRefusal::NotFound => "not_found",
+            PaymentRefusal::NotAllowed => "not_allowed",
+            PaymentRefusal::VersionConflict => "version_conflict",
+            PaymentRefusal::Locked => "payment_locked",
+            PaymentRefusal::Limit => "paid_tasks_limit",
+            PaymentRefusal::SelfPayment => "self_payment",
+            PaymentRefusal::PayeeNotReady => "payee_not_ready",
+            PaymentRefusal::PayerNotApproved => "payer_not_approved",
+        }
+    }
+
+    pub fn status(self) -> u16 {
+        match self {
+            PaymentRefusal::InvalidArgument => 400,
+            PaymentRefusal::NotAllowed
+            | PaymentRefusal::SelfPayment
+            | PaymentRefusal::PayerNotApproved => 403,
+            PaymentRefusal::NotFound => 404,
+            PaymentRefusal::VersionConflict
+            | PaymentRefusal::Locked
+            | PaymentRefusal::PayeeNotReady => 409,
+            PaymentRefusal::Limit => 429,
+        }
+    }
+}
+
+/// A record as a command finds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Found<'a> {
+    pub status: Status,
+    pub version: i64,
+    pub payer: &'a str,
+    /// The payee locked when Checkout opened, if it did.
+    pub payee: Option<&'a str>,
+    /// Whether a Checkout Session is on the record now.
+    pub has_session: bool,
+}
+
+/// Whether a task in this state can still take a budget or a funding: open or offered, never accepted or later.
+pub fn task_before_acceptance(task_status: crate::TaskStatus) -> bool {
+    matches!(
+        task_status,
+        crate::TaskStatus::Open | crate::TaskStatus::Offered
+    )
+}
+
+/// Whether a budget of `amount_minor` is within the pilot's limits, whose largest is `max_minor`
+/// ([`MAX_BUDGET_MINOR`] outside tests).
+pub fn budget_within(amount_minor: i64, max_minor: i64) -> bool {
+    (MIN_BUDGET_MINOR..=max_minor).contains(&amount_minor)
+}
+
+/// What setting a budget does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BudgetMove {
+    /// A new record, `budgeted`, version 1, with the caller as its payer.
+    Create,
+    /// The record's amount changes, and the caller becomes its payer; its version goes up by one.
+    Change,
+}
+
+/// `setTaskBudget`, once policy has said the caller may be a payer here.
+pub fn decide_budget(
+    found: Option<Found<'_>>,
+    expected_version: Option<i64>,
+    task_status: crate::TaskStatus,
+    amount_minor: i64,
+    currency: &str,
+    max_minor: i64,
+) -> Result<BudgetMove, PaymentRefusal> {
+    if currency != CURRENCY || amount_minor <= 0 {
+        return Err(PaymentRefusal::InvalidArgument);
+    }
+    if !task_before_acceptance(task_status) {
+        return Err(PaymentRefusal::Locked);
+    }
+    let made = match found {
+        None => {
+            if expected_version.is_some() {
+                return Err(PaymentRefusal::VersionConflict);
+            }
+            BudgetMove::Create
+        }
+        Some(found) => {
+            if found.status != Status::Budgeted {
+                return Err(PaymentRefusal::Locked);
+            }
+            if expected_version != Some(found.version) {
+                return Err(PaymentRefusal::VersionConflict);
+            }
+            BudgetMove::Change
+        }
+    };
+    if !budget_within(amount_minor, max_minor) {
+        return Err(PaymentRefusal::Limit);
+    }
+    Ok(made)
+}
+
+/// `removeTaskBudget`: only a record nobody is paying, `budgeted`, or `checkout_open` with no session after a debit failed.
+pub fn decide_remove(
+    found: Option<Found<'_>>,
+    expected_version: i64,
+) -> Result<(), PaymentRefusal> {
+    let found = found.ok_or(PaymentRefusal::NotFound)?;
+    let unpaid = found.status == Status::Budgeted
+        || (found.status == Status::CheckoutOpen && !found.has_session);
+    if !unpaid {
+        return Err(PaymentRefusal::Locked);
+    }
+    if found.version != expected_version {
+        return Err(PaymentRefusal::VersionConflict);
+    }
+    Ok(())
+}
+
+/// What `startTaskCheckout` does once every check passed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckoutMove {
+    /// A new Checkout Session, the record's next attempt: it becomes `checkout_open` with the payee locked.
+    Open,
+    /// The session already on the record is answered again: read back from Stripe, nothing made.
+    Reuse,
+}
+
+/// The facts `startTaskCheckout` decides on, all from the room's own rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CheckoutFacts<'a> {
+    pub found: Option<Found<'a>>,
+    pub expected_version: i64,
+    pub caller: &'a str,
+    pub task_status: crate::TaskStatus,
+    /// The person who would be paid: the assignee when that's a person. `None` when there's no such person.
+    pub payee: Option<&'a str>,
+}
+
+/// `startTaskCheckout`'s row checks, before anything outside the room is asked: the payer only, an offered task, a record
+/// not funded or closed, the payee a person who isn't the payer and, once locked, the same one.
+pub fn decide_checkout(facts: &CheckoutFacts<'_>) -> Result<CheckoutMove, PaymentRefusal> {
+    let found = facts.found.ok_or(PaymentRefusal::NotFound)?;
+    if found.payer != facts.caller {
+        return Err(PaymentRefusal::NotAllowed);
+    }
+    if !matches!(found.status, Status::Budgeted | Status::CheckoutOpen)
+        || facts.task_status != crate::TaskStatus::Offered
+    {
+        return Err(PaymentRefusal::Locked);
+    }
+    if found.version != facts.expected_version {
+        return Err(PaymentRefusal::VersionConflict);
+    }
+    let payee = facts.payee.ok_or(PaymentRefusal::PayeeNotReady)?;
+    if payee == found.payer {
+        return Err(PaymentRefusal::SelfPayment);
+    }
+    if found.payee.is_some_and(|locked| locked != payee) {
+        return Err(PaymentRefusal::Locked);
+    }
+    Ok(
+        if found.status == Status::CheckoutOpen && found.has_session {
+            CheckoutMove::Reuse
+        } else {
+            CheckoutMove::Open
+        },
+    )
+}
+
+/// What the room's other objects said, after the row checks passed and before anything is committed or sent to Stripe:
+/// the payer's flag, the payee's standing and the pilot's ledger.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Standing {
+    pub payer_approved: bool,
+    pub payee_ready: bool,
+    pub within_limits: bool,
+}
+
+pub fn decide_standing(standing: Standing) -> Result<(), PaymentRefusal> {
+    if !standing.payer_approved {
+        return Err(PaymentRefusal::PayerNotApproved);
+    }
+    if !standing.payee_ready {
+        return Err(PaymentRefusal::PayeeNotReady);
+    }
+    if !standing.within_limits {
+        return Err(PaymentRefusal::Limit);
+    }
+    Ok(())
+}
+
+/// The pilot's ledger: whether one more reservation fits, given what others already hold. `others_outstanding` is the
+/// amount other open reservations hold; `payer_recent` how many fundings the payer started in the last day, other than
+/// this one; `payee_open` how many open reservations name the payee, other than this one.
+pub fn ledger_allows(
+    amount_minor: i64,
+    others_outstanding: i64,
+    payer_recent: i64,
+    payee_open: i64,
+) -> bool {
+    others_outstanding.saturating_add(amount_minor) <= PILOT_OUTSTANDING_MAX_MINOR
+        && payer_recent < PAYER_FUNDINGS_PER_DAY
+        && payee_open < PAYEE_OPEN_MAX
+}
+
+/// What one read of a record's Checkout Session and PaymentIntent said. `None` where a field wasn't there to read.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Observed<'a> {
+    /// The session's `status`: `open`, `complete` or `expired`.
+    pub session: Option<&'a str>,
+    /// The PaymentIntent's `status`, such as `processing`, `succeeded` or `requires_payment_method`.
+    pub intent: Option<&'a str>,
+}
+
+/// What a read does to a record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadMove {
+    /// Nothing changes.
+    Stay,
+    /// Still waiting on Stripe: Checkout is open, or an ACH debit is processing. Read again later.
+    Waiting,
+    /// The PaymentIntent succeeded: `funded`, with the time of this read.
+    Funded,
+    /// The session expired unpaid: `budgeted` again, its session and payee taken off, so a new Checkout can be opened.
+    Expired,
+    /// The debit failed after Checkout completed: `checkout_open` with [`FAILURE_PAYMENT_FAILED`], its session taken off.
+    Failed,
+    /// The debit failed after the record was funded: `needs_review` with [`REVIEW_PAYMENT_FAILED`].
+    FailedAfterFunding,
+}
+
+/// A PaymentIntent that won't succeed without the payer doing something again: the debit failed, or it was canceled.
+fn intent_failed(intent: Option<&str>) -> bool {
+    matches!(intent, Some("requires_payment_method" | "canceled"))
+}
+
+/// What a read means for a record in `status`.
+pub fn observe(status: Status, observed: Observed<'_>) -> ReadMove {
+    match status {
+        Status::CheckoutOpen => {
+            if observed.intent == Some("succeeded") {
+                ReadMove::Funded
+            } else if observed.session == Some("complete") && intent_failed(observed.intent) {
+                // Checkout completed, so the payer had authorized it, and the debit failed later: ACH's case.
+                ReadMove::Failed
+            } else if observed.session == Some("expired") {
+                ReadMove::Expired
+            } else {
+                ReadMove::Waiting
+            }
+        }
+        // Before any transfer, a funded record's debit that Stripe now reports failed holds it for an operator.
+        Status::Funded | Status::ReleaseApproved | Status::ReleaseConfirmed
+            if intent_failed(observed.intent) =>
+        {
+            ReadMove::FailedAfterFunding
+        }
+        _ => ReadMove::Stay,
+    }
+}
+
+/// The state a read's move leaves, from `status`.
+pub fn after_read(status: Status, read: ReadMove) -> Status {
+    match read {
+        ReadMove::Stay | ReadMove::Waiting => status,
+        ReadMove::Funded => Status::Funded,
+        ReadMove::Expired => Status::Budgeted,
+        ReadMove::Failed => Status::CheckoutOpen,
+        ReadMove::FailedAfterFunding => Status::NeedsReview,
+    }
+}
+
+/// Whether a record in this state waits on Stripe, and is read again on a schedule even with no nudge.
+pub fn waits_on_stripe(status: Status, has_session: bool) -> bool {
+    status == Status::CheckoutOpen && has_session
+}
+
+/// The due time after a read that settled the record: read again in [`OPEN_RECHECK_MS`] while it waits on Stripe, or not
+/// at all.
+pub fn due_after_settled_read(waiting: bool, started: i64) -> Option<i64> {
+    waiting.then(|| started.saturating_add(OPEN_RECHECK_MS))
+}
+
+/// The due time after a failed read, `failures` counting this one: given up after [`MAX_FAILED_READS`], until a nudge.
+pub fn due_after_failed_read(
+    current: Option<i64>,
+    seen: i64,
+    started: i64,
+    failures: i64,
+) -> Option<i64> {
+    if failures >= MAX_FAILED_READS && current == Some(seen) {
+        return None;
+    }
+    crate::stripe_nudges::due_after_failed_read(current, seen, started)
+}
+
+/// When a record is due a read after a nudge at `now`. A record read again on a schedule (`OPEN_RECHECK_MS`) is due in
+/// the future, and a nudge brings it to now. One backing off after a failed read (`backing_off`) keeps
+/// `stripe_nudges::due_after_nudge`'s rule, as does every other case: the due time always changes and is never brought
+/// earlier, so a read under way doesn't settle and a failing Stripe isn't asked again sooner than its retry. A due time in
+/// the future isn't one any read under way found, since a read takes only records due by its start.
+pub fn due_after_nudge(due: Option<i64>, now: i64, backing_off: bool) -> i64 {
+    match due {
+        Some(at) if at > now && !backing_off => now,
+        _ => crate::stripe_nudges::due_after_nudge(due, now),
+    }
+}
+
+/// The Stripe idempotency step for a record's `attempt`th Checkout Session: one session per attempt, however often the
+/// payer's command is retried.
+pub fn checkout_step(attempt: i64) -> String {
+    format!("checkout_{attempt}")
+}

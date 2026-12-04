@@ -100,4 +100,33 @@ describe("a live key", () => {
     expect(tables).not.toContain("payout_account");
     expect((await stripeCalls("path=/v1/accounts")).filter((c) => (c.idempotencyKey ?? "").includes(someone))).toEqual([]);
   });
+
+  it("answers payments_off on every task payment route, the read included, and makes nothing (slice P5)", async () => {
+    const call = async (method: string, path: string, body?: unknown) => {
+      const answer = await SELF.fetch(`https://api.internal${path}`, {
+        method,
+        headers: { "x-podster-assertion": await person(), "content-type": "application/json", "idempotency-key": `slk-${method}-${path}-${Date.now()}` },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      const text = await answer.text();
+      return { status: answer.status, body: text ? JSON.parse(text) : null };
+    };
+    const room = await call("POST", "/v1/workspaces", { name: "Live key payments" });
+    expect(room.status).toBe(200);
+    madeRooms.push(room.body.id);
+    await manualAlarms(stub(room.body.id));
+    const task = await call("POST", `/v1/workspaces/${room.body.id}/tasks`, { title: "Paid", instructions: "x" });
+    expect(task.status).toBe(200);
+    const at = (tail: string) => `/v1/workspaces/${room.body.id}/tasks/${task.body.id}/payment${tail}`;
+    for (const [method, path, body] of [
+      ["GET", at(""), undefined],
+      ["PUT", at(""), { amount_minor: 2500, currency: "usd", version: null }],
+      ["DELETE", at(""), { version: 1 }],
+      ["POST", at("/checkout"), { version: 1 }],
+    ] as const) {
+      const answer = await call(method, path, body);
+      expect([answer.status, answer.body?.error?.code], `${method} ${path}`).toEqual([404, "payments_off"]);
+    }
+    expect(await inRoom(room.body.id, (sql) => sql.exec("SELECT count(*) AS n FROM task_payment").one().n)).toBe(0);
+  });
 });

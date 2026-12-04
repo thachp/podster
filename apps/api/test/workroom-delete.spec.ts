@@ -297,8 +297,9 @@ describe("a deleted workroom", () => {
   // And the branch settings, promotions and release candidates (step 89): branch names, commits and IDs.
   // And the setup job's record of a separate Release branch (step 92): branch names, a commit and times.
   const RELEASE_BRANCH_TABLES = ["release_branch_move", "release_branches", "release_promotion", "release_candidate", "release_branch_setup"];
-  // A task's payment record (issue 846), which names the kept task: erased before it.
-  const PAYMENT_TABLES = ["task_payment"];
+  // A task's payment record (issue 846), which names the kept task: erased before it. And its funding row (step 97), which
+  // names the record: erased before that.
+  const PAYMENT_TABLES = ["task_payment", "task_payment_funding"];
   // The room's Ship switch (issue 891, step 91), which names who last changed it.
   const SHIP_TABLES = ["ship_setting"];
   // The room's Ideas (IDEAS.md, section 10; step 93): a link naming the kept task, a file, a status change, a block and the
@@ -341,6 +342,7 @@ describe("a deleted workroom", () => {
       sql.exec("INSERT INTO release_candidate (release_id, candidate_sha, branch_role, checked_at) VALUES (?, ?, 'release', 1)", ENV_REL, "d".repeat(40));
       sql.exec("INSERT INTO release_branch_setup (singleton, covered, moving, start_sha, passes, updated_at) VALUES (1, 'SECRET-branch', 0, ?, 1, 1)", "d".repeat(40));
       sql.exec("INSERT INTO task_payment (id, task_id, payer_person_id, payee_person_id, amount_minor, currency, fee_minor, status, version, funded_at, release_approved_by, release_approved_at, release_confirmed_by, release_confirmed_at, transferred_at, created_at, updated_at) VALUES (?, 'tsk_del_kept', ?, ?, 2500, 'usd', 0, 'paid_out', 7, 2, ?, 3, ?, 4, 5, 1, 7)", `pay_${"de".repeat(16)}`, OWNER.id, ADMIN.id, OWNER.id, ADMIN.id);
+      sql.exec("INSERT INTO task_payment_funding (payment_id, checkout_attempt) VALUES (?, 1)", `pay_${"de".repeat(16)}`);
       sql.exec("INSERT INTO idea_settings (singleton, enabled, monthly_limit, changed_by, changed_at) VALUES (1, 1, 3, ?, 1)", OWNER.id);
       sql.exec("INSERT INTO idea (id, number, title, description, status, submitter_id, task_id, version, created_at, updated_at) VALUES ('idea_del_1', 1, 'SECRET idea', 'SECRET description', 'accepted', ?, 'tsk_del_kept', 2, 1, 1)", MEMBER.id);
       sql.exec("INSERT INTO idea (id, number, title, description, status, submitter_id, duplicate_of_idea, version, created_at, updated_at) VALUES ('idea_del_2', 2, 'SECRET again', 'SECRET', 'duplicate', ?, 'idea_del_1', 2, 1, 1)", MEMBER.id);

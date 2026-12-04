@@ -36,6 +36,15 @@ export const EVENT_LABELS = {
   "public_application.withdrawn": "withdrew an application for a role opening",
   "public_application.superseded": "had an application for a role opening closed, as no longer needed",
 
+  // A task's payment (issue 846, slice P5): people see these, never agents. A Stripe read's outcome has Podster as its actor.
+  "payment.budget_set": "set a task's budget",
+  "payment.budget_removed": "removed a task's budget",
+  "payment.checkout_started": "opened checkout to fund a task",
+  "payment.funded": "recorded a task as funded",
+  "payment.checkout_expired": "recorded that a task's checkout expired unpaid",
+  "payment.failed": "recorded that a task's payment failed",
+  "payment.needs_review": "sent a task's payment to operator review",
+
   // Files.
   "object.upload_created": "started uploading a file",
   "object.stored": "uploaded a file",

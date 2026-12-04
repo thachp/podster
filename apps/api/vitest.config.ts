@@ -369,17 +369,17 @@ const OWN_PARTITION: Record<Exclude<ContentPartition, "default">, string> = {
 const OWN_GITHUB = "test/provisioning.spec.ts";
 /** The spec file whose pool holds a live key instead of a test one (issue 846, slice P3). */
 const LIVE_STRIPE_KEY = "test/stripe-live-key.spec.ts";
-/** The spec file whose pool has `PAID_TASKS` switched on (issue 846, slice P4). Every other file's has it off. */
-const PAID_TASKS_ON = "test/payouts.spec.ts";
+/** The spec files whose pool has `PAID_TASKS` switched on (issue 846, slices P4 and P5). Every other file's has it off. */
+const PAID_TASKS_ON = ["test/payouts.spec.ts", "test/payments.spec.ts"];
 // bound-meta.ts records each test's time bound for the duration report (e2e/test-durations.mjs).
 const shared = { testTimeout: 30000, setupFiles: ["./test/bound-meta.ts"] };
 
 export default defineConfig({
   test: {
     projects: [
-      { plugins: [pool("default")], test: { ...shared, name: "api", include: ["test/**/*.spec.ts"], exclude: [...Object.values(OWN_PARTITION), OWN_GITHUB, LIVE_STRIPE_KEY, PAID_TASKS_ON] } },
+      { plugins: [pool("default")], test: { ...shared, name: "api", include: ["test/**/*.spec.ts"], exclude: [...Object.values(OWN_PARTITION), OWN_GITHUB, LIVE_STRIPE_KEY, ...PAID_TASKS_ON] } },
       { plugins: [pool("default", "shared", FAKE_STRIPE.liveKey)], test: { ...shared, name: "stripe-live-key", include: [LIVE_STRIPE_KEY] } },
-      { plugins: [pool("default", "shared", FAKE_STRIPE.testKey, true)], test: { ...shared, name: "paid-tasks-on", include: [PAID_TASKS_ON] } },
+      { plugins: [pool("default", "shared", FAKE_STRIPE.testKey, true)], test: { ...shared, name: "paid-tasks-on", include: PAID_TASKS_ON } },
       // The default content partition, as before, but a GitHub fake of its own (`GITHUB_FAKES` above).
       { plugins: [pool("default", "provisioning")], test: { ...shared, name: "provisioning", include: [OWN_GITHUB] } },
       ...Object.entries(OWN_PARTITION).map(([partition, file]) => ({

@@ -19,6 +19,7 @@ pub mod nudge;
 pub mod org_delete;
 pub mod outputs;
 pub mod pairing;
+pub mod payments;
 pub mod payouts;
 pub mod preview;
 pub mod provenance;
@@ -921,6 +922,10 @@ pub fn can_see_event(
     // An Ideas event is for those who triage alone, whatever task it might name (IDEAS.md, section 11.3).
     if ideas::is_idea_event(kind) {
         return ideas::may_triage(caller);
+    }
+    // A payment record's events are people's, and name its payer (PAID-TASKS.md section 3.4, slice P5).
+    if payments::is_payment_event(kind) {
+        return payments::sees_payment_event(caller, actor, subject);
     }
     if task.is_none() && GRANT_EVENTS.contains(&kind) {
         return is_human_admin(caller) || actor == caller.id || subject == Some(caller.id.as_str());

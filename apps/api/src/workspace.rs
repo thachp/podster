@@ -95,6 +95,7 @@ mod notices;
 mod objects;
 mod outputs;
 mod payments;
+use payments::PaymentRoute;
 mod person_invitations;
 mod plan;
 mod planned;
@@ -678,6 +679,11 @@ fn handle_task_command_with(
         authorize_task(caller, &task, action)
     };
     ApiError::from_verdict(verdict)?;
+    // A paid task is accepted only once Podster read its payment succeeded (issue 846, slice P5): an ACH debit still
+    // processing is `payment_not_funded` too.
+    if action == TaskAction::Accept {
+        payments::require_funded_for_accept(sql, task_id)?;
+    }
     // A task whose specialist the room no longer grants can't be accepted or submitted as it (issue 749, slice 3).
     specialists::require_not_revoked(sql, &task, action)?;
     if matches!(action, TaskAction::RequestChanges | TaskAction::Verify)
@@ -5031,7 +5037,8 @@ impl Workspace {
                                 provisioning::enabled(&self.env, &sql)?,
                             )
                         })
-                        .and_then(|read| cycles::with_task(&sql, &view.caller, read)),
+                        .and_then(|read| cycles::with_task(&sql, &view.caller, read))
+                        .and_then(|read| payments::with_task(&sql, read)),
                     [task, "messages"] => queries::list_messages(&sql, &view, task, &url),
                     _ => Err(ApiError::not_found()),
                 };
@@ -5196,7 +5203,11 @@ impl Workspace {
                     })
                     .and_then(|read| cycles::with_task(&sql, &who.caller, read))
                     .and_then(|read| specialists::with_task(&sql, &who.caller, read))
-                    .and_then(|read| ideas::with_task(&sql, read)),
+                    .and_then(|read| ideas::with_task(&sql, read))
+                    // Whether it's paid and funded (issue 846, slice P5), for anyone who reads it, in a private room.
+                    .and_then(|read| payments::with_task(&sql, read)),
+                // A task's payment record (issue 846, slice P5): people only, the whole record for its people.
+                ["tasks", id, "payment"] => self.payment_read(&sql, &who, id),
                 // What an agent here advertises, what the room grants it and which of its tasks run as which (issue
                 // 749, slice 3): the room's owner and human admins only.
                 ["members", agent, "specialists"] => {
@@ -5425,6 +5436,49 @@ impl Workspace {
                         task_archive::handle(sql, &who.caller, &task, wanted, &body, now)
                     },
                 )
+            }
+            // A task's budget and its funding through Checkout (issue 846, slice P5).
+            (Method::Put, ["tasks", task, "payment"]) => {
+                self.payment_command(
+                    &identity,
+                    &who,
+                    PaymentRoute::SetBudget,
+                    task,
+                    key,
+                    hash,
+                    body,
+                    stops_when_archived,
+                    test_fail,
+                )
+                .await
+            }
+            (Method::Delete, ["tasks", task, "payment"]) => {
+                self.payment_command(
+                    &identity,
+                    &who,
+                    PaymentRoute::RemoveBudget,
+                    task,
+                    key,
+                    hash,
+                    body,
+                    stops_when_archived,
+                    test_fail,
+                )
+                .await
+            }
+            (Method::Post, ["tasks", task, "payment", "checkout"]) => {
+                self.payment_command(
+                    &identity,
+                    &who,
+                    PaymentRoute::Checkout,
+                    task,
+                    key,
+                    hash,
+                    body,
+                    stops_when_archived,
+                    test_fail,
+                )
+                .await
             }
             (Method::Post, ["tasks", _, _]) => {
                 let accept = verb == "accept";

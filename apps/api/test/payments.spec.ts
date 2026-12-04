@@ -1,0 +1,413 @@
+import { env, runInDurableObject, SELF } from "cloudflare:test";
+import { importJWK, SignJWT } from "jose";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { alarmPass, alarmQuiet, manualAlarms } from "./alarm.ts";
+
+// Funding a paid task through Checkout (issue 846, docs/spec/PAID-TASKS.md sections 2.3, 2.5 and 4.4; slice P5, with the
+// owner's ACH decision of 2026-12-04, ruling 43). This file's pool switches `PAID_TASKS` on (vitest.config.ts). Stripe's
+// stand-in (test/fake-stripe.ts) makes the Checkout Sessions and answers the reads a test scripts, and records every call,
+// so "nothing was sent" is seen, not assumed. No test reaches Stripe.
+//
+// - People only: an agent, a coordinator included, is `person_only` on every payment route.
+// - A budget is the owner's, a human admin's or a person requester's, who holds `paid_tasks_payer`, within 10 to 500 USD.
+// - Checkout is the payer's, on an offered task whose payee is another person, approved and ready, within the pilot's
+//   limits; every refusal comes before anything is sent to Stripe. A retry makes one session (PT-13).
+// - Card for $1,000 or less, ACH Direct Debit over it. Funded only on Podster's own read of a succeeded PaymentIntent:
+//   coming back proves nothing, and a debit `processing` isn't funded. A failure after processing reopens Checkout with
+//   `payment_failed` and tells the payer, by ID. `accept_task` refuses `payment_not_funded` until funded.
+// - A room with a record that isn't final isn't deleted (`payments_open`). Logs and events carry IDs only (PT-12).
+
+const BINDINGS = env as any;
+let key: any;
+type Who = { id: string; org: string; kind?: "person" | "agent"; adminOrgs?: string[] };
+const OP = "per_operator_one";
+const AGENT_ORG = "org_pm_agents";
+const AGENT: Who = { id: "agt_pm_member", org: AGENT_ORG, kind: "agent" };
+const COORDINATOR: Who = { id: "agt_pm_coord", org: AGENT_ORG, kind: "agent" };
+const READY = { country: "US", transfers: "active", currently_due: [], past_due: [], disabled_reason: null };
+
+async function assertion(who: Who) {
+  const now = Math.floor(Date.now() / 1000);
+  const claims = who.kind === "agent"
+    ? { kind: "agent", org: who.org, gen: 1 }
+    : { kind: "person", org: who.org, orgs: [who.org], admin_orgs: who.adminOrgs ?? [], org_since: { [who.org]: 1 } };
+  return new SignJWT(claims)
+    .setProtectedHeader({ alg: "EdDSA", kid: "test" }).setIssuer("podster-gateway").setSubject(who.id).setAudience("podster-api")
+    .setIssuedAt(now).setExpirationTime(now + 60).setJti(crypto.randomUUID()).sign(key);
+}
+
+let counter = 0;
+const unique = () => `${Date.now().toString(36)}${++counter}`;
+async function api(who: Who, method: string, path: string, body?: unknown, idempotencyKey?: string, publicRooms = false) {
+  const headers: Record<string, string> = { "content-type": "application/json", "x-podster-assertion": await assertion(who) };
+  if (publicRooms) headers["x-test-public-rooms"] = "on";
+  if (method !== "GET") headers["idempotency-key"] = idempotencyKey ?? `pm-key-${unique()}`;
+  const res = await SELF.fetch(`https://api.internal${path}`, { method, headers, body: method === "GET" ? undefined : JSON.stringify(body ?? {}) });
+  const text = await res.text();
+  const parsed = text ? JSON.parse(text) : null;
+  return { status: res.status, body: parsed, code: parsed?.error?.code as string | undefined, text };
+}
+
+const stub = (id: string) => BINDINGS.WORKSPACE.get(BINDINGS.WORKSPACE.idFromName(id));
+const inRoom = <T>(id: string, fn: (sql: any) => T) => runInDurableObject(stub(id), (_: any, state: any) => fn(state.storage.sql)) as Promise<T>;
+const principal = (id: string) => BINDINGS.PRINCIPAL.get(BINDINGS.PRINCIPAL.idFromName(id));
+const stripeCalls = async (query: string) => (await (await fetch(`https://stripe-fake.example.com/calls?${query}`)).json()) as any[];
+const script = (what: "session" | "intent" | "account", state: object) => fetch(`https://stripe-fake.example.com/${what}`, { method: "POST", body: JSON.stringify(state) });
+const refused = (answer: { status: number; code?: string }) => [answer.status, answer.code];
+const sha256 = async (text: string) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)))].map((b) => b.toString(16).padStart(2, "0")).join("");
+
+/** Sends what the gateway would for a verified Stripe event: its ID, type and object, and nothing else. */
+async function nudge(object: string, type: string) {
+  const event = { event_id: `evt_${unique()}`, event_type: type, object_id: object, account_id: null };
+  const text = JSON.stringify(event);
+  const now = Math.floor(Date.now() / 1000);
+  const signed = await new SignJWT({ kind: "provider_delivery", provider: "stripe", delivery: event.event_id, body_sha256: await sha256(text) })
+    .setProtectedHeader({ alg: "EdDSA", kid: "test" }).setIssuer("podster-gateway").setAudience("podster-api").setIssuedAt(now).setExpirationTime(now + 60).setJti(crypto.randomUUID()).sign(key);
+  const res = await SELF.fetch("https://api.internal/v1/stripe/nudges", { method: "POST", headers: { "x-podster-assertion": signed, "content-type": "application/json" }, body: text });
+  expect(res.status).toBe(202);
+}
+
+const madeRooms: string[] = [];
+const touched: string[] = [];
+afterEach(async () => {
+  for (const id of madeRooms.splice(0)) await alarmQuiet(stub(id));
+  for (const id of touched.splice(0)) await alarmQuiet(principal(id));
+  vi.restoreAllMocks();
+});
+
+beforeAll(async () => {
+  key = await importJWK(JSON.parse(BINDINGS.TEST_SIGNING_JWK), "EdDSA");
+  for (const statement of BINDINGS.TEST_D1_SCHEMA.split(";").map((x: string) => x.trim()).filter(Boolean)) await BINDINGS.DB.prepare(statement).run();
+  const registrar: Who = { id: "per_pm_registrar", org: AGENT_ORG, adminOrgs: [AGENT_ORG] };
+  for (const agent of [AGENT, COORDINATOR]) {
+    const res = await SELF.fetch(`https://api.internal/v1/agents/${agent.id}`, { method: "PUT", headers: { "x-podster-assertion": await assertion(registrar) }, body: JSON.stringify({ org_id: AGENT_ORG, name: agent.id }) });
+    if (res.status !== 200) throw new Error(`register ${agent.id}: ${res.status}`);
+  }
+});
+
+const flag = (person: string, which: "payouts" | "payer", approved = true) =>
+  api({ id: OP, org: "org_pm_ops" }, "POST", `/v1/operator/people/${person}/${which}`, { approved, reason: "pilot_invite" });
+
+/** A person an operator approved for payouts, whose account Podster read as ready. */
+async function readyPayee(org: string): Promise<Who> {
+  const who: Who = { id: `per_PmPayee${unique()}`, org };
+  touched.push(who.id);
+  expect((await flag(who.id, "payouts")).status).toBe(200);
+  expect((await api(who, "POST", "/v1/me/payouts/onboarding")).status).toBe(200);
+  const account = await runInDurableObject(principal(who.id), (_: any, state: any) => state.storage.sql.exec("SELECT stripe_account_id FROM payout_account").one().stripe_account_id as string);
+  await script("account", { id: account, ...READY });
+  const standing = await api(who, "GET", "/v1/me/payouts");
+  expect(standing.body.readiness, standing.text).toBe("ready");
+  return who;
+}
+
+type Room = { id: string; owner: Who; admin: Who; member: Who; payee: Who; ledger: string };
+/**
+ * A private room whose owner an operator approved as a payer, with a human admin, a plain member, a ready payee, and the
+ * agents. The pilot's ledger is the room's own, and its largest budget can be raised, both test builds only.
+ */
+async function room(opts: { maxBudget?: number } = {}): Promise<Room> {
+  const n = unique();
+  const org = `org_pm_${n}`;
+  const owner: Who = { id: `per_PmOwner${n}`, org, adminOrgs: [org] };
+  touched.push(owner.id);
+  const created = await api(owner, "POST", "/v1/workspaces", { name: "Paid work" });
+  expect(created.status, created.text).toBe(200);
+  const id: string = created.body.id;
+  madeRooms.push(id);
+  await manualAlarms(stub(id));
+  expect((await flag(owner.id, "payer")).status).toBe(200);
+  const admin: Who = { id: `per_PmAdmin${n}`, org };
+  const member: Who = { id: `per_PmMember${n}`, org };
+  const payee = await readyPayee(org);
+  const ledger = `pm_ledger_${n}`;
+  await inRoom(id, (sql) => {
+    const add = (who: Who, kind: string, role: string) =>
+      sql.exec("INSERT INTO member (principal_id, kind, org_id, role, added_by, added_at) VALUES (?, ?, ?, ?, ?, 1)", who.id, kind, who.org, role, owner.id);
+    const grant = (who: Who, tasks: string) =>
+      sql.exec("INSERT INTO access_grant (principal_id, tasks, artifacts, conversations, review, granted_by, updated_at) VALUES (?, ?, 'all', 'all', 'when_named', ?, 1)", who.id, tasks, owner.id);
+    add(admin, "person", "admin");
+    add(member, "person", "member");
+    grant(member, "all_create");
+    add(payee, "person", "member");
+    grant(payee, "all_create");
+    add(AGENT, "agent", "member");
+    grant(AGENT, "all_create");
+    add(COORDINATOR, "agent", "member");
+    grant(COORDINATOR, "coordinate");
+    sql.exec("CREATE TABLE test_payment_ledger (name TEXT)");
+    sql.exec("INSERT INTO test_payment_ledger (name) VALUES (?)", ledger);
+    if (opts.maxBudget) {
+      sql.exec("CREATE TABLE test_paid_tasks_max_budget (amount INTEGER)");
+      sql.exec("INSERT INTO test_paid_tasks_max_budget (amount) VALUES (?)", opts.maxBudget);
+    }
+  });
+  touched.push(ledger);
+  return { id, owner, admin, member, payee, ledger };
+}
+
+const at = (r: Room, tail: string) => `/v1/workspaces/${r.id}${tail}`;
+/** A task offered to `assignee` by the owner. */
+async function offered(r: Room, assignee: string = r.payee.id) {
+  const made = await api(r.owner, "POST", at(r, "/tasks"), { title: "Build the order page", instructions: "Build it.", assignee, reviewer: r.admin.id });
+  expect([made.status, made.body?.status], made.text).toEqual([200, "offered"]);
+  return made.body as { id: string; version: number };
+}
+const budget = (r: Room, task: string, amount_minor: number, version: number | null = null, who: Who = r.owner, currency = "usd") =>
+  api(who, "PUT", at(r, `/tasks/${task}/payment`), { amount_minor, currency, version });
+const checkout = (r: Room, task: string, version: number, who: Who = r.owner, idempotencyKey?: string) =>
+  api(who, "POST", at(r, `/tasks/${task}/payment/checkout`), { version }, idempotencyKey);
+const payment = (r: Room, task: string, who: Who = r.owner) => api(who, "GET", at(r, `/tasks/${task}/payment`));
+const accept = (r: Room, task: { id: string; version: number }) => api(r.payee, "POST", at(r, `/tasks/${task.id}/accept`), { version: task.version });
+const row = (r: Room, task: string) => inRoom(r.id, (sql) => ({ ...sql.exec("SELECT p.*, f.checkout_attempt, f.failure_code FROM task_payment p LEFT JOIN task_payment_funding f ON f.payment_id = p.id WHERE p.task_id = ?", task).toArray()[0] }) as any);
+const sessionCalls = async (pay: string) => (await stripeCalls("path=/v1/checkout/sessions")).filter((c) => (c.idempotencyKey ?? "").includes(pay));
+const form = (call: { body: string }) => Object.fromEntries(new URLSearchParams(call.body));
+/** The event IDs of `type` the person's inbox holds. */
+const inbox = (person: string, type: string) => runInDurableObject(principal(person), (_: any, state: any) => {
+  const sql = state.storage.sql;
+  if (sql.exec("SELECT name FROM sqlite_master WHERE name = 'inbox_event'").toArray().length === 0) return [];
+  return sql.exec("SELECT event_id FROM inbox_event WHERE type = ?", type).toArray().map((r: any) => r.event_id as string);
+});
+const indexed = async (object: string) => BINDINGS.DB.prepare("SELECT kind, workspace_id, task_id FROM stripe_object_index WHERE object_id = ?").bind(object).first();
+
+/** A budgeted task with Checkout open: the record, its session and the answer. */
+async function opened(r: Room, amount = 2500) {
+  const task = await offered(r);
+  const set = await budget(r, task.id, amount);
+  expect(set.status, set.text).toBe(200);
+  const open = await checkout(r, task.id, set.body.version);
+  expect(open.status, open.text).toBe(200);
+  const held = await row(r, task.id);
+  return { task, open, pay: held.id as string, session: held.checkout_session_id as string };
+}
+
+/** What Stripe would say after the payer paid: the session complete, its PaymentIntent in `intent` state. */
+async function paid(session: string, intent: string, status: string, charge: string | null = null) {
+  await script("session", { id: session, status: "complete", payment_intent: intent });
+  await script("intent", { id: intent, status, latest_charge: charge });
+}
+
+describe("an agent", () => {
+  it("is person_only on every payment route, a coordinator included, and learns only paid and funded from get_task", async () => {
+    const r = await room();
+    const task = await offered(r, AGENT.id);
+    expect((await budget(r, task.id, 2500)).status).toBe(200);
+    for (const agent of [AGENT, COORDINATOR]) {
+      for (const [method, tail, body] of [
+        ["GET", "", undefined],
+        ["PUT", "", { amount_minor: 2500, currency: "usd", version: null }],
+        ["DELETE", "", { version: 1 }],
+        ["POST", "/checkout", { version: 1 }],
+      ] as const) {
+        expect(refused(await api(agent, method, at(r, `/tasks/${task.id}/payment${tail}`), body)), `${agent.id} ${method} ${tail}`).toEqual([403, "person_only"]);
+      }
+    }
+    const read = await api(AGENT, "GET", at(r, `/tasks/${task.id}`));
+    expect(read.body.payment).toEqual({ paid: true, funded: false });
+    // The payment's events name the payer: no agent sees them.
+    expect(read.body.history.map((h: any) => h.type)).not.toContain("payment.budget_set");
+  });
+});
+
+describe("a budget", () => {
+  it("is set by a payer an operator approved, within the pilot's limits, in USD, and changed only with its version", async () => {
+    const r = await room();
+    const task = await offered(r);
+    expect(refused(await budget(r, task.id, 2500, null, r.member))).toEqual([403, "not_allowed"]);
+    // The admin may be a payer here, but no operator approved them.
+    expect(refused(await budget(r, task.id, 2500, null, r.admin))).toEqual([403, "payer_not_approved"]);
+    expect(refused(await budget(r, task.id, 999))).toEqual([429, "paid_tasks_limit"]);
+    expect(refused(await budget(r, task.id, 50_001))).toEqual([429, "paid_tasks_limit"]);
+    expect(refused(await budget(r, task.id, 2500, null, r.owner, "eur"))).toEqual([400, "invalid_argument"]);
+    const set = await budget(r, task.id, 2500);
+    expect(set.status, set.text).toBe(200);
+    expect(set.body).toMatchObject({ status: "budgeted", version: 1, amount_minor: 2500, currency: "usd", fee_minor: 0, payment_method: "card", payer_id: r.owner.id, payee_id: null, funded_at: null, failure_code: null });
+    expect(set.body.id).toMatch(/^pay_[0-9a-f]{32}$/);
+    expect(refused(await budget(r, task.id, 3000))).toEqual([409, "version_conflict"]);
+    const changed = await budget(r, task.id, 3000, 1);
+    expect([changed.status, changed.body.amount_minor, changed.body.version]).toEqual([200, 3000, 2]);
+    // The whole record for its people; whether it's paid and funded for anyone else who reads the task.
+    expect((await payment(r, task.id)).body.amount_minor).toBe(3000);
+    expect((await payment(r, task.id, r.member)).body).toEqual({ paid: true, funded: false });
+    expect((await api(r.member, "GET", at(r, `/tasks/${task.id}`))).body.payment).toEqual({ paid: true, funded: false });
+    // Nothing went to Stripe for a budget.
+    expect(await sessionCalls(set.body.id)).toEqual([]);
+  });
+
+  it("is removed while nobody is paying it, and the room can't be deleted while a record isn't final", async () => {
+    const r = await room();
+    const task = await offered(r);
+    const set = await budget(r, task.id, 2500);
+    const read = await api(r.owner, "GET", at(r, ""));
+    const deleted = await api(r.owner, "POST", at(r, "/delete"), { policy_version: read.body.policy_version, confirm_name: "Paid work" });
+    expect(refused(deleted)).toEqual([409, "payments_open"]);
+    // Nor does it go public: an unfunded budget is removed first.
+    expect((await api(r.owner, "PUT", at(r, "/review-policy"), { require_person: true, policy_version: read.body.policy_version })).status).toBe(200);
+    const hash = (await api(r.owner, "GET", at(r, "/visibility"), undefined, undefined, true)).body.view_hash;
+    expect(refused(await api(r.owner, "PUT", at(r, "/visibility"), { visibility: "public", view_hash: hash }, undefined, true))).toEqual([409, "payments_open"]);
+    expect(refused(await api(r.member, "DELETE", at(r, `/tasks/${task.id}/payment`), { version: 1 }))).toEqual([403, "not_allowed"]);
+    const removed = await api(r.owner, "DELETE", at(r, `/tasks/${task.id}/payment`), { version: set.body.version });
+    expect([removed.status, removed.body]).toEqual([200, { paid: false, funded: false }]);
+    expect(await inRoom(r.id, (sql) => sql.exec("SELECT count(*) AS n FROM task_payment_funding").one().n)).toBe(0);
+    expect((await payment(r, task.id)).body).toEqual({ paid: false, funded: false });
+  });
+});
+
+describe("checkout", () => {
+  it("refuses, before anything is sent to Stripe, anyone but the payer, a self-payment, an agent's task, a payee not ready and a payer not approved", async () => {
+    const r = await room();
+    const task = await offered(r);
+    const set = await budget(r, task.id, 2500);
+    expect(refused(await checkout(r, task.id, set.body.version, r.admin))).toEqual([403, "not_allowed"]);
+    expect(refused(await checkout(r, task.id, 9))).toEqual([409, "version_conflict"]);
+    // The owner offered the task to themself: payer and payee would be one person.
+    const own = await offered(r, r.owner.id);
+    const ownSet = await budget(r, own.id, 2500);
+    expect(refused(await checkout(r, own.id, ownSet.body.version))).toEqual([403, "self_payment"]);
+    // Offered to an agent: the room holds no person to pay before the agent acts.
+    const agents = await offered(r, AGENT.id);
+    const agentSet = await budget(r, agents.id, 2500);
+    expect(refused(await checkout(r, agents.id, agentSet.body.version))).toEqual([409, "payee_not_ready"]);
+    // A payee whose approval an operator cleared.
+    expect((await flag(r.payee.id, "payouts", false)).status).toBe(200);
+    expect(refused(await checkout(r, task.id, set.body.version))).toEqual([409, "payee_not_ready"]);
+    expect((await flag(r.payee.id, "payouts", true)).status).toBe(200);
+    // A payer whose flag an operator cleared.
+    expect((await flag(r.owner.id, "payer", false)).status).toBe(200);
+    expect(refused(await checkout(r, task.id, set.body.version))).toEqual([403, "payer_not_approved"]);
+    for (const pay of [set.body.id, ownSet.body.id, agentSet.body.id]) expect(await sessionCalls(pay)).toEqual([]);
+    expect((await row(r, task.id)).status).toBe("budgeted");
+  });
+
+  it("holds the pilot's limits in its ledger: a fourth funding in a day is refused before Stripe", async () => {
+    const r = await room();
+    for (let i = 0; i < 3; i++) expect((await opened(r)).open.status).toBe(200);
+    const task = await offered(r);
+    const set = await budget(r, task.id, 2500);
+    expect(refused(await checkout(r, task.id, set.body.version))).toEqual([429, "paid_tasks_limit"]);
+    expect(await sessionCalls(set.body.id)).toEqual([]);
+    expect((await row(r, task.id)).status).toBe("budgeted");
+  });
+
+  it("pays $1,000 or less by card, locks the payee, makes one session per attempt however often it's asked, and isn't funded on return", async () => {
+    // $1,000 exactly, the most a card pays: over the pilot's 500 USD, so this room's largest budget is raised (test builds only).
+    const r = await room({ maxBudget: 200_000 });
+    const lines: string[] = [];
+    for (const level of ["log", "info", "warn", "error", "debug"] as const) vi.spyOn(console, level).mockImplementation((...args: unknown[]) => void lines.push(args.map(String).join(" ")));
+    const task = await offered(r);
+    const set = await budget(r, task.id, 100_000);
+    const asked = `pm-checkout-${unique()}`;
+    const open = await checkout(r, task.id, set.body.version, r.owner, asked);
+    expect(open.status, open.text).toBe(200);
+    expect(open.body.url).toMatch(/^https:\/\/checkout\.stripe\.com\//);
+    expect(open.body.expires_at).toBe(2_000_000_000_000);
+    expect(open.body.payment).toMatchObject({ status: "checkout_open", payment_method: "card", payee_id: r.payee.id, funded_at: null });
+    const pay = set.body.id;
+    const [made] = await sessionCalls(pay);
+    expect(made.idempotencyKey).toBe(`podster:${pay}:checkout_1`);
+    expect(form(made)).toMatchObject({
+      mode: "payment", "line_items[0][price_data][currency]": "usd", "line_items[0][price_data][unit_amount]": "100000",
+      "payment_method_types[0]": "card", "payment_intent_data[transfer_group]": pay, "line_items[0][price_data][product_data][name]": "Podster task",
+    });
+    // The same key, and a new one while the session is open: the same session, and no second one made.
+    const again = await checkout(r, task.id, set.body.version, r.owner, asked);
+    expect([again.status, again.body.url]).toEqual([200, open.body.url]);
+    const fresh = await checkout(r, task.id, open.body.payment.version);
+    expect([fresh.status, fresh.body.url]).toEqual([200, open.body.url]);
+    expect(await sessionCalls(pay)).toHaveLength(1);
+    const held = await row(r, task.id);
+    expect(await indexed(held.checkout_session_id)).toEqual({ kind: "checkout_session", workspace_id: r.id, task_id: task.id });
+    // Locked: the budget can't change and the task can't be accepted.
+    expect(refused(await budget(r, task.id, 3000, held.version))).toEqual([409, "payment_locked"]);
+    expect(refused(await api(r.owner, "DELETE", at(r, `/tasks/${task.id}/payment`), { version: held.version }))).toEqual([409, "payment_locked"]);
+    expect(refused(await accept(r, task))).toEqual([409, "payment_not_funded"]);
+    // Coming back without paying: a read says the session is open, and nothing moves.
+    await nudge(held.checkout_session_id, "checkout.session.completed");
+    await alarmPass(stub(r.id));
+    expect((await row(r, task.id)).status).toBe("checkout_open");
+    // Paid: the session completes and the PaymentIntent succeeds. Funded only on that read.
+    await paid(held.checkout_session_id, `pi_pm${unique()}`, "succeeded", `ch_pm${unique()}`);
+    await nudge(held.checkout_session_id, "checkout.session.completed");
+    await alarmPass(stub(r.id));
+    const funded = await row(r, task.id);
+    expect(funded.status).toBe("funded");
+    expect(funded.funded_at).toBeGreaterThan(0);
+    expect(await indexed(funded.payment_intent_id)).toMatchObject({ kind: "payment_intent", task_id: task.id });
+    expect(await indexed(funded.charge_id)).toMatchObject({ kind: "charge", task_id: task.id });
+    expect((await api(r.member, "GET", at(r, `/tasks/${task.id}`))).body.payment).toEqual({ paid: true, funded: true });
+    expect((await accept(r, task)).status).toBe(200);
+    // The payer heard of it, by ID. No log line or event carries the URL or the amount.
+    const funding = await inRoom(r.id, (sql) => sql.exec("SELECT id, actor_id, subject_id FROM event WHERE type = 'payment.funded'").toArray().map((e: any) => ({ ...e })));
+    expect(funding.map(({ id, ...rest }: any) => rest)).toEqual([{ actor_id: "podster", subject_id: r.owner.id }]);
+    await alarmPass(stub(r.id));
+    expect(await inbox(r.owner.id, "payment.funded")).toEqual([funding[0].id]);
+    const joined = lines.join("\n");
+    expect(joined).not.toContain("checkout.stripe.com");
+    expect(joined).not.toContain("100000");
+    expect(joined).toContain(pay);
+  });
+
+  it("starts again after a session expires unpaid", async () => {
+    const r = await room();
+    const { task, pay, session } = await opened(r);
+    await script("session", { id: session, status: "expired" });
+    await nudge(session, "checkout.session.expired");
+    await alarmPass(stub(r.id));
+    const back = await row(r, task.id);
+    expect([back.status, back.checkout_session_id, back.payee_person_id]).toEqual(["budgeted", null, null]);
+    const again = await checkout(r, task.id, back.version);
+    expect(again.status, again.text).toBe(200);
+    expect((await sessionCalls(pay)).map((c) => c.idempotencyKey)).toEqual([`podster:${pay}:checkout_1`, `podster:${pay}:checkout_2`]);
+  });
+});
+
+describe("ACH Direct Debit over $1,000 (ruling 43)", () => {
+  it("is the one method offered, stays unfunded while processing, and is funded once it succeeds", async () => {
+    const r = await room({ maxBudget: 200_000 });
+    const { task, open, pay, session } = await opened(r, 150_000);
+    expect(open.body.payment.payment_method).toBe("us_bank_account");
+    expect(form((await sessionCalls(pay))[0])["payment_method_types[0]"]).toBe("us_bank_account");
+    const intent = `pi_pmach${unique()}`;
+    await paid(session, intent, "processing");
+    await nudge(session, "checkout.session.completed");
+    await alarmPass(stub(r.id));
+    const processing = await row(r, task.id);
+    expect([processing.status, processing.funded_at, processing.payment_intent_id]).toEqual(["checkout_open", null, intent]);
+    // Still read again on a schedule while it waits on the bank.
+    expect(processing.due_read_at).toBeGreaterThan(Date.now());
+    expect(refused(await accept(r, task))).toEqual([409, "payment_not_funded"]);
+    expect((await api(r.member, "GET", at(r, `/tasks/${task.id}`))).body.payment).toEqual({ paid: true, funded: false });
+    // Days later the debit settles.
+    await script("intent", { id: intent, status: "succeeded", latest_charge: `py_pm${unique()}` });
+    await nudge(intent, "payment_intent.succeeded");
+    await alarmPass(stub(r.id));
+    expect((await row(r, task.id)).status).toBe("funded");
+    expect((await accept(r, task)).status).toBe(200);
+  });
+
+  it("goes back to checkout_open with payment_failed when the debit fails after processing, tells the payer, and opens a new session", async () => {
+    const r = await room({ maxBudget: 200_000 });
+    const { task, pay, session } = await opened(r, 150_000);
+    const intent = `pi_pmfail${unique()}`;
+    await paid(session, intent, "processing");
+    await nudge(session, "checkout.session.completed");
+    await alarmPass(stub(r.id));
+    expect((await row(r, task.id)).status).toBe("checkout_open");
+    await script("intent", { id: intent, status: "requires_payment_method" });
+    await nudge(intent, "payment_intent.payment_failed");
+    await alarmPass(stub(r.id));
+    const failed = await row(r, task.id);
+    expect([failed.status, failed.failure_code, failed.checkout_session_id, failed.payment_intent_id, failed.funded_at]).toEqual(["checkout_open", "payment_failed", null, null, null]);
+    expect((await payment(r, task.id)).body).toMatchObject({ status: "checkout_open", failure_code: "payment_failed" });
+    expect(refused(await accept(r, task))).toEqual([409, "payment_not_funded"]);
+    const told = await inRoom(r.id, (sql) => sql.exec("SELECT id, actor_id, subject_id, reason FROM event WHERE type = 'payment.failed'").toArray().map((e: any) => ({ ...e })));
+    expect(told.map(({ id, ...rest }: any) => rest)).toEqual([{ actor_id: "podster", subject_id: r.owner.id, reason: null }]);
+    await alarmPass(stub(r.id));
+    expect(await inbox(r.owner.id, "payment.failed")).toEqual([told[0].id]);
+    // The payer opens Checkout again: a new attempt, a new session; the failure code is cleared.
+    const again = await checkout(r, task.id, failed.version);
+    expect(again.status, again.text).toBe(200);
+    expect(again.body.payment.failure_code).toBeNull();
+    expect((await sessionCalls(pay)).map((c) => c.idempotencyKey)).toEqual([`podster:${pay}:checkout_1`, `podster:${pay}:checkout_2`]);
+  });
+});

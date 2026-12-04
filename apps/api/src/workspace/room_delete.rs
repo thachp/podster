@@ -128,7 +128,9 @@ const ERASED: &[&str] = &[
     "public_application",
     "public_claim_setting",
     // A task's payment record (paid tasks, issue 846): it names the task, so it goes before it, and the erasure never stalls
-    // on it. Slice P5 refuses a room's deletion while any record isn't final, so only a final one is ever erased here.
+    // on it. Slice P5 refuses a room's deletion while any record isn't final, so only a final one is ever erased here. Its
+    // funding row (step 97) names the record, so it goes first.
+    "task_payment_funding",
     "task_payment",
     // The room's "Merge when approved" switch (2026-12-03): who last changed it, by ID.
     "merge_approval_setting",
@@ -171,6 +173,9 @@ pub(super) fn handle(sql: &SqlStorage, who: &Participant, body: &Value, now: i64
         deleted: room["status"].as_str() == Some(DELETED),
     })
     .map_err(|refusal| ApiError::api(refusal.status(), refusal.code()))?;
+    // A room with a payment record that isn't final isn't deleted (issue 846, the architect's ruling of 2026-12-03; slice
+    // P5): an unfunded budget is removed first, and a funded one ends in a payout or a refund.
+    super::payments::require_none_open(sql)?;
 
     // Everyone in the room now, before any place ends. The owner hears it too: it ends their place as well.
     let everyone = room_people(sql)?;

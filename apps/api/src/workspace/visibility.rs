@@ -258,6 +258,11 @@ pub(super) fn handle_set_visibility(
     let state = room_state(sql)?;
     let change =
         decide_set_visibility(caller, public_rooms_enabled, &state, &request).map_err(refusal)?;
+    // A room with a payment record that isn't final doesn't go public (issue 846, the architect's ruling M1; slice P5).
+    // Going private is never refused for payments.
+    if change == VisibilityChange::Publish {
+        super::payments::require_none_open(sql)?;
+    }
     // The handle the room had, and the one it has after. Both go in the audit row, so an old link can always be traced to
     // its room after the room goes private or republishes. A handle is a public ID, so this stays ID-only.
     let prior_handle = state.room.public_handle.clone();

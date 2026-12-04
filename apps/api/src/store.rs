@@ -1412,6 +1412,22 @@ CREATE TABLE IF NOT EXISTS task_specialist_run (event_id TEXT PRIMARY KEY REFERE
 CREATE TABLE IF NOT EXISTS outbox_idea_notice (event_id TEXT NOT NULL, recipient_principal_id TEXT NOT NULL,
   kind TEXT NOT NULL CHECK (kind IN ('idea_submitted', 'idea_accepted', 'idea_rejected', 'idea_duplicate', 'idea_reopened')),
   PRIMARY KEY (event_id, recipient_principal_id)) WITHOUT ROWID;
+",
+// Step 97, pending (issue 846, slice P5; #835 R5's PR 953 takes step 96, so this is written as the next entry after main's
+// last until 953 merges, then rebased after it; PAID-TASKS.md section 2.3 and the owner's ACH decision of 2026-12-04, ruling 43): what
+// funding through Checkout needs beside step 86's record, one row a record, made with it. `checkout_attempt` counts the
+// Checkout Sessions opened for the record and names the Stripe idempotency step of the latest (`checkout_<n>`), so a
+// retried command makes one session and a new Checkout after an expiry or a failed ACH debit makes a new one.
+// `failure_code` is the one fixed code a debit that failed after Checkout completed leaves (`payment_failed`), never
+// Stripe's text, cleared when a new Checkout opens. `read_failures` counts failed reads of Stripe in a row, so a record that
+// can't be read stops being due after twelve until the next nudge (PR 916's review, F4.1). No record existed before P5
+// wrote one, so nothing needs a backfill. A side table rather than new columns, so the step runs again safely; the room's
+// erasure empties it before `task_payment`. Forward-only.
+"
+CREATE TABLE IF NOT EXISTS task_payment_funding (payment_id TEXT PRIMARY KEY REFERENCES task_payment (id),
+  checkout_attempt INTEGER NOT NULL DEFAULT 0 CHECK (typeof(checkout_attempt) = 'integer' AND checkout_attempt >= 0),
+  failure_code TEXT CHECK (failure_code IS NULL OR failure_code = 'payment_failed'),
+  read_failures INTEGER NOT NULL DEFAULT 0 CHECK (typeof(read_failures) = 'integer' AND read_failures >= 0)) WITHOUT ROWID;
 "];
 
 /// A column, for a query over `task` by that name, saying whether the task is a no-code task (step 83). Every query whose

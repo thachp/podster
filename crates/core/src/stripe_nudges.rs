@@ -18,6 +18,10 @@ pub const MAX_READS_PER_PASS: usize = 5;
 pub const EVENT_TYPES: &[&str] = &[
     "checkout.session.completed",
     "checkout.session.expired",
+    // An ACH Direct Debit's outcome after Checkout completed (ruling 43, slice P5): it settles days later, or fails.
+    "checkout.session.async_payment_succeeded",
+    "checkout.session.async_payment_failed",
+    "payment_intent.processing",
     "payment_intent.succeeded",
     "payment_intent.payment_failed",
     "payment_intent.canceled",

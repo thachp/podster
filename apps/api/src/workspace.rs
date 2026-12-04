@@ -72,6 +72,7 @@ type Identity = Verified;
 
 mod a2a_out;
 mod a2a_read;
+mod agent_invitations;
 mod app_env;
 mod asset_links;
 mod changes;
@@ -1250,8 +1251,12 @@ fn handle_create_invitation(
     body: &Value,
     now: i64,
 ) -> R<Value> {
-    // A person invitation, addressed to one email (decision 239).
+    // An organization's invitation bound to one agent (issue 887), or a person invitation, addressed to one email
+    // (decision 239).
     if body.get("invitee").is_some() {
+        if agent_invitations::is_agent_invitee(body) {
+            return agent_invitations::create(sql, caller, room, body, now);
+        }
         return person_invitations::create(sql, caller, room, body, now);
     }
     ApiError::from_verdict(authorize_workroom(caller, WorkroomAction::ManageAccess))?;
@@ -2815,14 +2820,16 @@ mod queries {
     pub fn list_invitations(sql: &SqlStorage, caller: &Caller, now: i64) -> R<Value> {
         ApiError::from_verdict(authorize_workroom(caller, WorkroomAction::ManageAccess))?;
         // A person invitation's address is shown to those who manage access, and to nobody else (decision 239).
-        let found = rows(sql, "SELECT i.id, i.invited_org_id, i.work_role_id, i.role, i.guest_can_create, i.created_by, i.created_at, i.expires_at, p.kind AS invitee_kind, p.email AS invitee_email
-            FROM invitation i LEFT JOIN invitation_invitee p ON p.invitation_id = i.id WHERE i.status = 'pending' AND i.expires_at > ? ORDER BY i.created_at DESC LIMIT ?",
+        // An agent invitation's agent ID is shown to them too (issue 887): they named it.
+        let found = rows(sql, "SELECT i.id, i.invited_org_id, i.work_role_id, i.role, i.guest_can_create, i.created_by, i.created_at, i.expires_at, p.kind AS invitee_kind, p.email AS invitee_email, a.agent_id AS invitee_agent_id
+            FROM invitation i LEFT JOIN invitation_invitee p ON p.invitation_id = i.id LEFT JOIN invitation_agent a ON a.invitation_id = i.id WHERE i.status = 'pending' AND i.expires_at > ? ORDER BY i.created_at DESC LIMIT ?",
             vec![now.into(), (INVITATIONS_LISTED + 1).into()])?;
         let truncated = found.len() as i64 > INVITATIONS_LISTED;
         let invitations: Vec<Value> = found.into_iter().take(INVITATIONS_LISTED as usize).map(|row| json!({
             "id": row["id"], "invited_org_id": row["invited_org_id"], "work_role_id": row["work_role_id"], "role": row["role"], "guest_can_create": int(&row["guest_can_create"]) != 0,
             "created_by": row["created_by"], "created_at": row["created_at"], "expires_at": row["expires_at"],
-            "invitee_kind": row["invitee_kind"].as_str().unwrap_or("organization"), "invitee_email": row["invitee_email"],
+            "invitee_kind": row["invitee_kind"].as_str().unwrap_or(if row["invitee_agent_id"].is_string() { "agent" } else { "organization" }),
+            "invitee_email": row["invitee_email"], "invitee_agent_id": row["invitee_agent_id"],
         })).collect();
         Ok(json!({ "invitations": invitations, "truncated": truncated }))
     }
@@ -3490,7 +3497,7 @@ impl Workspace {
     }
 
     /// What a link offers, for the person holding it. It needs the secret, and every failure looks the same.
-    fn preview_invitation(&self, identity: &Identity, body: &Value) -> R<Value> {
+    async fn preview_invitation(&self, identity: &Identity, body: &Value) -> R<Value> {
         let sql = self.state.storage().sql();
         let token = required(body, "token").map_err(|_| ApiError::invitation_not_found())?;
         let (id, secret) = parse_token(&token).ok_or_else(ApiError::invitation_not_found)?;
@@ -3506,9 +3513,17 @@ impl Workspace {
             return person_invitations::preview(&sql, identity, &invitation, address.as_deref());
         }
         // A link naming an organization is for that organization's people. Anyone in an organization revoked since the link
-        // was made learns nothing, like any other bad link.
-        let invited = invitation["invited_org_id"].as_str();
-        if invited.is_some_and(|org| !in_org(identity, org)) {
+        // was made learns nothing, like any other bad link. A link bound to one agent is for its organization's people
+        // alone (issue 887), and can only be accepted for that organization.
+        let bound = agent_invitations::bound_agent(&sql, &id)?;
+        let mut invited = invitation["invited_org_id"].as_str().map(str::to_string);
+        if let Some(agent) = &bound {
+            let org =
+                agent_invitations::previewed_org(&self.env, identity, agent, invited.as_deref())
+                    .await?;
+            invited = Some(org.ok_or_else(ApiError::invitation_not_found)?);
+        }
+        if invited.as_deref().is_some_and(|org| !in_org(identity, org)) {
             return Err(ApiError::invitation_not_found());
         }
         for org in identity.orgs.iter().chain([&identity.org]) {
@@ -3531,11 +3546,16 @@ impl Workspace {
             role["external"] = json!(!room["owner_org_id"].as_str().is_some_and(|org| in_org(identity, org)));
             role
         });
-        Ok(json!({
+        let mut preview = json!({
             "workspace_id": room["id"], "workspace_name": room["name"], "work_role": work_role,
             "role": invitation["role"], "guest_can_create": int(&invitation["guest_can_create"]) != 0,
-            "invited_org_id": invitation["invited_org_id"], "invited_by": invitation["created_by"], "expires_at": invitation["expires_at"],
-        }))
+            "invited_org_id": invited, "invited_by": invitation["created_by"], "expires_at": invitation["expires_at"],
+        });
+        if let Some(agent) = bound {
+            preview["invitee_kind"] = json!("agent");
+            preview["agent_id"] = json!(agent);
+        }
+        Ok(preview)
     }
 
     /// Accepts an invitation for agents of the caller's organization. Both sides are people.
@@ -3607,15 +3627,22 @@ impl Workspace {
         if barred_by_revocation(&sql, &org, &invitation)? {
             return Err(ApiError::invitation_not_found());
         }
-        if !identity.admin_orgs.contains(&org)
-            || invitation["invited_org_id"]
-                .as_str()
-                .is_some_and(|o| o != org)
-        {
-            return Err(ApiError::not_allowed());
-        }
+        // A malformed choice is answered first, the same for a link bound to an agent as for one that isn't.
         if agents.is_empty() || agents.len() > MAX_ACCEPT_AGENTS {
             return Err(ApiError::invalid_argument());
+        }
+        // An admin of the organization, as a person, for the organization the link names, and for the one agent it's bound
+        // to, if any (issue 887). A wrong agent gets the same answer as everything else here, so IDs can't be probed.
+        let bound = agent_invitations::bound_agent(&sql, &id)?;
+        if !podster_policy::invitations::may_accept_for_agents(
+            PrincipalKind::Person,
+            identity.admin_orgs.contains(&org),
+            &org,
+            invitation["invited_org_id"].as_str(),
+            bound.as_deref(),
+            &agents,
+        ) {
+            return Err(ApiError::not_allowed());
         }
         let test_generation = if cfg!(feature = "failpoints") {
             self.test_generation.borrow().to_owned()
@@ -4829,7 +4856,7 @@ impl Workspace {
         if path == INTERNAL_PREVIEW_PATH {
             let body: Value = serde_json::from_str(&req.text().await?)
                 .map_err(|_| ApiError::invalid_argument())?;
-            return self.preview_invitation(&identity, &body);
+            return self.preview_invitation(&identity, &body).await;
         }
         if path == INTERNAL_INIT_PATH {
             // Marked before the first await: a notice of a set made after the switch read below would otherwise find
@@ -5578,7 +5605,6 @@ impl Workspace {
                 test_fail,
                 move |sql, who, now| cycles::handle_create(sql, &who.caller, &body, now),
             ),
-            // "Merge when approved" (2026-12-03): a room setting, its owner's alone.
             // The room's Ship switch (issue 891, ruling 23): a room setting, the owner's or a human admin's, people only.
             (Method::Put, ["ship"]) => self.command(
                 &identity,
@@ -5588,6 +5614,7 @@ impl Workspace {
                 test_fail,
                 move |sql, who, now| ship::handle_switch(sql, &who.caller, &body, now),
             ),
+            // "Merge when approved" (2026-12-03): a room setting, its owner's alone.
             (Method::Put, ["merge-when-approved"]) => self.command(
                 &identity,
                 key,

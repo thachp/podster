@@ -34,10 +34,11 @@ pub struct Ship {
 }
 
 impl Ship {
-    /// The room's state from its stored setting, if any, and whether its repository link is a working copy of an existing
-    /// repository. A link of that kind locks Ship off, whatever was stored before it.
-    pub fn of(set: Option<bool>, upstream_link: bool) -> Self {
-        if upstream_link {
+    /// The room's state from its stored setting, if any, and whether the room is on an existing repository: its link is a
+    /// working copy of one, or a request for such a copy is still on its way (ruling 40). Either locks Ship off, whatever
+    /// was stored before it.
+    pub fn of(set: Option<bool>, existing_repository: bool) -> Self {
+        if existing_repository {
             Self {
                 on: false,
                 locked: true,

@@ -2964,11 +2964,11 @@ function toast(m) { S.toast = m; clearTimeout(S.toastT); S.toastT = setTimeout((
 function fromHash() { S.inl = null; const h = location.hash.slice(1); S.route = VIEWS[h] ? h : 'home'; S.drawer = null; S.modal = null; S.palette = false; S.userMenu = false; S.roomMenu = false; if (S.afterNav) { const f = S.afterNav; S.afterNav = null; f(); } render(); window.scrollTo(0, 0); }
 
 /* An unfunded paid task can be offered to an agent, but no one accepts it until it's funded (payment_not_funded). */
-function payHold(tid, who) {
+function payHold(tid, who, as) {
   const t = T(tid); const st = payStatus(tid);
   if (!t || who !== 'Coding Agent' || (st !== 'budgeted' && st !== 'checkout_open')) return false;
   t.who = 'Coding Agent'; t.av = '</>'; t.stage = 'planned'; t.when = 'offered to Coding Agent \u00b7 waits for funding'; S.drawer = S.drawer && tid;
-  toast('Offered to Coding Agent. It can accept once you fund it.'); return true;
+  toast('Offered to Coding Agent' + (as || '') + '. It can accept once you fund it.'); return true;
 }
 function payAct(a, el, id) {
   const t = T(S.taskId); const r = t && S.pay.rec[t.id]; const v = el.dataset.v;
@@ -3016,7 +3016,7 @@ document.addEventListener('click', (e) => {
   if (el.dataset.act === 'roommenu') { S.roomMenu = !S.roomMenu; S.userMenu = false; S.menuEnter = S.roomMenu; render(); return; }
   const a = el.dataset.act; const id = Number(el.dataset.id);
   if (el.tagName === 'A' && el.getAttribute('href') === '#') e.preventDefault();
-  if ((a === 'assign' || a === 'send') && payHold(a === 'send' ? id : S.taskId, a === 'send' ? 'Coding Agent' : el.dataset.who)) { S.assignOpen = false; render(); return; }
+  if ((a === 'send' || (a === 'assign' && !(el.dataset.who === 'Coding Agent' && !member() && S.spec.adv.length))) && payHold(a === 'send' ? id : S.taskId, a === 'send' ? 'Coding Agent' : el.dataset.who)) { S.assignOpen = false; render(); return; }
   if (a.indexOf('pay-') === 0 || a.indexOf('payee-') === 0 || a.indexOf('ops-') === 0) { payAct(a, el, id); render(); return; }
   switch (a) {
     case 'k-start-go': S.as = 'elena'; go('start'); toast('Demo \u00b7 now shown as Elena, who owns workrooms.'); return;
@@ -3035,7 +3035,9 @@ document.addEventListener('click', (e) => {
     case 'assign-spec': {
       const t = T(S.taskId); const v = el.dataset.v; S.assignOpen = false; S.asgStep = null;
       if (v !== 'none' && (v === 'auto' ? !SPECS.some((x) => specUsable(x[0])) : !specUsable(v))) { toast(v === 'auto' ? 'Allow a specialist first.' : specWhy(v) + '.'); break; }
-      S.spec.of[t.id] = v === 'none' ? null : v; t.who = 'Coding Agent'; t.av = '</>'; t.stage = 'building'; t.when = 'assigned just now';
+      S.spec.of[t.id] = v === 'none' ? null : v;
+      if (payHold(t.id, 'Coding Agent', v === 'none' ? '' : v === 'auto' ? ' on Auto' : ' as ' + specName(v))) break;
+      t.who = 'Coding Agent'; t.av = '</>'; t.stage = 'building'; t.when = 'assigned just now';
       toast('Assigned to Coding Agent' + (v === 'none' ? '' : v === 'auto' ? ' on Auto' : ' as ' + specName(v)) + '. It starts when Sam allows the run.'); break;
     }
     case 'spec-grant': { const k = el.dataset.k; const g = (S.spec.draft || S.spec.grant).slice(); const i = g.indexOf(k); if (i >= 0) g.splice(i, 1); else g.push(k); S.spec.draft = SPECS.map((x) => x[0]).filter((x) => g.indexOf(x) >= 0); if (S.spec.draft.join() === S.spec.grant.join()) S.spec.draft = null; break; }

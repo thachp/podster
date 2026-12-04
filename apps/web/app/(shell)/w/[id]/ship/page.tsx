@@ -30,6 +30,8 @@ import { LIVE_FAILED, PartFailed, SectionBoundary } from "./section-boundary";
 import { roomAppRead } from "./room-app";
 import { appEnvRead } from "./env-model";
 import { EnvSection } from "./env-section";
+import { branchesOf } from "./branches-model";
+import { BranchesSection } from "./branches-section";
 import { holdsDeployGrant, liveNow, MAX_TASK_CHECKS, releasePlan, shipTaskOf, type ShipTask } from "./ship-model";
 
 /** A read that threw, such as a lost connection, is a failed read: its section says so, and the page still renders. */
@@ -195,8 +197,11 @@ export default async function Ship({ params }: { params: Promise<{ id: string }>
 
   const infrastructure = <Infrastructure defaultHost={config ? config.default_host : undefined} releaseOn={config ? config.enabled : releaseExists ? null : false} live={liveNow(shipTasks)} repository={fullName} settingsHref={config ? settingsHref(id, "code") : null} app={app} />;
 
+  // The Release branch (issue 835, slice R4): only where release is on with a repository, from the owner's and admins' read.
+  const branches = guarded(id, "branches", () => branchesOf(config), null);
   const settings = (
     <>
+      {branches ? <BranchesSection roomId={id} branches={branches} controls={manages && !archived} /> : null}
       <section aria-label="Environment variables" data-slot="panel" className="flex flex-col gap-3 rounded-[14px] border border-border bg-surface px-5 py-4">
         <h2 className="text-sm font-semibold">Environment variables</h2>
         <p className="text-sm text-muted-foreground">What the app needs to run, on the live site and in previews.</p>

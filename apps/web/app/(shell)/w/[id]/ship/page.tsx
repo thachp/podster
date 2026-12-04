@@ -18,6 +18,7 @@ import { PreviewSection } from "./preview-section";
 import { AppDomain, PreviewHostname } from "./custom-domain";
 import { ReleaseHistory, ReleaseStep } from "./release-step";
 import { historyRead, NOTHING, releaseNow, type HistoryRead, type ReleaseNow } from "./release-history";
+import { candidateOf } from "./candidate-model";
 import { LiveBanner } from "./live-banner";
 import { ReleaseFailed, ReleaseGoing, TakenOff } from "./release-progress";
 import { ApprovedWork, Infrastructure, Step } from "./ship-steps";
@@ -61,8 +62,8 @@ const TASK_PAGES = 2;
  * is. Rust decides every command again.
  *
  * Reads, at most: the room, the preview, the release configuration, visibility, the repository, two task pages, the
- * grants, the approvals, the custom domain, the preview's custom hostname, what the app is bound to, the room's releases, the app's variables,
- * and the release status of the 8 newest finished tasks and the preview's own: 23, plus names and the agents list only where an approval or a domain request names someone.
+ * grants, the approvals, the custom domain, the preview's custom hostname, what the app is bound to, the room's releases, the app's variables, the release candidate,
+ * and the release status of the 8 newest finished tasks and the preview's own: 24, plus names and the agents list only where an approval or a domain request names someone.
  */
 export default async function Ship({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -87,7 +88,7 @@ export default async function Ship({ params }: { params: Promise<{ id: string }>
   // Release off for the deployment: its routes answer as missing to everyone, and there is nothing further to read.
   const releaseExists = !(releaseAnswer.kind === "off" && read.kind === "unavailable");
 
-  const [visibility, repository, taskList, grantsRead, approvalsRead, hostnameRead, appRead, releasesRead, envAnswer, previewHostAnswer] = releaseExists
+  const [visibility, repository, taskList, grantsRead, approvalsRead, hostnameRead, appRead, releasesRead, envAnswer, previewHostAnswer, candidateAnswer] = releaseExists
     ? await Promise.all([
         // The owner and admins read all of it, a person who is a member only the value (decision 275), and a guest nothing.
         settled(gatewayQuery<RoomVisibilityValue>(`/api/v1/workspaces/${ws}/visibility`)),
@@ -105,8 +106,11 @@ export default async function Ship({ params }: { params: Promise<{ id: string }>
         // The preview's custom hostname, whole (M8 step 10): the owner's and admins' only, while previews are on, as its
         // read answers them. Everyone else sees its name and status on the preview read.
         manages && (read.kind === "read" || read.kind === "failed") ? settled(gatewayQuery<unknown>(`/api/v1/workspaces/${ws}/preview-hostname`)) : null,
+        // The release candidate (issue 835, slice R3): where a release comes from, as the room and GitHub know it. Only
+        // where release is on; the server answers whoever may list releases and refuses a guest.
+        releaseAnswer.kind === "on" ? settled(gatewayQuery<unknown>(`/api/v1/workspaces/${ws}/release-candidate`)) : null,
       ])
-    : [null, null, null, null, null, null, null, null, null, null];
+    : [null, null, null, null, null, null, null, null, null, null, null];
 
   const isPublic = visibility?.ok ? visibility.data.visibility === "public" : null;
   const fullName = repository?.ok ? (repository.data.repository?.full_name ?? null) : null;
@@ -158,6 +162,10 @@ export default async function Ship({ params }: { params: Promise<{ id: string }>
   const live = liveCommit ? { commitSha: liveCommit, serving } : null;
   const plan = guarded(id, "plan", () => releasePlan({ read, tasks: shipTasks, failedChecks: taskList?.ok === false ? failedChecks + 1 : failedChecks, isPublic, archived, env: envRead, live }), { kind: "unknown" });
   const mayGoBack = mayRelease && isPublic !== false && !archived;
+  const candidate = candidateOf(candidateAnswer);
+  // The live release's name in History ("r12"), only where the server numbered it for this viewer.
+  const liveRecord = candidate?.liveReleaseId && history && history.kind !== "failed" ? history.records.find((record) => record.id === candidate.liveReleaseId) : undefined;
+  const liveName = liveRecord && liveRecord.number !== null ? `release ${liveRecord.number}` : null;
   // Write a fix task goes to the Board's New task, shown only to whom the Board shows it: a person who is the owner, an admin
   // or a member, in a room that isn't archived. Display only: Rust decides the task again.
   const fixTaskHref = me && canCreateTask(roleOf(room as Parameters<typeof roleOf>[0], me)) && !archived ? `/w/${ws}/tasks` : null;
@@ -189,7 +197,7 @@ export default async function Ship({ params }: { params: Promise<{ id: string }>
             ))}
           </ul>
         ) : null}
-        <ReleaseStep roomId={id} plan={plan} mayRelease={mayRelease} managesPreview={manages} />
+        <ReleaseStep roomId={id} plan={plan} mayRelease={mayRelease} managesPreview={manages} candidate={candidate} titles={titles} liveName={liveName} />
       </Step>
       {history ? <ReleaseHistory roomId={id} history={history} titles={titles} mayGoBack={mayGoBack} repository={fullName} /> : null}
     </>

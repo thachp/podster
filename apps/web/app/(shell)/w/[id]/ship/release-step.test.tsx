@@ -7,6 +7,7 @@ import { PREVIEW_DIFFERENCES, STORAGE_WARNING, type PreviewRelease } from "./pre
 import { ENV_ONLY, ENV_UNLISTED, GIVE_YOURSELF_GRANT, OTHERS_GIVE_GRANT, PRIVATE_CANT_RELEASE, RELEASE_NEEDS_GRANT, ReleaseHistory, ReleaseStep, STATIC_ENV } from "./release-step";
 import { historyRead } from "./release-history";
 import { shipTaskOf, type ReleasePlan, type ShipTask } from "./ship-model";
+import type { Candidate } from "./candidate-model";
 
 // Step 3, Release to customers (DEMO-TO-WEB.md slice 7; decisions 259 and 266): controls only where a read says this viewer
 // may use them, refusals beside them, and nothing shown as done before the server's answer.
@@ -300,5 +301,34 @@ describe("a release that carries only variable changes (decision 277)", () => {
     unmount();
     show({ kind: "nothing-new", staticEnv: true });
     expect(document.body).toHaveTextContent(STATIC_ENV);
+  });
+});
+
+describe("where a release comes from (issue 835, slice R3)", () => {
+  const candidate = (over: Partial<Candidate> = {}): Candidate => ({ branch: "main", sha: SHA_A, taskId: "tsk_a", tasksSinceLive: ["tsk_a", "tsk_c"], liveReleaseId: REL_A, state: "ready", ...over });
+  const showWith = (c: Candidate, titles: Record<string, string> = {}) => render(<ReleaseStep roomId="ws_1" plan={fromPreview} mayRelease managesPreview candidate={c} titles={titles} liveName="release 12" />);
+
+  it("names the branch, the commit and the tasks since the live release, titles as plain text", () => {
+    showWith(candidate(), { tsk_a: HOSTILE, tsk_c: "Spanish" });
+    expect(document.body).toHaveTextContent(`From main at ${SHA_A.slice(0, 7)} · includes 2 tasks since release 12 (${HOSTILE}, Spanish)`);
+    expect(document.querySelector("img")).toBeNull();
+    expect(document.body).not.toHaveTextContent("on GitHub");
+  });
+
+  it("says nothing of a candidate that isn't the commit this step would release", () => {
+    showWith(candidate({ sha: SHA_B }));
+    expect(document.body).not.toHaveTextContent("From main at");
+  });
+
+  it("says why the newest build can't go out when GitHub didn't agree, in the demo's words", () => {
+    showWith(candidate({ state: "unexpected" }));
+    const trouble = screen.getByText("main on GitHub isn't where Podster left it").closest("[role=status]");
+    expect(trouble).toHaveTextContent("Podster's operators have been told.");
+  });
+
+  it("has no accessibility violations", async () => {
+    const { container } = showWith(candidate({ state: "unverified" }));
+    const results = await axe.run(container, { rules: { "color-contrast": { enabled: false } } });
+    expect(results.violations).toEqual([]);
   });
 });

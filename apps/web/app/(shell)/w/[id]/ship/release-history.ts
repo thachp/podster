@@ -267,6 +267,10 @@ const PRODUCTION_FAILURES: Record<string, string> = {
   release_env_changed: "the app's environment variables changed after the release was asked for",
   // Issue 835 (RELEASE-BRANCHES.md, 3.5): another merge reached the branch after it was asked for. What was live stayed live.
   release_candidate_stale: "a newer merge reached the repository after it was asked for, so it would have left that work out",
+  // Slice R3, the demo's History words: GitHub's word on the release branch, read at approval and as it went live.
+  release_would_discard_live: "it would have removed what was live",
+  release_branch_unverified: "Podster couldn't check the release branch on GitHub",
+  release_branch_unexpected: "the release branch on GitHub wasn't where Podster left it",
 };
 
 export const releaseFailureWords = (code: string | null) => (code !== null && PRODUCTION_FAILURES[code] ? PRODUCTION_FAILURES[code] : failureWords(code));

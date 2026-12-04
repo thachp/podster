@@ -13,6 +13,7 @@ import { Status } from "@/components/design-system/status";
 import { ReadFailure } from "@/components/shell/read-failure";
 import { CommitRef } from "./preview-section";
 import type { EnvPending } from "./env-model";
+import { candidateTrouble, includesLine, type Candidate } from "./candidate-model";
 import { canGoBack, HISTORY_WORDS, historyAt, historyTime, releaseName, type HistoryRead } from "./release-history";
 
 export const RELEASE_UNAVAILABLE_HERE = "Release isn't available on this Podster deployment, so nothing goes to customers from here.";
@@ -78,12 +79,58 @@ export function EnvChanges({ env }: { env: EnvPending }) {
 }
 
 /**
+ * Where a release comes from (issue 835, slice R3; the demo's source line): "From `main` at a1b2c3d · includes 2 tasks since
+ * release 12 (Spanish, Khmer)", only when the room's release candidate is the commit this step would release. The branch
+ * name is the room's own setting and the titles agent content, both plain text.
+ */
+function Source({ candidate, commit, titles, liveName }: { candidate: Candidate; commit: string; titles: Record<string, string>; liveName: string | null }) {
+  if (candidate.sha !== commit) return null;
+  const named = Object.fromEntries(Object.entries(titles).map(([id, title]) => [id, plainName(title)]));
+  return (
+    <p className="text-muted-foreground">
+      From <code className="font-mono text-foreground">{candidate.branch}</code> at <code className="font-mono text-foreground">{shortCommit(commit)}</code> · {includesLine(candidate, named, liveName)}
+    </p>
+  );
+}
+
+/** Why the newest build can't go out, when GitHub didn't agree with the room (slice R3): orange only when it needs someone. */
+function CandidateTrouble({ candidate }: { candidate: Candidate }) {
+  const trouble = candidateTrouble(candidate);
+  if (!trouble) return null;
+  return (
+    <div role="status" className="flex flex-col gap-1 rounded-[10px] border border-border px-3.5 py-2.5">
+      <span>{trouble.needs ? <Status meaning="needs-you" needsYou>Not releasable</Status> : <Status meaning="neutral">Not releasable</Status>}</span>
+      <span className="font-semibold">{trouble.title}</span>
+      <span className="text-muted-foreground">{trouble.detail}</span>
+    </div>
+  );
+}
+
+/**
  * Step 3, Release to customers (decision 266). What it says comes from `releasePlan`, worked out from the server's reads,
  * and every control shows only where a read says this viewer may use it: `mayRelease` is the grants read listing their own
  * live deployment grant, and `managesPreview` the release configuration answering them as the owner or an admin. Rust
  * decides each command again, and its refusal is said here, beside the control. Nothing is shown as done before the answer.
  */
-export function ReleaseStep({ roomId, plan, mayRelease, managesPreview }: { roomId: string; plan: ReleasePlan; mayRelease: boolean; managesPreview: boolean }) {
+export function ReleaseStep({
+  roomId,
+  plan,
+  mayRelease,
+  managesPreview,
+  candidate = null,
+  titles = {},
+  liveName = null,
+}: {
+  roomId: string;
+  plan: ReleasePlan;
+  mayRelease: boolean;
+  managesPreview: boolean;
+  /** The room's release candidate, where `getReleaseCandidate` answered this viewer (slice R3). */
+  candidate?: Candidate | null;
+  titles?: Record<string, string>;
+  /** The live release's name in History ("release 12"), where this viewer is shown one. */
+  liveName?: string | null;
+}) {
   const commands = useCommands(null);
   const { send, retrying } = commands;
   const after = useRef<HTMLDivElement>(null);
@@ -205,6 +252,8 @@ export function ReleaseStep({ roomId, plan, mayRelease, managesPreview }: { room
               , exactly what the preview shows{plan.included > 0 ? `: ${plan.included === 1 ? "1 approved change" : `${plan.included} approved changes`}` : ""}.{env ? " It also carries changes to the app's variables." : ""}
             </p>
           )}
+          {candidate ? <Source candidate={candidate} commit={serving.commit_sha} titles={titles} liveName={liveName} /> : null}
+          {candidate ? <CandidateTrouble candidate={candidate} /> : null}
           {env ? <EnvChanges env={env} /> : null}
           {mayRelease ? (
             <div>
@@ -256,6 +305,8 @@ export function ReleaseStep({ roomId, plan, mayRelease, managesPreview }: { room
               </>
             )}
           </p>
+          {candidate ? <Source candidate={candidate} commit={task.mergeSha} titles={titles} liveName={liveName} /> : null}
+          {candidate ? <CandidateTrouble candidate={candidate} /> : null}
           {env ? <EnvChanges env={env} /> : null}
           {mayRelease ? (
             <div>

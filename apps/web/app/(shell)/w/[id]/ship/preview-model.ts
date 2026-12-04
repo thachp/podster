@@ -253,6 +253,13 @@ export function explainPublishRefusal(code: string, status = 400): string {
       // Issue 835 (RELEASE-BRANCHES.md, 3.5). The demo has no screen for this yet, so the words are the design's, without
       // a branch name: this slice keeps both branches on the repository's default branch.
       return "This preview isn't the newest build any more: another task merged after it, and publishing it would leave that work out. Customers still get what's live now. Preview the newest merge and publish that instead. Nothing was asked for.";
+    // Issue 835, slice R3 (RELEASE-BRANCHES.md 3.5, the demo's Not published card): GitHub's word on the release branch.
+    case "release_would_discard_live":
+      return "This build doesn't include what customers have now: publishing it would take those changes away. To go back on purpose, use Go back to this in History. Nothing was asked for.";
+    case "release_branch_unverified":
+      return "Podster couldn't check the release branch on GitHub, so customers keep what they have. Try again in a few minutes. Nothing was asked for.";
+    case "release_branch_unexpected":
+      return "The release branch on GitHub isn't where Podster left it, so customers keep what they have, and Podster's operators have been told. Nothing was asked for.";
     case "release_pending":
       return "A release of this commit is already waiting for approval or going out. Nothing new was asked for.";
     case "release_limit":

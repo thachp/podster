@@ -7,8 +7,8 @@
 //! | Read whether Ship is on | Anyone in the room |
 //! | Be told who turned it off ([`names_who_switched`]) | A person in the room who isn't a guest; never an agent |
 //!
-//! While Ship is off every Ship write answers `ship_off` after who is asking (`podster_core::ship`), an agent's
-//! `deploy_release` included, and turning it on is the one Ship write still allowed. Off unpublishes nothing.
+//! While Ship is off every write that publishes, extends or changes what's live answers `ship_off` after who is asking
+//! (`podster_core::ship`), an agent's `deploy_release` included; takedowns stay allowed (ruling 36). Off unpublishes nothing.
 use crate::{authorize_workroom, Caller, PrincipalKind, Role, Verdict, WorkroomAction};
 
 /// Ship was turned on or off. Everyone in the room sees it; which way is in the audit log, not the event, and who did it is

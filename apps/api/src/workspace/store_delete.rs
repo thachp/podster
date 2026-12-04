@@ -194,8 +194,6 @@ pub(super) fn handle_owner_delete(
     now: i64,
 ) -> R<Value> {
     may_ask(who)?;
-    // Ship off (issue 891, ruling 23) refuses this after who is asking, and changes nothing.
-    super::ship::require_on(sql)?;
     let holds = release_config::caller_holds(sql, reads, &who.caller.id)?;
     podster_policy::release::authorize_app_data_delete(&who.caller, holds)
         .map_err(release_config::denial)?;

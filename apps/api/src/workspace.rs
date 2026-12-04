@@ -6351,8 +6351,6 @@ impl Workspace {
                         hostname::preview_remove_standing(who, holds)
                     },
                     move |sql, who, now| {
-                        // Ship off refuses a removal too (issue 891): turning Ship on is its one write.
-                        ship::require_on(sql)?;
                         hostname::handle_remove(
                             sql,
                             who,
@@ -6437,8 +6435,6 @@ impl Workspace {
                     test_fail,
                     |_: &SqlStorage, who: &Participant| hostname::may_change(who),
                     move |sql, who, now| {
-                        // Ship off refuses a removal too (issue 891): turning Ship on is its one write.
-                        ship::require_on(sql)?;
                         hostname::handle_remove(
                             sql,
                             who,

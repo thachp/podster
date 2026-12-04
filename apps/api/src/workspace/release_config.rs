@@ -216,9 +216,12 @@ pub(super) fn handle_set(
     // their body should be. Then the body, then whether their authority still holds, which only their own
     // `Principal` says.
     may_configure(who)?;
-    // Ship off (issue 891, ruling 23) refuses this after who is asking, and changes nothing.
-    super::ship::require_on(sql)?;
     let (enabled, expected_version) = parse(body)?;
+    // Ship off (issue 891; rulings 23 and 36) refuses switching release on, after who is asking and the body's form. Switching
+    // it off is a takedown (decision 204's `release_off`) and stays allowed.
+    if enabled {
+        super::ship::require_on(sql)?;
+    }
     let holds =
         settled(sql, &reads.caller, Some(&caller.id), true)?.ok_or_else(standing_unknown)?;
     let config = rows(sql, "SELECT enabled, version FROM release_config", vec![])?;

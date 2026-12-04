@@ -148,7 +148,7 @@ describe("the room's Ship switch (issue 891, ruling 23)", () => {
     expect(shipOf((await read(r, r.requester)).body)).toEqual([true, false, null]);
   });
 
-  it("refuses every Ship write with ship_off after who is asking, and changes nothing", async () => {
+  it("refuses every write that publishes, extends or changes what's live with ship_off after who is asking, and changes nothing", async () => {
     const r = await room();
     await switchedOn(async () => {
       // A release awaiting approval from before Ship went off, which stays awaiting it.
@@ -161,20 +161,15 @@ describe("the room's Ship switch (issue 891, ruling 23)", () => {
       const writes: [Who, string, string, unknown][] = [
         [r.requester, "POST", "/releases", { task_id: TASK, commit_sha: SHA }],
         [r.owner, "POST", `/releases/${rel}/approve`, {}],
-        [r.owner, "POST", `/releases/${rel}/decline`, {}],
         [r.requester, "POST", `/releases/rel_${"ab".repeat(16)}/rollback`, {}],
         [r.owner, "POST", `/tasks/${TASK}/preview`, { commit_sha: SHA }],
-        [r.owner, "DELETE", "/preview", {}],
-        [r.owner, "PUT", "/release-config", { enabled: false, expected_version: 3 }],
+        [r.owner, "PUT", "/release-config", { enabled: true, expected_version: 3 }],
         [r.owner, "PUT", "/app-env/API_URL", { kind: "plain", value: "https://example.com", expected_version: 0 }],
         [r.owner, "DELETE", "/app-env/API_URL", { expected_version: 0 }],
         [r.owner, "PUT", "/app-hostname", { hostname: "app.example.com" }],
         [r.owner, "POST", "/app-hostname/check", {}],
-        [r.owner, "DELETE", "/app-hostname", {}],
         [r.owner, "PUT", "/preview-hostname", { hostname: "preview.example.com" }],
         [r.owner, "POST", "/preview-hostname/check", {}],
-        [r.owner, "DELETE", "/preview-hostname", {}],
-        [r.owner, "POST", `/apps/${label}/delete-data`, { confirm: label }],
       ];
       for (const [who, method, rest, body] of writes) {
         expect(refused(await api(who, method, path(r, rest), body)), `${method} ${rest}`).toEqual([409, "ship_off"]);
@@ -189,6 +184,27 @@ describe("the room's Ship switch (issue 891, ruling 23)", () => {
       const approved = await api(r.owner, "POST", path(r, `/releases/${rel}/approve`), {});
       expect(approved.status, approved.text).toBe(200);
       expect(approved.body.state).toBe("queued");
+    });
+  });
+
+  it("lets every takedown through while Ship is off (ruling 36): decline, delete the preview and the app's data, remove a hostname, switch release off", async () => {
+    const r = await room();
+    await switchedOn(async () => {
+      const waiting = await api(r.requester, "POST", path(r, "/releases"), { task_id: TASK, commit_sha: SHA });
+      expect(waiting.status, waiting.text).toBe(200);
+      const label = (await all(r.room, "SELECT label FROM app_label"))[0].label as string;
+      expect((await setShip(r, false)).status).toBe(200);
+      const declined = await api(r.owner, "POST", path(r, `/releases/${waiting.body.id}/decline`), {});
+      expect([declined.status, declined.body?.state], declined.text).toEqual([200, "declined"]);
+      for (const [method, rest, body] of [["DELETE", "/preview", {}], ["DELETE", "/app-hostname", {}], ["DELETE", "/preview-hostname", {}], ["POST", `/apps/${label}/delete-data`, { confirm: label }]] as const) {
+        const answer = await api(r.owner, method, path(r, rest), body);
+        expect(answer.code, `${method} ${rest}: ${answer.text}`).not.toBe("ship_off");
+        expect(answer.status, `${method} ${rest}: ${answer.text}`).toBe(200);
+      }
+      const off = await api(r.owner, "PUT", path(r, "/release-config"), { enabled: false, expected_version: 3 });
+      expect([off.status, off.body?.enabled, off.body?.version], off.text).toEqual([200, false, 4]);
+      // Switching it back on is not a takedown, so it waits for Ship.
+      expect(refused(await api(r.owner, "PUT", path(r, "/release-config"), { enabled: true, expected_version: 4 }))).toEqual([409, "ship_off"]);
     });
   });
 

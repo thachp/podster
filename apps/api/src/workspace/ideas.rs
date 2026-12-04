@@ -1162,9 +1162,51 @@ fn attachments(sql: &SqlStorage, caller: &Caller, idea: &str) -> R<Value> {
     Ok(json!(shown))
 }
 
+/// Scrubs a file's name from every answer kept for a replay: the `createUpload` answer that names it as `$.id`, and every
+/// answer about its idea (`$.id` the idea) that lists it in `$.attachments`, which loses that entry (IDEAS.md section 11.5).
+fn scrub_file_answers(sql: &SqlStorage, idea: &str, object: &str) -> R<()> {
+    exec(
+        sql,
+        "UPDATE idempotency SET response_json = json_set(response_json, '$.name', '')
+           WHERE json_valid(response_json) AND json_extract(response_json, '$.id') = ?",
+        vec![object.into()],
+    )?;
+    exec(
+        sql,
+        "UPDATE idempotency SET response_json = json_set(response_json, '$.attachments',
+             (SELECT json_group_array(json(value)) FROM json_each(response_json, '$.attachments') WHERE json_extract(value, '$.id') IS NOT ?))
+           WHERE json_valid(response_json) AND json_extract(response_json, '$.id') = ? AND json_type(response_json, '$.attachments') = 'array'",
+        vec![object.into(), idea.into()],
+    )
+}
+
+/// Forgets the files of ideas whose upload never finished and was dropped (`objects::drop_upload`, `objects::drop_uploads_of`,
+/// `removal::drop_abandoned`): no `stored_object` row is left, so there is no file to mark as an idea's. Each such row goes,
+/// and the dropped upload's name is scrubbed from kept answers, in the dropping transaction.
+pub(super) fn forget_dropped(sql: &SqlStorage) -> R<()> {
+    let gone = rows(
+        sql,
+        "SELECT idea_id, asset_id FROM idea_attachment a WHERE NOT EXISTS (SELECT 1 FROM stored_object o WHERE o.id = a.asset_id)",
+        vec![],
+    )?;
+    for row in &gone {
+        let (idea, object) = (
+            row["idea_id"].as_str().unwrap_or_default(),
+            row["asset_id"].as_str().unwrap_or_default(),
+        );
+        scrub_file_answers(sql, idea, object)?;
+        exec(
+            sql,
+            "DELETE FROM idea_attachment WHERE idea_id = ? AND asset_id = ?",
+            vec![idea.into(), object.into()],
+        )?;
+    }
+    Ok(())
+}
+
 /// Takes one file off the idea: its bytes removed and purged as the upload policy purges, its name emptied, and its name
 /// scrubbed from every answer kept for a replay. The row naming it stays, so it's never read as an input asset.
-fn take_off(sql: &SqlStorage, caller: &Caller, object: &str, now: i64) -> R<()> {
+fn take_off(sql: &SqlStorage, caller: &Caller, idea: &str, object: &str, now: i64) -> R<()> {
     super::removal::remove(
         sql,
         &super::removal::Remover {
@@ -1179,25 +1221,23 @@ fn take_off(sql: &SqlStorage, caller: &Caller, object: &str, now: i64) -> R<()> 
         "UPDATE stored_object SET name = '' WHERE id = ?",
         vec![object.into()],
     )?;
-    exec(
-        sql,
-        "UPDATE idempotency SET response_json = json_set(response_json, '$.name', '')
-           WHERE json_valid(response_json) AND json_extract(response_json, '$.id') = ?",
-        vec![object.into()],
-    )
+    scrub_file_answers(sql, idea, object)
 }
 
 /// Takes every file off an erased idea, in the erasure's transaction.
 fn take_off_all(sql: &SqlStorage, caller: &Caller, idea: &str, now: i64) -> R<()> {
+    // An upload dropped before it finished has no file left to take off; its row goes and its name is scrubbed.
+    forget_dropped(sql)?;
     let found = rows(
         sql,
-        "SELECT asset_id FROM idea_attachment WHERE idea_id = ?",
+        "SELECT a.asset_id FROM idea_attachment a JOIN stored_object o ON o.id = a.asset_id WHERE a.idea_id = ?",
         vec![idea.into()],
     )?;
     for row in &found {
         take_off(
             sql,
             caller,
+            idea,
             row["asset_id"].as_str().unwrap_or_default(),
             now,
         )?;
@@ -1214,12 +1254,13 @@ pub(super) fn handle_detach(
     now: i64,
 ) -> R<Value> {
     may_attach(sql, caller, idea)?;
+    // An upload dropped before it finished has no file left: its row goes first, and it then answers as not the idea's.
+    forget_dropped(sql)?;
     if idea_of_file(sql, object)?.as_deref() != Some(idea) {
         return Err(super::downloads::file_not_found());
     }
-    take_off(sql, caller, object, now)?;
-    let read = full(sql, caller, &one(sql, idea)?)?;
-    Ok(read)
+    take_off(sql, caller, idea, object, now)?;
+    full(sql, caller, &one(sql, idea)?)
 }
 
 /// The files a triager ticked to link to the task an idea is accepted into: each one of this idea's, at most its three.

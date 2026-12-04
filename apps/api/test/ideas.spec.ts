@@ -726,6 +726,53 @@ describe("an idea's files (slice I5)", () => {
   });
 });
 
+describe("an idea's files whose upload never finished, and kept answers (review of PR 948)", () => {
+  const keptAbout = (r: Room, id: string) => all(r.id, "SELECT response_json FROM idempotency WHERE json_extract(response_json, '$.id') = ?", id);
+
+  it("lets the sender erase an idea whose upload was dropped as abandoned, leaving no name anywhere", async () => {
+    const r = await room();
+    await turnOn(r);
+    const idea = await sent(r);
+    const ready = await ideaFile(r, r.guest, idea.id);
+    const open = await startUpload(r, r.guest, { idea_id: idea.id });
+    expect(open.status, open.text).toBe(200);
+    // An hour past its grant and more: the room's sweep drops the row, and the idea no longer names it.
+    await inRoom(r.id, (sql) => sql.exec("UPDATE stored_object SET upload_expires_at = ? WHERE id = ?", Date.now() - 2 * 60 * 60 * 1000, open.body.id));
+    await alarmPass(stub(r.id));
+    expect(await all(r.id, "SELECT id FROM stored_object WHERE id = ?", open.body.id)).toEqual([]);
+    expect(await all(r.id, "SELECT asset_id FROM idea_attachment WHERE idea_id = ?", idea.id)).toEqual([{ asset_id: ready }]);
+    // A row left from before this fix, with no file under it, doesn't stop the erasure either.
+    const orphan = await startUpload(r, r.guest, { idea_id: idea.id });
+    await inRoom(r.id, (sql) => sql.exec("DELETE FROM stored_object WHERE id = ?", orphan.body.id));
+    const erased = await act(r, idea.id, "erase", { version: 1 }, r.guest);
+    expect(erased.status, erased.text).toBe(200);
+    expect(erased.body.attachments).toEqual([]);
+    expect(await all(r.id, "SELECT asset_id FROM idea_attachment WHERE idea_id = ?", idea.id)).toEqual([{ asset_id: ready }]);
+    const kept = (await all(r.id, "SELECT response_json FROM idempotency")).map((a: any) => a.response_json).join("");
+    expect(kept).not.toContain("stuck-here.png");
+    expect(await all(r.id, "SELECT count(*) AS n FROM stored_object WHERE name = 'stuck-here.png'")).toEqual([{ n: 0 }]);
+  });
+
+  it("takes a removed file out of every kept answer about its idea", async () => {
+    const r = await room();
+    await turnOn(r);
+    const idea = await sent(r);
+    const first = await ideaFile(r, r.guest, idea.id);
+    const second = await ideaFile(r, r.guest, idea.id);
+    const edited = await act(r, idea.id, "update", { version: 1, title: "Search orders by customer name" }, r.guest);
+    expect(edited.body.attachments.map((f: any) => f.id)).toEqual([first, second]);
+    const off = await api(r.guest, "DELETE", path(r, `/ideas/${idea.id}/attachments/${first}`));
+    expect(off.status, off.text).toBe(200);
+    const answers = (await keptAbout(r, idea.id)).map((a: any) => JSON.parse(a.response_json));
+    expect(answers.length).toBeGreaterThan(1);
+    for (const answer of answers) {
+      expect((answer.attachments as any[]).map((f) => f.id)).not.toContain(first);
+    }
+    expect(answers.some((answer) => (answer.attachments as any[]).some((f) => f.id === second))).toBe(true);
+    expect((await keptAbout(r, first)).map((a: any) => JSON.parse(a.response_json).name)).toEqual([""]);
+  });
+});
+
 describe("Ideas notifications (slice I5, IDEAS.md section 11.3)", () => {
   const notices = async (r: Room, who: Who) => {
     const answer = await api(who, "GET", "/v1/notifications");

@@ -227,6 +227,8 @@ fn drop_upload(sql: &SqlStorage, actor: &str, actor_kind: &str, id: &str, now: i
         "DELETE FROM stored_object WHERE id = ? AND state = 'uploading'",
         vec![id.into()],
     )?;
+    // An idea's upload leaves no file for the idea to name (slice I5).
+    super::ideas::forget_dropped(sql)?;
     // An attempt may still be writing, and its row is gone, so the sweep looks again once that attempt can't be.
     removal::row_dropped(sql, now)
 }
@@ -263,6 +265,7 @@ pub(super) fn drop_uploads_of(
         "DELETE FROM stored_object WHERE uploaded_by = ? AND state = 'uploading'",
         vec![principal.into()],
     )?;
+    super::ideas::forget_dropped(sql)?;
     // An attempt of theirs may still be writing, and its row is gone now, so the sweep looks again once that attempt has ended.
     if !found.is_empty() {
         removal::row_dropped(sql, now)?;

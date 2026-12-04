@@ -28,7 +28,10 @@
 //      counted against its app's write budget (`counter.ts`, by the app's label) and then sent to the app with its
 //      body, and over the budget, or with a budget that can't be read, it is refused and the app never sees it. Every
 //      answer for a host with code is never kept and is readable by the origin `null` only. With the switch off, a
-//      host with code serves nothing, as before 2026-11-25.
+//      host with code serves nothing, as before 2026-11-25. A read to a host with code is counted against its app's
+//      read-dispatch cap (`counter.ts`'s `readCounter`, by the app's label, F-1 option A) before it is sent on, and over
+//      that cap, or with one that can't be read, it is refused and the app's code never runs. A static host's reads
+//      are never counted.
 //   7. The script that entry names, asked of the namespace, with a request built from nothing: three of the
 //      visitor's headers and nothing else of the visitor's. For a static host, a script that isn't there and any other
 //      rejection of the dispatch are both not-found: a cached entry can name a script a takedown just deleted.
@@ -61,7 +64,7 @@
 // One thing is logged, and only for a dispatch that failed: its fixed class and the release's ID (`DispatchLog`).
 // Nothing else of a request is ever logged: no message, host, label, path, header or body (ADR 0010's "Logs").
 import { BUDGET_REFUSAL_STATUS, retryAfterSeconds } from "./budget";
-import type { WriteGate } from "./counter";
+import { READ_BUDGET_REFUSAL_STATUS, type ReadGate, type ReadRefusal, type WriteGate } from "./counter";
 import { HOLD_MS, holdBody } from "./hold";
 import type { DispatchLimits } from "./limits";
 import { customEntryKind, defaultEntryKind, defaultHostLabel, isHost, isWrittenHost, onDomain, scriptLabel, scriptRelease, STOP_KEY } from "./names";
@@ -155,6 +158,12 @@ export interface Deps {
    * write is sent to the app, and never for anything else. With the switch off it is never asked.
    */
   writes: WriteGate;
+  /**
+   * The read-dispatch counter (F-1, option A): asked once for each `GET` or `HEAD` to a host with code that passes
+   * every rule here, right before it is sent to the app's code, and never for anything else: not a static host's read,
+   * not a preflight, not a read refused before dispatch. With the switch off it is never asked.
+   */
+  reads: ReadGate;
   /** Where a failed dispatch's line goes. The Worker's entry writes it to the Worker's log; a test keeps it. */
   log: (line: DispatchLog) => void;
   /** Previews, when configured; null and every preview host is not-found. A production host never reads it. */
@@ -377,6 +386,17 @@ async function bodyWithin(request: Request): Promise<Uint8Array<ArrayBuffer> | n
 }
 
 /**
+ * The headers on a cap's refusal: for a spent cap, when to come back, as a `Retry-After` in whole seconds. The wait is
+ * readable by the page, so it can tell its visitor when to try again. A preview page is same-origin, so it reads the
+ * header with no exposure, and no preview answer carries any `Access-Control-` header.
+ */
+function budgetWait(refusal: { code: string; retryAfterMs?: bigint }, site: Site): Record<string, string> {
+  if (refusal.retryAfterMs === undefined) return {};
+  const expose: Record<string, string> = site.preview ? {} : { "access-control-expose-headers": "retry-after" };
+  return { "retry-after": String(retryAfterSeconds(refusal.retryAfterMs)), ...expose };
+}
+
+/**
  * A request to a host whose release carries code. The rules for its kind come first, each refusal with its own code
  * and status, so a page can tell what it got wrong. Then, with the switch off, a read or an allowed preflight is
  * refused `503 code_apps_off` and nothing of the app runs. With it on:
@@ -393,6 +413,9 @@ async function bodyWithin(request: Request): Promise<Uint8Array<ArrayBuffer> | n
  *   counts (the plan's S6). A write this Worker refuses itself, before the count, isn't counted. The count is the
  *   app's, by its label, the same across its releases and its hosts. Over the budget, `429` with when to come back; a
  *   budget that can't be read, `503`.
+ * - **A read** is counted first too, against its app's read-dispatch cap (F-1, option A), since an app's code can write
+ *   to its store while it handles one. Over the cap, `429` with when to come back; a cap that can't be read, `503`; and
+ *   the app's code is never asked. A static host's reads are never counted, so its files are still served.
  *
  * A script that isn't there is not-found; any other failure of the dispatch, an app that throws or passes a limit
  * among them, is `502 app_error`, with nothing of the app's message in it; so is an answer whose body fails while it is
@@ -438,11 +461,7 @@ async function codeHost(request: Request, url: URL, site: Site, script: string, 
     const budget = label === null ? null : await deps.writes.admit(label);
     if (budget === null || !budget.ok) {
       const refusal = budget === null ? ({ code: "write_budget_unknown" } as const) : budget.refusal;
-      // The wait is readable by the page, so it can tell its visitor when to try again. A preview page is same-origin,
-      // so it reads the header with no exposure, and no preview answer carries any `Access-Control-` header.
-      const expose: Record<string, string> = site.preview ? {} : { "access-control-expose-headers": "retry-after" };
-      const wait: Record<string, string> = refusal.code === "write_budget_spent" ? { "retry-after": String(retryAfterSeconds(refusal.retryAfterMs)), ...expose } : {};
-      return asCode(BUDGET_REFUSAL_STATUS[refusal.code], refusal.code, wait);
+      return asCode(BUDGET_REFUSAL_STATUS[refusal.code], refusal.code, budgetWait(refusal, site));
     }
     // Then sent on.
     const answer = await dispatch(deps, script, requestForApp(request, url, "write", body), limits);
@@ -460,7 +479,14 @@ async function codeHost(request: Request, url: URL, site: Site, script: string, 
     fixedHeaders(headers, site, true, CODE_ALLOW_ORIGIN);
     return bodiless ? new Response(null, { status: answer.status, headers }) : await sendHeld(deps, script, answer, headers, () => asCode(502, "app_error"));
   }
-  // A read, sent on exactly as a static host's is: the visitor's URL, so its exact path and query, and three headers.
+  // A read: counted first against the app's read-dispatch cap (F-1), so a read over it never runs the app's code.
+  const label = scriptLabel(script);
+  const counted = label === null ? null : await deps.reads.admit(label);
+  if (counted === null || !counted.ok) {
+    const refusal: ReadRefusal = counted === null ? { code: "read_budget_unknown" } : counted.refusal;
+    return asCode(READ_BUDGET_REFUSAL_STATUS[refusal.code], refusal.code, budgetWait(refusal, site));
+  }
+  // Then sent on exactly as a static host's is: the visitor's URL, so its exact path and query, and three headers.
   const answer = await dispatch(deps, script, requestForApp(request, url, "read"), limits);
   if (answer === "missing") return asCode(404, "not_found", { "clear-site-data": '"cache"' });
   if (answer === "error") return asCode(502, "app_error");

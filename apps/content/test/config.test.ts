@@ -119,9 +119,10 @@ describe("the package can't be deployed by accident", () => {
     const config = JSON.parse(read("wrangler.jsonc").replace(/^\s*\/\/.*$/gm, ""));
     expect(Object.keys(config).sort()).toEqual(["account_id", "compatibility_date", "dispatch_namespaces", "durable_objects", "kv_namespaces", "main", "migrations", "name", "preview_urls", "vars", "workers_dev"]);
     // Its variables: the content domain, a placeholder under `.invalid` that nobody can hold; the write cap's two
-    // settings, the owner's figures of 2026-11-16; and the dispatch's two limits, the architect's figures of 2026-11-25.
+    // settings, the owner's figures of 2026-11-16; the read-dispatch cap's two settings, 20,000 per 10 minutes (F-1,
+    // option A, 2026-12-03); and the dispatch's two limits, the architect's figures of 2026-11-25.
     // Each a decimal string. The code holds no default for any of them.
-    expect(config.vars).toEqual({ CONTENT_DOMAIN: "content-domain.invalid", WRITE_BUDGET_WRITES: "300", WRITE_BUDGET_WINDOW_MS: "600000", APP_LIMIT_CPU_MS: "50", APP_LIMIT_SUBREQUESTS: "50" });
+    expect(config.vars).toEqual({ CONTENT_DOMAIN: "content-domain.invalid", WRITE_BUDGET_WRITES: "300", WRITE_BUDGET_WINDOW_MS: "600000", READ_BUDGET_READS: "20000", READ_BUDGET_WINDOW_MS: "600000", APP_LIMIT_CPU_MS: "50", APP_LIMIT_SUBREQUESTS: "50" });
     expect([config.workers_dev, config.preview_urls]).toEqual([false, false]);
     for (const key of ["route", "routes", "env", "triggers", "services", "d1_databases", "r2_buckets", "queues", "tail_consumers", "secrets_store_secrets", "assets", "build"]) expect(config, key).not.toHaveProperty(key);
     // The write counter: one class, this Worker's own (no `script_name`, so it binds no other Worker's class), made
@@ -216,7 +217,7 @@ describe("the Worker reaches nothing but its three bindings", () => {
   it("reads one namespace, asks one dispatch namespace and its own write counter, and names no other binding, host or secret", () => {
     expect(sources.map(([name]) => name).sort()).toEqual(["budget.ts", "counter.ts", "handle.ts", "hold.ts", "index.ts", "limits.ts", "names.ts", "preview.ts", "requests.ts"]);
     const all = sources.map(([, text]) => text).join("\n");
-    expect([...new Set([...all.matchAll(/env\.([A-Z_]+)/g)].map((match) => match[1]))].sort()).toEqual(["APPS", "APP_LIMIT_CPU_MS", "APP_LIMIT_SUBREQUESTS", "CONTENT_DOMAIN", "PREVIEW_ACCESS_ORIGIN", "PREVIEW_APPS", "PREVIEW_PUBLIC_KEYS", "SERVE", "WRITE_BUDGET_WINDOW_MS", "WRITE_BUDGET_WRITES", "WRITE_COUNTER"]);
+    expect([...new Set([...all.matchAll(/env\.([A-Z_]+)/g)].map((match) => match[1]))].sort()).toEqual(["APPS", "APP_LIMIT_CPU_MS", "APP_LIMIT_SUBREQUESTS", "CONTENT_DOMAIN", "PREVIEW_ACCESS_ORIGIN", "PREVIEW_APPS", "PREVIEW_PUBLIC_KEYS", "READ_BUDGET_READS", "READ_BUDGET_WINDOW_MS", "SERVE", "WRITE_BUDGET_WINDOW_MS", "WRITE_BUDGET_WRITES", "WRITE_COUNTER"]);
     // Nothing is logged for a request but a failed dispatch's line (ADR 0010's "Logs"): one console call, in the entry,
     // with the line's two fields and nothing else. The counter logs nothing.
     expect([...all.matchAll(/\bconsole\b/g)]).toHaveLength(1);
@@ -247,8 +248,12 @@ describe("the Worker reaches nothing but its three bindings", () => {
     const counter = await import("../src/counter");
     expect(entry.WriteCounter).toBe(counter.WriteCounter);
     expect(Object.keys(entry).sort()).toEqual(["WriteCounter", "default"]);
-    // The counter is reached by the handler's one write path, through the binding, and by nothing else.
-    expect(read("src/index.ts").match(/env\.WRITE_COUNTER/g)).toHaveLength(1);
+    // The counter is reached by the handler's one write path and its one code-running read path (F-1), each through
+    // the binding, and by nothing else.
+    const index = read("src/index.ts");
+    expect(index.match(/env\.WRITE_COUNTER/g)).toHaveLength(2);
+    expect(index).toContain("writes: writeCounter(env.WRITE_COUNTER, capFromSettings(env.WRITE_BUDGET_WRITES, env.WRITE_BUDGET_WINDOW_MS)),");
+    expect(index).toContain("reads: readCounter(env.WRITE_COUNTER, capFromSettings(env.READ_BUDGET_READS, env.READ_BUDGET_WINDOW_MS)),");
   });
 
   it("keeps the code-apps switch a constant that nothing configures, flipped either way in one line", () => {

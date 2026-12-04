@@ -127,25 +127,44 @@ pub(crate) async fn record_operator_action(
     subject: &str,
     action: &str,
 ) {
-    let begin = json!({ "operator": operator, "subject_kind": subject_kind, "subject": subject, "action": action, "reason": "other" });
-    let recorded = async {
-        let mut begun = call(env, "/action-begin", Method::Post, Some(begin)).await?;
-        let seq: Value = begun.json().await?;
-        call(
-            env,
-            "/action-end",
-            Method::Post,
-            Some(json!({ "seq": seq["seq"], "outcome": "done" })),
-        )
-        .await?;
-        Ok::<_, ApiError>(())
-    };
-    if recorded.await.is_err() {
+    if try_record_operator_action(env, operator, subject_kind, subject, action, "other")
+        .await
+        .is_err()
+    {
         console_error!(
             "{}",
             json!({ "at": "operator_action.not_recorded", "operator": operator, "subject": subject, "action": action })
         );
     }
+}
+
+/// Writes an operator's action, with its reason code, into the operators' record, and says whether it was written, so a
+/// caller that must not lose it (a person's payout flag, issue 846) can answer a failure and be asked again.
+pub(crate) async fn try_record_operator_action(
+    env: &Env,
+    operator: &str,
+    subject_kind: &str,
+    subject: &str,
+    action: &str,
+    reason: &str,
+) -> R<()> {
+    let begin = json!({ "operator": operator, "subject_kind": subject_kind, "subject": subject, "action": action, "reason": reason });
+    let mut begun = call(env, "/action-begin", Method::Post, Some(begin)).await?;
+    if begun.status_code() != 200 {
+        return Err(ApiError::internal("operator record unavailable"));
+    }
+    let seq: Value = begun.json().await?;
+    let ended = call(
+        env,
+        "/action-end",
+        Method::Post,
+        Some(json!({ "seq": seq["seq"], "outcome": "done" })),
+    )
+    .await?;
+    if ended.status_code() != 200 {
+        return Err(ApiError::internal("operator record unavailable"));
+    }
+    Ok(())
 }
 
 /// The deployment's operators as configured, for `parse_operators`: a secret on staging, which the owner sets

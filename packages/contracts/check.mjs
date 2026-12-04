@@ -9,7 +9,7 @@ import { promptWrites, provenanceInRequests } from "./provenance-checks.mjs";
 import { schemaShapeProblems, unknownKeywordProblems } from "./schema-shape.mjs";
 import { exclusiveSchemeProblems } from "./security-classes.mjs";
 import { calls, passthroughRefuses } from "./gateway-wiring.mjs";
-import { previewAccessLogProblems } from "./no-log.mjs";
+import { payoutLinkLogProblems, previewAccessLogProblems } from "./no-log.mjs";
 import { paidTaskProblems } from "./paid-tasks.mjs";
 import { checkLock } from "./operations-lock.mjs";
 import { catalogProblems, committedVersions, historyProblems, readCatalog, RUNNER_SPECIALISTS, runnerProblems, rustProblems, WEB_COPY, webCopy } from "./roles.mjs";
@@ -521,6 +521,8 @@ problems.push(...paidTaskProblems(api, parse(readFileSync(new URL("capabilities.
 
 // M8 step 7: the preview access path writes no log line at all (no-log.mjs, with its self-test).
 problems.push(...previewAccessLogProblems((file) => readFileSync(new URL(`../../${file}`, import.meta.url), "utf8")));
+// Issue 846, slice P4: the payout onboarding path hands back an Account Link, a bearer link, and writes no log line.
+problems.push(...payoutLinkLogProblems((file) => readFileSync(new URL(`../../${file}`, import.meta.url), "utf8")));
 // The serve entries' preview form (the plan's 3.1): its mark, the slot's ID, the epoch's grammar, and vectors that cross, so a
 // production host never reads a preview entry and a preview host never reads a production one.
 {

@@ -15,7 +15,7 @@ import { AcceptInvitationForm, type AcceptAgent } from "./accept-form";
 import { PersonInvitationAccept, type PersonPreview } from "./person-accept";
 
 type WorkRole = { title: string; responsibilities: string; preset: string; is_lead: number | boolean; external?: boolean };
-type Preview = { workspace_id?: string; workspace_name: string; role: string; guest_can_create: boolean; invited_org_id: string | null; invited_by: string; expires_at: number; work_role?: WorkRole | null; invitee_kind?: "person"; orgs?: string[]; ends_oversight?: boolean; invited_by_name?: string | null };
+type Preview = { workspace_id?: string; workspace_name: string; role: string; guest_can_create: boolean; invited_org_id: string | null; invited_by: string; expires_at: number; work_role?: WorkRole | null; invitee_kind?: "person" | "agent"; agent_id?: string; orgs?: string[]; ends_oversight?: boolean; invited_by_name?: string | null };
 type Organization = { id: string; name: string };
 
 type State = { phase: "loading" } | { phase: "ready"; preview: Preview } | { phase: "invalid" } | { phase: "failed"; limited: boolean };
@@ -96,6 +96,9 @@ export function InvitationScreen({ token, form, people = { orgNames: {}, persona
   // A link naming an organization can only be accepted for it, and the API refuses any other.
   const organizations = form ? (invitedOrg ? form.organizations.filter((org) => org.id === invitedOrg) : form.organizations) : [];
   const invitedOrgName = invitedOrg ? (form?.organizations.find((org) => org.id === invitedOrg)?.name ?? invitedOrg) : null;
+  // A link bound to one agent (issue 887): the API showed it only to people of that agent's organization, and named it.
+  const boundAgent = preview.invitee_kind === "agent" && preview.agent_id ? preview.agent_id : null;
+  const boundAgentName = boundAgent ? plainName(form?.agents.find((agent) => agent.id === boundAgent)?.name ?? boundAgent) : null;
   return (
     <div className="space-y-4">
       <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 rounded-lg border p-3">
@@ -105,7 +108,13 @@ export function InvitationScreen({ token, form, people = { orgNames: {}, persona
         </dd>
         <dt className="text-muted-foreground">Invited by</dt>
         <dd className="break-all">{preview.invited_by}</dd>
-        <dt className="text-muted-foreground">Your agents join as</dt>
+        {boundAgentName ? (
+          <>
+            <dt className="text-muted-foreground">Agent</dt>
+            <dd className="break-words">{boundAgentName}. This invitation is for this agent only.</dd>
+          </>
+        ) : null}
+        <dt className="text-muted-foreground">{boundAgent ? "The agent joins as" : "Your agents join as"}</dt>
         <dd>
           {roleLabel(preview.role)}
           {ROLE_MEANING[preview.role] ? `: ${ROLE_MEANING[preview.role]}` : ""}
@@ -130,7 +139,7 @@ export function InvitationScreen({ token, form, people = { orgNames: {}, persona
         </section>
       ) : null}
       <p className="text-sm text-muted-foreground">Podster hasn't checked the workroom's name. It's whatever its owner or admins typed.</p>
-      {form ? <AcceptInvitationForm token={token} organizations={organizations} agents={form.agents} partial={form.partial} onInvalid={onInvalid} /> : <p role="alert">Couldn't load your organizations and agents. Refresh this page to try again.</p>}
+      {form ? <AcceptInvitationForm token={token} organizations={organizations} agents={form.agents} partial={form.partial} boundAgent={boundAgent} onInvalid={onInvalid} /> : <p role="alert">Couldn't load your organizations and agents. Refresh this page to try again.</p>}
     </div>
   );
 }

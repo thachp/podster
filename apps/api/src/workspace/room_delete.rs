@@ -75,6 +75,8 @@ const ERASED: &[&str] = &[
     "expected_output",
     "asset_link",
     "invitation_invitee",
+    // An invitation bound to one agent (issue 887, step 90): an agent ID, naming the invitation, so it goes first.
+    "invitation_agent",
     "invitation",
     "idempotency",
     "denial",

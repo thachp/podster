@@ -3,6 +3,7 @@ import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { alarmPass, alarmQuiet, clearAlarm, manualAlarms, runAlarm } from "./alarm";
 import { recordMerges, syncBranch } from "./release-moves";
+import { fakeIds } from "./fake-ids";
 
 // M6 step 5, the second PR: starting a release's upload, committing it live, and ending one that can't go on (ADR
 // 0010's "The release job", steps 1 and 5). Nothing takes a release's request yet (step 6) and nothing calls these
@@ -56,7 +57,7 @@ const REL = `rel_${"5c".repeat(16)}`;
 const PREV = `rel_${"4b".repeat(16)}`;
 const OTHER = `rel_${"6d".repeat(16)}`;
 const SHA = "cd".repeat(20);
-const REPO_ID = 987650001;
+const REPO_ID = fakeIds("release-commit").id(0);
 const TASK = "tsk_rc_1";
 const HOUR = 60 * 60 * 1000;
 let rooms = 0;

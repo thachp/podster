@@ -3,6 +3,7 @@ import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { alarmPass, alarmQuiet, manualAlarms } from "./alarm";
 import { recordMerges, syncBranch } from "./release-moves";
+import { fakeIds } from "./fake-ids";
 
 // M6 step 6, 6f: a person approves or declines a release awaiting approval (`approveRelease`, `declineRelease`), the
 // second half of ADR 0010's "a `deploy_release` command, then a person's approval". Approval reads every outside fact
@@ -61,7 +62,7 @@ const ENV_AGENTS = {
 };
 
 const SHA = "a7".repeat(20);
-const REPO_ID = 987650306;
+const REPO_ID = fakeIds("release-approval").id(0);
 const TASK = "tsk_ra_1";
 const T = 1_800_000_000_000;
 let rooms = 0;

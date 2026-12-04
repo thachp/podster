@@ -3,6 +3,7 @@ import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { alarmQuiet, manualAlarms } from "./alarm";
 import { recordMerges, syncBranch } from "./release-moves";
+import { fakeIds } from "./fake-ids";
 
 // Issue 835, slice R3 (docs/spec/RELEASE-BRANCHES.md 3.1 to 3.3 and 4.2): GitHub's own word on the Release branch at a
 // request, and the room's release candidate read (`getReleaseCandidate`). The room's rows say which commit is the
@@ -45,7 +46,7 @@ async function switchedOn<T>(run: () => Promise<T>): Promise<T> {
   try { return await run(); } finally { await BINDINGS.DB.prepare("DROP TABLE test_releases_on").run(); }
 }
 
-const REPO_ID = 987650835;
+const REPO_ID = fakeIds("release-branch-check").id(0);
 /** GitHub's stand-in for this file's repository alone. */
 const github = (path: string, body?: unknown) => fetch(`https://github-release-fake.example.com${path}?repo=${REPO_ID}`, body === undefined ? undefined : { method: "POST", body: JSON.stringify(body) });
 const calls = async () => ((await (await github("/state")).json()) as { calls: { path: string }[] }).calls.map((call) => call.path);

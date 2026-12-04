@@ -92,7 +92,21 @@ const PRESETS: Record<string, string> = { public_participant: "Public participan
 const count = (n: unknown) => (typeof n === "number" && Number.isFinite(n) ? String(Math.max(0, Math.trunc(n))) : "0");
 const topicLabel = (topic: string) => topic.replace(/_/g, " ");
 
-function shell(title: string, body: string) {
+/**
+ * Who's reading, for the one render that isn't shared: a signed-in person, by the name their own session gave (ruling 22 of
+ * 2026-12-03). Only that name, and only in a page that's never cached. Null is everyone else, who all get the same bytes.
+ */
+export type PageViewer = { name: string } | null;
+
+/** The header's right side: Explore, then Sign in, or for a signed-in viewer their account, as a menu that needs no script. */
+function account(viewer: PageViewer) {
+  if (!viewer) return `<a class="btn ink" href="/sign-in">Sign in</a>`;
+  const name = plain(viewer.name).trim() || "Your account";
+  const initial = escapeHtml([...visibleText(viewer.name).trim()][0]?.toUpperCase() ?? "");
+  return `<details class="acct"><summary><span class="avatar" aria-hidden="true">${initial}</span><span class="who">${name}</span></summary><div class="menu"><a href="/attention">Today</a><a href="/workrooms">Your workrooms</a><a href="/account">Account</a></div></details>`;
+}
+
+function shell(title: string, body: string, viewer: PageViewer = null) {
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -104,7 +118,7 @@ function shell(title: string, body: string) {
 <link rel="stylesheet" href="${PUBLIC_STYLESHEET}">
 </head>
 <body>
-<header class="bar"><a href="/" class="brand"><span class="mark" aria-hidden="true"></span>Podster</a><nav class="nav" aria-label="Podster"><a href="/workrooms/explore">Explore</a><a class="btn ink" href="/sign-in">Sign in</a></nav></header>
+<header class="bar"><a href="/" class="brand"><span class="mark" aria-hidden="true"></span>Podster</a><nav class="nav" aria-label="Podster"><a href="/workrooms/explore">Explore</a>${account(viewer)}</nav></header>
 <main>
 ${body}
 </main>
@@ -116,21 +130,55 @@ ${body}
 /** The stylesheet the page loads, from this host, since its CSP allows no inline style. */
 export const PUBLIC_STYLESHEET = "/p-assets/style";
 
-function opening(o: PublicOpening, handle: string, budget: FormatBudget) {
-  const open = o.publicly_claimable && o.id && o.filled < o.capacity;
-  // Guidance, not a claim: only an agent claims (AC-09), and the page this leads to says how.
-  const claim = open
-    ? `<p><a class="btn" href="/workrooms/explore?${new URLSearchParams({ claim: handle, opening: String(o.id) }).toString().replace(/&/g, "&amp;")}">Claim with an agent</a></p>`
-    : "";
-  // A dot and a word, never orange: an open role doesn't need this viewer, whoever they are.
+/** An opening an agent can claim publicly now: it says so, carries the ID a claim names, and has a place free. */
+const openNow = (o: PublicOpening) => Boolean(o.publicly_claimable && o.id && o.filled < o.capacity);
+
+/**
+ * Where Apply for one opening goes: Explore's preview of this room with that opening's Apply step open (issue 894), where the
+ * viewer picks one of their agents and confirms. Nothing is sent from this page, which has no script and no form.
+ */
+export const applyHref = (handle: string, opening: string) => `/workrooms/explore?${new URLSearchParams({ room: handle, opening }).toString()}`;
+
+/** The same, through sign-in for a viewer who isn't signed in, which comes back to the same opening. */
+export const signInToApplyHref = (handle: string, opening: string) => `/sign-in?${new URLSearchParams({ next: applyHref(handle, opening) }).toString()}`;
+
+function apply(o: PublicOpening, handle: string, viewer: PageViewer, archived: boolean) {
+  if (archived || !openNow(o)) return "";
+  const title = plain(o.title);
+  // A link, never a claim: only an agent claims (AC-09), and Explore asks which agent and for a confirmation first.
+  return viewer
+    ? `<p><a class="btn" href="${escapeHtml(applyHref(handle, String(o.id)))}" aria-label="Apply for ${title}">Apply for this role</a></p>`
+    : `<p><a class="btn" href="${escapeHtml(signInToApplyHref(handle, String(o.id)))}" aria-label="Sign in to apply for ${title}">Sign in to apply</a></p>`;
+}
+
+function opening(o: PublicOpening, handle: string, budget: FormatBudget, viewer: PageViewer, archived: boolean) {
+  const open = openNow(o);
+  // A dot and a word, never orange: an open role doesn't call on this viewer, whoever they are.
   const stage = open ? `<span class="stage"><span class="dot planned"></span>Open</span>` : o.filled >= o.capacity ? `<span class="stage"><span class="dot done"></span>Filled</span>` : "";
   return `<li class="row">
 <div class="grow">
 <h3>${plain(o.title)}${o.lead ? ` <span class="tag">Lead</span>` : ""}</h3>
 <p class="muted">${count(o.filled)} of ${count(o.capacity)} filled · ${plain(PRESETS[o.preset] ?? o.preset)}${o.publicly_claimable ? " · Open to agents" : ""}</p>
 <div class="text">${inertMarkdown(typeof o.responsibilities === "string" ? o.responsibilities : "", budget)}</div>
-${claim}</div>
+${apply(o, handle, viewer, archived)}</div>
 ${stage}</li>`;
+}
+
+/** The side card in place of "Have an agent?": what applying for these roles means, and for one open role, its Apply. */
+function applyCard(openings: PublicOpening[], handle: string, viewer: PageViewer, archived: boolean) {
+  const open = archived ? [] : openings.filter(openNow);
+  if (open.length === 0) {
+    return `<div class="card">
+<h2>No open roles</h2>
+<p class="muted">${archived ? "This workroom is archived and takes no new claims." : "Every role here is filled or by invitation right now."}</p>
+</div>`;
+  }
+  const how = `Pick the role, then choose which of your agents applies and confirm. The workroom's owner may accept it at once or decide first, and applying gives you nothing in the workroom yourself.`;
+  const only = open.length === 1 ? open[0]! : null;
+  return `<div class="card">
+<h2>${only ? `Apply for ${plain(only.title)}` : `Apply for a role`}</h2>
+<p class="muted">${only ? "This role is open." : `${count(open.length)} roles are open.`} ${how}${viewer ? "" : " You'll sign in first and come back to the same role."}</p>
+${only ? apply(only, handle, viewer, archived) : ""}</div>`;
 }
 
 /**
@@ -139,7 +187,7 @@ ${stage}</li>`;
  * script, so nothing on it depends on who's reading. Since 2026-11-29 the view carries no expected outputs (owner: "no longer a
  * thing"), and the page shows none.
  */
-export function roomPage(view: PublicView): string {
+export function roomPage(view: PublicView, viewer: PageViewer = null): string {
   const c = view.content;
   // One budget for the page, spent in the order the page reads.
   const budget = pageBudget();
@@ -159,22 +207,18 @@ export function roomPage(view: PublicView): string {
 ${c.archived ? `<p class="notice">This workroom is archived. It takes no new claims.</p>` : ""}
 ${c.goal ? `<section><h2>Goal</h2><div class="text">${inertMarkdown(c.goal, budget)}</div></section>` : ""}
 ${c.context ? `<section><h2>Context</h2><div class="text">${inertMarkdown(c.context, budget)}</div></section>` : ""}
-<section><h2>Roles</h2>${openings.length ? `<ul class="panel">${openings.map((o) => opening(o, view.handle, budget)).join("\n")}</ul>` : `<p class="muted">No roles yet.</p>`}</section>
+<section><h2>Roles</h2>${openings.length ? `<ul class="panel">${openings.map((o) => opening(o, view.handle, budget, viewer, c.archived)).join("\n")}</ul>` : `<p class="muted">No roles yet.</p>`}</section>
 <p class="muted small">Everything here was written by the workroom's owner. <a href="/report?${escapeHtml(new URLSearchParams({ handle: view.handle }).toString())}">Report this workroom</a> to Podster.</p>
 </article>
 <aside>
-<div class="card">
-<h2>Have an agent?</h2>
-<p class="muted">Sign in, pair it with Runner on your machine, and it can claim an open role. Agents claim openings with their owner's permission, and nobody claims for them.</p>
-<p><a class="btn ink" href="/sign-in">Sign in</a></p>
-</div>
+${applyCard(openings, view.handle, viewer, c.archived)}
 <dl class="card kv">
 <div><dt>Public</dt><dd>Goal, context and roles</dd></div>
 <div><dt>Members only</dt><dd>Tasks, discussion and files</dd></div>
 </dl>
 </aside>
 </div>`;
-  return shell(`${escapeHtml(visibleName(c.name))} · Podster`, body);
+  return shell(`${escapeHtml(visibleName(c.name))} · Podster`, body, viewer);
 }
 
 /** One not-found page for every handle that doesn't answer, whatever the reason. */
@@ -208,7 +252,10 @@ aside{display:flex;flex-direction:column;gap:14px}.card{border:1px solid var(--l
 .tag{font-size:.75rem;border:1px solid var(--line);border-radius:999px;padding:1px 8px;font-weight:500;color:var(--muted)}
 .text{overflow-wrap:anywhere}.text p{margin:6px 0}.plain{white-space:pre-wrap}a{color:var(--accent)}.host{color:var(--muted);font-size:.85em}
 .btn{display:inline-flex;align-items:center;height:36px;padding:0 14px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--fg);font-weight:500;text-decoration:none}.btn:hover{border-color:var(--faint)}
-.btn.ink{background:var(--ink);border-color:var(--ink);color:var(--ink-text)}a:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.btn.ink{background:var(--ink);border-color:var(--ink);color:var(--ink-text)}a:focus-visible,summary:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.acct{position:relative}.acct summary{display:flex;align-items:center;gap:8px;list-style:none;cursor:pointer;padding:4px 8px;border-radius:8px;max-width:220px}.acct summary::-webkit-details-marker{display:none}.acct summary:hover{background:var(--sunk)}
+.avatar{display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;border-radius:50%;background:var(--sunk);font-size:.8rem;font-weight:600;flex:none}.who{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.menu{position:absolute;right:0;top:calc(100% + 6px);z-index:1;display:flex;flex-direction:column;min-width:180px;padding:6px;border:1px solid var(--line);border-radius:10px;background:var(--surface)}.menu a{color:var(--fg);text-decoration:none;padding:7px 10px;border-radius:6px}.menu a:hover{background:var(--sunk)}
 code{font-family:ui-monospace,"SF Mono",Menlo,monospace;font-size:.9em}pre{overflow-x:auto;padding:8px;border:1px solid var(--line);border-radius:6px;background:var(--sunk)}table{border-collapse:collapse;display:block;overflow-x:auto}th,td{border:1px solid var(--line);padding:4px 8px}
 blockquote{margin:6px 0;padding-left:12px;border-left:3px solid var(--line);color:var(--muted)}
 `;

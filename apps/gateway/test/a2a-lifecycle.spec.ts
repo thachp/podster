@@ -140,6 +140,25 @@ describe("what decides, and what's refused", () => {
     expect((await read(task)).metadata["podster.dev/status"]).toBe("offered");
   });
 
+  it("passes a specialists record on to the room, as MCP does, which refuses one for a plain run (issue 749, slice 5)", async () => {
+    const task = await make(guest.id);
+    const accepted = (await call("AcceptTask", { id: id(room, task), version: await versionOf(task) })).body.result;
+    const v = accepted.metadata["podster.dev/version"];
+    const record = [{ catalog_id: "product_manager", mode: "explicit", seq: 1, outcome: "completed", tool_calls: 2, refusals: 0 }];
+    const codeOf = (body: any) => body?.error?.data?.[0]?.metadata?.code;
+    expect(codeOf((await call("SubmitTask", { id: id(room, task), version: v, note: "Done.", specialists: record })).body)).toBe("specialist_record_invalid");
+    expect(codeOf((await call("ReleaseTask", { id: id(room, task), version: v, reason: "x", specialists: record })).body)).toBe("specialist_record_invalid");
+    expect((await mcpTool(guest.mcp, "submit_task", { workspace_id: room, task_id: task, version: v, note: "Done.", specialists: record, idempotency_key: crypto.randomUUID() })).code).toMatch(/specialist_record_invalid/);
+    // Its shape is checked here first, by name, and nothing reaches the room.
+    for (const specialists of ["product_manager", [{ ...record[0], note: "I planned it" }], [{ ...record[0], seq: "1" }], Array.from({ length: 21 }, () => record[0])]) {
+      const res = await call("SubmitTask", { id: id(room, task), version: v, specialists });
+      expect(reason(res.body), JSON.stringify(specialists).slice(0, 60)).toMatch(/INVALID|specialists/);
+      expect(JSON.stringify(res.body)).not.toContain("I planned it");
+    }
+    // An empty record is none, and the task is submitted.
+    expect((await call("SubmitTask", { id: id(room, task), version: v, note: "Done.", specialists: [] })).body.result.metadata["podster.dev/status"]).toBe("submitted");
+  });
+
   it("can't be used to act on someone else's behalf: a lead can't accept the guest's offer", async () => {
     const task = await make(guest.id);
     const res = await call("AcceptTask", { id: id(room, task), version: await versionOf(task) }, ON, lead.a2a);

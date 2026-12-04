@@ -30,6 +30,9 @@ pub enum SpecialistRefusal {
     NoneGranted,
     /// The task's specialist is no longer granted: its work can't go on as it.
     Revoked,
+    /// A submit's or release's record of the specialists that ran (slice 5) doesn't match the task's assignment or the
+    /// room's grant: a record for a plain run, another specialist, the wrong mode, or out of order.
+    RecordInvalid,
 }
 
 impl SpecialistRefusal {
@@ -42,6 +45,7 @@ impl SpecialistRefusal {
             SpecialistRefusal::NotGranted => "specialist_not_granted",
             SpecialistRefusal::NoneGranted => "no_specialist_granted",
             SpecialistRefusal::Revoked => "specialist_revoked",
+            SpecialistRefusal::RecordInvalid => "specialist_record_invalid",
         }
     }
 
@@ -138,6 +142,157 @@ pub fn is_revoked(specialist: &str, granted: &[String]) -> bool {
         granted.is_empty()
     } else {
         !granted.iter().any(|g| g == specialist)
+    }
+}
+
+// ---- The record of the specialists that ran (slice 5, section 5 and answer A6) ----
+
+/// The most entries one record holds: a task run as one named specialist has one, and Auto one a delegation.
+pub const MAX_SPECIALIST_RUNS: usize = 20;
+
+/// The largest count a record may give for tool calls or refusals.
+pub const MAX_SPECIALIST_COUNT: u32 = 100_000;
+
+/// How a specialist came to run: the one the task named, or chosen by Auto's lead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpecialistMode {
+    Explicit,
+    Auto,
+}
+
+impl SpecialistMode {
+    pub const ALL: [SpecialistMode; 2] = [SpecialistMode::Explicit, SpecialistMode::Auto];
+
+    // codes: reasons
+    pub fn code(self) -> &'static str {
+        match self {
+            SpecialistMode::Explicit => "explicit",
+            SpecialistMode::Auto => "auto",
+        }
+    }
+
+    pub fn parse(code: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|m| m.code() == code)
+    }
+}
+
+/// How a specialist's part of the run ended, as Runner's gate saw it: a fixed code, never anything the model wrote.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpecialistOutcome {
+    /// It gave a completed result.
+    Completed,
+    /// It answered blocked.
+    Blocked,
+    /// Runner's gate refused the delegation (Auto naming a specialist it may not run): it never ran.
+    Refused,
+    /// The room stopped granting it, or Runner stopped offering it, while it ran.
+    Revoked,
+    /// A cap stopped it: spend, turns or run time.
+    CapReached,
+    /// It ended any other way: a failed or stopped run, or a result Runner couldn't read.
+    Failed,
+}
+
+impl SpecialistOutcome {
+    pub const ALL: [SpecialistOutcome; 6] = [
+        SpecialistOutcome::Completed,
+        SpecialistOutcome::Blocked,
+        SpecialistOutcome::Refused,
+        SpecialistOutcome::Revoked,
+        SpecialistOutcome::CapReached,
+        SpecialistOutcome::Failed,
+    ];
+
+    // codes: reasons
+    pub fn code(self) -> &'static str {
+        match self {
+            SpecialistOutcome::Completed => "completed",
+            SpecialistOutcome::Blocked => "blocked",
+            SpecialistOutcome::Refused => "refused",
+            SpecialistOutcome::Revoked => "revoked",
+            SpecialistOutcome::CapReached => "cap_reached",
+            SpecialistOutcome::Failed => "failed",
+        }
+    }
+
+    pub fn parse(code: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|o| o.code() == code)
+    }
+}
+
+/// One entry of the record: which specialist, how it came to run, its place in the run's order, how it ended, and its
+/// gate's counts. Catalog IDs, fixed codes and numbers only.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpecialistRun {
+    pub catalog_id: String,
+    pub mode: SpecialistMode,
+    pub seq: u32,
+    pub outcome: SpecialistOutcome,
+    pub tool_calls: u32,
+    pub refusals: u32,
+}
+
+/// Whether the assignee's record of the specialists that ran holds against the task: what the task was assigned to run as
+/// (`assigned`, `None` for a plain run) and what the room grants the assignee now. The record is a report and authorizes
+/// nothing; this only keeps history from saying anything the task's assignment and the room's grant don't.
+///
+/// - An empty record holds for any task: a Runner may send none.
+/// - A plain run has no specialist to report.
+/// - Entries are numbered 1, 2, ... in order, with counts in range.
+/// - A task run as one named specialist reports exactly that one, `explicit`. It was advertised and granted when it was
+///   assigned, and may since have been revoked, which the record can say (`revoked`).
+/// - A task run as `auto` reports only `auto` entries, each a catalog ID. One that ran (`completed`, `blocked`,
+///   `cap_reached` or `failed`) must be granted now; one the gate refused, or that lost its grant, need only be in the
+///   catalog, since a refusal is recorded precisely because it wasn't granted.
+pub fn decide_record(
+    assigned: Option<&str>,
+    granted: &[String],
+    record: &[SpecialistRun],
+) -> Result<(), SpecialistRefusal> {
+    if record.is_empty() {
+        return Ok(());
+    }
+    if record.len() > MAX_SPECIALIST_RUNS
+        || record
+            .iter()
+            .any(|r| r.tool_calls > MAX_SPECIALIST_COUNT || r.refusals > MAX_SPECIALIST_COUNT)
+    {
+        return Err(SpecialistRefusal::Invalid);
+    }
+    let Some(assigned) = assigned else {
+        return Err(SpecialistRefusal::RecordInvalid);
+    };
+    if record
+        .iter()
+        .enumerate()
+        .any(|(at, r)| r.seq as usize != at + 1)
+    {
+        return Err(SpecialistRefusal::RecordInvalid);
+    }
+    if assigned == AUTO {
+        let holds = record.iter().all(|r| {
+            r.mode == SpecialistMode::Auto
+                && is_offered_catalog_id(&r.catalog_id)
+                && (matches!(
+                    r.outcome,
+                    SpecialistOutcome::Refused | SpecialistOutcome::Revoked
+                ) || granted.contains(&r.catalog_id))
+        });
+        return if holds {
+            Ok(())
+        } else {
+            Err(SpecialistRefusal::RecordInvalid)
+        };
+    }
+    match record {
+        [only]
+            if only.mode == SpecialistMode::Explicit
+                && only.catalog_id == assigned
+                && only.outcome != SpecialistOutcome::Refused =>
+        {
+            Ok(())
+        }
+        _ => Err(SpecialistRefusal::RecordInvalid),
     }
 }
 
@@ -269,5 +424,134 @@ mod tests {
         assert_eq!(SpecialistRefusal::Revoked.code(), "specialist_revoked");
         assert_eq!(SpecialistRefusal::UnknownCatalogId.status(), 400);
         assert_eq!(SpecialistRefusal::NotGranted.status(), 409);
+    }
+
+    fn ran(id: &str, mode: SpecialistMode, seq: u32, outcome: SpecialistOutcome) -> SpecialistRun {
+        SpecialistRun {
+            catalog_id: id.into(),
+            mode,
+            seq,
+            outcome,
+            tool_calls: 3,
+            refusals: 0,
+        }
+    }
+
+    #[test]
+    fn a_record_for_a_named_specialist_reports_exactly_it() {
+        use SpecialistMode::*;
+        use SpecialistOutcome::*;
+        let granted = list(&["product_manager"]);
+        let pm = ran("product_manager", Explicit, 1, Completed);
+        assert_eq!(decide_record(None, &[], &[]), Ok(()));
+        assert_eq!(
+            decide_record(Some("product_manager"), &granted, &[]),
+            Ok(())
+        );
+        assert_eq!(
+            decide_record(Some("product_manager"), &granted, std::slice::from_ref(&pm)),
+            Ok(())
+        );
+        // Revoked since assignment: the record may still say so, and nothing else changes.
+        let revoked = ran("product_manager", Explicit, 1, Revoked);
+        assert_eq!(
+            decide_record(Some("product_manager"), &[], &[revoked]),
+            Ok(())
+        );
+        for bad in [
+            ran("full_stack_engineer", Explicit, 1, Completed),
+            ran("product_manager", Auto, 1, Completed),
+            ran("product_manager", Explicit, 2, Completed),
+            ran("product_manager", Explicit, 0, Completed),
+            ran("product_manager", Explicit, 1, Refused),
+        ] {
+            assert_eq!(
+                decide_record(
+                    Some("product_manager"),
+                    &granted,
+                    std::slice::from_ref(&bad)
+                ),
+                Err(SpecialistRefusal::RecordInvalid),
+                "{bad:?}"
+            );
+        }
+        let twice = [pm.clone(), ran("product_manager", Explicit, 2, Completed)];
+        assert_eq!(
+            decide_record(Some("product_manager"), &granted, &twice),
+            Err(SpecialistRefusal::RecordInvalid)
+        );
+        // A plain run has nothing to report.
+        assert_eq!(
+            decide_record(None, &granted, &[pm]),
+            Err(SpecialistRefusal::RecordInvalid)
+        );
+    }
+
+    #[test]
+    fn a_record_under_auto_names_granted_specialists_in_order_and_refusals_by_catalog_id() {
+        use SpecialistMode::*;
+        use SpecialistOutcome::*;
+        let granted = list(&["product_manager", "full_stack_engineer"]);
+        let record = [
+            ran("product_manager", Auto, 1, Completed),
+            ran("qa", Auto, 2, Refused),
+            ran("full_stack_engineer", Auto, 3, CapReached),
+        ];
+        assert_eq!(decide_record(Some(AUTO), &granted, &record), Ok(()));
+        // An ungranted one that ran, a name outside the catalog, an explicit entry, or a gap in the order.
+        for bad in [
+            vec![ran("qa", Auto, 1, Completed)],
+            vec![ran("general_purpose", Auto, 1, Refused)],
+            vec![ran("product_manager", Explicit, 1, Completed)],
+            vec![ran("product_manager", Auto, 2, Completed)],
+        ] {
+            assert_eq!(
+                decide_record(Some(AUTO), &granted, &bad),
+                Err(SpecialistRefusal::RecordInvalid),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_record_is_bounded() {
+        let granted = list(&["product_manager"]);
+        let mut big = ran(
+            "product_manager",
+            SpecialistMode::Explicit,
+            1,
+            SpecialistOutcome::Completed,
+        );
+        big.tool_calls = MAX_SPECIALIST_COUNT + 1;
+        assert_eq!(
+            decide_record(Some("product_manager"), &granted, &[big]),
+            Err(SpecialistRefusal::Invalid)
+        );
+        let many: Vec<SpecialistRun> = (1..=MAX_SPECIALIST_RUNS as u32 + 1)
+            .map(|seq| {
+                ran(
+                    "product_manager",
+                    SpecialistMode::Auto,
+                    seq,
+                    SpecialistOutcome::Completed,
+                )
+            })
+            .collect();
+        assert_eq!(
+            decide_record(Some(AUTO), &granted, &many),
+            Err(SpecialistRefusal::Invalid)
+        );
+        for o in SpecialistOutcome::ALL {
+            assert_eq!(SpecialistOutcome::parse(o.code()), Some(o));
+        }
+        for m in SpecialistMode::ALL {
+            assert_eq!(SpecialistMode::parse(m.code()), Some(m));
+        }
+        assert_eq!(SpecialistOutcome::parse("Completed"), None);
+        assert_eq!(
+            SpecialistRefusal::RecordInvalid.code(),
+            "specialist_record_invalid"
+        );
+        assert_eq!(SpecialistRefusal::RecordInvalid.status(), 409);
     }
 }

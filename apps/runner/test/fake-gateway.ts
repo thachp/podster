@@ -120,6 +120,8 @@ export class FakeGateway {
   challenges: { challenge: string; proof: unknown }[] = [];
   /** Run when a capability is called, before it answers: lets a test act as the person mid-wait. */
   onCall: ((capability: string) => void | Promise<void>) | null = null;
+  /** How many releases carrying a specialists record to refuse as the API's `specialist_record_invalid` (slice 5). */
+  refuseRecords = 0;
 
   readonly clock: Clock;
   constructor(clock: Clock) {
@@ -299,6 +301,10 @@ export class FakeGateway {
       const from = capability === "release_task" ? "accepted" : "offered";
       if (detail.task.status !== from) throw new Refusal(409, "invalid_transition");
       if (capability !== "accept_task" && !(typeof args.reason === "string" && args.reason.length > 0)) throw new Refusal(400, "invalid_argument");
+      if (capability === "release_task" && args.specialists !== undefined && this.refuseRecords > 0) {
+        this.refuseRecords -= 1;
+        throw new Refusal(409, "specialist_record_invalid");
+      }
       detail.task.version += 1;
       if (capability === "accept_task") detail.task.status = "accepted";
       else {

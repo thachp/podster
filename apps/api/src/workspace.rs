@@ -111,6 +111,7 @@ mod public_claims;
 mod readiness_upkeep;
 mod release_approval;
 mod release_approvals;
+mod release_branch_check;
 mod release_branch_setup;
 mod release_build;
 mod release_commit;
@@ -5047,6 +5048,7 @@ impl Workspace {
                 | ["app-hostname"]
                 | ["app-hostname", "check"]
                 | ["release-approvals"]
+                | ["release-candidate"]
                 | ["releases"]
                 | ["app"]
                 | ["releases", _, "approve" | "decline" | "rollback"]
@@ -5214,6 +5216,10 @@ impl Workspace {
                     crate::content_provider::content_domain(&self.env).as_deref(),
                 ),
                 ["release-approvals"] if release_route_on => release_approvals::read(&sql, &who),
+                // The release candidate as the room and GitHub know it (issue 835, slice R3), for whoever may list releases.
+                ["release-candidate"] if release_route_on => {
+                    self.release_candidate_read(&who).await
+                }
                 // The room's release history (2026-11-29), each release only to whoever is shown its task's change.
                 ["releases"] if release_route_on => {
                     let stop = self.release_list_stop(&sql, &who).await?;
@@ -6488,10 +6494,11 @@ impl Workspace {
                 // A person, or an agent through `deploy_release` with a controlling person on its credential (6g).
                 let asking = release_request::Asking::Request;
                 release_request::may_ask(&who, &identity, asking)?;
-                let reads = Rc::new(
-                    self.release_request_reads(&identity, asking, key.clone(), hash.clone())
-                        .await?,
-                );
+                let reads = self
+                    .release_request_reads(&identity, asking, key.clone(), hash.clone())
+                    .await?;
+                // GitHub's word on the Release branch (issue 835, slice R3), once the rows already let it through.
+                let reads = Rc::new(self.with_branch_read(&who, &body, reads).await);
                 let again = reads.clone();
                 self.command_checked(
                     &identity,

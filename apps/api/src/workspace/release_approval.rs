@@ -612,6 +612,12 @@ impl Workspace {
         let sql = self.state.storage().sql();
         decider_standing(caller, decider_holds(&sql, &caller.id, &own)?)?;
         let recheck = self.release_reads_as(release_id, Some(&caller.id)).await?;
+        // GitHub's word on the Release branch (issue 835, slice R3): read again for the approval, the compare only if
+        // another release went live since the request.
+        let recheck = match self.branch_read_for(release_id).await? {
+            Some(read) => recheck.with_branch(read),
+            None => recheck,
+        };
         let unindexed = rows(
             &sql,
             "SELECT r.label FROM release r JOIN app_label l ON l.label = r.label WHERE r.id = ? AND l.indexed_at IS NULL",

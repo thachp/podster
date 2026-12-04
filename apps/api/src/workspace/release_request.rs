@@ -85,6 +85,13 @@ pub(super) struct RequestReads {
     /// This attempt's idempotency key and request hash, so a replay of this very request's stored release can be
     /// compared with the link asking now.
     replay: Option<(String, String)>,
+    /// The ID the release will have if this attempt records one, made before the transaction so GitHub's reads are
+    /// reserved from the budget under it (issue 835, slice R3).
+    id: String,
+    /// What GitHub said of the Release branch for a request (slice R3), read only once who is asking, Ship and the
+    /// commit named have held on the room's rows; `None` for a rollback, which isn't held to it, and for a request that
+    /// those already refuse, which the transaction then refuses by its own code.
+    branch: Option<super::release_branch_check::BranchRead>,
 }
 
 /// Which route asks.
@@ -547,7 +554,7 @@ pub(super) fn record(
     .filter_map(|name| ReleaseState::ALL.into_iter().find(|s| s.name() == name))
     .any(pending_for_commit);
     // The release candidate (issue 835): the Release branch's head as the room recorded it. A rollback goes back on
-    // purpose, and isn't held to it.
+    // purpose, and isn't held to it, nor to GitHub's word below.
     let head = super::release_moves::release_head(sql)?;
     let candidate = match asked.rollback_to {
         Some(_) => Candidate::Exempt,
@@ -583,6 +590,19 @@ pub(super) fn record(
         now,
     })
     .map_err(|refusal| refused(refusal, head.as_deref()))?;
+    // GitHub's word on the Release branch (slice R3): its head is the room's, and the candidate holds what is live. Read
+    // before the transaction, and decided here against the rows now: anything not read, or read about other rows, fails
+    // closed.
+    let unread = super::release_branch_check::BranchRead::unread();
+    let branch = reads.branch.as_ref().unwrap_or(&unread);
+    let exempt = asked.rollback_to.is_some();
+    match super::release_branch_check::check(sql, asked.commit_sha, exempt, branch)? {
+        Ok(()) => {}
+        Err(podster_core::release_candidate::BranchRefusal::Stale) => {
+            return Err(refused(RequestRefusal::Stale, head.as_deref()))
+        }
+        Err(refusal) => return Err(super::release_branch_check::refused(refusal)),
+    }
 
     // Recorded, awaiting a person's approval, under the configuration and the epoch the room has now.
     let config = rows(
@@ -594,7 +614,7 @@ pub(super) fn record(
         .first()
         .ok_or_else(|| ApiError::internal("release is on with no configuration"))?;
     let label = current_label(sql, &reads.labels, now)?;
-    let id = format!("rel_{}", uuid::Uuid::new_v4().simple());
+    let id = reads.id.clone();
     exec(
         sql,
         "INSERT INTO release (id, commit_sha, task_id, state, label, config_version, release_epoch, requested_by, requested_at, updated_at)
@@ -639,6 +659,11 @@ pub(super) fn record(
     )?;
     // The app variables' version it is asked under (decision 277): the approval names it, and every pass holds it.
     super::app_env::record_asked(sql, &id)?;
+    // What the request was decided on (slice R3): the candidate and the live release it was compared with, so an
+    // approval and commit live compare again only if another release went live since.
+    if !exempt {
+        super::release_branch_check::record_candidate(sql, &id, asked.commit_sha, branch, now)?;
+    }
     let mut trail = json!({ "state": REQUESTED_STATE.name(), "task_id": asked.task_id, "commit_sha": asked.commit_sha });
     if let Some(target) = asked.rollback_to {
         exec(
@@ -751,6 +776,35 @@ impl Workspace {
             asking,
             controller,
             replay: key.map(|key| (key, hash)),
+            id: format!("rel_{}", uuid::Uuid::new_v4().simple()),
+            branch: None,
         })
+    }
+
+    /// GitHub's word on the Release branch for a request (issue 835, slice R3), read after [`Workspace::release_request_reads`]
+    /// and before the transaction. **Only once the room's rows already let it through:** who is asking and where
+    /// ([`standing`], on what was just read), Ship on, and the commit named being the head the room recorded. A request
+    /// those refuse reads nothing of GitHub and spends none of the budget; the transaction refuses it by its own code. A
+    /// rollback reads nothing.
+    pub(super) async fn with_branch_read(
+        &self,
+        who: &Participant,
+        body: &Value,
+        mut reads: RequestReads,
+    ) -> RequestReads {
+        if reads.asking != Asking::Request {
+            return reads;
+        }
+        let sql = self.state.storage().sql();
+        let worth = standing(&sql, who, &reads).is_ok()
+            && super::ship::require_on(&sql).is_ok()
+            && super::release_moves::release_head(&sql)
+                .ok()
+                .flatten()
+                .is_some_and(|head| body["commit_sha"].as_str() == Some(head.as_str()));
+        if worth {
+            reads.branch = Some(self.read_branch(&reads.id, None).await);
+        }
+        reads
     }
 }

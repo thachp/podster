@@ -1524,6 +1524,11 @@ pub enum RecheckFailure {
     /// `release_candidate_stale`: a newer merge was recorded on the Release branch since the release was asked for
     /// (issue 835). What is live stays live.
     StaleCandidate,
+    /// `release_branch_unexpected`: GitHub's head of the Release branch, read at the approval or at commit live, isn't
+    /// the one the room recorded, and no merge of the room's was in flight (issue 835, slice R3). What is live stays live.
+    BranchUnexpected,
+    /// `release_would_discard_live`: the candidate's history doesn't hold the live release's commit (issue 835, slice R3).
+    WouldDiscardLive,
     EpochMoved,
 }
 
@@ -1541,6 +1546,8 @@ impl RecheckFailure {
             RecheckFailure::ReviewerRuleChanged => "reviewer_rule_changed",
             RecheckFailure::Commit(refusal) => refusal.code(),
             RecheckFailure::StaleCandidate => "release_candidate_stale",
+            RecheckFailure::BranchUnexpected => "release_branch_unexpected",
+            RecheckFailure::WouldDiscardLive => "release_would_discard_live",
             RecheckFailure::EpochMoved => CommitLiveRefusal::EpochMoved.code(),
         }
     }

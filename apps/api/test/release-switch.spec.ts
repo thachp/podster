@@ -2,7 +2,7 @@ import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { alarmQuiet, clearAlarm, manualAlarms, nextAlarm, runAlarm } from "./alarm";
-import { recordMerges } from "./release-moves";
+import { recordMerges, syncBranch } from "./release-moves";
 import { rewindTo } from "./schema-steps.ts";
 
 // Decision 218's release switch, PR C: what a room does when an operator takes release from its organization or gives
@@ -120,6 +120,7 @@ async function room(org: string, opts: { state?: string } = {}): Promise<Room> {
     sql.exec("INSERT INTO release_upload (release_id, script_name, files, bytes, uploaded_at) SELECT id, script_name, 1, 0, 1 FROM release WHERE state = 'uploading'");
     for (const on of ["INSERT", "UPDATE OF state"]) sql.exec(`CREATE TRIGGER test_release_uploaded_${on.slice(0, 6).toLowerCase()} AFTER ${on} ON release WHEN NEW.state = 'uploading' BEGIN INSERT OR IGNORE INTO release_upload (release_id, script_name, files, bytes, uploaded_at) VALUES (NEW.id, NEW.script_name, 1, 0, 1); END`);
   });
+  await syncBranch(id);
   await BINDINGS.DB.prepare("INSERT INTO app_label_index (label, workspace_id, created_at) VALUES (?, ?, 1)").bind(label, id).run();
   return { room: id, org, owner, label, host, script, prev };
 }

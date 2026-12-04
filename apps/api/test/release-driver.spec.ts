@@ -4,7 +4,7 @@ import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { alarmPass, alarmQuiet, manualAlarms, nextAlarm } from "./alarm";
 import { fakeIds } from "./fake-ids";
-import { recordMerges } from "./release-moves";
+import { recordMerges, syncBranch } from "./release-moves";
 
 // M6 step 5, the release job's driver (ADR 0010's "The release job"): the room's alarm takes a release through the
 // room's own commands, start, upload and commit, one step at a time, with a wait that grows, a cap on attempts, a bound
@@ -147,6 +147,7 @@ async function room(state: "queued" | "uploading", extra: string[] = []): Promis
     sql.exec("INSERT INTO test_release_clock (now) VALUES (?)", T);
     for (const statement of extra) sql.exec(statement);
   });
+  await syncBranch(id);
   await BINDINGS.DB.prepare("INSERT INTO app_label_index (label, workspace_id, created_at) VALUES (?, ?, 1)").bind(label, id).run();
   return { room: id, label, script: `${label}.${REL}` };
 }

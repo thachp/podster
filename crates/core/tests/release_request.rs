@@ -428,3 +428,166 @@ fn a_merge_records_a_head_only_when_its_order_is_certain() {
         assert_eq!(merge_move(merge), MergeMove::Ambiguous, "{why}");
     }
 }
+
+// Issue 835, slice R3: GitHub's word on the Release branch, decided against the room's rows now.
+#[test]
+fn github_confirms_the_rows_and_the_live_release_or_nothing_is_released() {
+    use podster_core::release_candidate::{
+        check_branch, BranchFacts, BranchRefusal, GithubHead, LiveHistory,
+    };
+    let ok = BranchFacts {
+        candidate: Candidate::Head(Some(SHA)),
+        read_about: Some(SHA),
+        github_head: GithubHead::At(SHA),
+        merge_in_flight: false,
+        live: LiveHistory::Contains,
+    };
+    assert_eq!(check_branch(SHA, ok), Ok(()));
+    assert_eq!(
+        check_branch(
+            SHA,
+            BranchFacts {
+                live: LiveHistory::NoLive,
+                ..ok
+            }
+        ),
+        Ok(())
+    );
+    for (why, asked, facts, refusal) in [
+        ("an older merge", OTHER_SHA, ok, BranchRefusal::Stale),
+        (
+            "no recorded head",
+            SHA,
+            BranchFacts {
+                candidate: Candidate::Head(None),
+                ..ok
+            },
+            BranchRefusal::Stale,
+        ),
+        (
+            "read about another head",
+            SHA,
+            BranchFacts {
+                read_about: Some(OTHER_SHA),
+                ..ok
+            },
+            BranchRefusal::Unverified,
+        ),
+        (
+            "nothing read",
+            SHA,
+            BranchFacts {
+                read_about: None,
+                ..ok
+            },
+            BranchRefusal::Unverified,
+        ),
+        (
+            "GitHub unread",
+            SHA,
+            BranchFacts {
+                github_head: GithubHead::Unread,
+                ..ok
+            },
+            BranchRefusal::Unverified,
+        ),
+        (
+            "GitHub elsewhere",
+            SHA,
+            BranchFacts {
+                github_head: GithubHead::At(OTHER_SHA),
+                ..ok
+            },
+            BranchRefusal::Unexpected,
+        ),
+        (
+            "the branch gone",
+            SHA,
+            BranchFacts {
+                github_head: GithubHead::Missing,
+                ..ok
+            },
+            BranchRefusal::Unexpected,
+        ),
+        (
+            "GitHub elsewhere while a merge is in flight",
+            SHA,
+            BranchFacts {
+                github_head: GithubHead::At(OTHER_SHA),
+                merge_in_flight: true,
+                ..ok
+            },
+            BranchRefusal::Unverified,
+        ),
+        (
+            "the live release left out",
+            SHA,
+            BranchFacts {
+                live: LiveHistory::Lacks,
+                ..ok
+            },
+            BranchRefusal::WouldDiscardLive,
+        ),
+        (
+            "the live release not known",
+            SHA,
+            BranchFacts {
+                live: LiveHistory::Unknown,
+                ..ok
+            },
+            BranchRefusal::Unverified,
+        ),
+    ] {
+        assert_eq!(check_branch(asked, facts), Err(refusal), "{why}");
+    }
+    // A rollback is exempt from all of it, whatever GitHub says.
+    assert_eq!(
+        check_branch(
+            OTHER_SHA,
+            BranchFacts {
+                candidate: Candidate::Exempt,
+                github_head: GithubHead::Unread,
+                live: LiveHistory::Lacks,
+                ..ok
+            }
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        [
+            BranchRefusal::Stale,
+            BranchRefusal::Unverified,
+            BranchRefusal::Unexpected,
+            BranchRefusal::WouldDiscardLive
+        ]
+        .map(BranchRefusal::code),
+        [
+            "release_candidate_stale",
+            "release_branch_unverified",
+            "release_branch_unexpected",
+            "release_would_discard_live"
+        ]
+    );
+}
+
+#[test]
+fn a_compare_says_whether_the_candidate_holds_the_live_release() {
+    use podster_core::release_candidate::LiveHistory;
+    for (status, history) in [
+        (Some("ahead"), LiveHistory::Contains),
+        (Some("identical"), LiveHistory::Contains),
+        (Some("behind"), LiveHistory::Lacks),
+        (Some("diverged"), LiveHistory::Lacks),
+        (Some("sideways"), LiveHistory::Unknown),
+        (None, LiveHistory::Unknown),
+    ] {
+        assert_eq!(LiveHistory::from_compare(status), history, "{status:?}");
+    }
+    assert_eq!(LiveHistory::Contains.stored(), Some(1));
+    assert_eq!(LiveHistory::Lacks.stored(), Some(0));
+    assert_eq!(LiveHistory::NoLive.stored(), None);
+    assert_eq!(LiveHistory::from_stored(Some(1)), LiveHistory::Contains);
+    assert_eq!(LiveHistory::from_stored(Some(0)), LiveHistory::Lacks);
+    assert_eq!(LiveHistory::from_stored(Some(2)), LiveHistory::Unknown);
+    assert_eq!(LiveHistory::from_stored(None), LiveHistory::Unknown);
+}

@@ -2,7 +2,7 @@ import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { alarmQuiet, manualAlarms } from "./alarm";
-import { recordMerges } from "./release-moves";
+import { recordMerges, syncBranch } from "./release-moves";
 import { rewindTo, schemaVersionOf } from "./schema-steps.ts";
 
 // Issue 891 (the architect's rulings 23, 31 and 32 of 2026-12-03): the room's Ship switch, `setShip`
@@ -84,6 +84,7 @@ async function room(): Promise<Room> {
     sql.exec("CREATE TABLE test_release_clock (now INTEGER)");
     sql.exec("INSERT INTO test_release_clock (now) VALUES (?)", T);
   });
+  await syncBranch(id);
   await manualAlarms(stub(id));
   return { room: id, owner, admin, requester, guest };
 }

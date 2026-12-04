@@ -4,7 +4,7 @@ import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { alarmQuiet, manualAlarms } from "./alarm";
 import { fakeIds } from "./fake-ids";
-import { recordMerges } from "./release-moves";
+import { recordMerges, syncBranch } from "./release-moves";
 
 // M6 stage 1, S2 of the store plan: the release job makes its app's store, for a release whose manifest asks for one,
 // once its recheck holds and before its upload. The room records the name it drew and when it sent the create before
@@ -161,6 +161,7 @@ async function uploading(opts: { open?: boolean; driver?: boolean; code?: boolea
       sql.exec("INSERT INTO test_release_driver (from_alarm) VALUES (0)");
     }
   });
+  await syncBranch(room);
   await BINDINGS.DB.prepare("INSERT INTO app_label_index (label, workspace_id, created_at) VALUES (?, ?, 1)").bind(label, room).run();
   return { room, label, script: `${label}.${REL}` };
 }

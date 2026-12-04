@@ -109,6 +109,9 @@ pub(super) struct Reads {
     giver: Asked,
     /// For an agent's release (6g): what was read of the person who controls the agent, as recorded with the release.
     controller: ControllerRead,
+    /// GitHub's word on the Release branch (issue 835, slice R3), read only by an approval and by commit live. `None` on
+    /// every other pass, which decides the candidate from the room's rows alone.
+    branch: Option<super::release_branch_check::BranchRead>,
 }
 
 /// What a pass read of an agent requester's controlling link, as the release records it (6g). Nothing is read for a
@@ -147,7 +150,14 @@ impl Reads {
             requester: nobody(),
             giver: nobody(),
             controller: ControllerRead::default(),
+            branch: None,
         }
+    }
+
+    /// These reads, with what GitHub said of the Release branch (slice R3): an approval's and a commit's.
+    pub(super) fn with_branch(mut self, read: super::release_branch_check::BranchRead) -> Reads {
+        self.branch = Some(read);
+        self
     }
 }
 
@@ -725,8 +735,27 @@ pub(super) fn judge_as(
         }) {
             // A failure stands whatever is unknown: every unknown was taken as holding.
             Err(failure) => Verdict::Fails(failure),
-            Ok(()) if unknown => Verdict::Unknown,
-            Ok(()) => Verdict::Holds,
+            // GitHub's word on the Release branch (slice R3), where it was read: after every fact of core's, as the
+            // design orders it, the rows' candidate already held. Not read is no answer, never a failure.
+            Ok(()) => match (&reads.branch, &facts.candidate) {
+                (Some(read), Some(_)) => {
+                    use podster_core::release_candidate::BranchRefusal;
+                    match super::release_branch_check::check(sql, &facts.asked_sha, false, read)? {
+                        Ok(()) if unknown => Verdict::Unknown,
+                        Ok(()) => Verdict::Holds,
+                        Err(BranchRefusal::Stale) => Verdict::Fails(RecheckFailure::StaleCandidate),
+                        Err(BranchRefusal::Unexpected) => {
+                            Verdict::Fails(RecheckFailure::BranchUnexpected)
+                        }
+                        Err(BranchRefusal::WouldDiscardLive) => {
+                            Verdict::Fails(RecheckFailure::WouldDiscardLive)
+                        }
+                        Err(BranchRefusal::Unverified) => Verdict::Unknown,
+                    }
+                }
+                _ if unknown => Verdict::Unknown,
+                _ => Verdict::Holds,
+            },
         },
     )
 }
@@ -911,6 +940,7 @@ impl Workspace {
             requester,
             giver,
             controller,
+            branch: None,
         })
     }
 

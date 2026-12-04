@@ -190,7 +190,9 @@ const REPOSITORY_STATE = new Set(["repo_not_ready", "pull_request_unread", "chan
  * Codes an answer may name for a call that can be tried again later. They still answer "Internal error", as any failure
  * of the API does, with the code alongside so an agent knows to wait, as MCP's answer tells it.
  */
-const RETRYABLE = new Set(["rate_limited", "standing_unknown", "repo_access_unavailable", "provider_unavailable", "provider_mismatch", "upstream_unavailable"]);
+const RETRYABLE = new Set(["rate_limited", "standing_unknown", "repo_access_unavailable", "provider_unavailable", "provider_mismatch", "upstream_unavailable",
+  // GitHub couldn't confirm the Release branch's head for a release request (issue 835): asking again may settle it.
+  "release_branch_unverified"]);
 
 /**
  * `ClaimRole`'s and `GetRepoAccess`'s refusals, by the API's fixed code, so each names exactly what MCP's `claim_role` and
@@ -212,7 +214,7 @@ const REPO_ACCESS_REFUSALS = new Set([
 const RELEASE_REFUSALS = new Set([
   "agent_not_connected", "public_participant", "grant_required", "grant_expired", "grant_stale",
   "release_off_for_deployment", "release_not_delegated", "release_needs_public_room", "workspace_archived", "public_surface_suspended", "app_suspended", "repo_not_ready", "release_off",
-  "commit_not_releasable", "release_candidate_stale", "reviewer_rule_changed", "no_releaser", "release_pending", "release_limit", "release_not_available",
+  "commit_not_releasable", "release_candidate_stale", "release_branch_unexpected", "release_would_discard_live", "reviewer_rule_changed", "no_releaser", "release_pending", "release_limit", "release_not_available",
   // The room has Ship turned off (issue 891): no release is asked for until its owner or an admin turns it on.
   "ship_off",
   "not_found",

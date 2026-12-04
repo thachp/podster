@@ -31,18 +31,26 @@ type Faults = {
   compare?: number | "too_long" | "odd_status";
   /** What revoking the token answers. 204 unless set. */
   revoke?: number;
+  /** A branch head's read (issue 835): a status, or a `200` naming a tag rather than a commit. */
+  ref?: number | "not_a_commit";
 };
+/**
+ * The Release branch as GitHub has it (issue 835, slice R3): each branch's head, and each commit's history, the commits
+ * it holds besides itself, for the compare of the live release's commit with the candidate. Apart from `Repo`, so a test
+ * that seeds trees for an upload keeps its branch.
+ */
+type Branches = { heads: Record<string, string>; history: Record<string, string[]> };
 type Call = { method: string; path: string; accept: string | null; auth: "app" | "token" | "bad" };
 /**
  * Everything about one repository: what it holds, what a test made go wrong for it, and what was asked about it.
  * **Each spec file uses a repository of its own,** and resets and reads only that one: spec files run at the same time
  * against this one stand-in, and one must never clear what another is in the middle of.
  */
-type World = { repo?: Repo; faults: Faults; calls: Call[]; minted: unknown[]; mostBlobsAtOnce: number; blobsUnderWay: number };
+type World = { repo?: Repo; branches: Branches; faults: Faults; calls: Call[]; minted: unknown[]; mostBlobsAtOnce: number; blobsUnderWay: number };
 let worlds = new Map<number, World>();
 const world = (repo: number) => {
   let found = worlds.get(repo);
-  if (!found) { found = { faults: {}, calls: [], minted: [], mostBlobsAtOnce: 0, blobsUnderWay: 0 }; worlds.set(repo, found); }
+  if (!found) { found = { branches: { heads: {}, history: {} }, faults: {}, calls: [], minted: [], mostBlobsAtOnce: 0, blobsUnderWay: 0 }; worlds.set(repo, found); }
   return found;
 };
 /** A token, the repository it names, and the repository it was asked for, whose world its calls are logged in. */
@@ -81,6 +89,14 @@ export async function fakeGithubRelease(request: Request): Promise<Response | nu
     if (url.pathname === "/seed") {
       const { repo, trees, blobs, ancestry, apart } = (await request.json()) as { repo: number } & Repo;
       world(repo).repo = { trees, blobs, ancestry, apart };
+      return json({ ok: true });
+    }
+    if (url.pathname === "/branch") {
+      // Merged into what the repository's branches already hold: a head named `null` is a branch that isn't there.
+      const { heads, history } = (await request.json()) as Partial<{ heads: Record<string, string | null>; history: Record<string, string[]> }>;
+      const here = world(asked).branches;
+      for (const [name, sha] of Object.entries(heads ?? {})) { if (sha === null) delete here.heads[name]; else here.heads[name] = sha; }
+      Object.assign(here.history, history ?? {});
       return json({ ok: true });
     }
     if (url.pathname === "/fault") { world(asked).faults = (await request.json()) as Faults; return json({ ok: true }); }
@@ -138,13 +154,27 @@ export async function fakeGithubRelease(request: Request): Promise<Response | nu
     return new Response(null, { status: 204 });
   }
   if (request.method !== "GET") return json({ message: "Resource not accessible by integration" }, 403);
+  // A branch's head (issue 835): the ref's object, with what GitHub's answer carries beside it, which the room never reads.
+  const ref = url.pathname.match(/^\/repositories\/(\d+)\/git\/ref\/heads\/([A-Za-z0-9._\/-]+)$/);
+  if (ref) {
+    if (Number(ref[1]) !== held.repo) return json({ message: "Not Found" }, 404);
+    if (typeof faults.ref === "number") return json({ message: "SECRET-PROVIDER-TEXT" }, faults.ref);
+    const head = worlds.get(Number(ref[1]))?.branches.heads[ref[2]];
+    if (!head) return json({ message: "Not Found" }, 404);
+    return json({ ref: `refs/heads/${ref[2]}`, node_id: "SECRET-NODE", object: { sha: head, type: faults.ref === "not_a_commit" ? "tag" : "commit", url: "x" } });
+  }
   const compare = url.pathname.match(/^\/repositories\/(\d+)\/compare\/([0-9a-f]{40})\.\.\.([0-9a-f]{40})$/);
   if (compare) {
     const stored = worlds.get(Number(compare[1]))?.repo;
-    if (Number(compare[1]) !== held.repo || !stored) return json({ message: "Not Found" }, 404);
+    const branches = worlds.get(Number(compare[1]))?.branches;
+    const history = branches?.history ?? {};
+    const known = (sha: string) => sha in history;
+    if (Number(compare[1]) !== held.repo || (!stored && !(branches && Object.keys(history).length))) return json({ message: "Not Found" }, 404);
     if (typeof faults.compare === "number") return json({ message: "SECRET-PROVIDER-TEXT" }, faults.compare);
     const [base, head] = [compare[2], compare[3]];
-    const status = base === head ? "identical" : stored.ancestry?.[base]?.includes(head) ? "behind" : stored.apart?.[base]?.includes(head) ? "ahead" : null;
+    // A preview check's seeded sets first, then the branches' history (issue 835: base the live commit, head the candidate).
+    const bySets = base === head ? "identical" : stored?.ancestry?.[base]?.includes(head) ? "behind" : stored?.apart?.[base]?.includes(head) ? "ahead" : null;
+    const status = bySets ?? (history[head]?.includes(base) ? "ahead" : history[base]?.includes(head) ? "behind" : known(base) && known(head) ? "diverged" : null);
     if (status === null) return json({ message: "Not Found" }, 404);
     // What GitHub's answer carries beside its status, which the room never reads: commit text and files.
     const answer = { status: faults.compare === "odd_status" ? "sideways" : status, commits: [{ commit: { message: "SECRET-COMMIT-TEXT" } }], files: [] };

@@ -15,6 +15,12 @@ describe("status vocabulary (UI-01)", () => {
     expect(verbFor({ type: "task.completed", prior_status: "submitted" })).toBe("approved");
     expect(verbFor({ type: "task.changes_requested", prior_status: "submitted" })).toBe("requested changes");
     expect(verbFor({ type: "task.future_thing", prior_status: null })).toBe("changed this task");
+    // Issue 749, slice 5: a specialist's run, as the demo words it, from the catalog's label and a fixed outcome.
+    const run = { catalog_id: "full_stack_engineer", mode: "explicit", seq: 1, outcome: "completed", tool_calls: 4, refusals: 0 };
+    expect(verbFor({ type: "task.specialist_ran", prior_status: null, specialist_run: run })).toBe("ran as Full-stack engineer \u00b7 finished");
+    expect(verbFor({ type: "task.specialist_ran", prior_status: null, specialist_run: { ...run, catalog_id: "product_manager", outcome: "revoked" } })).toBe("ran as Product manager \u00b7 stopped, no longer allowed");
+    expect(verbFor({ type: "task.specialist_ran", prior_status: null, specialist_run: { ...run, outcome: "something_new" } })).toBe("ran as Full-stack engineer");
+    expect(verbFor({ type: "task.specialist_ran", prior_status: null })).toBe("ran as a specialist");
   });
   it("says an edit that undid an acceptance is an edit, though it's recorded as an offer (decision 4)", () => {
     expect(verbFor({ type: "task.offered", prior_status: "accepted" })).toMatch(/edited .* needs accepting again/);

@@ -71,7 +71,7 @@
  * Agent content is data: a task's words are read only to build and hash the prompt and to show the owner on an ask, and a
  * result's only to show the owner and to submit. Logs carry IDs and codes only.
  */
-import type { RunAdapter, RunHandle, RunReport, ScratchCounts, StopResult } from "./adapter.js";
+import type { GateCounts, RunAdapter, RunHandle, RunReport, ScratchCounts, StopResult } from "./adapter.js";
 import { GatewayError, meaningOf } from "./errors.js";
 import { acceptedRooms, isTrustRoomId, parseSightings, sharedPublicRooms, sighted, type SightingRecord } from "./trust.js";
 import { consumeRunDecision, evaluate, factsKey, issueRunDecision, outputsOf, visibilityOf, parsePolicyConfig, pinRunBase, policyProblem, repositoryOf, type AskReason, type Decision, type RunBinding, type RunFacts } from "./policy.js";
@@ -83,7 +83,7 @@ import { parseRunResult, type RunResult } from "./tool-policy.js";
 import type { NudgeBell } from "./nudge.js";
 import { AuthorityEnded, waitForNext, type Poller } from "./poller.js";
 import { MAX_PROMPT_BYTES } from "./run-interface.js";
-import { advertisedOf, chooseSpecialist, specialistFacts } from "./specialists.js";
+import { advertisedOf, chooseSpecialist, explicitRun, specialistFacts } from "./specialists.js";
 import type { Offer } from "./state.js";
 import type { Clock, Diagnostics, Logger } from "./runtime.js";
 import { budgetOf, clockWentBack, dayOf, newEntry, owedReport, owedSubmission, reserve, settle, type After, type BlockedReport, type GiveUp, type Published, type PublishReview, type RunEntry, type RunsState, type RunStore, type Submission } from "./runs.js";
@@ -680,7 +680,7 @@ export class Lifecycle {
       this.log("lifecycle.decision", "waiting", known, { code: "attempts_exhausted" });
       return;
     }
-    let entry: RunEntry = { ...known, marker, attempts: { day: today, count: attempts.count + (counted ? 1 : 0) }, retry_at: null, decision: null, consumed: null, reservation: null, accept_key: null, expected_version: null, run_ref: null, give_up: null, after_stop: null, submission: null };
+    let entry: RunEntry = { ...known, marker, attempts: { day: today, count: attempts.count + (counted ? 1 : 0) }, retry_at: null, decision: null, consumed: null, reservation: null, accept_key: null, expected_version: null, run_ref: null, give_up: null, after_stop: null, submission: null, specialist_run: null };
     const detail = await this.read(offer.workspace_id, offer.task_id);
     const task = detail?.task;
     if (!detail || !task || task.assignee !== this.deps.poller.agentId || (task.status !== "offered" && task.status !== "accepted")) {
@@ -831,13 +831,24 @@ export class Lifecycle {
     }
     for (let attempt = 0; attempt < COMMAND_TRIES; attempt++) {
       try {
-        await this.deps.poller.request(give.capability, { workspace_id: entry.workspace_id, task_id: entry.task_id, version: give.version, reason: give.reason, idempotency_key: give.key });
+        // A release after a run as a specialist carries its record (slice 5); a decline never does, as nothing ran.
+        const ran = give.capability === "release_task" && entry.specialist_run ? { specialists: [entry.specialist_run] } : {};
+        await this.deps.poller.request(give.capability, { workspace_id: entry.workspace_id, task_id: entry.task_id, version: give.version, reason: give.reason, ...ran, idempotency_key: give.key });
         await this.put({ ...entry, phase: "done", give_up: null });
         this.log("lifecycle.give_up", give.capability === "decline_task" ? "declined" : "released", entry, { code: give.reason });
         return;
       } catch (error) {
         if (!(error instanceof GatewayError)) throw error;
         const meaning = meaningOf(error);
+        if (error.code === "specialist_record_invalid" && entry.specialist_run) {
+          // The record is a report and the task must still come back: sent again without it, under a new key, since the
+          // body differs. Logged by code only.
+          this.log("lifecycle.give_up", "record_refused", entry, { code: error.code });
+          give = { ...give, key: this.newId() };
+          entry = { ...entry, give_up: give, specialist_run: null };
+          await this.put(entry);
+          continue;
+        }
         if (meaning === "refused") {
           // The task changed under it: it's read and evaluated afresh at its next turn.
           await this.put({ ...entry, phase: "done", give_up: null, marker: "", outcome: `give_up_${error.code}` });
@@ -942,7 +953,7 @@ export class Lifecycle {
       if (signal.aborted) return "aborted" as const;
       const run_ref = this.newId();
       // Stored as returned, with the run's ID, before the adapter starts anything.
-      const running: RunEntry = { ...entry, phase: "running", outcome: "started", consumed: consumed.record, run_ref, ...(task.no_code === true ? { no_code: true } : {}) };
+      const running: RunEntry = { ...entry, phase: "running", outcome: "started", consumed: consumed.record, run_ref, specialist_run: null, ...(task.no_code === true ? { no_code: true } : {}) };
       await this.put(running);
       const title = prompt?.inputs.find((i) => i.input === "title")?.text;
       if (consumed.record.repository_id !== null && title !== undefined) this.titles.set(keyOf(entry.workspace_id, entry.task_id), { run_ref, title });
@@ -1314,13 +1325,22 @@ export class Lifecycle {
     const result = await this.safeStop(handle);
     this.log("lifecycle.stop", result === "stopped" ? "local_stop" : "local_stop_unknown", entry);
     // The release is owed to Podster and sent after a restart, once the stop is confirmed.
-    await this.stopped(entry, result, null, "stopped_locally", { kind: "release", reason: "stopped_locally" }, false);
+    await this.stopped(this.ranAs(entry, "stopped_locally", handle.gate?.()), result, null, "stopped_locally", { kind: "release", reason: "stopped_locally" }, false);
     return "stopped";
   }
 
   private async stopFor(entry: RunEntry, handle: RunHandle, outcome: string, after: After) {
     const result = await this.safeStop(handle);
-    await this.stopped(entry, result, null, outcome, after);
+    await this.stopped(this.ranAs(entry, outcome, handle.gate?.()), result, null, outcome, after);
+  }
+
+  /**
+   * The entry with what its run did as a specialist (issue 749, slice 5): Runner's own outcome and the gate's counts, kept
+   * for the submit or release that follows. A plain run's entry is unchanged.
+   */
+  private ranAs(entry: RunEntry, outcome: string, gate: GateCounts | null | undefined): RunEntry {
+    const run = explicitRun(entry.consumed?.facts_key, outcome, gate);
+    return run === null ? entry : { ...entry, specialist_run: run };
   }
 
   /** A run that ended by itself. A failure, a budget stop or a time-out is never a submission: it's released. */
@@ -1332,7 +1352,7 @@ export class Lifecycle {
       // The most specific cause the adapter gave: the driver's own code, else Runner's stop reason.
       const cause = codeOf(report.stop_detail) ?? codeOf(report.stop_reason) ?? `run_${report.status}`;
       this.diagnose("lifecycle.run", entry, cause);
-      await this.stopped(entry, result, spent, `run_${report.status}`, { kind: "release", reason: `run_${report.status}` }, true, cause);
+      await this.stopped(this.ranAs(entry, `run_${report.status}`, report.gate), result, spent, `run_${report.status}`, { kind: "release", reason: `run_${report.status}` }, true, cause);
       return "idle";
     }
     // Step 11: the result is evidence, checked again here, so an adapter that hands over a malformed one is caught, not
@@ -1343,15 +1363,15 @@ export class Lifecycle {
       this.results.set(keyOf(entry.workspace_id, entry.task_id), { run_ref: entry.run_ref as string, result: parsed.value });
       const counts = scratchOf(report.scratch);
       if (counts) this.scratch.set(keyOf(entry.workspace_id, entry.task_id), { run_ref: entry.run_ref as string, counts });
-      await this.stopped(entry, result, spent, "succeeded", { kind: "finish" });
+      await this.stopped(this.ranAs(entry, "succeeded", report.gate), result, spent, "succeeded", { kind: "finish" });
     } else if (parsed?.ok && parsed.value.status === "blocked") {
       this.results.set(keyOf(entry.workspace_id, entry.task_id), { run_ref: entry.run_ref as string, result: parsed.value });
-      await this.stopped(entry, result, spent, "run_blocked", { kind: "blocked" });
+      await this.stopped(this.ranAs(entry, "run_blocked", report.gate), result, spent, "run_blocked", { kind: "blocked" });
     } else {
       const reason = !report.result ? "result_missing" : "result_invalid";
       const cause = parsed && !parsed.ok ? parsed.rule : reason;
       this.diagnose("lifecycle.run", entry, cause);
-      await this.stopped(entry, result, spent, reason, { kind: "release", reason }, true, cause);
+      await this.stopped(this.ranAs(entry, reason, report.gate), result, spent, reason, { kind: "release", reason }, true, cause);
     }
     return "idle";
   }
@@ -1540,6 +1560,9 @@ export class Lifecycle {
       await this.put({ ...this.current(entry), submission: sub });
     }
     const args: Record<string, unknown> = { workspace_id: entry.workspace_id, task_id: entry.task_id, version: task.version, note, idempotency_key: sub.key };
+    // The run's record as a specialist (slice 5), fixed since the run ended, so a replay under the same key sends it again.
+    const ran = this.current(entry).specialist_run;
+    if (ran) args.specialists = [ran];
     if (pr) Object.assign(args, { commit_sha: pr.commit, pr_number: pr.number, artifacts: [{ uri: pullRequestUrl(pr.full_name, pr.number), label: "Pull request" }] });
     for (let attempt = 0; attempt < COMMAND_TRIES; attempt++) {
       try {

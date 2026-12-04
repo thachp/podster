@@ -1,7 +1,7 @@
 import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { alarmPass, alarmQuiet, expectNoAlarmSooner, manualAlarms, nextAlarm } from "./alarm.ts";
+import { alarmPass, alarmQuiet, clearAlarm, expectNoAlarmSooner, manualAlarms, nextAlarm } from "./alarm.ts";
 
 // Stripe nudges and the Stripe client (issue 846, docs/spec/PAID-TASKS.md sections 3.1 and 3.2; slice P3). The gateway
 // has verified Stripe's signature by the time anything arrives here, and says so with an assertion that names no one.
@@ -140,7 +140,9 @@ describe("a nudge for a record's own object", () => {
     expect((await deliver(nudgeFor(ids.cs))).status).toBe(202);
     const due = await record(id, ids.pay);
     expect(due.due_read_at).toBeGreaterThanOrEqual(sent);
-    expect(await nextAlarm(stub(id))).not.toBeNull();
+    // That the nudge arms the room is shown where the due time is ahead (the last test below). Here it's due at once, and
+    // under load the runtime can take that alarm before the room's handler records it as held, so `nextAlarm` may read
+    // none in between (CI run 47260102087). The test's own pass runs the job either way.
     expect(await stripeCalls(`id=${ids.cs}`)).toEqual([]);
 
     await alarmPass(stub(id));
@@ -194,8 +196,17 @@ describe("a nudge for a record's own object", () => {
       expect(after.last_read_at, kind).toBeNull();
       expect(after.due_read_at, kind).toBeGreaterThanOrEqual(started + RETRY_MS);
       expect([after.status, after.version], kind).toEqual(["funded", 3]);
-      // Not straight back in a loop.
+      // Not straight back in a loop: the room's next wake is the record's retry, exactly.
       await expectNoAlarmSooner(stub(id), 60_000);
+      expect(await nextAlarm(stub(id)), kind).toBe(after.due_read_at);
+      // A nudge while the record waits keeps it due no earlier than that, and arms the room for it, with nothing else
+      // setting the wake: the alarm is cleared first.
+      await runInDurableObject(stub(id), (_: any, state: any) => clearAlarm(state));
+      expect(await nextAlarm(stub(id)), kind).toBeNull();
+      expect((await deliver(nudgeFor(ids.pi, "payment_intent.succeeded"))).status).toBe(202);
+      const nudged = await record(id, ids.pay);
+      expect(nudged.due_read_at, kind).toBe(after.due_read_at + 1);
+      expect(await nextAlarm(stub(id)), kind).toBe(nudged.due_read_at);
     }
   });
 

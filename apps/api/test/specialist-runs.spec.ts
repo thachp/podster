@@ -221,6 +221,39 @@ describe("a record under Auto", () => {
   });
 });
 
+describe("an Auto record's revoked entries (945 review, L1)", () => {
+  const auto = (catalog_id: string, seq: number, outcome: string) => run(catalog_id, { mode: "auto", seq, outcome, tool_calls: 0, refusals: 0 });
+
+  it("takes a revoked entry only for a specialist the room granted the agent at some time since the offer", async () => {
+    const r = await room();
+    const { task, version } = await accepted(r, "auto", [PM, FS], [PM]);
+    // Never granted: history would say a grant ended that never existed.
+    expect(refused(await release(r, task, version, [auto(PM, 1, "completed"), auto(FS, 2, "revoked")]))).toEqual([409, "specialist_record_invalid"]);
+    // Granted after the offer, then taken away: it did lose its grant.
+    expect((await grant(r, r.agent, [PM, FS])).status).toBe(200);
+    expect((await grant(r, r.agent, [PM])).status).toBe(200);
+    const back = await release(r, task, version, [auto(PM, 1, "completed"), auto(FS, 2, "revoked")]);
+    expect(back.status, back.text).toBe(200);
+    expect((await ranRows(r)).map((row: any) => [row.catalog_id, row.seq, row.outcome])).toEqual([
+      [PM, 1, "completed"],
+      [FS, 2, "revoked"],
+    ]);
+  });
+
+  it("doesn't count a grant that ended before the offer, and still takes one granted now", async () => {
+    const r = await room();
+    await advertise(r.agent, [PM, FS]);
+    expect((await grant(r, r.agent, [PM, FS])).status).toBe(200);
+    expect((await grant(r, r.agent, [PM])).status).toBe(200);
+    // Those changes are from before the offer, whatever the clock's resolution.
+    await inRoom(r.id, (sql) => sql.exec("UPDATE audit_event SET created_at = 1 WHERE action = 'specialists.granted'"));
+    const { task, version } = await accepted(r, "auto", [PM, FS], [PM]);
+    expect(refused(await release(r, task, version, [auto(FS, 1, "revoked")]))).toEqual([409, "specialist_record_invalid"]);
+    // Still granted, but its Runner stopped offering it: the run's part ended as revoked.
+    expect((await release(r, task, version, [auto(PM, 1, "revoked")])).status).toBe(200);
+  });
+});
+
 describe("the room's migration step", () => {
   it("makes the table when the room runs its step, and runs again keeping what it holds", async () => {
     const r = await room();

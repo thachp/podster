@@ -27,6 +27,8 @@ import {
   REPOSITORY_GUIDANCE,
   RESULT_SCHEMA,
   runFrame,
+  delegateRefs,
+  leadFrame,
   type AgentDriver,
   type ContainerSpec,
   type DriverSession,
@@ -37,7 +39,7 @@ import {
 } from "../src/core/run-interface.js";
 import { WORK_TREE_CACHES } from "../src/core/repository.js";
 import { shellDescription, TOOLCHAIN_ENV, TOOLCHAIN_INFO, TOOLCHAINS, toolchainLine } from "../src/core/toolchains.js";
-import { SPECIALIST_PROFILES, specialistFacts } from "../src/core/specialists.js";
+import { autoFacts, autoSkill, DELEGATED_FRAME, MAX_DELEGATIONS, NOTE_HEADING, SPECIALIST_PROFILES, specialistFacts } from "../src/core/specialists.js";
 import { decideToolCall, MAX_SUMMARY_CHARS, parseRunResult, refusalText, RESULT_RULE_TEXT, RESULT_RULES, taskPath, type AllowedCall, type ResultRule } from "../src/core/tool-policy.js";
 
 const enc = new TextEncoder();
@@ -1173,6 +1175,296 @@ describe("a specialist's run (issue 749, slice 4)", () => {
       const t = setup(async () => RESULT, facts);
       await expect(t.start()).rejects.toThrow(/specialist_unavailable/);
       expect(t.sandbox.specs).toEqual([]);
+      expect(t.driver.sessions).toEqual([]);
+    }
+  });
+});
+
+describe("an Auto run: a lead that delegates, decided by Runner's gate (issue 749, slice 6)", () => {
+  const SHELL_FACTS: RunFacts = { ...FACTS, tools: ["read", "search", "write", "edit", "shell"], shell: true };
+  const AUTO = autoFacts(SHELL_FACTS, ["product_manager", "full_stack_engineer"]);
+  const ONLY_PM = autoFacts(SHELL_FACTS, ["product_manager"]);
+  const isLead = (s: DriverSession) => s.allowed_tools.includes("delegate");
+  const delegate = (s: DriverSession, specialist: string, id: string, note = "Plan the change") => {
+    const call = { call_id: id, tool: "delegate", input: { specialist, note } };
+    const decision = s.check(call);
+    return decision.allow ? s.tool(call) : Promise.resolve({ refused: decision });
+  };
+  /** A lead that delegates to `names` in turn, then gives `result`; each specialist reads a file, tries a write, and completes. */
+  const leadThen = (names: string[], result: unknown = RESULT, out: unknown[] = []): Script => async (s) => {
+    if (!isLead(s)) {
+      s.check({ call_id: `${s.run_ref}_w`, tool: "write", input: { path: "a.txt", content: "x" } });
+      const read = { call_id: `${s.run_ref}_r`, tool: "read", input: { path: "a.txt" } };
+      if (s.check(read).allow) await s.tool(read);
+      return { status: "completed", summary: `Done by ${s.run_ref}`, files: [] };
+    }
+    for (const [i, name] of names.entries()) out.push(await delegate(s, name, `call_d${i}`));
+    const r = { call_id: "call_result", tool: "StructuredOutput", input: result };
+    const decision = s.check(r);
+    out.push(decision);
+    return decision.allow ? result : null;
+  };
+
+  it("gives the lead only delegate and the result, Runner's Auto frame, and no file tool", async () => {
+    const decisions: unknown[] = [];
+    const t = setup(async (s) => {
+      for (const [tool, input] of [["read", { path: "a.txt" }], ["write", { path: "a.txt", content: "x" }], ["shell", { command: "make" }]] as const) decisions.push(s.check({ call_id: `c_${tool}`, tool, input }));
+      return { ...RESULT, status: "blocked" };
+    }, AUTO);
+    const report = await (await t.start()).done;
+    const lead = t.driver.sessions[0];
+    expect(lead.run_ref).toBe("run_1");
+    expect(lead.allowed_tools).toEqual(["delegate", "StructuredOutput"]);
+    expect(lead.frame).toBe(leadFrame(AUTO));
+    expect(lead.frame).toContain(autoSkill(AUTO));
+    for (const p of Object.values(SPECIALIST_PROFILES)) expect(lead.frame).not.toContain(p.skill);
+    expect(lead.frame).not.toContain(WORDS);
+    expect(decisions).toEqual([
+      { allow: false, reason: "tool_not_allowed" },
+      { allow: false, reason: "tool_not_allowed" },
+      { allow: false, reason: "shell_not_allowed" },
+    ]);
+    expect(t.sandbox.execs).toEqual([]);
+    expect(report).toMatchObject({ status: "succeeded", gate: { delegations: [] } });
+  });
+
+  it("runs each delegation as its own session under the specialist's narrowed facts, in the run's one container, and records it", async () => {
+    const out: unknown[] = [];
+    const t = setup(leadThen(["product_manager", "full_stack_engineer"], RESULT, out), AUTO);
+    const handle = await t.start();
+    const report = await handle.done;
+    const [lead, pm, fs] = t.driver.sessions;
+    expect([lead.run_ref, pm.run_ref, fs.run_ref]).toEqual(["run_1", "run_1-d1", "run_1-d2"]);
+    expect(pm.allowed_tools).toEqual(["read", "search", "StructuredOutput"]);
+    expect(fs.allowed_tools).toEqual(["read", "search", "write", "edit", "shell", "StructuredOutput"]);
+    expect(pm.frame).toContain(SPECIALIST_PROFILES.product_manager.skill);
+    expect(pm.frame).toContain(DELEGATED_FRAME);
+    expect(fs.frame).toContain(SPECIALIST_PROFILES.full_stack_engineer.skill);
+    // The task's words, exactly, then the lead's note under Runner's heading: both untrusted.
+    expect(pm.prompt).toEqual({ trust: "untrusted", origin: "podster_task", text: `${WORDS}\n\n${NOTE_HEADING}\nPlan the change` });
+    // Every tool ran in the run's own container: one opened, the same checkout.
+    expect(t.sandbox.specs.map((sp) => sp.run_ref)).toEqual(["run_1"]);
+    expect(t.sandbox.execs.map((c) => c.tool)).toEqual(["read", "read"]);
+    // The product manager's write was refused at the hook; the full-stack engineer's was allowed.
+    expect(report.status).toBe("succeeded");
+    expect(report.gate?.delegations).toEqual([
+      { catalog_id: "product_manager", outcome: "completed", tool_calls: 1, refusals: 1 },
+      { catalog_id: "full_stack_engineer", outcome: "completed", tool_calls: 1, refusals: 0 },
+    ]);
+    expect(report.gate).toMatchObject({ tool_calls: 2, refusals: 1 });
+    // The lead was told each outcome in Runner's words, with the specialist's result marked as its own.
+    expect(out[0]).toMatchObject({ ok: true, text: expect.stringMatching(/^Runner ran the specialist Product manager \(product_manager\): it completed its part\.\n/) });
+    expect((out[0] as { text: string }).text).toContain("Done by run_1-d1");
+    // Each specialist's own process tree ended with it, and the run's stop confirms all three gone.
+    expect(t.driver.alive).toEqual(new Set(["run_1"]));
+    expect(await handle.stop()).toBe("stopped");
+    expect(await t.adapter.confirmStopped("run_1")).toBe(true);
+  });
+
+  it("refuses a delegation to a specialist it wasn't decided on, records one Runner implements as refused, and never runs it", async () => {
+    const out: unknown[] = [];
+    const t = setup(async (s) => {
+      if (!isLead(s)) return { status: "completed", summary: "ok", files: [] };
+      for (const name of ["full_stack_engineer", "general-purpose", "auto", "architect"]) out.push(await delegate(s, name, `c_${name}`));
+      out.push(await delegate(s, "product_manager", "c_pm"));
+      return RESULT;
+    }, ONLY_PM);
+    const report = await (await t.start()).done;
+    expect(out.slice(0, 4)).toEqual(Array(4).fill({ refused: { allow: false, reason: "specialist_not_granted" } }));
+    expect(t.driver.sessions.map((s) => s.run_ref)).toEqual(["run_1", "run_1-d1"]);
+    expect(report.gate?.delegations).toEqual([
+      { catalog_id: "full_stack_engineer", outcome: "refused", tool_calls: 0, refusals: 0 },
+      { catalog_id: "product_manager", outcome: "completed", tool_calls: 0, refusals: 0 },
+    ]);
+    expect(report.gate?.refusals).toBe(4);
+  });
+
+  it("refuses the lead's completed result until a delegation completed; blocked is always an answer", async () => {
+    const out: unknown[] = [];
+    const t = setup(leadThen([], RESULT, out), AUTO);
+    const report = await (await t.start()).done;
+    expect(out).toEqual([{ allow: false, reason: "delegation_missing" }]);
+    expect(report).toMatchObject({ status: "failed", stop_reason: "result_missing" });
+    const b = setup(leadThen([], { ...RESULT, status: "blocked" }), AUTO);
+    expect(await (await b.start()).done).toMatchObject({ status: "succeeded", result: { status: "blocked" } });
+    // A specialist that only answered blocked doesn't count as one that completed.
+    const blocked = setup(async (s) => {
+      if (!isLead(s)) return { status: "blocked", summary: "No shell", files: [] };
+      await delegate(s, "product_manager", "c1");
+      return s.check({ call_id: "r", tool: "StructuredOutput", input: RESULT }).allow ? RESULT : null;
+    }, AUTO);
+    const r = await (await blocked.start()).done;
+    expect(r.gate?.delegations).toEqual([{ catalog_id: "product_manager", outcome: "blocked", tool_calls: 0, refusals: 0 }]);
+    expect(r.status).toBe("failed");
+  });
+
+  it("allows one delegation at a time, and no more than the limit", async () => {
+    let second: unknown = null;
+    const t = setup(async (s) => {
+      if (!isLead(s)) return { status: "completed", summary: "ok", files: [] };
+      const a = { call_id: "c_a", tool: "delegate", input: { specialist: "product_manager", note: "x" } };
+      expect(s.check(a).allow).toBe(true);
+      second = s.check({ call_id: "c_b", tool: "delegate", input: { specialist: "full_stack_engineer", note: "y" } });
+      await s.tool(a);
+      for (let i = 0; i < MAX_DELEGATIONS; i++) await delegate(s, "product_manager", `c_${i}`);
+      return RESULT;
+    }, AUTO);
+    const report = await (await t.start()).done;
+    expect(second).toEqual({ allow: false, reason: "delegation_busy" });
+    expect(t.driver.sessions).toHaveLength(1 + MAX_DELEGATIONS);
+    expect(report.gate?.delegations?.filter((d) => d.outcome === "completed")).toHaveLength(MAX_DELEGATIONS);
+    expect(report.status).toBe("succeeded");
+  });
+
+  it("stops the run when a delegate call reaches the tool unchecked, or after the hook refused it", async () => {
+    const unchecked = setup(async (s) => {
+      if (!isLead(s)) return RESULT;
+      await s.tool({ call_id: "c1", tool: "delegate", input: { specialist: "product_manager", note: "x" } });
+      return RESULT;
+    }, AUTO);
+    expect(await (await unchecked.start()).done).toMatchObject({ status: "failed", stop_reason: "tool_refused_unchecked" });
+    expect(unchecked.driver.sessions).toHaveLength(1);
+    const ignored = setup(async (s) => {
+      if (!isLead(s)) return RESULT;
+      const call = { call_id: "c1", tool: "delegate", input: { specialist: "full_stack_engineer", note: "x" } };
+      s.check(call);
+      await s.tool(call);
+      return RESULT;
+    }, ONLY_PM);
+    expect(await (await ignored.start()).done).toMatchObject({ status: "failed", stop_reason: "refusal_ignored" });
+    expect(ignored.driver.sessions).toHaveLength(1);
+    // A specialist's own session can't delegate: it has no such tool.
+    const nested = setup(async (s) => {
+      if (!isLead(s)) return s.check({ call_id: `${s.run_ref}_d`, tool: "delegate", input: { specialist: "product_manager", note: "x" } }).allow ? RESULT : { status: "completed", summary: "refused", files: [] };
+      await delegate(s, "full_stack_engineer", "c1");
+      return RESULT;
+    }, AUTO);
+    const r = await (await nested.start()).done;
+    expect(nested.driver.sessions).toHaveLength(2);
+    expect(r.gate?.delegations).toEqual([{ catalog_id: "full_stack_engineer", outcome: "completed", tool_calls: 0, refusals: 1 }]);
+  });
+
+  it("a stop during a delegation cancels the specialist with the run, confirms both gone, and leaves its outcome to the lifecycle", async () => {
+    let child: DriverSession | null = null;
+    const t = setup(async (s) => {
+      if (!isLead(s)) {
+        child = s;
+        return never();
+      }
+      await delegate(s, "full_stack_engineer", "c1");
+      return RESULT;
+    }, AUTO);
+    const handle = await t.start();
+    await settled();
+    expect(t.driver.alive).toEqual(new Set(["run_1", "run_1-d1"]));
+    expect(await handle.stop()).toBe("stopped");
+    expect((child as unknown as DriverSession).signal.aborted).toBe(true);
+    expect(t.driver.alive.size).toBe(0);
+    const report = await handle.done;
+    expect(report).toMatchObject({ status: "failed", stop_reason: "stopped" });
+    expect(report.gate?.delegations).toEqual([{ catalog_id: "full_stack_engineer", outcome: null, tool_calls: 0, refusals: 0 }]);
+    expect(handle.gate?.().delegations).toEqual(report.gate?.delegations);
+    // The specialist's calls after the stop are refused, and nothing more runs.
+    const c = child as unknown as DriverSession;
+    expect(c.check({ call_id: "late", tool: "read", input: { path: "a" } })).toEqual({ allow: false, reason: "run_stopped" });
+    expect(await c.tool({ call_id: "late", tool: "read", input: { path: "a" } })).toMatchObject({ ok: false });
+    expect(t.sandbox.execs).toEqual([]);
+  });
+
+  it("shares the run's one budget: a specialist that reaches the turn cap stops the whole run", async () => {
+    const t = setup(async (s) => {
+      if (!isLead(s)) {
+        for (let i = 0; i < CAPS.turns + 1; i++) await s.model(modelRequest());
+        return never();
+      }
+      await s.model(modelRequest());
+      await delegate(s, "product_manager", "c1");
+      return RESULT;
+    }, AUTO);
+    const report = await (await t.start()).done;
+    expect(report).toMatchObject({ status: "budget_stopped", stop_reason: "turns_exhausted" });
+    expect(t.transport.sent).toHaveLength(CAPS.turns);
+  });
+
+  it("after a restart, reaps and confirms an Auto run's specialist runs by their run IDs", async () => {
+    const t = setup(() => never());
+    const again = new SupervisedAdapter({ drivers: { claude_agent_sdk: t.driver }, sandbox: t.sandbox, transports: { testprov: t.transport }, clock: t.clock, log: () => undefined });
+    t.driver.alive.add("run_9-d2");
+    expect(await again.confirmStopped("run_9", { delegations: true })).toBe(true);
+    expect(t.driver.reaped).toEqual(["run_9", ...delegateRefs("run_9")]);
+    expect(delegateRefs("run_9")).toHaveLength(MAX_DELEGATIONS);
+    // A plain run's confirmation reaps only its own.
+    t.driver.reaped = [];
+    expect(await again.confirmStopped("run_8")).toBe(true);
+    expect(t.driver.reaped).toEqual(["run_8"]);
+  });
+
+  it("fails a lead's completed result that skipped the hook when no delegation completed (security review of PR 957, L1)", async () => {
+    const t = setup(async () => RESULT, AUTO);
+    const report = await (await t.start()).done;
+    expect(report).toMatchObject({ status: "failed", stop_reason: "result_invalid", stop_detail: "delegation_missing", result: null });
+    // Once a delegation completed, the same result stands, hook or not.
+    const ok = setup(async (s) => {
+      if (!isLead(s)) return { status: "completed", summary: "ok", files: [] };
+      await delegate(s, "product_manager", "c1");
+      return RESULT;
+    }, AUTO);
+    expect(await (await ok.start()).done).toMatchObject({ status: "succeeded", result: { status: "completed" } });
+  });
+
+  it("refuses a specialist's calls once its delegation ended, while the run goes on (security review of PR 957, L2)", async () => {
+    let child: DriverSession | null = null;
+    let late: unknown[] = [];
+    const t = setup(async (s) => {
+      if (!isLead(s)) {
+        child = s;
+        return { status: "completed", summary: "ok", files: [] };
+      }
+      await delegate(s, "full_stack_engineer", "c1");
+      const c = child as unknown as DriverSession;
+      // The specialist's driver acts after its delegation ended: nothing it asks for runs.
+      late = [
+        c.signal.aborted,
+        c.check({ call_id: "late_r", tool: "read", input: { path: "a.txt" } }),
+        await c.tool({ call_id: "late_w", tool: "write", input: { path: "a.txt", content: "x" } }),
+        await c.model(modelRequest()),
+      ];
+      return RESULT;
+    }, AUTO);
+    const report = await (await t.start()).done;
+    expect(late).toEqual([true, { allow: false, reason: "run_stopped" }, { ok: false, text: "Runner stopped this run." }, { ok: false, refused: "run_stopped" }]);
+    expect(t.sandbox.execs).toEqual([]);
+    expect(t.transport.sent).toEqual([]);
+    // The run itself went on and finished.
+    expect(report.status).toBe("succeeded");
+  });
+
+  it("drops a delegate call the hook allowed that never reached the tool at the lead's next turn, so later delegations run (security review of PR 957, L3)", async () => {
+    const outs: unknown[] = [];
+    const t = setup(async (s) => {
+      if (!isLead(s)) return { status: "completed", summary: "ok", files: [] };
+      const dropped = { call_id: "c_dropped", tool: "delegate", input: { specialist: "product_manager", note: "x" } };
+      expect(s.check(dropped).allow).toBe(true);
+      // Still reserved within the same turn.
+      outs.push(s.check({ call_id: "c_same_turn", tool: "delegate", input: { specialist: "product_manager", note: "y" } }));
+      await s.model(modelRequest());
+      outs.push(await delegate(s, "product_manager", "c_next"));
+      // The dropped call, arriving late, is no longer the reserved one: it never runs, and the run stops.
+      outs.push(await s.tool(dropped));
+      return RESULT;
+    }, AUTO);
+    const report = await (await t.start()).done;
+    expect(outs[0]).toEqual({ allow: false, reason: "delegation_busy" });
+    expect(outs[1]).toMatchObject({ ok: true, text: expect.stringMatching(/completed its part/) });
+    expect(outs[2]).toEqual({ ok: false, text: "Runner refused this call." });
+    expect(t.driver.sessions.map((x) => x.run_ref)).toEqual(["run_1", "run_1-d1"]);
+    expect(report).toMatchObject({ status: "failed", stop_reason: "tool_refused_unchecked" });
+  });
+
+  it("never starts Auto facts that delegate to nothing or to a specialist Runner doesn't implement", async () => {
+    for (const facts of [{ ...SHELL_FACTS, specialist: "auto" }, { ...SHELL_FACTS, specialist: "auto", delegates: [] }, { ...SHELL_FACTS, specialist: "auto", delegates: ["architect"] }]) {
+      const t = setup(async () => RESULT, facts);
+      await expect(t.start()).rejects.toThrow(/specialist_unavailable/);
       expect(t.driver.sessions).toEqual([]);
     }
   });

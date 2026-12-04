@@ -93,6 +93,99 @@ beforeAll(async () => {
 });
 afterEach(() => vi.restoreAllMocks());
 
+/**
+ * Issue 749, slice 6, against the real API: a task offered as Auto runs on the Specialists both advertised and granted,
+ * and its submit carries one entry a delegation; a second, whose full-stack grant is taken away mid-run, stops at the
+ * next check-in and is released reporting that loss, which Podster takes because the grant held when it was offered.
+ */
+async function autoRun(person: Person, agent: string, machine: ReturnType<typeof runner>, poller: Poller, clock: PersonClock) {
+  const BOTH: ("product_manager" | "full_stack_engineer")[] = ["product_manager", "full_stack_engineer"];
+  expect(await tellPodster(poller, BOTH)).toEqual({ outcome: "told" });
+
+  const room = (await dash(person, "POST", "/v1/workspaces", { name: "Auto room" })).body.id as string;
+  const policyVersion = (await dash(person, "GET", `/v1/workspaces/${room}`)).body.policy_version;
+  expect((await dash(person, "POST", `/v1/workspaces/${room}/members`, { principal_id: agent, kind: "agent", org_id: person.org, role: "member", policy_version: policyVersion })).status).toBe(200);
+  const grant = async (list: string[]) => {
+    const res = await call(`/api/v1/workspaces/${room}/members/${agent}/specialists`, { method: "PUT", headers: { cookie: person.cookie, origin: BASE, "content-type": "application/json", "idempotency-key": crypto.randomUUID() }, body: JSON.stringify({ specialists: list }) });
+    expect(res.status, await res.text()).toBe(200);
+  };
+  await grant(BOTH);
+  const offerAuto = async (title: string) => {
+    const made = await dash(person, "POST", `/v1/workspaces/${room}/tasks`, { title, instructions: "Untrusted words" });
+    expect(made.status, made.text).toBe(200);
+    const offered = await dash(person, "POST", `/v1/workspaces/${room}/tasks/${made.body.id}/assign`, { version: made.body.version, assignee: agent, specialist: "auto" });
+    expect(offered.status, offered.text).toBe(200);
+    return made.body.id as string;
+  };
+  const config = {
+    version: 1, revision: 1, owner_org: person.org, adapter: "claude_agent_sdk", workspace_root: "/work/podster",
+    caps: { spend_micro_usd: 2_000_000, run_time_ms: 30 * 60_000, turns: 40, output_tokens: 50_000, max_tokens: 4_096 },
+    day_caps: { spend_micro_usd: 10_000_000 },
+    rooms: [{ room_id: room, mode: "unattended", allowed_orgs: [], acknowledged: { public_room_warning: false } }],
+  };
+  // The fake adapter reports what Runner's gate saw: two delegations, or, when told to wait, one done and one running.
+  const starts: RunStart[] = [];
+  let wait = false;
+  const adapter: RunAdapter = {
+    async start(run) {
+      starts.push(run);
+      const delegations = [{ catalog_id: "product_manager" as const, outcome: "completed" as const, tool_calls: 2, refusals: 1 }];
+      const done = wait
+        ? new Promise<RunReport>(() => undefined)
+        : Promise.resolve<RunReport>({ status: "succeeded", spent_micro_usd: 1_000, result: { status: "completed", summary: "Planned and built", files: [] }, gate: { tool_calls: 5, refusals: 1, delegations: [...delegations, { catalog_id: "full_stack_engineer", outcome: "completed", tool_calls: 3, refusals: 0 }] } });
+      return { done, stop: async () => "stopped" as const, gate: () => ({ tool_calls: 4, refusals: 1, delegations: [...delegations, { catalog_id: "full_stack_engineer", outcome: null, tool_calls: 2, refusals: 0 }] }) };
+    },
+    confirmStopped: async () => true,
+  };
+  const trust = { version: 1, rooms: [{ room_id: room, statement_version: TRUST_STATEMENT_VERSION, statement_sha256: TRUST_STATEMENT_SHA256, accepted_at: 0 }] };
+  const prompter = { ask: async () => "later" as const, review: async () => "approve" as const };
+  const lifecycle = await Lifecycle.open({ poller, runs: new MemoryRunStore(), config, trust, adapter, prompter, specialists: BOTH, clock, log: machine.deps.log });
+  const stop = new AbortController();
+  const read = async (t: string) => (await dash(person, "GET", `/v1/workspaces/${room}/tasks/${t}`)).body;
+  const ran = async (t: string) => ((await read(t)).history as { type: string; specialist_run?: Record<string, unknown> }[]).filter((h) => h.type === "task.specialist_ran").map((h) => h.specialist_run);
+
+  const first = await offerAuto("Auto task");
+  expect(await poller.pollOnce()).toBe("ok");
+  await vi.waitFor(async () => {
+    expect(await poller.pollOnce()).toBe("ok");
+    expect(Object.keys(poller.record.offers)).toContain(`${room}/${first}`);
+  });
+  expect(await lifecycle.tick(stop.signal)).toBe("idle");
+  expect(starts[0].facts).toMatchObject({ specialist: "auto", delegates: BOTH });
+  // The finished run's submission goes at the next pass.
+  expect(await lifecycle.tick(stop.signal)).toBe("idle");
+  expect((await read(first)).task.status).toBe("submitted");
+  expect(await ran(first)).toEqual([
+    { catalog_id: "product_manager", mode: "auto", seq: 1, outcome: "completed", tool_calls: 2, refusals: 1 },
+    { catalog_id: "full_stack_engineer", mode: "auto", seq: 2, outcome: "completed", tool_calls: 3, refusals: 0 },
+  ]);
+
+  // A second Auto task, whose run is still going when the owner takes the full-stack engineer's grant away: the run
+  // stops at its next check-in and the task comes back, reporting that grant's loss, which Podster takes because it
+  // was granted when the task was offered.
+  wait = true;
+  const second = await offerAuto("Second Auto task");
+  await vi.waitFor(async () => {
+    expect(await poller.pollOnce()).toBe("ok");
+    expect(Object.keys(poller.record.offers)).toContain(`${room}/${second}`);
+  });
+  let revoked = false;
+  clock.onWait = async () => {
+    if (revoked || starts.length !== 2) return;
+    revoked = true;
+    await grant(["product_manager"]);
+  };
+  expect(await lifecycle.tick(stop.signal)).toBe("idle");
+  clock.onWait = null;
+  expect(lifecycle.record.entries[`${room}/${second}`].outcome).toBe("specialist_revoked");
+  expect(await lifecycle.tick(stop.signal)).toBe("idle");
+  expect((await read(second)).task).toMatchObject({ status: "open", assignee: null });
+  expect(await ran(second)).toEqual([
+    { catalog_id: "product_manager", mode: "auto", seq: 1, outcome: "completed", tool_calls: 2, refusals: 1 },
+    { catalog_id: "full_stack_engineer", mode: "auto", seq: 2, outcome: "revoked", tool_calls: 2, refusals: 0 },
+  ]);
+}
+
 describe("Runner's core against the gateway", () => {
   it("pairs from the machine, waits while unclaimed, polls and records offers, reconciles on restart, and stops when disconnected", async () => {
     const logged: string[] = [];
@@ -465,7 +558,7 @@ describe("Runner's core against the gateway", () => {
     expect(lines.join("\n")).not.toContain("runner-nudge.example.com");
   });
 
-  it("advertises the owner's chosen specialists as its own agent, which Podster keeps as a statement that grants nothing (issue 749, slice 2)", async () => {
+  it("advertises the owner's chosen specialists as its own agent, which Podster keeps as a statement that grants nothing (issue 749, slice 2), and runs Auto on them (slice 6)", async () => {
     const person = await signUp();
     const { agent, code } = await startPairing(person);
     const clock = new PersonClock();
@@ -496,6 +589,8 @@ describe("Runner's core against the gateway", () => {
     await expect(poller.request("set_specialists", { specialists: ["auto"] })).rejects.toMatchObject({ status: 400, code: "catalog_id_unknown" });
     expect(await tellPodster(poller, [])).toEqual({ outcome: "told" });
     expect((await dash(person, "GET", `/agents/${agent}`)).body.specialists).toEqual([]);
+    // The same agent then runs Auto (slice 6), on this one pairing: the gateway limits redeems per minute.
+    await autoRun(person, agent, machine, poller, clock);
   });
 
   it("answers role invites as its own agent through the inbox (issue 522): claims where the owner's policy accepts, declines only on the owner's answer", async () => {

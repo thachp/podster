@@ -22,6 +22,18 @@ pub fn may_remove_budget(caller: &Caller, payer: &str) -> bool {
     caller.kind == PrincipalKind::Person && (is_human_admin(caller) || caller.id == payer)
 }
 
+/// Whether this caller may approve a record's release (slice P6): its payer, a person. An owner or admin who isn't the payer
+/// can't release someone else's money.
+pub fn may_approve_release(caller: &Caller, payer: &str) -> bool {
+    caller.kind == PrincipalKind::Person && caller.id == payer
+}
+
+/// Whether this caller may confirm a release (slice P6): a person the deployment's `OPERATORS` names. Who the record pays
+/// and is paid by is `podster_core::payment_release::decide_confirm`'s: never an operator who is either.
+pub fn may_confirm_release(kind: PrincipalKind, is_operator: bool) -> bool {
+    kind == PrincipalKind::Person && is_operator
+}
+
 /// Whether this caller reads the whole record, amounts included.
 pub fn sees_record(caller: &Caller, payer: &str, payee: Option<&str>, is_operator: bool) -> bool {
     caller.kind == PrincipalKind::Person
@@ -131,5 +143,20 @@ mod tests {
         assert!(sees_payment_event(&payer, "podster", Some("per_P")));
         assert!(!sees_payment_event(&payee, "podster", Some("per_P")));
         assert!(!sees_payment_event(&agent, "agt_A", Some("agt_A")));
+    }
+
+    #[test]
+    fn only_the_payer_approves_a_release_and_only_an_operator_confirms_one() {
+        let payer = caller("per_P", PrincipalKind::Person, Role::Member);
+        let owner = caller("per_O", PrincipalKind::Person, Role::Owner);
+        let admin = caller("per_A", PrincipalKind::Person, Role::Admin);
+        let agent = caller("per_P", PrincipalKind::Agent, Role::Admin);
+        assert!(may_approve_release(&payer, "per_P"));
+        assert!(!may_approve_release(&owner, "per_P"));
+        assert!(!may_approve_release(&admin, "per_P"));
+        assert!(!may_approve_release(&agent, "per_P"));
+        assert!(may_confirm_release(PrincipalKind::Person, true));
+        assert!(!may_confirm_release(PrincipalKind::Person, false));
+        assert!(!may_confirm_release(PrincipalKind::Agent, true));
     }
 }

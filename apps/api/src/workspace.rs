@@ -94,6 +94,7 @@ mod moderation;
 mod notices;
 mod objects;
 mod outputs;
+mod payment_release;
 mod payments;
 use payments::PaymentRoute;
 mod person_invitations;
@@ -762,6 +763,8 @@ fn handle_task_command_with(
     let approval_merge = std::mem::take(&mut context.approval_merge);
     let self_review_acknowledged =
         verb == "verify" && merge_when_approved::self_review_acknowledged(body)?;
+    // Who controls the caller, for a paid task's record of its approval (slice P6), before the context is taken.
+    let controller = context.controller.clone();
     let pinned = changes::before_decide(sql, context, &task, verb, body, &mut observed)?;
     let decision =
         decide(&task, &caller.id, command, &observed).map_err(|e| ApiError::from_core(&e))?;
@@ -787,6 +790,14 @@ fn handle_task_command_with(
     }
     if verb == "verify" {
         outputs::record_approval(sql, &decision.task, &caller.id, now)?;
+        // A paid task's release rests on this approval of its exact submission (issue 846, slice P6).
+        payment_release::record_review(
+            sql,
+            &decision.task,
+            &caller.id,
+            controller.as_deref(),
+            now,
+        )?;
     }
     if let Some((artifacts, note)) = submission {
         exec(sql, "INSERT INTO submission (task_id, submission_no, task_version, note, commit_sha, submitted_by, submitted_org, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", vec![
@@ -4853,6 +4864,9 @@ impl Workspace {
         if req.path() == crate::stripe::INTERNAL_STRIPE_NUDGE {
             return self.stripe_nudge(req).await;
         }
+        if req.path() == crate::operator_payments::INTERNAL_PAYMENT_CONFIRM {
+            return self.payment_confirm(req).await;
+        }
         if req.path() == repositories::INTERNAL_LINK_HOLDS {
             return self.answer_link_holds(req).await;
         }
@@ -5479,6 +5493,20 @@ impl Workspace {
                     &identity,
                     &who,
                     PaymentRoute::RemoveBudget,
+                    task,
+                    key,
+                    hash,
+                    body,
+                    stops_when_archived,
+                    test_fail,
+                )
+                .await
+            }
+            // The payer approves a payment's release (issue 846, slice P6).
+            (Method::Post, ["tasks", task, "payment", "release"]) => {
+                self.payment_release(
+                    &identity,
+                    &who,
                     task,
                     key,
                     hash,

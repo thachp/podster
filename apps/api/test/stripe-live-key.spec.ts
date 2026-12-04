@@ -123,10 +123,23 @@ describe("a live key", () => {
       ["PUT", at(""), { amount_minor: 2500, currency: "usd", version: null }],
       ["DELETE", at(""), { version: 1 }],
       ["POST", at("/checkout"), { version: 1 }],
+      ["POST", at("/release"), { version: 1 }],
     ] as const) {
       const answer = await call(method, path, body);
       expect([answer.status, answer.body?.error?.code], `${method} ${path}`).toEqual([404, "payments_off"]);
     }
     expect(await inRoom(room.body.id, (sql) => sql.exec("SELECT count(*) AS n FROM task_payment").one().n)).toBe(0);
+  });
+
+  it("answers payments_off to an operator's confirmation of a release, and makes no transfer (slice P6)", async () => {
+    const pay = `pay_${"ef".repeat(16)}`;
+    const operator = await signed({ kind: "person", org: ORG, orgs: [ORG], admin_orgs: [], org_since: { [ORG]: 1 } }).setSubject("per_operator_one").sign(key);
+    const answer = await SELF.fetch(`https://api.internal/v1/operator/payments/${pay}/confirm`, {
+      method: "POST",
+      headers: { "x-podster-assertion": operator, "content-type": "application/json", "idempotency-key": "slk-confirm" },
+      body: JSON.stringify({ version: 1 }),
+    });
+    expect([answer.status, ((await answer.json()) as any).error?.code]).toEqual([404, "payments_off"]);
+    expect((await stripeCalls("path=/v1/transfers")).filter((c) => (c.body ?? "").includes(pay))).toEqual([]);
   });
 });

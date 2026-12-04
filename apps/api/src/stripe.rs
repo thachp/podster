@@ -66,6 +66,9 @@ pub enum Failure {
     Unreachable,
     /// Stripe answered with this status.
     Status(u16),
+    /// Stripe answered this status with an error of type `idempotency_error` (slice P6): the key was refused, which says
+    /// nothing of what the key's first request made.
+    Idempotency(u16),
     /// An answer that isn't what was asked for.
     Unreadable,
 }
@@ -77,6 +80,7 @@ impl Failure {
             Failure::Refused => "refused",
             Failure::Unreachable => "unreachable",
             Failure::Status(_) => "status",
+            Failure::Idempotency(_) => "idempotency",
             Failure::Unreadable => "unreadable",
         }
     }
@@ -148,6 +152,9 @@ impl Stripe {
         let call = policy::write(Some(&self.key), path, fields, &key).ok_or(Failure::Refused)?;
         let (status, answer) = send(call).await?;
         if !(200..300).contains(&status) {
+            if answer["error"]["type"].as_str() == Some("idempotency_error") {
+                return Err(Failure::Idempotency(status));
+            }
             return Err(Failure::Status(status));
         }
         if !takes(&answer) {

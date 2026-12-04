@@ -288,6 +288,63 @@ pub fn checkout_url_ok(url: &str) -> bool {
     })
 }
 
+/// Where a transfer is made (slice P6).
+pub const TRANSFERS_PATH: &str = "/v1/transfers";
+
+/// The fields of a task's transfer (PAID-TASKS.md sections 2.2, 2.3 and 3.5; slice P6): exactly `amount_minor` US cents, to
+/// the payee's connected account locked at funding, with `source_transaction` set to the task's charge (a card's `ch_`, an
+/// ACH debit's `py_`), so it can't exceed the charge, its currency must match, and the funds reach the payee only once the
+/// charge's are available; and the record's ID as its `transfer_group`. No description or metadata. `None` if any ID isn't
+/// of its shape or the amount isn't positive.
+pub fn transfer_fields(
+    payment_id: &str,
+    amount_minor: i64,
+    account: &str,
+    charge: &str,
+) -> Option<Vec<(&'static str, String)>> {
+    if !is_id_with(payment_id, "pay")
+        || amount_minor <= 0
+        || !is_id_with(account, "acct")
+        || !(is_id_with(charge, "ch") || is_id_with(charge, "py"))
+    {
+        return None;
+    }
+    Some(vec![
+        ("amount", amount_minor.to_string()),
+        ("currency", "usd".to_string()),
+        ("destination", account.to_string()),
+        ("source_transaction", charge.to_string()),
+        ("transfer_group", payment_id.to_string()),
+    ])
+}
+
+/// What a transfer's answer said, beside its ID, object and mode.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TransferAnswer<'a> {
+    pub amount: Option<i64>,
+    pub currency: Option<&'a str>,
+    pub destination: Option<&'a str>,
+    pub source_transaction: Option<&'a str>,
+}
+
+/// Whether a transfer's answer is the one asked for: a test-mode `transfer` with a `tr_` ID, for exactly that amount in USD,
+/// to that account, from that charge.
+pub fn transfer_matches(
+    answer: &Answer<'_>,
+    got: &TransferAnswer<'_>,
+    amount_minor: i64,
+    account: &str,
+    charge: &str,
+) -> bool {
+    answer.id.is_some_and(|id| is_id_with(id, "tr"))
+        && answer.object == Some("transfer")
+        && answer.livemode == Some(false)
+        && got.amount == Some(amount_minor)
+        && got.currency == Some("usd")
+        && got.destination == Some(account)
+        && got.source_transaction == Some(charge)
+}
+
 /// Whether this is an ID of `kind`'s shape, for an ID a read learned from another object (a session's PaymentIntent, a
 /// PaymentIntent's charge).
 pub fn is_id_of(id: &str, prefix: &str) -> bool {
@@ -873,5 +930,103 @@ mod tests {
         ] {
             assert!(!write_answer_matches(&bad), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_transfer_names_its_charge_its_payee_and_its_record_and_nothing_else() {
+        let pay = "pay_0123456789abcdef0123456789abcdef";
+        let fields = transfer_fields(pay, 2500, "acct_1Fake", "ch_1Fake").unwrap();
+        assert_eq!(
+            fields,
+            vec![
+                ("amount", "2500".to_string()),
+                ("currency", "usd".to_string()),
+                ("destination", "acct_1Fake".to_string()),
+                ("source_transaction", "ch_1Fake".to_string()),
+                ("transfer_group", pay.to_string()),
+            ]
+        );
+        assert!(transfer_fields(pay, 150_000, "acct_1Fake", "py_1Fake").is_some());
+        for (p, amount, account, charge) in [
+            ("per_x", 2500, "acct_1Fake", "ch_1Fake"),
+            (pay, 0, "acct_1Fake", "ch_1Fake"),
+            (pay, 2500, "acct_", "ch_1Fake"),
+            (pay, 2500, "acct_1Fake", "pi_1Fake"),
+            (pay, 2500, "acct_1Fake/x", "ch_1Fake"),
+        ] {
+            assert!(transfer_fields(p, amount, account, charge).is_none());
+        }
+        let answer = Answer {
+            id: Some("tr_1Fake"),
+            object: Some("transfer"),
+            livemode: Some(false),
+        };
+        let got = TransferAnswer {
+            amount: Some(2500),
+            currency: Some("usd"),
+            destination: Some("acct_1Fake"),
+            source_transaction: Some("ch_1Fake"),
+        };
+        assert!(transfer_matches(
+            &answer,
+            &got,
+            2500,
+            "acct_1Fake",
+            "ch_1Fake"
+        ));
+        assert!(!transfer_matches(
+            &answer,
+            &got,
+            2499,
+            "acct_1Fake",
+            "ch_1Fake"
+        ));
+        assert!(!transfer_matches(
+            &answer,
+            &got,
+            2500,
+            "acct_2Fake",
+            "ch_1Fake"
+        ));
+        assert!(!transfer_matches(
+            &answer,
+            &got,
+            2500,
+            "acct_1Fake",
+            "ch_2Fake"
+        ));
+        let live = Answer {
+            livemode: Some(true),
+            ..answer
+        };
+        assert!(!transfer_matches(
+            &live,
+            &got,
+            2500,
+            "acct_1Fake",
+            "ch_1Fake"
+        ));
+        let other = Answer {
+            object: Some("charge"),
+            ..answer
+        };
+        assert!(!transfer_matches(
+            &other,
+            &got,
+            2500,
+            "acct_1Fake",
+            "ch_1Fake"
+        ));
+        let eur = TransferAnswer {
+            currency: Some("eur"),
+            ..got
+        };
+        assert!(!transfer_matches(
+            &answer,
+            &eur,
+            2500,
+            "acct_1Fake",
+            "ch_1Fake"
+        ));
     }
 }

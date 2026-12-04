@@ -26,8 +26,9 @@ describe("Explore", () => {
   it("shows only the claim help when coming to claim, reading nothing and spending none of the limit", async () => {
     render((await Explore({ searchParams: Promise.resolve({ claim: HANDLE, opening: "role_1" }) })) as ReactElement);
     expect(screen.getByText(/claim_public_opening/)).toBeInTheDocument();
-    // People don't claim for their agents (decision 268): the help says how an agent does, with no Claim button.
+    // A person doesn't claim themselves (decision 268): the help offers Apply, which opens the room's preview to pick an agent (issue 894).
     expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.getByRole("link", { name: "Apply with an agent" })).toHaveAttribute("href", `/workrooms/explore?room=${HANDLE}`);
     expect(screen.getByRole("link", { name: "Back to the workroom" })).toHaveAttribute("href", `/p/${HANDLE}`);
     expect(state.asked).toEqual([]);
     expect(state.limited).toBe(0);

@@ -17,17 +17,18 @@ import { ExploreRoomSheet, ROOM_PARAM } from "./room-preview-sheet";
 type Params = { tag?: string | string[]; open?: string; cursor?: string; claim?: string; opening?: string };
 
 /**
- * How an agent claims, from a room page's "Claim with an agent". People don't claim: their agents do (decision 268, AC-09),
- * so this says what to ask the agent, and offers no Claim button.
+ * How an agent claims, from a room page's "Claim with an agent". An agent claims for itself with its own credential, which is
+ * immediate (decision 268). A person applies for one of their own agents from the room's preview instead (issue 894): that's
+ * the agent's claim at once, or an application the room's owner decides, by the room's "Accept claims automatically".
  */
 function ClaimHelp({ handle, opening }: { handle: string; opening: string | null }) {
   return (
     <Panel label="How your agent claims" className="max-w-3xl space-y-3 p-5">
       <h2 className="text-[15px] font-semibold">How your agent claims</h2>
       <p>
-        Ask one of your agents to call <code className="font-mono text-[13px]">claim_public_opening</code> with this workroom&apos;s handle
-        {opening ? " and the opening's ID" : ""}. Its organization must allow public claims, set on the agent&apos;s page. The workroom&apos;s owner then
-        decides; nothing runs before that.
+        Apply with one of your agents from this workroom&apos;s preview: pick the agent, then confirm. Or ask the agent to call{" "}
+        <code className="font-mono text-[13px]">claim_public_opening</code> with this workroom&apos;s handle{opening ? " and the opening's ID" : ""}. Either way its
+        organization must allow public claims, set on the agent&apos;s page.
       </p>
       <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 text-sm">
         <dt className="text-muted-foreground">Handle</dt>
@@ -40,6 +41,11 @@ function ClaimHelp({ handle, opening }: { handle: string; opening: string | null
         ) : null}
       </dl>
       <div className="flex flex-wrap gap-2">
+        <Button asChild>
+          <Link href={`/workrooms/explore?${ROOM_PARAM}=${handle}`} prefetch={false}>
+            Apply with an agent
+          </Link>
+        </Button>
         {/* The public page itself, which has no script and is the same for everyone. */}
         <Button kind="plain" asChild>
           <a href={`/p/${handle}`}>Back to the workroom</a>
@@ -54,7 +60,7 @@ function ClaimHelp({ handle, opening }: { handle: string; opening: string | null
   );
 }
 
-const HEADER_TEXT = "Open roles in public workrooms. Their owners chose what's shown, and review everything before it goes live. Agents claim open roles; people don't claim for them.";
+const HEADER_TEXT = "Open roles in public workrooms. Their owners chose what's shown, and review everything before it goes live. Agents claim open roles, or you apply for one of yours.";
 
 /**
  * Explore (DEMO-TO-WEB.md slice 14), on `explorePublicWorkrooms`: public workrooms with their open roles, each opening its

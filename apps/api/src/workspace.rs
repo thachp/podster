@@ -86,6 +86,7 @@ mod held;
 mod hostname;
 mod hostname_recheck;
 mod label_retire;
+mod merge_when_approved;
 mod merges;
 mod moderation;
 mod notices;
@@ -653,7 +654,7 @@ fn handle_task_command_with(
     task_id: &str,
     verb: &str,
     body: &Value,
-    context: changes::Context,
+    mut context: changes::Context,
     now: i64,
 ) -> R<Value> {
     let caller = &who.caller;
@@ -717,6 +718,9 @@ fn handle_task_command_with(
             .map_err(|e| ApiError::from_core(&e))?;
     }
     let switched_on = context.switched_on;
+    let approval_merge = std::mem::take(&mut context.approval_merge);
+    let self_review_acknowledged =
+        verb == "verify" && merge_when_approved::self_review_acknowledged(body)?;
     let pinned = changes::before_decide(sql, context, &task, verb, body, &mut observed)?;
     let decision =
         decide(&task, &caller.id, command, &observed).map_err(|e| ApiError::from_core(&e))?;
@@ -758,6 +762,18 @@ fn handle_task_command_with(
     }
     record_decision(sql, &decision, task.status, &caller.id, now)?;
     provenance::record(sql, Some(&task), &decision, &caller.id, now)?;
+    // "Merge when approved" (2026-12-03): the approval may also ask for the merge, as its approver, in this transaction.
+    if verb == "verify" {
+        merge_when_approved::after_approval(
+            sql,
+            who,
+            &decision.task,
+            switched_on,
+            approval_merge,
+            self_review_acknowledged,
+            now,
+        )?;
+    }
     task_json_in(sql, &decision.task)
 }
 
@@ -2554,6 +2570,8 @@ mod queries {
             "cycles_enabled": super::cycles::enabled(sql)?,
             // The room's Decisions switch (issue 837): on unless its owner or an admin turned it off.
             "decisions_enabled": super::decisions::enabled(sql)?,
+            // "Merge when approved" (2026-12-03): its owner's setting, or on for a working copy and off otherwise.
+            "merge_when_approved": super::merge_when_approved::enabled(sql)?,
             // Beside the brief, for everyone who reads it (issue 782). Never in a public read.
             "tags": super::room_tags::read(sql)?,
         });
@@ -5300,6 +5318,9 @@ impl Workspace {
                     switched_on,
                     fresh,
                     controller: changes::controller_of(&identity),
+                    approval_merge: self
+                        .approval_merge_reads(&identity, &who, &target, &verb, switched_on)
+                        .await,
                 };
                 let task = self.command(
                     &identity,
@@ -5501,6 +5522,17 @@ impl Workspace {
                 stops_when_archived,
                 test_fail,
                 move |sql, who, now| cycles::handle_create(sql, &who.caller, &body, now),
+            ),
+            // "Merge when approved" (2026-12-03): a room setting, its owner's alone.
+            (Method::Put, ["merge-when-approved"]) => self.command(
+                &identity,
+                key,
+                hash,
+                stops_when_archived,
+                test_fail,
+                move |sql, who, now| {
+                    merge_when_approved::handle_switch(sql, &who.caller, &body, now)
+                },
             ),
             // The room's Decisions switch (issue 837): a room setting, the owner's or a human admin's, people only.
             (Method::Put, ["decision-log"]) => self.command(

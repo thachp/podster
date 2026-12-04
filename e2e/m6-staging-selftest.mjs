@@ -214,7 +214,7 @@ check(operationsProblem([], [], []) !== null && operationsProblem(operations, pe
 // ---- M6's fields, derived from the contract ----
 const keys = m6Keys(contract);
 const all = schemas(contract);
-check(all.find((s) => s.name === "ReleaseConfig")?.properties.includes("default_host") && JSON.stringify(all.find((s) => s.name === "VerifyTask")?.properties) === JSON.stringify(["submission_no", "commit_sha"]), "schemas are read with their properties, block and inline alike");
+check(all.find((s) => s.name === "ReleaseConfig")?.properties.includes("default_host") && JSON.stringify(all.find((s) => s.name === "VerifyTask")?.properties) === JSON.stringify(["submission_no", "commit_sha", "self_review_acknowledged"]), "schemas are read with their properties, block and inline alike");
 for (const name of ["release_config", "app_hostname", "default_host", "custom_host", "approval_policy", "challenge_name"]) check(keys.includes(name), `M6's fields, derived from the contract, include ${name}`);
 // M8's preview routes share AppHostname with M6's and name default_host and custom_host on their own schemas: neither
 // takes an M6 field away, and a schema only previews use adds none.

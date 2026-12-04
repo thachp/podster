@@ -79,6 +79,8 @@ export function explainBranchRefusal(code: string, status: number, name: string 
       return "Podster is still setting up the release branch. Wait until it's ready or couldn't be set up, then try again. Nothing changed.";
     case "invalid_argument":
       return "Podster can't use that branch name. Check it and try again. Nothing changed.";
+    case "ship_off":
+      return "Ship is off in this workroom, so its branches can't be changed. Turn Ship on first. Nothing changed.";
     case "release_off":
       return "Release is off in this workroom, so its branches can't be changed. Nothing changed.";
     default:

@@ -68,6 +68,7 @@ describe("the branches model", () => {
     expect(explainBranchRefusal("release_branch_exists", 409, "production")).toBe("A branch named production already exists. Pick a name that doesn't exist yet. Podster creates the branch from a reviewed build. Nothing changed.");
     expect(explainBranchRefusal("branch_setup_in_flight", 409, null)).toMatch(/still setting up/);
     expect(explainBranchRefusal("invalid_argument", 400, "x")).toMatch(/branch name/);
+    expect(explainBranchRefusal("ship_off", 409, null)).toMatch(/Ship is off/);
     for (const code of ["release_branch_exists", "no_reviewed_build", "preview_branch_unexpected", "branch_create_refused", "branch_unconfirmed", "room_not_ready", "setup_unavailable", "ruleset_differs", null]) expect(setupReason(code)).not.toMatch(/_/);
     expect(stateChip("setting_up")).toEqual({ label: "Setting up", meaning: "building" });
     expect(stateChip("failed")).toEqual({ label: "Couldn't set up", meaning: "failed" });

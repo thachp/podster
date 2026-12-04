@@ -26,3 +26,14 @@ export function publicResponse(body: string, status: number, contentType = "text
   const headers = new Headers([...PUBLIC_HEADERS, ["Content-Type", contentType], ...extra]);
   return new Response(body, { status, headers });
 }
+
+/**
+ * A signed-in viewer's own render of a public page (ruling 22 of 2026-12-03): the same CSP and every other public header,
+ * but `private, no-store` and `Vary: Cookie`, so no cache between them and Podster keeps or shares it. It carries their name.
+ */
+export const PRIVATE_CACHE_CONTROL = "private, no-store, no-transform";
+
+export function privateResponse(body: string, status: number): Response {
+  const headers = new Headers([...PUBLIC_HEADERS.filter(([name]) => name !== "Cache-Control"), ["Cache-Control", PRIVATE_CACHE_CONTROL], ["Vary", "Cookie"], ["Content-Type", "text/html; charset=utf-8"]]);
+  return new Response(body, { status, headers });
+}

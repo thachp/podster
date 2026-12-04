@@ -3624,6 +3624,10 @@ impl Workspace {
         if barred_by_revocation(&sql, &org, &invitation)? {
             return Err(ApiError::invitation_not_found());
         }
+        // A malformed choice is answered first, the same for a link bound to an agent as for one that isn't.
+        if agents.is_empty() || agents.len() > MAX_ACCEPT_AGENTS {
+            return Err(ApiError::invalid_argument());
+        }
         // An admin of the organization, as a person, for the organization the link names, and for the one agent it's bound
         // to, if any (issue 887). A wrong agent gets the same answer as everything else here, so IDs can't be probed.
         let bound = agent_invitations::bound_agent(&sql, &id)?;
@@ -3636,9 +3640,6 @@ impl Workspace {
             &agents,
         ) {
             return Err(ApiError::not_allowed());
-        }
-        if agents.is_empty() || agents.len() > MAX_ACCEPT_AGENTS {
-            return Err(ApiError::invalid_argument());
         }
         let test_generation = if cfg!(feature = "failpoints") {
             self.test_generation.borrow().to_owned()

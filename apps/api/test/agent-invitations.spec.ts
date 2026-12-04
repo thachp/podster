@@ -152,6 +152,23 @@ describe("an invitation bound to one agent", () => {
     expect((await accept(ADMIN_B, token, B, [sibling.id])).code).toBe("invitation_not_found");
   });
 
+  it("answers an empty or too-large choice with the same 400 whether or not the link is bound to an agent", async () => {
+    const id = await room();
+    const agent = await agentOf(B);
+    const bound = (await invite(id, agent.id)).body.token;
+    const unbound = (await api(OWNER, "POST", `/v1/workspaces/${id}/invitations`, { policy_version: await version(id), invited_org_id: B })).body.token;
+    const many = Array.from({ length: 21 }, (_, n) => `agt_ai_many_${n}`);
+    const answers = [];
+    for (const token of [bound, unbound]) {
+      for (const who of [ADMIN_B, MEMBER_B, ADMIN_C]) {
+        for (const chosen of [[], many]) answers.push((await accept(who, token, who.org, chosen)).code);
+      }
+    }
+    expect(answers).toEqual(answers.map(() => "invalid_argument"));
+    // Neither link was used up.
+    expect((await accept(ADMIN_B, bound, B, [agent.id])).status).toBe(200);
+  });
+
   it("bound to an agent of another organization than the one it names, or to a disconnected agent, can't be accepted", async () => {
     const id = await room();
     const agent = await agentOf(B);

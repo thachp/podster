@@ -45,6 +45,7 @@ pub mod release_branches;
 pub mod release_candidate;
 pub mod release_driver;
 pub mod release_marker;
+pub mod release_promotion;
 pub mod release_request;
 pub mod release_rollback;
 pub mod release_status;

@@ -32,6 +32,7 @@ export const FAKE_ID_BLOCKS = {
   "release-branches": { block: 20, tag: "bx" },
   "release-commit": { block: 23, tag: "rc" },
   "release-marker": { block: 9, tag: "rm" },
+  "release-promotion": { block: 24, tag: "pm" },
   "release-read": { block: 4, tag: "rr" },
   "release-rollback": { block: 12, tag: "rb" },
   "release-status": { block: 11, tag: "rs" },

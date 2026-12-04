@@ -187,7 +187,7 @@ if (!operations.get("setDecisions")) problems.push("setDecisions: the Decisions 
 if (!personOnly.includes("setDecisions")) problems.push("setDecisions: must be person_only");
 // The room's Ship switch (issue 891, ruling 23 of 2026-12-03): a room setting, so no agent tool reaches it. And every Ship write
 // says it answers `ship_off` while Ship is off, except a takedown, which says it stays allowed (rulings 23, 31, 32 and 36).
-for (const id of ["requestRelease", "approveRelease", "rollbackRelease", "requestPreview", "setReleaseConfig", "setAppEnvVar", "removeAppEnvVar", "requestAppHostname", "checkAppHostname", "requestPreviewHostname", "checkPreviewHostname"]) {
+for (const id of ["requestRelease", "approveRelease", "rollbackRelease", "requestPreview", "previewReleaseCandidate", "promoteRelease", "setReleaseConfig", "setAppEnvVar", "removeAppEnvVar", "requestAppHostname", "checkAppHostname", "requestPreviewHostname", "checkPreviewHostname"]) {
   if (!operations.get(id)?.op.summary?.includes("`ship_off`")) problems.push(`${id}: its summary must say it answers \`ship_off\` while Ship is off`);
 }
 for (const id of ["declineRelease", "deletePreview", "removeAppHostname", "removePreviewHostname", "deleteAppData"]) {
@@ -289,7 +289,7 @@ const SWITCH_741 = "`EXISTING_REPOSITORIES`";
 // agent's list (AC-17).
 const AGENT_RELEASE = { capability: "deploy_release", operation: "requestRelease" };
 const releaseOperations = {
-  getReleaseConfig: "ws", setReleaseConfig: "ws", listReleaseApprovals: "ws", getReleaseCandidate: "ws", listReleases: "ws", getRoomApp: "ws", requestRelease: "ws", approveRelease: "ws,release", declineRelease: "ws,release", rollbackRelease: "ws,release", getAppHostname: "ws", requestAppHostname: "ws", removeAppHostname: "ws", checkAppHostname: "ws",
+  getReleaseConfig: "ws", setReleaseConfig: "ws", listReleaseApprovals: "ws", getReleaseCandidate: "ws", listReleasePromotions: "ws", promoteRelease: "ws", listReleases: "ws", getRoomApp: "ws", requestRelease: "ws", approveRelease: "ws,release", declineRelease: "ws,release", rollbackRelease: "ws,release", getAppHostname: "ws", requestAppHostname: "ws", removeAppHostname: "ws", checkAppHostname: "ws",
   deleteAppData: "ws,label", deleteAppDataAsOperator: "label", retireAppLabel: "label",
   createAppReport: "", suspendApp: "label", liftAppSuspension: "label", suspendAppHost: "host", liftAppHostSuspension: "host", stopContentDomain: "", resumeContentDomain: "", listTakedownFindings: "",
   getReleaseDelegation: "org", setReleaseDelegation: "org",
@@ -314,13 +314,14 @@ for (const [id, params] of Object.entries(releaseOperations)) {
     // Step 6's 6f built approving and declining one, and 6h asking to roll back, which the room itself answers.
     // S4 of the store plan built deleting an app's data, the owner's (which the room itself answers) and an operator's.
     // Step 6's 6f built an operator's retirement of a room's label another room's lookup row holds, behind the gate.
-    const built = ["requestRelease", "approveRelease", "declineRelease", "rollbackRelease", "listReleaseApprovals", "listReleases", "getRoomApp", "suspendApp", "liftAppSuspension", "stopContentDomain", "resumeContentDomain", "listTakedownFindings", "createAppReport", "getReleaseDelegation", "setReleaseDelegation", "getReleaseConfig", "setReleaseConfig", "getReleaseCandidate", "getAppHostname", "requestAppHostname", "removeAppHostname", "checkAppHostname", "deleteAppData", "deleteAppDataAsOperator", "retireAppLabel"].includes(id);
+    // Issue 835's slice R5 built a person's promotion into the separate Release branch and the list of them, behind the gate.
+    const built = ["requestRelease", "approveRelease", "declineRelease", "rollbackRelease", "listReleaseApprovals", "listReleases", "getRoomApp", "suspendApp", "liftAppSuspension", "stopContentDomain", "resumeContentDomain", "listTakedownFindings", "createAppReport", "getReleaseDelegation", "setReleaseDelegation", "getReleaseConfig", "setReleaseConfig", "getReleaseCandidate", "listReleasePromotions", "promoteRelease", "getAppHostname", "requestAppHostname", "removeAppHostname", "checkAppHostname", "deleteAppData", "deleteAppDataAsOperator", "retireAppLabel"].includes(id);
     if (!found.op.summary?.includes("`not_found`")) problems.push(`${id}: its summary must say what it answers while release is switched off`);
     // Asking for a custom hostname is built but gated: while the release path isn't complete, a deployment with release
     // and a content provider answers it `release_not_available`, and its summary must say exactly when. So is asking for a
     // release, and approving one, until the release path is complete (`RELEASE_PATH_COMPLETE`). Declining only takes
     // away and passes no gate, so its summary may not name `release_not_available` at all.
-    const gates = { requestAppHostname: "**While the release path isn't complete,**", requestRelease: "**Until the release path is complete**", approveRelease: "**Until the release path is complete**", rollbackRelease: "**Until the release path is complete**", retireAppLabel: "**Until the release path is complete**" };
+    const gates = { requestAppHostname: "**While the release path isn't complete,**", requestRelease: "**Until the release path is complete**", promoteRelease: "**Until the release path is complete**", approveRelease: "**Until the release path is complete**", rollbackRelease: "**Until the release path is complete**", retireAppLabel: "**Until the release path is complete**" };
     const gated = id in gates;
     if (gated && !found.op.summary?.includes(gates[id])) problems.push(`${id}: its summary must say when its gate answers \`release_not_available\``);
     if (built ? found.op.summary?.includes("Not built") || (!gated && found.op.summary?.includes("`release_not_available`")) : !found.op.summary?.includes("`release_not_available`")) problems.push(`${id}: its summary must say ${built ? "it is built, and not that it isn't" : "what it answers while it isn't built"}`);
@@ -470,7 +471,7 @@ for (const schema of ["ReleaseConfig", "SetReleaseConfig", "Release", "ReleaseAp
 // only: every operation is a person's (decision 253), names only what its path may, and says it is built behind the switch
 // and what it answers while off. No capability reaches one (the check on capabilities above refuses `preview`), and a preview's
 // states are core's release states, never awaiting approval or declined, since a preview is queued when asked.
-const previewOperations = { getPreview: "ws", requestPreview: "ws,t", deletePreview: "ws", getPreviewHostname: "ws", requestPreviewHostname: "ws", removePreviewHostname: "ws", checkPreviewHostname: "ws", requestPreviewAccess: "" };
+const previewOperations = { getPreview: "ws", requestPreview: "ws,t", previewReleaseCandidate: "ws", deletePreview: "ws", getPreviewHostname: "ws", requestPreviewHostname: "ws", removePreviewHostname: "ws", checkPreviewHostname: "ws", requestPreviewAccess: "" };
 for (const [id, params] of Object.entries(previewOperations)) {
   const found = operations.get(id);
   if (!found) { problems.push(`${id}: the preview operation is missing`); continue; }
@@ -479,7 +480,7 @@ for (const [id, params] of Object.entries(previewOperations)) {
   // M8 step 6 built the room's preview, read, asked for and deleted, which the room itself answers behind the switch; M8
   // step 7 the access route, which answers behind the switch and the owner's key; M8 step 10 the custom preview
   // hostname, read, asked for, removed and checked now, behind the switch.
-  const previewBuilt = ["getPreview", "requestPreview", "deletePreview", "requestPreviewAccess", "getPreviewHostname", "requestPreviewHostname", "removePreviewHostname", "checkPreviewHostname"].includes(id);
+  const previewBuilt = ["getPreview", "requestPreview", "previewReleaseCandidate", "deletePreview", "requestPreviewAccess", "getPreviewHostname", "requestPreviewHostname", "removePreviewHostname", "checkPreviewHostname"].includes(id);
   if (previewBuilt ? found.op.summary?.includes("Not built") || !found.op.summary?.includes("Built behind the switch") || !found.op.summary?.includes("`not_found`") : !found.op.summary?.includes("**Not built (M8 step") || !found.op.summary?.includes("`not_found`")) problems.push(`${id}: its summary must say ${previewBuilt ? "it is built behind the switch, and not that it isn't, and what it answers while release is off (`not_found`)" : "it isn't built, and that it answers `not_found` until it is"}`);
   // While previews are off the room answers who first, as release switched off does; deleting and removing pass no gate,
   // and the access route asks no room.
@@ -489,7 +490,7 @@ for (const [id, params] of Object.entries(previewOperations)) {
   const hasKey = (found.op.parameters ?? []).some((p) => p.$ref?.endsWith("/idempotencyKey"));
   if (found.method !== "get" && hasKey !== (id !== "requestPreviewAccess")) problems.push(`${id}: ${hasKey ? "takes" : "lacks"} an idempotency key`);
 }
-for (const schema of ["RoomPreview", "Preview", "PreviewHostnameView", "PreviewRelease", "RequestPreview", "PreviewAccessRequest", "PreviewAccess", "TaskPreview"]) {
+for (const schema of ["RoomPreview", "Preview", "PreviewHostnameView", "PreviewRelease", "RequestPreview", "PreviewReleaseCandidate", "PreviewAccessRequest", "PreviewAccess", "TaskPreview"]) {
   const found = api.components.schemas[schema];
   if (found?.additionalProperties !== false) problems.push(`${schema}: isn't closed`);
   if ((found?.required ?? []).slice().sort().join() !== Object.keys(found?.properties ?? {}).sort().join()) problems.push(`${schema}: must require exactly its properties`);

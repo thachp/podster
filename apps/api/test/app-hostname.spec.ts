@@ -1056,16 +1056,20 @@ describe("a room's alarms are the test's (review standard 1)", () => {
     expect(await nextAlarm(stub(r.room))).toBeNull();
   });
 
-  it("reports an alarm the room set due at once in the gap where the runtime has taken it and not yet called the handler", async () => {
-    // PR 916's run: the runtime marks an alarm due at once as running, so the stored alarm reads null, a turn before it
-    // calls the handler, and a test's read can come in that turn. The room recorded the alarm as it set it, so the read
-    // still finds it. Here the take is made at one chosen moment, with no handler after it.
+  it("reports an alarm the room set in the gap where the runtime has taken it and not yet called the handler", async () => {
+    // PR 916's run: the runtime marks an alarm as running, so the stored alarm reads null, a turn before it calls the
+    // handler, and a test's read can come in that turn. The room recorded the alarm as it set it, so the read still finds
+    // it. The alarm here is the request's next look, a minute away, so no firing of the runtime's can come and record it
+    // as held: only the room's own record can answer. The take is made at one chosen moment, with no handler after it.
     const r = await room("org_ah_taking");
-    await switchedOn(() => ask(r, newName()));
+    await askFor(r, newName());
+    await pass(r);
+    const set = await nextAlarm(stub(r.room));
+    expect(set).not.toBeNull();
+    // The room recorded it as it set it, before any firing could: the record is the alarm set, not a held time.
+    expect(await inRoom(r.room, (sql) => sql.exec("SELECT x FROM test_alarms_manual").toArray().map((row: any) => row.x))).toEqual([set]);
     await runInDurableObject(stub(r.room), (_: any, state: any) => state.storage.deleteAlarm());
-    const at = await nextAlarm(stub(r.room));
-    expect(at).not.toBeNull();
-    await expect(expectNoAlarmSooner(stub(r.room), 60 * 1000)).rejects.toThrow(/sooner than/);
+    expect(await nextAlarm(stub(r.room))).toBe(set);
     // Quieted, it is gone: the pass ran the job it was owed.
     await alarmQuiet(stub(r.room));
     expect(await nextAlarm(stub(r.room))).toBeNull();
@@ -1116,6 +1120,8 @@ describe("a room's alarms are the test's (review standard 1)", () => {
     // room's handler: a test's `nextAlarm` could get that turn first and read none (PR 916's run). So every `set_alarm`
     // of the room's own is just after `test_alarms::setting`, which records it while nothing can have taken it.
     const sources = JSON.parse(BINDINGS.TEST_API_SOURCES) as Record<string, string>;
+    // The room's code is `workspace.rs` and the files under `workspace/` (test_alarms.rs itself aside). A room `set_alarm`
+    // anywhere else must be added to this scan, with its `setting` call beside it.
     const roomFiles = Object.entries(sources).filter(([name]) => name === "workspace.rs" || (name.startsWith("workspace/") && name !== "workspace/test_alarms.rs"));
     let sets = 0;
     for (const [file, text] of roomFiles) {
@@ -1123,7 +1129,15 @@ describe("a room's alarms are the test's (review standard 1)", () => {
       for (const [i, line] of lines.entries()) {
         if (!line.includes(".set_alarm(")) continue;
         sets += 1;
-        expect(lines.slice(Math.max(0, i - 8), i).join("\n"), `${file}:${i + 1}`).toMatch(/#\[cfg\(feature = "failpoints"\)\]\n\s*(super::)?test_alarms::setting\(/);
+        // The nearest `setting` call before it, with no other `set_alarm` and no function boundary in between, so each
+        // `set_alarm` has its own, however many lines the call takes.
+        let found = -1;
+        for (let j = i - 1; j >= 0; j--) {
+          if (lines[j].includes(".set_alarm(") || /\bfn\s/.test(lines[j])) break;
+          if (/^\s*(super::)?test_alarms::setting\(/.test(lines[j])) { found = j; break; }
+        }
+        expect(found, `${file}:${i + 1} has no test_alarms::setting before it`).toBeGreaterThanOrEqual(0);
+        expect(lines[found - 1], `${file}:${found + 1}`).toMatch(/^\s*#\[cfg\(feature = "failpoints"\)\]$/);
       }
     }
     expect(sets).toBeGreaterThanOrEqual(6);

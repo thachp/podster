@@ -123,7 +123,8 @@ function PreviewCard({ roomId, preview, manages, archived, repository, tasks, ta
   const shown = previewState(preview);
   const serving = preview?.serving ?? null;
   const next = preview?.replacement ?? null;
-  const titleOf = (task: string) => (taskTitles[task] ? plainName(taskTitles[task]) : task);
+  // A preview of the release candidate a promotion made names no task (issue 835, slice R5).
+  const titleOf = (task: string | null) => (task === null ? "the release candidate" : taskTitles[task] ? plainName(taskTitles[task]) : task);
   const base = `/api/v1/workspaces/${encodeURIComponent(roomId)}`;
   const link = hostLink(preview?.default_host ?? null);
   // Only while the read says nothing is in flight or being deleted; the API refuses `preview_in_flight` either way.

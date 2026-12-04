@@ -826,6 +826,7 @@ check "  and that the content Worker's dispatch binding names it as outbound" sa
 check "  no deploy, no probe, the token nowhere" unchanged
 check "  the hostile .curlrc was never read" bash -c "[ ! -e '$tmp/curl-trace' ]"
 check "  it says it would deploy the write counter, with the cap from the committed file" said "^and its write counter \\(migration v1, the class WriteCounter\\) with a cap of 300 writes per 600000 ms for each app\\.$"
+check "  it says it would deploy the read-dispatch cap from the committed file" said "^Each app's code-running reads are capped at 3000 per 600000 ms, counted by the same class\\.$"
 check "  it says it would deploy the dispatch's limits from the committed file" said "^Each dispatch to an app with code is limited to 50 CPU ms and 50 subrequests\\.$"
 
 # --- the dispatch's limits for apps with code, from the committed file, as the content Worker takes them ---
@@ -835,7 +836,7 @@ limits_refused() { # limits_refused TITLE SED-EXPRESSION PATTERN-THE-EDIT-LEAVES
   dc 1 "${files[@]}" || true
   check "  refused, nothing deployed" refused ".*APP_LIMIT_CPU_MS and APP_LIMIT_SUBREQUESTS must be decimal strings"
 }
-limits_refused "a CPU limit missing" 's/, "APP_LIMIT_CPU_MS": "50"//' '"WRITE_BUDGET_WINDOW_MS": "600000", "APP_LIMIT_SUBREQUESTS"'
+limits_refused "a CPU limit missing" 's/, "APP_LIMIT_CPU_MS": "50"//' '"READ_BUDGET_WINDOW_MS": "600000", "APP_LIMIT_SUBREQUESTS"'
 limits_refused "a subrequest limit missing" 's/, "APP_LIMIT_SUBREQUESTS": "50"//' '"APP_LIMIT_CPU_MS": "50" }'
 limits_refused "a CPU limit of 0" 's/"APP_LIMIT_CPU_MS": "50"/"APP_LIMIT_CPU_MS": "0"/' '"APP_LIMIT_CPU_MS": "0"'
 limits_refused "a CPU limit that is a number, not a string" 's/"APP_LIMIT_CPU_MS": "50"/"APP_LIMIT_CPU_MS": 50/' '"APP_LIMIT_CPU_MS": 50'
@@ -880,6 +881,20 @@ committed_refused "a second object bound" 's/"class_name": "WriteCounter" }\]/"c
 committed_refused "another migration" 's/"tag": "v1"/"tag": "v2"/' '"tag": "v2"' "migrations aren't exactly v1"
 committed_refused "a migration that deletes the class" 's/"new_sqlite_classes": \["WriteCounter"\] }/"new_sqlite_classes": ["WriteCounter"] }, { "tag": "v2", "deleted_classes": ["WriteCounter"] }/' '"deleted_classes"' "migrations aren't exactly v1"
 committed_refused "the counter's migration as a key-value class" 's/"new_sqlite_classes"/"new_classes"/' '"new_classes"' "migrations aren't exactly v1"
+
+# --- the read-dispatch cap (F-1), from the committed file, as the content Worker takes it ---
+reads_refused() { # reads_refused TITLE SED-EXPRESSION PATTERN-THE-EDIT-LEAVES REASON
+  SEED_EDIT=$2 fresh
+  check "$1: the edit was committed" quiet grep -q -F -- "$3" "$work/apps/content/wrangler.jsonc"
+  dc 1 "${files[@]}" || true
+  check "  refused, nothing deployed" refused ".*READ_BUDGET_READS and READ_BUDGET_WINDOW_MS must be decimal strings.*$4"
+}
+reads_refused "a read cap missing" 's/"READ_BUDGET_READS": "3000", //' '"WRITE_BUDGET_WINDOW_MS": "600000", "READ_BUDGET_WINDOW_MS"' ""
+reads_refused "a read window missing" 's/"READ_BUDGET_WINDOW_MS": "600000", //' '"READ_BUDGET_READS": "3000", "APP_LIMIT_CPU_MS"' ""
+reads_refused "a read cap that isn't a decimal" 's/"READ_BUDGET_READS": "3000"/"READ_BUDGET_READS": "3e3"/' '"3e3"' ""
+reads_refused "a read window of 0" 's/"READ_BUDGET_WINDOW_MS": "600000"/"READ_BUDGET_WINDOW_MS": "0"/' '"READ_BUDGET_WINDOW_MS": "0"' "the window 1 to 9223372036854775807"
+reads_refused "reads one past u32's maximum" 's/"READ_BUDGET_READS": "3000"/"READ_BUDGET_READS": "4294967296"/' '"4294967296"' "reads 0 to 4294967295"
+reads_refused "a read cap that is a number, not a string" 's/"READ_BUDGET_READS": "3000"/"READ_BUDGET_READS": 3000/' '"READ_BUDGET_READS": 3000' ""
 
 # --- the outbound Worker: its package, its file, and what the account holds ---
 fresh; mkdir -p "$work/apps/outbound/.wrangler/deploy"; echo '{}' > "$work/apps/outbound/.wrangler/deploy/config.json"; dc 1 "${files[@]}" || true
@@ -1027,7 +1042,7 @@ check "  it says a custom hostname through */* is NOT SHOWN" said "^NOT SHOWN a 
 check "  it says an app's fetch being refused is NOT SHOWN" said "^NOT SHOWN an app's fetch refused by podster-outbound: that needs an app with code"
 check "  every API call, before and after the deploy, was a GET with the token on stdin" bash -c "[ -z \"\$(grep '^curl ' '$fix/calls' | grep -v -E '^curl GET /[^ ]* auth=ok q_first=yes env=none$')\" ]"
 check "  its configuration: the owner's account, the route on the content domain, both public addresses off, the two namespaces, the write counter and its cap, and nothing else" \
-  quiet jq -e --arg a "$ACCOUNT" --arg d "$DOMAIN" --arg kv "$KV" '(keys == ["account_id", "compatibility_date", "dispatch_namespaces", "durable_objects", "kv_namespaces", "main", "migrations", "name", "preview_urls", "routes", "vars", "workers_dev"]) and .name == "podster-content" and .account_id == $a and .workers_dev == false and .preview_urls == false and .routes == [{"pattern": ("*." + $d + "/*"), "zone_name": $d}, {"pattern": "*/*", "zone_name": $d}] and .vars == {"CONTENT_DOMAIN": $d, "WRITE_BUDGET_WRITES": "300", "WRITE_BUDGET_WINDOW_MS": "600000", "APP_LIMIT_CPU_MS": "50", "APP_LIMIT_SUBREQUESTS": "50"} and .kv_namespaces == [{"binding": "SERVE", "id": $kv}] and .dispatch_namespaces == [{"binding": "APPS", "namespace": "podster-apps", "outbound": {"service": "podster-outbound"}}] and .durable_objects == {"bindings": [{"name": "WRITE_COUNTER", "class_name": "WriteCounter"}]} and .migrations == [{"tag": "v1", "new_sqlite_classes": ["WriteCounter"]}] and (.main | endswith("/apps/content/src/index.ts"))' "$fix/deployed-podster-content.json"
+  quiet jq -e --arg a "$ACCOUNT" --arg d "$DOMAIN" --arg kv "$KV" '(keys == ["account_id", "compatibility_date", "dispatch_namespaces", "durable_objects", "kv_namespaces", "main", "migrations", "name", "preview_urls", "routes", "vars", "workers_dev"]) and .name == "podster-content" and .account_id == $a and .workers_dev == false and .preview_urls == false and .routes == [{"pattern": ("*." + $d + "/*"), "zone_name": $d}, {"pattern": "*/*", "zone_name": $d}] and .vars == {"CONTENT_DOMAIN": $d, "WRITE_BUDGET_WRITES": "300", "WRITE_BUDGET_WINDOW_MS": "600000", "READ_BUDGET_READS": "3000", "READ_BUDGET_WINDOW_MS": "600000", "APP_LIMIT_CPU_MS": "50", "APP_LIMIT_SUBREQUESTS": "50"} and .kv_namespaces == [{"binding": "SERVE", "id": $kv}] and .dispatch_namespaces == [{"binding": "APPS", "namespace": "podster-apps", "outbound": {"service": "podster-outbound"}}] and .durable_objects == {"bindings": [{"name": "WRITE_COUNTER", "class_name": "WriteCounter"}]} and .migrations == [{"tag": "v1", "new_sqlite_classes": ["WriteCounter"]}] and (.main | endswith("/apps/content/src/index.ts"))' "$fix/deployed-podster-content.json"
 check "  one request waiting for the route, then four probes on one random host and one on the content domain itself, all signed out, -q first, nothing of the caller's" \
   bash -c "[ \$(grep -c '^probe .* host_ok=yes q_first=yes env=none$' '$fix/calls') -eq 6 ] && [ \$(grep -c '^probe ' '$fix/calls') -eq 6 ] && [ \$(grep -c '^probe GET https://<host>/ ' '$fix/calls') -eq 2 ] && grep -q '^probe GET https://apex/' '$fix/calls'"
 check "  the route answered at once: no wait" bash -c "grep -q '^ok      the route answers (HTTP 404, try 1)' '$tmp/out' && ! grep -q '^sleep ' '$fix/calls'"
@@ -1048,7 +1063,7 @@ PREVIEW_SETTINGS_STALE=$(jq -c '.result.bindings |= (map(if .name == "PREVIEW_PU
 fresh; preview_config podster-previews "$PREVIEW_KEYS" "$PREVIEW_ORIGIN"; api content-settings 200 "$PREVIEW_SETTINGS"; at_terminal 0 "$DOMAIN" -- "${files[@]}" --deploy || true
 check "--deploy with previews: exit 0, and the success line" bash -c "[ $LAST -eq 0 ] && grep -q 'deploy-content: deployed podster-outbound .* and every probe passed' '$tmp/out'"
 check "  its configuration adds exactly the binding PREVIEW_APPS, naming the outbound Worker, and the two variables" \
-  quiet jq -e --arg d "$DOMAIN" --arg k "$PREVIEW_KEYS" --arg o "$PREVIEW_ORIGIN" '.dispatch_namespaces == [{"binding": "APPS", "namespace": "podster-apps", "outbound": {"service": "podster-outbound"}}, {"binding": "PREVIEW_APPS", "namespace": "podster-previews", "outbound": {"service": "podster-outbound"}}] and .vars == {"CONTENT_DOMAIN": $d, "WRITE_BUDGET_WRITES": "300", "WRITE_BUDGET_WINDOW_MS": "600000", "APP_LIMIT_CPU_MS": "50", "APP_LIMIT_SUBREQUESTS": "50", "PREVIEW_PUBLIC_KEYS": $k, "PREVIEW_ACCESS_ORIGIN": $o} and (keys == ["account_id", "compatibility_date", "dispatch_namespaces", "durable_objects", "kv_namespaces", "main", "migrations", "name", "preview_urls", "routes", "vars", "workers_dev"])' "$fix/deployed-podster-content.json"
+  quiet jq -e --arg d "$DOMAIN" --arg k "$PREVIEW_KEYS" --arg o "$PREVIEW_ORIGIN" '.dispatch_namespaces == [{"binding": "APPS", "namespace": "podster-apps", "outbound": {"service": "podster-outbound"}}, {"binding": "PREVIEW_APPS", "namespace": "podster-previews", "outbound": {"service": "podster-outbound"}}] and .vars == {"CONTENT_DOMAIN": $d, "WRITE_BUDGET_WRITES": "300", "WRITE_BUDGET_WINDOW_MS": "600000", "READ_BUDGET_READS": "3000", "READ_BUDGET_WINDOW_MS": "600000", "APP_LIMIT_CPU_MS": "50", "APP_LIMIT_SUBREQUESTS": "50", "PREVIEW_PUBLIC_KEYS": $k, "PREVIEW_ACCESS_ORIGIN": $o} and (keys == ["account_id", "compatibility_date", "dispatch_namespaces", "durable_objects", "kv_namespaces", "main", "migrations", "name", "preview_urls", "routes", "vars", "workers_dev"])' "$fix/deployed-podster-content.json"
 check "  it checked the deployed binding PREVIEW_APPS by the API" said "^PASS    podster-content's deployed binding PREVIEW_APPS names the preview namespace and podster-outbound as its outbound Worker"
 check "  and the two deployed preview variables" said "^PASS    podster-content's deployed PREVIEW_PUBLIC_KEYS and PREVIEW_ACCESS_ORIGIN are the configuration's"
 check "  every API call was a GET with the token on stdin, and the token is nowhere" bash -c "[ -z \"\$(grep '^curl ' '$fix/calls' | grep -v -E '^curl GET /[^ ]* auth=ok q_first=yes env=none$')\" ]" 

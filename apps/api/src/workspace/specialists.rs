@@ -1,0 +1,284 @@
+//! Specialist grants in a room, and the specialist a task runs as (slice 3 of issue 749, `docs/spec/RUNNER-DEEP-AGENTS.md`
+//! sections 4 and 6, answers A3 and A5, and PR 912's design decisions).
+//!
+//! - **The grant** (`specialist_grant`, step 88): which of the specialists an agent advertises it may run in this room, one
+//!   row a catalog ID, set by the room's owner or a human admin (`podster_policy::specialists::may_manage_specialists`)
+//!   within what the agent advertises now (`podster_core::specialist_grants::decide_grant`). It ends with the agent's place.
+//! - **The choice** (`task_specialist`, step 88): what a task offered to an agent runs as, a catalog ID or `auto`, set only
+//!   by that offer and only by the same people. A task's choice is never changed while the agent holds it: assigning the
+//!   same assignee again is refused, so changing it means unassigning and assigning again.
+//! - **Revocation:** once the task's specialist is no longer granted, the assignee's accept and submit are refused with
+//!   `specialist_revoked`. Nothing falls back to another specialist, to `auto` or to a plain run. Release and decline
+//!   still work, so the task comes back.
+//!
+//! What the agent advertises lives on its Principal and is read from there before a command's transaction, as a fact; the
+//! transaction decides on it with the room's current state. A specialist grants nothing: no row here is read by any
+//! decision about what an agent may do in the room, only by these. Events carry IDs only, never the lists.
+use super::*;
+use podster_core::role_catalog::ROLE_CATALOG_IDS;
+use podster_core::specialist_grants::{
+    decide_assignment, decide_grant, is_revoked, SpecialistRefusal,
+};
+use podster_policy::specialists::{
+    may_choose_specialist, may_manage_specialists, sees_task_specialist, SPECIALISTS_GRANTED,
+};
+
+fn refused(refusal: SpecialistRefusal) -> ApiError {
+    // error-codes: type SpecialistRefusal
+    ApiError::api(refusal.status(), refusal.code())
+}
+
+/// The room's grant to this principal, in catalog order.
+fn granted(sql: &SqlStorage, principal: &str) -> R<Vec<String>> {
+    let found = rows(
+        sql,
+        "SELECT catalog_id FROM specialist_grant WHERE principal_id = ?",
+        vec![principal.into()],
+    )?;
+    let mut ids: Vec<String> = found
+        .iter()
+        .filter_map(|r| text(&r["catalog_id"]))
+        .collect();
+    // Catalog order, so every read and comparison sees the same list; an ID the catalog no longer offers goes last.
+    let position = |id: &str| {
+        ROLE_CATALOG_IDS
+            .iter()
+            .position(|known| *known == id)
+            .unwrap_or(ROLE_CATALOG_IDS.len())
+    };
+    ids.sort_by_key(|id| position(id));
+    Ok(ids)
+}
+
+/// Whether this agent holds a place in the room now.
+fn holds_place(sql: &SqlStorage, agent: &str) -> R<bool> {
+    Ok(!rows(
+        sql,
+        "SELECT 1 AS here FROM member WHERE principal_id = ? AND kind = 'agent' AND revoked_at IS NULL",
+        vec![agent.into()],
+    )?
+    .is_empty())
+}
+
+/// Who may read and change an agent's specialists here: the room's owner or a human admin, and only for an agent that
+/// holds a place in the room. Anyone else in the room is refused before anything about the agent is said.
+pub(super) fn authorize(sql: &SqlStorage, caller: &Caller, agent: &str) -> R<()> {
+    if !may_manage_specialists(caller) {
+        return Err(ApiError::not_allowed());
+    }
+    if !crate::valid_id(agent) || !holds_place(sql, agent)? {
+        return Err(ApiError::agent_not_found());
+    }
+    Ok(())
+}
+
+/// `GET members/{agent}/specialists`, after [`authorize`] and a read of what the agent advertises: `advertised` (catalog
+/// order), `granted` (the room's grant, which can hold an ID no longer advertised, unusable until it is again) and `tasks`,
+/// the agent's open tasks here that run as a specialist, each `{ task_id, specialist }`, so a change can say which run it
+/// stops.
+pub(super) fn read(sql: &SqlStorage, agent: &str, advertised: &[String]) -> R<Value> {
+    let tasks: Vec<Value> = rows(
+        sql,
+        "SELECT s.task_id, s.specialist FROM task_specialist s JOIN task t ON t.id = s.task_id
+           WHERE s.assignee_id = ?1 AND t.assignee_id = ?1 AND t.status NOT IN ('completed', 'canceled') ORDER BY t.seq",
+        vec![agent.into()],
+    )?
+    .iter()
+    .map(|r| json!({ "task_id": r["task_id"], "specialist": r["specialist"] }))
+    .collect();
+    Ok(json!({
+        "agent_id": agent,
+        "advertised": advertised,
+        "granted": granted(sql, agent)?,
+        "tasks": tasks,
+    }))
+}
+
+/// `PUT members/{agent}/specialists { specialists: [catalog_id...] }`, in the room's transaction, with what the agent
+/// advertised when it was read just before. It replaces the whole grant. A change writes an audit entry and records
+/// [`SPECIALISTS_GRANTED`], IDs only, which the agent's inbox carries to its organization's admins; saving the same list
+/// changes nothing. Answers as [`read`].
+pub(super) fn handle_set(
+    sql: &SqlStorage,
+    caller: &Caller,
+    agent: &str,
+    body: &Value,
+    advertised: &[String],
+    now: i64,
+) -> R<Value> {
+    authorize(sql, caller, agent)?;
+    let fields = body.as_object().ok_or_else(ApiError::invalid_argument)?;
+    if fields.keys().any(|k| k != "specialists") {
+        return Err(ApiError::invalid_argument());
+    }
+    let requested: Vec<&str> = fields
+        .get("specialists")
+        .and_then(Value::as_array)
+        .ok_or_else(ApiError::invalid_argument)?
+        .iter()
+        .map(|v| v.as_str().ok_or_else(ApiError::invalid_argument))
+        .collect::<R<_>>()?;
+    let current = granted(sql, agent)?;
+    let list = decide_grant(&requested, advertised, &current).map_err(refused)?;
+    if list != current {
+        exec(
+            sql,
+            "DELETE FROM specialist_grant WHERE principal_id = ?",
+            vec![agent.into()],
+        )?;
+        for id in &list {
+            exec(
+                sql,
+                "INSERT INTO specialist_grant (principal_id, catalog_id, granted_by, granted_at) VALUES (?, ?, ?, ?)",
+                vec![agent.into(), id.as_str().into(), caller.id.as_str().into(), now.into()],
+            )?;
+        }
+        audit(
+            sql,
+            caller,
+            "specialists.granted",
+            agent,
+            Some(json!(current).to_string()),
+            Some(json!(list).to_string()),
+            now,
+        )?;
+        store::record_event_about(
+            sql,
+            SPECIALISTS_GRANTED,
+            &caller.id,
+            Some(agent),
+            None,
+            &Transition::NONE,
+            [agent.to_string()],
+            now,
+        )?;
+    }
+    read(sql, agent, advertised)
+}
+
+/// Ends a principal's grant, with its place in the room.
+pub(super) fn end_for(sql: &SqlStorage, principal: &str) -> R<()> {
+    exec(
+        sql,
+        "DELETE FROM specialist_grant WHERE principal_id = ?",
+        vec![principal.into()],
+    )
+}
+
+/// An assignment's `specialist`: absent or null for none, a string otherwise. Any other type is `invalid_argument`.
+pub(super) fn choice(body: &Value) -> R<Option<String>> {
+    field(body, "specialist")
+}
+
+/// Before an assignment's transaction: what its assignee advertises, read from its Principal, only when the assignment
+/// names a specialist and the caller is one who may (the transaction refuses anyone else without it). A person advertises
+/// nothing. `None` when it isn't read or the read fails, which refuses a named specialist.
+pub(super) async fn advertised_for_assign(
+    env: &Env,
+    caller: &Caller,
+    verb: &str,
+    body: &Value,
+) -> Option<Vec<String>> {
+    if verb != "assign" || !may_choose_specialist(caller) {
+        return None;
+    }
+    choice(body).ok().flatten()?;
+    let assignee = body["assignee"].as_str().filter(|id| crate::valid_id(id))?;
+    if !assignee.starts_with(crate::AGENT_ID_PREFIX) {
+        return Some(vec![]);
+    }
+    principal::advertised_specialists(env, assignee).await.ok()
+}
+
+/// Decides an assignment's specialist before the offer is made: only the room's owner or a human admin may name one, and
+/// it must be advertised (`advertised`, read from the assignee's Principal before the transaction; `None` when nothing was
+/// read, which refuses) and granted, or `auto` with something both. `None` is a plain run, open to anyone who may assign.
+pub(super) fn decide_choice(
+    sql: &SqlStorage,
+    caller: &Caller,
+    assignee: &str,
+    chosen: Option<&str>,
+    advertised: Option<&[String]>,
+) -> R<Option<String>> {
+    if chosen.is_none() {
+        return Ok(None);
+    }
+    if !may_choose_specialist(caller) {
+        return Err(ApiError::not_allowed());
+    }
+    let advertised =
+        advertised.ok_or_else(|| ApiError::internal("advertised specialists not read"))?;
+    decide_assignment(chosen, advertised, &granted(sql, assignee)?).map_err(refused)
+}
+
+/// Records what the task now offered to `assignee` runs as, replacing whatever an earlier offer chose.
+pub(super) fn record_choice(
+    sql: &SqlStorage,
+    task_id: &str,
+    assignee: &str,
+    chosen: Option<&str>,
+    actor: &str,
+    now: i64,
+) -> R<()> {
+    exec(
+        sql,
+        "DELETE FROM task_specialist WHERE task_id = ?",
+        vec![task_id.into()],
+    )?;
+    if let Some(chosen) = chosen {
+        exec(
+            sql,
+            "INSERT INTO task_specialist (task_id, assignee_id, specialist, set_by, set_at) VALUES (?, ?, ?, ?, ?)",
+            vec![task_id.into(), assignee.into(), chosen.into(), actor.into(), now.into()],
+        )?;
+    }
+    Ok(())
+}
+
+/// What the task runs as for its current assignee, or `None`. A row left from an earlier assignee says nothing.
+fn of_task(sql: &SqlStorage, task: &Task) -> R<Option<String>> {
+    let Some(assignee) = &task.assignee else {
+        return Ok(None);
+    };
+    Ok(rows(
+        sql,
+        "SELECT specialist FROM task_specialist WHERE task_id = ? AND assignee_id = ?",
+        vec![task.id.as_str().into(), assignee.as_str().into()],
+    )?
+    .first()
+    .and_then(|r| text(&r["specialist"])))
+}
+
+/// Refuses the assignee's accept or submit on a task whose specialist is no longer granted, with `specialist_revoked`.
+/// Release and decline go on, so the task comes back, and nothing falls back to another way of running it.
+pub(super) fn require_not_revoked(sql: &SqlStorage, task: &Task, action: TaskAction) -> R<()> {
+    if !matches!(action, TaskAction::Accept | TaskAction::Submit) {
+        return Ok(());
+    }
+    let (Some(assignee), Some(specialist)) = (&task.assignee, of_task(sql, task)?) else {
+        return Ok(());
+    };
+    if is_revoked(&specialist, &granted(sql, assignee)?) {
+        return Err(refused(SpecialistRefusal::Revoked));
+    }
+    Ok(())
+}
+
+/// A task read with, for its assignee agent only and only when it runs as a specialist, `task.specialist` (a catalog ID or
+/// `auto`) and
+/// `task.granted_specialists`, the room's grant to it now, which `auto` chooses among with what it advertises. Nobody else's
+/// read carries either.
+pub(super) fn with_task(sql: &SqlStorage, caller: &Caller, mut read: Value) -> R<Value> {
+    let Some(task) = load_task(sql, read["task"]["id"].as_str().unwrap_or_default())? else {
+        return Ok(read);
+    };
+    if !sees_task_specialist(caller, &task) {
+        return Ok(read);
+    }
+    // A plain run reads exactly as before this slice, the same record everyone else reads.
+    if let Some(specialist) = of_task(sql, &task)? {
+        read["task"]["specialist"] = json!(specialist);
+        read["task"]["granted_specialists"] = json!(granted(sql, &caller.id)?);
+    }
+    Ok(read)
+}

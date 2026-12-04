@@ -1229,6 +1229,49 @@ CREATE TABLE IF NOT EXISTS task_specialist (
   specialist TEXT NOT NULL CHECK (length(specialist) BETWEEN 2 AND 48 AND specialist NOT GLOB '*[^a-z0-9_]*' AND substr(specialist, 1, 1) GLOB '[a-z]'),
   set_by TEXT NOT NULL CHECK (length(set_by) BETWEEN 1 AND 128),
   set_at INTEGER NOT NULL CHECK (typeof(set_at) = 'integer'));
+",
+// Step 89 (issue 835, slice R2; docs/spec/RELEASE-BRANCHES.md, 4.1, recommendations accepted by the owner 2026-12-03): the
+// rest of the release-branch records. `release_branches` is the room's branch settings, one row once its owner or a human
+// admin set a separate Release branch (slice R4): the names, for display and GitHub calls only and **never in an event, a
+// log or an agent's answer**, where its setup stands, a reason code when it failed, and who set it and when. A room with
+// no row, or a null name, uses the repository's default branch for both, so every room before it keeps today's branches
+// and none needs a backfill. `release_promotion` is one row a promotion a person asked for (slice R5): commits, a pull
+// request number, a reason code, IDs and times. `release_candidate` is what a release's request was decided on (slice
+// R3): the candidate's commit, its branch's role, and the live release it was compared with, IDs only. A release is
+// named by ID without a reference, as `release_branch_move` names a task, so the erasure's order can't fail on it. No
+// command writes these yet; nothing reads them but `getReleaseConfig`. New tables, so the step runs again safely;
+// forward-only. The room's erasure empties all three.
+"
+CREATE TABLE IF NOT EXISTS release_branches (singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+  preview_branch TEXT CHECK (preview_branch IS NULL OR length(preview_branch) BETWEEN 1 AND 100),
+  release_branch TEXT CHECK (release_branch IS NULL OR length(release_branch) BETWEEN 1 AND 100),
+  state TEXT NOT NULL CHECK (state IN ('ready', 'setting_up', 'failed')),
+  reason TEXT CHECK (reason IS NULL OR (length(reason) BETWEEN 1 AND 64 AND reason NOT GLOB '*[^a-z0-9_]*')),
+  set_by TEXT NOT NULL CHECK (length(set_by) BETWEEN 1 AND 128),
+  set_at INTEGER NOT NULL CHECK (typeof(set_at) = 'integer'),
+  CHECK ((state = 'failed') = (reason IS NOT NULL)),
+  CHECK (state = 'ready' OR release_branch IS NOT NULL));
+CREATE TABLE IF NOT EXISTS release_promotion (
+  id TEXT PRIMARY KEY CHECK (length(id) BETWEEN 1 AND 128),
+  expected_sha TEXT NOT NULL CHECK (length(expected_sha) BETWEEN 1 AND 64),
+  pr_number INTEGER CHECK (pr_number IS NULL OR (typeof(pr_number) = 'integer' AND pr_number > 0)),
+  merge_sha TEXT CHECK (merge_sha IS NULL OR length(merge_sha) BETWEEN 1 AND 64),
+  state TEXT NOT NULL CHECK (state IN ('pending', 'merged', 'failed', 'outcome_unknown')),
+  reason TEXT CHECK (reason IS NULL OR (length(reason) BETWEEN 1 AND 64 AND reason NOT GLOB '*[^a-z0-9_]*')),
+  requested_by TEXT NOT NULL CHECK (length(requested_by) BETWEEN 1 AND 128),
+  requested_at INTEGER NOT NULL CHECK (typeof(requested_at) = 'integer'),
+  updated_at INTEGER NOT NULL CHECK (typeof(updated_at) = 'integer'),
+  CHECK ((state = 'merged') = (merge_sha IS NOT NULL)),
+  CHECK ((state = 'failed') = (reason IS NOT NULL)));
+CREATE INDEX IF NOT EXISTS release_promotion_newest ON release_promotion (requested_at DESC, id);
+CREATE TABLE IF NOT EXISTS release_candidate (
+  release_id TEXT PRIMARY KEY CHECK (length(release_id) BETWEEN 1 AND 128),
+  candidate_sha TEXT NOT NULL CHECK (length(candidate_sha) BETWEEN 1 AND 64),
+  branch_role TEXT NOT NULL CHECK (branch_role IN ('preview', 'release')),
+  live_release_id TEXT CHECK (live_release_id IS NULL OR length(live_release_id) BETWEEN 1 AND 128),
+  contains_live INTEGER CHECK (contains_live IS NULL OR contains_live IN (0, 1)),
+  checked_at INTEGER NOT NULL CHECK (typeof(checked_at) = 'integer'),
+  CHECK (live_release_id IS NOT NULL OR contains_live IS NULL));
 "];
 
 /// A column, for a query over `task` by that name, saying whether the task is a no-code task (step 83). Every query whose

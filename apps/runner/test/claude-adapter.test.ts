@@ -858,6 +858,40 @@ describe("the Claude Agent SDK driver", () => {
     expect(tools.map((c) => [c.call_id, c.tool])).toEqual([["toolu_1", "read"], ["toolu_4", "read"]]);
   });
 
+  it("gives an Auto lead Runner's delegate tool, checked at the hook like any other, and gives it to no other session (issue 749, slice 6)", async () => {
+    const t = await driverFor(
+      [
+        { kind: "tool", id: "toolu_1", name: "mcp__runner__delegate", input: { specialist: "product_manager", note: "Plan it" } },
+        { kind: "tool", id: "toolu_2", name: "mcp__runner__delegate", input: { specialist: "general-purpose", note: "Anything" } },
+        { kind: "tool", id: "toolu_3", name: "mcp__runner__read", input: { path: "a.ts" } },
+      ],
+      { tools: ["StructuredOutput", "mcp__runner__delegate"] },
+    );
+    const { s, checks, tools } = session({
+      allowed_tools: ["delegate", "StructuredOutput"],
+      check: (call) => {
+        checks.push({ call_id: call.call_id, tool: call.tool });
+        const input = call.input as { specialist?: string };
+        return call.tool === "delegate" && input.specialist === "product_manager" ? { allow: true, call: { call_id: call.call_id, tool: "delegate", specialist: "product_manager", note: "Plan it" } } : { allow: false, reason: call.tool === "delegate" ? "specialist_not_granted" : "tool_not_allowed" };
+      },
+    });
+    const run = await t.driver.begin(s);
+    expect(await run.done).toEqual({ result: RESULT });
+    const given = (t.seen.options.mcpServers as Record<string, { tools: { name: string }[] }>).runner.tools.map((x) => x.name);
+    expect(given).toEqual(["delegate"]);
+    expect(t.seen.options.allowedTools).toEqual(["mcp__runner__delegate", "StructuredOutput"]);
+    expect(checks.map((c) => c.tool)).toEqual(["delegate", "delegate", "read"]);
+    expect(t.seen.denied).toEqual(["toolu_2", "toolu_3"]);
+    expect(t.seen.reasons[0]).toMatch(/may delegate only to the specialists/);
+    // Only the allowed delegation reached Runner's tool, and its answer went back to the model.
+    expect(tools.map((c) => [c.call_id, c.tool])).toEqual([["toolu_1", "delegate"]]);
+    expect(t.seen.outputs).toEqual(["ran delegate"]);
+    // A plain session has no delegate tool at all.
+    const plain = await driverFor([]);
+    await (await plain.driver.begin(session().s)).done;
+    expect((plain.seen.options.mcpServers as Record<string, { tools: { name: string }[] }>).runner.tools.map((x) => x.name)).toEqual(["read", "write"]);
+  });
+
   // The real run of 2026-11-19: its first call named a file in Claude Code's working folder, was refused as outside the
   // task's folder, and the run gave up with nothing to tell it how to name one.
   it("allows a call naming a file in Claude Code's working folder, /work, and tells the model how to name one when it refuses", async () => {

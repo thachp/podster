@@ -43,7 +43,21 @@ export type AllowedCall =
   | { call_id: string; tool: "shell"; command: string }
   | { call_id: string; tool: typeof RESULT_TOOL; result: RunResult };
 
-export type ToolRefusal = "call_invalid" | "tool_not_allowed" | "shell_not_allowed" | "input_invalid" | "path_outside_folder" | "path_not_allowed" | "result_invalid" | "run_stopped";
+export type ToolRefusal =
+  | "call_invalid"
+  | "tool_not_allowed"
+  | "shell_not_allowed"
+  | "input_invalid"
+  | "path_outside_folder"
+  | "path_not_allowed"
+  | "result_invalid"
+  | "run_stopped"
+  // Auto's `delegate` (issue 749, slice 6; `specialists.ts`'s `decideDelegation`), and the lead's result before any
+  // specialist completed.
+  | "specialist_not_granted"
+  | "delegation_busy"
+  | "delegation_limit"
+  | "delegation_missing";
 
 /** Which rule a refused structured result broke: a fixed code, logged and told to the agent, never its text. */
 export const RESULT_RULES = [
@@ -141,6 +155,14 @@ export function refusalText(reason: ToolRefusal, rule?: ResultRule, input?: unkn
       return `Runner refused this call: the path is outside the task's folder. Give a path relative to the task's folder, such as notes.txt or src/a.ts; the folder is also ${TASK_FOLDER_IN_CONTAINER}, your working folder.`;
     case "path_not_allowed":
       return "Runner refused this call: that path isn't allowed. Git's own folder, a name starting with - and a name ending in a space or a dot are refused.";
+    case "specialist_not_granted":
+      return "Runner refused this delegation: this run may delegate only to the specialists your instructions list, by their IDs.";
+    case "delegation_busy":
+      return "Runner refused this delegation: another specialist is still running. Delegate one part at a time.";
+    case "delegation_limit":
+      return "Runner refused this delegation: this run has started as many specialists as it may. Give the structured result now.";
+    case "delegation_missing":
+      return "Runner refused this result: give status completed only after a specialist you delegated to completed its part. Delegate first, or give status blocked.";
     default:
       return "Runner refused this call.";
   }

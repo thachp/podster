@@ -233,20 +233,26 @@ pub struct SpecialistRun {
 }
 
 /// Whether the assignee's record of the specialists that ran holds against the task: what the task was assigned to run as
-/// (`assigned`, `None` for a plain run) and what the room grants the assignee now. The record is a report and authorizes
-/// nothing; this only keeps history from saying anything the task's assignment and the room's grant don't.
+/// (`assigned`, `None` for a plain run), what the room grants the assignee now (`granted`), and every specialist the room
+/// granted it at any time since the task was offered to it (`granted_since`, which holds `granted`). The record is a
+/// report and authorizes nothing; this only keeps history from saying anything the task's assignment and the room's grant
+/// don't.
 ///
 /// - An empty record holds for any task: a Runner may send none.
 /// - A plain run has no specialist to report.
 /// - Entries are numbered 1, 2, ... in order, with counts in range.
 /// - A task run as one named specialist reports exactly that one, `explicit`. It was advertised and granted when it was
-///   assigned, and may since have been revoked, which the record can say (`revoked`).
+///   assigned, and may since have been revoked, which the record can say (`revoked`). An entry's outcome says how that
+///   specialist's part ended when it ran: a `completed` one on a release can come from a run whose grant the room ended
+///   afterwards, and says nothing about the grant now.
 /// - A task run as `auto` reports only `auto` entries, each a catalog ID. One that ran (`completed`, `blocked`,
-///   `cap_reached` or `failed`) must be granted now; one the gate refused, or that lost its grant, need only be in the
-///   catalog, since a refusal is recorded precisely because it wasn't granted.
+///   `cap_reached` or `failed`) must be granted now. One that lost its grant (`revoked`) must have been granted at some
+///   time since the offer, so history never says a grant ended that never existed (945 review, L1). One the gate refused
+///   need only be in the catalog, since a refusal is recorded precisely because it wasn't granted.
 pub fn decide_record(
     assigned: Option<&str>,
     granted: &[String],
+    granted_since: &[String],
     record: &[SpecialistRun],
 ) -> Result<(), SpecialistRefusal> {
     if record.is_empty() {
@@ -273,10 +279,13 @@ pub fn decide_record(
         let holds = record.iter().all(|r| {
             r.mode == SpecialistMode::Auto
                 && is_offered_catalog_id(&r.catalog_id)
-                && (matches!(
-                    r.outcome,
-                    SpecialistOutcome::Refused | SpecialistOutcome::Revoked
-                ) || granted.contains(&r.catalog_id))
+                && match r.outcome {
+                    SpecialistOutcome::Refused => true,
+                    SpecialistOutcome::Revoked => {
+                        granted.contains(&r.catalog_id) || granted_since.contains(&r.catalog_id)
+                    }
+                    _ => granted.contains(&r.catalog_id),
+                }
         });
         return if holds {
             Ok(())
@@ -443,19 +452,24 @@ mod tests {
         use SpecialistOutcome::*;
         let granted = list(&["product_manager"]);
         let pm = ran("product_manager", Explicit, 1, Completed);
-        assert_eq!(decide_record(None, &[], &[]), Ok(()));
+        assert_eq!(decide_record(None, &[], &[], &[]), Ok(()));
         assert_eq!(
-            decide_record(Some("product_manager"), &granted, &[]),
+            decide_record(Some("product_manager"), &granted, &granted, &[]),
             Ok(())
         );
         assert_eq!(
-            decide_record(Some("product_manager"), &granted, std::slice::from_ref(&pm)),
+            decide_record(
+                Some("product_manager"),
+                &granted,
+                &granted,
+                std::slice::from_ref(&pm)
+            ),
             Ok(())
         );
         // Revoked since assignment: the record may still say so, and nothing else changes.
         let revoked = ran("product_manager", Explicit, 1, Revoked);
         assert_eq!(
-            decide_record(Some("product_manager"), &[], &[revoked]),
+            decide_record(Some("product_manager"), &[], &[], &[revoked]),
             Ok(())
         );
         for bad in [
@@ -469,6 +483,7 @@ mod tests {
                 decide_record(
                     Some("product_manager"),
                     &granted,
+                    &granted,
                     std::slice::from_ref(&bad)
                 ),
                 Err(SpecialistRefusal::RecordInvalid),
@@ -477,12 +492,12 @@ mod tests {
         }
         let twice = [pm.clone(), ran("product_manager", Explicit, 2, Completed)];
         assert_eq!(
-            decide_record(Some("product_manager"), &granted, &twice),
+            decide_record(Some("product_manager"), &granted, &granted, &twice),
             Err(SpecialistRefusal::RecordInvalid)
         );
         // A plain run has nothing to report.
         assert_eq!(
-            decide_record(None, &granted, &[pm]),
+            decide_record(None, &granted, &granted, &[pm]),
             Err(SpecialistRefusal::RecordInvalid)
         );
     }
@@ -497,7 +512,10 @@ mod tests {
             ran("qa", Auto, 2, Refused),
             ran("full_stack_engineer", Auto, 3, CapReached),
         ];
-        assert_eq!(decide_record(Some(AUTO), &granted, &record), Ok(()));
+        assert_eq!(
+            decide_record(Some(AUTO), &granted, &granted, &record),
+            Ok(())
+        );
         // An ungranted one that ran, a name outside the catalog, an explicit entry, or a gap in the order.
         for bad in [
             vec![ran("qa", Auto, 1, Completed)],
@@ -506,11 +524,55 @@ mod tests {
             vec![ran("product_manager", Auto, 2, Completed)],
         ] {
             assert_eq!(
-                decide_record(Some(AUTO), &granted, &bad),
+                decide_record(Some(AUTO), &granted, &granted, &bad),
                 Err(SpecialistRefusal::RecordInvalid),
                 "{bad:?}"
             );
         }
+    }
+
+    #[test]
+    fn an_auto_revoked_entry_needs_a_grant_since_the_offer() {
+        use SpecialistMode::*;
+        use SpecialistOutcome::*;
+        let now = list(&["product_manager"]);
+        let since = list(&["product_manager", "full_stack_engineer"]);
+        // Granted after the offer, then removed: the record may say it lost its grant.
+        let revoked = [
+            ran("product_manager", Auto, 1, Completed),
+            ran("full_stack_engineer", Auto, 2, Revoked),
+        ];
+        assert_eq!(decide_record(Some(AUTO), &now, &since, &revoked), Ok(()));
+        // Still granted, but no longer offered by its Runner: still revoked as far as the run goes.
+        assert_eq!(
+            decide_record(
+                Some(AUTO),
+                &now,
+                &now,
+                &[ran("product_manager", Auto, 1, Revoked)]
+            ),
+            Ok(())
+        );
+        // Never granted since the offer: history would say a grant ended that never existed.
+        assert_eq!(
+            decide_record(Some(AUTO), &now, &now, &revoked),
+            Err(SpecialistRefusal::RecordInvalid)
+        );
+        // One that ran needs the grant now, whatever the history: no completed work under a grant that's gone.
+        assert_eq!(
+            decide_record(
+                Some(AUTO),
+                &now,
+                &since,
+                &[ran("full_stack_engineer", Auto, 1, Completed)]
+            ),
+            Err(SpecialistRefusal::RecordInvalid)
+        );
+        // A refusal still needs only a catalog ID.
+        assert_eq!(
+            decide_record(Some(AUTO), &now, &now, &[ran("qa", Auto, 1, Refused)]),
+            Ok(())
+        );
     }
 
     #[test]
@@ -524,7 +586,7 @@ mod tests {
         );
         big.tool_calls = MAX_SPECIALIST_COUNT + 1;
         assert_eq!(
-            decide_record(Some("product_manager"), &granted, &[big]),
+            decide_record(Some("product_manager"), &granted, &granted, &[big]),
             Err(SpecialistRefusal::Invalid)
         );
         let many: Vec<SpecialistRun> = (1..=MAX_SPECIALIST_RUNS as u32 + 1)
@@ -538,7 +600,7 @@ mod tests {
             })
             .collect();
         assert_eq!(
-            decide_record(Some(AUTO), &granted, &many),
+            decide_record(Some(AUTO), &granted, &granted, &many),
             Err(SpecialistRefusal::Invalid)
         );
         for o in SpecialistOutcome::ALL {

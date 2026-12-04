@@ -13,6 +13,7 @@
  * and a spend it doesn't report counts as the whole reservation.
  */
 import type { RunFacts } from "./policy.js";
+import type { Delegation } from "./specialists.js";
 import type { RunResult } from "./tool-policy.js";
 
 export type RunStatus = "succeeded" | "failed" | "budget_stopped" | "timed_out";
@@ -30,7 +31,15 @@ export type ScratchCounts = { home_files: number; tmp_files: number };
  * What the run's gate saw (issue 749, slice 5): the tool calls it let run and the ones it refused. Counts only, never a
  * call's name or input; a specialist's record of its run (`specialists.ts`) carries them.
  */
-export type GateCounts = { tool_calls: number; refusals: number };
+export type GateCounts = {
+  tool_calls: number;
+  refusals: number;
+  /**
+   * Under Auto (slice 6): each delegation the gate saw, allowed or refused, in order, with its own counts and how it
+   * ended (`specialists.ts`'s `Delegation`). Catalog IDs, codes and counts only.
+   */
+  delegations?: Delegation[];
+};
 export type RunReport = { status: RunStatus; spent_micro_usd: number | null; result?: RunResult | null; stop_reason?: string | null; stop_detail?: string | null; scratch?: ScratchCounts | null; gate?: GateCounts | null };
 export type StopResult = "stopped" | "unknown";
 
@@ -46,5 +55,9 @@ export type RunStart = { run_ref: string; workspace_id: string; task_id: string;
 
 export interface RunAdapter {
   start(run: RunStart): Promise<RunHandle>;
-  confirmStopped(run_ref: string): Promise<boolean>;
+  /**
+   * `delegations`: the run was an Auto run (slice 6), so the specialist runs it may have started, each under its own
+   * run ID derived from `run_ref`, are reaped and confirmed too.
+   */
+  confirmStopped(run_ref: string, opts?: { delegations?: boolean }): Promise<boolean>;
 }

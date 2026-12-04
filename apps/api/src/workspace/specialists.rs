@@ -358,18 +358,66 @@ fn is_catalog_shaped(id: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
-/// Before the submit's or release's decision: the record against what the task runs as for its assignee and what the
-/// room grants that assignee now. Refused whole, so nothing of a record that doesn't hold is kept.
+/// Before the submit's or release's decision: the record against what the task runs as for its assignee, what the room
+/// grants that assignee now, and, for an Auto record that says a specialist lost its grant, what the room granted it at
+/// any time since the task was offered to it. Refused whole, so nothing of a record that doesn't hold is kept.
 pub(super) fn check_record(sql: &SqlStorage, task: &Task, record: &[SpecialistRun]) -> R<()> {
     if record.is_empty() {
         return Ok(());
     }
     let assigned = of_task(sql, task)?;
-    let granted = match &task.assignee {
-        Some(assignee) => granted(sql, assignee)?,
-        None => vec![],
+    let (granted, since) = match &task.assignee {
+        Some(assignee) => {
+            let now = granted(sql, assignee)?;
+            let revoked = record
+                .iter()
+                .any(|r| r.mode == SpecialistMode::Auto && r.outcome == SpecialistOutcome::Revoked);
+            let since = if revoked {
+                granted_since_offer(sql, task, assignee, &now)?
+            } else {
+                now.clone()
+            };
+            (now, since)
+        }
+        None => (vec![], vec![]),
     };
-    decide_record(assigned.as_deref(), &granted, record).map_err(refused)
+    decide_record(assigned.as_deref(), &granted, &since, record).map_err(refused)
+}
+
+/// Every specialist the room granted `assignee` at any time since `task` was offered to it: what it grants now, and each
+/// catalog ID a grant change since the offer took away, read from that change's audit entry (`specialists.granted`,
+/// whose prior list [`handle_set`] writes). A grant removed before the offer isn't in it. The audit entry is read only to
+/// check a report's wording (945 review, L1): nothing about what the agent may do reads it.
+fn granted_since_offer(
+    sql: &SqlStorage,
+    task: &Task,
+    assignee: &str,
+    now: &[String],
+) -> R<Vec<String>> {
+    let mut ids = now.to_vec();
+    let offered = rows(
+        sql,
+        "SELECT set_at FROM task_specialist WHERE task_id = ? AND assignee_id = ?",
+        vec![task.id.as_str().into(), assignee.into()],
+    )?
+    .first()
+    .and_then(|r| r["set_at"].as_i64());
+    let Some(offered) = offered else {
+        return Ok(ids);
+    };
+    let removed = rows(
+        sql,
+        "SELECT DISTINCT j.value AS id FROM audit_event a,
+           json_each(CASE WHEN json_valid(a.prior_json) THEN a.prior_json ELSE '[]' END) j
+           WHERE a.action = 'specialists.granted' AND a.target_id = ? AND a.created_at >= ?",
+        vec![assignee.into(), offered.into()],
+    )?;
+    for id in removed.iter().filter_map(|r| text(&r["id"])) {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    Ok(ids)
 }
 
 /// Records each entry as its own `task.specialist_ran` event, the assignee as actor, at the task version the command

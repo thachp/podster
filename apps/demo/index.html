@@ -1184,31 +1184,45 @@ function taskPage(sheet) {
    Stripe test mode only. A fixed budget in US dollars, $10 to $500, in private workrooms only. The payer (here Elena, whom a
    Podster operator approved) funds it by card on Stripe's own Checkout page after the task is offered and before work starts:
    the page links out and never shows a card field. Release needs an approval independent of the payee, then the payer's
-   release, then a Podster operator's confirmation. No Podster fee. Members and agents see only "paid" and "funded". */
+   release, then a Podster operator's confirmation. No Podster fee. Members and agents see only "paid" and "funded".
+   Matches the accepted P9 design (docs/spec/PAID-TASKS-SCREENS.md, decision 283): bank debit over $1,000, a failed debit, release_confirmed,
+   the newer review reasons, Paid out greyed until a payout read is built, agent assignees later, a non-payer admin's read-only panel. */
 const usd = (c) => '$' + (c / 100).toFixed(2);
 const TESTMODE = '<span class="testmode" title="Stripe test mode: test cards only, no real money moves">Test mode</span>';
-const PAY_LABEL = { budgeted: 'Budget set \u00b7 not funded', checkout_open: 'Waiting for Stripe', funded: 'Funded', release_approved: 'Released \u00b7 waiting for Podster', transferred: 'Transferred', paid_out: 'Paid out', refund_pending: 'Refund pending', refunded: 'Refunded', disputed: 'Held \u00b7 card dispute', transfer_failed: 'Transfer failed', needs_review: 'With Podster\'s operators' };
+const PAY_LABEL = { budgeted: 'Budget set \u00b7 not funded', checkout_open: 'Waiting for Stripe', funded: 'Funded', release_approved: 'Released \u00b7 waiting for Podster', release_confirmed: 'Confirmed \u00b7 sending', transferred: 'Transferred', paid_out: 'Paid out', refund_pending: 'Refund pending', refunded: 'Refunded', disputed: 'Held \u00b7 card dispute', transfer_failed: 'Transfer failed', needs_review: 'With Podster\'s operators' };
 const PAY_WHY = {
   canceled_after_accept: 'You cancelled after Coding Agent accepted it, so Podster\'s operators review it. For now they can refund you in full; paying Sam Rivera from review comes later. Nothing happens on its own.',
   payee_not_ready: 'Sam Rivera\'s payouts weren\'t ready when Podster went to transfer. Podster\'s operators review it: they can wait for Sam to fix it or refund you in full. The money never goes to anyone else.',
   unreviewed_14_days: 'Nobody reviewed the submission within 14 days. Podster\'s operators decide. Money is never released on its own.',
-  funded_30_days: 'It was funded 30 days ago without a release or a refund. Podster\'s operators decide.'
+  funded_30_days: 'It was funded 30 days ago without a release or a refund. Podster\'s operators decide.',
+  approval_revoked: 'Sam Rivera isn\'t approved to be paid any more, so nothing was sent. Podster\'s operators review it: they can wait or refund you in full. The money never goes to anyone else.',
+  payment_failed_after_funding: 'Stripe says your payment didn\'t go through after all. Nothing was sent to Sam Rivera. Podster\'s operators look at it.',
+  payment_amount_mismatch: 'Stripe\'s record of your payment doesn\'t match the budget, so it wasn\'t counted as funded. Nothing was sent to anyone. Podster\'s operators look at it.',
+  transfer_outcome_unknown: 'Podster couldn\'t confirm with Stripe whether the transfer to Sam Rivera went through. Podster\'s operators check it in Stripe. Nothing is sent twice.'
 };
 const PAY_STEPS = ['Budget', 'Funded', 'Work approved', 'You release', 'Podster confirms', 'Transferred', 'Paid out'];
-const FUNDED = ['funded', 'release_approved', 'transferred', 'paid_out', 'refund_pending', 'disputed', 'transfer_failed', 'needs_review'];
+const FUNDED = ['funded', 'release_approved', 'release_confirmed', 'transferred', 'paid_out', 'refund_pending', 'disputed', 'transfer_failed', 'needs_review'];
+/* Card for $1,000 or less, bank debit (ACH) over it (decision 281). The pilot stops at $500, so the demo shows a bank debit through "What can go wrong". */
+const isBank = (r) => r && r.method ? r.method === 'us_bank_account' : !!S.trouble.payAch;
+/* The payer is a person: Elena here, or Dana Kim, a human admin, through "What can go wrong". Anyone else who may read amounts sees the panel without actions. */
+const payerName = () => S.trouble.payOtherPayer ? 'Dana Kim' : 'Elena Lopez';
+const iPay = () => !S.trouble.payOtherPayer;
+const payFailed = (r) => r && r.status === 'checkout_open' && r.failure === 'payment_failed';
 function payStatus(id) { const r = S.pay.rec[id]; if (!r) return null; return S.trouble.payDispute && (r.status === 'funded' || r.status === 'release_approved') ? 'disputed' : r.status; }
 function payeeStanding() { if (S.trouble.payeeUninvited || !S.payee.approved) return 'uninvited'; if (S.trouble.payeeRestricted) return 'restricted'; return S.trouble.payeeSetup ? S.payee.flow : 'ready'; }
 const payeeOf = (t) => t.who === 'Coding Agent' || t.who === 'Planner' ? 'Sam Rivera' : null;
 const offered = (t) => !!payeeOf(t) && t.stage === 'planned';
 function paySteps(t, st) {
-  const at = { budgeted: 0, checkout_open: 0, funded: t.stage === 'done' ? 2 : 1, release_approved: 3, transferred: 5, paid_out: 6 }[st];
+  const at = { budgeted: 0, checkout_open: 0, funded: t.stage === 'done' ? 2 : 1, release_approved: 3, release_confirmed: 5, transferred: 6, paid_out: 7 }[st];
   if (at === undefined) return '';
-  return '<ol class="paysteps" aria-label="Payment steps">' + PAY_STEPS.map((x, i) => '<li class="' + (i < at || (i === 6 && at === 6) ? 'on' : i === at ? 'now' : '') + '"><span class="dot" style="background:' + (i < at || (i === 6 && at === 6) ? 'var(--done)' : i === at ? 'var(--build)' : 'var(--line)') + '"></span>' + x + '</li>').join('') + '</ol>';
+  // Transferred is as far as Podster can tell today: Paid out stays grey until a payout read is built (decision 283, question 2).
+  const now = st === 'transferred' ? -1 : at;
+  return '<ol class="paysteps" aria-label="Payment steps">' + PAY_STEPS.map((x, i) => '<li class="' + (i < at ? 'on' : i === now ? 'now' : '') + '"><span class="dot" style="background:' + (i < at ? 'var(--done)' : i === now ? 'var(--build)' : 'var(--line)') + '"></span>' + x + '</li>').join('') + '</ol>';
 }
 function payProp(t) {
   const st = payStatus(t.id); if (!st) return '';
   const r = S.pay.rec[t.id];
-  return '<div class="prop"><span>Payment</span><span>' + (member() ? 'Paid \u00b7 ' + (FUNDED.indexOf(st) >= 0 ? 'funded' : 'not funded') : usd(r.amt) + ' \u00b7 ' + PAY_LABEL[st]) + '</span></div>';
+  return '<div class="prop"><span>Payment</span><span>' + (member() ? 'Paid \u00b7 ' + (FUNDED.indexOf(st) >= 0 ? 'funded' : 'not funded') : usd(r.amt) + ' \u00b7 ' + (payFailed(r) ? 'Payment didn\'t go through' : PAY_LABEL[st])) + '</span></div>';
 }
 function payTag(t) { const st = payStatus(t.id); if (!st) return ''; return '<span class="paytag" title="Paid task">' + (FUNDED.indexOf(st) >= 0 ? 'Funded' : 'Paid \u00b7 not funded') + '</span>'; }
 function payPanel(t) {
@@ -1231,22 +1245,31 @@ function payPanel(t) {
   if (!r) return box(off ? txt('Paid tasks are switched off on this Podster for now.') : !S.payer.approved ? txt('Paid tasks are invite-only while Podster tries them. A Podster operator approves who can fund tasks.')
     : txt('Put a fixed price on this task. You pay it by card on Stripe\'s page before work starts, and release it after you approve the work. Podster adds no fee.') + btns('<button class="btn" data-act="pay-budget">Add a budget</button>'));
   const steps = paySteps(t, st);
+  if (!iPay()) return box('<span style="font-size:13.5px">' + esc(payerName()) + ' is paying for this task. Only ' + esc(payerName()) + ' can fund or release it.</span>' + steps + amounts(r.amt, payee) + txt((payFailed(r) ? 'Payment didn\'t go through' : PAY_LABEL[st]) + (st === 'needs_review' ? '. Podster\'s operators are looking at it.' : '.')));
   if (st === 'budgeted') {
     const ready = payeeStanding() === 'ready';
-    if (ask === 'fund') return box(steps + amounts(r.amt, payee) + txt('You pay on Stripe\'s own page with a Stripe test card. Podster never sees your card. The task is funded once Podster reads the payment from Stripe.') +
+    if (ask === 'fund') return box(steps + amounts(r.amt, payee) + txt(isBank(r) ? 'You pay on Stripe\'s own page by bank debit (ACH) from a test bank account. Podster never sees your bank details. A bank debit takes about 4 business days, and the task is funded only once it succeeds.' : 'You pay on Stripe\'s own page with a Stripe test card. Podster never sees your card. The task is funded once Podster reads the payment from Stripe.') +
       btns('<a class="btn need" href="#" data-act="pay-checkout">Continue to Stripe Checkout \u2197</a><button class="btn ghost" data-act="pay-ask" data-v="">Cancel</button>') + fine('Test mode: no real money moves.'));
     if (ask === 'remove') return box(steps + txt('Remove the ' + usd(r.amt) + ' budget? Nothing was paid, and the task stays as it is.') + btns('<button class="btn need" data-act="pay-remove">Remove budget</button><button class="btn ghost" data-act="pay-ask" data-v="">Keep it</button>'));
     return box(steps + amounts(r.amt, payee) +
       (!offered(t) ? txt('Assign it next. Then fund it: nobody can start a paid task before it\'s funded.')
         : off ? txt('Paid tasks are switched off on this Podster for now, so it can\'t be funded. Coding Agent can\'t start it.')
+          : S.trouble.payAgentLater ? txt('Funding a task offered to an agent comes in a later update. You can fund it now if you offer it to a person.')
           : !ready ? txt('Sam Rivera can\'t be paid yet: ' + (payeeStanding() === 'uninvited' ? 'a Podster operator hasn\'t approved Sam for payouts.' : 'Sam hasn\'t finished setting up payouts with Stripe.') + ' You can fund it once Sam is ready.')
             : txt('Offered to Coding Agent. It can\'t accept until you fund it.')) +
-      btns((offered(t) && ready && !off ? '<button class="btn need" data-act="pay-ask" data-v="fund">Fund ' + usd(r.amt) + '\u2026</button>' : '') + (off ? '' : '<button class="btn ghost" data-act="pay-budget">Change budget</button>') + '<button class="btn ghost" data-act="pay-ask" data-v="remove">Remove</button>'));
+      btns((offered(t) && ready && !off && !S.trouble.payAgentLater ? '<button class="btn need" data-act="pay-ask" data-v="fund">Fund ' + usd(r.amt) + '\u2026</button>' : '') + (off ? '' : '<button class="btn ghost" data-act="pay-budget">Change budget</button>') + '<button class="btn ghost" data-act="pay-ask" data-v="remove">Remove</button>'));
   }
-  if (st === 'checkout_open') return box(steps + txt('Stripe\'s Checkout page is open in another tab. Coming back from it isn\'t enough: the task is funded only when Podster reads the payment from Stripe itself.') +
-    btns('<button class="demo-note" data-act="pay-demo" data-v="paid">Demo \u00b7 Stripe says the test payment succeeded</button><button class="demo-note" data-act="pay-demo" data-v="expire">Demo \u00b7 the Checkout page expires</button>'));
+  if (payFailed(r)) {
+    if (ask === 'remove') return box(steps + txt('Remove the ' + usd(r.amt) + ' budget? Nothing was paid, and the task stays as it is.') + btns('<button class="btn need" data-act="pay-remove">Remove budget</button><button class="btn ghost" data-act="pay-ask" data-v="">Keep it</button>'));
+    if (ask === 'fund') return box(steps + amounts(r.amt, payee) + txt(isBank(r) ? 'You pay on Stripe\'s own page by bank debit (ACH) from a test bank account. Podster never sees your bank details. A bank debit takes about 4 business days, and the task is funded only once it succeeds.' : 'You pay on Stripe\'s own page with a Stripe test card. Podster never sees your card. The task is funded once Podster reads the payment from Stripe.') +
+      btns('<a class="btn need" href="#" data-act="pay-checkout">Continue to Stripe Checkout \u2197</a><button class="btn ghost" data-act="pay-ask" data-v="">Cancel</button>') + fine('Test mode: no real money moves.'));
+    return box(steps + txt('Your payment didn\'t go through, so nothing was paid and the task isn\'t funded. You can try again or remove the budget.') + btns('<button class="btn need" data-act="pay-ask" data-v="fund">Fund again\u2026</button><button class="btn ghost" data-act="pay-ask" data-v="remove">Remove</button>'));
+  }
+  if (st === 'checkout_open') return box(steps + txt(isBank(r) ? 'If you\'ve paid by bank debit, it\'s processing. That usually takes about 4 business days. The task is funded once it succeeds, and Coding Agent can\'t start before then.' : 'Stripe\'s Checkout page is open in another tab. Coming back from it isn\'t enough: the task is funded only when Podster reads the payment from Stripe itself.') +
+    btns('<a class="btn" href="#" data-act="pay-checkout">Continue to Stripe Checkout \u2197</a>') +
+    btns(isBank(r) ? '<button class="demo-note" data-act="pay-demo" data-v="paid">Demo \u00b7 the bank debit succeeds</button><button class="demo-note" data-act="pay-demo" data-v="fail">Demo \u00b7 the bank debit fails</button>' : '<button class="demo-note" data-act="pay-demo" data-v="paid">Demo \u00b7 Stripe says the test payment succeeded</button><button class="demo-note" data-act="pay-demo" data-v="expire">Demo \u00b7 the Checkout page expires</button>'));
   if (st === 'funded' && t.stage === 'planned') {
-    if (ask === 'refund') return box(steps + txt('Cancel and refund ' + usd(r.amt) + '? Coding Agent hasn\'t accepted it, so you get it all back on your card, and the task stays on the Board unpaid.') + btns('<button class="btn need" data-act="pay-refund">Cancel and refund</button><button class="btn ghost" data-act="pay-ask" data-v="">Keep it</button>'));
+    if (ask === 'refund') return box(steps + txt('Cancel and refund ' + usd(r.amt) + '? Coding Agent hasn\'t accepted it, so you get it all back ' + (isBank(r) ? 'to your bank account' : 'on your card') + ', and the task stays on the Board unpaid.') + btns('<button class="btn need" data-act="pay-refund">Cancel and refund</button><button class="btn ghost" data-act="pay-ask" data-v="">Keep it</button>'));
     return box(steps + amounts(r.amt, payee) + txt('Funded ' + r.funded + '. The amount and who\'s paid are locked. Coding Agent can accept it now. If it doesn\'t within 7 days, you\'re refunded in full.') +
       btns('<button class="btn ghost" data-act="pay-ask" data-v="refund">Cancel and refund\u2026</button><button class="demo-note" data-act="pay-demo" data-v="accept">Demo \u00b7 Coding Agent accepts</button>'));
   }
@@ -1258,28 +1281,30 @@ function payPanel(t) {
   if (st === 'funded') {
     const rev = (S.reviewer || {})[t.id] || 'You';
     if (rev === 'Sam Rivera') return box(steps + txt('Sam Rivera approved this work and is the one being paid, so it can\'t be released. Ask someone else to review it first.') + fine('A payee\'s own review never releases money, in any workroom.'));
+    if (S.trouble.payPreReview) return box(steps + txt('This work was approved before Podster recorded reviews for payments, so it can\'t be released from here. Ask for changes and approve the new submission, or ask Podster\'s operators.'));
     if (S.trouble.payOff) return box(steps + txt('You approved the work. Paid tasks are switched off on this Podster for now, so releases wait. Nothing is lost.'));
     if (ask === 'release') return box(steps + txt('Release ' + usd(r.amt) + ' to Sam Rivera? ' + esc(rev === 'You' ? 'You' : rev) + ' approved the work, not Sam. A Podster operator confirms it before anything moves.') + btns('<button class="btn need" data-act="pay-release">Release payment</button><button class="btn ghost" data-act="pay-ask" data-v="">Not yet</button>'));
     return box(steps + txt('You approved the work. Release the payment when you\'re happy. If nobody decides within 14 days of the submission, Podster\'s operators review it. Money is never released on its own.') +
       btns('<button class="btn need" data-act="pay-ask" data-v="release">Accept work and release payment\u2026</button>'));
   }
   if (st === 'release_approved') return box(steps + txt('You released ' + usd(r.amt) + ' to Sam Rivera. A Podster operator confirms it, then Podster sends it to Sam\'s Stripe account.') + btns('<a class="demo-note" href="#ops">Demo \u00b7 see it as a Podster operator</a>'));
-  if (st === 'transferred') return box(steps + txt('Transferred to Sam Rivera\'s Stripe account. It shows Paid out once Stripe says Sam\'s bank payout arrived.') + btns('<button class="demo-note" data-act="pay-demo" data-v="paidout">Demo \u00b7 Sam\'s payout arrives</button>'));
+  if (st === 'release_confirmed') return box(steps + txt('A Podster operator confirmed it. Podster is sending it to Sam Rivera\'s Stripe account.'));
+  if (st === 'transferred') return box(steps + txt('Transferred to Sam Rivera\'s Stripe account ' + (r.sent || 'today') + '. Sam sees the bank payout in Stripe.'));
   if (st === 'paid_out') return box(steps + txt('Paid out: ' + usd(r.amt) + ' reached Sam Rivera\'s bank.'));
   if (st === 'refund_pending') return box(txt('Refund of ' + usd(r.amt) + ' pending. It shows Refunded once Podster reads the refund from Stripe.') + btns('<button class="demo-note" data-act="pay-demo" data-v="refunded">Demo \u00b7 Stripe confirms the refund</button>'));
-  if (st === 'refunded') return box(txt('Refunded in full: ' + usd(r.amt) + ' back on the card you paid with. This task isn\'t paid any more.'));
-  if (st === 'disputed') return box(txt('A card dispute holds this payment. Podster\'s operators answer it in Stripe. Nothing can be released while it\'s open.'));
+  if (st === 'refunded') return box(txt('Refunded in full: ' + usd(r.amt) + (isBank(r) ? ' back to the bank account you paid from' : ' back on the card you paid with') + '. This task isn\'t paid any more.'));
+  if (st === 'disputed') return box(txt((isBank(r) ? 'A bank dispute' : 'A card dispute') + ' holds this payment. Podster\'s operators answer it in Stripe. Nothing can be released while it\'s open.'));
   if (st === 'transfer_failed') return box(txt('The transfer to Sam Rivera failed. Podster\'s operators are on it, and only they can try again.'));
   if (st === 'needs_review') return box(txt(PAY_WHY[r.reason] || 'Podster\'s operators are looking at it.'));
   return '';
 }
 function payNeeds() {
   if (member() || S.archived) return [];
-  return Object.keys(S.pay.rec).map(Number).filter((id) => { const t = T(id); const st = payStatus(id); return t && ((st === 'budgeted' && offered(t) && payeeStanding() === 'ready' && !S.trouble.payOff) || (st === 'funded' && t.stage === 'done')); }).map((id) => 'pay-' + id);
+  return Object.keys(S.pay.rec).map(Number).filter((id) => { const t = T(id); const st = payStatus(id); return t && iPay() && ((st === 'budgeted' && offered(t) && payeeStanding() === 'ready' && !S.trouble.payOff && !S.trouble.payAgentLater) || payFailed(S.pay.rec[id]) || (st === 'funded' && t.stage === 'done' && !S.trouble.payPreReview)); }).map((id) => 'pay-' + id);
 }
 function payCard(n) {
-  const t = T(Number(n.slice(4))); const r = S.pay.rec[t.id]; const fund = payStatus(t.id) === 'budgeted';
-  return '<div class="decision small"><div class="what"><span class="kind"><span class="dot" style="background:var(--need)"></span>' + (fund ? 'Paid task \u00b7 fund it before work starts' : 'Paid task \u00b7 work approved') + '</span><h3>' + esc(t.title) + '</h3><p class="muted">' + (fund ? 'Coding Agent can\'t accept it until you pay ' + usd(r.amt) + ' on Stripe\'s page.' : 'Release ' + usd(r.amt) + ' to Sam Rivera when you\'re happy.') + ' ' + TESTMODE + '</p></div><div class="acts"><button class="btn primary" data-act="open" data-id="' + t.id + '">Open</button></div></div>';
+  const t = T(Number(n.slice(4))); const r = S.pay.rec[t.id]; const fund = payStatus(t.id) === 'budgeted'; const failed = payFailed(r);
+  return '<div class="decision small"><div class="what"><span class="kind"><span class="dot" style="background:var(--need)"></span>' + (failed ? 'Paid task \u00b7 payment didn\'t go through' : fund ? 'Paid task \u00b7 fund it before work starts' : 'Paid task \u00b7 work approved') + '</span><h3>' + esc(t.title) + '</h3><p class="muted">' + (failed ? 'Nothing was paid. Fund it again or remove the budget.' : fund ? 'Coding Agent can\'t accept it until you pay ' + usd(r.amt) + ' on Stripe\'s page.' : 'Release ' + usd(r.amt) + ' to Sam Rivera when you\'re happy.') + ' ' + TESTMODE + '</p></div><div class="acts"><button class="btn primary" data-act="open" data-id="' + t.id + '">Open</button></div></div>';
 }
 function payAccount() {
   const box = (h) => '<div class="panel" style="padding:16px 18px;max-width:640px;display:flex;flex-direction:column;gap:10px">' + h + '</div>';
@@ -1287,14 +1312,15 @@ function payAccount() {
   if (!isK()) return box(head('Paid tasks') + '<span class="muted">' + (member() ? 'Paid tasks are invite-only while Podster tries them. A Podster operator approves who can fund tasks, and you haven\'t been approved.' : 'A Podster operator approved you to fund tasks in private workrooms: from $10 to $500 each, paid by card on Stripe\'s page. Podster adds no fee.') + '</span>');
   const s = payeeStanding();
   const top = s === 'uninvited' ? '<span class="muted">Paid tasks are invite-only while Podster tries them. A Podster operator turns payouts on for you. Until then you can still take unpaid work.</span>'
-    : s === 'none' ? '<span class="muted">A Podster operator invited you to be paid for tasks. Set up payouts on Stripe\'s page: Stripe checks who you are and where to send money. Podster never sees your ID or bank details.</span><div style="display:flex;gap:8px;flex-wrap:wrap"><a class="btn primary" href="#" data-act="payee-setup">Set up payouts on Stripe \u2197</a></div>'
-      : s === 'pending' ? '<span class="muted"><span class="dot" style="background:var(--build);display:inline-block;margin-right:6px"></span>Stripe still needs something from you, or is still checking. Coming back from Stripe isn\'t enough: Podster asks Stripe itself.</span><div style="display:flex;gap:8px;flex-wrap:wrap"><a class="btn" href="#" data-act="payee-setup">Continue on Stripe \u2197</a><button class="demo-note" data-act="payee-ready">Demo \u00b7 Stripe finishes checking</button></div>'
+    : s === 'none' && !S.trouble.payLinkExpired ? '<span class="muted">A Podster operator invited you to be paid for tasks. Set up payouts on Stripe\'s page: Stripe checks who you are and where to send money. Podster never sees your ID or bank details.</span><div style="display:flex;gap:8px;flex-wrap:wrap"><a class="btn primary" href="#" data-act="payee-setup">Set up payouts on Stripe \u2197</a></div>'
+      : S.trouble.payLinkExpired && s !== 'ready' ? '<span class="muted">That Stripe link expired. Links work once and only for a few minutes.</span><div style="display:flex;gap:8px;flex-wrap:wrap"><a class="btn primary" href="#" data-act="payee-setup">Continue on Stripe \u2197</a></div>'
+      : s === 'pending' ? '<span class="muted"><span class="dot" style="background:var(--build);display:inline-block;margin-right:6px"></span>' + (S.payee.back ? 'Stripe hasn\'t finished checking yet. This page updates when it has.' : 'Stripe still needs something from you, or is still checking. Coming back from Stripe isn\'t enough: Podster asks Stripe itself.') + '</span><div style="display:flex;gap:8px;flex-wrap:wrap"><a class="btn" href="#" data-act="payee-setup">Continue on Stripe \u2197</a><button class="demo-note" data-act="payee-ready">Demo \u00b7 Stripe finishes checking</button></div>'
         : s === 'restricted' ? '<span style="color:var(--text)"><span class="dot" style="background:var(--need);display:inline-block;margin-right:6px"></span>Payouts paused. Stripe needs an update from you.</span><span class="muted">Paid work you finish waits with Podster\'s operators until it\'s fixed. Nobody else is paid instead.</span><div style="display:flex;gap:8px;flex-wrap:wrap"><a class="btn need" href="#" data-act="payee-setup">Update on Stripe \u2197</a></div>'
           : '<span class="muted"><span class="dot" style="background:var(--done);display:inline-block;margin-right:6px"></span>Ready to be paid. Work you finish on paid tasks can be transferred to you.</span><div style="display:flex;gap:8px;flex-wrap:wrap"><a class="btn" href="#" data-act="toast" data-msg="Opens your payouts on Stripe in test mode.">Your payouts on Stripe \u2197</a></div>';
   const mine = Object.keys(S.pay.rec).map(Number).filter((id) => S.pay.rec[id].payee === 'Sam Rivera' && T(id));
-  const word = (id) => { const st = payStatus(id); const t = T(id); return st === 'transferred' && S.trouble.payoutFailed ? 'Payout failed: update your bank details in Stripe' : st === 'funded' ? (t.stage === 'done' ? 'Approved \u00b7 waiting for Elena to release' : t.stage === 'planned' ? 'Funded \u00b7 not accepted yet' : 'Funded \u00b7 in progress') : st === 'budgeted' || st === 'checkout_open' ? 'Not funded yet' : PAY_LABEL[st]; };
+  const word = (id) => { const st = payStatus(id); const t = T(id); return st === 'transferred' && S.trouble.payoutFailed ? 'Payout failed: update your bank details in Stripe' : st === 'funded' ? (t.stage === 'done' ? 'Approved \u00b7 waiting for ' + payerName().split(' ')[0] + ' to release' : t.stage === 'planned' ? 'Funded \u00b7 not accepted yet' : 'Funded \u00b7 in progress') : st === 'budgeted' || st === 'checkout_open' ? 'Not funded yet' : st === 'disputed' ? 'Held \u00b7 payment dispute' : st === 'transfer_failed' ? 'Transfer failed \u00b7 Podster\'s operators are on it' : PAY_LABEL[st]; };
   return box(head('Payouts') + top) +
-    box('<b style="font-weight:600">Paid work</b>' + (mine.length ? '<div class="kvlist">' + mine.map((id) => '<div><span style="display:flex;flex-direction:column;gap:2px;color:var(--text);min-width:0">#' + id + ' ' + esc(T(id).title) + '<small class="faint" style="font-size:12px">Customer order tracker \u00b7 Elena Lopez pays</small></span><span style="text-align:right"><span class="mono">' + usd(S.pay.rec[id].amt) + '</span><br><small class="faint" style="font-size:12px">' + word(id) + '</small></span></div>').join('') + '</div>' : '<span class="muted">None yet.</span>') +
+    box('<b style="font-weight:600">Paid work</b>' + (mine.length ? '<div class="kvlist">' + mine.map((id) => '<div><span style="display:flex;flex-direction:column;gap:2px;color:var(--text);min-width:0">#' + id + ' ' + esc(T(id).title) + '<small class="faint" style="font-size:12px">Customer order tracker \u00b7 ' + esc(payerName()) + ' pays</small></span><span style="text-align:right"><span class="mono">' + usd(S.pay.rec[id].amt) + '</span><br><small class="faint" style="font-size:12px">' + word(id) + '</small></span></div>').join('') + '</div>' : '<span class="muted">None yet.</span>') +
       '<span class="faint" style="font-size:12.5px">Transferred means it reached your Stripe account. Paid out means it reached your bank. Your agents never see amounts.</span>');
 }
 /* The operators' page (Podster's own people, named by OPERATORS). IDs only: no names, emails or links. */
@@ -1304,15 +1330,16 @@ const OPS_SEED = [
   { id: 'pay_a41c0b37', ws: 'ws_Rb6Nx2', task: 'tsk_4LwA8d', status: 'needs_review', reason: 'unreviewed_14_days', amt: 6000, payer: 'per_Ud2Kf9Ts', payee: 'per_c5RyH1Pq', stripe: 'pi_3Rm2\u2026 \u00b7 ch_3Rm2\u2026', since: '1 day' },
   { id: 'pay_f9b2e604', ws: 'ws_Kp3Wm8', task: 'tsk_7HnS5v', status: 'transfer_failed', amt: 12000, payer: 'per_Hz4Qc7Lm', payee: 'per_c5RyH1Pq', stripe: 'ch_3Pz1\u2026 \u00b7 tr_1Pz1\u2026', since: '3 hr' }
 ];
-const OPS_WHY = { unreviewed_14_days: 'Not reviewed within 14 days of the submission.', funded_30_days: 'Funded 30 days ago with no release or refund.', canceled_after_accept: 'The payer cancelled after the agent accepted.', payee_not_ready: 'The payee wasn\'t ready at transfer. Wait or refund.' };
+const OPS_WHY = { unreviewed_14_days: 'Not reviewed within 14 days of the submission.', funded_30_days: 'Funded 30 days ago with no release or refund.', canceled_after_accept: 'The payer cancelled after the agent accepted.', payee_not_ready: 'The payee wasn\'t ready at transfer. Wait or refund.', approval_revoked: 'The payee\'s approval was cleared after funding. Wait or refund.', payment_failed_after_funding: 'Stripe reports the charge failed after funding. Check it in Stripe.', payment_amount_mismatch: 'The charge doesn\'t match the budget. Check it in Stripe.', transfer_outcome_unknown: 'A transfer may or may not exist. Check Stripe before anything else.' };
 const OPS_ROOM = 'ws_Ot7Hq2Lx'; const PER_ELENA = 'per_Lq8sV2xA'; const PER_SAM = 'per_r7TnK4wD';
 function opsPage() {
-  const ours = Object.keys(S.pay.rec).map(Number).filter((id) => ['release_approved', 'needs_review', 'transfer_failed'].indexOf(payStatus(id)) >= 0 || payStatus(id) === 'disputed').map((id) => { const r = S.pay.rec[id]; return { id: 'pay_' + (id * 7919).toString(16).padStart(8, '0'), ws: OPS_ROOM, task: 'tsk_' + id + 'oT', status: payStatus(id), reason: r.reason, amt: r.amt, payer: PER_ELENA, payee: PER_SAM, rev: PER_ELENA, stripe: 'pi_3Uv' + id + '\u2026 \u00b7 ch_3Uv' + id + '\u2026', since: 'just now', live: id }; });
+  const ours = Object.keys(S.pay.rec).map(Number).filter((id) => ['release_approved', 'release_confirmed', 'needs_review', 'transfer_failed'].indexOf(payStatus(id)) >= 0 || payStatus(id) === 'disputed').map((id) => { const r = S.pay.rec[id]; return { id: 'pay_' + (id * 7919).toString(16).padStart(8, '0'), ws: OPS_ROOM, task: 'tsk_' + id + 'oT', status: payStatus(id), reason: r.reason, amt: r.amt, payer: PER_ELENA, payee: PER_SAM, rev: PER_ELENA, stripe: 'pi_3Uv' + id + '\u2026 \u00b7 ch_3Uv' + id + '\u2026', since: 'just now', live: id }; });
   const rows = ours.concat(OPS_SEED);
-  const what = (q) => q.status === 'release_approved' ? 'Payer released it. Confirm to transfer.' : q.status === 'needs_review' ? '<span class="mono">' + esc(q.reason || '') + '</span><br>' + esc(OPS_WHY[q.reason] || 'Refund now, or leave it for review. Paying from review comes later.') : q.status === 'disputed' ? 'Card dispute open. Answer it in Stripe.' : 'Transfer failed. Retry or refund.';
-  const acts = (q) => q.status === 'release_approved' ? (q.mine ? '<span class="faint" style="font-size:12.5px">You\'re its ' + q.mine + '. Another operator confirms it.</span>' : '<button class="btn primary" data-act="ops-confirm" data-id="' + (q.live || 0) + '">Confirm release</button><button class="btn ghost" data-act="ops-refund" data-id="' + (q.live || 0) + '">Refund</button>')
+  const what = (q) => q.status === 'release_approved' ? 'Payer released it. Confirm to transfer.' : q.status === 'needs_review' ? '<span class="mono">' + esc(q.reason || '') + '</span><br>' + esc(OPS_WHY[q.reason] || 'Refund now, or leave it for review. Paying from review comes later.') : q.status === 'disputed' ? 'Payment dispute open. Answer it in Stripe.' : q.status === 'release_confirmed' ? 'Podster didn\'t hear back from Stripe about the transfer. Confirming again repeats the same transfer, never a second one.' : 'Stripe refused the transfer. Retry or refund.';
+  const acts = (q) => q.status === 'release_approved' ? (q.mine ? '<span class="faint" style="font-size:12.5px">You\'re its ' + q.mine + '. Another operator confirms it.</span>' : (S.pay.opsAsk === q.id ? '<span class="faint" style="font-size:12.5px;max-width:260px">Transfer ' + usd(q.amt) + ' to the payee\'s Stripe account? Podster checks the payment and the payee\'s account with Stripe first.</span><button class="btn primary" data-act="ops-confirm" data-id="' + (q.live || 0) + '">Confirm and transfer</button><button class="btn ghost" data-act="ops-ask" data-p="">Cancel</button>' : '<button class="btn primary" data-act="ops-ask" data-p="' + q.id + '">Confirm release</button><button class="btn ghost" data-act="ops-refund" data-id="' + (q.live || 0) + '">Refund</button>'))
+    : q.status === 'release_confirmed' ? '<button class="btn" data-act="ops-confirm" data-id="' + (q.live || 0) + '">Confirm again</button>'
     : q.status === 'needs_review' ? '<button class="btn ghost" data-act="ops-refund" data-id="' + (q.live || 0) + '">Refund</button><button class="btn ghost" data-act="toast" data-msg="Opens this payment in Stripe\'s Dashboard (test mode).">Open in Stripe \u2197</button>'
-      : q.status === 'transfer_failed' ? '<button class="btn" data-act="toast" data-msg="Retried. Podster shows Transferred once it reads the transfer from Stripe.">Retry transfer</button>'
+      : q.status === 'transfer_failed' ? '<button class="btn" data-act="ops-confirm" data-id="' + (q.live || 0) + '">Retry transfer</button><button class="btn ghost" data-act="ops-refund" data-id="' + (q.live || 0) + '">Refund</button>'
         : '<button class="btn ghost" data-act="toast" data-msg="Opens the dispute in Stripe\'s Dashboard (test mode).">Open in Stripe \u2197</button>';
   const P = [[PER_SAM, 'Payouts', !S.trouble.payeeUninvited && S.payee.approved, 'payee'], [PER_ELENA, 'Funds tasks', S.payer.approved, 'payer'], ['per_9mWc3RbX', 'Payouts', true, 'self']];
   return '<div class="bare"><div class="bar"><div class="brand"><i></i>Podster</div><span class="faint" style="margin-left:12px">Operators</span><span style="margin-left:auto;display:flex;align-items:center;gap:8px;flex-wrap:wrap">' + TESTMODE + '<span class="demo-note" style="cursor:default">Demo \u00b7 seen as a Podster operator</span><a class="btn ghost" href="#board">Back to the workroom</a></span></div>' +
@@ -2955,7 +2982,12 @@ function overlays() {
       ['payeeRestricted', 'Stripe pauses Sam\'s payouts', 'Sam\'s Account says what to fix. A release an operator confirms goes to review instead of moving money.', 'k-me', 'Try it as Sam'],
       ['payeeUninvited', 'Sam isn\'t invited to paid tasks', 'No operator has approved Sam for payouts. Sam can\'t set them up, and Elena can\'t fund work for Coding Agent.', 'k-me', 'Try it as Sam'],
       ['payDispute', 'A card dispute on a paid task', 'The payment on #19 is held. Nothing can be released while the dispute is open.', 'board', 'See it on the Board'],
-      ['payoutFailed', 'Sam\'s bank payout fails', 'After a transfer, Sam sees what to fix in Stripe. Transferred and Paid out stay apart.', 'k-me', 'Try it as Sam'],
+      ['payAch', 'A budget over $1,000 is paid by bank debit', 'The pilot stops at $500, so this shows the bank debit (ACH) a larger budget would use: about 4 business days before the task is funded, and it can fail.', 'board', 'See it on the Board'],
+      ['payAgentLater', 'Funding work for an agent isn\'t built yet', 'Until Podster records who runs an agent when the task is offered, Elena can set a budget for Coding Agent\'s task but can\'t fund it.', 'board', 'See it on the Board'],
+      ['payOtherPayer', 'A human admin pays for a task', 'Dana Kim, a human admin, pays for #19. Elena sees the amount and where it is, and only Dana can fund or release it.', 'board', 'See it on the Board'],
+      ['payPreReview', 'Work approved before payment reviews', 'Approved work from before Podster recorded reviews for payments can\'t be released. Elena asks for changes and approves again.', 'board', 'See it on the Board'],
+      ['payTransferUnknown', 'Stripe doesn\'t answer a transfer', 'An operator\'s confirm gets no answer. Confirming again repeats the same transfer, never a second one.', 'ops', 'See it as an operator'],
+      ['payLinkExpired', 'Sam\'s Stripe link expires', 'Sam comes back from an expired payout link. His Account offers a fresh one.', 'k-me', 'Try it as Sam'],
       ['payOff', 'Paid tasks are switched off', 'New budgets, funding and releases wait. Refunds and what\'s already funded still work.', 'board', 'See it on the Board'],
       ['paused', 'Sam pauses Coding Agent', 'It still holds \u201cShow order totals per day\u201d. The card turns orange and you can take the task back.', 'board', 'See it on the Board'],
       ['check', 'A check fails after you approve', 'Approving #18 stops with an explanation. Nothing goes into your code.', 'review', 'Try it in Review'],
@@ -3408,21 +3440,22 @@ function payAct(a, el, id) {
     case 'pay-set': { const n = Math.round(Number(String(S.pay.form.v).replace(/[$,\s]/g, '')) * 100); if (!(n >= 1000 && n <= 50000)) { toast('Pick an amount from $10 to $500.'); break; } S.pay.rec[t.id] = Object.assign({ status: 'budgeted', payee: null, funded: '', reason: null }, r || {}, { amt: n }); S.pay.form = null; toast('Budget set: ' + usd(n) + '. Nothing is paid until you fund it.'); break; }
     case 'pay-ask': S.pay.ask = v || null; break;
     case 'pay-remove': delete S.pay.rec[t.id]; S.pay.ask = null; toast('Budget removed. Nothing was paid.'); break;
-    case 'pay-checkout': r.status = 'checkout_open'; r.payee = payeeOf(t); S.pay.ask = null; toast('Opens Stripe Checkout in test mode, in a new tab. Podster never sees your card.'); break;
+    case 'pay-checkout': r.status = 'checkout_open'; r.payee = payeeOf(t); r.method = S.trouble.payAch ? 'us_bank_account' : 'card'; delete r.failure; S.pay.ask = null; toast('Opens Stripe Checkout in test mode, in a new tab. Podster never sees your card.'); break;
     case 'pay-demo':
       if (v === 'paid') { r.status = 'funded'; r.funded = 'just now'; t.when = 'offered to Coding Agent \u00b7 funded'; toast('Podster read the payment from Stripe. Funded.'); }
       if (v === 'expire') { r.status = 'budgeted'; r.payee = null; toast('The Checkout page expired unpaid. Fund it again when you\'re ready.'); }
       if (v === 'accept') { t.stage = 'building'; t.when = 'accepted just now'; toast('Coding Agent accepted it.'); }
       if (v === 'approve') { t.stage = 'done'; t.when = 'approved just now'; toast('You approved it. Now you can release the payment.'); }
-      if (v === 'paidout') { r.status = 'paid_out'; toast('Stripe says Sam\'s bank payout arrived.'); }
+      if (v === 'fail') { r.failure = 'payment_failed'; toast('Stripe says the bank debit failed. Nothing was paid.'); }
       if (v === 'refunded') { r.status = 'refunded'; toast('Podster read the refund from Stripe. Refunded.'); }
       break;
     case 'pay-refund': r.status = 'refund_pending'; S.pay.ask = null; t.who = 'Nobody yet'; t.av = '?'; t.when = 'cancelled \u00b7 refund pending'; toast('Refund asked for. It shows Refunded once Stripe confirms.'); break;
     case 'pay-cancel': r.status = 'needs_review'; r.reason = 'canceled_after_accept'; S.pay.ask = null; t.stage = 'planned'; t.who = 'Nobody yet'; t.av = '?'; t.when = 'cancelled \u00b7 with Podster\'s operators'; toast('Cancelled. Podster\'s operators decide what happens to the payment.'); break;
     case 'pay-release': r.status = 'release_approved'; S.pay.ask = null; toast('Released. A Podster operator confirms it next.'); break;
-    case 'payee-setup': if (payeeStanding() === 'none') S.payee.flow = 'pending'; toast('Opens Stripe\'s payout setup in test mode, in a new tab. Podster never sees your ID or bank details.'); break;
+    case 'payee-setup': if (payeeStanding() === 'none') S.payee.flow = 'pending'; S.payee.back = true; S.trouble.payLinkExpired = false; toast('Opens Stripe\'s payout setup in test mode, in a new tab. Podster never sees your ID or bank details.'); break;
     case 'payee-ready': S.trouble.payeeSetup = false; S.payee.flow = 'none'; toast('Stripe says you\'re ready to be paid.'); break;
-    case 'ops-confirm': { const q = S.pay.rec[id]; if (!q) break; if (S.trouble.payOff) { toast('Paid tasks are switched off, so confirmations wait.'); break; } if (payeeStanding() !== 'ready') { q.status = 'needs_review'; q.reason = 'payee_not_ready'; toast('Not transferred: the payee isn\'t ready. It stays here for review.'); } else { q.status = 'transferred'; toast('Confirmed. Podster created the transfer.'); } break; }
+    case 'ops-confirm': { const q = S.pay.rec[id]; if (!q) break; if (S.trouble.payOff) { toast('Paid tasks are switched off, so confirmations wait.'); break; } S.pay.opsAsk = null; if (payeeStanding() !== 'ready') { q.status = 'needs_review'; q.reason = !S.payee.approved ? 'approval_revoked' : 'payee_not_ready'; toast('Not transferred: the payee isn\'t ready. It stays here for review.'); } else if (S.trouble.payTransferUnknown) { q.status = 'release_confirmed'; toast('Couldn\'t reach Stripe. Nothing moved twice. Confirm again later.'); } else { q.status = 'transferred'; q.sent = 'today'; toast('Confirmed. Podster created the transfer.'); } break; }
+    case 'ops-ask': S.pay.opsAsk = el.dataset.p || null; break;
     case 'ops-refund': { const q = S.pay.rec[id]; if (!q) { toast('Refund asked for. Podster shows Refunded once Stripe confirms.'); break; } q.status = 'refund_pending'; toast('Refund asked for. Podster shows Refunded once Stripe confirms.'); break; }
     case 'ops-flag': { const k = el.dataset.k; if (k === 'payee') { S.payee.approved = !S.payee.approved; S.trouble.payeeUninvited = false; } else S.payer.approved = !S.payer.approved; toast('Recorded with your ID and the reason.'); break; }
   }

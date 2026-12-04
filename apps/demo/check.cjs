@@ -277,7 +277,27 @@ console.log('AUTH-OK');
     want('release_approved', 'done', ['A Podster operator confirms it']); want('transferred', 'done', ['Transferred to Sam Rivera']); want('paid_out', 'done', ['Paid out: $120.00']);
     want('refund_pending', 'planned', ['Refund of $120.00 pending']); want('refunded', 'planned', ['Refunded in full']); location.hash = '#board'; __t.fromHash(); if (html.indexOf('<span class="paytag" title="Paid task">Paid \u00b7 not funded</span>') < 0) throw new Error('refunded tag'); P.drawer = 21; __t.render();
     R.reason = 'canceled_after_accept'; want('needs_review', 'planned', ['For now they can refund you in full; paying Sam Rivera from review comes later.']);
-    R.status = 'release_approved'; location.hash = '#ops'; __t.fromHash(); for (const w of ['Payments to check', 'data-act="ops-confirm" data-id="21"', 'You\'re its payee. Another operator confirms it.', 'You\'re its payer. Another operator confirms it.', 'You. Another operator changes your flags.', 'unreviewed_14_days', 'class="testmode"']) if (html.indexOf(w) < 0) throw new Error('ops ' + w); if (/@|Elena|Sam Rivera/.test(html)) throw new Error('ops shows names or emails');
+    R.status = 'release_approved'; location.hash = '#ops'; __t.fromHash(); for (const w of ['Payments to check', 'data-act="ops-ask"', 'You\'re its payee. Another operator confirms it.', 'You\'re its payer. Another operator confirms it.', 'You. Another operator changes your flags.', 'unreviewed_14_days', 'class="testmode"']) if (html.indexOf(w) < 0) throw new Error('ops ' + w); if (/@|Elena|Sam Rivera/.test(html)) throw new Error('ops shows names or emails');
+    { // The accepted P9 design (PAID-TASKS-SCREENS.md, decision 283): a confirm step before a transfer, release_confirmed, retry through confirm.
+      const q = html.match(/data-act="ops-ask" data-p="(pay_[0-9a-f]+)"/); if (!q) throw new Error('ops confirm step');
+      P.pay.opsAsk = q[1]; __t.render(); if (html.indexOf('data-act="ops-confirm" data-id="21"') < 0 || html.indexOf('Podster checks the payment and the payee') < 0) throw new Error('ops confirm asks first');
+      R.status = 'release_confirmed'; P.pay.opsAsk = null; __t.render(); if (html.indexOf('Confirm again') < 0 || html.indexOf('never a second one') < 0) throw new Error('ops release_confirmed');
+      R.status = 'transfer_failed'; __t.render(); if (html.indexOf('data-act="ops-confirm" data-id="21">Retry transfer') < 0) throw new Error('ops retry is a confirm');
+      R.status = 'needs_review'; R.reason = 'transfer_outcome_unknown'; __t.render(); if (html.indexOf('A transfer may or may not exist') < 0) throw new Error('ops new reason');
+      location.hash = '#board'; __t.fromHash(); P.drawer = 21; P.taskId = 21;
+      want('needs_review', 'done', ['Nothing is sent twice.']);
+      want('release_confirmed', 'done', ['Confirmed · sending', 'Podster is sending it']);
+      want('transferred', 'done', ['Sam sees the bank payout in Stripe']); if (html.indexOf('data-v="paidout"') >= 0 || html.indexOf('<li class="now"><span class="dot" style="background:var(--build)"></span>Paid out') >= 0) throw new Error('paid out stays grey and untriggered');
+      P.trouble.payAch = true; delete R.method; R.funded = ''; P.pay.ask = 'fund'; want('budgeted', 'planned', ['bank debit (ACH)', 'about 4 business days']); P.pay.ask = null;
+      R.method = 'us_bank_account'; want('checkout_open', 'planned', ['it’s processing'.replace('’', '\'') , 'data-v="fail"']);
+      R.failure = 'payment_failed'; want('checkout_open', 'planned', ['Payment didn\'t go through', 'Fund again']);
+      location.hash = '#home'; __t.fromHash(); if (html.indexOf('payment didn\'t go through') < 0) throw new Error('failed debit on Today');
+      location.hash = '#board'; __t.fromHash(); P.drawer = 21; P.taskId = 21; delete R.failure; P.trouble.payAch = false; delete R.method;
+      P.trouble.payAgentLater = true; want('budgeted', 'planned', ['offered to an agent comes in a later update']); if (html.indexOf('data-v="fund"') >= 0) throw new Error('agent funding not offered yet'); P.trouble.payAgentLater = false;
+      P.trouble.payPreReview = true; want('funded', 'done', ['before Podster recorded reviews']); if (html.indexOf('data-v="release"') >= 0) throw new Error('pre-review release offered'); P.trouble.payPreReview = false;
+      P.trouble.payOtherPayer = true; want('funded', 'done', ['Dana Kim is paying for this task']); if (/data-act="pay-/.test(box())) throw new Error('non-payer has money controls'); P.trouble.payOtherPayer = false;
+      R.status = 'release_approved'; }
+    location.hash = '#k-me'; P.trouble.payLinkExpired = true; P.trouble.payeeSetup = true; P.payee.flow = 'none'; __t.fromHash(); if (html.indexOf('That Stripe link expired') < 0) throw new Error('payout link expired'); P.trouble.payLinkExpired = false;
     location.hash = '#k-me'; P.trouble.payeeSetup = true; for (const [fl, w] of [['none', 'data-act="payee-setup">Set up payouts on Stripe'], ['pending', 'Stripe still needs something from you']]) { P.payee.flow = fl; __t.fromHash(); if (html.indexOf(w) < 0) throw new Error('payee ' + fl); }
     P.trouble.payeeSetup = false; P.trouble.payeeRestricted = true; __t.fromHash(); if (html.indexOf('Payouts paused') < 0) throw new Error('payee restricted'); P.trouble.payeeRestricted = false;
     P.trouble.payeeUninvited = true; __t.fromHash(); if (html.indexOf('A Podster operator turns payouts on for you') < 0 || html.indexOf('payee-setup') >= 0) throw new Error('payee uninvited'); P.trouble.payeeUninvited = false;

@@ -126,7 +126,8 @@ function DnsDisclosure({ request, open, setOpen }: { request: HostnameRequest; o
  * custom hostname. Each shows what its read said, and its controls only for the owner and admins, as people, by the release
  * configuration answering them (`controls`). Rust decides every command again.
  */
-export function AppDomain({ roomId, hostname, controls, requestedByName }: { roomId: string; hostname: HostnameRead | null; controls: boolean; requestedByName: string | null }) {
+/** `removable` defaults to `controls`; with Ship off (issue 891, ruling 36) removing stays allowed while asking and checking aren't. */
+export function AppDomain({ roomId, hostname, controls, removable = controls, requestedByName }: { roomId: string; hostname: HostnameRead | null; controls: boolean; removable?: boolean; requestedByName: string | null }) {
   if (hostname === null) return <p className="text-sm text-muted-foreground">Only this workroom&apos;s owner and admins see its custom domain, and only where release is available on this Podster deployment.</p>;
   if (hostname === "failed") return <ReadFailure />;
   if (hostname === "unavailable")
@@ -136,11 +137,11 @@ export function AppDomain({ roomId, hostname, controls, requestedByName }: { roo
         <span className="text-sm text-muted-foreground">{CUSTOM_DOMAIN_UNAVAILABLE}</span>
       </div>
     );
-  return <CustomDomain roomId={roomId} request={hostname.request} controls={controls} requestedByName={requestedByName} />;
+  return <CustomDomain roomId={roomId} request={hostname.request} controls={controls} removable={removable} requestedByName={requestedByName} />;
 }
 
-export function CustomDomain({ roomId, request, controls, requestedByName }: { roomId: string; request: HostnameRequest | null; controls: boolean; requestedByName: string | null }) {
-  return <HostnameControls role={APP_ROLE} base={`/api/v1/workspaces/${encodeURIComponent(roomId)}/app-hostname`} request={request} controls={controls} removable={controls} connectable requestedByName={requestedByName} />;
+export function CustomDomain({ roomId, request, controls, removable = controls, requestedByName }: { roomId: string; request: HostnameRequest | null; controls: boolean; removable?: boolean; requestedByName: string | null }) {
+  return <HostnameControls role={APP_ROLE} base={`/api/v1/workspaces/${encodeURIComponent(roomId)}/app-hostname`} request={request} controls={controls} removable={removable} connectable requestedByName={requestedByName} />;
 }
 
 /** What a hostname's role says and asks: production's custom domain, or the preview's custom hostname. */

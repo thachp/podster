@@ -270,6 +270,19 @@ describe("release approvals (M6 step 10(b))", () => {
     expect((await loadAttention(failed.query, "per_me")).approvals).toEqual({ state: "failed" });
   });
 
+  it("names the rooms with a waiting approval whose Ship is off, reusing the configuration it read (issue 891, ruling 40)", async () => {
+    const { query, asked } = stub({
+      "/api/v1/inbox": ok(emptyInbox),
+      "/api/v1/workspaces/ws_1/release-approvals": ok({ releases: [approval("1", 10)], more: false }),
+      "/api/v1/workspaces/ws_1/release-config": ok({ enabled: true, ship_enabled: false }),
+      "/api/v1/workspaces/ws_1/tasks": ok({ tasks: [], next_cursor: null }),
+      "/api/v1/workspaces": ok({ workspaces: [room("ws_1", "owner")] }),
+    });
+    const result = await loadAttention(query, "per_me");
+    expect(result.shipOff).toEqual(["ws_1"]);
+    expect(asked.filter((path) => path.endsWith("/release-config"))).toHaveLength(1);
+  });
+
   it("asks at most MAX_APPROVAL_ROOMS rooms and says how many it didn't", async () => {
     const list = Array.from({ length: MAX_APPROVAL_ROOMS + 2 }, (_, n) => room(`ws_${n}`, "owner"));
     const { query, asked } = stub({ "/api/v1/inbox": ok(emptyInbox), "/api/v1/workspaces/ws_": ok({ releases: [], more: false, tasks: [], next_cursor: null }), "/api/v1/workspaces": ok({ workspaces: list }) });
@@ -316,6 +329,21 @@ describe("Today's other cards and quiet lines (DEMO-TO-WEB.md slice 4)", () => {
     // One configuration read and one page of completed tasks for the room, however many of its tasks are checked.
     expect(asked.filter((path) => path.endsWith("/release-config"))).toHaveLength(1);
     expect(asked.filter((path) => path === COMPLETED)).toHaveLength(1);
+  });
+
+  it("shows no approved-not-live card for a room with Ship off, and reads none of its tasks (issue 891)", async () => {
+    const { query, asked } = stub({
+      "/api/v1/inbox": ok(emptyInbox),
+      "/api/v1/workspaces/ws_1/release-approvals": approvalsOn,
+      "/api/v1/workspaces/ws_1/release-config": ok({ enabled: true, ship_enabled: false }),
+      [COMPLETED]: page([done("tsk_none")]),
+      "/api/v1/workspaces/ws_1/tasks/tsk_none/release-status": status("succeeded", { exists: false }),
+      "/api/v1/workspaces/ws_1/tasks": page([]),
+      "/api/v1/workspaces": listing(),
+    });
+    const result = await loadAttention(query, "per_me");
+    expect(result.live).toMatchObject({ state: "read", notLive: [], goingLive: [], failed: 0, failedRooms: 0 });
+    expect(asked.some((path) => path.endsWith("/release-status") || path === COMPLETED)).toBe(false);
   });
 
   it("still finds a new approval after more than 50 older inbox events, whose cursor nothing moves (issue 845)", async () => {

@@ -21,6 +21,11 @@ describe("the room's pages", () => {
     expect(decisions.icon).not.toBe(brief.icon);
   });
 
+  it("leave Ship out while the room has it off (issue 891)", () => {
+    expect(visibleRoomPages(true, true, false).map((page) => page.label)).toEqual(["Brief", "Decisions", "Board", "History", "Team", "Settings"]);
+    expect(visibleRoomPages(true, false, false).map((page) => page.label)).toEqual(["Brief", "Board", "History", "Team", "Settings"]);
+  });
+
   it("finds the room in a path, and nothing outside one", () => {
     expect(roomPath("/w/ws_1/tasks")).toEqual({ id: "ws_1", segment: "tasks" });
     expect(roomPath("/w/ws_1")).toEqual({ id: "ws_1", segment: null });

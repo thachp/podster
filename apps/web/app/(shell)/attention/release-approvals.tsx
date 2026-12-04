@@ -87,7 +87,8 @@ type Verb = "approve" | "decline";
  * One release waiting on this person, as a Today card. The list is answered only to the room's owner and admins, so a row
  * in it is the server's answer that the approval is theirs, and that is what makes it orange.
  */
-export function ApprovalCard({ item, me, names, taskTitle }: { item: ApprovalItem; me: string; names: Names; taskTitle?: string }) {
+/** `declineOnly`: the room has Ship off (issue 891, ruling 36), so a waiting release can be declined, a takedown, and not approved. */
+export function ApprovalCard({ item, me, names, taskTitle, declineOnly = false }: { item: ApprovalItem; me: string; names: Names; taskTitle?: string; declineOnly?: boolean }) {
   const { workspace, workspaceName, release } = item;
   const router = useRouter();
   const [open, setOpen] = useState<Verb | null>(null);
@@ -175,6 +176,7 @@ export function ApprovalCard({ item, me, names, taskTitle }: { item: ApprovalIte
             title={`Decline the release of commit ${commit}?`}
             description={<>Nothing is uploaded, and the app goes on serving whatever it served. Someone can ask for a new release later.</>}
           />
+          {declineOnly ? null : (
           <Confirm
             verb="approve"
             open={open === "approve"}
@@ -196,6 +198,7 @@ export function ApprovalCard({ item, me, names, taskTitle }: { item: ApprovalIte
               </>
             }
           />
+          )}
         </>
       }
     />

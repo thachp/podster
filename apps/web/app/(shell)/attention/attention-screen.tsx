@@ -89,7 +89,9 @@ export function AttentionScreen({ attention, me, names, orgNames, room = null }:
   if (approvals.state === "read") {
     for (const item of approvals.items) {
       if (!shown(item.workspace)) continue;
-      cards.push({ key: `release:${item.workspace}:${item.release.id}`, at: item.release.requested_at, needsYou: true, node: <ApprovalCard item={item} me={me} names={names} taskTitle={item.release.task_id ? taskTitles[item.release.task_id] : undefined} /> });
+      // A room with Ship off (issue 891, ruling 40) offers Decline only: approving there is refused `ship_off`.
+      const declineOnly = attention.shipOff?.includes(item.workspace) ?? false;
+      cards.push({ key: `release:${item.workspace}:${item.release.id}`, at: item.release.requested_at, needsYou: true, node: <ApprovalCard item={item} me={me} names={names} taskTitle={item.release.task_id ? taskTitles[item.release.task_id] : undefined} declineOnly={declineOnly} /> });
     }
   }
   if (live.state === "read") {

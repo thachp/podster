@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const env: Record<string, any> = {};
 vi.mock("@/lib/gateway/env", () => ({ webEnv: () => env }));
 const { GET } = await import("./route");
+const { PUBLIC_CSP, PUBLIC_HEADERS } = await import("@/lib/public/headers");
 const { clearPageCache } = await import("@/lib/public/page-cache");
 const { GET: style } = await import("../../p-assets/style/route");
 
@@ -34,7 +35,7 @@ describe("GET /p/{handle}", () => {
     expect(body).not.toMatch(/<script/i);
   });
 
-  it("is byte for byte the same with cookies, a session, or other headers (M4-13)", async () => {
+  it("is byte for byte the same with cookies, a session that doesn't check out, or other headers (M4-13)", async () => {
     const bodies = await Promise.all([
       get(HANDLE).then((r) => r.text()),
       get(HANDLE, { headers: { cookie: "better-auth.session_token=abc; podster-org=org_1" } }).then((r) => r.text()),
@@ -109,6 +110,101 @@ describe("GET /p/{handle}", () => {
     // Only that it failed: no address, key or handle.
     expect(quiet.mock.calls.flat().join(" ")).not.toMatch(/203\.0\.113\.9|pub_/);
     quiet.mockRestore();
+  });
+
+  describe("for a signed-in viewer (ruling 22 of 2026-12-03)", () => {
+    const COOKIE = "better-auth.session_token=abc; podster-org=org_1";
+    const OPEN = { ...VIEW, content: { ...VIEW.content, openings: [{ id: "role_open", title: "Surveyor", responsibilities: "", capacity: 1, filled: 0, preset: "guest", lead: false, publicly_claimable: true }] } };
+    const sessionAsked: { url: string; headers: Headers }[] = [];
+    beforeEach(() => {
+      sessionAsked.length = 0;
+      env.APP_URL = "https://app.test";
+      env.PUBLIC_READS.getWorkroom = vi.fn(async (handle: string) => (handle === HANDLE ? { status: 200, view: OPEN } : { status: 404 }));
+      env.GATEWAY = {
+        fetch: vi.fn(async (url: string, init: RequestInit = {}) => {
+          const headers = new Headers(init.headers);
+          sessionAsked.push({ url, headers });
+          return (headers.get("cookie") ?? "").includes("session_token=abc") ? Response.json({ user: { id: "per_1", name: "Sam Rivera", email: "sam@example.test" } }) : Response.json(null);
+        }),
+      };
+    });
+
+    it("renders their own page: account header, private and uncached, Vary: Cookie, and the same CSP", async () => {
+      const response = await get(HANDLE, { headers: { cookie: COOKIE } });
+      expect(response.status).toBe(200);
+      expect(response.headers.get("cache-control")).toBe("private, no-store, no-transform");
+      expect(response.headers.get("vary")).toBe("Cookie");
+      expect(response.headers.get("content-security-policy")).toBe(PUBLIC_CSP);
+      for (const name of ["x-robots-tag", "x-frame-options", "referrer-policy", "x-content-type-options"]) expect(response.headers.get(name), name).toBe(PUBLIC_HEADERS.find(([n]) => n.toLowerCase() === name)![1]);
+      const body = await response.text();
+      expect(body).toContain('<span class="who">Sam Rivera</span>');
+      expect(body).toContain("Apply for this role");
+      expect(body).not.toContain('href="/sign-in"');
+      expect(body).not.toMatch(/<script/i);
+      // Only the name: never the email or the person's ID.
+      expect(body).not.toContain("sam@example.test");
+      expect(body).not.toContain("per_1");
+      // The session read never slides the session, and passes the cookie on, nothing a client chose besides.
+      expect(sessionAsked).toHaveLength(1);
+      expect(sessionAsked[0]!.url).toBe("https://app.test/api/auth/get-session?disableRefresh=true");
+      expect(sessionAsked[0]!.headers.get("cookie")).toBe(COOKIE);
+      expect(sessionAsked[0]!.headers.get("origin")).toBeNull();
+    });
+
+    it("never puts a signed-in render in the shared cache, so the next anonymous viewer gets the anonymous page", async () => {
+      const anonymousFirst = await (await get(HANDLE)).text();
+      const signedIn = await (await get(HANDLE, { headers: { cookie: COOKIE } })).text();
+      const anonymousAfter = await get(HANDLE);
+      const after = await anonymousAfter.text();
+      expect(signedIn).not.toBe(anonymousFirst);
+      expect(after).toBe(anonymousFirst);
+      expect(after).not.toContain("Sam Rivera");
+      expect(anonymousAfter.headers.get("cache-control")).toBe("no-store, no-transform");
+      expect(anonymousAfter.headers.get("vary")).toBeNull();
+      // And the other way round: a signed-in viewer after an anonymous one still gets their own page.
+      clearPageCache();
+      await get(HANDLE);
+      expect(await (await get(HANDLE, { headers: { cookie: COOKIE } })).text()).toContain("Sam Rivera");
+    });
+
+    it("asks nothing without a session cookie, and treats an ended session, a failed read or an outage as anonymous", async () => {
+      const anonymous = await (await get(HANDLE)).text();
+      await get(HANDLE, { headers: { cookie: "podster-org=org_1" } });
+      expect(sessionAsked).toHaveLength(0);
+      const ended = await get(HANDLE, { headers: { cookie: "better-auth.session_token=old" } });
+      expect([await ended.text(), ended.headers.get("cache-control")]).toEqual([anonymous, "no-store, no-transform"]);
+      for (const answer of [new Response("{}", { status: 429 }), new Response("{}", { status: 500 }), new Response("not json", { status: 200 })]) {
+        env.GATEWAY.fetch = vi.fn(async () => answer);
+        expect(await (await get(HANDLE, { headers: { cookie: COOKIE } })).text()).toBe(anonymous);
+      }
+      const quiet = vi.spyOn(console, "error").mockImplementation(() => {});
+      env.GATEWAY.fetch = vi.fn(async () => { throw new Error("down"); });
+      expect(await (await get(HANDLE, { headers: { cookie: COOKIE } })).text()).toBe(anonymous);
+      // Only that it failed: no cookie, handle or name.
+      expect(quiet.mock.calls.flat().join(" ")).not.toMatch(/abc|pub_|Sam/);
+      quiet.mockRestore();
+    });
+
+    it("follows no redirect from the session read, and treats any 3xx as anonymous", async () => {
+      const anonymous = await (await get(HANDLE)).text();
+      const inits: RequestInit[] = [];
+      for (const status of [301, 302, 303, 307, 308]) {
+        env.GATEWAY.fetch = vi.fn(async (_url: string, init: RequestInit = {}) => {
+          inits.push(init);
+          return new Response(JSON.stringify({ user: { name: "Sam Rivera" } }), { status, headers: { location: "https://evil.example/" } });
+        });
+        const response = await get(HANDLE, { headers: { cookie: COOKIE } });
+        expect([await response.text(), response.headers.get("cache-control")], String(status)).toEqual([anonymous, "no-store, no-transform"]);
+      }
+      expect(inits.map((init) => init.redirect)).toEqual(Array(5).fill("manual"));
+    });
+
+    it("answers a not-found the same for everyone, and asks for no session first", async () => {
+      const response = await get(`pub_${"b".repeat(32)}`, { headers: { cookie: COOKIE } });
+      expect(response.status).toBe(404);
+      expectPublicHeaders(response);
+      expect(sessionAsked).toHaveLength(0);
+    });
   });
 
   it("serves its stylesheet under the same headers", async () => {

@@ -120,6 +120,24 @@ describe("the invitation preview", () => {
     expect(screen.getByText("org_z")).toBeInTheDocument();
   });
 
+  // Phase 2 (issue 887): a link bound to one agent, which the API shows only to people of that agent's organization.
+  it("a link bound to one agent names it and offers it alone, for its organization", async () => {
+    reply = json(200, { ...PREVIEW, invited_org_id: "org_a", invitee_kind: "agent", agent_id: "agt_a" });
+    render(<InvitationScreen token="inv_t" form={form} />);
+    expect(await screen.findByText(/Agent A\. This invitation is for this agent only\./)).toBeInTheDocument();
+    expect(screen.getByText("The agent joins as")).toBeInTheDocument();
+    expect(screen.getByLabelText(/Accept for this organization/)).toHaveValue("org_a");
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(screen.getByRole("button", { name: "Accept invitation" })).toBeEnabled();
+  });
+
+  it("tells a non-admin of the bound agent's organization to ask an admin", async () => {
+    reply = json(200, { ...PREVIEW, invited_org_id: "org_z", invitee_kind: "agent", agent_id: "agt_z" });
+    render(<InvitationScreen token="inv_t" form={form} />);
+    expect(await screen.findByText(/Only an admin of this agent's organization can accept this invitation/)).toBeInTheDocument();
+    expect(screen.getByText(/agt_z\. This invitation is for this agent only\./)).toBeInTheDocument();
+  });
+
   it("labels a name that sounds official, and keeps it as text", async () => {
     reply = json(200, { ...PREVIEW, workspace_name: "<img src=x> Podster Admin" });
     const { container } = render(<InvitationScreen token="inv_t" form={form} />);

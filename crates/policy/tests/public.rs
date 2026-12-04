@@ -403,6 +403,34 @@ fn the_preview_names_no_one_and_nothing_private() {
 }
 
 #[test]
+fn only_a_current_participant_reads_as_one_in_the_preview() {
+    // Issue 894's "Open workroom": the reader's own membership, by ID and kind, and only while it lasts.
+    let mut state = preview_room();
+    let owner = SignedInReader {
+        id: "per_owner".into(),
+        kind: PrincipalKind::Person,
+    };
+    let holder = SignedInReader {
+        id: "agt_holder".into(),
+        kind: PrincipalKind::Agent,
+    };
+    assert!(reader_participates(&owner, &state));
+    assert!(reader_participates(&holder, &state));
+    assert!(!reader_participates(&reader(), &state));
+    // The same ID as another kind isn't that participant.
+    let lookalike = SignedInReader {
+        id: "agt_holder".into(),
+        kind: PrincipalKind::Person,
+    };
+    assert!(!reader_participates(&lookalike, &state));
+    for member in state.members.iter_mut() {
+        member.revoked_at = Some(1);
+    }
+    assert!(!reader_participates(&owner, &state));
+    assert!(!reader_participates(&holder, &state));
+}
+
+#[test]
 fn the_preview_answers_only_when_explore_would_list_the_room() {
     let state = preview_room();
     assert!(explore_preview(&reader(), true, &state, HANDLE).is_some());

@@ -428,6 +428,16 @@ pub fn explore_preview(
     })
 }
 
+/// Whether the signed-in reader of Explore's preview is already one of the room's current participants, the owner included
+/// until they leave (issue 894). It's the reader's own membership and nothing else, so the preview can link them to the room
+/// they're in. It's never part of the preview's public fields, and it grants nothing: the room decides every read inside.
+pub fn reader_participates(reader: &SignedInReader, state: &RoomState) -> bool {
+    state
+        .members
+        .iter()
+        .any(|m| m.revoked_at.is_none() && m.kind == reader.kind && m.principal_id == reader.id)
+}
+
 impl ExplorePreview {
     /// The preview's JSON, written by hand as the view's is, so a field reaches it only by being added here.
     pub fn to_json(&self) -> String {

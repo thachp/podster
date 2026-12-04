@@ -13,7 +13,8 @@
 //! which room's task the object belongs to, and that room marks its payment record as due a read, if the object is one of
 //! that record's own. The event's payload never reaches here, and its metadata never routes anything. Every nudge past the
 //! assertion gets the same `202`, whether anything took it or not, and it keeps working while `PAID_TASKS` is off. A key
-//! that isn't a test key answers `payments_off`. Logs carry the event's ID, the room's ID and a fixed code.
+//! that isn't a test key answers `payments_off`. A person's object, their connected account, goes to that person's own
+//! object instead (slice P4, `crate::payouts`). Logs carry the event's ID, the room's ID and a fixed code.
 use crate::error::ApiError;
 use futures_util::future::{select, Either};
 use podster_assertion::{verify_provider_delivery, KeySet};
@@ -113,7 +114,8 @@ impl Stripe {
     }
 
     /// One write to a fixed `/v1/…` path, keyed by Podster's record and the step, so a retry makes one Stripe object.
-    /// Slices P4 to P7 make the writes; in this slice only test builds call it, through `/test/stripe-write`.
+    /// Its answer is taken only as a test-mode object. Slices P5 to P7 make these writes; until then only test builds
+    /// call it, through `/test/stripe-write`.
     #[cfg_attr(not(feature = "failpoints"), allow(dead_code))]
     pub async fn write(
         &self,
@@ -122,23 +124,45 @@ impl Stripe {
         record_id: &str,
         step: &str,
     ) -> std::result::Result<Value, Failure> {
+        self.write_taking(path, fields, record_id, step, |answer| {
+            policy::write_answer_matches(&Answer {
+                id: answer["id"].as_str(),
+                object: answer["object"].as_str(),
+                livemode: answer["livemode"].as_bool(),
+            })
+        })
+        .await
+    }
+
+    /// A write as [`Stripe::write`] makes one, whose answer is taken only if `takes` says it's what was asked for: an
+    /// account and an Account Link are checked by their own rules (`podster_egress::stripe`), since neither answers as
+    /// other objects do.
+    pub async fn write_taking(
+        &self,
+        path: &str,
+        fields: &[(&str, &str)],
+        record_id: &str,
+        step: &str,
+        takes: impl Fn(&Value) -> bool,
+    ) -> std::result::Result<Value, Failure> {
         let key = policy::idempotency_key(record_id, step).ok_or(Failure::Refused)?;
         let call = policy::write(Some(&self.key), path, fields, &key).ok_or(Failure::Refused)?;
         let (status, answer) = send(call).await?;
         if !(200..300).contains(&status) {
             return Err(Failure::Status(status));
         }
-        // A write's answer is taken only as a test-mode object, as a read's is.
-        let fields = Answer {
-            id: answer["id"].as_str(),
-            object: answer["object"].as_str(),
-            livemode: answer["livemode"].as_bool(),
-        };
-        if !policy::write_answer_matches(&fields) {
+        if !takes(&answer) {
             return Err(Failure::Unreadable);
         }
         Ok(answer)
     }
+}
+
+/// Whether `PAID_TASKS` is `"true"`, the kill switch (docs/spec/PAID-TASKS.md section 6). Anything else, or nothing, is
+/// off: new onboarding, budgets, funding, releases and confirmations answer `payments_off`, and reads, nudges and
+/// operators' flags keep working.
+pub fn paid_tasks_on(env: &Env) -> bool {
+    matches!(crate::setting(env, "PAID_TASKS"), crate::Setting::Text(value) if value == "true")
 }
 
 /// Sends one call and reads at most [`MAX_ANSWER_BYTES`] of its JSON answer. No redirect is followed.
@@ -311,17 +335,17 @@ pub async fn nudge(mut req: Request, env: Env) -> R<Response> {
         .filter(|room| crate::valid_id(room));
     let task = row.as_ref().and_then(|r| r["task_id"].as_str());
     let (Some(room), Some(task)) = (room, task) else {
-        // A person's object, their connected account, is routed to them by slice P4. Until then it's dropped.
-        let person = row.as_ref().is_some_and(|r| r["person_id"].is_string());
-        log(
-            &nudge.event_id,
-            None,
-            if person {
-                "person_not_built"
-            } else {
-                "no_record"
-            },
-        );
+        // A person's object, their connected account (slice P4), goes to that person's own object, which marks the
+        // account due a read only if it's the one it holds.
+        let person = row
+            .as_ref()
+            .and_then(|r| r["person_id"].as_str())
+            .filter(|person| crate::payouts::is_person_id(person));
+        let outcome = match person {
+            Some(person) => crate::payouts::nudge(&env, person, &nudge).await?,
+            None => "no_record",
+        };
+        log(&nudge.event_id, None, outcome);
         return accepted();
     };
 

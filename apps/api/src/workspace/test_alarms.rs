@@ -5,7 +5,7 @@
 //! asserted on. A room a test gave the table `test_alarms_manual` has its alarms under the test's control instead: the
 //! runtime's own firing of the alarm does nothing there, and the job runs only when the test asks for a pass, through
 //! [`INTERNAL_TEST_ALARM_PASS`]. Alarms are still set as before; one due at once is taken by that firing, which runs
-//! nothing, so the test reads it from what the room recorded when it set it ([`setting`]), and from what the firing
+//! nothing, so the test reads it from what the room recorded when it set it ([`arming`]), and from what the firing
 //! recorded ([`held`]).
 //!
 //! The record is made as the room sets its alarm, not only when the firing comes, because the runtime takes an alarm
@@ -38,9 +38,11 @@ pub(super) fn held_for_the_test(sql: &SqlStorage) -> bool {
 /// Records the alarm the room is about to set, in ms, as the one row of `test_alarms_manual`, before the room sets it,
 /// so no firing can take it unrecorded. It replaces what was recorded, a taken alarm included: the alarm set is the
 /// room's next one. Called beside each `set_alarm` of the room's own (`workspace.rs`, `repo_tokens.rs`), in test builds
-/// only. A room whose alarms aren't the test's records nothing.
+/// only. A room whose alarms aren't the test's records nothing. It isn't named `setting`: `scripts/setting-names.mjs`
+/// reads a file that calls `setting(` as one that reads Worker settings, and would count the file's secret names as
+/// settings (PR 928's selftest run, on `repo_tokens.rs`).
 #[cfg(feature = "failpoints")]
-pub(super) fn setting(sql: &SqlStorage, at: i64) {
+pub(super) fn arming(sql: &SqlStorage, at: i64) {
     if !held_for_the_test(sql) {
         return;
     }

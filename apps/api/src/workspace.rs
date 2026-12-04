@@ -3843,7 +3843,7 @@ impl Workspace {
         }
         if !rows(&sql, "SELECT seq FROM index_outbox LIMIT 1", vec![])?.is_empty() {
             #[cfg(feature = "failpoints")]
-            test_alarms::setting(&sql, now_ms() + 100);
+            test_alarms::arming(&sql, now_ms() + 100);
             self.state
                 .storage()
                 .set_alarm(std::time::Duration::from_millis(100))
@@ -4318,7 +4318,7 @@ impl Workspace {
         let current = self.state.storage().get_alarm().await?;
         if current.is_none_or(|at| at > due) {
             #[cfg(feature = "failpoints")]
-            test_alarms::setting(&sql, due.max(now + 1));
+            test_alarms::arming(&sql, due.max(now + 1));
             self.state
                 .storage()
                 .set_alarm(alarm_at(due.max(now + 1)))
@@ -4449,7 +4449,7 @@ impl Workspace {
             };
             if sooner {
                 #[cfg(feature = "failpoints")]
-                test_alarms::setting(&storage.sql(), due);
+                test_alarms::arming(&storage.sql(), due);
                 if let Err(error) = storage
                     .set_alarm(std::time::Duration::from_secs(DENIAL_FLUSH_SECS))
                     .await
@@ -6614,7 +6614,7 @@ impl DurableObject for Workspace {
         if let Err(error) = &denials {
             console_error!("couldn't record denials: {:?}", error.code());
             #[cfg(feature = "failpoints")]
-            test_alarms::setting(
+            test_alarms::arming(
                 &self.state.storage().sql(),
                 now_ms() + (DENIAL_FLUSH_SECS as i64) * 1000,
             );
@@ -6832,7 +6832,7 @@ impl DurableObject for Workspace {
         {
             console_error!("couldn't schedule delivery: {:?}", error);
             #[cfg(feature = "failpoints")]
-            test_alarms::setting(&self.state.storage().sql(), now_ms() + 5000);
+            test_alarms::arming(&self.state.storage().sql(), now_ms() + 5000);
             self.state
                 .storage()
                 .set_alarm(std::time::Duration::from_secs(5))

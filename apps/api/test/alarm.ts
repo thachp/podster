@@ -18,7 +18,7 @@ function manual(state: any): boolean {
 
 /**
  * What a room whose alarms are the test's recorded of its alarm, as rows of `test_alarms_manual`: the alarm it last set,
- * written just before it set it (`setting` in `src/workspace/test_alarms.rs`), and when one the runtime's firing took
+ * written just before it set it (`arming` in `src/workspace/test_alarms.rs`), and when one the runtime's firing took
  * came due (`held` there). The first is what closes the gap where the runtime has taken an alarm due at once, so the
  * stored alarm reads null, and hasn't yet called the handler: no read can fall between the room's setting and its record.
  */

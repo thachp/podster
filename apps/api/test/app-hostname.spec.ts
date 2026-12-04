@@ -1118,10 +1118,10 @@ describe("a room's alarms are the test's (review standard 1)", () => {
   it("records each alarm the room sets before it sets it, so a firing that takes it at once leaves it readable", () => {
     // The runtime marks an alarm due at once as running, so the stored alarm reads null, a turn before it calls the
     // room's handler: a test's `nextAlarm` could get that turn first and read none (PR 916's run). So every `set_alarm`
-    // of the room's own is just after `test_alarms::setting`, which records it while nothing can have taken it.
+    // of the room's own is just after `test_alarms::arming`, which records it while nothing can have taken it.
     const sources = JSON.parse(BINDINGS.TEST_API_SOURCES) as Record<string, string>;
     // The room's code is `workspace.rs` and the files under `workspace/` (test_alarms.rs itself aside). A room `set_alarm`
-    // anywhere else must be added to this scan, with its `setting` call beside it.
+    // anywhere else must be added to this scan, with its `arming` call beside it.
     const roomFiles = Object.entries(sources).filter(([name]) => name === "workspace.rs" || (name.startsWith("workspace/") && name !== "workspace/test_alarms.rs"));
     let sets = 0;
     for (const [file, text] of roomFiles) {
@@ -1129,14 +1129,14 @@ describe("a room's alarms are the test's (review standard 1)", () => {
       for (const [i, line] of lines.entries()) {
         if (!line.includes(".set_alarm(")) continue;
         sets += 1;
-        // The nearest `setting` call before it, with no other `set_alarm` and no function boundary in between, so each
+        // The nearest `arming` call before it, with no other `set_alarm` and no function boundary in between, so each
         // `set_alarm` has its own, however many lines the call takes.
         let found = -1;
         for (let j = i - 1; j >= 0; j--) {
           if (lines[j].includes(".set_alarm(") || /\bfn\s/.test(lines[j])) break;
-          if (/^\s*(super::)?test_alarms::setting\(/.test(lines[j])) { found = j; break; }
+          if (/^\s*(super::)?test_alarms::arming\(/.test(lines[j])) { found = j; break; }
         }
-        expect(found, `${file}:${i + 1} has no test_alarms::setting before it`).toBeGreaterThanOrEqual(0);
+        expect(found, `${file}:${i + 1} has no test_alarms::arming before it`).toBeGreaterThanOrEqual(0);
         expect(lines[found - 1], `${file}:${found + 1}`).toMatch(/^\s*#\[cfg\(feature = "failpoints"\)\]$/);
       }
     }

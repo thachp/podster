@@ -282,7 +282,9 @@ pub(crate) fn open_for(sql: &SqlStorage, body: &Value) -> R<Value> {
 }
 
 /// What an operator reads: `{ findings: [{ code, subject, detail, first_seen_at, last_seen_at, seen }] }`, the most
-/// recently seen first. No room's ID is among them.
+/// recently seen first. A room's ID appears only where a finding is about routing to that room: `app_label_taken` names
+/// it in `detail`, and `release_branch_unexpected` (issue 835, slice R3) is about the room by its ID as `subject`. No
+/// branch name, commit or provider text is among them.
 pub(crate) fn list(sql: &SqlStorage) -> R<Value> {
     let findings = rows(
         sql,

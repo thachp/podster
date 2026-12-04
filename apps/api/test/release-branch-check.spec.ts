@@ -211,6 +211,38 @@ describe("a request, confirmed on GitHub (issue 835, slice R3)", () => {
   });
 });
 
+describe("no reads for a request the rows refuse (the security review of PR 944, F1)", () => {
+  const askKeyed = (r: Room, key: string, sha = KHMER) => switchedOn(async () => {
+    const headers: Record<string, string> = { "content-type": "application/json", "x-podster-assertion": await assertion(r.requester), "idempotency-key": key };
+    const res = await SELF.fetch(`https://api.internal/v1/workspaces/${r.room}/releases`, { method: "POST", headers, body: JSON.stringify({ task_id: "tsk_rb_khmer", commit_sha: sha }) });
+    return { status: res.status, body: (await res.json()) as any };
+  });
+
+  it("spends no read on a commit already pending, past the day's limit, or a replay of a stored answer", async () => {
+    const r = await room();
+    const first = await askKeyed(r, "rb-f1-first");
+    expect(first.status).toBe(200);
+    const spent = (await refs()).length;
+    // Pending: the same commit already awaits approval.
+    const pending = await ask(r);
+    expect([pending.status, pending.body?.error?.code]).toEqual([409, "release_pending"]);
+    expect((await refs()).length).toBe(spent);
+    // A replay of the first, under its key: its stored answer, and GitHub isn't asked.
+    const again = await askKeyed(r, "rb-f1-first");
+    expect([again.status, again.body.id]).toEqual([200, first.body.id]);
+    expect((await refs()).length).toBe(spent);
+    // Past the day's 20 asks.
+    const limited = await room();
+    await inRoom(limited.room, (sql) => {
+      sql.exec("INSERT OR IGNORE INTO app_label (label, current, created_at) VALUES ('rblimitrblimitrblimitrbli', 1, 1)");
+      for (let i = 0; i < 20; i++) sql.exec("INSERT INTO release (id, commit_sha, state, label, config_version, release_epoch, task_id, requested_by, requested_at, declined_by, declined_at, updated_at) VALUES (?, ?, 'declined', 'rblimitrblimitrblimitrbli', 3, 2, 'tsk_rb_spanish', ?, ?, ?, ?, ?)", `rel_${i.toString(16).padStart(2, "0").repeat(16)}`, SPANISH, limited.requester.id, T, limited.owner.id, T, T);
+    });
+    const over = await ask(limited);
+    expect([over.status, over.code]).toEqual([429, "release_limit"]);
+    expect(await refs()).toEqual([]);
+  });
+});
+
 describe("the release candidate read (getReleaseCandidate)", () => {
   it("names the branch, the room's head, its task and the tasks since the live release, ready once GitHub agrees", async () => {
     const r = await room();
@@ -244,6 +276,27 @@ describe("the release candidate read (getReleaseCandidate)", () => {
     await github("/fault", {});
   });
 
+  it("reuses a request's compare and doesn't compare again, and keeps an unread answer a while (F2)", async () => {
+    const r = await room();
+    await live(r, SPANISH);
+    await syncBranch(r.room);
+    expect((await ask(r)).status).toBe(200);
+    const compared = (await compares()).length;
+    expect((await candidate(r)).body.state).toBe("ready");
+    expect((await compares()).length).toBe(compared);
+
+    const down = await room();
+    await github("/fault", { ref: 500 });
+    try {
+      expect((await candidate(down)).body.state).toBe("unverified");
+      const asked = (await refs()).length;
+      expect((await candidate(down)).body.state).toBe("unverified");
+      expect((await refs()).length).toBe(asked);
+    } finally {
+      await github("/fault", {});
+    }
+  });
+
   it("is for a person in the room who isn't a guest, refusing anyone else before GitHub is read", async () => {
     const r = await room();
     expect(refused(await candidate(r, r.guest))).toEqual([403, "not_allowed"]);
@@ -258,5 +311,25 @@ describe("the release candidate read (getReleaseCandidate)", () => {
     const answer = await api(r.owner, "GET", `/v1/workspaces/${r.room}/release-candidate`);
     expect(answer.status).toBe(404);
     expect(await calls()).toEqual([]);
+  });
+});
+
+describe("an approval reads GitHub only for a release awaiting approval with Ship on (F3)", () => {
+  it("reads nothing for a release already declined, or while Ship is off", async () => {
+    const r = await room();
+    const asked = await ask(r);
+    expect(asked.status).toBe(200);
+    const spent = (await refs()).length;
+    await inRoom(r.room, (sql) => void sql.exec("UPDATE release SET state = 'declined', declined_by = ?, declined_at = 1 WHERE id = ?", r.owner.id, asked.body.id));
+    const declined = await switchedOn(() => api(r.owner, "POST", `/v1/workspaces/${r.room}/releases/${asked.body.id}/approve`));
+    expect(declined.code).toBe("invalid_transition");
+    expect((await refs()).length).toBe(spent);
+    const off = await room();
+    const waiting = await ask(off);
+    const before = (await refs()).length;
+    await inRoom(off.room, (sql) => void sql.exec("INSERT INTO ship_setting (singleton, enabled, changed_by, changed_at) VALUES (1, 0, ?, 1)", off.owner.id));
+    const refused = await switchedOn(() => api(off.owner, "POST", `/v1/workspaces/${off.room}/releases/${waiting.body.id}/approve`));
+    expect(refused.code).toBe("ship_off");
+    expect((await refs()).length).toBe(before);
   });
 });

@@ -173,6 +173,9 @@ export async function fakeGithubRelease(request: Request): Promise<Response | nu
     if (typeof faults.compare === "number") return json({ message: "SECRET-PROVIDER-TEXT" }, faults.compare);
     const [base, head] = [compare[2], compare[3]];
     // A preview check's seeded sets first, then the branches' history (issue 835: base the live commit, head the candidate).
+    // **The history answers any pair it knows**, so a preview merge check whose test wants a pair "not known" (a 404) must
+    // keep that pair out of `history`: `syncBranch` records only the merges the room had when it was called, and
+    // preview.spec.ts's `merged` helper doesn't call it for that reason. A pair in neither is still a 404.
     const bySets = base === head ? "identical" : stored?.ancestry?.[base]?.includes(head) ? "behind" : stored?.apart?.[base]?.includes(head) ? "ahead" : null;
     const status = bySets ?? (history[head]?.includes(base) ? "ahead" : history[base]?.includes(head) ? "behind" : known(base) && known(head) ? "diverged" : null);
     if (status === null) return json({ message: "Not Found" }, 404);

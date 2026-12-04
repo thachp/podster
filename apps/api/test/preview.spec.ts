@@ -1109,7 +1109,11 @@ describe("which recorded task merges a preview contains (DEMO-TO-WEB.md slice 7'
   let events = 0;
   /** A `merge.requested` event for a task, as the merge command records one: the room's own order, never a clock. */
   const mergeRequested = (r: Room, task: string) => inRoom(r.id, (sql) => void sql.exec("INSERT INTO event (id, type, actor_id, task_id, created_at) VALUES (?, 'merge.requested', ?, ?, 1)", `evt_pwm_${++events}`, OWNER.id, task));
-  /** One more task merged in the room's repository, its merge recorded as succeeded, observed at `at`. */
+  /**
+   * One more task merged in the room's repository, its merge recorded as succeeded, observed at `at`. It doesn't call
+   * `syncBranch`: these tests want GitHub's stand-in to know only the compares `seedAncestry` names, and the branch
+   * history would answer the rest (`fake-github-release.ts`). No production release is asked for here.
+   */
   const merged = (r: Room, task: string, commit: string, at: number, pr: number) => inRoom(r.id, (sql) => {
     sql.exec("INSERT INTO task (id, title, instructions, requester_id, reviewer_id, status, version, created_at, updated_at) VALUES (?, 'Ship it', 'x', ?, ?, 'completed', 1, 1, 1)", task, OWNER.id, ADMIN.id);
     sql.exec("INSERT INTO task_change (task_id, provider_repo_id, pr_number, submission_no, merge_state, merge_sha, merge_called_at, merge_finished_at, merge_observed_at, reviewer_id, created_at, updated_at) VALUES (?, ?, ?, 1, 'succeeded', ?, 1, 1, ?, ?, 1, 1)", task, REPO, pr, commit, at, ADMIN.id);

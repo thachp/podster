@@ -31,6 +31,14 @@ use podster_policy::release::{authorize_release_list, lists_release};
 const UNEXPECTED_FINDING: &str = "release_branch_unexpected";
 /// How long a candidate read is kept for the room's Ship screen before GitHub is asked again (the design's 4.2).
 const CANDIDATE_CACHE_MS: i64 = 30_000;
+/// How long a candidate read GitHub didn't answer is kept: shorter, so a passing fault clears soon, but long enough that
+/// page views while GitHub is down don't each spend a read (the security review of PR 944, F2).
+const UNREAD_CACHE_MS: i64 = 15_000;
+/// How long a compare's answer is kept by the two commits it was about. Two commits' histories never change, so this
+/// bounds memory, not truth.
+const COMPARE_CACHE_MS: i64 = 10 * 60_000;
+/// The most compares kept at once, across the isolate's rooms.
+const COMPARE_CACHE_MAX: usize = 256;
 
 /// GitHub's head as read, owned.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -213,13 +221,31 @@ struct Cached {
     about_head: Option<String>,
     about_live: Option<String>,
     read: BranchRead,
-    verified_at: i64,
+    verified_at: Option<i64>,
 }
+
+/// A compare kept: the room, the live release and the candidate commit.
+type CompareKey = (String, String, String);
 
 thread_local! {
     /// Candidate reads by room ID. Several rooms may share an isolate, so each is kept under its own ID; a read older
     /// than [`CANDIDATE_CACHE_MS`] is dropped when any is kept. A restart forgets them all.
     static CANDIDATES: RefCell<std::collections::HashMap<String, Cached>> = RefCell::new(std::collections::HashMap::new());
+    /// Compares' answers by room, live release and candidate commit, with when they were kept.
+    static COMPARES: RefCell<std::collections::HashMap<CompareKey, (i64, LiveHistory)>> = RefCell::new(std::collections::HashMap::new());
+}
+
+/// What a request recorded of this very live release and candidate, where it holds an answer: reused before a compare.
+fn recorded_compare(sql: &SqlStorage, live: &str, candidate: &str) -> R<Option<LiveHistory>> {
+    Ok(rows(
+        sql,
+        "SELECT contains_live FROM release_candidate
+          WHERE live_release_id = ? AND candidate_sha = ? AND contains_live IS NOT NULL ORDER BY checked_at DESC LIMIT 1",
+        vec![live.into(), candidate.into()],
+    )?
+    .first()
+    .map(|row| LiveHistory::from_stored(row["contains_live"].as_i64()))
+    .filter(|history| *history != LiveHistory::Unknown))
 }
 
 /// `getReleaseCandidate`: the Release branch's head, as the room and GitHub know it, for a person in the room who isn't
@@ -474,24 +500,64 @@ impl Workspace {
         let head = super::release_moves::release_head(&sql)?;
         let live = live_release(&sql)?.map(|(id, _)| id);
         let now = now_ms();
-        let cached = CANDIDATES.with(|all| {
-            all.borrow()
-                .get(&room)
-                .filter(|c| {
-                    now.saturating_sub(c.at) < CANDIDATE_CACHE_MS
-                        && c.about_head == head
-                        && c.about_live == live
+        // A room that can't name itself keeps nothing, so no two rooms ever share a read (F4).
+        let cached = (!room.is_empty())
+            .then(|| {
+                CANDIDATES.with(|all| {
+                    all.borrow()
+                        .get(&room)
+                        .filter(|c| {
+                            let keep = if c.verified_at.is_some() {
+                                CANDIDATE_CACHE_MS
+                            } else {
+                                UNREAD_CACHE_MS
+                            };
+                            now.saturating_sub(c.at) < keep
+                                && c.about_head == head
+                                && c.about_live == live
+                        })
+                        .cloned()
                 })
-                .cloned()
-        });
+            })
+            .flatten();
         let (read, verified_at) = match cached {
-            Some(cached) => (cached.read, Some(cached.verified_at)),
+            Some(cached) => (cached.read, cached.verified_at),
             None if head.is_none() => (BranchRead::unread(), None),
             None => {
+                // The compare's answer, where one is known for this live release and candidate: a request's record,
+                // then one kept here. Only the head is read then (F2).
+                let known = match (&live, &head) {
+                    (Some(live_id), Some(sha)) => {
+                        let kept = COMPARES.with(|all| {
+                            all.borrow()
+                                .get(&(room.clone(), live_id.clone(), sha.clone()))
+                                .filter(|(at, _)| now.saturating_sub(*at) < COMPARE_CACHE_MS)
+                                .map(|(_, history)| *history)
+                        });
+                        recorded_compare(&sql, live_id, sha)?
+                            .or(kept)
+                            .map(|history| (Some(live_id.clone()), history))
+                    }
+                    _ => None,
+                };
                 let reserve_as = format!("rel_{}", uuid::Uuid::new_v4().simple());
-                let read = self.read_branch(&reserve_as, None).await;
+                let read = self.read_branch(&reserve_as, known).await;
                 let verified_at = (read.head != Head::Unread).then_some(now);
-                if let Some(verified_at) = verified_at {
+                if !room.is_empty() {
+                    if let (Some(live_id), Some(sha), LiveHistory::Contains | LiveHistory::Lacks) =
+                        (&read.about_live, &read.about_head, read.history)
+                    {
+                        COMPARES.with(|all| {
+                            let mut all = all.borrow_mut();
+                            all.retain(|_, (at, _)| now.saturating_sub(*at) < COMPARE_CACHE_MS);
+                            if all.len() < COMPARE_CACHE_MAX {
+                                all.insert(
+                                    (room.clone(), live_id.clone(), sha.clone()),
+                                    (now, read.history),
+                                );
+                            }
+                        });
+                    }
                     CANDIDATES.with(|all| {
                         let mut all = all.borrow_mut();
                         all.retain(|_, c| now.saturating_sub(c.at) < CANDIDATE_CACHE_MS);

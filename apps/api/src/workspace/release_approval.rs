@@ -614,7 +614,21 @@ impl Workspace {
         let recheck = self.release_reads_as(release_id, Some(&caller.id)).await?;
         // GitHub's word on the Release branch (issue 835, slice R3): read again for the approval, the compare only if
         // another release went live since the request.
-        let recheck = match self.branch_read_for(release_id).await? {
+        // Read only once Ship is on and the release awaits approval, by the rows (the security review of PR 944, F3):
+        // otherwise the transaction refuses it by its own code, and an unread answer stands in, which fails closed.
+        let worth = super::ship::require_on(&sql).is_ok()
+            && rows(
+                &sql,
+                "SELECT 1 AS found FROM release WHERE id = ? AND state = 'awaiting_approval'",
+                vec![release_id.into()],
+            )
+            .is_ok_and(|found| !found.is_empty());
+        let read = if worth {
+            self.branch_read_for(release_id).await?
+        } else {
+            Some(super::release_branch_check::BranchRead::unread())
+        };
+        let recheck = match read {
             Some(read) => recheck.with_branch(read),
             None => recheck,
         };

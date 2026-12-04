@@ -477,6 +477,7 @@ paths:
       parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
       requestBody: { required: true, content: { application/json: { schema: { type: object, required: [specialists], additionalProperties: false, properties: { specialists: { type: array, maxItems: 14, uniqueItems: true, items: { type: string, pattern: "^[a-z][a-z0-9_]{1,47}$" } } } } } } }
       responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
+  /v1/org-departures:
     post:
       operationId: recordOrgDeparture
       tags: [commands]

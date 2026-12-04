@@ -37,6 +37,7 @@ import OpenAI from "openai";
 import { upstreamUrl } from "../core/broker.js";
 import { OPENAI_MODEL, OPENAI_MODELS, OPENAI_PROFILE, OPENAI_REASONING_EFFORT, openaiBaseUrl, openaiVersionRefusal } from "../core/openai-profile.js";
 import { RESULT_TOOL } from "../core/policy.js";
+import { DELEGATE_DESCRIPTION } from "../core/specialists.js";
 import { CHANGE_TYPES } from "../core/pull-text.js";
 import { SUMMARY_FIELD_DESCRIPTION, type AgentDriver, type DriverOutcome, type DriverRun, type DriverSession } from "../core/run-interface.js";
 import { silentLogger, type Logger } from "../core/runtime.js";
@@ -53,12 +54,14 @@ const STRING = { type: "string" };
 const NULLABLE_STRING = { type: ["string", "null"] };
 
 /** Each of Runner's tools, its strict input schema, and what it tells the model. Fixed. */
-export const OPENAI_TOOL_SHAPES: Readonly<Record<"read" | "search" | "write" | "edit" | "shell", { description: string; parameters: Schema }>> = Object.freeze({
+export const OPENAI_TOOL_SHAPES: Readonly<Record<"read" | "search" | "write" | "edit" | "shell" | "delegate", { description: string; parameters: Schema }>> = Object.freeze({
   read: { description: "Read a file in the task's folder. Its path is relative to the folder, such as src/a.ts.", parameters: strictSchema({ path: STRING }) },
   search: { description: "Search the task's folder, or a folder in it given by a relative path (null for the whole folder), for a regular expression.", parameters: strictSchema({ pattern: STRING, path: NULLABLE_STRING }) },
   write: { description: "Write a whole file in the task's folder. Its path is relative to the folder, such as notes.txt.", parameters: strictSchema({ path: STRING, content: STRING }) },
   edit: { description: "Replace one exact piece of text, which must appear once, in a file in the task's folder. Its path is relative to the folder.", parameters: strictSchema({ path: STRING, old: STRING, new: STRING }) },
   shell: { description: shellDescription([]), parameters: strictSchema({ command: STRING }) },
+  // An Auto lead's only tool (issue 749, slice 6): Runner's gate decides it, never the SDK.
+  delegate: { description: DELEGATE_DESCRIPTION, parameters: strictSchema({ specialist: STRING, note: STRING }) },
 });
 
 /**

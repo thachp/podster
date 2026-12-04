@@ -83,7 +83,7 @@ import { parseRunResult, type RunResult } from "./tool-policy.js";
 import type { NudgeBell } from "./nudge.js";
 import { AuthorityEnded, waitForNext, type Poller } from "./poller.js";
 import { MAX_PROMPT_BYTES } from "./run-interface.js";
-import { advertisedOf, chooseSpecialist, explicitRun, specialistFacts } from "./specialists.js";
+import { advertisedOf, AUTO, autoFacts, chooseSpecialist, delegatesOfFactsKey, modeOfFactsKey, specialistFacts, specialistRunsOf, type SpecialistRun } from "./specialists.js";
 import type { Offer } from "./state.js";
 import type { Clock, Diagnostics, Logger } from "./runtime.js";
 import { budgetOf, clockWentBack, dayOf, newEntry, owedReport, owedSubmission, reserve, settle, type After, type BlockedReport, type GiveUp, type Published, type PublishReview, type RunEntry, type RunsState, type RunStore, type Submission } from "./runs.js";
@@ -170,8 +170,10 @@ export type AskView = {
   requester: string;
   authors: RunFacts["authors"];
   tools: RunFacts["tools"];
-  /** The specialist the run would be, by catalog ID (issue 749, slice 4); absent for a plain run. */
+  /** The specialist the run would be, by catalog ID, or `auto` (issue 749, slices 4 and 6); absent for a plain run. */
   specialist?: string;
+  /** Under Auto: the specialists the lead may delegate to, by catalog ID. */
+  delegates?: string[];
   network: string[];
   caps: RunFacts["caps"];
   /** The owner's repository for the room, which the run is checked out from and published to (step 10). */
@@ -516,7 +518,7 @@ export class Lifecycle {
         if (entry.retry_at === null || this.now() >= entry.retry_at) await this.afterStop(entry, { kind: "finish" });
         continue;
       }
-      const stopped = entry.run_ref !== null && (await this.deps.adapter.confirmStopped(entry.run_ref).catch(() => false));
+      const stopped = entry.run_ref !== null && (await this.deps.adapter.confirmStopped(entry.run_ref, delegationsOf(entry)).catch(() => false));
       if (!stopped) continue;
       this.log("lifecycle.run", "confirmed_stopped", entry);
       await this.afterStop(entry, entry.after_stop ?? { kind: "none" });
@@ -666,6 +668,7 @@ export class Lifecycle {
     const choice = chooseSpecialist(detail.task, advertisedOf(await readConfig(this.deps.specialists)));
     if (choice.kind === "refused") return { outcome: "refuse", reason: choice.reason, ...ids };
     if (choice.kind === "plain") return decision;
+    if (choice.kind === "auto") return { ...decision, facts: autoFacts(decision.facts, choice.delegates) };
     return { ...decision, facts: specialistFacts(decision.facts, choice.catalog_id) };
   }
 
@@ -680,7 +683,7 @@ export class Lifecycle {
       this.log("lifecycle.decision", "waiting", known, { code: "attempts_exhausted" });
       return;
     }
-    let entry: RunEntry = { ...known, marker, attempts: { day: today, count: attempts.count + (counted ? 1 : 0) }, retry_at: null, decision: null, consumed: null, reservation: null, accept_key: null, expected_version: null, run_ref: null, give_up: null, after_stop: null, submission: null, specialist_run: null };
+    let entry: RunEntry = { ...known, marker, attempts: { day: today, count: attempts.count + (counted ? 1 : 0) }, retry_at: null, decision: null, consumed: null, reservation: null, accept_key: null, expected_version: null, run_ref: null, give_up: null, after_stop: null, submission: null, specialist_run: null, specialist_runs: null };
     const detail = await this.read(offer.workspace_id, offer.task_id);
     const task = detail?.task;
     if (!detail || !task || task.assignee !== this.deps.poller.agentId || (task.status !== "offered" && task.status !== "accepted")) {
@@ -830,9 +833,10 @@ export class Lifecycle {
       await this.put(entry);
     }
     for (let attempt = 0; attempt < COMMAND_TRIES; attempt++) {
+      const record = recordOf(entry);
       try {
         // A release after a run as a specialist carries its record (slice 5); a decline never does, as nothing ran.
-        const ran = give.capability === "release_task" && entry.specialist_run ? { specialists: [entry.specialist_run] } : {};
+        const ran = give.capability === "release_task" && record ? { specialists: record } : {};
         await this.deps.poller.request(give.capability, { workspace_id: entry.workspace_id, task_id: entry.task_id, version: give.version, reason: give.reason, ...ran, idempotency_key: give.key });
         await this.put({ ...entry, phase: "done", give_up: null });
         this.log("lifecycle.give_up", give.capability === "decline_task" ? "declined" : "released", entry, { code: give.reason });
@@ -840,12 +844,12 @@ export class Lifecycle {
       } catch (error) {
         if (!(error instanceof GatewayError)) throw error;
         const meaning = meaningOf(error);
-        if (error.code === "specialist_record_invalid" && entry.specialist_run) {
+        if (error.code === "specialist_record_invalid" && record) {
           // The record is a report and the task must still come back: sent again without it, under a new key, since the
           // body differs. Logged by code only.
           this.log("lifecycle.give_up", "record_refused", entry, { code: error.code });
           give = { ...give, key: this.newId() };
-          entry = { ...entry, give_up: give, specialist_run: null };
+          entry = { ...entry, give_up: give, specialist_run: null, specialist_runs: null };
           await this.put(entry);
           continue;
         }
@@ -953,7 +957,7 @@ export class Lifecycle {
       if (signal.aborted) return "aborted" as const;
       const run_ref = this.newId();
       // Stored as returned, with the run's ID, before the adapter starts anything.
-      const running: RunEntry = { ...entry, phase: "running", outcome: "started", consumed: consumed.record, run_ref, specialist_run: null, ...(task.no_code === true ? { no_code: true } : {}) };
+      const running: RunEntry = { ...entry, phase: "running", outcome: "started", consumed: consumed.record, run_ref, specialist_run: null, specialist_runs: null, ...(task.no_code === true ? { no_code: true } : {}) };
       await this.put(running);
       const title = prompt?.inputs.find((i) => i.input === "title")?.text;
       if (consumed.record.repository_id !== null && title !== undefined) this.titles.set(keyOf(entry.workspace_id, entry.task_id), { run_ref, title });
@@ -981,7 +985,7 @@ export class Lifecycle {
         // A run that never started: its cause, a code only, is logged and reported to the room before the release.
         const cause = startCause(error);
         this.log("lifecycle.run", "start_failed", running, { code: cause });
-        const stopped = await this.deps.adapter.confirmStopped(running.run_ref as string).catch(() => false);
+        const stopped = await this.deps.adapter.confirmStopped(running.run_ref as string, delegationsOf(running)).catch(() => false);
         await this.stopped(running, stopped ? "stopped" : "unknown", null, "run_failed", { kind: "start_failed", code: cause });
         return "idle";
       }
@@ -1316,7 +1320,22 @@ export class Lifecycle {
     if (fresh.outcome === "refuse" && SPECIALIST_REFUSALS.has(fresh.reason)) return { outcome: fresh.reason, after: { kind: "release", reason: fresh.reason } };
     if (fresh.outcome === "refuse") return { outcome: `policy_${fresh.reason}`, after: { kind: "reconsider" } };
     if (consumed.mode === "unattended" && fresh.outcome !== "run") return { outcome: "policy_changed", after: { kind: "reconsider" } };
-    if (factsKey(fresh) !== consumed.facts_key) return { outcome: "policy_changed", after: { kind: "reconsider" } };
+    // Under Auto (slice 6): a specialist the lead may delegate to that the room stopped granting, or this machine stopped
+    // offering, stops the whole run, which refuses every later call, and the task goes back. One granted since is never
+    // added mid-run: the run keeps the set it was decided on, so only that set is compared.
+    let compared: Decision = fresh;
+    const delegates = delegatesOfFactsKey(consumed.facts_key);
+    if (delegates.length > 0 && fresh.facts) {
+      const now = fresh.facts.specialist === AUTO ? (fresh.facts.delegates ?? []) : [];
+      const lost = delegates.filter((d) => !now.includes(d));
+      if (lost.length > 0) {
+        const granted = task.granted_specialists ?? [];
+        const reason = lost.some((d) => !granted.includes(d)) ? "specialist_revoked" : "specialist_unavailable";
+        return { outcome: reason, after: { kind: "release", reason } };
+      }
+      compared = { ...fresh, facts: { ...fresh.facts, delegates } };
+    }
+    if (factsKey(compared) !== consumed.facts_key) return { outcome: "policy_changed", after: { kind: "reconsider" } };
     return null;
   }
 
@@ -1339,8 +1358,9 @@ export class Lifecycle {
    * for the submit or release that follows. A plain run's entry is unchanged.
    */
   private ranAs(entry: RunEntry, outcome: string, gate: GateCounts | null | undefined): RunEntry {
-    const run = explicitRun(entry.consumed?.facts_key, outcome, gate);
-    return run === null ? entry : { ...entry, specialist_run: run };
+    // An explicit run's one entry, or an Auto run's delegations (slice 6); none for a plain run or a lead that delegated nothing.
+    const runs = specialistRunsOf(entry.consumed?.facts_key, outcome, gate);
+    return runs === null || runs.length === 0 ? entry : { ...entry, specialist_run: null, specialist_runs: runs };
   }
 
   /** A run that ended by itself. A failure, a budget stop or a time-out is never a submission: it's released. */
@@ -1561,8 +1581,8 @@ export class Lifecycle {
     }
     const args: Record<string, unknown> = { workspace_id: entry.workspace_id, task_id: entry.task_id, version: task.version, note, idempotency_key: sub.key };
     // The run's record as a specialist (slice 5), fixed since the run ended, so a replay under the same key sends it again.
-    const ran = this.current(entry).specialist_run;
-    if (ran) args.specialists = [ran];
+    const ran = recordOf(this.current(entry));
+    if (ran) args.specialists = ran;
     if (pr) Object.assign(args, { commit_sha: pr.commit, pr_number: pr.number, artifacts: [{ uri: pullRequestUrl(pr.full_name, pr.number), label: "Pull request" }] });
     for (let attempt = 0; attempt < COMMAND_TRIES; attempt++) {
       try {
@@ -1814,6 +1834,18 @@ export class Lifecycle {
   }
 }
 
+/**
+ * The record a submit or release carries (slice 5): the run's entries, an Auto run's several or an explicit run's one, or
+ * null. A record stored before Auto holds one entry as `specialist_run`.
+ */
+function recordOf(entry: RunEntry): SpecialistRun[] | null {
+  if (entry.specialist_runs && entry.specialist_runs.length > 0) return entry.specialist_runs;
+  return entry.specialist_run ? [entry.specialist_run] : null;
+}
+
+/** An Auto run's specialist runs are confirmed stopped with it (slice 6). */
+const delegationsOf = (entry: RunEntry) => ({ delegations: modeOfFactsKey(entry.consumed?.facts_key) === AUTO });
+
 function askView(entry: RunEntry, decision: Decision & { outcome: "ask" }, detail: TaskDetail): AskView {
   const facts = decision.facts;
   return {
@@ -1825,6 +1857,7 @@ function askView(entry: RunEntry, decision: Decision & { outcome: "ask" }, detai
     authors: facts.authors,
     tools: facts.tools,
     ...(facts.specialist === undefined ? {} : { specialist: facts.specialist }),
+    ...(facts.delegates === undefined ? {} : { delegates: [...facts.delegates] }),
     network: facts.network,
     caps: facts.caps,
     repository: facts.repository,

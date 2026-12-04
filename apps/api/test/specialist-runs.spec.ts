@@ -104,8 +104,8 @@ beforeAll(async () => {
   for (const statement of BINDINGS.TEST_D1_SCHEMA.split(";").map((x: string) => x.trim()).filter(Boolean)) await BINDINGS.DB.prepare(statement).run();
 });
 
-// Step 94 once PR 942's step 93 merges first; until then this branch's 93rd entry.
-const STEP = 93;
+// The room step that makes `task_specialist_run`.
+const STEP = 94;
 
 const run = (catalog_id: string, extra: Record<string, unknown> = {}) => ({ catalog_id, mode: "explicit", seq: 1, outcome: "completed", tool_calls: 4, refusals: 1, ...extra });
 const submit = (r: Room, task: any, version: number, specialists?: unknown, who: Who = r.agent) =>

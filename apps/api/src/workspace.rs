@@ -86,6 +86,7 @@ mod downloads;
 mod held;
 mod hostname;
 mod hostname_recheck;
+mod ideas;
 mod label_retire;
 mod merge_when_approved;
 mod merges;
@@ -5109,6 +5110,8 @@ impl Workspace {
                 | (Method::Delete, ["preview-hostname"])
                 // Leaving only takes away, as a removal does.
                 | (Method::Post, ["leave"])
+                // A sender erasing their idea's text only takes away (IDEAS.md, section 10).
+                | (Method::Post, ["ideas", _, "erase"])
                 | (
                     Method::Delete,
                     ["members" | "organizations" | "invitations", _]
@@ -5181,7 +5184,8 @@ impl Workspace {
                         )
                     })
                     .and_then(|read| cycles::with_task(&sql, &who.caller, read))
-                    .and_then(|read| specialists::with_task(&sql, &who.caller, read)),
+                    .and_then(|read| specialists::with_task(&sql, &who.caller, read))
+                    .and_then(|read| ideas::with_task(&sql, read)),
                 // What an agent here advertises, what the room grants it and which of its tasks run as which (issue
                 // 749, slice 3): the room's owner and human admins only.
                 ["members", agent, "specialists"] => {
@@ -5193,6 +5197,11 @@ impl Workspace {
                 // The room's decision log (DECISIONS.md), for anyone in it, as its Brief is.
                 ["decisions"] => decisions::read_list(&sql, &who.caller, &url),
                 ["decisions", decision] => decisions::read_one(&sql, &who.caller, decision),
+                // The room's Ideas (IDEAS.md, issue 919): people only; an idea for its sender and triagers alone.
+                ["ideas"] => ideas::read_list(&sql, &who.caller, &url),
+                ["ideas", "settings"] => ideas::read_settings(&sql, &who.caller, now_ms()),
+                ["ideas", "recognition"] => ideas::read_recognition(&sql, &who.caller, &url),
+                ["ideas", idea] => ideas::read_one(&sql, &who.caller, idea),
                 ["tasks", id, "messages"] => queries::list_messages(&sql, &who, id, &url),
                 // A task's checks and merge, as last observed (M5 step 8). Switched off, this arm isn't taken, and
                 // the read answers below as any route that doesn't exist.
@@ -5706,6 +5715,96 @@ impl Workspace {
                     |_, who| decisions::recheck_archive(&who.caller),
                     move |sql, who, now| {
                         decisions::handle_archive(sql, &who.caller, &decision, &body, archive, now)
+                    },
+                )
+            }
+            // The room's Ideas (IDEAS.md, issue 919): people only. The switch is the owner's; a triager's moves are rechecked
+            // before a stored answer is replayed, as a decision's are.
+            (Method::Put, ["ideas", "settings"]) => self.command(
+                &identity,
+                key,
+                hash,
+                stops_when_archived,
+                test_fail,
+                move |sql, who, now| ideas::handle_settings(sql, &who.caller, &body, now),
+            ),
+            (Method::Post, ["ideas"]) => self.command(
+                &identity,
+                key,
+                hash,
+                stops_when_archived,
+                test_fail,
+                move |sql, who, now| ideas::handle_submit(sql, &who.caller, &body, now),
+            ),
+            (asked @ (Method::Put | Method::Delete), ["ideas", "blocks", person]) => {
+                let (person, block) = ((*person).to_string(), matches!(asked, Method::Put));
+                self.command(
+                    &identity,
+                    key,
+                    hash,
+                    stops_when_archived,
+                    test_fail,
+                    move |sql, who, now| ideas::handle_block(sql, &who.caller, &person, block, now),
+                )
+            }
+            (Method::Post, ["ideas", idea, "update"]) => {
+                let idea = (*idea).to_string();
+                self.command(
+                    &identity,
+                    key,
+                    hash,
+                    stops_when_archived,
+                    test_fail,
+                    move |sql, who, now| ideas::handle_update(sql, &who.caller, &idea, &body, now),
+                )
+            }
+            (Method::Post, ["ideas", idea, verb @ ("withdraw" | "erase")]) => {
+                let (idea, erase) = ((*idea).to_string(), *verb == "erase");
+                self.command(
+                    &identity,
+                    key,
+                    hash,
+                    stops_when_archived,
+                    test_fail,
+                    move |sql, who, now| {
+                        ideas::handle_own(sql, &who.caller, &idea, &body, erase, now)
+                    },
+                )
+            }
+            (
+                Method::Post,
+                ["ideas", idea, verb @ ("accept" | "reject" | "duplicate" | "reopen")],
+            ) => {
+                let idea = (*idea).to_string();
+                let step = match *verb {
+                    "accept" => podster_core::ideas::IdeaMove::Accept,
+                    "reject" => podster_core::ideas::IdeaMove::Reject,
+                    "duplicate" => podster_core::ideas::IdeaMove::Duplicate,
+                    _ => podster_core::ideas::IdeaMove::Reopen,
+                };
+                self.command_checked(
+                    &identity,
+                    key,
+                    hash,
+                    stops_when_archived,
+                    test_fail,
+                    |_, who| ideas::recheck_triage(&who.caller),
+                    move |sql, who, now| {
+                        ideas::handle_move(sql, &who.caller, &idea, &body, step, switched_on, now)
+                    },
+                )
+            }
+            (Method::Post, ["ideas", idea, verb @ ("archive" | "restore")]) => {
+                let (idea, archive) = ((*idea).to_string(), *verb == "archive");
+                self.command_checked(
+                    &identity,
+                    key,
+                    hash,
+                    stops_when_archived,
+                    test_fail,
+                    |_, who| ideas::recheck_triage(&who.caller),
+                    move |sql, who, now| {
+                        ideas::handle_archive(sql, &who.caller, &idea, &body, archive, now)
                     },
                 )
             }

@@ -238,6 +238,11 @@ pub(super) fn approval(
 /// How much of a file the caller gets: an input asset by the room's rule, and a file uploaded for a task by that task's.
 /// `None` for a file uploaded for a task that no longer exists, which nothing can see.
 pub(super) fn file_view(sql: &SqlStorage, caller: &Caller, row: &Value) -> R<FileView> {
+    let id = row["id"].as_str().unwrap_or_default();
+    // An idea's file is seen by the idea's readers and through a task it was linked to on acceptance (slice I5).
+    if let Some(idea) = super::ideas::idea_of_file(sql, id)? {
+        return super::ideas::file_view(sql, caller, id, &idea);
+    }
     let Some(task_id) = row["for_task"].as_str() else {
         // An input asset is seen through the tasks it's linked to now (decision 103), read from current state on every use.
         let linked = super::asset_links::linked_tasks(sql, row["id"].as_str().unwrap_or_default())?;

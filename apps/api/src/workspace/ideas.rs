@@ -63,6 +63,7 @@ fn refused(error: IdeaError) -> ApiError {
         }
         IdeaError::Full => ApiError::api(429, "ideas_full"),
         IdeaError::SelfTriage => ApiError::api(403, "self_triage"),
+        IdeaError::AttachmentsFull => ApiError::limit_exceeded(),
     }
 }
 
@@ -268,6 +269,7 @@ fn full(sql: &SqlStorage, caller: &Caller, idea: &Stored) -> R<Value> {
     })
     .collect();
     answer["history"] = json!(history);
+    answer["attachments"] = attachments(sql, caller, idea.id())?;
     let triages = triager && !own;
     let open = !state.archived && !state.erased;
     answer["can"] = json!({
@@ -454,16 +456,68 @@ fn record(
         .into_iter()
         .filter(|id| id != actor && !id.starts_with(AGENT_ID_PREFIX))
         .collect();
-    store::record_event_about(
+    let event = store::record_event_with_id(
         sql,
         kind,
         actor,
         Some(subject),
         None,
         &Transition::NONE,
-        to,
+        to.clone(),
         now,
-    )
+    )?;
+    // A new idea and what became of one are also each recipient's personal notification (IDEAS.md section 11.3, step 95),
+    // IDs and the kind only. Every other Ideas event is history alone.
+    if let Some(notice) = notice_of(kind) {
+        for person in &to {
+            store::mark_idea_notice(sql, &event, person, notice)?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether an Ideas notification still shows to this caller, each time they read their list (`notices::check`): a person who
+/// may read the idea now, and, for a new idea, who still triages here. An idea that isn't here shows nothing.
+pub(super) fn notice_visible(
+    sql: &SqlStorage,
+    caller: &Caller,
+    kind: &str,
+    idea: Option<&str>,
+) -> R<bool> {
+    let Some(id) = idea.filter(|id| crate::valid_id(id)) else {
+        return Ok(false);
+    };
+    if !person_only(caller) || !store::IDEA_NOTICES.contains(&kind) {
+        return Ok(false);
+    }
+    let Some(row) = rows(
+        sql,
+        "SELECT submitter_id FROM idea WHERE id = ?",
+        vec![id.into()],
+    )?
+    .into_iter()
+    .next() else {
+        return Ok(false);
+    };
+    let submitter = row["submitter_id"].as_str().unwrap_or_default();
+    Ok(may_read(caller, submitter)
+        && if kind == store::NOTICE_IDEA_SUBMITTED {
+            may_triage(caller)
+        } else {
+            caller.id == submitter
+        })
+}
+
+/// The personal notification an Ideas event makes for the people it goes to, if any.
+fn notice_of(kind: &str) -> Option<&'static str> {
+    Some(match kind {
+        IDEA_SUBMITTED => store::NOTICE_IDEA_SUBMITTED,
+        IDEA_ACCEPTED => store::NOTICE_IDEA_ACCEPTED,
+        IDEA_REJECTED => store::NOTICE_IDEA_REJECTED,
+        IDEA_DUPLICATE => store::NOTICE_IDEA_DUPLICATE,
+        IDEA_REOPENED => store::NOTICE_IDEA_REOPENED,
+        _ => return None,
+    })
 }
 
 /// The idea's sender, if they still hold a place here, to be told what happened to it.
@@ -678,6 +732,7 @@ fn accept_target(body: &Value) -> R<AcceptInto> {
             "title",
             "instructions",
             "acceptance_criteria",
+            "attachments",
         ],
     )?;
     match string(body, "task_id")? {
@@ -737,6 +792,10 @@ pub(super) fn handle_move(
             None
         }
     };
+    let files = match step {
+        IdeaMove::Accept => ticked(body)?,
+        _ => Vec::new(),
+    };
     let version = version_of(body)?;
     check_version(int(&idea.row["version"]), version).map_err(refused)?;
     let to = decide_move(idea.state(), step).map_err(refused)?;
@@ -793,6 +852,8 @@ pub(super) fn handle_move(
             "INSERT INTO task_from_idea (idea_id, task_id, linked_at) VALUES (?, ?, ?)",
             vec![id.into(), task.as_str().into(), now.into()],
         )?;
+        // Only the files the triager ticked become the task's input assets (IDEAS.md section 6).
+        link_ticked(sql, caller, id, &files, task, now)?;
     }
     exec(sql, "UPDATE idea SET status = ?, task_id = ?, duplicate_of_idea = ?, duplicate_of_task = ?, reject_reason = ?,
         version = version + 1, updated_at = ? WHERE id = ?", vec![
@@ -837,11 +898,8 @@ pub(super) fn handle_own(
     if erase {
         exec(sql, "UPDATE idea SET title = NULL, description = NULL, erased_at = ?, status = ?, version = version + 1, updated_at = ?
             WHERE id = ?", vec![now.into(), to.name().into(), now.into(), id.into()])?;
-        exec(
-            sql,
-            "DELETE FROM idea_attachment WHERE idea_id = ?",
-            vec![id.into()],
-        )?;
+        // Its files go with its text: removed and purged, names emptied. Their rows stay, naming them the idea's.
+        take_off_all(sql, caller, id, now)?;
         scrub_kept_answers(sql, id)?;
     } else {
         exec(
@@ -872,7 +930,7 @@ pub(super) fn handle_own(
 fn scrub_kept_answers(sql: &SqlStorage, id: &str) -> R<()> {
     exec(
         sql,
-        "UPDATE idempotency SET response_json = json_set(response_json, '$.title', NULL, '$.description', NULL, '$.erased', json('true'))
+        "UPDATE idempotency SET response_json = json_set(response_json, '$.title', NULL, '$.description', NULL, '$.erased', json('true'), '$.attachments', json('[]'))
            WHERE json_valid(response_json) AND json_extract(response_json, '$.id') = ?",
         vec![id.into()],
     )?;
@@ -987,4 +1045,263 @@ pub(super) fn handle_block(
         record(sql, kind, &caller.id, person, Vec::new(), now)?;
     }
     Ok(json!({ "person_id": person, "blocked": block }))
+}
+
+// ---------- Attachments (IDEAS.md sections 3, 6 and 10; slice I5) ----------
+//
+// An idea's files are the room's ordinary uploads, through the same reservation, quota, scan and download path as every
+// other, started by `createUpload` with `idea_id`. `idea_attachment` names each one with its idea from the moment its
+// reservation is made, and its row stays while the room lives, so the file is always known as an idea's: never listed as
+// an input asset and seen only by the idea's readers, its sender and triagers, until a triager links it to the task the idea
+// is accepted into. Then whoever sees that task sees it too, as an input asset of the task. People only, as everything here.
+
+/// `idea_id` from a `createUpload` body, if the upload is an idea's. Anything but a string is refused.
+pub(super) fn upload_idea(body: &Value) -> R<Option<String>> {
+    match body.get("idea_id") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(id)) => Ok(Some(id.clone())),
+        Some(_) => Err(ApiError::invalid_argument()),
+    }
+}
+
+/// The idea a file belongs to, if it's an idea's.
+pub(super) fn idea_of_file(sql: &SqlStorage, object: &str) -> R<Option<String>> {
+    Ok(rows(
+        sql,
+        "SELECT idea_id FROM idea_attachment WHERE asset_id = ?",
+        vec![object.into()],
+    )?
+    .first()
+    .and_then(|row| text(&row["idea_id"])))
+}
+
+/// Whether the caller may add a file to this idea, or go on sending one: its sender, a person, while it's `new`, not
+/// archived and not erased, as for editing. Asked when the upload is made and at the start and end of every attempt, so an
+/// idea triaged, withdrawn or erased meanwhile stops the upload. Whether Ideas is on isn't asked, as an edit doesn't.
+pub(super) fn may_attach(sql: &SqlStorage, caller: &Caller, idea: &str) -> R<()> {
+    require_person(caller)?;
+    let found = visible(sql, caller, idea)?;
+    if caller.id != found.submitter() {
+        return Err(ApiError::not_allowed());
+    }
+    check_editable(found.state()).map_err(refused)
+}
+
+/// Refuses a file that would take the idea past 3 files or 100 MB together. Files still arriving count until their grant
+/// ends; removed, blocked and failed ones don't.
+pub(super) fn require_room_for_file(sql: &SqlStorage, idea: &str, size: u64, now: i64) -> R<()> {
+    let held = rows(
+        sql,
+        "SELECT count(*) AS n, COALESCE(SUM(o.size), 0) AS bytes FROM idea_attachment a JOIN stored_object o ON o.id = a.asset_id
+           WHERE a.idea_id = ? AND o.state NOT IN ('removed', 'blocked', 'failed') AND (o.state <> 'uploading' OR o.upload_expires_at > ?)",
+        vec![idea.into(), now.into()],
+    )?;
+    let row = held.first();
+    let count = row.map_or(0, |r| int(&r["n"])).max(0) as usize;
+    let bytes = row.map_or(0, |r| int(&r["bytes"])).max(0) as u64;
+    podster_core::ideas::check_attachment(count, bytes, size).map_err(refused)
+}
+
+/// Records the new upload as the idea's, in `createUpload`'s transaction.
+pub(super) fn attach(sql: &SqlStorage, idea: &str, object: &str) -> R<()> {
+    exec(
+        sql,
+        "INSERT INTO idea_attachment (idea_id, asset_id) VALUES (?, ?)",
+        vec![idea.into(), object.into()],
+    )
+}
+
+/// How much of an idea's file the caller gets: all of it for whoever may read the idea now, and for whoever can see a task it
+/// was linked to on acceptance; nothing for anyone else, an agent included unless such a task shows it to them.
+pub(super) fn file_view(
+    sql: &SqlStorage,
+    caller: &Caller,
+    object: &str,
+    idea: &str,
+) -> R<podster_policy::files::FileView> {
+    use podster_policy::files::FileView;
+    if caller.role == Role::None {
+        return Ok(FileView::Hidden);
+    }
+    if person_only(caller) {
+        if let Some(row) = rows(
+            sql,
+            "SELECT submitter_id FROM idea WHERE id = ?",
+            vec![idea.into()],
+        )?
+        .first()
+        {
+            if may_read(caller, row["submitter_id"].as_str().unwrap_or_default()) {
+                return Ok(FileView::Full);
+            }
+        }
+    }
+    let linked = super::asset_links::linked_tasks(sql, object)?;
+    Ok(if linked.iter().any(|task| can_see_task(caller, task)) {
+        FileView::Full
+    } else {
+        FileView::Hidden
+    })
+}
+
+/// The idea's files that weren't removed, oldest first, as the caller may see each.
+fn attachments(sql: &SqlStorage, caller: &Caller, idea: &str) -> R<Value> {
+    let found = rows(
+        sql,
+        "SELECT o.id, o.name, o.size, o.sha256, o.media_type, o.state, o.object_key, o.uploaded_by, o.for_task, o.removed_at, o.removed_by
+           FROM idea_attachment a JOIN stored_object o ON o.id = a.asset_id
+           WHERE a.idea_id = ? AND o.state <> 'removed' ORDER BY o.created_at, o.id",
+        vec![idea.into()],
+    )?;
+    let mut shown = Vec::new();
+    for row in &found {
+        if let Some(file) = super::downloads::file_json(sql, caller, row)? {
+            shown.push(file);
+        }
+    }
+    Ok(json!(shown))
+}
+
+/// Scrubs a file's name from every answer kept for a replay: the `createUpload` answer that names it as `$.id`, and every
+/// answer about its idea (`$.id` the idea) that lists it in `$.attachments`, which loses that entry (IDEAS.md section 11.5).
+fn scrub_file_answers(sql: &SqlStorage, idea: &str, object: &str) -> R<()> {
+    exec(
+        sql,
+        "UPDATE idempotency SET response_json = json_set(response_json, '$.name', '')
+           WHERE json_valid(response_json) AND json_extract(response_json, '$.id') = ?",
+        vec![object.into()],
+    )?;
+    exec(
+        sql,
+        "UPDATE idempotency SET response_json = json_set(response_json, '$.attachments',
+             (SELECT json_group_array(json(value)) FROM json_each(response_json, '$.attachments') WHERE json_extract(value, '$.id') IS NOT ?))
+           WHERE json_valid(response_json) AND json_extract(response_json, '$.id') = ? AND json_type(response_json, '$.attachments') = 'array'",
+        vec![object.into(), idea.into()],
+    )
+}
+
+/// Forgets the files of ideas whose upload never finished and was dropped (`objects::drop_upload`, `objects::drop_uploads_of`,
+/// `removal::drop_abandoned`): no `stored_object` row is left, so there is no file to mark as an idea's. Each such row goes,
+/// and the dropped upload's name is scrubbed from kept answers, in the dropping transaction.
+pub(super) fn forget_dropped(sql: &SqlStorage) -> R<()> {
+    let gone = rows(
+        sql,
+        "SELECT idea_id, asset_id FROM idea_attachment a WHERE NOT EXISTS (SELECT 1 FROM stored_object o WHERE o.id = a.asset_id)",
+        vec![],
+    )?;
+    for row in &gone {
+        let (idea, object) = (
+            row["idea_id"].as_str().unwrap_or_default(),
+            row["asset_id"].as_str().unwrap_or_default(),
+        );
+        scrub_file_answers(sql, idea, object)?;
+        exec(
+            sql,
+            "DELETE FROM idea_attachment WHERE idea_id = ? AND asset_id = ?",
+            vec![idea.into(), object.into()],
+        )?;
+    }
+    Ok(())
+}
+
+/// Takes one file off the idea: its bytes removed and purged as the upload policy purges, its name emptied, and its name
+/// scrubbed from every answer kept for a replay. The row naming it stays, so it's never read as an input asset.
+fn take_off(sql: &SqlStorage, caller: &Caller, idea: &str, object: &str, now: i64) -> R<()> {
+    super::removal::remove(
+        sql,
+        &super::removal::Remover {
+            id: &caller.id,
+            kind: kind_name(caller),
+        },
+        object,
+        now,
+    )?;
+    exec(
+        sql,
+        "UPDATE stored_object SET name = '' WHERE id = ?",
+        vec![object.into()],
+    )?;
+    scrub_file_answers(sql, idea, object)
+}
+
+/// Takes every file off an erased idea, in the erasure's transaction.
+fn take_off_all(sql: &SqlStorage, caller: &Caller, idea: &str, now: i64) -> R<()> {
+    // An upload dropped before it finished has no file left to take off; its row goes and its name is scrubbed.
+    forget_dropped(sql)?;
+    let found = rows(
+        sql,
+        "SELECT a.asset_id FROM idea_attachment a JOIN stored_object o ON o.id = a.asset_id WHERE a.idea_id = ?",
+        vec![idea.into()],
+    )?;
+    for row in &found {
+        take_off(
+            sql,
+            caller,
+            idea,
+            row["asset_id"].as_str().unwrap_or_default(),
+            now,
+        )?;
+    }
+    Ok(())
+}
+
+/// `removeIdeaAttachment`: its sender takes a file off their `new` idea. Taking off one that's already gone answers the same.
+pub(super) fn handle_detach(
+    sql: &SqlStorage,
+    caller: &Caller,
+    idea: &str,
+    object: &str,
+    now: i64,
+) -> R<Value> {
+    may_attach(sql, caller, idea)?;
+    // An upload dropped before it finished has no file left: its row goes first, and it then answers as not the idea's.
+    forget_dropped(sql)?;
+    if idea_of_file(sql, object)?.as_deref() != Some(idea) {
+        return Err(super::downloads::file_not_found());
+    }
+    take_off(sql, caller, idea, object, now)?;
+    full(sql, caller, &one(sql, idea)?)
+}
+
+/// The files a triager ticked to link to the task an idea is accepted into: each one of this idea's, at most its three.
+fn ticked(body: &Value) -> R<Vec<String>> {
+    let Some(listed) = body.get("attachments") else {
+        return Ok(Vec::new());
+    };
+    let listed = listed
+        .as_array()
+        .filter(|l| l.len() <= podster_core::ideas::MAX_ATTACHMENTS)
+        .ok_or_else(ApiError::invalid_argument)?;
+    let mut ids: Vec<String> = Vec::new();
+    for id in listed {
+        let id = id.as_str().ok_or_else(ApiError::invalid_argument)?;
+        require_id(id)?;
+        if ids.iter().any(|seen| seen == id) {
+            return Err(ApiError::invalid_argument());
+        }
+        ids.push(id.to_string());
+    }
+    Ok(ids)
+}
+
+/// Links the ticked files to the task, as `linkFile` links an input asset, in the accept's transaction.
+fn link_ticked(
+    sql: &SqlStorage,
+    caller: &Caller,
+    idea: &str,
+    files: &[String],
+    task: &str,
+    now: i64,
+) -> R<()> {
+    if files.is_empty() {
+        return Ok(());
+    }
+    let task = load_task(sql, task)?.ok_or_else(ApiError::task_not_found)?;
+    for file in files {
+        if idea_of_file(sql, file)?.as_deref() != Some(idea) {
+            return Err(super::downloads::file_not_found());
+        }
+        super::asset_links::link_idea_file(sql, caller, file, &task, now)?;
+    }
+    Ok(())
 }

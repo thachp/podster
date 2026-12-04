@@ -81,7 +81,13 @@ pub(super) fn handle_create(
     now: i64,
 ) -> R<Value> {
     let for_task = super::submission_files::upload_target(body)?;
-    super::submission_files::may_upload(sql, caller, for_task.as_deref())?;
+    // An idea's file (IDEAS.md section 3, slice I5): its sender's, a person's, while the idea is new.
+    let for_idea = super::ideas::upload_idea(body)?;
+    match &for_idea {
+        Some(_) if for_task.is_some() => return Err(ApiError::invalid_argument()),
+        Some(idea) => super::ideas::may_attach(sql, caller, idea)?,
+        None => super::submission_files::may_upload(sql, caller, for_task.as_deref())?,
+    }
     if let Some(task_id) = &for_task {
         super::submission_files::require_room_for_another(sql, &caller.id, task_id, now)?;
     }
@@ -101,6 +107,9 @@ pub(super) fn handle_create(
     })
     .map_err(refusal)?;
     check_participant_quota(sql, &caller.id, accepted.size, now, "")?;
+    if let Some(idea) = &for_idea {
+        super::ideas::require_room_for_file(sql, idea, accepted.size, now)?;
+    }
     let id = format!("obj_{}", uuid::Uuid::new_v4().simple());
     let token = format!(
         "upl_{}{}",
@@ -117,6 +126,9 @@ pub(super) fn handle_create(
             identity_json.into(), now.into(), expires_at.into(), opt(&for_task),
         ],
     )?;
+    if let Some(idea) = &for_idea {
+        super::ideas::attach(sql, idea, &id)?;
+    }
     audit_file(
         sql,
         &caller.id,
@@ -215,6 +227,8 @@ fn drop_upload(sql: &SqlStorage, actor: &str, actor_kind: &str, id: &str, now: i
         "DELETE FROM stored_object WHERE id = ? AND state = 'uploading'",
         vec![id.into()],
     )?;
+    // An idea's upload leaves no file for the idea to name (slice I5).
+    super::ideas::forget_dropped(sql)?;
     // An attempt may still be writing, and its row is gone, so the sweep looks again once that attempt can't be.
     removal::row_dropped(sql, now)
 }
@@ -251,6 +265,7 @@ pub(super) fn drop_uploads_of(
         "DELETE FROM stored_object WHERE uploaded_by = ? AND state = 'uploading'",
         vec![principal.into()],
     )?;
+    super::ideas::forget_dropped(sql)?;
     // An attempt of theirs may still be writing, and its row is gone now, so the sweep looks again once that attempt has ended.
     if !found.is_empty() {
         removal::row_dropped(sql, now)?;
@@ -264,7 +279,10 @@ fn uploader(sql: &SqlStorage, row: &Value) -> R<(Identity, Participant)> {
     let identity: Identity = serde_json::from_str(row["uploader_json"].as_str().unwrap_or(""))
         .map_err(|_| upload_not_found())?;
     let who = resolve_caller(sql, &identity)?;
-    super::submission_files::may_upload(sql, &who.caller, row["for_task"].as_str())?;
+    match super::ideas::idea_of_file(sql, row["id"].as_str().unwrap_or_default())? {
+        Some(idea) => super::ideas::may_attach(sql, &who.caller, &idea)?,
+        None => super::submission_files::may_upload(sql, &who.caller, row["for_task"].as_str())?,
+    }
     Ok((identity, who))
 }
 

@@ -382,6 +382,8 @@ fn drop_abandoned(sql: &SqlStorage, now: i64) -> R<()> {
         dropped = true;
     }
     if dropped {
+        // An idea's upload among them leaves no file for the idea to name (slice I5).
+        super::ideas::forget_dropped(sql)?;
         // Their attempts ended long ago, so storage is looked at now, and the mark rises as it does for every other drop.
         raise_settles(sql, now.saturating_add(UNREFERENCED_BYTES_GRACE_MS))?;
         sweep_after(sql, now)?;

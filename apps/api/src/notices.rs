@@ -125,7 +125,7 @@ async fn recheck(env: &Env, caller: &Caller, page: &Value) -> (Vec<Value>, bool)
     let checks = by_room.iter().map(|(room, indexes)| {
         let asked: Vec<Value> = indexes
             .iter()
-            .map(|&i| json!({ "kind": items[i]["kind"], "task_id": items[i]["task_id"], "release_id": items[i]["release_id"] }))
+            .map(|&i| json!({ "kind": items[i]["kind"], "task_id": items[i]["task_id"], "release_id": items[i]["release_id"], "idea_id": items[i]["idea_id"] }))
             .collect();
         ask_room(env, caller, room, asked)
     });

@@ -90,6 +90,63 @@ fn target(sql: &SqlStorage, caller: &Caller, file_id: &str, task_id: &str) -> R<
     Ok((file, task))
 }
 
+/// An idea's file not yet linked to any task (`ideas`, slice I5): not an input asset, so the room's file list leaves it out,
+/// and `linkFile` answers as if it weren't there. Only accepting the idea links one.
+const NOT_AN_UNLINKED_IDEA_FILE: &str =
+    "(NOT EXISTS (SELECT 1 FROM idea_attachment ia WHERE ia.asset_id = o.id)
+    OR EXISTS (SELECT 1 FROM asset_link al WHERE al.object_id = o.id))";
+
+/// Links an idea's file to the task the idea is accepted into, by the same rules and with the same event as [`handle_link`],
+/// in the accept's transaction. Who may is the triager's rule, decided before this.
+pub(super) fn link_idea_file(
+    sql: &SqlStorage,
+    caller: &Caller,
+    file_id: &str,
+    task: &Task,
+    now: i64,
+) -> R<()> {
+    if is_linked(sql, file_id, &task.id)? {
+        return Ok(());
+    }
+    let row = rows(
+        sql,
+        "SELECT id, uploaded_by, for_task, state, sha256, size FROM stored_object WHERE id = ?",
+        vec![file_id.into()],
+    )?
+    .into_iter()
+    .next()
+    .ok_or_else(file_not_found)?;
+    let linked_now = rows(
+        sql,
+        "SELECT count(*) AS n FROM asset_link WHERE task_id = ?",
+        vec![task.id.as_str().into()],
+    )?
+    .first()
+    .map_or(0, |row| int(&row["n"]).max(0) as usize);
+    let file = room_file(&row).ok_or_else(|| refusal(LinkRefusal::NotAvailable))?;
+    check_link(&file, task.status, linked_now).map_err(refusal)?;
+    exec(
+        sql,
+        "INSERT INTO asset_link (task_id, object_id, linked_by, linked_at) VALUES (?, ?, ?, ?)",
+        vec![
+            task.id.as_str().into(),
+            file_id.into(),
+            caller.id.as_str().into(),
+            now.into(),
+        ],
+    )?;
+    record_event(
+        sql,
+        LINKED,
+        &caller.id,
+        Some(&task.id),
+        &Transition::NONE,
+        recipients(sql, caller, task)?,
+        now,
+    )?;
+    Ok(())
+}
+
 fn is_linked(sql: &SqlStorage, file_id: &str, task_id: &str) -> R<bool> {
     Ok(!rows(
         sql,
@@ -128,6 +185,10 @@ pub(super) fn handle_link(
 ) -> R<Value> {
     let task_id = required(body, "task_id")?;
     let (row, task) = target(sql, caller, file_id, &task_id)?;
+    // An idea's file becomes a task's only by accepting the idea, with the triager's tick.
+    if super::ideas::idea_of_file(sql, file_id)?.is_some() && !is_linked(sql, file_id, &task.id)? {
+        return Err(file_not_found());
+    }
     // Linking what's already linked changes nothing, so it answers as done.
     if is_linked(sql, file_id, &task.id)? {
         return Ok(link_json(file_id, &task.id, true));
@@ -214,7 +275,7 @@ pub(super) fn list(sql: &SqlStorage, who: &Participant, url: &Url) -> R<Value> {
         |id| {
             let found = rows(
             sql,
-            "SELECT id, name, size, sha256, media_type, state, uploaded_by, for_task FROM stored_object WHERE id = ? AND state <> 'uploading' AND for_task IS NULL",
+            &format!("SELECT id, name, size, sha256, media_type, state, uploaded_by, for_task FROM stored_object o WHERE id = ? AND state <> 'uploading' AND for_task IS NULL AND {NOT_AN_UNLINKED_IDEA_FILE}"),
             vec![id.into()],
         )?;
             match found.first() {
@@ -234,19 +295,19 @@ pub(super) fn list(sql: &SqlStorage, who: &Participant, url: &Url) -> R<Value> {
             .ok_or_else(ApiError::task_not_found)?;
     }
     let narrow = !sees_whole_room(caller);
-    let query = "SELECT o.rowid AS position, o.id, o.name, o.size, o.sha256, o.media_type, o.state, o.uploaded_by, o.for_task FROM stored_object o
-        WHERE o.rowid > ? AND o.state <> 'uploading' AND o.for_task IS NULL
+    let query = format!("SELECT o.rowid AS position, o.id, o.name, o.size, o.sha256, o.media_type, o.state, o.uploaded_by, o.for_task FROM stored_object o
+        WHERE o.rowid > ? AND o.state <> 'uploading' AND o.for_task IS NULL AND {NOT_AN_UNLINKED_IDEA_FILE}
         AND (? IS NULL OR EXISTS (SELECT 1 FROM asset_link l WHERE l.object_id = o.id AND l.task_id = ?))
         AND (? = 0 OR EXISTS (SELECT 1 FROM asset_link l JOIN task t ON t.id = l.task_id WHERE l.object_id = o.id
             AND (t.requester_id = ? OR t.assignee_id = ? OR t.reviewer_id = ?)))
-        ORDER BY o.rowid LIMIT ?";
+        ORDER BY o.rowid LIMIT ?");
     let (files, next) = super::cursor::page(
         sql,
         cursor,
         |position| {
             rows(
                 sql,
-                query,
+                &query,
                 vec![
                     position.into(),
                     opt(&task_id),

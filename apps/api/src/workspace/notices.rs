@@ -55,7 +55,8 @@ fn reads_thread(caller: &Caller, task: &Task) -> bool {
 
 /// For each item asked about, in order, whether the caller may see it now. A review request needs the task to be readable;
 /// a mention, its thread too; an approval, that the caller still holds release authority here and the release exists.
-/// Anything else, or an item naming nothing here, isn't visible. The room resolved the caller already, as any read does,
+/// An Ideas item needs the idea to be one the caller may read now, as `ideas::notice_visible` says. Anything else, or an item
+/// naming nothing here, isn't visible. The room resolved the caller already, as any read does,
 /// so someone no longer in it never gets here.
 pub(super) fn check(sql: &SqlStorage, who: &Participant, body: &Value) -> R<Value> {
     let items = body["items"]
@@ -88,6 +89,9 @@ pub(super) fn check(sql: &SqlStorage, who: &Participant, body: &Value) -> R<Valu
                         .is_empty(),
                         _ => false,
                     }
+            }
+            Some(kind) if store::IDEA_NOTICES.contains(&kind) => {
+                super::ideas::notice_visible(sql, caller, kind, item["idea_id"].as_str())?
             }
             _ => false,
         };

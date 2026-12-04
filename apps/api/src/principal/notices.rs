@@ -11,20 +11,62 @@ use sha2::{Digest, Sha256};
 use worker::{SqlStorage, SqlStorageValue as V, Url};
 
 /// Created on first use, so a person who has never had one costs nothing. `event_id` is unique, so a redelivered event
-/// stores nothing more.
+/// stores nothing more. `idea_id` names the idea of an Ideas item (IDEAS.md section 11.3) and is null on every other.
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS notice (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, event_id TEXT UNIQUE NOT NULL,
-  workspace_id TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('mention', 'review_request', 'approval')), task_id TEXT,
-  release_id TEXT, actor_id TEXT NOT NULL, created_at INTEGER NOT NULL, read_at INTEGER, done_at INTEGER);
+  workspace_id TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('mention', 'review_request', 'approval', 'idea_submitted',
+    'idea_accepted', 'idea_rejected', 'idea_duplicate', 'idea_reopened')), task_id TEXT,
+  release_id TEXT, actor_id TEXT NOT NULL, created_at INTEGER NOT NULL, read_at INTEGER, done_at INTEGER, idea_id TEXT);
 CREATE INDEX IF NOT EXISTS notice_created ON notice (created_at);
 CREATE TABLE IF NOT EXISTS notice_idempotency (key TEXT PRIMARY KEY, request_hash TEXT NOT NULL, response_json TEXT NOT NULL,
   expires_at INTEGER NOT NULL);
 ";
 
-const KINDS: [&str; 3] = [
+/// The rebuild of a store made before the Ideas kinds (issue 919, slice I5): the first table's check allowed three kinds and
+/// had no `idea_id`, and SQLite can't change a check in place. So the rows move to a table of the new shape, keeping each
+/// `seq`, so cursors and order stay as they were, and their read and done marks, and the old table goes. In the caller's
+/// transaction, so a failure leaves the old table as it was. A store already rebuilt, or never made, is left alone, so it
+/// runs again safely.
+const REBUILD: &str = "
+CREATE TABLE notice_next (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, event_id TEXT UNIQUE NOT NULL,
+  workspace_id TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('mention', 'review_request', 'approval', 'idea_submitted',
+    'idea_accepted', 'idea_rejected', 'idea_duplicate', 'idea_reopened')), task_id TEXT,
+  release_id TEXT, actor_id TEXT NOT NULL, created_at INTEGER NOT NULL, read_at INTEGER, done_at INTEGER, idea_id TEXT);
+INSERT INTO notice_next (seq, id, event_id, workspace_id, kind, task_id, release_id, actor_id, created_at, read_at, done_at)
+  SELECT seq, id, event_id, workspace_id, kind, task_id, release_id, actor_id, created_at, read_at, done_at FROM notice;
+DROP TABLE notice;
+ALTER TABLE notice_next RENAME TO notice;
+CREATE INDEX IF NOT EXISTS notice_created ON notice (created_at);
+";
+
+/// Makes the store, or brings an older one to the current shape, before anything reads or writes it.
+fn ensure(sql: &SqlStorage) -> R<()> {
+    let found = rows(
+        sql,
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'notice'",
+        vec![],
+    )?;
+    if let Some(table) = found.first() {
+        if !table["sql"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("idea_id")
+        {
+            exec(sql, REBUILD, vec![])?;
+        }
+    }
+    exec(sql, SCHEMA, vec![])
+}
+
+const KINDS: [&str; 8] = [
     crate::store::NOTICE_MENTION,
     crate::store::NOTICE_REVIEW_REQUEST,
     crate::store::NOTICE_APPROVAL,
+    crate::store::NOTICE_IDEA_SUBMITTED,
+    crate::store::NOTICE_IDEA_ACCEPTED,
+    crate::store::NOTICE_IDEA_REJECTED,
+    crate::store::NOTICE_IDEA_DUPLICATE,
+    crate::store::NOTICE_IDEA_REOPENED,
 ];
 /// Items are kept 90 days from their event (the architect's ruling 8, 2026-12-01).
 pub(crate) const KEPT_MS: i64 = 90 * 24 * 60 * 60 * 1000;
@@ -58,7 +100,7 @@ fn prune(sql: &SqlStorage, now: i64) -> R<()> {
 }
 
 /// Stores the item a delivered event makes, if the room said it makes one, in `deliver`'s transaction. The room only
-/// marks a person's delivery, and only with one of the three kinds.
+/// marks a person's delivery, and only with one of the kinds above.
 pub(super) fn store(sql: &SqlStorage, body: &Value, now: i64) -> R<()> {
     let Some(kind) = body["notice"].as_str() else {
         return Ok(());
@@ -68,7 +110,7 @@ pub(super) fn store(sql: &SqlStorage, body: &Value, now: i64) -> R<()> {
     if !KINDS.contains(&kind) {
         return Ok(());
     }
-    exec(sql, SCHEMA, vec![])?;
+    ensure(sql)?;
     prune(sql, now)?;
     let created_at = body["created_at"].as_i64().unwrap_or(now);
     if created_at < now - KEPT_MS {
@@ -81,15 +123,18 @@ pub(super) fn store(sql: &SqlStorage, body: &Value, now: i64) -> R<()> {
     } else {
         V::Null
     };
-    exec(sql, "INSERT OR IGNORE INTO notice (id, event_id, workspace_id, kind, task_id, release_id, actor_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", vec![
+    // An Ideas item is about the idea its event names as its subject, and never about a task.
+    let idea = crate::store::IDEA_NOTICES.contains(&kind);
+    exec(sql, "INSERT OR IGNORE INTO notice (id, event_id, workspace_id, kind, task_id, release_id, actor_id, created_at, idea_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", vec![
         format!("ntf_{}", uuid::Uuid::new_v4().simple()).into(),
         id_of("event_id"),
         id_of("workspace_id"),
         kind.into(),
-        id_of("task_id"),
+        if idea { V::Null } else { id_of("task_id") },
         release,
         id_of("actor_id"),
         created_at.into(),
+        if idea { id_of("subject_id") } else { V::Null },
     ])?;
     exec(
         sql,
@@ -148,6 +193,7 @@ pub(super) fn list(sql: &SqlStorage, page: &Page, now: i64) -> R<Value> {
     if !exists(sql)? {
         return Ok(json!({ "items": [] }));
     }
+    ensure(sql)?;
     prune(sql, now)?;
     let filter = match page.view {
         "unread" => "done_at IS NULL AND read_at IS NULL",
@@ -159,7 +205,7 @@ pub(super) fn list(sql: &SqlStorage, page: &Page, now: i64) -> R<Value> {
         .map_or(String::new(), |seq| format!(" AND seq < {seq}"));
     let found = rows(
         sql,
-        &format!("SELECT seq, id, kind, workspace_id, task_id, release_id, actor_id, created_at, read_at, done_at FROM notice
+        &format!("SELECT seq, id, kind, workspace_id, task_id, release_id, idea_id, actor_id, created_at, read_at, done_at FROM notice
           WHERE {filter}{before} ORDER BY seq DESC LIMIT ?"),
         vec![(page.limit + 1).into()],
     )?;
@@ -170,7 +216,7 @@ pub(super) fn list(sql: &SqlStorage, page: &Page, now: i64) -> R<Value> {
         .map(|row| {
             json!({
                 "id": row["id"], "kind": row["kind"], "workspace_id": row["workspace_id"], "task_id": row["task_id"],
-                "release_id": row["release_id"], "actor_id": row["actor_id"], "created_at": row["created_at"],
+                "release_id": row["release_id"], "idea_id": row["idea_id"], "actor_id": row["actor_id"], "created_at": row["created_at"],
                 "read": !row["read_at"].is_null(), "done": !row["done_at"].is_null(), "seq": row["seq"],
             })
         })
@@ -221,7 +267,7 @@ pub(super) fn mark(sql: &SqlStorage, key: Option<&str>, raw: &str, now: i64) -> 
                 .as_bytes()
         )
     );
-    exec(sql, SCHEMA, vec![])?;
+    ensure(sql)?;
     prune(sql, now)?;
     if let Some(stored) = rows(
         sql,

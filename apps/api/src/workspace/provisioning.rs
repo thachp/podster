@@ -1411,6 +1411,9 @@ impl Workspace {
             merge_app_id: config.merge_app_id,
             public,
             upstream: false,
+            // A new repository covers no Release branch yet (issue 835): that is slice R4's job, on a ready link.
+            release_branch: None,
+            release_branch_before: None,
         };
         let (observed, _) = match provider.read_back(repo_id).await {
             Ok(read) => read,

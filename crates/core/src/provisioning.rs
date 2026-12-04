@@ -15,8 +15,13 @@ pub const DEFAULT_BRANCH_REF: &str = "~DEFAULT_BRANCH";
 /// shows the reviewed commit and nothing an agent pushed after it.
 pub const PR_BRANCHES_REF: &str = "refs/heads/podster/pr/*";
 /// The name setup gave the review ruleset. Judged only on a working copy, before its review ruleset is removed
-/// ([`SetupStep::RemoveReviewRuleset`]); a managed repository's readiness doesn't read names.
+/// ([`SetupStep::RemoveReviewRuleset`]); a managed repository's readiness doesn't read names, but for one below.
 pub const REVIEW_RULESET_NAME: &str = "podster-review";
+/// The name setup gives the update ruleset. A managed repository's readiness reads it in one case only: an update ruleset
+/// extended to a separate Release branch carries `creation`, `deletion` and `update`, the same rules as a working copy's
+/// `podster/pr/*` ruleset, so it is told from that one by this name and by covering the default branch (spike R1, issue
+/// 835).
+pub const UPDATE_RULESET_NAME: &str = "podster-update";
 /// How many hex digits the server adds to a name on a retry.
 pub const RETRY_SUFFIX_DIGITS: usize = 6;
 
@@ -306,7 +311,7 @@ pub fn retry_name(chosen: &str, suffix: &str) -> Option<String> {
 
 /// What Podster expects of a repository it made.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Expected {
+pub struct Expected<'a> {
     /// The repository ID from the creation answer.
     pub repo_id: i64,
     /// The configured organization's ID.
@@ -319,6 +324,44 @@ pub struct Expected {
     /// reviewed ever lands on its default branch, which only mirrors the person's repository and which the update ruleset
     /// keeps to the merge App alone; and a ruleset on [`PR_BRANCHES_REF`]. False for every managed repository.
     pub upstream: bool,
+    /// A separate Release branch both rulesets cover beside the default branch (issue 835, slice R4;
+    /// `docs/spec/RELEASE-BRANCHES.md` 3.4 and spike R1): then the review ruleset covers both, and the update ruleset
+    /// covers both with `creation`, `deletion` and `update`, still bypassed by the merge App alone. `None` for the default
+    /// branch alone, and always for a working copy. A name the room holds, never one read from GitHub.
+    pub release_branch: Option<&'a str>,
+    /// While the rulesets are being moved from one coverage to another, the coverage they may still have: each ruleset
+    /// must read back as exactly one of the two. `None` when no move is under way.
+    pub release_branch_before: Option<Option<&'a str>>,
+}
+
+impl<'a> Expected<'a> {
+    /// The coverages a ruleset may read back as: the one expected, and the one a move under way started from.
+    fn coverages(&self) -> impl Iterator<Item = Option<&'a str>> {
+        std::iter::once(self.release_branch).chain(self.release_branch_before)
+    }
+}
+
+/// A Release branch as a ruleset's condition names it.
+pub fn release_branch_ref(branch: &str) -> String {
+    format!("refs/heads/{branch}")
+}
+
+/// Whether a ruleset's `include` is exactly the default branch and, if one is named, the Release branch, in any order.
+fn includes_exactly(include: &[String], release_branch: Option<&str>) -> bool {
+    let wanted: Vec<String> = std::iter::once(DEFAULT_BRANCH_REF.to_string())
+        .chain(release_branch.map(release_branch_ref))
+        .collect();
+    include.len() == wanted.len() && wanted.iter().all(|want| include.contains(want))
+}
+
+/// The update ruleset's rule types for a coverage, sorted: `update` alone on the default branch, and `creation`,
+/// `deletion` and `update` once it covers a Release branch too (spike R1: without `deletion` an agent's token could delete
+/// the branch).
+fn update_rules(release_branch: Option<&str>) -> &'static [&'static str] {
+    match release_branch {
+        None => &["update"],
+        Some(_) => &["creation", "deletion", "update"],
+    }
 }
 
 /// One actor on a ruleset's bypass list, as read back.
@@ -547,14 +590,44 @@ enum Kind {
     PrBranches,
 }
 
-fn kind(ruleset: &Ruleset) -> Option<Kind> {
+fn sorted_types(ruleset: &Ruleset) -> Vec<&str> {
     let mut types: Vec<&str> = ruleset.rule_types.iter().map(String::as_str).collect();
     types.sort_unstable();
-    match types.as_slice() {
+    types
+}
+
+/// Which of Podster's rulesets this one reads as. On a managed repository, `creation`, `deletion` and `update` are an
+/// update ruleset extended to a Release branch only when it is named [`UPDATE_RULESET_NAME`] and covers the default
+/// branch (spike R1's third difference); otherwise they are a working copy's `podster/pr/*` ruleset, which a managed
+/// repository never has.
+fn kind(ruleset: &Ruleset, expected: &Expected) -> Option<Kind> {
+    match sorted_types(ruleset).as_slice() {
         ["pull_request", "required_status_checks"] => Some(Kind::Review),
         ["update"] => Some(Kind::Update),
+        ["creation", "deletion", "update"]
+            if !expected.upstream
+                && ruleset.name == UPDATE_RULESET_NAME
+                && ruleset.include.iter().any(|r| r == DEFAULT_BRANCH_REF) =>
+        {
+            Some(Kind::Update)
+        }
         ["creation", "deletion", "update"] => Some(Kind::PrBranches),
         _ => None,
+    }
+}
+
+/// Whether a ruleset of a kind covers exactly the branches of this coverage, with the rules that coverage needs.
+fn covers(ruleset: &Ruleset, kind: &Kind, release_branch: Option<&str>) -> bool {
+    match kind {
+        Kind::PrBranches => {
+            ruleset.include.len() == 1
+                && ruleset.include.first().map(String::as_str) == Some(PR_BRANCHES_REF)
+        }
+        Kind::Review => includes_exactly(&ruleset.include, release_branch),
+        Kind::Update => {
+            includes_exactly(&ruleset.include, release_branch)
+                && sorted_types(ruleset).as_slice() == update_rules(release_branch)
+        }
     }
 }
 
@@ -563,16 +636,15 @@ fn check_ruleset(ruleset: &Ruleset, kind: &Kind, expected: &Expected) -> Result<
     if ruleset.enforcement != "active" {
         return Err(NotReady::RulesetInactive);
     }
-    let branch = if *kind == Kind::PrBranches {
-        PR_BRANCHES_REF
+    // A working copy covers no Release branch: its rulesets are judged on the default branch alone.
+    let covered = if expected.upstream {
+        covers(ruleset, kind, None)
     } else {
-        DEFAULT_BRANCH_REF
+        expected
+            .coverages()
+            .any(|coverage| covers(ruleset, kind, coverage))
     };
-    if ruleset.target != "branch"
-        || ruleset.include.len() != 1
-        || ruleset.include.first().map(String::as_str) != Some(branch)
-        || !ruleset.exclude.is_empty()
-    {
+    if ruleset.target != "branch" || !covered || !ruleset.exclude.is_empty() {
         return Err(NotReady::RulesetDiffers);
     }
     // A list that can't be seen is a list that can't be vouched for.
@@ -768,7 +840,7 @@ pub fn missing_steps(expected: &Expected, observed: &Observed) -> Result<Vec<Set
     let mut pr_branches = false;
     let mut legacy_review = None;
     for ruleset in &observed.rulesets {
-        let found = kind(ruleset).ok_or(NotReady::UnexpectedRuleset)?;
+        let found = kind(ruleset, expected).ok_or(NotReady::UnexpectedRuleset)?;
         let seen = match found {
             // A working copy has none: its default branch takes nothing reviewed, and a review ruleset with no bypass actor
             // refuses the merge App's sync. One exactly as setup used to make it is removed; any other is refused.
@@ -848,6 +920,38 @@ pub fn copy_review_repair(expected: &Expected, observed: &Observed) -> Option<i6
     }
 }
 
+/// One of the two rulesets to rewrite so it covers a Release branch (issue 835, slice R4), by the ID it read back under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CoverEdit {
+    pub ruleset_id: i64,
+    /// The review ruleset, or else the update ruleset.
+    pub review: bool,
+}
+
+/// The rewrites that move a managed repository's two rulesets to `expected.release_branch`, from what they may read back
+/// as now: `expected.release_branch_before` while a move is under way, else already `expected.release_branch`. Only a
+/// repository that reads back ready under one of those coverages is ever edited, and only the ruleset that doesn't already
+/// cover the new one: anything else is refused with its reason, never repaired. Each edit writes the whole ruleset as setup
+/// makes it, so nothing someone else added survives one. Never for a working copy, which covers no Release branch.
+pub fn cover_edits(expected: &Expected, observed: &Observed) -> Result<Vec<CoverEdit>, NotReady> {
+    if expected.upstream {
+        return Err(NotReady::UnexpectedRuleset);
+    }
+    verify_ready(expected, observed)?;
+    let mut edits = vec![];
+    for ruleset in &observed.rulesets {
+        let found = kind(ruleset, expected).ok_or(NotReady::UnexpectedRuleset)?;
+        if found == Kind::PrBranches || covers(ruleset, &found, expected.release_branch) {
+            continue;
+        }
+        edits.push(CoverEdit {
+            ruleset_id: ruleset.id.ok_or(NotReady::RulesetDiffers)?,
+            review: found == Kind::Review,
+        });
+    }
+    Ok(edits)
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::indexing_slicing, clippy::type_complexity)]
@@ -859,6 +963,8 @@ mod tests {
         merge_app_id: 7,
         public: true,
         upstream: false,
+        release_branch: None,
+        release_branch_before: None,
     };
 
     fn ruleset(types: &[&str]) -> Ruleset {
@@ -1613,6 +1719,214 @@ mod tests {
             assert_eq!(missing_steps(&EXPECTED, &observed), Err(reason), "case {i}");
             assert_eq!(verify_ready(&EXPECTED, &observed), Err(reason), "case {i}");
         }
+    }
+
+    /// The two rulesets as slice R4 leaves them for a Release branch named `branch` (spike R1), with the IDs GitHub gave.
+    fn covering(branch: &str) -> Vec<Ruleset> {
+        let include = vec![DEFAULT_BRANCH_REF.to_string(), release_branch_ref(branch)];
+        vec![
+            Ruleset {
+                id: Some(1),
+                name: REVIEW_RULESET_NAME.to_string(),
+                include: include.clone(),
+                ..review()
+            },
+            Ruleset {
+                id: Some(2),
+                name: UPDATE_RULESET_NAME.to_string(),
+                include,
+                bypass: Some(vec![merge_app()]),
+                ..ruleset(&["update", "creation", "deletion"])
+            },
+        ]
+    }
+
+    fn named(mut rulesets: Vec<Ruleset>) -> Vec<Ruleset> {
+        rulesets[0].id = Some(1);
+        rulesets[0].name = REVIEW_RULESET_NAME.to_string();
+        rulesets[1].id = Some(2);
+        rulesets[1].name = UPDATE_RULESET_NAME.to_string();
+        rulesets
+    }
+
+    #[test]
+    fn rulesets_covering_a_release_branch_are_ready_only_where_the_room_expects_that_branch() {
+        let release = Expected {
+            release_branch: Some("release"),
+            ..EXPECTED
+        };
+        let extended = Observed {
+            rulesets: covering("release"),
+            ..ready()
+        };
+        assert_eq!(verify_ready(&release, &extended), Ok(()));
+        // The extended update ruleset has a working copy's rules, and is still read as the update ruleset by its name and
+        // the default branch it covers, never as a `podster/pr/*` ruleset a managed repository mustn't have.
+        assert_eq!(missing_steps(&release, &extended), Ok(vec![]));
+        // A room that expects only the default branch, or another Release branch, finds it different.
+        assert_eq!(
+            verify_ready(&EXPECTED, &extended),
+            Err(NotReady::RulesetDiffers)
+        );
+        let other = Expected {
+            release_branch: Some("prod"),
+            ..EXPECTED
+        };
+        assert_eq!(
+            verify_ready(&other, &extended),
+            Err(NotReady::RulesetDiffers)
+        );
+        // And a room that expects the Release branch finds rulesets on the default branch alone different.
+        assert_eq!(
+            verify_ready(
+                &release,
+                &Observed {
+                    rulesets: named(ready().rulesets),
+                    ..ready()
+                }
+            ),
+            Err(NotReady::RulesetDiffers)
+        );
+        // Exactly those two branches: a third one, a missing `deletion`, or a second bypass actor is a difference.
+        let mut third = covering("release");
+        third[0].include.push(release_branch_ref("other"));
+        let mut no_deletion = covering("release");
+        no_deletion[1].rule_types = vec!["update".to_string(), "creation".to_string()];
+        let mut extra_bypass = covering("release");
+        if let Some(list) = extra_bypass[1].bypass.as_mut() {
+            list.push(Bypass {
+                actor_id: Some(1),
+                actor_type: "OrganizationAdmin".to_string(),
+                mode: "always".to_string(),
+            });
+        }
+        for (rulesets, reason) in [
+            (third, NotReady::RulesetDiffers),
+            (no_deletion, NotReady::UnexpectedRuleset),
+            (extra_bypass, NotReady::BypassDiffers),
+        ] {
+            assert_eq!(
+                verify_ready(
+                    &release,
+                    &Observed {
+                        rulesets,
+                        ..ready()
+                    }
+                ),
+                Err(reason)
+            );
+        }
+        // Named otherwise, or not covering the default branch, the same rules are a `podster/pr/*` ruleset, which a managed
+        // repository never has.
+        let mut renamed = covering("release");
+        renamed[1].name = "someone-elses".to_string();
+        let mut off_default = covering("release");
+        off_default[1].include = vec![release_branch_ref("release")];
+        for rulesets in [renamed, off_default] {
+            assert_eq!(
+                verify_ready(
+                    &release,
+                    &Observed {
+                        rulesets,
+                        ..ready()
+                    }
+                ),
+                Err(NotReady::UnexpectedRuleset)
+            );
+        }
+        // A working copy never covers a Release branch, whatever the room holds.
+        let copy = Expected {
+            release_branch: Some("release"),
+            ..COPY
+        };
+        let copy_ready = Observed {
+            rulesets: vec![update(), pr_branches()],
+            ..ready()
+        };
+        assert_eq!(verify_ready(&copy, &copy_ready), Ok(()));
+        assert_eq!(
+            cover_edits(&copy, &copy_ready),
+            Err(NotReady::UnexpectedRuleset)
+        );
+    }
+
+    #[test]
+    fn a_move_to_a_release_branch_edits_only_rulesets_still_on_the_old_coverage_and_refuses_anything_else(
+    ) {
+        let moving = Expected {
+            release_branch: Some("release"),
+            release_branch_before: Some(None),
+            ..EXPECTED
+        };
+        let before = Observed {
+            rulesets: named(ready().rulesets),
+            ..ready()
+        };
+        // While the move is under way, both coverages read back ready, and a half-done move does too.
+        assert_eq!(verify_ready(&moving, &before), Ok(()));
+        assert_eq!(
+            cover_edits(&moving, &before),
+            Ok(vec![
+                CoverEdit {
+                    ruleset_id: 1,
+                    review: true
+                },
+                CoverEdit {
+                    ruleset_id: 2,
+                    review: false
+                },
+            ])
+        );
+        let mut half = covering("release");
+        half[1] = named(ready().rulesets)[1].clone();
+        let half = Observed {
+            rulesets: half,
+            ..ready()
+        };
+        assert_eq!(verify_ready(&moving, &half), Ok(()));
+        assert_eq!(
+            cover_edits(&moving, &half),
+            Ok(vec![CoverEdit {
+                ruleset_id: 2,
+                review: false
+            }])
+        );
+        let done = Observed {
+            rulesets: covering("release"),
+            ..ready()
+        };
+        assert_eq!(cover_edits(&moving, &done), Ok(vec![]));
+        // From one Release branch to another: the old one's coverage is read as the move's start.
+        let onward = Expected {
+            release_branch: Some("prod"),
+            release_branch_before: Some(Some("release")),
+            ..EXPECTED
+        };
+        assert_eq!(cover_edits(&onward, &done).map(|e| e.len()), Ok(2));
+        // A ruleset on neither coverage, one with no ID, or a repository not otherwise ready is refused, never edited.
+        assert_eq!(cover_edits(&onward, &before), Err(NotReady::RulesetDiffers));
+        let mut no_id = named(ready().rulesets);
+        no_id[0].id = None;
+        assert_eq!(
+            cover_edits(
+                &moving,
+                &Observed {
+                    rulesets: no_id,
+                    ..ready()
+                }
+            ),
+            Err(NotReady::RulesetDiffers)
+        );
+        assert_eq!(
+            cover_edits(
+                &moving,
+                &Observed {
+                    actions_enabled: Some(true),
+                    ..before.clone()
+                }
+            ),
+            Err(NotReady::ActionsEnabled)
+        );
     }
 
     #[test]

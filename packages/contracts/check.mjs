@@ -431,10 +431,21 @@ for (const [schema, names] of Object.entries(PENDING)) {
     if (!/\*\*not built/i.test(`${found?.properties?.[name]?.description ?? ""}`)) problems.push(`${schema}.${name}: pending, so its description must say it isn't built`);
   }
 }
+// A field a body may leave out on purpose, because leaving it out means something: `setReleaseConfig`'s `release_branch`
+// (issue 835, slice R4) left out changes no branch, and null asks for the Preview branch, so it can't be required without
+// every older body meaning "go back". Each is named here, and must be in the schema's properties and not required.
+const OPTIONAL = { SetReleaseConfig: ["release_branch"] };
+for (const [schema, names] of Object.entries(OPTIONAL)) {
+  const found = api.components.schemas[schema];
+  for (const name of names) {
+    if (!found?.properties?.[name]) problems.push(`${schema}.${name}: optional, but not in its properties`);
+    if (found?.required?.includes(name)) problems.push(`${schema}.${name}: optional, so it mustn't be required`);
+  }
+}
 for (const schema of ["ReleaseConfig", "SetReleaseConfig", "Release", "ReleaseApproval", "ReleaseApprovalList", "AppHostnameRequest", "AppHostname", "SetAppHostname"]) {
   const found = api.components.schemas[schema];
   if (found?.additionalProperties !== false) problems.push(`${schema}: isn't closed`);
-  const named = Object.keys(found?.properties ?? {}).filter((name) => !(PENDING[schema] ?? []).includes(name));
+  const named = Object.keys(found?.properties ?? {}).filter((name) => !(PENDING[schema] ?? []).includes(name) && !(OPTIONAL[schema] ?? []).includes(name));
   if ((found?.required ?? []).slice().sort().join() !== named.sort().join()) problems.push(`${schema}: must require exactly its properties`);
 }
 

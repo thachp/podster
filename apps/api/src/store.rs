@@ -1272,6 +1272,25 @@ CREATE TABLE IF NOT EXISTS release_candidate (
   contains_live INTEGER CHECK (contains_live IS NULL OR contains_live IN (0, 1)),
   checked_at INTEGER NOT NULL CHECK (typeof(checked_at) = 'integer'),
   CHECK (live_release_id IS NOT NULL OR contains_live IS NULL));
+",
+// Step 90 (issue 835, slice R4; docs/spec/RELEASE-BRANCHES.md 3.4 and spike R1): the setup job's record of a separate
+// Release branch. `covered` is the Release branch the repository's two rulesets cover beside the default branch, once a
+// setup has started moving them; a branch the room went back from stays covered, as the design says it stays protected.
+// While `moving` is 1 the rulesets may still read back as `covered_before`, and readiness accepts either, so a move cut off
+// halfway never degrades the link. `start_sha` is the commit the current setup marks and creates the branch at, kept so a
+// later pass finds the branch it made and not one made by anyone else. `passes` and `next_at` are the job's count and its
+// next turn, null when none is owed. Names for GitHub calls only, **never in an event, a log or an agent's answer**;
+// commits and times otherwise. A new table, so the step runs again safely; forward-only. The room's erasure empties it.
+"
+CREATE TABLE IF NOT EXISTS release_branch_setup (singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+  covered TEXT CHECK (covered IS NULL OR length(covered) BETWEEN 1 AND 100),
+  covered_before TEXT CHECK (covered_before IS NULL OR length(covered_before) BETWEEN 1 AND 100),
+  moving INTEGER NOT NULL CHECK (moving IN (0, 1)),
+  start_sha TEXT CHECK (start_sha IS NULL OR length(start_sha) BETWEEN 1 AND 64),
+  passes INTEGER NOT NULL CHECK (typeof(passes) = 'integer' AND passes >= 0),
+  next_at INTEGER CHECK (next_at IS NULL OR typeof(next_at) = 'integer'),
+  updated_at INTEGER NOT NULL CHECK (typeof(updated_at) = 'integer'),
+  CHECK (moving = 1 OR covered_before IS NULL));
 "];
 
 /// A column, for a query over `task` by that name, saying whether the task is a no-code task (step 83). Every query whose

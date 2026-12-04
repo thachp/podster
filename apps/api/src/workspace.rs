@@ -110,6 +110,7 @@ mod public_claims;
 mod readiness_upkeep;
 mod release_approval;
 mod release_approvals;
+mod release_branch_setup;
 mod release_build;
 mod release_commit;
 mod release_config;
@@ -4208,6 +4209,14 @@ impl Workspace {
         {
             due = Some(due.map_or(next, |d| d.min(next)));
         }
+        // A separate Release branch's setup that's due a pass (issue 835, slice R4).
+        if let Some(next) = migrated
+            .then(|| release_branch_setup::next_due(&sql, &self.env, now))
+            .transpose()?
+            .flatten()
+        {
+            due = Some(due.map_or(next, |d| d.min(next)));
+        }
         // A task's pull request that's due a read (M5 step 7a).
         if let Some(next) = migrated
             .then(|| changes::next_due(&sql, &self.env, now))
@@ -6732,6 +6741,14 @@ impl DurableObject for Workspace {
         // Payment records a Stripe nudge marked due, read back from Stripe (issue 846, slice P3).
         if let Err(error) = self.payment_read_upkeep().await {
             console_error!("payment read upkeep failed: {:?}", error.code());
+        }
+        // A separate Release branch's setup (issue 835, slice R4): one pass, after the merge job's.
+        if let Err(error) = if deleted {
+            Ok(())
+        } else {
+            self.release_branch_setup_upkeep().await
+        } {
+            console_error!("release branch setup failed: {:?}", error.code());
         }
         // A ready link's protections and settings, read back once a day (ADR 0009's drift check).
         if let Err(error) = self.readiness_upkeep().await {

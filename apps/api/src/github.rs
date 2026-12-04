@@ -92,8 +92,7 @@ const MAX_PULL_ANSWER_BYTES: usize = 1024 * 1024;
 const MAX_BRANCH_NAME_BYTES: usize = 255;
 /// A repository Podster made has two rulesets. Reading a few more is enough to see that something else is there.
 const MAX_RULESETS_READ: usize = 5;
-pub use podster_core::provisioning::REVIEW_RULESET_NAME;
-pub const UPDATE_RULESET_NAME: &str = "podster-update";
+pub use podster_core::provisioning::{REVIEW_RULESET_NAME, UPDATE_RULESET_NAME};
 /// A working copy's own ruleset (issue 741), beside its update ruleset; a copy has no review ruleset. Its `podster/pr/*`
 /// branches are the merge App's alone.
 pub const PR_RULESET_NAME: &str = "podster-pr";
@@ -730,7 +729,14 @@ impl GitHubApp {
         })
     }
 
+    /// One of ADR 0009's two rulesets as setup makes it: on the default branch alone, or, with `release_branch`, on the
+    /// default branch and that Release branch (issue 835, slice R4), where the update ruleset also refuses `creation` and
+    /// `deletion` to everyone but the merge App (spike R1).
     fn ruleset_body(&self, review: bool) -> Value {
+        self.ruleset_body_for(review, None)
+    }
+
+    fn ruleset_body_for(&self, review: bool, release_branch: Option<&str>) -> Value {
         let rules = if review {
             json!([
                 { "type": "pull_request", "parameters": { "required_approving_review_count": 0, "dismiss_stale_reviews_on_push": false,
@@ -738,9 +744,14 @@ impl GitHubApp {
                 { "type": "required_status_checks", "parameters": { "strict_required_status_checks_policy": false,
                     "required_status_checks": [{ "context": STATUS_CONTEXT, "integration_id": self.config.merge_app_id }] } },
             ])
+        } else if release_branch.is_some() {
+            json!([{ "type": "update" }, { "type": "creation" }, { "type": "deletion" }])
         } else {
             json!([{ "type": "update" }])
         };
+        let include: Vec<String> = std::iter::once(DEFAULT_BRANCH_REF.to_string())
+            .chain(release_branch.map(podster_core::provisioning::release_branch_ref))
+            .collect();
         let bypass = if review {
             json!([])
         } else {
@@ -750,10 +761,33 @@ impl GitHubApp {
             "name": if review { REVIEW_RULESET_NAME } else { UPDATE_RULESET_NAME },
             "target": "branch",
             "enforcement": "active",
-            "conditions": { "ref_name": { "include": [DEFAULT_BRANCH_REF], "exclude": [] } },
+            "conditions": { "ref_name": { "include": include, "exclude": [] } },
             "bypass_actors": bypass,
             "rules": rules,
         })
+    }
+
+    /// Rewrites one of the two rulesets, by the ID the read-back found it under, so it covers the default branch and
+    /// `release_branch` exactly as setup makes them (issue 835, slice R4): only after `core::provisioning::cover_edits`
+    /// judged the repository ready on the coverage it is moving from. The whole ruleset is written, so nothing anyone
+    /// else added to it survives. The branch name goes only into the body, never a log.
+    pub async fn cover_release_branch(
+        &self,
+        repo_id: i64,
+        ruleset_id: i64,
+        review: bool,
+        release_branch: &str,
+    ) -> std::result::Result<(), Failure> {
+        if podster_core::release_branches::validate_branch_name(release_branch).is_err() {
+            return Err(Failure::Unreadable);
+        }
+        let token = self.token_for(repo_id).await?;
+        let path = format!("/repositories/{repo_id}/rulesets/{ruleset_id}");
+        let body = self.ruleset_body_for(review, Some(release_branch));
+        match self.send(Method::Put, &path, &token, Some(body)).await? {
+            (200, _) => Ok(()),
+            (status, _) => Err(Failure::Status(status)),
+        }
     }
 }
 
@@ -1951,6 +1985,82 @@ impl MergeApp {
             failed_at_mint: false,
             revoked,
         }
+    }
+
+    /// The heads of `branches` as GitHub reads them now, each `None` when the branch isn't there, with a token that can
+    /// read and write nothing else (issue 835, slice R4): whether a Release branch exists before its setup, the Preview
+    /// branch's head it starts from, and the Release branch's head after it is made. Any answer but `200` or `404`, or a
+    /// head that isn't a commit ID, is a read that couldn't be made.
+    pub async fn branch_heads(
+        &self,
+        repo_id: i64,
+        branches: &[&str],
+    ) -> MergeStepRead<std::result::Result<Vec<Option<String>>, Failure>> {
+        let token = match self.narrow(repo_id, TokenPermissions::OBSERVER).await {
+            Ok(token) => token,
+            Err((failure, revoked)) => {
+                return MergeStepRead {
+                    answer: Err(failure),
+                    failed_at_mint: true,
+                    revoked,
+                }
+            }
+        };
+        let mut heads = vec![];
+        let mut answer = Ok(());
+        for branch in branches {
+            let Some(branch) = plain(&Value::from(*branch), 255) else {
+                answer = Err(Failure::Unreadable);
+                break;
+            };
+            let path = format!(
+                "/repositories/{repo_id}/git/ref/{}",
+                segment(&format!("heads/{branch}"))
+            );
+            match call(Method::Get, &path, &token, None).await {
+                Ok((200, found)) => match found["object"]["sha"].as_str() {
+                    Some(sha)
+                        if valid_commit_sha(sha)
+                            && found["ref"].as_str() == Some(&format!("refs/heads/{branch}")) =>
+                    {
+                        heads.push(Some(sha.to_string()))
+                    }
+                    _ => {
+                        answer = Err(Failure::Unreadable);
+                        break;
+                    }
+                },
+                Ok((404, _)) => heads.push(None),
+                Ok((status, _)) => {
+                    answer = Err(Failure::Status(status));
+                    break;
+                }
+                Err(failure) => {
+                    answer = Err(failure);
+                    break;
+                }
+            }
+        }
+        let revoked = self.tokens.revoke_token(&token).await == Revoked::Gone;
+        MergeStepRead {
+            answer: answer.map(|()| heads),
+            failed_at_mint: false,
+            revoked,
+        }
+    }
+
+    /// Makes a room's separate Release branch at `sha` (issue 835, slice R4), exactly as a working copy's branch is made:
+    /// read first, made with `POST /git/refs` only where it isn't, and never moved. Under the rulesets only the merge App
+    /// can make it, and only at a commit it marked `podster/review` (spike R1), so the caller marks `sha` first. A `422`
+    /// says nothing about why (R1's fourth difference), so the branch is read again and what is there decides.
+    pub async fn make_release_branch(
+        &self,
+        repo_id: i64,
+        branch: &str,
+        sha: &str,
+    ) -> MergeStepRead<std::result::Result<RefStep, Failure>> {
+        let branch = plain(&Value::from(branch), 255).unwrap_or_default();
+        self.make_branch(repo_id, &branch, sha).await
     }
 
     /// The repository's default branch as GitHub reports it now, or `None` if it couldn't be read.

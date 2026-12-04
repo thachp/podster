@@ -422,6 +422,32 @@ describe("asking for a merge", () => {
   });
 });
 
+describe("with a separate Release branch (issue 835, slice R4)", () => {
+  it("reads the extended rulesets back as ready, and records the merge on the Preview branch only", async () => {
+    await ready({ rulesets: "covering" });
+    const r = await requested();
+    await inRoom(r.id, (sql) => {
+      sql.exec("INSERT INTO release_branches (singleton, release_branch, state, set_by, set_at) VALUES (1, 'release', 'ready', ?, 1)", OWNER.id);
+      sql.exec("INSERT INTO release_branch_setup (singleton, covered, moving, passes, updated_at) VALUES (1, 'release', 0, 0, 1)");
+      sql.exec("INSERT INTO release_branch_move (branch_role, sha, kind, recorded_at) VALUES ('release', ?, 'start', 1)", "a1".repeat(20));
+    });
+    await pass(r.id);
+    expect(await change(r.id, r.task)).toMatchObject({ merge_state: "succeeded", merge_sha: MERGED });
+    expect(await inRoom(r.id, (sql) => sql.exec("SELECT status FROM repo_link").one().status)).toBe("ready");
+    // The Release branch's head is still its start: a merge to the Preview branch reaches it only by a promotion.
+    expect(await releaseMoves(r.id)).toEqual([{ kind: "start", sha: "a1".repeat(20), task_id: null }]);
+    expect(await inRoom(r.id, (sql) => sql.exec("SELECT kind, sha FROM release_branch_move WHERE branch_role = 'preview'").toArray())).toEqual([{ kind: "merge", sha: MERGED }]);
+  });
+
+  it("degrades a link whose rulesets cover a Release branch the room never set", async () => {
+    await ready({ rulesets: "covering" });
+    const r = await requested();
+    await pass(r.id);
+    expect(await inRoom(r.id, (sql) => sql.exec("SELECT status, status_reason FROM repo_link").one())).toEqual({ status: "degraded", status_reason: "ruleset_differs" });
+    expect(await change(r.id, r.task)).toMatchObject({ merge_state: "failed" });
+  });
+});
+
 describe("an independent review (the owner's decision of 2026-11-11 on review A1)", () => {
   /** A room whose task `reviewer` approved at `HEAD`, with a merge grant for `MERGER` and the job held. */
   async function approvedBy(reviewer: Who) {

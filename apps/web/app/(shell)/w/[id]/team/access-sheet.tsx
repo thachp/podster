@@ -12,6 +12,7 @@ import { AgentActionsMenu } from "../../../agents/agent-actions-menu";
 import type { AgentConnection } from "../../../agents/model";
 import type { GatewayResult } from "@/lib/gateway/result";
 import { ConfirmDialog } from "./confirm-action";
+import { SpecialistsPanel } from "./specialists-panel";
 import { FIELD, MOBILE_TARGET } from "./field";
 import { accessLabel, isExternal, matchingPreset, memberScopes, membersOf, PRESET_LABELS, PRESET_ROLES, PRESET_SCOPES, PRESET_SUMMARIES, presetOptions, roleLabel, SCOPE_CHOICES, widensAccess, type Member, type RoleRead, type Scopes, type Viewer } from "./model";
 import { Notice } from "@/components/design-system/layout";
@@ -259,6 +260,9 @@ export function AccessBody({ api, data, roomId, roomName, viewer, label, orgName
           </div>
         </section>
       )}
+
+      {/* Which of its Runner's specialists it may run here (issue 749): owner and human admins; members get one line. */}
+      {data.ended ? null : <SpecialistsPanel roomId={roomId} agentId={member.principal_id} agentName={label} manages={canManage} archived={data.archived} />}
 
       <section aria-labelledby="access-services" className="space-y-1">
         <h3 id="access-services" className="font-medium">

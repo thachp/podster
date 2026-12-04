@@ -62,16 +62,16 @@ pub(super) enum PaymentRoute {
     Checkout,
 }
 
-fn now() -> i64 {
+pub(super) fn now() -> i64 {
     Date::now().as_millis() as i64
 }
 
-fn refused(refusal: PaymentRefusal) -> ApiError {
+pub(super) fn refused(refusal: PaymentRefusal) -> ApiError {
     ApiError::api(refusal.status(), refusal.code())
 }
 
 /// The record of a task, with its funding row (step 97) beside it.
-fn load(sql: &SqlStorage, task_id: &str) -> R<Option<Value>> {
+pub(super) fn load(sql: &SqlStorage, task_id: &str) -> R<Option<Value>> {
     Ok(rows(
         sql,
         "SELECT p.*, COALESCE(f.checkout_attempt, 0) AS checkout_attempt, f.failure_code, COALESCE(f.read_failures, 0) AS read_failures
@@ -82,7 +82,7 @@ fn load(sql: &SqlStorage, task_id: &str) -> R<Option<Value>> {
     .next())
 }
 
-fn load_by_id(sql: &SqlStorage, id: &str) -> R<Option<Value>> {
+pub(super) fn load_by_id(sql: &SqlStorage, id: &str) -> R<Option<Value>> {
     Ok(rows(
         sql,
         "SELECT p.*, COALESCE(f.checkout_attempt, 0) AS checkout_attempt, f.failure_code, COALESCE(f.read_failures, 0) AS read_failures
@@ -93,7 +93,7 @@ fn load_by_id(sql: &SqlStorage, id: &str) -> R<Option<Value>> {
     .next())
 }
 
-fn status_of(row: &Value) -> R<Status> {
+pub(super) fn status_of(row: &Value) -> R<Status> {
     row["status"]
         .as_str()
         .and_then(Status::from_name)
@@ -112,7 +112,7 @@ fn found_of(row: &Value) -> R<Found<'_>> {
 }
 
 /// The contract's `TaskPayment`: no Stripe ID, URL, name or email.
-fn record_json(row: &Value) -> Value {
+pub(super) fn record_json(row: &Value) -> Value {
     json!({
         "id": row["id"], "task_id": row["task_id"], "status": row["status"], "version": row["version"],
         "amount_minor": row["amount_minor"], "currency": row["currency"], "fee_minor": row["fee_minor"],
@@ -239,7 +239,7 @@ fn payee_of(sql: &SqlStorage, task: &Task) -> R<Option<String>> {
 }
 
 /// Records a payment event: IDs only, the payer as its subject, delivered to `to` when they're still here.
-fn event(
+pub(super) fn event(
     sql: &SqlStorage,
     kind: &str,
     actor: &str,
@@ -266,7 +266,7 @@ fn event(
 }
 
 /// The task, if the caller may read it, and the caller as a person who may use payment routes.
-fn readable_task(sql: &SqlStorage, caller: &Caller, task_id: &str) -> R<Task> {
+pub(super) fn readable_task(sql: &SqlStorage, caller: &Caller, task_id: &str) -> R<Task> {
     let task = load_task(sql, task_id)?.ok_or_else(ApiError::task_not_found)?;
     ApiError::from_verdict(authorize_task(caller, &task, TaskAction::Read))?;
     Ok(task)
@@ -303,7 +303,7 @@ fn budget_body(body: &Value) -> R<(i64, String, Option<i64>)> {
 }
 
 /// Exactly `version`.
-fn version_body(body: &Value) -> R<i64> {
+pub(super) fn version_body(body: &Value) -> R<i64> {
     body.as_object()
         .filter(|f| f.len() == 1)
         .and_then(|f| f.get("version"))
@@ -412,7 +412,7 @@ fn remove_budget(
 /// Owes the ledger the close of a record's reservation, in the caller's transaction (the lifecycle checklist's
 /// at-least-once rule; PR 955's review, L2). The room then closes it, and keeps trying on its alarm until the ledger says
 /// it's closed. Closing twice is closing once.
-fn owe_ledger_close(sql: &SqlStorage, payment: &str, now: i64) -> R<()> {
+pub(super) fn owe_ledger_close(sql: &SqlStorage, payment: &str, now: i64) -> R<()> {
     let ledger = ledger_name(sql)?;
     exec(
         sql,
@@ -767,10 +767,16 @@ fn settle(sql: &SqlStorage, due: &Due, started: i64, read: Option<&Read>) -> R<R
             )?;
         }
         ReadMove::FailedAfterFunding => {
+            // Once a transfer attempt may have made one (slice P6), the review is the transfer's to settle: its row and key
+            // stay as they are.
+            let reason = podster_core::payment_release::review_reason_for(
+                REVIEW_PAYMENT_FAILED,
+                super::payment_release::transfer_of(sql, id)?,
+            );
             exec(
                 sql,
                 "UPDATE task_payment SET status = 'needs_review', review_reason = ?, version = version + 1, updated_at = ? WHERE id = ?",
-                vec![REVIEW_PAYMENT_FAILED.into(), now.into(), id.into()],
+                vec![reason.into(), now.into(), id.into()],
             )?;
             event(
                 sql,
@@ -943,7 +949,7 @@ impl Workspace {
         Ok(())
     }
 
-    fn room_id(&self) -> R<String> {
+    pub(super) fn room_id(&self) -> R<String> {
         rows(
             &self.state.storage().sql(),
             "SELECT id FROM workspace",
@@ -956,7 +962,12 @@ impl Workspace {
 
     /// The payment routes' gates, in order: people only, then the test key, then, for what puts new money in, the kill
     /// switch and the room's visibility.
-    fn payment_gates(&self, sql: &SqlStorage, caller: &Caller, adds_money: bool) -> R<()> {
+    pub(super) fn payment_gates(
+        &self,
+        sql: &SqlStorage,
+        caller: &Caller,
+        adds_money: bool,
+    ) -> R<()> {
         podster_policy::payouts::authorize_person(caller.kind).map_err(crate::payouts::refused)?;
         if !key_is_test(&self.env) {
             return Err(payments_off());
@@ -1089,7 +1100,7 @@ impl Workspace {
     }
 
     /// The payee's readiness and account, by their own object. Not ready when it can't say.
-    async fn payee_standing(&self, person: &str) -> R<Option<String>> {
+    pub(super) async fn payee_standing(&self, person: &str) -> R<Option<String>> {
         if !crate::payouts::is_person_id(person) {
             return Ok(None);
         }
@@ -1390,7 +1401,7 @@ fn record_session(
 
 /// One row of `stripe_object_index`, routing a nudge for `object` to this room's task. Written once; a second write of
 /// the same object is the same row.
-async fn index(env: &Env, object: &str, kind: &str, room: &str, task: &str) -> R<()> {
+pub(super) async fn index(env: &Env, object: &str, kind: &str, room: &str, task: &str) -> R<()> {
     env.d1("DB")?
         .prepare("INSERT OR IGNORE INTO stripe_object_index (object_id, kind, workspace_id, task_id, created_at) VALUES (?, ?, ?, ?, ?)")
         .bind(&[
@@ -1406,6 +1417,6 @@ async fn index(env: &Env, object: &str, kind: &str, room: &str, task: &str) -> R
 }
 
 /// Stripe didn't give a usable answer. Never Stripe's text.
-fn unavailable(_: Failure) -> ApiError {
+pub(super) fn unavailable(_: Failure) -> ApiError {
     ApiError::api(502, "provider_unavailable")
 }

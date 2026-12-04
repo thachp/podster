@@ -493,12 +493,29 @@ describe("a separate Release branch (issue 835, slice R4)", () => {
     expect([deleted.status, ((await deleted.json()) as any).message]).toEqual([422, "Cannot delete this branch"]);
   });
 
-  it("gets its setup table when the room runs step 90, and runs it again keeping what it holds", async () => {
+  it("refuses every branch change while Ship is off, going back included, and changes nothing", async () => {
+    const r = await room();
+    await switchedOn(async () => {
+      expect((await setBranch(r, "release")).status).toBe(200);
+      await jobPass(r);
+      expect((await branches(r)).branches_state).toBe("ready");
+      await inRoom(r.room, (sql) => sql.exec("INSERT INTO ship_setting (singleton, enabled, changed_by, changed_at) VALUES (1, 0, ?, 1)", r.owner.id));
+      for (const asked of ["production", null]) {
+        const refused = await setBranch(r, asked);
+        expect([refused.status, refused.code], String(asked)).toEqual([409, "ship_off"]);
+      }
+      expect(await branches(r)).toEqual({ release_branch: "release", branches_state: "ready", branches_reason: null, version: 4 });
+    });
+    expect(await setup(r)).toMatchObject({ releasing: "release", owed: 0 });
+    expect((await branchEvents(r)).length).toBe(2);
+  });
+
+  it("gets its setup table when the room runs step 92, and runs it again keeping what it holds", async () => {
     const r = await room();
     const newest = await inRoom(r.room, (sql) => {
       sql.exec("INSERT INTO release_branch_setup (singleton, covered, moving, passes, updated_at) VALUES (1, 'release', 0, 0, 1)");
       const version = schemaVersionOf(sql);
-      rewindTo(sql, 90);
+      rewindTo(sql, 92);
       return version;
     });
     await switchedOn(async () => {

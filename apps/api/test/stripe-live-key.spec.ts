@@ -78,4 +78,26 @@ describe("a live key", () => {
     // The stand-in is shared with the other projects' files, which do write: only this record's calls count.
     expect((await stripeCalls("path=/v1/transfers")).filter((c) => c.idempotencyKey?.includes(pay) || c.body.includes(pay))).toEqual([]);
   });
+
+  it("answers payments_off on every payout route, an operator's included, and makes nothing (slice P4)", async () => {
+    const someone = `per_Slk${Date.now().toString(36)}`;
+    const as = (id: string) => signed({ kind: "person", org: ORG, orgs: [ORG], admin_orgs: [], org_since: { [ORG]: 1 } }).setSubject(id).sign(key);
+    for (const [who, method, path, body] of [
+      [someone, "GET", "/v1/me/payouts", undefined],
+      [someone, "POST", "/v1/me/payouts/onboarding", undefined],
+      ["per_operator_one", "POST", `/v1/operator/people/${someone}/payouts`, { approved: true, reason: "pilot_invite" }],
+      ["per_operator_one", "POST", `/v1/operator/people/${someone}/payer`, { approved: true, reason: "pilot_invite" }],
+    ] as const) {
+      const answer = await SELF.fetch(`https://api.internal${path}`, {
+        method,
+        headers: { "x-podster-assertion": await as(who), "content-type": "application/json", "idempotency-key": `slk-${path}` },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      expect([answer.status, ((await answer.json()) as any).error?.code], path).toEqual([404, "payments_off"]);
+    }
+    const tables = await runInDurableObject(BINDINGS.PRINCIPAL.get(BINDINGS.PRINCIPAL.idFromName(someone)), (_: any, state: any) =>
+      state.storage.sql.exec("SELECT name FROM sqlite_master WHERE type = 'table'").toArray().map((r: any) => r.name));
+    expect(tables).not.toContain("payout_account");
+    expect((await stripeCalls("path=/v1/accounts")).filter((c) => (c.idempotencyKey ?? "").includes(someone))).toEqual([]);
+  });
 });

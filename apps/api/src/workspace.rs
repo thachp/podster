@@ -3922,9 +3922,13 @@ impl Workspace {
         // A notice whose outbox row a removal took goes with it, so it can never ride on a later row.
         exec(&sql, "DELETE FROM outbox_notice WHERE NOT EXISTS (SELECT 1 FROM outbox o
           WHERE o.event_id = outbox_notice.event_id AND o.recipient_principal_id = outbox_notice.recipient_principal_id)", vec![])?;
-        let pending = rows(&sql, "SELECT o.event_id, o.recipient_principal_id, o.attempts, n.kind AS notice, e.seq, e.type, e.actor_id, e.task_id, e.created_at, e.subject_id
+        exec(&sql, "DELETE FROM outbox_idea_notice WHERE NOT EXISTS (SELECT 1 FROM outbox o
+          WHERE o.event_id = outbox_idea_notice.event_id AND o.recipient_principal_id = outbox_idea_notice.recipient_principal_id)", vec![])?;
+        // An Ideas notice is in its own table (step 95); a delivery has at most one notice, in one table or the other.
+        let pending = rows(&sql, "SELECT o.event_id, o.recipient_principal_id, o.attempts, COALESCE(n.kind, i.kind) AS notice, e.seq, e.type, e.actor_id, e.task_id, e.created_at, e.subject_id
           FROM outbox o JOIN event e ON e.id = o.event_id
           LEFT JOIN outbox_notice n ON n.event_id = o.event_id AND n.recipient_principal_id = o.recipient_principal_id
+          LEFT JOIN outbox_idea_notice i ON i.event_id = o.event_id AND i.recipient_principal_id = o.recipient_principal_id
           WHERE o.recipient_principal_id NOT IN (SELECT recipient_principal_id FROM outbox WHERE next_attempt_at > ?)
           ORDER BY e.seq LIMIT ?", vec![now.into(), OUTBOX_BATCH.into()])?;
         let mut waiting: Vec<String> = Vec::new();
@@ -3976,6 +3980,11 @@ impl Workspace {
                 exec(
                     &sql,
                     "DELETE FROM outbox_notice WHERE event_id = ? AND recipient_principal_id = ?",
+                    key.clone(),
+                )?;
+                exec(
+                    &sql,
+                    "DELETE FROM outbox_idea_notice WHERE event_id = ? AND recipient_principal_id = ?",
                     key.clone(),
                 )?;
                 exec(
@@ -5762,6 +5771,17 @@ impl Workspace {
                     stops_when_archived,
                     test_fail,
                     move |sql, who, now| ideas::handle_update(sql, &who.caller, &idea, &body, now),
+                )
+            }
+            (Method::Delete, ["ideas", idea, "attachments", file]) => {
+                let (idea, file) = ((*idea).to_string(), (*file).to_string());
+                self.command(
+                    &identity,
+                    key,
+                    hash,
+                    stops_when_archived,
+                    test_fail,
+                    move |sql, who, now| ideas::handle_detach(sql, &who.caller, &idea, &file, now),
                 )
             }
             (Method::Post, ["ideas", idea, verb @ ("withdraw" | "erase")]) => {

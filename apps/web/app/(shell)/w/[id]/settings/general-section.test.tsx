@@ -5,7 +5,7 @@ import { setUrl } from "@/test/next-navigation";
 import { boundaryProblems, clientComponents } from "@/test/client-boundary";
 
 const OFF = { ok: false, status: 404, code: "not_found" };
-const state = vi.hoisted(() => ({ room: null as unknown, me: "per_owner", asked: [] as string[], repository: null as unknown, release: null as unknown, visibility: null as unknown }));
+const state = vi.hoisted(() => ({ room: null as unknown, me: "per_owner", asked: [] as string[], repository: null as unknown, release: null as unknown, visibility: null as unknown, ideas: null as unknown }));
 vi.mock("react", async (original) => ({ ...(await original<object>()), cache: <T,>(fn: T) => fn }));
 vi.mock("@/lib/gateway/server", () => ({
   gatewayQuery: async (path: string) => {
@@ -14,6 +14,7 @@ vi.mock("@/lib/gateway/server", () => ({
     if (path === "/api/v1/workspaces/ws_1/repository") return state.repository;
     if (path === "/api/v1/workspaces/ws_1/release-config") return state.release;
     if (path === "/api/v1/workspaces/ws_1/visibility") return state.visibility;
+    if (path === "/api/v1/workspaces/ws_1/ideas/settings" && state.ideas) return state.ideas;
     if (path === "/api/orgs/org_a/members") return { ok: true, data: { members: [{ person_id: "per_admin", name: "Ada" }] } };
     return { ok: false, status: 404, code: "not_found" };
   },
@@ -37,6 +38,7 @@ beforeEach(() => {
   state.repository = linked;
   state.release = releaseOn;
   state.visibility = { ok: true, data: fullVisibility() };
+  state.ideas = null;
 });
 
 const preview = { archived: false, context: null, goal: "Ship it", name: "Launch room", openings: [], participant_count: 1, person_review: true, topic: null, workflow: "general" };
@@ -71,7 +73,7 @@ describe("Settings' sections", () => {
 describe("General, for the owner", () => {
   it("shows the workroom at a glance from the reads it already had", async () => {
     await show();
-    expect(state.asked.toSorted()).toEqual(["/api/orgs/org_a/members", "/api/v1/workspaces/ws_1", "/api/v1/workspaces/ws_1/release-config", "/api/v1/workspaces/ws_1/repository", "/api/v1/workspaces/ws_1/visibility"]);
+    expect(state.asked.toSorted()).toEqual(["/api/orgs/org_a/members", "/api/v1/workspaces/ws_1", "/api/v1/workspaces/ws_1/ideas/settings", "/api/v1/workspaces/ws_1/release-config", "/api/v1/workspaces/ws_1/repository", "/api/v1/workspaces/ws_1/visibility"]);
     expect(row("Who can see it")).toHaveTextContent("Private");
     expect(row("Code")).toHaveTextContent("podsterdev/launch-room");
     expect(row("Goes live at")).toHaveTextContent("launch-room.podster.site");
@@ -195,7 +197,7 @@ describe("General, for someone who doesn't manage the room", () => {
 
   it("shows a member the values their reads answer, read-only, and spends no release read", async () => {
     await show();
-    expect(state.asked.toSorted()).toEqual(["/api/v1/workspaces/ws_1", "/api/v1/workspaces/ws_1/repository", "/api/v1/workspaces/ws_1/visibility"]);
+    expect(state.asked.toSorted()).toEqual(["/api/v1/workspaces/ws_1", "/api/v1/workspaces/ws_1/ideas/settings", "/api/v1/workspaces/ws_1/repository", "/api/v1/workspaces/ws_1/visibility"]);
     expect(row("Name")).toHaveTextContent("Launch room");
     expect(row("Who can see it")).toHaveTextContent("Public");
     expect(within(row("Who can see it")).queryByRole("link")).toBeNull();
@@ -371,5 +373,47 @@ describe("Shipping's Ship switch (issue 891, ruling 23)", () => {
     expect(within(ship).queryByRole("switch")).toBeNull();
     expect(ship).toHaveTextContent("Off");
     expect(ship).toHaveTextContent("The owner and human admins can change this.");
+  });
+});
+
+describe("General's Ideas rows (issue 919)", () => {
+  const ideas = (over: Record<string, unknown> = {}, can: Record<string, boolean> = {}) => ({ ok: true, data: { enabled: false, monthly_limit: 3, sent_this_month: 0, remaining: 3, resets_at: 0, blocked: false, policy_version: 3, blocks: [], ...over, can: { submit: false, triage: true, switch: true, block: true, ...can } } });
+
+  it("gives the owner the Ideas switch beside Cycles, off by default, with no monthly limit while it's off", async () => {
+    state.ideas = ideas();
+    await show();
+    const ideasRow = row("Ideas");
+    expect(within(ideasRow).getByRole("switch", { name: "Ideas" })).toHaveAttribute("aria-checked", "false");
+    expect(ideasRow).toHaveTextContent("Only the workroom's owner can change this.");
+    expect(screen.queryByRole("region", { name: "Ideas per person each month" })).toBeNull();
+    // Beside Cycles, in Planning.
+    const labels = [...document.querySelectorAll('[data-slot="compact-row"] h2')].map((heading) => heading.textContent);
+    expect(labels.indexOf("Ideas")).toBe(labels.indexOf("Cycles") + 1);
+  });
+
+  it("shows the monthly limit while it's on, as a choice of 1 to 20 for the owner", async () => {
+    state.ideas = ideas({ enabled: true, monthly_limit: 5 });
+    await show();
+    const limit = within(row("Ideas per person each month")).getByRole("combobox", { name: "Ideas per person each month" });
+    expect(limit).toHaveValue("5");
+    expect(within(limit).getAllByRole("option")).toHaveLength(20);
+  });
+
+  it("shows anyone else whether it's on, and no switch: only the owner turns it (an admin included)", async () => {
+    state.ideas = ideas({ enabled: true, policy_version: undefined }, { switch: false });
+    await show();
+    expect(within(row("Ideas")).queryByRole("switch")).toBeNull();
+    expect(row("Ideas")).toHaveTextContent("On");
+    expect(within(row("Ideas per person each month")).queryByRole("combobox")).toBeNull();
+    expect(row("Ideas per person each month")).toHaveTextContent("3");
+  });
+
+  it("leaves the rows out where the read is refused, and says so on an outage", async () => {
+    await show();
+    expect(screen.queryByRole("region", { name: "Ideas" })).toBeNull();
+    state.ideas = { ok: false, status: 503, code: "error" };
+    document.body.innerHTML = "";
+    await show();
+    expect(row("Ideas")).toHaveTextContent("Couldn't refresh.");
   });
 });

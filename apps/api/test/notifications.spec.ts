@@ -90,7 +90,7 @@ describe("personal notifications (issue 790)", () => {
     expect(page.incomplete).toBe(false);
     const mine = page.items.filter((item) => item.workspace_id === room);
     expect(mine).toHaveLength(1);
-    expect(mine[0]).toEqual({ id: expect.stringMatching(/^ntf_[0-9a-f]{32}$/), kind: "review_request", workspace_id: room, task_id: task, release_id: null, actor_id: DOER.id, created_at: expect.any(Number), read: false, done: false });
+    expect(mine[0]).toEqual({ id: expect.stringMatching(/^ntf_[0-9a-f]{32}$/), kind: "review_request", workspace_id: room, task_id: task, release_id: null, idea_id: null, actor_id: DOER.id, created_at: expect.any(Number), read: false, done: false });
     // Nothing for the requester or the doer: a submission asks the reviewer, and nobody else.
     for (const who of [OWNER, DOER]) expect((await list(who)).items.filter((item) => item.workspace_id === room)).toEqual([]);
   });

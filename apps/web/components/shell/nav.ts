@@ -1,4 +1,4 @@
-import { Bot, CalendarCheck, Compass, FileText, GitBranch, History, LayoutGrid, Plus, Rocket, Settings, SquareKanban, Users, type LucideIcon } from "lucide-react";
+import { Bot, CalendarCheck, Compass, FileText, GitBranch, History, LayoutGrid, Lightbulb, Plus, Rocket, Settings, SquareKanban, Users, type LucideIcon } from "lucide-react";
 
 export type NavItem = { href: string; label: string; icon: LucideIcon; match: string[] };
 
@@ -70,6 +70,8 @@ export const ROOM_PAGES: RoomPage[] = [
   // Its own icon, apart from Brief's document (issue 837). Left out of the Sidebar and ⌘K while the room has Decisions off.
   { segment: "decisions", label: "Decisions", icon: GitBranch },
   { segment: "tasks", label: "Board", icon: SquareKanban },
+  // Ideas (issue 919), after the Board as the demo has it: shown only as `ideasOn` says, and a direct link still reaches it.
+  { segment: "ideas", label: "Ideas", icon: Lightbulb },
   { segment: "ship", label: "Ship", icon: Rocket },
   { segment: "activity", label: "History", icon: History, also: ["collaboration"] },
   { segment: "team", label: "Team", icon: Users },
@@ -81,9 +83,13 @@ export const ROOM_PAGES: RoomPage[] = [
  * releases as its sections, is read-only for those the server doesn't let manage it, so nothing is `manageOnly` today; the
  * flag stays for a page that is.
  */
-/** Decisions and Ship are left out while the room has them off (issues 837 and 891); a direct link still reaches each page. */
-export const visibleRoomPages = (canManage: boolean, decisionsOn = true, shipOn = true) =>
-  ROOM_PAGES.filter((page) => (!page.manageOnly || canManage) && (decisionsOn || page.segment !== "decisions") && (shipOn || page.segment !== "ship"));
+/**
+ * Decisions and Ship are left out while the room has them off (issues 837 and 891); a direct link still reaches each page.
+ * Ideas (issue 919) is left out unless the room's layout says to show it (the demo's `ideaNavOn`): while it's on, and while
+ * it's off to those who triage or sent one, once the room has any.
+ */
+export const visibleRoomPages = (canManage: boolean, decisionsOn = true, shipOn = true, ideasOn = false) =>
+  ROOM_PAGES.filter((page) => (!page.manageOnly || canManage) && (decisionsOn || page.segment !== "decisions") && (shipOn || page.segment !== "ship") && (ideasOn || page.segment !== "ideas"));
 
 /** The room ID ends at a slash or the end, so `/w/ws_1.x/tasks` isn't read as room `ws_1`. */
 const ROOM_PATH = /^\/w\/([\w-]{1,128})(?=\/|$)(?:\/([\w-]+)(?=\/|$))?/;

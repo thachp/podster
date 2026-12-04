@@ -200,7 +200,7 @@ for (const id of ["archiveTask", "restoreTask"]) if (!personOnly.includes(id)) p
 // agent tool reaches an idea, its count or its triage.
 {
   const ideaOps = [...operations].filter(([, found]) => /^\/v1\/workspaces\/\{ws\}\/ideas(?:\/|$)/.test(found.path));
-  if (ideaOps.length !== 17) problems.push(`ideas: expected 17 operations, found ${ideaOps.length}`);
+  if (ideaOps.length !== 18) problems.push(`ideas: expected 18 operations, found ${ideaOps.length}`);
   for (const [id] of ideaOps) if (!personOnly.includes(id)) problems.push(`${id}: an Ideas operation must be person_only`);
   for (const cap of Object.values(capabilities)) if (operations.get(cap.operation)?.path.includes("/ideas")) problems.push(`${cap.operation}: an Ideas operation can't be a capability`);
 }

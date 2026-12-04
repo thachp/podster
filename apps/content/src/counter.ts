@@ -18,6 +18,14 @@
 //   binding, which only this Worker's configuration declares. It answers one request, and nothing else.
 // - **Logs nothing.**
 //
+// **The read-dispatch counter** (F-1 of the M6 security review, fixed by option A, the owner's choice of 2026-12-03)
+// is the same class, the same rule and the same request, in a second object for each app, named `reads:<label>`. A
+// label is lower-case letters and digits only, so no app's write object can take that name. It counts every `GET` and
+// `HEAD` that reaches an app's code, against its own cap from its own two settings, so an app's store writes made
+// while handling reads are bounded per app as its write requests are. Its refusals are the content Worker's
+// `read_budget_spent` and `read_budget_unknown`: the object answers in the write counter's words, and `readCounter`
+// renames them.
+//
 // Its reads and its write of the count run in one request's turn, with no other wait between them, so the runtime's
 // input gate keeps another request from reading the count between them; its output gate holds the answer until the
 // write is stored, so a write is admitted only once it is counted.
@@ -164,6 +172,47 @@ export function writeCounter(namespace: CounterNamespace, cap: WriteCap | null):
       } catch {
         return UNKNOWN;
       }
+    },
+  };
+}
+
+/** Why a code-running read is refused by the read-dispatch counter, by its code: the write counter's two, for reads. */
+export type ReadRefusal = { code: "read_budget_spent"; retryAfterMs: bigint } | { code: "read_budget_unknown" };
+
+/** The status for each, as the write cap's: spent is `429` with a `Retry-After`, unknown is `503`. */
+export const READ_BUDGET_REFUSAL_STATUS: Readonly<Record<ReadRefusal["code"], number>> = {
+  read_budget_spent: 429,
+  read_budget_unknown: 503,
+};
+
+/** Whether a code-running read may pass, as the read-dispatch counter answered. */
+export type ReadAdmission = { ok: true } | { ok: false; refusal: ReadRefusal };
+
+/** What the content Worker asks before it sends a read on to an app's code: one read, for one app, by its label. */
+export interface ReadGate {
+  admit(label: string): Promise<ReadAdmission>;
+}
+
+/**
+ * The name of an app's read-dispatch object: `reads:` and its label. A label holds no `:`, so it is never the name of
+ * an app's write object, which is the bare label.
+ */
+export const readObjectName = (label: string) => `reads:${label}`;
+
+/**
+ * The content Worker's side of the read-dispatch counter (F-1, option A): asks the app's read object to count one
+ * read, by the same rule and in the same form as a write. With no cap, from settings missing or malformed, it asks
+ * nothing and refuses. Anything the write counter's side would take as unknown is unknown here. It never throws.
+ */
+export function readCounter(namespace: CounterNamespace, cap: WriteCap | null): ReadGate {
+  const counter = writeCounter(namespace, cap);
+  return {
+    async admit(label) {
+      const admission = await counter.admit(readObjectName(label));
+      if (admission.ok) return { ok: true };
+      return admission.refusal.code === "write_budget_spent"
+        ? { ok: false, refusal: { code: "read_budget_spent", retryAfterMs: admission.refusal.retryAfterMs } }
+        : { ok: false, refusal: { code: "read_budget_unknown" } };
     },
   };
 }

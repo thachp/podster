@@ -940,7 +940,7 @@ paths:
     delete:
       operationId: unblockIdeaSender
       tags: [commands]
-      summary: "Let a blocked person send ideas here again. Who may is `blockIdeaSender`'s. Records `idea.unblocked`, IDs only, with an audit entry; unblocking someone who isn't blocked changes nothing. Answers `person_id` and `blocked`. People only (IDEAS.md, phase 1): an agent, of any role or preset, the Coordinator agent included, gets 403 `person_only` and changes nothing."
+      summary: "Let a blocked person send ideas here again. Who may is `blockIdeaSender`'s. Any block may be lifted, one left on someone who has since become the owner or a human admin included. Records `idea.unblocked`, IDs only, with an audit entry; unblocking someone who isn't blocked changes nothing. Answers `person_id` and `blocked`. People only (IDEAS.md, phase 1): an agent, of any role or preset, the Coordinator agent included, gets 403 `person_only` and changes nothing."
       parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
       responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}/ideas:
@@ -1018,7 +1018,7 @@ paths:
     post:
       operationId: archiveIdea
       tags: [commands]
-      summary: "Archive an idea that isn't `new`: it leaves the inbox for `view=archived` and stays readable by its ID, frozen until it's restored. A `new` or already archived idea is 409 `invalid_transition`. Its status, history and task never change. At its current `version`, or 409 `version_conflict`. The room's owner, a human admin or a person Coordinator, its own sender's idea included; any other person gets 403 `not_allowed`. Records `idea.archived`, IDs only, in triagers' history. People only (IDEAS.md, phase 1): an agent, of any role or preset, the Coordinator agent included, gets 403 `person_only` and changes nothing."
+      summary: "Archive an idea that isn't `new`: it leaves the inbox for `view=archived` and stays readable by its ID, frozen until it's restored. A `new` or already archived idea is 409 `invalid_transition`. Its status, history and task never change. At its current `version`, or 409 `version_conflict`. The room's owner, a human admin or a person Coordinator, never on their own idea, 403 `self_triage`; any other person gets 403 `not_allowed`. Records `idea.archived`, IDs only, in triagers' history. People only (IDEAS.md, phase 1): an agent, of any role or preset, the Coordinator agent included, gets 403 `person_only` and changes nothing."
       parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/IdeaVersion" } } } }
       responses: { "200": { description: The idea, content: { application/json: { schema: { $ref: "#/components/schemas/Idea" } } } }, default: { $ref: "#/components/responses/Error" } }
@@ -1027,7 +1027,7 @@ paths:
     post:
       operationId: restoreIdea
       tags: [commands]
-      summary: "Restore an archived idea to the inbox, as it was. One that isn't archived is 409 `invalid_transition`. Who may is `archiveIdea`'s. Records `idea.restored`, IDs only, in triagers' history. People only (IDEAS.md, phase 1): an agent, of any role or preset, the Coordinator agent included, gets 403 `person_only` and changes nothing."
+      summary: "Restore an archived idea to the inbox, as it was. One that isn't archived is 409 `invalid_transition`. Who may is `archiveIdea`'s, never on their own idea (`self_triage`). Records `idea.restored`, IDs only, in triagers' history. People only (IDEAS.md, phase 1): an agent, of any role or preset, the Coordinator agent included, gets 403 `person_only` and changes nothing."
       parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/IdeaVersion" } } } }
       responses: { "200": { description: The idea, content: { application/json: { schema: { $ref: "#/components/schemas/Idea" } } } }, default: { $ref: "#/components/responses/Error" } }
@@ -1045,7 +1045,7 @@ paths:
     post:
       operationId: eraseIdea
       tags: [commands]
-      summary: "Its sender erases their idea's title and description, in any state, at its current `version` (IDEAS.md section 10). It leaves an ID-only row, so the month's count stays right, with its status history and any task made from it, which keeps what the triager wrote. A `new` idea is withdrawn too. Once only: an erased idea is 409 `invalid_transition`. Allowed while Ideas is off and in an archived room. A triager gets 403 `not_allowed`, and anyone who can't read it 404 `idea_not_found`. Records `idea.erased`, IDs only, in triagers' history. People only (IDEAS.md, phase 1): an agent, of any role or preset, the Coordinator agent included, gets 403 `person_only` and changes nothing."
+      summary: "Its sender erases their idea's title and description, in any state, at its current `version` (IDEAS.md section 10). It leaves an ID-only row, so the month's count stays right, with its status history and any task made from it, which keeps what the triager wrote. A `new` idea is withdrawn too. Once only: an erased idea is 409 `invalid_transition`. Allowed while Ideas is off and in an archived room. In the same transaction the room scrubs the idea's title and description from every answer it keeps for a replay, so a retried key gets its first answer without the text. A triager gets 403 `not_allowed`, and anyone who can't read it 404 `idea_not_found`. Records `idea.erased`, IDs only, in triagers' history. People only (IDEAS.md, phase 1): an agent, of any role or preset, the Coordinator agent included, gets 403 `person_only` and changes nothing."
       parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/IdeaVersion" } } } }
       responses: { "200": { description: The idea, content: { application/json: { schema: { $ref: "#/components/schemas/Idea" } } } }, default: { $ref: "#/components/responses/Error" } }

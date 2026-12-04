@@ -422,6 +422,15 @@ describe("triage (IDEAS.md sections 5 and 6)", () => {
     expect(refused(await act(r, idea.id, "reopen", { version: archived.body.version }))).toEqual([409, "invalid_transition"]);
     expect((await read(r, idea.id, r.guest)).body.archived_by).toBeNull();
     const restored = await act(r, idea.id, "restore", { version: archived.body.version });
+    // A triager never archives or restores their own idea, as for every other triage act (review L1).
+    const mine = await sent(r, r.coordinator);
+    const rejectedMine = await act(r, mine.id, "reject", { version: 1 }, r.admin);
+    expect(rejectedMine.body.can.archive).toBe(true);
+    expect((await read(r, mine.id, r.coordinator)).body.can.archive).toBe(false);
+    expect(refused(await act(r, mine.id, "archive", { version: rejectedMine.body.version }, r.coordinator))).toEqual([403, "self_triage"]);
+    const archivedMine = await act(r, mine.id, "archive", { version: rejectedMine.body.version }, r.admin);
+    expect(archivedMine.status, archivedMine.text).toBe(200);
+    expect(refused(await act(r, mine.id, "restore", { version: archivedMine.body.version }, r.coordinator))).toEqual([403, "self_triage"]);
     expect(restored.body).toMatchObject({ status: "rejected", archived_at: null });
     expect((await act(r, idea.id, "reopen", { version: restored.body.version })).status).toBe(200);
   });
@@ -457,6 +466,47 @@ describe("the sender's own idea (IDEAS.md sections 3, 5 and 10)", () => {
     expect(refused(await act(r, third.id, "accept", { version: 2, title: "t", instructions: "i" }))).toEqual([409, "invalid_transition"]);
   });
 
+  it("scrubs the idea's text from every kept answer, so a replay after erasure hands none of it back (review M1)", async () => {
+    const r = await room();
+    await turnOn(r, 5);
+    const body = { title: "Search orders by name", description: "A search box at the top would save a minute." };
+    const submitted = await api(r.guest, "POST", path(r, "/ideas"), body, "m1-submit");
+    expect(submitted.status, submitted.text).toBe(200);
+    const id = submitted.body.id;
+    const edited = await api(r.guest, "POST", path(r, `/ideas/${id}/update`), { version: 1, description: "A search box, please." }, "m1-update");
+    expect(edited.status, edited.text).toBe(200);
+    const acceptBody = { version: 2, title: "Customer search", instructions: "Add a search box above the order list." };
+    const accepted = await api(r.coordinator, "POST", path(r, `/ideas/${id}/accept`), acceptBody, "m1-accept");
+    expect(accepted.status, accepted.text).toBe(200);
+    const archived = await api(r.owner, "POST", path(r, `/ideas/${id}/archive`), { version: 3 }, "m1-archive");
+    expect(archived.status, archived.text).toBe(200);
+    // Another idea marked a duplicate of this one keeps the target's title in its answer until the erasure.
+    const other = (await submit(r, r.guest2, { title: "Find a customer fast", description: "Same thing, different words." })).body;
+    const duplicate = await api(r.admin, "POST", path(r, `/ideas/${other.id}/duplicate`), { version: 1, of_idea: id }, "m1-duplicate");
+    expect(duplicate.body.duplicate_of.title).toBe("Search orders by name");
+    expect((await act(r, id, "erase", { version: 4 }, r.guest)).status).toBe(200);
+    const kept = JSON.stringify(await all(r.id, "SELECT response_json FROM idempotency"));
+    expect(kept).not.toContain("Search orders");
+    expect(kept).not.toContain("search box");
+    // Each replay gets its first answer, with no title or description, and runs nothing again.
+    const ideasBefore = (await all(r.id, "SELECT count(*) AS n FROM idea"))[0].n;
+    const replays = [
+      await api(r.guest, "POST", path(r, "/ideas"), body, "m1-submit"),
+      await api(r.guest, "POST", path(r, `/ideas/${id}/update`), { version: 1, description: "A search box, please." }, "m1-update"),
+      await api(r.coordinator, "POST", path(r, `/ideas/${id}/accept`), acceptBody, "m1-accept"),
+      await api(r.owner, "POST", path(r, `/ideas/${id}/archive`), { version: 3 }, "m1-archive"),
+    ];
+    for (const replay of replays) {
+      expect(replay.status, replay.text).toBe(200);
+      expect(replay.body).toMatchObject({ id, title: null, description: null, erased: true });
+    }
+    expect(replays[0].body.version).toBe(1);
+    const dup = await api(r.admin, "POST", path(r, `/ideas/${other.id}/duplicate`), { version: 1, of_idea: id }, "m1-duplicate");
+    expect(dup.body.duplicate_of).toMatchObject({ id, title: null });
+    expect(dup.body.title).toBe("Find a customer fast");
+    expect((await all(r.id, "SELECT count(*) AS n FROM idea"))[0].n).toBe(ideasBefore);
+  });
+
   it("lets a sender erase in an archived room", async () => {
     const r = await room();
     await turnOn(r);
@@ -488,7 +538,13 @@ describe("blocks (IDEAS.md section 8; ruling 35)", () => {
     // A block left on someone who becomes an admin doesn't apply to them.
     await inRoom(r.id, (sql) => sql.exec("UPDATE member SET role = 'admin' WHERE principal_id = ?", r.guest.id));
     expect((await submit(r, r.guest)).status).toBe(200);
+    // A stale block on someone now an admin can still be lifted (review L2), and blocking them anew can't.
+    expect(refused(await block(r.guest.id, r.owner))).toEqual([403, "not_allowed"]);
+    expect((await block(r.guest.id, r.owner, "DELETE")).body).toEqual({ person_id: r.guest.id, blocked: false });
+    expect(await all(r.id, "SELECT count(*) AS n FROM idea_block WHERE person_id = ?", r.guest.id)).toEqual([{ n: 0 }]);
+    expect((await block(r.guest.id, r.owner, "DELETE")).body).toEqual({ person_id: r.guest.id, blocked: false });
     await inRoom(r.id, (sql) => sql.exec("UPDATE member SET role = 'guest' WHERE principal_id = ?", r.guest.id));
+    expect((await block(r.guest.id)).body).toEqual({ person_id: r.guest.id, blocked: true });
     expect((await block(r.guest.id, r.owner, "DELETE")).body).toEqual({ person_id: r.guest.id, blocked: false });
     expect((await submit(r, r.guest)).status).toBe(200);
   });

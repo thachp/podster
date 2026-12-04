@@ -276,7 +276,7 @@ fn full(sql: &SqlStorage, caller: &Caller, idea: &Stored) -> R<Value> {
         "erase": own && decide_erase(state).is_ok(),
         "triage": triages && open && idea.status == IdeaStatus::New,
         "reopen": triages && decide_move(state, IdeaMove::Reopen).is_ok(),
-        "archive": triager && check_archive_change(state, !state.archived).is_ok(),
+        "archive": triages && check_archive_change(state, !state.archived).is_ok(),
     });
     Ok(answer)
 }
@@ -842,6 +842,7 @@ pub(super) fn handle_own(
             "DELETE FROM idea_attachment WHERE idea_id = ?",
             vec![id.into()],
         )?;
+        scrub_kept_answers(sql, id)?;
     } else {
         exec(
             sql,
@@ -863,8 +864,29 @@ pub(super) fn handle_own(
     full(sql, caller, &one(sql, id)?)
 }
 
+/// Scrubs the idea's text from every answer the room keeps for a replay (`idempotency`, 7 days), in the erasure's
+/// transaction, so no replay hands it back: each answer about this idea, whoever's key it's kept under (the sender's submit
+/// and edits, a triager's moves, archive and restore), loses its title and description and reads as erased, and each answer
+/// that names it as a duplicate's target loses that title. The rows stay, so a retry still gets its first answer rather
+/// than running again. Every Ideas answer names its idea at `$.id`; a block's answer has no text and no such ID.
+fn scrub_kept_answers(sql: &SqlStorage, id: &str) -> R<()> {
+    exec(
+        sql,
+        "UPDATE idempotency SET response_json = json_set(response_json, '$.title', NULL, '$.description', NULL, '$.erased', json('true'))
+           WHERE json_valid(response_json) AND json_extract(response_json, '$.id') = ?",
+        vec![id.into()],
+    )?;
+    exec(
+        sql,
+        "UPDATE idempotency SET response_json = json_set(response_json, '$.duplicate_of.title', NULL)
+           WHERE json_valid(response_json) AND json_extract(response_json, '$.duplicate_of.id') = ?",
+        vec![id.into()],
+    )
+}
+
 /// `archiveIdea` and `restoreIdea`: triagers hide an idea that isn't `new` from the inbox, or bring it back, at its current
-/// `version`. Its status, history and task never change, and it stays readable by its ID.
+/// `version`, never on their own idea (`self_triage`). Its status, history and task never change, and it stays readable by
+/// its ID.
 pub(super) fn handle_archive(
     sql: &SqlStorage,
     caller: &Caller,
@@ -877,6 +899,8 @@ pub(super) fn handle_archive(
     only_keys(body, &["version"])?;
     let version = version_of(body)?;
     let idea = one(sql, id)?;
+    // One rule for every triager's act: never on their own idea.
+    check_not_own(idea.submitter(), &caller.id).map_err(refused)?;
     check_version(int(&idea.row["version"]), version).map_err(refused)?;
     check_archive_change(idea.state(), archive).map_err(refused)?;
     let (at, by) = if archive {
@@ -920,10 +944,14 @@ pub(super) fn handle_block(
     if person.starts_with(AGENT_ID_PREFIX) {
         return Err(ApiError::invalid_argument());
     }
-    // As the room holds them now. Someone with no place here may still be blocked, so a block outlives a departure.
-    if let Some((kind, role)) = participant(sql, person)? {
-        if !blockable(parse_kind(&kind), parse_role(&role)) {
-            return Err(ApiError::not_allowed());
+    // As the room holds them now. Someone with no place here may still be blocked, so a block outlives a departure. Only a
+    // new block asks: lifting one always may, so a block left on someone who has since become the owner or a human admin,
+    // which doesn't apply to them, can still be cleared.
+    if block {
+        if let Some((kind, role)) = participant(sql, person)? {
+            if !blockable(parse_kind(&kind), parse_role(&role)) {
+                return Err(ApiError::not_allowed());
+            }
         }
     }
     let held = !rows(

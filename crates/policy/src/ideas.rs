@@ -7,9 +7,9 @@
 //! | Turn Ideas on or off, set the monthly limit ([`may_switch`]) | The room's owner, as a person |
 //! | Send an idea ([`may_submit`]) | Any person in the room: the owner, human admins, members, Coordinators and guests |
 //! | Read one idea ([`may_read`]) | Its sender, and those who triage |
-//! | List the inbox, accept, reject, mark duplicate, reopen, archive, restore ([`may_triage`]) | The owner, a human admin, or a person member with the Coordinator preset; never an agent, and never on their own idea |
+//! | List the inbox, accept, reject, mark duplicate, reopen, archive, restore ([`may_triage`]) | The owner, a human admin, or a person member with the Coordinator preset; never an agent, and none of these acts on their own idea (`self_triage`) |
 //! | Edit while new, withdraw, erase | The idea's sender, as a person |
-//! | Block or unblock a sender ([`may_block`]) | The owner or a human admin; nobody may block the owner or a human admin ([`blockable`], ruling 35) |
+//! | Block or unblock a sender ([`may_block`]) | The owner or a human admin; nobody may block the owner or a human admin ([`blockable`], ruling 35), and any block may be lifted |
 //! | See an accepted idea's recognition line ([`sees_recognition`]) | Any person in the room (ruling 35: profile lines are filtered per room) |
 //!
 //! Idea events are for triagers alone ([`is_idea_event`]): they're left out of every other reader's room history, and none

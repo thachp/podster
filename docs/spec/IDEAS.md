@@ -1,6 +1,6 @@
 # Ideas: an optional Ideas inbox and acceptance rewards
 
-Status: **Proposed**, with phase 1 ruled by the architect (rulings 33 and 35 of 2026-12-03 and 2026-12-04). A design for [issue #919](https://github.com/thachp/podster/issues/919), written on 2026-12-03. Phase 1's server side (slices I1 to I4: contracts, the room migration, core and policy, the API, and I5: attachments and the Ideas notifications) is built; the web (I6) and rewards (section 7) aren't. Where the build settled a name or a detail differently from the outline in section 11, section 11.4 says so. Each rule is marked as one of:
+Status: **Proposed** for phase 1's remaining slices, with phase 1 ruled by the architect (rulings 33 and 35 of 2026-12-03 and 2026-12-04). A design for [issue #919](https://github.com/thachp/podster/issues/919), written on 2026-12-03. Phase 1's server side (slices I1 to I4: contracts, the room migration, core and policy, the API, and I5: attachments and the Ideas notifications) is built; the web (I6) and rewards (section 7) aren't. **The rewards design in section 7 is approved:** the owner answered questions 1 to 7 on 2026-12-04 ("Yes, accept rest"), each as recommended, with one addition, the ACH rule in [section 7.3](#73-funding-a-funded-round). It stays test mode only and switched off behind `PAID_TASKS` and `IDEA_REWARDS`; nothing is built, and live money needs counsel and the owner. Where the build settled a name or a detail differently from the outline in section 11, section 11.4 says so. Each rule is marked as one of:
 
 - **Architect:** the architect can rule it under the owner's delegation. The text gives the recommendation, which stays Proposed until ruled.
 - **Owner (Qn):** it touches money, billing, a security loosening or a new cloud resource, so it waits for the owner's answer to question *n* in [section 13](#13-questions-for-the-owner).
@@ -132,7 +132,7 @@ The demo (`apps/demo/index.html`) has no Ideas screen today; the one "idea" in i
 | **Points** | **Not offered.** A points balance is a currency without a use, invites gaming, and would need its own ledger, limits and erasure | Architect |
 | **Money** | A fixed amount in USD per accepted idea, from a funded room budget, through the paid-tasks rails, in Stripe test mode only | **Owner (Q1 to Q4, Q6, Q7)** |
 
-Everything in 7.2 to 7.6 applies only if the owner says yes to money (Q1). Phase 1 ships Ideas with recognition only.
+**Owner decision 2026-12-04:** the owner said yes to money (Q1), so 7.2 to 7.6 are approved as written, for Stripe's test mode only and behind `PAID_TASKS` and `IDEA_REWARDS`, both off until the owner turns them on. Phase 1 still ships Ideas with recognition only; money is phase 2 (slices R1 to R5).
 
 ### 7.2 Who grants it and who may receive it
 
@@ -151,7 +151,16 @@ The issue wants a "funded workroom ideas budget" before submissions open, and pa
 | **A. Funded round** (recommended) | The owner sets a budget and a base reward and pays the budget once through Stripe Checkout, with the paid-tasks flow's card-only, separate-charges-and-transfers setup. Podster marks the round **funded** only on its own read of a succeeded payment. Each accepted, rewarded idea becomes one transfer with `source_transaction` set to the round's charge, so the transfers together can never exceed it. The round closes when the owner closes it or after **30 days**, the paid-tasks holding rule; then whatever isn't committed is refunded to the owner as one partial refund | Matches the issue: funded first, rewards pay "without waiting for implementation". But Podster holds an unassigned pool for up to 30 days, which PAID-TASKS.md put out of scope ("balances held for people") |
 | B. Fund per acceptance | The budget is only a ceiling. Accepting a rewarded idea opens Checkout for that one reward, and the reward is committed when it's paid | Holds no pool. But the submitter is promised a reward that isn't funded yet, an acceptance can stall on a failed card, and the owner pays by card for each idea |
 
-**Owner (Q2):** recommended A, the funded round, with one open round per room at a time and the 30-day close.
+**Owner (Q2), answered 2026-12-04:** A, the funded round, with one open round per room at a time and the 30-day close.
+
+**Owner decision 2026-12-04: a funding charge over $1,000 is paid by ACH Direct Debit, not card.** The round's Checkout Session then uses Stripe's `us_bank_account` payment method instead of `card`. The same rule applies to a paid task's funding ([PAID-TASKS.md section 2.3](PAID-TASKS.md#23-funding-timing)). ACH settles asynchronously: the PaymentIntent goes to `processing` and only later to `succeeded`, and it can still fail after that. So:
+
+- The round is **funded** only on Podster's own read of a succeeded PaymentIntent. `checkout.session.completed` and the browser's return from Checkout prove nothing, and `processing` isn't funded.
+- No reward is committed against, and no transfer is created from, the charge until it has succeeded. A transfer with `source_transaction` can't precede it.
+- A charge that fails after processing leaves the round unfunded, notifies the owner (IDs only) and moves nothing. The owner may start a new Checkout.
+- The 30-day holding rule counts from the day the charge succeeded, not the day Checkout was opened.
+
+At the accepted round cap of 25 to 500 USD (Q6) this rule doesn't arise for Ideas, since no round goes over $1,000. It applies only if the owner raises the cap, and the code for it comes with the paid-tasks slice that builds it, not a separate path.
 
 ### 7.4 Reservations
 
@@ -177,7 +186,7 @@ The issue wants a "funded workroom ideas budget" before submissions open, and pa
 
 - **Owner (Q6):** recommended figures: a base reward of 5 to 100 USD; a round of 25 to 500 USD; one open round per room; across the whole pilot, at most 2,000 USD funded and not yet transferred or refunded; no Podster fee, Podster absorbing Stripe's costs as in paid tasks' question 6. Over a limit: `idea_rewards_limit` (429).
 - **Owner (Q1):** private rooms only, invite-only on both sides, Stripe test mode only, the same `rk_test_` live-key guard. No live money without its own ruling and the counsel review paid tasks' question 9 requires.
-- **Architect:** a separate variable, `IDEA_REWARDS`, off unless `"true"`, beside `PAID_TASKS`; reward commands also need `PAID_TASKS` on. Off refuses new rounds, funding and new rewarded submissions (`rewards_off`, 404), and keeps reads, nudges, reconciliation, refunds and committed rewards' operator path working. It is a Worker variable, not a new secret or resource. The owner flips it on.
+- **Architect:** a separate variable, `IDEA_REWARDS`, off unless `"true"`, beside `PAID_TASKS`; reward commands also need `PAID_TASKS` on. Off refuses new rounds, funding and new rewarded submissions (`rewards_off`, 404), and keeps reads, nudges, reconciliation, refunds and committed rewards' operator path working. It is a Worker variable, not a new secret or resource. The owner flips it on. **Owner decision 2026-12-04** (Q1 to Q7 accepted as recommended).
 - **Architect:** no new Stripe secret, event destination or account: the round's Checkout Sessions, charges, refunds and transfers are the same object types paid tasks already index and receive. The new event types, if any, are added to the existing platform destination by the owner.
 
 ## 8. Limits and abuse
@@ -321,8 +330,8 @@ All gateway-to-API, through the existing assertion, **person-only**; `capabiliti
 | **I5 attachments** | Linking scanned uploads to ideas; offering them as task input assets on accept | I4 |
 | **I6 web** | `apps/web` screens following D0 | I5, D0 |
 | **I7 staging acceptance (phase 1)** | Acceptance checks below without rewards, run against staging; report under `docs/` | I6 |
-| **R0 owner answers** | Q1 to Q7 | — |
-| **R1–R5 rewards** | Contracts; room migration (`idea_round`, `idea_reward`); reservations in `crates/core`; round funding, refund and close on the paid-tasks Stripe client and nudges; transfers with operator confirmation; web; staging acceptance in Stripe test mode with `IDEA_REWARDS` on | R0, paid tasks P6–P8 merged |
+| **R0 owner answers** | Q1 to Q7: **answered 2026-12-04**, each as recommended, plus the ACH rule for charges over $1,000 | — |
+| **R1–R5 rewards** (approved design, test mode, off behind `PAID_TASKS` and `IDEA_REWARDS`; live money needs counsel and the owner) | Contracts; room migration (`idea_round`, `idea_reward`); reservations in `crates/core`; round funding, refund and close on the paid-tasks Stripe client and nudges; transfers with operator confirmation; web; staging acceptance in Stripe test mode with `IDEA_REWARDS` on | R0, paid tasks P6–P8 merged |
 
 **Acceptance checks** (from the issue, none run):
 
@@ -343,15 +352,15 @@ All gateway-to-API, through the existing assertion, **person-only**; `capabiliti
 
 ## 13. Questions for the owner
 
-Each has the architect's recommendation. Everything else in this document is the architect's to rule.
+Each has the architect's recommendation. **On 2026-12-04 the owner answered "Yes, accept rest"**, so each recommendation below is the owner's decision, accepted as recommended. The questions stay as asked. Everything else in this document is the architect's to rule.
 
-1. **Should accepted ideas earn money at all, and where?** Recommended: yes, as a second phase after Ideas ships with recognition only, in Stripe test mode only, in private rooms only, behind `PAID_TASKS` and a new `IDEA_REWARDS` switch that stays off until you turn it on. It narrows the free-pilot ruling the same way paid tasks did; live money needs its own ruling and the counsel review paid tasks' question 9 requires.
-2. **How is the ideas budget funded?** Recommended: a **funded round**: the owner pays the budget once by card through Checkout, Podster holds it for at most 30 days (one open round per room), each accepted idea is paid as a transfer from that charge, and whatever isn't committed is refunded at close. Reserved rewards on ideas still untriaged at close lapse, shown to the submitter. Not taken: charging per acceptance, which holds no pool but leaves submitters with unfunded promises. This holds an unassigned pool, which paid tasks left out of scope.
-3. **Who funds and who may be paid?** Recommended: only the room's owner funds, as an operator-approved payer. Only the submitter is paid, as an operator-approved, Stripe-ready payee; never the room's owner, its human admins, or the round's funder, and never an agent. A committed reward stays owed to a submitter who later leaves the room.
-4. **Does an operator confirm each reward transfer in the pilot?** Recommended: yes, as for paid tasks, before Podster creates the transfer.
-5. **May signed-in people outside a public room submit ideas from its public page?** Recommended: no, not now. It is the first write path into a room for someone with no place in it, and would need its own abuse and caching design. The pilot invites its product users as guests instead.
-6. **What are the reward limits?** Recommended: base reward 5 to 100 USD, a round 25 to 500 USD, at most 2,000 USD outstanding across the pilot, no Podster fee with Podster absorbing Stripe's costs, and 60 days for an accepted submitter to become payout-ready before operator review (which may refund that amount to the funder).
-7. **What do submitters agree to about their idea?** Recommended: for the sandbox pilot, one plain line on the form, that the room may use the idea freely and owes nothing unless it was accepted with a reward shown, written fresh; before any live money, counsel reviews it with the payer and payee terms, since paying for suggestions may raise intellectual-property, prize and tax questions this design didn't check.
+1. **Should accepted ideas earn money at all, and where?** Recommended: yes, as a second phase after Ideas ships with recognition only, in Stripe test mode only, in private rooms only, behind `PAID_TASKS` and a new `IDEA_REWARDS` switch that stays off until you turn it on. It narrows the free-pilot ruling the same way paid tasks did; live money needs its own ruling and the counsel review paid tasks' question 9 requires. **Answered 2026-12-04:** yes, as recommended: phase 2, test mode, private rooms, behind `PAID_TASKS` and `IDEA_REWARDS` (off).
+2. **How is the ideas budget funded?** Recommended: a **funded round**: the owner pays the budget once by card through Checkout, Podster holds it for at most 30 days (one open round per room), each accepted idea is paid as a transfer from that charge, and whatever isn't committed is refunded at close. Reserved rewards on ideas still untriaged at close lapse, shown to the submitter. Not taken: charging per acceptance, which holds no pool but leaves submitters with unfunded promises. This holds an unassigned pool, which paid tasks left out of scope. **Answered 2026-12-04:** the funded round, as recommended. The owner added that a funding charge over $1,000 is paid by ACH Direct Debit ([section 7.3](#73-funding-a-funded-round)).
+3. **Who funds and who may be paid?** Recommended: only the room's owner funds, as an operator-approved payer. Only the submitter is paid, as an operator-approved, Stripe-ready payee; never the room's owner, its human admins, or the round's funder, and never an agent. A committed reward stays owed to a submitter who later leaves the room. **Answered 2026-12-04:** as recommended.
+4. **Does an operator confirm each reward transfer in the pilot?** Recommended: yes, as for paid tasks, before Podster creates the transfer. **Answered 2026-12-04:** yes, as recommended.
+5. **May signed-in people outside a public room submit ideas from its public page?** Recommended: no, not now. It is the first write path into a room for someone with no place in it, and would need its own abuse and caching design. The pilot invites its product users as guests instead. **Answered 2026-12-04:** no, as recommended.
+6. **What are the reward limits?** Recommended: base reward 5 to 100 USD, a round 25 to 500 USD, at most 2,000 USD outstanding across the pilot, no Podster fee with Podster absorbing Stripe's costs, and 60 days for an accepted submitter to become payout-ready before operator review (which may refund that amount to the funder). **Answered 2026-12-04:** the recommended figures.
+7. **What do submitters agree to about their idea?** Recommended: for the sandbox pilot, one plain line on the form, that the room may use the idea freely and owes nothing unless it was accepted with a reward shown, written fresh; before any live money, counsel reviews it with the payer and payee terms, since paying for suggestions may raise intellectual-property, prize and tax questions this design didn't check. **Answered 2026-12-04:** as recommended: one plain line in the sandbox, counsel before live money.
 
 ## 14. What this design checked, and what it didn't
 

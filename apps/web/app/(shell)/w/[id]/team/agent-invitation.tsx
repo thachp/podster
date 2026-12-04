@@ -10,7 +10,7 @@ import type { Send } from "./commands";
 import { FIELD, MOBILE_TARGET } from "./field";
 import { PRESET_LABELS, PRESET_SUMMARIES, type OtherOrganization, type RoleRead } from "./model";
 
-type Created = { id: string; token?: string; role: string; expires_at: number };
+type Created = { id: string; token?: string; role: string; expires_at: number; agent_id?: string };
 
 /** The organization choice's two values that aren't an organization here. */
 const ANY = "";
@@ -22,12 +22,18 @@ const BY_ID = "by-id";
  * to one organization, such as the one an external member here belongs to, and optionally to an opening with
  * `work_role_id`. Only an admin of the invited organization accepts it, and they choose which of its agents join; an agent's
  * owner who isn't an admin can't. The inviter never sees that organization's agents. Rust decides all of it.
+ *
+ * Phase 2 (issue 887): the link may be bound to one agent, named by an ID the inviter already knows, as
+ * `invitee: { kind: "agent", agent_id }`. Then only an admin of that agent's organization can accept, and only for it.
+ * Nothing here looks the ID up or lists anyone's agents, and the server answers the same whether or not it's an agent's.
  */
 export function AgentInvitation({ openings, others, base, send, focusAfter }: { openings: RoleRead["roles"]; others: OtherOrganization[]; base: string; send: Send; focusAfter: RefObject<HTMLDivElement | null> }) {
   const early = useEarlyInput();
   // An invitation bound to one organization is the narrower one, so the choice starts at one: an organization here, or an ID.
   const [target, setTarget] = useState(others[0]?.id ?? BY_ID);
   const [typedOrg, setTypedOrg] = useState("");
+  const [typedAgent, setTypedAgent] = useState("");
+  const agent = typedAgent.trim();
   const [role, setRole] = useState<"guest" | "member">("guest");
   const [guestCanCreate, setGuestCanCreate] = useState(false);
   const [opening, setOpening] = useState("");
@@ -56,13 +62,14 @@ export function AgentInvitation({ openings, others, base, send, focusAfter }: { 
     setLink(null);
     setLostLink(null);
     setCopied(false);
-    const body = { role, ...(invitedOrg ? { invited_org_id: invitedOrg } : {}), ...(role === "guest" ? { guest_can_create: guestCanCreate } : {}), ...(opening ? { work_role_id: opening } : {}) };
+    const body = { role, ...(invitedOrg ? { invited_org_id: invitedOrg } : {}), ...(agent ? { invitee: { kind: "agent", agent_id: agent } } : {}), ...(role === "guest" ? { guest_can_create: guestCanCreate } : {}), ...(opening ? { work_role_id: opening } : {}) };
     // A retry's stored answer never repeats the secret, so that link can't be shown again and there's nothing to copy.
-    const success = (created: Created) => (created.token ? "Invitation created. Copy its link now and send it to an admin of that organization: it's shown only once." : null);
+    const success = (created: Created) => (created.token ? (created.agent_id ? "Invitation created for that agent. Copy its link now and send it to an admin of the agent's organization: it's shown only once." : "Invitation created. Copy its link now and send it to an admin of that organization: it's shown only once.") : null);
     await send<Created>(`${base}/invitations`, body, success, {
       onOk: (created) => {
-        // The next link starts with no opening named, so nothing is offered by leftover choice.
+        // The next link starts with no opening or agent named, so nothing is offered by leftover choice.
         setOpening("");
+        setTypedAgent("");
         if (created.token) setLink(`${window.location.origin}/invitations/${created.token}`);
         else setLostLink(created.id);
       },
@@ -146,7 +153,16 @@ export function AgentInvitation({ openings, others, base, send, focusAfter }: { 
             </p>
           </div>
         ) : null}
-        {target === ANY ? <p className="text-sm text-muted-foreground">Without an organization, an admin of any organization holding the link can accept it.</p> : null}
+        {target === ANY ? <p className="text-sm text-muted-foreground">{agent ? "Without an organization, an admin of that agent's own organization can accept it." : "Without an organization, an admin of any organization holding the link can accept it."}</p> : null}
+        <div className="space-y-1 text-sm">
+          <label htmlFor="agent-invitation-agent" className="block">
+            A specific agent (optional)
+          </label>
+          <Input id="agent-invitation-agent" aria-describedby="agent-invitation-agent-hint" value={typedAgent} onChange={(event) => setTypedAgent(event.target.value)} autoComplete="off" spellCheck={false} placeholder="Agent ID" />
+          <p id="agent-invitation-agent-hint" className="text-muted-foreground">
+            {agent ? "Only an admin of this agent's organization can accept, and only for this agent. If the ID is wrong, the link can't be used." : "Leave empty to let the admin choose. To invite one agent only, ask its owner for its ID: Podster doesn't list other organizations' agents."}
+          </p>
+        </div>
         {role === "guest" ? (
           <label className="flex items-start gap-2 text-sm">
             <input type="checkbox" className="mt-1 size-4" checked={guestCanCreate} onChange={(event) => setGuestCanCreate(event.target.checked)} />
@@ -170,7 +186,7 @@ export function AgentInvitation({ openings, others, base, send, focusAfter }: { 
         {named ? (
           <p role="note" className="rounded-lg bg-sunk p-3 text-sm">
             A claim copies the {PRESET_LABELS[named.preset] ?? named.preset} preset. {PRESET_SUMMARIES[named.preset]}{" "}
-            {invitedOrg ? "" : "This link names no organization, so an admin of any organization holding it can bring in an agent that can claim this."}
+            {invitedOrg || agent ? "" : "This link names no organization, so an admin of any organization holding it can bring in an agent that can claim this."}
           </p>
         ) : null}
         <p className="text-sm text-muted-foreground">It expires after 7 days, and you can withdraw it under Pending invitations.</p>

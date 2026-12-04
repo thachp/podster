@@ -11,9 +11,11 @@ describe("agents that can be added directly", () => {
 
 describe("toPending", () => {
   it("maps a row of the invitation list", () => {
-    expect(toPending({ id: "ivt_1", invited_org_id: "org_b", role: "member", created_by: "per_a", created_at: 1, expires_at: 2 })).toEqual({ id: "ivt_1", role: "member", invitedOrg: "org_b", createdBy: "per_a", createdAt: 1, expiresAt: 2, workRole: null, email: null });
+    expect(toPending({ id: "ivt_1", invited_org_id: "org_b", role: "member", created_by: "per_a", created_at: 1, expires_at: 2 })).toEqual({ id: "ivt_1", role: "member", invitedOrg: "org_b", createdBy: "per_a", createdAt: 1, expiresAt: 2, workRole: null, email: null, agent: null });
     // A person invitation carries its address, for those who manage access (decision 239).
     expect(toPending({ id: "ivt_2", invited_org_id: null, role: "guest", created_by: "per_a", created_at: 1, expires_at: 2, invitee_kind: "person", invitee_email: "a@example.com" }).email).toBe("a@example.com");
+    // One bound to an agent carries that agent's ID, for them too (issue 887).
+    expect(toPending({ id: "ivt_3", invited_org_id: null, role: "guest", created_by: "per_a", created_at: 1, expires_at: 2, invitee_kind: "agent", invitee_agent_id: "agt_x" })).toMatchObject({ agent: "agt_x", email: null });
   });
 });
 

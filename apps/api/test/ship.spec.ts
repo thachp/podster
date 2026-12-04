@@ -262,12 +262,12 @@ describe("the room's Ship switch (issue 891, ruling 23)", () => {
     expect(refused(await setShip(b, false))).toEqual([409, "workspace_archived"]);
   });
 
-  it("gets its table when the room runs step 90, and runs it again keeping what it holds", async () => {
+  it("gets its table when the room runs step 91, and runs it again keeping what it holds", async () => {
     const r = await room();
     expect((await setShip(r, false)).status).toBe(200);
     const newest = await inRoom(r.room, (sql) => {
       const version = schemaVersionOf(sql);
-      rewindTo(sql, 90);
+      rewindTo(sql, 91);
       return version;
     });
     expect(shipOf((await read(r)).body)).toEqual([false, false, r.owner.id]);
@@ -276,7 +276,7 @@ describe("the room's Ship switch (issue 891, ruling 23)", () => {
     const fresh = await room();
     await inRoom(fresh.room, (sql) => {
       sql.exec("DROP TABLE ship_setting");
-      rewindTo(sql, 90);
+      rewindTo(sql, 91);
     });
     expect(shipOf((await read(fresh)).body)).toEqual([true, false, null]);
     expect(await all(fresh.room, "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'ship_setting'")).toEqual([{ name: "ship_setting" }]);

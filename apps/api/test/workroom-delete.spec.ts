@@ -298,7 +298,7 @@ describe("a deleted workroom", () => {
   const RELEASE_BRANCH_TABLES = ["release_branch_move", "release_branches", "release_promotion", "release_candidate"];
   // A task's payment record (issue 846), which names the kept task: erased before it.
   const PAYMENT_TABLES = ["task_payment"];
-  // The room's Ship switch (issue 891, step 90), which names who last changed it.
+  // The room's Ship switch (issue 891, step 91), which names who last changed it.
   const SHIP_TABLES = ["ship_setting"];
 
   it("keeps its content 7 days, then erases it, keeping only ID-only lines", async () => {

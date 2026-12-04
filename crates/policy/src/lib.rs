@@ -12,6 +12,7 @@ pub mod app_env;
 pub mod cycles;
 pub mod decisions;
 pub mod files;
+pub mod invitations;
 pub mod moderation;
 pub mod nudge;
 pub mod org_delete;

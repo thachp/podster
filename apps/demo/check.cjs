@@ -7,7 +7,7 @@ global.location = { hash: '' };
 global.navigator = {};
 const src = require('fs').readFileSync(process.argv[2] || require('path').join(__dirname, 'index.html'), 'utf8').match(/<script>([\s\S]*)<\/script>/)[1];
 const views = ['home','board','review','ship','team','k-home','k-run','k-agents','k-explore','rooms','start','fresh','repo','agent','welcome','public','plan','k-pair','k-record','mail','find','org','me','k-me','k-mail','brief','history','k-new','task'];
-const hook = src.replace('fromHash();\n})();', 'global.__t = { S, fromHash, render, startRun, canRelease };\nfromHash();\n})();');
+const hook = src.replace('fromHash();\n})();', 'global.__t = { S, fromHash, render, startRun, canRelease, staleRefuse };\nfromHash();\n})();');
 eval(hook);
 for (const v of views) { location.hash = '#' + v; __t.fromHash(); if (!html || html.length < 200) throw new Error('empty view ' + v); }
 __t.S.modal = 'plan'; __t.render(); if (!html.includes('drawer plan-sheet')) throw new Error('plan sheet'); __t.S.modal = 'trouble'; __t.render(); __t.S.modal = 'newtask'; __t.render(); __t.S.modal = null; __t.S.drawer = 19; __t.render(); __t.S.palette = true; __t.S.pq = 'phone'; __t.render(); __t.S.pq = 'zzz'; __t.render(); __t.S.pq = ''; __t.S.hist.tab = 'map'; location.hash = '#history'; __t.fromHash(); __t.S.brief.editing = true; location.hash = '#brief'; __t.fromHash(); __t.S.perm.draft = { propose: true }; location.hash = '#agent'; __t.fromHash(); if (html.indexOf('Adds: Suggest') < 0) throw new Error('perm diff missing'); for (const vw of ['list','timeline']) { __t.S.view = vw; location.hash = '#board'; __t.fromHash(); if (html.indexOf(vw === 'list' ? 'class="tbl"' : 'class="gantt"') < 0) throw new Error(vw + ' missing'); } __t.S.view = 'board'; __t.S.collapsed = true; __t.render(); if (html.indexOf('app collapsed') < 0) throw new Error('collapse missing'); for (const tb of ['details','discussion','files']) { for (const dr of [18,19,21]) { __t.S.drawer = dr; __t.S.dtab = tb; __t.render(); } } __t.S.drawer = null; for (const tid of [14,15,16,18,19,20,21,22]) { __t.S.taskId = tid; location.hash = '#task'; __t.fromHash(); if (html.indexOf('class="task"') < 0) throw new Error('task page missing ' + tid); } location.hash = '#board'; __t.fromHash(); for (const tid of [18,19,21,22]) { __t.S.drawer = tid; __t.S.assignOpen = true; __t.render(); if (html.indexOf('sheet-wide') < 0) throw new Error('sheet missing'); } if (html.indexOf('amenu') < 0) throw new Error('assign menu missing'); __t.S.drawer = 18; __t.S.assignOpen = false; __t.S.reviewOpen = true; __t.render(); if (html.indexOf('class="next need"') < 0) throw new Error('next card missing'); if (html.indexOf('Reviewer') < 0 || html.indexOf('Agents leave notes but can never approve') < 0) throw new Error('reviewer menu missing'); __t.S.reviewOpen = false; __t.S.drawer = 21; __t.S.taskId = 21; __t.S.inl = { w: 'task', f: 'ask', mode: 'write', val: 'x' }; __t.render(); if (html.indexOf('data-form="inl-save"') < 0) throw new Error('inline editor missing'); __t.S.inl = null; if (html.indexOf('Waits on') < 0) throw new Error('deps missing'); if (html.indexOf('Next') < 0) throw new Error('next missing'); __t.S.editTask = false; __t.S.drawer = null; location.hash = '#home'; __t.fromHash(); __t.S.modal = 'plan'; __t.render(); if (html.indexOf('drawer plan-sheet') < 0) throw new Error('plan sheet missing'); __t.S.palette = false; __t.S.userMenu = true; __t.render(); if (html.indexOf('umenu') < 0) throw new Error('menu missing');
@@ -344,4 +344,124 @@ console.log('AUTH-OK');
   delete S.pay.rec[21]; reset(); S.assignOpen = true; click({ act: 'assign', who: 'Coding Agent' }); click({ act: 'assign-spec', v: 'full_stack_engineer' }); if (t21.stage !== 'building') throw new Error('an unpaid task starts');
   Object.assign(t21, keep); S.spec.of[21] = was; S.drawer = null; S.assignOpen = false; S.asgStep = null; S.toast = '';
   console.log('SPEC-PAY-OK'); }
+{ // Release branches (issue 835, RELEASE-BRANCHES.md): Ship › Settings branch rows, the source line on releases, promotion to a separate branch, and stale releases refused.
+  const S = __t.S; S.as = 'elena'; S.modal = null; S.palette = false; S.drawer = null; S.trouble.stale = false;
+  const click = (ds) => { const el = { dataset: ds, tagName: 'BUTTON', getAttribute: () => null, closest: (q) => q === '[data-act]' ? el : null }; for (const fn of global.__on.click) fn({ target: el, preventDefault() {} }); };
+  const submit = (form) => { const f = { dataset: { form } }; for (const fn of global.__on.submit) fn({ target: { closest: () => f }, preventDefault() {} }); };
+  const want = (what, ...xs) => { for (const x of xs) if (html.indexOf(x) < 0) throw new Error(what + ': missing ' + x); };
+  const none = (what, ...xs) => { for (const x of xs) if (html.indexOf(x) >= 0) throw new Error(what + ': unexpected ' + x); };
+  const main = '<span class="mono">main</span>', rel = '<span class="mono">release</span>';
+  S.ship = { live: 3, top: 3, liveDay: 'Tue', phase: null, step: 0, confirm: false, back: false, rbAsk: null, rolledFrom: null, refused: null, notPub: [] };
+  Object.assign(S.prev, { avail: 'on', priv: false, ask: null, next: null, failed: null, deleting: false, pub: null });
+  const t16 = S.tasks.find((t) => t.id === 16); t16.ship = 'ready';
+  const nw = () => S.tasks.filter((t) => t.ship === 'ready' || t.ship === 'live').reduce((m, t) => !m || t.id > m.id ? t : m, null);
+  S.prev.serving = { task: nw().id, commit: 'e7a13c5b9d2f4a6c8e0b1d3f5a7c9e2b4d6f8a10', build: 'bld_5a8c2e0f7b1d3946e2c8a0f4b6d1e3a7', at: 'just now', storage: false, by: 'You' };
+  // Same branch (the default): the release says where it's from and what it includes.
+  location.hash = '#ship'; S.shipTab = 'releases'; __t.fromHash();
+  want('source line', 'From ' + main + ' at', ' since r3 (', '<span>Branch</span><span>' + main);
+  // Ship › Settings: the two rows; phase one keeps the preview branch fixed.
+  location.hash = '#app'; __t.fromHash();
+  want('branch rows', 'aria-label="Branches"', 'Preview branch', 'It can\'t be changed yet.', 'Release branch', 'Same as the preview branch', 'data-act="br-edit"', 'The owner and human admins can change these, as people. Agents never can');
+  click({ act: 'br-edit' });
+  for (const [v, msg] of [['podster/x', 'Names under podster/'], ['bad..name', 'Git doesn'], ['-x', 'Git doesn'], ['x.lock', 'Git doesn'], ['HEAD', 'Git doesn'], ['a b', 'Use letters, numbers'], ['main', 'is the preview branch'], ['x'.repeat(101), '100 characters']]) { S.rb.draft = v; __t.render(); want('name ' + v, msg, 'aria-invalid="true"'); }
+  S.rb.draft = 'production'; submit('br-name'); if (S.rb.ask || S.rb.err.indexOf('already exists') < 0) throw new Error('existing branch adopted'); want('exists', 'already exists. Pick a name that doesn');
+  S.rb.draft = 'release'; submit('br-name'); if (S.rb.ask !== 'set') throw new Error('valid name not confirmed');
+  want('set confirm', 'Release from ' + rel + '?', 'Releases waiting for approval end', 'What\'s live stays live', 'data-act="br-go" data-v="set"');
+  S.prev.pub = { build: 'bld_5a8c2e0f7b1d3946e2c8a0f4b6d1e3a7', commit: 'e7a13c5b9d2f4a6c8e0b1d3f5a7c9e2b4d6f8a10', at: 'today', by: 'Coding Agent', storage: false };
+  click({ act: 'br-go', v: 'set' }); if (S.rb.state !== 'setting_up' || S.prev.pub) throw new Error('setting a branch keeps an older pending release');
+  want('setting up', 'Setting up', 'releases still come from ' + main);
+  location.hash = '#ship'; __t.fromHash(); none('not ready yet', 'promote-ask'); want('still main', 'From ' + main + ' at');
+  location.hash = '#app'; __t.fromHash(); click({ act: 'br-demo', v: 'failed' }); want('failed', 'Couldn\'t set up', 'GitHub didn', 'data-act="br-retry"');
+  click({ act: 'br-retry' }); click({ act: 'br-demo', v: 'ready' }); if (S.rb.state !== 'ready') throw new Error('ready');
+  want('ready', 'Only Podster\'s promotions write this branch', 'data-act="br-ask" data-v="same"');
+  location.hash = '#repo'; __t.fromHash(); want('code and releases', '<span>Released from</span><span>' + rel);
+  // Separate branch: preview of main, promote, then a release candidate that needs its own approval.
+  location.hash = '#ship'; __t.fromHash();
+  want('promote', 'To release this, promote it to ' + rel + ' first.', 'data-act="promote-ask"', 'Nothing new on ' + rel);
+  if (__t.canRelease()) throw new Error('release before a promotion');
+  click({ act: 'promote-ask' }); want('promote confirm', 'merges it through a pull request', 'needs its own approval', 'data-act="promote-go"');
+  S.rb.promoAsk = false; S.rb.promo = { state: 'merged', from: S.prev.serving.commit, task: nw().id, sha: 'd4e5f6a1c2b3948576a0b1c2d3e4f5a6b7c8d9e0', build: 'bld_9e1c4a7f2b5d8e0c3a6f9b2d5e8a1c4f' }; __t.render();
+  want('candidate', 'From ' + rel + ' at', 'data-act="cand-preview"', 'Not previewed yet');
+  if (!__t.canRelease()) throw new Error('candidate not releasable');
+  S.ship.confirm = true; __t.render(); want('unpreviewed confirm', 'This build wasn', 'data-act="release-go"');
+  S.ship.confirm = false;
+  S.as = 'marco'; __t.render(); want('member ship', 'From ' + rel + ' at', 'title="Only Elena or a human admin can do this" data-act="cand-preview"', 'title="Only Elena can do this" data-act="release-ask"');
+  location.hash = '#app'; __t.fromHash(); want('member settings', 'Release branch', 'title="Only Elena or a human admin can do this" data-act="br-ask"');
+  S.as = 'elena'; click({ act: 'br-ask', v: 'same' }); want('same confirm', 'stays on GitHub, still protected');
+  click({ act: 'br-go', v: 'same' }); if (S.rb.branch || S.rb.promo) throw new Error('back to main');
+  // Stale: a newer merge is recorded while the release is on its way. Nothing publishes, customers keep r3, History says why.
+  location.hash = '#ship'; __t.fromHash(); S.trouble.stale = true; __t.staleRefuse(); __t.render();
+  if (S.trouble.stale || !S.ship.refused || S.ship.refused.reason !== 'release_candidate_stale' || S.ship.live !== 3) throw new Error('stale refusal');
+  want('stale', 'This isn\'t the newest build on ' + main + ' any more', '1 task has merged since you chose it', 'customers still get r3', 'data-act="stale-newest"', 'Not published: a newer build was on ' + main);
+  { const was = S.prev.serving.task; S.prev.serving.task = nw().id; if (__t.canRelease()) throw new Error('release offered while refused'); S.prev.serving.task = was; }
+  for (const [r, txt] of [['release_would_discard_live', 'doesn\'t include what customers have now'], ['release_branch_unverified', 'couldn\'t check ' + main + ' on GitHub'], ['release_branch_unexpected', 'on GitHub isn\'t where Podster left it']]) { click({ act: 'stale-demo', v: r }); want(r, txt, 'r3'); }
+  want('unexpected is orange', 'border-color:var(--need-line)', 'operators have been told');
+  click({ act: 'stale-demo', v: 'release_would_discard_live' }); want('discard rollback', 'data-act="rb-ask" data-r="2"', 'use Roll back');
+  S.as = 'marco'; click({ act: 'stale-demo', v: 'release_candidate_stale' }); want('member stale', 'any more', 'title="Only Elena can do this" data-act="stale-newest"'); S.as = 'elena';
+  click({ act: 'stale-newest' }); if (S.ship.refused) throw new Error('newest keeps refusal'); if (S.prev.ask !== 'replace') throw new Error('newest needs a preview first');
+  S.prev.ask = null;
+  // Approving an older build an agent asked for is refused too.
+  S.prev.pub = { build: 'bld_5a8c2e0f7b1d3946e2c8a0f4b6d1e3a7', commit: 'e7a13c5b9d2f4a6c8e0b1d3f5a7c9e2b4d6f8a10', branch: 'main', at: 'today', by: 'Coding Agent', storage: false };
+  S.rb.branch = 'release'; S.rb.state = 'ready'; // the label must come from the request, not the room's current release branch
+  S.modal = 'pub-approve'; __t.render(); want('approve', '<span>From</span><span>' + main, 'data-act="pub-approve"');
+  S.trouble.stale = true; __t.render(); want('approve stale', 'Podster refuses to approve it', 'newest build on ' + main); S.rb.branch = null; none('approve stale', 'data-act="pub-approve"');
+  S.trouble.stale = false; S.prev.pub = null; S.modal = null; S.ship.refused = null; S.ship.notPub = []; S.rb.draft = 'release';
+  console.log('RELEASE-BRANCHES-OK'); }
+{ // Ship optional (issue 891, architect ruling 23): the owner or a human admin switches Ship off in Settings › General. It's on by default, and off and locked on an existing repository.
+  const S = __t.S; S.as = 'elena'; S.modal = null; S.palette = false; S.drawer = null; S.trouble.existingRepo = false; S.shipOn = true; S.shipAsk = null; S.shipAsked = [];
+  const click = (ds) => { const el = { dataset: ds, tagName: 'BUTTON', getAttribute: () => null, closest: (q) => q === '[data-act]' ? el : null }; for (const fn of global.__on.click) fn({ target: el, preventDefault() {} }); };
+  const want = (what, ...xs) => { for (const x of xs) if (html.indexOf(x) < 0) throw new Error(what + ': missing ' + x); };
+  const none = (what, ...xs) => { for (const x of xs) if (html.indexOf(x) >= 0) throw new Error(what + ': unexpected ' + x); };
+  const nav = '<a class="nav" href="#ship"';
+  S.ship = { live: 3, top: 3, liveDay: 'Tue', phase: null, step: 0, confirm: false, back: false, rbAsk: null, rolledFrom: null, refused: null, notPub: [] }; S.prev.pub = null; S.trouble.stale = false; S.rb.branch = null; S.rb.state = 'ready'; S.rb.promo = null;
+  const t16 = S.tasks.find((t) => t.id === 16); t16.ship = 'ready';
+  // On by default: Ship in the sidebar, the switch on in General.
+  location.hash = '#settings'; S.setTab = 'general'; __t.fromHash();
+  want('default on', nav, 'aria-label="Ship" aria-checked="true" data-act="ship-toggle"', 'The owner and human admins can change this');
+  click({ act: 'ship-toggle' }); if (S.shipAsk !== 'off' || !S.shipOn) throw new Error('turning off asks first');
+  want('off confirm', 'Turn off Ship?', 'Nothing is unpublished or deleted', 'customers keep release 3', 'data-act="ship-off-go"');
+  S.ship.phase = 'running'; S.ship.step = 2; S.prev.pub = { build: 'bld_5a8c2e0f7b1d3946e2c8a0f4b6d1e3a7', commit: 'e7a13c5b9d2f4a6c8e0b1d3f5a7c9e2b4d6f8a10', at: 'today', by: 'Coding Agent', storage: false }; __t.render();
+  want('off confirm in flight', 'The release under way now finishes.', 'isn\'t cancelled, but it can\'t be approved while Ship is off');
+  click({ act: 'ship-off-go' }); if (S.shipOn) throw new Error('ship off');
+  // Off: no Ship in the sidebar, the Ship page says so, and the release going live finishes.
+  none('off nav', nav);
+  location.hash = '#ship'; __t.fromHash();
+  want('off page', 'Ship is off in this workroom', 'customers still get release 3', 'Nothing was unpublished or deleted', 'History · Ship is off', 'Releasing…', 'so it finishes', 'can\'t be approved while Ship is off', 'stays up until it expires', 'data-act="ship-settings"');
+  none('off page', 'id="shipseg-', 'data-act="release-ask"', 'data-act="prev-ask"', 'data-act="pub-open"', 'data-act="rb-ask"', 'data-act="env-add"');
+  click({ act: 'ship-agent-ask' }); want('agent refused', 'Coding Agent asked to release #16', 'Refused: Ship is off', 'ship_off');
+  want('own name', 'You turned it off', 'takes nothing down', 'preview hostname', 'stays connected but can');
+  // A release going live when Ship went off is refused as stale: the off page says so, History lists it, and no branch, promote or refusal controls appear.
+  S.ship.phase = 'running'; S.trouble.stale = true; __t.staleRefuse(); __t.render();
+  want('stale while off', 'The release that was going live didn', 'a newer build was on <span class="mono">main</span>', 'customers still get release 3', 'Not published: a newer build was on <span class="mono">main</span>');
+  none('stale while off', 'data-act="stale-newest"', 'data-act="stale-demo"', 'data-act="promote-ask"', 'data-act="cand-preview"', 'data-act="br-edit"', 'aria-label="Branches"');
+  location.hash = '#app'; __t.fromHash(); none('branches while off', 'aria-label="Branches"', 'data-act="br-edit"'); location.hash = '#repo'; __t.fromHash(); none('released-from while off', '<span>Released from</span>');
+  location.hash = '#ship'; __t.fromHash(); S.ship.refused = null; S.ship.notPub = [];
+  S.ship.phase = 'rolling'; S.ship.step = 1; S.ship.rbTarget = 2; __t.render(); want('rollback in flight', 'Going back to release 2', 'No new rollback can start while Ship is off');
+  S.ship.phase = null; S.ship.step = 0; S.prev.pub = null; S.shipAsked = [];
+  location.hash = '#app'; __t.fromHash(); want('direct link to Ship settings', 'Ship is off in this workroom'); none('direct link', 'Environment variables');
+  // Task actions and Today.
+  S.taskId = 16; location.hash = '#task'; __t.fromHash(); want('task off', 'Ship is off in this workroom, so Podster doesn'); none('task off', 'href="#ship">Release it');
+  S.drawer = 16; __t.render(); none('task sheet off', 'href="#ship">Release it'); S.drawer = null;
+  location.hash = '#home'; __t.fromHash(); none('today off', 'Approved, not live yet');
+  S.palette = true; S.pq = ''; __t.render(); none('palette page', 'Ship<span class="k">Page'); S.pq = 'release'; __t.render(); none('palette release', 'Release to customers'); S.palette = false; S.pq = '';
+  location.hash = '#settings'; S.setTab = 'general'; __t.fromHash(); want('general off', 'aria-checked="false" data-act="ship-toggle"', 'Release 3 keeps serving', '<span class="faint">Ship is off</span>');
+  location.hash = '#repo'; __t.fromHash(); want('code and releases off', 'Ship is off', 'Change in General');
+  // Members see it, and can't change it.
+  S.as = 'marco'; location.hash = '#settings'; __t.fromHash(); want('member switch', 'title="Only Elena or a human admin can do this" data-act="ship-toggle"');
+  location.hash = '#ship'; __t.fromHash(); want('member off page', 'Ship is off in this workroom', 'title="Only Elena or a human admin can do this" data-act="ship-settings"', 'Only Elena or a human admin can turn Ship on.', 'Elena Lopez turned it off'); none('member nav', nav);
+  S.as = 'elena';
+  // On again: everything comes back.
+  location.hash = '#settings'; __t.fromHash(); click({ act: 'ship-toggle' }); if (!S.shipOn || S.shipAsk) throw new Error('turn on');
+  want('on again', nav); location.hash = '#ship'; __t.fromHash(); want('ship back', 'id="shipseg-releases"', 'Release 3 is live');
+  location.hash = '#repo'; __t.fromHash(); want('released-from back', '<span>Released from</span>'); none('one switch', 'data-act="repo-ask" data-k="off"');
+  S.taskId = 16; location.hash = '#task'; __t.fromHash(); want('release it back', 'href="#ship">Release it');
+  // Existing repository: off and locked, for everyone.
+  S.trouble.existingRepo = true; location.hash = '#settings'; S.setTab = 'general'; __t.fromHash();
+  want('locked switch', 'aria-label="Ship" aria-checked="false" disabled', 'Locked', 'own GitHub repository', 'through Podster\'s copy'); none('locked switch', 'data-act="ship-toggle"', nav);
+  click({ act: 'ship-toggle' }); location.hash = '#ship'; __t.fromHash();
+  want('locked page', 'Ship is off in workrooms on your own repository', 'opens a pull request on GitHub'); none('locked page', 'data-act="ship-settings"', 'id="shipseg-', 'Release 3 is live');
+  S.taskId = 16; location.hash = '#task'; __t.fromHash(); want('locked task', 'reaches your repository as a pull request'); none('locked task', 'href="#ship">Release it');
+  S.as = 'marco'; location.hash = '#ship'; __t.fromHash(); none('locked member', 'You\'re a member here'); S.as = 'elena';
+  S.trouble.existingRepo = false; S.shipOn = true;
+  console.log('SHIP-OPTIONAL-OK'); }
 process.exit(0);

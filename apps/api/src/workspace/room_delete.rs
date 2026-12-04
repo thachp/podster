@@ -121,6 +121,10 @@ const ERASED: &[&str] = &[
     "task_payment",
     // The room's "Merge when approved" switch (2026-12-03): who last changed it, by ID.
     "merge_approval_setting",
+    // Specialist grants and each task's choice (issue 749, slice 3): catalog IDs and principal IDs. The choice names a
+    // task, so it goes before the task.
+    "specialist_grant",
+    "task_specialist",
     "task",
 ];
 
@@ -224,6 +228,7 @@ fn end_places(sql: &SqlStorage, caller: &Caller, now: i64) -> R<()> {
             vec![now.into(), REASON.into(), principal.as_str().into()],
         )?;
         repositories::end_grants_of_removed(sql, &caller.id, actor_kind, &principal, now)?;
+        specialists::end_for(sql, &principal)?;
         objects::drop_uploads_of(sql, &caller.id, actor_kind, &principal, now)?;
         end_invitations_of(sql, &caller.id, actor_kind, &principal, REASON, now)?;
         audit_as(

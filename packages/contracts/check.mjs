@@ -11,6 +11,7 @@ import { exclusiveSchemeProblems } from "./security-classes.mjs";
 import { calls, passthroughRefuses } from "./gateway-wiring.mjs";
 import { previewAccessLogProblems } from "./no-log.mjs";
 import { paidTaskProblems } from "./paid-tasks.mjs";
+import { checkLock } from "./operations-lock.mjs";
 import { catalogProblems, committedVersions, historyProblems, readCatalog, RUNNER_SPECIALISTS, runnerProblems, rustProblems, WEB_COPY, webCopy } from "./roles.mjs";
 
 const api = parse(readFileSync(new URL("openapi.yaml", import.meta.url), "utf8"));
@@ -24,6 +25,10 @@ for (const [path, item] of Object.entries(api.paths)) {
 }
 
 const problems = [];
+// Each operation's method and path, pinned in operations.lock (operations-lock.mjs), so a moved or vanished path fails here.
+const apiText = readFileSync(new URL("openapi.yaml", import.meta.url), "utf8");
+const pinned = checkLock(apiText, readFileSync(new URL("operations.lock", import.meta.url), "utf8"));
+problems.push(...pinned.problems);
 const covered = new Set();
 for (const [name, cap] of Object.entries(capabilities)) {
   const found = operations.get(cap.operation);
@@ -613,5 +618,6 @@ if (!catalogFound.length) {
 }
 
 if (problems.length) { console.error(problems.join("\n")); process.exit(1); }
+console.log(`operations.lock: ${pinned.count} operations each at their pinned method and path`);
 console.log(`roles.yaml: ${roleCatalog.roles.length} catalog roles agree with core, Runner's specialists and the web's copy`);
 console.log(`${Object.keys(capabilities).length} capabilities match ${operations.size} operations; Error.code lists the ${errorCodes.size} codes the scan found in the REST error body (not OAuth's, MCP's, JSON-RPC's, A2A's or Agent Auth's, and not codes built at run time; error-codes.mjs lists what the scan can't see); ${Object.keys(INTERNAL_ONLY).length} internal-only codes, each at its pinned sites, and ${apart.length} answered only on excluded surfaces (${apart.join(", ")}) are left out, and each excluded surface answers exactly its pinned codes`);

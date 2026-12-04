@@ -846,6 +846,14 @@ pub const NOTICES_ABOUT_SUBJECT: [&str; 3] = ["member.added", "role.invited", "r
 /// human owner or admin, the grant's holder, and whoever gave or took it back.
 pub const REPO_GRANT_EVENTS: [&str; 2] = ["repo_grant.given", "repo_grant.revoked"];
 
+/// Every room event that follows who may see a grant rather than the member list: a human owner or admin, its holder (the
+/// event's subject) and whoever acted. A repository grant's, and a change to an agent's specialist grant (issue 749).
+pub const GRANT_EVENTS: [&str; 3] = [
+    REPO_GRANT_EVENTS[0],
+    REPO_GRANT_EVENTS[1],
+    specialists::SPECIALISTS_GRANTED,
+];
+
 /// Whether this caller gets those notices. The ruling is about agents, so a limited person doesn't, for now.
 pub fn sees_notices_about_itself(caller: &Caller) -> bool {
     caller.kind == PrincipalKind::Agent
@@ -902,7 +910,7 @@ pub fn can_see_event(
     if caller.role == Role::None {
         return false;
     }
-    if task.is_none() && REPO_GRANT_EVENTS.contains(&kind) {
+    if task.is_none() && GRANT_EVENTS.contains(&kind) {
         return is_human_admin(caller) || actor == caller.id || subject == Some(caller.id.as_str());
     }
     // The room's repository is read by people who see the whole room, and its events follow that read, whoever acted.

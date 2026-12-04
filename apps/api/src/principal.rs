@@ -289,6 +289,33 @@ pub async fn display_name_of(env: &Env, agent: &str, org: &str) -> R<Option<Stri
         .and_then(|name| podster_core::agent_rename::clean_name(name).ok()))
 }
 
+const ADVERTISED_SPECIALISTS: &str = "/internal/specialists";
+
+/// The specialists the agent advertises now, from its own Principal, the one place `set_specialists` writes them (issue 749,
+/// slice 3), in catalog order. Empty for an agent that advertises nothing, was never registered or is disconnected, since a
+/// disconnect clears the list. A statement, never a grant: a room checks a grant or a choice against it. An answer that
+/// isn't 200, or isn't this agent's, is an error, never an empty list.
+pub async fn advertised_specialists(env: &Env, agent: &str) -> R<Vec<String>> {
+    let mut response = internal(env, agent, ADVERTISED_SPECIALISTS, &json!({})).await?;
+    if response.status_code() != 200 {
+        return Err(ApiError::internal("advertised specialists unavailable"));
+    }
+    let answer: Value = response.json().await?;
+    if !answer["id"].is_null() && answer["id"].as_str() != Some(agent) {
+        return Err(ApiError::internal("advertised specialists unavailable"));
+    }
+    answer["specialists"]
+        .as_array()
+        .ok_or_else(|| ApiError::internal("advertised specialists unavailable"))?
+        .iter()
+        .map(|id| {
+            id.as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| ApiError::internal("advertised specialists unavailable"))
+        })
+        .collect()
+}
+
 /// The agent's organization, from its own Principal: `None` when it was never registered. Its connection's status is
 /// [`register_room`]'s to check. An answer that isn't 200 is an error, never a missing agent.
 pub async fn org_of(env: &Env, agent: &str) -> R<Option<String>> {
@@ -2674,6 +2701,13 @@ impl Principal {
                     }
                     None => json!({ "id": null, "org_id": null, "name": null }),
                 });
+            }
+            // What the agent advertises, for a room's grant, choice or owner's read (issue 749, slice 3). A read.
+            ADVERTISED_SPECIALISTS => {
+                let id = connection(&sql)?.map_or(Value::Null, |conn| conn["id"].clone());
+                return Ok(
+                    json!({ "id": id, "specialists": specialists::json(&sql)?["specialists"] }),
+                );
             }
             "/internal/wake-claim" => return claim_wake(&sql, now_ms()),
             "/internal/wake-report" => {

@@ -7,9 +7,10 @@
 //! - **Off and locked on an existing repository.** A room whose repository is a working copy of someone's own
 //!   (`upstream`) has Ship off whatever is stored, and it can't be turned on there: approved work goes to that repository
 //!   as a pull request, and its owner deploys it their own way.
-//! - **Off refuses every Ship write** with `ship_off`: a new release, its approval or decline, a rollback, a preview's
-//!   request or deletion, the release configuration, the custom hostnames and the app's variables. Turning Ship on is the
-//!   one Ship write still allowed. Reads go on.
+//! - **Off refuses what publishes, extends or changes what's live** with `ship_off`: a new release, its approval, a
+//!   rollback, a preview's request, switching release on, asking for or checking a custom hostname, and the app's
+//!   variables. Takedowns stay allowed (ruling 36): declining, deleting a preview or the app's data, removing a hostname
+//!   and switching release off. Reads go on.
 //! - **Off is never a takedown.** Nothing is unpublished, deleted or cancelled by turning it off: a release already
 //!   committing finishes, a running preview stays until it expires, and the live release keeps serving. The takedown
 //!   path stays decision 204's own.

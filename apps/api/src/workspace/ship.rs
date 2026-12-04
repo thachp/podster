@@ -1,4 +1,4 @@
-//! The room's Ship switch (issue 891; the architect's rulings 23, 31 and 32 of 2026-12-03): `setShip`, what the room read
+//! The room's Ship switch (issue 891; the architect's rulings 23, 31, 32 and 36 of 2026-12-03): `setShip`, what the room read
 //! says of it, and the one check every Ship write makes. What is decided is `podster_core::ship`; who may turn it is
 //! `podster_policy::ship`.
 //!
@@ -6,11 +6,12 @@
 //! releasing as it did. A room on a working copy of an existing repository (`repo_link_source.source = 'upstream'`) has it
 //! off and locked, whatever is stored.
 //!
-//! **Off refuses every Ship write with `ship_off`** ([`require_on`]), called by each one's handler inside its transaction,
-//! after who is asking: `requestRelease` (an agent's `deploy_release` too), `approveRelease`, `declineRelease`,
-//! `rollbackRelease`, `requestPreview`, `deletePreview`, `setReleaseConfig`, `setAppEnvVar` and `removeAppEnvVar`, the
-//! custom and preview hostnames' requests, checks and removals, and `deleteAppData`. A stored answer of a command committed
-//! while Ship was on is still replayed. Turning Ship on is the one Ship write still allowed.
+//! **Off refuses every write that publishes, extends or changes what's live with `ship_off`** ([`require_on`]), called by
+//! each one's handler inside its transaction, after who is asking: `requestRelease` (an agent's `deploy_release` too),
+//! `approveRelease`, `rollbackRelease`, `requestPreview`, `setReleaseConfig` switching release on, `setAppEnvVar` and
+//! `removeAppEnvVar`, and the custom and preview hostnames' requests and checks. A stored answer of a command committed
+//! while Ship was on is still replayed. **Takedowns stay allowed** (ruling 36): `declineRelease`, `deletePreview`,
+//! `removeAppHostname`, `removePreviewHostname`, `deleteAppData` and `setReleaseConfig` switching release off.
 //!
 //! **Off is never a takedown** (ruling 32). Turning it off calls nothing of `takedown` or `release_off`, ends no release
 //! and deletes nothing: the release job takes no Ship check, so a release already approved finishes going live, a preview

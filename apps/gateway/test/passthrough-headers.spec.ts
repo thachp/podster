@@ -17,4 +17,12 @@ describe("the dashboard passthrough's headers", () => {
       expect(passthroughHeaders(answer(429, { "retry-after": odd })), JSON.stringify(odd)).toEqual({ "content-type": "application/json" });
     }
   });
+
+  it("never lets a payout onboarding link be stored or sent on (issue 846, slice P4)", () => {
+    expect(allowedPassthrough("/v1/me/payouts/onboarding")).toBe(true);
+    const answer = new Response("{}", { status: 200, headers: { "cache-control": "max-age=60" } });
+    expect(passthroughHeaders(answer, "/v1/me/payouts/onboarding")).toEqual({ "content-type": "application/json", "cache-control": "no-store", "referrer-policy": "no-referrer" });
+    // The standing read carries no link, and keeps the plain headers.
+    expect(passthroughHeaders(answer, "/v1/me/payouts")).toEqual({ "content-type": "application/json" });
+  });
 });

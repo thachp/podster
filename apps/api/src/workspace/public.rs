@@ -6,7 +6,8 @@
 //! invitation or event is read: only `room_state`'s rows, which the policy picks fields from.
 use super::*;
 use podster_policy::public::{
-    explore_entry, explore_preview, listed_tags, room_page, RoomPageReader, SignedInReader,
+    explore_entry, explore_preview, listed_tags, reader_participates, room_page, RoomPageReader,
+    SignedInReader,
 };
 
 /// The room page's path: anyone, signed in or not. The Worker sends no caller header for a public reader.
@@ -76,7 +77,9 @@ pub(super) fn explore(
 }
 
 /// The room's Explore preview, for a signed-in reader, if Explore would list it under `handle` now. It's built from the
-/// same public view, so it holds nothing the room's page doesn't already show.
+/// same public view, so it holds nothing the room's page doesn't already show. Beside it, `member_workspace_id` is this
+/// room's ID only when the reader is already one of its participants, so the web can link them in (issue 894): their own
+/// membership, never anyone else's, and null for everyone else.
 pub(super) fn preview(
     sql: &SqlStorage,
     reader: &Identity,
@@ -85,7 +88,16 @@ pub(super) fn preview(
 ) -> R<Value> {
     let handle = handle_of(url)?;
     let state = visibility::room_state(sql)?;
-    let preview = explore_preview(&signed_in(reader), public_rooms_enabled, &state, &handle)
+    let signed = signed_in(reader);
+    let preview = explore_preview(&signed, public_rooms_enabled, &state, &handle)
         .ok_or_else(ApiError::workspace_not_found)?;
-    serde_json::from_str(&preview.to_json()).map_err(|_| ApiError::internal("explore preview json"))
+    let mut out: Value = serde_json::from_str(&preview.to_json())
+        .map_err(|_| ApiError::internal("explore preview json"))?;
+    // The room's own ID, from its state, never one a request carried.
+    out["member_workspace_id"] = if reader_participates(&signed, &state) {
+        json!(state.room.workspace_id)
+    } else {
+        Value::Null
+    };
+    Ok(out)
 }

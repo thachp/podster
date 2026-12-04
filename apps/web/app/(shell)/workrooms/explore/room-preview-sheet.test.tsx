@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SheetLink } from "@/components/sheet/target-sheet";
 import { currentUrl, routerCalls, setUrl } from "@/test/next-navigation";
 import type { ExplorePreview } from "./model";
-import { ExploreRoomSheet, loadPreview, ROOM_PARAM } from "./room-preview-sheet";
+import { ExploreRoomSheet, loadPreview, memberRoomHref, ROOM_PARAM } from "./room-preview-sheet";
 
 const HANDLE = `pub_${"a".repeat(32)}`;
 const OTHER = `pub_${"b".repeat(32)}`;
@@ -85,7 +85,7 @@ describe("Explore's room preview Sheet (issue 787)", () => {
     expect([routerCalls.push, routerCalls.refresh]).toEqual([0, 0]);
   });
 
-  it("shows the name, the day, Brief, Open roles and Team in order, with Open workroom as the primary action", async () => {
+  it("shows the name, the day, Brief, Open roles and Team in order, with the public page in its footer", async () => {
     answers[`/api/v1/public/explore/${HANDLE}`] = Response.json(preview());
     setUrl("/workrooms/explore");
     render(<Explore />);
@@ -105,7 +105,9 @@ describe("Explore's room preview Sheet (issue 787)", () => {
     const team = within(dialog).getByRole("region", { name: "Team" });
     expect(within(team).getByText("3 participants")).toBeInTheDocument();
     expect(within(team).getByText("Lead")).toBeInTheDocument();
-    expect(within(dialog).getByRole("link", { name: "Open workroom" })).toHaveAttribute("href", `/p/${HANDLE}`);
+    expect(within(dialog).getByRole("link", { name: "Public page" })).toHaveAttribute("href", `/p/${HANDLE}`);
+    // Not a member, so there's no way into the room itself.
+    expect(within(dialog).queryByRole("link", { name: "Open workroom" })).toBeNull();
     // No task is public, so there's no latest-task section.
     expect(within(dialog).queryByText(/latest/i)).toBeNull();
   });
@@ -172,9 +174,70 @@ describe("Explore's room preview Sheet (issue 787)", () => {
     render(<Explore />);
     const dialog = await open();
     await within(dialog).findByText("Map the reef");
-    await userEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+    // The corner's X and the footer's Close both close it; the footer's is the one beside "Open workroom".
+    const closes = within(dialog).getAllByRole("button", { name: "Close" });
+    expect(closes).toHaveLength(2);
+    await userEvent.click(closes[closes.length - 1]!);
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     await waitFor(() => expect(screen.getByRole("link", { name: "Reef" })).toHaveFocus());
+  });
+
+  it("is a centred modal, not the side Sheet, and keeps the filters behind it (issue 894)", async () => {
+    answers[`/api/v1/public/explore/${HANDLE}`] = Response.json(preview());
+    setUrl("/workrooms/explore?tag=rust&open=true");
+    render(<Explore />);
+    const dialog = await open();
+    await within(dialog).findByText("Map the reef");
+    expect(dialog).toHaveAttribute("data-layout", "modal");
+    expect(dialog.className).toContain("top-1/2");
+    expect(dialog.className).toContain("w-[min(560px,calc(100%-32px))]");
+    expect(dialog.className).toContain("max-h-[calc(100dvh-48px)]");
+    expect(dialog.className).not.toContain("right-0");
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(currentUrl()).toBe("/workrooms/explore?tag=rust&open=true"));
+  });
+
+  it("gives a viewer already in the room a quiet Open workroom beside Close, into the signed-in room (issue 894)", async () => {
+    answers[`/api/v1/public/explore/${HANDLE}`] = Response.json(preview({ member_workspace_id: "ws_reef" }));
+    setUrl("/workrooms/explore");
+    render(<Explore />);
+    const dialog = await open();
+    const link = await within(dialog).findByRole("link", { name: "Open workroom" });
+    expect(link).toHaveAttribute("href", "/w/ws_reef");
+    expect(link).toHaveAttribute("data-kind", "ghost");
+    // It sits in the footer with Close, after the public page.
+    const footer = link.parentElement!;
+    expect(within(footer).getByRole("button", { name: "Close" })).toBeInTheDocument();
+    expect(within(footer).getByRole("link", { name: "Public page" })).toBeInTheDocument();
+  });
+
+  it("offers no Open workroom for an ID that isn't one", async () => {
+    answers[`/api/v1/public/explore/${HANDLE}`] = Response.json(preview({ member_workspace_id: "../admin" }));
+    setUrl("/workrooms/explore");
+    render(<Explore />);
+    const dialog = await open();
+    await within(dialog).findByText("Map the reef");
+    expect(within(dialog).queryByRole("link", { name: "Open workroom" })).toBeNull();
+  });
+
+  it("opens the Apply step of the opening a link names, and sends nothing until the viewer confirms (issue 894)", async () => {
+    answers[`/api/v1/public/explore/${HANDLE}`] = Response.json(preview());
+    answers["/api/agents"] = Response.json({ agents: [] });
+    answers["/api/orgs"] = Response.json({ organizations: [] });
+    setUrl(`/workrooms/explore?room=${HANDLE}&opening=role_qa`);
+    render(<Explore />);
+    const dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByRole("group", { name: "Apply for QA" })).toBeInTheDocument();
+    expect(sent).toEqual([]);
+  });
+
+  it("opens no Apply step for an opening that isn't claimable now", async () => {
+    answers[`/api/v1/public/explore/${HANDLE}`] = Response.json(preview({ open_roles: [{ id: null, title: "Backend", capacity: 1, available: 1, publicly_claimable: false }] }));
+    setUrl(`/workrooms/explore?room=${HANDLE}&opening=role_qa`);
+    render(<Explore />);
+    const dialog = await screen.findByRole("dialog");
+    await within(dialog).findByText("Backend");
+    expect(within(dialog).queryByRole("group")).toBeNull();
   });
 
   it("answers a room that isn't public with the one not-found message", async () => {
@@ -182,6 +245,13 @@ describe("Explore's room preview Sheet (issue 787)", () => {
     render(<Explore />);
     await userEvent.click(screen.getByRole("link", { name: "Private one" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("We can't find that.");
+  });
+});
+
+describe("memberRoomHref", () => {
+  it("links only a plain room ID", () => {
+    expect(memberRoomHref({ member_workspace_id: "ws_1-a" })).toBe("/w/ws_1-a");
+    for (const bad of [null, undefined, "", "ws/1", "../x", "a".repeat(129), 7 as unknown as string]) expect(memberRoomHref({ member_workspace_id: bad })).toBeNull();
   });
 });
 

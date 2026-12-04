@@ -70,6 +70,8 @@ pub enum ReadKind {
     CheckoutSession,
     PaymentIntent,
     Transfer,
+    /// A person's connected account (slice P4).
+    Account,
 }
 
 impl ReadKind {
@@ -79,6 +81,7 @@ impl ReadKind {
             ReadKind::CheckoutSession => "cs",
             ReadKind::PaymentIntent => "pi",
             ReadKind::Transfer => "tr",
+            ReadKind::Account => "acct",
         }
     }
 
@@ -88,6 +91,7 @@ impl ReadKind {
             ReadKind::CheckoutSession => "checkout.session",
             ReadKind::PaymentIntent => "payment_intent",
             ReadKind::Transfer => "transfer",
+            ReadKind::Account => "account",
         }
     }
 
@@ -100,13 +104,100 @@ impl ReadKind {
             ReadKind::CheckoutSession => format!("/v1/checkout/sessions/{id}"),
             ReadKind::PaymentIntent => format!("/v1/payment_intents/{id}"),
             ReadKind::Transfer => format!("/v1/transfers/{id}"),
+            ReadKind::Account => format!("/v1/accounts/{id}"),
         })
     }
 }
 
 /// Whether a read's answer is the object asked for, of that kind, and in test mode. A live object is never taken.
+///
+/// An account is the one kind whose answer may leave `livemode` out: Stripe's v1 Account object isn't documented as having
+/// it. One that says `livemode: true` is still refused, and only a restricted test key ever reads one, so an account read
+/// is a test-mode account either way. Whether Stripe's answer carries it is owed to the first staging run (slice P4).
 pub fn read_answer_matches(kind: ReadKind, id: &str, answer: &Answer<'_>) -> bool {
-    answer.id == Some(id) && answer.object == Some(kind.object()) && answer.livemode == Some(false)
+    let test_mode = match kind {
+        ReadKind::Account => answer.livemode != Some(true),
+        _ => answer.livemode == Some(false),
+    };
+    answer.id == Some(id) && answer.object == Some(kind.object()) && test_mode
+}
+
+/// Where a connected account is made (slice P4).
+pub const ACCOUNTS_PATH: &str = "/v1/accounts";
+/// Where an Account Link is made (slice P4).
+pub const ACCOUNT_LINKS_PATH: &str = "/v1/account_links";
+/// The only place an Account Link may send a person: Stripe's hosted onboarding.
+pub const ACCOUNT_LINK_ORIGIN: &str = "https://connect.stripe.com/";
+
+/// A payee's connected account, as section 2.1 and the owner's answers to questions 2 and 5 make it: a United States
+/// account, Express-equivalent by controller properties (Stripe's Express Dashboard, Podster pays Stripe's fees and bears
+/// losses, Stripe collects requirements), requesting the `transfers` capability and nothing else. No email, name, metadata
+/// or business detail: Stripe's hosted onboarding collects those, and Podster never holds them. The service agreement is
+/// Stripe's default, the full one (section 2.1).
+pub fn account_fields() -> [(&'static str, &'static str); 6] {
+    [
+        ("country", "US"),
+        ("controller[stripe_dashboard][type]", "express"),
+        ("controller[fees][payer]", "application"),
+        ("controller[losses][payments]", "application"),
+        ("controller[requirement_collection]", "stripe"),
+        ("capabilities[transfers][requested]", "true"),
+    ]
+}
+
+/// Whether a made account is one Podster asked for: an `acct_` ID, an account, in the United States, never a live one.
+/// As with a read, `livemode` may be absent.
+pub fn account_answer_matches(answer: &Answer<'_>, country: Option<&str>) -> bool {
+    answer.id.is_some_and(|id| is_id_with(id, "acct"))
+        && answer.object == Some("account")
+        && answer.livemode != Some(true)
+        && country == Some("US")
+}
+
+/// The fields of an Account Link for `account`, sending the person back to `return_url` when they're done and to
+/// `refresh_url` when the link has expired or was used. `None` if the account isn't an account ID, or either URL isn't an
+/// `http(s)` URL of the same origin with no query or fragment beyond the one Podster sets.
+pub fn account_link_fields<'a>(
+    account: &'a str,
+    refresh_url: &'a str,
+    return_url: &'a str,
+) -> Option<[(&'static str, &'a str); 4]> {
+    let plain = |url: &str| {
+        (url.starts_with("https://") || url.starts_with("http://"))
+            && url.len() <= 512
+            && url.bytes().all(|b| b.is_ascii_graphic())
+            && !url.contains('#')
+    };
+    if !is_id_with(account, "acct") || !plain(refresh_url) || !plain(return_url) {
+        return None;
+    }
+    Some([
+        ("account", account),
+        ("refresh_url", refresh_url),
+        ("return_url", return_url),
+        ("type", "account_onboarding"),
+    ])
+}
+
+/// Whether an Account Link's answer is one to hand the person: an `account_link` whose URL is Stripe's hosted onboarding,
+/// with nothing that could leave it, and an expiry. Stripe's Account Link has no ID and no `livemode`; only a test key
+/// makes one here.
+pub fn account_link_matches(
+    object: Option<&str>,
+    url: Option<&str>,
+    expires_at: Option<i64>,
+) -> bool {
+    object == Some("account_link")
+        && url.is_some_and(|url| {
+            url.strip_prefix(ACCOUNT_LINK_ORIGIN).is_some_and(|rest| {
+                !rest.is_empty()
+                    && url.len() <= 2048
+                    && rest
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"/_-.~".contains(&b))
+            })
+        })
+        && expires_at.is_some_and(|at| at > 0)
 }
 
 /// Whether a write's answer is a test-mode object, as a read's must be: it names an object, and says `livemode: false`.
@@ -402,6 +493,166 @@ mod tests {
             "pi_1",
             &Answer::default()
         ));
+    }
+
+    #[test]
+    fn an_account_is_read_and_made_as_asked() {
+        assert_eq!(
+            read(Some(KEY), ReadKind::Account, "acct_1Abc").unwrap().url,
+            "https://api.stripe.com/v1/accounts/acct_1Abc"
+        );
+        assert_eq!(read(Some(KEY), ReadKind::Account, "acc_1"), None);
+        assert_eq!(
+            read(Some(KEY), ReadKind::Account, "acct_1/../balance"),
+            None
+        );
+        let found = Answer {
+            id: Some("acct_1"),
+            object: Some("account"),
+            livemode: None,
+        };
+        assert!(read_answer_matches(ReadKind::Account, "acct_1", &found));
+        assert!(read_answer_matches(
+            ReadKind::Account,
+            "acct_1",
+            &Answer {
+                livemode: Some(false),
+                ..found
+            }
+        ));
+        assert!(!read_answer_matches(
+            ReadKind::Account,
+            "acct_1",
+            &Answer {
+                livemode: Some(true),
+                ..found
+            }
+        ));
+        // Another kind still needs `livemode: false` said.
+        assert!(!read_answer_matches(
+            ReadKind::Transfer,
+            "tr_1",
+            &Answer {
+                id: Some("tr_1"),
+                object: Some("transfer"),
+                livemode: None
+            }
+        ));
+        assert!(account_answer_matches(&found, Some("US")));
+        assert!(!account_answer_matches(&found, Some("GB")));
+        assert!(!account_answer_matches(&found, None));
+        assert!(!account_answer_matches(
+            &Answer {
+                livemode: Some(true),
+                ..found
+            },
+            Some("US")
+        ));
+        assert!(!account_answer_matches(
+            &Answer {
+                id: Some("obj_1"),
+                ..found
+            },
+            Some("US")
+        ));
+        assert!(!account_answer_matches(
+            &Answer {
+                object: Some("fake"),
+                ..found
+            },
+            Some("US")
+        ));
+    }
+
+    #[test]
+    fn an_account_asks_for_transfers_in_the_us_and_nothing_personal() {
+        let fields = account_fields();
+        assert!(fields.contains(&("country", "US")));
+        assert!(fields.contains(&("capabilities[transfers][requested]", "true")));
+        assert!(fields.contains(&("controller[stripe_dashboard][type]", "express")));
+        assert!(fields.contains(&("controller[losses][payments]", "application")));
+        assert!(fields.contains(&("controller[fees][payer]", "application")));
+        assert!(fields.contains(&("controller[requirement_collection]", "stripe")));
+        // Counted, not printed: no field's name goes into a failure message.
+        let personal = fields
+            .iter()
+            .filter(|(name, _)| {
+                name.contains("email")
+                    || name.contains("metadata")
+                    || name.contains("card_payments")
+            })
+            .count();
+        assert_eq!(personal, 0, "an account asks for nothing personal");
+    }
+
+    #[test]
+    fn an_account_link_goes_only_to_stripes_onboarding() {
+        let ok = account_link_fields(
+            "acct_1",
+            "https://app.example/account?payouts=refresh",
+            "https://app.example/account?payouts=return",
+        )
+        .unwrap();
+        assert!(ok.contains(&("type", "account_onboarding")));
+        assert!(account_link_fields("acc_1", "https://a/x", "https://a/y").is_none());
+        assert!(account_link_fields("acct_1", "javascript:x", "https://a/y").is_none());
+        assert!(account_link_fields("acct_1", "https://a/x", "https://a/y#z").is_none());
+        assert!(account_link_fields("acct_1", "https://a/x y", "https://a/y").is_none());
+        assert!(account_link_matches(
+            Some("account_link"),
+            Some("https://connect.stripe.com/setup/e/acct_1/AbC-12"),
+            Some(1)
+        ));
+        for (object, url, at) in [
+            (
+                Some("account"),
+                Some("https://connect.stripe.com/setup/e/acct_1/x"),
+                Some(1),
+            ),
+            (
+                Some("account_link"),
+                Some("https://connect.stripe.com.evil.example/x"),
+                Some(1),
+            ),
+            (
+                Some("account_link"),
+                Some("https://evil.example/https://connect.stripe.com/x"),
+                Some(1),
+            ),
+            (
+                Some("account_link"),
+                Some("https://connect.stripe.com/"),
+                Some(1),
+            ),
+            (
+                Some("account_link"),
+                Some("https://connect.stripe.com/x?next=https://evil"),
+                Some(1),
+            ),
+            (
+                Some("account_link"),
+                Some("http://connect.stripe.com/x"),
+                Some(1),
+            ),
+            (
+                Some("account_link"),
+                Some("https://connect.stripe.com/x"),
+                None,
+            ),
+            (
+                Some("account_link"),
+                Some("https://connect.stripe.com/x"),
+                Some(0),
+            ),
+            (Some("account_link"), None, Some(1)),
+            (None, Some("https://connect.stripe.com/x"), Some(1)),
+        ] {
+            // No case's values go into a failure message.
+            assert!(
+                !account_link_matches(object, url, at),
+                "a bad link was taken"
+            );
+        }
     }
 
     #[test]

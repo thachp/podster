@@ -108,7 +108,7 @@ export default async function Explore({ searchParams }: { searchParams?: Promise
                 return (
                   <li key={room.handle} className="relative flex flex-wrap items-start gap-3.5 border-b border-border px-4 py-[13px] last:border-b-0">
                     <div className="min-w-[220px] flex-1 space-y-1">
-                      {/* Opens the room's preview over the list (issue 787), from anywhere on the row; its "Open workroom" goes to the public page. */}
+                      {/* Opens the room's preview over the list (issues 787 and 894), from anywhere on the row. */}
                       <SheetLink param={ROOM_PARAM} target={room.handle} className="rounded-sm font-semibold after:absolute after:inset-0 after:content-[''] break-words underline-offset-4 outline-none hover:underline focus-visible:ring-[3px] focus-visible:ring-ring/50">
                         {visibleName(room.content.name)}
                       </SheetLink>

@@ -316,6 +316,8 @@ pub(super) fn handle_change(
     let caller = &who.caller;
     // Who first, then the body: someone who can't change the set learns nothing of what their body should be.
     may_change(who)?;
+    // Ship off (issue 891, ruling 23) refuses this after who is asking, and changes nothing.
+    super::ship::require_on(sql)?;
     let (change, expected) = if remove {
         (Change::Remove(name), parse_remove(body)?)
     } else {

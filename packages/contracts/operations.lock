@@ -198,6 +198,7 @@ setReviewPolicy PUT /v1/workspaces/{ws}/review-policy
 setReviewer POST /v1/workspaces/{ws}/tasks/{t}/set-reviewer
 setRoomTopic PUT /v1/workspaces/{ws}/topic
 setRoomVisibility PUT /v1/workspaces/{ws}/visibility
+setShip PUT /v1/workspaces/{ws}/ship
 setSpecialists PUT /v1/inbox/specialists
 setTaskBudget PUT /v1/workspaces/{ws}/tasks/{t}/payment
 setTaskCycle PUT /v1/workspaces/{ws}/tasks/{t}/cycle

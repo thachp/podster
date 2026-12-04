@@ -136,6 +136,7 @@ mod room_delete;
 mod room_tags;
 mod roster_names;
 mod script_bindings;
+mod ship;
 mod specialists;
 mod store_delete;
 mod submission_files;
@@ -2599,6 +2600,8 @@ mod queries {
             // Beside the brief, for everyone who reads it (issue 782). Never in a public read.
             "tags": super::room_tags::read(sql)?,
         });
+        // The room's Ship switch (issue 891): on unless turned off, off and locked on an existing repository.
+        super::ship::read(sql, caller, public_participant, &mut answer)?;
         // Who has left and why, and which organization holds the room, are for those who manage its access. An agent that
         // could hold the repository grant is also told the room's organization in `setup`, only when the room is its own
         // organization's or it sees the whole room's member rows (issue 523, `repositories::with_setup_facts`).
@@ -5601,6 +5604,15 @@ impl Workspace {
                 stops_when_archived,
                 test_fail,
                 move |sql, who, now| cycles::handle_create(sql, &who.caller, &body, now),
+            ),
+            // The room's Ship switch (issue 891, ruling 23): a room setting, the owner's or a human admin's, people only.
+            (Method::Put, ["ship"]) => self.command(
+                &identity,
+                key,
+                hash,
+                stops_when_archived,
+                test_fail,
+                move |sql, who, now| ship::handle_switch(sql, &who.caller, &body, now),
             ),
             // "Merge when approved" (2026-12-03): a room setting, its owner's alone.
             (Method::Put, ["merge-when-approved"]) => self.command(

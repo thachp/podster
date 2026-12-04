@@ -17,7 +17,7 @@ import { JumpTargetsProvider } from "./jump-targets";
 import { crumbsFor, currentItem, GLOBAL_NAV, roomPageOf, roomPath, SIDEBAR, todayRoomOf, visibleRoomPages } from "./nav";
 import { FOOTER_LINKS } from "./footer-links";
 import { forgetRoomList, readRooms, seedRoomList, withoutDeleted, type RoomList } from "./room-list";
-import { RoomReport, ShellRoomNow, type ShellRoom } from "./shell-room";
+import { RoomReport, ShipOffRoom, type ShellRoom } from "./shell-room";
 import { ShortcutsDialog } from "./shortcuts-dialog";
 import { useTodayBadge } from "./today-badge";
 import { defaultRoom, LAST_ROOM_COOKIE, type MenuOrg } from "./workroom-menu";
@@ -150,7 +150,7 @@ export function AppShell({
     <TooltipProvider>
       <JumpTargetsProvider>
         <RoomReport value={setReported}>
-          <ShellRoomNow value={known}>
+          <ShipOffRoom value={known?.shipOn === false ? known.id : null}>
           {/* The demo's Sidebar width, 236 px, and its icon width when collapsed. */}
           <SidebarProvider defaultOpen={sidebarOpen} style={{ "--sidebar-width": "236px", "--sidebar-width-icon": "52px" } as React.CSSProperties}>
             <a href="#main-content" className="sr-only focus:not-sr-only focus:absolute focus:z-50 focus:m-2 focus:rounded-md focus:bg-background focus:p-2">
@@ -229,7 +229,7 @@ export function AppShell({
             <CommandPalette open={palette} onOpenChange={setPalette} room={paletteRoom} />
             <ShortcutsDialog open={shortcuts} onOpenChange={setShortcuts} />
           </SidebarProvider>
-          </ShellRoomNow>
+          </ShipOffRoom>
         </RoomReport>
       </JumpTargetsProvider>
     </TooltipProvider>

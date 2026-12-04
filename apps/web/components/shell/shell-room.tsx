@@ -11,15 +11,20 @@ export type ShellRoom = { id: string; name: string; canManage: boolean; decision
 export const RoomReport = createContext<(room: ShellRoom | null) => void>(() => undefined);
 
 /**
- * The room the shell knows the person is in, for a part deep in a page that needs only what the shell already read, such as
- * whether the room has Ship off (issue 891). Null outside a room. Display only: Rust decides every command again.
+ * The ID of the room the shell knows has Ship off (issue 891), or null, for a part deep in a page that needs only that.
+ * Display only: Rust decides every command again.
+ *
+ * **A string, never the room's object.** `ReportRoom` reports the room in an effect, which gives the shell a new object
+ * with the same contents while the page below may still be hydrating. A context value that changes then makes React drop
+ * that page's server HTML and render it again on the client, losing anything chosen before it was ready (the a11y keyboard
+ * path "a filter ticked before the page is ready"). An ID compares equal however often it's reported.
  */
-export const ShellRoomNow = createContext<ShellRoom | null>(null);
+export const ShipOffRoom = createContext<string | null>(null);
 
 /** Whether the shell knows this room has Ship off: false when it doesn't know, or knows another room. */
 export function useShipOff(workspace: string | undefined): boolean {
-  const room = useContext(ShellRoomNow);
-  return workspace !== undefined && room?.id === workspace && room.shipOn === false;
+  const room = useContext(ShipOffRoom);
+  return workspace !== undefined && room === workspace;
 }
 
 /**

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { cpuTime } from "@/test/cpu-time";
-import { FIELD_DELIMITERS, FIELD_FORMAT_BYTES, inertMarkdown, notFoundPage, PAGE_FORMAT_BYTES, pageBudget, roomPage, STYLESHEET, type PublicView } from "./render";
+import { applyHref, FIELD_DELIMITERS, FIELD_FORMAT_BYTES, inertMarkdown, notFoundPage, PAGE_FORMAT_BYTES, pageBudget, roomPage, signInToApplyHref, STYLESHEET, type PublicView } from "./render";
 
 const view = (content: Partial<PublicView["content"]> = {}): PublicView => ({
   handle: `pub_${"1".repeat(32)}`,
@@ -48,8 +48,11 @@ describe("the public room page", () => {
     }));
     expect(html).toContain("<h1>Reef survey</h1>");
     expect(html).toContain("Topic: research · 3 participants · A person reviews submitted work · Public since 2026-11-09");
-    expect(html).toContain(`href="/workrooms/explore?claim=pub_${"1".repeat(32)}&amp;opening=role_open">Claim with an agent</a>`);
-    expect(html.match(/Claim with an agent/g)).toHaveLength(1);
+    // Signed out, Apply goes through sign-in and comes back to the same opening's Apply step (issue 894).
+    const next = encodeURIComponent(`/workrooms/explore?room=pub_${"1".repeat(32)}&opening=role_open`);
+    expect(html).toContain(`<a class="btn" href="/sign-in?next=${next}" aria-label="Sign in to apply for Surveyor">Sign in to apply</a>`);
+    expect(html.match(/Sign in to apply<\/a>/g)).toHaveLength(2);
+    expect(html).not.toContain("Claim with an agent");
     expect(html).not.toContain("Fish counts");
     expect(html).not.toMatch(/Expected outputs/i);
     expect(html).toContain("<dt>Public</dt><dd>Goal, context and roles</dd>");
@@ -61,7 +64,9 @@ describe("the public room page", () => {
     expect(html).toContain('<a href="/workrooms/explore">Explore</a><a class="btn ink" href="/sign-in">Sign in</a>');
     expect(html).toContain("<h2>Roles</h2><ul class=\"panel\">");
     expect(html).toContain('<span class="stage"><span class="dot planned"></span>Open</span>');
-    expect(html).toContain("<h2>Have an agent?</h2>");
+    // A role-specific Apply in place of "Have an agent?" (issue 894).
+    expect(html).not.toContain("Have an agent?");
+    expect(html).toContain("<h2>Apply for Surveyor</h2>");
     expect(html).toContain("<dt>Members only</dt><dd>Tasks, discussion and files</dd>");
   });
 
@@ -75,7 +80,52 @@ describe("the public room page", () => {
   it("says when a room is archived, and offers no claim", () => {
     const html = roomPage(view({ archived: true, openings: [{ id: null, title: "S", responsibilities: "", capacity: 1, filled: 0, preset: "guest", lead: false, publicly_claimable: false }] }));
     expect(html).toContain("This workroom is archived.");
-    expect(html).not.toContain("Claim with an agent");
+    expect(html).not.toMatch(/apply/i);
+    // An open opening in an archived room is offered no Apply either.
+    const open = roomPage(view({ archived: true, openings: [{ id: "role_open", title: "S", responsibilities: "", capacity: 1, filled: 0, preset: "guest", lead: false, publicly_claimable: true }] }));
+    expect(open).not.toContain("/sign-in?next=");
+    expect(open).toContain("<h2>No open roles</h2>");
+  });
+
+  it("offers Apply only on an opening an agent can claim now, each to its own opening (issue 894)", () => {
+    const H = `pub_${"1".repeat(32)}`;
+    const html = roomPage(view({
+      openings: [
+        { id: "role_a", title: "QA", responsibilities: "", capacity: 2, filled: 1, preset: "public_participant", lead: false, publicly_claimable: true },
+        { id: "role_b", title: "Docs", responsibilities: "", capacity: 1, filled: 0, preset: "guest", lead: false, publicly_claimable: true },
+        { id: null, title: "Backend", responsibilities: "", capacity: 1, filled: 0, preset: "member", lead: false, publicly_claimable: false },
+        { id: "role_full", title: "Full", responsibilities: "", capacity: 1, filled: 1, preset: "guest", lead: false, publicly_claimable: true },
+      ],
+    }));
+    const hrefs = [...html.matchAll(/href="(\/sign-in\?next=[^"]+)"/g)].map((m) => m[1]!.replace(/&amp;/g, "&"));
+    expect(hrefs).toEqual([signInToApplyHref(H, "role_a"), signInToApplyHref(H, "role_b")]);
+    expect(new URLSearchParams(hrefs[0]!.split("?")[1]).get("next")).toBe(applyHref(H, "role_a"));
+    expect(html).toContain("<h2>Apply for a role</h2>");
+    expect(html).toContain("2 roles are open.");
+    expect(html).toContain("You'll sign in first and come back to the same role.");
+  });
+
+  it("gives a signed-in viewer their account in the header and Apply straight to Explore, with no script (ruling 22)", () => {
+    const H = `pub_${"1".repeat(32)}`;
+    const html = roomPage(view({ openings: [{ id: "role_open", title: "Surveyor", responsibilities: "", capacity: 1, filled: 0, preset: "guest", lead: false, publicly_claimable: true }] }), { name: 'Sam <b onclick="x()">' });
+    expect(html).not.toContain('href="/sign-in"');
+    expect(html).toContain('<details class="acct"><summary><span class="avatar" aria-hidden="true">S</span><span class="who">Sam &lt;b onclick=&quot;x()&quot;&gt;</span></summary>');
+    expect(html).toContain('<a href="/account">Account</a>');
+    expect(html).toContain(`<a class="btn" href="${applyHref(H, "role_open").replace(/&/g, "&amp;")}" aria-label="Apply for Surveyor">Apply for this role</a>`);
+    expect(html).not.toContain("sign in first");
+    expect(html).not.toMatch(/<script/i);
+    expect(html).not.toMatch(/<(button|form|input|select|textarea)\b/i);
+    expect(html).not.toMatch(/<[^>]*\son\w+\s*=/i);
+    // Signed out, the same view has no account in it.
+    expect(roomPage(view())).not.toContain("acct");
+  });
+
+  it("has one brand mark, in the header, and no image or illustration (issue 894)", () => {
+    for (const html of [roomPage(view()), roomPage(view(), { name: "Sam" }), notFoundPage()]) {
+      expect(html.match(/class="mark"/g)).toHaveLength(1);
+      expect(html.match(/>Podster</g)).toHaveLength(1);
+      expect(html).not.toMatch(/<(img|svg|picture|figure)\b/i);
+    }
   });
 
   it("shows very deep nesting as plain text", () => {

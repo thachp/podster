@@ -556,7 +556,7 @@ export const sameOrigin = (request: Request, env: Env) => request.headers.get("o
  */
 export function passthroughHeaders(response: Response, path = ""): Record<string, string> {
   const retryAfter = response.status === 429 ? response.headers.get("retry-after") : null;
-  return { "content-type": "application/json", ...(retryAfter && /^\d{1,5}$/.test(retryAfter) ? { "retry-after": retryAfter } : {}), ...(path === PREVIEW_ACCESS_PATH ? NO_STORE : {}) };
+  return { "content-type": "application/json", ...(retryAfter && /^\d{1,5}$/.test(retryAfter) ? { "retry-after": retryAfter } : {}), ...(path === PREVIEW_ACCESS_PATH || path === PAYOUT_ONBOARDING_PATH ? NO_STORE : {}) };
 }
 
 /**
@@ -566,6 +566,12 @@ export function passthroughHeaders(response: Response, path = ""): Record<string
  */
 const PREVIEW_ACCESS_PATH = "/v1/preview-access";
 const NO_STORE = { "cache-control": "no-store", "referrer-policy": "no-referrer" };
+/**
+ * A person's payout onboarding (issue 846, slice P4): the API's answer is a Stripe Account Link, a bearer link for this
+ * person alone, so it's never stored by any cache or sent on as a `Referer`, as a preview ticket isn't. Nothing here reads,
+ * keeps or logs it.
+ */
+const PAYOUT_ONBOARDING_PATH = "/v1/me/payouts/onboarding";
 
 export function allowedPassthrough(path: string) {
   // Something between here and the API may collapse a double slash, which would slip past the prefix checks below.

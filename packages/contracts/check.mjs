@@ -9,7 +9,7 @@ import { promptWrites, provenanceInRequests } from "./provenance-checks.mjs";
 import { schemaShapeProblems, unknownKeywordProblems } from "./schema-shape.mjs";
 import { exclusiveSchemeProblems } from "./security-classes.mjs";
 import { calls, passthroughRefuses } from "./gateway-wiring.mjs";
-import { previewAccessLogProblems } from "./no-log.mjs";
+import { payoutLinkLogProblems, previewAccessLogProblems } from "./no-log.mjs";
 import { paidTaskProblems } from "./paid-tasks.mjs";
 import { checkLock } from "./operations-lock.mjs";
 import { catalogProblems, committedVersions, historyProblems, readCatalog, RUNNER_SPECIALISTS, runnerProblems, rustProblems, WEB_COPY, webCopy } from "./roles.mjs";
@@ -185,6 +185,15 @@ for (const id of ["archiveDecision", "restoreDecision"]) {
 // The room's Decisions switch (issue 837, ruling 16 of 2026-12-02): a room setting, so no agent tool reaches it.
 if (!operations.get("setDecisions")) problems.push("setDecisions: the Decisions switch is missing");
 if (!personOnly.includes("setDecisions")) problems.push("setDecisions: must be person_only");
+// The room's Ship switch (issue 891, ruling 23 of 2026-12-03): a room setting, so no agent tool reaches it. And every Ship write
+// says it answers `ship_off` while Ship is off, except a takedown, which says it stays allowed (rulings 23, 31, 32 and 36).
+for (const id of ["requestRelease", "approveRelease", "rollbackRelease", "requestPreview", "setReleaseConfig", "setAppEnvVar", "removeAppEnvVar", "requestAppHostname", "checkAppHostname", "requestPreviewHostname", "checkPreviewHostname"]) {
+  if (!operations.get(id)?.op.summary?.includes("`ship_off`")) problems.push(`${id}: its summary must say it answers \`ship_off\` while Ship is off`);
+}
+for (const id of ["declineRelease", "deletePreview", "removeAppHostname", "removePreviewHostname", "deleteAppData"]) {
+  const summary = operations.get(id)?.op.summary ?? "";
+  if (summary.includes("`ship_off`") || !summary.includes("stays allowed while the room has Ship off")) problems.push(`${id}: a takedown must say it stays allowed while Ship is off, and never answer \`ship_off\``);
+}
 // Archiving a task (issue 833, the architect's ruling 13 of 2026-12-02): people only, so no agent tool reaches either.
 for (const id of ["archiveTask", "restoreTask"]) if (!personOnly.includes(id)) problems.push(`${id}: must be person_only`);
 // M6 step 6 added `deploy`, given by the same people on the same route, behind RELEASES. The request takes exactly what
@@ -521,6 +530,8 @@ problems.push(...paidTaskProblems(api, parse(readFileSync(new URL("capabilities.
 
 // M8 step 7: the preview access path writes no log line at all (no-log.mjs, with its self-test).
 problems.push(...previewAccessLogProblems((file) => readFileSync(new URL(`../../${file}`, import.meta.url), "utf8")));
+// Issue 846, slice P4: the payout onboarding path hands back an Account Link, a bearer link, and writes no log line.
+problems.push(...payoutLinkLogProblems((file) => readFileSync(new URL(`../../${file}`, import.meta.url), "utf8")));
 // The serve entries' preview form (the plan's 3.1): its mark, the slot's ID, the epoch's grammar, and vectors that cross, so a
 // production host never reads a preview entry and a preview host never reads a production one.
 {

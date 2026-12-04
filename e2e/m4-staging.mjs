@@ -754,13 +754,23 @@ try {
     owed("the same in a real browser", "no headless browser in this run");
   });
 
-  // ---- M4-13: one page for everyone ----
-  await step("M4-13 the same bytes for every request", async () => {
+  // ---- M4-13: one page for everyone who isn't signed in ----
+  // Since ruling 22 of 2026-12-03 (issue 894), a signed-in viewer gets their own render, private and uncached, under the same
+  // CSP; everyone else still gets the same bytes, and the signed-in render never reaches them.
+  await step("M4-13 the same bytes for every anonymous request, and a private page for a signed-in one", async () => {
     const room = await publicRoom(owner, `${RUN} same bytes`);
     // Every request asks as a browser does, and one doesn't, so a rewrite the edge makes only for browsers shows as a difference.
     const plain = (await pageText(room.handle, { headers: AS_BROWSER })).body;
+    const signedIn = await pageText(room.handle, { headers: { ...AS_BROWSER, cookie: owner.cookie } });
+    check(
+      signedIn.status === 200 && signedIn.headers.get("cache-control") === "private, no-store, no-transform" && signedIn.headers.get("vary") === "Cookie" && strictCsp(signedIn.headers) && !/<script/i.test(signedIn.body) && signedIn.body !== plain,
+      "the owner's own session gets a private, uncached render with no script",
+      `${signedIn.status} ${signedIn.headers.get("cache-control")}`,
+    );
+    const after = (await pageText(room.handle, { headers: AS_BROWSER })).body;
+    check(after === plain, "an anonymous request after the signed-in one still gets the anonymous page", difference(plain, after));
     const variants = [
-      ["the owner's own session", { headers: { ...AS_BROWSER, cookie: owner.cookie } }],
+      ["a session cookie that isn't a session", { headers: { ...AS_BROWSER, cookie: "better-auth.session_token=not-a-session" } }],
       ["an Authorization header", { headers: { ...AS_BROWSER, authorization: "Bearer not-a-token" } }],
       ["odd forwarding headers", { headers: { ...AS_BROWSER, "x-forwarded-host": "evil.example", "x-forwarded-for": "203.0.113.7", "x-forwarded-proto": "http" } }],
       ["a client that asks for anything, not HTML", { headers: { accept: "*/*" } }],

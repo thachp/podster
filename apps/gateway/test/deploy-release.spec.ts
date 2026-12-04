@@ -184,7 +184,7 @@ describe("DeployRelease over A2A asks what MCP's deploy_release asks, and answer
     const named: [number, string][] = [
       [403, "agent_not_connected"], [403, "public_participant"], [403, "grant_required"], [403, "grant_expired"], [403, "grant_stale"],
       [409, "release_off_for_deployment"], [409, "release_not_delegated"], [409, "release_needs_public_room"], [409, "workspace_archived"], [409, "public_surface_suspended"], [409, "app_suspended"], [409, "repo_not_ready"], [409, "release_off"],
-      [409, "commit_not_releasable"], [409, "release_candidate_stale"], [409, "reviewer_rule_changed"], [409, "no_releaser"], [409, "release_pending"], [429, "release_limit"], [409, "release_not_available"],
+      [409, "commit_not_releasable"], [409, "release_candidate_stale"], [409, "reviewer_rule_changed"], [409, "no_releaser"], [409, "release_pending"], [429, "release_limit"], [409, "release_not_available"], [409, "ship_off"],
       [404, "not_found"], [400, "invalid_argument"], [422, "idempotency_mismatch"],
     ];
     for (const [status, code] of named) {

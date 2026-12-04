@@ -112,8 +112,8 @@ describe("the nudge route", () => {
   it("answers the same 202 for a nudge that names nothing Podster made, and nothing changes or is read", async () => {
     const { id, ids } = await room();
     const before = await record(id, ids.pay);
-    // Not in the index; in the index for this room but not one of the record's own objects; a person's object, which is
-    // P4's; an index row naming another task.
+    // Not in the index; in the index for this room but not one of the record's own objects; a person's object, routed to
+    // a person with no payout record (payouts.spec.ts holds one who has); an index row naming another task.
     await index(`cs_test_stray_${ids.task}`, { workspace_id: id, task_id: ids.task });
     await index(`acct_${ids.task}`, { person_id: PAYEE, kind: "account" });
     await index(ids.ch, { workspace_id: id, task_id: `${ids.task}_other`, kind: "charge" });

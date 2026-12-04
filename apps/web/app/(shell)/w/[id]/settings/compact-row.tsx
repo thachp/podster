@@ -28,10 +28,12 @@ export function CompactRow({ id, label, description, children, action, note }: {
     return () => window.removeEventListener("hashchange", follow);
   }, [opens, id]);
 
-  // A row reached by its hash stops 8 px below the 52 px top bar. Any more, and the row above it shows a strip of its value
-  // under the bar: a link there is partly covered, too small to hit (axe target-size, PR 947). Any less touches the bar.
+  // A row reached by its hash stops right at the foot of the 52 px top bar, so the row above it is wholly under the bar. Any
+  // gap leaves a strip of that row showing, and whichever link or button lies in the strip is partly covered, too small to
+  // hit (axe target-size, PR 947: a 28 px gap cut Ownership's neighbour's link, an 8 px one Who can see it's neighbour's
+  // button). The row's own 11 px top padding keeps its label clear of the bar.
   return (
-    <section id={id} aria-labelledby={`${base}-label`} aria-describedby={description ? `${base}-description` : undefined} data-slot="compact-row" className="scroll-mt-[60px] border-t border-border py-[11px] first:border-t-0">
+    <section id={id} aria-labelledby={`${base}-label`} aria-describedby={description ? `${base}-description` : undefined} data-slot="compact-row" className="scroll-mt-[52px] border-t border-border py-[11px] first:border-t-0">
       <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1.5">
         <div className="flex min-w-0 flex-col gap-0.5 min-[560px]:max-w-[55%]">
           <h2 id={`${base}-label`} className="text-sm leading-6 text-muted-foreground">

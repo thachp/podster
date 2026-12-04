@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { candidateOf, candidateTrouble, includesLine, type Candidate } from "./candidate-model";
+import { candidateOf, includesLine, isNotPublished, notPublished, type Candidate } from "./candidate-model";
 
 // The room's release candidate (issue 835, slice R3): `getReleaseCandidate` parsed, and the demo's source line and refusals.
 
@@ -18,17 +18,16 @@ describe("the release candidate read", () => {
 
   it("says what the build includes since the live release, naming only titles the page has", () => {
     const c = candidateOf({ ok: true, data: wire }) as Candidate;
-    expect(includesLine(c, { tsk_k: "Khmer", tsk_s: "Spanish" }, "release 12")).toBe("includes 2 tasks since release 12 (Khmer, Spanish)");
+    expect(includesLine(c, { tsk_k: "Khmer", tsk_s: "Spanish" }, "r12")).toBe("includes 2 tasks since r12 (Khmer, Spanish)");
     expect(includesLine(c, { tsk_k: "Khmer" }, null)).toBe("includes 2 tasks since the live release (Khmer)");
     expect(includesLine({ ...c, tasksSinceLive: ["tsk_k"], liveReleaseId: null }, {}, null)).toBe("includes 1 task");
-    expect(includesLine({ ...c, tasksSinceLive: [] }, {}, "release 12")).toBe("nothing new since release 12");
+    expect(includesLine({ ...c, tasksSinceLive: [] }, {}, "r12")).toBe("nothing new since r12");
   });
 
-  it("says why the newest build can't go out, in the demo's words, orange only when it needs someone", () => {
-    const c = candidateOf({ ok: true, data: wire }) as Candidate;
-    expect(candidateTrouble(c)).toBeNull();
-    expect(candidateTrouble({ ...c, state: "unexpected" })).toEqual({ title: "main on GitHub isn't where Podster left it", detail: expect.stringContaining("operators have been told"), needs: true });
-    expect(candidateTrouble({ ...c, state: "would_discard_live" })).toMatchObject({ title: "This build doesn't include what customers have now", needs: false });
-    expect(candidateTrouble({ ...c, state: "unverified" })).toMatchObject({ title: "Podster couldn't check main on GitHub", needs: false });
+  it("says a refused request as the demo's Not published panel does, orange only when it needs someone", () => {
+    expect(["release_candidate_stale", "release_would_discard_live", "release_branch_unexpected", "release_pending"].map(isNotPublished)).toEqual([true, true, true, false]);
+    expect(notPublished("release_candidate_stale", "main", "r12", null)).toEqual({ title: "This isn't the newest build on main any more", detail: "A task has merged since you chose it. Nothing was published, and customers still get r12.", needs: false });
+    expect(notPublished("release_would_discard_live", "main", "r12", "9f8e7d6".padEnd(40, "0"))).toMatchObject({ title: "This build doesn't include what customers have now", detail: expect.stringContaining("It leaves out r12 (9f8e7d6)"), needs: false });
+    expect(notPublished("release_branch_unexpected", null, null, null)).toEqual({ title: "the release branch on GitHub isn't where Podster left it", detail: "Nothing was published, and customers keep what they have. Podster's operators have been told.", needs: true });
   });
 });

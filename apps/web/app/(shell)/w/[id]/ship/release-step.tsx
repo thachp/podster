@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { useRef } from "react";
+import { useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import { settingsHref } from "../settings/settings-model";
 import { plainName } from "@/components/agent-content/text";
 import { CommandNotice, useCommands } from "../team/commands";
@@ -10,10 +11,11 @@ import { explainPreviewRefusal, explainPublishRefusal, PREVIEW_DIFFERENCES, shor
 import { explainRollbackRefusal, type ReleasePlan, type ShipTask } from "./ship-model";
 import { ShipConfirm } from "./ship-confirm";
 import { Status } from "@/components/design-system/status";
+import { Button } from "@/components/ui/button";
 import { ReadFailure } from "@/components/shell/read-failure";
 import { CommitRef } from "./preview-section";
 import type { EnvPending } from "./env-model";
-import { candidateTrouble, includesLine, type Candidate } from "./candidate-model";
+import { includesLine, isNotPublished, notPublished, type Candidate, type NotPublishedCode } from "./candidate-model";
 import { canGoBack, HISTORY_WORDS, historyAt, historyTime, releaseName, type HistoryRead } from "./release-history";
 
 export const RELEASE_UNAVAILABLE_HERE = "Release isn't available on this Podster deployment, so nothing goes to customers from here.";
@@ -93,15 +95,33 @@ function Source({ candidate, commit, titles, liveName }: { candidate: Candidate;
   );
 }
 
-/** Why the newest build can't go out, when GitHub didn't agree with the room (slice R3): orange only when it needs someone. */
-function CandidateTrouble({ candidate }: { candidate: Candidate }) {
-  const trouble = candidateTrouble(candidate);
-  if (!trouble) return null;
+/**
+ * The demo's "Not published" panel (`refusedBlock`) after a request the server refused for the release branch (slice R3):
+ * what happened, that customers keep what they have, and the way on: the newest build, going back in History, or
+ * nothing but waiting for operators. Orange only for a head Podster didn't leave, which needs someone.
+ */
+function NotPublished({ code, branch, liveName, liveCommit, onNewest, onDismiss }: { code: NotPublishedCode; branch: string | null; liveName: string | null; liveCommit: string | null; onNewest: () => void; onDismiss: () => void }) {
+  const said = notPublished(code, branch, liveName, liveCommit);
   return (
-    <div role="status" className="flex flex-col gap-1 rounded-[10px] border border-border px-3.5 py-2.5">
-      <span>{trouble.needs ? <Status meaning="needs-you" needsYou>Not releasable</Status> : <Status meaning="neutral">Not releasable</Status>}</span>
-      <span className="font-semibold">{trouble.title}</span>
-      <span className="text-muted-foreground">{trouble.detail}</span>
+    <div role="status" data-slot="panel" className="flex flex-col gap-2.5 rounded-[14px] border border-border bg-surface px-5 py-4">
+      <span>{said.needs ? <Status meaning="needs-you" needsYou>Not published</Status> : <Status meaning="neutral">Not published</Status>}</span>
+      <span className="font-semibold">{said.title}</span>
+      <span className="text-muted-foreground">{said.detail}</span>
+      <div className="flex flex-wrap gap-2">
+        {code === "release_candidate_stale" ? (
+          <Button type="button" size="sm" onClick={onNewest}>
+            Release the newest instead
+          </Button>
+        ) : null}
+        {code === "release_would_discard_live" ? (
+          <Button asChild size="sm" variant="outline">
+            <a href="#ship-history">Roll back…</a>
+          </Button>
+        ) : null}
+        <Button type="button" size="sm" variant="ghost" onClick={onDismiss}>
+          Dismiss
+        </Button>
+      </div>
     </div>
   );
 }
@@ -120,6 +140,7 @@ export function ReleaseStep({
   candidate = null,
   titles = {},
   liveName = null,
+  liveCommit = null,
 }: {
   roomId: string;
   plan: ReleasePlan;
@@ -128,10 +149,26 @@ export function ReleaseStep({
   /** The room's release candidate, where `getReleaseCandidate` answered this viewer (slice R3). */
   candidate?: Candidate | null;
   titles?: Record<string, string>;
-  /** The live release's name in History ("release 12"), where this viewer is shown one. */
+  /** The live release's name in History ("r12"), where this viewer is shown one, and its commit. */
   liveName?: string | null;
+  liveCommit?: string | null;
 }) {
   const commands = useCommands(null);
+  const router = useRouter();
+  // A request the server refused for the release branch, said as the demo's Not published panel instead of a notice line.
+  const [refused, setRefused] = useState<NotPublishedCode | null>(null);
+  const asked = (path: string, body: Record<string, unknown>, success: string) => {
+    setRefused(null);
+    return send(path, body, success, {
+      explain: explainPublishRefusal,
+      onDone: (outcome) => {
+        if (outcome.kind === "refused" && isNotPublished(outcome.code)) {
+          commands.clear();
+          setRefused(outcome.code);
+        }
+      },
+    });
+  };
   const { send, retrying } = commands;
   const after = useRef<HTMLDivElement>(null);
   const base = `/api/v1/workspaces/${encodeURIComponent(roomId)}`;
@@ -253,7 +290,6 @@ export function ReleaseStep({
             </p>
           )}
           {candidate ? <Source candidate={candidate} commit={serving.commit_sha} titles={titles} liveName={liveName} /> : null}
-          {candidate ? <CandidateTrouble candidate={candidate} /> : null}
           {env ? <EnvChanges env={env} /> : null}
           {mayRelease ? (
             <div>
@@ -276,9 +312,7 @@ export function ReleaseStep({
                   </>
                 }
                 confirm="Ask to release"
-                action={() =>
-                  send(`${base}/releases`, { task_id: serving.task_id, commit_sha: serving.commit_sha, from_preview: serving.id }, `Asked. Build ${shortBuild(build)} waits for the owner or an admin to approve it.`, { explain: explainPublishRefusal })
-                }
+                action={() => asked(`${base}/releases`, { task_id: serving.task_id, commit_sha: serving.commit_sha, from_preview: serving.id }, `Asked. Build ${shortBuild(build)} waits for the owner or an admin to approve it.`)}
                 focusAfter={after}
               />
             </div>
@@ -306,7 +340,6 @@ export function ReleaseStep({
             )}
           </p>
           {candidate ? <Source candidate={candidate} commit={task.mergeSha} titles={titles} liveName={liveName} /> : null}
-          {candidate ? <CandidateTrouble candidate={candidate} /> : null}
           {env ? <EnvChanges env={env} /> : null}
           {mayRelease ? (
             <div>
@@ -327,7 +360,7 @@ export function ReleaseStep({
                   </>
                 }
                 confirm="Ask to release"
-                action={() => send(`${base}/releases`, { task_id: task.id, commit_sha: task.mergeSha }, `Asked. Commit ${shortCommit(task.mergeSha)} waits for the owner or an admin to approve it.`, { explain: explainPublishRefusal })}
+                action={() => asked(`${base}/releases`, { task_id: task.id, commit_sha: task.mergeSha }, `Asked. Commit ${shortCommit(task.mergeSha)} waits for the owner or an admin to approve it.`)}
                 focusAfter={after}
               />
             </div>
@@ -345,6 +378,19 @@ export function ReleaseStep({
       <div ref={after} tabIndex={-1} className="outline-none">
         <CommandNotice commands={commands} />
       </div>
+      {refused ? (
+        <NotPublished
+          code={refused}
+          branch={candidate?.branch ?? null}
+          liveName={liveName}
+          liveCommit={liveCommit}
+          onNewest={() => {
+            setRefused(null);
+            router.refresh();
+          }}
+          onDismiss={() => setRefused(null)}
+        />
+      ) : null}
       {body}
     </div>
   );

@@ -163,9 +163,9 @@ export default async function Ship({ params }: { params: Promise<{ id: string }>
   const plan = guarded(id, "plan", () => releasePlan({ read, tasks: shipTasks, failedChecks: taskList?.ok === false ? failedChecks + 1 : failedChecks, isPublic, archived, env: envRead, live }), { kind: "unknown" });
   const mayGoBack = mayRelease && isPublic !== false && !archived;
   const candidate = candidateOf(candidateAnswer);
-  // The live release's name in History ("r12"), only where the server numbered it for this viewer.
+  // The live release's name in History ("r12", as the demo says it), only where the server numbered it for this viewer.
   const liveRecord = candidate?.liveReleaseId && history && history.kind !== "failed" ? history.records.find((record) => record.id === candidate.liveReleaseId) : undefined;
-  const liveName = liveRecord && liveRecord.number !== null ? `release ${liveRecord.number}` : null;
+  const liveName = liveRecord && liveRecord.number !== null ? `r${liveRecord.number}` : null;
   // Write a fix task goes to the Board's New task, shown only to whom the Board shows it: a person who is the owner, an admin
   // or a member, in a room that isn't archived. Display only: Rust decides the task again.
   const fixTaskHref = me && canCreateTask(roleOf(room as Parameters<typeof roleOf>[0], me)) && !archived ? `/w/${ws}/tasks` : null;
@@ -197,7 +197,7 @@ export default async function Ship({ params }: { params: Promise<{ id: string }>
             ))}
           </ul>
         ) : null}
-        <ReleaseStep roomId={id} plan={plan} mayRelease={mayRelease} managesPreview={manages} candidate={candidate} titles={titles} liveName={liveName} />
+        <ReleaseStep roomId={id} plan={plan} mayRelease={mayRelease} managesPreview={manages} candidate={candidate} titles={titles} liveName={liveName} liveCommit={liveCommit} />
       </Step>
       {history ? <ReleaseHistory roomId={id} history={history} titles={titles} mayGoBack={mayGoBack} repository={fullName} /> : null}
     </>

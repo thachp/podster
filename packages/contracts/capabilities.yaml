@@ -249,6 +249,11 @@ person_only:
   - setCycles
   # "Merge when approved" (the owner's decision of 2026-12-03): a room setting, the owner's alone, never an admin's or an agent's.
   - setMergeWhenApproved
+  # Specialist grants (issue 749, slice 3, answer A3): the room's owner or a human admin reads what an agent advertises and
+  # chooses which it may run here. Never an agent: an agent advertises its own list with set_specialists and reads its
+  # task's specialist and grant through get_task.
+  - getMemberSpecialists
+  - setMemberSpecialists
   # The room's Decisions switch (issue 837, ruling 16 of 2026-12-02): a room setting, the owner's or a human admin's, never an agent's.
   - setDecisions
   # A decision's status (DECISIONS.md, ruling 9 of 2026-12-01): the owner, a human admin or a person Coordinator. Never an agent.

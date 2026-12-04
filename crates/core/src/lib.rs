@@ -55,6 +55,7 @@ pub mod repositories;
 pub mod role_catalog;
 pub mod room_delete;
 pub mod serve_entry;
+pub mod specialist_grants;
 pub mod store_reconcile;
 pub mod submission_files;
 pub mod tags;

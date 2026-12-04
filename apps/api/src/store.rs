@@ -1208,6 +1208,27 @@ CREATE TABLE IF NOT EXISTS merge_approval_setting (singleton INTEGER PRIMARY KEY
   merge_when_approved INTEGER NOT NULL CHECK (merge_when_approved IN (0, 1)),
   changed_by TEXT NOT NULL CHECK (length(changed_by) BETWEEN 1 AND 128),
   changed_at INTEGER NOT NULL CHECK (typeof(changed_at) = 'integer'));
+",
+// Step 88 (issue 749, slice 3; docs/spec/RUNNER-DEEP-AGENTS.md section 6 and answer A3): specialist grants and choices
+// (`workspace::specialists`). `specialist_grant` holds which of the specialists an agent advertises its room's owner or a
+// human admin allowed it to run here, one row a catalog ID, with who and when; the agent's place ending deletes its rows.
+// `task_specialist` holds what a task offered to an agent runs as, a catalog ID or `auto`, with the assignee it was chosen
+// for, so a row left from an earlier assignee says nothing. Catalog IDs, principal and task IDs and times only. A specialist
+// grants nothing: no other decision reads either table. New tables, so the step runs again safely; forward-only, and every
+// room before it grants nothing and runs every task plainly. The room's erasure empties both.
+"
+CREATE TABLE IF NOT EXISTS specialist_grant (
+  principal_id TEXT NOT NULL CHECK (length(principal_id) BETWEEN 1 AND 128),
+  catalog_id TEXT NOT NULL CHECK (length(catalog_id) BETWEEN 2 AND 48 AND catalog_id NOT GLOB '*[^a-z0-9_]*' AND substr(catalog_id, 1, 1) GLOB '[a-z]'),
+  granted_by TEXT NOT NULL CHECK (length(granted_by) BETWEEN 1 AND 128),
+  granted_at INTEGER NOT NULL CHECK (typeof(granted_at) = 'integer'),
+  PRIMARY KEY (principal_id, catalog_id)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS task_specialist (
+  task_id TEXT PRIMARY KEY REFERENCES task (id),
+  assignee_id TEXT NOT NULL CHECK (length(assignee_id) BETWEEN 1 AND 128),
+  specialist TEXT NOT NULL CHECK (length(specialist) BETWEEN 2 AND 48 AND specialist NOT GLOB '*[^a-z0-9_]*' AND substr(specialist, 1, 1) GLOB '[a-z]'),
+  set_by TEXT NOT NULL CHECK (length(set_by) BETWEEN 1 AND 128),
+  set_at INTEGER NOT NULL CHECK (typeof(set_at) = 'integer'));
 "];
 
 /// A column, for a query over `task` by that name, saying whether the task is a no-code task (step 83). Every query whose

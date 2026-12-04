@@ -298,6 +298,9 @@ pub(super) struct Context {
     pub(super) controller: Option<String>,
     /// For an approval, what a merge it asks for under "Merge when approved" rests on (2026-12-03).
     pub(super) approval_merge: super::merge_when_approved::Reads,
+    /// For an assignment that names a specialist, what the assignee advertised, read from its Principal just before
+    /// (issue 749, slice 3). `None` when nothing was read, which refuses a named specialist.
+    pub(super) advertised: Option<Vec<String>>,
 }
 
 /// The person who controls whoever sent a request: a person is their own, and an agent's is whoever linked the

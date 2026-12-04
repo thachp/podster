@@ -5578,7 +5578,6 @@ impl Workspace {
                 test_fail,
                 move |sql, who, now| cycles::handle_create(sql, &who.caller, &body, now),
             ),
-            // "Merge when approved" (2026-12-03): a room setting, its owner's alone.
             // The room's Ship switch (issue 891, ruling 23): a room setting, the owner's or a human admin's, people only.
             (Method::Put, ["ship"]) => self.command(
                 &identity,
@@ -5588,6 +5587,7 @@ impl Workspace {
                 test_fail,
                 move |sql, who, now| ship::handle_switch(sql, &who.caller, &body, now),
             ),
+            // "Merge when approved" (2026-12-03): a room setting, its owner's alone.
             (Method::Put, ["merge-when-approved"]) => self.command(
                 &identity,
                 key,

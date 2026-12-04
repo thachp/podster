@@ -41,11 +41,14 @@ fn stored(sql: &SqlStorage) -> R<Option<(bool, String)>> {
     )
 }
 
-/// The room's Ship state now: its owner's or an admin's setting, or on, and off and locked on an existing repository.
+/// The room's Ship state now: its owner's or an admin's setting, or on, and off and locked on an existing repository, once
+/// linked or while the request for its working copy is still on its way (ruling 40), so it never reads as on in between.
 pub(super) fn state(sql: &SqlStorage) -> R<Ship> {
     let upstream = !rows(
         sql,
-        "SELECT 1 AS up FROM repo_link_source s JOIN repo_link l ON l.id = s.link_id WHERE l.provider = 'github' AND s.source = 'upstream'",
+        "SELECT 1 AS up FROM repo_link_source s JOIN repo_link l ON l.id = s.link_id WHERE l.provider = 'github' AND s.source = 'upstream'
+         UNION ALL
+         SELECT 1 AS up FROM repo_request_source s JOIN repo_request q ON q.id = s.request_id WHERE q.state NOT IN ('failed', 'uncertain')",
         vec![],
     )?
     .is_empty();

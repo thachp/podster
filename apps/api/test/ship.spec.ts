@@ -241,6 +241,19 @@ describe("the room's Ship switch (issue 891, ruling 23)", () => {
     });
   });
 
+  it("is off and locked while a request for an existing repository's working copy is on its way, before any link (ruling 40)", async () => {
+    const r = await room();
+    await inRoom(r.room, (sql) => {
+      sql.exec("INSERT INTO repo_request (id, state, name, visibility, attempt, provider_name, requested_by, requested_at, updated_at) VALUES ('rr_up', 'pending', 'order-tracker', 'public', 1, 'order-tracker', ?, 1, 1)", r.owner.id);
+      sql.exec("INSERT INTO repo_request_source (request_id, upstream_repo_id, upstream_installation_id) VALUES ('rr_up', 77, 79)");
+    });
+    expect(shipOf((await read(r)).body)).toEqual([false, true, null]);
+    expect(refused(await setShip(r, true))).toEqual([409, "ship_locked"]);
+    // A request that failed locks nothing: the room is as its own setting says.
+    await inRoom(r.room, (sql) => sql.exec("UPDATE repo_request SET state = 'failed', reason = 'name_taken' WHERE id = 'rr_up'"));
+    expect(shipOf((await read(r)).body)).toEqual([true, false, null]);
+  });
+
   it("is each room's own, and refused in an archived room", async () => {
     const [a, b] = [await room(), await room()];
     expect((await setShip(a, false)).status).toBe(200);

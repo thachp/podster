@@ -873,3 +873,5 @@ jobs:
       # The merge queue: its order, its lock, its stop at the first failure and resume, the stacked rebase, the own-diff
       # check and the deploy's retries, with stand-ins for gh, git, merge-gate and deploy-staging. It changes nothing.
       - run: scripts/test/merge-queue-selftest
+      # The demo's own render check (apps/demo is the UI source of truth): every view and flow under a DOM stub; any thrown error fails.
+      - run: node apps/demo/check.cjs

@@ -147,7 +147,7 @@ describe("the room's release configuration (M6 step 6)", () => {
   it("reads as off at version 0 in a room that never set it", async () => {
     const r = await room("org_rc_never", { configured: false });
     await switchedOn(async () => {
-      expect((await get(r)).body).toEqual({ ...config(r, false, 0, null), default_host: null, updated_at: null, preview_branch: null, release_branch: null, branches_state: "ready", branches_reason: null, ship_enabled: true });
+      expect((await get(r)).body).toEqual({ ...config(r, false, 0, null), default_host: null, updated_at: null, preview_branch: null, release_branch: null, branches_state: "ready", branches_reason: null, releasing_branch: null, ship_enabled: true });
     });
   });
 
@@ -356,7 +356,7 @@ describe("the room's release configuration (M6 step 6)", () => {
     await switchedOn(async () => {
       const read = await get(r);
       expect(read.status).toBe(200);
-      expect(read.body).toEqual({ ...config(r, true, 3), updated_at: 1, preview_branch: "main", release_branch: null, branches_state: "ready", branches_reason: null, ship_enabled: true });
+      expect(read.body).toEqual({ ...config(r, true, 3), updated_at: 1, preview_branch: "main", release_branch: null, branches_state: "ready", branches_reason: null, releasing_branch: null, ship_enabled: true });
       // A separate branch still being set up, then one whose setup failed: named with its state, and a reason code only when
       // it failed. Writing the row is slice R4's; here it is given through the test pool.
       await inRoom(r.room, (sql) => sql.exec("INSERT INTO release_branches (singleton, release_branch, state, set_by, set_at) VALUES (1, 'release', 'setting_up', ?, 2)", r.owner.id));

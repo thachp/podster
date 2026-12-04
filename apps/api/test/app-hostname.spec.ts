@@ -1056,6 +1056,25 @@ describe("a room's alarms are the test's (review standard 1)", () => {
     expect(await nextAlarm(stub(r.room))).toBeNull();
   });
 
+  it("reports an alarm the room set in the gap where the runtime has taken it and not yet called the handler", async () => {
+    // PR 916's run: the runtime marks an alarm as running, so the stored alarm reads null, a turn before it calls the
+    // handler, and a test's read can come in that turn. The room recorded the alarm as it set it, so the read still finds
+    // it. The alarm here is the request's next look, a minute away, so no firing of the runtime's can come and record it
+    // as held: only the room's own record can answer. The take is made at one chosen moment, with no handler after it.
+    const r = await room("org_ah_taking");
+    await askFor(r, newName());
+    await pass(r);
+    const set = await nextAlarm(stub(r.room));
+    expect(set).not.toBeNull();
+    // The room recorded it as it set it, before any firing could: the record is the alarm set, not a held time.
+    expect(await inRoom(r.room, (sql) => sql.exec("SELECT x FROM test_alarms_manual").toArray().map((row: any) => row.x))).toEqual([set]);
+    await runInDurableObject(stub(r.room), (_: any, state: any) => state.storage.deleteAlarm());
+    expect(await nextAlarm(stub(r.room))).toBe(set);
+    // Quieted, it is gone: the pass ran the job it was owed.
+    await alarmQuiet(stub(r.room));
+    expect(await nextAlarm(stub(r.room))).toBeNull();
+  });
+
   it("reports the alarm the room set after one the runtime's firing took, not the one taken", async () => {
     // As a pass that sets a wake due at once part way through and its own next wake at the end does (main's CI, PR 406's
     // release-uncertain run): the alarm set later is the room's next one, and the one taken is no longer reported.
@@ -1080,12 +1099,47 @@ describe("a room's alarms are the test's (review standard 1)", () => {
     expect(sources["workspace.rs"]).toMatch(/#\[cfg\(feature = "failpoints"\)\]\nmod test_alarms;/);
     // Each item in it is under the feature too.
     const module = sources["workspace/test_alarms.rs"];
-    expect(module.match(/^pub\(\w+\) (const|fn|async fn) /gm)).toHaveLength(3);
-    expect(module.match(/#\[cfg\(feature = "failpoints"\)\]\npub\(\w+\) (const|fn|async fn) /g)).toHaveLength(3);
+    expect(module.match(/^pub\(\w+\) (const|fn|async fn) /gm)).toHaveLength(4);
+    expect(module.match(/#\[cfg\(feature = "failpoints"\)\]\npub\(\w+\) (const|fn|async fn) /g)).toHaveLength(4);
     // Every use of it, and of the flag that marks the test's pass, sits just under the feature's attribute.
     const lines = sources["workspace.rs"].split("\n");
     const uses = lines.flatMap((line, i) => (/test_alarms::|test_pass/.test(line) ? [i] : []));
     expect(uses.length).toBeGreaterThanOrEqual(5);
     for (const i of uses) expect(lines.slice(Math.max(0, i - 4), i).join("\n"), lines[i]).toContain('#[cfg(feature = "failpoints")]');
+    // The room's other files use it the same way.
+    for (const [file, text] of files.filter(([name]) => name.startsWith("workspace/") && name !== "workspace/test_alarms.rs")) {
+      const fileLines = text.split("\n");
+      for (const [i, line] of fileLines.entries()) {
+        if (/test_alarms::|test_pass/.test(line)) expect(fileLines.slice(Math.max(0, i - 4), i).join("\n"), `${file}: ${line}`).toContain('#[cfg(feature = "failpoints")]');
+      }
+    }
+  });
+
+  it("records each alarm the room sets before it sets it, so a firing that takes it at once leaves it readable", () => {
+    // The runtime marks an alarm due at once as running, so the stored alarm reads null, a turn before it calls the
+    // room's handler: a test's `nextAlarm` could get that turn first and read none (PR 916's run). So every `set_alarm`
+    // of the room's own is just after `test_alarms::arming`, which records it while nothing can have taken it.
+    const sources = JSON.parse(BINDINGS.TEST_API_SOURCES) as Record<string, string>;
+    // The room's code is `workspace.rs` and the files under `workspace/` (test_alarms.rs itself aside). A room `set_alarm`
+    // anywhere else must be added to this scan, with its `arming` call beside it.
+    const roomFiles = Object.entries(sources).filter(([name]) => name === "workspace.rs" || (name.startsWith("workspace/") && name !== "workspace/test_alarms.rs"));
+    let sets = 0;
+    for (const [file, text] of roomFiles) {
+      const lines = text.split("\n");
+      for (const [i, line] of lines.entries()) {
+        if (!line.includes(".set_alarm(")) continue;
+        sets += 1;
+        // The nearest `arming` call before it, with no other `set_alarm` and no function boundary in between, so each
+        // `set_alarm` has its own, however many lines the call takes.
+        let found = -1;
+        for (let j = i - 1; j >= 0; j--) {
+          if (lines[j].includes(".set_alarm(") || /\bfn\s/.test(lines[j])) break;
+          if (/^\s*(super::)?test_alarms::arming\(/.test(lines[j])) { found = j; break; }
+        }
+        expect(found, `${file}:${i + 1} has no test_alarms::arming before it`).toBeGreaterThanOrEqual(0);
+        expect(lines[found - 1], `${file}:${found + 1}`).toMatch(/^\s*#\[cfg\(feature = "failpoints"\)\]$/);
+      }
+    }
+    expect(sets).toBeGreaterThanOrEqual(6);
   });
 });

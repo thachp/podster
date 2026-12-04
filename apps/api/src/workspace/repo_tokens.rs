@@ -922,6 +922,8 @@ impl Workspace {
         let now = now_ms();
         let current = self.state.storage().get_alarm().await?;
         if current.is_none_or(|at| at > due) {
+            #[cfg(feature = "failpoints")]
+            super::test_alarms::arming(sql, due.max(now + 1));
             self.state
                 .storage()
                 .set_alarm(alarm_at(due.max(now + 1)))

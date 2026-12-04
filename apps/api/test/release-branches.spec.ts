@@ -305,12 +305,12 @@ describe("a separate Release branch (issue 835, slice R4)", () => {
     expect(await liveTokens()).toBe(0);
   });
 
-  it("isn't offered in a room on a working copy, where release is off", async () => {
+  it("isn't offered in a room on a working copy, where Ship is off and locked (ruling 23)", async () => {
     const r = await room();
     await inRoom(r.room, (sql) => sql.exec("INSERT INTO repo_link_source (link_id, source, upstream_repo_id, upstream_owner_id, upstream_installation_id, upstream_default_branch, upstream_visibility) VALUES ('rl_1', 'upstream', 1, 1, 1, 'main', 'public')"));
     await switchedOn(async () => {
       const refused = await setBranch(r, "release");
-      expect([refused.status, refused.code]).toEqual([409, "release_off"]);
+      expect([refused.status, refused.code]).toEqual([409, "ship_off"]);
     });
   });
 

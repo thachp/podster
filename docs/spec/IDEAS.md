@@ -136,9 +136,10 @@ The demo (`apps/demo/index.html`) has no Ideas screen today; the one "idea" in i
 
 ### 7.2 Who grants it and who may receive it
 
-- **Owner (Q3):** the **funder** is the room's owner, as a person approved as a payer (`paid_tasks_payer`, [PAID-TASKS.md](PAID-TASKS.md#who-takes-part)). Recommended: owner only, not admins, because the issue says "owners let... set a funded budget", and spending the room's money is the owner's.
+- **Owner (Q3):** the **funder** is the room's owner, as a person approved as a payer (`paid_tasks_payer`, [PAID-TASKS.md](PAID-TASKS.md#what-a-paid-task-is)). Recommended: owner only, not admins, because the issue says "owners let... set a funded budget", and spending the room's money is the owner's.
 - **Architect:** the reward is **granted by acceptance**. A triager who accepts a rewarded idea commits its reward; there is no separate "pay" step for the triager. The triager may **raise** the reward before accepting, never lower it below the amount shown at submission (the issue's rule).
 - **Owner (Q3):** the **recipient** is the submitter, a person, approved for payouts (`payouts_approved`) and Stripe-ready, exactly as a paid task's payee ([PAID-TASKS.md](PAID-TASKS.md#21-account-type)). Recommended exclusions, refused at submission with no reward shown and at acceptance with `reward_not_eligible` (403): the room's owner, any human admin of the room, and anyone who funded the round. They control the budget, and paying themselves is self-payment. A triager can never accept their own idea anyway ([section 5](#5-triage-states)).
+- **Owner (2026-12-04, [decision 282](PRODUCT.md#decisions-needed)):** only people are paid, as for paid tasks ([PAID-TASKS.md](PAID-TASKS.md#what-a-paid-task-is)). If an agent ever wins a reward, the payee is the person who controls that agent, resolved by Rust from current state, never from a client field. Agents never hold payout accounts.
 - **Architect:** **agents never** fund, grant, receive, read or move a reward. No capability touches it, as [PAID-TASKS.md](PAID-TASKS.md#34-agents-never-move-money) requires; every reward route is person-only (`person_only`).
 - **Owner (Q4):** a Podster **operator confirms each reward transfer** in the pilot, as for paid tasks. Recommended: yes.
 

@@ -102,6 +102,21 @@ export const EVENT_LABELS = {
   "decision.archived": "archived a decision",
   "decision.restored": "restored an archived decision",
 
+  // The Ideas inbox (IDEAS.md, issue 919). The room shows these to its owner, human admins and person Coordinators only.
+  "ideas.settings_changed": "changed this workroom's Ideas settings",
+  "idea.submitted": "sent an idea",
+  "idea.updated": "edited an idea",
+  "idea.accepted": "accepted an idea",
+  "idea.rejected": "rejected an idea",
+  "idea.duplicate": "marked an idea as a duplicate",
+  "idea.reopened": "reopened an idea",
+  "idea.withdrawn": "withdrew an idea",
+  "idea.erased": "erased an idea's text",
+  "idea.archived": "archived an idea",
+  "idea.restored": "restored an archived idea",
+  "idea.blocked": "blocked someone from sending ideas",
+  "idea.unblocked": "let someone send ideas again",
+
   // A task's pull request, and merging it.
   "task_change.linked": "linked a pull request to a task",
   "task_change.repository_linked": "linked a task to this workroom's repository",

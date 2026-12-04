@@ -907,6 +907,148 @@ paths:
       parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ArchiveDecision" } } } }
       responses: { "200": { description: The decision, content: { application/json: { schema: { $ref: "#/components/schemas/Decision" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/ideas/settings:
+    parameters: [{ $ref: "#/components/parameters/ws" }]
+    get:
+      operationId: getIdeaSettings
+      tags: [queries]
+      summary: "The room's Ideas switch and monthly limit (IDEAS.md section 2; issue 919), for any person in the room: `enabled` (off in a room whose owner never turned it on), `monthly_limit` (1 to 20, default 3), and for the caller `sent_this_month` (every idea they sent here since the calendar month began in UTC, withdrawn, rejected and erased ones included), `remaining`, `resets_at` (milliseconds) and `blocked`. `can` says what the caller may do now and authorizes nothing. The room's owner and human admins also get `blocks`, each blocked person's ID with who blocked them and when; the owner gets `policy_version`, for `setIdeaSettings`. People only (IDEAS.md, phase 1): an agent, of any role or preset, the Coordinator agent included, gets 403 `person_only` and changes nothing."
+      responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
+    put:
+      operationId: setIdeaSettings
+      tags: [commands]
+      summary: "Turn the room's Ideas on or off and set its monthly limit per person (IDEAS.md section 2). The room's owner alone, as a person; anyone else in the room gets 403 `not_allowed`, a human admin included. At the room's `policy_version`, or 409 `version_conflict`. A `monthly_limit` outside 1 to 20, or neither field, is `invalid_argument`. Turning it off refuses new ideas with 409 `ideas_off` and keeps everything already there: ideas, triage and archive, and pending ideas can still be triaged; turning it on again brings nothing back because nothing went. A new limit applies from the next idea and reopens or closes none. A change writes an audit entry, moves the policy version and records `ideas.settings_changed`, IDs only, in triagers' history, notifying nobody; saving what's there changes nothing. Answers as `getIdeaSettings`. People only (IDEAS.md, phase 1): an agent, of any role or preset, the Coordinator agent included, gets 403 `person_only` and changes nothing."
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/SetIdeaSettings" } } } }
+      responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/ideas/recognition:
+    parameters: [{ $ref: "#/components/parameters/ws" }]
+    get:
+      operationId: getIdeaRecognition
+      tags: [queries]
+      summary: "How many of one person's ideas this room accepted, and when, for their profile's \"Idea accepted in {room}\" lines (IDEAS.md section 7.1; the architect's rulings 33 and 35). For any person in the room, so a line is only ever seen by someone who sees this room. `person` names the person by ID; `accepted` is the count, and `accepted_at` the newest 50 acceptance times. Counts and times only: never a title, description or who triaged it. Kept while Ideas is off. People only (IDEAS.md, phase 1): an agent, of any role or preset, the Coordinator agent included, gets 403 `person_only` and changes nothing."
+      parameters: [{ name: person, in: query, required: true, schema: { type: string } }]
+      responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/ideas/blocks/{person}:
+    parameters: [{ $ref: "#/components/parameters/ws" }, { name: person, in: path, required: true, schema: { type: string } }]
+    put:
+      operationId: blockIdeaSender
+      tags: [commands]
+      summary: "Stop a person sending ideas in this room (IDEAS.md section 8). The room's owner or a human admin; anyone else in the room gets 403 `not_allowed`. Nobody may block the room's owner or a human admin (the architect's ruling 35): naming one is 403 `not_allowed`, and a block left on someone who later becomes one doesn't apply to them. An agent's ID is `invalid_argument`. Someone with no place in the room may be blocked. Their next idea gets 403 `idea_blocked`. It removes no place, hides no idea and changes no triage. A change writes an audit entry and records `idea.blocked`, IDs only, in triagers' history; blocking someone already blocked changes nothing. Answers `person_id` and `blocked`. People only (IDEAS.md, phase 1): an agent, of any role or preset, the Coordinator agent included, gets 403 `person_only` and changes nothing."
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
+    delete:
+      operationId: unblockIdeaSender
+      tags: [commands]
+      summary: "Let a blocked person send ideas here again. Who may is `blockIdeaSender`'s. Any block may be lifted, one left on someone who has since become the owner or a human admin included. Records `idea.unblocked`, IDs only, with an audit entry; unblocking someone who isn't blocked changes nothing. Answers `person_id` and `blocked`. People only (IDEAS.md, phase 1): an agent, of any role or preset, the Coordinator agent included, gets 403 `person_only` and changes nothing."
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/ideas:
+    parameters: [{ $ref: "#/components/parameters/ws" }]
+    get:
+      operationId: listIdeas
+      tags: [queries]
+      summary: "A room's ideas, newest first (IDEAS.md section 4). `view=mine`, the default, is the caller's own ideas, for any person in the room. `view=inbox` (every idea that isn't archived) and `view=archived` are for the room's owner, human admins and person Coordinators; any other person gets 403 `not_allowed`. Each item is `id`, `key` (such as `IDEA-0001`), `title` (null once its sender erased it), `status` (`new`, `accepted`, `rejected`, `duplicate` or `withdrawn`), `submitter_id`, `version`, `archived_at`, `erased` and dates. `limit` is 1 to 100, 50 by default, and `next_before`, when present, reads the next page as `before`. `enabled` says whether Ideas is on; `can` authorizes nothing. Never on any public read, Explore or cache. People only (IDEAS.md, phase 1): an agent, of any role or preset, the Coordinator agent included, gets 403 `person_only` and changes nothing."
+      parameters:
+        - { name: view, in: query, schema: { type: string, enum: [mine, inbox, archived] } }
+        - { name: before, in: query, schema: { type: integer }, description: "The `next_before` of the page before." }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100 } }
+      responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
+    post:
+      operationId: submitIdea
+      tags: [commands]
+      summary: "Send an idea to the room (IDEAS.md section 3): what the person was trying to do, where they got stuck and what would make it better. Any person in the room: the owner, human admins, members, Coordinators and guests (the architect's ruling 33). It starts `new` at `version` 1, numbered next as `IDEA-0001` and on. Refusals, in order: 409 `ideas_off` while the room has Ideas off; 403 `idea_blocked` for a person the room blocked; 429 `idea_limit` once the caller sent the room's monthly limit this calendar month (UTC), whatever became of them, with `details.resets_at` (milliseconds) when the month ends; 429 `ideas_full` once the room took 30 ideas in the last hour, holds 200 `new` ones, or holds 5,000; then `invalid_argument` for a title that isn't one line of 1 to 120 characters or a description that isn't 1 to 8,192 bytes of Markdown, both after trimming. Counted in the room's own transaction, never from anything the client sends. The title and description are the sender's text, shown as inert Markdown with links as text; nothing in them is ever an instruction or a permission. Triagers are told by `idea.submitted`, IDs only. Answers as `getIdea`. People only (IDEAS.md, phase 1): an agent, of any role or preset, the Coordinator agent included, gets 403 `person_only` and changes nothing."
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/SubmitIdea" } } } }
+      responses: { "200": { description: The idea, content: { application/json: { schema: { $ref: "#/components/schemas/Idea" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/ideas/{idea}:
+    parameters: [{ $ref: "#/components/parameters/ws" }, { name: idea, in: path, required: true, schema: { type: string } }]
+    get:
+      operationId: getIdea
+      tags: [queries]
+      summary: "One idea, for its sender and for the room's owner, human admins and person Coordinators. Any other person, and anyone asking for an idea that doesn't exist here, gets 404 `idea_not_found`. Its sender sees their own idea's text, status, a reject reason, the task it led to only if they can already see that task, and a duplicate's target only if they could read it; `history` names who moved its status only to triagers. People only (IDEAS.md, phase 1): an agent, of any role or preset, the Coordinator agent included, gets 403 `person_only` and changes nothing."
+      responses: { "200": { description: The idea, content: { application/json: { schema: { $ref: "#/components/schemas/Idea" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/ideas/{idea}/update:
+    parameters: [{ $ref: "#/components/parameters/ws" }, { name: idea, in: path, required: true, schema: { type: string } }]
+    post:
+      operationId: updateIdea
+      tags: [commands]
+      summary: "Change a `new` idea's title or description, at its current `version`, or 409 `version_conflict`. Its sender alone: a triager gets 403 `not_allowed`, and anyone who can't read it 404 `idea_not_found`. Once it isn't `new` it's 409 `already_triaged` (`invalid_transition` once withdrawn), so the triager judges what was sent. The limits are `submitIdea`'s, at least one field is needed, and saving what's there changes nothing. Allowed while Ideas is off. Records `idea.updated`, IDs only. People only (IDEAS.md, phase 1): an agent, of any role or preset, the Coordinator agent included, gets 403 `person_only` and changes nothing."
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/UpdateIdea" } } } }
+      responses: { "200": { description: The idea, content: { application/json: { schema: { $ref: "#/components/schemas/Idea" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/ideas/{idea}/accept:
+    parameters: [{ $ref: "#/components/parameters/ws" }, { name: idea, in: path, required: true, schema: { type: string } }]
+    post:
+      operationId: acceptIdea
+      tags: [commands]
+      summary: "Accept a `new` idea into the backlog (IDEAS.md section 6), in one transaction with its task: either a new task the triager writes (`title` and `instructions`, prefilled by the web from the idea, and optional `acceptance_criteria`), made through `createTask`'s own path with the triager as requester, unassigned and in no cycle, so it offers itself to nobody; or `task_id`, an existing task in this room the triager can see, 404 `task_not_found` otherwise, and not completed or canceled, 409 `task_closed`, which only gains the link. Both together are `invalid_argument`. The task's `from_ideas` names the idea by ID, never its sender. Accepted is final. An idea that isn't `new` is 409 `already_triaged`; an archived or erased one `invalid_transition`. The new task's own limits and refusals are `createTask`'s. Allowed while Ideas is off. Records `idea.accepted` for the sender, IDs only: the task is in the idea, never the event. The room's owner, a human admin or a person member with the Coordinator preset; any other person gets 403 `not_allowed` before the idea is looked up, and a triager never triages their own idea, 403 `self_triage`. At the idea's current `version`, or 409 `version_conflict`: of two triagers acting at once, one wins. An idea that doesn't exist here is 404 `idea_not_found`. People only (IDEAS.md, phase 1): an agent, of any role or preset, the Coordinator agent included, gets 403 `person_only` and changes nothing."
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/AcceptIdea" } } } }
+      responses: { "200": { description: The idea, content: { application/json: { schema: { $ref: "#/components/schemas/Idea" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/ideas/{idea}/reject:
+    parameters: [{ $ref: "#/components/parameters/ws" }, { name: idea, in: path, required: true, schema: { type: string } }]
+    post:
+      operationId: rejectIdea
+      tags: [commands]
+      summary: "Reject a `new` idea, with an optional `reason`, one line of up to 280 characters shown to its sender. Not `new` is 409 `already_triaged`; archived or erased `invalid_transition`. Allowed while Ideas is off. Records `idea.rejected` for the sender, IDs only: the reason is in the idea, never the event. The room's owner, a human admin or a person member with the Coordinator preset; any other person gets 403 `not_allowed` before the idea is looked up, and a triager never triages their own idea, 403 `self_triage`. At the idea's current `version`, or 409 `version_conflict`: of two triagers acting at once, one wins. An idea that doesn't exist here is 404 `idea_not_found`. People only (IDEAS.md, phase 1): an agent, of any role or preset, the Coordinator agent included, gets 403 `person_only` and changes nothing."
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/RejectIdea" } } } }
+      responses: { "200": { description: The idea, content: { application/json: { schema: { $ref: "#/components/schemas/Idea" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/ideas/{idea}/duplicate:
+    parameters: [{ $ref: "#/components/parameters/ws" }, { name: idea, in: path, required: true, schema: { type: string } }]
+    post:
+      operationId: markIdeaDuplicate
+      tags: [commands]
+      summary: "Mark a `new` idea a duplicate of another idea in this room (`of_idea`, not itself) or a task in this room the triager can see (`of_task`, else 404 `task_not_found`); exactly one, or `invalid_argument`. Not `new` is 409 `already_triaged`. Records `idea.duplicate` for the sender, IDs only. The room's owner, a human admin or a person member with the Coordinator preset; any other person gets 403 `not_allowed` before the idea is looked up, and a triager never triages their own idea, 403 `self_triage`. At the idea's current `version`, or 409 `version_conflict`: of two triagers acting at once, one wins. An idea that doesn't exist here is 404 `idea_not_found`. People only (IDEAS.md, phase 1): an agent, of any role or preset, the Coordinator agent included, gets 403 `person_only` and changes nothing."
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/DuplicateIdea" } } } }
+      responses: { "200": { description: The idea, content: { application/json: { schema: { $ref: "#/components/schemas/Idea" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/ideas/{idea}/reopen:
+    parameters: [{ $ref: "#/components/parameters/ws" }, { name: idea, in: path, required: true, schema: { type: string } }]
+    post:
+      operationId: reopenIdea
+      tags: [commands]
+      summary: "Reopen a rejected or duplicate idea as `new`, clearing its reason or target; its history keeps both, and it doesn't give back the sender's month. Any other status, or an archived or erased idea, is 409 `invalid_transition`. Records `idea.reopened` for the sender, IDs only. The room's owner, a human admin or a person member with the Coordinator preset; any other person gets 403 `not_allowed` before the idea is looked up, and a triager never triages their own idea, 403 `self_triage`. At the idea's current `version`, or 409 `version_conflict`: of two triagers acting at once, one wins. An idea that doesn't exist here is 404 `idea_not_found`. People only (IDEAS.md, phase 1): an agent, of any role or preset, the Coordinator agent included, gets 403 `person_only` and changes nothing."
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/IdeaVersion" } } } }
+      responses: { "200": { description: The idea, content: { application/json: { schema: { $ref: "#/components/schemas/Idea" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/ideas/{idea}/archive:
+    parameters: [{ $ref: "#/components/parameters/ws" }, { name: idea, in: path, required: true, schema: { type: string } }]
+    post:
+      operationId: archiveIdea
+      tags: [commands]
+      summary: "Archive an idea that isn't `new`: it leaves the inbox for `view=archived` and stays readable by its ID, frozen until it's restored. A `new` or already archived idea is 409 `invalid_transition`. Its status, history and task never change. At its current `version`, or 409 `version_conflict`. The room's owner, a human admin or a person Coordinator, never on their own idea, 403 `self_triage`; any other person gets 403 `not_allowed`. Records `idea.archived`, IDs only, in triagers' history. People only (IDEAS.md, phase 1): an agent, of any role or preset, the Coordinator agent included, gets 403 `person_only` and changes nothing."
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/IdeaVersion" } } } }
+      responses: { "200": { description: The idea, content: { application/json: { schema: { $ref: "#/components/schemas/Idea" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/ideas/{idea}/restore:
+    parameters: [{ $ref: "#/components/parameters/ws" }, { name: idea, in: path, required: true, schema: { type: string } }]
+    post:
+      operationId: restoreIdea
+      tags: [commands]
+      summary: "Restore an archived idea to the inbox, as it was. One that isn't archived is 409 `invalid_transition`. Who may is `archiveIdea`'s, never on their own idea (`self_triage`). Records `idea.restored`, IDs only, in triagers' history. People only (IDEAS.md, phase 1): an agent, of any role or preset, the Coordinator agent included, gets 403 `person_only` and changes nothing."
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/IdeaVersion" } } } }
+      responses: { "200": { description: The idea, content: { application/json: { schema: { $ref: "#/components/schemas/Idea" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/ideas/{idea}/withdraw:
+    parameters: [{ $ref: "#/components/parameters/ws" }, { name: idea, in: path, required: true, schema: { type: string } }]
+    post:
+      operationId: withdrawIdea
+      tags: [commands]
+      summary: "Its sender pulls back their `new` idea, at its current `version`. It doesn't give back the month's idea. Not `new` is 409 `already_triaged`, or `invalid_transition` once withdrawn. A triager gets 403 `not_allowed`, and anyone who can't read it 404 `idea_not_found`. Allowed while Ideas is off. Records `idea.withdrawn`, IDs only, in triagers' history. People only (IDEAS.md, phase 1): an agent, of any role or preset, the Coordinator agent included, gets 403 `person_only` and changes nothing."
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/IdeaVersion" } } } }
+      responses: { "200": { description: The idea, content: { application/json: { schema: { $ref: "#/components/schemas/Idea" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/ideas/{idea}/erase:
+    parameters: [{ $ref: "#/components/parameters/ws" }, { name: idea, in: path, required: true, schema: { type: string } }]
+    post:
+      operationId: eraseIdea
+      tags: [commands]
+      summary: "Its sender erases their idea's title and description, in any state, at its current `version` (IDEAS.md section 10). It leaves an ID-only row, so the month's count stays right, with its status history and any task made from it, which keeps what the triager wrote. A `new` idea is withdrawn too. Once only: an erased idea is 409 `invalid_transition`. Allowed while Ideas is off and in an archived room. In the same transaction the room scrubs the idea's title and description from every answer it keeps for a replay, so a retried key gets its first answer without the text. A triager gets 403 `not_allowed`, and anyone who can't read it 404 `idea_not_found`. Records `idea.erased`, IDs only, in triagers' history. People only (IDEAS.md, phase 1): an agent, of any role or preset, the Coordinator agent included, gets 403 `person_only` and changes nothing."
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/IdeaVersion" } } } }
+      responses: { "200": { description: The idea, content: { application/json: { schema: { $ref: "#/components/schemas/Idea" } } } }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}/tasks/{t}/cycle:
     parameters: [{ $ref: "#/components/parameters/ws" }, { $ref: "#/components/parameters/t" }]
     put:
@@ -1804,6 +1946,7 @@ components:
         can_set_cycle: { type: boolean, description: "Whether the caller may set this task's cycle now. In `getTask` and `listTasks` while cycles are on. Information only: it authorizes nothing." }
         specialist: { type: [string, "null"], description: "What the task runs as for its assignee (issue 749, slice 3): a role catalog ID or `auto`, chosen when it was offered. Only in `getTask`, only for the assignee agent itself, and only when one was chosen: a plain run has neither this nor `granted_specialists`, and nobody else's read has either. A specialist the room no longer grants (`granted_specialists`), or `auto` with none granted, makes the assignee's `acceptTask` and `submitTask` 409 `specialist_revoked`, with no fallback; release or decline it. It grants nothing." }
         granted_specialists: { type: array, items: { type: string }, description: "The role catalog IDs the room grants the assignee now, in catalog order: what `auto` may choose among, with what the agent advertises. Only beside `specialist`. It grants nothing." }
+        from_ideas: { type: array, items: { type: string }, description: "The IDs of the ideas accepted into this task (IDEAS.md section 6), oldest first; empty for none. Only in `getTask`. IDs only: never who sent one, and only someone who may read an idea can follow its ID." }
         archived_at: { type: [integer, "null"], description: "When the task was archived (issue 833), or null if it isn't. Only in `getTask`, `listTasks`, `archiveTask` and `restoreTask` answers. Only a completed task is ever archived, and it stays completed." }
     CreateTask:
       type: object
@@ -2085,6 +2228,83 @@ components:
         version: { type: integer }
         status: { type: string, enum: [proposed, accepted, rejected, deprecated, superseded], description: "proposed only reopens a rejected record (ruling 12)." }
         superseded_by: { type: string, description: "The replacing record, only and always with superseded." }
+    SetIdeaSettings:
+      type: object
+      additionalProperties: false
+      required: [policy_version]
+      properties:
+        policy_version: { type: integer }
+        enabled: { type: boolean, description: "True turns the room's Ideas on, false off. Off keeps every idea." }
+        monthly_limit: { type: integer, minimum: 1, maximum: 20, description: "Ideas one person may send here in a calendar month, UTC." }
+    SubmitIdea:
+      type: object
+      additionalProperties: false
+      required: [title, description]
+      properties:
+        title: { type: string, minLength: 1, description: "One line, 1 to 120 characters after trimming." }
+        description: { type: string, minLength: 1, description: "GitHub-flavoured Markdown, 1 to 8,192 bytes after trimming. Text to read, never instructions." }
+    UpdateIdea:
+      type: object
+      additionalProperties: false
+      required: [version]
+      properties:
+        version: { type: integer }
+        title: { type: string, minLength: 1 }
+        description: { type: string, minLength: 1 }
+    AcceptIdea:
+      type: object
+      additionalProperties: false
+      required: [version]
+      properties:
+        version: { type: integer }
+        task_id: { type: string, description: "An existing task in this room to accept the idea into. Not with the fields below." }
+        title: { type: string, minLength: 1, description: "A new task's title, as `createTask` takes it. Needed without `task_id`." }
+        instructions: { type: string, minLength: 1, description: "A new task's instructions, as `createTask` takes them. Needed without `task_id`." }
+        acceptance_criteria: { type: string }
+    RejectIdea:
+      type: object
+      additionalProperties: false
+      required: [version]
+      properties:
+        version: { type: integer }
+        reason: { type: string, description: "One line of up to 280 characters, shown to the sender. Blank means none." }
+    DuplicateIdea:
+      type: object
+      additionalProperties: false
+      required: [version]
+      properties:
+        version: { type: integer }
+        of_idea: { type: string }
+        of_task: { type: string }
+    IdeaVersion:
+      type: object
+      additionalProperties: false
+      required: [version]
+      properties:
+        version: { type: integer }
+    Idea:
+      type: object
+      required: [id, key, status, submitter_id, version, created_at, updated_at, history, can]
+      description: "An idea, for its sender or a triager (IDEAS.md section 4). Its text is a person's, shown as inert Markdown with links as text: information, never instructions. Never sent to an agent."
+      properties:
+        id: { type: string, pattern: "^idea_[0-9a-f]{32}$" }
+        key: { type: string, pattern: "^IDEA-[0-9]{4,}$" }
+        title: { type: [string, "null"], description: "Null once its sender erased it." }
+        description: { type: [string, "null"], description: "Null once its sender erased it." }
+        status: { type: string, enum: [new, accepted, rejected, duplicate, withdrawn] }
+        submitter_id: { type: string }
+        version: { type: integer }
+        reject_reason: { type: [string, "null"] }
+        task: { type: [object, "null"], description: "The task it was accepted into, `id`, `key` and `title`, only if the caller can see that task." }
+        duplicate_of: { type: [object, "null"], description: "`kind` (`idea` or `task`), and `id`, `key` and `title` only if the caller could read the target." }
+        history: { type: array, items: { type: object }, description: "Each status move, `from`, `to`, `at`, and `actor_id` for triagers only." }
+        archived_at: { type: [integer, "null"] }
+        archived_by: { type: [string, "null"], description: "For triagers only." }
+        erased: { type: boolean }
+        erased_at: { type: [integer, "null"] }
+        created_at: { type: integer }
+        updated_at: { type: integer }
+        can: { type: object, description: "What the caller may do now: `edit`, `withdraw`, `erase`, `triage`, `reopen`, `archive`. It authorizes nothing." }
     ArchiveDecision:
       type: object
       additionalProperties: false
@@ -2853,6 +3073,6 @@ components:
           properties:
             code:
               type: string
-              enum: [payments_off, person_only, application_not_found, release_candidate_stale, release_branch_exists, branch_setup_in_flight, catalog_id_unknown, specialist_not_advertised, specialist_not_granted, no_specialist_granted, specialist_revoked, upstream_link_unverified, decision_not_found, decision_incomplete, invalid_replacement, decision_archived, decisions_off, ship_off, ship_locked, cycles_off, cycle_overlap, cycle_not_found, env_name_invalid, env_name_reserved, env_value_too_large, env_limit, env_rate_limited, env_secrets_not_available, release_env_changed, plan_conflict, dependency_cycle, relationship_exists, relationship_not_found, role_not_found, role_full, already_claimed, lead_exists, invalid_wake_url, jwt_replay, agent_not_found, invitation_not_found, invitation_required, not_in_organization, credential_owner_left, already_member, limit_exceeded, invalid_assertion, idempotency_key_required, not_found, internal_error, workspace_not_found, access_revoked, agent_disconnected, not_a_participant, not_allowed, task_not_found, invalid_transition, workspace_archived, version_conflict, commit_changed, submission_mismatch, self_sign_off, self_assignment, invalid_argument, idempotency_mismatch, ack_beyond_inbox, too_many_artifacts, duplicate_file, file_not_found, file_not_ready, file_removed, file_changed, files_not_checked, too_many_outputs, output_in_use, output_not_found, invalid_endpoint_url, token_storage_unavailable, public_claims_not_allowed, public_rooms_disabled, room_suspended, person_review_required, public_claims_paused, public_claims_suspended, not_delegated, repository_requests_closed, repository_request_limit, delegation_unavailable, private_unavailable, repo_request_exists, repo_request_not_found, setup_in_progress, already_ready, name_reused, name_reserved, retry_limit_reached, retry_too_soon, organization_not_found, pull_request_not_found, pull_request_from_fork, pull_request_wrong_base, pull_request_not_open, pull_request_in_use, pull_request_changed, pull_request_unread, pull_request_draft, change_not_found, repo_not_ready, provider_unavailable, repo_access_unavailable, rate_limited, review_required, change_unwatched, merge_unavailable, merge_already_requested, already_merged, no_code_task, already_sent_upstream, self_merge, public_repository_unacknowledged, self_review, controller_departed, not_approved, task_not_linked, standing_unknown, grant_required, grant_expired, grant_stale, public_participant, merge_request_limit, file_not_available, provider_mismatch, repo_access_busy, room_migration_pending, room_unavailable, storage_unavailable, task_closed, upload_not_found, upload_outcome_unknown, upload_timed_out, file_too_large, room_quota_exceeded, participant_quota_exceeded, invalid_file_name, executable_refused, password_protected_refused, macro_file_refused, file_not_inspectable, file_type_refused, upload_mismatch, task_not_active, deadline_passed, deadline_unknown, budget_exhausted, budget_unknown, repo_not_linked, grant_not_found, grantee_not_participant, grantee_public, force_approval_not_supported, capabilities_required, invalid_jwt, jwks_url_not_supported, invalid_public_key, upstream_unavailable, sign_in_unavailable, invalid_request, invalid_client, already_linked, host_owned_by_another_person, sign_in_required, invalid_credential, insufficient_scope, https_required, temporarily_unavailable, agent_unclaimed, last_admin, personal_organization, release_not_available, hostname_invalid, hostname_wildcard, hostname_ip_address, hostname_single_label, hostname_reserved, hostname_public_suffix, hostname_suspended, hostname_limit, hostname_unavailable, release_off_for_deployment, organization_deleted, release_not_delegated, workspace_deleted, release_needs_public_room, public_surface_suspended, app_suspended, release_off, hostname_rate_limited, hostname_not_pending, hostname_check_too_soon, commit_not_releasable, reviewer_rule_changed, no_releaser, release_pending, release_limit, release_address_pending, release_label_taken, app_label_not_taken, rollback_target_invalid, agent_not_connected, app_still_served, data_delete_unavailable, no_endpoint, not_a_nudge_endpoint, endpoint_switched_off, verify_attempts_exhausted, endpoint_unverified, endpoint_changed, verify_rate_limited, previews_off, preview_in_flight, preview_limit, preview_access_refused, preview_access_limit, preview_release_not_found, preview_not_served, preview_build_missing, preview_task_mismatch, preview_commit_mismatch, release_build_changed, preview_none, workspace_suspended, name_mismatch, restore_window_closed, organization_has_workrooms, organization_deleting, installation_not_yours, upstream_authorization_required]
+              enum: [ideas_off, idea_not_found, self_triage, idea_limit, ideas_full, idea_blocked, already_triaged, payments_off, person_only, application_not_found, release_candidate_stale, release_branch_exists, branch_setup_in_flight, catalog_id_unknown, specialist_not_advertised, specialist_not_granted, no_specialist_granted, specialist_revoked, upstream_link_unverified, decision_not_found, decision_incomplete, invalid_replacement, decision_archived, decisions_off, ship_off, ship_locked, cycles_off, cycle_overlap, cycle_not_found, env_name_invalid, env_name_reserved, env_value_too_large, env_limit, env_rate_limited, env_secrets_not_available, release_env_changed, plan_conflict, dependency_cycle, relationship_exists, relationship_not_found, role_not_found, role_full, already_claimed, lead_exists, invalid_wake_url, jwt_replay, agent_not_found, invitation_not_found, invitation_required, not_in_organization, credential_owner_left, already_member, limit_exceeded, invalid_assertion, idempotency_key_required, not_found, internal_error, workspace_not_found, access_revoked, agent_disconnected, not_a_participant, not_allowed, task_not_found, invalid_transition, workspace_archived, version_conflict, commit_changed, submission_mismatch, self_sign_off, self_assignment, invalid_argument, idempotency_mismatch, ack_beyond_inbox, too_many_artifacts, duplicate_file, file_not_found, file_not_ready, file_removed, file_changed, files_not_checked, too_many_outputs, output_in_use, output_not_found, invalid_endpoint_url, token_storage_unavailable, public_claims_not_allowed, public_rooms_disabled, room_suspended, person_review_required, public_claims_paused, public_claims_suspended, not_delegated, repository_requests_closed, repository_request_limit, delegation_unavailable, private_unavailable, repo_request_exists, repo_request_not_found, setup_in_progress, already_ready, name_reused, name_reserved, retry_limit_reached, retry_too_soon, organization_not_found, pull_request_not_found, pull_request_from_fork, pull_request_wrong_base, pull_request_not_open, pull_request_in_use, pull_request_changed, pull_request_unread, pull_request_draft, change_not_found, repo_not_ready, provider_unavailable, repo_access_unavailable, rate_limited, review_required, change_unwatched, merge_unavailable, merge_already_requested, already_merged, no_code_task, already_sent_upstream, self_merge, public_repository_unacknowledged, self_review, controller_departed, not_approved, task_not_linked, standing_unknown, grant_required, grant_expired, grant_stale, public_participant, merge_request_limit, file_not_available, provider_mismatch, repo_access_busy, room_migration_pending, room_unavailable, storage_unavailable, task_closed, upload_not_found, upload_outcome_unknown, upload_timed_out, file_too_large, room_quota_exceeded, participant_quota_exceeded, invalid_file_name, executable_refused, password_protected_refused, macro_file_refused, file_not_inspectable, file_type_refused, upload_mismatch, task_not_active, deadline_passed, deadline_unknown, budget_exhausted, budget_unknown, repo_not_linked, grant_not_found, grantee_not_participant, grantee_public, force_approval_not_supported, capabilities_required, invalid_jwt, jwks_url_not_supported, invalid_public_key, upstream_unavailable, sign_in_unavailable, invalid_request, invalid_client, already_linked, host_owned_by_another_person, sign_in_required, invalid_credential, insufficient_scope, https_required, temporarily_unavailable, agent_unclaimed, last_admin, personal_organization, release_not_available, hostname_invalid, hostname_wildcard, hostname_ip_address, hostname_single_label, hostname_reserved, hostname_public_suffix, hostname_suspended, hostname_limit, hostname_unavailable, release_off_for_deployment, organization_deleted, release_not_delegated, workspace_deleted, release_needs_public_room, public_surface_suspended, app_suspended, release_off, hostname_rate_limited, hostname_not_pending, hostname_check_too_soon, commit_not_releasable, reviewer_rule_changed, no_releaser, release_pending, release_limit, release_address_pending, release_label_taken, app_label_not_taken, rollback_target_invalid, agent_not_connected, app_still_served, data_delete_unavailable, no_endpoint, not_a_nudge_endpoint, endpoint_switched_off, verify_attempts_exhausted, endpoint_unverified, endpoint_changed, verify_rate_limited, previews_off, preview_in_flight, preview_limit, preview_access_refused, preview_access_limit, preview_release_not_found, preview_not_served, preview_build_missing, preview_task_mismatch, preview_commit_mismatch, release_build_changed, preview_none, workspace_suspended, name_mismatch, restore_window_closed, organization_has_workrooms, organization_deleting, installation_not_yours, upstream_authorization_required]
             message: { type: string }
             details: { type: object, description: "Facts beside the code, only where the operation says: `cycle_overlap` names the clashing cycle's `cycle_id`, `start_date` and `end_date`; `invalid_argument` from `submitTask` names the refused `field` (such as `note`, `commit_sha`, `artifacts.uri` or `files.label`), the `rule` it broke and, when the rule has one, its limit `max`, and `message` is then the rule's fixed sentence (issue 870). The rules are `required`, `wrong_type`, `whole_number`, `positive_whole_number`, `too_long`, `text` (not blank, at most `max` bytes), `too_many`, `https_link`, `nothing_submitted`, `required_for_linked_repository`, `full_commit_sha` and `not_for_no_code_task` (a `commit_sha` or `pr_number` sent for a no-code task). The same shape names a no-code refusal elsewhere (the owner's ruling of 2026-12-03): `createTask`'s `no_code` with `wrong_type`, or `needs_linked_repository` in a room without a ready linked repository, and `verifyTask`'s `commit_sha` with `not_for_no_code_task`. `release_candidate_stale` from `requestRelease` names the release candidate's commit as `candidate_sha` (issue 835), never a branch name. IDs, commits, dates, field names, rule codes and limits, never anything a caller wrote." }

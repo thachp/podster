@@ -50,6 +50,11 @@ export type TargetSheetProps<T> = {
   param: string;
   /** The demo's widths: `task` about 1,080 px, `plan` 860, `permission` 620, and `default` 520 for the rest. All are full width below 640 px. */
   size?: SheetSize;
+  /**
+   * `side`, the default, is the panel at the right edge. `modal` is a dialog in the middle of the screen, as the demo's
+   * `.modal`: `MODAL_WIDTH` wide and never taller than the screen, so it fits a phone. `size` doesn't apply to it.
+   */
+  layout?: "side" | "modal";
   /** Resolve `null` when the target is missing or hidden. The viewer gets one message for both, and nothing about it. */
   load: (target: string, init: { signal: AbortSignal }) => Promise<T | null>;
   /** Names the object. Agent-written text shows as text only. */
@@ -71,6 +76,9 @@ export const SHEET_WIDTHS: Record<SheetSize, string> = {
   permission: "sm:w-[min(620px,calc(100%-48px))] sm:max-w-none",
   default: "sm:w-[min(520px,100%)] sm:max-w-none",
 };
+
+/** The demo's `.modal`: 560 px, with 16 px kept on each side of a narrower screen. */
+export const MODAL_WIDTH = "w-[min(560px,calc(100%-32px))] max-w-none sm:w-[min(560px,calc(100%-32px))] sm:max-w-none";
 
 const InsideSheet = createContext(false);
 
@@ -318,7 +326,7 @@ type BoundProps<T> = TargetSheetProps<T> & {
 
 type Loaded<T> = { phase: "loading" } | { phase: "ready"; data: T; refreshFailed: boolean } | { phase: "failed" };
 
-function BoundSheet<T>({ param, size = "default", load, title, description, version, noun = "item", children, target, selected, onBusyChange, onGone, onClose, onStay, onRefreshList, frame = "sheet", back }: BoundProps<T>) {
+function BoundSheet<T>({ param, size = "default", layout = "side", load, title, description, version, noun = "item", children, target, selected, onBusyChange, onGone, onClose, onStay, onRefreshList, frame = "sheet", back }: BoundProps<T>) {
   const [loaded, setLoaded] = useState<Loaded<T>>({ phase: "loading" });
   const [headerSlot, setHeaderSlot] = useState<HTMLDivElement | null>(null);
   const [titleSlot, setTitleSlot] = useState<HTMLDivElement | null>(null);
@@ -669,8 +677,9 @@ function BoundSheet<T>({ param, size = "default", load, title, description, vers
     <InsideSheet.Provider value={true}>
       <Sheet open={!closing} onOpenChange={(open) => !open && requestClose()}>
         <SheetContent
-          side="right"
-          className={cn("w-full overflow-y-auto", SHEET_WIDTHS[size])}
+          side={layout === "modal" ? "center" : "right"}
+          data-layout={layout}
+          className={layout === "modal" ? cn("overflow-y-auto", MODAL_WIDTH) : cn("w-full overflow-y-auto", SHEET_WIDTHS[size])}
           onOpenAutoFocus={(event) => {
             event.preventDefault();
             titleRef.current?.focus();

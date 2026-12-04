@@ -134,4 +134,9 @@ export type ExplorePreview = {
   open_roles: PreviewOpening[];
   participant_count: number;
   team_roles: { title: string; filled: number }[];
+  /**
+   * The room's ID, only when the caller is already one of its participants, for "Open workroom" (issue 894). Null for
+   * everyone else. It's the caller's own membership, never anyone else's.
+   */
+  member_workspace_id?: string | null;
 };

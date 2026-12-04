@@ -271,6 +271,8 @@ export function TaskBody({ api, me, names, orgNames, outside, onTaskRead, pageHr
             <dd className="truncate font-mono text-xs leading-5">{task.key}</dd>
           </>
         ) : null}
+        {/* Issue 919: the ideas accepted into it, by ID only. Only the idea's sender and those who triage can open one. */}
+        {task.from_ideas && task.from_ideas.length > 0 ? <FromIdeas workspace={data.workspace} ideas={task.from_ideas} /> : null}
         <dt className="text-muted-foreground">Task</dt>
         <dd className="truncate font-mono text-xs leading-5" title={task.id}>
           {task.id}
@@ -616,5 +618,21 @@ function ArchivedNote({ api, canRestore, onNotice }: { api: SheetApi<LoadedTask>
         </Button>
       ) : null}
     </Notice>
+  );
+}
+
+/** "From an idea" (the demo's `ideaFromProp`): a link per idea, by ID only, so the task never names who sent one. */
+export function FromIdeas({ workspace, ideas }: { workspace: string; ideas: string[] }) {
+  return (
+    <>
+      <dt className="text-muted-foreground">From</dt>
+      <dd className="flex flex-col gap-0.5">
+        {ideas.map((idea) => (
+          <a key={idea} href={`/w/${encodeURIComponent(workspace)}/ideas?idea=${encodeURIComponent(idea)}`} title="Only the person who sent it and the people who triage ideas can open it" className="underline underline-offset-2">
+            An idea
+          </a>
+        ))}
+      </dd>
+    </>
   );
 }

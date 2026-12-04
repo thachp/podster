@@ -2,7 +2,7 @@ import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { alarmQuiet, manualAlarms } from "./alarm";
-import { recordMerges } from "./release-moves";
+import { recordMerges, syncBranch } from "./release-moves";
 
 // An unpublish for good retires the room's app label (the architect's ruling of 2026-11-23, on the security review of
 // PR #564; ADR 0010, "Unpublishing": a label is never used again). Every trigger that goes through
@@ -112,6 +112,7 @@ async function room(): Promise<Room> {
     sql.exec("INSERT INTO app_store (label, kind, store_name, store_id, recorded_at, create_sent_at, made_at, updated_at) VALUES (?, 'd1', ?, ?, 1, 1, 1, 1)",
       label, `podster-store-${"5e".repeat(16)}`, STORE_ID);
   });
+  await syncBranch(id);
   await BINDINGS.DB.prepare("INSERT INTO app_label_index (label, workspace_id, created_at) VALUES (?, ?, 1)").bind(label, id).run();
   return { room: id, owner, requester, label, host };
 }

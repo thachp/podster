@@ -5,7 +5,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { alarmPass, alarmQuiet, manualAlarms, nextAlarm } from "./alarm";
 import { evictRoom } from "./evict";
 import { fakeIds } from "./fake-ids";
-import { recordMerges } from "./release-moves";
+import { recordMerges, syncBranch } from "./release-moves";
 
 // M6 step 5, a release whose upload's answer was lost (`docs/m6-plan.md`, "`uncertain` settling"): the script's write
 // answered nothing that says whether it went through, so the release is `uncertain` until the provider's own read of
@@ -141,6 +141,7 @@ async function room(extra: string[] = []): Promise<Room> {
     sql.exec("INSERT INTO test_release_clock (now) VALUES (?)", T);
     for (const statement of extra) sql.exec(statement);
   });
+  await syncBranch(id);
   await BINDINGS.DB.prepare("INSERT INTO app_label_index (label, workspace_id, created_at) VALUES (?, ?, 1)").bind(label, id).run();
   return { room: id, label, host, script: `${label}.${REL}`, admin };
 }

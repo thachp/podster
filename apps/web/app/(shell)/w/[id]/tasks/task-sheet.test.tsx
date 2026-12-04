@@ -136,6 +136,18 @@ describe("what the Sheet shows", () => {
     expect(screen.getByText("tsk_1")).toBeInTheDocument();
   });
 
+  it("says it came from an idea, by link only, naming no one (issue 919)", async () => {
+    answer = () => json(200, detail({ from_ideas: ["idea_1"] }));
+    await open();
+    const from = screen.getByText("From").nextElementSibling as HTMLElement;
+    expect(within(from).getByRole("link", { name: "An idea" })).toHaveAttribute("href", "/w/ws_1/ideas?idea=idea_1");
+  });
+
+  it("has no From row for a task no idea was accepted into", async () => {
+    await open();
+    expect(screen.queryByText("From")).toBeNull();
+  });
+
   const rowOf = (no: number) => screen.getByText(new RegExp(`^Submission ${no}`), { selector: "p" });
 
   it("marks the submission a reviewer approved, and only that one", async () => {

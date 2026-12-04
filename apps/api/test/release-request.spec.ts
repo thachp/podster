@@ -2,7 +2,7 @@ import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { alarmPass, alarmQuiet, manualAlarms } from "./alarm";
-import { recordMerges } from "./release-moves";
+import { recordMerges, syncBranch } from "./release-moves";
 import { rewindTo } from "./schema-steps.ts";
 
 // M6 step 6: asking for a release of a task's merged commit (`requestRelease`, `POST /v1/workspaces/{ws}/releases`),
@@ -90,6 +90,7 @@ async function room(opts: { org?: string } = {}): Promise<Room> {
     sql.exec("CREATE TABLE test_release_clock (now INTEGER)");
     sql.exec("INSERT INTO test_release_clock (now) VALUES (?)", T);
   });
+  await syncBranch(id);
   // The room's alarms are the test's from here on.
   await manualAlarms(stub(id));
   return { room: id, owner, admin, requester, org };
@@ -393,6 +394,7 @@ describe("what may be asked for (podster_core::release_request)", () => {
         // Merged the other way round: Khmer first, then the room's own task.
         if (khmerFirst) sql.exec("UPDATE release_branch_move SET seq = seq + 100 WHERE task_id = ?", TASK);
       });
+      await syncBranch(r.room);
       const [older, newer] = khmerFirst ? [{ task_id: KHMER, commit_sha: OTHER_SHA }, { task_id: TASK, commit_sha: SHA }] : [{ task_id: TASK, commit_sha: SHA }, { task_id: KHMER, commit_sha: OTHER_SHA }];
       const before = await everything(r);
       const stale = await switchedOn(() => ask(r, older));

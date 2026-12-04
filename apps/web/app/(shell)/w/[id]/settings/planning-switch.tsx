@@ -2,9 +2,10 @@
 
 import { useId, useState } from "react";
 import { cn } from "cn";
+import { forgetIdeasNav } from "@/components/shell/ideas-nav";
 import { CommandNotice, useCommands } from "../team/commands";
 import { explainRefusal } from "../team/model";
-import { MERGE_WHEN_APPROVED_WHO, WHO_SWITCHES } from "./planning-text";
+import { IDEAS_WHO, MERGE_WHEN_APPROVED_WHO, WHO_SWITCHES } from "./planning-text";
 
 /**
  * Each room switch Settings holds: where it's sent and under which field, what it's called, what it says once saved, and
@@ -14,6 +15,8 @@ const SWITCHES = {
   cycles: { path: "planning", field: "cycles", label: "Cycles", off: "Cycles are off. Nothing was deleted.", on: "Cycles are on. The Board shows the current cycle.", who: WHO_SWITCHES },
   // Issue 837: the demo has no Decisions switch, so it's the Cycles switch's pattern, sent to its own route.
   decisions: { path: "decision-log", field: "decisions", label: "Decisions", off: "Decisions is off. Nothing was deleted.", on: "Decisions is on. Every record is back as it was.", who: WHO_SWITCHES },
+  // Ideas (issue 919, IDEAS.md section 2): the owner's alone, at the room's policy version, beside Cycles as the demo has it.
+  ideas: { path: "ideas/settings", field: "enabled", label: "Ideas", off: "Ideas are off. New ideas are refused; everything sent stays.", on: "Ideas are on. People here can send ideas.", who: IDEAS_WHO },
   // The owner's decision of 2026-12-03, on Code and releases, as the demo's toggles there: the owner's alone.
   mergeWhenApproved: {
     path: "merge-when-approved",
@@ -51,7 +54,8 @@ export function PlanningSwitch({ roomId, on, policyVersion, manages, archived, s
   const flip = async () => {
     if (pending || commands.retrying) return;
     setPending(true);
-    await commands.send(`/api/v1/workspaces/${encodeURIComponent(roomId)}/${which.path}`, { [which.field]: !on }, on ? which.off : which.on, { method: "PUT", focus: true, explain });
+    // The Sidebar's Ideas follows the switch (issue 919): it asks again rather than keep its last answer for a minute.
+    await commands.send(`/api/v1/workspaces/${encodeURIComponent(roomId)}/${which.path}`, { [which.field]: !on }, on ? which.off : which.on, { method: "PUT", focus: true, explain, onOk: setting === "ideas" ? () => forgetIdeasNav(roomId) : undefined });
     setPending(false);
   };
 

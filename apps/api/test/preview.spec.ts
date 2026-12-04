@@ -4,7 +4,7 @@ import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { alarmPass, alarmQuiet, manualAlarms } from "./alarm";
 import { fakeIds } from "./fake-ids";
-import { recordMerges } from "./release-moves";
+import { recordMerges, syncBranch } from "./release-moves";
 
 // M8 step 6, the API side of workroom previews (docs/m8-preview-plan.md, 3.1 to 3.4 and 9.1; decisions 250 to 259):
 // `requestPreview`, `getPreview` and `deletePreview`; the release job with an environment; the preview applier writing
@@ -154,6 +154,7 @@ async function room(opts: { visibility?: "public" | "private" } = {}): Promise<R
     sql.exec("CREATE TABLE test_release_clock (now INTEGER)");
     sql.exec("INSERT INTO test_release_clock (now) VALUES (?)", T);
   });
+  await syncBranch(id);
   await BINDINGS.DB.prepare("INSERT INTO app_label_index (label, workspace_id, created_at) VALUES (?, ?, 1)").bind(prodLabel, id).run();
   await control("/seed", { entries: { [prodHost]: prodScript }, scripts: [prodScript] });
   return { id, prodLabel, prodHost, prodScript };
@@ -550,6 +551,8 @@ describe("the release job with an environment (M8 step 6, the plan's 3.2 and 3.4
       sql.exec(`INSERT INTO release (id, commit_sha, state, label, config_version, release_epoch, task_id, script_name, script_release_id, requested_by, requested_at, approved_by, approved_at, upload_started_at, updated_at)
         VALUES (?, ?, 'uploading', ?, 3, 2, ?, ?, ?, ?, 1, ?, 1, ?, ?)`, REL2, COMMIT_A, r.prodLabel, TASK_A, `${r.prodLabel}.${REL2}`, REL2, OWNER.id, OWNER.id, T, T);
     });
+    // GitHub's head is where the room's record now has it (slice R3).
+    await syncBranch(r.id);
     expect((await pass(r)).outcome).toBe("next");
     const prodCommitted = await pass(r);
     expect([prodCommitted.release_id, prodCommitted.state]).toEqual([REL2, "live"]);
@@ -1080,6 +1083,7 @@ describe("publishing from a preview (M8 step 9, the plan's 4.3)", () => {
     expect((await approve(r, asked.body.id, { build }, ADMIN)).body.state).toBe("queued");
     // Task A's merge recorded as the Release branch's newest since, so a plain release of it is the candidate (issue 835).
     await inRoom(r.id, (sql) => sql.exec("UPDATE release_branch_move SET seq = seq + 100 WHERE task_id = ?", TASK_A));
+    await syncBranch(r.id);
     // A release asked for as before has nulls for the dialog's preview fields, and refuses a build.
     const plain = await api(OWNER, "POST", `/v1/workspaces/${r.id}/releases`, { task_id: TASK_A, commit_sha: COMMIT_A });
     expect(plain.status, JSON.stringify(plain.body)).toBe(200);
@@ -1105,7 +1109,11 @@ describe("which recorded task merges a preview contains (DEMO-TO-WEB.md slice 7'
   let events = 0;
   /** A `merge.requested` event for a task, as the merge command records one: the room's own order, never a clock. */
   const mergeRequested = (r: Room, task: string) => inRoom(r.id, (sql) => void sql.exec("INSERT INTO event (id, type, actor_id, task_id, created_at) VALUES (?, 'merge.requested', ?, ?, 1)", `evt_pwm_${++events}`, OWNER.id, task));
-  /** One more task merged in the room's repository, its merge recorded as succeeded, observed at `at`. */
+  /**
+   * One more task merged in the room's repository, its merge recorded as succeeded, observed at `at`. It doesn't call
+   * `syncBranch`: these tests want GitHub's stand-in to know only the compares `seedAncestry` names, and the branch
+   * history would answer the rest (`fake-github-release.ts`). No production release is asked for here.
+   */
   const merged = (r: Room, task: string, commit: string, at: number, pr: number) => inRoom(r.id, (sql) => {
     sql.exec("INSERT INTO task (id, title, instructions, requester_id, reviewer_id, status, version, created_at, updated_at) VALUES (?, 'Ship it', 'x', ?, ?, 'completed', 1, 1, 1)", task, OWNER.id, ADMIN.id);
     sql.exec("INSERT INTO task_change (task_id, provider_repo_id, pr_number, submission_no, merge_state, merge_sha, merge_called_at, merge_finished_at, merge_observed_at, reviewer_id, created_at, updated_at) VALUES (?, ?, ?, 1, 'succeeded', ?, 1, 1, ?, ?, 1, 1)", task, REPO, pr, commit, at, ADMIN.id);

@@ -5,7 +5,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { alarmPass, alarmQuiet, manualAlarms } from "./alarm";
 import { fakeIds } from "./fake-ids";
 import { txtData } from "./fake-resolver";
-import { recordMerges } from "./release-moves";
+import { recordMerges, syncBranch } from "./release-moves";
 import { rewindTo } from "./schema-steps.ts";
 
 // M8 step 10, a custom preview hostname (docs/m8-preview-plan.md, sections 5.9 and 7; decisions 201, 207 and 257):
@@ -139,6 +139,7 @@ async function room(opts: { visibility?: "public" | "private" } = {}): Promise<R
     sql.exec("CREATE TABLE test_release_clock (now INTEGER)");
     sql.exec("INSERT INTO test_release_clock (now) VALUES (?)", T);
   });
+  await syncBranch(id);
   await BINDINGS.DB.prepare("INSERT INTO app_label_index (label, workspace_id, created_at) VALUES (?, ?, 1)").bind(prodLabel, id).run();
   await control("/seed", { entries: { [prodHost]: prodScript }, scripts: [prodScript] });
   return { id, prodLabel, prodHost, prodScript };

@@ -2,7 +2,7 @@ import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { alarmQuiet, manualAlarms } from "./alarm";
-import { recordMerges } from "./release-moves";
+import { recordMerges, syncBranch } from "./release-moves";
 
 // M6 step 5, the first PR: the room's recheck of a release (ADR 0010's "The release job", step 1). On every pass the
 // room gathers every fact `podster_core::release::recheck` asks for, from current state, and fails the release when
@@ -90,6 +90,7 @@ async function healthy(opts: { org?: string; state?: string } = {}): Promise<Hea
       `INSERT INTO release (id, commit_sha, state, label, config_version, release_epoch, task_id, requested_by, requested_at, approved_by, approved_at, upload_started_at, updated_at)
          VALUES (?, ?, ?, 'rrlabel', 3, 2, ?, ?, 1, ?, 1, ?, 1)`, REL, SHA, opts.state ?? "queued", TASK, requester.id, OWNER.id, Date.now());
   });
+  await syncBranch(room);
   return { room, requester, admin, org };
 }
 

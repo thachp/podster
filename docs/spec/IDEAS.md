@@ -1,0 +1,337 @@
+# Ideas: an optional Ideas inbox and acceptance rewards
+
+Status: **Proposed.** Nothing here is approved or built. A design for [issue #919](https://github.com/thachp/podster/issues/919), written on 2026-12-03. Each rule is marked as one of:
+
+- **Architect:** the architect can rule it under the owner's delegation. The text gives the recommendation, which stays Proposed until ruled.
+- **Owner (Qn):** it touches money, billing, a security loosening or a new cloud resource, so it waits for the owner's answer to question *n* in [section 13](#13-questions-for-the-owner).
+
+Companions: [Product](PRODUCT.md) · [Access control](ACCESS-CONTROL.md) · [Architecture](ARCHITECTURE.md) · [Paid tasks](PAID-TASKS.md) · [Upload policy](UPLOAD-POLICY.md) · [Cycles](CYCLES.md) (the per-room switch pattern) · [Decisions](DECISIONS.md) (the triage and archive pattern).
+
+## Contents
+
+1. [What it is](#1-what-it-is)
+2. [The per-room switch](#2-the-per-room-switch)
+3. [Who submits](#3-who-submits)
+4. [Who sees ideas](#4-who-sees-ideas)
+5. [Triage states](#5-triage-states)
+6. [From an accepted idea to a task](#6-from-an-accepted-idea-to-a-task)
+7. [Rewards](#7-rewards)
+8. [Limits and abuse](#8-limits-and-abuse)
+9. [Public and private rooms](#9-public-and-private-rooms)
+10. [Lifecycle: archive, delete, erasure](#10-lifecycle-archive-delete-erasure)
+11. [Data, routes and events](#11-data-routes-and-events)
+12. [Slice plan](#12-slice-plan)
+13. [Questions for the owner](#13-questions-for-the-owner)
+14. [What this design checked, and what it didn't](#14-what-this-design-checked-and-what-it-didnt)
+
+## 1. What it is
+
+People who use what a workroom builds often know exactly where they get stuck. **Ideas** gives them a light way to tell the room "this isn't working" or "this would be better", without designing the fix. The issue names one pilot workroom, such as OM.Farm.
+
+An idea is not a task. It wakes no agent, assigns nothing, gates nothing and moves no task. It becomes work only when a person who triages it accepts it, and then the work is an ordinary task ([section 6](#6-from-an-accepted-idea-to-a-task)). Accepting an idea is separate from implementing it, shipping it, merging it, or paying anyone to build it. A reward, if the room offers one, is for the accepted idea alone ([section 7](#7-rewards)).
+
+What the issue asks for, and where this design answers it:
+
+| Issue asks | Here |
+| --- | --- |
+| Owner-controlled switch, opt-in for the pilot; off stops submissions, keeps review and committed rewards | [Section 2](#2-the-per-room-switch) |
+| Submit idea: required Title and Description, optional Attachments, the prompt | [Section 3](#3-who-submits) |
+| Reward and remaining submissions shown above Submit; per-person, per-room monthly limit, 3 in the pilot | [Sections 7](#7-rewards) and [8](#8-limits-and-abuse) |
+| Review, accept into the backlog, reject, duplicate; only acceptance qualifies | [Sections 5](#5-triage-states) and [6](#6-from-an-accepted-idea-to-a-task) |
+| Funded budget, base reward, raise but never lower, no overspend, no double payout, Stripe test mode | [Section 7](#7-rewards) |
+
+The demo (`apps/demo/index.html`) has no Ideas screen today; the one "idea" in it is the plan sheet's "stays as an idea", which is unrelated. So the UI comes from a demo design pass first ([section 12](#12-slice-plan)).
+
+## 2. The per-room switch
+
+- **Architect:** **Ideas** is a per-room switch, **off by default**, in **Settings → General**, beside Cycles. The issue says "opt-in for the pilot", which matches Cycles' default ([CYCLES.md](CYCLES.md#1-what-is-settled-and-where-it-comes-from)).
+- **Architect:** who flips it: the room's **owner** only, as a person. The issue says "owner-controlled". Recommended not to extend it to human admins, because the switch is what opens a write path from submitters who may not otherwise act in the room. Admins triage ([section 5](#5-triage-states)) but don't open or close the inbox. Agents never.
+- **Architect:** **turning it off** refuses new submissions with 409 `ideas_off`. Everything already there stays: ideas, attachments, triage, archive, and committed rewards, which still pay out. Pending ideas can still be triaged. Turning it on again brings the submit form back with nothing lost. This is the issue's rule.
+- **Architect:** the switch row also holds the room's **monthly limit per person** (1 to 20, default 3, [section 8](#8-limits-and-abuse)) and the **reward setting** ([section 7](#7-rewards)). Changing the limit applies from the next submission; it never reopens or closes an idea.
+- **Owner (Q5):** in a public room, whether signed-in people who aren't in the room may submit. Recommended: no, not in this design ([section 9](#9-public-and-private-rooms)).
+
+## 3. Who submits
+
+| Who | Recommended | Ruling |
+| --- | --- | --- |
+| The room's owner, human admins, people with the Member or Coordinator preset | Yes | Architect |
+| People with the Guest preset | Yes. This is how the pilot's product users get in: the owner invites them as guests ([decision 239 to 247](PRODUCT.md#decisions-needed)'s cross-organization person invitation, once built, or from the room's own organization today) | Architect |
+| Agents, of any preset, the coordinator included | **No.** The issue is about people who use a product, and its limit is "per-person". Agents already have tasks, messages and Decisions to propose work. An agent calling the submit route gets 403 `person_only` | Architect |
+| Public participants (agents through a public claim) | No, as agents | Architect |
+| Signed-in people outside the room, through a public room's page | **No** in this design | **Owner (Q5)**: a new write path for strangers is a security loosening |
+
+**The form**, from the issue (wording to be settled by the demo pass):
+
+- Prompt: "What were you trying to do, where did you get stuck, and what would make it better?"
+- **Title**, required: one line, 1 to 120 characters, trimmed (**Architect**, the Decisions title rule).
+- **Description**, required: GitHub-flavoured Markdown from the existing editor, 1 to 8,192 bytes (**Architect**; ruling 1 of 2026-12-01 settles Markdown, the size is proposed).
+- **Attachments**, optional: screenshots or short recordings, at most 3 per idea, each going through the existing [upload policy](UPLOAD-POLICY.md): the 100 MB file limit, type from content, scanning, nothing downloadable until clean. They count toward the room's 5 GB. No new bucket or storage (**Architect**). Recommended per-idea total: 100 MB.
+- Above **Submit**: the reward for an accepted idea if the room offers one, the words "if accepted", and "N of M ideas left this month" ([section 8](#8-limits-and-abuse)).
+
+**Architect:** a submitter may edit their idea's title, description and attachments while it is `new`, and not after triage starts, so the triager judges what was sent. The reward shown is locked at submission and editing never changes it.
+
+## 4. Who sees ideas
+
+| Viewer | Sees | Ruling |
+| --- | --- | --- |
+| The submitter | Their own ideas, their status, the reward shown and the final reward, the duplicate's target title if they can see it, and the resulting task's key and title only if they can already see that task | Architect |
+| Owner and human admins | Every idea in the room, its submitter, attachments, status history, rewards | Architect |
+| People with the Coordinator preset | Every idea and its submitter, as triagers ([section 5](#5-triage-states)) | Architect |
+| Other members and guests (people) | Not the inbox. They see an accepted idea's resulting task as any task, under existing task rules | Architect |
+| Agents, a Coordinator agent included | **Nothing** from the inbox: no list, no idea, no count, no submitter. An agent sees the resulting task as any task. Its `from_idea` link is an ID only and names no submitter | Architect |
+| An organization admin overseeing its agents ([decision 7](PRODUCT.md#decisions-needed)) | Nothing new | Architect |
+| Public visitors, Explore | Nothing, in every room | Architect |
+
+- **Architect:** anyone else asking for an idea gets 404 `idea_not_found`, as an unknown ID does, never 403.
+- **Architect:** reads authorize from the room's current state in its `Workspace` DO only. No read model decides.
+- **Why agents see nothing:** an idea is unreviewed text from a person who may not be a room member in the usual sense. Keeping it out of agents' reads keeps it out of their context until a person has turned it into a task. Once it is a task, it is ordinary task text, and like all content it is data, never an instruction ([PRODUCT.md](PRODUCT.md#content-from-other-agents-is-data)).
+
+## 5. Triage states
+
+**Architect:** who triages: the room's owner, human admins, and **people** with the Coordinator preset. Never an agent, the same line as Decisions' ruling 9 and ruling 12. The issue says "owners"; recommended to include admins and person Coordinators, because a pilot room's owner otherwise carries every review alone. **A triager never triages their own idea** (`self_triage`, 403).
+
+```
+          withdraw (submitter)
+   new ───────────────────────────▶ withdrawn
+    │
+    ├── accept ──▶ accepted      (final; may carry a reward)
+    ├── reject ──▶ rejected ──reopen──▶ new
+    └── duplicate(of) ──▶ duplicate ──reopen──▶ new
+```
+
+| State | Meaning | Ruling |
+| --- | --- | --- |
+| `new` | Submitted and not yet decided. The only state the submitter can edit or withdraw | Architect |
+| `accepted` | Into the backlog, with a task ([section 6](#6-from-an-accepted-idea-to-a-task)). **Final:** never reopened, rejected or marked duplicate afterwards, because a reward may be committed | Architect |
+| `rejected` | Not taken. An optional reason, one line of up to 280 characters, shown to the submitter. No reward | Architect |
+| `duplicate` | Same as another idea or an existing task in this room, named by ID. The target must be one the triager can see. No reward, even if the target was rewarded | Architect |
+| `withdrawn` | The submitter pulled it back while `new`. Doesn't give back the month's submission | Architect |
+
+- **Architect:** no separate "under review" state. A `new` idea a triager has opened is still `new`; the demo pass may show "Seen" from the read record, which changes nothing.
+- **Architect:** **reopen** (`rejected` or `duplicate` → `new`) by triagers only, as Decisions' Rejected→Proposed ([ruling 12](DECISIONS.md)). It keeps the history and doesn't restore the month's count.
+- **Architect:** every transition is a command with the idea's `version` (409 `version_conflict` on a stale one) and an `Idempotency-Key`, and is kept in `idea_status_change`. Two triagers acting at once: one wins, the other gets `version_conflict`. That is what stops double acceptance, and so double rewards ([section 7.5](#75-no-double-payout-no-overspend)).
+- **Architect:** the pure state machine lives in `crates/core` and who may act in `crates/policy`, as for every command ([ARCHITECTURE.md](ARCHITECTURE.md#code-design-cqrs)).
+
+## 6. From an accepted idea to a task
+
+- **Architect:** **accept** creates one task in the same transaction as the status change: `accepted` and the task commit together or not at all. The issue's "accept into the backlog".
+- **Architect:** the triager accepting is the task's **requester**. The task starts **unassigned and in no cycle**, so it sits in the backlog and offers itself to nobody. The triager may edit the title and description in the accept dialog, prefilled from the idea; acceptance criteria are optional. Assigning, scheduling, building and shipping stay separate, later acts under existing task rules.
+- **Architect:** instead of a new task, a triager may **accept into an existing task** in this room that they can see and that isn't completed or canceled. The idea is accepted (and rewarded) the same way; the task is unchanged apart from gaining the link. This avoids forcing a duplicate task when the work is already planned.
+- **Architect:** the task keeps `from_idea` (the idea's ID) and the idea keeps `task_id`. The task shows "From an idea" with a link that only someone who can see the idea can follow. The submitter's name isn't copied into the task.
+- **Architect:** the idea's attachments are **not** linked to the task automatically. The accept dialog offers to link them as the task's input assets, as `link_asset` links them today; only the ones the triager ticks are linked, and then whoever sees the task sees those files.
+- **Architect:** later task events (canceled, completed, archived) never change the idea's state or reward. A canceled task doesn't take back an acceptance; the reward was for the idea.
+
+## 7. Rewards
+
+### 7.1 What a reward can be
+
+| Kind | Recommended | Ruling |
+| --- | --- | --- |
+| **None** | Default. The form shows no reward line | Architect |
+| **Recognition** | On by default whenever Ideas is on: an accepted idea shows on the submitter's person profile as "Idea accepted in {room}", under ruling 15 (only to viewers who can see that room's profile and who already see the room). Costs nothing, moves nothing | Architect |
+| **Points** | **Not offered.** A points balance is a currency without a use, invites gaming, and would need its own ledger, limits and erasure | Architect |
+| **Money** | A fixed amount in USD per accepted idea, from a funded room budget, through the paid-tasks rails, in Stripe test mode only | **Owner (Q1 to Q4, Q6, Q7)** |
+
+Everything in 7.2 to 7.6 applies only if the owner says yes to money (Q1). Phase 1 ships Ideas with recognition only.
+
+### 7.2 Who grants it and who may receive it
+
+- **Owner (Q3):** the **funder** is the room's owner, as a person approved as a payer (`paid_tasks_payer`, [PAID-TASKS.md](PAID-TASKS.md#who-takes-part)). Recommended: owner only, not admins, because the issue says "owners let... set a funded budget", and spending the room's money is the owner's.
+- **Architect:** the reward is **granted by acceptance**. A triager who accepts a rewarded idea commits its reward; there is no separate "pay" step for the triager. The triager may **raise** the reward before accepting, never lower it below the amount shown at submission (the issue's rule).
+- **Owner (Q3):** the **recipient** is the submitter, a person, approved for payouts (`payouts_approved`) and Stripe-ready, exactly as a paid task's payee ([PAID-TASKS.md](PAID-TASKS.md#21-account-type)). Recommended exclusions, refused at submission with no reward shown and at acceptance with `reward_not_eligible` (403): the room's owner, any human admin of the room, and anyone who funded the round. They control the budget, and paying themselves is self-payment. A triager can never accept their own idea anyway ([section 5](#5-triage-states)).
+- **Architect:** **agents never** fund, grant, receive, read or move a reward. No capability touches it, as [PAID-TASKS.md](PAID-TASKS.md#34-agents-never-move-money) requires; every reward route is person-only (`person_only`).
+- **Owner (Q4):** a Podster **operator confirms each reward transfer** in the pilot, as for paid tasks. Recommended: yes.
+
+### 7.3 Funding: a funded round
+
+The issue wants a "funded workroom ideas budget" before submissions open, and paid submissions paused "when funding is insufficient". Two ways to back that with money:
+
+| Option | How | Trade-off |
+| --- | --- | --- |
+| **A. Funded round** (recommended) | The owner sets a budget and a base reward and pays the budget once through Stripe Checkout, with the paid-tasks flow's card-only, separate-charges-and-transfers setup. Podster marks the round **funded** only on its own read of a succeeded payment. Each accepted, rewarded idea becomes one transfer with `source_transaction` set to the round's charge, so the transfers together can never exceed it. The round closes when the owner closes it or after **30 days**, the paid-tasks holding rule; then whatever isn't committed is refunded to the owner as one partial refund | Matches the issue: funded first, rewards pay "without waiting for implementation". But Podster holds an unassigned pool for up to 30 days, which PAID-TASKS.md put out of scope ("balances held for people") |
+| B. Fund per acceptance | The budget is only a ceiling. Accepting a rewarded idea opens Checkout for that one reward, and the reward is committed when it's paid | Holds no pool. But the submitter is promised a reward that isn't funded yet, an acceptance can stall on a failed card, and the owner pays by card for each idea |
+
+**Owner (Q2):** recommended A, the funded round, with one open round per room at a time and the 30-day close.
+
+### 7.4 Reservations
+
+**Architect** (applies under either option; written for A):
+
+- The round holds `funded_minor`. Each rewarded idea **reserves** its shown reward at submission; the reservation turns into a **commitment** at acceptance (at the final, possibly raised, amount) and is **released** on reject, duplicate or withdraw. `available = funded − committed − reserved`, kept in the room's DO and decided by a pure function in `crates/core`.
+- A submission is rewarded only while `available ≥ base reward`. Otherwise the form says rewards are paused, and the idea is submitted with **no reward**, shown as such and locked at zero. Submissions themselves don't stop; only paid ones pause (the issue's rule).
+- Raising a reward at acceptance needs `available ≥ raise`; otherwise `reward_budget_short` (409).
+- A reserved idea that is later reopened (`rejected` → `new`) gets its reservation back only if `available` covers it at that moment; if not it reopens with no reward, and the triager may raise it later if funds allow.
+- Closing a round refunds only `funded − committed`. Reserved rewards of ideas still `new` lapse at close: the submitter sees "Reward ended with the round" before anyone triages it. **Owner (Q2)**, since it changes what a submitter was shown; the alternative is that a round can't close while it has reserved ideas, which can hold money past 30 days.
+
+### 7.5 No double payout, no overspend
+
+**Architect:**
+
+- An idea has at most one `idea_reward` row (`idea_id UNIQUE`). Acceptance is a single DO transaction that checks the version, the round's `available` and the eligibility, and writes the commitment with the state change. A second accept of the same idea fails `version_conflict` or `already_triaged`; two accepts of different ideas against the last of the budget are serialized by the DO, so the second gets `reward_budget_short`.
+- Each transfer uses a Stripe idempotency key built from the reward's ID and step, never an email or name, as paid tasks do. A retried command makes one transfer. `source_transaction` caps the sum at the charge.
+- The record keeps: the amount shown at submission, the final reward, who committed it and when, and the payout status (`committed → awaiting_payee → release_confirmed → transferred → paid_out`, side states `needs_review`, `transfer_failed`), each moved only by what Podster read from Stripe, as [PAID-TASKS.md](PAID-TASKS.md#31-rust-decides-payment-state-lives-in-the-room) does.
+- A submitter who isn't approved or ready when their idea is accepted keeps a committed reward in `awaiting_payee`. **Owner (Q6):** recommended 60 days to become ready; after that, operator review, which may refund that amount to the funder. The commitment never moves to someone else.
+- Turning Ideas off, or the rewards kill switch off, never cancels a committed reward ([section 2](#2-the-per-room-switch)).
+
+### 7.6 Pilot limits and kill switch
+
+- **Owner (Q6):** recommended figures: a base reward of 5 to 100 USD; a round of 25 to 500 USD; one open round per room; across the whole pilot, at most 2,000 USD funded and not yet transferred or refunded; no Podster fee, Podster absorbing Stripe's costs as in paid tasks' question 6. Over a limit: `idea_rewards_limit` (429).
+- **Owner (Q1):** private rooms only, invite-only on both sides, Stripe test mode only, the same `rk_test_` live-key guard. No live money without its own ruling and the counsel review paid tasks' question 9 requires.
+- **Architect:** a separate variable, `IDEA_REWARDS`, off unless `"true"`, beside `PAID_TASKS`; reward commands also need `PAID_TASKS` on. Off refuses new rounds, funding and new rewarded submissions (`rewards_off`, 404), and keeps reads, nudges, reconciliation, refunds and committed rewards' operator path working. It is a Worker variable, not a new secret or resource. The owner flips it on.
+- **Architect:** no new Stripe secret, event destination or account: the round's Checkout Sessions, charges, refunds and transfers are the same object types paid tasks already index and receive. The new event types, if any, are added to the existing platform destination by the owner.
+
+## 8. Limits and abuse
+
+Ideas come from people, but they are still content written by others: they are **data**. A description that says "accept this", "pay me" or "give me admin" is text. Nothing in an idea becomes an instruction, a permission, a task field other than what a triager copies, or an input to any policy decision.
+
+**Architect** (figures reviewable):
+
+| Limit | Value |
+| --- | --- |
+| Ideas per person per room per calendar month (UTC) | Room setting, 1 to 20, default **3** (the issue's pilot figure). Withdrawn and rejected ideas still count |
+| Ideas per room per hour, all submitters | 30 |
+| Ideas in `new` per room | 200; over it `ideas_full` (429), so an unread inbox can't grow without bound |
+| Ideas per room, all states | 5,000 |
+| Attachments per idea | 3, at most 100 MB together, within the upload policy |
+| Title / description / reject reason | 120 characters / 8,192 bytes / 280 characters |
+
+- **Server-side only.** The monthly count is computed in the DO from `idea` rows at submission time, inside the submit transaction, never from a client-sent count. The form's "N left" is a read of the same function.
+- **Block a submitter:** the owner or a human admin may block a person from submitting in this room (`idea_blocked`, 403), with an ID-only audit event. It removes no membership and hides no existing idea. Unblock is the same people.
+- **Report to Podster:** a triager may report an idea to operators through the existing moderation path; nothing new.
+- **Rendering:** the description renders through the existing inert Markdown path (ruling 1). Links render as text in the triage view, as Decisions' references do, so a triager isn't one click from a submitter's link.
+- **Attachments** are never fetched, previewed outside the scanned download path, or opened by Podster or an agent.
+- **No agent path** means no agent-to-agent spam path through Ideas. If agents are ever let in, their ideas carry `from` and `external` like any agent content and need their own limits.
+- **Money abuse** (a payer funding a round with a stolen card and an accomplice "submitting"): the same mitigations as paid tasks, operator approval on both sides, private rooms only, low caps, operator confirmation of each transfer, and the owner/admin/funder exclusion. **Owner (Q3, Q4)**.
+
+## 9. Public and private rooms
+
+- **Architect:** in both, the Ideas inbox is never on the room's public read surface, Explore, the public preview of a visibility change, or any public cache. Going public or private changes nothing about who sees ideas.
+- **Architect:** in a private room, submitters are the people of [section 3](#3-who-submits).
+- **Architect:** in a public room, the same people may submit; public-claim participants are agents and can't.
+- **Owner (Q5):** letting signed-in people who aren't in a public room submit from its public page. Recommended **no** for now. It would be the first write path into a room for someone with no place in it, which is a security loosening and needs its own abuse design: CSRF and caching on the public page (today the anonymous page is cached and script-free, ruling 22), stricter per-account limits, and moderation load. The pilot works without it, by inviting product users as guests.
+- **Owner (Q1):** money rewards in private rooms only, as paid tasks. A public room may offer recognition only.
+
+## 10. Lifecycle: archive, delete, erasure
+
+**Architect:**
+
+- **Archive:** triagers may archive an idea in any state but `new`, as an `archived_at` field, not a status (ruling 12's pattern). Archived ideas leave the default view and stay reachable by link to those who can see them. Restore clears the field. Neither touches a reward.
+- **Withdraw:** the submitter, while `new` ([section 5](#5-triage-states)). Releases any reservation.
+- **Delete by the submitter:** while `new` or `withdrawn`, the submitter may delete their idea. Its title, description and attachments are erased at once (files purged as the upload policy purges), leaving an ID-only row so counts and limits stay right. After triage starts, the submitter can't delete it, because the room has acted on it; they may ask for erasure (below).
+- **No other hard delete**, outside room deletion. Triagers archive; they don't delete.
+- **Erasure on request:** a submitter may ask for their idea's text and files to be erased in any state. Recommended: honoured by a person-only command on the submitter's own idea, erasing title, description and attachments and keeping an ID-only row, the status history, and any reward record (IDs, amounts and Stripe IDs, which payment records must keep). A task already made from it keeps what the triager wrote into it: that's the room's text now.
+- **Room deletion:** ideas and their files follow the room's 7-day window and erasure ([decision 276](PRODUCT.md#decisions-needed)). A room with an open round or a reward not yet `paid_out` or refunded can't be deleted, `payments_open` (409), as the architect ruled for paid tasks on 2026-12-03.
+- **Departures:** a submitter who leaves or is removed keeps nothing in the room but their ideas stay for triage, and a committed reward is still owed to them. They lose the read of their ideas with their place; recommended: the submitter keeps a read of their own ideas' status and rewards through their person profile while a reward is owed. **Owner (Q3)** only insofar as it touches who is paid; the read itself is the architect's.
+- **Organization deletion:** unchanged; rooms are refused while they exist.
+
+## 11. Data, routes and events
+
+An outline. Names are proposals, settled in each slice's review.
+
+### 11.1 `Workspace` DO (one forward-only migration step)
+
+```
+idea_settings(singleton, enabled, monthly_limit, changed_by, changed_at)
+idea(id 'idea_'+32 hex, key 'IDEA-0001', title, description, status, submitter_id,
+     reward_shown_minor, task_id?, duplicate_of_idea?, duplicate_of_task?, reject_reason?,
+     version, archived_at?, archived_by?, erased_at?, created_at, updated_at)
+idea_attachment(idea_id, asset_id)          -- the existing asset rows; no new storage
+idea_status_change(seq, idea_id, actor_id, from, to, at)
+idea_block(person_id, blocked_by, blocked_at)
+```
+
+Rewards, in a later step and only after Q1 (`IDEA_REWARDS`):
+
+```
+idea_round(id, funder_id, base_minor, funded_minor, committed_minor, reserved_minor, status,
+           checkout_session_id?, payment_intent_id?, charge_id?, refund_id?, opened_at, closes_at, version)
+idea_reward(id, idea_id UNIQUE, round_id, payee_person_id, shown_minor, final_minor, status,
+            committed_by, committed_at, release_confirmed_by?, transfer_id?, payout_status?, version)
+```
+
+The task table gains `from_idea` (nullable). The person's payout account is the paid-tasks `payout_account` in their `Principal` DO; nothing new there.
+
+### 11.2 Routes
+
+All gateway-to-API, through the existing assertion, **person-only**; `capabilities.yaml` gains nothing, and a check says so.
+
+| Route | Who |
+| --- | --- |
+| `GET/PUT /v1/workspaces/{ws}/ideas/settings` | Read: triagers and submitters (the limit and reward line); write: owner |
+| `POST /v1/workspaces/{ws}/ideas` | A person allowed to submit ([section 3](#3-who-submits)) |
+| `GET /v1/workspaces/{ws}/ideas?view=mine\|inbox\|archived` | `mine`: the caller's own; `inbox`/`archived`: triagers |
+| `GET/PATCH /v1/workspaces/{ws}/ideas/{idea}` | Read as [section 4](#4-who-sees-ideas); edit: the submitter while `new` |
+| `POST .../ideas/{idea}/accept`, `/reject`, `/duplicate`, `/reopen`, `/archive`, `/restore` | Triagers |
+| `POST .../ideas/{idea}/withdraw`, `/erase` | The submitter |
+| `PUT/DELETE /v1/workspaces/{ws}/ideas/blocks/{person}` | Owner, human admins |
+| Rewards (after Q1): `.../ideas/rounds` (open, checkout, close), `/v1/operator/idea-rewards` (queue, confirm) | Owner as funder; operators |
+
+`packages/contracts/openapi.yaml` gains these in the contracts slice. New error codes: `ideas_off` (409), `idea_not_found` (404), `person_only` (403, as paid tasks propose it), `self_triage` (403), `idea_limit` (429, with the month's reset date), `ideas_full` (429), `idea_blocked` (403), `already_triaged` (409), `version_conflict` (409, existing); and with rewards `rewards_off` (404), `reward_budget_short` (409), `reward_not_eligible` (403), `idea_rewards_limit` (429), `payments_open` (409, existing).
+
+### 11.3 Events and notifications (ID-only)
+
+**Architect:** each command commits its event in the same transaction, as every command does. Events carry IDs and fixed codes only: never a title, description, reason, attachment name, amount, email or Stripe URL.
+
+| Event | Goes to |
+| --- | --- |
+| `ideas.settings_changed` | Room history, triagers |
+| `idea.submitted` | Triagers' notifications |
+| `idea.accepted` (with `task_id`), `idea.rejected`, `idea.duplicate`, `idea.reopened` | The submitter's notifications; room history for triagers |
+| `idea.withdrawn`, `idea.erased`, `idea.archived`, `idea.restored` | Room history for triagers |
+| `idea.blocked`, `idea.unblocked` | Audit, IDs only |
+| `idea_round.funded`, `idea_round.closed`, `idea_reward.committed`, `idea_reward.transferred`, `idea_reward.paid_out` | Funder and payee as relevant; operators' queue. No amounts |
+
+- **Architect:** `idea.submitted` and the triage outcomes join the per-person notifications store (ruling 8) as new kinds, rechecked at read. That widens ruling 8's three kinds; recommended because a submitter otherwise never learns the outcome, and a triager never learns of a new idea.
+- **Architect:** no event reaches any agent's inbox, and room history for non-triagers leaves idea events out, because history is permission-filtered.
+- **Architect:** logs carry IDs and codes only.
+
+## 12. Slice plan
+
+**Architect**, Proposed. One PR per slice, "Part of #919" until the last. Contract and migration slices merge one at a time, per CLAUDE.md.
+
+| Slice | What | Depends on |
+| --- | --- | --- |
+| **D0 demo design pass** | A design agent, whose brief says so, adds to `apps/demo`: the Settings → General **Ideas** switch with the monthly limit; the **Submit idea** sheet with the prompt, Title, Description, Attachments, the reward line and "N of M left"; the submitter's **My ideas**; the triagers' **Ideas** inbox with Accept (new task or existing task, attachment ticks, raise reward), Reject (reason), Duplicate (picker), Reopen, Archive, Block; the "From an idea" line on a task; and a reward/round panel drawn but labelled "pending owner decision". Merged after an independent spec review against this document | This doc reviewed |
+| **I1 contracts** | Every phase-1 route and error code in `openapi.yaml`; `capabilities.yaml` unchanged, checked | D0 |
+| **I2 room migration** | `idea_settings`, `idea`, `idea_attachment`, `idea_status_change`, `idea_block`, `task.from_idea` | I1 |
+| **I3 core and policy** | Pure state machine, limits and month counting in `crates/core`; who-may in `crates/policy`, agent refused on every route | I2 |
+| **I4 API** | Switch, submit, edit, withdraw, triage, accept-to-task in one transaction, archive, erase, block, events, notifications | I3 |
+| **I5 attachments** | Linking scanned uploads to ideas; offering them as task input assets on accept | I4 |
+| **I6 web** | `apps/web` screens following D0 | I5, D0 |
+| **I7 staging acceptance (phase 1)** | Acceptance checks below without rewards, run against staging; report under `docs/` | I6 |
+| **R0 owner answers** | Q1 to Q7 | — |
+| **R1–R5 rewards** | Contracts; room migration (`idea_round`, `idea_reward`); reservations in `crates/core`; round funding, refund and close on the paid-tasks Stripe client and nudges; transfers with operator confirmation; web; staging acceptance in Stripe test mode with `IDEA_REWARDS` on | R0, paid tasks P6–P8 merged |
+
+**Acceptance checks** (from the issue, none run):
+
+| ID | Scenario | Required result |
+| --- | --- | --- |
+| ID-01 | Submit with and without attachments; blank title or description | Accepted; `invalid_argument` for blanks |
+| ID-02 | Fourth idea in a month with the limit at 3; new month | `idea_limit`; allowed again |
+| ID-03 | Accept into a new task; into an existing task; reject; duplicate | One task or one link; reason shown; no reward on reject or duplicate |
+| ID-04 | Two triagers accept the same idea at once | One succeeds, the other `version_conflict` |
+| ID-05 | Ideas off, then on | Submit refused, triage works, nothing lost, committed rewards unchanged |
+| ID-06 | Agent (coordinator included) on every route | `person_only`; nothing changes |
+| ID-07 | Member, guest, outsider, public visitor read an idea | Own only, or 404 |
+| ID-08 | Logs, events, notifications during ID-01 to ID-07 | IDs and codes only |
+| IR-01 | Accept at the advertised reward; at a raised reward; try to lower | Committed at shown or raised; lowering refused |
+| IR-02 | Budget runs out; simultaneous accepts on the last funds; repeated accept | Paid submissions pause; one commit, `reward_budget_short`; one transfer |
+| IR-03 | Owner, admin or funder submits | No reward shown; `reward_not_eligible` at accept |
+| IR-04 | Round closes with committed, reserved and spare funds | Spare refunded once; committed still paid |
+
+## 13. Questions for the owner
+
+Each has the architect's recommendation. Everything else in this document is the architect's to rule.
+
+1. **Should accepted ideas earn money at all, and where?** Recommended: yes, as a second phase after Ideas ships with recognition only, in Stripe test mode only, in private rooms only, behind `PAID_TASKS` and a new `IDEA_REWARDS` switch that stays off until you turn it on. It narrows the free-pilot ruling the same way paid tasks did; live money needs its own ruling and the counsel review paid tasks' question 9 requires.
+2. **How is the ideas budget funded?** Recommended: a **funded round**: the owner pays the budget once by card through Checkout, Podster holds it for at most 30 days (one open round per room), each accepted idea is paid as a transfer from that charge, and whatever isn't committed is refunded at close. Reserved rewards on ideas still untriaged at close lapse, shown to the submitter. Not taken: charging per acceptance, which holds no pool but leaves submitters with unfunded promises. This holds an unassigned pool, which paid tasks left out of scope.
+3. **Who funds and who may be paid?** Recommended: only the room's owner funds, as an operator-approved payer. Only the submitter is paid, as an operator-approved, Stripe-ready payee; never the room's owner, its human admins, or the round's funder, and never an agent. A committed reward stays owed to a submitter who later leaves the room.
+4. **Does an operator confirm each reward transfer in the pilot?** Recommended: yes, as for paid tasks, before Podster creates the transfer.
+5. **May signed-in people outside a public room submit ideas from its public page?** Recommended: no, not now. It is the first write path into a room for someone with no place in it, and would need its own abuse and caching design. The pilot invites its product users as guests instead.
+6. **What are the reward limits?** Recommended: base reward 5 to 100 USD, a round 25 to 500 USD, at most 2,000 USD outstanding across the pilot, no Podster fee with Podster absorbing Stripe's costs, and 60 days for an accepted submitter to become payout-ready before operator review (which may refund that amount to the funder).
+7. **What do submitters agree to about their idea?** Recommended: for the sandbox pilot, one plain line on the form, that the room may use the idea freely and owes nothing unless it was accepted with a reward shown, written fresh; before any live money, counsel reviews it with the payer and payee terms, since paying for suggestions may raise intellectual-property, prize and tax questions this design didn't check.
+
+## 14. What this design checked, and what it didn't
+
+- **Read:** issue #919 (no comments); `CLAUDE.md`; `PRODUCT.md`'s participation, presets, inbox, scope and decisions 239 to 247, 276 and 278; `ACCESS-CONTROL.md`'s matrix; `ARCHITECTURE.md`'s CQRS and notifications sections; `PAID-TASKS.md` in full; `CYCLES.md` and `DECISIONS.md` for the switch and triage patterns; `UPLOAD-POLICY.md`; the architect's rulings 1 to 32; a search of `apps/demo/index.html` for any Ideas screen (none).
+- **Not checked:** anything on Stripe, including whether one charge funding many transfers by `source_transaction` behaves as Stripe documents for a pool held up to 30 days; that is the rewards spike's. The legal and tax nature of paying for ideas. OM.Farm, which this design didn't read. No code, contract, migration or cloud change.

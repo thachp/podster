@@ -354,11 +354,11 @@ console.log('AUTH-OK');
   const t16 = S.tasks.find((t) => t.id === 16); t16.ship = 'ready';
   // On by default: Ship in the sidebar, the switch on in General.
   location.hash = '#settings'; S.setTab = 'general'; __t.fromHash();
-  want('default on', nav, 'aria-label="Ship" aria-checked="true" data-act="ship-toggle"', 'The owner and room admins can change this');
+  want('default on', nav, 'aria-label="Ship" aria-checked="true" data-act="ship-toggle"', 'The owner and human admins can change this');
   click({ act: 'ship-toggle' }); if (S.shipAsk !== 'off' || !S.shipOn) throw new Error('turning off asks first');
   want('off confirm', 'Turn off Ship?', 'Nothing is unpublished or deleted', 'customers keep release 3', 'data-act="ship-off-go"');
   S.ship.phase = 'running'; S.ship.step = 2; S.prev.pub = { build: 'bld_5a8c2e0f7b1d3946e2c8a0f4b6d1e3a7', commit: 'e7a13c5b9d2f4a6c8e0b1d3f5a7c9e2b4d6f8a10', at: 'today', by: 'Coding Agent', storage: false }; __t.render();
-  want('off confirm in flight', 'The release going live now finishes.', 'isn\'t cancelled, but it can\'t be approved while Ship is off');
+  want('off confirm in flight', 'The release under way now finishes.', 'isn\'t cancelled, but it can\'t be approved while Ship is off');
   click({ act: 'ship-off-go' }); if (S.shipOn) throw new Error('ship off');
   // Off: no Ship in the sidebar, the Ship page says so, and the release going live finishes.
   none('off nav', nav);
@@ -366,6 +366,8 @@ console.log('AUTH-OK');
   want('off page', 'Ship is off in this workroom', 'customers still get release 3', 'Nothing was unpublished or deleted', 'History · Ship is off', 'Releasing…', 'so it finishes', 'can\'t be approved while Ship is off', 'stays up until it expires', 'data-act="ship-settings"');
   none('off page', 'id="shipseg-', 'data-act="release-ask"', 'data-act="prev-ask"', 'data-act="pub-open"', 'data-act="rb-ask"', 'data-act="env-add"');
   click({ act: 'ship-agent-ask' }); want('agent refused', 'Coding Agent asked to release #16', 'Refused: Ship is off', 'ship_off');
+  want('own name', 'You turned it off', 'takes nothing down', 'preview hostname', 'stays connected but can');
+  S.ship.phase = 'rolling'; S.ship.step = 1; S.ship.rbTarget = 2; __t.render(); want('rollback in flight', 'Going back to release 2', 'No new rollback can start while Ship is off');
   S.ship.phase = null; S.ship.step = 0; S.prev.pub = null; S.shipAsked = [];
   location.hash = '#app'; __t.fromHash(); want('direct link to Ship settings', 'Ship is off in this workroom'); none('direct link', 'Environment variables');
   // Task actions and Today.
@@ -376,8 +378,8 @@ console.log('AUTH-OK');
   location.hash = '#settings'; S.setTab = 'general'; __t.fromHash(); want('general off', 'aria-checked="false" data-act="ship-toggle"', 'Release 3 keeps serving', '<span class="faint">Ship is off</span>');
   location.hash = '#repo'; __t.fromHash(); want('code and releases off', 'Ship is off', 'Change in General');
   // Members see it, and can't change it.
-  S.as = 'marco'; location.hash = '#settings'; __t.fromHash(); want('member switch', 'title="Only Elena or a room admin can do this" data-act="ship-toggle"');
-  location.hash = '#ship'; __t.fromHash(); want('member off page', 'Ship is off in this workroom', 'title="Only Elena or a room admin can do this" data-act="ship-settings"', 'Only Elena can turn Ship on'); none('member nav', nav);
+  S.as = 'marco'; location.hash = '#settings'; __t.fromHash(); want('member switch', 'title="Only Elena or a human admin can do this" data-act="ship-toggle"');
+  location.hash = '#ship'; __t.fromHash(); want('member off page', 'Ship is off in this workroom', 'title="Only Elena or a human admin can do this" data-act="ship-settings"', 'Only Elena or a human admin can turn Ship on.', 'Elena Lopez turned it off'); none('member nav', nav);
   S.as = 'elena';
   // On again: everything comes back.
   location.hash = '#settings'; __t.fromHash(); click({ act: 'ship-toggle' }); if (!S.shipOn || S.shipAsk) throw new Error('turn on');

@@ -78,6 +78,8 @@ export const EVENT_LABELS = {
   "task.declined": "declined a task",
   "task.released": "released a task",
   "task.submitted": "submitted a task",
+  // Issue 749, slice 5: Runner's record of a specialist the assignee ran on the task, codes and counts only.
+  "task.specialist_ran": "ran a task as a specialist",
   "task.changes_requested": "asked for changes on a task",
   "task.completed": "approved a task",
   "task.canceled": "canceled a task",
@@ -101,6 +103,21 @@ export const EVENT_LABELS = {
   "decision.status_changed": "changed a decision's status",
   "decision.archived": "archived a decision",
   "decision.restored": "restored an archived decision",
+
+  // The Ideas inbox (IDEAS.md, issue 919). The room shows these to its owner, human admins and person Coordinators only.
+  "ideas.settings_changed": "changed this workroom's Ideas settings",
+  "idea.submitted": "sent an idea",
+  "idea.updated": "edited an idea",
+  "idea.accepted": "accepted an idea",
+  "idea.rejected": "rejected an idea",
+  "idea.duplicate": "marked an idea as a duplicate",
+  "idea.reopened": "reopened an idea",
+  "idea.withdrawn": "withdrew an idea",
+  "idea.erased": "erased an idea's text",
+  "idea.archived": "archived an idea",
+  "idea.restored": "restored an archived idea",
+  "idea.blocked": "blocked someone from sending ideas",
+  "idea.unblocked": "let someone send ideas again",
 
   // A task's pull request, and merging it.
   "task_change.linked": "linked a pull request to a task",

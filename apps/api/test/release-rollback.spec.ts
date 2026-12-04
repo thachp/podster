@@ -4,7 +4,7 @@ import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { alarmQuiet, manualAlarms } from "./alarm";
 import { fakeIds } from "./fake-ids";
-import { recordMerges } from "./release-moves";
+import { recordMerges, syncBranch } from "./release-moves";
 
 // M6 step 6, 6h: rolling back to an earlier release (`rollbackRelease`; ADR 0010's "Rollback", decision 203). A rollback
 // is its own release record, asked for by a person with their own live `deploy` grant and approved as any release is.
@@ -155,6 +155,7 @@ async function room(opts: { keptExists?: boolean } = {}): Promise<Room> {
     sql.exec("CREATE TABLE test_release_clock (now INTEGER)");
     sql.exec("INSERT INTO test_release_clock (now) VALUES (?)", T);
   });
+  await syncBranch(id);
   await BINDINGS.DB.prepare("INSERT INTO app_label_index (label, workspace_id, created_at) VALUES (?, ?, 1)").bind(label, id).run();
   if (opts.keptExists !== false) await exists(`${label}.${old}`);
   // The room's alarms are the test's from here on.

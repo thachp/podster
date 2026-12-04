@@ -2,7 +2,7 @@ import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { alarmPass, alarmQuiet, manualAlarms } from "./alarm.ts";
-import { recordMerges } from "./release-moves";
+import { recordMerges, syncBranch } from "./release-moves";
 
 // Issue 790: a person's own notifications, apart from Today and the room's History. Mentions, review requests and
 // approvals are kept in the person's Principal as IDs, decided by the room when it commits the event. Every read asks
@@ -90,7 +90,7 @@ describe("personal notifications (issue 790)", () => {
     expect(page.incomplete).toBe(false);
     const mine = page.items.filter((item) => item.workspace_id === room);
     expect(mine).toHaveLength(1);
-    expect(mine[0]).toEqual({ id: expect.stringMatching(/^ntf_[0-9a-f]{32}$/), kind: "review_request", workspace_id: room, task_id: task, release_id: null, actor_id: DOER.id, created_at: expect.any(Number), read: false, done: false });
+    expect(mine[0]).toEqual({ id: expect.stringMatching(/^ntf_[0-9a-f]{32}$/), kind: "review_request", workspace_id: room, task_id: task, release_id: null, idea_id: null, actor_id: DOER.id, created_at: expect.any(Number), read: false, done: false });
     // Nothing for the requester or the doer: a submission asks the reviewer, and nobody else.
     for (const who of [OWNER, DOER]) expect((await list(who)).items.filter((item) => item.workspace_id === room)).toEqual([]);
   });
@@ -256,6 +256,7 @@ describe("approvals (issue 790)", () => {
       sql.exec("CREATE TABLE test_release_clock (now INTEGER)");
       sql.exec("INSERT INTO test_release_clock (now) VALUES (?)", T);
     });
+    await syncBranch(room);
     await manualAlarms(stub(room));
     const asked = await switchedOn(() => api(requester, "POST", `/v1/workspaces/${room}/releases`, { task_id: "tsk_ntf_rel", commit_sha: SHA }));
     expect(asked.status, asked.text).toBe(200);

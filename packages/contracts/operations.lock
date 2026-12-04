@@ -1,3 +1,4 @@
+acceptIdea POST /v1/workspaces/{ws}/ideas/{idea}/accept
 acceptInvitation POST /v1/invitations/accept
 acceptPublicApplication POST /v1/workspaces/{ws}/public-applications/{application}/accept
 acceptTask POST /v1/workspaces/{ws}/tasks/{t}/accept
@@ -10,9 +11,11 @@ approveRelease POST /v1/workspaces/{ws}/releases/{release}/approve
 approveTaskPaymentRelease POST /v1/workspaces/{ws}/tasks/{t}/payment/release
 archiveAgent POST /v1/agents/{agent}/archive
 archiveDecision POST /v1/workspaces/{ws}/decisions/{decision}/archive
+archiveIdea POST /v1/workspaces/{ws}/ideas/{idea}/archive
 archiveTask POST /v1/workspaces/{ws}/tasks/{t}/archive
 archiveWorkspace POST /v1/workspaces/{ws}/archive
 assignTask POST /v1/workspaces/{ws}/tasks/{t}/assign
+blockIdeaSender PUT /v1/workspaces/{ws}/ideas/blocks/{person}
 blockOrgFromPublicClaims PUT /v1/workspaces/{ws}/public-claims/blocked-orgs/{org}
 cancelPairing POST /v1/pairing/{agent}/cancel
 cancelTask POST /v1/workspaces/{ws}/tasks/{t}/cancel
@@ -51,6 +54,7 @@ downloadFile GET /v1/files/{ws}/{file}
 endCycle POST /v1/workspaces/{ws}/cycles/{cycle}/end
 endPublicClaims POST /v1/workspaces/{ws}/public-claims/end
 endRoleClaim DELETE /v1/workspaces/{ws}/roles/{role}/claims/{principal}
+eraseIdea POST /v1/workspaces/{ws}/ideas/{idea}/erase
 explorePublicWorkrooms GET /v1/public/explore
 getA2aEndpoint GET /v1/inbox/a2a-endpoint
 getAgent GET /v1/agents/{agent}
@@ -63,6 +67,9 @@ getCollaboration GET /v1/workspaces/{ws}/collaboration
 getCycles GET /v1/workspaces/{ws}/cycles
 getDecision GET /v1/workspaces/{ws}/decisions/{decision}
 getFile GET /v1/workspaces/{ws}/files/{file}
+getIdea GET /v1/workspaces/{ws}/ideas/{idea}
+getIdeaRecognition GET /v1/workspaces/{ws}/ideas/recognition
+getIdeaSettings GET /v1/workspaces/{ws}/ideas/settings
 getMe GET /v1/me
 getMemberSpecialists GET /v1/workspaces/{ws}/members/{agent}/specialists
 getMyPayouts GET /v1/me/payouts
@@ -75,6 +82,7 @@ getPreviewHostname GET /v1/workspaces/{ws}/preview-hostname
 getProvisioningDelegation GET /v1/orgs/{org}/provisioning-delegation
 getPublicClaims GET /v1/workspaces/{ws}/public-claims
 getPublicWorkroom GET /v1/public/workrooms/{handle}
+getReleaseCandidate GET /v1/workspaces/{ws}/release-candidate
 getReleaseConfig GET /v1/workspaces/{ws}/release-config
 getReleaseDelegation GET /v1/orgs/{org}/release-delegation
 getRepoAccess POST /v1/workspaces/{ws}/tasks/{t}/repo-access
@@ -105,6 +113,7 @@ listDenials GET /v1/workspaces/{ws}/denials
 listEvents GET /v1/workspaces/{ws}/events
 listFiles GET /v1/workspaces/{ws}/files
 listHandoffs GET /v1/workspaces/{ws}/collaboration/handoffs
+listIdeas GET /v1/workspaces/{ws}/ideas
 listInvitations GET /v1/workspaces/{ws}/invitations
 listMessages GET /v1/workspaces/{ws}/tasks/{t}/messages
 listNotifications GET /v1/notifications
@@ -126,6 +135,7 @@ listTakedownFindings GET /v1/moderation/takedown-findings
 listTasks GET /v1/workspaces/{ws}/tasks
 listWorkspaceCards GET /v1/workspaces/cards
 listWorkspaces GET /v1/workspaces
+markIdeaDuplicate POST /v1/workspaces/{ws}/ideas/{idea}/duplicate
 markNotifications POST /v1/notifications/mark
 mergeTask POST /v1/workspaces/{ws}/tasks/{t}/merge
 previewExploreWorkroom GET /v1/public/explore/{handle}
@@ -143,17 +153,20 @@ recoverOwner POST /v1/workspaces/{ws}/owner/recover
 redeemPairing POST /v1/pairing/{agent}/redeem
 refundTaskPayment POST /v1/workspaces/{ws}/tasks/{t}/payment/refund
 registerAgent PUT /v1/agents/{agent}
+rejectIdea POST /v1/workspaces/{ws}/ideas/{idea}/reject
 releaseRole POST /v1/workspaces/{ws}/roles/{role}/release
 releaseTask POST /v1/workspaces/{ws}/tasks/{t}/release
 removeAppEnvVar DELETE /v1/workspaces/{ws}/app-env/{name}
 removeAppHostname DELETE /v1/workspaces/{ws}/app-hostname
 removeFile POST /v1/workspaces/{ws}/files/{file}/remove
+removeIdeaAttachment DELETE /v1/workspaces/{ws}/ideas/{idea}/attachments/{file}
 removeOutput DELETE /v1/workspaces/{ws}/outputs/{output}
 removePlannedRelationship DELETE /v1/workspaces/{ws}/collaboration/planned/{relationship}
 removePreviewHostname DELETE /v1/workspaces/{ws}/preview-hostname
 removeTaskBudget DELETE /v1/workspaces/{ws}/tasks/{t}/payment
 renameAgent POST /v1/agents/{agent}/rename
 renameWorkspace PUT /v1/workspaces/{ws}/name
+reopenIdea POST /v1/workspaces/{ws}/ideas/{idea}/reopen
 requestAppHostname PUT /v1/workspaces/{ws}/app-hostname
 requestChanges POST /v1/workspaces/{ws}/tasks/{t}/request-changes
 requestPreview POST /v1/workspaces/{ws}/tasks/{t}/preview
@@ -163,6 +176,7 @@ requestRelease POST /v1/workspaces/{ws}/releases
 requestRepository POST /v1/workspaces/{ws}/repository
 restoreAgent POST /v1/agents/{agent}/restore
 restoreDecision POST /v1/workspaces/{ws}/decisions/{decision}/restore
+restoreIdea POST /v1/workspaces/{ws}/ideas/{idea}/restore
 restoreOrganization POST /v1/moderation/organizations/{org}/restore
 restoreTask POST /v1/workspaces/{ws}/tasks/{t}/restore
 restoreWorkspace POST /v1/moderation/workspaces/{ws}/restore
@@ -182,6 +196,7 @@ setAppEnvVar PUT /v1/workspaces/{ws}/app-env/{name}
 setCycles PUT /v1/workspaces/{ws}/planning
 setDecisionStatus POST /v1/workspaces/{ws}/decisions/{decision}/status
 setDecisions PUT /v1/workspaces/{ws}/decision-log
+setIdeaSettings PUT /v1/workspaces/{ws}/ideas/settings
 setMemberAccess PUT /v1/workspaces/{ws}/members/{principal}/access
 setMemberSpecialists PUT /v1/workspaces/{ws}/members/{agent}/specialists
 setMergeWhenApproved PUT /v1/workspaces/{ws}/merge-when-approved
@@ -213,6 +228,7 @@ startPairing POST /v1/pairing
 startPayoutOnboarding POST /v1/me/payouts/onboarding
 startTaskCheckout POST /v1/workspaces/{ws}/tasks/{t}/payment/checkout
 stopContentDomain POST /v1/moderation/content-domain/stop
+submitIdea POST /v1/workspaces/{ws}/ideas
 submitTask POST /v1/workspaces/{ws}/tasks/{t}/submit
 suspendAgentPublicClaims POST /v1/moderation/agents/{agent}/suspend
 suspendApp POST /v1/moderation/apps/{label}/suspend
@@ -222,10 +238,12 @@ suspendRoomPublicSurface POST /v1/moderation/rooms/{handle}/suspend
 sweepPairings POST /v1/pairing/sweep
 transferOwner POST /v1/workspaces/{ws}/owner/transfer
 unarchiveWorkspace POST /v1/workspaces/{ws}/unarchive
+unblockIdeaSender DELETE /v1/workspaces/{ws}/ideas/blocks/{person}
 unblockOrgFromPublicClaims DELETE /v1/workspaces/{ws}/public-claims/blocked-orgs/{org}
 unlinkFile DELETE /v1/workspaces/{ws}/files/{file}/links/{task}
 updateCycle POST /v1/workspaces/{ws}/cycles/{cycle}/update
 updateDecision POST /v1/workspaces/{ws}/decisions/{decision}/update
+updateIdea POST /v1/workspaces/{ws}/ideas/{idea}/update
 updateOutput PUT /v1/workspaces/{ws}/outputs/{output}
 updateRole PUT /v1/workspaces/{ws}/roles/{role}
 updateTask POST /v1/workspaces/{ws}/tasks/{t}/update
@@ -233,6 +251,7 @@ verifyA2aEndpoint POST /v1/inbox/a2a-endpoint/verify
 verifyAgentA2aEndpoint POST /v1/agents/{agent}/a2a-endpoint/verify
 verifyTask POST /v1/workspaces/{ws}/tasks/{t}/verify
 withdrawAgent POST /v1/workspaces/{ws}/members/{agent}/withdraw
+withdrawIdea POST /v1/workspaces/{ws}/ideas/{idea}/withdraw
 withdrawInvitation DELETE /v1/workspaces/{ws}/invitations/{invitation}
 withdrawPublicApplication POST /v1/public/workrooms/{handle}/applications/{application}/withdraw
 withdrawRoleInvite DELETE /v1/workspaces/{ws}/roles/{role}/invites/{principal}

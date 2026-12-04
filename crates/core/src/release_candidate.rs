@@ -12,9 +12,11 @@
 //! held to it: a preview of an older merge may still be made, but a release from it is held to the candidate like any
 //! other.
 //!
-//! What this slice doesn't decide yet, and the design's later steps do: GitHub's own head read at the request and at
-//! commit live (`release_branch_unverified`, `release_branch_unexpected`), and whether the candidate's history holds
-//! the live release's commit (`release_would_discard_live`).
+//! **GitHub is read to confirm the rows** (slice R3, [`check_branch`]): at the request, the approval and commit live, the
+//! Release branch's head as GitHub has it must be the head the room recorded (`release_branch_unexpected` otherwise),
+//! and the candidate's history must hold the live release's commit (`release_would_discard_live` otherwise). A read
+//! that couldn't be made, or that the rows moved away from before the room's transaction, decides nothing and fails
+//! closed (`release_branch_unverified`). Between those reads the room's rows alone decide, as above.
 
 /// How a release stands towards the candidate, from the room's own rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,5 +86,129 @@ pub fn merge_move(m: ConfirmedMerge) -> MergeMove {
             MergeMove::Head(sha)
         }
         _ => MergeMove::Ambiguous,
+    }
+}
+
+/// What GitHub said of the Release branch's head, read outside the room's transaction with the release App's token.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GithubHead<'a> {
+    /// No answer to go on: no App, no token, no budget, a timeout, or an answer that isn't a ref.
+    Unread,
+    /// GitHub answered that the branch isn't there.
+    Missing,
+    /// The commit GitHub names as the branch's head.
+    At(&'a str),
+}
+
+/// Whether the candidate's history holds the live release's commit, as the room knows it now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LiveHistory {
+    /// Nothing of production's is live: there is nothing to discard.
+    NoLive,
+    /// GitHub's compare of the live commit with the candidate said `ahead` or `identical`.
+    Contains,
+    /// It said `behind` or `diverged`: publishing the candidate would take what is live away.
+    Lacks,
+    /// Not known: no compare answered, or the one that did was about another live release than the room's now.
+    Unknown,
+}
+
+impl LiveHistory {
+    /// A compare's `status`, for base = the live release's commit and head = the candidate. Anything else is no answer.
+    pub fn from_compare(status: Option<&str>) -> LiveHistory {
+        match status {
+            Some("ahead" | "identical") => LiveHistory::Contains,
+            Some("behind" | "diverged") => LiveHistory::Lacks,
+            _ => LiveHistory::Unknown,
+        }
+    }
+
+    /// As the room stores it in `release_candidate.contains_live`: 1, 0, or null for anything else.
+    pub fn stored(self) -> Option<i64> {
+        match self {
+            LiveHistory::Contains => Some(1),
+            LiveHistory::Lacks => Some(0),
+            LiveHistory::NoLive | LiveHistory::Unknown => None,
+        }
+    }
+
+    /// From the room's row. Anything but 0 or 1 is no answer.
+    pub fn from_stored(value: Option<i64>) -> LiveHistory {
+        match value {
+            Some(1) => LiveHistory::Contains,
+            Some(0) => LiveHistory::Lacks,
+            _ => LiveHistory::Unknown,
+        }
+    }
+}
+
+/// Everything [`check_branch`] decides on: the room's rows inside its transaction, and what was read outside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BranchFacts<'a> {
+    /// The candidate as the room's rows know it now, or [`Candidate::Exempt`] for a rollback and a preview.
+    pub candidate: Candidate<'a>,
+    /// The head the room had recorded when GitHub was read: what the read was about.
+    pub read_about: Option<&'a str>,
+    pub github_head: GithubHead<'a>,
+    /// A merge of the room's was called on GitHub and not yet recorded as succeeded or failed: GitHub's head may be
+    /// ahead of the room's record for a moment, which says nothing about a write around the rulesets.
+    pub merge_in_flight: bool,
+    pub live: LiveHistory,
+}
+
+/// Why a release isn't of the Release branch's head as both the room and GitHub know it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BranchRefusal {
+    /// `release_candidate_stale`: the commit isn't the head the room recorded.
+    Stale,
+    /// `release_branch_unverified`: GitHub couldn't be read, or what was read can't be compared with the rows now.
+    Unverified,
+    /// `release_branch_unexpected`: GitHub's head isn't where Podster left it, or the branch isn't there.
+    Unexpected,
+    /// `release_would_discard_live`: the candidate's history doesn't hold what customers have now.
+    WouldDiscardLive,
+}
+
+impl BranchRefusal {
+    // codes: reasons
+    pub fn code(self) -> &'static str {
+        match self {
+            BranchRefusal::Stale => "release_candidate_stale",
+            BranchRefusal::Unverified => "release_branch_unverified",
+            BranchRefusal::Unexpected => "release_branch_unexpected",
+            BranchRefusal::WouldDiscardLive => "release_would_discard_live",
+        }
+    }
+}
+
+/// Whether `asked_sha` is the Release branch's head by the room's rows **and** by GitHub, and holds what is live. In
+/// this order, the first that fails being the answer: the rows' candidate ([`current_candidate`]); the read being about
+/// the head the rows hold now; GitHub's head (unread, then missing or elsewhere, which is unverified while a merge is
+/// in flight); and the live release's commit in the candidate's history. Exempt is exempt from all of it.
+pub fn check_branch(asked_sha: &str, facts: BranchFacts) -> Result<(), BranchRefusal> {
+    let head = match facts.candidate {
+        Candidate::Exempt => return Ok(()),
+        Candidate::Head(head) => head,
+    };
+    current_candidate(asked_sha, facts.candidate).map_err(|_| BranchRefusal::Stale)?;
+    if facts.read_about != head {
+        return Err(BranchRefusal::Unverified);
+    }
+    let unexpected = match facts.github_head {
+        GithubHead::Unread => return Err(BranchRefusal::Unverified),
+        GithubHead::Missing => true,
+        GithubHead::At(at) => Some(at) != head,
+    };
+    if unexpected {
+        return Err(if facts.merge_in_flight {
+            BranchRefusal::Unverified
+        } else {
+            BranchRefusal::Unexpected
+        });
+    }
+    match facts.live {
+        LiveHistory::NoLive | LiveHistory::Contains => Ok(()),
+        LiveHistory::Lacks => Err(BranchRefusal::WouldDiscardLive),
+        LiveHistory::Unknown => Err(BranchRefusal::Unverified),
     }
 }

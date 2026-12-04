@@ -60,6 +60,8 @@ pub(crate) const READ_PERMISSIONS: [(&str, &str); 2] = [("contents", "read"), ("
 /// The longest compare answer a preview's merge check parses. One whose preview holds the merge lists no commits and no
 /// files, so it is short; a longer one is not known.
 const MAX_COMPARE_ANSWER_BYTES: usize = 256 * 1024;
+/// The longest ref answer the Release branch's head read parses (issue 835): a ref is a few hundred bytes.
+const MAX_REF_ANSWER_BYTES: usize = 16 * 1024;
 
 /// Why a read gave nothing to publish.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -515,6 +517,68 @@ impl<'a> ReleaseReader<'a> {
             Some((200, Some(bytes))) => {
                 let answer: Value = serde_json::from_slice(&bytes).ok()?;
                 podster_core::preview_merges::Compared::from_status(answer["status"].as_str())
+            }
+            _ => None,
+        }
+    }
+
+    /// The head of `branch` (issue 835, slice R3): `git/ref/heads/{branch}`, with the read's own token. `Some(Some(sha))`
+    /// for a ref naming a commit, `Some(None)` for GitHub's `404`, the branch not there, and `None` for anything else,
+    /// which is no answer. Only the ref's `object.sha` and `object.type` are read. A name with a byte a branch name of
+    /// Podster's can't hold is never put in a path: no answer. The caller reserves the read from the budget first.
+    pub(crate) async fn branch_head(&self, branch: &str) -> Option<Option<String>> {
+        let plain = (1..=255).contains(&branch.len())
+            && !branch.contains("..")
+            && branch
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'/' | b'-'));
+        if !plain {
+            return None;
+        }
+        let path = format!("/repositories/{}/git/ref/heads/{branch}", self.repo_id);
+        match self
+            .get_within(
+                &path,
+                "application/vnd.github+json",
+                MAX_REF_ANSWER_BYTES,
+                CALL_TIMEOUT_MS,
+            )
+            .await
+        {
+            Some((200, Some(bytes))) => {
+                let answer: Value = serde_json::from_slice(&bytes).ok()?;
+                let sha = answer["object"]["sha"]
+                    .as_str()
+                    .filter(|sha| valid_commit_sha(sha))?;
+                (answer["object"]["type"].as_str() == Some("commit")).then(|| Some(sha.to_owned()))
+            }
+            Some((404, _)) => Some(None),
+            _ => None,
+        }
+    }
+
+    /// `compare/{base}...{head}`'s `status` alone (issue 835, slice R3), as [`ReleaseReader::compare`] reads it, for
+    /// whether the candidate's history holds the live release's commit. `None` for anything that isn't a readable `200`.
+    pub(crate) async fn compare_status(&self, base: &str, head: &str) -> Option<String> {
+        if !valid_commit_sha(base) || !valid_commit_sha(head) {
+            return None;
+        }
+        let path = format!(
+            "/repositories/{}/compare/{base}...{head}?per_page=1",
+            self.repo_id
+        );
+        match self
+            .get_within(
+                &path,
+                "application/vnd.github+json",
+                MAX_COMPARE_ANSWER_BYTES,
+                podster_core::preview_merges::COMPARE_CALL_MS,
+            )
+            .await
+        {
+            Some((200, Some(bytes))) => {
+                let answer: Value = serde_json::from_slice(&bytes).ok()?;
+                answer["status"].as_str().map(str::to_owned)
             }
             _ => None,
         }

@@ -196,6 +196,14 @@ for (const id of ["declineRelease", "deletePreview", "removeAppHostname", "remov
 }
 // Archiving a task (issue 833, the architect's ruling 13 of 2026-12-02): people only, so no agent tool reaches either.
 for (const id of ["archiveTask", "restoreTask"]) if (!personOnly.includes(id)) problems.push(`${id}: must be person_only`);
+// The room's Ideas (IDEAS.md section 11.2; issue 919): every operation under `/ideas` is a person's, never a capability, so no
+// agent tool reaches an idea, its count or its triage.
+{
+  const ideaOps = [...operations].filter(([, found]) => /^\/v1\/workspaces\/\{ws\}\/ideas(?:\/|$)/.test(found.path));
+  if (ideaOps.length !== 18) problems.push(`ideas: expected 18 operations, found ${ideaOps.length}`);
+  for (const [id] of ideaOps) if (!personOnly.includes(id)) problems.push(`${id}: an Ideas operation must be person_only`);
+  for (const cap of Object.values(capabilities)) if (operations.get(cap.operation)?.path.includes("/ideas")) problems.push(`${cap.operation}: an Ideas operation can't be a capability`);
+}
 // M6 step 6 added `deploy`, given by the same people on the same route, behind RELEASES. The request takes exactly what
 // the answer names.
 if (api.components.schemas.RepoGrant?.properties?.action?.enum?.join() !== "push,merge,deploy") problems.push("RepoGrant.action: must be exactly push,merge,deploy");
@@ -281,7 +289,7 @@ const SWITCH_741 = "`EXISTING_REPOSITORIES`";
 // agent's list (AC-17).
 const AGENT_RELEASE = { capability: "deploy_release", operation: "requestRelease" };
 const releaseOperations = {
-  getReleaseConfig: "ws", setReleaseConfig: "ws", listReleaseApprovals: "ws", listReleases: "ws", getRoomApp: "ws", requestRelease: "ws", approveRelease: "ws,release", declineRelease: "ws,release", rollbackRelease: "ws,release", getAppHostname: "ws", requestAppHostname: "ws", removeAppHostname: "ws", checkAppHostname: "ws",
+  getReleaseConfig: "ws", setReleaseConfig: "ws", listReleaseApprovals: "ws", getReleaseCandidate: "ws", listReleases: "ws", getRoomApp: "ws", requestRelease: "ws", approveRelease: "ws,release", declineRelease: "ws,release", rollbackRelease: "ws,release", getAppHostname: "ws", requestAppHostname: "ws", removeAppHostname: "ws", checkAppHostname: "ws",
   deleteAppData: "ws,label", deleteAppDataAsOperator: "label", retireAppLabel: "label",
   createAppReport: "", suspendApp: "label", liftAppSuspension: "label", suspendAppHost: "host", liftAppHostSuspension: "host", stopContentDomain: "", resumeContentDomain: "", listTakedownFindings: "",
   getReleaseDelegation: "org", setReleaseDelegation: "org",
@@ -306,7 +314,7 @@ for (const [id, params] of Object.entries(releaseOperations)) {
     // Step 6's 6f built approving and declining one, and 6h asking to roll back, which the room itself answers.
     // S4 of the store plan built deleting an app's data, the owner's (which the room itself answers) and an operator's.
     // Step 6's 6f built an operator's retirement of a room's label another room's lookup row holds, behind the gate.
-    const built = ["requestRelease", "approveRelease", "declineRelease", "rollbackRelease", "listReleaseApprovals", "listReleases", "getRoomApp", "suspendApp", "liftAppSuspension", "stopContentDomain", "resumeContentDomain", "listTakedownFindings", "createAppReport", "getReleaseDelegation", "setReleaseDelegation", "getReleaseConfig", "setReleaseConfig", "getAppHostname", "requestAppHostname", "removeAppHostname", "checkAppHostname", "deleteAppData", "deleteAppDataAsOperator", "retireAppLabel"].includes(id);
+    const built = ["requestRelease", "approveRelease", "declineRelease", "rollbackRelease", "listReleaseApprovals", "listReleases", "getRoomApp", "suspendApp", "liftAppSuspension", "stopContentDomain", "resumeContentDomain", "listTakedownFindings", "createAppReport", "getReleaseDelegation", "setReleaseDelegation", "getReleaseConfig", "setReleaseConfig", "getReleaseCandidate", "getAppHostname", "requestAppHostname", "removeAppHostname", "checkAppHostname", "deleteAppData", "deleteAppDataAsOperator", "retireAppLabel"].includes(id);
     if (!found.op.summary?.includes("`not_found`")) problems.push(`${id}: its summary must say what it answers while release is switched off`);
     // Asking for a custom hostname is built but gated: while the release path isn't complete, a deployment with release
     // and a content provider answers it `release_not_available`, and its summary must say exactly when. So is asking for a

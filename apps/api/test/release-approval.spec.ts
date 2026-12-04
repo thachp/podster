@@ -2,7 +2,8 @@ import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { alarmPass, alarmQuiet, manualAlarms } from "./alarm";
-import { recordMerges } from "./release-moves";
+import { recordMerges, syncBranch } from "./release-moves";
+import { fakeIds } from "./fake-ids";
 
 // M6 step 6, 6f: a person approves or declines a release awaiting approval (`approveRelease`, `declineRelease`), the
 // second half of ADR 0010's "a `deploy_release` command, then a person's approval". Approval reads every outside fact
@@ -61,7 +62,7 @@ const ENV_AGENTS = {
 };
 
 const SHA = "a7".repeat(20);
-const REPO_ID = 987650306;
+const REPO_ID = fakeIds("release-approval").id(0);
 const TASK = "tsk_ra_1";
 const T = 1_800_000_000_000;
 let rooms = 0;
@@ -104,6 +105,7 @@ async function room(opts: { org?: string; admin?: string; requesterRole?: "membe
     }
     opts.before?.(sql);
   });
+  await syncBranch(id);
   // The room's alarms are the test's from here on.
   await manualAlarms(stub(id));
   const asked = await switchedOn(() => api(requester, "POST", `/v1/workspaces/${id}/releases`, { task_id: TASK, commit_sha: SHA }));
@@ -947,5 +949,43 @@ describe("the app's variables (decision 277): an approval names their version, a
     const r = await room();
     expect(await all(r.room, "SELECT env_version FROM release_env")).toEqual([{ env_version: 0 }]);
     expect((await approveWith(r, { env_version: 0 })).body?.state).toBe("queued");
+  });
+});
+
+describe("GitHub's word on the Release branch, read again for an approval (issue 835, slice R3)", () => {
+  const github = (path: string, body?: unknown) => fetch(`https://github-release-fake.example.com${path}?repo=${REPO_ID}`, body === undefined ? undefined : { method: "POST", body: JSON.stringify(body) });
+  const ELSEWHERE = "c3".repeat(20);
+  const unexpectedFinding = (r: Room) => inModeration((sql) => sql.exec("SELECT code, subject FROM takedown_finding WHERE code = 'release_branch_unexpected' AND subject = ?", r.room).toArray());
+
+  it("ends the release release_branch_unexpected when GitHub's head moved since the request, telling operators and the room's people", async () => {
+    const r = await room();
+    await github("/branch", { heads: { main: ELSEWHERE } });
+    try {
+      const answer = await approve(r);
+      expect(answer.status, answer.text).toBe(200);
+      expect(answer.body).toMatchObject({ state: "failed", failure_code: "release_branch_unexpected" });
+      expect(await unexpectedFinding(r)).toEqual([{ code: "release_branch_unexpected", subject: r.room }]);
+      expect(await recipients(r, "release.failed")).toEqual([r.admin.id, r.requester.id].sort());
+      // No branch name or commit in what the room told anyone.
+      expect(JSON.stringify(await all(r.room, "SELECT * FROM event WHERE type = 'release.failed'"))).not.toMatch(/main|c3c3/);
+    } finally {
+      await syncBranch(r.room);
+    }
+  });
+
+  it("decides nothing, writing nothing, while GitHub can't be read, and approves once it can, comparing nothing with nothing live", async () => {
+    const r = await room();
+    await github("/fault", { ref: 502 });
+    try {
+      const before = await everything(r);
+      expect(refused(await approve(r))).toEqual([503, "standing_unknown"]);
+      expect(await everything(r)).toBe(before);
+    } finally {
+      await github("/fault", {});
+    }
+    const compares = async () => ((await (await github("/state")).json()) as { calls: { path: string }[] }).calls.filter((call) => call.path.includes("/compare/")).length;
+    const earlier = await compares();
+    expect((await approve(r)).body.state).toBe("queued");
+    expect(await compares()).toBe(earlier);
   });
 });

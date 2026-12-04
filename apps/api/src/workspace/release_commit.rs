@@ -1381,8 +1381,13 @@ impl Workspace {
         if !may_go_on(&self.state.storage().sql(), lease) {
             return lease_lost(&self.state.storage().sql(), &release_id);
         }
-        // Asked only now, with the release already staged in the room's own state.
+        // Asked only now, with the release already staged in the room's own state. GitHub's word on the Release branch
+        // last (issue 835, slice R3), so the confirm's bound on the reads' age covers it too.
         let reads = self.release_reads(&release_id).await?;
+        let reads = match self.branch_read_for(&release_id).await? {
+            Some(read) => reads.with_branch(read),
+            None => reads,
+        };
         #[cfg(feature = "failpoints")]
         self.test_between_reads().await?;
         let confirming = lease.cloned();

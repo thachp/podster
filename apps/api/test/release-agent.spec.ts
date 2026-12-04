@@ -2,7 +2,7 @@ import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { alarmQuiet, manualAlarms } from "./alarm";
-import { recordMerges } from "./release-moves";
+import { recordMerges, syncBranch } from "./release-moves";
 
 // M6 step 6, 6g: an agent asks for a release, the `deploy_release` capability, through `requestRelease`'s route and
 // its `record`. The release keeps the person who controls the agent (`release_requester`): who linked the credential it
@@ -100,6 +100,7 @@ async function room(opts: { linker?: string; agent?: string } = {}): Promise<Roo
     sql.exec("CREATE TABLE test_release_clock (now INTEGER)");
     sql.exec("INSERT INTO test_release_clock (now) VALUES (?)", T);
   });
+  await syncBranch(id);
   // The room's alarms are the test's from here on.
   await manualAlarms(stub(id));
   return { room: id, owner, admin, agent, linker, org };

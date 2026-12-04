@@ -1253,6 +1253,14 @@ fn the_recheck_passes_only_when_everything_still_holds() {
     }
     assert_eq!(RecheckFailure::EpochMoved.code(), "release_epoch_moved");
     assert_eq!(
+        RecheckFailure::BranchUnexpected.code(),
+        "release_branch_unexpected"
+    );
+    assert_eq!(
+        RecheckFailure::WouldDiscardLive.code(),
+        "release_would_discard_live"
+    );
+    assert_eq!(
         RecheckFailure::StaleCandidate.code(),
         "release_candidate_stale"
     );

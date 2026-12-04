@@ -1,6 +1,7 @@
 import type { PullRequestChange } from "./task-change";
 import { authoritySoundingName, chosenNameLabel, plainName, truncate } from "@/components/agent-content/text";
 import type { StatusMeaning } from "@/components/design-system/status";
+import { specialistLabel } from "../team/specialists-model";
 
 /** What the API returns for tasks, and the wording the design spec gives it. Nothing here decides anything: Rust does. */
 
@@ -42,6 +43,11 @@ export type Task = {
    * completed: off the Board, kept with its key, link and history. Absent from a read made before archiving existed.
    */
   archived_at?: number | null;
+  /**
+   * The ideas accepted into this task (issue 919, IDEAS.md 11.4), oldest link first: IDs only, never who sent one. Only on a
+   * single task's read. Its link opens the idea only for someone the server lets see it.
+   */
+  from_ideas?: string[];
 };
 
 /** What a task is called where its ID would otherwise show: its board key, or its ID if it has none. */
@@ -71,7 +77,12 @@ export type Artifact = { id: string; submission_no: number; uri: string; label: 
  */
 export type TaskFile = { id: string; submitted?: boolean; submission_no: number | null; label?: string | null; name: string | null; size?: number; sha256?: string; media_type?: string | null; state: string | null; download_path: string | null; from?: From; external?: boolean; created_at?: number };
 export type Submission = { submission_no: number; task_version: number; note: string | null; commit_sha: string | null; from: From; external: boolean; created_at: number };
-export type HistoryEvent = { id: string; type: string; from: From; external: boolean; reason: string | null; prior_status: string | null; new_status: string | null; task_version: number | null; created_at: number; origin?: string | null };
+/**
+ * What a `task.specialist_ran` entry says (issue 749, slice 5): Runner's record from its own gate, a catalog ID, fixed codes
+ * and counts. Never anything the model wrote.
+ */
+export type SpecialistRunRecord = { catalog_id: string; mode: string; seq: number; outcome: string; tool_calls: number; refusals: number };
+export type HistoryEvent = { id: string; type: string; from: From; external: boolean; reason: string | null; prior_status: string | null; new_status: string | null; task_version: number | null; created_at: number; origin?: string | null; specialist_run?: SpecialistRunRecord | null };
 /** What the viewer's access leaves out of this read. Without it, empty lists can't be told from a task with nothing in them. */
 export type TaskVisibility = { submissions: "all" | "own"; conversation: boolean };
 /**
@@ -203,8 +214,26 @@ export const viaA2a = (item: { origin?: string | null }) => item.origin === "a2a
 /** An edit to the instructions or criteria of an accepted task (decision 4). It's recorded as an offer, and no actual offer starts from `accepted`. */
 const isReofferingEdit = (event: Pick<HistoryEvent, "type" | "prior_status">) => event.type === "task.offered" && event.prior_status === "accepted";
 
+/** How a specialist's part ended, in the demo's words after "ran as Full-stack engineer ·". An unknown code says nothing more. */
+const SPECIALIST_OUTCOMES: Record<string, string> = {
+  completed: "finished",
+  blocked: "blocked",
+  refused: "refused by Runner",
+  revoked: "stopped, no longer allowed",
+  cap_reached: "stopped at a limit",
+  failed: "didn't finish",
+};
+
+/** "ran as Full-stack engineer · finished", as apps/demo's task activity words it; the label comes from the shared catalog. */
+function specialistVerb(run: SpecialistRunRecord | null | undefined): string {
+  if (!run || typeof run.catalog_id !== "string") return "ran as a specialist";
+  const ended = SPECIALIST_OUTCOMES[run.outcome];
+  return `ran as ${specialistLabel(run.catalog_id)}${ended ? ` \u00b7 ${ended}` : ""}`;
+}
+
 /** The API can add event types before this does. A new one reads as what it is, not as something it isn't. */
-export const verbFor = (event: Pick<HistoryEvent, "type" | "prior_status"> & { reason?: string | null }) =>
+export const verbFor = (event: Pick<HistoryEvent, "type" | "prior_status"> & { reason?: string | null; specialist_run?: SpecialistRunRecord | null }) =>
+  event.type === "task.specialist_ran" ? specialistVerb(event.specialist_run) :
   isReofferingEdit(event) ? "edited the instructions or criteria, so this needs accepting again" : isSelfReviewedMerge({ type: event.type, reason: event.reason ?? null }) ? (SELF_REVIEWED_VERBS[event.type] ?? "changed this task") : (VERBS[event.type] ?? "changed this task");
 
 /** Who wrote the brief: the last person to create or edit it. The history is the only place that carries an organization and `external` for it. */

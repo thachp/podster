@@ -1320,6 +1320,98 @@ CREATE TABLE IF NOT EXISTS release_branch_setup (singleton INTEGER PRIMARY KEY C
   next_at INTEGER CHECK (next_at IS NULL OR typeof(next_at) = 'integer'),
   updated_at INTEGER NOT NULL CHECK (typeof(updated_at) = 'integer'),
   CHECK (moving = 1 OR covered_before IS NULL));
+",
+// Step 93 (issue 919, Ideas phase 1, slice I2; docs/spec/IDEAS.md section 11.1, the architect's rulings 33 and 35): the
+// room's Ideas inbox (`workspace::ideas`):
+// - `idea_settings`, one row once the room's owner changed it: the switch and the monthly limit per person, with who and
+//   when, an ID and a time. A room with no row has Ideas off and the limit at 3, so no room needs a backfill.
+// - `idea`, one row an idea, never deleted while the room lives: its number (the key `IDEA-0001` is made from it), the
+//   sender's title and description, which the sender's erasure sets to null leaving an ID-only row, its status, the task
+//   or the other idea it led to, a triager's reject reason, its version, its archive and when.
+// - `idea_attachment`, the existing asset rows an idea names (slice I5 writes them; nothing here does yet).
+// - `idea_status_change`, who moved each idea's status and when, IDs only.
+// - `idea_block`, people the owner or a human admin blocked from sending ideas here, by ID.
+// - `task_from_idea`, the link from a task to the ideas accepted into it: a side table, not a column on `task`, so the
+//   task table isn't rebuilt or altered. One row an idea at most.
+// Only the room's own participants' IDs and the sender's own text: no event, log or agent read carries the text. New tables,
+// so the step runs again safely; forward-only. The room's erasure empties all six.
+"
+CREATE TABLE IF NOT EXISTS idea_settings (singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+  enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+  monthly_limit INTEGER NOT NULL CHECK (typeof(monthly_limit) = 'integer' AND monthly_limit BETWEEN 1 AND 20),
+  changed_by TEXT NOT NULL CHECK (length(changed_by) BETWEEN 1 AND 128),
+  changed_at INTEGER NOT NULL CHECK (typeof(changed_at) = 'integer'));
+CREATE TABLE IF NOT EXISTS idea (id TEXT PRIMARY KEY CHECK (length(id) BETWEEN 1 AND 128),
+  number INTEGER NOT NULL UNIQUE CHECK (typeof(number) = 'integer' AND number >= 1),
+  title TEXT CHECK (title IS NULL OR length(title) BETWEEN 1 AND 120),
+  description TEXT CHECK (description IS NULL OR length(CAST(description AS BLOB)) BETWEEN 1 AND 8192),
+  status TEXT NOT NULL CHECK (status IN ('new', 'accepted', 'rejected', 'duplicate', 'withdrawn')),
+  submitter_id TEXT NOT NULL CHECK (length(submitter_id) BETWEEN 1 AND 128),
+  task_id TEXT CHECK (task_id IS NULL OR length(task_id) BETWEEN 1 AND 128),
+  duplicate_of_idea TEXT REFERENCES idea (id),
+  duplicate_of_task TEXT CHECK (duplicate_of_task IS NULL OR length(duplicate_of_task) BETWEEN 1 AND 128),
+  reject_reason TEXT CHECK (reject_reason IS NULL OR length(reject_reason) BETWEEN 1 AND 280),
+  version INTEGER NOT NULL CHECK (typeof(version) = 'integer' AND version >= 1),
+  archived_at INTEGER CHECK (archived_at IS NULL OR typeof(archived_at) = 'integer'),
+  archived_by TEXT CHECK (archived_by IS NULL OR length(archived_by) BETWEEN 1 AND 128),
+  erased_at INTEGER CHECK (erased_at IS NULL OR typeof(erased_at) = 'integer'),
+  created_at INTEGER NOT NULL CHECK (typeof(created_at) = 'integer'),
+  updated_at INTEGER NOT NULL CHECK (typeof(updated_at) = 'integer'),
+  CHECK ((status = 'accepted') = (task_id IS NOT NULL)),
+  CHECK (status = 'duplicate' OR (duplicate_of_idea IS NULL AND duplicate_of_task IS NULL)),
+  CHECK (status <> 'duplicate' OR ((duplicate_of_idea IS NULL) <> (duplicate_of_task IS NULL))),
+  CHECK (status = 'rejected' OR reject_reason IS NULL),
+  CHECK ((archived_at IS NULL) = (archived_by IS NULL)),
+  CHECK (status <> 'new' OR archived_at IS NULL),
+  CHECK ((erased_at IS NULL) = (title IS NOT NULL)),
+  CHECK ((erased_at IS NULL) = (description IS NOT NULL)));
+CREATE INDEX IF NOT EXISTS idea_by_submitter ON idea (submitter_id, created_at);
+CREATE INDEX IF NOT EXISTS idea_by_status ON idea (status);
+CREATE INDEX IF NOT EXISTS idea_by_created ON idea (created_at);
+CREATE TABLE IF NOT EXISTS idea_attachment (idea_id TEXT NOT NULL REFERENCES idea (id),
+  asset_id TEXT NOT NULL CHECK (length(asset_id) BETWEEN 1 AND 128),
+  PRIMARY KEY (idea_id, asset_id)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS idea_status_change (seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  idea_id TEXT NOT NULL REFERENCES idea (id),
+  actor_id TEXT NOT NULL CHECK (length(actor_id) BETWEEN 1 AND 128),
+  old_status TEXT NOT NULL CHECK (old_status IN ('new', 'accepted', 'rejected', 'duplicate', 'withdrawn')),
+  new_status TEXT NOT NULL CHECK (new_status IN ('new', 'accepted', 'rejected', 'duplicate', 'withdrawn')),
+  created_at INTEGER NOT NULL CHECK (typeof(created_at) = 'integer'));
+CREATE INDEX IF NOT EXISTS idea_status_change_by_idea ON idea_status_change (idea_id, seq);
+CREATE TABLE IF NOT EXISTS idea_block (person_id TEXT PRIMARY KEY CHECK (length(person_id) BETWEEN 1 AND 128),
+  blocked_by TEXT NOT NULL CHECK (length(blocked_by) BETWEEN 1 AND 128),
+  blocked_at INTEGER NOT NULL CHECK (typeof(blocked_at) = 'integer')) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS task_from_idea (idea_id TEXT PRIMARY KEY REFERENCES idea (id),
+  task_id TEXT NOT NULL REFERENCES task (id),
+  linked_at INTEGER NOT NULL CHECK (typeof(linked_at) = 'integer')) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS task_from_idea_by_task ON task_from_idea (task_id);
+",
+// Step 94 (issue 749, slice 5; docs/spec/RUNNER-DEEP-AGENTS.md section 5, answer A6 and the architect's ruling 41). What each
+// `task.specialist_ran` event says (`workspace::specialists`), one row an event, written in the same transaction as the
+// submit or release that carried it: the specialist's catalog ID, `explicit` or `auto`, its place in the run's order, a
+// fixed outcome code and its gate's counts of tool calls and refusals. The `event` table has no column for any of these,
+// and events stay IDs only. Never anything the model wrote. Kept with the room's events, which are its record and outlive
+// the erasure, so it names the event and no task. A new table, so the step runs again safely; forward-only: no event
+// before it has a row.
+"
+CREATE TABLE IF NOT EXISTS task_specialist_run (event_id TEXT PRIMARY KEY REFERENCES event (id),
+  catalog_id TEXT NOT NULL CHECK (length(catalog_id) BETWEEN 2 AND 48 AND catalog_id NOT GLOB '*[^a-z0-9_]*' AND substr(catalog_id, 1, 1) GLOB '[a-z]'),
+  mode TEXT NOT NULL CHECK (mode IN ('explicit', 'auto')),
+  seq INTEGER NOT NULL CHECK (typeof(seq) = 'integer' AND seq BETWEEN 1 AND 20),
+  outcome TEXT NOT NULL CHECK (outcome IN ('completed', 'blocked', 'refused', 'revoked', 'cap_reached', 'failed')),
+  tool_calls INTEGER NOT NULL CHECK (typeof(tool_calls) = 'integer' AND tool_calls BETWEEN 0 AND 100000),
+  refusals INTEGER NOT NULL CHECK (typeof(refusals) = 'integer' AND refusals BETWEEN 0 AND 100000)) WITHOUT ROWID;
+",
+// Step 95 (issue 919, Ideas phase 1, slice I5; IDEAS.md section 11.3): the Ideas kinds of a
+// person's notification, beside step 77's `outbox_notice`, whose check allows the first three kinds only and can't change
+// without rebuilding it. A side table instead, so nothing is rebuilt: one row beside the outbox row it rides on, gone with it,
+// IDs and the kind only, never an idea's text. A recipient has at most one notice an event, so a row is in one table or the
+// other. `idea_submitted` goes to triagers; the outcomes go to the idea's sender. A new table, so the step runs again safely;
+// forward-only. Kept by the room's erasure, as the outbox is.
+"
+CREATE TABLE IF NOT EXISTS outbox_idea_notice (event_id TEXT NOT NULL, recipient_principal_id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('idea_submitted', 'idea_accepted', 'idea_rejected', 'idea_duplicate', 'idea_reopened')),
+  PRIMARY KEY (event_id, recipient_principal_id)) WITHOUT ROWID;
 "];
 
 /// A column, for a query over `task` by that name, saying whether the task is a no-code task (step 83). Every query whose
@@ -1719,7 +1811,8 @@ fn mark_public_index(sql: &SqlStorage, kind: &str, event_id: &str) -> R<()> {
         return Ok(());
     }
     // Task and message events can't change any index key, so they don't mark it (step 8's narrowing of step 6's rule).
-    if kind.starts_with("task.") {
+    // Nor can an Ideas event: the inbox is never on the public surface (IDEAS.md, section 9).
+    if kind.starts_with("task.") || podster_policy::ideas::is_idea_event(kind) {
         return Ok(());
     }
     exec(
@@ -1765,6 +1858,35 @@ pub fn mark_notice(sql: &SqlStorage, event_id: &str, recipient: &str, notice: &s
     exec(
         sql,
         "INSERT OR REPLACE INTO outbox_notice (event_id, recipient_principal_id, kind)
+           SELECT event_id, recipient_principal_id, ? FROM outbox WHERE event_id = ? AND recipient_principal_id = ?",
+        vec![notice.into(), event_id.into(), recipient.into()],
+    )
+}
+
+/// The Ideas kinds of a personal notification (IDEAS.md section 11.3, step 95): a new idea, for triagers, and what became of
+/// one, for its sender. Each names the idea by its event's subject, an ID.
+pub const NOTICE_IDEA_SUBMITTED: &str = "idea_submitted";
+pub const NOTICE_IDEA_ACCEPTED: &str = "idea_accepted";
+pub const NOTICE_IDEA_REJECTED: &str = "idea_rejected";
+pub const NOTICE_IDEA_DUPLICATE: &str = "idea_duplicate";
+pub const NOTICE_IDEA_REOPENED: &str = "idea_reopened";
+pub const IDEA_NOTICES: [&str; 5] = [
+    NOTICE_IDEA_SUBMITTED,
+    NOTICE_IDEA_ACCEPTED,
+    NOTICE_IDEA_REJECTED,
+    NOTICE_IDEA_DUPLICATE,
+    NOTICE_IDEA_REOPENED,
+];
+
+/// [`mark_notice`] for an Ideas kind, kept in its own table (step 95). Only a person, and only a recipient the event already
+/// goes to.
+pub fn mark_idea_notice(sql: &SqlStorage, event_id: &str, recipient: &str, notice: &str) -> R<()> {
+    if recipient.starts_with(crate::AGENT_ID_PREFIX) || !IDEA_NOTICES.contains(&notice) {
+        return Ok(());
+    }
+    exec(
+        sql,
+        "INSERT OR REPLACE INTO outbox_idea_notice (event_id, recipient_principal_id, kind)
            SELECT event_id, recipient_principal_id, ? FROM outbox WHERE event_id = ? AND recipient_principal_id = ?",
         vec![notice.into(), event_id.into(), recipient.into()],
     )

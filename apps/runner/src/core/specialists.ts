@@ -218,3 +218,77 @@ export function specialistFactsHold(facts: Pick<RunFacts, "tools" | "shell" | "s
 
 /** The specialist's fixed skill for the run's frame, or null for a plain run. */
 export const specialistSkill = (id: string | undefined): string | null => (id !== undefined && isSpecialistId(id) ? SPECIALIST_PROFILES[id].skill : null);
+
+// ---- Recording what ran (slice 5) ----
+
+/**
+ * How a specialist's part of a run ended, as Runner's own outcome says, never the model's words: the fixed codes Podster
+ * records with `task.specialist_ran` (section 5, answer A6). `refused` is Auto's alone (slice 6): a delegation the gate
+ * refused.
+ */
+export type SpecialistOutcome = "completed" | "blocked" | "refused" | "revoked" | "cap_reached" | "failed";
+
+/** One entry of the record a submit or release carries: Runner's report from its own gate. Catalog IDs, codes and counts. */
+export type SpecialistRun = { catalog_id: SpecialistId; mode: "explicit" | "auto"; seq: number; outcome: SpecialistOutcome; tool_calls: number; refusals: number };
+
+/** The largest count Podster takes for tool calls or refusals; a larger one is sent as this. */
+export const MAX_RUN_COUNT = 100_000;
+
+const OUTCOMES: readonly string[] = ["completed", "blocked", "refused", "revoked", "cap_reached", "failed"];
+const isCount = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0 && v <= MAX_RUN_COUNT;
+
+/** The specialist a consumed run decision was for, from its facts' canonical form: null for a plain run or anything else. */
+export function specialistOfFactsKey(factsKey: string | null | undefined): SpecialistId | null {
+  if (typeof factsKey !== "string") return null;
+  try {
+    const facts = JSON.parse(factsKey) as unknown;
+    const id = facts && typeof facts === "object" && !Array.isArray(facts) ? (facts as Record<string, unknown>).specialist : undefined;
+    return isSpecialistId(id) ? id : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Runner's outcome code for a run that ended (`lifecycle.ts`), as the record's fixed outcome: a completed or blocked
+ * result as itself; a stop because the room no longer grants the specialist, or this machine no longer offers it, as
+ * `revoked`; a budget or a time-out as `cap_reached`; anything else as `failed`.
+ */
+export function specialistOutcomeOf(outcome: string): SpecialistOutcome {
+  if (outcome === "succeeded") return "completed";
+  if (outcome === "run_blocked") return "blocked";
+  if (outcome === "specialist_revoked" || outcome === "specialist_unavailable") return "revoked";
+  if (outcome === "run_budget_stopped" || outcome === "run_timed_out") return "cap_reached";
+  return "failed";
+}
+
+/**
+ * The record of an explicit specialist's run, for the submit or release that follows it: one entry, or null for a plain
+ * run. Counts the adapter didn't give are zero, and counts are kept within Podster's bounds.
+ */
+export function explicitRun(factsKey: string | null | undefined, outcome: string, gate: { tool_calls: number; refusals: number } | null | undefined): SpecialistRun | null {
+  const id = specialistOfFactsKey(factsKey);
+  if (id === null) return null;
+  const bound = (n: unknown) => (typeof n === "number" && Number.isSafeInteger(n) && n > 0 ? Math.min(n, MAX_RUN_COUNT) : 0);
+  return { catalog_id: id, mode: "explicit", seq: 1, outcome: specialistOutcomeOf(outcome), tool_calls: bound(gate?.tool_calls), refusals: bound(gate?.refusals) };
+}
+
+/** Whether a stored record entry is one Runner could have written, so a record from disk is checked before it's sent. */
+export function isSpecialistRun(v: unknown): v is SpecialistRun {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return false;
+  const r = v as Record<string, unknown>;
+  const keys = Object.keys(r);
+  return (
+    keys.length === 6 &&
+    isSpecialistId(r.catalog_id) &&
+    (r.mode === "explicit" || r.mode === "auto") &&
+    typeof r.seq === "number" &&
+    Number.isSafeInteger(r.seq) &&
+    r.seq >= 1 &&
+    r.seq <= 20 &&
+    typeof r.outcome === "string" &&
+    OUTCOMES.includes(r.outcome) &&
+    isCount(r.tool_calls) &&
+    isCount(r.refusals)
+  );
+}

@@ -2,7 +2,8 @@ import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { alarmPass, alarmQuiet, clearAlarm, manualAlarms, runAlarm } from "./alarm";
-import { recordMerges } from "./release-moves";
+import { recordMerges, syncBranch } from "./release-moves";
+import { fakeIds } from "./fake-ids";
 
 // M6 step 5, the second PR: starting a release's upload, committing it live, and ending one that can't go on (ADR
 // 0010's "The release job", steps 1 and 5). Nothing takes a release's request yet (step 6) and nothing calls these
@@ -56,7 +57,7 @@ const REL = `rel_${"5c".repeat(16)}`;
 const PREV = `rel_${"4b".repeat(16)}`;
 const OTHER = `rel_${"6d".repeat(16)}`;
 const SHA = "cd".repeat(20);
-const REPO_ID = 987650001;
+const REPO_ID = fakeIds("release-commit").id(0);
 const TASK = "tsk_rc_1";
 const HOUR = 60 * 60 * 1000;
 let rooms = 0;
@@ -109,6 +110,7 @@ async function healthy(opts: { org?: string; state?: string } = {}): Promise<Hea
     sql.exec("INSERT INTO release_upload (release_id, script_name, files, bytes, uploaded_at) SELECT id, script_name, 1, 0, 1 FROM release WHERE state = 'uploading'");
     for (const on of ["INSERT", "UPDATE OF state"]) sql.exec(`CREATE TRIGGER test_release_uploaded_${on.slice(0, 6).toLowerCase()} AFTER ${on} ON release WHEN NEW.state = 'uploading' BEGIN INSERT OR IGNORE INTO release_upload (release_id, script_name, files, bytes, uploaded_at) VALUES (NEW.id, NEW.script_name, 1, 0, 1); END`);
   });
+  await syncBranch(room);
   await BINDINGS.DB.prepare("INSERT INTO app_label_index (label, workspace_id, created_at) VALUES (?, ?, 1)").bind(label, room).run();
   return { room, requester, admin, org, label, host, script, prev };
 }
@@ -374,6 +376,44 @@ describe("committing a release live", () => {
     expect(await row(who.room)).toMatchObject({ state: "uploading" });
     expect((await hostRow(who.room)).script_name).toBe(who.script);
     expect((await commit(who.room)).body).toMatchObject({ state: "live", rechecked: true });
+  });
+
+  it("reads GitHub's head at commit live: elsewhere fails it release_branch_unexpected and sets it back; unread decides nothing (issue 835, slice R3)", async () => {
+    const github = (path: string, body?: unknown) => fetch(`https://github-release-fake.example.com${path}?repo=${REPO_ID}`, body === undefined ? undefined : { method: "POST", body: JSON.stringify(body) });
+    const moved = await healthy({ state: "uploading" });
+    await github("/branch", { heads: { main: "c3".repeat(20) } });
+    try {
+      expect((await commit(moved.room)).body).toMatchObject({ state: "failed", reason: "release_branch_unexpected" });
+      expect([await hostRow(moved.room), await flight(moved.room)]).toEqual([before(moved, 7), NO_FLIGHT]);
+    } finally {
+      await syncBranch(moved.room);
+    }
+    // GitHub not answering: the stage stays, unserved, and the command asked again goes live.
+    const unread = await healthy({ state: "uploading" });
+    await github("/fault", { ref: 502 });
+    try {
+      expect(refused(await commit(unread.room))).toEqual(UNKNOWN);
+      expect(await row(unread.room)).toMatchObject({ state: "uploading", failure_code: null });
+      expect((await hostRow(unread.room)).script_name).toBe(unread.script);
+    } finally {
+      await github("/fault", {});
+    }
+    expect((await commit(unread.room)).body).toMatchObject({ state: "live", rechecked: true });
+  });
+
+  it("fails a release whose commit doesn't hold the live release's: release_would_discard_live, and the earlier release keeps serving (RB-05)", async () => {
+    const github = (path: string, body?: unknown) => fetch(`https://github-release-fake.example.com${path}?repo=${REPO_ID}`, body === undefined ? undefined : { method: "POST", body: JSON.stringify(body) });
+    const h = await healthy({ state: "uploading" });
+    const LIVE = "d4".repeat(20);
+    await inRoom(h.room, (sql) => void sql.exec("UPDATE release SET commit_sha = ? WHERE id = ?", LIVE, PREV));
+    // GitHub knows both commits, and neither holds the other.
+    await github("/branch", { history: { [LIVE]: [], [SHA]: [] } });
+    try {
+      expect((await commit(h.room)).body).toMatchObject({ state: "failed", reason: "release_would_discard_live" });
+      expect([await hostRow(h.room), await flight(h.room)]).toEqual([before(h, 7), NO_FLIGHT]);
+    } finally {
+      await github("/branch", { history: { [LIVE]: [], [SHA]: [LIVE] } });
+    }
   });
 
   it("commits nothing on a stage that isn't its own any more, and is set back when another command fails it", async () => {

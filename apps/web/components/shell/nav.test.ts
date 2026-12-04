@@ -26,6 +26,12 @@ describe("the room's pages", () => {
     expect(visibleRoomPages(true, false, false).map((page) => page.label)).toEqual(["Brief", "Board", "History", "Team", "Settings"]);
   });
 
+  it("show Ideas after the Board only when the room's layout says to (issue 919)", () => {
+    expect(visibleRoomPages(true).map((page) => page.label)).not.toContain("Ideas");
+    expect(visibleRoomPages(false, true, true, true).map((page) => page.label)).toEqual(["Brief", "Decisions", "Board", "Ideas", "Ship", "History", "Team", "Settings"]);
+    expect(crumbsFor("/w/ws_1/ideas", "Room")).toEqual([{ label: "Room" }, { label: "Ideas" }]);
+  });
+
   it("finds the room in a path, and nothing outside one", () => {
     expect(roomPath("/w/ws_1/tasks")).toEqual({ id: "ws_1", segment: "tasks" });
     expect(roomPath("/w/ws_1")).toEqual({ id: "ws_1", segment: null });

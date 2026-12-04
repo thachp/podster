@@ -1,6 +1,6 @@
 # Ideas: an optional Ideas inbox and acceptance rewards
 
-Status: **Proposed.** Nothing here is approved or built. A design for [issue #919](https://github.com/thachp/podster/issues/919), written on 2026-12-03. Each rule is marked as one of:
+Status: **Proposed**, with phase 1 ruled by the architect (rulings 33 and 35 of 2026-12-03 and 2026-12-04). A design for [issue #919](https://github.com/thachp/podster/issues/919), written on 2026-12-03. Phase 1's server side (slices I1 to I4: contracts, the room migration, core and policy, the API, and I5: attachments and the Ideas notifications) is built; the web (I6) and rewards (section 7) aren't. Where the build settled a name or a detail differently from the outline in section 11, section 11.4 says so. Each rule is marked as one of:
 
 - **Architect:** the architect can rule it under the owner's delegation. The text gives the recommendation, which stays Proposed until ruled.
 - **Owner (Qn):** it touches money, billing, a security loosening or a new cloud resource, so it waits for the owner's answer to question *n* in [section 13](#13-questions-for-the-owner).
@@ -128,7 +128,7 @@ The demo (`apps/demo/index.html`) has no Ideas screen today; the one "idea" in i
 | Kind | Recommended | Ruling |
 | --- | --- | --- |
 | **None** | Default. The form shows no reward line | Architect |
-| **Recognition** | On by default whenever Ideas is on: an accepted idea shows on the submitter's person profile as "Idea accepted in {room}", under ruling 15 (only to viewers who can see that room's profile and who already see the room). Costs nothing, moves nothing | Architect |
+| **Recognition** | On by default whenever Ideas is on: an accepted idea shows on the submitter's person profile as "Idea accepted in {room}", under ruling 15. **Profile lines are filtered per room** (ruling 35): each line shows only to a viewer who sees that room, so the profile reads each room's recognition from that room, which answers only people who hold a place in it. Counts and dates only, never a title. Costs nothing, moves nothing | Architect |
 | **Points** | **Not offered.** A points balance is a currency without a use, invites gaming, and would need its own ledger, limits and erasure | Architect |
 | **Money** | A fixed amount in USD per accepted idea, from a funded room budget, through the paid-tasks rails, in Stripe test mode only | **Owner (Q1 to Q4, Q6, Q7)** |
 
@@ -196,7 +196,7 @@ Ideas come from people, but they are still content written by others: they are *
 | Title / description / reject reason | 120 characters / 8,192 bytes / 280 characters |
 
 - **Server-side only.** The monthly count is computed in the DO from `idea` rows at submission time, inside the submit transaction, never from a client-sent count. The form's "N left" is a read of the same function.
-- **Block a submitter:** the owner or a human admin may block a person from submitting in this room (`idea_blocked`, 403), with an ID-only audit event. It removes no membership and hides no existing idea. Unblock is the same people.
+- **Block a submitter:** the owner or a human admin may block a person from submitting in this room (`idea_blocked`, 403), with an ID-only audit event. It removes no membership and hides no existing idea. Unblock is the same people. **Nobody may block the owner or a human admin** (ruling 35): naming one is refused, and a block left on someone who later becomes one doesn't apply to them.
 - **Report to Podster:** a triager may report an idea to operators through the existing moderation path; nothing new.
 - **Rendering:** the description renders through the existing inert Markdown path (ruling 1). Links render as text in the triage view, as Decisions' references do, so a triager isn't one click from a submitter's link.
 - **Attachments** are never fetched, previewed outside the scanned download path, or opened by Podster or an agent.
@@ -285,13 +285,35 @@ All gateway-to-API, through the existing assertion, **person-only**; `capabiliti
 - **Architect:** no event reaches any agent's inbox, and room history for non-triagers leaves idea events out, because history is permission-filtered.
 - **Architect:** logs carry IDs and codes only.
 
+### 11.4 As built in phase 1 (slices I1 to I4)
+
+**Architect**, settled in the server PR for slices I1 to I4. Where this differs from 11.1 to 11.3, this wins.
+
+- **Room step.** One forward-only step, step 93, after Ship's step 91 and the Release branch setup's step 92, with `CREATE TABLE IF NOT EXISTS` for each table. The task's link is a side table, `task_from_idea (idea_id, task_id, linked_at)`, one row an idea, not a column on `task`, so `task` isn't altered. `idea` keeps `archived_at`/`archived_by` and `erased_at` as columns, and no reward column: rewards get their own tables in their own step. `idea_attachment` is created empty for slice I5.
+- **Routes.** Edit is `POST .../ideas/{idea}/update`, as decisions' is, not `PATCH`. Blocks are `PUT`/`DELETE .../ideas/blocks/{person}`; the owner's and admins' list of blocks is in `GET .../ideas/settings`. Recognition is `GET .../ideas/recognition?person=`, for any person in the room: a count and acceptance times, never a title. The settings write takes the room's `policy_version`, as every room switch does. Every route is `person_only` for an agent, first; a person who doesn't triage gets `not_allowed` on a triage command before the idea is looked up.
+- **Accepting into a new task** takes the task's `title` and `instructions` from the accept command itself, which the web prefills from the idea. Nothing is copied server-side, so an idea's text reaches a task only through a person. The task is made by the same path as `createTask`. The task read names the ideas accepted into it as `from_ideas`, IDs only; more than one idea may be accepted into one existing task.
+- **Erasure.** One command, `erase`, in any state, covers both "delete by the submitter" and "erasure on request": it empties the title and description and keeps an ID-only row. Erasing a `new` idea also withdraws it. Erasing is allowed in an archived room. In the same transaction the room scrubs the idea's title and description from every answer it keeps for a replay (7 days), and a duplicate's target title from answers that name it, so a retried key gets its first answer without the text; the rows stay, so nothing runs twice.
+- **Events.** As 11.3, and `idea.updated` for an edit. No Ideas event names a task: `idea.accepted`'s task is in the idea, so a task's history never carries an idea event. `idea.submitted` goes to triagers' inboxes and the triage outcomes to the submitter's, IDs only. Joining the per-person notifications store (ruling 8) as new kinds is **not** in this slice: both the room's `outbox_notice` and the Principal's `notice` table pin their kinds with a check, so new kinds need both rebuilt and the contract's kind list widened, which goes with slice I5 (section 11.5).
+- **One triage rule.** A triager never acts on their own idea, archive and restore included (`self_triage`). Any block may be lifted, a stale one on someone since made the owner or a human admin included; only a new block checks who it names.
+- **Refusal codes.** `already_triaged` for a move from a status that isn't `new`, `invalid_transition` once withdrawn, archived or erased; `ideas_full` (429) covers the room's hourly figure as well as the open and total caps; `task_closed` (409) for accepting into a completed or canceled task.
+
+### 11.5 As built in slice I5
+
+**Architect**, settled in the server PR for slice I5. Where this differs from 11.1 to 11.4, this wins.
+
+- **Files.** An idea's file is an ordinary upload: `createUpload` with `idea_id`, through the room's reservation, 5 GB quota, scan and download path, with no new storage. Only the idea's sender, a person, while it is `new`, as for an edit; at most 3 files and 100 MB together, counting uploads still arriving but not removed, blocked or failed files (`limit_exceeded`). Its `idea_attachment` row is written with the reservation and kept while the room lives, so the file is always known as the idea's: never listed as an input asset, refused by `linkFile`, and seen only by the idea's sender and triagers. `getIdea` lists the files that weren't taken off.
+- **Taking a file off** is `DELETE .../ideas/{idea}/attachments/{file}`, `removeIdeaAttachment`, the sender's while `new`: the file is removed as `removeFile` removes one, its bytes purged and its name emptied, also in every answer kept for a replay: the upload's own, and each answer about the idea, whose `attachments` loses it. An upload that never finished and is dropped (abandoned, or its sender left) leaves no file, so its `idea_attachment` row goes with it, its name scrubbed the same way, and it never holds up a later erasure. The idea's `version` doesn't move for files.
+- **Accepting** takes `attachments`, up to 3 of the idea's own files the triager ticked, and links each to the task as `linkFile` would, in the accept's transaction, with `asset.linked` for the task's assignee. From then whoever sees that task sees that file; the unticked ones stay the idea's.
+- **Erasure** removes every file of the idea the same way and scrubs their names and the idea's `attachments` from kept answers. A link to a task stays, as the record of a removed file. Room deletion needs nothing new: its erasure purges every file and empties `idea_attachment`.
+- **Notifications.** New kinds `idea_submitted` (to triagers), `idea_accepted`, `idea_rejected`, `idea_duplicate` and `idea_reopened` (to the sender), with the idea's ID as `idea_id`, IDs only. In the room they ride on a side table, `outbox_idea_notice` (room step 95), so `outbox_notice` isn't rebuilt. The person's store in their `Principal` is rebuilt once, on its next use, to a table whose check allows the new kinds and that has `idea_id`, keeping every item's `seq`, marks and order. At each read the room shows `idea_submitted` only to someone who still triages there and an outcome only to the idea's sender while they may read it.
+
 ## 12. Slice plan
 
 **Architect**, Proposed. One PR per slice, "Part of #919" until the last. Contract and migration slices merge one at a time, per CLAUDE.md.
 
 | Slice | What | Depends on |
 | --- | --- | --- |
-| **D0 demo design pass** | A design agent, whose brief says so, adds to `apps/demo`: the Settings → General **Ideas** switch with the monthly limit; the **Submit idea** sheet with the prompt, Title, Description, Attachments, the reward line and "N of M left"; the submitter's **My ideas**; the triagers' **Ideas** inbox with Accept (new task or existing task, attachment ticks, raise reward), Reject (reason), Duplicate (picker), Reopen, Archive, Block; the "From an idea" line on a task; and a reward/round panel drawn but labelled "pending owner decision". Merged after an independent spec review against this document | This doc reviewed |
+| **D0 demo design pass** | A design agent, whose brief says so, adds to `apps/demo`: the Settings → General **Ideas** switch with the monthly limit; the **Submit idea** sheet with the prompt, Title, Description, Attachments, the reward line and "N of M left"; the submitter's **My ideas**; the triagers' **Ideas** inbox with Accept (new task or existing task, attachment ticks, raise reward), Reject (reason), Duplicate (picker), Reopen, Archive, Block; the "From an idea" line on a task. **No reward or round panel** (ruling 35 amends this row): rewards wait on Q1 to Q7 and are designed with them. Merged after an independent spec review against this document (PR 933) | This doc reviewed |
 | **I1 contracts** | Every phase-1 route and error code in `openapi.yaml`; `capabilities.yaml` unchanged, checked | D0 |
 | **I2 room migration** | `idea_settings`, `idea`, `idea_attachment`, `idea_status_change`, `idea_block`, `task.from_idea` | I1 |
 | **I3 core and policy** | Pure state machine, limits and month counting in `crates/core`; who-may in `crates/policy`, agent refused on every route | I2 |

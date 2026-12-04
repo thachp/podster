@@ -1320,6 +1320,23 @@ CREATE TABLE IF NOT EXISTS release_branch_setup (singleton INTEGER PRIMARY KEY C
   next_at INTEGER CHECK (next_at IS NULL OR typeof(next_at) = 'integer'),
   updated_at INTEGER NOT NULL CHECK (typeof(updated_at) = 'integer'),
   CHECK (moving = 1 OR covered_before IS NULL));
+",
+// Step 94, pending (issue 749, slice 5; docs/spec/RUNNER-DEEP-AGENTS.md section 5 and answer A6). Step 93 is PR 942's
+// (Ideas); until it merges this is the 93rd entry, and its place in the list is all that numbers it. What each
+// `task.specialist_ran` event says (`workspace::specialists`), one row an event, written in the same transaction as the
+// submit or release that carried it: the specialist's catalog ID, `explicit` or `auto`, its place in the run's order, a
+// fixed outcome code and its gate's counts of tool calls and refusals. The `event` table has no column for any of these,
+// and events stay IDs only. Never anything the model wrote. Kept with the room's events, which are its record and outlive
+// the erasure, so it names the event and no task. A new table, so the step runs again safely; forward-only: no event
+// before it has a row.
+"
+CREATE TABLE IF NOT EXISTS task_specialist_run (event_id TEXT PRIMARY KEY REFERENCES event (id),
+  catalog_id TEXT NOT NULL CHECK (length(catalog_id) BETWEEN 2 AND 48 AND catalog_id NOT GLOB '*[^a-z0-9_]*' AND substr(catalog_id, 1, 1) GLOB '[a-z]'),
+  mode TEXT NOT NULL CHECK (mode IN ('explicit', 'auto')),
+  seq INTEGER NOT NULL CHECK (typeof(seq) = 'integer' AND seq BETWEEN 1 AND 20),
+  outcome TEXT NOT NULL CHECK (outcome IN ('completed', 'blocked', 'refused', 'revoked', 'cap_reached', 'failed')),
+  tool_calls INTEGER NOT NULL CHECK (typeof(tool_calls) = 'integer' AND tool_calls BETWEEN 0 AND 100000),
+  refusals INTEGER NOT NULL CHECK (typeof(refusals) = 'integer' AND refusals BETWEEN 0 AND 100000)) WITHOUT ROWID;
 "];
 
 /// A column, for a query over `task` by that name, saying whether the task is a no-code task (step 83). Every query whose

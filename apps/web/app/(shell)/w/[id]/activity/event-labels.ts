@@ -78,6 +78,8 @@ export const EVENT_LABELS = {
   "task.declined": "declined a task",
   "task.released": "released a task",
   "task.submitted": "submitted a task",
+  // Issue 749, slice 5: Runner's record of a specialist the assignee ran on the task, codes and counts only.
+  "task.specialist_ran": "ran a task as a specialist",
   "task.changes_requested": "asked for changes on a task",
   "task.completed": "approved a task",
   "task.canceled": "canceled a task",

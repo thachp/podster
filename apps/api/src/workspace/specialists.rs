@@ -11,16 +11,25 @@
 //!   `specialist_revoked`. Nothing falls back to another specialist, to `auto` or to a plain run. Release and decline
 //!   still work, so the task comes back.
 //!
+//! - **The record** (`task.specialist_ran`, step 94, slice 5, section 5 and answer A6): the assignee's submit or release
+//!   may carry `specialists`, Runner's report of each specialist that ran, built from its gate's own observations. Each
+//!   entry is checked against the task's assignment and the room's grant (`podster_core::specialist_grants::decide_record`)
+//!   and refused whole with `specialist_record_invalid` otherwise, then recorded as one ID-only event with its codes and
+//!   counts in `task_specialist_run`, in the command's transaction. It is a report: nothing reads it to decide anything.
+//!
 //! What the agent advertises lives on its Principal and is read from there before a command's transaction, as a fact; the
 //! transaction decides on it with the room's current state. A specialist grants nothing: no row here is read by any
 //! decision about what an agent may do in the room, only by these. Events carry IDs only, never the lists.
 use super::*;
+use podster_core::field_rules::FieldRule;
 use podster_core::role_catalog::ROLE_CATALOG_IDS;
 use podster_core::specialist_grants::{
-    decide_assignment, decide_grant, is_revoked, SpecialistRefusal,
+    decide_assignment, decide_grant, decide_record, is_revoked, SpecialistMode, SpecialistOutcome,
+    SpecialistRefusal, SpecialistRun, MAX_SPECIALIST_RUNS,
 };
 use podster_policy::specialists::{
     may_choose_specialist, may_manage_specialists, sees_task_specialist, SPECIALISTS_GRANTED,
+    SPECIALIST_RAN,
 };
 
 fn refused(refusal: SpecialistRefusal) -> ApiError {
@@ -281,4 +290,144 @@ pub(super) fn with_task(sql: &SqlStorage, caller: &Caller, mut read: Value) -> R
         read["task"]["granted_specialists"] = json!(granted(sql, &caller.id)?);
     }
     Ok(read)
+}
+
+// ---- The record of the specialists that ran (slice 5) ----
+
+/// The keys one entry of `specialists` has, all required.
+const RUN_KEYS: [&str; 6] = [
+    "catalog_id",
+    "mode",
+    "seq",
+    "outcome",
+    "tool_calls",
+    "refusals",
+];
+
+/// A submit's or release's `specialists`: absent, null or empty for none. Anything not exactly a list of entries with
+/// the six keys, a catalog-ID-shaped string, a known mode and outcome and whole numbers is `invalid_argument` naming the
+/// field and never what was sent.
+pub(super) fn record_of(body: &Value) -> R<Vec<SpecialistRun>> {
+    let wrong = || ApiError::invalid_field("specialists", FieldRule::WrongType);
+    let items = match body.get("specialists") {
+        None | Some(Value::Null) => return Ok(vec![]),
+        Some(Value::Array(items)) => items,
+        Some(_) => return Err(wrong()),
+    };
+    if items.len() > MAX_SPECIALIST_RUNS {
+        return Err(ApiError::invalid_argument());
+    }
+    let number = |v: &Value| v.as_u64().and_then(|n| u32::try_from(n).ok());
+    items
+        .iter()
+        .map(|item| {
+            let fields = item.as_object().ok_or_else(wrong)?;
+            if fields.len() != RUN_KEYS.len()
+                || fields.keys().any(|k| !RUN_KEYS.contains(&k.as_str()))
+            {
+                return Err(wrong());
+            }
+            let catalog_id = fields["catalog_id"]
+                .as_str()
+                .filter(|id| is_catalog_shaped(id))
+                .ok_or_else(wrong)?;
+            Ok(SpecialistRun {
+                catalog_id: catalog_id.to_string(),
+                mode: fields["mode"]
+                    .as_str()
+                    .and_then(SpecialistMode::parse)
+                    .ok_or_else(wrong)?,
+                seq: number(&fields["seq"]).ok_or_else(wrong)?,
+                outcome: fields["outcome"]
+                    .as_str()
+                    .and_then(SpecialistOutcome::parse)
+                    .ok_or_else(wrong)?,
+                tool_calls: number(&fields["tool_calls"]).ok_or_else(wrong)?,
+                refusals: number(&fields["refusals"]).ok_or_else(wrong)?,
+            })
+        })
+        .collect()
+}
+
+/// The shape the room's tables hold a catalog ID in: 2 to 48 of `a-z`, `0-9` and `_`, starting with a letter.
+fn is_catalog_shaped(id: &str) -> bool {
+    (2..=48).contains(&id.len())
+        && id.starts_with(|c: char| c.is_ascii_lowercase())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+
+/// Before the submit's or release's decision: the record against what the task runs as for its assignee and what the
+/// room grants that assignee now. Refused whole, so nothing of a record that doesn't hold is kept.
+pub(super) fn check_record(sql: &SqlStorage, task: &Task, record: &[SpecialistRun]) -> R<()> {
+    if record.is_empty() {
+        return Ok(());
+    }
+    let assigned = of_task(sql, task)?;
+    let granted = match &task.assignee {
+        Some(assignee) => granted(sql, assignee)?,
+        None => vec![],
+    };
+    decide_record(assigned.as_deref(), &granted, record).map_err(refused)
+}
+
+/// Records each entry as its own `task.specialist_ran` event, the assignee as actor, at the task version the command
+/// made, and its codes and counts beside it. To nobody's inbox: the task's history and the room's activity show it to
+/// whoever may see the task.
+pub(super) fn record_runs(
+    sql: &SqlStorage,
+    actor: &str,
+    task_id: &str,
+    task_version: u64,
+    record: &[SpecialistRun],
+    now: i64,
+) -> R<()> {
+    for run in record {
+        let event_id = store::record_event_with_id(
+            sql,
+            SPECIALIST_RAN,
+            actor,
+            None,
+            Some(task_id),
+            &Transition {
+                task_version: Some(task_version),
+                ..Transition::NONE
+            },
+            Vec::<String>::new(),
+            now,
+        )?;
+        exec(
+            sql,
+            "INSERT INTO task_specialist_run (event_id, catalog_id, mode, seq, outcome, tool_calls, refusals) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            vec![
+                event_id.as_str().into(),
+                run.catalog_id.as_str().into(),
+                run.mode.code().into(),
+                i64::from(run.seq).into(),
+                run.outcome.code().into(),
+                i64::from(run.tool_calls).into(),
+                i64::from(run.refusals).into(),
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+/// Adds what a `task.specialist_ran` event says to its entry, for a read that already decided the viewer may see it:
+/// `specialist_run`, `{ catalog_id, mode, seq, outcome, tool_calls, refusals }`. Any other event is left as it was.
+pub(super) fn describe_event(sql: &SqlStorage, kind: &str, entry: &mut Value) -> R<()> {
+    if kind != SPECIALIST_RAN {
+        return Ok(());
+    }
+    let id = entry["id"].as_str().unwrap_or_default().to_string();
+    entry["specialist_run"] = rows(
+        sql,
+        "SELECT catalog_id, mode, seq, outcome, tool_calls, refusals FROM task_specialist_run WHERE event_id = ?",
+        vec![id.into()],
+    )?
+    .into_iter()
+    .next()
+    .unwrap_or(Value::Null);
+    Ok(())
 }

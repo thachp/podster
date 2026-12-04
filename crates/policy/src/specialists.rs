@@ -14,6 +14,11 @@ use podster_core::Task;
 /// admins, whoever changed it and the agent, whose inbox carries it to its organization's admins.
 pub const SPECIALISTS_GRANTED: &str = "agent.specialists_granted";
 
+/// The event a submit or release records for each specialist that ran on the task (slice 5, section 5 and answer A6), in
+/// the same transaction, with the assignee as actor. IDs, fixed codes and counts only, kept beside it in
+/// `task_specialist_run`. It is a task event, so it follows who may see the task, and it goes to nobody's inbox.
+pub const SPECIALIST_RAN: &str = "task.specialist_ran";
+
 /// Whether the caller may see what an agent advertises in a room, and change which of those it may run there (slice 3,
 /// answer A3): the room's owner or a human admin, as for every change to an agent's access, and never an agent.
 pub fn may_manage_specialists(caller: &Caller) -> bool {

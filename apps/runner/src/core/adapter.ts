@@ -26,13 +26,20 @@ export type RunStatus = "succeeded" | "failed" | "budget_stopped" | "timed_out";
  * npm's pinned cache left out) and /tmp. Counts only, never a name (2026-11-27: a run ended succeeded with nothing to commit).
  */
 export type ScratchCounts = { home_files: number; tmp_files: number };
-export type RunReport = { status: RunStatus; spent_micro_usd: number | null; result?: RunResult | null; stop_reason?: string | null; stop_detail?: string | null; scratch?: ScratchCounts | null };
+/**
+ * What the run's gate saw (issue 749, slice 5): the tool calls it let run and the ones it refused. Counts only, never a
+ * call's name or input; a specialist's record of its run (`specialists.ts`) carries them.
+ */
+export type GateCounts = { tool_calls: number; refusals: number };
+export type RunReport = { status: RunStatus; spent_micro_usd: number | null; result?: RunResult | null; stop_reason?: string | null; stop_detail?: string | null; scratch?: ScratchCounts | null; gate?: GateCounts | null };
 export type StopResult = "stopped" | "unknown";
 
 export interface RunHandle {
   /** Settles when the run ends by itself. A rejection reads as a failure with spend unknown. */
   readonly done: Promise<RunReport>;
   stop(): Promise<StopResult>;
+  /** The gate's counts so far, for a run Runner stops itself; absent from an adapter that doesn't count. */
+  gate?(): GateCounts;
 }
 
 export type RunStart = { run_ref: string; workspace_id: string; task_id: string; prompt: Uint8Array; facts: RunFacts };

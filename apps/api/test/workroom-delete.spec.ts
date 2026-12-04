@@ -294,7 +294,8 @@ describe("a deleted workroom", () => {
   // A no-code task's mark (step 83, issue 870), which names the task.
   const TASK_TABLES = ["task_no_code"];
   // The record of the Release branch's moves (issue 835), each naming a commit and the kept task whose merge made it.
-  const RELEASE_BRANCH_TABLES = ["release_branch_move"];
+  // And the branch settings, promotions and release candidates (step 89): branch names, commits and IDs.
+  const RELEASE_BRANCH_TABLES = ["release_branch_move", "release_branches", "release_promotion", "release_candidate"];
   // A task's payment record (issue 846), which names the kept task: erased before it.
   const PAYMENT_TABLES = ["task_payment"];
 
@@ -328,6 +329,9 @@ describe("a deleted workroom", () => {
       sql.exec("INSERT INTO decision_archive (decision_id, archived_by, archived_at) VALUES ('dec_del_old', ?, 1)", OWNER.id);
       sql.exec("INSERT INTO decision_settings (singleton, enabled, changed_by, changed_at) VALUES (1, 0, ?, 1)", OWNER.id);
       sql.exec("INSERT INTO release_branch_move (branch_role, sha, kind, task_id, recorded_at) VALUES ('release', ?, 'merge', 'tsk_del_kept', 1)", "c".repeat(40));
+      sql.exec("INSERT INTO release_branches (singleton, release_branch, state, set_by, set_at) VALUES (1, 'SECRET-branch', 'ready', ?, 1)", OWNER.id);
+      sql.exec("INSERT INTO release_promotion (id, expected_sha, merge_sha, state, requested_by, requested_at, updated_at) VALUES ('prm_del_1', ?, ?, 'merged', ?, 1, 1)", "c".repeat(40), "d".repeat(40), OWNER.id);
+      sql.exec("INSERT INTO release_candidate (release_id, candidate_sha, branch_role, checked_at) VALUES (?, ?, 'release', 1)", ENV_REL, "d".repeat(40));
       sql.exec("INSERT INTO task_payment (id, task_id, payer_person_id, payee_person_id, amount_minor, currency, fee_minor, status, version, funded_at, release_approved_by, release_approved_at, release_confirmed_by, release_confirmed_at, transferred_at, created_at, updated_at) VALUES (?, 'tsk_del_kept', ?, ?, 2500, 'usd', 0, 'paid_out', 7, 2, ?, 3, ?, 4, 5, 1, 7)", `pay_${"de".repeat(16)}`, OWNER.id, ADMIN.id, OWNER.id, ADMIN.id);
     });
     expect((await del(id, OWNER)).status).toBe(200);

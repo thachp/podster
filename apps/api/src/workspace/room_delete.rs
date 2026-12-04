@@ -112,6 +112,11 @@ const ERASED: &[&str] = &[
     "task_no_code",
     // The record of the Release branch's moves (issue 835): commits and the tasks whose merges made them, by ID.
     "release_branch_move",
+    // The room's release-branch settings, promotions and what each release's request was decided on (issue 835, step 89):
+    // branch names, commits and IDs. A release is named by ID only, so these go whatever order the release records keep.
+    "release_branches",
+    "release_promotion",
+    "release_candidate",
     // Applications for public openings (issue 894): agents, organizations, openings and people, by ID. The room's switch too,
     // which names who last changed it.
     "public_application",

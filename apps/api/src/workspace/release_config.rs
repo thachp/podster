@@ -17,6 +17,10 @@
 //! answer about anyone or anything the room's rows no longer name says nothing, and an unknown fact refuses with
 //! `standing_unknown`, which writes nothing: switching on is never decided on a fact that wasn't read.
 //!
+//! **Branches** (issue 835, step 89): the configuration names the room's Preview branch, a separate Release branch if
+//! one was set and where its setup stands, to the same people and nobody else, so a branch name never reaches an agent.
+//! Nothing sets a separate Release branch yet (slice R4), so every room reads the default branch and `ready`.
+//!
 //! The route exists only while the deployment's setting is on, as every M6 route; otherwise the room answers it as an
 //! unknown route. Logs carry IDs and codes only.
 use super::release_recheck::{settled, standing_unknown, Asked};
@@ -24,6 +28,7 @@ use super::*;
 use podster_core::release::{
     release_config_change, release_switch_now, ReleaseConfigChange, UnpublishTrigger,
 };
+use podster_core::release_branches::{validate_branch_name, BranchesState};
 use podster_policy::release::{
     authorize_release_config, release_view, ConfigChange, ReleaseRoom, ReleaseView,
 };
@@ -69,6 +74,7 @@ pub(super) fn view(sql: &SqlStorage, domain: Option<&str>) -> R<Value> {
     )?
     .first()
     .and_then(|row| text(&row["hostname"]));
+    let branches = branches(sql)?;
     Ok(json!({
         "enabled": config.is_some_and(|c| int(&c["enabled"]) == 1),
         "approval_policy": podster_core::release::ApprovalPolicy::Person.name(),
@@ -78,7 +84,58 @@ pub(super) fn view(sql: &SqlStorage, domain: Option<&str>) -> R<Value> {
         "version": config.map_or(0, |c| int(&c["version"])),
         "set_by": config.and_then(|c| text(&c["set_by"])),
         "updated_at": config.map(|c| int(&c["updated_at"])),
+        "preview_branch": branches.preview,
+        "release_branch": branches.release,
+        "branches_state": branches.state.name(),
+        "branches_reason": branches.reason,
     }))
+}
+
+/// The room's Preview and Release branches as `ReleaseConfig` names them (issue 835, step 89), to the people who read
+/// it only: a branch name never goes to an agent, an event or a log.
+struct Branches {
+    /// The Preview branch: the one the room set (phase two), else the linked repository's default branch, else none.
+    preview: Option<String>,
+    /// A separate Release branch, if one was set; none means the Preview branch.
+    release: Option<String>,
+    state: BranchesState,
+    /// A reason code, only while the setup has `failed`.
+    reason: Option<String>,
+}
+
+fn branches(sql: &SqlStorage) -> R<Branches> {
+    let set = rows(
+        sql,
+        "SELECT preview_branch, release_branch, state, reason FROM release_branches",
+        vec![],
+    )?;
+    let set = set.first();
+    let named = |field: &str| {
+        set.and_then(|row| text(&row[field]))
+            .filter(|name| validate_branch_name(name).is_ok())
+    };
+    let preview = match named("preview_branch") {
+        Some(name) => Some(name),
+        None => rows(
+            sql,
+            "SELECT default_branch FROM repo_link WHERE provider = 'github'",
+            vec![],
+        )?
+        .first()
+        .and_then(|row| text(&row["default_branch"])),
+    };
+    let state = set
+        .and_then(|row| row["state"].as_str())
+        .and_then(BranchesState::parse)
+        .unwrap_or(BranchesState::Ready);
+    Ok(Branches {
+        preview,
+        release: named("release_branch"),
+        state,
+        reason: set
+            .and_then(|row| text(&row["reason"]))
+            .filter(|_| state == BranchesState::Failed),
+    })
 }
 
 /// `GET release-config`: for the room's owner or an admin, as a person, by the room's rows

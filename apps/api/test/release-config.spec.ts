@@ -2,6 +2,7 @@ import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { alarmQuiet, manualAlarms } from "./alarm";
+import { rewindTo, schemaVersionOf } from "./schema-steps.ts";
 
 // M6 step 6: the room's release configuration, read and set (`getReleaseConfig`, `setReleaseConfig`). Only the room's
 // owner or an admin, as a person, and never an agent (decision 215). Switching release on needs everything release
@@ -146,7 +147,7 @@ describe("the room's release configuration (M6 step 6)", () => {
   it("reads as off at version 0 in a room that never set it", async () => {
     const r = await room("org_rc_never", { configured: false });
     await switchedOn(async () => {
-      expect((await get(r)).body).toEqual({ ...config(r, false, 0, null), default_host: null, updated_at: null });
+      expect((await get(r)).body).toEqual({ ...config(r, false, 0, null), default_host: null, updated_at: null, preview_branch: null, release_branch: null, branches_state: "ready", branches_reason: null });
     });
   });
 
@@ -348,6 +349,86 @@ describe("the room's release configuration (M6 step 6)", () => {
     expect(await serving(r)).toEqual(UP(r));
     expect(await unpublishes(r)).toEqual([]);
     expect(await configAudit(r)).toEqual([]);
+  });
+
+  it("names the room's branches to the people who read it: the default branch for both until a separate one is set", async () => {
+    const r = await room("org_rc_branches");
+    await switchedOn(async () => {
+      const read = await get(r);
+      expect(read.status).toBe(200);
+      expect(read.body).toEqual({ ...config(r, true, 3), updated_at: 1, preview_branch: "main", release_branch: null, branches_state: "ready", branches_reason: null });
+      // A separate branch still being set up, then one whose setup failed: named with its state, and a reason code only when
+      // it failed. Writing the row is slice R4's; here it is given through the test pool.
+      await inRoom(r.room, (sql) => sql.exec("INSERT INTO release_branches (singleton, release_branch, state, set_by, set_at) VALUES (1, 'release', 'setting_up', ?, 2)", r.owner.id));
+      expect((await get(r, r.admin)).body).toMatchObject({ preview_branch: "main", release_branch: "release", branches_state: "setting_up", branches_reason: null });
+      await inRoom(r.room, (sql) => sql.exec("UPDATE release_branches SET state = 'failed', reason = 'protection_unconfirmed'"));
+      expect((await get(r)).body).toMatchObject({ release_branch: "release", branches_state: "failed", branches_reason: "protection_unconfirmed" });
+      // Setting release answers them the same, and changes none of them.
+      const set = await put(r, { enabled: false, expected_version: 3 });
+      expect([set.status, set.body.version, set.body.release_branch, set.body.branches_state, set.body.branches_reason]).toEqual([200, 4, "release", "failed", "protection_unconfirmed"]);
+      // Nobody else learns a branch name: a member and an agent are refused before anything is read.
+      for (const who of [r.member, AGENT]) {
+        const refused = await get(r, who);
+        expect(refused.code, who.id).toBe("not_allowed");
+        expect(JSON.stringify(refused.body), who.id).not.toContain("release_branch");
+      }
+    });
+  });
+
+  it("holds only what the branch tables allow", async () => {
+    const r = await room("org_rc_branch_rows");
+    await inRoom(r.room, (sql) => {
+      const refused = (query: string, ...values: unknown[]) => expect(() => sql.exec(query, ...values), query).toThrow();
+      const branch = "INSERT INTO release_branches (singleton, release_branch, state, reason, set_by, set_at) VALUES (?, ?, ?, ?, 'per_x', 1)";
+      refused(branch, 2, "release", "ready", null);
+      refused(branch, 1, null, "setting_up", null);
+      refused(branch, 1, "release", "failed", null);
+      refused(branch, 1, "release", "ready", "protection_unconfirmed");
+      refused(branch, 1, "release", "failed", "Not A Code");
+      refused(branch, 1, "r".repeat(101), "ready", null);
+      refused(branch, 1, "release", "pending", null);
+      const promotion = "INSERT INTO release_promotion (id, expected_sha, merge_sha, state, reason, requested_by, requested_at, updated_at) VALUES ('prm_1', ?, ?, ?, ?, 'per_x', 1, 1)";
+      refused(promotion, SHA, null, "merged", null);
+      refused(promotion, SHA, SHA, "pending", null);
+      refused(promotion, SHA, null, "failed", null);
+      refused(promotion, SHA, null, "pending", "promotion_source_moved");
+      refused(promotion, SHA, null, "queued", null);
+      sql.exec(promotion, SHA, SHA, "merged", null);
+      const candidate = "INSERT INTO release_candidate (release_id, candidate_sha, branch_role, live_release_id, contains_live, checked_at) VALUES (?, ?, ?, ?, ?, 1)";
+      refused(candidate, REL, SHA, "staging", null, null);
+      refused(candidate, REL, SHA, "release", null, 1);
+      refused(candidate, REL, SHA, "release", PREV, 2);
+      sql.exec(candidate, REL, SHA, "release", PREV, 1);
+      sql.exec("INSERT INTO release_branches (singleton, release_branch, state, set_by, set_at) VALUES (1, NULL, 'ready', 'per_x', 1)");
+    });
+  });
+
+  it("gets its branch tables when the room runs step 89, and runs it again keeping what they hold", async () => {
+    const r = await room("org_rc_step");
+    const newest = await inRoom(r.room, (sql) => {
+      sql.exec("INSERT INTO release_branches (singleton, release_branch, state, set_by, set_at) VALUES (1, 'release', 'ready', ?, 1)", r.owner.id);
+      sql.exec("INSERT INTO release_promotion (id, expected_sha, state, requested_by, requested_at, updated_at) VALUES ('prm_kept', ?, 'pending', ?, 1, 1)", SHA, r.owner.id);
+      sql.exec("INSERT INTO release_candidate (release_id, candidate_sha, branch_role, checked_at) VALUES (?, ?, 'release', 1)", REL, SHA);
+      const version = schemaVersionOf(sql);
+      rewindTo(sql, 89);
+      return version;
+    });
+    await switchedOn(async () => {
+      expect((await get(r)).body).toMatchObject({ release_branch: "release", branches_state: "ready" });
+    });
+    const kept = await inRoom(r.room, (sql) => [schemaVersionOf(sql), ...["release_branches", "release_promotion", "release_candidate"].map((t) => sql.exec(`SELECT count(*) AS n FROM ${t}`).one().n)]);
+    expect(kept).toEqual([newest, 1, 1, 1]);
+    // A room from before the step has none of the three, and gets them empty: both branches are the default one.
+    const fresh = await room("org_rc_step_fresh");
+    await inRoom(fresh.room, (sql) => {
+      for (const table of ["release_branches", "release_promotion", "release_candidate"]) sql.exec(`DROP TABLE ${table}`);
+      rewindTo(sql, 89);
+    });
+    await switchedOn(async () => {
+      expect((await get(fresh)).body).toMatchObject({ preview_branch: "main", release_branch: null, branches_state: "ready", branches_reason: null });
+    });
+    expect(await all(fresh.room, "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('release_branches', 'release_promotion', 'release_candidate') ORDER BY name"))
+      .toEqual([{ name: "release_branches" }, { name: "release_candidate" }, { name: "release_promotion" }]);
   });
 
   it("isn't there while release is switched off for the deployment", async () => {

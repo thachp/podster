@@ -1050,7 +1050,7 @@ paths:
     get:
       operationId: getReleaseConfig
       tags: [queries]
-      summary: "The room's release configuration (M6, ADR 0010): whether release is switched on for the room, its one approval policy, its one environment, the app's default host and its custom hostname if one is claimed. For a person who is the room's owner or one of its admins, by the room's rows (decision 215); anyone else in the room, and every agent, gets `not_allowed`. A room that never set it reads as off at version 0, with `set_by` and `updated_at` null. `default_host` is null while no content domain is configured. A read: it grants nothing, and asks nobody's organization. **Built in M6 step 6, behind the switch.** While release is switched off, which is every deployment, this can't be told from a path nobody defined: the room answers it as an unknown route (`not_found`, or to that caller `workspace_not_found`, `access_revoked` or `invalid_argument`)"
+      summary: "The room's release configuration (M6, ADR 0010): whether release is switched on for the room, its one approval policy, its one environment, the app's default host and its custom hostname if one is claimed. For a person who is the room's owner or one of its admins, by the room's rows (decision 215); anyone else in the room, and every agent, gets `not_allowed`. A room that never set it reads as off at version 0, with `set_by` and `updated_at` null. `default_host` is null while no content domain is configured. Issue 835 (step 89): it also names the room's Preview branch, a separate Release branch if one was set, and where that branch's setup stands; these names go to the same people only, never to an agent. A read: it grants nothing, and asks nobody's organization. **Built in M6 step 6, behind the switch.** While release is switched off, which is every deployment, this can't be told from a path nobody defined: the room answers it as an unknown route (`not_found`, or to that caller `workspace_not_found`, `access_revoked` or `invalid_argument`)"
       responses: { "200": { description: "The room's release configuration", content: { application/json: { schema: { $ref: "#/components/schemas/ReleaseConfig" } } } }, default: { $ref: "#/components/responses/Error" } }
     put:
       operationId: setReleaseConfig
@@ -2326,7 +2326,7 @@ components:
       type: object
       description: "A room's release configuration (M6, ADR 0010). The room's own state. `enabled` is off by default. `approval_policy` has one value. `environments` has one entry. `default_host` is the app's host on the content domain, whose label the server generates and never uses again; null until the room first has one. `version` goes up on every change, and a release remembers the version it was asked under."
       additionalProperties: false
-      required: [enabled, approval_policy, environments, default_host, custom_host, version, set_by, updated_at]
+      required: [enabled, approval_policy, environments, default_host, custom_host, version, set_by, updated_at, preview_branch, release_branch, branches_state, branches_reason]
       properties:
         enabled: { type: boolean }
         approval_policy: { type: string, enum: [person], description: "A person who may approve, approves each release (decision 199)." }
@@ -2336,6 +2336,10 @@ components:
         version: { type: integer }
         set_by: { type: [string, "null"], description: "Who last changed it; null if it was never set." }
         updated_at: { type: [integer, "null"], description: "Milliseconds, as every time here." }
+        preview_branch: { type: [string, "null"], maxLength: 255, description: "Issue 835 (docs/spec/RELEASE-BRANCHES.md, section 2). The branch Podster merges task pull requests into: in phase one always the linked repository's default branch, as Podster recorded it, and not configurable; null while the room has no repository. A branch name goes only to the people who read this configuration, never to an agent, an event or a log." }
+        release_branch: { type: [string, "null"], maxLength: 100, description: "Issue 835. A separate Release branch, if the room set one; null means releases come from the Preview branch, which every room does until slice R4 lets one be set. Until `branches_state` is `ready`, releases still come from the Preview branch." }
+        branches_state: { type: string, enum: [ready, setting_up, failed], description: "Issue 835. Where a separate Release branch's setup stands: `setting_up` until Podster reads its protection back, then `ready`, or `failed` with `branches_reason`. A room with no separate branch is `ready`." }
+        branches_reason: { type: [string, "null"], description: "Issue 835. A reason code while `branches_state` is `failed`, else null. A code, never a branch name or anything GitHub wrote." }
     SetReleaseConfig:
       type: object
       additionalProperties: false

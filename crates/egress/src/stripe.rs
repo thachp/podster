@@ -13,8 +13,8 @@
 //! - **Answers are checked.** [`read_answer_matches`] takes a read only if Stripe answered with the object asked for, of
 //!   the kind asked for, in test mode.
 //!
-//! The pinned version is the newest the docs named on 2026-12-03. The spike before P3 merges confirms it against the
-//! sandbox (section 9).
+//! The pinned version is the newest the docs named on 2026-12-03. The spike of that day saw Stripe's test mode accept it,
+//! and an idempotency key of this shape, colons included (docs/spec/PAID-TASKS.md section 9).
 
 /// Stripe's API. The only host this module builds a URL for.
 pub const BASE: &str = "https://api.stripe.com";

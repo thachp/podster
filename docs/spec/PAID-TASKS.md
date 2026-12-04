@@ -275,7 +275,7 @@ New error codes: `payments_off` (404, while the kill switch is off), `payment_no
 
 **A live-key guard:** the API refuses every payment route (`payments_off`) if `STRIPE_API_KEY` doesn't start with `rk_test_`. Taking it out is a code change that needs the owner's live ruling.
 
-**The restricted key's permissions,** to confirm in the spike: Checkout Sessions write; PaymentIntents, Charges, Balance, Disputes and Events read; Refunds write; Transfers write; Accounts and Account Links write; payouts read on connected accounts. Stripe may limit a key unused for transfers or payouts for 180 days ([API keys](https://docs.stripe.com/keys)).
+**The restricted key's permissions,** to confirm in the spike (on 2026-12-03 the spike found the staging key broader than this, allowing `POST /v1/customers`; the owner recreates it with exactly this list before P5, [section 9](#spike-before-p3)): Checkout Sessions write; PaymentIntents, Charges, Balance, Disputes and Events read; Refunds write; Transfers write; Accounts and Account Links write; payouts read on connected accounts. Stripe may limit a key unused for transfers or payouts for 180 days ([API keys](https://docs.stripe.com/keys)).
 
 **Stripe objects Podster creates:** connected accounts (one per approved payee), Account Links, Checkout Sessions in `payment` mode with `payment_intent_data[transfer_group]`, transfers with `source_transaction`, refunds. **Objects it only reads:** PaymentIntents, Charges, Disputes, Payouts, Events. **Set up once by the owner in Stripe's Dashboard:** the platform account and its Connect settings, the onboarding branding Stripe-hosted onboarding requires ([hosted onboarding](https://docs.stripe.com/connect/hosted-onboarding.md?accounts-namespace=v1)), the countries offered, the two event destinations pointing at staging's gateway, and the restricted key.
 
@@ -358,6 +358,17 @@ The pilot's limits in section 2.5, the 30-day rule and the error codes are the a
 ### Spike before P3
 
 Once the owner has run the wizard, an agent spikes in the sandbox with the restricted test key from a scratch branch: the controller properties, the full service agreement for US accounts, the readiness fields, the restricted key's exact permissions (each refused call names what's missing, [restricted keys](https://docs.stripe.com/keys/restricted-api-keys)), and a Rust Worker's request to Stripe and signature check. The spike ships nothing; its findings correct sections 2 and 4.5 before P3 merges.
+
+**Results, 2026-12-03** (Stripe test mode, with the owner's approval, the restricted test key and `Stripe-Version: 2026-11-18.endive`; recorded on PR 916):
+
+- **Key:** starts with `rk_test_`, 107 characters, inside the API guard's 24 to 255.
+- **Pinned version:** accepted (`GET /v1/balance`, 200).
+- **Idempotency:** `POST /v1/checkout/sessions` with `Idempotency-Key: podster:pay_<32 hex>:checkout` was accepted, colons included, and a replay with the same key returned the same session ID.
+- **Read-back:** `GET /v1/checkout/sessions/{id}` returned `object: checkout.session` and `livemode: false`, the fields P3's read check takes.
+- **Reads:** list reads of PaymentIntents, transfers, charges, disputes and events returned 200, and the events list's item said `livemode: false`.
+- **Webhook signing secrets:** both start with `whsec_` and are 38 characters, over the gateway's minimum of 32.
+- **Finding, owed by the owner before P5:** the key also allowed `POST /v1/customers`, so it's broader than [section 4.5](#45-secrets-and-stripe-objects)'s list. The owner recreates it with exactly that list. The spike's test customer was deleted.
+- **Not yet verified, waived for P3's merge by the architect:** a call from a deployed Rust Worker to `api.stripe.com` under `global_fetch_strictly_public`, and real webhook deliveries (the `Stripe-Signature` format, snapshot payloads, the top-level `account` on connected-account events, payload size). They run right after P3 is on staging. The controller properties, the service agreement and the readiness fields stay owed to P4.
 
 ### Slices
 

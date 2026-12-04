@@ -1,9 +1,11 @@
 // A stand-in for Stripe's API (issue 846, docs/spec/PAID-TASKS.md section 9: "no live Stripe in CI"). It runs in the
 // test runner, as the Workers' outbound service, so no test or CI run ever reaches `api.stripe.com`.
 //
-// **Every answer here is an assumption, not a record.** No spike has called Stripe yet. A read of a Checkout Session,
-// a PaymentIntent or a transfer answers that object's `id`, `object` and `livemode: false`, as Stripe's API reference
-// describes; a write answers a made-up object. The spike before P3 merges confirms the real shapes.
+// **Its answers follow what the spike of 2026-12-03 saw in Stripe's test mode** (docs/spec/PAID-TASKS.md section 9): a
+// read of a Checkout Session answered its `id`, `object: checkout.session` and `livemode: false`, and a write keyed
+// `podster:pay_<hex>:checkout` was taken, its replay answering the same object. A PaymentIntent's and a transfer's read
+// are assumed to answer the same way, from Stripe's API reference; the spike read those only as lists. A write here
+// answers a made-up object.
 //
 // Everything is kept by object ID, so spec files running at the same time never see each other's. A test scripts how
 // a read of one ID misbehaves through `stripe-fake.example.com`, and reads back every call it saw for that ID or path.

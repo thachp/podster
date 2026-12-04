@@ -37,6 +37,7 @@ import {
 } from "../src/core/run-interface.js";
 import { WORK_TREE_CACHES } from "../src/core/repository.js";
 import { shellDescription, TOOLCHAIN_ENV, TOOLCHAIN_INFO, TOOLCHAINS, toolchainLine } from "../src/core/toolchains.js";
+import { SPECIALIST_PROFILES, specialistFacts } from "../src/core/specialists.js";
 import { decideToolCall, MAX_SUMMARY_CHARS, parseRunResult, refusalText, RESULT_RULE_TEXT, RESULT_RULES, taskPath, type AllowedCall, type ResultRule } from "../src/core/tool-policy.js";
 
 const enc = new TextEncoder();
@@ -1115,5 +1116,59 @@ describe("a run that ends on its turn cap (the tenth real run of #460)", () => {
     const t = atCap("hook_bypassed");
     const handle = await t.start();
     expect(await handle.done).toMatchObject({ status: "failed", stop_reason: "driver_failed", stop_detail: "hook_bypassed" });
+  });
+});
+
+describe("a specialist's run (issue 749, slice 4)", () => {
+  const SHELL_FACTS: RunFacts = { ...FACTS, tools: ["read", "search", "write", "edit", "shell"], shell: true };
+
+  it("gives a product_manager only read and search and its fixed skill, and refuses its writes, edits and shell", async () => {
+    const pm = specialistFacts(SHELL_FACTS, "product_manager");
+    const decisions: unknown[] = [];
+    const t = setup(async (session) => {
+      for (const [tool, input] of [["write", { path: "a.txt", content: "x" }], ["edit", { path: "a.txt", old: "x", new: "y" }], ["shell", { command: "make" }]] as const)
+        decisions.push(session.check({ call_id: `call_${tool}`, tool, input }));
+      return RESULT;
+    }, pm);
+    const report = await (await t.start()).done;
+    const session = t.driver.sessions[0];
+    expect(session.allowed_tools).toEqual(["read", "search", "StructuredOutput"]);
+    expect(session.frame).toContain(SPECIALIST_PROFILES.product_manager.skill);
+    expect(session.frame).not.toContain(SPECIALIST_PROFILES.full_stack_engineer.skill);
+    expect(session.frame).not.toContain(WORDS);
+    expect(decisions).toEqual([
+      { allow: false, reason: "tool_not_allowed" },
+      { allow: false, reason: "tool_not_allowed" },
+      { allow: false, reason: "shell_not_allowed" },
+    ]);
+    expect(report.status).toBe("succeeded");
+  });
+
+  it("stops a product_manager run whose driver sends a write without asking", async () => {
+    const t = setup(async (session) => {
+      await session.tool({ call_id: "call_w", tool: "write", input: { path: "a.txt", content: "x" } });
+      return RESULT;
+    }, specialistFacts(FACTS, "product_manager"));
+    const report = await (await t.start()).done;
+    expect(report).toMatchObject({ status: "failed", stop_reason: "tool_refused_unchecked" });
+    expect(t.sandbox.execs).toEqual([]);
+  });
+
+  it("gives a full_stack_engineer the room's tools and its own skill, and a plain run no skill", async () => {
+    const t = setup(async () => RESULT, specialistFacts(SHELL_FACTS, "full_stack_engineer"));
+    await (await t.start()).done;
+    expect(t.driver.sessions[0].allowed_tools).toEqual(["read", "search", "write", "edit", "shell", "StructuredOutput"]);
+    expect(t.driver.sessions[0].frame).toContain(SPECIALIST_PROFILES.full_stack_engineer.skill);
+    const plain = runFrame(FACTS);
+    for (const p of Object.values(SPECIALIST_PROFILES)) expect(plain).not.toContain(p.skill);
+  });
+
+  it("never starts facts that name a specialist Runner doesn't implement, or give one more than its own tools", async () => {
+    for (const facts of [{ ...FACTS, specialist: "architect" }, { ...FACTS, specialist: "auto" }, { ...FACTS, specialist: "product_manager" }]) {
+      const t = setup(async () => RESULT, facts);
+      await expect(t.start()).rejects.toThrow(/specialist_unavailable/);
+      expect(t.sandbox.specs).toEqual([]);
+      expect(t.driver.sessions).toEqual([]);
+    }
   });
 });

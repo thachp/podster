@@ -1202,3 +1202,50 @@ describe("which recorded task merges a preview contains (DEMO-TO-WEB.md slice 7'
     expect(await compares()).toEqual([`/repositories/${REPO}/compare/${COMMIT_A}...${COMMIT_B}?per_page=1`]);
   });
 });
+
+describe("a preview of the release candidate (issue 835, slice R5)", () => {
+  const candidatePreview = (r: Room, expected: string, who: Who = OWNER) => api(who, "POST", `/v1/workspaces/${r.id}/release-candidate/preview`, { expected_sha: expected });
+  /** A separate Release branch started at B, then a promotion whose merge commit is the branch's head and candidate. */
+  const PROMOTED = "c7".repeat(20);
+  const promoted = (r: Room) => inRoom(r.id, (sql) => {
+    sql.exec("INSERT INTO release_branches (singleton, release_branch, state, set_by, set_at) VALUES (1, 'release', 'ready', ?, 2)", OWNER.id);
+    sql.exec("INSERT INTO release_branch_setup (singleton, covered, moving, releasing, start_sha, passes, updated_at) VALUES (1, 'release', 0, 'release', ?, 0, 2)", COMMIT_B);
+    sql.exec("INSERT INTO release_branch_move (branch_role, sha, kind, recorded_at) VALUES ('release', ?, 'start', 2)", COMMIT_B);
+    sql.exec("INSERT INTO release_promotion (id, expected_sha, pr_number, merge_sha, state, requested_by, requested_at, updated_at) VALUES (?, ?, 5, ?, 'merged', ?, 3, 3)", `prm_${"5".repeat(32)}`, COMMIT_B, PROMOTED, OWNER.id);
+    sql.exec("INSERT INTO release_promotion_job (promotion_id, provider_repo_id, config_version, release_before, passes, updated_at) VALUES (?, ?, 3, ?, 0, 3)", `prm_${"5".repeat(32)}`, REPO, COMMIT_B);
+    sql.exec("INSERT INTO release_branch_move (branch_role, sha, kind, promotion_id, recorded_at) VALUES ('release', ?, 'promotion', ?, 3)", PROMOTED, `prm_${"5".repeat(32)}`);
+  });
+
+  it("previews the Release branch's head the person saw, and refuses any other, naming the head", async () => {
+    const r = await room();
+    const stale = await candidatePreview(r, COMMIT_A);
+    expect([stale.status, stale.code, stale.body.error.details?.candidate_sha]).toEqual([409, "release_candidate_stale", COMMIT_B]);
+    expect((await candidatePreview(r, COMMIT_B, AGENT)).code).toBe("not_allowed");
+    expect((await candidatePreview(r, COMMIT_B, MEMBER)).code).toBe("not_allowed");
+    const asked = await candidatePreview(r, COMMIT_B);
+    expect(asked.status, JSON.stringify(asked.body)).toBe(200);
+    expect(asked.body).toMatchObject({ task_id: TASK_B, commit_sha: COMMIT_B, state: "queued" });
+  });
+
+  it("previews a promotion's merge commit, which names no task", async () => {
+    const r = await room();
+    await promoted(r);
+    // The Preview branch's head isn't the candidate once the branches differ.
+    const preview = await candidatePreview(r, COMMIT_B);
+    expect([preview.status, preview.code]).toEqual([409, "release_candidate_stale"]);
+    const asked = await candidatePreview(r, PROMOTED);
+    expect(asked.status, JSON.stringify(asked.body)).toBe(200);
+    expect(asked.body).toMatchObject({ task_id: null, commit_sha: PROMOTED, state: "queued", merges: { included: [], excluded: [] } });
+    // The promoted task's review must meet the room's reviewer rule now (ruling 46).
+    await inRoom(r.id, (sql) => {
+      sql.exec("UPDATE task_change SET reviewer_id = 'agt_pw_reviewer' WHERE task_id = ?", TASK_B);
+      sql.exec("UPDATE workspace SET require_person_review = 1");
+    });
+    expect((await candidatePreview(r, PROMOTED)).code).toBe("reviewer_rule_changed");
+    await inRoom(r.id, (sql) => sql.exec("UPDATE workspace SET require_person_review = 0"));
+    // A commit that is neither a task's merge nor a promotion's is never previewed, even when the room's record names it,
+    // decided before whether a preview is already on its way.
+    await inRoom(r.id, (sql) => sql.exec("UPDATE release_promotion SET state = 'failed', merge_sha = NULL, reason = 'promotion_not_merged'"));
+    expect((await candidatePreview(r, PROMOTED)).code).toBe("commit_not_releasable");
+  });
+});

@@ -115,6 +115,10 @@ pub(super) fn live_release(sql: &SqlStorage) -> R<Option<(String, String)>> {
 /// Whether a merge of the room's was called on GitHub and isn't recorded as ended: GitHub's head can be ahead of the
 /// room's record until the job confirms it.
 pub(super) fn merge_in_flight(sql: &SqlStorage) -> R<bool> {
+    // A promotion's merge called and not yet settled moves the Release branch the same way (issue 835, slice R5).
+    if super::release_promotion::called_in_flight(sql)? {
+        return Ok(true);
+    }
     Ok(!rows(
         sql,
         "SELECT 1 AS found FROM task_change
@@ -249,7 +253,7 @@ fn recorded_compare(sql: &SqlStorage, live: &str, candidate: &str) -> R<Option<L
 }
 
 /// `getReleaseCandidate`: the Release branch's head, as the room and GitHub know it, for a person in the room who isn't
-/// a guest. `{ branch, sha, task_id, task_ids_since_live, live_release_id, verified_at, state }`. `state` is `ready`,
+/// a guest. `{ branch, sha, preview_sha, task_id, task_ids_since_live, live_release_id, verified_at, state }`. `state` is `ready`,
 /// `unverified` (GitHub didn't answer, or the room's record names no head), `unexpected` or `would_discard_live`. Only
 /// tasks the caller may see are named.
 pub(super) fn candidate_view(
@@ -303,13 +307,38 @@ pub(super) fn candidate_view(
         .and_then(|row| row["seq"].as_i64()),
         None => Some(0),
     };
+    // With a separate Release branch (issue 835, slice R5) its moves are its start and promotions, which name no task: the
+    // tasks are the Preview branch's merges between the commit what's live came from and the one the head came from.
+    let separate = super::release_branch_setup::ready_branch(sql)?.is_some();
+    let range = if separate {
+        let preview_seq = |sha: &str| -> R<Option<i64>> {
+            Ok(rows(
+                sql,
+                "SELECT max(seq) AS seq FROM release_branch_move WHERE branch_role = 'preview' AND sha = ?",
+                vec![sha.into()],
+            )?
+            .first()
+            .and_then(|row| row["seq"].as_i64()))
+        };
+        let from = match &live {
+            Some((_, commit)) => preview_seq(&super::release_promotion::source_of(sql, commit)?)?,
+            None => Some(0),
+        };
+        let to = match super::release_promotion::release_source(sql)? {
+            Some(source) => preview_seq(&source)?,
+            None => None,
+        };
+        from.zip(to).map(|(from, to)| ("preview", from, to))
+    } else {
+        since.map(|since| ("release", since, i64::MAX))
+    };
     let mut task_ids = Vec::new();
-    if let Some(since) = since {
+    if let Some((role, since, upto)) = range {
         for row in rows(
             sql,
             "SELECT DISTINCT task_id FROM release_branch_move
-              WHERE branch_role = 'release' AND kind = 'merge' AND seq > ? AND task_id IS NOT NULL ORDER BY seq DESC LIMIT 50",
-            vec![since.into()],
+              WHERE branch_role = ? AND kind = 'merge' AND seq > ? AND seq <= ? AND task_id IS NOT NULL ORDER BY seq DESC LIMIT 50",
+            vec![role.into(), since.into(), upto.into()],
         )? {
             if let Some(task) = text(&row["task_id"]) {
                 if visible(&task)? {
@@ -338,6 +367,8 @@ pub(super) fn candidate_view(
     Ok(json!({
         "branch": releasing_branch(sql)?,
         "sha": head,
+        // The Preview branch's head as the room recorded it (issue 835, slice R5): what a promotion names, a commit only.
+        "preview_sha": super::release_moves::preview_head(sql)?,
         "task_id": head_task,
         "task_ids_since_live": task_ids,
         "live_release_id": live_shown,
@@ -467,6 +498,14 @@ impl Workspace {
         if !still || merge_in_flight(&sql).unwrap_or(true) {
             return;
         }
+        self.file_unexpected_finding().await;
+    }
+
+    /// Files the finding `release_branch_unexpected` about the room, by its ID, for operators, and logs it by code: a
+    /// release's check once its rows still agree, and a promotion's job when it reads the Release branch elsewhere than
+    /// the room recorded (ruling 46).
+    pub(super) async fn file_unexpected_finding(&self) {
+        let sql = self.state.storage().sql();
         let room = super::release_driver::room_id(&sql);
         console_error!(
             "release: the Release branch isn't where Podster left it: room={room} code={UNEXPECTED_FINDING}"

@@ -1413,8 +1413,28 @@ CREATE TABLE IF NOT EXISTS outbox_idea_notice (event_id TEXT NOT NULL, recipient
   kind TEXT NOT NULL CHECK (kind IN ('idea_submitted', 'idea_accepted', 'idea_rejected', 'idea_duplicate', 'idea_reopened')),
   PRIMARY KEY (event_id, recipient_principal_id)) WITHOUT ROWID;
 ",
-// Step 97, pending (issue 846, slice P5; #835 R5's PR 953 takes step 96, so this is written as the next entry after main's
-// last until 953 merges, then rebased after it; PAID-TASKS.md section 2.3 and the owner's ACH decision of 2026-12-04, ruling 43): what
+// Step 96 (issue 835, slice R5; docs/spec/RELEASE-BRANCHES.md 3.4 and spike R1): the job's record of a promotion a person
+// asked for, one row a promotion in step 89's `release_promotion`, which has no place for it. The repository and the
+// configuration version it was asked under, so a pass in another repository or after a change of branch is refused; the
+// Release branch's head the room had recorded then (`release_before`), which the merge commit's first parent must be; the
+// pull request's number once the merge App opened or found it; when the review status was set and when the merge was
+// called, each written before its call to GitHub, so a later pass never asks twice without reading first; and the job's
+// count and next turn, null when none is owed. Commits, a number, IDs and times: **never a branch name**, which comes from
+// the room's settings at each pass. Named by the promotion's ID without a reference, as step 89's tables name theirs. A
+// new table, so the step runs again safely; forward-only. The room's erasure empties it.
+"
+CREATE TABLE IF NOT EXISTS release_promotion_job (promotion_id TEXT PRIMARY KEY CHECK (length(promotion_id) BETWEEN 1 AND 128),
+  provider_repo_id INTEGER NOT NULL CHECK (typeof(provider_repo_id) = 'integer' AND provider_repo_id > 0),
+  config_version INTEGER NOT NULL CHECK (typeof(config_version) = 'integer' AND config_version >= 0),
+  release_before TEXT NOT NULL CHECK (length(release_before) BETWEEN 1 AND 64),
+  marked_at INTEGER CHECK (marked_at IS NULL OR typeof(marked_at) = 'integer'),
+  called_at INTEGER CHECK (called_at IS NULL OR typeof(called_at) = 'integer'),
+  passes INTEGER NOT NULL CHECK (typeof(passes) = 'integer' AND passes >= 0),
+  next_at INTEGER CHECK (next_at IS NULL OR typeof(next_at) = 'integer'),
+  updated_at INTEGER NOT NULL CHECK (typeof(updated_at) = 'integer')) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS release_promotion_job_due ON release_promotion_job (next_at);
+",
+// Step 97 (issue 846, slice P5; PAID-TASKS.md section 2.3 and the owner's ACH decision of 2026-12-04, ruling 43): what
 // funding through Checkout needs beside step 86's record, one row a record, made with it. `checkout_attempt` counts the
 // Checkout Sessions opened for the record and names the Stripe idempotency step of the latest (`checkout_<n>`), so a
 // retried command makes one session and a new Checkout after an expiry or a failed ACH debit makes a new one.

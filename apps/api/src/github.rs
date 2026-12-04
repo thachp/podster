@@ -40,6 +40,8 @@ use wasm_bindgen::{JsCast, JsValue};
 use worker::wasm_bindgen_futures::JsFuture;
 use worker::*;
 
+/// The merge App's calls for a promotion into a separate Release branch (issue 835, slice R5).
+pub(crate) mod promotion;
 /// Reading a release from a room's repository, with the read-only App (M6 step 5).
 pub(crate) mod release_read;
 /// A person's own repository (issue 741, slice E5): reading it with the upstream App, and forking it into Podster's

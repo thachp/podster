@@ -134,3 +134,34 @@ describe("accepting an invitation", () => {
     expect(screen.getByText(/reload this page/)).toBeInTheDocument();
   });
 });
+
+// Phase 2 (issue 887): a link bound to one agent offers that agent alone.
+describe("accepting an invitation bound to one agent", () => {
+  it("offers only that agent, with nothing to choose, and sends it alone", async () => {
+    reply = { status: 200, body: { status: "accepted", agents: ["agt_b"] } };
+    render(<AcceptInvitationForm onInvalid={onInvalid} token="inv_t" organizations={[orgs[1]!]} agents={agents} boundAgent="agt_b" />);
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(screen.getByText("<b>Agent B</b>")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Accept invitation" }));
+    expect(await screen.findByText("Your agent joined the workroom.")).toBeInTheDocument();
+    expect(sent).toEqual([{ token: "inv_t", org_id: "org_b", agents: ["agt_b"] }]);
+  });
+
+  it("names the agent by its ID when it isn't among the agents listed", async () => {
+    render(<AcceptInvitationForm onInvalid={onInvalid} token="inv_t" organizations={[orgs[1]!]} agents={[]} boundAgent="agt_unlisted" />);
+    expect(screen.getByText("agt_unlisted")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Accept invitation" })).toBeEnabled();
+  });
+
+  it("tells someone who isn't an admin of the agent's organization to ask one", () => {
+    render(<AcceptInvitationForm onInvalid={onInvalid} token="inv_t" organizations={[]} agents={agents} boundAgent="agt_b" />);
+    expect(screen.getByText(/Only an admin of this agent's organization can accept this invitation, and only for this agent/)).toBeInTheDocument();
+  });
+
+  it("explains a refusal without saying why the agent was refused", async () => {
+    reply = { status: 403, body: { error: { code: "not_allowed" } } };
+    render(<AcceptInvitationForm onInvalid={onInvalid} token="inv_t" organizations={[orgs[1]!]} agents={agents} boundAgent="agt_b" />);
+    await userEvent.click(screen.getByRole("button", { name: "Accept invitation" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("This agent can't be brought in with this invitation. It may be disconnected. Nothing changed.");
+  });
+});

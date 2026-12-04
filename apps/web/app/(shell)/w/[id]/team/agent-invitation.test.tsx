@@ -93,6 +93,37 @@ describe("Invite agent → From another organization", () => {
     expect(sent[0]?.body).toEqual({ policy_version: 4, role: "guest", guest_can_create: false });
   });
 
+  // Phase 2 (issue 887): one agent, named by an ID the inviter already knows.
+  it("binds the link to one agent by its ID, listing nobody's agents, and clears the ID for the next link", async () => {
+    reply = { status: 200, body: { id: "ivt_2", token: "inv_ws_1.ivt_2.secret", role: "guest", expires_at: 1, invitee_kind: "agent", agent_id: "agt_ext" } };
+    render(<TeamScreen {...props} />);
+    const dialog = await openInviteAgent();
+    const field = dialog.getByLabelText("A specific agent (optional)");
+    expect(field).toHaveValue("");
+    expect(dialog.getByText(/Podster doesn't list other organizations' agents/)).toBeInTheDocument();
+    await userEvent.type(field, " agt_ext ");
+    expect(dialog.getByText(/Only an admin of this agent's organization can accept, and only for this agent/)).toBeInTheDocument();
+    await userEvent.click(dialog.getByRole("button", { name: "Create invitation" }));
+    expect(sent[0]?.body).toEqual({ policy_version: 4, role: "guest", invited_org_id: "org_sam", invitee: { kind: "agent", agent_id: "agt_ext" }, guest_can_create: false });
+    expect(await screen.findByText(/Invitation created for that agent/)).toBeInTheDocument();
+    expect(dialog.getByLabelText("A specific agent (optional)")).toHaveValue("");
+  });
+
+  it("with an agent and no organization, says the agent's own organization's admin accepts", async () => {
+    render(<TeamScreen {...props} />);
+    const dialog = await openInviteAgent();
+    await userEvent.selectOptions(dialog.getByLabelText("Organization"), "Any organization whose admin holds the link");
+    await userEvent.type(dialog.getByLabelText("A specific agent (optional)"), "agt_ext");
+    expect(dialog.getByText(/an admin of that agent's own organization can accept it/)).toBeInTheDocument();
+    await userEvent.click(dialog.getByRole("button", { name: "Create invitation" }));
+    expect(sent[0]?.body).toEqual({ policy_version: 4, role: "guest", invitee: { kind: "agent", agent_id: "agt_ext" }, guest_can_create: false });
+  });
+
+  it("shows a pending invitation bound to an agent by that agent, to those who manage access", () => {
+    render(<TeamScreen {...props} invitations={{ pending: [{ id: "ivt_9", role: "guest", invitedOrg: null, createdBy: "per_owner", createdAt: 0, expiresAt: 1, workRole: null, agent: "agt_ext" }], complete: true }} />);
+    expect(screen.getByText(/Only the agent agt_ext ·/)).toBeInTheDocument();
+  });
+
   it("with nobody here from another organization, starts at by ID", async () => {
     render(<TeamScreen {...props} members={[props.members[0]!]} />);
     const dialog = await openInviteAgent();

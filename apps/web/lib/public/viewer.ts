@@ -24,7 +24,8 @@ export async function pageViewer(request: Request, gateway: Gateway | undefined,
     // A page read isn't a cross-site write, and the session read has no use for these.
     headers.delete("origin");
     headers.delete("content-type");
-    const response = await gateway.fetch(new URL("/api/auth/get-session?disableRefresh=true", appUrl).toString(), { headers });
+    // A redirect is never followed: anything but the session read's own 200, a 3xx included, is anonymous.
+    const response = await gateway.fetch(new URL("/api/auth/get-session?disableRefresh=true", appUrl).toString(), { headers, redirect: "manual" });
     if (response.status !== 200) return null;
     const session = (await response.json()) as { user?: { name?: unknown } } | null;
     const name = session?.user?.name;

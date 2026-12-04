@@ -185,6 +185,20 @@ describe("GET /p/{handle}", () => {
       quiet.mockRestore();
     });
 
+    it("follows no redirect from the session read, and treats any 3xx as anonymous", async () => {
+      const anonymous = await (await get(HANDLE)).text();
+      const inits: RequestInit[] = [];
+      for (const status of [301, 302, 303, 307, 308]) {
+        env.GATEWAY.fetch = vi.fn(async (_url: string, init: RequestInit = {}) => {
+          inits.push(init);
+          return new Response(JSON.stringify({ user: { name: "Sam Rivera" } }), { status, headers: { location: "https://evil.example/" } });
+        });
+        const response = await get(HANDLE, { headers: { cookie: COOKIE } });
+        expect([await response.text(), response.headers.get("cache-control")], String(status)).toEqual([anonymous, "no-store, no-transform"]);
+      }
+      expect(inits.map((init) => init.redirect)).toEqual(Array(5).fill("manual"));
+    });
+
     it("answers a not-found the same for everyone, and asks for no session first", async () => {
       const response = await get(`pub_${"b".repeat(32)}`, { headers: { cookie: COOKIE } });
       expect(response.status).toBe(404);

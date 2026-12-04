@@ -15,7 +15,7 @@
  * (fail closed), and more than the reservation when a run overshot. A decision that never ran settles at zero.
  */
 import type { RunDecisionRecord } from "./policy.js";
-import { isSpecialistRun, type SpecialistRun } from "./specialists.js";
+import { isSpecialistRecord, isSpecialistRun, type SpecialistRun } from "./specialists.js";
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
 export const dayOf = (now: number) => Math.floor(now / DAY_MS);
@@ -158,6 +158,11 @@ export type RunEntry = {
    * the submit or release that follows it; null or absent for a plain run, before a run, or in a record from before.
    */
   specialist_run?: SpecialistRun | null;
+  /**
+   * The same, as a whole record (slice 6): an Auto run's delegations in order, or an explicit run's one entry. Written in
+   * place of `specialist_run`; null or absent when there's none.
+   */
+  specialist_runs?: SpecialistRun[] | null;
   retry_at: number | null;
   attempts: { day: number; count: number };
   updated_at: number;
@@ -324,6 +329,7 @@ export function checkRuns(v: unknown): string | null {
       return `${at}.report`;
     if (e.unlinked !== undefined && e.unlinked !== null && typeof e.unlinked !== "boolean") return `${at}.unlinked`;
     if (e.specialist_run !== undefined && e.specialist_run !== null && !isSpecialistRun(e.specialist_run)) return `${at}.specialist_run`;
+    if (e.specialist_runs !== undefined && e.specialist_runs !== null && !isSpecialistRecord(e.specialist_runs)) return `${at}.specialist_runs`;
     if (e.no_code !== undefined && e.no_code !== null && typeof e.no_code !== "boolean") return `${at}.no_code`;
     const blocked = e.blocked;
     if (blocked !== undefined && blocked !== null && (!isObj(blocked) || !isHash(blocked.input_hash) || !isHash(blocked.facts_hash))) return `${at}.blocked`;

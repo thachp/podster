@@ -32,12 +32,28 @@
  */
 import type { GateCounts, RunAdapter, RunHandle, RunReport, RunStart, RunStatus, ScratchCounts, StopResult } from "./adapter.js";
 import { RunBroker, type BrokerRefusal, type BrokerRequest, type Forward, type HardStop, type ProviderProfile } from "./broker.js";
-import type { Adapter, RunFacts } from "./policy.js";
+import { RESULT_TOOL, type Adapter, type RunFacts } from "./policy.js";
 import { CHANGE_TYPES } from "./pull-text.js";
 import type { Clock, Diagnostics, Logger } from "./runtime.js";
-import { specialistFactsHold, specialistSkill } from "./specialists.js";
+import {
+  autoSkill,
+  AUTO,
+  decideDelegation,
+  DELEGATE_TOOL,
+  delegateFacts,
+  DELEGATED_FRAME,
+  delegatePrompt,
+  delegationText,
+  MAX_DELEGATIONS,
+  MAX_RECORD_ENTRIES,
+  specialistFactsHold,
+  specialistSkill,
+  type Delegation,
+  type SpecialistId,
+  type SpecialistOutcome,
+} from "./specialists.js";
 import { isToolchainList, toolchainEnv, toolchainLine, type Toolchain } from "./toolchains.js";
-import { decideToolCall, MAX_RESULT_FILES, MAX_SUMMARY_CHARS, parseRunResult, TASK_FOLDER_IN_CONTAINER, type AllowedCall, type ToolCall, type ToolDecision } from "./tool-policy.js";
+import { decideToolCall, MAX_RESULT_FILES, MAX_SUMMARY_CHARS, parseRunResult, TASK_FOLDER_IN_CONTAINER, type AllowedCall, type RunResult, type ToolCall, type ToolDecision } from "./tool-policy.js";
 
 /** An error's message when it's a bare code, as Runner's own errors are; `unknown` for anything else. */
 export function codeOf(error: unknown): string {
@@ -109,15 +125,41 @@ export function runFrame(facts: Pick<RunFacts, "tools" | "shell" | "network"> & 
     UNTRUSTED_FRAME,
     ...(skill === null ? [] : [skill]),
     `Your tools in this run: ${tools.length > 0 ? tools.join(", ") : "none"}, and the structured result.${shell ? "" : " There is no shell: you can't run commands, tests, builds, package managers or tools such as wrangler."}`,
-    facts.network.length > 0
-      ? `Network: only HTTPS, on port 443, to exactly these hosts: ${facts.network.join(", ")}. It goes through Runner's proxy, which the container's HTTPS_PROXY already names, so tools that read it, such as npm, use it without setup. Nothing else is reachable: no other host or subdomain, no plain HTTP, no other port and no IP address.`
-      : "Network: none. There is no network in this run: nothing outside the task's container is reachable, so don't plan to install packages (npm install, pip install), fetch anything or deploy. Work with the files that are there.",
+    networkLine(facts.network),
     ...(toolchains === null ? [] : [toolchains]),
     // Only whether a checkout exists is read: the repository's name and branch never reach the frame.
     facts.repository ? REPOSITORY_GUIDANCE : NO_REPOSITORY_GUIDANCE,
     LIMITS_GUIDANCE,
   ].join("\n");
 }
+
+/** The run's network in Runner's fixed words, from the owner's policy. */
+function networkLine(network: readonly string[]): string {
+  return network.length > 0
+    ? `Network: only HTTPS, on port 443, to exactly these hosts: ${network.join(", ")}. It goes through Runner's proxy, which the container's HTTPS_PROXY already names, so tools that read it, such as npm, use it without setup. Nothing else is reachable: no other host or subdomain, no plain HTTP, no other port and no IP address.`
+    : "Network: none. There is no network in this run: nothing outside the task's container is reachable, so don't plan to install packages (npm install, pip install), fetch anything or deploy. Work with the files that are there.";
+}
+
+/**
+ * The frame of an Auto run's lead (issue 749, slice 6): Runner's fixed frame, the fixed Auto skill naming each specialist
+ * it may delegate to with that specialist's tools in this run, and the run's network and repository lines, which the
+ * specialists work under. The lead itself has only `delegate` and the structured result.
+ */
+export function leadFrame(facts: Pick<RunFacts, "tools" | "shell" | "network" | "specialist" | "delegates"> & { repository?: RunFacts["repository"] }): string {
+  return [
+    UNTRUSTED_FRAME,
+    autoSkill(facts),
+    "Your tools in this run: delegate, and the structured result. You read, change and run nothing yourself.",
+    networkLine(facts.network),
+    facts.repository ? REPOSITORY_GUIDANCE : NO_REPOSITORY_GUIDANCE,
+    LIMITS_GUIDANCE,
+  ].join("\n");
+}
+
+/** The run ID of an Auto run's `n`th specialist run (1-based), derived from the run's own, so a restart can reap it. */
+export const delegateRef = (run_ref: string, n: number) => `${run_ref}-d${n}`;
+/** Every run ID an Auto run's specialists may have had. */
+export const delegateRefs = (run_ref: string) => Array.from({ length: MAX_DELEGATIONS }, (_, i) => delegateRef(run_ref, i + 1));
 
 /**
  * The summary's limit in words, on the schema's field as well as its bound (2026-11-27: `result_summary_too_long` twice
@@ -277,6 +319,11 @@ export type ModelAnswer = { ok: true; status: number; body: Uint8Array } | { ok:
 
 // ---- The driver ----
 
+/** An Auto lead's allowed `delegate` call, as Runner will run it. */
+export type DelegateCall = { call_id: string; tool: typeof DELEGATE_TOOL; specialist: SpecialistId; note: string };
+/** What the pre-tool hook answers: a tool decision, or an Auto lead's allowed delegation. */
+export type GateDecision = ToolDecision | { allow: true; call: DelegateCall };
+
 /** What a driver gets for one run. */
 export interface DriverSession {
   readonly run_ref: string;
@@ -293,7 +340,7 @@ export interface DriverSession {
   /** Aborts when Runner stops the run. */
   readonly signal: AbortSignal;
   /** The pre-tool hook: refuses, or lets the call on to `tool`. */
-  check(call: ToolCall): ToolDecision;
+  check(call: ToolCall): GateDecision;
   /** Runs an allowed call in the task's container. The only way a tool runs. */
   tool(call: ToolCall): Promise<ToolOutput>;
   /** A model request, through the run's broker. The only way to the provider. */
@@ -323,7 +370,7 @@ export interface AgentDriver {
 
 // ---- Progress ----
 
-export type ProgressKind = "started" | "tool_refused" | "tool_ran" | "model_request" | "model_refused" | "halted" | "ended";
+export type ProgressKind = "started" | "tool_refused" | "tool_ran" | "model_request" | "model_refused" | "halted" | "ended" | "delegation_started" | "delegation_ended";
 /** IDs, codes and counts only. */
 export type ProgressEvent = {
   run_ref: string;
@@ -380,6 +427,23 @@ function bounded(text: string, max: number): string {
 }
 
 const callIdOf = (call: unknown): string | null => (typeof call === "object" && call !== null && typeof (call as { call_id?: unknown }).call_id === "string" ? (call as { call_id: string }).call_id : null);
+const CALL_ID = /^[A-Za-z0-9_.:-]{1,128}$/;
+const isDelegateCall = (call: unknown): call is { call_id: string; tool: typeof DELEGATE_TOOL; input: unknown } =>
+  typeof call === "object" && call !== null && !Array.isArray(call) && (call as { tool?: unknown }).tool === DELEGATE_TOOL;
+
+/**
+ * Whose calls a session's hook and tools answer: the run itself (a plain or explicit run), an Auto run's lead, which has
+ * only `delegate` and the result, or one of its delegations, under that specialist's own narrowed facts. Each has its own
+ * counts and its own set of refused calls; a delegation's counts are added to the run's too.
+ */
+type Scope = {
+  kind: "run" | "lead" | "delegation";
+  facts: Pick<RunFacts, "tools" | "shell" | "result_tool">;
+  counts: { tool_calls: number; refusals: number };
+  refused: Set<string>;
+};
+/** One specialist run an Auto run started: its run ID and, once begun, the driver's run. */
+type Child = { ref: string; run: DriverRun | null };
 
 /** The run interface, as the lifecycle's adapter. */
 export class SupervisedAdapter implements RunAdapter {
@@ -429,21 +493,23 @@ export class SupervisedAdapter implements RunAdapter {
    * driver's process tree are killed before anything is confirmed, so a previous process's run never reads as stopped
    * while it still goes.
    */
-  async confirmStopped(run_ref: string): Promise<boolean> {
+  async confirmStopped(run_ref: string, opts: { delegations?: boolean } = {}): Promise<boolean> {
     const live = this.live.get(run_ref);
     if (live?.active) return false;
+    // An Auto run's specialists each ran under a run ID of their own (slice 6): theirs are reaped and confirmed too.
+    const refs = live ? live.refs() : [run_ref, ...(opts.delegations === true ? delegateRefs(run_ref) : [])];
     try {
       if (!live) {
         const drivers = Object.values(this.deps.drivers).filter((d): d is AgentDriver => d !== undefined);
         // Bounded like a stop's steps: a reap that hangs reads as not stopped, never as a wait without end.
         const settled = new AbortController();
-        const reaped = Promise.all([this.deps.sandbox.kill(run_ref), ...drivers.map((d) => d.reap(run_ref))]).then(() => true, () => false).finally(() => settled.abort());
+        const reaped = Promise.all([this.deps.sandbox.kill(run_ref), ...drivers.flatMap((d) => refs.map((ref) => d.reap(ref)))]).then(() => true, () => false).finally(() => settled.abort());
         const late = this.deps.clock.idle(STOP_STEP_MS, settled.signal).then(() => (settled.signal.aborted ? new Promise<boolean>(() => undefined) : false));
         if (!(await Promise.race([reaped, late]))) return false;
       }
       // Each confirmation bounded like a stop's steps: one that never answers reads as not stopped, so a held run is
       // asked again at the next pass and the lifecycle never waits without end (step 12's harness).
-      for (const driver of Object.values(this.deps.drivers)) if (driver && !(await this.bounded(() => driver.confirmGone(run_ref)))) return false;
+      for (const driver of Object.values(this.deps.drivers)) for (const ref of refs) if (driver && !(await this.bounded(() => driver.confirmGone(ref)))) return false;
       if (!(await this.bounded(() => this.deps.sandbox.gone(run_ref)))) return false;
     } catch {
       return false;
@@ -473,6 +539,13 @@ class LiveRun {
   private readonly refused = new Set<string>();
   /** The gate's counts (issue 749, slice 5): calls that ran in the container, and calls refused at the hook or here. */
   private readonly counts: GateCounts = { tool_calls: 0, refusals: 0 };
+  /** Under Auto (slice 6): each delegation the gate saw, in order; the specialist runs started; the one running now. */
+  private readonly delegations: Delegation[] = [];
+  private readonly children: Child[] = [];
+  private child: Child | null = null;
+  /** A `delegate` call the hook allowed, until it reaches `tool`: no other may be allowed meanwhile. */
+  private reserved: string | null = null;
+  private readonly scope: Scope;
   private driverRun: DriverRun | null = null;
   private readonly started: number;
   private resolveDone: (report: RunReport) => void = () => undefined;
@@ -495,7 +568,15 @@ class LiveRun {
     this.deps = deps;
     this.started = deps.clock.now();
     const done = new Promise<RunReport>((resolve) => (this.resolveDone = resolve));
-    this.handle = { done, stop: () => this.halt("stopped"), gate: () => ({ ...this.counts }) };
+    this.handle = { done, stop: () => this.halt("stopped"), gate: () => this.gateCounts() };
+    const auto = run.facts.specialist === AUTO;
+    this.scope = {
+      kind: auto ? "lead" : "run",
+      // The lead runs nothing in the container: only `delegate`, decided apart, and the result.
+      facts: auto ? { tools: [], shell: false, result_tool: run.facts.result_tool } : run.facts,
+      counts: this.counts,
+      refused: this.refused,
+    };
     // Run time is Runner's own timer, from now: the SDK has none (spike B ruling 4), and a start that hangs counts too.
     void deps.clock.idle(run.facts.caps.run_time_ms, this.timer.signal).then(() => {
       if (!this.timer.signal.aborted) void this.halt("run_time");
@@ -505,6 +586,34 @@ class LiveRun {
   /** Neither ended by itself nor stopped by Runner. */
   get active() {
     return this.reason === null && !this.ended;
+  }
+
+  /** Every run ID this run's driver ran under: the run's own, then each specialist run's under Auto. */
+  refs(): string[] {
+    return [this.run.run_ref, ...this.children.map((c) => c.ref)];
+  }
+
+  private gateCounts(): GateCounts {
+    return { ...this.counts, ...(this.scope.kind === "lead" ? { delegations: this.delegations.map((d) => ({ ...d })) } : {}) };
+  }
+
+  /** A driver's session for this run (`scope` "run" or "lead") or one of its delegations. */
+  private session(ref: string, prompt: UntrustedPrompt, frame: string, scope: Scope, signal: AbortSignal): DriverSession {
+    const facts = this.run.facts;
+    return {
+      run_ref: ref,
+      prompt,
+      frame,
+      toolchains: [...this.spec.toolchains],
+      allowed_tools: scope.kind === "lead" ? [DELEGATE_TOOL, scope.facts.result_tool] : [...scope.facts.tools.filter((t) => t !== "shell" || scope.facts.shell), scope.facts.result_tool],
+      result_schema: RESULT_SCHEMA,
+      limits: { turns: facts.caps.turns, max_tokens: facts.caps.max_tokens, output_tokens: facts.caps.output_tokens, run_time_ms: facts.caps.run_time_ms },
+      provider: { api_key: PLACEHOLDER_KEY },
+      signal,
+      check: (call) => this.check(call, scope),
+      tool: (call) => this.tool(call, scope),
+      model: (request) => this.model(request),
+    };
   }
 
   async begin() {
@@ -519,20 +628,7 @@ class LiveRun {
       throw new Error("halted");
     }
     const facts = this.run.facts;
-    const session: DriverSession = {
-      run_ref: this.run.run_ref,
-      prompt: this.prompt,
-      frame: runFrame(facts),
-      toolchains: [...this.spec.toolchains],
-      allowed_tools: [...facts.tools.filter((t) => t !== "shell" || facts.shell), facts.result_tool],
-      result_schema: RESULT_SCHEMA,
-      limits: { turns: facts.caps.turns, max_tokens: facts.caps.max_tokens, output_tokens: facts.caps.output_tokens, run_time_ms: facts.caps.run_time_ms },
-      provider: { api_key: PLACEHOLDER_KEY },
-      signal: this.abort.signal,
-      check: (call) => this.check(call),
-      tool: (call) => this.tool(call),
-      model: (request) => this.model(request),
-    };
+    const session = this.session(this.run.run_ref, this.prompt, this.scope.kind === "lead" ? leadFrame(facts) : runFrame(facts), this.scope, this.abort.signal);
     this.emit("started");
     const driverRun = await this.driver.begin(session);
     this.driverRun = driverRun;
@@ -582,14 +678,17 @@ class LiveRun {
     return this.stopping;
   }
 
-  /** The cancel and the kill at once, then both confirmations at once; each step bounded, and a throw or time-out fails it. */
+  /**
+   * The cancels and the kill at once, then every confirmation at once; each step bounded, and a throw or time-out fails
+   * it. Under Auto, each specialist run the lead started is cancelled and confirmed too, by its own run ID.
+   */
   private async kill(): Promise<StopResult> {
     const ref = this.run.run_ref;
-    const driverRun = this.driverRun;
-    const [cancelled, killed] = await Promise.all([this.within(async () => void (await driverRun?.cancel())), this.within(() => this.deps.sandbox.kill(ref))]);
-    if (!cancelled.ok || !killed.ok) return "unknown";
-    const [driverGone, containerGone] = await Promise.all([this.within(() => this.driver.confirmGone(ref)), this.within(() => this.deps.sandbox.gone(ref))]);
-    return driverGone.ok && driverGone.value === true && containerGone.ok && containerGone.value === true ? "stopped" : "unknown";
+    const runs = [this.driverRun, ...this.children.map((c) => c.run)];
+    const [killed, ...cancelled] = await Promise.all([this.within(() => this.deps.sandbox.kill(ref)), ...runs.map((r) => this.within(async () => void (await r?.cancel())))]);
+    if (!killed.ok || cancelled.some((c) => !c.ok)) return "unknown";
+    const [containerGone, ...driverGone] = await Promise.all([this.within(() => this.deps.sandbox.gone(ref)), ...this.refs().map((r) => this.within(() => this.driver.confirmGone(r)))]);
+    return containerGone.ok && containerGone.value === true && driverGone.every((g) => g.ok && g.value === true) ? "stopped" : "unknown";
   }
 
   /** `work`, or a failure if it throws or takes longer than `STOP_STEP_MS`. */
@@ -647,7 +746,7 @@ class LiveRun {
       result = parsed.ok ? parsed.value : null;
     }
     this.emit("ended", code ?? status);
-    const report: RunReport = { status, spent_micro_usd: this.broker.totals.spent_micro_usd, result, stop_reason: code, stop_detail: this.detail, gate: { ...this.counts } };
+    const report: RunReport = { status, spent_micro_usd: this.broker.totals.spent_micro_usd, result, stop_reason: code, stop_detail: this.detail, gate: this.gateCounts() };
     const sandbox = this.deps.sandbox;
     if (status !== "succeeded" || !sandbox.scratch) return this.resolveDone(report);
     // Counted while the container is still there (it's stopped only once `done` settles), bounded; a failure counts nothing.
@@ -658,56 +757,173 @@ class LiveRun {
     });
   }
 
-  private check(call: ToolCall): ToolDecision {
+  /**
+   * The hook's decision. An Auto lead's `delegate` is decided by `decideDelegation`, never by the model: granted and
+   * advertised specialists only, one at a time, at most `MAX_DELEGATIONS`. A refusal of one Runner implements is recorded
+   * as `refused`. The lead's completed result needs a delegation that completed first.
+   */
+  private decide(call: ToolCall, scope: Scope): GateDecision {
+    if (scope.kind === "lead" && isDelegateCall(call)) {
+      if (typeof call.call_id !== "string" || !CALL_ID.test(call.call_id)) return { allow: false, reason: "call_invalid" };
+      const d = decideDelegation(this.run.facts, call.input, { running: this.reserved !== null || this.child !== null, started: this.children.length });
+      if (!d.allow) {
+        if (d.record !== null && this.delegations.length < MAX_RECORD_ENTRIES) this.delegations.push({ catalog_id: d.record, outcome: "refused", tool_calls: 0, refusals: 0 });
+        return { allow: false, reason: d.reason };
+      }
+      if (this.delegations.length >= MAX_RECORD_ENTRIES) return { allow: false, reason: "delegation_limit" };
+      if (new TextEncoder().encode(delegatePrompt(this.prompt.text, d.note)).byteLength > MAX_PROMPT_BYTES) return { allow: false, reason: "input_invalid" };
+      return { allow: true, call: { call_id: call.call_id, tool: DELEGATE_TOOL, specialist: d.catalog_id, note: d.note } };
+    }
+    const decision = decideToolCall(scope.facts, call);
+    if (scope.kind === "lead" && decision.allow && decision.call.tool === RESULT_TOOL && decision.call.result.status === "completed" && !this.delegations.some((d) => d.outcome === "completed"))
+      return { allow: false, reason: "delegation_missing" };
+    return decision;
+  }
+
+  private refuse(scope: Scope, code: string) {
+    scope.counts.refusals += 1;
+    if (scope !== this.scope) this.counts.refusals += 1;
+    this.emit("tool_refused", code);
+  }
+
+  private check(call: ToolCall, scope: Scope): GateDecision {
     if (!this.active) return { allow: false, reason: "run_stopped" };
     if (this.overTime()) {
       void this.halt("run_time");
       return { allow: false, reason: "run_stopped" };
     }
-    const decision = decideToolCall(this.run.facts, call);
+    const decision = this.decide(call, scope);
     if (!decision.allow) {
       const id = callIdOf(call);
-      if (id !== null) this.refused.add(id);
-      this.counts.refusals += 1;
+      if (id !== null) scope.refused.add(id);
       // A refused result names the rule it broke, so the log says which (the agent is told in fixed words).
       this.log("adapter.tool", "refused", decision.rule ?? decision.reason);
       // Which rule, as a code only: never the agent's words.
       if (decision.rule) this.deps.diagnostics?.record({ at: "adapter.tool", code: decision.rule, workspace: this.run.workspace_id, task: this.run.task_id, run_ref: this.run.run_ref });
-      this.emit("tool_refused", decision.rule ?? decision.reason);
+      this.refuse(scope, decision.rule ?? decision.reason);
+    } else if (decision.call.tool === DELEGATE_TOOL) {
+      this.reserved = decision.call.call_id;
     }
     return decision;
   }
 
-  private async tool(call: ToolCall): Promise<ToolOutput> {
+  private async tool(call: ToolCall, scope: Scope): Promise<ToolOutput> {
     if (!this.active) return STOPPED;
     if (this.overTime()) {
       void this.halt("run_time");
       return STOPPED;
     }
     const id = callIdOf(call);
-    if (id !== null && this.refused.has(id)) {
+    if (id !== null && scope.refused.has(id)) {
       // The hook refused it and the call came anyway: the driver failed open.
       void this.halt("refusal_ignored");
       return REFUSED;
     }
-    const decision = decideToolCall(this.run.facts, call);
-    if (!decision.allow) {
+    if (scope.kind === "lead" && isDelegateCall(call)) return this.delegation(call, id);
+    const decision = this.decide(call, scope);
+    if (!decision.allow || decision.call.tool === DELEGATE_TOOL) {
       // Refused here without the hook asking first: never run, and the run stops.
-      this.counts.refusals += 1;
-      this.emit("tool_refused", decision.reason);
+      this.refuse(scope, decision.allow ? "tool_not_allowed" : decision.reason);
       void this.halt("tool_refused_unchecked");
       return REFUSED;
     }
     if (decision.call.tool === this.run.facts.result_tool) return { ok: true, text: "" };
     let output: ToolOutput;
-    this.counts.tool_calls += 1;
+    scope.counts.tool_calls += 1;
+    if (scope !== this.scope) this.counts.tool_calls += 1;
     try {
+      // Every tool runs in the run's one container, a delegation's too: the same checkout and folder.
       output = await this.deps.sandbox.exec(this.run.run_ref, decision.call, this.abort.signal);
     } catch {
       output = FAILED;
     }
     this.emit("tool_ran");
     return { ok: output.ok === true, text: bounded(typeof output.text === "string" ? output.text : "", MAX_TOOL_OUTPUT_BYTES) };
+  }
+
+  /**
+   * An Auto lead's `delegate` that reached here: only the one call the hook allowed and reserved, decided again. Anything
+   * else never runs, and the run stops, as for any tool.
+   */
+  private async delegation(call: { call_id: string; input: unknown }, id: string | null): Promise<ToolOutput> {
+    const again = id !== null && this.reserved === id ? decideDelegation(this.run.facts, call.input, { running: this.child !== null, started: this.children.length }) : null;
+    if (!again?.allow) {
+      this.refuse(this.scope, again?.reason ?? "tool_not_allowed");
+      void this.halt("tool_refused_unchecked");
+      return REFUSED;
+    }
+    this.reserved = null;
+    return this.delegate(again.catalog_id, again.note);
+  }
+
+  /**
+   * Runs one specialist for the lead, to its end, and answers with its outcome and result in Runner's fixed words. It runs
+   * under its own run ID (`delegateRef`) with its own driver session: the specialist's narrowed facts, its fixed skill,
+   * the task's text with the lead's note, and its own counts. Its tools run in this run's container, its model requests
+   * go through this run's broker, so it shares the run's budget and time, and a stop of the run stops it too. A
+   * delegation still running when the run stops keeps no outcome here: the lifecycle's own names it.
+   */
+  private async delegate(catalog_id: SpecialistId, note: string): Promise<ToolOutput> {
+    const child: Child = { ref: delegateRef(this.run.run_ref, this.children.length + 1), run: null };
+    this.children.push(child);
+    this.child = child;
+    const entry: Delegation = { catalog_id, outcome: null, tool_calls: 0, refusals: 0 };
+    this.delegations.push(entry);
+    const facts = delegateFacts(this.run.facts, catalog_id);
+    const scope: Scope = { kind: "delegation", facts, counts: entry, refused: new Set() };
+    const abort = new AbortController();
+    const onAbort = () => abort.abort();
+    this.abort.signal.addEventListener("abort", onAbort, { once: true });
+    const halted = new Promise<{ kind: "halted" }>((resolve) => {
+      if (this.abort.signal.aborted) resolve({ kind: "halted" });
+      else this.abort.signal.addEventListener("abort", () => resolve({ kind: "halted" }), { once: true });
+    });
+    this.emit("delegation_started", catalog_id);
+    let outcome: SpecialistOutcome = "failed";
+    let result: RunResult | null = null;
+    try {
+      const prompt: UntrustedPrompt = { trust: "untrusted", origin: "podster_task", text: delegatePrompt(this.prompt.text, note) };
+      const run = await this.driver.begin(this.session(child.ref, prompt, `${runFrame(facts)}\n${DELEGATED_FRAME}`, scope, abort.signal));
+      child.run = run;
+      // Always handled, whatever happens meanwhile, so a rejection is never left unhandled.
+      const ended = run.done.then(
+        (o) => ({ kind: "done" as const, result: o.result }),
+        (error: unknown) => ({ kind: "threw" as const, error }),
+      );
+      if (!this.active) {
+        // Halted while the specialist's driver was beginning: cancel it now, whatever an earlier stop confirmed.
+        await this.stopping;
+        this.confirmed = false;
+        await this.stop();
+        return STOPPED;
+      }
+      const end = await Promise.race([ended, halted]);
+      if (end.kind === "done") {
+        const parsed = end.result === undefined || end.result === null ? null : parseRunResult(end.result);
+        result = parsed?.ok ? parsed.value : null;
+        outcome = result === null ? "failed" : result.status === "completed" ? "completed" : "blocked";
+      } else if (end.kind === "threw") {
+        const message = end.error instanceof Error ? end.error.message : "";
+        const code = /^[a-z][a-z0-9_]{0,63}$/.test(message) ? message : "sdk_error";
+        this.deps.diagnostics?.record({ at: "adapter.delegation", code, workspace: this.run.workspace_id, task: this.run.task_id, run_ref: child.ref, error: end.error });
+        outcome = (code === "max_turns" || code === "sdk_error") && this.broker.totals.turns >= this.run.facts.caps.turns ? "cap_reached" : "failed";
+      }
+    } catch (error) {
+      this.deps.diagnostics?.record({ at: "adapter.delegation", code: codeOf(error), workspace: this.run.workspace_id, task: this.run.task_id, run_ref: child.ref, error });
+      outcome = "failed";
+    } finally {
+      this.abort.signal.removeEventListener("abort", onAbort);
+    }
+    // The whole run stopped while this ran: its outcome is the run's, and the stop cancels this specialist with it.
+    if (!this.active) return STOPPED;
+    entry.outcome = outcome;
+    abort.abort();
+    // The specialist's own process tree ends now; the run's stop confirms it gone with the rest.
+    await this.within(async () => void (await child.run?.cancel()));
+    this.child = null;
+    this.log("adapter.delegation", "ended", outcome);
+    this.emit("delegation_ended", outcome);
+    return { ok: true, text: delegationText(catalog_id, outcome, result) };
   }
 
   private async model(request: BrokerRequest): Promise<ModelAnswer> {

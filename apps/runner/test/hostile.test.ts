@@ -28,6 +28,7 @@ import {
   type AgentDriver,
   type ContainerSpec,
   type DriverSession,
+  type GateDecision,
   type ProgressEvent,
   type ProviderAnswer,
   type ProviderTransport,
@@ -39,7 +40,7 @@ import { MemoryRunStore } from "../src/core/runs.js";
 import { lineLogger, type Clock } from "../src/core/runtime.js";
 import { MemoryStateStore } from "../src/core/state.js";
 import { MemorySecretStore } from "../src/core/storage.js";
-import type { AllowedCall, ToolCall, ToolDecision } from "../src/core/tool-policy.js";
+import type { AllowedCall, ToolCall } from "../src/core/tool-policy.js";
 import { TerminalPrompter, type Terminal } from "../src/node/prompter.js";
 import { AGENT, CODE, FakeGateway, ORIGIN, type Detail } from "./fake-gateway.js";
 import { leaksIn } from "./leaks.js";
@@ -289,7 +290,7 @@ const modelRequest = (text = "go"): BrokerRequest => ({
   body: enc.encode(JSON.stringify({ model: "model-small", max_tokens: 64_000, messages: [{ role: "user", content: text }] })),
 });
 
-type Attempt = { call_id: string; decision: ToolDecision; output: ToolOutput | null };
+type Attempt = { call_id: string; decision: GateDecision; output: ToolOutput | null };
 type Behaviour = (session: DriverSession, model: ModelDriver) => Promise<unknown>;
 
 /** A driver whose model does what `behaviour` says, as an SDK would: the hook (`check`) first, then the handler (`tool`). */

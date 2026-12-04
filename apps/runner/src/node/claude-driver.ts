@@ -50,6 +50,7 @@ import { createSdkMcpServer, query, tool, type HookCallback, type Options, type 
 import { z } from "zod";
 import { CLAUDE_MODEL, CLAUDE_MODELS, CLAUDE_PROFILE, PINNED_CLAUDE_CODE_VERSION, versionRefusal } from "../core/claude-profile.js";
 import { RESULT_TOOL } from "../core/policy.js";
+import { DELEGATE_DESCRIPTION } from "../core/specialists.js";
 import { refusalText, TASK_FOLDER_IN_CONTAINER } from "../core/tool-policy.js";
 import type { AgentDriver, DriverOutcome, DriverRun, DriverSession } from "../core/run-interface.js";
 import { shellDescription } from "../core/toolchains.js";
@@ -312,6 +313,8 @@ const TOOL_SHAPES = {
   write: { description: "Write a whole file in the task's folder. Its path is relative to the folder, such as notes.txt.", shape: { path: z.string(), content: z.string() } },
   edit: { description: "Replace one exact piece of text, which must appear once, in a file in the task's folder. Its path is relative to the folder.", shape: { path: z.string(), old: z.string(), new: z.string() } },
   shell: { description: shellDescription([]), shape: { command: z.string() } },
+  // An Auto lead's only tool (issue 749, slice 6): Runner's gate decides it, never the SDK.
+  delegate: { description: DELEGATE_DESCRIPTION, shape: { specialist: z.string(), note: z.string() } },
 } as const;
 
 /** The same input, written the same way, whatever its key order. */

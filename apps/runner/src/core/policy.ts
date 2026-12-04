@@ -236,6 +236,11 @@ export type RunFacts = {
    * are exactly as before. Set only by the lifecycle from a fresh `get_task` (`specialistFacts`), never by the policy.
    */
   specialist?: string;
+  /**
+   * Under Auto (`specialist: "auto"`, slice 6) only: the specialists the lead may delegate to, granted in this room and
+   * advertised on this machine, in catalog order (`autoFacts`). Absent for every other run, so their facts are unchanged.
+   */
+  delegates?: string[];
 };
 
 export type Decision =

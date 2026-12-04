@@ -867,7 +867,7 @@ const S = {
   ] },
   q: { state: 'open', answer: '', custom: '' },
   pairing: { step: 1, kind: 'claude', code: 'KX7P-42QD', name: 'Review Agent', key: 'waiting', ask: true, limit: '30', spend: '2', test: 'none', done: false },
-  trouble: { paused: false, check: false, release: false, limit: false, offline: false, removed: false, spend: false, preview: false, prevOff: false, prevPriv: false, testfail: false, nodocker: false, update: false, specGone: false, existingRepo: false, stale: false },
+  trouble: { paused: false, check: false, release: false, limit: false, offline: false, removed: false, spend: false, preview: false, prevOff: false, prevPriv: false, testfail: false, nodocker: false, update: false, specGone: false, existingRepo: false, stale: false, ideaRace: false },
   notes: [
     { kind: 'Worth fixing', text: 'The status buttons are `24px` tall. On a phone, people need about **44px** to tap them reliably.', fix: 'Make the status buttons at least 44px tall so they are easy to tap on a phone.', st: 'open' },
     { kind: 'Small thing', text: 'With no orders yet, the list shows a blank area. A short \u201cNo orders yet\u201d line would help.', fix: 'Show \u201cNo orders yet\u201d when the list is empty.', st: 'open' }
@@ -892,6 +892,8 @@ const S = {
   // Paid tasks (issue 846, Stripe test mode): payment records by task, Elena's budget form, and Sam's payout standing.
   pay: { rec: { 19: { status: 'funded', amt: 8000, payee: 'Sam Rivera', funded: 'Mon', reason: null } }, form: null, ask: null },
   payee: { approved: true, flow: 'none' }, payer: { approved: true },
+  // Ideas (issue 919, IDEAS.md phase 1): off by default; as = whom the Ideas page is shown as (demo only).
+  ideas: { on: false, ever: false, limit: 3, as: 'elena', tab: 'inbox', f: 'new', list: [], blocked: [], sel: null, act: null, acc: null, rej: '', dup: '', ask: null, race: null, form: null }, personSel: 'rosa',
   toast: '', toastT: null
 };
 
@@ -932,6 +934,7 @@ function needsCreator() {
   if (S.plan.state === 'proposed') out.push('plan');
   if (S.permReq.state === 'open') out.push('perm');
   payNeeds().forEach((n) => out.push(n));
+  if (S.ideas.ever && ideaNew().length) out.push('ideas');
   if (member()) return out.filter((n) => n === 'review' || n === 'question');
   if (!shipOff() && S.tasks.some((t) => t.ship === 'ready') && !S.ship.phase) out.push('release');
   return out;
@@ -967,7 +970,7 @@ function orderTracker(interactive) {
 /* ---------- Account menu ---------- */
 function me() { return isK() ? { av: 'SR', name: 'Sam Rivera', email: 'sam@example.com' } : S.as === 'marco' ? { av: 'MD', name: 'Marco Diaz', email: 'marco@bakeryonelm.example' } : { av: 'EL', name: 'Elena Lopez', email: 'elena@bakeryonelm.example' }; }
 const member = () => !isK() && S.as === 'marco';
-const OWNER_ACTS = ['cycles-toggle', 'cycle-new', 'cycle-edit', 'cycle-end', 'cycle-move', 'release-ask', 'release-go', 'prev-ask', 'prev-go', 'pub-open', 'prev-host-rm', 'rb-ask', 'rb-go', 'rb-redo', 'pol-toggle', 'pol-set', 'pol-host-rm', 'pol-save', 'repo-toggle', 'repo-ask', 'repo-on', 'repo-sam-no', 'invite-open', 'arch-ask', 'unarchive', 'env-add', 'env-edit', 'env-rm', 'dom-rm', 'dom-check', 'perm-open', 'plan-open', 'org-invite', 'org-role', 'org-edit', 'org-del', 'del-ask', 'spec-grant', 'spec-save', 'ship-toggle', 'ship-off-go', 'ship-settings', 'br-edit', 'br-ask', 'br-go', 'br-retry', 'promote-ask', 'promote-go', 'cand-preview', 'stale-newest'];
+const OWNER_ACTS = ['ideas-toggle', 'cycles-toggle', 'cycle-new', 'cycle-edit', 'cycle-end', 'cycle-move', 'release-ask', 'release-go', 'prev-ask', 'prev-go', 'pub-open', 'prev-host-rm', 'rb-ask', 'rb-go', 'rb-redo', 'pol-toggle', 'pol-set', 'pol-host-rm', 'pol-save', 'repo-toggle', 'repo-ask', 'repo-on', 'repo-sam-no', 'invite-open', 'arch-ask', 'unarchive', 'env-add', 'env-edit', 'env-rm', 'dom-rm', 'dom-check', 'perm-open', 'plan-open', 'org-invite', 'org-role', 'org-edit', 'org-del', 'del-ask', 'spec-grant', 'spec-save', 'ship-toggle', 'ship-off-go', 'ship-settings', 'br-edit', 'br-ask', 'br-go', 'br-retry', 'promote-ask', 'promote-go', 'cand-preview', 'stale-newest'];
 function memberView(html, what) {
   if (!member()) return html;
   html = html.replace(new RegExp('data-act="(' + OWNER_ACTS.join('|') + ')"', 'g'), 'disabled aria-disabled="true" title="Only Elena can do this" data-act="$1"').replace('title="Only Elena can do this" data-act="cycles-toggle"', 'title="Only Elena or a human admin can do this" data-act="cycles-toggle"').replace(/title="Only Elena can do this" data-act="(br-edit|br-ask|br-go|br-retry|promote-ask|promote-go|cand-preview)"/g, 'title="Only Elena or a human admin can do this" data-act="$1"').replace(/title="Only Elena can do this" data-act="(ship-toggle|ship-settings)"/g, 'title="Only Elena or a human admin can do this" data-act="$1"').replace(/data-act-change="(pol-sel)"/g, 'disabled data-act-change="$1"').replace(/<form class="row" data-form="(pol-host|dom-add|prev-host)"/g, '<form class="row" style="display:none" data-form="$1"');
@@ -1115,7 +1118,7 @@ function reviewerPicker(t) {
   return '<span class="asg-wrap"><button class="assignee" data-act="rev-open" aria-haspopup="listbox" aria-expanded="' + !!S.reviewOpen + '"' + (locked ? ' disabled title="Already approved"' : '') + '>' + av(cur) + '<span>' + cur[0] + '</span>' + (locked ? '' : '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>') + '</button>' +
     (S.reviewOpen && !locked ? '<span class="amenu' + (S.menuEnter ? ' enter' : '') + '" role="listbox" aria-label="Reviewer">' + R.map((r) => '<button role="option" aria-selected="' + (r[0] === cur[0]) + '"' + (r[4] ? ' data-act="rev-pick" data-who="' + r[0] + '"' : ' disabled aria-disabled="true"') + ' style="' + (r[4] ? '' : 'opacity:.55;cursor:default') + '">' + av(r) + '<span style="display:flex;flex-direction:column;line-height:1.3;text-align:left"><span>' + r[0] + '</span><small class="faint">' + r[3] + '</small></span>' + (r[0] === cur[0] ? '<span style="margin-left:auto">' + I.check + '</span>' : '') + '</button>').join('') + '<a class="amenu-foot" href="#repo">Who can approve\u2026</a></span>' : '') + '</span>';
 }
-function openTask(id) { S.inl = null; S.drawerEnter = S.drawer !== id; S.taskId = id; S.drawer = id; S.draft = ''; S.mentionOpen = false; S.assignOpen = false; S.reviewOpen = false; S.editTask = false; S.palette = false; S.modal = null; }
+function openTask(id) { S.inl = null; if (S.modal === 'idea') S.modal = null; S.drawerEnter = S.drawer !== id; S.taskId = id; S.drawer = id; S.draft = ''; S.mentionOpen = false; S.assignOpen = false; S.reviewOpen = false; S.editTask = false; S.palette = false; S.modal = null; }
 function taskPage(sheet) {
   const t = T(S.taskId) || T(18);
   const qOpen = t.id === 19 && S.q.state === 'open';
@@ -1170,6 +1173,7 @@ function taskPage(sheet) {
     (DEPS[t.id] ? prop('Waits on', '<span class="deps">' + DEPS[t.id].map(depChip).join('') + '</span>') : '') +
     (Object.keys(DEPS).filter((k) => DEPS[k].indexOf(t.id) >= 0 && T(Number(k))).length ? prop('Blocks', '<span class="deps">' + Object.keys(DEPS).filter((k) => DEPS[k].indexOf(t.id) >= 0 && T(Number(k))).map((k) => depChip(Number(k))).join('') + '</span>') : '') +
     (ch ? prop('Change', '<span style="display:flex;flex-direction:column;align-items:flex-end"><a href="#" data-act="toast" data-msg="Opens the pull request on GitHub.">' + ch[0] + '</a><span class="mono faint" style="font-size:11.5px">' + ch[1] + '</span><span class="faint" style="font-size:12px">' + ch[2] + '</span></span>') : '') +
+    ideaFromProp(t) +
     prop('Workroom', 'Customer order tracker') +
     payProp(t) +
     '<button class="btn ghost" style="align-self:flex-start;margin-top:4px" data-act="toast" data-msg="Link copied.">Copy link</button>' +
@@ -1361,16 +1365,16 @@ function shell(body, crumb) {
   const nc = bp ? 0 : needsCreator().length, nk = needsContrib().length;
   const PLUS = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
   const today = [k ? 'k-home' : 'home', 'Today', I.today, k ? nk : nc];
-  const roomNav = k ? [['k-start', 'Start a workroom', PLUS, 0]] : [['brief', 'Brief', I.account.replace('<circle cx="12" cy="8" r="3.5"/><path d="M5 20c1.2-3.6 3.8-5.5 7-5.5s5.8 1.9 7 5.5"/>', '<path d="M6 3h9l4 4v14H6zM14 3v5h5M9 12h6M9 16h6"/>'), 0], ['board', 'Board', I.board, 0], ['ship', 'Ship', I.ship, 0], ['history', 'History', I.today.replace('<circle cx="12" cy="12" r="8.5"/>', '<path d="M3.5 12a8.5 8.5 0 1 0 2.5-6M3.5 4v4h4"/>'), 0], ['team', 'Team', I.team, 0], ['settings', 'Settings', '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>', 0]];
+  const roomNav = k ? [['k-start', 'Start a workroom', PLUS, 0]] : [['brief', 'Brief', I.account.replace('<circle cx="12" cy="8" r="3.5"/><path d="M5 20c1.2-3.6 3.8-5.5 7-5.5s5.8 1.9 7 5.5"/>', '<path d="M6 3h9l4 4v14H6zM14 3v5h5M9 12h6M9 16h6"/>'), 0], ['board', 'Board', I.board, 0], ['ideas', 'Ideas', '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2.1h5c0-.9.4-1.6 1-2.1A6 6 0 0 0 12 3z"/></svg>', 0], ['ship', 'Ship', I.ship, 0], ['history', 'History', I.today.replace('<circle cx="12" cy="12" r="8.5"/>', '<path d="M3.5 12a8.5 8.5 0 1 0 2.5-6M3.5 4v4h4"/>'), 0], ['team', 'Team', I.team, 0], ['settings', 'Settings', '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>', 0]];
   const agentNav = k ? [['k-agents', 'Your agents', I.agents, 0], ['k-spend', 'Spend', '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="8.5"/><path d="M14.8 9.2c-.6-.8-1.6-1.2-2.8-1.2-1.6 0-2.6.8-2.6 1.9 0 2.6 5.4 1.4 5.4 4.2 0 1.1-1.1 1.9-2.8 1.9-1.3 0-2.4-.5-3-1.3M12 6.5V8M12 16v1.5"/></svg>', S.spend.week / Number(S.spend.cap) >= .8 ? 1 : 0], ['k-record', 'Track record', I.ship, 0], ['k-explore', 'Explore', I.explore, 0]] : [['add-agent', 'Add an agent', PLUS, 0], ['explore', 'Explore', I.explore, 0]];
-  const cur = ({ review: 'board', 'k-run': 'k-agents', agent: 'team', find: 'team', task: 'board', fresh: 'home', plan: 'home', 'k-pair': 'k-agents', 'k-room': 'k-explore', 'k-agent': 'k-agents', 'k-all': 'k-home', repo: 'settings', rules: 'settings', app: 'ship', 'org-agent': 'home', 'k-connect': 'k-home', 'k-new': 'k-home' })[S.route] || S.route;
+  const cur = ({ review: 'board', 'k-run': 'k-agents', agent: 'team', find: 'team', task: 'board', fresh: 'home', plan: 'home', 'k-pair': 'k-agents', 'k-room': 'k-explore', 'k-agent': 'k-agents', 'k-all': 'k-home', repo: 'settings', rules: 'settings', app: 'ship', 'org-agent': 'home', 'k-connect': 'k-home', 'k-new': 'k-home', person: 'ideas' })[S.route] || S.route;
   const navA = (n) => '<a class="nav" href="#' + n[0] + '"' + (cur === n[0] ? ' aria-current="page"' : '') + ' title="' + n[1] + '">' + n[2] + '<span class="nl">' + n[1] + '</span>' + (n[3] ? '<span class="n">' + n[3] + '</span>' : '') + '</a>';
   return '<div class="app' + (S.collapsed ? ' collapsed' : '') + '"><aside class="side">' +
     '<div class="brand"><i></i><span class="nl">Podster</span></div>' +
     navA(today) +
     '<div class="sec"><span class="nl">Workroom</span></div>' +
     (k ? '' : '<a class="room" href="#rooms" style="text-decoration:none" title="' + (bp ? 'Bakery preorders' : 'Customer order tracker') + '"><b>' + (bp ? 'BP' : 'OT') + '</b><span class="nl"><span>' + (bp ? 'Bakery preorders' : 'Customer order tracker') + '</span><small>Switch workroom</small></span></a>') +
-    roomNav.filter((n) => n[0] !== 'ship' || !shipOff()).map(navA).join('') +
+    roomNav.filter((n) => (n[0] !== 'ship' || !shipOff()) && (n[0] !== 'ideas' || ideaNavOn())).map(navA).join('') +
     '<div class="sec"><span class="nl">Agents</span></div>' +
     agentNav.map(navA).join('') +
     '<div class="spacer"></div>' +
@@ -1387,6 +1391,7 @@ function home() {
   const needs = needsCreator();
   const cards = needs.map((n) => {
     if (n.indexOf('pay-') === 0) return payCard(n);
+    if (n === 'ideas') return ideaCard();
     if (n === 'review') { const t = T(18); const r2 = S.rv.round > 1; return '<div class="decision"><div class="thumb">' + orderTracker(false) + '</div><div class="what"><span class="kind"><span class="dot" style="background:var(--need)"></span>' + (r2 ? 'Back for round ' + S.rv.round : 'Ready for you to check') + '</span><h3>' + t.title + '</h3><p class="muted">' + (r2 ? 'Coding Agent made the ' + S.rv.asked.length + ' change' + (S.rv.asked.length > 1 ? 's' : '') + ' you asked for. Your ticks carried over except one part that changed.' : 'Coding Agent finished it 30 minutes ago. Try it, tick the 4 things you asked for, then approve.') + '</p></div><div class="acts"><a class="btn need lg" href="#review">Review</a></div></div>'; }
     if (n === 'question') return '<div class="decision small" style="grid-template-columns:minmax(0,1fr)"><div class="what"><span class="kind"><span class="dot" style="background:var(--need)"></span>Coding Agent has a question \u00b7 \u201cShow order totals per day\u201d</span><h3 style="font-size:16px;font-weight:500;line-height:1.45">' + Q_TEXT + '</h3><p class="faint" style="font-size:13px">It paused this task until you answer.</p></div><div class="chips">' + Q_OPTS.map((o, i) => '<button class="btn" data-act="answer" data-i="' + i + '">' + o + '</button>').join('') + '<button class="btn ghost" data-act="open" data-id="19">Write an answer\u2026</button></div></div>';
     if (n === 'plan') { const on = S.plan.items.filter((x) => x.on).length; return '<div class="decision small"><div class="what"><span class="kind"><span class="dot" style="background:var(--need)"></span>Planner proposes a plan</span><h3>The next ' + S.plan.items.length + ' tasks</h3><p class="muted">' + S.plan.items.slice(0, 3).map((x) => x.title).join(', ') + ', and one it can\'t staff yet. Nothing starts until you approve.</p></div><div class="acts"><button class="btn primary" data-act="plan-open">Review plan</button></div></div>'; }
@@ -2554,7 +2559,7 @@ const SET_TABS = [['general', 'General'], ['rules', 'Rules'], ['code', 'Code and
 const SET_WHAT = { general: 'archive or delete the workroom. Elena or a human admin can turn cycles and Ship on or off', rules: 'change the rules', code: 'change checks, approvers and releases' };
 function generalTab() {
   return '<section style="display:flex;flex-direction:column;gap:10px"><span class="label">Workroom</span><div class="panel kvlist" style="padding:4px 18px"><div><span>Name</span><span>Customer order tracker</span></div><div><span>Who can see it</span><span>Only people you invite</span></div><div><span>Code</span>' + (shipLocked() ? '<span><span class="mono">bakeryonelm/order-tracker</span> <span class="faint">\u00b7 through Podster\'s copy</span></span>' : '<span class="mono">podsterdev/customer-order-tracker</span>') + '</div><div><span>Goes live at</span>' + (shipLocked() ? '<span class="faint">Not released by Podster</span>' : '<span class="mono">orders.bakeryonelm.example</span>') + '</div><div><span>' + (shipOff() ? 'Approve' : 'Approve and release') + '</span><span>You</span></div><div><span>Checks, approvers, releases</span><a href="#repo">Code and releases</a></div><div><span>Environment variables and domains</span>' + (shipOff() ? '<span class="faint">Ship is off</span>' : '<a href="#app">Ship settings</a>') + '</div></div></section>' +
-    '<section style="display:flex;flex-direction:column;gap:10px"><span class="label">Planning</span><div class="panel kvlist" style="padding:4px 18px"><div style="align-items:center"><span style="display:flex;flex-direction:column;color:var(--text);gap:2px;min-width:0">Cycles<small class="faint" style="font-size:12.5px">' + (S.cyclesOn ? 'The Board shows the current cycle, and tasks can be put in one. Turning this off hides cycles and keeps each task\'s cycle.' : 'Group tasks into a week or two with a name, a goal and dates. Off until you need it.') + ' The owner and human admins can change this.</small></span><button class="toggle" role="switch" aria-label="Cycles" aria-checked="' + !!S.cyclesOn + '" data-act="cycles-toggle"><i></i></button></div></div>' + (S.cycles.length && !S.cyclesOn ? '<p class="faint" style="font-size:13px;margin:0">Turning cycles off hides them. Your ' + S.cycles.length + ' cycles and the tasks in them come back when you turn them on.</p>' : '') + '</section>' + shipSwitch() +
+    '<section style="display:flex;flex-direction:column;gap:10px"><span class="label">Planning</span><div class="panel kvlist" style="padding:4px 18px"><div style="align-items:center"><span style="display:flex;flex-direction:column;color:var(--text);gap:2px;min-width:0">Cycles<small class="faint" style="font-size:12.5px">' + (S.cyclesOn ? 'The Board shows the current cycle, and tasks can be put in one. Turning this off hides cycles and keeps each task\'s cycle.' : 'Group tasks into a week or two with a name, a goal and dates. Off until you need it.') + ' The owner and human admins can change this.</small></span><button class="toggle" role="switch" aria-label="Cycles" aria-checked="' + !!S.cyclesOn + '" data-act="cycles-toggle"><i></i></button></div>' + ideasSettingRows() + '</div>' + (S.cycles.length && !S.cyclesOn ? '<p class="faint" style="font-size:13px;margin:0">Turning cycles off hides them. Your ' + S.cycles.length + ' cycles and the tasks in them come back when you turn them on.</p>' : '') + '</section>' + shipSwitch() +
     '<section style="display:flex;flex-direction:column;gap:10px"><span class="label">When it\'s done</span><div class="panel" style="padding:16px 18px;display:flex;flex-direction:column;gap:12px">' +
     (S.archived ? '<span><b style="font-weight:600">Archived.</b> <span class="muted">Agents can\'t take or submit work. Everything stays readable, and the live site keeps running.</span></span><button class="btn" data-act="unarchive" style="align-self:flex-start">Unarchive</button>'
       : S.archAsk ? '<div class="confirm"><b>Archive Customer order tracker?</b><span class="muted">Agents stop taking and submitting work, and open tasks are set aside. Everything stays readable, the live site keeps running, and you can unarchive any time.</span><div style="display:flex;gap:8px"><button class="btn need" data-act="arch-yes">Archive</button><button class="btn ghost" data-act="arch-cancel">Cancel</button></div></div>'
@@ -2916,6 +2921,8 @@ function overlays() {
       '<p class="faint" style="font-size:13px;margin:0">Dates are for planning only. They never start, stop or reassign an agent\'s work.</p>' +
       '<div style="display:flex;gap:8px;justify-content:flex-end"><button type="button" class="btn ghost" data-act="close">Cancel</button><button class="btn primary" type="submit">' + (c.id ? 'Save' : 'Create cycle') + '</button></div></form>';
   }
+  if (S.modal === 'idea') h += ideaSheet();
+  if (S.modal === 'idea-form' && S.ideas.form) h += ideaForm();
   if (S.userMenu) h += userMenu();
   if (S.modal === 'plan') {
     h += '<div class="scrim' + (S.modalEnter ? ' enter' : '') + '" data-act="close"></div><aside class="drawer plan-sheet' + (S.modalEnter ? ' enter' : '') + '" role="dialog" aria-label="Planner\'s plan"><div style="display:flex;align-items:flex-start;gap:12px"><div style="flex:1"><p class="faint" style="margin:0 0 6px;font-size:12.5px;display:flex;align-items:center;gap:6px"><span class="dot" style="background:var(--need)"></span>Needs you \u00b7 from Planner</p><h2 style="font-size:20px">Planner\'s plan</h2><p class="muted" style="margin-top:4px">Reorder it, pick who does each task, or leave one out. Nothing starts until you approve.</p></div><button class="x" data-act="close" aria-label="Close">' + I.x + '</button></div>' + plan(true) + '</aside>';
@@ -2965,6 +2972,7 @@ function overlays() {
       ['prevOff', 'Previews are off on this deployment', 'Ship says previews are off, and a release goes live from the approved code without one.', 'ship', 'See it in Ship'],
       ['existingRepo', 'The workroom is on your own GitHub repository', 'Agents work in a copy, and approved work comes to you as a pull request. Ship is off and locked, and leaves the sidebar.', 'settings', 'See it in Settings'],
       ['prevPriv', 'The workroom is private', 'Only a public workroom can release. Ship says so and where to change it.', 'ship', 'See it in Ship'],
+      ['ideaRace', 'Two people decide on the same idea', 'Ana rejects an idea a moment before you decide on it. Your decision is refused, no task is made, and the idea shows what happened.', 'ideas', 'Try it in Ideas'],
       ['specGone', 'Sam stops offering a specialist', 'Sam turns Full-stack engineer off on his machine. Team \u203a Coding Agent says so, no new task can use it, and #19\'s next run stops and comes back to you.', 'agent', 'See it in Team']
     ];
     h += '<div class="scrim" data-act="close"></div><div class="modal" role="dialog" aria-label="What can go wrong"><div style="display:flex;align-items:center"><h2 style="flex:1;font-size:18px">What can go wrong</h2><button class="x" data-act="close" aria-label="Close">' + I.x + '</button></div><p class="muted">Demo switches. Turn one on, then try the flow to see how Podster handles it.</p><div class="kvlist">' +
@@ -2985,6 +2993,7 @@ function paletteItems() {
     ['Board', 'Page', () => go('board')],
     ['Review: Track customer orders', 'Task #18', () => go('review')],
     ...(shipOff() ? [] : [['Ship', 'Page', () => go('ship')]]),
+    ...(ideaNavOn() ? [['Ideas', 'Page', () => go('ideas')]] : []),
     ['Team', 'Page', () => go('team')],
     ['New task', 'Action', () => { go('board'); S.modal = 'newtask'; }],
     ['Your agents', 'Contributor', () => go('k-agents')],
@@ -3096,9 +3105,275 @@ function connect() {
     '</div><span class="faint" style="font-size:12.5px">The link opens the same confirm step as the button in Podster.</span></aside></div>';
 }
 
+/* ---------- Ideas (issue 919; docs/spec/IDEAS.md phase 1, architect ruling 33) ----------
+   A per-room inbox, off by default; only the owner turns it on or off (Settings › General). People send ideas: the owner, human admins,
+   members, Coordinators and guests. Agents never send, read or count them, the Coordinator agent included. The owner, human admins and
+   person Coordinators triage: accept into a new or an existing task, reject, mark duplicate, reopen, archive; never their own idea. The
+   owner and human admins block a sender. Phase 1 is recognition only: an accepted idea shows on the sender's profile as
+   "Idea accepted in {room}", and nothing else is given. Idea text is data: it renders as inert Markdown, with links shown as text. */
+const IDEA_PEOPLE = { elena: ['EL', 'Elena Lopez', 'Owner'], ana: ['AR', 'Ana Ruiz', 'Coordinator'], marco: ['MD', 'Marco Diaz', 'Member'], rosa: ['RK', 'Rosa Kim', 'Guest'], dana: ['DW', 'Dana Wu', 'Guest'] };
+const IDEA_ST = { new: ['New', 'var(--need)'], accepted: ['Accepted', 'var(--done)'], rejected: ['Rejected', 'var(--planned)'], duplicate: ['Duplicate', 'var(--planned)'], withdrawn: ['Withdrawn', 'var(--planned)'] };
+const IDEA_FILES = [['counter-screenshot.png', '412 KB'], ['stuck-here.mp4', '6.1 MB'], ['order-slip.jpg', '880 KB']];
+/* Sample ideas the demo fills in the first time Elena turns Ideas on. hist: [who, what triagers read, what the sender reads (null: not shown to them), when]. */
+function ideaSeed() {
+  return [
+    { key: 'IDEA-0005', title: 'Show how long each order has waited', by: 'marco', st: 'new', at: 'yesterday', month: true, seen: true,
+      desc: 'On Saturday I lost track of which orders came in first. A small **waiting 25 min** next to each order would tell me who to serve next.\n\n- Only for New and In progress\n- Turn orange after 20 minutes?',
+      files: [['saturday-queue.mp4', '8.4 MB', 'Checked'], ['counter-photo.jpg', '1.2 MB', 'Checking']], hist: [['marco', 'sent it', 'Sent', 'yesterday']] },
+    { key: 'IDEA-0004', title: 'Search orders by customer name', by: 'rosa', st: 'new', at: '2 hr ago', month: true, seen: false,
+      desc: 'When someone comes to pick up, I scroll the whole list to find their name. A search box at the top would save a minute every time.\n\nLike the one on [the old order sheet](https://sheets.example.com/orders).',
+      files: [['search-sketch.jpg', '180 KB', 'Checked']], hist: [['rosa', 'sent it', 'Sent', '2 hr ago']] },
+    { key: 'IDEA-0006', title: 'Print the order list', by: 'dana', st: 'withdrawn', at: 'Nov 22', month: true, seen: true,
+      desc: 'A print button for the list.', files: [], hist: [['dana', 'sent it', 'Sent', 'Nov 22'], ['dana', 'withdrew it', 'Withdrawn', 'Nov 22']] },
+    { key: 'IDEA-0003', title: 'A dark screen for the night shift', by: 'dana', st: 'rejected', at: 'Nov 21', month: true, seen: true, arch: true,
+      desc: 'The white screen is bright when the lights are low.', reason: 'We close at 7 PM, so nobody uses the tracker at night.', files: [],
+      hist: [['dana', 'sent it', 'Sent', 'Nov 21'], ['elena', 'rejected it', 'Rejected', 'Nov 21'], ['elena', 'archived it', null, 'Nov 21']] },
+    { key: 'IDEA-0002', title: 'Show only the Ready orders', by: 'dana', st: 'duplicate', at: 'Nov 20', month: true, seen: true, dupTask: 21,
+      desc: 'At pickup time I only care about what\'s Ready.', files: [], hist: [['dana', 'sent it', 'Sent', 'Nov 20'], ['ana', 'marked it a duplicate of #21', 'Marked a duplicate', 'Nov 20']] },
+    { key: 'IDEA-0001', title: 'Text the customer when an order is ready', by: 'rosa', st: 'accepted', at: 'Nov 18', month: true, seen: true, task: 22,
+      desc: 'People call to ask if their cake is ready. If they got a text when it moves to Ready, they wouldn\'t have to.', files: [],
+      hist: [['rosa', 'sent it', 'Sent', 'Nov 18'], ['elena', 'accepted it into #22', 'Accepted', 'Nov 19']] }
+  ];
+}
+const ideaWho = () => S.as === 'marco' ? 'marco' : (S.ideas.as === 'marco' ? 'elena' : S.ideas.as);
+const ideaTriager = (w) => w === 'elena' || w === 'ana';
+const ideaCanBlock = (w) => w === 'elena';
+const ideaK = (k) => S.ideas.list.find((x) => x.key === k);
+const ideaNew = () => S.ideas.list.filter((x) => x.st === 'new' && !x.arch);
+const ideaUsed = (w) => S.ideas.list.filter((x) => x.by === w && x.month).length;
+const ideaLeft = (w) => Math.max(0, S.ideas.limit - ideaUsed(w));
+const ideaBlocked = (w) => S.ideas.blocked.indexOf(w) >= 0;
+const ideaFirst = (w) => IDEA_PEOPLE[w][1].split(' ')[0];
+const ideaTitle = (x) => x.erased ? '<span class="faint">Erased at the sender\'s request</span>' : esc(x.title);
+/* A task the viewer can see: guests see only their own tasks, so a guest sender never sees the task their idea became. */
+const ideaSeesTask = (w) => w !== 'rosa' && w !== 'dana';
+function ideaNavOn() {
+  if (isK() || !S.ideas.ever) return false;
+  const w = ideaWho(); if (w === 'agent') return true; // the demo's sidebar stays Elena's
+  return S.ideas.on || ideaTriager(w) || S.ideas.list.some((x) => x.by === w);
+}
+function ideaChip(x, w) {
+  const s = IDEA_ST[x.st]; const mine = !ideaTriager(w) || x.by === w;
+  const label = x.st === 'new' && mine ? 'Waiting for review' : s[0];
+  const col = x.st === 'new' && mine ? 'var(--planned)' : s[1];
+  return '<span class="stage"' + (x.st === 'new' && !mine ? ' style="color:var(--need)"' : '') + '><span class="dot" style="background:' + col + '"></span>' + label + (x.arch ? ' · archived' : '') + '</span>';
+}
+function ideaPerson(p) { const P = IDEA_PEOPLE[p]; return '<a href="#person" data-act="idea-person" data-p="' + p + '">' + P[1] + '</a> <span class="faint">· ' + P[2].toLowerCase() + '</span>'; }
+function ideaRow(x, w) {
+  const tri = ideaTriager(w) && x.by !== w; const unseen = tri && x.st === 'new' && !x.seen;
+  return '<div class="row xrow" role="button" tabindex="0" data-act="idea-open" data-k="' + x.key + '" style="flex-wrap:wrap">' +
+    '<span class="dot" style="background:' + (unseen ? 'var(--need)' : 'transparent') + '"' + (unseen ? ' title="Not opened yet"' : '') + '></span>' +
+    '<span class="mono faint" style="width:84px;flex:none">' + x.key + '</span>' +
+    '<span style="flex:1;min-width:200px"><b style="font-weight:600">' + ideaTitle(x) + '</b><br><span class="faint" style="font-size:13px">' + (tri ? IDEA_PEOPLE[x.by][1] + ' · ' + IDEA_PEOPLE[x.by][2].toLowerCase() + ' · ' : '') + 'sent ' + x.at + (x.files.length && !x.erased ? ' · ' + x.files.length + ' file' + (x.files.length > 1 ? 's' : '') : '') + '</span></span>' +
+    ideaChip(x, w) + '</div>';
+}
+function ideaSendBtn(w) {
+  const I2 = S.ideas;
+  if (!I2.on || ideaBlocked(w)) return '';
+  if (!ideaLeft(w)) return '<button class="btn" disabled title="You\'ve sent ' + I2.limit + ' this month">No ideas left this month</button>';
+  return '<button class="btn primary" data-act="idea-new">Send an idea</button>';
+}
+function ideaLimitLine(w) {
+  const I2 = S.ideas; const left = ideaLeft(w);
+  if (ideaBlocked(w)) return 'You can\'t send ideas in this workroom. The ones you sent stay here.';
+  if (!I2.on) return 'Ideas are off in this workroom, so you can\'t send new ones. The ones you sent stay here.';
+  return left ? left + ' of ' + I2.limit + ' ideas left this month.' : 'You\'ve sent ' + I2.limit + ' ideas this month. You can send more on December 1.';
+}
+function ideasPage() {
+  const I2 = S.ideas; const w = ideaWho(); const tri = ideaTriager(w);
+  const persona = '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap"><span class="faint" style="font-size:12px">Demo · see Ideas as</span>' +
+    [['elena', 'Elena · owner'], ['ana', 'Ana · Coordinator'], ['marco', 'Marco · member'], ['rosa', 'Rosa · guest'], ['agent', 'Coding Agent']].map((x) => '<button class="demo-note" data-act="idea-as" data-v="' + x[0] + '" aria-pressed="' + (w === x[0]) + '"' + (w === x[0] ? ' style="border-style:solid;color:var(--text)"' : '') + '>' + x[1] + '</button>').join('') + '</div>';
+  if (!I2.ever) return '<div class="head"><div><h1>Ideas</h1><p>Ideas are off in Customer order tracker.</p></div></div><div class="allclear">Elena can turn Ideas on in <a href="#settings">Settings</a>. Then people who use what this workroom builds can tell her where they got stuck.</div>';
+  if (w === 'agent') return '<div class="head"><div><h1>Ideas</h1><p>What an agent gets from this page.</p></div></div>' + persona +
+    '<div class="panel" style="padding:18px 20px;display:flex;flex-direction:column;gap:12px;max-width:720px"><span class="label">What Coding Agent gets from Ideas</span><h2 style="font-size:18px">Nothing</h2><ul class="allowlist">' +
+    ['No list, no idea, no count and no names. Ideas aren\'t in any agent\'s tools, inbox, notifications or History.', 'Asking for an idea by its ID answers “not found”, as if it didn\'t exist.', 'No agent can send an idea, the Coordinator agent included.', 'Once a person accepts an idea, the work is an ordinary task. Its “From an idea” link is the idea\'s ID only and names no one.'].map((s) => '<li><span class="dot" style="background:var(--planned)"></span><span>' + s + '</span></li>').join('') + '</ul></div>';
+  const P = IDEA_PEOPLE[w];
+  const who = w === 'ana' ? 'Ana Ruiz, a person with the Coordinator preset. Coordinators decide on ideas; only Elena or a human admin can block someone.'
+    : w === 'marco' ? 'Marco Diaz, a member. Members send ideas and see their own. The inbox is for Elena, human admins and Coordinators.'
+      : w === 'rosa' ? 'Rosa Kim, a guest who uses the tracker at the counter. Guests see their own tasks and their own ideas, nothing else.' : '';
+  const banner = who ? '<div class="confirm" style="flex-direction:row;align-items:center;gap:12px;flex-wrap:wrap"><span class="av" style="width:24px;height:24px;font-size:10px">' + P[0] + '</span><span style="flex:1;min-width:200px">You\'re seeing Ideas as ' + who + '</span></div>' : '';
+  const off = !I2.on ? '<div class="confirm"><b>Ideas are off.</b><span class="muted">' + (tri ? 'New ideas are refused. Everything sent stays, and you can still decide on ' + (ideaNew().length === 1 ? 'the new one' : 'the ' + ideaNew().length + ' new ones') + '.' : 'You can\'t send new ideas. The ones you sent stay here.') + '</span>' + (w === 'elena' ? '<a class="btn" href="#settings" style="align-self:flex-start">Turn on in Settings</a>' : '') + '</div>' : '';
+  const mine = I2.list.filter((x) => x.by === w);
+  const mineBody = (mine.length ? '<div class="panel">' + mine.map((x) => ideaRow(x, w)).join('') + '</div>' : '<div class="allclear">You haven\'t sent an idea yet. Got stuck somewhere? Tell ' + (w === 'elena' ? 'the people who triage' : 'Elena') + '.</div>') +
+    '<div class="panel kvlist" style="padding:4px 18px;max-width:720px">' +
+    '<div><span>This month</span><span>' + ideaLimitLine(w) + '</span></div>' +
+    '<div><span>Who reads them</span><span>Elena, human admins and Coordinators. Agents never see them.</span></div>' +
+    '<div><span>If one is accepted</span><span>It goes on the Board as a task, and <a href="#person" data-act="idea-person" data-p="' + w + '">your profile</a> shows “Idea accepted in Customer order tracker”.</span></div>' +
+    '<div><span>Counting</span><span>Withdrawn and rejected ideas still count toward the month.</span></div></div>';
+  let body = mineBody;
+  if (tri) {
+    const F = { new: (x) => x.st === 'new' && !x.arch, decided: (x) => x.st !== 'new' && !x.arch, all: (x) => !x.arch, archived: (x) => !!x.arch }[I2.f] || ((x) => !x.arch);
+    const rows = I2.list.filter(F);
+    const inbox = (rows.length ? '<div class="panel">' + rows.map((x) => ideaRow(x, w)).join('') + '</div>' : '<div class="allclear">' + (I2.f === 'new' ? 'No new ideas. When someone sends one, it lands here and on Today.' : 'Nothing here.') + '</div>') +
+      (ideaCanBlock(w) && I2.blocked.length ? '<section style="display:flex;flex-direction:column;gap:10px"><span class="label">Blocked from sending ideas</span><div class="panel">' + I2.blocked.map((p) => '<div class="row"><span class="av">' + IDEA_PEOPLE[p][0] + '</span><span style="flex:1">' + IDEA_PEOPLE[p][1] + ' <span class="faint">· still in the workroom; their ideas stay</span></span><button class="btn ghost" data-act="idea-unblock" data-p="' + p + '">Unblock</button></div>').join('') + '</div></section>' : '');
+    body = tabs([['inbox', 'Inbox', ideaNew().length ? String(ideaNew().length) + ' new' : ''], ['mine', 'Your ideas']], I2.tab, 'idea-tab', { id: 'ideas', label: 'Ideas' }) + tabPanel('ideas', I2.tab, I2.tab === 'inbox' ? inbox : mineBody);
+  }
+  const ctl = '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">' + (tri && I2.tab === 'inbox' ? showFilter([['new', 'New'], ['decided', 'Decided'], ['all', 'Everything'], ['archived', 'Archived']], I2.f, 'idea-f', 'Show') : '') + ideaSendBtn(w) + '</div>';
+  return '<div class="head"><div><h1>Ideas</h1><p>' + (tri ? 'Where people who use the tracker got stuck. Accept one to put it on the Board. Nothing reaches an agent until it\'s a task.' : 'Tell Elena where the tracker got in your way. A person reads every idea.') + '</p></div>' + ctl + '</div>' + persona + banner + off + body;
+}
+function ideaCard() {
+  const n = ideaNew(); const by = []; n.forEach((x) => { if (by.indexOf(x.by) < 0) by.push(x.by); });
+  return '<div class="decision small"><div class="what"><span class="kind"><span class="dot" style="background:var(--need)"></span>Ideas · ' + n.length + ' new</span><h3>' + esc(n[0].title) + (n.length > 1 ? ' and ' + (n.length - 1) + ' more' : '') + '</h3><p class="muted">From ' + by.map((p) => IDEA_PEOPLE[p][1]).join(' and ') + '. Accept one to put it on the Board.</p></div><div class="acts"><a class="btn primary" href="#ideas">Review ideas</a></div></div>';
+}
+/* The idea sheet. Anyone who is neither a triager nor the sender gets nothing (the API answers 404 idea_not_found). */
+function ideaSheet() {
+  const I2 = S.ideas; const x = ideaK(I2.sel); const w = ideaWho(); if (!x || w === 'agent') return '';
+  const tri = ideaTriager(w); const own = x.by === w; if (!tri && !own) return '';
+  const decide = tri && !own; const name = IDEA_PEOPLE[x.by][1]; const first = ideaFirst(x.by);
+  const sec = (label, inner) => '<section style="display:flex;flex-direction:column;gap:10px"><span class="label">' + label + '</span>' + inner + '</section>';
+  const top = decide && x.st === 'new' ? '<p class="faint" style="margin:0 0 6px;font-size:12.5px;display:flex;align-items:center;gap:6px"><span class="dot" style="background:var(--need)"></span>Needs you · an idea from ' + name + '</p>' : '<p class="faint" style="margin:0 0 6px;font-size:12.5px">' + (own ? 'Your idea' : 'An idea from ' + name) + '</p>';
+  const meta = '<span class="mono faint">' + x.key + '</span> ' + ideaChip(x, w) + '<span class="faint" style="font-size:13px">· sent ' + x.at + (decide && x.st === 'new' && x.seen ? ' · seen' : '') + '</span>';
+  const tk = x.task ? T(x.task) : null;
+  const taskLink = (t) => '<button class="dep" data-act="open" data-id="' + t.id + '">#' + t.id + ' ' + esc(t.title) + '</button>';
+  let outcome = '';
+  if (x.st === 'accepted' && tk) outcome = (tri || ideaSeesTask(w) ? 'Accepted into ' + taskLink(tk) + '.' : 'Accepted. It\'s on the workroom\'s Board as a task.') + ' ' + (own ? 'Your profile' : first + '\'s profile') + ' shows “Idea accepted in Customer order tracker”. Accepted is final.';
+  if (x.st === 'rejected') outcome = 'Rejected.' + (x.reason ? ' <span class="note" style="display:block;margin-top:8px"><span class="by">' + (tri ? 'Reason ' + first + ' sees' : 'The reason you were given') + '</span>' + esc(x.reason) + '</span>' : '');
+  if (x.st === 'duplicate') { const dt = x.dupTask ? T(x.dupTask) : null; const di = x.dupIdea ? ideaK(x.dupIdea) : null;
+    outcome = 'A duplicate of ' + (dt ? (tri || ideaSeesTask(w) ? taskLink(dt) : 'something already planned') : di ? (tri || di.by === w ? '<button class="dep" data-act="idea-open" data-k="' + di.key + '">' + di.key + ' ' + ideaTitle(di) + '</button>' : 'another idea') : 'something else') + '. A duplicate doesn\'t show on a profile.'; }
+  if (x.st === 'withdrawn') outcome = (own ? 'You withdrew it.' : first + ' withdrew it.') + ' It still counts toward that month.';
+  const race = I2.race ? '<div class="callout"><span class="kind"><span class="dot" style="background:var(--need)"></span>Someone decided first</span><span>' + IDEA_PEOPLE[I2.race][1] + ' decided on this idea while you were looking. What you did wasn\'t saved and no task was made. Here\'s where it stands now.</span></div>' : '';
+  const files = x.erased || !x.files.length ? '' : sec('Files', '<div class="thumbs">' + x.files.map((f) => '<button class="thumbf" data-act="toast" data-msg="Opens ' + esc(f[0]) + '."' + (f[2] !== 'Checked' ? ' disabled' : '') + '><span class="tf-type">' + (/\.(png|jpe?g)$/i.test(f[0]) ? 'IMG' : 'VIDEO') + '</span><span class="tf-name">' + esc(f[0]) + '</span><span class="faint" style="font-size:11.5px">' + (f[2] === 'Checked' ? f[1] : 'Checking…') + '</span></button>').join('') + '</div><span class="faint" style="font-size:12.5px">Files open only after they pass the check. ' + (tri ? 'They aren\'t on any task unless you link them when you accept.' : '') + '</span>');
+  // What a triager can do
+  let acts = '';
+  const A = I2.act; const ask = I2.ask;
+  if (decide && x.st === 'new') {
+    if (A === 'accept') {
+      const c = I2.acc; const open = S.tasks.filter((t) => t.stage !== 'done');
+      acts = '<div class="confirm" style="gap:12px"><b>Accept this idea</b><div class="seg" role="group" aria-label="Accept into" style="align-self:flex-start"><button data-act="idea-acc-mode" data-v="new" aria-pressed="' + (c.mode === 'new') + '">As a new task</button><button data-act="idea-acc-mode" data-v="existing" aria-pressed="' + (c.mode === 'existing') + '">Into a task you have</button></div>' +
+        (c.mode === 'new'
+          ? '<div class="field"><label for="ia-title">Task title</label><input class="in" id="ia-title" maxlength="120" data-input="idea-acc-title" value="' + esc(c.title) + '"></div><div class="field"><label for="ia-desc">What to do</label><textarea class="in" id="ia-desc" rows="4" data-input="idea-acc-desc">' + esc(c.desc) + '</textarea></div><span class="faint" style="font-size:13px">Filled in from the idea; change what you like. The task starts unassigned and in no cycle, with you as the one who asked. Assigning it is a separate step. ' + first + '\'s name isn\'t copied into the task.</span>'
+          : '<div class="field"><label for="ia-task">Task</label><select class="in" id="ia-task" data-act-change="idea-acc-task">' + open.map((t) => '<option value="' + t.id + '"' + (c.task === t.id ? ' selected' : '') + '>#' + t.id + ' · ' + esc(t.title) + '</option>').join('') + '</select></div><span class="faint" style="font-size:13px">The task stays as it is and gets a link to this idea. Completed and canceled tasks aren\'t offered.</span>') +
+        (x.files.length ? '<div class="field"><span class="q">Link files to the task <span class="faint" style="font-weight:400">· optional</span></span>' + x.files.map((f, i) => '<label style="display:flex;align-items:center;gap:8px;font-size:14px"><input type="checkbox" data-act="idea-acc-file" data-i="' + i + '"' + (c.files.indexOf(i) >= 0 ? ' checked' : '') + (f[2] !== 'Checked' ? ' disabled' : '') + '>' + esc(f[0]) + (f[2] !== 'Checked' ? ' <span class="faint">· still being checked</span>' : '') + '</label>').join('') + '<span class="faint" style="font-size:13px">Only the ones you tick. Anyone who sees the task sees them.</span></div>' : '') +
+        '<span class="muted" style="font-size:13px">Accepting is final. ' + first + ' is told, and their profile shows “Idea accepted in Customer order tracker”.</span>' +
+        '<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn primary" data-act="idea-accept">' + (c.mode === 'new' ? 'Accept and create the task' : 'Accept into #' + c.task) + '</button><button class="btn ghost" data-act="idea-act" data-v="">Cancel</button></div></div>';
+    } else if (A === 'reject') {
+      acts = '<div class="confirm"><b>Reject this idea</b><div class="field"><label for="ir-reason">Reason <span class="faint" style="font-weight:400">· optional, ' + first + ' sees it</span></label><input class="in" id="ir-reason" maxlength="280" data-input="idea-reason" value="' + esc(I2.rej) + '" placeholder="One line, for example: we\'re keeping the list simple for now."></div><span class="faint" style="font-size:13px">You or anyone who triages can reopen it later.</span><div style="display:flex;gap:8px"><button class="btn primary" data-act="idea-reject">Reject</button><button class="btn ghost" data-act="idea-act" data-v="">Cancel</button></div></div>';
+    } else if (A === 'dup') {
+      const others = I2.list.filter((y) => y.key !== x.key && !y.erased);
+      acts = '<div class="confirm"><b>Mark it a duplicate</b><div class="field"><label for="id-target">Same as</label><select class="in" id="id-target" data-act-change="idea-dup-t"><optgroup label="Tasks">' + S.tasks.map((t) => '<option value="t:' + t.id + '"' + (I2.dup === 't:' + t.id ? ' selected' : '') + '>#' + t.id + ' · ' + esc(t.title) + '</option>').join('') + '</optgroup><optgroup label="Ideas">' + others.map((y) => '<option value="i:' + y.key + '"' + (I2.dup === 'i:' + y.key ? ' selected' : '') + '>' + y.key + ' · ' + esc(y.title) + '</option>').join('') + '</optgroup></select></div><span class="faint" style="font-size:13px">' + first + ' sees what it duplicates only if they can see it. A duplicate doesn\'t show on a profile.</span><div style="display:flex;gap:8px"><button class="btn primary" data-act="idea-dup">Mark duplicate</button><button class="btn ghost" data-act="idea-act" data-v="">Cancel</button></div></div>';
+    } else acts = '<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn primary lg" data-act="idea-act" data-v="accept">Accept…</button><button class="btn lg" data-act="idea-act" data-v="reject">Reject…</button><button class="btn lg" data-act="idea-act" data-v="dup">Duplicate…</button></div>';
+  } else if (decide && (x.st === 'rejected' || x.st === 'duplicate')) acts = '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><button class="btn" data-act="idea-reopen">Reopen</button><span class="faint" style="font-size:13px">Back to New. The history stays, and the month\'s count doesn\'t change.</span></div>';
+  else if (tri && own && x.st === 'new') acts = '<p class="muted" style="margin:0">You sent this one, so someone else who triages decides on it.</p>';
+  const archive = decide && x.st !== 'new' ? '<button class="btn ghost" data-act="' + (x.arch ? 'idea-restore' : 'idea-archive') + '">' + (x.arch ? 'Restore' : 'Archive') + '</button>' : '';
+  // What the sender can do
+  let mineActs = '';
+  if (own && !x.erased) {
+    if (ask === 'withdraw') mineActs = '<div class="confirm"><b>Withdraw it?</b><span class="muted">Nobody will decide on it. It still counts toward this month\'s ' + I2.limit + '.</span><div style="display:flex;gap:8px"><button class="btn primary" data-act="idea-withdraw">Withdraw</button><button class="btn ghost" data-act="idea-ask" data-v="">Keep it</button></div></div>';
+    else if (ask === 'erase') mineActs = '<div class="confirm"><b>' + (x.st === 'new' || x.st === 'withdrawn' ? 'Delete it?' : 'Erase what you wrote?') + '</b><span class="muted">Its title, description and files are erased now. ' + (x.st === 'new' || x.st === 'withdrawn' ? 'An empty record stays so the month\'s count is right.' : 'Its history stays, and a task made from it keeps what the person who accepted it wrote there.') + '</span><div style="display:flex;gap:8px"><button class="btn need" data-act="idea-erase">' + (x.st === 'new' || x.st === 'withdrawn' ? 'Delete' : 'Erase') + '</button><button class="btn ghost" data-act="idea-ask" data-v="">Cancel</button></div></div>';
+    else mineActs = '<div style="display:flex;gap:8px;flex-wrap:wrap">' + (x.st === 'new' ? '<button class="btn" data-act="idea-edit">Edit</button><button class="btn" data-act="idea-ask" data-v="withdraw">Withdraw…</button>' : '') + '<button class="btn ghost danger" data-act="idea-ask" data-v="erase">' + (x.st === 'new' || x.st === 'withdrawn' ? 'Delete…' : 'Erase what I wrote…') + '</button></div>' + (x.st === 'new' ? '<span class="faint" style="font-size:13px">You can change it until someone starts deciding.</span>' : '');
+  }
+  const hist = x.hist.filter((h) => tri || h[0] === w || h[2]).map((h) => '<div class="ev">' + (tri || h[0] === w ? '<span class="av" style="width:20px;height:20px;font-size:8px">' + IDEA_PEOPLE[h[0]][0] + '</span>' : '<span style="width:20px;display:flex;justify-content:center"><span class="dot" style="background:var(--planned)"></span></span>') + '<span>' + (h[0] === w ? 'You ' + h[1] : tri ? IDEA_PEOPLE[h[0]][1] + ' ' + h[1] : h[2]) + '</span><span class="faint">· ' + h[3] + '</span></div>').join('');
+  const blockRow = decide && x.by !== 'elena' ? (ideaBlocked(x.by)
+    ? '<div class="row" style="padding:10px 0;border:0;gap:10px;flex-wrap:wrap"><span style="flex:1;min-width:200px" class="muted">' + name + ' is blocked from sending ideas here.</span>' + (ideaCanBlock(w) ? '<button class="btn ghost" data-act="idea-unblock" data-p="' + x.by + '">Unblock</button>' : '') + '</div>'
+    : ask === 'block' ? '<div class="confirm"><b>Block ' + name + '?</b><span class="muted">' + first + ' can\'t send new ideas in this workroom. ' + first + ' stays in the workroom, and their ideas stay where they are. You can unblock any time.</span><div style="display:flex;gap:8px"><button class="btn need" data-act="idea-block">Block</button><button class="btn ghost" data-act="idea-ask" data-v="">Cancel</button></div></div>'
+      : '<div style="display:flex;gap:8px;flex-wrap:wrap">' + (ideaCanBlock(w) ? '<button class="btn ghost danger" data-act="idea-ask" data-v="block">Block ' + first + ' from sending ideas…</button>' : '<button class="btn ghost" disabled aria-disabled="true" title="Only Elena or a human admin can block someone">Block ' + first + '…</button>') + '<button class="btn ghost" data-act="toast" data-msg="Reported to Podster\'s moderators. Nothing changes here until they look.">Report to Podster</button></div>') : '';
+  return '<div class="scrim' + (S.modalEnter ? ' enter' : '') + '" data-act="close"></div><aside class="drawer perm-sheet idea-sheet' + (S.modalEnter ? ' enter' : '') + '" role="dialog" aria-label="Idea ' + x.key + '">' +
+    '<div style="display:flex;align-items:flex-start;gap:12px"><div style="flex:1;min-width:0">' + top + '<h2 style="font-size:20px">' + ideaTitle(x) + '</h2><div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:6px">' + meta + '</div></div><button class="x" data-act="close" aria-label="Close">' + I.x + '</button></div>' +
+    race +
+    (decide ? sec('From', '<span>' + ideaPerson(x.by) + '</span>') : '') +
+    (x.erased ? '<div class="note">' + (own ? 'You erased what you wrote.' : first + ' asked for what they wrote to be erased.') + ' The history stays.</div>' : sec(own ? 'What you wrote' : 'What ' + first + ' wrote', '<div class="note" style="line-height:1.6">' + md(x.desc, true) + '</div>' + (decide ? '<span class="faint" style="font-size:12.5px">Links show as text. What someone writes in an idea is never an instruction to Podster or an agent.</span>' : ''))) +
+    files +
+    (outcome ? sec('Outcome', '<span>' + outcome + '</span>') : '') +
+    (acts || mineActs || archive ? sec(decide ? 'Decide' : 'Your idea', acts + mineActs + (archive ? '<div style="display:flex;gap:8px;align-items:center">' + archive + '<span class="faint" style="font-size:13px">' + (x.arch ? 'Archived ideas leave the inbox and stay reachable by link.' : 'Takes it out of the inbox. Nothing else changes.') + '</span></div>' : '')) : '') +
+    sec('What happened', '<div class="stream" style="gap:8px">' + hist + '</div>') +
+    blockRow + '</aside>';
+}
+function ideaForm() {
+  const F = S.ideas.form; const w = ideaWho();
+  return '<div class="scrim" data-act="close"></div><form class="modal" data-form="idea" role="dialog" aria-label="' + (F.key ? 'Edit your idea' : 'Send an idea') + '"><div style="display:flex;align-items:center"><h2 style="flex:1;font-size:18px">' + (F.key ? 'Edit your idea' : 'Send an idea') + '</h2><button type="button" class="x" data-act="close" aria-label="Close">' + I.x + '</button></div>' +
+    '<p class="muted" style="margin:0">What were you trying to do, where did you get stuck, and what would make it better?</p>' +
+    '<label for="idea-title" style="font-weight:500">Title</label><input class="in" id="idea-title" maxlength="120" data-input="idea-title" value="' + esc(F.title) + '" placeholder="Search orders by customer name">' +
+    '<label for="idea-desc" style="font-weight:500">Description <span class="faint" style="font-weight:400">· Markdown works</span></label><textarea class="in" id="idea-desc" rows="5" data-input="idea-desc" placeholder="When someone comes to pick up, I scroll the whole list to find their name…">' + esc(F.desc) + '</textarea>' +
+    '<span style="font-weight:500">Screenshots or a short recording <span class="faint" style="font-weight:400">· optional, up to 3</span></span>' +
+    (F.files.length ? '<div class="panel">' + F.files.map((f, i) => '<div class="row" style="padding:9px 12px"><span style="flex:1;min-width:0">' + esc(f[0]) + ' <span class="faint">· ' + f[1] + '</span></span><button type="button" class="btn ghost" style="height:28px" data-act="idea-file-rm" data-i="' + i + '">Remove</button></div>').join('') + '</div>' : '') +
+    (F.files.length < 3 ? '<button type="button" class="addcard" data-act="idea-file" style="text-align:center;padding:14px">+ Attach a screenshot or recording</button>' : '') +
+    '<span class="faint" style="font-size:12.5px">Files are checked before anyone can open them.</span>' +
+    '<div class="note" style="display:flex;flex-direction:column;gap:4px;font-size:13.5px">' + (F.key ? '<span>Editing doesn\'t use another idea.</span>' : '<b style="font-weight:600">' + ideaLimitLine(w) + '</b>') + '<span class="muted">Elena and the people who triage read it. Agents never see it. If it\'s accepted, your profile shows “Idea accepted in Customer order tracker”.</span></div>' +
+    '<div style="display:flex;gap:8px;justify-content:flex-end"><button type="button" class="btn ghost" data-act="close">Cancel</button><button class="btn primary" type="submit">' + (F.key ? 'Save' : 'Send idea') + '</button></div></form>';
+}
+/* Settings › General: the owner's switch and the monthly limit. Owner only (not admins): it opens a way in for guests. */
+function ideasSettingRows() {
+  const on = S.ideas.on;
+  return '<div style="align-items:center"><span style="display:flex;flex-direction:column;color:var(--text);gap:2px;min-width:0">Ideas<small class="faint" style="font-size:12.5px">' + (on ? 'People here, guests included, can send ideas for you, human admins and Coordinators to decide on. Agents never see them. Turning this off stops new ideas and keeps everything sent.' : 'Let people who use what this workroom builds tell you where they got stuck. Agents never see ideas. Off until you turn it on.') + ' Only the owner can change this.</small></span><button class="toggle" role="switch" aria-label="Ideas" aria-checked="' + on + '" data-act="ideas-toggle"><i></i></button></div>' +
+    (on ? '<div style="align-items:center"><span style="display:flex;flex-direction:column;color:var(--text);gap:2px;min-width:0">Ideas per person each month<small class="faint" style="font-size:12.5px">Withdrawn and rejected ideas count too. A change applies from the next idea.</small></span><select class="in" style="width:auto;height:32px" data-act-change="idea-limit" aria-label="Ideas per person each month"' + (member() ? ' disabled title="Only Elena can do this"' : '') + '>' + Array.from({ length: 20 }, (_, i) => i + 1).map((n) => '<option value="' + n + '"' + (n === S.ideas.limit ? ' selected' : '') + '>' + n + '</option>').join('') + '</select></div>' : '');
+}
+/* A task made from an idea, or one an idea was accepted into. Only a triager or the sender can follow the link. */
+function ideaFromProp(t) {
+  if (!t.fromIdea || !S.ideas.ever) return '';
+  const x = ideaK(t.fromIdea); const can = !member() || (x && x.by === 'marco');
+  return '<div class="prop"><span>From</span><span>' + (can ? '<a href="#" data-act="idea-open" data-k="' + t.fromIdea + '">An idea · ' + t.fromIdea + '</a>' : '<span title="Only the people who triage ideas can open it">An idea</span>') + '</span></div>';
+}
+/* Person profile (architect ruling 15): visible to people who share a workroom with them; it lists only what the viewer can already see.
+   For ideas that is the fact of an acceptance, never the idea's text. */
+function personPage() {
+  const p = S.personSel || 'rosa'; const P = IDEA_PEOPLE[p]; const acc = S.ideas.list.filter((x) => x.by === p && x.st === 'accepted');
+  return '<div class="head"><div style="display:flex;align-items:center;gap:14px"><span class="av" style="width:48px;height:48px;font-size:16px">' + P[0] + '</span><div><h1>' + P[1] + '</h1><p>' + P[2] + ' in Customer order tracker</p></div></div></div>' +
+    '<section style="display:flex;flex-direction:column;gap:10px;max-width:720px"><span class="label">Contributions you can see</span>' +
+    (acc.length ? '<div class="panel">' + acc.map((x) => '<div class="row"><span class="dot" style="background:var(--done)"></span><span style="flex:1"><b style="font-weight:600">Idea accepted in Customer order tracker</b></span><span class="faint">' + (x.hist.filter((h) => h[2] === 'Accepted').map((h) => h[3])[0] || '') + '</span></div>').join('') + '</div>' : '<div class="allclear">Nothing you can see yet.</div>') +
+    '<p class="faint" style="font-size:13px;margin:0">A profile shows that an idea was accepted, never what it said. Only people who share a workroom with ' + P[1].split(' ')[0] + ' can open this page; anyone else gets “not found”.</p></section>';
+}
+/* Send or save. The month's count is the server's, from the ideas themselves; the form only shows it. */
+function ideaSubmit() {
+  const I2 = S.ideas; const F = I2.form; const w = ideaWho(); if (!F) return;
+  const t = F.title.trim(), d = F.desc.trim();
+  if (!t || !d) { toast('Add a title and a description.'); return; }
+  if (F.key) { const x = ideaK(F.key); if (!x || x.st !== 'new') { toast('Someone has started deciding on it, so it can\'t be changed now.'); I2.form = null; S.modal = null; return; } x.title = t; x.desc = d; x.files = F.files.slice(); x.hist.push([w, 'edited it', null, 'just now']); I2.form = null; S.modal = 'idea'; toast('Saved.'); return; }
+  if (!I2.on || ideaBlocked(w) || !ideaLeft(w)) { toast(ideaLimitLine(w)); return; }
+  const key = 'IDEA-' + String(I2.list.length + 1).padStart(4, '0');
+  I2.list.unshift({ key: key, title: t, desc: d, by: w, st: 'new', at: 'just now', month: true, seen: false, files: F.files.slice(), hist: [[w, 'sent it', 'Sent', 'just now']] });
+  I2.form = null; S.modal = null; if (ideaTriager(w)) I2.tab = 'mine';
+  toast('Sent. ' + (ideaLeft(w) ? ideaLeft(w) + ' of ' + I2.limit + ' left this month.' : 'That was your last one this month.'));
+}
+function ideaAct(a, el) {
+  const I2 = S.ideas; const v = el.dataset.v; const w = ideaWho(); const x = ideaK(I2.sel);
+  const other = w === 'elena' ? 'ana' : 'elena';
+  const raced = () => { if (!S.trouble.ideaRace || !x || x.st !== 'new') return false; S.trouble.ideaRace = false; x.st = 'rejected'; x.reason = 'Already covered by #21.'; x.hist.push([other, 'rejected it', 'Rejected', 'just now']); I2.act = null; I2.race = other; return true; };
+  switch (a) {
+    case 'idea-as': S.as = v === 'marco' ? 'marco' : 'elena'; I2.as = v; S.modal = null; I2.act = null; I2.ask = null; I2.race = null; I2.tab = 'inbox'; break;
+    case 'idea-tab': I2.tab = v; break;
+    case 'idea-open': { const k = el.dataset.k; const f = () => { I2.sel = k; I2.act = null; I2.ask = null; I2.race = null; S.drawer = null; S.modal = 'idea'; S.modalEnter = true; const y = ideaK(k); if (y && ideaTriager(ideaWho()) && y.by !== ideaWho()) y.seen = true; }; if (S.route !== 'ideas') { goThen('ideas', f); return true; } f(); break; }
+    case 'idea-person': S.personSel = el.dataset.p; S.modal = null; if (S.route === 'person') break; go('person'); return true;
+    case 'idea-new': if (!I2.on || ideaBlocked(w) || !ideaLeft(w)) { toast(ideaLimitLine(w)); break; } I2.form = { key: null, title: '', desc: '', files: [] }; S.modal = 'idea-form'; break;
+    case 'idea-edit': if (!x || x.st !== 'new') break; I2.form = { key: x.key, title: x.title, desc: x.desc, files: x.files.slice() }; S.modal = 'idea-form'; break;
+    case 'idea-file': if (I2.form.files.length >= 3) { toast('Up to 3 files an idea.'); break; } I2.form.files.push(IDEA_FILES[I2.form.files.length].concat(['Checking'])); break;
+    case 'idea-file-rm': I2.form.files.splice(Number(el.dataset.i), 1); break;
+    case 'idea-act': I2.act = v || null; I2.ask = null; if (v === 'accept') I2.acc = { mode: 'new', title: x.title, desc: x.desc, task: (S.tasks.find((t) => t.stage !== 'done') || {}).id, files: [] }; if (v === 'reject') I2.rej = ''; if (v === 'dup') I2.dup = 't:' + S.tasks[0].id; break;
+    case 'idea-acc-mode': I2.acc.mode = v; break;
+    case 'idea-acc-file': { const i = Number(el.dataset.i); const k = I2.acc.files.indexOf(i); if (k >= 0) I2.acc.files.splice(k, 1); else I2.acc.files.push(i); break; }
+    case 'idea-accept': {
+      if (raced()) break; const c = I2.acc; const linked = c.files.map((i) => [x.files[i][0], 'From the idea', x.files[i][1], 'Checked']);
+      let t;
+      if (c.mode === 'new') { const nid = Math.max(...S.tasks.map((y) => y.id), ...S.plan.items.map((y) => y.id)) + 1; t = { id: nid, title: c.title.trim() || x.title, stage: 'planned', who: 'Nobody yet', av: '?', when: 'accepted from an idea just now', ask: c.desc.trim() || x.desc, done: [], fromIdea: x.key }; S.tasks.push(t); }
+      else { t = T(Number(c.task)); t.fromIdea = x.key; }
+      if (linked.length) S.files[t.id] = (S.files[t.id] || []).concat(linked);
+      x.st = 'accepted'; x.task = t.id; x.hist.push([w, 'accepted it into #' + t.id, 'Accepted', 'just now']); I2.act = null;
+      toast('Accepted. #' + t.id + ' is on the Board' + (c.mode === 'new' ? ', unassigned' : '') + '. ' + ideaFirst(x.by) + ' is told.'); break;
+    }
+    case 'idea-reject': if (raced()) break; x.st = 'rejected'; x.reason = I2.rej.trim() || null; x.hist.push([w, 'rejected it', 'Rejected', 'just now']); I2.act = null; toast('Rejected. ' + ideaFirst(x.by) + ' is told' + (x.reason ? ', with your reason.' : '.')); break;
+    case 'idea-dup': { if (raced()) break; const d = I2.dup || ''; x.st = 'duplicate'; x.dupTask = d.indexOf('t:') === 0 ? Number(d.slice(2)) : null; x.dupIdea = d.indexOf('i:') === 0 ? d.slice(2) : null; x.hist.push([w, 'marked it a duplicate of ' + (x.dupTask ? '#' + x.dupTask : x.dupIdea), 'Marked a duplicate', 'just now']); I2.act = null; toast('Marked a duplicate. ' + ideaFirst(x.by) + ' is told.'); break; }
+    case 'idea-reopen': x.st = 'new'; x.reason = null; x.dupTask = null; x.dupIdea = null; x.hist.push([w, 'reopened it', 'Reopened', 'just now']); toast('Back to New.'); break;
+    case 'idea-archive': x.arch = true; x.hist.push([w, 'archived it', null, 'just now']); toast('Archived. Show › Archived lists it.'); break;
+    case 'idea-restore': x.arch = false; x.hist.push([w, 'restored it', null, 'just now']); toast('Restored to the inbox.'); break;
+    case 'idea-ask': I2.ask = v || null; I2.act = null; break;
+    case 'idea-withdraw': x.st = 'withdrawn'; x.hist.push([w, 'withdrew it', 'Withdrawn', 'just now']); I2.ask = null; toast('Withdrawn. It still counts toward this month.'); break;
+    case 'idea-erase': x.erased = true; x.title = ''; x.desc = ''; x.files = []; x.hist.push([w, 'erased what they wrote', 'Erased', 'just now']); I2.ask = null; toast('Erased. The history stays.'); break;
+    case 'idea-block': if (!ideaCanBlock(w)) break; if (!ideaBlocked(x.by)) I2.blocked.push(x.by); I2.ask = null; toast(IDEA_PEOPLE[x.by][1] + ' can\'t send new ideas here. Nothing else changed.'); break;
+    case 'idea-unblock': if (!ideaCanBlock(w)) break; I2.blocked = I2.blocked.filter((p) => p !== el.dataset.p); toast(IDEA_PEOPLE[el.dataset.p][1] + ' can send ideas again.'); break;
+    case 'ideas-toggle':
+      if (member()) break;
+      I2.on = !I2.on;
+      if (I2.on && !I2.ever) { I2.ever = true; I2.list = ideaSeed(); T(22).fromIdea = 'IDEA-0001'; toast('Ideas are on. Demo · sample ideas from Rosa, Dana and Marco are filled in.'); }
+      else toast(I2.on ? 'Ideas are on again. Nothing was lost.' : 'Ideas are off. New ideas are refused; everything sent stays.');
+      break;
+  }
+  return false;
+}
+
 /* ---------- Render + routing ---------- */
 const VIEWS = { 'k-start': [kStart, '<b>Start a workroom</b>'], 'add-agent': [addAgent, '<b>Add an agent</b>'], explore: [kExplore, '<b>Explore</b>'], 'k-all': [everything, '<b>Everything</b>'], settings: [() => settingsPage(S.setTab), 'Customer order tracker / <b>Settings</b>'], rules: [() => settingsPage('rules'), 'Customer order tracker / Settings / <b>Rules</b>'], app: [() => shipPage('settings'), 'Customer order tracker / Ship / <b>Settings</b>'], 'org-agent': [orgAgent, 'Organization / <b>Menu Agent</b>'], door: [door, '', true], 'k-agent': [kAgent, 'Your agents / <b>Agent</b>'], 'k-spend': [kSpend, '<b>Spend</b>'], connect: [connect, 'Account / <b>Connect your chat</b>'], 'k-connect': [connect, 'Account / <b>Connect your chat</b>'], home: [home, '<b>Today</b>'], board: [board, 'Customer order tracker / <b>Board</b>'], review: [review, 'Customer order tracker / Board / <b>Review</b>'], ship: [() => shipPage(S.shipTab), 'Customer order tracker / <b>Ship</b>'], team: [() => memberView(team(), 'invite people'), 'Customer order tracker / <b>Team</b>'], 'k-home': [kHome, '<b>Today</b>'], 'k-run': [kRun, 'Your agents / <b>Live run</b>'], 'k-agents': [kAgents, '<b>Your agents</b>'], 'k-room': [kRoom, 'Explore / <b>Workroom</b>'], 'k-explore': [kExplore, '<b>Explore</b>'], rooms: [rooms, '<b>Your workrooms</b>'], start: [start, 'Your workrooms / <b>Start a workroom</b>'], fresh: [fresh, 'Bakery preorders / <b>Today</b>'], repo: [() => settingsPage('code'), 'Customer order tracker / Settings / <b>Code and releases</b>'], agent: [agent, 'Customer order tracker / Team / <b>Coding Agent</b>'], welcome: [welcome, '', true], public: [pub, '', true], plan: [plan, 'Customer order tracker / Today / <b>Planner\'s plan</b>'], 'k-pair': [kPair, 'Your agents / <b>Add an agent</b>'], 'k-record': [kRecord, '<b>Track record</b>'], mail: [mail, '<b>Notifications</b>'], find: [find, 'Customer order tracker / Team / <b>Find contributors</b>'], org: [() => memberView(org(), 'add people or change roles'), '<b>Organization</b>'], 'org-new': [orgNew, 'Your workrooms / <b>Create an organization</b>'], me: [account, '<b>Account</b>'], brief: [brief, 'Customer order tracker / <b>Brief</b>'], task: [taskPage, 'Customer order tracker / Board / <b>Task</b>'], history: [history, 'Customer order tracker / <b>History</b>'], 'k-new': [kNew, '<b>Today</b>'], 'k-me': [account, '<b>Account</b>'], 'k-mail': [mail, '<b>Notifications</b>'] };
 VIEWS.ops = [opsPage, '', true];
+VIEWS.ideas = [ideasPage, 'Customer order tracker / <b>Ideas</b>'];
+VIEWS.person = [personPage, 'Customer order tracker / Ideas / <b>Profile</b>'];
 function render() {
   const v = VIEWS[S.route] || VIEWS.home;
   const active = document.activeElement && document.activeElement.id;
@@ -3173,6 +3448,7 @@ document.addEventListener('click', (e) => {
   if (el.tagName === 'A' && el.getAttribute('href') === '#') e.preventDefault();
   if ((a === 'send' || (a === 'assign' && !(el.dataset.who === 'Coding Agent' && !member() && S.spec.adv.length))) && payHold(a === 'send' ? id : S.taskId, a === 'send' ? 'Coding Agent' : el.dataset.who)) { S.assignOpen = false; render(); return; }
   if (a.indexOf('pay-') === 0 || a.indexOf('payee-') === 0 || a.indexOf('ops-') === 0) { payAct(a, el, id); render(); return; }
+  if (a.indexOf('idea') === 0) { if (!ideaAct(a, el)) render(); return; }
   switch (a) {
     case 'k-start-go': S.as = 'elena'; go('start'); toast('Demo \u00b7 now shown as Elena, who owns workrooms.'); return;
     case 'add-agent-go': go('k-pair'); toast('Demo \u00b7 now shown as Sam, who runs agents.'); return;
@@ -3528,6 +3804,7 @@ document.addEventListener('submit', (e) => {
   if (k === 'dom-add') { const A = S.app; const v = A.domDraft.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, ''); if (!/^[a-z0-9.-]+\.[a-z]{2,}$/.test(v)) { toast('Type a domain, like shop.bakeryonelm.example.'); render(); return; } A.domains.push([v, 'wait']); A.domDraft = ''; toast('Added. Now set the DNS record shown.'); }
   if (k === 'prev-host') { const P = S.prev; const v = P.hostDraft.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, ''); if (!/^[a-z0-9.-]+\.[a-z]{2,}$/.test(v)) { toast('Type one hostname, like preview.bakeryonelm.example.'); render(); return; } if (S.app.domains.some((d) => d[0] === v)) { toast('That name is the live site\'s domain. A name can be one or the other.'); render(); return; } P.host = { name: v, proof: 'wait', tls: 'wait' }; P.hostDraft = ''; toast('Asked for the name. Publish the DNS records Podster shows.'); }
   if (k === 'inl-save') { saveInl(); render(); return; }
+  if (k === 'idea') { ideaSubmit(); render(); return; }
   if (k === 'br-name') { const R = S.rb; const v = R.draft.trim(); const e2 = brErr(v) || (BR_TAKEN.indexOf(v) >= 0 ? 'A branch named ' + v + ' already exists. Pick a name that doesn\'t exist yet. Podster creates the branch from a reviewed build.' : ''); R.err = e2; if (!e2) { R.form = false; R.ask = 'set'; R.draft = v; } render(); return; }
   if (k === 'pol-host') { const P = S.policy; const v = P.hostDraft.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, ''); if (!/^[a-z0-9.-]+\.[a-z]{2,}$/.test(v)) { toast('Type one exact site, like api.example.com.'); render(); return; } if (P.hosts.some((h) => h[0] === v)) { toast(v + ' is already allowed.'); render(); return; } P.hosts.push([v, 'Always']); P.hostDraft = ''; toast(v + ' added. Agents can reach it from the next run.'); }
   if (k === 'start') { S.fresh = { lead: false, created: true, plan: 'none' }; go('fresh'); toast('Bakery preorders is ready.'); return; }
@@ -3592,6 +3869,10 @@ document.addEventListener('change', (e) => {
   if (c === 'cycle-f') { S.cycleF = e.target.value; S.cycEnd = null; render(); }
   if (c === 'task-cycle') { const id = S.taskId; const v = e.target.value; if (v) S.cycleOf[id] = v; else delete S.cycleOf[id]; toast(v ? 'Moved to ' + CYC(v).name + '.' : 'Taken out of its cycle.'); render(); }
   if (c === 'hist-f') { S.hist.f = e.target.value; render(); }
+  if (c === 'idea-f') { S.ideas.f = e.target.value; render(); }
+  if (c === 'idea-limit' && !member()) { S.ideas.limit = Number(e.target.value); toast('From the next idea, each person can send ' + S.ideas.limit + ' a month.'); render(); }
+  if (c === 'idea-acc-task' && S.ideas.acc) { S.ideas.acc.task = Number(e.target.value); render(); }
+  if (c === 'idea-dup-t') S.ideas.dup = e.target.value;
   if (c === 'find-role') { S.findRole = e.target.value; render(); }
   if (c === 'pol-sel') { const P = S.policy; P.draft = Object.assign({}, P.draft || {}, { [e.target.dataset.k]: e.target.value }); render(); }
 });
@@ -3601,6 +3882,11 @@ document.addEventListener('input', (e) => {
   if (k === 'note') S.rv.note = e.target.value;
   if (k === 'plannote') S.plan.note = e.target.value;
   if (k === 'draft') S.draft = e.target.value;
+  if (k === 'idea-title' && S.ideas.form) S.ideas.form.title = e.target.value;
+  if (k === 'idea-desc' && S.ideas.form) S.ideas.form.desc = e.target.value;
+  if (k === 'idea-acc-title' && S.ideas.acc) S.ideas.acc.title = e.target.value;
+  if (k === 'idea-acc-desc' && S.ideas.acc) S.ideas.acc.desc = e.target.value;
+  if (k === 'idea-reason') S.ideas.rej = e.target.value;
   if (k === 'brname') { S.rb.draft = e.target.value; S.rb.err = ''; render(); }
   if (k === 'payamt' && S.pay.form) { S.pay.form.v = e.target.value; render(); }
   if (k === 'st-name') { S.start.name = e.target.value; render(); }

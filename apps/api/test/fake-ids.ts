@@ -27,6 +27,7 @@ export const FAKE_ID_BLOCKS = {
   "preview-hostname": { block: 15, tag: "ph" },
   "provisioning": { block: 2, tag: "pv" },
   "release-driver": { block: 3, tag: "rd" },
+  "release-branches": { block: 20, tag: "bx" },
   "release-marker": { block: 9, tag: "rm" },
   "release-read": { block: 4, tag: "rr" },
   "release-rollback": { block: 12, tag: "rb" },

@@ -99,6 +99,14 @@ type AgentScript = {
   compare?: string | number | Limited;
   /** Commits the default branch holds. A merge adds the pull request's head. */
   has?: string[];
+  /**
+   * Branch heads of a repository Podster set up (issue 835, slice R4), by name, for `git/ref` reads and `git/refs`
+   * creations. The default branch reads `c0…` unless named here. `refRead` is a status for every ref read, if not 200;
+   * `refCreate` one for every creation, if not as the rules decide ("lost": made, then answered 500).
+   */
+  refs?: Record<string, string>;
+  refRead?: number;
+  refCreate?: number | "lost";
 };
 /**
  * Holds a call until the caller has given up on it, so "no answer in time" never rests on this side's clock beating the
@@ -163,7 +171,7 @@ export function createFakeGithub(): (request: Request) => Promise<Response | nul
    * rulesets, an initial commit. Each is one test's own, with its own script, and apart from the provisioning spec's
    * repositories, tokens and call log, which that spec resets while others run.
    */
-  type ReadyScript = { readRepo?: number; actionsRead?: number; hideBypass?: boolean; token?: number; workflowRead?: number; limited?: Limited; presenceRevoke?: number; hang?: boolean; gate?: boolean };
+  type ReadyScript = { readRepo?: number; actionsRead?: number; hideBypass?: boolean; token?: number; workflowRead?: number; limited?: Limited; presenceRevoke?: number; hang?: boolean; gate?: boolean; rulesetWrite?: number; rulesetWritesOk?: number };
   const readyRepos = new Map<number, Repo & { script: ReadyScript }>();
   const readyTokens = new Map<string, number[]>();
   const readyIssued = new Set<string>();
@@ -248,7 +256,7 @@ export function createFakeGithub(): (request: Request) => Promise<Response | nul
       }
       if (url.pathname === "/ready-repo") {
         // Makes this test's repository as provisioning would have left it, or changes it: `actionsEnabled`, `archived`,
-        // `rulesets` (none, no_update, extra_bypass, inactive, extra), and a `script` for its reads.
+        // `rulesets` (none, no_update, extra_bypass, inactive, extra, ready, covering), and a `script` for its reads.
         const { id, script: readyScript, rulesets, ...patch } = (await request.json()) as { id: number; script?: ReadyScript; rulesets?: string } & Partial<Repo>;
         const repo = readyRepos.get(id) ?? { id, name: `repo-${id}`, ownerId: FAKE_GITHUB.orgId, private: false, archived: false, actionsEnabled: false, hasCommit: true, defaultBranch: "main", rulesets: readyRulesets(), settings: { ...ASKED }, workflow: { ...READ_ONLY_WORKFLOWS }, script: {} };
         Object.assign(repo, patch);
@@ -261,6 +269,11 @@ export function createFakeGithub(): (request: Request) => Promise<Response | nul
           if (rulesets === "extra_bypass") repo.rulesets = [made[0], { ...made[1], bypass_actors: [...(made[1].bypass_actors ?? []), { actor_id: 1, actor_type: "OrganizationAdmin", bypass_mode: "always" }] }];
           if (rulesets === "extra") repo.rulesets = [...made, { ...made[1], id: 3, name: "someone-elses" }];
           if (rulesets === "ready") repo.rulesets = made;
+          // Both extended to a separate Release branch named `release`, as slice R4's setup leaves them (spike R1).
+          if (rulesets === "covering") {
+            const include = { ref_name: { include: ["~DEFAULT_BRANCH", "refs/heads/release"], exclude: [] } };
+            repo.rulesets = [{ ...made[0], conditions: include }, { ...made[1], conditions: include, rules: [{ type: "update" }, { type: "creation" }, { type: "deletion" }] }];
+          }
         }
         readyRepos.set(id, repo);
         return json({ ok: true });
@@ -381,7 +394,7 @@ export function createFakeGithub(): (request: Request) => Promise<Response | nul
       return json(provisionTokenAnswer(token, body, wanted, script.tokenMode), 201);
     }
     if (agentLive.has(bearer) || agentTokens.some((t) => t.token === bearer)) return seedCall(request, path, bearer, body) ?? agentRead(request, path, bearer) ?? mergeCall(request, path, bearer, body) ?? agentRevoke(request, path, bearer);
-    if (readyIssued.has(bearer)) return readyRoute(request, path, bearer);
+    if (readyIssued.has(bearer)) return readyRoute(request, path, bearer, body);
     if (auth !== "token" || !scope) return json({ message: "Bad credentials" }, 401);
     // A token revokes itself, and is refused from then on.
     if (path === "/installation/token" && request.method === "DELETE") {
@@ -582,7 +595,7 @@ export function createFakeGithub(): (request: Request) => Promise<Response | nul
   }
 
   /** The provisioning App reading back one test's own repository, with a token narrowed to it. */
-  async function readyRoute(request: Request, path: string, bearer: string): Promise<Response> {
+  async function readyRoute(request: Request, path: string, bearer: string, body: any): Promise<Response> {
     const scope = readyTokens.get(bearer);
     if (!scope) return json({ message: "Bad credentials" }, 401);
     if (path === "/installation/token" && request.method === "DELETE") {
@@ -600,10 +613,24 @@ export function createFakeGithub(): (request: Request) => Promise<Response | nul
       readyTokens.delete(bearer);
       return json(null, 204);
     }
-    // A read-back reads. Anything else from it would be a bug.
-    if (request.method !== "GET") return json({ message: "not here" }, 405);
     const scoped = path.match(/^\/repositories\/(\d+)(\/.*)?$/);
     const repo = scoped ? readyRepos.get(Number(scoped[1])) : undefined;
+    // A ruleset rewritten whole, by its ID (issue 835, slice R4: covering a Release branch), as GitHub's "Update a
+    // repository ruleset" answers. The provisioning App's token alone gets here. Anything else that isn't a read is a bug.
+    const rewriting = request.method === "PUT" && scoped && repo && scope.includes(repo.id) ? (scoped[2] ?? "").match(/^\/rulesets\/(\d+)$/) : null;
+    if (rewriting && repo) {
+      readyReads.push({ repo: repo.id, path: `PUT ${path}`, scope });
+      // `rulesetWrite` fails every rewrite with that status, or, with `rulesetWritesOk`, only once that many have gone through.
+      if (repo.script.rulesetWrite) {
+        if ((repo.script.rulesetWritesOk ?? 0) <= 0) return json({ message: "SECRET-PROVIDER-TEXT" }, repo.script.rulesetWrite);
+        repo.script.rulesetWritesOk = (repo.script.rulesetWritesOk ?? 0) - 1;
+      }
+      const at = repo.rulesets.findIndex((r) => r.id === Number(rewriting[1]));
+      if (at < 0) return json({ message: "Not Found" }, 404);
+      repo.rulesets[at] = { id: repo.rulesets[at].id, source_type: repo.rulesets[at].source_type, name: body?.name, target: body?.target, enforcement: body?.enforcement, conditions: body?.conditions, bypass_actors: body?.bypass_actors ?? [], rules: body?.rules };
+      return json(repo.rulesets[at]);
+    }
+    if (request.method !== "GET") return json({ message: "not here" }, 405);
     if (presenceTokens.has(bearer) && presenceTokens.get(bearer) === null && repo) presenceTokens.set(bearer, repo.id);
     if (repo?.deleted) {
       readyReads.push({ repo: repo.id, path, scope });
@@ -653,7 +680,12 @@ export function createFakeGithub(): (request: Request) => Promise<Response | nul
     const describing = request.method === "GET" ? path.match(/^\/repositories\/(\d+)$/) : null;
     const pushing = path.match(/^\/repositories\/(\d+)\/(contents\/.+|git\/refs\/heads\/.+)$/);
     const checking = request.method === "GET" ? path.match(/^\/repositories\/(\d+)\/commits\/([0-9a-f]+)\/(status|check-runs)$/) : null;
-    const asked = marking ?? merging ?? comparing ?? describing ?? pushing ?? checking;
+    // A branch's head, and a new branch, on a repository Podster set up (issue 835, slice R4). Only for one `/ready-repo`
+    // made, whose rulesets decide a creation as spike R1 saw GitHub decide it.
+    const refReading = request.method === "GET" ? path.match(/^\/repositories\/(\d+)\/git\/ref\/heads\/(.+)$/) : null;
+    const refMaking = request.method === "POST" ? path.match(/^\/repositories\/(\d+)\/git\/refs$/) : null;
+    const refAsked = (refReading ?? refMaking) && readyRepos.has(Number((refReading ?? refMaking)![1])) ? (refReading ?? refMaking) : null;
+    const asked = marking ?? merging ?? comparing ?? describing ?? pushing ?? checking ?? refAsked;
     if (!asked || !held || !agentLive.has(bearer)) return null;
     const repo = Number(asked[1]);
     const answer = (payload: unknown, status = 200) => {
@@ -674,6 +706,53 @@ export function createFakeGithub(): (request: Request) => Promise<Response | nul
       if (script.checksRead && script.checksRead !== 200) return answer({ message: "SECRET-PROVIDER-TEXT" }, script.checksRead);
       if (checking[3] === "status") return answer({ state: "SECRET-COMBINED", statuses: (script.checks?.statuses ?? []).map((state) => ({ state, context: "SECRET-CHECK-CONTEXT", description: "SECRET-CHECK-TEXT", target_url: "https://secret.example/SECRET-URL" })) });
       return answer({ total_count: script.checks?.runs?.length ?? 0, check_runs: (script.checks?.runs ?? []).map(([status, conclusion]) => ({ status, conclusion, name: "SECRET-CHECK-NAME", output: { title: "SECRET-CHECK-TITLE" } })) });
+    }
+    // Deleting a branch of a repository Podster set up (spike R1): refused where an active ruleset covering it has
+    // `deletion` and the token isn't a bypass actor, else deleted.
+    const refDeleting = request.method === "DELETE" ? path.match(/^\/repositories\/(\d+)\/git\/refs\/heads\/(.+)$/) : null;
+    if (refDeleting && readyRepos.has(repo)) {
+      const ready = readyRepos.get(repo)!;
+      const name = refDeleting[2];
+      const refs = { ...(script.refs ?? {}) };
+      if (!refs[name]) return answer({ message: "Reference does not exist" }, 422);
+      if (held.permissions.contents !== "write") return denied();
+      const guarded = ready.rulesets.some((r: any) => r.enforcement === "active" && (r.rules ?? []).some((rule: any) => rule.type === "deletion")
+        && (r.conditions?.ref_name?.include ?? []).some((inc: string) => inc === `refs/heads/${name}` || (inc === "~DEFAULT_BRANCH" && name === ready.defaultBranch))
+        && !(held.app === "merge" && (r.bypass_actors ?? []).some((a: any) => a.actor_id === FAKE_GITHUB.mergeAppId && a.actor_type === "Integration")));
+      if (guarded) return answer({ message: "Cannot delete this branch" }, 422);
+      delete refs[name];
+      agentRepos.set(repo, { ...script, refs });
+      return answer(null, 204);
+    }
+    if (refAsked) {
+      const ready = readyRepos.get(repo)!;
+      const refs = script.refs ?? {};
+      const headOf = (name: string) => refs[name] ?? (name === ready.defaultBranch ? "c0".repeat(20) : undefined);
+      if (!held.permissions.contents) return denied();
+      if (refReading) {
+        if (script.refRead && script.refRead !== 200) return answer({ message: "SECRET-PROVIDER-TEXT" }, script.refRead);
+        const sha = headOf(refReading[2]);
+        return sha ? answer({ ref: `refs/heads/${refReading[2]}`, node_id: "SECRET-NODE", object: { type: "commit", sha } }) : answer({ message: "Not Found" }, 404);
+      }
+      if (held.permissions.contents !== "write") return denied();
+      const name = String(body?.ref ?? "").replace(/^refs\/heads\//, "");
+      const sha = String(body?.sha ?? "");
+      if (typeof script.refCreate === "number") return answer({ message: "SECRET-PROVIDER-TEXT" }, script.refCreate);
+      if (headOf(name)) return answer({ message: "Reference already exists" }, 422);
+      // Spike R1: a ruleset covers the new ref by `refs/heads/<name>`, or by `~DEFAULT_BRANCH` for the default branch.
+      const covering = ready.rulesets.filter((r: any) => r.enforcement === "active" && (r.conditions?.ref_name?.include ?? []).some((inc: string) => inc === `refs/heads/${name}` || (inc === "~DEFAULT_BRANCH" && name === ready.defaultBranch)));
+      const types = (r: any) => (r.rules ?? []).map((rule: any) => rule.type);
+      const bypassed = (r: any) => held.app === "merge" && (r.bypass_actors ?? []).some((a: any) => a.actor_id === FAKE_GITHUB.mergeAppId && a.actor_type === "Integration");
+      // The review ruleset's required status has no bypass, and applies to creating a ref: only at a commit the App the rule
+      // names (`integration_id`) marked, which here is only ever the merge App (`statuses` holds its marks alone; "foreign"
+      // sets none). Its `pull_request` rule doesn't stop a creation. Either refusal answers only "Reference update failed".
+      const markedFor = (r: any) => (r.rules ?? []).filter((rule: any) => rule.type === "required_status_checks").flatMap((rule: any) => rule.parameters?.required_status_checks ?? [])
+        .every((check: any) => check.integration_id === FAKE_GITHUB.mergeAppId && (statuses.get(repo) ?? []).some((st) => st.sha === sha && st.state === "success" && st.context === check.context));
+      const refused = covering.some((r: any) => (types(r).includes("required_status_checks") && !markedFor(r)) || (types(r).includes("creation") && !bypassed(r)));
+      if (refused) return answer({ message: "Reference update failed" }, 422);
+      agentRepos.set(repo, { ...script, refs: { ...refs, [name]: sha } });
+      if (script.refCreate === "lost") return answer({ message: "SECRET-PROVIDER-TEXT" }, 500);
+      return answer({ ref: `refs/heads/${name}`, object: { type: "commit", sha } }, 201);
     }
     // A write straight to a branch: the update rule refuses everyone but the merge App, and Podster's merge App never asks.
     if (pushing && request.method !== "GET") {

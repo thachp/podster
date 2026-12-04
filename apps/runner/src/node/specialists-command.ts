@@ -12,7 +12,8 @@
  *   change the choice while `run` goes on, with no new pairing.
  * - Nothing it shows comes from Podster, and nothing it logs names the choice.
  */
-import { lstat, readFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { lstat, open } from "node:fs/promises";
 import { join } from "node:path";
 import {
   choiceRecord,
@@ -29,6 +30,8 @@ import {
 import { writeWhole } from "./file-state.js";
 import type { Terminal } from "./prompter.js";
 
+const ownUid = () => (typeof process.getuid === "function" ? process.getuid() : null);
+
 /** How many times a typed answer that isn't a choice is asked again before nothing changes. */
 const ASKS = 3;
 
@@ -44,14 +47,34 @@ export type SpecialistsDeps = {
   atPairing?: boolean;
 };
 
-/** The choice on disk: `[]` when there's no file, null when there's one Runner can't read as its own. */
-export async function readChoiceFile(home: string): Promise<SpecialistId[] | null> {
-  let text: string;
+/** The most `specialists.json` may hold: Runner's own record is a few dozen bytes. */
+export const MAX_CHOICE_BYTES = 4096;
+
+/**
+ * The choice on disk: `[]` when there's no file, null when there's one Runner can't read as its own. `run` reads it on
+ * every evaluation, so it is opened never through a link and never waiting on a FIFO (`O_NOFOLLOW | O_NONBLOCK`), and
+ * kept only when it is a regular file of at most `MAX_CHOICE_BYTES`, owned by this user (`uid`, by default the
+ * process's) and linked nowhere else. Anything else is null, which `run` reads as nothing advertised, so a task offered
+ * as a specialist is refused with `specialist_unavailable`, never run plainly.
+ */
+export async function readChoiceFile(home: string, uid: number | null = ownUid()): Promise<SpecialistId[] | null> {
+  let handle;
   try {
-    text = await readFile(join(home, SPECIALISTS_FILE), "utf8");
+    handle = await open(join(home, SPECIALISTS_FILE), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
     return null;
+  }
+  let text: string;
+  try {
+    const info = await handle.stat();
+    if (!info.isFile() || info.size > MAX_CHOICE_BYTES || info.nlink !== 1 || (uid !== null && info.uid !== uid)) return null;
+    text = await handle.readFile("utf8");
+    if (Buffer.byteLength(text) > MAX_CHOICE_BYTES) return null;
+  } catch {
+    return null;
+  } finally {
+    await handle.close().catch(() => undefined);
   }
   try {
     return parseChoiceRecord(JSON.parse(text) as unknown);

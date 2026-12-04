@@ -191,7 +191,10 @@ export type RefuseReason =
   | "room_not_configured"
   | "requester_out_of_scope"
   | "author_out_of_scope"
-  | "day_budget_exhausted";
+  | "day_budget_exhausted"
+  // Not the policy's own: the lifecycle's, for a task that runs as a specialist this Runner can't run (`specialists.ts`).
+  | "specialist_unavailable"
+  | "specialist_revoked";
 export type AskReason =
   | "room_ask_first"
   | "requester_unknown"
@@ -228,6 +231,11 @@ export type RunFacts = {
   authors: { input: InputName; authors: string[] }[];
   /** The owner's repository for the room and the task's one branch in it, or null for a room without one. */
   repository: { full_name: string; provider_repo_id: number; branch: string } | null;
+  /**
+   * The specialist the run is, by its role catalog ID (issue 749, slice 4): absent for a plain run, so a plain run's facts
+   * are exactly as before. Set only by the lifecycle from a fresh `get_task` (`specialistFacts`), never by the policy.
+   */
+  specialist?: string;
 };
 
 export type Decision =

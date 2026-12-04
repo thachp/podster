@@ -25,7 +25,7 @@ export default async function ShellLayout({ children }: { children: React.ReactN
   return (
     <AppShell
       staleOrg={staleOrg}
-      room={room ? { id: room.id, name: room.name, canManage: canManageWorkroom(room), decisionsOn: room.decisions_enabled !== false } : null}
+      room={room ? { id: room.id, name: room.name, canManage: canManageWorkroom(room), decisionsOn: room.decisions_enabled !== false, shipOn: room.ship_enabled !== false } : null}
       sidebarOpen={jar.get(SIDEBAR_COOKIE)?.value !== "false"}
       rooms={rooms ? (rooms.ok && Array.isArray(rooms.data?.workspaces) ? { ok: true, rows: rooms.data.workspaces } : { ok: false }) : null}
       orgs={organizations.ok ? organizations.data.organizations.map(({ id, name, personal, role }) => ({ id, name, personal: Boolean(personal), role })) : null}

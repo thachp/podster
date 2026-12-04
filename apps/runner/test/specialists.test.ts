@@ -1,15 +1,18 @@
 // Issue 749, slice 2: Runner lists the specialists it implements by role catalog ID, the owner chooses which to advertise
 // (nothing by default), the choice is kept in specialists.json, and Podster is told with the agent's own set_specialists.
-// Advertising grants nothing, and Runner still runs no specialist.
-import { mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+// Advertising grants nothing. Slice 4: Runner runs a task as a specialist it implements, advertises and is granted, and
+// refuses anything else with no fallback to a plain run.
+import { execFileSync } from "node:child_process";
+import { link, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { GatewayError } from "../src/core/errors.js";
 import { AuthorityEnded } from "../src/core/poller.js";
-import { choiceRecord, menu, parseChoice, parseChoiceRecord, readChoice, SPECIALISTS, SPECIALISTS_FILE, tellPodster, type SpecialistsPoller } from "../src/core/specialists.js";
+import { readTaskDetail } from "../src/core/prompt.js";
+import { advertisedOf, chooseSpecialist, SPECIALIST_PROFILES, specialistFacts, specialistFactsHold, specialistSkill, choiceRecord, menu, parseChoice, parseChoiceRecord, readChoice, SPECIALISTS, SPECIALISTS_FILE, tellPodster, type SpecialistsPoller } from "../src/core/specialists.js";
 import type { Terminal } from "../src/node/prompter.js";
-import { readChoiceFile, runSpecialists } from "../src/node/specialists-command.js";
+import { MAX_CHOICE_BYTES, readChoiceFile, runSpecialists } from "../src/node/specialists-command.js";
 
 const homes: string[] = [];
 afterEach(async () => {
@@ -202,7 +205,110 @@ describe("config specialists", () => {
     const linked = await newHome();
     await writeFile(join(linked, "elsewhere.json"), JSON.stringify(choiceRecord([])));
     await symlink(join(linked, "elsewhere.json"), join(linked, SPECIALISTS_FILE));
-    await expect(runSpecialists({ home: linked, terminal: terminal([]), set: "1", poller: async () => poller, say: () => {} })).rejects.toThrow(/isn't a plain file/);
+    // A link is now refused when it's read (review of PR 932), before any write is tried; its target is untouched.
+    expect(await runSpecialists({ home: linked, terminal: terminal([]), set: "1", poller: async () => poller, say: () => {} })).toBe(1);
+    expect(await readFile(join(linked, "elsewhere.json"), "utf8")).toBe(JSON.stringify(choiceRecord([])));
     expect(poller.calls).toEqual([]);
+  });
+});
+
+describe("choosing what a task runs as (slice 4)", () => {
+  const BOTH = ["product_manager", "full_stack_engineer"];
+  it("runs a task with no specialist plainly, and one named only when it's granted, implemented and advertised here", () => {
+    expect(chooseSpecialist({}, BOTH)).toEqual({ kind: "plain" });
+    expect(chooseSpecialist({ specialist: null }, BOTH)).toEqual({ kind: "plain" });
+    expect(chooseSpecialist({ specialist: "product_manager", granted_specialists: BOTH }, BOTH)).toEqual({ kind: "run", catalog_id: "product_manager" });
+    expect(chooseSpecialist({ specialist: "full_stack_engineer", granted_specialists: ["full_stack_engineer"] }, ["full_stack_engineer"])).toEqual({ kind: "run", catalog_id: "full_stack_engineer" });
+  });
+
+  it("refuses with no fallback: revoked when the room doesn't grant it, unavailable when this Runner can't run it", () => {
+    const refused = (reason: string) => ({ kind: "refused", reason });
+    expect(chooseSpecialist({ specialist: "product_manager", granted_specialists: [] }, BOTH)).toEqual(refused("specialist_revoked"));
+    expect(chooseSpecialist({ specialist: "product_manager" }, BOTH)).toEqual(refused("specialist_revoked"));
+    expect(chooseSpecialist({ specialist: "product_manager", granted_specialists: BOTH }, [])).toEqual(refused("specialist_unavailable"));
+    expect(chooseSpecialist({ specialist: "architect", granted_specialists: ["architect"] }, [...BOTH, "architect"])).toEqual(refused("specialist_unavailable"));
+    for (const odd of ["", "Product_manager", "!malformed", "__proto__", "product-manager"])
+      expect([odd, chooseSpecialist({ specialist: odd, granted_specialists: [odd] }, [...BOTH, odd])]).toEqual([odd, refused("specialist_unavailable")]);
+    // Auto runs a lead (slice 6), not yet: never a plain run, and never one specialist picked here.
+    expect(chooseSpecialist({ specialist: "auto", granted_specialists: BOTH }, BOTH)).toEqual(refused("specialist_unavailable"));
+    expect(chooseSpecialist({ specialist: "auto", granted_specialists: [] }, BOTH)).toEqual(refused("specialist_revoked"));
+  });
+
+  it("reads the owner's advertised choice as known IDs only", () => {
+    expect(advertisedOf(["full_stack_engineer", "architect", 3, "product_manager"])).toEqual(["product_manager", "full_stack_engineer"]);
+    for (const v of [null, undefined, "product_manager", { advertised: ["product_manager"] }]) expect(advertisedOf(v)).toEqual([]);
+  });
+
+  it("narrows a run's tools to the specialist's, never widening them", () => {
+    const facts = { tools: ["read", "search", "write", "edit", "shell"], shell: true } as const;
+    const base = { ...facts, tools: [...facts.tools] } as unknown as Parameters<typeof specialistFacts>[0];
+    expect(specialistFacts(base, "product_manager")).toMatchObject({ tools: ["read", "search"], shell: false, specialist: "product_manager" });
+    expect(specialistFacts(base, "full_stack_engineer")).toMatchObject({ tools: ["read", "search", "write", "edit", "shell"], shell: true, specialist: "full_stack_engineer" });
+    const narrow = { ...base, tools: ["read"], shell: false } as typeof base;
+    expect(specialistFacts(narrow, "full_stack_engineer")).toMatchObject({ tools: ["read"], shell: false });
+    expect(specialistFactsHold({ tools: ["read", "search"], shell: false, specialist: "product_manager" })).toBe(true);
+    expect(specialistFactsHold({ tools: ["read", "write"], shell: false, specialist: "product_manager" })).toBe(false);
+    expect(specialistFactsHold({ tools: ["read"], shell: false, specialist: "architect" })).toBe(false);
+    expect(specialistFactsHold({ tools: ["read", "write", "shell"], shell: true })).toBe(true);
+  });
+
+  it("has a fixed skill and tool list for exactly the specialists it lists, and no skill for anything else", () => {
+    expect(Object.keys(SPECIALIST_PROFILES).sort()).toEqual(SPECIALISTS.map((s) => s.catalog_id).sort());
+    expect(SPECIALIST_PROFILES.product_manager.tools).toEqual(["read", "search"]);
+    for (const id of [undefined, "auto", "architect", "__proto__"]) expect(specialistSkill(id)).toBeNull();
+  });
+
+  it("reads a task's specialist only from get_task's own fields; anything malformed is refused, never plain", async () => {
+    const answer = (task: Record<string, unknown>) => ({ task: { id: "tsk_one", status: "offered", version: 1, assignee: "agt_one", ...task }, provenance: null });
+    expect((await readTaskDetail(answer({})))?.task).not.toHaveProperty("specialist");
+    expect((await readTaskDetail(answer({ specialist: null })))?.task).not.toHaveProperty("specialist");
+    expect((await readTaskDetail(answer({ specialist: "product_manager", granted_specialists: ["product_manager"] })))?.task).toMatchObject({ specialist: "product_manager", granted_specialists: ["product_manager"] });
+    const odd = (await readTaskDetail(answer({ specialist: 7, granted_specialists: "product_manager" })))?.task;
+    expect(odd && chooseSpecialist(odd, ["product_manager"])).toEqual({ kind: "refused", reason: "specialist_unavailable" });
+    const badGrant = (await readTaskDetail(answer({ specialist: "product_manager", granted_specialists: [1] })))?.task;
+    expect(badGrant && chooseSpecialist(badGrant, ["product_manager"])).toEqual({ kind: "refused", reason: "specialist_revoked" });
+  });
+});
+
+describe("reading the owner's choice on the run path (review of PR 932)", () => {
+  const record = JSON.stringify(choiceRecord(["product_manager"]));
+  it("reads Runner's own small regular file, and no file as nothing advertised", async () => {
+    const home = await newHome();
+    expect(await readChoiceFile(home)).toEqual([]);
+    await writeFile(join(home, SPECIALISTS_FILE), record, { mode: 0o600 });
+    expect(await readChoiceFile(home)).toEqual(["product_manager"]);
+  });
+
+  it("refuses a link, a hard link, a FIFO, an oversized file and one owned by someone else; each reads as nothing advertised", async () => {
+    const home = await newHome();
+    const real = join(home, "elsewhere.json");
+    await writeFile(real, record, { mode: 0o600 });
+    // A symbolic link, even to a good record.
+    await symlink(real, join(home, SPECIALISTS_FILE));
+    expect(await readChoiceFile(home)).toBeNull();
+    await rm(join(home, SPECIALISTS_FILE));
+    // A dangling one too.
+    await symlink(join(home, "missing.json"), join(home, SPECIALISTS_FILE));
+    expect(await readChoiceFile(home)).toBeNull();
+    await rm(join(home, SPECIALISTS_FILE));
+    // A hard link: the file is linked elsewhere.
+    await link(real, join(home, SPECIALISTS_FILE));
+    expect(await readChoiceFile(home)).toBeNull();
+    await rm(join(home, SPECIALISTS_FILE));
+    // A FIFO with no writer: refused at once, never waited on.
+    execFileSync("mkfifo", [join(home, SPECIALISTS_FILE)]);
+    expect(await readChoiceFile(home)).toBeNull();
+    await rm(join(home, SPECIALISTS_FILE));
+    // Over the cap, even when the record inside would parse.
+    await writeFile(join(home, SPECIALISTS_FILE), record + " ".repeat(MAX_CHOICE_BYTES), { mode: 0o600 });
+    expect(await readChoiceFile(home)).toBeNull();
+    await rm(join(home, SPECIALISTS_FILE));
+    // Owned by another user: shown by asking for an owner other than the file's.
+    await writeFile(join(home, SPECIALISTS_FILE), record, { mode: 0o600 });
+    const owner = (await stat(join(home, SPECIALISTS_FILE))).uid;
+    expect(await readChoiceFile(home, owner + 1)).toBeNull();
+    expect(await readChoiceFile(home, owner)).toEqual(["product_manager"]);
+    // And a refused file advertises nothing, so a specialist task is never run plainly.
+    expect(chooseSpecialist({ specialist: "product_manager", granted_specialists: ["product_manager"] }, advertisedOf(null))).toEqual({ kind: "refused", reason: "specialist_unavailable" });
   });
 });

@@ -25,6 +25,7 @@ import { hostRepositoryPath } from "./repo-path.js";
 import { retryTransient, STOPPED } from "../core/retry.js";
 import { RoleInvites } from "../core/roles.js";
 import { RoomFacts } from "../core/room-facts.js";
+import { readChoiceFile } from "./specialists-command.js";
 
 /** What runs tasks: a driver per agent SDK, the task container, and the provider transports that hold the keys. */
 export type RunEngine = Pick<SupervisedDeps, "drivers" | "sandbox" | "transports">;
@@ -84,6 +85,7 @@ export async function runInbox(deps: RunInboxDeps): Promise<LoopOutcome> {
         config: policyFile(deps.home),
         trust: trustFile(deps.home),
         publicShare: trustFile(deps.home, SHARE_FILE),
+        specialists: () => readChoiceFile(deps.home),
         sightings: { read: trustFile(deps.home, SIGHTINGS_FILE), write: (record) => writeTrustRecord(deps.home, record, SIGHTINGS_FILE) },
         adapter,
         home: deps.home,

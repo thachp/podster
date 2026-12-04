@@ -39,6 +39,7 @@ pub mod public_applications;
 pub mod public_claims;
 pub mod rate_limit;
 pub mod release;
+pub mod release_branches;
 pub mod release_candidate;
 pub mod release_driver;
 pub mod release_marker;

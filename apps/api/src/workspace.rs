@@ -3843,6 +3843,8 @@ impl Workspace {
             )?;
         }
         if !rows(&sql, "SELECT seq FROM index_outbox LIMIT 1", vec![])?.is_empty() {
+            #[cfg(feature = "failpoints")]
+            test_alarms::arming(&sql, now_ms() + 100);
             self.state
                 .storage()
                 .set_alarm(std::time::Duration::from_millis(100))
@@ -4325,6 +4327,8 @@ impl Workspace {
         };
         let current = self.state.storage().get_alarm().await?;
         if current.is_none_or(|at| at > due) {
+            #[cfg(feature = "failpoints")]
+            test_alarms::arming(&sql, due.max(now + 1));
             self.state
                 .storage()
                 .set_alarm(alarm_at(due.max(now + 1)))
@@ -4454,6 +4458,8 @@ impl Workspace {
                 Err(_) => true,
             };
             if sooner {
+                #[cfg(feature = "failpoints")]
+                test_alarms::arming(&storage.sql(), due);
                 if let Err(error) = storage
                     .set_alarm(std::time::Duration::from_secs(DENIAL_FLUSH_SECS))
                     .await
@@ -6620,6 +6626,11 @@ impl DurableObject for Workspace {
         let denials = self.flush_denials();
         if let Err(error) = &denials {
             console_error!("couldn't record denials: {:?}", error.code());
+            #[cfg(feature = "failpoints")]
+            test_alarms::arming(
+                &self.state.storage().sql(),
+                now_ms() + (DENIAL_FLUSH_SECS as i64) * 1000,
+            );
             if let Err(error) = self
                 .state
                 .storage()
@@ -6837,6 +6848,8 @@ impl DurableObject for Workspace {
             .await
         {
             console_error!("couldn't schedule delivery: {:?}", error);
+            #[cfg(feature = "failpoints")]
+            test_alarms::arming(&self.state.storage().sql(), now_ms() + 5000);
             self.state
                 .storage()
                 .set_alarm(std::time::Duration::from_secs(5))

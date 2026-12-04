@@ -17,8 +17,10 @@ function manual(state: any): boolean {
 }
 
 /**
- * When the alarms the runtime's firing took in a room whose alarms are the test's came due: the room records each as a
- * row of `test_alarms_manual` (`held` in `src/workspace/test_alarms.rs`), as the runtime deletes an alarm it fired.
+ * What a room whose alarms are the test's recorded of its alarm, as rows of `test_alarms_manual`: the alarm it last set,
+ * written just before it set it (`arming` in `src/workspace/test_alarms.rs`), and when one the runtime's firing took
+ * came due (`held` there). The first is what closes the gap where the runtime has taken an alarm due at once, so the
+ * stored alarm reads null, and hasn't yet called the handler: no read can fall between the room's setting and its record.
  */
 function held(state: any): number[] {
   if (!manual(state)) return [];
@@ -111,9 +113,10 @@ export const runtimeAlarms = (room: DurableObjectStub) =>
 /**
  * When the room's next alarm is set for, or null if none is. In a room whose alarms are the test's, an alarm the
  * runtime's firing took counts as still set, at the time it came due, while the room has set no other since and no
- * pass of the test's own has run: so an alarm wrongly set due at once still fails a check that none is. An alarm the
- * room set after it is its next one, as it would be had the runtime run the job (a pass can set a wake due at once part
- * way through and its own next wake at the end).
+ * pass of the test's own has run: so an alarm wrongly set due at once still fails a check that none is. That holds from
+ * the moment the room set it, the runtime's take included, since the room records the alarm before setting it. An alarm
+ * the room set after it is its next one, as it would be had the runtime run the job (a pass can set a wake due at once
+ * part way through and its own next wake at the end).
  */
 export const nextAlarm = (room: DurableObjectStub) =>
   runInDurableObject(room, async (_: any, state: any) => {

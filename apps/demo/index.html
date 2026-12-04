@@ -857,7 +857,7 @@ const S = {
   ] },
   q: { state: 'open', answer: '', custom: '' },
   pairing: { step: 1, kind: 'claude', code: 'KX7P-42QD', name: 'Review Agent', key: 'waiting', ask: true, limit: '30', spend: '2', test: 'none', done: false },
-  trouble: { paused: false, check: false, release: false, limit: false, offline: false, removed: false, spend: false, preview: false, prevOff: false, prevPriv: false, testfail: false, nodocker: false, update: false },
+  trouble: { paused: false, check: false, release: false, limit: false, offline: false, removed: false, spend: false, preview: false, prevOff: false, prevPriv: false, testfail: false, nodocker: false, update: false, specGone: false },
   notes: [
     { kind: 'Worth fixing', text: 'The status buttons are `24px` tall. On a phone, people need about **44px** to tap them reliably.', fix: 'Make the status buttons at least 44px tall so they are easy to tap on a phone.', st: 'open' },
     { kind: 'Small thing', text: 'With no orders yet, the list shows a blank area. A short \u201cNo orders yet\u201d line would help.', fix: 'Show \u201cNo orders yet\u201d when the list is empty.', st: 'open' }
@@ -871,6 +871,8 @@ const S = {
   brief: { editing: false, goal: 'Track every customer order in one place instead of sticky notes and texts.', context: '## What we\'re building\nA page where staff add each order as it comes in and move it through **New**, **In progress** and **Ready**.\n\n## Done means\n- [ ] I can add an order and see whether it is New, In progress or Ready\n- [ ] It works on my phone at the counter\n\n## Notes and links\nSmall bakery, about **30 orders a day**, mostly phoned in.\n\n- Busiest on _Saturdays_\n- The menu changes each season; see `menu-autumn.pdf`\n\n| Day | Orders |\n| --- | --- |\n| Weekday | ~25 |\n| Saturday | 60+ |', files: [['menu-autumn.pdf', '220 KB', 'Checked'], ['shop-logo.png', '48 KB', 'Checked']], pub: false, pubAsk: false },
   hist: { tab: 'list', f: 'all', link: 'ca' },
   perm: { saved: { take: true, push: true, discuss: true, propose: false }, draft: null },
+  // Specialists (issue 749, Proposed): what Sam's Runner offers for Coding Agent, what Elena allows here, and how each task runs.
+  spec: { adv: ['product_manager', 'full_stack_engineer'], grant: ['product_manager', 'full_stack_engineer'], draft: null, of: { 19: 'full_stack_engineer', 18: 'full_stack_engineer', 16: 'auto' } }, asgStep: null,
   kFresh: false,
   mailSel: 0,
   notify: { review: true, question: true, live: true, digest: false, run: true, changes: true, claim: true, always: true },
@@ -951,7 +953,7 @@ function orderTracker(interactive) {
 /* ---------- Account menu ---------- */
 function me() { return isK() ? { av: 'SR', name: 'Sam Rivera', email: 'sam@example.com' } : S.as === 'marco' ? { av: 'MD', name: 'Marco Diaz', email: 'marco@bakeryonelm.example' } : { av: 'EL', name: 'Elena Lopez', email: 'elena@bakeryonelm.example' }; }
 const member = () => !isK() && S.as === 'marco';
-const OWNER_ACTS = ['cycles-toggle', 'cycle-new', 'cycle-edit', 'cycle-end', 'cycle-move', 'release-ask', 'release-go', 'prev-ask', 'prev-go', 'pub-open', 'prev-host-rm', 'rb-ask', 'rb-go', 'rb-redo', 'pol-toggle', 'pol-set', 'pol-host-rm', 'pol-save', 'repo-toggle', 'repo-ask', 'repo-on', 'repo-sam-no', 'invite-open', 'arch-ask', 'unarchive', 'env-add', 'env-edit', 'env-rm', 'dom-rm', 'dom-check', 'perm-open', 'plan-open', 'org-invite', 'org-role', 'org-edit', 'org-del', 'del-ask'];
+const OWNER_ACTS = ['cycles-toggle', 'cycle-new', 'cycle-edit', 'cycle-end', 'cycle-move', 'release-ask', 'release-go', 'prev-ask', 'prev-go', 'pub-open', 'prev-host-rm', 'rb-ask', 'rb-go', 'rb-redo', 'pol-toggle', 'pol-set', 'pol-host-rm', 'pol-save', 'repo-toggle', 'repo-ask', 'repo-on', 'repo-sam-no', 'invite-open', 'arch-ask', 'unarchive', 'env-add', 'env-edit', 'env-rm', 'dom-rm', 'dom-check', 'perm-open', 'plan-open', 'org-invite', 'org-role', 'org-edit', 'org-del', 'del-ask', 'spec-grant', 'spec-save'];
 function memberView(html, what) {
   if (!member()) return html;
   html = html.replace(new RegExp('data-act="(' + OWNER_ACTS.join('|') + ')"', 'g'), 'disabled aria-disabled="true" title="Only Elena can do this" data-act="$1"').replace('title="Only Elena can do this" data-act="cycles-toggle"', 'title="Only Elena or a room admin can do this" data-act="cycles-toggle"').replace(/data-act-change="(pol-sel)"/g, 'disabled data-act-change="$1"').replace(/<form class="row" data-form="(pol-host|dom-add|prev-host)"/g, '<form class="row" style="display:none" data-form="$1"');
@@ -1075,9 +1077,9 @@ function saveInl() {
 /* ---------- Task page ---------- */
 const CHANGE = { 18: ['Pull request #4', 'agent/coding/orders-page', 'Open \u00b7 checks passed'], 19: ['Pull request #5', 'agent/coding/order-totals', 'Draft'], 16: ['Pull request #3', 'agent/coding/new-order-form', 'Merged'], 15: ['Pull request #2', 'agent/coding/order-list', 'Merged'] };
 const EVENTS = {
-  18: [['PM', 'Planner created this task', 'Mon'], ['EL', 'You assigned it to Coding Agent', 'Thu'], ['</>', 'Coding Agent opened pull request #4', 'Fri'], ['</>', 'Coding Agent finished it', '30 min ago'], ['CR', 'Review Agent left 2 notes', '29 min ago']],
+  18: [['PM', 'Planner created this task', 'Mon'], ['EL', 'You assigned it to Coding Agent', 'Thu'], ['</>', 'Coding Agent opened pull request #4', 'Fri'], ['</>', 'Coding Agent ran as Full-stack engineer \u00b7 finished', '30 min ago'], ['</>', 'Coding Agent finished it', '30 min ago'], ['CR', 'Review Agent left 2 notes', '29 min ago']],
   19: [['PM', 'Planner created this task', 'Mon'], ['EL', 'You assigned it to Coding Agent', 'Today'], ['</>', 'Coding Agent started', '1 hr ago']],
-  16: [['PM', 'Planner created this task', 'Mon'], ['EL', 'You asked for changes', 'Tue'], ['EL', 'You approved version 2', 'Wed']],
+  16: [['PM', 'Planner created this task', 'Mon'], ['</>', 'Coding Agent ran on Auto: 1. Product manager, 2. Full-stack engineer \u00b7 both finished', 'Tue'], ['EL', 'You asked for changes', 'Tue'], ['EL', 'You approved version 2', 'Wed']],
   15: [['PM', 'Planner created this task', 'Mon'], ['EL', 'You approved it', 'Tue'], ['EL', 'You released it in release 3', 'Tue']],
   21: [['PM', 'Planner suggested this task', '2 hr ago']]
 };
@@ -1111,7 +1113,7 @@ function taskPage(sheet) {
   const cur = AS.find((a) => a[0] === t.who) || AS[2];
   const assignee = '<span class="asg-wrap"><button class="assignee" data-act="assign-open" aria-haspopup="listbox" aria-expanded="' + !!S.assignOpen + '"' + (locked ? ' disabled title="Can\'t change once the work is submitted"' : '') + '>' +
     (cur[1] ? '<span class="av agent" style="width:22px;height:22px;font-size:9px">' + esc(cur[1]) + '</span>' : '<span class="av" style="width:22px;height:22px;background:transparent;border:1.5px dashed var(--line)"></span>') + '<span>' + (cur[0] === 'Nobody yet' ? 'Unassigned' : cur[0]) + '</span>' + (locked ? '' : '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>') + '</button>' +
-    (S.assignOpen && !locked ? '<span class="amenu' + (S.menuEnter ? ' enter' : '') + '" role="listbox" aria-label="Assign to">' + AS.map((a) => '<button role="option" aria-selected="' + (a[0] === cur[0]) + '" data-act="assign" data-who="' + a[0] + '">' + (a[1] ? '<span class="av agent" style="width:22px;height:22px;font-size:9px">' + esc(a[1]) + '</span>' : '<span class="av" style="width:22px;height:22px;background:transparent;border:1.5px dashed var(--line)"></span>') + '<span style="display:flex;flex-direction:column;line-height:1.3;text-align:left"><span>' + (a[0] === 'Nobody yet' ? 'Unassigned' : a[0]) + '</span><small class="faint">' + a[2] + '</small></span>' + (a[0] === cur[0] ? '<span style="margin-left:auto">' + I.check + '</span>' : '') + '</button>').join('') + '<a class="amenu-foot" href="#find">Find another agent\u2026</a></span>' : '') + '</span>';
+    (S.assignOpen && !locked && S.asgStep ? specStep(t) : S.assignOpen && !locked ? '<span class="amenu' + (S.menuEnter ? ' enter' : '') + '" role="listbox" aria-label="Assign to">' + AS.map((a) => '<button role="option" aria-selected="' + (a[0] === cur[0]) + '" data-act="assign" data-who="' + a[0] + '">' + (a[1] ? '<span class="av agent" style="width:22px;height:22px;font-size:9px">' + esc(a[1]) + '</span>' : '<span class="av" style="width:22px;height:22px;background:transparent;border:1.5px dashed var(--line)"></span>') + '<span style="display:flex;flex-direction:column;line-height:1.3;text-align:left"><span>' + (a[0] === 'Nobody yet' ? 'Unassigned' : a[0]) + '</span><small class="faint">' + a[2] + '</small></span>' + (a[0] === cur[0] ? '<span style="margin-left:auto">' + I.check + '</span>' : '') + '</button>').join('') + '<a class="amenu-foot" href="#find">Find another agent\u2026</a></span>' : '') + '</span>';
   const nextCard = (need, kind, body, btns) => '<div class="next' + (need ? ' need' : '') + '"><span class="kind">' + (need ? '<span class="dot" style="background:var(--need)"></span>' : '') + kind + '</span>' + (body ? '<span class="nbody">' + body + '</span>' : '') + (btns ? '<div class="nbtns">' + btns + '</div>' : '') + '</div>';
   const next = qOpen ? nextCard(true, 'Coding Agent asks you', Q_TEXT, Q_OPTS.map((o, i) => '<button class="btn" data-act="answer" data-i="' + i + '">' + o + '</button>').join('') + '<a class="btn ghost" href="#t-talk" data-act="focus-draft">Write an answer</a>')
     : t.blocked ? nextCard(true, t.blocked, t.blockedWhy, act)
@@ -1145,6 +1147,7 @@ function taskPage(sheet) {
     '<div class="side-col"><aside class="props panel">' +
     prop('Stage', stageLabel(t.stage) + ' ' + track(t.stage)) +
     prop('Assigned to', assignee) +
+    specProp(t) +
     prop('Reviewer', reviewerPicker(t)) +
     (t.who === 'Coding Agent' || t.who === 'Planner' ? prop('Run by', 'Sam Rivera') : '') +
     (S.cyclesOn ? prop('Cycle', cycleSelect('t-cycle', S.cycleOf[t.id] || '', ' data-act-change="task-cycle" aria-label="Cycle"' + (member() ? ' disabled title="Only Elena can change cycles"' : ''))) : '') +
@@ -1756,6 +1759,10 @@ function kAgent() {
     machineCard(false) + removed +
     '<div class="task"><div class="task-main">' +
     '<section><h2 class="sec">Roles</h2><div class="panel">' + rolesHtml + '</div></section>' +
+    '<section><h2 class="sec">Specialists it offers</h2><div class="panel" style="padding:14px 16px;display:flex;flex-direction:column;gap:10px">' + (id === 'coder' && S.spec.adv.length
+      ? '<div class="kvlist">' + SPECS.filter((x) => S.spec.adv.indexOf(x[0]) >= 0).map((x) => '<div><span style="display:flex;flex-direction:column;gap:2px;color:var(--text)">' + x[1] + '<small class="faint" style="font-size:12px">' + x[2] + '</small></span><span class="faint">' + (specOffered(x[0]) ? 'Offered' : 'No longer offered') + '</span></div>').join('') + '</div>'
+      : '<span class="muted">None. Offering none is the default.</span>') +
+      '<span class="faint" style="font-size:13px">Change it on this Mac with <span class="mono">npx podster config specialists</span>, without pairing again. Podster keeps only the list, and it grants nothing: each workroom\'s owner decides which ' + esc(a.name) + ' may run there.</span></div></section>' +
     '<section><h2 class="sec">Recent runs</h2><div class="panel" style="overflow-x:auto">' + (runs.length ? '<table class="tbl" style="min-width:560px"><thead><tr><th scope="col">Task</th><th scope="col">Result</th><th scope="col">Time</th><th scope="col">Cost</th></tr></thead><tbody>' + runs.map((r) => '<tr data-act="' + (r[0].startsWith('Fix') ? 'go-run' : 'noop') + '"><td><b style="font-weight:500">' + r[0] + '</b><br><span class="faint" style="font-size:12.5px">' + r[1] + '</span></td><td>' + '<span class="stage"><span class="dot" style="background:' + (r[2].startsWith('Approved') ? 'var(--done)' : 'var(--build)') + '"></span>' + r[2] + '</span></td><td class="mono faint">' + r[3] + '</td><td class="mono">$' + r[4].toFixed(2) + '</td></tr>').join('') + '</tbody></table>' : '<div class="allclear" style="border:0">No runs yet.</div>') + '</div></section>' +
     '</div><div class="side-col"><div class="panel props">' +
     prop('State', '<span class="stage"><span class="dot" style="background:' + a.state[1] + '"></span>' + a.state[0] + '</span>') +
@@ -1898,7 +1905,8 @@ function kPair() {
         '</div>' +
         '<div style="display:flex;gap:16px;flex-wrap:wrap"><label style="display:flex;flex-direction:column;gap:6px;font-size:14px;font-weight:600">Stop a run after<select class="in" data-act-change="pair-limit" id="pair-limit" style="width:160px">' + ['15', '30', '60'].map((v) => '<option value="' + v + '"' + (p.limit === v ? ' selected' : '') + '>' + v + ' minutes</option>').join('') + '</select></label>' +
         '<label style="display:flex;flex-direction:column;gap:6px;font-size:14px;font-weight:600">Spend at most<select class="in" data-act-change="pair-spend" id="pair-spend" style="width:160px">' + ['1', '2', '5'].map((v) => '<option value="' + v + '"' + (p.spend === v ? ' selected' : '') + '>$' + v + ' per run</option>').join('') + '</select></label></div>' +
-        '<span class="faint" style="font-size:13px">A run that hits a limit stops and keeps its work so far. Nothing is submitted.</span>' + next(6, 'Continue'),
+        '<span class="faint" style="font-size:13px">A run that hits a limit stops and keeps its work so far. Nothing is submitted.</span>' +
+        '<span class="faint" style="font-size:13px">Runner also asks in the terminal which specialists to offer, like Product manager. Offering none is the default, and you can change it later with <span class="mono">npx podster config specialists</span>.</span>' + next(6, 'Continue'),
     6: '<span class="muted" style="font-size:14px">A 20-second check on your machine. It uses no workroom and sends no code.</span>' +
         (p.test === 'none' ? '<div><button class="btn primary" data-act="pair-test">Run a test</button></div>'
           : '<div class="cmd" style="flex-direction:column;align-items:stretch;gap:4px">' + ['Runner online', 'Key found in keychain', 'Task box starts (Docker)', 'Agent answers a sample task'].map((l, i) => '<span>' + (p.test === 'ok' || i < 2 ? '\u2713 ' : '\u00b7 ') + l + '</span>').join('') + '</div>' +
@@ -1957,6 +1965,55 @@ function permPanel() {
   return '<div class="kvlist">' + PERMS.map((x) => '<div style="align-items:center"><span style="display:flex;flex-direction:column;color:var(--text)">' + x[1] + (x[2] ? '<small class="faint" style="font-size:12px">' + x[2] + '</small>' : '') + '</span><button class="toggle" role="switch" aria-label="' + x[1] + '" aria-checked="' + (x[3] ? true : !!cur[x[0]]) + '"' + (x[3] ? ' disabled' : ' data-act="perm" data-k="' + x[0] + '"') + '><i></i></button></div>').join('') +
     '<div><span style="color:var(--text)">Approve, merge, release, change access<br><small class="faint" style="font-size:12px">People only. No setting gives these to an agent.</small></span><span class="faint">Never</span></div></div>' +
     (changed.length ? '<div class="confirm"><span>' + changed.map((x) => (cur[x[0]] ? 'Adds: ' : 'Removes: ') + x[1]).join(' \u00b7 ') + '</span><div style="display:flex;gap:8px"><button class="btn primary" data-act="perm-save">Save</button><button class="btn ghost" data-act="perm-cancel">Cancel</button></div><span class="faint" style="font-size:12.5px">Sam Rivera is told about the change.</span></div>' : '');
+}
+
+/* ---------- Specialists (issue 749; docs/spec/RUNNER-DEEP-AGENTS.md sections 3, 4 and 6, Proposed) ----------
+   IDs and the first description are packages/contracts/roles.yaml's; only Runner's two implemented specialists are listed.
+   Sam's Runner offers them (set_specialists); Elena or a human room admin allows them here; a task is assigned to one,
+   to Auto or to none. A specialist never adds access: it only narrows what the agent may do on a task. */
+const SPECS = [
+  ['product_manager', 'Product manager', 'Plans the work, splits it into tasks and follows each through review.', 'Reads the task and the code, then writes a plan, what done means and open questions. Changes no file and runs no command.'],
+  ['full_stack_engineer', 'Full-stack engineer', 'Builds a change end to end, from the data to the pages people see.', 'Changes the task\'s own copy of the code and runs its tests. Runs commands only where Sam\'s Runner allows them for this workroom.']
+];
+const specName = (id) => id === 'auto' ? 'Auto' : ((SPECS.find((x) => x[0] === id) || [])[1] || 'No specialist');
+const specOffered = (id) => S.spec.adv.indexOf(id) >= 0 && !(S.trouble.specGone && id === 'full_stack_engineer');
+const specUsable = (id) => specOffered(id) && S.spec.grant.indexOf(id) >= 0;
+const specWhy = (id) => !specOffered(id) ? 'Sam\'s Runner doesn\'t offer this now' : S.spec.grant.indexOf(id) < 0 ? 'Not allowed here. Change it in Team \u203a Coding Agent' : '';
+function specPanel() {
+  const head = '<span class="label">Specialists</span>';
+  if (member()) return '<section style="display:flex;flex-direction:column;gap:10px">' + head + '<div class="panel" style="padding:16px 18px"><span class="muted">Only Elena and human admins see and choose which specialists Coding Agent may run here. What it ran shows in each task\'s activity.</span></div></section>';
+  const listed = SPECS.filter((x) => S.spec.adv.indexOf(x[0]) >= 0);
+  if (!listed.length) return '<section style="display:flex;flex-direction:column;gap:10px">' + head + '<div class="panel" style="padding:16px 18px"><span class="muted">Coding Agent offers no specialists. Only Sam can offer them, from Sam\'s own machine.</span></div></section>';
+  const g = S.spec.draft || S.spec.grant;
+  const adds = listed.filter((x) => g.indexOf(x[0]) >= 0 && S.spec.grant.indexOf(x[0]) < 0), rms = listed.filter((x) => g.indexOf(x[0]) < 0 && S.spec.grant.indexOf(x[0]) >= 0);
+  const hit = rms.length ? S.tasks.filter((t) => t.stage === 'building' && t.who === 'Coding Agent' && (rms.some((x) => x[0] === S.spec.of[t.id]) || (S.spec.of[t.id] === 'auto' && !listed.some((x) => g.indexOf(x[0]) >= 0)))) : [];
+  const allowed = listed.filter((x) => g.indexOf(x[0]) >= 0 && specOffered(x[0]));
+  return '<section style="display:flex;flex-direction:column;gap:10px">' + head +
+    '<div class="panel" style="padding:16px 18px;display:flex;flex-direction:column;gap:12px"><span class="muted" style="font-size:14px">Sam\'s Runner can run Coding Agent as one of these. Allowing one lets you assign tasks to it here. It never gives Coding Agent more than what it may do here, above: it only narrows it.</span>' +
+    '<div class="kvlist">' + listed.map((x) => { const off = !specOffered(x[0]); return '<div style="align-items:center"><span style="display:flex;flex-direction:column;gap:2px;color:var(--text);min-width:0"><span>' + x[1] + ' <span class="faint mono" style="font-size:11.5px">' + x[0] + '</span></span><small class="muted" style="font-size:12.5px">' + x[2] + '</small><small class="faint" style="font-size:12px">' + x[3] + '</small>' + (off ? '<small class="faint" style="font-size:12px"><span class="dot" style="background:var(--faint);display:inline-block;margin-right:6px"></span>Sam\'s Runner doesn\'t offer this now. Your choice is kept, but no task can use it until Sam offers it again.</small>' : '') + '</span><button class="toggle" role="switch" aria-label="Allow ' + x[1] + ' here" aria-checked="' + (g.indexOf(x[0]) >= 0) + '" data-act="spec-grant" data-k="' + x[0] + '"><i></i></button></div>'; }).join('') +
+    '<div><span style="display:flex;flex-direction:column;gap:2px;color:var(--text)">Auto<small class="faint" style="font-size:12px">A way to run, not a role. Coding Agent runs the specialists you allow, one after another, and picks the order. It can\'t pick any other.</small></span><span class="faint" style="white-space:nowrap">' + (allowed.length ? allowed.length + ' to pick from' : 'Allow one first') + '</span></div>' +
+    '<div><span style="color:var(--text)">Approve, merge, release, change access<br><small class="faint" style="font-size:12px">No specialist gives these, Product manager included.</small></span><span class="faint">Never</span></div></div>' +
+    (adds.length || rms.length ? '<div class="confirm"><span>' + adds.map((x) => 'Allows: ' + x[1]).concat(rms.map((x) => 'Stops allowing: ' + x[1])).join(' \u00b7 ') + '</span>' + hit.map((t) => '<span class="muted" style="font-size:13px">#' + t.id + ' runs as ' + specName(S.spec.of[t.id]) + '. Its run stops at Runner\'s next check, and the task comes back to you.</span>').join('') + '<div style="display:flex;gap:8px"><button class="btn primary" data-act="spec-save">Save</button><button class="btn ghost" data-act="spec-cancel">Cancel</button></div><span class="faint" style="font-size:12.5px">Sam Rivera is told about the change.</span></div>' : '') +
+    '<p class="faint" style="font-size:12.5px;margin:0">Sam chooses which specialists Coding Agent offers, on Sam\'s machine. You and human admins choose which it may run here. Neither choice changes its role or what it may do.</p></div></section>';
+}
+/* The assign menu's second step for an agent that offers specialists: no specialist, Auto, or one allowed specialist. */
+function specStep(t) {
+  const fixed = t.who === 'Coding Agent';
+  const cur = fixed ? (S.spec.of[t.id] || 'none') : null;
+  const usable = SPECS.filter((x) => specUsable(x[0]));
+  const opts = [['none', 'No specialist', 'Runs as it does today.', true]]
+    .concat([['auto', 'Auto', usable.length ? 'Runs ' + usable.map((x) => x[1]).join(' and ') + ', in the order it picks.' : 'Allow a specialist first.', usable.length > 0]])
+    .concat(SPECS.filter((x) => S.spec.adv.indexOf(x[0]) >= 0).map((x) => [x[0], x[1], specUsable(x[0]) ? x[3] : specWhy(x[0]) + '.', specUsable(x[0])]));
+  return '<span class="amenu' + (S.menuEnter ? ' enter' : '') + '" role="listbox" aria-label="Run Coding Agent as"><span style="display:flex;align-items:center;gap:8px;padding:8px 8px 6px;font-size:12.5px;color:var(--muted)"><button type="button" data-act="asg-back" aria-label="Back" style="width:auto;padding:2px 6px">\u2039</button>Run Coding Agent as</span>' +
+    opts.map((o) => { const on = o[3] && (!fixed || o[0] === cur); return '<button role="option" aria-selected="' + (o[0] === cur) + '"' + (on && !fixed ? ' data-act="assign-spec" data-v="' + o[0] + '"' : ' disabled aria-disabled="true"') + ' style="' + (on ? '' : 'opacity:.55;cursor:default') + '"><span style="display:flex;flex-direction:column;line-height:1.3;text-align:left"><span>' + o[1] + '</span><small class="faint">' + esc(o[2]) + '</small></span>' + (o[0] === cur ? '<span style="margin-left:auto">' + I.check + '</span>' : '') + '</button>'; }).join('') +
+    (fixed ? '<span class="faint" style="font-size:12.5px;padding:6px 8px">Set when it was assigned. To change it, unassign and assign again.</span>' : '') +
+    '<a class="amenu-foot" href="#agent">Choose which are allowed\u2026</a></span>';
+}
+function specProp(t) {
+  if (member() || t.who !== 'Coding Agent') return '';
+  const v = S.spec.of[t.id];
+  const warn = v && v !== 'auto' && !specUsable(v) && t.stage === 'building' ? '<small class="faint" style="font-size:12px;text-align:right">' + (specOffered(v) ? 'No longer allowed here.' : 'Sam\'s Runner doesn\'t offer it now.') + ' Its next run stops, and the task comes back to you.</small>' : '';
+  return '<div class="prop"><span>Runs as</span><span style="flex-direction:column;align-items:flex-end;gap:2px"><span>' + (v ? specName(v) : 'No specialist') + '</span>' + warn + '</span></div>';
 }
 
 /* ---------- Creator: Brief ---------- */
@@ -2448,7 +2505,8 @@ function agent() {
     '<section class="panel" style="padding:18px 20px;display:flex;flex-direction:column;gap:12px"><span class="label">What it may do here</span>' +
     permPanel() +
     '<p class="faint" style="font-size:13px">You don\'t see Sam\'s machine, model key or spend.</p>' +
-    '<button class="btn ghost danger" data-act="agent-remove" style="align-self:flex-start">Remove from this workroom</button></section></div>';
+    '<button class="btn ghost danger" data-act="agent-remove" style="align-self:flex-start">Remove from this workroom</button></section></div>' +
+    specPanel();
 }
 
 /* ---------- Outside the app: sign in and first run ---------- */
@@ -2584,7 +2642,8 @@ function overlays() {
       ['update', 'Runner needs an update', 'Sam\'s Runner is too old for this Podster. Runs keep working until Sam updates.', 'k-home', 'Try it as Sam'],
       ['testfail', 'A test fails in a run', 'Coding Agent\'s run ends with a failing test, so it isn\'t sent to Elena. Sam can run it again with a note.', 'k-run', 'Try it as Sam'],
       ['prevOff', 'Previews are off on this deployment', 'Ship says previews are off, and a release goes live from the approved code without one.', 'ship', 'See it in Ship'],
-      ['prevPriv', 'The workroom is private', 'Only a public workroom can release. Ship says so and where to change it.', 'ship', 'See it in Ship']
+      ['prevPriv', 'The workroom is private', 'Only a public workroom can release. Ship says so and where to change it.', 'ship', 'See it in Ship'],
+      ['specGone', 'Sam stops offering a specialist', 'Sam turns Full-stack engineer off on his machine. Team \u203a Coding Agent says so, no new task can use it, and #19\'s next run stops and comes back to you.', 'agent', 'See it in Team']
     ];
     h += '<div class="scrim" data-act="close"></div><div class="modal" role="dialog" aria-label="What can go wrong"><div style="display:flex;align-items:center"><h2 style="flex:1;font-size:18px">What can go wrong</h2><button class="x" data-act="close" aria-label="Close">' + I.x + '</button></div><p class="muted">Demo switches. Turn one on, then try the flow to see how Podster handles it.</p><div class="kvlist">' +
       TR.map((t) => '<div style="align-items:flex-start"><span style="display:flex;flex-direction:column;gap:4px;color:var(--text)"><b style="font-weight:600">' + t[1] + '</b><span class="muted" style="font-size:13px">' + t[2] + '</span><a href="#' + t[3] + '" style="font-size:13px">' + t[4] + '</a></span><button class="toggle" role="switch" aria-checked="' + S.trouble[t[0]] + '" aria-label="' + t[1] + '" data-act="trouble-set" data-k="' + t[0] + '"><i></i></button></div>').join('') + '</div></div>';
@@ -2767,12 +2826,24 @@ document.addEventListener('click', (e) => {
     case 'next-need': { const q = needQueue(); if (!q.length) break; const i = q.indexOf(S.taskId); const nx = q[(i + 1) % q.length]; S.taskId = nx; S.drawer = nx; S.assignOpen = false; S.reviewOpen = false; S.editTask = false; S.draft = ''; break; }
     case 'edit-task': S.editTask = true; break;
     case 'edit-cancel': S.editTask = false; break;
-    case 'assign-open': S.assignOpen = !S.assignOpen; S.reviewOpen = false; S.menuEnter = S.assignOpen; break;
+    case 'assign-open': S.assignOpen = !S.assignOpen; S.asgStep = null; S.reviewOpen = false; S.menuEnter = S.assignOpen; break;
+    case 'asg-back': S.asgStep = null; S.assignOpen = true; break;
+    case 'assign-spec': {
+      const t = T(S.taskId); const v = el.dataset.v; S.assignOpen = false; S.asgStep = null;
+      if (v !== 'none' && (v === 'auto' ? !SPECS.some((x) => specUsable(x[0])) : !specUsable(v))) { toast(v === 'auto' ? 'Allow a specialist first.' : specWhy(v) + '.'); break; }
+      S.spec.of[t.id] = v === 'none' ? null : v; t.who = 'Coding Agent'; t.av = '</>'; t.stage = 'building'; t.when = 'assigned just now';
+      toast('Assigned to Coding Agent' + (v === 'none' ? '' : v === 'auto' ? ' on Auto' : ' as ' + specName(v)) + '. It starts when Sam allows the run.'); break;
+    }
+    case 'spec-grant': { const k = el.dataset.k; const g = (S.spec.draft || S.spec.grant).slice(); const i = g.indexOf(k); if (i >= 0) g.splice(i, 1); else g.push(k); S.spec.draft = SPECS.map((x) => x[0]).filter((x) => g.indexOf(x) >= 0); if (S.spec.draft.join() === S.spec.grant.join()) S.spec.draft = null; break; }
+    case 'spec-save': S.spec.grant = S.spec.draft || S.spec.grant; S.spec.draft = null; toast('Saved. Sam Rivera is told.'); break;
+    case 'spec-cancel': S.spec.draft = null; break;
     case 'rev-open': S.reviewOpen = !S.reviewOpen; S.assignOpen = false; S.menuEnter = S.reviewOpen; break;
     case 'rev-pick': { S.reviewer = S.reviewer || {}; const prev = S.reviewer[S.taskId] || 'You'; S.reviewer[S.taskId] = el.dataset.who; S.reviewOpen = false; if (prev !== el.dataset.who) toast(el.dataset.who === 'You' ? 'You review this one.' : el.dataset.who + ' reviews this one. They\'re told.'); break; }
     case 'assign': {
       const t = T(S.taskId); const who = el.dataset.who; S.assignOpen = false;
+      if (who === 'Coding Agent' && !member() && S.spec.adv.length) { S.asgStep = who; S.assignOpen = true; break; }
       if (who === t.who) break;
+      if (who === 'Coding Agent') S.spec.of[t.id] = null;
       if (who === 'Coding Agent') { t.who = 'Coding Agent'; t.av = '</>'; t.stage = 'building'; t.when = 'assigned just now'; toast('Assigned to Coding Agent. It starts when Sam allows the run.'); }
       else if (who === 'Planner') { t.who = 'Planner'; t.av = 'PM'; t.stage = 'planned'; t.when = 'with Planner to refine'; toast('Assigned to Planner to refine.'); }
       else { const was = t.who; t.who = 'Nobody yet'; t.av = '?'; t.stage = 'planned'; t.when = 'unassigned just now'; toast(was === 'Coding Agent' ? 'Unassigned. Coding Agent stops working on it.' : 'Unassigned.'); }

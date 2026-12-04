@@ -469,9 +469,12 @@ describe("PR 955's security review", () => {
     const asked = `pm-replay-${unique()}`;
     expect((await checkout(r, task.id, set.body.version, r.owner, asked)).status).toBe(200);
     await inRoom(r.id, (sql) => sql.exec("UPDATE task SET status = 'canceled' WHERE id = ?", task.id));
-    const reads = (await stripeCalls("")).length;
+    // Only this record's calls count: other files in this pool call the stand-in at the same time.
+    const session = (await row(r, task.id)).checkout_session_id;
+    const own = async () => (await stripeCalls("")).filter((c) => c.id === session || (c.idempotencyKey ?? "").includes(set.body.id)).length;
+    const reads = await own();
     expect(refused(await checkout(r, task.id, set.body.version, r.owner, asked))).toEqual([409, "payment_locked"]);
-    expect((await stripeCalls("")).length).toBe(reads);
+    expect(await own()).toBe(reads);
   });
 
   it("L3: a PaymentIntent that succeeded for another amount is never funded, and goes to operator review", async () => {

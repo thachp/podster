@@ -44,6 +44,12 @@ export const EVENT_LABELS = {
   "payment.checkout_expired": "recorded that a task's checkout expired unpaid",
   "payment.failed": "recorded that a task's payment failed",
   "payment.needs_review": "sent a task's payment to operator review",
+  // A payment's release (issue 846, slice P6): the payer approves, an operator confirms, then the transfer. Transferred
+  // isn't paid out: the payee's bank payout is a separate state.
+  "payment.release_approved": "approved releasing a task's payment",
+  "payment.release_confirmed": "confirmed releasing a task's payment",
+  "payment.transferred": "recorded a task's payment as transferred",
+  "payment.transfer_failed": "recorded that a task's payment transfer failed",
 
   // Files.
   "object.upload_created": "started uploading a file",

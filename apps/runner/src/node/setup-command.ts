@@ -136,7 +136,7 @@ async function refreshRoom(deps: SetupDeps, facts: RoomFacts, room: RoomPolicy, 
   const change = roomChange(room, facts);
   if (change === null) {
     say(facts.repository === undefined
-      ? `Room ${facts.room_id} is already in your run policy. Podster names its repository only while this agent holds a push grant on it, so there's nothing to compare yet. Runner is paired as agent ${deps.poller.agentId}: if this room's tasks need the repository, ask the room's owner or an admin to give that agent a push grant on it, then run setup --room ${facts.room_id} again to add it to policy.json. Nothing was changed.`
+      ? `Room ${facts.room_id} is already in your run policy. Podster names its repository only while this agent holds a push grant on it, so there's nothing to compare yet. Runner is paired as agent ${deps.poller.agentId}: if this room's tasks need the repository, ask the room's owner or an admin to give that agent a push grant on it, then run setup --room ${facts.room_id} again ${room.repository === null ? "to add it to policy.json" : `to check it against the repository your policy names, ${room.repository.full_name}`}. Nothing was changed.`
       : `Room ${facts.room_id} is already in your run policy, and its repository matches Podster's. Nothing was changed.`);
     return 0;
   }

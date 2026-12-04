@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SheetLink } from "@/components/sheet/target-sheet";
 import { setUrl } from "@/test/next-navigation";
 import { TaskChangePanel, mergeLabel, type PullRequestChange } from "./task-change";
-import { APPROVING_DOESNT_MERGE, explainMergeRefusal, failureSentence, mergeOffered, REVIEW_AGAIN, REVIEWER_UNKNOWN, reviewAgainRefusal, CONTROLLER_UNKNOWN_REASON, PUBLIC_SELF_MERGE_ACKNOWLEDGE, PUBLIC_SELF_MERGE_WARNING, SELF_MERGE_REASON, SELF_MERGE_REFUSAL, SELF_REVIEWED_WARNING } from "./task-merge";
+import { APPROVING_DOESNT_MERGE, APPROVING_DOESNT_SEND, APPROVING_MERGES_IF_ALLOWED, APPROVING_SENDS_IF_ALLOWED, approvingSays, canOfferMerge, explainMergeRefusal, failureSentence, mergeOffered, REVIEW_AGAIN, REVIEWER_UNKNOWN, reviewAgainRefusal, CONTROLLER_UNKNOWN_REASON, PUBLIC_SELF_MERGE_ACKNOWLEDGE, PUBLIC_SELF_MERGE_WARNING, SELF_MERGE_REASON, SELF_MERGE_REFUSAL, SELF_REVIEWED_WARNING } from "./task-merge";
 import { verbFor } from "./task-model";
 import type { Room, Task, TaskDetail } from "./task-model";
 import { TaskSheet } from "./task-sheet";
@@ -449,5 +449,35 @@ describe("every code as a sentence", () => {
     codes.push("access_revoked", "agent_disconnected", "self_merge", "public_repository_unacknowledged", "self_review", "controller_departed", "task_not_found", "grant_required", "grant_expired", "grant_stale", "grant_not_found", "public_participant", "repo_not_linked", "task_not_linked", "not_approved", "submission_mismatch", "change_not_found", "review_required", "change_unwatched", "already_merged", "merge_already_requested", "invalid_argument");
     for (const code of codes) expect(failureSentence(code), code).not.toContain("(");
     expect(failureSentence("new_reason")).toBe("the merge stopped (new_reason)");
+  });
+});
+
+// The owner's decisions of 2026-12-03: the room's owner is offered the merge without a grant, as the task read's hint says,
+// and where "Merge when approved" is on, the copy says approving asks only as the approver could.
+describe("owner implied merge and Merge when approved", () => {
+  it("offers the room's owner the merge with no grant, and nobody else without one", async () => {
+    reads.grants = () => json(200, { grants: [] });
+    reads.task = () => json(200, detail({ viewer_merges_without_grant: true }));
+    await open();
+    expect(await screen.findByRole("button", { name: "Merge reviewed commit" })).toBeInTheDocument();
+    expect(canOfferMerge(change({ viewer_merges_without_grant: true }), false)).toBe(true);
+    expect(canOfferMerge(change({ viewer_merges_without_grant: false }), false)).toBe(false);
+    expect(canOfferMerge(change(), true)).toBe(true);
+    expect(canOfferMerge(change(), false)).toBe(false);
+  });
+
+  it("says approving asks to merge only as the approver could, where the switch is on", async () => {
+    reads.task = () => json(200, detail({ merge_when_approved: true }));
+    await open();
+    expect(await screen.findByRole("button", { name: "Merge reviewed commit" })).toHaveAccessibleDescription(/Approving also asks to merge, but only when the approver may merge it themselves\./);
+    expect(document.body.textContent).not.toContain(APPROVING_DOESNT_MERGE);
+  });
+
+  it("picks the sentence by the room's repository and switch", () => {
+    expect(approvingSays(false, false)).toBe(APPROVING_DOESNT_MERGE);
+    expect(approvingSays(true, false)).toBe(APPROVING_DOESNT_SEND);
+    expect(approvingSays(false, true)).toBe(APPROVING_MERGES_IF_ALLOWED);
+    expect(approvingSays(true, true)).toBe(APPROVING_SENDS_IF_ALLOWED);
+    expect(APPROVING_SENDS_IF_ALLOWED).toBe("Approving also sends it to GitHub, but only when the approver may send it themselves. Otherwise sending is a separate step.");
   });
 });

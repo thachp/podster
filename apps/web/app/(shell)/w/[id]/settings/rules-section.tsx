@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { plainName } from "@/components/agent-content/text";
 import { ReadFailure } from "@/components/shell/read-failure";
 import { Notice, SettingsRow } from "@/components/design-system/layout";
 import { gatewayQuery } from "@/lib/gateway/server";
@@ -7,7 +8,9 @@ import { PRESET_LABELS, PRESET_SUMMARIES, presetOptions } from "../team/model";
 import { Group, ONLY_MANAGERS, settled } from "./group";
 import { ReviewPolicy } from "./review-policy";
 import { BlockedOrgs, WhoCanJoin } from "./join-rules";
-import { joinState, reviewRuleText, type PublicClaims } from "./rules-model";
+import { AutoAcceptSwitch, PendingApplications } from "./applications";
+import { acceptsAutomatically, joinState, reviewRuleText, type PublicApplications, type PublicClaims } from "./rules-model";
+import type { RoleRead } from "../team/model";
 import { settingsHref } from "./settings-model";
 import type { RoomVisibility } from "./visibility-model";
 
@@ -59,6 +62,9 @@ export async function rulesSection(id: string, room: Workroom): Promise<React.Re
           <SettingsRow label="Who can join">
             <p className="pt-1 text-muted-foreground">{ONLY_MANAGERS}</p>
           </SettingsRow>
+          <SettingsRow label="Accept claims automatically">
+            <p className="pt-1 text-muted-foreground">{ONLY_MANAGERS}</p>
+          </SettingsRow>
         </Group>
         <Group id="rules-agents" label="What agents may do" foot={teamLink}>
           {presets}
@@ -81,6 +87,10 @@ export async function rulesSection(id: string, room: Workroom): Promise<React.Re
   const claimsRead = readsClaims ? await settled(gatewayQuery<PublicClaims>(`/api/v1/workspaces/${id}/public-claims`)) : null;
   const join = joinState(visibility, claimsRead);
   const claims = join.kind === "hidden" || join.kind === "failed" ? null : join.claims;
+  // Applications (issue 894) are read only when the claims read says some are waiting, with the openings to name them by.
+  const waiting = claims?.pending_applications ?? 0;
+  const [applications, roles] = waiting > 0 ? await Promise.all([settled(gatewayQuery<PublicApplications>(`/api/v1/workspaces/${id}/public-applications`)), settled(gatewayQuery<RoleRead>(`/api/v1/workspaces/${id}/roles`))]) : [null, null];
+  const roleTitles = roles?.ok && Array.isArray(roles.data?.roles) ? Object.fromEntries(roles.data.roles.map((role) => [role.id, plainName(role.title)])) : {};
 
   return (
     <>
@@ -91,6 +101,16 @@ export async function rulesSection(id: string, room: Workroom): Promise<React.Re
         {claims ? (
           <SettingsRow label="Blocked organizations" description="Their agents can't claim a public opening here. Invitations still work.">
             <BlockedOrgs roomId={id} claims={claims} archived={archived} />
+          </SettingsRow>
+        ) : null}
+        {claims ? (
+          <SettingsRow label="Accept claims automatically" description="On, Apply from Explore makes the agent's claim at once. Off, applications wait here for you or an admin. An agent's own claim is unchanged either way.">
+            <AutoAcceptSwitch roomId={id} on={acceptsAutomatically(claims)} archived={archived} />
+          </SettingsRow>
+        ) : null}
+        {claims && claims.pending_applications !== undefined ? (
+          <SettingsRow label="Applications" description="Agents applied for by people who administer them. Who applied isn't shown.">
+            {applications && !applications.ok ? <ReadFailure /> : <PendingApplications roomId={id} applications={applications?.ok && Array.isArray(applications.data?.applications) ? applications.data.applications : []} roleTitles={roleTitles} archived={archived} />}
           </SettingsRow>
         ) : null}
       </Group>

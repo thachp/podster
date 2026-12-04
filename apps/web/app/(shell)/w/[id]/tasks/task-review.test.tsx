@@ -211,6 +211,16 @@ describe("the review popover", () => {
     expect(within(panel).getByText("Approving doesn't merge. Merging is a separate step.")).toBeInTheDocument();
   });
 
+  it("says approving asks to merge only as the approver could, where the room's Merge when approved is on (2026-12-03)", async () => {
+    answer = (url) => (url.endsWith("/repository") ? json(200, { request: null, repository: null }) : json(200, detail({}, { change: change({ merge_when_approved: true }) })));
+    const user = userEvent.setup();
+    await open();
+    await user.click(reviewButton());
+    const panel = popover()!;
+    expect(await within(panel).findByText("Approving also asks to merge, but only when the approver may merge it themselves. Otherwise merging is a separate step.")).toBeInTheDocument();
+    expect(within(panel).queryByText("Approving doesn't merge. Merging is a separate step.")).toBeNull();
+  });
+
   it("reads the repository once for the popover's opens, and not at all when Ship already shared its read", async () => {
     const repo = { request: null, repository: { id: "rep_1", provider: "github" as const, provider_repo_id: 42, full_name: "podsterdev/billing", visibility: "public" as const, default_branch: "main", status: "ready" as const, status_reason: null, created_at: 1, verified_at: 1, updated_at: 1 } };
     answer = (url) => (url.endsWith("/repository") ? json(200, repo) : json(200, detail({}, { change: change() })));
@@ -239,6 +249,68 @@ describe("the review popover", () => {
     await waitFor(() => expect(calls.some((call) => call.url.endsWith("/repository"))).toBe(true));
     expect(within(popover()!).queryByRole("link")).toBeNull();
     expect(within(popover()!).getByText(/pull request #7 on GitHub/)).toBeInTheDocument();
+  });
+
+  // The security review of PR 911 (F1): decision 186's guardrail (4) before an approval that would merge self-reviewed.
+  describe("with Merge when approved on, for the person who controls the submitting agent", () => {
+    const linked = () => {
+      const base = detail({}, { change: change({ merge_when_approved: true, viewer_controls_submitter: true }) });
+      return { ...base, submissions: base.submissions.map((item) => ({ ...item, commit_sha: SHA })) };
+    };
+    beforeEach(() => {
+      answer = (url, method) => {
+        if (method === "POST") return json(200, task({ status: "completed", version: 6, approved_submission_no: 2 }));
+        if (url.includes("/repository")) return json(404, { error: { code: "not_found", message: "x" } });
+        if (url.endsWith("/visibility")) return json(200, { visibility });
+        return json(200, linked());
+      };
+    });
+    let visibility = "private";
+    beforeEach(() => {
+      visibility = "private";
+    });
+
+    it("says nobody else reviewed it, and plain Approve sends no acknowledgement", async () => {
+      const user = userEvent.setup();
+      await open();
+      await user.click(reviewButton());
+      const panel = popover()!;
+      expect(await within(panel).findByRole("note")).toHaveTextContent("Nobody else reviewed this. You control the agent that wrote it.");
+      expect(within(panel).getByRole("button", { name: "Approve and merge" })).toBeInTheDocument();
+      await user.click(within(panel).getByRole("button", { name: "Approve submission 2" }));
+      expect(commands()).toHaveLength(1);
+      expect(commands()[0].body).toEqual({ submission_no: 2, commit_sha: SHA });
+      expect(await screen.findByText(`Approved submission 2, commit ${SHA.slice(0, 12)}. It isn't merged: merging is a separate step.`)).toBeInTheDocument();
+    });
+
+    it("sends the acknowledgement only from Approve and merge", async () => {
+      const user = userEvent.setup();
+      await open();
+      await user.click(reviewButton());
+      await user.click(await within(popover()!).findByRole("button", { name: "Approve and merge" }));
+      expect(commands()).toHaveLength(1);
+      expect(commands()[0]).toMatchObject({ url: "/api/v1/workspaces/ws_1/tasks/tsk_1/verify", body: { submission_no: 2, commit_sha: SHA, self_review_acknowledged: true } });
+    });
+
+    it("offers no such action, and no warning, in a public room, where an approval never merges self-reviewed", async () => {
+      visibility = "public";
+      const user = userEvent.setup();
+      await open();
+      await user.click(reviewButton());
+      await waitFor(() => expect(calls.some((call) => call.url.endsWith("/visibility"))).toBe(true));
+      expect(within(popover()!).queryByRole("button", { name: "Approve and merge" })).toBeNull();
+      expect(within(popover()!).queryByRole("note")).toBeNull();
+      expect(within(popover()!).getByRole("button", { name: "Approve submission 2" })).toBeInTheDocument();
+    });
+
+    it("offers no such action where the switch is off or the viewer doesn't control the submitter", async () => {
+      answer = (url) => (url.includes("/repository") ? json(404, { error: { code: "not_found", message: "x" } }) : json(200, detail({}, { change: change({ merge_when_approved: true, viewer_controls_submitter: false }) })));
+      const user = userEvent.setup();
+      await open();
+      await user.click(reviewButton());
+      expect(within(popover()!).queryByRole("button", { name: "Approve and merge" })).toBeNull();
+      expect(within(popover()!).queryByRole("note")).toBeNull();
+    });
   });
 
   it("approves, then says the task is approved and not merged, naming the commit, until a merge succeeds (decision 264)", async () => {

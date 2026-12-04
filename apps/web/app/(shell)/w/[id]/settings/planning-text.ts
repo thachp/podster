@@ -18,3 +18,18 @@ export const decisionsText = (on: boolean) =>
     : "Decisions is off, so nothing can be proposed or changed. Every record is kept, with its history, and comes back when it's on.";
 
 export const WHO_SWITCHES = "The owner and room admins can change this.";
+
+/**
+ * "Merge when approved" (the owner's decision of 2026-12-03), on Code and releases: what it does, on or off. It only ever
+ * asks as the approver could themselves, so it gives nobody a way to merge they didn't have.
+ */
+export const mergeWhenApprovedText = (on: boolean, upstream: boolean) =>
+  upstream
+    ? on
+      ? "Approving a task also sends it to GitHub as a pull request, when whoever approves may send it themselves. Otherwise sending stays a separate step."
+      : "Approving a task sends nothing. Someone who may send it does that as a separate step."
+    : on
+      ? "Approving a task also asks Podster to merge it, when whoever approves may merge it themselves. Otherwise merging stays a separate step."
+      : "Approving a task merges nothing. Someone who may merge it does that as a separate step.";
+
+export const MERGE_WHEN_APPROVED_WHO = "Only the workroom's owner can change this.";

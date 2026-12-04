@@ -249,6 +249,7 @@ pub(super) fn is_managed_route(tail: &[&str]) -> bool {
             | ["repository", "link"]
             | ["repository", "grants"]
             | ["repository", "grants", _]
+            | ["merge-when-approved"]
     )
 }
 

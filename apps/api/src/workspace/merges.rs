@@ -5,7 +5,8 @@
 //!
 //! - **The command** ([`request`]) only records that a merge was asked for, with its event, outbox rows and idempotency
 //!   record, in one transaction, and the room's alarm is armed. It never calls GitHub. Policy decides first, then
-//!   `core::repo_merge`: a visible task, a `merge` grant that counts, a requester whose controlling person isn't the
+//!   `core::repo_merge`: a visible task, a `merge` grant that counts (none for the room's owner, the owner's decision of
+//!   2026-12-03), a requester whose controlling person isn't the
 //!   submitter's, an approval with a reviewed commit that Podster read for itself and hasn't seen change since. In a
 //!   private room the person who controls the submitting agent and approved its reviewed commit may merge it too, as a
 //!   self-reviewed merge (decision 186 as amended 2026-11-20), which is recorded as one on the change and its events. In
@@ -55,7 +56,9 @@ use podster_core::repo_merge::{
 };
 use podster_core::repositories::{GrantAction, LinkStatus, MergeState, RequestState};
 use podster_core::task_change::{pull_state_name, PullSeen};
-use podster_policy::repositories::{authorize_merge, merge_review, GrantStanding};
+use podster_policy::repositories::{
+    authorize_merge, merge_review, merges_without_grant, GrantStanding,
+};
 
 const HOUR_MS: i64 = 60 * 60 * 1000;
 /// How many merges one alarm works on. The rest wait for the next alarm.
@@ -373,6 +376,8 @@ fn decide_merge<T>(
         submitter,
         grant: grant.as_ref(),
         delegation_holder: holder,
+        // The room's owner needs no grant (2026-12-03), by the same policy rule `authorize_merge` applied above.
+        grant_implied: merges_without_grant(caller),
         self_review: review,
         submission_no,
         commit_sha: &commit_sha,

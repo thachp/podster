@@ -168,6 +168,31 @@ describe("Code and releases, by who's looking", () => {
     expect(state.asked).toContain("/api/v1/workspaces/ws_1/release-config");
   });
 
+  // The owner's decision of 2026-12-03: "Merge when approved", a toggle like the demo's on this page, the owner's alone.
+  it("gives the owner the Merge when approved switch, and sends its own field with the room's policy version", async () => {
+    const sent: { url: string; method?: string; body: unknown }[] = [];
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      sent.push({ url, method: init?.method, body: JSON.parse(String(init?.body ?? "null")) });
+      return new Response(JSON.stringify({ merge_when_approved: true, policy_version: 4 }), { status: 200 });
+    });
+    await show();
+    const toggle = screen.getByRole("switch", { name: "Merge when approved" });
+    expect(toggle).toHaveAttribute("aria-checked", "false");
+    expect(screen.getByText("Approving a task merges nothing. Someone who may merge it does that as a separate step.")).toBeInTheDocument();
+    await userEvent.click(toggle);
+    expect(sent).toEqual([{ url: "/api/v1/workspaces/ws_1/merge-when-approved", method: "PUT", body: { policy_version: 3, merge_when_approved: true } }]);
+    vi.unstubAllGlobals();
+  });
+
+  it("shows anyone but the owner whether Merge when approved is on, read-only, and says so on Approve", async () => {
+    state.room = { ...(state.room as object), owner: "per_other", merge_when_approved: true, members: [{ principal_id: "per_owner", kind: "person", org_id: "org_a", role: "admin" }] };
+    await show();
+    expect(screen.queryByRole("switch", { name: "Merge when approved" })).toBeNull();
+    expect(screen.getByText("Only the workroom's owner can change this.")).toBeInTheDocument();
+    expect(screen.getByText("Approving a task also asks Podster to merge it, when whoever approves may merge it themselves. Otherwise merging stays a separate step.")).toBeInTheDocument();
+    expect(screen.getByText(/Approving never releases it, and merges it only as Merge when approved says\./)).toBeInTheDocument();
+  });
+
   it("offers both grants from one Actions menu in the header, where release takes deployment grants, and nobody who manages nothing any", async () => {
     state.release = { ok: true, data: { enabled: true, approval_policy: "person", environments: ["production"], default_host: null, custom_host: null, version: 1, updated_at: null, set_by: null } };
     state.visibility = { ok: true, data: { visibility: "public" } };

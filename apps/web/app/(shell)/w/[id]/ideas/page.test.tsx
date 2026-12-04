@@ -1,0 +1,116 @@
+import { render, screen, within } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { GatewayResult } from "@/lib/gateway/result";
+import { setUrl } from "@/test/next-navigation";
+
+/** Server components, called and their result rendered. The gateway is the only thing replaced. */
+const replies = new Map<string, GatewayResult<unknown>>();
+const asked: string[] = [];
+let room: Record<string, unknown>;
+let me = "per_Owner";
+
+vi.mock("@/lib/gateway/server", () => ({
+  gatewayQuery: async (path: string) => {
+    asked.push(path);
+    return replies.get(path) ?? replies.get(path.split("?")[0]) ?? { ok: false, status: 404, code: "not_found" };
+  },
+  getIdentity: async () => ({ ok: true, data: { id: me, orgs: ["org_a"], admin_orgs: [] } }),
+  getOrganizations: async () => ({ ok: true, data: { organizations: [] } }),
+}));
+vi.mock("@/lib/workroom", () => ({ loadWorkroom: async () => room, isArchived: (r: { status: string }) => r.status === "archived" }));
+
+const { default: Ideas } = await import("./page");
+const BASE = "/api/v1/workspaces/ws_1/ideas";
+const show = async (query: Record<string, string> = {}) => render(await Ideas({ params: Promise.resolve({ id: "ws_1" }), searchParams: Promise.resolve(query) }));
+
+const settings = (over: Record<string, unknown> = {}, can: Record<string, boolean> = {}) => ({ ok: true as const, data: { enabled: true, monthly_limit: 3, sent_this_month: 1, remaining: 2, resets_at: Date.UTC(2027, 0, 1), blocked: false, blocks: [], ...over, can: { submit: true, triage: true, switch: true, block: true, ...can } } });
+const summary = (n: number, extra: object = {}) => ({ id: `idea_${n}`, key: `IDEA-000${n}`, title: `Idea ${n}`, status: "new", submitter_id: "per_Rosa", version: 1, created_at: Date.UTC(2026, 10, n), updated_at: 0, archived_at: null, erased: false, ...extra });
+const list = (ideas: object[]) => ({ ok: true as const, data: { ideas, next_before: null, enabled: true, can: { submit: true, triage: true } } });
+
+beforeEach(() => {
+  setUrl("/w/ws_1/ideas");
+  replies.clear();
+  asked.length = 0;
+  me = "per_Owner";
+  room = { id: "ws_1", name: "Order tracker", owner: "per_Owner", owner_name: "Elena Lopez", status: "active", policy_version: 3, members: [{ principal_id: "per_Rosa", kind: "person", org_id: "org_b", role: "guest", name: "Rosa Kim" }] };
+});
+
+describe("Ideas, for someone who triages", () => {
+  it("opens on the inbox's new ideas, naming who sent each and linking each to its Sheet", async () => {
+    replies.set(`${BASE}/settings`, settings());
+    replies.set(`${BASE}?view=inbox&limit=100`, list([summary(2), summary(1, { status: "accepted" })]));
+    await show();
+    expect(screen.getByRole("heading", { level: 1, name: "Ideas" })).toBeInTheDocument();
+    const tabs = screen.getByRole("navigation", { name: "Ideas" });
+    expect(within(tabs).getByRole("link", { name: "Inbox · 1 new" })).toHaveAttribute("aria-current", "page");
+    expect(within(tabs).getByRole("link", { name: "Your ideas" })).toHaveAttribute("href", "/w/ws_1/ideas?tab=mine");
+    const rows = within(screen.getByRole("list", { name: "Ideas" })).getAllByRole("link");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toHaveTextContent("IDEA-0002");
+    expect(rows[0]).toHaveTextContent("Rosa Kim · guest · sent 2026-11-02");
+    expect(rows[0]).toHaveAttribute("href", "/w/ws_1/ideas?idea=idea_2");
+    expect(screen.getByRole("button", { name: "Send an idea" })).toBeInTheDocument();
+  });
+
+  it("reads the archived ones only when asked, and lists who's blocked with Unblock", async () => {
+    replies.set(`${BASE}/settings`, settings({ blocks: [{ person_id: "per_Rosa", blocked_by: "per_Owner", blocked_at: 1 }] }));
+    replies.set(`${BASE}?view=archived&limit=100`, list([summary(3, { status: "rejected", archived_at: 5 })]));
+    replies.set(`${BASE}?view=inbox&limit=100`, list([]));
+    await show({ show: "archived" });
+    expect(asked).toContain(`${BASE}?view=archived&limit=100`);
+    expect(within(screen.getByRole("list", { name: "Ideas" })).getByRole("link")).toHaveTextContent("Rejected · archived");
+    const blocked = screen.getByRole("region", { name: "Blocked from sending ideas" });
+    expect(blocked).toHaveTextContent("Rosa Kim");
+    expect(within(blocked).getByRole("button", { name: "Unblock" })).toBeInTheDocument();
+  });
+
+  it("says Ideas is off and links the owner to Settings, while pending ones can still be decided", async () => {
+    replies.set(`${BASE}/settings`, settings({ enabled: false }, { submit: false }));
+    replies.set(`${BASE}?view=inbox&limit=100`, list([summary(2)]));
+    await show();
+    expect(screen.getByText(/New ideas are refused. Everything sent stays, and you can still decide on the new one./)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Turn on in Settings" })).toHaveAttribute("href", "/w/ws_1/settings");
+    expect(screen.queryByRole("button", { name: "Send an idea" })).toBeNull();
+  });
+});
+
+describe("Ideas, for a guest who sends them", () => {
+  beforeEach(() => {
+    me = "per_Rosa";
+    room = { ...room, policy_version: null };
+  });
+
+  it("shows only their own ideas, the month's line, and no inbox or reward", async () => {
+    replies.set(`${BASE}/settings`, settings({}, { triage: false, switch: false, block: false }));
+    replies.set(`${BASE}?view=mine&limit=100`, list([summary(4)]));
+    await show({ tab: "inbox" });
+    expect(asked.some((path) => path.includes("view=inbox"))).toBe(false);
+    expect(screen.queryByRole("navigation", { name: "Ideas" })).toBeNull();
+    const row = within(screen.getByRole("list", { name: "Ideas" })).getByRole("link");
+    expect(row).toHaveTextContent("Waiting for review");
+    expect(row).not.toHaveTextContent("Rosa Kim");
+    expect(screen.getByText("2 of 3 ideas left this month.")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "your profile" })).toHaveAttribute("href", "/profiles/people/per_Rosa?room=ws_1");
+    expect(document.body.textContent).not.toMatch(/reward/i);
+  });
+
+  it("offers no Send while they're blocked, and a disabled one once the month is used", async () => {
+    replies.set(`${BASE}/settings`, settings({ blocked: true }, { submit: false, triage: false, switch: false, block: false }));
+    replies.set(`${BASE}?view=mine&limit=100`, list([]));
+    const first = await show();
+    expect(screen.queryByRole("button", { name: /Send an idea|No ideas left/ })).toBeNull();
+    expect(screen.getByText("You can't send ideas in this workroom. The ones you sent stay here.")).toBeInTheDocument();
+    first.unmount();
+    replies.set(`${BASE}/settings`, settings({ remaining: 0, sent_this_month: 3 }, { submit: false, triage: false, switch: false, block: false }));
+    await show();
+    expect(screen.getByRole("button", { name: "No ideas left this month" })).toBeDisabled();
+  });
+
+  it("opens an idea it can't see as not found, saying nothing about it", async () => {
+    replies.set(`${BASE}/settings`, settings({}, { triage: false, switch: false, block: false }));
+    replies.set(`${BASE}?view=mine&limit=100`, list([]));
+    replies.set(`${BASE}/idea_9`, { ok: false, status: 404, code: "idea_not_found" });
+    await show({ idea: "idea_9" });
+    expect(await screen.findByText(/That idea isn't one you can open./)).toBeInTheDocument();
+  });
+});

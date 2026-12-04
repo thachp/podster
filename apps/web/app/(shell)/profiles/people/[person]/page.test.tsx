@@ -57,6 +57,28 @@ describe("a person's profile (issue 842, ruling 15)", () => {
     expect(screen.queryByRole("link", { name: "Account settings" })).toBeNull();
   });
 
+  it("shows that an idea was accepted in each shared room that answers, never what it said (issue 919, ruling 35)", async () => {
+    state.list = ok({
+      workspaces: [
+        { workspace_id: "ws_1", workspace_name: "Billing" },
+        { workspace_id: "ws_2", workspace_name: "Ops" },
+      ],
+    });
+    state.replies.set("/api/v1/workspaces/ws_1", room("ws_1", "Billing", [viewerRow, mia]));
+    state.replies.set("/api/v1/workspaces/ws_1/tasks", ok({ tasks: [], next_cursor: null }));
+    state.replies.set("/api/v1/workspaces/ws_1/ideas/recognition", ok({ person_id: "per_MiaX", accepted: 2, accepted_at: [Date.UTC(2026, 10, 18), Date.UTC(2026, 10, 2)] }));
+    // A room that refuses the read shows nothing about ideas.
+    state.replies.set("/api/v1/workspaces/ws_2", room("ws_2", "Ops", [viewerRow, mia]));
+    state.replies.set("/api/v1/workspaces/ws_2/tasks", ok({ tasks: [], next_cursor: null }));
+    state.replies.set("/api/v1/workspaces/ws_2/ideas/recognition", { ok: false, status: 403, code: "not_allowed" });
+    await show("per_MiaX");
+    const lines = within(screen.getByRole("list", { name: "Ideas accepted in Billing" })).getAllByRole("listitem");
+    expect(lines.map((line) => line.textContent)).toEqual(["Idea accepted in Billing2026-11-18", "Idea accepted in Billing2026-11-02"]);
+    expect(screen.queryByRole("list", { name: "Ideas accepted in Ops" })).toBeNull();
+    expect(state.asked).toContain("/api/v1/workspaces/ws_1/ideas/recognition?person=per_MiaX");
+    expect(screen.queryByText("No task you can see names them yet.")).toBeNull();
+  });
+
   it("names the room's owner from the room's own read", async () => {
     state.list = ok({ workspaces: [{ workspace_id: "ws_1", workspace_name: "Billing" }] });
     state.replies.set("/api/v1/workspaces/ws_1", room("ws_1", "Billing", [viewerRow]));

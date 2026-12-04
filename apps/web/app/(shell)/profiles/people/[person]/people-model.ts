@@ -5,6 +5,7 @@ import { loadTasks } from "../../../w/[id]/tasks/load-tasks";
 import { NEWEST_QUERY } from "../../../w/[id]/tasks/task-views";
 import { membersOf, type Member } from "../../../w/[id]/team/model";
 import { MAX_PROFILE_ROOMS } from "../../agents/[agent]/work-model";
+import type { IdeaRecognition } from "../../../w/[id]/ideas/model";
 
 export { MAX_PROFILE_ROOMS };
 
@@ -40,7 +41,17 @@ type Listed = { workspace_id: string; workspace_name?: string };
  * current owner only. `name` is what they call themselves, from the gateway's rows on that read, or null. `work` is null
  * when the tasks read failed.
  */
-export type PersonRoom = { roomId: string; roomName: string; archived: boolean; member: Member | null; name: string | null; work: { tasks: PersonTask[]; partial: boolean } | null };
+export type PersonRoom = { roomId: string; roomName: string; archived: boolean; member: Member | null; name: string | null; work: { tasks: PersonTask[]; partial: boolean } | null; /** When their ideas were accepted here (issue 919), newest first: times only, never a title. Empty when none, or when the room refused the read. */ ideasAccepted: number[] };
+
+/**
+ * The room's "Idea accepted in {room}" lines for this person (issue 919, rulings 15, 33 and 35): read from that room only, which
+ * answers anyone with a place there, so a line is only ever seen by someone who sees the room. A refusal or failure shows nothing.
+ */
+export async function loadIdeasAccepted(query: Query, roomId: string, person: string): Promise<number[]> {
+  const read = await query<IdeaRecognition>(`/api/v1/workspaces/${encodeURIComponent(roomId)}/ideas/recognition?person=${encodeURIComponent(person)}`);
+  if (!read.ok || !Array.isArray(read.data.accepted_at)) return [];
+  return read.data.accepted_at.filter((at): at is number => typeof at === "number");
+}
 
 export type PersonContributions = {
   /** Null when the viewer's room list couldn't be read, which says nothing about the person. */
@@ -79,8 +90,8 @@ export async function loadPersonContributions(query: Query, person: string, list
       if (!room.ok) return room.status >= 500 || room.status === 429 ? "failed" : null;
       const found = personIn(room.data, person);
       if (!found) return null;
-      const tasks = await loadTasks(query, roomId, NEWEST_QUERY);
-      return { roomId, roomName: room.data.name, archived: room.data.status === "archived", ...found, work: tasks.ok ? { tasks: personWorkOf(tasks.data.tasks, person), partial: tasks.data.more } : null };
+      const [tasks, ideasAccepted] = await Promise.all([loadTasks(query, roomId, NEWEST_QUERY), loadIdeasAccepted(query, roomId, person)]);
+      return { roomId, roomName: room.data.name, archived: room.data.status === "archived", ...found, work: tasks.ok ? { tasks: personWorkOf(tasks.data.tasks, person), partial: tasks.data.more } : null, ideasAccepted };
     }),
   );
   return {

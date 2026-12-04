@@ -11,7 +11,9 @@ import { releaseAvailability, type ReleaseConfig } from "./release-model";
 import { CompactRow } from "./compact-row";
 import { availability, type RoomRepository } from "./repository-model";
 import { PlanningSwitch } from "./planning-switch";
-import { decisionsText, planningText, shipText } from "./planning-text";
+import { decisionsText, IDEAS_LIMIT_TEXT, ideasText, planningText, shipText } from "./planning-text";
+import { IdeasLimit } from "./ideas-limit";
+import type { IdeaSettings } from "../ideas/model";
 import { ShipSwitch } from "./ship-switch";
 import { RoomControls } from "./room-controls";
 import { settingsHref } from "./settings-model";
@@ -39,12 +41,17 @@ export async function generalSection(id: string, room: Workroom): Promise<React.
   const archived = isArchived(room);
   // `policy_version` comes only to the owner and admins.
   const manages = canManageWorkroom(room) && room.policy_version !== null;
-  const [identity, visibility, repositoryResult, releaseResult] = await Promise.all([
+  const [identity, visibility, repositoryResult, releaseResult, ideasResult] = await Promise.all([
     getIdentity(),
     settled(gatewayQuery<RoomVisibility | RoomVisibilityValue>(`/api/v1/workspaces/${id}/visibility`)),
     settled(gatewayQuery<RoomRepository>(`/api/v1/workspaces/${id}/repository`)),
     manages ? settled(gatewayQuery<ReleaseConfig>(`/api/v1/workspaces/${id}/release-config`)) : null,
+    // Ideas (issue 919): its switch and limit, for any person in the room; the owner's read carries the policy version.
+    settled(gatewayQuery<IdeaSettings>(`/api/v1/workspaces/${id}/ideas/settings`)),
   ]);
+  const ideas = ideasResult.ok ? ideasResult.data : null;
+  // A refusal says this deployment or this person has no Ideas to show: the rows stay out. An outage says so in the row.
+  const ideasOutage = !ideasResult.ok && (ideasResult.status === 0 || ideasResult.status === 429 || ideasResult.status >= 500);
   const isOwner = identity.ok && identity.data.id === room.owner;
   // The room's Ship switch (issue 891): on unless turned off, and off and locked on an existing repository.
   const shipLocked = room.ship_locked === true;
@@ -157,6 +164,18 @@ export async function generalSection(id: string, room: Workroom): Promise<React.
         <CompactRow label="Cycles" description={planningText(room.cycles_enabled === true)}>
           <PlanningSwitch roomId={id} on={room.cycles_enabled === true} policyVersion={room.policy_version} manages={manages} archived={archived} />
         </CompactRow>
+        {/* Ideas (issue 919, IDEAS.md section 2; the demo's `ideasSettingRows()`): off by default, beside Cycles, and the owner's
+            alone, as the server's `can.switch` says. Its monthly limit shows while it's on. */}
+        {ideas || ideasOutage ? (
+          <CompactRow label="Ideas" description={ideasText(ideas?.enabled === true)}>
+            {ideas ? <PlanningSwitch setting="ideas" roomId={id} on={ideas.enabled} policyVersion={ideas.policy_version ?? null} manages={ideas.can.switch && ideas.policy_version !== undefined} archived={archived} /> : <ReadFailure />}
+          </CompactRow>
+        ) : null}
+        {ideas?.enabled ? (
+          <CompactRow label="Ideas per person each month" description={IDEAS_LIMIT_TEXT}>
+            <IdeasLimit roomId={id} limit={ideas.monthly_limit} policyVersion={ideas.policy_version ?? null} mayChange={ideas.can.switch} archived={archived} />
+          </CompactRow>
+        ) : null}
         {/* Decisions (issue 837, ruling 16): on unless the owner or a human admin turned it off. Off keeps every record. */}
         <CompactRow label="Decisions" description={decisionsText(room.decisions_enabled !== false)}>
           <PlanningSwitch setting="decisions" roomId={id} on={room.decisions_enabled !== false} policyVersion={room.policy_version} manages={manages} archived={archived} />

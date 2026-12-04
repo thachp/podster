@@ -335,8 +335,9 @@ fn commit_of(sql: &SqlStorage, task_id: &str) -> R<(Option<Merged>, bool)> {
 /// The record of a commit no task names (issue 835, slice R5): a promotion's merge commit Podster confirmed on the
 /// separate Release branch, the second way a commit is Podster's (RELEASE-BRANCHES.md 4.4). It counts as merged by Podster,
 /// confirmed and of completed work: each task in it was merged under review, and the promotion's own merge was the room
-/// owner's or an admin's, made at exactly the commit they named. The reviewer rule holds: every merge in it was held to
-/// the rule when it merged. Nothing for any other commit, a rollback's to a release with no task among them.
+/// owner's or an admin's, made at exactly the commit they named. Its reviewer rule is not assumed: it is the promoted task's,
+/// checked against the room's rule now (`release_promotion::promoted_rule_holds`, ruling 46). Nothing for any other
+/// commit, a rollback's to a release with no task among them.
 pub(super) fn promoted_record(sql: &SqlStorage, sha: &str) -> R<Option<Merged>> {
     Ok(super::release_promotion::promoted(sql, sha)?
         .map(|(sha, repo)| (sha, repo, true, true, true)))
@@ -362,7 +363,11 @@ pub(super) fn candidate_record(
             return Ok((Some(task), commit, holds));
         }
     }
-    Ok((None, promoted_record(sql, sha)?, true))
+    Ok((
+        None,
+        promoted_record(sql, sha)?,
+        super::release_promotion::promoted_rule_holds(sql, sha)?,
+    ))
 }
 
 /// The room's current label, or a new one made from the randomness read before the transaction. A new label is the
@@ -733,7 +738,10 @@ fn decide(sql: &SqlStorage, asked: &AskedFor, now: i64) -> R<Option<String>> {
     // A commit no task names is a promotion's merge commit or nothing (issue 835, slice R5).
     let (commit, reviewer_rule_holds) = match asked.task_id {
         Some(task) => commit_of(sql, task)?,
-        None => (promoted_record(sql, asked.commit_sha)?, true),
+        None => (
+            promoted_record(sql, asked.commit_sha)?,
+            super::release_promotion::promoted_rule_holds(sql, asked.commit_sha)?,
+        ),
     };
     let record = commit.as_ref().map(|c| CommitRecord {
         sha: &c.0,

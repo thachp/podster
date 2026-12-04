@@ -628,12 +628,18 @@ fn gather(
         None => None,
     };
     // The rule the room has now: if it requires a person as reviewer, the task's reviewer was one.
-    // A promotion's merge commit was held to the rule merge by merge, as `release_request::promoted_record` says.
-    let reviewer_rule_holds = (change.is_none() && commit.is_some())
-        || !store::requires_person_review(sql)?
-        || change
-            .and_then(|row| row["reviewer_id"].as_str())
-            .is_some_and(|reviewer| parse_kind_of(reviewer) == PrincipalKind::Person);
+    // A promotion's merge commit takes the rule of the task it promoted, as the room has it now (ruling 46).
+    let reviewer_rule_holds = if change.is_none() && commit.is_some() {
+        super::release_promotion::promoted_rule_holds(
+            sql,
+            release["commit_sha"].as_str().unwrap_or_default(),
+        )?
+    } else {
+        !store::requires_person_review(sql)?
+            || change
+                .and_then(|row| row["reviewer_id"].as_str())
+                .is_some_and(|reviewer| parse_kind_of(reviewer) == PrincipalKind::Person)
+    };
 
     let config = rows(
         sql,

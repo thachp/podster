@@ -498,6 +498,14 @@ impl Workspace {
         if !still || merge_in_flight(&sql).unwrap_or(true) {
             return;
         }
+        self.file_unexpected_finding().await;
+    }
+
+    /// Files the finding `release_branch_unexpected` about the room, by its ID, for operators, and logs it by code: a
+    /// release's check once its rows still agree, and a promotion's job when it reads the Release branch elsewhere than
+    /// the room recorded (ruling 46).
+    pub(super) async fn file_unexpected_finding(&self) {
+        let sql = self.state.storage().sql();
         let room = super::release_driver::room_id(&sql);
         console_error!(
             "release: the Release branch isn't where Podster left it: room={room} code={UNEXPECTED_FINDING}"

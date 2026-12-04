@@ -401,7 +401,7 @@ export function createFakeGithub(): (request: Request) => Promise<Response | nul
       tokens.set(token, wanted ?? "all");
       return json(provisionTokenAnswer(token, body, wanted, script.tokenMode), 201);
     }
-    if (agentLive.has(bearer) || agentTokens.some((t) => t.token === bearer)) return seedCall(request, path, bearer, body) ?? promotionCall(request, path, bearer, body) ?? agentRead(request, path, bearer) ?? mergeCall(request, path, bearer, body) ?? agentRevoke(request, path, bearer);
+    if (agentLive.has(bearer) || agentTokens.some((t) => t.token === bearer)) return seedCall(request, path, bearer, body) ?? promotionCall(request, path, bearer, body, url) ?? agentRead(request, path, bearer) ?? mergeCall(request, path, bearer, body) ?? agentRevoke(request, path, bearer);
     if (readyIssued.has(bearer)) return readyRoute(request, path, bearer, body);
     if (auth !== "token" || !scope) return json({ message: "Bad credentials" }, 401);
     // A token revokes itself, and is refused from then on.
@@ -545,7 +545,7 @@ export function createFakeGithub(): (request: Request) => Promise<Response | nul
    * same pair, or the head has nothing new), and reading a commit's parents. Opening needs pull requests write. Null for
    * anything else.
    */
-  function promotionCall(request: Request, path: string, bearer: string, body: any): Response | null {
+  function promotionCall(request: Request, path: string, bearer: string, body: any, url: URL): Response | null {
     const listing = path.match(/^\/repositories\/(\d+)\/pulls$/);
     const reading = request.method === "GET" ? path.match(/^\/repositories\/(\d+)\/git\/commits\/([0-9a-f]+)$/) : null;
     const asked = listing ?? reading;
@@ -574,7 +574,16 @@ export function createFakeGithub(): (request: Request) => Promise<Response | nul
     });
     if (!held.permissions.pull_requests) return answer({ message: "Resource not accessible by integration" }, 403);
     if (request.method === "GET") {
-      const open = Object.entries(script.pulls ?? {}).filter(([, pull]) => pull && (pull.state ?? (pull.merged ? "closed" : "open")) === "open");
+      // As GitHub lists them: open, newest first, filtered by `base` and by `head` as `<owner>:<branch>`, one page of
+      // `per_page` (30 unless asked). A `head` without an owner filters nothing, as GitHub ignores it.
+      const base = url.searchParams.get("base");
+      const head = url.searchParams.get("head")?.match(/^[^:]+:(.+)$/)?.[1] ?? null;
+      const perPage = Number(url.searchParams.get("per_page") ?? 30);
+      const open = Object.entries(script.pulls ?? {})
+        .filter(([, pull]) => pull && (pull.state ?? (pull.merged ? "closed" : "open")) === "open")
+        .filter(([, pull]) => (base === null || (pull!.base_ref ?? "main") === base) && (head === null || pull!.head_ref === head))
+        .sort(([a], [b]) => Number(b) - Number(a))
+        .slice(0, perPage);
       return answer(open.map(([number, pull]) => view(number, pull!)));
     }
     if (request.method !== "POST" || held.permissions.pull_requests !== "write") return answer({ message: "Resource not accessible by integration" }, 403);

@@ -110,6 +110,8 @@ const jobPass = async (r: Room) => {
   await inRoom(r.room, (sql) => sql.exec("UPDATE release_promotion_job SET next_at = 0 WHERE next_at IS NOT NULL"));
   await switchedOn(() => alarmPass(stub(r.room)));
 };
+const moderation = () => BINDINGS.MODERATION.get(BINDINGS.MODERATION.idFromName("moderation"));
+const finding = (r: Room) => runInDurableObject(moderation(), (_: any, state: any) => state.storage.sql.exec("SELECT code, subject FROM takedown_finding WHERE code = 'release_branch_unexpected' AND subject = ?", r.room).toArray()) as Promise<unknown[]>;
 const writes = async () => (await mergeCalls()).calls.filter((c) => c.method !== "GET");
 
 beforeAll(async () => {
@@ -154,6 +156,9 @@ describe("a promotion into the separate Release branch (issue 835, slice R5)", (
     expect(calls.statuses).toEqual([{ sha: NEWER, state: "success", context: "podster/review" }]);
     const merges = calls.calls.filter((c) => c.method === "PUT" && c.path.endsWith("/merge"));
     expect(merges.map((c) => [c.status, c.body.sha, c.body.merge_method])).toEqual([[200, NEWER, "merge"]]);
+    // Podster's own title and message, whatever the pull request says (ruling 46).
+    expect(merges[0].body.commit_title).toBe(`Podster promotion ${asked.body.id}`);
+    expect(merges[0].body.commit_message).toBe("Merged by Podster's merge App: a person promoted the Preview branch at this pull request's head.");
     // The Release branch's newest move is the merge commit, the room's candidate from now on.
     expect(await releaseMoves(r)).toEqual([
       { sha: START, kind: "merge", promoted: 0 },
@@ -225,6 +230,21 @@ describe("a promotion into the separate Release branch (issue 835, slice R5)", (
     expect(await all(r.room, "SELECT count(*) AS n FROM release_promotion")).toEqual([{ n: 0 }]);
   });
 
+  it("refuses a promotion whose source task's review doesn't meet the room's reviewer rule now (ruling 46)", async () => {
+    const r = await room();
+    // Khmer's merge was reviewed by an agent; the room now requires a person reviewer.
+    await inRoom(r.room, (sql) => {
+      sql.exec("INSERT INTO task_change (task_id, provider_repo_id, pr_number, submission_no, merge_state, merge_sha, merge_called_at, merge_finished_at, reviewer_id, created_at, updated_at) VALUES ('tsk_pm_2', ?, 9, 1, 'succeeded', ?, 3, 3, ?, 1, 1)", REPO_ID, NEWER, AGENT.id);
+      sql.exec("UPDATE workspace SET require_person_review = 1");
+    });
+    const refused = await promote(r);
+    expect([refused.status, refused.code]).toEqual([409, "reviewer_rule_changed"]);
+    expect((await mergeCalls()).calls).toEqual([]);
+    // A person reviewer meets it.
+    await inRoom(r.room, (sql) => sql.exec("UPDATE task_change SET reviewer_id = ? WHERE task_id = 'tsk_pm_2'", r.admin.id));
+    expect((await promote(r)).status).toBe(200);
+  });
+
   it("refuses release_branch_unexpected when GitHub's Release branch isn't the head the room recorded, merging nothing", async () => {
     const r = await room();
     // Written around the rules, or left uncovered for a while by a failed move of the rulesets (the review of PR 940).
@@ -233,6 +253,8 @@ describe("a promotion into the separate Release branch (issue 835, slice R5)", (
     await jobPass(r);
     expect(await promotion(r)).toMatchObject({ state: "failed", reason: "release_branch_unexpected", called: 0, owed: 0 });
     expect(await writes()).toEqual([]);
+    // Operators are told, by the room's ID, as a release's check tells them (ruling 46).
+    expect(await finding(r)).toEqual([{ code: "release_branch_unexpected", subject: r.room }]);
     expect((await releaseMoves(r)).at(-1)).toEqual({ sha: START, kind: "start", promoted: 0 });
     expect(await events(r)).toEqual([
       { type: "release_promotion.requested", actor_id: r.owner.id, reason: null },
@@ -309,9 +331,13 @@ describe("a promotion into the separate Release branch (issue 835, slice R5)", (
     expect(await liveTokens()).toBe(0);
   });
 
-  it("finds a pull request an earlier pass opened rather than opening a second", async () => {
+  it("finds a pull request an earlier pass opened rather than opening a second, past a page of agents' pull requests into the branch", async () => {
     const r = await room();
-    await fake("/agent-repo", { id: REPO_ID, refs: { main: NEWER, release: START }, pulls: { "77": { head_sha: NEWER, base_sha: START, base_ref: "release", head_ref: "main" } } });
+    // Thirty newer pull requests into the Release branch from agents' task branches: a search by base alone would see only
+    // them. The search names the head too, `<owner>:main` (ruling 46).
+    const crowd: Record<string, object> = {};
+    for (let n = 0; n < 30; n++) crowd[String(200 + n)] = { head_sha: "9d".repeat(20), base_sha: START, base_ref: "release", head_ref: `podster/tsk_${n}` };
+    await fake("/agent-repo", { id: REPO_ID, refs: { main: NEWER, release: START }, pulls: { ...crowd, "77": { head_sha: NEWER, base_sha: START, base_ref: "release", head_ref: "main" } } });
     expect((await promote(r)).status).toBe(200);
     await jobPass(r);
     expect(await promotion(r)).toMatchObject({ state: "merged", pr_number: 77 });

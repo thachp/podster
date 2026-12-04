@@ -1236,6 +1236,13 @@ describe("a preview of the release candidate (issue 835, slice R5)", () => {
     const asked = await candidatePreview(r, PROMOTED);
     expect(asked.status, JSON.stringify(asked.body)).toBe(200);
     expect(asked.body).toMatchObject({ task_id: null, commit_sha: PROMOTED, state: "queued", merges: { included: [], excluded: [] } });
+    // The promoted task's review must meet the room's reviewer rule now (ruling 46).
+    await inRoom(r.id, (sql) => {
+      sql.exec("UPDATE task_change SET reviewer_id = 'agt_pw_reviewer' WHERE task_id = ?", TASK_B);
+      sql.exec("UPDATE workspace SET require_person_review = 1");
+    });
+    expect((await candidatePreview(r, PROMOTED)).code).toBe("reviewer_rule_changed");
+    await inRoom(r.id, (sql) => sql.exec("UPDATE workspace SET require_person_review = 0"));
     // A commit that is neither a task's merge nor a promotion's is never previewed, even when the room's record names it,
     // decided before whether a preview is already on its way.
     await inRoom(r.id, (sql) => sql.exec("UPDATE release_promotion SET state = 'failed', merge_sha = NULL, reason = 'promotion_not_merged'"));

@@ -397,6 +397,25 @@ describe("a request naming the Release branch's head (issue 835, slice R5; the d
     expect(approved.body).toMatchObject({ commit_sha: PROMOTED, state: "queued", failure_code: null });
   });
 
+  it("doesn't let a promotion launder a task whose review the room's rule no longer accepts (ruling 46)", async () => {
+    // A private room with person review off; an agent reviewed Khmer; Khmer merged and was promoted. Then the room was made
+    // public, which turns person review on.
+    const r = await room();
+    await inRoom(r.room, (sql) => sql.exec("UPDATE task_change SET reviewer_id = 'agt_rb_reviewer' WHERE task_id = 'tsk_rb_khmer'"));
+    await promoted(r);
+    const before = await askHead(r, PROMOTED);
+    expect(before.status, before.text).toBe(200);
+    await inRoom(r.room, (sql) => sql.exec("UPDATE workspace SET require_person_review = 1"));
+    // Its approval's recheck ends the waiting release, by the task form's own code.
+    const approved = await switchedOn(() => api(r.owner, "POST", `/v1/workspaces/${r.room}/releases/${before.body.id}/approve`));
+    expect(approved.body).toMatchObject({ state: "failed", failure_code: "reviewer_rule_changed" });
+    // And a new request is refused, asking GitHub nothing more.
+    const spent = (await refs()).length;
+    const again = await askHead(r, PROMOTED);
+    expect([again.status, again.code]).toEqual([409, "reviewer_rule_changed"]);
+    expect((await refs()).length).toBe(spent);
+  });
+
   it("refuses a head that isn't Podster's", async () => {
     const r = await room();
     await promoted(r);

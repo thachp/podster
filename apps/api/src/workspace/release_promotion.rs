@@ -149,6 +149,40 @@ pub(super) fn promoted(sql: &SqlStorage, sha: &str) -> R<Option<(String, i64)>> 
     .and_then(|row| Some((text(&row["merge_sha"])?, row["provider_repo_id"].as_i64()?))))
 }
 
+/// Whether the room's reviewer rule, as it is now, holds for the task whose confirmed merge is `sha`, as `commit_of` asks
+/// it of a task (ruling 46): the room doesn't require a person as reviewer, or that task's reviewer was one. A commit no
+/// confirmed merge names fails closed when the room requires a person. `merge_task` never checks the rule, so a promotion
+/// carries its source's.
+pub(super) fn source_rule_holds(sql: &SqlStorage, sha: &str) -> R<bool> {
+    if !store::requires_person_review(sql)? {
+        return Ok(true);
+    }
+    Ok(rows(
+        sql,
+        "SELECT reviewer_id FROM task_change WHERE merge_sha = ? AND merge_state = 'succeeded'",
+        vec![sha.into()],
+    )?
+    .first()
+    .and_then(|row| row["reviewer_id"].as_str().map(str::to_string))
+    .is_some_and(|reviewer| parse_kind_of(&reviewer) == PrincipalKind::Person))
+}
+
+/// [`source_rule_holds`] for a promotion's merge commit: the rule of the Preview branch commit it promoted. False for a
+/// commit no merged promotion names.
+pub(super) fn promoted_rule_holds(sql: &SqlStorage, merge_sha: &str) -> R<bool> {
+    let expected = rows(
+        sql,
+        "SELECT expected_sha FROM release_promotion WHERE state = 'merged' AND merge_sha = ? LIMIT 1",
+        vec![merge_sha.into()],
+    )?
+    .first()
+    .and_then(|row| text(&row["expected_sha"]));
+    match expected {
+        Some(expected) => source_rule_holds(sql, &expected),
+        None => Ok(false),
+    }
+}
+
 /// The Preview branch commit a released commit came from: a promotion's `expected_sha` for its merge commit, the commit
 /// itself otherwise. For the tasks a candidate holds since what's live.
 pub(super) fn source_of(sql: &SqlStorage, sha: &str) -> R<String> {
@@ -162,17 +196,19 @@ pub(super) fn source_of(sql: &SqlStorage, sha: &str) -> R<String> {
     .unwrap_or_else(|| sha.to_string()))
 }
 
-/// The room's ready managed repository: its ID, whether it's public and its default branch, the Preview branch.
+/// The room's ready managed repository: its ID, whether it's public, its default branch, the Preview branch, and its
+/// owner's login (from the link's `full_name`), which the promotion's pull request search names.
 struct Managed {
     repo_id: i64,
     public: bool,
     preview: String,
+    owner: String,
 }
 
 fn managed(sql: &SqlStorage) -> R<Option<Managed>> {
     Ok(rows(
         sql,
-        "SELECT l.provider_repo_id, l.visibility, l.default_branch FROM repo_link l
+        "SELECT l.provider_repo_id, l.visibility, l.default_branch, l.full_name FROM repo_link l
           WHERE l.provider = 'github' AND l.status = 'ready'
             AND NOT EXISTS (SELECT 1 FROM repo_link_source s WHERE s.link_id = l.id AND s.source = 'upstream')",
         vec![],
@@ -183,6 +219,7 @@ fn managed(sql: &SqlStorage) -> R<Option<Managed>> {
             repo_id: row["provider_repo_id"].as_i64()?,
             public: row["visibility"].as_str() == Some("public"),
             preview: text(&row["default_branch"])?,
+            owner: text(&row["full_name"])?.split('/').next()?.to_string(),
         })
     }))
 }
@@ -272,6 +309,11 @@ pub(super) fn handle(
         release_source: source.as_deref(),
     })
     .map_err(refused)?;
+    // The reviewer rule of the task whose merge is promoted, as the room has it now (ruling 46), as the task form asks it.
+    if !source_rule_holds(sql, &expected)? {
+        // error-codes: reviewer_rule_changed
+        return Err(ApiError::api(409, "reviewer_rule_changed"));
+    }
     // The head the merge commit's first parent must be. A ready separate branch always has its start recorded; one that
     // names no head fails closed, as GitHub's head elsewhere would.
     let Some(before) = super::release_moves::release_head(sql)? else {
@@ -583,6 +625,10 @@ impl Workspace {
                 Ok(())
             }
             Err(Stop::Fail(failure)) => {
+                // GitHub's Release branch isn't where Podster left it: operators are told, as a release's check tells them.
+                if failure == PromotionFailure::BranchUnexpected {
+                    self.file_unexpected_finding().await;
+                }
                 console_log!(
                     "{}",
                     json!({ "event": "promotion.ended", "ws": room, "promotion": job.id, "reason": failure.code() })
@@ -698,7 +744,13 @@ impl Workspace {
         .map_err(Stop::Fail)?;
         // 3. The pull request: found open, or opened, and exactly the promotion's.
         let opened = merger
-            .open_promotion(repo_id, &target.release, &target.repo.preview, &job.id)
+            .open_promotion(
+                repo_id,
+                &target.repo.owner,
+                &target.release,
+                &target.repo.preview,
+                &job.id,
+            )
             .await;
         self.note_promotion_token(&opened, room, &job.id);
         let pull = match opened.answer {
@@ -759,6 +811,7 @@ impl Workspace {
         match seen {
             Ok(seen) => self
                 .settle(room, job, number, &promotion_target, Some(status), &seen)
+                .await
                 .map_err(|_| Stop::Wait),
             // The answer alone decides nothing: the next pass reads first.
             Err(_) => {
@@ -770,12 +823,12 @@ impl Workspace {
     }
 
     /// What core makes of a read after the call, recorded.
-    fn settle(
+    async fn settle(
         &self,
         room: &str,
         job: &Job,
         number: i64,
-        target: &PromotionTarget,
+        target: &PromotionTarget<'_>,
         call: Option<Option<u16>>,
         seen: &PromotionSeen,
     ) -> R<()> {
@@ -791,6 +844,9 @@ impl Workspace {
                 self.in_transaction(move |sql| merged(sql, &job, number, &merge_sha, now_ms()))
             }
             PromotionStep::Failed(failure) => {
+                if failure == PromotionFailure::BranchUnexpected {
+                    self.file_unexpected_finding().await;
+                }
                 console_log!(
                     "{}",
                     json!({ "event": "promotion.ended", "ws": room, "promotion": job.id, "reason": failure.code() })
@@ -848,6 +904,6 @@ impl Workspace {
             preview_branch: &repo.preview,
             expected_sha: &job.expected,
         };
-        self.settle(room, job, number, &target, None, &seen)
+        self.settle(room, job, number, &target, None, &seen).await
     }
 }

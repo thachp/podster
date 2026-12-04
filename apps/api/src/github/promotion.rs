@@ -92,17 +92,21 @@ fn promotion_pull(answer: &Value) -> Option<PromotionPullSeen> {
 impl MergeApp {
     /// The open pull request from `preview` into `release` in the room's own repository, or a new one the merge App opens.
     /// Looked for first, so a pass that died after opening one never opens a second (GitHub allows one open pull request a
-    /// pair of branches anyway). An open one an agent's token made is the same pair of branches, and is merged only at
-    /// `expected_sha` with Podster's own title, so its text never reaches the merge. `Ok(None)` when GitHub refused to open
-    /// one and none is open.
+    /// pair of branches anyway). The search asks GitHub for that pair alone (`head=<owner>:<preview>` and `base`), so agents'
+    /// pull requests into the Release branch can't push the promotion's off the page (ruling 46). An open one an agent's
+    /// token made is the same pair of branches, and is merged only at `expected_sha` with Podster's own commit title and
+    /// message ([`MergeApp::merge_promotion`]), so none of its text reaches the merge commit. `Ok(None)` when GitHub refused
+    /// to open one and none is open. `owner` is the repository's owner's login, from the room's link.
     pub async fn open_promotion(
         &self,
         repo_id: i64,
+        owner: &str,
         release: &str,
         preview: &str,
         promotion_id: &str,
     ) -> MergeStepRead<std::result::Result<Option<PromotionPullSeen>, Failure>> {
-        let (Some(release), Some(preview)) = (
+        let (Some(owner), Some(release), Some(preview)) = (
+            plain(&Value::from(owner), MAX_BRANCH_NAME_BYTES).filter(|o| !o.contains('/')),
             plain(&Value::from(release), MAX_BRANCH_NAME_BYTES),
             plain(&Value::from(preview), MAX_BRANCH_NAME_BYTES),
         ) else {
@@ -122,25 +126,30 @@ impl MergeApp {
                 }
             }
         };
-        let find = |token: String, release: String, preview: String| async move {
-            let path = format!(
-                "/repositories/{repo_id}/pulls?state=open&base={}&per_page={MAX_OPEN_PULLS}",
+        let find = |token: String, release: String, preview: String| {
+            let owner = owner.clone();
+            async move {
+                let path = format!(
+                "/repositories/{repo_id}/pulls?state=open&head={}:{}&base={}&per_page={MAX_OPEN_PULLS}",
+                segment(&owner),
+                segment(&preview),
                 segment(&release)
             );
-            match call_within(Method::Get, &path, &token, None, MAX_PULL_ANSWER_BYTES).await? {
-                (200, Value::Array(pulls)) => Ok(pulls
-                    .iter()
-                    .take(MAX_OPEN_PULLS)
-                    .filter_map(promotion_pull)
-                    .find(|pull| {
-                        pull.state == PullState::Open
-                            && pull.repo_id == Some(repo_id)
-                            && pull.head_repo_id == Some(repo_id)
-                            && pull.base_ref.as_deref() == Some(release.as_str())
-                            && pull.head_ref.as_deref() == Some(preview.as_str())
-                    })),
-                (200, _) => Err(Failure::Unreadable),
-                (status, _) => Err(Failure::Status(status)),
+                match call_within(Method::Get, &path, &token, None, MAX_PULL_ANSWER_BYTES).await? {
+                    (200, Value::Array(pulls)) => Ok(pulls
+                        .iter()
+                        .take(MAX_OPEN_PULLS)
+                        .filter_map(promotion_pull)
+                        .find(|pull| {
+                            pull.state == PullState::Open
+                                && pull.repo_id == Some(repo_id)
+                                && pull.head_repo_id == Some(repo_id)
+                                && pull.base_ref.as_deref() == Some(release.as_str())
+                                && pull.head_ref.as_deref() == Some(preview.as_str())
+                        })),
+                    (200, _) => Err(Failure::Unreadable),
+                    (status, _) => Err(Failure::Status(status)),
+                }
             }
         };
         let answer = match find(token.clone(), release.clone(), preview.clone()).await {
@@ -213,6 +222,8 @@ impl MergeApp {
             "sha": sha,
             "merge_method": "merge",
             "commit_title": format!("Podster promotion {promotion_id}"),
+            // Fixed, so an adopted pull request's own text never reaches the merge commit (ruling 46).
+            "commit_message": "Merged by Podster's merge App: a person promoted the Preview branch at this pull request's head.",
         });
         let status = match call(Method::Put, &path, &token, Some(body)).await {
             Ok((status, _)) | Err(Failure::RateLimited { status, .. }) => Some(status),

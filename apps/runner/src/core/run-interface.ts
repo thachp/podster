@@ -30,7 +30,7 @@
  * In core, so machine-free: the container, the driver and the transport are interfaces step 9(b) implements. Nothing
  * here reaches the keychain or D-Bus (L1 on #458); logs carry IDs and codes only.
  */
-import type { RunAdapter, RunHandle, RunReport, RunStart, RunStatus, ScratchCounts, StopResult } from "./adapter.js";
+import type { GateCounts, RunAdapter, RunHandle, RunReport, RunStart, RunStatus, ScratchCounts, StopResult } from "./adapter.js";
 import { RunBroker, type BrokerRefusal, type BrokerRequest, type Forward, type HardStop, type ProviderProfile } from "./broker.js";
 import type { Adapter, RunFacts } from "./policy.js";
 import { CHANGE_TYPES } from "./pull-text.js";
@@ -471,6 +471,8 @@ class LiveRun {
   private readonly abort = new AbortController();
   private readonly timer = new AbortController();
   private readonly refused = new Set<string>();
+  /** The gate's counts (issue 749, slice 5): calls that ran in the container, and calls refused at the hook or here. */
+  private readonly counts: GateCounts = { tool_calls: 0, refusals: 0 };
   private driverRun: DriverRun | null = null;
   private readonly started: number;
   private resolveDone: (report: RunReport) => void = () => undefined;
@@ -493,7 +495,7 @@ class LiveRun {
     this.deps = deps;
     this.started = deps.clock.now();
     const done = new Promise<RunReport>((resolve) => (this.resolveDone = resolve));
-    this.handle = { done, stop: () => this.halt("stopped") };
+    this.handle = { done, stop: () => this.halt("stopped"), gate: () => ({ ...this.counts }) };
     // Run time is Runner's own timer, from now: the SDK has none (spike B ruling 4), and a start that hangs counts too.
     void deps.clock.idle(run.facts.caps.run_time_ms, this.timer.signal).then(() => {
       if (!this.timer.signal.aborted) void this.halt("run_time");
@@ -645,7 +647,7 @@ class LiveRun {
       result = parsed.ok ? parsed.value : null;
     }
     this.emit("ended", code ?? status);
-    const report: RunReport = { status, spent_micro_usd: this.broker.totals.spent_micro_usd, result, stop_reason: code, stop_detail: this.detail };
+    const report: RunReport = { status, spent_micro_usd: this.broker.totals.spent_micro_usd, result, stop_reason: code, stop_detail: this.detail, gate: { ...this.counts } };
     const sandbox = this.deps.sandbox;
     if (status !== "succeeded" || !sandbox.scratch) return this.resolveDone(report);
     // Counted while the container is still there (it's stopped only once `done` settles), bounded; a failure counts nothing.
@@ -666,6 +668,7 @@ class LiveRun {
     if (!decision.allow) {
       const id = callIdOf(call);
       if (id !== null) this.refused.add(id);
+      this.counts.refusals += 1;
       // A refused result names the rule it broke, so the log says which (the agent is told in fixed words).
       this.log("adapter.tool", "refused", decision.rule ?? decision.reason);
       // Which rule, as a code only: never the agent's words.
@@ -690,12 +693,14 @@ class LiveRun {
     const decision = decideToolCall(this.run.facts, call);
     if (!decision.allow) {
       // Refused here without the hook asking first: never run, and the run stops.
+      this.counts.refusals += 1;
       this.emit("tool_refused", decision.reason);
       void this.halt("tool_refused_unchecked");
       return REFUSED;
     }
     if (decision.call.tool === this.run.facts.result_tool) return { ok: true, text: "" };
     let output: ToolOutput;
+    this.counts.tool_calls += 1;
     try {
       output = await this.deps.sandbox.exec(this.run.run_ref, decision.call, this.abort.signal);
     } catch {

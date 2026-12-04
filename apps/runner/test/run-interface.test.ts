@@ -576,7 +576,8 @@ describe("a run that keeps to its policy", () => {
     });
     const handle = await t.start();
     const report = await handle.done;
-    expect(report).toEqual({ status: "succeeded", spent_micro_usd: expect.any(Number), result: RESULT, stop_reason: null, stop_detail: null });
+    // The gate's counts (issue 749, slice 5): one call ran, none refused. Counts only.
+    expect(report).toEqual({ status: "succeeded", spent_micro_usd: expect.any(Number), result: RESULT, stop_reason: null, stop_detail: null, gate: { tool_calls: 1, refusals: 0 } });
     expect(report.spent_micro_usd).toBeGreaterThan(0);
     expect(t.sandbox.execs).toEqual([{ call_id: "c1", tool: "read", path: "src/build.ts" }]);
     expect(t.transport.sent).toHaveLength(1);
@@ -607,8 +608,12 @@ describe("a run that keeps to its policy", () => {
       await s.model(modelRequest());
       return RESULT;
     });
-    await (await t.start()).done;
+    const handle = await t.start();
+    const report = await handle.done;
     expect(t.progress.map((p) => p.kind)).toEqual(["started", "tool_refused", "model_request", "ended"]);
+    // The refusal is counted for a specialist's record (slice 5), and the handle answers the same counts.
+    expect(report.gate).toEqual({ tool_calls: 0, refusals: 1 });
+    expect(handle.gate?.()).toEqual({ tool_calls: 0, refusals: 1 });
     for (const event of t.progress) expect(Object.keys(event).sort()).toEqual(["code", "detail", "elapsed_ms", "kind", "output_tokens", "run_ref", "spent_micro_usd", "task_id", "turns", "workspace_id"]);
     expect(t.progress.at(-1)).toMatchObject({ kind: "ended", code: "succeeded", turns: 1 });
     const text = exposed(t);

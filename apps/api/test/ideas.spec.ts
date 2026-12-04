@@ -594,6 +594,28 @@ describe("room step 93 (IDEAS.md section 11.4)", () => {
   });
 });
 
+describe("room step 95 (IDEAS.md section 11.5)", () => {
+  it("keeps pending Ideas notices when the step runs again, and gives a room from before the step its table", async () => {
+    const r = await room();
+    await turnOn(r);
+    await sent(r);
+    const pending = (sql: any) => sql.exec("SELECT count(*) AS n FROM outbox_idea_notice WHERE kind = 'idea_submitted'").one().n as number;
+    const before = await inRoom(r.id, (sql) => [schemaVersionOf(sql), pending(sql)]);
+    expect(before[1]).toBe(3);
+    await inRoom(r.id, (sql) => rewindTo(sql, 95));
+    expect((await api(r.owner, "GET", path(r, "/ideas/settings"))).status).toBe(200);
+    expect(await inRoom(r.id, (sql) => [schemaVersionOf(sql), pending(sql)])).toEqual(before);
+    const fresh = await room();
+    await inRoom(fresh.id, (sql) => {
+      sql.exec("DROP TABLE outbox_idea_notice");
+      rewindTo(sql, 95);
+    });
+    await turnOn(fresh);
+    expect((await submit(fresh, fresh.guest)).status).toBe(200);
+    expect(await inRoom(fresh.id, pending)).toBe(3);
+  });
+});
+
 // Slice I5: an idea's files, through the room's own upload, scan and download path, and the Ideas kinds of a person's
 // notifications (IDEAS.md sections 3, 6, 10 and 11.3).
 const bytes = new TextEncoder().encode("screenshot bytes\n".repeat(20));

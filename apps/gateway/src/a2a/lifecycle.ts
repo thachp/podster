@@ -69,6 +69,9 @@ const REQUEST_ID = /^[\x21-\x7e]{1,200}$/;
 const MAX_REASON_BYTES = 4 * 1024;
 const MAX_NOTE_BYTES = 16 * 1024;
 const MAX_ARTIFACTS = 10;
+/** The most entries a record of the specialists that ran may hold (issue 749, slice 5), as the API's own limit. */
+const MAX_SPECIALIST_RUNS = 20;
+const SPECIALIST_RUN_KEYS = ["catalog_id", "mode", "seq", "outcome", "tool_calls", "refusals"];
 
 const bytes = (s: string) => new TextEncoder().encode(s).length;
 const malformed = (why: string) => new RequestMalformedError(why);
@@ -77,8 +80,8 @@ const malformed = (why: string) => new RequestMalformedError(why);
 const ALLOWED: Record<LifecycleMethod, string[]> = {
   "podster.lifecycle.v1.AcceptTask": ["id", "version", "requestId", "reason"],
   "podster.lifecycle.v1.DeclineTask": ["id", "version", "requestId", "reason"],
-  "podster.lifecycle.v1.ReleaseTask": ["id", "version", "requestId", "reason"],
-  "podster.lifecycle.v1.SubmitTask": ["id", "version", "requestId", "note", "artifacts", "files", "commitSha", "prNumber"],
+  "podster.lifecycle.v1.ReleaseTask": ["id", "version", "requestId", "reason", "specialists"],
+  "podster.lifecycle.v1.SubmitTask": ["id", "version", "requestId", "note", "artifacts", "files", "commitSha", "prNumber", "specialists"],
   "podster.lifecycle.v1.ClaimRole": ["workspaceId", "roleId", "requestId"],
   // No requestId: MCP's get_repo_access takes no idempotency key, and the API keeps none, because a stored answer would be
   // a second copy of the token. Asking again is safe.
@@ -127,6 +130,19 @@ function parse(method: LifecycleMethod, params: unknown, options: LifecycleOptio
     if (typeof p.reason !== "string" || p.reason.trim() === "" || bytes(p.reason) > MAX_REASON_BYTES) throw malformed(`reason is text of at most ${MAX_REASON_BYTES} bytes${needsReason ? ", and required here" : ""}.`);
     args.reason = p.reason;
   }
+  // The record of the specialists that ran, as MCP's submit_task and release_task take it (issue 749, slice 5). Only its
+  // shape is checked here, as MCP's tool schema does: the room decides whether it matches the task and its grant.
+  if (p.specialists !== undefined && p.specialists !== null && (method === "podster.lifecycle.v1.SubmitTask" || method === "podster.lifecycle.v1.ReleaseTask")) {
+    if (!Array.isArray(p.specialists) || p.specialists.length > MAX_SPECIALIST_RUNS) throw malformed(`specialists is a list of at most ${MAX_SPECIALIST_RUNS} entries.`);
+    args.specialists = p.specialists.map((r) => {
+      const keys = r && typeof r === "object" && !Array.isArray(r) ? Object.keys(r) : null;
+      const v = r as Record<string, unknown>;
+      if (!keys || keys.length !== SPECIALIST_RUN_KEYS.length || keys.some((k) => !SPECIALIST_RUN_KEYS.includes(k)) || typeof v.catalog_id !== "string" || typeof v.mode !== "string" || typeof v.outcome !== "string" || ![v.seq, v.tool_calls, v.refusals].every((n) => Number.isSafeInteger(n))) {
+        throw malformed("Each specialist is { catalog_id, mode, seq, outcome, tool_calls, refusals }.");
+      }
+      return { catalog_id: v.catalog_id, mode: v.mode, seq: v.seq, outcome: v.outcome, tool_calls: v.tool_calls, refusals: v.refusals };
+    });
+  }
   if (method === "podster.lifecycle.v1.SubmitTask") {
     if (p.note !== undefined) {
       if (typeof p.note !== "string" || bytes(p.note) > MAX_NOTE_BYTES) throw malformed(`note is text of at most ${MAX_NOTE_BYTES} bytes.`);
@@ -172,7 +188,7 @@ function parse(method: LifecycleMethod, params: unknown, options: LifecycleOptio
 
 const HIDDEN = new Set(["task_not_found", "workspace_not_found", "not_allowed", "access_revoked", "agent_disconnected"]);
 /** Fixed API codes that mean the request itself can't be done as sent. They're named in the answer, never a body. */
-const MALFORMED = new Set(["invalid_argument", "limit_exceeded", "commit_changed", "submission_mismatch", "self_sign_off"]);
+const MALFORMED = new Set(["invalid_argument", "limit_exceeded", "commit_changed", "submission_mismatch", "self_sign_off", "specialist_record_invalid"]);
 
 /** A submission's files, refused after the task itself was found and authorized, so naming them reveals nothing. */
 const FILE_REFUSALS = new Set(["file_not_found", "file_not_ready", "file_removed", "duplicate_file", "too_many_artifacts"]);

@@ -15,6 +15,7 @@ import { OPENAI_ENV_ALLOWED, OPENAI_MODEL, OPENAI_PROFILE, OPENAI_WARNING, opena
 import { adapterAtStart, OPENAI_MIN_MAX_TOKENS, OPENAI_OPT_IN, parsePolicyConfig, policyProblem, type RunFacts } from "../src/core/policy.js";
 import { PLACEHOLDER_KEY, runFrame, SupervisedAdapter, type ContainerSpec, type DriverSession, type ProgressEvent, type TaskSandbox } from "../src/core/run-interface.js";
 import { systemClock, type FailureRecord } from "../src/core/runtime.js";
+import { autoFacts } from "../src/core/specialists.js";
 import type { AllowedCall } from "../src/core/tool-policy.js";
 import { brokerFetch, OPENAI_RESULT_PARAMETERS, OpenAIDriver, RESULT_DESCRIPTION, sdkLockedDown } from "../src/node/openai-driver.js";
 import { installedOpenAIVersions, openaiEngine, openaiEnvRefusal } from "../src/node/openai-engine.js";
@@ -157,6 +158,38 @@ describe("a run through the OpenAI adapter, offline", () => {
     const tools = body.tools as { type: string; name: string; strict: boolean }[];
     expect(tools.map((t) => t.name)).toEqual(["read", "search", "write", "edit", "StructuredOutput"]);
     for (const t of tools) expect([t.name, t.type, t.strict]).toEqual([t.name, "function", true]);
+  });
+
+  it("runs Auto offline: the lead's delegate goes through Runner's gate, the specialist runs as its own session, and both share the run (issue 749, slice 6)", async () => {
+    const facts = autoFacts(FACTS, ["product_manager"]);
+    const { handle, upstream, sandbox } = await runOnce(
+      [
+        call(1, "delegate", { specialist: "full_stack_engineer", note: "Build it" }),
+        call(2, "delegate", { specialist: "product_manager", note: "Plan the fix" }),
+        call(3, "read", { path: ".git/config" }),
+        call(4, "read", { path: "sum.js" }),
+        call(5, "StructuredOutput", { status: "completed", summary: "Plan: fix the sign.", files: [], change_type: null }),
+        call(6, "StructuredOutput", RESULT),
+      ],
+      facts,
+    );
+    const report = await handle.done;
+    expect(report.status).toBe("succeeded");
+    // The lead has only delegate and the result; the product manager only read, search and the result.
+    expect((upstream.seen[0].body.tools as { name: string }[]).map((t) => t.name)).toEqual(["delegate", "StructuredOutput"]);
+    expect((upstream.seen[2].body.tools as { name: string }[]).map((t) => t.name)).toEqual(["read", "search", "StructuredOutput"]);
+    // The ungranted delegation was refused in Runner's words, and the model went on.
+    expect(outputOf(upstream.seen[1].body, "call_1")).toMatch(/^Runner refused this delegation/);
+    // The specialist's read of Git's own folder was refused at the hook; its other read ran in the run's container.
+    expect(sandbox.execs).toEqual([{ call_id: "call_4", tool: "read", path: "sum.js" }]);
+    // The lead was told the outcome and the specialist's result, marked as its words.
+    expect(outputOf(upstream.seen[5].body, "call_2")).toMatch(/^Runner ran the specialist Product manager \(product_manager\): it completed its part\.[\s\S]*Plan: fix the sign\./);
+    expect(report.gate?.delegations).toEqual([
+      { catalog_id: "full_stack_engineer", outcome: "refused", tool_calls: 0, refusals: 0 },
+      { catalog_id: "product_manager", outcome: "completed", tool_calls: 1, refusals: 1 },
+    ]);
+    // One budget: all six requests counted in the run's spend.
+    expect(report.spent_micro_usd).toBe(6 * (40 + 30));
   });
 
   it("goes on after a refused result, and ends only on one Runner accepts", async () => {

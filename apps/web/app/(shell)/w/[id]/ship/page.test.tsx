@@ -109,6 +109,14 @@ describe("the header", () => {
 });
 
 describe("Releases, as three steps", () => {
+  it("says where the release comes from, by the room's release candidate (issue 835, slice R3)", async () => {
+    owner();
+    state.replies.set("/api/v1/workspaces/ws_1/release-candidate", { ok: true, data: { branch: "main", sha: SHA_A, task_id: "tsk_a", task_ids_since_live: ["tsk_a"], live_release_id: null, verified_at: 5, state: "ready" } });
+    await show();
+    expect(state.asked).toContain("/api/v1/workspaces/ws_1/release-candidate");
+    expect(document.body).toHaveTextContent(`From main at ${SHA_A.slice(0, 7)} · includes 1 task (Ship the todo app)`);
+  });
+
   it("with a current preview, offers Release to customers naming its build, and says the task is in the preview", async () => {
     owner();
     await show();

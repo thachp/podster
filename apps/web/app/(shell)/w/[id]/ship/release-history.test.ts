@@ -114,6 +114,8 @@ describe("releaseNow, the top of Releases", () => {
     expect(releaseFailureWords("release_marker_missing")).toBe("the new version didn't answer on the app's address in time");
     expect(releaseFailureWords("release_too_large")).toBe("the app is larger than Podster serves");
     expect(releaseFailureWords("release_candidate_stale")).toBe("a newer merge reached the repository after it was asked for, so it would have left that work out");
+    expect(releaseFailureWords("release_would_discard_live")).toBe("it would have removed what was live");
+    expect(releaseFailureWords("release_branch_unexpected")).toBe("the release branch on GitHub wasn't where Podster left it");
     expect(releaseFailureWords("some_new_code")).toBe("reason code some_new_code");
     expect([failedStep("release_marker_missing"), failedStep("release_upload_attempts"), failedStep("some_new_code"), failedStep(null)]).toEqual([3, 1, null, null]);
     expect(releaseNow(list(wire(6, "served", true), wire(5, "failed"))).failed).toBeNull();

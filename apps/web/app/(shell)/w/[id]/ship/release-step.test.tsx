@@ -7,6 +7,7 @@ import { PREVIEW_DIFFERENCES, STORAGE_WARNING, type PreviewRelease } from "./pre
 import { ENV_ONLY, ENV_UNLISTED, GIVE_YOURSELF_GRANT, OTHERS_GIVE_GRANT, PRIVATE_CANT_RELEASE, RELEASE_NEEDS_GRANT, ReleaseHistory, ReleaseStep, STATIC_ENV } from "./release-step";
 import { historyRead } from "./release-history";
 import { shipTaskOf, type ReleasePlan, type ShipTask } from "./ship-model";
+import type { Candidate } from "./candidate-model";
 
 // Step 3, Release to customers (DEMO-TO-WEB.md slice 7; decisions 259 and 266): controls only where a read says this viewer
 // may use them, refusals beside them, and nothing shown as done before the server's answer.
@@ -300,5 +301,49 @@ describe("a release that carries only variable changes (decision 277)", () => {
     unmount();
     show({ kind: "nothing-new", staticEnv: true });
     expect(document.body).toHaveTextContent(STATIC_ENV);
+  });
+});
+
+describe("where a release comes from (issue 835, slice R3)", () => {
+  const candidate = (over: Partial<Candidate> = {}): Candidate => ({ branch: "main", sha: SHA_A, taskId: "tsk_a", tasksSinceLive: ["tsk_a", "tsk_c"], liveReleaseId: REL_A, state: "ready", ...over });
+  const showWith = (c: Candidate, titles: Record<string, string> = {}) => render(<ReleaseStep roomId="ws_1" plan={fromPreview} mayRelease managesPreview candidate={c} titles={titles} liveName="r12" liveCommit={SHA_B} />);
+
+  it("names the branch, the commit and the tasks since the live release, titles as plain text, as the demo does", () => {
+    showWith(candidate(), { tsk_a: HOSTILE, tsk_c: "Spanish" });
+    expect(document.body).toHaveTextContent(`From main at ${SHA_A.slice(0, 7)} · includes 2 tasks since r12 (${HOSTILE}, Spanish)`);
+    expect(document.querySelector("img")).toBeNull();
+  });
+
+  it("says nothing of a candidate that isn't the commit this step would release, and shows no card before a refusal", () => {
+    showWith(candidate({ sha: SHA_B, state: "unexpected" }));
+    expect(document.body).not.toHaveTextContent("From main at");
+    expect(document.body).not.toHaveTextContent("Not published");
+  });
+
+  it.each([
+    ["release_candidate_stale", "This isn't the newest build on main any more", "Release the newest instead"],
+    ["release_would_discard_live", "This build doesn't include what customers have now", "Roll back…"],
+    ["release_branch_unexpected", "main on GitHub isn't where Podster left it", null],
+  ])("after a request refused %s, shows the demo's Not published panel, and Dismiss clears it", async (code, title, action) => {
+    replies["POST /api/v1/workspaces/ws_1/releases"] = { status: code === "release_branch_unexpected" ? 409 : 409, body: { error: { code, message: code } } };
+    showWith(candidate());
+    const dialog = await open("Release to customers");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Ask to release" }));
+    const panel = (await screen.findByText(title)).closest("[data-slot=panel]") as HTMLElement;
+    expect(panel).toHaveTextContent("Not published");
+    if (action) expect(within(panel).getByText(action)).toBeInTheDocument();
+    if (code !== "release_would_discard_live") expect(panel).toHaveTextContent("customers still get r12");
+    await userEvent.click(within(panel).getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByText(title)).toBeNull();
+  });
+
+  it("has no accessibility violations with the panel shown", async () => {
+    replies["POST /api/v1/workspaces/ws_1/releases"] = { status: 409, body: { error: { code: "release_branch_unexpected", message: "x" } } };
+    const { container } = showWith(candidate());
+    const dialog = await open("Release to customers");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Ask to release" }));
+    await screen.findByText("Not published");
+    const results = await axe.run(container, { rules: { "color-contrast": { enabled: false } } });
+    expect(results.violations).toEqual([]);
   });
 });

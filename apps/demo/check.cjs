@@ -361,7 +361,7 @@ console.log('AUTH-OK');
   want('source line', 'From ' + main + ' at', ' since r3 (', '<span>Branch</span><span>' + main);
   // Ship › Settings: the two rows; phase one keeps the preview branch fixed.
   location.hash = '#app'; __t.fromHash();
-  want('branch rows', 'aria-label="Branches"', 'Preview branch', 'It can\'t be changed yet.', 'Release branch', 'Same as the preview branch', 'data-act="br-edit"', 'The owner and room admins can change these, as people. Agents never can');
+  want('branch rows', 'aria-label="Branches"', 'Preview branch', 'It can\'t be changed yet.', 'Release branch', 'Same as the preview branch', 'data-act="br-edit"', 'The owner and human admins can change these, as people. Agents never can');
   click({ act: 'br-edit' });
   for (const [v, msg] of [['podster/x', 'Names under podster/'], ['bad..name', 'Git doesn'], ['-x', 'Git doesn'], ['x.lock', 'Git doesn'], ['HEAD', 'Git doesn'], ['a b', 'Use letters, numbers'], ['main', 'is the preview branch'], ['x'.repeat(101), '100 characters']]) { S.rb.draft = v; __t.render(); want('name ' + v, msg, 'aria-invalid="true"'); }
   S.rb.draft = 'production'; submit('br-name'); if (S.rb.ask || S.rb.err.indexOf('already exists') < 0) throw new Error('existing branch adopted'); want('exists', 'already exists. Pick a name that doesn');
@@ -385,8 +385,8 @@ console.log('AUTH-OK');
   if (!__t.canRelease()) throw new Error('candidate not releasable');
   S.ship.confirm = true; __t.render(); want('unpreviewed confirm', 'This build wasn', 'data-act="release-go"');
   S.ship.confirm = false;
-  S.as = 'marco'; __t.render(); want('member ship', 'From ' + rel + ' at', 'title="Only Elena can do this" data-act="cand-preview"', 'title="Only Elena can do this" data-act="release-ask"');
-  location.hash = '#app'; __t.fromHash(); want('member settings', 'Release branch', 'title="Only Elena can do this" data-act="br-ask"');
+  S.as = 'marco'; __t.render(); want('member ship', 'From ' + rel + ' at', 'title="Only Elena or a human admin can do this" data-act="cand-preview"', 'title="Only Elena can do this" data-act="release-ask"');
+  location.hash = '#app'; __t.fromHash(); want('member settings', 'Release branch', 'title="Only Elena or a human admin can do this" data-act="br-ask"');
   S.as = 'elena'; click({ act: 'br-ask', v: 'same' }); want('same confirm', 'stays on GitHub, still protected');
   click({ act: 'br-go', v: 'same' }); if (S.rb.branch || S.rb.promo) throw new Error('back to main');
   // Stale: a newer merge is recorded while the release is on its way. Nothing publishes, customers keep r3, History says why.
@@ -401,9 +401,10 @@ console.log('AUTH-OK');
   click({ act: 'stale-newest' }); if (S.ship.refused) throw new Error('newest keeps refusal'); if (S.prev.ask !== 'replace') throw new Error('newest needs a preview first');
   S.prev.ask = null;
   // Approving an older build an agent asked for is refused too.
-  S.prev.pub = { build: 'bld_5a8c2e0f7b1d3946e2c8a0f4b6d1e3a7', commit: 'e7a13c5b9d2f4a6c8e0b1d3f5a7c9e2b4d6f8a10', at: 'today', by: 'Coding Agent', storage: false };
+  S.prev.pub = { build: 'bld_5a8c2e0f7b1d3946e2c8a0f4b6d1e3a7', commit: 'e7a13c5b9d2f4a6c8e0b1d3f5a7c9e2b4d6f8a10', branch: 'main', at: 'today', by: 'Coding Agent', storage: false };
+  S.rb.branch = 'release'; S.rb.state = 'ready'; // the label must come from the request, not the room's current release branch
   S.modal = 'pub-approve'; __t.render(); want('approve', '<span>From</span><span>' + main, 'data-act="pub-approve"');
-  S.trouble.stale = true; __t.render(); want('approve stale', 'Podster refuses to approve it'); none('approve stale', 'data-act="pub-approve"');
+  S.trouble.stale = true; __t.render(); want('approve stale', 'Podster refuses to approve it', 'newest build on ' + main); S.rb.branch = null; none('approve stale', 'data-act="pub-approve"');
   S.trouble.stale = false; S.prev.pub = null; S.modal = null; S.ship.refused = null; S.ship.notPub = []; S.rb.draft = 'release';
   console.log('RELEASE-BRANCHES-OK'); }
 process.exit(0);

@@ -246,6 +246,11 @@ export function explainRefusal(code: string, status = 400) {
       return "That person isn't in this workroom's organization, so they couldn't act on the role. Invite them to the organization first. Nothing changed.";
     case "workspace_archived":
       return "This workroom is archived, so nothing new can happen in it. Nothing changed. Its owner or an admin can bring it back.";
+    // Issue 891: Rust refuses every Ship write while the room has Ship off, and turning it on where it's locked.
+    case "ship_off":
+      return "Ship is off in this workroom, so nothing changed. The owner or a human admin can turn it on in Settings › General.";
+    case "ship_locked":
+      return "Ship is off in workrooms on your own GitHub repository, and can't be turned on here. Nothing changed.";
     case "invalid_transition":
       return "This workroom has already changed. Refresh to see where it is. Nothing changed.";
     case "already_member":

@@ -17,7 +17,7 @@ import { JumpTargetsProvider } from "./jump-targets";
 import { crumbsFor, currentItem, GLOBAL_NAV, roomPageOf, roomPath, SIDEBAR, todayRoomOf, visibleRoomPages } from "./nav";
 import { FOOTER_LINKS } from "./footer-links";
 import { forgetRoomList, readRooms, seedRoomList, withoutDeleted, type RoomList } from "./room-list";
-import { RoomReport, type ShellRoom } from "./shell-room";
+import { RoomReport, ShellRoomNow, type ShellRoom } from "./shell-room";
 import { ShortcutsDialog } from "./shortcuts-dialog";
 import { useTodayBadge } from "./today-badge";
 import { defaultRoom, LAST_ROOM_COOKIE, type MenuOrg } from "./workroom-menu";
@@ -109,7 +109,7 @@ export function AppShell({
   const known = [reported, room].find((candidate) => candidate && wanted !== null && candidate.id === wanted) ?? null;
   const todayInRoom = todayRoom !== null && known !== null;
   const inRoom = pathRoom ?? (todayInRoom ? { id: todayRoom, segment: null } : null);
-  const paletteRoom = inRoom ? { id: inRoom.id, name: known?.name ?? "This workroom", canManage: known?.canManage ?? false, decisionsOn: known?.decisionsOn ?? true } : null;
+  const paletteRoom = inRoom ? { id: inRoom.id, name: known?.name ?? "This workroom", canManage: known?.canManage ?? false, decisionsOn: known?.decisionsOn ?? true, shipOn: known?.shipOn ?? true } : null;
   const openShortcuts = useCallback(() => setShortcuts(true), []);
 
   // Outside a room the card is a Personal room (owner, 2026-11-29), from the list ⌘K shares. The shell's own read seeds it,
@@ -150,6 +150,7 @@ export function AppShell({
     <TooltipProvider>
       <JumpTargetsProvider>
         <RoomReport value={setReported}>
+          <ShellRoomNow value={known}>
           {/* The demo's Sidebar width, 236 px, and its icon width when collapsed. */}
           <SidebarProvider defaultOpen={sidebarOpen} style={{ "--sidebar-width": "236px", "--sidebar-width-icon": "52px" } as React.CSSProperties}>
             <a href="#main-content" className="sr-only focus:not-sr-only focus:absolute focus:z-50 focus:m-2 focus:rounded-md focus:bg-background focus:p-2">
@@ -190,7 +191,7 @@ export function AppShell({
                       <nav aria-labelledby="sidebar-part-workroom">
                         <SidebarMenu>
                           {pagesFor
-                            ? visibleRoomPages(inRoom ? (known?.canManage ?? false) : false, known?.decisionsOn ?? true).map((page) => (
+                            ? visibleRoomPages(inRoom ? (known?.canManage ?? false) : false, known?.decisionsOn ?? true, known?.shipOn ?? true).map((page) => (
                                 <NavLink key={page.segment} item={page} href={`/w/${pagesFor.href}/${page.segment}`} current={inRoom !== null && !todayInRoom && roomPageOf(pagesFor.segment) === page} />
                               ))
                             : <NavLink item={SIDEBAR.workroom.start} href={SIDEBAR.workroom.start.href} current={pathname === SIDEBAR.workroom.start.href} />}
@@ -228,6 +229,7 @@ export function AppShell({
             <CommandPalette open={palette} onOpenChange={setPalette} room={paletteRoom} />
             <ShortcutsDialog open={shortcuts} onOpenChange={setShortcuts} />
           </SidebarProvider>
+          </ShellRoomNow>
         </RoomReport>
       </JumpTargetsProvider>
     </TooltipProvider>

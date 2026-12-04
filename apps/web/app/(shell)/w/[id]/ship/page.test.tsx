@@ -611,3 +611,35 @@ describe("the preview's custom hostname, in Settings (M8 step 10)", () => {
     expect(screen.queryByRole("button", { name: "Check now" })).toBeNull();
   });
 });
+
+describe("Ship turned off (issue 891, ruling 23)", () => {
+  it("shows the off page: who turned it off, what's refused, nothing taken down, and no release, preview or rollback control", async () => {
+    owner();
+    state.replies.set("/api/v1/workspaces/ws_1", { ok: true, data: { ...room, ship_enabled: false, ship_locked: false, ship_off_by: "per_admin", ship_off_by_name: "Elena Lopez" } });
+    await show();
+    const notice = screen.getByRole("status", { name: "Ship is off" });
+    expect(notice).toHaveTextContent("Elena Lopez turned it off.");
+    expect(notice).toHaveTextContent("Turning Ship off takes nothing down.");
+    expect(within(notice).getByRole("link", { name: "Turn Ship on in Settings" })).toHaveAttribute("href", "/w/ws_1/settings");
+    expect(screen.queryByRole("group", { name: "Ship" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Release|Go back|Preview/ })).toBeNull();
+  });
+
+  it("names the viewer as You, and offers no way on to someone who doesn't manage the room", async () => {
+    owner();
+    state.replies.set("/api/v1/workspaces/ws_1", { ok: true, data: { ...room, policy_version: null, ship_enabled: false, ship_off_by: "per_owner", ship_off_by_name: "Ada" } });
+    await show();
+    const notice = screen.getByRole("status", { name: "Ship is off" });
+    expect(notice).toHaveTextContent("You turned it off.");
+    expect(within(notice).queryByRole("link")).toBeNull();
+    expect(notice).toHaveTextContent("Only the owner or a human admin can turn Ship on.");
+  });
+
+  it("is off and locked in a room on an existing repository, and reads nothing of release", async () => {
+    owner();
+    state.replies.set("/api/v1/workspaces/ws_1", { ok: true, data: { ...room, ship_enabled: false, ship_locked: true } });
+    await show();
+    expect(screen.getByRole("status", { name: "Ship is off and locked" })).toHaveTextContent("Podster opens a pull request on GitHub");
+    expect(state.asked).toEqual(["/api/v1/workspaces/ws_1"]);
+  });
+});

@@ -192,7 +192,7 @@ type LiveInput = { roles: Record<string, string>; archived: Set<string>; approva
  * now (issue 845): a newer approval is found however many older inbox events there are. A room's release configuration
  * answers only its owner and admins, and says whether release is on for the room, which a task's own status can't: there
  * `{ exists: false }` is both "off" and "nothing asked". A room that's off has nothing to release, so its tasks aren't
- * cards. The listing's role only chooses which rooms to ask; each room's own answer decides what it shows.
+ * cards, nor are a room's with Ship off (issue 891). The listing's role only chooses which rooms to ask; each room's own answer decides what it shows.
  */
 async function loadLive(query: Query, { roles, archived, approvals, roomNames, taskTitles, first }: LiveInput): Promise<Live> {
   const waiting = new Set(approvals.items.flatMap((item) => (item.release.task_id ? [item.release.task_id] : [])));
@@ -204,8 +204,10 @@ async function loadLive(query: Query, { roles, archived, approvals, roomNames, t
   let failedRooms = 0;
   const read = await Promise.all(
     asked.map(async (workspace) => {
-      const config = await query<{ enabled?: unknown }>(`${base(workspace)}/release-config`);
+      const config = await query<{ enabled?: unknown; ship_enabled?: unknown }>(`${base(workspace)}/release-config`);
       if (config.ok && config.data?.enabled === false) return { workspace, tasks: [] };
+      // A room with Ship off (issue 891) releases nothing, so its approved tasks aren't "not live yet" cards.
+      if (config.ok && config.data?.ship_enabled === false) return { workspace, tasks: [] };
       if (!config.ok && isGone(config)) return { workspace, tasks: [] };
       if (!config.ok || typeof config.data?.enabled !== "boolean") {
         failedRooms += 1;

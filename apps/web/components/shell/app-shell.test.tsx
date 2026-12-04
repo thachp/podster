@@ -149,6 +149,12 @@ describe("the Sidebar", () => {
     expect(names("Workroom")).toEqual(["Brief", "Board", "Ship", "History", "Team", "Settings"]);
   });
 
+  it("leaves Ship out of the room's pages while the room has it off (issue 891)", () => {
+    setUrl("/w/ws_1/tasks");
+    shell({ at: { ...room, shipOn: false } });
+    expect(names("Workroom")).toEqual(["Brief", "Decisions", "Board", "History", "Team", "Settings"]);
+  });
+
   it("inside a room shows its card, the switcher, and its pages on today's routes", () => {
     setUrl("/w/ws_1/tasks");
     shell();

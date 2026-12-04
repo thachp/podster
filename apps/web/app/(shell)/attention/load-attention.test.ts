@@ -318,6 +318,21 @@ describe("Today's other cards and quiet lines (DEMO-TO-WEB.md slice 4)", () => {
     expect(asked.filter((path) => path === COMPLETED)).toHaveLength(1);
   });
 
+  it("shows no approved-not-live card for a room with Ship off, and reads none of its tasks (issue 891)", async () => {
+    const { query, asked } = stub({
+      "/api/v1/inbox": ok(emptyInbox),
+      "/api/v1/workspaces/ws_1/release-approvals": approvalsOn,
+      "/api/v1/workspaces/ws_1/release-config": ok({ enabled: true, ship_enabled: false }),
+      [COMPLETED]: page([done("tsk_none")]),
+      "/api/v1/workspaces/ws_1/tasks/tsk_none/release-status": status("succeeded", { exists: false }),
+      "/api/v1/workspaces/ws_1/tasks": page([]),
+      "/api/v1/workspaces": listing(),
+    });
+    const result = await loadAttention(query, "per_me");
+    expect(result.live).toMatchObject({ state: "read", notLive: [], goingLive: [], failed: 0, failedRooms: 0 });
+    expect(asked.some((path) => path.endsWith("/release-status") || path === COMPLETED)).toBe(false);
+  });
+
   it("still finds a new approval after more than 50 older inbox events, whose cursor nothing moves (issue 845)", async () => {
     // The inbox's oldest 50 unread: older approvals and submissions, none of them the new one. Its cursor never moves now.
     const events = Array.from({ length: 50 }, (_, i) => (i % 2 ? completed(`tsk_old_${i}`, i + 1) : event({ seq: i + 1, event_id: `s${i}`, task_id: `tsk_sub_${i}` })));

@@ -24,6 +24,8 @@ import { ApprovedWork, Infrastructure, Step } from "./ship-steps";
 import { ShipSections } from "./ship-sections";
 import { ShareRepository } from "./share-repository";
 import { ShipTaskSheet } from "./ship-task-sheet";
+import { ShipLocked, ShipOffNotice, SHIP_OFF_DESCRIPTION } from "./ship-off";
+import { PageHeader } from "@/components/design-system/layout";
 import { LIVE_FAILED, PartFailed, SectionBoundary } from "./section-boundary";
 import { roomAppRead } from "./room-app";
 import { appEnvRead } from "./env-model";
@@ -65,6 +67,16 @@ export default async function Ship({ params }: { params: Promise<{ id: string }>
   const room = await loadWorkroom(id);
   const ws = encodeURIComponent(id);
   const archived = isArchived(room);
+  // Ship off and locked in a room on an existing repository (issue 891): nothing of release is read or offered.
+  if (room.ship_locked === true) {
+    return (
+      <div className="flex flex-col gap-7">
+        <PageHeader title="Ship" description={SHIP_OFF_DESCRIPTION} />
+        <ShipLocked />
+      </div>
+    );
+  }
+  const shipOff = room.ship_enabled === false;
   const [identity, previewAnswer, releaseConfig] = await Promise.all([getIdentity(), settled(gatewayQuery<unknown>(`/api/v1/workspaces/${ws}/preview`)), settled(gatewayQuery<ReleaseConfig>(`/api/v1/workspaces/${ws}/release-config`))]);
   const me = identity.ok ? identity.data.id : null;
   const read = previewRead(previewAnswer);
@@ -202,6 +214,20 @@ export default async function Ship({ params }: { params: Promise<{ id: string }>
       </section>
     </>
   );
+
+  // Ship turned off (issue 891): what's live keeps serving, a release already going live finishes, and history is read-only.
+  // Nothing here asks for a release, a preview, a rollback or an approval; Rust refuses each with `ship_off` anyway.
+  if (shipOff) {
+    return (
+      <div className="flex flex-col gap-5">
+        <PageHeader title="Ship" description={SHIP_OFF_DESCRIPTION} />
+        {releaseExists ? nowRead === null ? <PartFailed message={LIVE_FAILED} /> : <LiveBanner roomId={id} now={now} mayGoBack={false} /> : null}
+        {now.going ? <ReleaseGoing going={now.going} /> : null}
+        <ShipOffNotice roomId={id} offBy={room.ship_off_by ?? null} offByName={room.ship_off_by_name ?? null} me={me} manages={room.policy_version !== null && !archived} waiting={approvals.length} />
+        {history ? <ReleaseHistory roomId={id} history={history} titles={titles} mayGoBack={false} repository={fullName} /> : null}
+      </div>
+    );
+  }
 
   return (
     <>

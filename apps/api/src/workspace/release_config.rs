@@ -315,9 +315,9 @@ pub(super) fn handle_set(
         release_branch_setup::apply(sql, caller, branch_change, now)?;
     }
     let after = view(sql, domain)?;
-    // IDs and values only: a branch name never goes in the audit record.
+    // A branch change has its own audit entry (`release_branches.changed`), with no name in either.
     let record = |config: &Value| {
-        json!({ "enabled": config["enabled"], "version": config["version"], "branches_state": config["branches_state"] }).to_string()
+        json!({ "enabled": config["enabled"], "version": config["version"] }).to_string()
     };
     audit(
         sql,

@@ -127,6 +127,7 @@ listOwnPublicApplications GET /v1/public/workrooms/{handle}/applications
 listOwnerlessRooms GET /v1/oversight/ownerless
 listPublicApplications GET /v1/workspaces/{ws}/public-applications
 listReleaseApprovals GET /v1/workspaces/{ws}/release-approvals
+listReleasePromotions GET /v1/workspaces/{ws}/release-promotions
 listReleases GET /v1/workspaces/{ws}/releases
 listReports GET /v1/moderation/reports
 listRepositoryGrants GET /v1/workspaces/{ws}/repository/grants
@@ -140,6 +141,8 @@ markNotifications POST /v1/notifications/mark
 mergeTask POST /v1/workspaces/{ws}/tasks/{t}/merge
 previewExploreWorkroom GET /v1/public/explore/{handle}
 previewInvitation POST /v1/invitations/preview
+previewReleaseCandidate POST /v1/workspaces/{ws}/release-candidate/preview
+promoteRelease POST /v1/workspaces/{ws}/release-promotions
 proposeDecision POST /v1/workspaces/{ws}/decisions
 putUploadBytes PUT /v1/uploads/{ws}/{object}
 readAgentInbox GET /v1/agents/{agent}/inbox

@@ -107,6 +107,14 @@ type AgentScript = {
   refs?: Record<string, string>;
   refRead?: number;
   refCreate?: number | "lost";
+  /**
+   * A promotion (issue 835, slice R5): `promotionOpen` is a status for opening its pull request, if not as GitHub
+   * decides; `commits` holds each merge commit's parents, as `git/commits/{sha}` answers them, which a promotion's merge
+   * adds to; `commitRead` a status for that read, if not 200.
+   */
+  promotionOpen?: number;
+  commits?: Record<string, string[]>;
+  commitRead?: number;
 };
 /**
  * Holds a call until the caller has given up on it, so "no answer in time" never rests on this side's clock beating the
@@ -199,7 +207,7 @@ export function createFakeGithub(): (request: Request) => Promise<Response | nul
    * the repository itself; `head_repo: null` is a fork that's gone. `as_number` answers with another number than asked.
    * `padding` makes the description that many bytes long. A null entry removes the pull request.
    */
-  type Pull = { head_sha: string; base_sha: string; base_ref?: string; head_repo?: number | null; base_repo?: number; state?: "open" | "closed"; merged?: boolean; merge_commit_sha?: string; merged_by?: number; as_number?: number; padding?: number; draft?: boolean };
+  type Pull = { head_sha: string; base_sha: string; base_ref?: string; head_ref?: string; head_repo?: number | null; base_repo?: number; state?: "open" | "closed"; merged?: boolean; merge_commit_sha?: string; merged_by?: number; as_number?: number; padding?: number; draft?: boolean };
   /**
    * An answer that doesn't end (`pullRead: "flood"`): 2 MB with no stated length, then nothing more until the caller gives
    * up. A reader that stops at its bound has its answer at once. One that reads to the end waits out its own time limit.
@@ -393,7 +401,7 @@ export function createFakeGithub(): (request: Request) => Promise<Response | nul
       tokens.set(token, wanted ?? "all");
       return json(provisionTokenAnswer(token, body, wanted, script.tokenMode), 201);
     }
-    if (agentLive.has(bearer) || agentTokens.some((t) => t.token === bearer)) return seedCall(request, path, bearer, body) ?? agentRead(request, path, bearer) ?? mergeCall(request, path, bearer, body) ?? agentRevoke(request, path, bearer);
+    if (agentLive.has(bearer) || agentTokens.some((t) => t.token === bearer)) return seedCall(request, path, bearer, body) ?? promotionCall(request, path, bearer, body, url) ?? agentRead(request, path, bearer) ?? mergeCall(request, path, bearer, body) ?? agentRevoke(request, path, bearer);
     if (readyIssued.has(bearer)) return readyRoute(request, path, bearer, body);
     if (auth !== "token" || !scope) return json({ message: "Bad credentials" }, 401);
     // A token revokes itself, and is refused from then on.
@@ -529,6 +537,68 @@ export function createFakeGithub(): (request: Request) => Promise<Response | nul
     return answer({ content: { path: name, sha: "f2".repeat(20) }, commit: { sha: "c1".repeat(20), message: body?.message } }, 201);
   }
 
+  /** Promotion merges made so far, for each one's own merge commit. */
+  let promotionMerges = 0;
+  /**
+   * A promotion's pull request and a commit's parents (issue 835, slice R5), on a repository Podster set up, as spike R1
+   * saw GitHub answer: listing open pull requests, opening one between two branches that exist (422 when one is open for the
+   * same pair, or the head has nothing new), and reading a commit's parents. Opening needs pull requests write. Null for
+   * anything else.
+   */
+  function promotionCall(request: Request, path: string, bearer: string, body: any, url: URL): Response | null {
+    const listing = path.match(/^\/repositories\/(\d+)\/pulls$/);
+    const reading = request.method === "GET" ? path.match(/^\/repositories\/(\d+)\/git\/commits\/([0-9a-f]+)$/) : null;
+    const asked = listing ?? reading;
+    const held = agentTokens.find((t) => t.token === bearer);
+    if (!asked || !held || !agentLive.has(bearer) || !readyRepos.has(Number(asked[1]))) return null;
+    const repo = Number(asked[1]);
+    const answer = (payload: unknown, status = 200) => {
+      mergeCalls.push({ repo, method: request.method, path, permissions: held.permissions, status, body });
+      return json(payload, status);
+    };
+    const reaches = held.repo === "all" || held.repo.includes(repo);
+    if (!reaches) return answer({ message: "Resource not accessible by integration" }, 403);
+    const script = agentRepos.get(repo) ?? {};
+    if (reading) {
+      if (!held.permissions.contents) return answer({ message: "Resource not accessible by integration" }, 403);
+      if (script.commitRead && script.commitRead !== 200) return answer({ message: "SECRET-PROVIDER-TEXT" }, script.commitRead);
+      const parents = script.commits?.[reading[2]];
+      return parents ? answer({ sha: reading[2], message: "SECRET-COMMIT-MESSAGE", parents: parents.map((sha) => ({ sha })) }) : answer({ message: "Not Found" }, 404);
+    }
+    const ready = readyRepos.get(repo)!;
+    const headOf = (name: string) => script.refs?.[name] ?? (name === ready.defaultBranch ? "c0".repeat(20) : undefined);
+    const view = (number: string, pull: Pull) => ({
+      number: Number(number), state: pull.state ?? (pull.merged ? "closed" : "open"), title: "SECRET-PR-TITLE", user: { login: "SECRET-AUTHOR" },
+      head: { ref: pull.head_ref ?? "SECRET-HEAD-BRANCH", sha: pull.head_sha, repo: { id: pull.head_repo === undefined ? repo : pull.head_repo } },
+      base: { ref: pull.base_ref ?? "main", sha: pull.base_sha, repo: { id: pull.base_repo ?? repo } },
+    });
+    if (!held.permissions.pull_requests) return answer({ message: "Resource not accessible by integration" }, 403);
+    if (request.method === "GET") {
+      // As GitHub lists them: open, newest first, filtered by `base` and by `head` as `<owner>:<branch>`, one page of
+      // `per_page` (30 unless asked). A `head` without an owner filters nothing, as GitHub ignores it.
+      const base = url.searchParams.get("base");
+      const head = url.searchParams.get("head")?.match(/^[^:]+:(.+)$/)?.[1] ?? null;
+      const perPage = Number(url.searchParams.get("per_page") ?? 30);
+      const open = Object.entries(script.pulls ?? {})
+        .filter(([, pull]) => pull && (pull.state ?? (pull.merged ? "closed" : "open")) === "open")
+        .filter(([, pull]) => (base === null || (pull!.base_ref ?? "main") === base) && (head === null || pull!.head_ref === head))
+        .sort(([a], [b]) => Number(b) - Number(a))
+        .slice(0, perPage);
+      return answer(open.map(([number, pull]) => view(number, pull!)));
+    }
+    if (request.method !== "POST" || held.permissions.pull_requests !== "write") return answer({ message: "Resource not accessible by integration" }, 403);
+    if (script.promotionOpen && script.promotionOpen !== 201) return answer({ message: "SECRET-PROVIDER-TEXT" }, script.promotionOpen);
+    const [base, head] = [String(body?.base ?? ""), String(body?.head ?? "")];
+    const [baseSha, headSha] = [headOf(base), headOf(head)];
+    if (!baseSha || !headSha) return answer({ message: "Validation Failed" }, 422);
+    const taken = Object.values(script.pulls ?? {}).some((pull) => pull && (pull.state ?? (pull.merged ? "closed" : "open")) === "open" && pull.base_ref === base && pull.head_ref === head);
+    if (taken || baseSha === headSha) return answer({ message: "Validation Failed" }, 422);
+    const number = String(100 + Object.keys(script.pulls ?? {}).length);
+    const pull: Pull = { head_sha: headSha, base_sha: baseSha, base_ref: base, head_ref: head };
+    agentRepos.set(repo, { ...script, pulls: { ...(script.pulls ?? {}), [number]: pull } });
+    return answer(view(number, pull), 201);
+  }
+
   /** An agent token revoking itself. One already revoked is refused, as GitHub refuses a token it no longer knows. */
   function agentRevoke(request: Request, path: string, bearer: string): Response {
     if (!agentLive.has(bearer)) return json({ message: "Bad credentials" }, 401);
@@ -589,7 +659,7 @@ export function createFakeGithub(): (request: Request) => Promise<Response | nul
       body: `SECRET-PR-BODY${"x".repeat(pull.padding ?? 0)}`,
       user: { id: 31337, login: "SECRET-AUTHOR" },
       labels: [{ name: "SECRET-LABEL" }],
-      head: { ref: "SECRET-HEAD-BRANCH", label: "SECRET-OWNER:SECRET-HEAD-BRANCH", sha: pull.head_sha, repo: side(pull.head_repo === undefined ? repo : pull.head_repo) },
+      head: { ref: pull.head_ref ?? "SECRET-HEAD-BRANCH", label: "SECRET-OWNER:SECRET-HEAD-BRANCH", sha: pull.head_sha, repo: side(pull.head_repo === undefined ? repo : pull.head_repo) },
       base: { ref: pull.base_ref ?? "main", sha: pull.base_sha, repo: side(pull.base_repo ?? repo) },
     });
   }
@@ -797,6 +867,17 @@ export function createFakeGithub(): (request: Request) => Promise<Response | nul
       // The review rule: a status the merge App set on exactly this commit.
       const marked = (statuses.get(repo) ?? []).some((s) => s.sha === pull.head_sha && s.state === "success" && s.context === "podster/review");
       if (!marked) return answer({ message: "Required status check \"podster/review\" is expected." }, 405);
+      // A promotion's pull request (issue 835, slice R5) merges into its own base branch: a new merge commit there, whose
+      // parents are the base's head and the pull request's head, in that order.
+      const into = pull.head_ref && pull.base_ref ? script.refs?.[pull.base_ref] : undefined;
+      if (into) {
+        promotionMerges += 1;
+        const merged = `7e${promotionMerges.toString(16).padStart(6, "0")}`.padEnd(40, "7");
+        Object.assign(pull, { merged: true, state: "closed", merge_commit_sha: merged, merged_by: FAKE_GITHUB.mergeBotId });
+        agentRepos.set(repo, { ...script, refs: { ...script.refs, [pull.base_ref!]: merged }, commits: { ...(script.commits ?? {}), [merged]: [into, pull.head_sha] } });
+        if (script.merge === "lost") return answer({ message: "SECRET-PROVIDER-TEXT" }, 500);
+        return answer({ sha: merged, merged: true, message: "Pull Request successfully merged" });
+      }
       Object.assign(pull, { merged: true, state: "closed", merge_commit_sha: "9e".repeat(20), merged_by: FAKE_GITHUB.mergeBotId });
       agentRepos.set(repo, { ...script, has: [...(script.has ?? []), pull.head_sha] });
       // The repository's default branch is changed a moment after the merge lands.

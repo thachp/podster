@@ -121,6 +121,8 @@ mod release_driver;
 mod release_list;
 mod release_marker;
 mod release_moves;
+/// Promoting the Preview branch into a separate Release branch (issue 835, slice R5).
+mod release_promotion;
 mod release_recheck;
 mod release_request;
 mod release_rollback;
@@ -4272,6 +4274,14 @@ impl Workspace {
         {
             due = Some(due.map_or(next, |d| d.min(next)));
         }
+        // A promotion into the separate Release branch that's due a pass (issue 835, slice R5).
+        if let Some(next) = migrated
+            .then(|| release_promotion::next_due(&sql, &self.env, now))
+            .transpose()?
+            .flatten()
+        {
+            due = Some(due.map_or(next, |d| d.min(next)));
+        }
         // A task's pull request that's due a read (M5 step 7a).
         if let Some(next) = migrated
             .then(|| changes::next_due(&sql, &self.env, now))
@@ -5073,6 +5083,8 @@ impl Workspace {
                 | ["app-hostname", "check"]
                 | ["release-approvals"]
                 | ["release-candidate"]
+                | ["release-candidate", "preview"]
+                | ["release-promotions"]
                 | ["releases"]
                 | ["app"]
                 | ["releases", _, "approve" | "decline" | "rollback"]
@@ -5252,6 +5264,8 @@ impl Workspace {
                 ["release-candidate"] if release_route_on => {
                     self.release_candidate_read(&who).await
                 }
+                // The room's promotions into its separate Release branch (issue 835, slice R5), for the same people.
+                ["release-promotions"] if release_route_on => release_promotion::read(&sql, &who),
                 // The room's release history (2026-11-29), each release only to whoever is shown its task's change.
                 ["releases"] if release_route_on => {
                     let stop = self.release_list_stop(&sql, &who).await?;
@@ -6621,6 +6635,43 @@ impl Workspace {
                     },
                 )
             }
+            // Promoting the Preview branch into the separate Release branch (issue 835, slice R5): who first, by the room's
+            // rows, then the release path's gate, the organization's facts and the caller's own record, and the transaction
+            // decides again on every attempt. Nothing of GitHub's is read here: the job reads it.
+            (Method::Post, ["release-promotions"]) if release_route_on => {
+                release_promotion::may_promote(&who)?;
+                let reads = self.config_reads(&identity.id, true).await?;
+                let id = format!("prm_{}", uuid::Uuid::new_v4().simple());
+                self.command_checked(
+                    &identity,
+                    key,
+                    hash,
+                    stops_when_archived,
+                    test_fail,
+                    |_: &SqlStorage, who: &Participant| release_promotion::may_promote(who),
+                    move |sql, who, now| {
+                        release_promotion::handle(sql, who, &body, &reads, &id, now)
+                    },
+                )
+            }
+            // A preview of the release candidate (issue 835, slice R5): what `requestPreview` does for a task's merged
+            // commit, for the Release branch's head the person saw, a promotion's merge commit among them.
+            (Method::Post, ["release-candidate", "preview"]) if release_route_on => {
+                preview_request::may_ask(&who)?;
+                let reads = Rc::new(self.preview_reads(&identity.id).await?);
+                let again = reads.clone();
+                self.command_checked(
+                    &identity,
+                    key,
+                    hash,
+                    stops_when_archived,
+                    test_fail,
+                    move |sql: &SqlStorage, who: &Participant| {
+                        preview_request::standing(sql, who, &again)
+                    },
+                    move |sql, who, _| preview_request::handle_candidate(sql, who, &body, &reads),
+                )
+            }
             // Asking for a release of a task's merged commit (M6 step 6): who first, by the room's rows, then the
             // release path's gate and what it needs from outside, and the transaction decides again.
             (Method::Post, ["releases"]) if release_route_on => {
@@ -6928,6 +6979,14 @@ impl DurableObject for Workspace {
             self.release_branch_setup_upkeep().await
         } {
             console_error!("release branch setup failed: {:?}", error.code());
+        }
+        // A promotion into the separate Release branch (issue 835, slice R5): one pass, after the setup's.
+        if let Err(error) = if deleted {
+            Ok(())
+        } else {
+            self.release_promotion_upkeep().await
+        } {
+            console_error!("release promotion failed: {:?}", error.code());
         }
         // A ready link's protections and settings, read back once a day (ADR 0009's drift check).
         if let Err(error) = self.readiness_upkeep().await {

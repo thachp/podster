@@ -151,6 +151,12 @@ fn only_the_rooms_owner_and_admins_as_people_configure_and_approve() {
                     expected,
                     "{kind:?} {role:?} {holds}"
                 );
+                // A promotion (issue 835, slice R5) is the approvers' alone: never an agent.
+                assert_eq!(
+                    authorize_promotion(&c, holds, &ReleaseRoom::OPEN),
+                    expected,
+                    "{kind:?} {role:?} {holds}"
+                );
             }
         }
     }

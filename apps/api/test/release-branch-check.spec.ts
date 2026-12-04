@@ -252,7 +252,7 @@ describe("the release candidate read (getReleaseCandidate)", () => {
     const read = await candidate(r);
     expect(read.status, read.text).toBe(200);
     expect(read.body).toEqual({
-      branch: "main", sha: KHMER, task_id: "tsk_rb_khmer", task_ids_since_live: ["tsk_rb_khmer"], live_release_id: `rel_${"9d".repeat(16)}`,
+      branch: "main", sha: KHMER, preview_sha: KHMER, task_id: "tsk_rb_khmer", task_ids_since_live: ["tsk_rb_khmer"], live_release_id: `rel_${"9d".repeat(16)}`,
       verified_at: expect.any(Number), state: "ready",
     });
     // Kept a while for the room: a second read asks GitHub nothing more.
@@ -332,5 +332,96 @@ describe("an approval reads GitHub only for a release awaiting approval with Shi
     const refused = await switchedOn(() => api(off.owner, "POST", `/v1/workspaces/${off.room}/releases/${waiting.body.id}/approve`));
     expect(refused.code).toBe("ship_off");
     expect((await refs()).length).toBe(before);
+  });
+});
+
+describe("a request naming the Release branch's head (issue 835, slice R5; the design's 3.1)", () => {
+  const askHead = (r: Room, expected: string, who: Who = r.requester, extra: object = {}) =>
+    switchedOn(() => api(who, "POST", `/v1/workspaces/${r.room}/releases`, { candidate: "release_branch_head", expected_sha: expected, ...extra }));
+  const PROMOTED = "d4".repeat(20);
+  const PROMOTION = `prm_${"4".repeat(32)}`;
+  /** A separate Release branch started at Khmer's merge, then a promotion whose merge commit is the branch's head. */
+  const promoted = async (r: Room) => {
+    await inRoom(r.room, (sql) => {
+      sql.exec("INSERT INTO release_branches (singleton, release_branch, state, set_by, set_at) VALUES (1, 'release', 'ready', ?, 2)", r.owner.id);
+      sql.exec("INSERT INTO release_branch_setup (singleton, covered, moving, releasing, start_sha, passes, updated_at) VALUES (1, 'release', 0, 'release', ?, 0, 2)", KHMER);
+      sql.exec("INSERT INTO release_branch_move (branch_role, sha, kind, recorded_at) VALUES ('release', ?, 'start', 3)", KHMER);
+      sql.exec("INSERT INTO release_promotion (id, expected_sha, pr_number, merge_sha, state, requested_by, requested_at, updated_at) VALUES (?, ?, 5, ?, 'merged', ?, 4, 4)", PROMOTION, KHMER, PROMOTED, r.owner.id);
+      sql.exec("INSERT INTO release_promotion_job (promotion_id, provider_repo_id, config_version, release_before, passes, updated_at) VALUES (?, ?, 3, ?, 0, 4)", PROMOTION, REPO_ID, KHMER);
+      sql.exec("INSERT INTO release_branch_move (branch_role, sha, kind, promotion_id, recorded_at) VALUES ('release', ?, 'promotion', ?, 4)", PROMOTED, PROMOTION);
+    });
+    await syncBranch(r.room);
+  };
+
+  it("records the head the person saw, its task named when it is a task's merge", async () => {
+    const r = await room();
+    const answer = await askHead(r, KHMER);
+    expect(answer.status, answer.text).toBe(200);
+    expect(await all(r.room, "SELECT task_id, commit_sha FROM release WHERE id = ?", answer.body.id)).toEqual([{ task_id: "tsk_rb_khmer", commit_sha: KHMER }]);
+    expect(await refs()).toEqual([`/repositories/${REPO_ID}/git/ref/heads/main`]);
+  });
+
+  it("refuses a head that moved on the room's rows alone, naming the head, and a body mixing the two forms", async () => {
+    const r = await room();
+    const before = await written(r);
+    const stale = await askHead(r, SPANISH);
+    expect([stale.status, stale.code, stale.body.error.details?.candidate_sha]).toEqual([409, "release_candidate_stale", KHMER]);
+    for (const extra of [{ task_id: "tsk_rb_khmer" }, { commit_sha: KHMER }]) {
+      const mixed = await askHead(r, KHMER, r.requester, extra);
+      expect([mixed.status, mixed.code], JSON.stringify(extra)).toEqual([400, "invalid_argument"]);
+    }
+    const wrong = await switchedOn(() => api(r.requester, "POST", `/v1/workspaces/${r.room}/releases`, { candidate: "preview_branch_head", expected_sha: KHMER }));
+    expect([wrong.status, wrong.code]).toEqual([400, "invalid_argument"]);
+    expect(await calls()).toEqual([]);
+    expect(await written(r)).toBe(before);
+  });
+
+  it("releases a promotion's merge commit, which no task names, and refuses the Preview branch's head", async () => {
+    const r = await room();
+    await promoted(r);
+    // Khmer's merge is still on the Preview branch, but the Release branch moved past it: stale, naming the promotion.
+    const byTask = await ask(r);
+    expect([byTask.status, byTask.code, byTask.body.error.details?.candidate_sha]).toEqual([409, "release_candidate_stale", PROMOTED]);
+    const answer = await askHead(r, PROMOTED);
+    expect(answer.status, answer.text).toBe(200);
+    expect(await all(r.room, "SELECT task_id, commit_sha FROM release WHERE id = ?", answer.body.id)).toEqual([{ task_id: null, commit_sha: PROMOTED }]);
+    expect(await refs()).toEqual([`/repositories/${REPO_ID}/git/ref/heads/release`]);
+    // The candidate read names it, with Khmer's task among those it holds, and the branch it comes from.
+    const read = await candidate(r);
+    expect(read.body).toMatchObject({ branch: "release", sha: PROMOTED, preview_sha: KHMER, task_id: null, state: "ready" });
+    expect(read.body.task_ids_since_live).toEqual(["tsk_rb_khmer", "tsk_rb_spanish"]);
+    // Its approval's recheck takes the promotion's record as the commit's, in a room requiring a person reviewer too.
+    await inRoom(r.room, (sql) => sql.exec("UPDATE workspace SET require_person_review = 1"));
+    const approved = await switchedOn(() => api(r.owner, "POST", `/v1/workspaces/${r.room}/releases/${answer.body.id}/approve`));
+    expect(approved.status, approved.text).toBe(200);
+    expect(approved.body).toMatchObject({ commit_sha: PROMOTED, state: "queued", failure_code: null });
+  });
+
+  it("doesn't let a promotion launder a task whose review the room's rule no longer accepts (ruling 46)", async () => {
+    // A private room with person review off; an agent reviewed Khmer; Khmer merged and was promoted. Then the room was made
+    // public, which turns person review on.
+    const r = await room();
+    await inRoom(r.room, (sql) => sql.exec("UPDATE task_change SET reviewer_id = 'agt_rb_reviewer' WHERE task_id = 'tsk_rb_khmer'"));
+    await promoted(r);
+    const before = await askHead(r, PROMOTED);
+    expect(before.status, before.text).toBe(200);
+    await inRoom(r.room, (sql) => sql.exec("UPDATE workspace SET require_person_review = 1"));
+    // Its approval's recheck ends the waiting release, by the task form's own code.
+    const approved = await switchedOn(() => api(r.owner, "POST", `/v1/workspaces/${r.room}/releases/${before.body.id}/approve`));
+    expect(approved.body).toMatchObject({ state: "failed", failure_code: "reviewer_rule_changed" });
+    // And a new request is refused, asking GitHub nothing more.
+    const spent = (await refs()).length;
+    const again = await askHead(r, PROMOTED);
+    expect([again.status, again.code]).toEqual([409, "reviewer_rule_changed"]);
+    expect((await refs()).length).toBe(spent);
+  });
+
+  it("refuses a head that isn't Podster's", async () => {
+    const r = await room();
+    await promoted(r);
+    await inRoom(r.room, (sql) => sql.exec("UPDATE release_promotion SET state = 'failed', merge_sha = NULL, reason = 'promotion_not_merged'"));
+    const answer = await askHead(r, PROMOTED);
+    expect([answer.status, answer.code]).toEqual([409, "commit_not_releasable"]);
+    expect(await calls()).toEqual([]);
   });
 });

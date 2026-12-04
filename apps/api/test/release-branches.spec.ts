@@ -12,7 +12,7 @@ import { rewindTo, schemaVersionOf } from "./schema-steps.ts";
 
 const BINDINGS = env as any;
 let key: any;
-type Who = { id: string; org: string; kind?: "person" | "agent"; adminOrgs?: string[] };
+type Who = { id: string; org: string; kind?: "person" | "agent"; adminOrgs?: string[]; linker?: string };
 const IDS = fakeIds("release-branches");
 let REPO_ID = 0;
 /** The newest merge the room recorded, and the default branch's head at the fake. */
@@ -21,7 +21,7 @@ const START = "5a".repeat(20);
 async function assertion(who: Who) {
   const now = Math.floor(Date.now() / 1000);
   const claims = who.kind === "agent"
-    ? { kind: "agent", org: who.org, gen: 1 }
+    ? { kind: "agent", org: who.org, gen: 1, ...(who.linker ? { linker: { person: who.linker, since: 1 } } : {}) }
     : { kind: "person", org: who.org, orgs: [who.org], admin_orgs: who.adminOrgs ?? [], org_since: { [who.org]: 1 } };
   return new SignJWT(claims)
     .setProtectedHeader({ alg: "EdDSA", kid: "test" }).setIssuer("podster-gateway").setSubject(who.id).setAudience("podster-api")
@@ -97,6 +97,28 @@ const branches = async (r: Room) => {
 };
 const moves = (r: Room) => all(r.room, "SELECT branch_role, sha, kind FROM release_branch_move ORDER BY seq");
 const branchEvents = (r: Room) => all(r.room, "SELECT type, actor_id, reason, new_status FROM event WHERE type LIKE 'release_branches.%' ORDER BY seq");
+/** Makes the room's setup job, or its revert, due now, then runs one alarm pass. */
+const jobPass = async (r: Room) => {
+  await inRoom(r.room, (sql) => sql.exec("UPDATE release_branch_setup SET next_at = 0 WHERE next_at IS NOT NULL"));
+  await alarmPass(stub(r.room));
+};
+const setup = (r: Room) => inRoom(r.room, (sql) => sql.exec("SELECT covered, covered_before, moving, origin, reverting, releasing, next_at IS NOT NULL AS owed FROM release_branch_setup").one());
+/** Live tokens on this test's repository: the provisioning App's, and the merge App's. Every pass gives both back. */
+const liveTokens = async () => {
+  const ready = (await (await fetch(`https://github-fake.example.com/ready-reads?repo=${REPO_ID}`)).json()) as { live: number };
+  const merge = (await (await fetch(`https://github-fake.example.com/agent-tokens?repo=${REPO_ID}`)).json()) as { live: boolean }[];
+  return ready.live + merge.filter((t) => t.live).length;
+};
+/** A daily read-back of the room's repository now, and the link it leaves. */
+const dailyRead = async (r: Room) => {
+  await inRoom(r.room, (sql) => {
+    sql.exec("CREATE TABLE IF NOT EXISTS test_readiness_schedule (x INTEGER)");
+    sql.exec("UPDATE repo_link SET verified_at = ?", Date.now() - 2 * 24 * 60 * 60 * 1000);
+  });
+  await alarmPass(stub(r.room));
+  return all(r.room, "SELECT status, status_reason FROM repo_link").then((rows) => rows[0]);
+};
+
 /** Every ruleset the provisioning App rewrote on this test's repository. */
 const covering = async (_: Room) => (await readyReads()).filter((p) => p.startsWith("PUT "));
 
@@ -131,7 +153,10 @@ describe("a separate Release branch (issue 835, slice R4)", () => {
       expect(await branches(r)).toEqual({ release_branch: "release", branches_state: "ready", branches_reason: null, version: 4 });
     });
     // Both rulesets were rewritten by the provisioning App, then the merge App marked the start and created the branch.
-    expect(await covering(r)).toEqual([`PUT /repositories/${REPO_ID}/rulesets/1`, `PUT /repositories/${REPO_ID}/rulesets/2`]);
+    // The update ruleset first, so a move cut off halfway never leaves the new branch open to an agent's token.
+    expect(await covering(r)).toEqual([`PUT /repositories/${REPO_ID}/rulesets/2`, `PUT /repositories/${REPO_ID}/rulesets/1`]);
+    expect(await liveTokens()).toBe(0);
+    expect(await setup(r)).toMatchObject({ covered: "release", moving: 0, reverting: 0, releasing: "release", owed: 0 });
     const merge = await mergeCalls();
     expect(merge.statuses).toEqual([{ sha: START, state: "success", context: "podster/review" }]);
     expect(merge.calls.filter((c) => c.method === "POST" && c.path.endsWith("/git/refs")).map((c) => c.status)).toEqual([201]);
@@ -220,7 +245,7 @@ describe("a separate Release branch (issue 835, slice R4)", () => {
     // The separate branch is left on GitHub, still protected: nothing was deleted, and the rulesets weren't touched again.
     expect((await mergeCalls()).calls.filter((c) => c.method === "DELETE")).toEqual([]);
     expect((await covering(r)).length).toBe(2);
-    expect(await inRoom(r.room, (sql) => sql.exec("SELECT covered, moving FROM release_branch_setup").one())).toEqual({ covered: "release", moving: 0 });
+    expect(await setup(r)).toMatchObject({ covered: "release", moving: 0, reverting: 0, releasing: null });
   });
 
   it("fails with a reason when the Preview branch isn't where the room left it, and starts again on the same name", async () => {
@@ -231,6 +256,7 @@ describe("a separate Release branch (issue 835, slice R4)", () => {
       await alarmPass(stub(r.room));
       expect(await branches(r)).toEqual({ release_branch: "release", branches_state: "failed", branches_reason: "preview_branch_unexpected", version: 4 });
       expect((await mergeCalls()).statuses).toEqual([]);
+      expect(await liveTokens()).toBe(0);
       // Fixed on GitHub's side, the same name sets it up again, and this time it's ready.
       await fake("/agent-repo", { id: REPO_ID, refs: { main: START } });
       const retry = await setBranch(r, "release");
@@ -257,9 +283,15 @@ describe("a separate Release branch (issue 835, slice R4)", () => {
     });
     const refs = (await mergeCalls()).calls.filter((c) => c.path.includes("/git/ref"));
     expect(refs.filter((c) => c.method === "POST").map((c) => c.status)).toEqual([422]);
-    // The rulesets it moved stay moved, and the link still reads back ready on them.
-    expect((await covering(r)).length).toBe(2);
-    expect(await all(r.room, "SELECT status FROM repo_link")).toEqual([{ status: "ready" }]);
+    expect(await liveTokens()).toBe(0);
+    // A failed setup moves the rulesets back, in a pass of its own, the update ruleset first again.
+    expect(await setup(r)).toMatchObject({ covered: null, covered_before: "release", moving: 1, reverting: 1, owed: 1 });
+    await jobPass(r);
+    expect(await covering(r)).toEqual([2, 1, 2, 1].map((n) => `PUT /repositories/${REPO_ID}/rulesets/${n}`));
+    expect(await setup(r)).toMatchObject({ covered: null, covered_before: null, moving: 0, reverting: 0, owed: 0 });
+    expect(await liveTokens()).toBe(0);
+    // Settled, readiness takes only the default branch again, and the link reads back ready on it.
+    expect(await dailyRead(r)).toEqual({ status: "ready", status_reason: null });
   });
 
   it("fails as no reviewed build when the room has no merge to start from", async () => {
@@ -270,6 +302,7 @@ describe("a separate Release branch (issue 835, slice R4)", () => {
       await alarmPass(stub(r.room));
       expect(await branches(r)).toMatchObject({ branches_state: "failed", branches_reason: "no_reviewed_build" });
     });
+    expect(await liveTokens()).toBe(0);
   });
 
   it("isn't offered in a room on a working copy, where release is off", async () => {
@@ -279,6 +312,185 @@ describe("a separate Release branch (issue 835, slice R4)", () => {
       const refused = await setBranch(r, "release");
       expect([refused.status, refused.code]).toEqual([409, "release_off"]);
     });
+  });
+
+  it("waits longer after each pass GitHub can't answer, and ends setup_unavailable after the last", async () => {
+    const r = await room();
+    await fake("/agent-repo", { id: REPO_ID, refs: { main: START }, refRead: 503 });
+    await switchedOn(async () => {
+      expect((await setBranch(r, "release")).status).toBe(200);
+      const waits: number[] = [];
+      for (let pass = 0; pass < 5; pass++) {
+        await jobPass(r);
+        expect((await branches(r)).branches_state, `pass ${pass}`).toBe("setting_up");
+        waits.push(await inRoom(r.room, (sql) => sql.exec("SELECT next_at - updated_at AS wait FROM release_branch_setup").one().wait as number));
+      }
+      // Each wait is longer than the last.
+      expect(waits.every((wait, i) => i === 0 || wait > waits[i - 1])).toBe(true);
+      await jobPass(r);
+      expect(await branches(r)).toMatchObject({ branches_state: "failed", branches_reason: "setup_unavailable" });
+    });
+    // Nothing moved, so nothing is owed back, and no token is left live.
+    expect(await covering(r)).toEqual([]);
+    expect(await setup(r)).toMatchObject({ moving: 0, reverting: 0, owed: 0 });
+    expect(await liveTokens()).toBe(0);
+  });
+
+  it("moves the rulesets back when a write fails halfway and the setup runs out, and settles back if even that can't finish", async () => {
+    const r = await room();
+    // The update ruleset's write goes through, the review ruleset's fails, on every pass.
+    await fake("/ready-repo", { id: REPO_ID, script: { rulesetWrite: 500, rulesetWritesOk: 1 } });
+    await switchedOn(async () => {
+      expect((await setBranch(r, "release")).status).toBe(200);
+      await jobPass(r);
+      expect(await setup(r)).toMatchObject({ covered: "release", covered_before: null, moving: 1, reverting: 0 });
+      // Halfway, while the setup runs, either coverage reads back ready: the link isn't degraded.
+      expect(await dailyRead(r)).toEqual({ status: "ready", status_reason: null });
+      for (let pass = 0; pass < 5; pass++) await jobPass(r);
+      expect(await branches(r)).toMatchObject({ branches_state: "failed", branches_reason: "setup_unavailable" });
+    });
+    expect(await setup(r)).toMatchObject({ covered: null, covered_before: "release", moving: 1, reverting: 1, owed: 1 });
+    // GitHub takes writes again: one revert pass puts the update ruleset back on the default branch alone.
+    await fake("/ready-repo", { id: REPO_ID, script: {} });
+    const before = (await covering(r)).length;
+    await jobPass(r);
+    expect((await covering(r)).slice(before)).toEqual([`PUT /repositories/${REPO_ID}/rulesets/2`]);
+    expect(await setup(r)).toMatchObject({ covered: null, moving: 0, reverting: 0, owed: 0 });
+    expect(await liveTokens()).toBe(0);
+    expect(await dailyRead(r)).toEqual({ status: "ready", status_reason: null });
+  });
+
+  it("settles a revert that can't finish on the earlier coverage, so the rulesets left on the new one degrade the link", async () => {
+    const r = await room();
+    await fake("/agent-repo", { id: REPO_ID, refs: { main: START }, status: "drop" });
+    await switchedOn(async () => {
+      expect((await setBranch(r, "release")).status).toBe(200);
+      await alarmPass(stub(r.room));
+      expect(await branches(r)).toMatchObject({ branches_state: "failed", branches_reason: "branch_create_refused" });
+    });
+    await fake("/ready-repo", { id: REPO_ID, script: { rulesetWrite: 500 } });
+    for (let pass = 0; pass < 6; pass++) await jobPass(r);
+    expect(await setup(r)).toMatchObject({ covered: null, covered_before: null, moving: 0, reverting: 0, owed: 0 });
+    expect(await liveTokens()).toBe(0);
+    await fake("/ready-repo", { id: REPO_ID, script: {} });
+    expect(await dailyRead(r)).toEqual({ status: "degraded", status_reason: "ruleset_differs" });
+  });
+
+  it("finds the branch a lost creation made on its next pass, and goes on", async () => {
+    const r = await room();
+    await fake("/agent-repo", { id: REPO_ID, refs: { main: START }, refCreate: "lost" });
+    await switchedOn(async () => {
+      expect((await setBranch(r, "release")).status).toBe(200);
+      await jobPass(r);
+      expect((await branches(r)).branches_state).toBe("setting_up");
+      expect(await liveTokens()).toBe(0);
+      await fake("/agent-repo", { id: REPO_ID, refCreate: null });
+      await jobPass(r);
+      expect((await branches(r)).branches_state).toBe("ready");
+    });
+    // Made once, and adopted only because it is at the commit this setup made it at.
+    expect((await mergeCalls()).calls.filter((c) => c.method === "POST" && c.path.endsWith("/git/refs")).map((c) => c.status)).toEqual([500]);
+    expect((await moves(r)).at(-1)).toEqual({ branch_role: "release", sha: START, kind: "start" });
+  });
+
+  it("refuses a branch an agent made between the request and the job, before touching the rulesets", async () => {
+    const r = await room();
+    await switchedOn(async () => {
+      expect((await setBranch(r, "release")).status).toBe(200);
+      await fake("/agent-repo", { id: REPO_ID, refs: { main: START, release: "7c".repeat(20) } });
+      await jobPass(r);
+      expect(await branches(r)).toMatchObject({ branches_state: "failed", branches_reason: "release_branch_exists" });
+    });
+    expect(await covering(r)).toEqual([]);
+    expect((await mergeCalls()).statuses).toEqual([]);
+    expect(await setup(r)).toMatchObject({ moving: 0, reverting: 0, owed: 0 });
+    expect(await liveTokens()).toBe(0);
+  });
+
+  it("moves from one Release branch to another, releasing from the first until the second is ready", async () => {
+    const r = await room();
+    await switchedOn(async () => {
+      expect((await setBranch(r, "release")).status).toBe(200);
+      await jobPass(r);
+      expect((await branches(r)).branches_state).toBe("ready");
+      const next = await setBranch(r, "production");
+      expect(next.body).toMatchObject({ release_branch: "production", branches_state: "setting_up", releasing_branch: "release" });
+      await jobPass(r);
+      expect(await get(r).then((g) => g.body)).toMatchObject({ release_branch: "production", branches_state: "ready", releasing_branch: "production" });
+    });
+    // Two writes to cover the first, two to move to the second (ruling 38: the first loses its protection), update first.
+    expect(await covering(r)).toEqual([2, 1, 2, 1].map((n) => `PUT /repositories/${REPO_ID}/rulesets/${n}`));
+    expect(await setup(r)).toMatchObject({ covered: "production", moving: 0, reverting: 0, releasing: "production" });
+    expect(await dailyRead(r)).toEqual({ status: "ready", status_reason: null });
+  });
+
+  it("finishes moving back from a failed setup before it moves on to a new branch, and keeps the earlier branch releasing meanwhile", async () => {
+    const r = await room();
+    await switchedOn(async () => {
+      expect((await setBranch(r, "release")).status).toBe(200);
+      await jobPass(r);
+      // A newer merge, which the merge App's marks then don't reach: the second branch's setup fails after moving the
+      // rulesets, and releases still come from the first.
+      const newer = "6d".repeat(20);
+      await inRoom(r.room, (sql) => sql.exec("INSERT INTO release_branch_move (branch_role, sha, kind, task_id, recorded_at) VALUES ('preview', ?, 'merge', 'tsk_bx_1', 2)", newer));
+      await fake("/agent-repo", { id: REPO_ID, refs: { main: newer, release: START }, status: "drop" });
+      expect((await setBranch(r, "production")).status).toBe(200);
+      await jobPass(r);
+      expect(await get(r).then((g) => g.body)).toMatchObject({ release_branch: "production", branches_state: "failed", branches_reason: "branch_create_refused", releasing_branch: "release" });
+      expect(await setup(r)).toMatchObject({ covered: "release", covered_before: "production", moving: 1, reverting: 1 });
+      // Before the revert's pass, a third name: its setup first finishes moving back to the first, then moves on.
+      await fake("/agent-repo", { id: REPO_ID, status: null });
+      expect((await setBranch(r, "staging")).status).toBe(200);
+      await jobPass(r);
+      expect(await get(r).then((g) => g.body)).toMatchObject({ release_branch: "staging", branches_state: "ready", releasing_branch: "staging" });
+    });
+    expect((await covering(r)).length).toBe(8);
+    expect(await setup(r)).toMatchObject({ covered: "staging", covered_before: null, moving: 0, reverting: 0 });
+    expect(await liveTokens()).toBe(0);
+    expect(await dailyRead(r)).toEqual({ status: "ready", status_reason: null });
+  });
+
+  it("going back after a failed move releases from the Preview branch's newest move", async () => {
+    const r = await room();
+    await fake("/agent-repo", { id: REPO_ID, refs: { main: START }, status: "drop" });
+    await switchedOn(async () => {
+      expect((await setBranch(r, "release")).status).toBe(200);
+      await jobPass(r);
+      expect((await branches(r)).branches_state).toBe("failed");
+      const back = await setBranch(r, null);
+      expect(back.body).toMatchObject({ release_branch: null, branches_state: "ready", releasing_branch: null });
+    });
+    expect((await moves(r)).at(-1)).toEqual({ branch_role: "release", sha: START, kind: "merge" });
+    // The revert still runs after going back.
+    expect(await setup(r)).toMatchObject({ reverting: 1, owed: 1 });
+    await jobPass(r);
+    expect(await setup(r)).toMatchObject({ covered: null, moving: 0, reverting: 0, owed: 0 });
+  });
+
+  it("keeps an agent's own repository token from deleting the Release branch once it is set up", async () => {
+    const r = await room();
+    const agent: Who = { id: `agt_bx_tok_${rooms}`, org: r.owner.org, kind: "agent", linker: r.owner.id };
+    const registered = await SELF.fetch(`https://api.internal/v1/agents/${agent.id}`, { method: "PUT", headers: { "x-podster-assertion": await assertion(r.owner) }, body: JSON.stringify({ org_id: agent.org, name: agent.id }) });
+    expect(registered.status).toBe(200);
+    await switchedOn(async () => {
+      expect((await setBranch(r, "release")).status).toBe(200);
+      await jobPass(r);
+      expect((await branches(r)).branches_state).toBe("ready");
+    });
+    const policy = async () => (await api(r.owner, "GET", `/v1/workspaces/${r.room}`)).body.policy_version;
+    expect((await api(r.owner, "POST", `/v1/workspaces/${r.room}/members`, { principal_id: agent.id, kind: "agent", org_id: agent.org, role: "member", policy_version: await policy() })).status).toBe(200);
+    expect((await api(r.owner, "POST", `/v1/workspaces/${r.room}/repository/grants`, { policy_version: await policy(), principal_id: agent.id, action: "push" })).status).toBe(200);
+    const task = (await api(r.owner, "POST", `/v1/workspaces/${r.room}/tasks`, { title: "Code", instructions: "Change the code", assignee: agent.id })).body;
+    await inRoom(r.room, (sql) => sql.exec("UPDATE task SET has_linked_repository = 1 WHERE id = ?", task.id));
+    expect((await api(agent, "POST", `/v1/workspaces/${r.room}/tasks/${task.id}/accept`, { version: task.version })).status).toBe(200);
+    // The mint reads the repository back first: the extended rulesets read ready for the room that set them.
+    const access = await api(agent, "POST", `/v1/workspaces/${r.room}/tasks/${task.id}/repo-access`);
+    expect(access.status, access.text).toBe(200);
+    const deleted = await fetch(`https://api.github.com/repositories/${REPO_ID}/git/refs/heads/release`, {
+      method: "DELETE",
+      headers: { authorization: `Bearer ${access.body.token}`, accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28", "user-agent": "podster-test" },
+    });
+    expect([deleted.status, ((await deleted.json()) as any).message]).toEqual([422, "Cannot delete this branch"]);
   });
 
   it("gets its setup table when the room runs step 90, and runs it again keeping what it holds", async () => {

@@ -932,7 +932,9 @@ pub struct CoverEdit {
 /// as now: `expected.release_branch_before` while a move is under way, else already `expected.release_branch`. Only a
 /// repository that reads back ready under one of those coverages is ever edited, and only the ruleset that doesn't already
 /// cover the new one: anything else is refused with its reason, never repaired. Each edit writes the whole ruleset as setup
-/// makes it, so nothing someone else added survives one. Never for a working copy, which covers no Release branch.
+/// makes it, so nothing someone else added survives one. The update ruleset comes first. `expected.release_branch` may be
+/// `None`: a failed setup's revert moves the rulesets back to the default branch alone. Never for a working copy, which
+/// covers no Release branch.
 pub fn cover_edits(expected: &Expected, observed: &Observed) -> Result<Vec<CoverEdit>, NotReady> {
     if expected.upstream {
         return Err(NotReady::UnexpectedRuleset);
@@ -949,6 +951,9 @@ pub fn cover_edits(expected: &Expected, observed: &Observed) -> Result<Vec<Cover
             review: found == Kind::Review,
         });
     }
+    // The update ruleset first: it is what keeps every token but the merge App off the new branch, so it is never the one
+    // left behind if a move stops halfway (the review of PR 940).
+    edits.sort_by_key(|edit| edit.review);
     Ok(edits)
 }
 
@@ -1868,12 +1873,12 @@ mod tests {
             cover_edits(&moving, &before),
             Ok(vec![
                 CoverEdit {
-                    ruleset_id: 1,
-                    review: true
-                },
-                CoverEdit {
                     ruleset_id: 2,
                     review: false
+                },
+                CoverEdit {
+                    ruleset_id: 1,
+                    review: true
                 },
             ])
         );
@@ -1896,6 +1901,33 @@ mod tests {
             ..ready()
         };
         assert_eq!(cover_edits(&moving, &done), Ok(vec![]));
+        // Back again, as a failed setup's revert does: to the default branch alone, the update ruleset first.
+        let back = Expected {
+            release_branch: None,
+            release_branch_before: Some(Some("release")),
+            ..EXPECTED
+        };
+        assert_eq!(
+            cover_edits(&back, &done),
+            Ok(vec![
+                CoverEdit {
+                    ruleset_id: 2,
+                    review: false
+                },
+                CoverEdit {
+                    ruleset_id: 1,
+                    review: true
+                },
+            ])
+        );
+        let settled_back = Expected {
+            release_branch_before: None,
+            ..back
+        };
+        assert_eq!(
+            verify_ready(&settled_back, &done),
+            Err(NotReady::RulesetDiffers)
+        );
         // From one Release branch to another: the old one's coverage is read as the move's start.
         let onward = Expected {
             release_branch: Some("prod"),

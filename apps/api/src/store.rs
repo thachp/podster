@@ -1277,15 +1277,22 @@ CREATE TABLE IF NOT EXISTS release_candidate (
 // Release branch. `covered` is the Release branch the repository's two rulesets cover beside the default branch, once a
 // setup has started moving them; a branch the room went back from stays covered, as the design says it stays protected.
 // While `moving` is 1 the rulesets may still read back as `covered_before`, and readiness accepts either, so a move cut off
-// halfway never degrades the link. `start_sha` is the commit the current setup marks and creates the branch at, kept so a
-// later pass finds the branch it made and not one made by anyone else. `passes` and `next_at` are the job's count and its
-// next turn, null when none is owed. Names for GitHub calls only, **never in an event, a log or an agent's answer**;
-// commits and times otherwise. A new table, so the step runs again safely; forward-only. The room's erasure empties it.
+// halfway never degrades the link; only while a setup or a revert is under way. `origin` is what the rulesets covered when
+// the current setup began, which a failed setup moves them back to (`reverting` 1 until that is read back, the review of
+// PR 940). `releasing` is the separate Release branch releases come from now: set when a setup is read back ready, kept
+// while another one sets up or fails, and cleared by going back (spec section 2). `start_sha` is the commit the current
+// setup marks and creates the branch at, kept so a later pass finds the branch it made and not one made by anyone else.
+// `passes` and `next_at` are the job's count and its next turn, null when none is owed. Names for GitHub calls only,
+// **never in an event, a log or an agent's answer**; commits and times otherwise. A new table, so the step runs again
+// safely; forward-only. The room's erasure empties it.
 "
 CREATE TABLE IF NOT EXISTS release_branch_setup (singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
   covered TEXT CHECK (covered IS NULL OR length(covered) BETWEEN 1 AND 100),
   covered_before TEXT CHECK (covered_before IS NULL OR length(covered_before) BETWEEN 1 AND 100),
   moving INTEGER NOT NULL CHECK (moving IN (0, 1)),
+  origin TEXT CHECK (origin IS NULL OR length(origin) BETWEEN 1 AND 100),
+  reverting INTEGER NOT NULL DEFAULT 0 CHECK (reverting IN (0, 1)),
+  releasing TEXT CHECK (releasing IS NULL OR length(releasing) BETWEEN 1 AND 100),
   start_sha TEXT CHECK (start_sha IS NULL OR length(start_sha) BETWEEN 1 AND 64),
   passes INTEGER NOT NULL CHECK (typeof(passes) = 'integer' AND passes >= 0),
   next_at INTEGER CHECK (next_at IS NULL OR typeof(next_at) = 'integer'),

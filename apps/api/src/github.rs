@@ -768,7 +768,8 @@ impl GitHubApp {
     }
 
     /// Rewrites one of the two rulesets, by the ID the read-back found it under, so it covers the default branch and
-    /// `release_branch` exactly as setup makes them (issue 835, slice R4): only after `core::provisioning::cover_edits`
+    /// `release_branch` exactly as setup makes them, or the default branch alone for `None`, as a failed setup's revert
+    /// does (issue 835, slice R4): only after `core::provisioning::cover_edits`
     /// judged the repository ready on the coverage it is moving from. The whole ruleset is written, so nothing anyone
     /// else added to it survives. The branch name goes only into the body, never a log.
     pub async fn cover_release_branch(
@@ -776,14 +777,16 @@ impl GitHubApp {
         repo_id: i64,
         ruleset_id: i64,
         review: bool,
-        release_branch: &str,
+        release_branch: Option<&str>,
     ) -> std::result::Result<(), Failure> {
-        if podster_core::release_branches::validate_branch_name(release_branch).is_err() {
+        if release_branch
+            .is_some_and(|name| podster_core::release_branches::validate_branch_name(name).is_err())
+        {
             return Err(Failure::Unreadable);
         }
         let token = self.token_for(repo_id).await?;
         let path = format!("/repositories/{repo_id}/rulesets/{ruleset_id}");
-        let body = self.ruleset_body_for(review, Some(release_branch));
+        let body = self.ruleset_body_for(review, release_branch);
         match self.send(Method::Put, &path, &token, Some(body)).await? {
             (200, _) => Ok(()),
             (status, _) => Err(Failure::Status(status)),

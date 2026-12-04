@@ -428,7 +428,7 @@ describe("with a separate Release branch (issue 835, slice R4)", () => {
     const r = await requested();
     await inRoom(r.id, (sql) => {
       sql.exec("INSERT INTO release_branches (singleton, release_branch, state, set_by, set_at) VALUES (1, 'release', 'ready', ?, 1)", OWNER.id);
-      sql.exec("INSERT INTO release_branch_setup (singleton, covered, moving, passes, updated_at) VALUES (1, 'release', 0, 0, 1)");
+      sql.exec("INSERT INTO release_branch_setup (singleton, covered, moving, releasing, passes, updated_at) VALUES (1, 'release', 0, 'release', 0, 1)");
       sql.exec("INSERT INTO release_branch_move (branch_role, sha, kind, recorded_at) VALUES ('release', ?, 'start', 1)", "a1".repeat(20));
     });
     await pass(r.id);

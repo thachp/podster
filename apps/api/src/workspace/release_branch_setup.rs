@@ -8,7 +8,8 @@
 //! and every change is refused `branch_setup_in_flight` while a setup runs. A new name, or the same one after a failed
 //! setup, writes `setting_up` and queues this job; going back writes `ready` with no branch, and the separate branch is
 //! left on GitHub, still protected. Each raises the configuration's version, so every release asked under the old one
-//! ends `release_config_changed`. Releases keep coming from the Preview branch until the job reads the new one back.
+//! ends `release_config_changed`. Releases keep coming from the branch they came from (the Preview branch, or an earlier
+//! separate branch that is ready) until the job reads the new one back (spec section 2).
 //!
 //! **The job** runs from the room's alarm, one pass at a time, each pass counted before anything is asked of GitHub:
 //! 1. the room must still have release on and a ready managed repository, else it ends `room_not_ready`;
@@ -24,8 +25,11 @@
 //!    writes `ready` and records the branch's start as its first `release` move, the candidate's head from then on.
 //!
 //! A pass that can't read or write GitHub waits longer each time and tries again, up to `MAX_SETUP_PASSES`; anything
-//! definite ends the setup `failed` with its reason code. A failed setup leaves what it did: rulesets it moved stay
-//! moved, and readiness keeps accepting them. **Branch names never leave the room's rows and GitHub's calls:** events
+//! definite ends the setup `failed` with its reason code. **A failed setup moves the rulesets back** to what they covered
+//! when it began, in passes of its own with the same backoff (ruling 39). Readiness accepts either coverage only while a
+//! setup or that revert is under way; a revert that can't finish settles on the earlier coverage, so a ruleset still on
+//! the new one then reads as a difference. The provisioning App's token is given back on every way out of a pass, and any
+//! it couldn't revoke are counted in the log, by room ID. **Branch names never leave the room's rows and GitHub's calls:** events
 //! carry reason codes, logs carry IDs and HTTP statuses, and only `getReleaseConfig` names a branch, to the same people.
 use super::*;
 use crate::github::{Config, GitHubApp, MergeApp, MergeConfig, Merger, Provider};
@@ -69,16 +73,14 @@ pub(super) fn coverage(sql: &SqlStorage) -> R<Coverage> {
     .unwrap_or_default())
 }
 
-/// The separate Release branch releases come from, when one is set and `ready`; `None` while releases come from the
-/// Preview branch.
+/// The separate Release branch releases come from now: the last one a setup read back ready and nobody went back from,
+/// kept while another sets up or after it fails (spec section 2). `None` while releases come from the Preview branch.
 pub(super) fn ready_branch(sql: &SqlStorage) -> R<Option<String>> {
-    Ok(rows(
-        sql,
-        "SELECT release_branch FROM release_branches WHERE state = 'ready' AND release_branch IS NOT NULL",
-        vec![],
-    )?
-    .first()
-    .and_then(|row| text(&row["release_branch"])))
+    Ok(
+        rows(sql, "SELECT releasing FROM release_branch_setup", vec![])?
+            .first()
+            .and_then(|row| text(&row["releasing"])),
+    )
 }
 
 /// The branch and state the room holds now, for `core::release_branches::branch_change`. `None` with no row.
@@ -199,7 +201,6 @@ pub(super) fn apply(sql: &SqlStorage, caller: &Caller, change: &OwnedChange, now
     if kind == "setting_up" && branch.is_none() {
         return Err(ApiError::internal("no branch to set up"));
     }
-    let release_was = ready_branch(sql)?;
     exec(
         sql,
         "INSERT INTO release_branches (singleton, release_branch, state, reason, set_by, set_at) VALUES (1, ?, ?, NULL, ?, ?)
@@ -210,25 +211,28 @@ pub(super) fn apply(sql: &SqlStorage, caller: &Caller, change: &OwnedChange, now
     if kind == "setting_up" {
         // A new name starts from nothing; the same name again keeps the commit an earlier pass made the branch at, so
         // the job finds the branch it made and not someone else's.
+        // The setup starts from what the rulesets cover, or will once a move under way, a revert included, is finished:
+        // that is `covered`, and what a failure moves them back to. A revert under way becomes this setup's first step.
         let fresh = matches!(change, OwnedChange::SetUp(_));
         exec(
             sql,
-            "INSERT INTO release_branch_setup (singleton, covered, covered_before, moving, start_sha, passes, next_at, updated_at)
-               VALUES (1, NULL, NULL, 0, NULL, 0, ?, ?)
-             ON CONFLICT (singleton) DO UPDATE SET start_sha = CASE WHEN ? THEN NULL ELSE start_sha END, passes = 0,
+            "INSERT INTO release_branch_setup (singleton, covered, covered_before, moving, origin, reverting, releasing, start_sha, passes, next_at, updated_at)
+               VALUES (1, NULL, NULL, 0, NULL, 0, NULL, NULL, 0, ?, ?)
+             ON CONFLICT (singleton) DO UPDATE SET origin = covered, reverting = 0,
+               start_sha = CASE WHEN ? THEN NULL ELSE start_sha END, passes = 0,
                next_at = excluded.next_at, updated_at = excluded.updated_at",
             vec![now.into(), now.into(), i64::from(fresh).into()],
         )?;
     } else {
+        // Going back: no setup is owed, but a failed setup's revert still runs. The separate branch stays protected.
         exec(
             sql,
-            "UPDATE release_branch_setup SET next_at = NULL, updated_at = ?",
+            "UPDATE release_branch_setup SET releasing = NULL, next_at = CASE WHEN reverting = 1 THEN next_at ELSE NULL END, updated_at = ?",
             vec![now.into()],
         )?;
-        // Releases come from the Preview branch again: its newest move is the Release branch's head from now on.
-        if release_was.is_some() {
-            super::release_moves::release_from_preview(sql, now)?;
-        }
+        // Releases come from the Preview branch again: its newest move is the Release branch's head from now on, after a
+        // ready branch or a failed move alike.
+        super::release_moves::release_from_preview(sql, now)?;
     }
     audit(
         sql,
@@ -253,14 +257,15 @@ pub(super) fn apply(sql: &SqlStorage, caller: &Caller, change: &OwnedChange, now
     )
 }
 
-/// When the setup job is next due, or `None` with no setup running.
+/// When the setup job, or a failed setup's revert, is next due, or `None` with neither owed.
 pub(super) fn next_due(sql: &SqlStorage, env: &Env, now: i64) -> R<Option<i64>> {
     if !provisioning::enabled(env, sql)? {
         return Ok(None);
     }
     Ok(rows(
         sql,
-        "SELECT s.next_at FROM release_branch_setup s JOIN release_branches b ON b.state = 'setting_up' WHERE s.next_at IS NOT NULL",
+        "SELECT s.next_at FROM release_branch_setup s JOIN release_branches b
+          WHERE s.next_at IS NOT NULL AND (b.state = 'setting_up' OR s.reverting = 1)",
         vec![],
     )?
     .first()
@@ -300,19 +305,22 @@ fn finish(sql: &SqlStorage, outcome: Result<&str, &str>, now: i64) -> R<()> {
                 "INSERT INTO release_branch_move (branch_role, sha, kind, recorded_at) VALUES ('release', ?, 'start', ?)",
                 vec![start.into(), now.into()],
             )?;
+            exec(
+                sql,
+                "UPDATE release_branch_setup SET releasing = (SELECT release_branch FROM release_branches), next_at = NULL, updated_at = ?",
+                vec![now.into()],
+            )?;
             ("ready", None, "release_branches.ready")
         }
-        Err(code) => ("failed", Some(code), "release_branches.failed"),
+        Err(code) => {
+            begin_revert(sql, now)?;
+            ("failed", Some(code), "release_branches.failed")
+        }
     };
     exec(
         sql,
         "UPDATE release_branches SET state = ?, reason = ?",
         vec![state.into(), reason.map_or(V::Null, V::from)],
-    )?;
-    exec(
-        sql,
-        "UPDATE release_branch_setup SET next_at = NULL, updated_at = ?",
-        vec![now.into()],
     )?;
     record_event(
         sql,
@@ -325,6 +333,34 @@ fn finish(sql: &SqlStorage, outcome: Result<&str, &str>, now: i64) -> R<()> {
         },
         roles::room_approvers(sql, SYSTEM)?,
         now,
+    )
+}
+
+/// A failed setup owes a move of the rulesets back to its `origin`, in the caller's transaction (ruling 39). A move under
+/// way to the setup's branch is turned around; a finished one is started back; rulesets already on the origin owe
+/// nothing. While moving back, readiness accepts the two coverages; once it's read back, only the origin.
+fn begin_revert(sql: &SqlStorage, now: i64) -> R<()> {
+    exec(
+        sql,
+        "UPDATE release_branch_setup SET
+           covered_before = CASE WHEN moving = 1 AND covered IS NOT origin THEN covered
+                                 WHEN moving = 0 AND covered IS NOT origin THEN covered ELSE covered_before END,
+           moving = CASE WHEN covered IS NOT origin THEN 1 ELSE moving END,
+           reverting = CASE WHEN covered IS NOT origin OR moving = 1 THEN 1 ELSE 0 END,
+           covered = origin, passes = 0,
+           next_at = CASE WHEN covered IS NOT origin OR moving = 1 THEN ? ELSE NULL END,
+           updated_at = ?",
+        vec![now.into(), now.into()],
+    )
+}
+
+/// A revert that's done, or that can't go on: either way the rulesets settle on the origin alone, so readiness never again
+/// accepts the failed setup's coverage. One still on it then reads as a difference and degrades the link.
+fn settle_revert(sql: &SqlStorage, now: i64) -> R<()> {
+    exec(
+        sql,
+        "UPDATE release_branch_setup SET moving = 0, covered_before = NULL, reverting = 0, next_at = NULL, updated_at = ?",
+        vec![now.into()],
     )
 }
 
@@ -358,7 +394,26 @@ impl Workspace {
         }
     }
 
-    /// One pass of the setup job, if one is due.
+    /// Gives the provisioning App's token back, and logs how many tokens this job couldn't revoke, by room ID only.
+    async fn give_back(&self, provider: &GitHubApp) {
+        let unrevoked = provider.release().await;
+        if unrevoked > 0 {
+            let room = rows(
+                &self.state.storage().sql(),
+                "SELECT id FROM workspace",
+                vec![],
+            )
+            .ok()
+            .and_then(|r| r.first().and_then(|r| text(&r["id"])))
+            .unwrap_or_default();
+            console_error!(
+                "{}",
+                json!({ "event": "branch_setup.provisioning_token_unrevoked", "ws": room, "count": unrevoked })
+            );
+        }
+    }
+
+    /// One pass of the setup job, or of a failed setup's revert, if one is due.
     pub(super) async fn release_branch_setup_upkeep(&self) -> R<()> {
         let sql = self.state.storage().sql();
         if !store::is_initialized(&sql)?
@@ -368,6 +423,15 @@ impl Workspace {
             return Ok(());
         }
         let now = now_ms();
+        if !rows(
+            &sql,
+            "SELECT 1 AS due FROM release_branch_setup WHERE reverting = 1 AND next_at IS NOT NULL AND next_at <= ?",
+            vec![now.into()],
+        )?
+        .is_empty()
+        {
+            return self.revert_pass(now).await;
+        }
         let due = rows(
             &sql,
             "SELECT b.release_branch, s.passes, s.start_sha FROM release_branches b JOIN release_branch_setup s
@@ -384,7 +448,7 @@ impl Workspace {
         let recorded_start = text(&job["start_sha"]);
         // The pass is counted, with the time of the next, before anything is asked of GitHub.
         self.in_transaction(move |sql| {
-            let wait = job_backoff_ms(u32::try_from(passes).unwrap_or(u32::MAX));
+            let wait = job_backoff_ms(u32::try_from(passes + 1).unwrap_or(u32::MAX));
             exec(
                 sql,
                 "UPDATE release_branch_setup SET passes = passes + 1, next_at = ?, updated_at = ?",
@@ -430,7 +494,69 @@ impl Workspace {
         }
     }
 
-    /// Steps 1 to 5 of a pass. `Ok` with the commit the branch starts at once it and the rulesets read back right.
+    /// One pass of a failed setup's revert: the rulesets moved back to the origin, then read back exactly on it. A pass
+    /// that can't reach GitHub waits as a setup's does; one that finds anything else, or the last pass, settles on the
+    /// origin anyway.
+    async fn revert_pass(&self, now: i64) -> R<()> {
+        let sql = self.state.storage().sql();
+        let passes = rows(
+            &sql,
+            "SELECT passes, origin FROM release_branch_setup",
+            vec![],
+        )?;
+        let Some(row) = passes.first() else {
+            return Ok(());
+        };
+        let passes = int(&row["passes"]);
+        let origin = text(&row["origin"]);
+        self.in_transaction(move |sql| {
+            let wait = job_backoff_ms(u32::try_from(passes + 1).unwrap_or(u32::MAX));
+            exec(
+                sql,
+                "UPDATE release_branch_setup SET passes = passes + 1, next_at = ?, updated_at = ?",
+                vec![(now + wait).into(), now.into()],
+            )
+        })?;
+        let outcome = match (managed(&sql)?, Config::from_env(&self.env)) {
+            (Some(repo), Some(config)) if passes < MAX_SETUP_PASSES => {
+                let provider = GitHubApp::new(config);
+                let moved = self
+                    .move_rulesets(&provider, &repo, origin.as_deref())
+                    .await;
+                self.give_back(&provider).await;
+                moved
+            }
+            (Some(_), None) if passes < MAX_SETUP_PASSES => Err(Stop::Wait),
+            _ => Err(Stop::Fail(SetupFailure::Unavailable.code())),
+        };
+        let room = rows(&sql, "SELECT id FROM workspace", vec![])?
+            .first()
+            .and_then(|r| text(&r["id"]))
+            .unwrap_or_default();
+        match outcome {
+            Err(Stop::Wait) => {
+                console_log!(
+                    "{}",
+                    json!({ "event": "branch_setup.revert_waits", "ws": room, "pass": passes + 1 })
+                );
+                Ok(())
+            }
+            done => {
+                let code = match &done {
+                    Err(Stop::Fail(code)) => Some(*code),
+                    _ => None,
+                };
+                console_log!(
+                    "{}",
+                    json!({ "event": "branch_setup.revert_ended", "ws": room, "reason": code })
+                );
+                self.in_transaction(|sql| settle_revert(sql, now_ms()))
+            }
+        }
+    }
+
+    /// Steps 1 to 5 of a pass. `Ok` with the commit the branch starts at once it and the rulesets read back right. The
+    /// provisioning App's token, once there is one, is given back however the steps end.
     async fn setup_pass(
         &self,
         target: &str,
@@ -452,7 +578,30 @@ impl Workspace {
         ) else {
             return Err(Stop::Wait);
         };
-        let merger = MergeApp::new(merge);
+        let provider = GitHubApp::new(config);
+        let outcome = self
+            .setup_steps(
+                &provider,
+                &MergeApp::new(merge),
+                &repo,
+                target,
+                recorded_start,
+            )
+            .await;
+        self.give_back(&provider).await;
+        outcome
+    }
+
+    /// Steps 2 to 5, with the provisioning App held by the caller, which gives its token back.
+    async fn setup_steps(
+        &self,
+        provider: &GitHubApp,
+        merger: &MergeApp,
+        repo: &Managed,
+        target: &str,
+        recorded_start: Option<String>,
+    ) -> Result<String, Stop> {
+        let sql = self.state.storage().sql();
         // 2. Is it there already, and where is the Preview branch?
         let read = merger
             .branch_heads(repo.repo_id, &[target, &repo.default_branch])
@@ -469,12 +618,7 @@ impl Workspace {
             }
         }
         // 3. Both rulesets onto the new coverage, before the branch exists, so it's never there uncovered.
-        let provider = GitHubApp::new(config);
-        let moved = self.move_rulesets(&provider, &repo, target).await;
-        if moved.is_err() {
-            provider.release().await;
-            return moved.map(|()| String::new());
-        }
+        self.move_rulesets(provider, repo, Some(target)).await?;
         // 4. The start: the newest merge the room recorded, where GitHub still has it; marked, then made there.
         let start = match (&release_head, recorded_start) {
             (Some(_), Some(start)) => start,
@@ -520,19 +664,16 @@ impl Workspace {
             [Some(head)] if *head == start => {}
             _ => return Err(SetupFailure::BranchUnconfirmed.into()),
         }
-        let verdict = self.read_coverage(&provider, &repo, target, None).await;
-        provider.release().await;
-        verdict.map(|()| start)
+        self.read_coverage(provider, repo, Some(target)).await?;
+        Ok(start)
     }
 
-    /// Reads the repository back and judges it ready on `target`'s coverage, or on `before`'s too while a move is under
-    /// way.
+    /// Reads the repository back and judges it ready exactly on `target`'s coverage (`None`: the default branch alone).
     async fn read_coverage(
         &self,
         provider: &GitHubApp,
         repo: &Managed,
-        target: &str,
-        before: Option<Option<&str>>,
+        target: Option<&str>,
     ) -> Result<(), Stop> {
         let expected = Expected {
             repo_id: repo.repo_id,
@@ -540,8 +681,8 @@ impl Workspace {
             merge_app_id: provider.config().merge_app_id,
             public: repo.public,
             upstream: false,
-            release_branch: Some(target),
-            release_branch_before: before,
+            release_branch: target,
+            release_branch_before: None,
         };
         let (observed, _) = provider
             .read_back(repo.repo_id)
@@ -550,45 +691,42 @@ impl Workspace {
         verify_ready(&expected, &observed).map_err(|not_ready| Stop::Fail(not_ready.code()))
     }
 
-    /// Step 3: moves the rulesets until they cover `target`. A move an earlier setup left halfway, to another branch,
-    /// is finished first, so the rulesets are only ever on one of two coverages. The room records each move before its
+    /// Step 3, and a revert: moves the rulesets until they cover `target` (`None`: the default branch alone), the update
+    /// ruleset first. A move an earlier setup or revert left halfway is finished first, so the rulesets are only ever on one of two coverages. The room records each move before its
     /// first write and clears it once the rulesets read back done.
     async fn move_rulesets(
         &self,
         provider: &GitHubApp,
         repo: &Managed,
-        target: &str,
+        target: Option<&str>,
     ) -> Result<(), Stop> {
         let sql = self.state.storage().sql();
-        for _ in 0..3 {
+        // Finishing an earlier move, starting this one, writing it and finding it done: four turns at most.
+        for _ in 0..4 {
             let now_coverage = coverage(&sql).map_err(|_| Stop::Wait)?;
             if !now_coverage.moving {
-                if now_coverage.covered.as_deref() == Some(target) {
+                if now_coverage.covered.as_deref() == target {
                     return Ok(());
                 }
-                let target = target.to_string();
+                let target = target.map(str::to_string);
                 self.in_transaction(move |sql| {
                     exec(
                         sql,
                         "UPDATE release_branch_setup SET moving = 1, covered_before = covered, covered = ?",
-                        vec![target.as_str().into()],
+                        vec![target.as_deref().map_or(V::Null, V::from)],
                     )
                 })
                 .map_err(|_| Stop::Wait)?;
                 continue;
             }
-            let Some(to) = now_coverage.covered.clone() else {
-                return Err(Stop::Fail(
-                    podster_core::provisioning::NotReady::RulesetDiffers.code(),
-                ));
-            };
+            let to = now_coverage.covered.clone();
             let expected = Expected {
                 repo_id: repo.repo_id,
                 org_id: provider.config().org_id,
                 merge_app_id: provider.config().merge_app_id,
                 public: repo.public,
                 upstream: false,
-                release_branch: Some(&to),
+                release_branch: to.as_deref(),
                 release_branch_before: now_coverage.before(),
             };
             let (observed, _) = provider
@@ -599,11 +737,11 @@ impl Workspace {
                 .map_err(|not_ready| Stop::Fail(not_ready.code()))?;
             for edit in edits {
                 provider
-                    .cover_release_branch(repo.repo_id, edit.ruleset_id, edit.review, &to)
+                    .cover_release_branch(repo.repo_id, edit.ruleset_id, edit.review, to.as_deref())
                     .await
                     .map_err(|_| Stop::Wait)?;
             }
-            self.read_coverage(provider, repo, &to, None).await?;
+            self.read_coverage(provider, repo, to.as_deref()).await?;
             self.in_transaction(|sql| {
                 exec(
                     sql,

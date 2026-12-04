@@ -2326,7 +2326,7 @@ components:
       type: object
       description: "A room's release configuration (M6, ADR 0010). The room's own state. `enabled` is off by default. `approval_policy` has one value. `environments` has one entry. `default_host` is the app's host on the content domain, whose label the server generates and never uses again; null until the room first has one. `version` goes up on every change, and a release remembers the version it was asked under."
       additionalProperties: false
-      required: [enabled, approval_policy, environments, default_host, custom_host, version, set_by, updated_at, preview_branch, release_branch, branches_state, branches_reason]
+      required: [enabled, approval_policy, environments, default_host, custom_host, version, set_by, updated_at, preview_branch, release_branch, branches_state, branches_reason, releasing_branch]
       properties:
         enabled: { type: boolean }
         approval_policy: { type: string, enum: [person], description: "A person who may approve, approves each release (decision 199)." }
@@ -2340,6 +2340,7 @@ components:
         release_branch: { type: [string, "null"], maxLength: 100, description: "Issue 835. A separate Release branch, if the room set one (`setReleaseConfig`'s `release_branch`, slice R4); null means releases come from the Preview branch. Until `branches_state` is `ready`, releases still come from the Preview branch." }
         branches_state: { type: string, enum: [ready, setting_up, failed], description: "Issue 835. Where a separate Release branch's setup stands: `setting_up` until Podster reads its protection back, then `ready`, or `failed` with `branches_reason`. A room with no separate branch is `ready`." }
         branches_reason: { type: [string, "null"], description: "Issue 835. A reason code while `branches_state` is `failed`, else null: `release_branch_exists`, `no_reviewed_build`, `preview_branch_unexpected`, `branch_create_refused`, `branch_unconfirmed`, `room_not_ready`, `setup_unavailable`, or one of the repository's readiness codes. A code, never a branch name or anything GitHub wrote." }
+        releasing_branch: { type: [string, "null"], maxLength: 100, description: "Issue 835, slice R4. The separate Release branch releases come from now: the last one whose setup was read back `ready`, kept while another sets up or after it fails (docs/spec/RELEASE-BRANCHES.md section 2); null while releases come from the Preview branch. A name only the people who read this configuration see." }
     SetReleaseConfig:
       type: object
       additionalProperties: false

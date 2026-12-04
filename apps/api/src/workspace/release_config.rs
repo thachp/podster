@@ -94,6 +94,7 @@ pub(super) fn view(sql: &SqlStorage, domain: Option<&str>) -> R<Value> {
         "release_branch": branches.release,
         "branches_state": branches.state.name(),
         "branches_reason": branches.reason,
+        "releasing_branch": super::release_branch_setup::ready_branch(sql)?,
     }))
 }
 

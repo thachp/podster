@@ -39,6 +39,9 @@ pub const MAX_FAILED_READS: i64 = 12;
 pub const FAILURE_PAYMENT_FAILED: &str = "payment_failed";
 /// Why a record that was funded is in `needs_review` after Stripe reported its debit failed.
 pub const REVIEW_PAYMENT_FAILED: &str = "payment_failed_after_funding";
+/// Why a record is in `needs_review` when its PaymentIntent succeeded for another amount or currency than the record
+/// locked. Never funded: an operator decides.
+pub const REVIEW_AMOUNT_MISMATCH: &str = "payment_amount_mismatch";
 
 /// A payment record's state, section 3.1's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,13 +136,58 @@ pub fn method_for(amount_minor: i64) -> Method {
 pub fn summary_funded(status: Status, funded_at: Option<i64>, review_reason: Option<&str>) -> bool {
     funded_at.is_some()
         && status != Status::Refunded
-        && !(status == Status::NeedsReview && review_reason == Some(REVIEW_PAYMENT_FAILED))
+        && !(status == Status::NeedsReview
+            && matches!(
+                review_reason,
+                Some(REVIEW_PAYMENT_FAILED | REVIEW_AMOUNT_MISMATCH)
+            ))
 }
 
 /// Whether `accept_task` may go through: a task with no payment record, or one whose record is `funded`. Anything else,
 /// an ACH debit still processing included, is `payment_not_funded`.
 pub fn accept_allowed(status: Option<Status>) -> bool {
     matches!(status, None | Some(Status::Funded))
+}
+
+/// A task command that the payee lock bears on (PAID-TASKS.md section 1: the payee is locked when Checkout opens and never
+/// changes after funding; PR 955's review, M2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TaskMove<'a> {
+    /// `accept_task`, by this principal.
+    Accept { by: &'a str },
+    /// `assign_task`: offering the task to this principal.
+    Offer { to: &'a str },
+    /// `decline_task` or `release_task`: the task goes back to open, for anyone.
+    GiveBack,
+    /// Anything else: the lock doesn't bear on it.
+    Other,
+}
+
+/// Whether a task command may go through, given its payment record's state and locked payee. While the payee is locked
+/// (Checkout open, or funded and not final), only that payee accepts, the task is offered to no one else, and it isn't
+/// given back. Then an accept waits for funding: [`accept_allowed`].
+pub fn task_move_allowed(
+    record: Option<(Status, Option<&str>)>,
+    task_move: TaskMove<'_>,
+) -> Result<(), PaymentRefusal> {
+    let locked = record
+        .filter(|(status, _)| *status != Status::Budgeted && !status.is_final())
+        .and_then(|(_, payee)| payee);
+    if let Some(payee) = locked {
+        let held = match task_move {
+            TaskMove::Accept { by } => by == payee,
+            TaskMove::Offer { to } => to == payee,
+            TaskMove::GiveBack => false,
+            TaskMove::Other => true,
+        };
+        if !held {
+            return Err(PaymentRefusal::Locked);
+        }
+    }
+    if matches!(task_move, TaskMove::Accept { .. }) && !accept_allowed(record.map(|(s, _)| s)) {
+        return Err(PaymentRefusal::NotFunded);
+    }
+    Ok(())
 }
 
 /// Why a payment command is refused. `code` and `status` are the API's answer.
@@ -163,6 +211,8 @@ pub enum PaymentRefusal {
     PayeeNotReady,
     /// The payer doesn't hold `paid_tasks_payer`.
     PayerNotApproved,
+    /// The task's payment hasn't been read as succeeded.
+    NotFunded,
 }
 
 impl PaymentRefusal {
@@ -178,6 +228,7 @@ impl PaymentRefusal {
             PaymentRefusal::SelfPayment => "self_payment",
             PaymentRefusal::PayeeNotReady => "payee_not_ready",
             PaymentRefusal::PayerNotApproved => "payer_not_approved",
+            PaymentRefusal::NotFunded => "payment_not_funded",
         }
     }
 
@@ -190,7 +241,8 @@ impl PaymentRefusal {
             PaymentRefusal::NotFound => 404,
             PaymentRefusal::VersionConflict
             | PaymentRefusal::Locked
-            | PaymentRefusal::PayeeNotReady => 409,
+            | PaymentRefusal::PayeeNotReady
+            | PaymentRefusal::NotFunded => 409,
             PaymentRefusal::Limit => 429,
         }
     }
@@ -206,6 +258,8 @@ pub struct Found<'a> {
     pub payee: Option<&'a str>,
     /// Whether a Checkout Session is on the record now.
     pub has_session: bool,
+    /// Whether a debit failed after Checkout completed (`failure_code` is `payment_failed`).
+    pub failed: bool,
 }
 
 /// Whether a task in this state can still take a budget or a funding: open or offered, never accepted or later.
@@ -269,14 +323,16 @@ pub fn decide_budget(
     Ok(made)
 }
 
-/// `removeTaskBudget`: only a record nobody is paying, `budgeted`, or `checkout_open` with no session after a debit failed.
+/// `removeTaskBudget`: only a record nobody is paying, `budgeted`, or `checkout_open` after a debit failed, with no session.
+/// A `checkout_open` record with no session and no failure is one whose session is being made: removing it would leave a
+/// payable session with no record (PR 955's review, M1).
 pub fn decide_remove(
     found: Option<Found<'_>>,
     expected_version: i64,
 ) -> Result<(), PaymentRefusal> {
     let found = found.ok_or(PaymentRefusal::NotFound)?;
     let unpaid = found.status == Status::Budgeted
-        || (found.status == Status::CheckoutOpen && !found.has_session);
+        || (found.status == Status::CheckoutOpen && !found.has_session && found.failed);
     if !unpaid {
         return Err(PaymentRefusal::Locked);
     }
@@ -380,6 +436,8 @@ pub struct Observed<'a> {
     pub session: Option<&'a str>,
     /// The PaymentIntent's `status`, such as `processing`, `succeeded` or `requires_payment_method`.
     pub intent: Option<&'a str>,
+    /// Whether the PaymentIntent's `amount` and `currency` are exactly the record's. `false` when either is missing.
+    pub amount_matches: bool,
 }
 
 /// What a read does to a record.
@@ -397,6 +455,9 @@ pub enum ReadMove {
     Failed,
     /// The debit failed after the record was funded: `needs_review` with [`REVIEW_PAYMENT_FAILED`].
     FailedAfterFunding,
+    /// The PaymentIntent succeeded for another amount or currency: `needs_review` with [`REVIEW_AMOUNT_MISMATCH`], never
+    /// funded.
+    AmountMismatch,
 }
 
 /// A PaymentIntent that won't succeed without the payer doing something again: the debit failed, or it was canceled.
@@ -408,7 +469,9 @@ fn intent_failed(intent: Option<&str>) -> bool {
 pub fn observe(status: Status, observed: Observed<'_>) -> ReadMove {
     match status {
         Status::CheckoutOpen => {
-            if observed.intent == Some("succeeded") {
+            if observed.intent == Some("succeeded") && !observed.amount_matches {
+                ReadMove::AmountMismatch
+            } else if observed.intent == Some("succeeded") {
                 ReadMove::Funded
             } else if observed.session == Some("complete") && intent_failed(observed.intent) {
                 // Checkout completed, so the payer had authorized it, and the debit failed later: ACH's case.
@@ -436,7 +499,7 @@ pub fn after_read(status: Status, read: ReadMove) -> Status {
         ReadMove::Funded => Status::Funded,
         ReadMove::Expired => Status::Budgeted,
         ReadMove::Failed => Status::CheckoutOpen,
-        ReadMove::FailedAfterFunding => Status::NeedsReview,
+        ReadMove::FailedAfterFunding | ReadMove::AmountMismatch => Status::NeedsReview,
     }
 }
 

@@ -59,7 +59,7 @@ const accountAnswer = (id: string) => {
  * payer confirms. Only the fields Podster reads are made up here; an ID the test never made or scripted answers as before.
  */
 type SessionState = { status?: string; payment_intent?: string | null; url?: string; expires_at?: number };
-type IntentState = { status?: string; latest_charge?: string | null };
+type IntentState = { status?: string; latest_charge?: string | null; amount?: number; currency?: string };
 const sessions = new Map<string, SessionState>();
 const intents = new Map<string, IntentState>();
 /** The session a made-up idempotency key makes, the same one every time, as Stripe's replay of a key answers. */

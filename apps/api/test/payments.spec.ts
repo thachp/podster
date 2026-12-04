@@ -182,9 +182,9 @@ async function opened(r: Room, amount = 2500) {
 }
 
 /** What Stripe would say after the payer paid: the session complete, its PaymentIntent in `intent` state. */
-async function paid(session: string, intent: string, status: string, charge: string | null = null) {
+async function paid(session: string, intent: string, status: string, amount: number, charge: string | null = null) {
   await script("session", { id: session, status: "complete", payment_intent: intent });
-  await script("intent", { id: intent, status, latest_charge: charge });
+  await script("intent", { id: intent, status, latest_charge: charge, amount, currency: "usd" });
 }
 
 describe("an agent", () => {
@@ -326,7 +326,7 @@ describe("checkout", () => {
     await alarmPass(stub(r.id));
     expect((await row(r, task.id)).status).toBe("checkout_open");
     // Paid: the session completes and the PaymentIntent succeeds. Funded only on that read.
-    await paid(held.checkout_session_id, `pi_pm${unique()}`, "succeeded", `ch_pm${unique()}`);
+    await paid(held.checkout_session_id, `pi_pm${unique()}`, "succeeded", 100_000, `ch_pm${unique()}`);
     await nudge(held.checkout_session_id, "checkout.session.completed");
     await alarmPass(stub(r.id));
     const funded = await row(r, task.id);
@@ -368,7 +368,7 @@ describe("ACH Direct Debit over $1,000 (ruling 43)", () => {
     expect(open.body.payment.payment_method).toBe("us_bank_account");
     expect(form((await sessionCalls(pay))[0])["payment_method_types[0]"]).toBe("us_bank_account");
     const intent = `pi_pmach${unique()}`;
-    await paid(session, intent, "processing");
+    await paid(session, intent, "processing", 150_000);
     await nudge(session, "checkout.session.completed");
     await alarmPass(stub(r.id));
     const processing = await row(r, task.id);
@@ -389,7 +389,7 @@ describe("ACH Direct Debit over $1,000 (ruling 43)", () => {
     const r = await room({ maxBudget: 200_000 });
     const { task, pay, session } = await opened(r, 150_000);
     const intent = `pi_pmfail${unique()}`;
-    await paid(session, intent, "processing");
+    await paid(session, intent, "processing", 150_000);
     await nudge(session, "checkout.session.completed");
     await alarmPass(stub(r.id));
     expect((await row(r, task.id)).status).toBe("checkout_open");
@@ -409,5 +409,96 @@ describe("ACH Direct Debit over $1,000 (ruling 43)", () => {
     expect(again.status, again.text).toBe(200);
     expect(again.body.payment.failure_code).toBeNull();
     expect((await sessionCalls(pay)).map((c) => c.idempotencyKey)).toEqual([`podster:${pay}:checkout_1`, `podster:${pay}:checkout_2`]);
+  });
+});
+
+describe("PR 955's security review", () => {
+  const fault = (id: string, kind: string, times = 1) => fetch("https://stripe-fake.example.com/fault", { method: "POST", body: JSON.stringify({ id, kind, times }) });
+  const release = (id: string) => fetch("https://stripe-fake.example.com/release", { method: "POST", body: JSON.stringify({ id, all: true }) });
+  const until = async (check: () => Promise<boolean>) => { await vi.waitFor(async () => expect(await check()).toBe(true), { timeout: 15_000, interval: 25 }); };
+
+  it("M1: a budget whose session is being made can't be removed, and a session no record holds is never handed out", async () => {
+    const r = await room();
+    const task = await offered(r);
+    const set = await budget(r, task.id, 2500);
+    const pay = set.body.id as string;
+    const stripeKey = `podster:${pay}:checkout_1`;
+    await fault(stripeKey, "hold");
+    const pending = checkout(r, task.id, set.body.version);
+    await until(async () => (await sessionCalls(pay)).length === 1);
+    // While Stripe makes the session: `checkout_open`, no session, no failure. Removing it would orphan the session.
+    const held = await row(r, task.id);
+    expect([held.status, held.checkout_session_id, held.failure_code]).toEqual(["checkout_open", null, null]);
+    expect(refused(await api(r.owner, "DELETE", at(r, `/tasks/${task.id}/payment`), { version: held.version }))).toEqual([409, "payment_locked"]);
+    // The record moves on anyway while Stripe answers (here by hand, as no route can): nothing holds the session.
+    await inRoom(r.id, (sql) => sql.exec("UPDATE task_payment SET status = 'budgeted', payee_person_id = NULL, payee_account_id = NULL WHERE id = ?", pay));
+    await release(stripeKey);
+    const answer = await pending;
+    expect(refused(answer)).toEqual([409, "payment_locked"]);
+    expect(answer.text).not.toContain("checkout.stripe.com");
+    expect((await row(r, task.id)).checkout_session_id).toBeNull();
+    // The session Stripe made is expired, keyed by the record and its attempt.
+    expect((await stripeCalls("")).filter((c) => c.idempotencyKey === `podster:${pay}:expire_1`)).toHaveLength(1);
+  });
+
+  it("M2: while Checkout is open or the task is funded, only the locked payee accepts and the task goes to no one else", async () => {
+    const r = await room();
+    const { task, session } = await opened(r);
+    // Offered to someone else, or given back: refused while Checkout is open.
+    const offer = (to: string, version: number) => api(r.owner, "POST", at(r, `/tasks/${task.id}/assign`), { assignee: to, version });
+    expect(refused(await offer(r.member.id, task.version))).toEqual([409, "payment_locked"]);
+    expect(refused(await api(r.payee, "POST", at(r, `/tasks/${task.id}/decline`), { version: task.version, reason: "Not now" }))).toEqual([409, "payment_locked"]);
+    await paid(session, `pi_pmlock${unique()}`, "succeeded", 2500, `ch_pmlock${unique()}`);
+    await nudge(session, "checkout.session.completed");
+    await alarmPass(stub(r.id));
+    expect((await row(r, task.id)).status).toBe("funded");
+    expect(refused(await offer(r.member.id, task.version))).toEqual([409, "payment_locked"]);
+    expect(refused(await offer(AGENT.id, task.version))).toEqual([409, "payment_locked"]);
+    // Someone other than the locked payee holding the offer (as no route can now make it) can't accept it.
+    await inRoom(r.id, (sql) => sql.exec("UPDATE task SET assignee_id = ? WHERE id = ?", r.member.id, task.id));
+    expect(refused(await api(r.member, "POST", at(r, `/tasks/${task.id}/accept`), { version: task.version }))).toEqual([409, "payment_locked"]);
+    await inRoom(r.id, (sql) => sql.exec("UPDATE task SET assignee_id = ? WHERE id = ?", r.payee.id, task.id));
+    expect((await accept(r, task)).status).toBe(200);
+    expect((await row(r, task.id)).payee_person_id).toBe(r.payee.id);
+  });
+
+  it("L1: a retried checkout checks the rows again before Stripe, and a task no longer offered is refused", async () => {
+    const r = await room();
+    const task = await offered(r);
+    const set = await budget(r, task.id, 2500);
+    const asked = `pm-replay-${unique()}`;
+    expect((await checkout(r, task.id, set.body.version, r.owner, asked)).status).toBe(200);
+    await inRoom(r.id, (sql) => sql.exec("UPDATE task SET status = 'canceled' WHERE id = ?", task.id));
+    const reads = (await stripeCalls("")).length;
+    expect(refused(await checkout(r, task.id, set.body.version, r.owner, asked))).toEqual([409, "payment_locked"]);
+    expect((await stripeCalls("")).length).toBe(reads);
+  });
+
+  it("L3: a PaymentIntent that succeeded for another amount is never funded, and goes to operator review", async () => {
+    const r = await room();
+    const { task, session } = await opened(r);
+    await paid(session, `pi_pmamt${unique()}`, "succeeded", 2499, `ch_pmamt${unique()}`);
+    await nudge(session, "checkout.session.completed");
+    await alarmPass(stub(r.id));
+    const held = await row(r, task.id);
+    expect([held.status, held.review_reason]).toEqual(["needs_review", "payment_amount_mismatch"]);
+    expect((await api(r.member, "GET", at(r, `/tasks/${task.id}`))).body.payment).toEqual({ paid: true, funded: false });
+    expect(refused(await accept(r, task))).toEqual([409, "payment_not_funded"]);
+  });
+
+  it("L2: a removal and an expiry owe the ledger a close in their own transaction, and it's gone once the ledger confirms", async () => {
+    const r = await room();
+    const owed = () => inRoom(r.id, (sql) => sql.exec("SELECT payment_id FROM payment_ledger_close_owed").toArray().map((x: any) => x.payment_id));
+    const ledger = (pay: string) => runInDurableObject(principal(r.ledger), (_: any, state: any) => state.storage.sql.exec("SELECT open FROM payment_ledger WHERE payment_id = ?", pay).toArray()[0]?.open);
+    const { task, pay, session } = await opened(r);
+    expect(await ledger(pay)).toBe(1);
+    await script("session", { id: session, status: "expired" });
+    await nudge(session, "checkout.session.expired");
+    await alarmPass(stub(r.id));
+    expect(await owed()).toEqual([]);
+    expect(await ledger(pay)).toBe(0);
+    const again = await checkout(r, task.id, (await row(r, task.id)).version);
+    expect(again.status, again.text).toBe(200);
+    expect(await ledger(pay)).toBe(1);
   });
 });

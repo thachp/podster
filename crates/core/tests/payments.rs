@@ -20,6 +20,7 @@ fn found(status: Status, version: i64) -> Found<'static> {
         payer: PAYER,
         payee: None,
         has_session: false,
+        failed: false,
     }
 }
 
@@ -127,9 +128,15 @@ fn only_an_unpaid_budget_is_removed() {
         Err(PaymentRefusal::VersionConflict)
     );
     // After a failed debit the record is `checkout_open` with no session: nobody is paying it.
+    let failed = Found {
+        failed: true,
+        ..found(Status::CheckoutOpen, 3)
+    };
+    assert_eq!(decide_remove(Some(failed), 3), Ok(()));
+    // With no session and no failure, a session is being made: removing it would orphan that session (M1).
     assert_eq!(
         decide_remove(Some(found(Status::CheckoutOpen, 3)), 3),
-        Ok(())
+        Err(PaymentRefusal::Locked)
     );
     let open = Found {
         has_session: true,
@@ -286,6 +293,7 @@ fn a_card_payment_is_funded_only_on_succeeded() {
             Observed {
                 session: Some(session),
                 intent,
+                amount_matches: true,
             },
         )
     };
@@ -316,6 +324,7 @@ fn an_ach_debit_processing_is_not_funded_and_a_failure_reopens_checkout() {
             Observed {
                 session: Some("complete"),
                 intent: Some(intent),
+                amount_matches: true,
             },
         )
     };
@@ -345,7 +354,8 @@ fn a_funded_record_only_moves_on_a_failure_and_never_back() {
                     status,
                     Observed {
                         session: Some("complete"),
-                        intent
+                        intent,
+                        amount_matches: true,
                     }
                 ),
                 ReadMove::Stay
@@ -356,6 +366,7 @@ fn a_funded_record_only_moves_on_a_failure_and_never_back() {
             Observed {
                 session: Some("complete"),
                 intent: Some("requires_payment_method"),
+                amount_matches: true,
             },
         );
         assert_eq!(failed, ReadMove::FailedAfterFunding);
@@ -373,7 +384,8 @@ fn a_funded_record_only_moves_on_a_failure_and_never_back() {
                 status,
                 Observed {
                     session: Some("complete"),
-                    intent: Some("succeeded")
+                    intent: Some("succeeded"),
+                    amount_matches: true,
                 }
             ),
             ReadMove::Stay
@@ -436,6 +448,83 @@ fn a_nudge_brings_a_scheduled_read_to_now_and_otherwise_never_earlier() {
     assert_eq!(due_after_nudge(Some(10), 10, false), 11);
     // Backing off after a failed read: never earlier than the retry.
     assert_eq!(due_after_nudge(Some(500), 10, true), 501);
+}
+
+#[test]
+fn a_payment_for_another_amount_is_never_funded() {
+    let read = observe(
+        Status::CheckoutOpen,
+        Observed {
+            session: Some("complete"),
+            intent: Some("succeeded"),
+            amount_matches: false,
+        },
+    );
+    assert_eq!(read, ReadMove::AmountMismatch);
+    assert_eq!(after_read(Status::CheckoutOpen, read), Status::NeedsReview);
+    assert!(!summary_funded(
+        Status::NeedsReview,
+        Some(1),
+        Some(REVIEW_AMOUNT_MISMATCH)
+    ));
+}
+
+#[test]
+fn the_locked_payee_alone_accepts_and_the_task_goes_to_no_one_else() {
+    for status in [Status::CheckoutOpen, Status::Funded, Status::NeedsReview] {
+        let record = Some((status, Some(PAYEE)));
+        assert_eq!(
+            task_move_allowed(record, TaskMove::Accept { by: "per_Other" }),
+            Err(PaymentRefusal::Locked)
+        );
+        assert_eq!(
+            task_move_allowed(record, TaskMove::Offer { to: "agt_Other" }),
+            Err(PaymentRefusal::Locked)
+        );
+        assert_eq!(
+            task_move_allowed(record, TaskMove::GiveBack),
+            Err(PaymentRefusal::Locked)
+        );
+        assert_eq!(
+            task_move_allowed(record, TaskMove::Offer { to: PAYEE }),
+            Ok(())
+        );
+        assert_eq!(task_move_allowed(record, TaskMove::Other), Ok(()));
+    }
+    assert_eq!(
+        task_move_allowed(
+            Some((Status::Funded, Some(PAYEE))),
+            TaskMove::Accept { by: PAYEE }
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        task_move_allowed(
+            Some((Status::CheckoutOpen, Some(PAYEE))),
+            TaskMove::Accept { by: PAYEE }
+        ),
+        Err(PaymentRefusal::NotFunded)
+    );
+    // Nothing locked yet, or final: the task moves freely, and an accept still waits for funding.
+    assert_eq!(
+        task_move_allowed(Some((Status::Budgeted, None)), TaskMove::GiveBack),
+        Ok(())
+    );
+    assert_eq!(
+        task_move_allowed(
+            Some((Status::Budgeted, None)),
+            TaskMove::Accept { by: PAYEE }
+        ),
+        Err(PaymentRefusal::NotFunded)
+    );
+    assert_eq!(
+        task_move_allowed(Some((Status::Refunded, Some(PAYEE))), TaskMove::GiveBack),
+        Ok(())
+    );
+    assert_eq!(
+        task_move_allowed(None, TaskMove::Accept { by: PAYEE }),
+        Ok(())
+    );
 }
 
 #[test]

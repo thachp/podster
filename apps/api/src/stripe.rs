@@ -114,9 +114,8 @@ impl Stripe {
     }
 
     /// One write to a fixed `/v1/…` path, keyed by Podster's record and the step, so a retry makes one Stripe object.
-    /// Its answer is taken only as a test-mode object. Slices P5 to P7 make these writes; until then only test builds
-    /// call it, through `/test/stripe-write`.
-    #[cfg_attr(not(feature = "failpoints"), allow(dead_code))]
+    /// Its answer is taken only as a test-mode object. Slice P5 expires an orphaned Checkout Session with it; test builds
+    /// also call it through `/test/stripe-write`.
     pub async fn write(
         &self,
         path: &str,

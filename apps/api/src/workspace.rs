@@ -679,11 +679,6 @@ fn handle_task_command_with(
         authorize_task(caller, &task, action)
     };
     ApiError::from_verdict(verdict)?;
-    // A paid task is accepted only once Podster read its payment succeeded (issue 846, slice P5): an ACH debit still
-    // processing is `payment_not_funded` too.
-    if action == TaskAction::Accept {
-        payments::require_funded_for_accept(sql, task_id)?;
-    }
     // A task whose specialist the room no longer grants can't be accepted or submitted as it (issue 749, slice 3).
     specialists::require_not_revoked(sql, &task, action)?;
     if matches!(action, TaskAction::RequestChanges | TaskAction::Verify)
@@ -693,6 +688,19 @@ fn handle_task_command_with(
     }
 
     let command = parse_command(verb, body)?;
+    // A paid task's payee lock (issue 846, slice P5): while Checkout is open or it's funded, only the locked payee accepts
+    // and the task goes to no one else; and it's accepted only once Podster read its payment succeeded.
+    let task_move = match (&command, action) {
+        (Command::Assign { assignee, .. }, _) => {
+            podster_core::payments::TaskMove::Offer { to: assignee }
+        }
+        (_, TaskAction::Accept) => podster_core::payments::TaskMove::Accept { by: &caller.id },
+        (_, TaskAction::Decline | TaskAction::Release) => {
+            podster_core::payments::TaskMove::GiveBack
+        }
+        _ => podster_core::payments::TaskMove::Other,
+    };
+    payments::guard_task_move(sql, task_id, task_move)?;
     // The assignee's record of the specialists that ran, with its submit or release (issue 749, slice 5).
     let ran = match action {
         TaskAction::Submit | TaskAction::Release => specialists::record_of(body)?,

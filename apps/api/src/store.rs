@@ -1422,12 +1422,18 @@ CREATE TABLE IF NOT EXISTS outbox_idea_notice (event_id TEXT NOT NULL, recipient
 // Stripe's text, cleared when a new Checkout opens. `read_failures` counts failed reads of Stripe in a row, so a record that
 // can't be read stops being due after twelve until the next nudge (PR 916's review, F4.1). No record existed before P5
 // wrote one, so nothing needs a backfill. A side table rather than new columns, so the step runs again safely; the room's
-// erasure empties it before `task_payment`. Forward-only.
+// erasure empties it before `task_payment`. `payment_ledger_close_owed` holds the pilot ledger's closes the room owes, by
+// record ID, written in the transaction that removes a budget or reads an expired session and deleted once the ledger
+// confirms (PR 955's review, L2): IDs and a time only, kept past a record's removal, and not erased with the room, so a
+// close is never lost. Forward-only.
 "
 CREATE TABLE IF NOT EXISTS task_payment_funding (payment_id TEXT PRIMARY KEY REFERENCES task_payment (id),
   checkout_attempt INTEGER NOT NULL DEFAULT 0 CHECK (typeof(checkout_attempt) = 'integer' AND checkout_attempt >= 0),
   failure_code TEXT CHECK (failure_code IS NULL OR failure_code = 'payment_failed'),
   read_failures INTEGER NOT NULL DEFAULT 0 CHECK (typeof(read_failures) = 'integer' AND read_failures >= 0)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS payment_ledger_close_owed (payment_id TEXT PRIMARY KEY CHECK (length(payment_id) = 36 AND substr(payment_id, 1, 4) = 'pay_'),
+  ledger TEXT NOT NULL CHECK (length(ledger) BETWEEN 1 AND 128),
+  next_attempt_at INTEGER NOT NULL CHECK (typeof(next_attempt_at) = 'integer')) WITHOUT ROWID;
 "];
 
 /// A column, for a query over `task` by that name, saying whether the task is a no-code task (step 83). Every query whose

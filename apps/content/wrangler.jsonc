@@ -27,11 +27,17 @@
   // milliseconds, the owner's figures of 2026-11-16, 300 writes per 10 minutes. Decimal strings. The code holds no
   // default for either: missing or malformed, every write to an app with code is refused.
   //
+  // The read-dispatch cap's two settings (F-1 of the M6 security review, option A, the owner's choice of 2026-12-03):
+  // at most this many GET or HEAD requests that reach an app's code for each app in each window of this many
+  // milliseconds: 20,000 per 10 minutes, the owner's figure of 2026-12-03 (raised from 3,000, since a code app's own static assets count too; about 1,000 page views per 10 minutes). Counted by the write counter's class in a second object for each
+  // app. Decimal strings, with no default: missing or malformed, every read that would run an app's code is refused,
+  // and static hosts still serve.
+  //
   // The limits every dispatch to an app with code is given (`src/limits.ts`): 50 CPU milliseconds and 50 subrequests,
   // the architect's figures of 2026-11-25 for pilots, for the owner to review; not measured by any spike. Decimal
   // strings. The code holds no default for either: missing or malformed, every request that would reach an app with
   // code is refused `503 app_limits_unknown`.
-  "vars": { "CONTENT_DOMAIN": "content-domain.invalid", "WRITE_BUDGET_WRITES": "300", "WRITE_BUDGET_WINDOW_MS": "600000", "APP_LIMIT_CPU_MS": "50", "APP_LIMIT_SUBREQUESTS": "50" },
+  "vars": { "CONTENT_DOMAIN": "content-domain.invalid", "WRITE_BUDGET_WRITES": "300", "WRITE_BUDGET_WINDOW_MS": "600000", "READ_BUDGET_READS": "20000", "READ_BUDGET_WINDOW_MS": "600000", "APP_LIMIT_CPU_MS": "50", "APP_LIMIT_SUBREQUESTS": "50" },
   // Its bindings: the serve entries, to read, the namespace that holds each release's script, and its own write
   // counter. Nothing to the gateway, the API, D1 or R2, and no secret.
   //

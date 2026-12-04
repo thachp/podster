@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type BudgetRefusal, capFromSettings, type WriteCap } from "../src/budget";
-import { type Admission, COUNT_KEY, type CounterNamespace, type CounterStorage, countWrite, WriteCounter, writeCounter } from "../src/counter";
+import { type Admission, COUNT_KEY, type CounterNamespace, type CounterStorage, countWrite, READ_BUDGET_REFUSAL_STATUS, type ReadAdmission, readCounter, readObjectName, WriteCounter, writeCounter } from "../src/counter";
 
 // The write counter (M6 stage 1, S6): one Durable Object for each app, owned by the content Worker, counting that
 // app's writes in fixed windows by `podster_core::write_budget`'s rule (`src/budget.ts`, its mirror). Nothing here
@@ -273,5 +273,75 @@ describe("the content Worker's side of the counter", () => {
       throw new Error("no namespace");
     });
     expect(await writeCounter(broken, OWNERS).admit("k3v9q2")).toEqual(UNKNOWN);
+  });
+});
+
+// The read-dispatch counter (F-1 of the M6 security review, option A, the owner's choice of 2026-12-03): the same class
+// and rule, in a second object for each app, counting the reads that reach its code against their own cap.
+describe("the content Worker's read-dispatch counter", () => {
+  const READS = capFromSettings("20000", "600000") as WriteCap;
+  const READ_OK: ReadAdmission = { ok: true };
+  const READ_UNKNOWN: ReadAdmission = { ok: false, refusal: { code: "read_budget_unknown" } };
+  const readSpent = (retryAfterMs: bigint): ReadAdmission => ({ ok: false, refusal: { code: "read_budget_spent", retryAfterMs } });
+
+  it("asks each app's read object, `reads:<label>`, never its write object, so reads and writes never share a count", async () => {
+    const n = namespace();
+    const reads = readCounter(n, capFromSettings("1", "600000"));
+    const writes = writeCounter(n, capFromSettings("1", "600000"));
+    expect(await reads.admit("k3v9q2")).toEqual(READ_OK);
+    expect(await reads.admit("k3v9q2")).toEqual(readSpent(MINUTES_10));
+    // The app's write count is its own, untouched by its reads, and another app's reads are its own.
+    expect(await writes.admit("k3v9q2")).toEqual(ADMITTED);
+    expect(await reads.admit("a7b8c9")).toEqual(READ_OK);
+    expect(n.names).toEqual(["reads:k3v9q2", "reads:k3v9q2", "k3v9q2", "reads:a7b8c9"]);
+    expect([...n.objects.keys()]).toEqual(["reads:k3v9q2", "k3v9q2", "reads:a7b8c9"]);
+    // A label is lower-case letters and digits, so no label is a read object's name.
+    expect(readObjectName("k3v9q2")).toBe("reads:k3v9q2");
+  });
+
+  it("holds the owner's figure at its boundary: the 20,000th read in a window passes and the 20,001st is refused", async () => {
+    const n = namespace();
+    const reads = readCounter(n, READS);
+    n.clock.now = T + 10n;
+    for (let i = 0; i < 20000; i += 1) expect(await reads.admit("k3v9q2")).toEqual(READ_OK);
+    expect(await reads.admit("k3v9q2")).toEqual(readSpent(MINUTES_10 - 10n));
+    expect(n.objects.get("reads:k3v9q2")?.storage.held.get(COUNT_KEY)).toEqual({ window_start_ms: String(T), writes: 20000 });
+    // The next window starts afresh.
+    n.clock.now = T + MINUTES_10;
+    expect(await reads.admit("k3v9q2")).toEqual(READ_OK);
+  });
+
+  it("sends the read cap from its settings, to the object's one request", async () => {
+    const n = namespace();
+    const sent: unknown[] = [];
+    n.answer = async (request) => {
+      sent.push([request.method, request.url, await request.json()]);
+      return new Response('{"admitted":true}');
+    };
+    expect(await readCounter(n, READS).admit("k3v9q2")).toEqual(READ_OK);
+    expect(sent).toEqual([["POST", "https://write-counter.invalid/admit", { writes: "20000", window_ms: "600000" }]]);
+  });
+
+  it("refuses as unknown, asking no object, with no cap; and as unknown for any answer the write side takes as unknown", async () => {
+    for (const [reads, window] of [[undefined, "600000"], ["20000", undefined], ["", "600000"], ["20000", "0"], [20000, 600000]]) {
+      const n = namespace();
+      expect(await readCounter(n, capFromSettings(reads, window)).admit("k3v9q2"), `${reads} ${window}`).toEqual(READ_UNKNOWN);
+      expect([n.names, n.objects.size], `${reads} ${window}`).toEqual([[], 0]);
+    }
+    expect(await readCounter(undefined as unknown as CounterNamespace, READS).admit("k3v9q2")).toEqual(READ_UNKNOWN);
+    for (const body of ['{"refused":"write_budget_unknown"}', '{"admitted":false}', "{", '{"refused":"read_budget_spent","retry_after_ms":"5"}']) {
+      const n = namespace();
+      n.answer = async () => new Response(body);
+      expect(await readCounter(n, READS).admit("k3v9q2"), body).toEqual(READ_UNKNOWN);
+    }
+    const failing = namespace();
+    failing.answer = async () => {
+      throw new Error("object unreachable");
+    };
+    expect(await readCounter(failing, READS).admit("k3v9q2")).toEqual(READ_UNKNOWN);
+  });
+
+  it("answers its refusals as the write cap does: spent 429, unknown 503", () => {
+    expect(READ_BUDGET_REFUSAL_STATUS).toEqual({ read_budget_spent: 429, read_budget_unknown: 503 });
   });
 });

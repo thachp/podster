@@ -11,7 +11,7 @@ export default async function WorkroomLayout({ params, children }: { params: Pro
   const canManage = canManageWorkroom(room);
   return (
     <div className="space-y-4">
-      <ReportRoom id={room.id} name={room.name} canManage={canManage} decisionsOn={room.decisions_enabled !== false} />
+      <ReportRoom id={room.id} name={room.name} canManage={canManage} decisionsOn={room.decisions_enabled !== false} shipOn={room.ship_enabled !== false} />
       {isArchived(room) ? (
         <Notice tone="warning">
           This workroom is archived. You can read it, and people and links can still be taken out, but nothing new can happen here.{" "}

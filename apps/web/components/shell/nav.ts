@@ -81,7 +81,9 @@ export const ROOM_PAGES: RoomPage[] = [
  * releases as its sections, is read-only for those the server doesn't let manage it, so nothing is `manageOnly` today; the
  * flag stays for a page that is.
  */
-export const visibleRoomPages = (canManage: boolean, decisionsOn = true) => ROOM_PAGES.filter((page) => (!page.manageOnly || canManage) && (decisionsOn || page.segment !== "decisions"));
+/** Decisions and Ship are left out while the room has them off (issues 837 and 891); a direct link still reaches each page. */
+export const visibleRoomPages = (canManage: boolean, decisionsOn = true, shipOn = true) =>
+  ROOM_PAGES.filter((page) => (!page.manageOnly || canManage) && (decisionsOn || page.segment !== "decisions") && (shipOn || page.segment !== "ship"));
 
 /** The room ID ends at a slash or the end, so `/w/ws_1.x/tasks` isn't read as room `ws_1`. */
 const ROOM_PATH = /^\/w\/([\w-]{1,128})(?=\/|$)(?:\/([\w-]+)(?=\/|$))?/;

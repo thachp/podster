@@ -312,3 +312,14 @@ describe("Today's unread updates (issue 845)", () => {
     expect(list.textContent).toContain("<b>Evil</b> mentioned you");
   });
 });
+
+describe("approval cards in a room with Ship off (issue 891, ruling 40)", () => {
+  const item = (workspace: string) => ({ workspace, workspaceName: workspace === "ws_off" ? "Off room" : "On room", release: { id: `rel_${workspace}`, task_id: null, commit_sha: "a".repeat(40), state: "awaiting_approval" as const, requested_by: "per_me", requested_at: 1 } });
+
+  it("offer Decline only where the room has Ship off, and Approve too elsewhere", () => {
+    show({ approvals: { state: "read", items: [item("ws_off"), item("ws_on")], failedRooms: 0, fullRooms: 0, uncheckedRooms: 0 }, shipOff: ["ws_off"] });
+    const declines = screen.getAllByRole("button", { name: /Decline release of commit/ });
+    const approves = screen.getAllByRole("button", { name: /Approve release of commit/ });
+    expect([declines.length, approves.length]).toEqual([2, 1]);
+  });
+});

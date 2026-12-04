@@ -441,6 +441,11 @@ type Scope = {
   facts: Pick<RunFacts, "tools" | "shell" | "result_tool">;
   counts: { tool_calls: number; refusals: number };
   refused: Set<string>;
+  /**
+   * A delegation's own signal (security review of PR 957, L2): aborted once that delegation ended, however it ended, so
+   * a call its driver makes afterwards is refused even while the run goes on.
+   */
+  signal?: AbortSignal;
 };
 /** One specialist run an Auto run started: its run ID and, once begun, the driver's run. */
 type Child = { ref: string; run: DriverRun | null };
@@ -612,7 +617,7 @@ class LiveRun {
       signal,
       check: (call) => this.check(call, scope),
       tool: (call) => this.tool(call, scope),
-      model: (request) => this.model(request),
+      model: (request) => this.model(request, scope),
     };
   }
 
@@ -740,10 +745,14 @@ class LiveRun {
       code = "result_missing";
     } else {
       const parsed = parseRunResult(outcome.result);
-      status = parsed.ok ? "succeeded" : "failed";
-      code = parsed.ok ? null : "result_invalid";
+      // An Auto lead's completed result needs a delegation that completed, here as well as at the hook (security review
+      // of PR 957, L1): a driver that hands one over without asking never makes Auto a plain run.
+      const undelegated = parsed.ok && this.scope.kind === "lead" && parsed.value.status === "completed" && !this.delegations.some((d) => d.outcome === "completed");
+      status = parsed.ok && !undelegated ? "succeeded" : "failed";
+      code = parsed.ok && !undelegated ? null : "result_invalid";
       if (!parsed.ok) this.detail ??= parsed.rule;
-      result = parsed.ok ? parsed.value : null;
+      if (undelegated) this.detail ??= "delegation_missing";
+      result = parsed.ok && !undelegated ? parsed.value : null;
     }
     this.emit("ended", code ?? status);
     const report: RunReport = { status, spent_micro_usd: this.broker.totals.spent_micro_usd, result, stop_reason: code, stop_detail: this.detail, gate: this.gateCounts() };
@@ -786,8 +795,13 @@ class LiveRun {
     this.emit("tool_refused", code);
   }
 
+  /** Whether the scope can still act: the run goes on, and, for a delegation, that delegation hasn't ended. */
+  private live(scope: Scope): boolean {
+    return this.active && scope.signal?.aborted !== true;
+  }
+
   private check(call: ToolCall, scope: Scope): GateDecision {
-    if (!this.active) return { allow: false, reason: "run_stopped" };
+    if (!this.live(scope)) return { allow: false, reason: "run_stopped" };
     if (this.overTime()) {
       void this.halt("run_time");
       return { allow: false, reason: "run_stopped" };
@@ -808,7 +822,7 @@ class LiveRun {
   }
 
   private async tool(call: ToolCall, scope: Scope): Promise<ToolOutput> {
-    if (!this.active) return STOPPED;
+    if (!this.live(scope)) return STOPPED;
     if (this.overTime()) {
       void this.halt("run_time");
       return STOPPED;
@@ -870,8 +884,8 @@ class LiveRun {
     const entry: Delegation = { catalog_id, outcome: null, tool_calls: 0, refusals: 0 };
     this.delegations.push(entry);
     const facts = delegateFacts(this.run.facts, catalog_id);
-    const scope: Scope = { kind: "delegation", facts, counts: entry, refused: new Set() };
     const abort = new AbortController();
+    const scope: Scope = { kind: "delegation", facts, counts: entry, refused: new Set(), signal: abort.signal };
     const onAbort = () => abort.abort();
     this.abort.signal.addEventListener("abort", onAbort, { once: true });
     const halted = new Promise<{ kind: "halted" }>((resolve) => {
@@ -913,11 +927,12 @@ class LiveRun {
       outcome = "failed";
     } finally {
       this.abort.signal.removeEventListener("abort", onAbort);
+      // However it ended, the delegation's scope answers no more calls from here.
+      abort.abort();
     }
     // The whole run stopped while this ran: its outcome is the run's, and the stop cancels this specialist with it.
     if (!this.active) return STOPPED;
     entry.outcome = outcome;
-    abort.abort();
     // The specialist's own process tree ends now; the run's stop confirms it gone with the rest.
     await this.within(async () => void (await child.run?.cancel()));
     this.child = null;
@@ -926,8 +941,15 @@ class LiveRun {
     return { ok: true, text: delegationText(catalog_id, outcome, result) };
   }
 
-  private async model(request: BrokerRequest): Promise<ModelAnswer> {
-    if (!this.active) return { ok: false, refused: "run_stopped" };
+  private async model(request: BrokerRequest, scope: Scope = this.scope): Promise<ModelAnswer> {
+    if (!this.live(scope)) return { ok: false, refused: "run_stopped" };
+    // The lead's next turn (security review of PR 957, L3): a delegate call the hook allowed that never reached the tool
+    // was dropped, so its reservation ends here and later delegations aren't refused as busy. If it does reach the tool
+    // later, it is no longer the reserved call, so it never runs and the run stops.
+    if (scope.kind === "lead" && this.reserved !== null && this.child === null) {
+      this.reserved = null;
+      this.log("adapter.delegation", "reservation_dropped", "delegation_dropped");
+    }
     if (this.overTime()) {
       void this.halt("run_time");
       return { ok: false, refused: "run_stopped" };

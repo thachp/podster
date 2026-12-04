@@ -1399,6 +1399,68 @@ describe("an Auto run: a lead that delegates, decided by Runner's gate (issue 74
     expect(t.driver.reaped).toEqual(["run_8"]);
   });
 
+  it("fails a lead's completed result that skipped the hook when no delegation completed (security review of PR 957, L1)", async () => {
+    const t = setup(async () => RESULT, AUTO);
+    const report = await (await t.start()).done;
+    expect(report).toMatchObject({ status: "failed", stop_reason: "result_invalid", stop_detail: "delegation_missing", result: null });
+    // Once a delegation completed, the same result stands, hook or not.
+    const ok = setup(async (s) => {
+      if (!isLead(s)) return { status: "completed", summary: "ok", files: [] };
+      await delegate(s, "product_manager", "c1");
+      return RESULT;
+    }, AUTO);
+    expect(await (await ok.start()).done).toMatchObject({ status: "succeeded", result: { status: "completed" } });
+  });
+
+  it("refuses a specialist's calls once its delegation ended, while the run goes on (security review of PR 957, L2)", async () => {
+    let child: DriverSession | null = null;
+    let late: unknown[] = [];
+    const t = setup(async (s) => {
+      if (!isLead(s)) {
+        child = s;
+        return { status: "completed", summary: "ok", files: [] };
+      }
+      await delegate(s, "full_stack_engineer", "c1");
+      const c = child as unknown as DriverSession;
+      // The specialist's driver acts after its delegation ended: nothing it asks for runs.
+      late = [
+        c.signal.aborted,
+        c.check({ call_id: "late_r", tool: "read", input: { path: "a.txt" } }),
+        await c.tool({ call_id: "late_w", tool: "write", input: { path: "a.txt", content: "x" } }),
+        await c.model(modelRequest()),
+      ];
+      return RESULT;
+    }, AUTO);
+    const report = await (await t.start()).done;
+    expect(late).toEqual([true, { allow: false, reason: "run_stopped" }, { ok: false, text: "Runner stopped this run." }, { ok: false, refused: "run_stopped" }]);
+    expect(t.sandbox.execs).toEqual([]);
+    expect(t.transport.sent).toEqual([]);
+    // The run itself went on and finished.
+    expect(report.status).toBe("succeeded");
+  });
+
+  it("drops a delegate call the hook allowed that never reached the tool at the lead's next turn, so later delegations run (security review of PR 957, L3)", async () => {
+    const outs: unknown[] = [];
+    const t = setup(async (s) => {
+      if (!isLead(s)) return { status: "completed", summary: "ok", files: [] };
+      const dropped = { call_id: "c_dropped", tool: "delegate", input: { specialist: "product_manager", note: "x" } };
+      expect(s.check(dropped).allow).toBe(true);
+      // Still reserved within the same turn.
+      outs.push(s.check({ call_id: "c_same_turn", tool: "delegate", input: { specialist: "product_manager", note: "y" } }));
+      await s.model(modelRequest());
+      outs.push(await delegate(s, "product_manager", "c_next"));
+      // The dropped call, arriving late, is no longer the reserved one: it never runs, and the run stops.
+      outs.push(await s.tool(dropped));
+      return RESULT;
+    }, AUTO);
+    const report = await (await t.start()).done;
+    expect(outs[0]).toEqual({ allow: false, reason: "delegation_busy" });
+    expect(outs[1]).toMatchObject({ ok: true, text: expect.stringMatching(/completed its part/) });
+    expect(outs[2]).toEqual({ ok: false, text: "Runner refused this call." });
+    expect(t.driver.sessions.map((x) => x.run_ref)).toEqual(["run_1", "run_1-d1"]);
+    expect(report).toMatchObject({ status: "failed", stop_reason: "tool_refused_unchecked" });
+  });
+
   it("never starts Auto facts that delegate to nothing or to a specialist Runner doesn't implement", async () => {
     for (const facts of [{ ...SHELL_FACTS, specialist: "auto" }, { ...SHELL_FACTS, specialist: "auto", delegates: [] }, { ...SHELL_FACTS, specialist: "auto", delegates: ["architect"] }]) {
       const t = setup(async () => RESULT, facts);

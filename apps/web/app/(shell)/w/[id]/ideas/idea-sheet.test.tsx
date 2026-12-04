@@ -1,0 +1,156 @@
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { routerCalls, setUrl } from "@/test/next-navigation";
+import { IdeaSheet, type IdeaSheetContext } from "./idea-sheet";
+import type { Idea } from "./model";
+
+type Sent = { method: string; url: string; body: Record<string, unknown> };
+const sent: Sent[] = [];
+let reply: () => Response;
+
+beforeEach(() => {
+  setUrl("/w/ws_1/ideas?idea=idea_1");
+  sent.length = 0;
+  reply = () => new Response(JSON.stringify(idea), { status: 200 });
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
+    sent.push({ method: init.method ?? "GET", url, body: JSON.parse(String(init.body)) });
+    return reply();
+  });
+});
+afterEach(() => vi.unstubAllGlobals());
+
+const idea: Idea = {
+  id: "idea_1", key: "IDEA-0004", title: "Search orders by customer name", status: "new", submitter_id: "per_Rosa", version: 2, created_at: Date.UTC(2026, 10, 30), updated_at: 0, archived_at: null, erased: false,
+  description: "I scroll the whole list. See [this](https://evil.example/x).", reject_reason: null, erased_at: null, archived_by: null, task: null, duplicate_of: null, history: [],
+  can: { edit: false, withdraw: false, erase: false, triage: true, reopen: false, archive: false },
+};
+type Over = Partial<Omit<Idea, "can">> & { can?: Partial<Idea["can"]> };
+const context = (over: Over = {}, extra: Partial<IdeaSheetContext> = {}): IdeaSheetContext => ({
+  roomId: "ws_1", roomName: "Order tracker", me: "per_Owner", idea: { ...idea, ...over, can: { ...idea.can, ...over.can } }, triager: true, archivedRoom: false, monthlyLimit: 3,
+  names: { per_Rosa: "Rosa Kim", per_Ana: "Ana Ruiz" }, senderRole: "guest", senderProfile: "/profiles/people/per_Rosa?room=ws_1", canBlock: true, senderBlocked: false,
+  openTasks: [{ id: "tsk_21", key: "OT-21", title: "Filter by status" }], allTasks: [{ id: "tsk_21", key: "OT-21", title: "Filter by status" }], otherIdeas: [{ id: "idea_2", key: "IDEA-0002", title: "Show only the Ready orders" }],
+  ...extra,
+});
+const sheet = (over: Over = {}, extra: Partial<IdeaSheetContext> = {}) => render(<IdeaSheet context={context(over, extra)} closeHref="/w/ws_1/ideas" />);
+
+describe("an idea, for someone who triages it", () => {
+  it("shows the sender's text inert, with links as text, and says so", async () => {
+    sheet();
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/Needs you · an idea from Rosa Kim/)).toBeInTheDocument();
+    expect(within(dialog).getByRole("link", { name: "Rosa Kim" })).toHaveAttribute("href", "/profiles/people/per_Rosa?room=ws_1");
+    expect(within(dialog).queryByRole("link", { name: "this" })).toBeNull();
+    expect(dialog.querySelector('a[href^="https://evil"]')).toBeNull();
+    expect(within(dialog).getByText(/Links show as text/)).toBeInTheDocument();
+  });
+
+  it("accepts into a new task prefilled from the idea, sending what the triager kept at the idea's version", async () => {
+    sheet();
+    await userEvent.click(await screen.findByRole("button", { name: "Accept…" }));
+    const title = screen.getByRole("textbox", { name: "Task title" });
+    expect(title).toHaveValue("Search orders by customer name");
+    await userEvent.clear(title);
+    await userEvent.type(title, "Search by customer");
+    await userEvent.click(screen.getByRole("button", { name: "Accept and create the task" }));
+    expect(await screen.findByText("Accepted. The task is on the Board, unassigned. Rosa is told.")).toBeInTheDocument();
+    expect(sent).toEqual([{ method: "POST", url: "/api/v1/workspaces/ws_1/ideas/idea_1/accept", body: { version: 2, title: "Search by customer", instructions: "I scroll the whole list. See [this](https://evil.example/x)." } }]);
+  });
+
+  it("accepts into a task they have, sending only its ID", async () => {
+    sheet();
+    await userEvent.click(await screen.findByRole("button", { name: "Accept…" }));
+    await userEvent.click(screen.getByRole("button", { name: "Into a task you have" }));
+    await userEvent.click(screen.getByRole("button", { name: "Accept into OT-21" }));
+    expect(sent[0]).toEqual({ method: "POST", url: "/api/v1/workspaces/ws_1/ideas/idea_1/accept", body: { version: 2, task_id: "tsk_21" } });
+  });
+
+  it("rejects with an optional reason, and marks a duplicate of a task or another idea", async () => {
+    const { unmount } = sheet();
+    await userEvent.click(await screen.findByRole("button", { name: "Reject…" }));
+    await userEvent.type(screen.getByRole("textbox", { name: /Reason/ }), "Keeping it simple");
+    await userEvent.click(screen.getByRole("button", { name: "Reject" }));
+    expect(sent[0]).toEqual({ method: "POST", url: "/api/v1/workspaces/ws_1/ideas/idea_1/reject", body: { version: 2, reason: "Keeping it simple" } });
+    unmount();
+    sheet();
+    await userEvent.click(await screen.findByRole("button", { name: "Duplicate…" }));
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Same as" }), "i:idea_2");
+    await userEvent.click(screen.getByRole("button", { name: "Mark duplicate" }));
+    expect(sent[1]).toEqual({ method: "POST", url: "/api/v1/workspaces/ws_1/ideas/idea_1/duplicate", body: { version: 2, of_idea: "idea_2" } });
+  });
+
+  it("says someone decided first when another triager won, saves nothing and shows where it stands", async () => {
+    reply = () => new Response(JSON.stringify({ error: { code: "already_triaged" } }), { status: 409 });
+    sheet();
+    await userEvent.click(await screen.findByRole("button", { name: "Reject…" }));
+    const before = routerCalls.refresh;
+    await userEvent.click(screen.getByRole("button", { name: "Reject" }));
+    expect(await screen.findByText("Someone decided first.")).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent("no task was made");
+    expect(routerCalls.refresh).toBeGreaterThan(before);
+    // A stale version reads the same way.
+    reply = () => new Response(JSON.stringify({ error: { code: "version_conflict" } }), { status: 409 });
+    await userEvent.click(screen.getByRole("button", { name: "Reject…" }));
+    await userEvent.click(screen.getByRole("button", { name: "Reject" }));
+    expect(await screen.findByText("Someone decided first.")).toBeInTheDocument();
+  });
+
+  it("offers only what the server's can allows: Reopen and Archive on a rejected one, nothing on their own", async () => {
+    const { unmount } = sheet({ status: "rejected", reject_reason: "Not now", can: { triage: false, reopen: true, archive: true } });
+    expect(await screen.findByRole("button", { name: "Reopen" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Archive" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Accept…" })).toBeNull();
+    expect(screen.getByText("Reason Rosa sees")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Reopen" }));
+    expect(sent[0]).toEqual({ method: "POST", url: "/api/v1/workspaces/ws_1/ideas/idea_1/reopen", body: { version: 2 } });
+    unmount();
+    sheet({ submitter_id: "per_Owner", can: { triage: false } });
+    expect(await screen.findByText("You sent this one, so someone else who triages decides on it.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Accept…" })).toBeNull();
+  });
+
+  it("blocks the sender after confirming, for the owner or a human admin, and offers no block where the server wouldn't allow it", async () => {
+    const { unmount } = sheet();
+    await userEvent.click(await screen.findByRole("button", { name: "Block Rosa from sending ideas…" }));
+    await userEvent.click(screen.getByRole("button", { name: "Block" }));
+    expect(sent[0]).toEqual({ method: "PUT", url: "/api/v1/workspaces/ws_1/ideas/blocks/per_Rosa", body: {} });
+    unmount();
+    sheet({}, { canBlock: false });
+    await screen.findByRole("dialog");
+    expect(screen.queryByRole("button", { name: /Block/ })).toBeNull();
+  });
+});
+
+describe("an idea, for its sender", () => {
+  const own = (over: Over = {}) => sheet({ ...over }, { me: "per_Rosa", triager: false });
+
+  it("offers Edit, Withdraw and Delete while it's new, and withdraws at its version after confirming", async () => {
+    own({ can: { triage: false, edit: true, withdraw: true, erase: true } });
+    expect(await screen.findByRole("region", { name: "Your idea" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Edit" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Delete…" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Block/ })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Withdraw…" }));
+    expect(screen.getByText(/It still counts toward this month's 3./)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Withdraw" }));
+    expect(sent[0]).toEqual({ method: "POST", url: "/api/v1/workspaces/ws_1/ideas/idea_1/withdraw", body: { version: 2 } });
+  });
+
+  it("tells them it was accepted without a task they can't see, and that their profile shows it", async () => {
+    own({ status: "accepted", task: null, can: { triage: false, erase: true } });
+    expect(await screen.findByText(/Accepted. It's on the workroom's Board as a task. Your profile shows “Idea accepted in Order tracker”./)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Erase what I wrote…" }));
+    await userEvent.click(screen.getByRole("button", { name: "Erase" }));
+    expect(sent[0]).toEqual({ method: "POST", url: "/api/v1/workspaces/ws_1/ideas/idea_1/erase", body: { version: 2 } });
+  });
+
+  it("edits the title and description at its version", async () => {
+    own({ can: { triage: false, edit: true } });
+    await userEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    const title = screen.getByRole("textbox", { name: "Title" });
+    await userEvent.clear(title);
+    await userEvent.type(title, "Search by name");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(sent[0]).toEqual({ method: "POST", url: "/api/v1/workspaces/ws_1/ideas/idea_1/update", body: { version: 2, title: "Search by name", description: "I scroll the whole list. See [this](https://evil.example/x)." } });
+  });
+});

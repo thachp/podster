@@ -48,7 +48,7 @@ export default async function PersonProfile({ params, searchParams }: { params: 
   const orgId = rooms.find((room) => room.member !== null)?.member?.org_id;
   const orgName = orgId ? orgNameOf(orgId, organizations.ok ? Object.fromEntries(organizations.data.organizations.map((row) => [row.id, row.name])) : {}) : undefined;
   const external = !self && identity.ok && orgId !== undefined && isExternal(orgId, { orgs: identity.data.orgs });
-  const anyWork = rooms.some((room) => room.work !== null && room.work.tasks.length > 0);
+  const anyWork = rooms.some((room) => (room.work !== null && room.work.tasks.length > 0) || room.ideasAccepted.length > 0);
 
   return (
     <section className="space-y-7">
@@ -76,7 +76,7 @@ export default async function PersonProfile({ params, searchParams }: { params: 
         ))}
         {contributions.failed > 0 ? <p role="status" className="text-sm">Some of your workrooms couldn&apos;t be read, so work there may be missing.</p> : null}
         {contributions.unread > 0 ? <p className="text-sm text-muted-foreground">Only {MAX_PROFILE_ROOMS} of your workrooms are read here. Work in the others is on their Boards.</p> : null}
-        <p className="text-sm text-muted-foreground">Only work you can already see in your own workrooms shows here. Each workroom decides what you see.</p>
+        <p className="text-sm text-muted-foreground">Only work you can already see in your own workrooms shows here. Each workroom decides what you see. An accepted idea shows that it was accepted, never what it said.</p>
       </section>
     </section>
   );
@@ -101,8 +101,22 @@ function RoomContributions({ room, self }: { room: PersonRoom; self: boolean }) 
           {role}
         </span>
       </div>
+      {/* Issue 919: that an idea was accepted here, never what it said (the demo's person page). */}
+      {room.ideasAccepted.length > 0 ? (
+        <Panel>
+          <ul aria-label={`Ideas accepted in ${roomName}`}>
+            {room.ideasAccepted.map((at, index) => (
+              <li key={`${at}-${index}`} className="flex flex-wrap items-center gap-3 border-b border-border px-4 py-[13px] last:border-b-0">
+                <span aria-hidden className="inline-block size-2 flex-none rounded-full bg-done" />
+                <span className="min-w-0 flex-1 basis-48 font-semibold break-words">Idea accepted in {roomName}</span>
+                <span className="text-sm text-faint">{new Date(at).toISOString().slice(0, 10)}</span>
+              </li>
+            ))}
+          </ul>
+        </Panel>
+      ) : null}
       {room.work === null ? <ReadFailure /> : null}
-      {room.work !== null && room.work.tasks.length === 0 ? <p className="text-sm text-muted-foreground">{room.work.partial ? "Nothing among this workroom's newest tasks that you can see names " + (self ? "you" : "them") + ". Older work is on the Board." : "No task you can see here names " + (self ? "you" : "them") + "."}</p> : null}
+      {room.work !== null && room.work.tasks.length === 0 && room.ideasAccepted.length === 0 ? <p className="text-sm text-muted-foreground">{room.work.partial ? "Nothing among this workroom's newest tasks that you can see names " + (self ? "you" : "them") + ". Older work is on the Board." : "No task you can see here names " + (self ? "you" : "them") + "."}</p> : null}
       {room.work !== null && room.work.tasks.length > 0 ? (
         <Panel>
           <ul>

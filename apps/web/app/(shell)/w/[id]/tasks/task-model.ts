@@ -43,6 +43,11 @@ export type Task = {
    * completed: off the Board, kept with its key, link and history. Absent from a read made before archiving existed.
    */
   archived_at?: number | null;
+  /**
+   * The ideas accepted into this task (issue 919, IDEAS.md 11.4), oldest link first: IDs only, never who sent one. Only on a
+   * single task's read. Its link opens the idea only for someone the server lets see it.
+   */
+  from_ideas?: string[];
 };
 
 /** What a task is called where its ID would otherwise show: its board key, or its ID if it has none. */

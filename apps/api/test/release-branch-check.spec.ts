@@ -212,6 +212,22 @@ describe("a request, confirmed on GitHub (issue 835, slice R3)", () => {
   });
 });
 
+describe("bookkeeping before the rows' decision (the 944 delta review)", () => {
+  it("ends a release past its upload's hour before deciding, so a request for its commit reads GitHub once and is accepted, not answered 503 every time", async () => {
+    const r = await room();
+    const old = `rel_${"7e".repeat(16)}`;
+    await inRoom(r.room, (sql) => {
+      sql.exec("INSERT INTO app_label (label, current, created_at) VALUES ('rbstalerbstalerbstalerbst', 1, 1)");
+      sql.exec(`INSERT INTO release (id, commit_sha, state, label, config_version, release_epoch, task_id, script_name, script_release_id, requested_by, requested_at, approved_by, approved_at, upload_started_at, updated_at)
+        VALUES (?, ?, 'uploading', 'rbstalerbstalerbstalerbst', 3, 2, 'tsk_rb_khmer', ?, ?, ?, 1, ?, 1, ?, ?)`, old, KHMER, `rbstalerbstalerbstalerbst.${old}`, old, r.requester.id, r.owner.id, T - 2 * 60 * 60 * 1000, T - 2 * 60 * 60 * 1000);
+    });
+    const answer = await ask(r);
+    expect(answer.status, answer.text).toBe(200);
+    expect(await refs()).toEqual([`/repositories/${REPO_ID}/git/ref/heads/main`]);
+    expect(await all(r.room, "SELECT state, failure_code FROM release WHERE id = ?", old)).toEqual([{ state: "failed", failure_code: "release_upload_expired" }]);
+  });
+});
+
 describe("no reads for a request the rows refuse (the security review of PR 944, F1)", () => {
   const askKeyed = (r: Room, key: string, sha = KHMER) => switchedOn(async () => {
     const headers: Record<string, string> = { "content-type": "application/json", "x-podster-assertion": await assertion(r.requester), "idempotency-key": key };

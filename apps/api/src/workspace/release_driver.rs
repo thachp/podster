@@ -384,6 +384,29 @@ pub(super) fn due(sql: &SqlStorage, real_now: i64) -> R<Option<i64>> {
     Ok(due.map(|at| real_now.saturating_add(at.saturating_sub(now).max(floor))))
 }
 
+/// The job's recheck on the room's rows alone (`release_recheck::judge` with nothing read outside): the failure they
+/// give a release, if any. Nothing read is no answer, never a failure, so `None` means only that the rows don't end it.
+fn rows_refuse(
+    sql: &SqlStorage,
+    release_id: &str,
+    now: i64,
+) -> R<Option<podster_core::release::RecheckFailure>> {
+    let Some(release) = release_row(sql, release_id)? else {
+        return Ok(None);
+    };
+    Ok(
+        match super::release_recheck::judge(
+            sql,
+            &release,
+            &super::release_recheck::Reads::nothing(),
+            now,
+        )? {
+            super::release_recheck::Verdict::Fails(failure) => Some(failure),
+            _ => None,
+        },
+    )
+}
+
 /// What a lease came to.
 enum Leased {
     /// The step is the driver's to run now, as this attempt.
@@ -486,6 +509,20 @@ fn lease(
     // A settling read reads nothing from GitHub, so it takes no upload slot; nor does settling the app's store's create
     // outstanding, which the upload step does first and alone (`release_store`).
     if step == DriveStep::Upload && !settling && !release_store::settles_first_for(sql, &head.id)? {
+        // The room's rows first (issue 835, R6): a release they already end, such as one a newer merge or promotion made
+        // stale while it waited for a slot, ends here, before it takes one of the room's hourly uploads or waits for one.
+        // Rows only, so a failure stands and nothing outside is asked; a release they don't end goes on as before.
+        if let Some(failure) = rows_refuse(sql, &head.id, now)? {
+            super::release_commit::fail_because(sql, &head.id, failure, None, now)?;
+            set_job(sql, &head.id, None, Some(failure.code()), now)?;
+            console_log!(
+                "release: ended on the room's rows before an upload slot: room={} release={} code={}",
+                room_id(sql),
+                head.id,
+                failure.code()
+            );
+            return Ok(answer("done", Some(failure.code()), None));
+        }
         exec(
             sql,
             "DELETE FROM release_upload_attempt WHERE at < ?",

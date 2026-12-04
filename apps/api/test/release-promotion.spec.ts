@@ -245,6 +245,34 @@ describe("a promotion into the separate Release branch (issue 835, slice R5)", (
     expect((await promote(r)).status).toBe(200);
   });
 
+  it("holds the reviewer rule only when every confirmed merge of the promoted commit had a person reviewer, not the first the rows give (953 delta review)", async () => {
+    const r = await room();
+    await inRoom(r.room, (sql) => {
+      sql.exec("INSERT INTO task (id, title, instructions, requester_id, reviewer_id, status, version, created_at, updated_at) VALUES ('tsk_pm_3', 'Again', 'x', ?, ?, 'completed', 1, 1, 1)", r.owner.id, r.admin.id);
+      // Two confirmed merges name the same commit: the first a person reviewed, the second an agent.
+      sql.exec("INSERT INTO task_change (task_id, provider_repo_id, pr_number, submission_no, merge_state, merge_sha, merge_called_at, merge_finished_at, reviewer_id, created_at, updated_at) VALUES ('tsk_pm_2', ?, 9, 1, 'succeeded', ?, 3, 3, ?, 1, 1)", REPO_ID, NEWER, r.admin.id);
+      sql.exec("INSERT INTO task_change (task_id, provider_repo_id, pr_number, submission_no, merge_state, merge_sha, merge_called_at, merge_finished_at, reviewer_id, created_at, updated_at) VALUES ('tsk_pm_3', ?, 10, 1, 'succeeded', ?, 3, 3, ?, 1, 1)", REPO_ID, NEWER, AGENT.id);
+      sql.exec("UPDATE workspace SET require_person_review = 1");
+    });
+    const refused = await promote(r);
+    expect([refused.status, refused.code]).toEqual([409, "reviewer_rule_changed"]);
+    expect((await mergeCalls()).calls).toEqual([]);
+    await inRoom(r.room, (sql) => sql.exec("UPDATE task_change SET reviewer_id = ? WHERE task_id = 'tsk_pm_3'", r.admin.id));
+    expect((await promote(r)).status).toBe(200);
+  });
+
+  it("doesn't adopt an open pull request of the same branch names from another owner: the search names the owner, and the job opens its own", async () => {
+    const r = await room();
+    // A fork's `main` into `release`, open and newest: `head=<owner>:main` leaves it out, as GitHub does.
+    await fake("/agent-repo", { id: REPO_ID, refs: { main: NEWER, release: START }, pulls: { "300": { head_sha: NEWER, base_sha: START, base_ref: "release", head_ref: "main", head_owner: "someone-else", head_repo: 424242 } } });
+    expect((await promote(r)).status).toBe(200);
+    await jobPass(r);
+    const after = await promotion(r);
+    expect(after).toMatchObject({ state: "merged" });
+    expect(after.pr_number).not.toBe(300);
+    expect((await mergeCalls()).calls.filter((c) => c.method === "POST" && c.path.endsWith("/pulls"))).toHaveLength(1);
+  });
+
   it("refuses release_branch_unexpected when GitHub's Release branch isn't the head the room recorded, merging nothing", async () => {
     const r = await room();
     // Written around the rules, or left uncovered for a while by a failed move of the rulesets (the review of PR 940).
@@ -342,6 +370,44 @@ describe("a promotion into the separate Release branch (issue 835, slice R5)", (
     await jobPass(r);
     expect(await promotion(r)).toMatchObject({ state: "merged", pr_number: 77 });
     expect((await mergeCalls()).calls.filter((c) => c.method === "POST" && c.path.endsWith("/pulls"))).toEqual([]);
+  });
+
+  it("records a merge the job gave up reading only when a person asks it to read again and the read proves it, calling nothing again (recheckReleasePromotion)", async () => {
+    const r = await room();
+    // The merge lands on GitHub, but its answer is lost and the commit can't be read back: the job gives up, unknown.
+    await fake("/agent-repo", { id: REPO_ID, refs: { main: NEWER, release: START }, merge: "lost", commitRead: 503 });
+    const asked = await promote(r);
+    expect(asked.status).toBe(200);
+    const id: string = asked.body.id;
+    for (let pass = 0; pass < 12 && (await promotion(r)).owed; pass++) await jobPass(r);
+    expect(await promotion(r)).toMatchObject({ state: "outcome_unknown", called: 1, owed: 0 });
+    expect((await releaseMoves(r)).at(-1)).toEqual({ sha: START, kind: "start", promoted: 0 });
+    const recheck = (who: Who, which = id, body: object = {}) => switchedOn(() => api(who, "POST", `/v1/workspaces/${r.room}/release-promotions/${which}/recheck`, body));
+    // Who: the promotion's people only.
+    for (const who of [r.member, AGENT]) expect((await recheck(who)).status).toBe(403);
+    expect((await recheck(r.owner, `prm_${"0".repeat(32)}`)).status).toBe(404);
+    expect((await recheck(r.owner, id, { force: true })).code).toBe("invalid_argument");
+    // Still unreadable: one more read, then given up again, never merged.
+    const again = await recheck(r.owner);
+    expect([again.status, again.body.state]).toEqual([200, "outcome_unknown"]);
+    expect(await promotion(r)).toMatchObject({ state: "outcome_unknown", owed: 1 });
+    // While it's being read, it isn't stranded.
+    expect((await recheck(r.admin)).code).toBe("promotion_not_unknown");
+    for (let pass = 0; pass < 3 && (await promotion(r)).owed; pass++) await jobPass(r);
+    expect(await promotion(r)).toMatchObject({ state: "outcome_unknown", owed: 0 });
+    // Readable now: the read proves the merge, and the room records it as the candidate.
+    await fake("/agent-repo", { id: REPO_ID, commitRead: 200 });
+    expect((await recheck(r.admin)).status).toBe(200);
+    await jobPass(r);
+    const after = await promotion(r);
+    expect(after).toMatchObject({ state: "merged", called: 1, owed: 0 });
+    expect((await releaseMoves(r)).at(-1)).toEqual({ sha: after.merge_sha, kind: "promotion", promoted: 1 });
+    expect((await mergeCalls()).calls.filter((c) => c.method === "PUT")).toHaveLength(1);
+    expect((await events(r)).map((e: any) => e.type)).toEqual(["release_promotion.requested", "release_promotion.merged"]);
+    expect(await all(r.room, "SELECT actor_id FROM audit_event WHERE action = 'release_promotion.rechecked' ORDER BY created_at, rowid")).toEqual([{ actor_id: r.owner.id }, { actor_id: r.admin.id }]);
+    // Settled: nothing more to read.
+    expect((await recheck(r.owner)).code).toBe("promotion_not_unknown");
+    expect(await liveTokens()).toBe(0);
   });
 
   it("waits while GitHub can't answer, and ends promotion_unavailable after the last pass, calling nothing", async () => {

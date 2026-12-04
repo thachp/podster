@@ -53,8 +53,11 @@ const events = (id: string) => inPrincipal(id, (sql) => sql.exec("SELECT type, a
 const stripeCalls = async (query: string) => (await (await fetch(`https://stripe-fake.example.com/calls?${query}`)).json()) as any[];
 const scriptAccount = (id: string, state: object) => fetch("https://stripe-fake.example.com/account", { method: "POST", body: JSON.stringify({ id, ...state }) });
 const fault = (id: string, kind: string, times = 1) => fetch("https://stripe-fake.example.com/fault", { method: "POST", body: JSON.stringify({ id, kind, times }) });
+/** Hands back the oldest call a `hold` fault is keeping, or every one, and clears the fault. */
+const release = (id: string, all = false) => fetch("https://stripe-fake.example.com/release", { method: "POST", body: JSON.stringify({ id, all }) });
+const WAIT = { timeout: 15_000, interval: 50 };
 const READY = { country: "US", transfers: "active", currently_due: [], past_due: [], disabled_reason: null };
-const actions = (subject: string) => runInDurableObject(BINDINGS.MODERATION.get(BINDINGS.MODERATION.idFromName("moderation")), (_: any, state: any) => state.storage.sql.exec("SELECT operator, subject_kind, subject, action FROM operator_action WHERE subject = ? ORDER BY seq", subject).toArray().map((r: any) => ({ ...r })));
+const actions = (subject: string) => runInDurableObject(BINDINGS.MODERATION.get(BINDINGS.MODERATION.idFromName("moderation")), (_: any, state: any) => state.storage.sql.exec("SELECT operator, subject_kind, subject, action, reason FROM operator_action WHERE subject = ? ORDER BY seq", subject).toArray().map((r: any) => ({ ...r })));
 
 const sha256 = async (text: string) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)))].map((b) => b.toString(16).padStart(2, "0")).join("");
 async function deliver(nudge: { event_id: string; event_type: string; object_id: string; account_id: string | null }) {
@@ -137,7 +140,8 @@ describe("an operator's flags", () => {
     }
     expect((await api({ id: OP1 }, "POST", `/v1/operator/people/${who.id}/payouts`, { approved: true, reason: "other" }, null)).code).toBe("idempotency_key_required");
     // A path that isn't a person.
-    for (const target of ["agt_po_x", "org_po", "per_"]) expect((await flag(OP1, target, "payouts", true)).code, target).toBe("not_found");
+    // `per_` then letters, digits and `_` only: narrower than a room ID, as a Stripe idempotency key's record is.
+    for (const target of ["agt_po_x", "org_po", "per_", "per_a-b"]) expect((await flag(OP1, target, "payouts", true)).code, target).toBe("not_found");
     // Nothing above made the person a record.
     expect(await tables(who.id)).not.toContain("payout_account");
     expect((await standing(who)).body).toEqual({ payouts_approved: false, paid_tasks_payer: false, readiness: "none" });
@@ -165,11 +169,35 @@ describe("an operator's flags", () => {
     const row = await record(who.id);
     expect(row).toMatchObject({ person_id: who.id, payouts_approved: 0, approved_by: OP1, revoked_by: OP2, readiness: "none", stripe_account_id: null });
     expect(await actions(who.id)).toEqual([
-      { operator: OP1, subject_kind: "person", subject: who.id, action: "payouts.approved" },
-      { operator: OP2, subject_kind: "person", subject: who.id, action: "paid_tasks_payer.set" },
-      { operator: OP2, subject_kind: "person", subject: who.id, action: "payouts.revoked" },
-      { operator: OP1, subject_kind: "person", subject: who.id, action: "paid_tasks_payer.cleared" },
+      { operator: OP1, subject_kind: "person", subject: who.id, action: "payouts.approved", reason: "pilot_invite" },
+      { operator: OP2, subject_kind: "person", subject: who.id, action: "paid_tasks_payer.set", reason: "reviewed" },
+      { operator: OP2, subject_kind: "person", subject: who.id, action: "payouts.revoked", reason: "fraud_suspected" },
+      { operator: OP1, subject_kind: "person", subject: who.id, action: "paid_tasks_payer.cleared", reason: "pilot_ended" },
     ]);
+  });
+});
+
+describe("an operator's record", () => {
+  it("is written on a retry with the same key when the first write didn't land, and only once after (review N2)", async () => {
+    const who = newPerson();
+    const first = await flag(OP1, who.id, "payouts", true, "reviewed", "po-n2-key");
+    expect(first.status, first.text).toBe(200);
+    // As if the operators' record had failed to take the first write: the person's change stands, the record is owed.
+    await runInDurableObject(BINDINGS.MODERATION.get(BINDINGS.MODERATION.idFromName("moderation")), (_: any, state: any) => state.storage.sql.exec("DELETE FROM operator_action WHERE subject = ?", who.id));
+    await inPrincipal(who.id, (sql) => sql.exec("UPDATE payout_command SET recorded = 0"));
+    for (let i = 0; i < 2; i++) expect(await flag(OP1, who.id, "payouts", true, "reviewed", "po-n2-key")).toMatchObject({ status: 200, body: first.body });
+    expect(await actions(who.id)).toEqual([{ operator: OP1, subject_kind: "person", subject: who.id, action: "payouts.approved", reason: "reviewed" }]);
+    expect((await events(who.id)).filter((e) => e.type === "payouts.approved")).toHaveLength(1);
+  });
+});
+
+describe("a person ID", () => {
+  it("with a character a Stripe idempotency key's record can't hold is refused on the person's own routes (review N4)", async () => {
+    const who: Who = { id: `per_Po-${unique()}` };
+    touched.push(who.id);
+    expect((await standing(who)).code).toBe("not_found");
+    expect((await onboard(who)).code).toBe("not_found");
+    expect(await tables(who.id)).not.toContain("payout_account");
   });
 });
 
@@ -248,6 +276,36 @@ describe("setting up payouts", () => {
       expect((await onboard(who)).status, kind).toBe(200);
       expect((await record(who.id)).stripe_account_id, kind).toMatch(/^acct_Fake/);
     }
+  });
+
+  it("records no account and hands out no link when approval is cleared while Stripe answers (review N3)", async () => {
+    // Cleared while the account is made.
+    const who = newPerson();
+    await flag(OP1, who.id, "payouts", true);
+    const made = `podster:${who.id}:create_account`;
+    await fault(made, "hold");
+    const asking = onboard(who);
+    await vi.waitFor(async () => expect((await stripeCalls("path=/v1/accounts")).filter((c) => c.idempotencyKey === made)).toHaveLength(1), WAIT);
+    expect((await flag(OP2, who.id, "payouts", false, "fraud_suspected")).status).toBe(200);
+    await release(made);
+    const refused = await asking;
+    expect([refused.status, refused.code]).toEqual([403, "not_allowed"]);
+    expect((await record(who.id)).stripe_account_id).toBeNull();
+    expect((await stripeCalls("path=/v1/account_links")).filter((c) => (c.idempotencyKey ?? "").startsWith(`podster:${who.id}:`))).toEqual([]);
+
+    // Cleared while the link is made, for an account already held.
+    const { who: other, account } = await onboarded();
+    const idempotencyKey = `po-held-link-${unique()}`;
+    const step = `podster:${other.id}:link_${(await sha256(`payout-link\u0000${idempotencyKey}`)).slice(0, 24)}`;
+    await fault(step, "hold");
+    const linking = onboard(other, idempotencyKey);
+    await vi.waitFor(async () => expect((await stripeCalls("path=/v1/account_links")).filter((c) => c.idempotencyKey === step)).toHaveLength(1), WAIT);
+    expect((await flag(OP2, other.id, "payouts", false, "other")).status).toBe(200);
+    await release(step);
+    const answer = await linking;
+    expect([answer.status, answer.code]).toEqual([403, "not_allowed"]);
+    expect(answer.text).not.toContain("connect.stripe.com");
+    expect((await record(other.id)).stripe_account_id).toBe(account);
   });
 
   it("hands back no link that isn't Stripe's onboarding", async () => {
@@ -350,6 +408,28 @@ describe("readiness", () => {
     expect(await deliver(accountUpdated(account))).toBe(202);
     await alarmPass(principal(who.id));
     expect(await record(who.id)).toMatchObject({ read_failures: 0, due_read_at: null, readiness: "ready" });
+  });
+
+  it("keeps the account due when a nudge lands while the person's own read is under way (review F1)", async () => {
+    const { who, account } = await onboarded();
+    await scriptAccount(account, READY);
+    // The person's read is held with the answer it got, ready. Any read the alarm starts meanwhile is held too.
+    await fault(account, "hold", 2);
+    const before = (await stripeCalls(`id=${account}`)).length;
+    const reading = standing(who);
+    await vi.waitFor(async () => expect((await stripeCalls(`id=${account}`)).length).toBe(before + 1), WAIT);
+    // The account changes, and Stripe says so while that read waits.
+    await scriptAccount(account, { ...READY, currently_due: ["external_account"] });
+    expect(await deliver(accountUpdated(account))).toBe(202);
+    const due = (await record(who.id)).due_read_at;
+    expect(typeof due).toBe("number");
+    await release(account);
+    expect((await reading).body.readiness).toBe("ready");
+    // That read found nothing due, so it settles nothing: the nudge's read is still owed.
+    expect((await record(who.id)).due_read_at).toBe(due);
+    await release(account, true);
+    await alarmPass(principal(who.id));
+    expect(await record(who.id)).toMatchObject({ readiness: "restricted", due_read_at: null });
   });
 
   it("drops a read that began before one already applied", async () => {

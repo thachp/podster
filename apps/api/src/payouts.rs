@@ -10,7 +10,7 @@
 //! - **The Account Link is the person's alone.** It goes back in the answer to the person who asked, and nowhere else.
 //!   This file writes no log line at all (`packages/contracts/check.mjs` holds it to that).
 use crate::error::ApiError;
-use crate::principal::payouts::{call, FLAG, NUDGE, ONBOARD, STANDING};
+use crate::principal::payouts::{call, FLAG, FLAG_RECORDED, NUDGE, ONBOARD, STANDING};
 use crate::stripe::{key_is_test, paid_tasks_on, payments_off};
 use crate::Caller;
 use futures_util::future::{select, Either};
@@ -30,9 +30,14 @@ const MAX_KEY_BYTES: usize = 255;
 /// The nudge route answers the gateway within its wait, as a room's does.
 const PERSON_TIMEOUT_MS: u64 = 3_000;
 
-/// A person's ID, as the gateway names one: `per_…`, addressable.
+/// A person's ID, as the gateway names one: `per_` then letters, digits and `_`, at most 128 bytes. That is narrower than
+/// `crate::valid_id`, which also takes `-`, and exactly what a Stripe idempotency key's record takes
+/// (`podster_egress::stripe::idempotency_key`), so every person who passes here can have an account made.
 pub fn is_person_id(id: &str) -> bool {
-    id.starts_with("per_") && id.len() > 4 && crate::valid_id(id)
+    crate::valid_id(id)
+        && id.strip_prefix("per_").is_some_and(|rest| {
+            !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        })
 }
 
 fn kind(caller: &Caller) -> PrincipalKind {
@@ -165,17 +170,32 @@ pub async fn set_flag(
         return Ok(answer);
     }
     let kept: Value = answer.json().await?;
-    // In the operators' own record too, beside their other actions, once for each change: a retried key changed nothing.
-    // The person's object already holds the change.
-    if kept["changed"].as_bool() == Some(true) {
-        crate::moderation::record_operator_action(
+    // The operators' own record too, beside their other actions, with the reason code. The person's object holds the
+    // change and says whether its record is still owed: a retry with the same key after a failed write writes it then,
+    // so it's never lost. A failure here answers an error, and the change stands. At least once: a write whose
+    // acknowledgement is lost is written again on the retry.
+    if kept["record"].as_bool() == Some(true) {
+        crate::moderation::try_record_operator_action(
             env,
             &caller.id,
             "person",
             person,
             flag.event(approved),
+            reason.name(),
         )
-        .await;
+        .await?;
+        let done = call(
+            env,
+            person,
+            FLAG_RECORDED,
+            &json!({ "person": person, "actor": caller.id, "key": key }),
+        )
+        .await?;
+        if done.status_code() != 200 {
+            return Err(ApiError::internal(
+                "couldn't mark the operator record written",
+            ));
+        }
     }
     Ok(Response::from_json(&kept["flag"])?)
 }

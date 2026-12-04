@@ -18,10 +18,10 @@
 use super::*;
 use crate::stripe::{Failure, Stripe};
 use podster_core::payouts::{
-    due_after_failure, read_applies, readiness_of, standing_reads_again, AccountFacts, Flag,
-    FlagReason, Readiness,
+    due_after_failure, read_applies, read_settles_seen, readiness_of, standing_reads_again,
+    AccountFacts, Flag, FlagReason, Readiness,
 };
-use podster_core::stripe_nudges::{due_after_nudge, read_settles, Outcome};
+use podster_core::stripe_nudges::{due_after_nudge, Outcome};
 use podster_egress::stripe::{self as policy, Answer, ReadKind};
 use sha2::{Digest, Sha256};
 use worker::SqlStorageValue;
@@ -30,6 +30,8 @@ pub(crate) const STANDING: &str = "/internal/payouts-standing";
 pub(crate) const ONBOARD: &str = "/internal/payouts-onboard";
 pub(crate) const FLAG: &str = "/internal/payouts-flag";
 pub(crate) const NUDGE: &str = "/internal/payouts-nudge";
+/// The Worker wrote the operators' record of a flag change: it isn't owed again.
+pub(crate) const FLAG_RECORDED: &str = "/internal/payouts-flag-recorded";
 
 const MAX_KEY_BYTES: usize = 255;
 /// A kept answer to an operator's retried command, as long as a room keeps one.
@@ -64,11 +66,12 @@ CREATE TABLE IF NOT EXISTS payer_flag (
 CREATE TABLE IF NOT EXISTS payout_event (seq INTEGER PRIMARY KEY, type TEXT NOT NULL, actor_id TEXT NOT NULL,
   reason TEXT, at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS payout_command (actor_id TEXT NOT NULL, key TEXT NOT NULL, request_hash TEXT NOT NULL,
-  answer TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (actor_id, key));
+  answer TEXT NOT NULL, created_at INTEGER NOT NULL, recorded INTEGER NOT NULL DEFAULT 0 CHECK (recorded IN (0, 1)),
+  PRIMARY KEY (actor_id, key));
 ";
 
 pub(super) fn handles(path: &str) -> bool {
-    matches!(path, STANDING | ONBOARD | FLAG | NUDGE)
+    matches!(path, STANDING | ONBOARD | FLAG | FLAG_RECORDED | NUDGE)
 }
 
 /// Calls the person's own object.
@@ -175,6 +178,20 @@ impl Principal {
                 self.onboard(&person, &step).await
             }
             FLAG => self.set_flag(&person, &body),
+            FLAG_RECORDED => {
+                if !has_table(&sql, "payout_command")? {
+                    return Err(ApiError::not_found());
+                }
+                exec(
+                    &sql,
+                    "UPDATE payout_command SET recorded = 1 WHERE actor_id = ? AND key = ?",
+                    vec![
+                        body["actor"].as_str().unwrap_or_default().into(),
+                        body["key"].as_str().unwrap_or_default().into(),
+                    ],
+                )?;
+                Ok(json!({ "recorded": true }))
+            }
             NUDGE => self.mark_due(&body).await,
             _ => Err(ApiError::not_found()),
         }
@@ -245,7 +262,9 @@ impl Principal {
                     let before = readiness(Some(&row));
                     let after = readiness_of(ready, int(&row["ever_ready"]) == 1);
                     let due = row["due_read_at"].as_i64();
-                    let settled = seen.is_none_or(|seen| read_settles(due, seen));
+                    // Settled only if the due time is the one this read found: a read that began with none settles none,
+                    // and a nudge that came while it ran keeps the account due, whichever path the read began on.
+                    let settled = read_settles_seen(due, seen);
                     exec(
                         &store,
                         "UPDATE payout_account SET readiness = ?, ever_ready = MAX(ever_ready, ?), transfers_active = ?, applied_seq = ?,
@@ -423,6 +442,8 @@ impl Principal {
             )
             .await
             .map_err(unavailable)?;
+        // Approval is checked again after Stripe's answers: an operator who cleared it meanwhile gets no link handed out.
+        still_approved(&sql)?;
         Ok(json!({
             "url": link["url"],
             "expires_at": link["expires_at"].as_i64().unwrap_or_default().saturating_mul(1000),
@@ -463,6 +484,9 @@ impl Principal {
         let (sql, person) = (self.state.storage().sql(), person.to_string());
         let held = self.in_transaction(move || {
             let row = record(&sql)?.ok_or_else(|| ApiError::internal("no payout record"))?;
+            // Approval is checked again in the transaction that records the account: one cleared while Stripe answered
+            // records nothing. The index row already written routes only to a record that holds no account.
+            still_approved(&sql)?;
             if let Some(held) = text(&row["stripe_account_id"]) {
                 return Ok(json!(held));
             }
@@ -476,6 +500,13 @@ impl Principal {
         })?;
         text(&held).ok_or_else(|| ApiError::internal("no account ID"))
     }
+}
+
+/// Refuses, as policy does, a person whose `payouts_approved` isn't set now.
+fn still_approved(sql: &SqlStorage) -> R<()> {
+    let approved = record(sql)?.is_some_and(|r| int(&r["payouts_approved"]) == 1);
+    podster_policy::payouts::authorize_onboarding(podster_policy::PrincipalKind::Person, approved)
+        .map_err(crate::payouts::refused)
 }
 
 /// The person a record names, as stored.
@@ -508,7 +539,7 @@ fn flag_command(
     )?;
     let kept = rows(
         sql,
-        "SELECT request_hash, answer FROM payout_command WHERE actor_id = ? AND key = ?",
+        "SELECT request_hash, answer, recorded FROM payout_command WHERE actor_id = ? AND key = ?",
         vec![actor.into(), key.into()],
     )?;
     if let Some(row) = kept.first() {
@@ -517,7 +548,8 @@ fn flag_command(
         }
         let kept: Value = serde_json::from_str(row["answer"].as_str().unwrap_or("null"))
             .map_err(|_| ApiError::internal("a kept answer isn't JSON"))?;
-        return Ok(json!({ "flag": kept, "changed": false }));
+        // The change stands; the operators' record of it is owed until the Worker says it's written.
+        return Ok(json!({ "flag": kept, "record": int(&row["recorded"]) == 0 }));
     }
     let on = i64::from(approved);
     match flag {
@@ -572,5 +604,5 @@ fn flag_command(
         "INSERT INTO payout_command (actor_id, key, request_hash, answer, created_at) VALUES (?, ?, ?, ?, ?)",
         vec![actor.into(), key.into(), hash.into(), answer.to_string().into(), now.into()],
     )?;
-    Ok(json!({ "flag": answer, "changed": true }))
+    Ok(json!({ "flag": answer, "record": true }))
 }

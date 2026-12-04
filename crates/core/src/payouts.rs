@@ -104,6 +104,13 @@ pub fn read_applies(seq: i64, applied: i64) -> bool {
     seq > applied
 }
 
+/// Whether a good read settles the account: only if the due time is still exactly the one the read found. A read that
+/// began with none (the person's own read of their standing) settles none, and one that found a due time settles it only
+/// if no nudge changed it meanwhile. A nudge that came while any read ran keeps the account due.
+pub fn read_settles_seen(current: Option<i64>, seen: Option<i64>) -> bool {
+    current == seen
+}
+
 /// The due time after a failed read, and whether the account stops being due. `failures` counts this failure too.
 pub fn due_after_failure(
     current: Option<i64>,
@@ -272,7 +279,10 @@ mod tests {
             },
             AccountFacts::default(),
         ] {
-            assert!(!account_ready(&bad), "{bad:?}");
+            assert!(
+                !account_ready(&bad),
+                "an account missing a fact read as ready"
+            );
         }
     }
 
@@ -316,6 +326,16 @@ mod tests {
         assert!(read_applies(2, 1));
         assert!(!read_applies(1, 2));
         assert!(!read_applies(2, 2));
+    }
+
+    #[test]
+    fn a_nudge_during_any_read_keeps_the_account_due() {
+        assert!(read_settles_seen(None, None));
+        assert!(read_settles_seen(Some(5), Some(5)));
+        // The person's read began with nothing due, and a nudge came while it ran.
+        assert!(!read_settles_seen(Some(7), None));
+        assert!(!read_settles_seen(Some(6), Some(5)));
+        assert!(!read_settles_seen(None, Some(5)));
     }
 
     #[test]

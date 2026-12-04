@@ -573,14 +573,16 @@ mod tests {
         assert!(fields.contains(&("controller[losses][payments]", "application")));
         assert!(fields.contains(&("controller[fees][payer]", "application")));
         assert!(fields.contains(&("controller[requirement_collection]", "stripe")));
-        for (name, _) in fields {
-            assert!(
-                !name.contains("email")
-                    && !name.contains("metadata")
-                    && !name.contains("card_payments"),
-                "{name}"
-            );
-        }
+        // Counted, not printed: no field's name goes into a failure message.
+        let personal = fields
+            .iter()
+            .filter(|(name, _)| {
+                name.contains("email")
+                    || name.contains("metadata")
+                    || name.contains("card_payments")
+            })
+            .count();
+        assert_eq!(personal, 0, "an account asks for nothing personal");
     }
 
     #[test]
@@ -645,9 +647,10 @@ mod tests {
             (Some("account_link"), None, Some(1)),
             (None, Some("https://connect.stripe.com/x"), Some(1)),
         ] {
+            // No case's values go into a failure message.
             assert!(
                 !account_link_matches(object, url, at),
-                "{object:?} {url:?} {at:?}"
+                "a bad link was taken"
             );
         }
     }

@@ -21,11 +21,17 @@ export const FAKE_STRIPE = {
 };
 
 /** How a read of one ID, or a write under one idempotency key, misbehaves, for its next `times` calls. */
-type Fault = { id: string; times: number; kind: "status" | "live" | "other_id" | "wrong_object" };
+type Fault = { id: string; times: number; kind: "status" | "live" | "other_id" | "wrong_object" | "hold" };
 type Call = { method: string; path: string; id: string | null; version: string | null; keyed: boolean; idempotencyKey: string | null; contentType: string | null; body: string };
 
 const calls: Call[] = [];
 const faults: Fault[] = [];
+/**
+ * A `hold` fault (slice P4): the call's answer is made when the call arrives, as Stripe's would be, and handed back only
+ * once the test releases it through `/release`, oldest first, so a test can act while Podster waits on Stripe.
+ */
+const holds = new Map<string, (() => void)[]>();
+const held = (id: string) => new Promise<void>((resolve) => holds.set(id, [...(holds.get(id) ?? []), resolve]));
 const OBJECTS: Record<string, string> = { "checkout/sessions": "checkout.session", payment_intents: "payment_intent", transfers: "transfer", accounts: "account" };
 
 /**
@@ -56,6 +62,13 @@ async function control(request: Request, url: URL) {
   if (url.pathname === "/fault") {
     faults.push((await request.json()) as Fault);
     return json({ ok: true });
+  }
+  if (url.pathname === "/release") {
+    const { id, all } = (await request.json()) as { id: string; all?: boolean };
+    if (all) for (const f of faults) if (f.id === id) f.times = 0;
+    const waiting = holds.get(id) ?? [];
+    for (const resolve of all ? waiting.splice(0) : waiting.splice(0, 1)) resolve();
+    return json({ released: true });
   }
   if (url.pathname === "/account") {
     const { id, ...state } = (await request.json()) as AccountState & { id: string };
@@ -91,6 +104,27 @@ export async function fakeStripe(request: Request): Promise<Response | null> {
     // A write's fault is scripted by its idempotency key, which names Podster's record and the step.
     const fault = faults.find((f) => f.id === call.idempotencyKey && f.times > 0);
     if (fault) fault.times--;
+    if (fault?.kind === "hold") {
+      const answer = await written(call, url, undefined);
+      await held(call.idempotencyKey ?? "");
+      return answer;
+    }
+    return written(call, url, fault);
+  }
+  if (request.method !== "GET" || !read) return json({ error: { type: "invalid_request_error" } }, 404);
+  const [, kind, id] = read;
+  const fault = faults.find((f) => f.id === id && f.times > 0);
+  if (fault) fault.times--;
+  if (fault?.kind === "hold") {
+    const answer = readAnswer(kind, id, undefined);
+    await held(id);
+    return answer;
+  }
+  return readAnswer(kind, id, fault);
+}
+
+async function written(call: Call, url: URL, fault: Fault | undefined): Promise<Response> {
+  {
     if (fault?.kind === "status") return json({ error: { type: "api_error" } }, 500);
     // A connected account (slice P4): one per idempotency key, as Stripe replays a key's answer.
     if (url.pathname === "/v1/accounts") {
@@ -107,10 +141,9 @@ export async function fakeStripe(request: Request): Promise<Response | null> {
     }
     return json({ id: "obj_FakeWrite", object: "fake", ...(fault?.kind === "live" ? { livemode: true } : fault?.kind === "wrong_object" ? {} : { livemode: false }) });
   }
-  if (request.method !== "GET" || !read) return json({ error: { type: "invalid_request_error" } }, 404);
-  const [, kind, id] = read;
-  const fault = faults.find((f) => f.id === id && f.times > 0);
-  if (fault) fault.times--;
+}
+
+function readAnswer(kind: string, id: string, fault: Fault | undefined): Response {
   if (fault?.kind === "status") return json({ error: { type: "api_error" } }, 500);
   if (kind === "accounts") {
     const answer = accountAnswer(id);

@@ -30,7 +30,7 @@ export const PAYMENTS = {
 };
 const NUDGE = "receiveStripeNudge";
 /** The operations a merged slice built. Each summary says so, and no longer that it answers `not_found` until then. */
-const BUILT = ["receiveStripeNudge", "getMyPayouts", "startPayoutOnboarding", "setPersonPayoutsApproval", "setPersonPaidTasksPayer"];
+const BUILT = ["receiveStripeNudge", "getMyPayouts", "startPayoutOnboarding", "setPersonPayoutsApproval", "setPersonPaidTasksPayer", "getTaskPayment", "setTaskBudget", "removeTaskBudget", "startTaskCheckout"];
 /** The kill switch (section 6): these refuse while PAID_TASKS is off; reads, removals, refunds, nudges and operators' flags keep working. */
 const OFF_REFUSES = ["startPayoutOnboarding", "setTaskBudget", "startTaskCheckout", "approveTaskPaymentRelease", "confirmTaskPaymentRelease"];
 /** New money goes in only in a private room; what already exists is never blocked by the room's visibility (ruling M1). */
@@ -43,7 +43,7 @@ export const MONEY_WORDS = /pay|charge|transfer|payee|payout|stripe|budget|check
 export const PERSON_SCHEMAS = ["TaskPayment", "OperatorPayment", "TaskCheckout", "PayoutOnboarding", "PayoutStanding", "PaidTasksFlag"];
 /** Exactly what each holds (ruling L1). */
 export const ALLOWED = {
-  TaskPayment: ["id", "task_id", "status", "version", "amount_minor", "currency", "fee_minor", "payer_id", "payee_id", "funded_at", "release_approved_by", "release_approved_at", "release_confirmed_by", "release_confirmed_at", "transferred_at", "payout_status", "refund_status", "dispute_status", "review_reason", "created_at", "updated_at"],
+  TaskPayment: ["id", "task_id", "status", "version", "amount_minor", "currency", "fee_minor", "payment_method", "payer_id", "payee_id", "funded_at", "failure_code", "release_approved_by", "release_approved_at", "release_confirmed_by", "release_confirmed_at", "transferred_at", "payout_status", "refund_status", "dispute_status", "review_reason", "created_at", "updated_at"],
   PayoutStanding: ["payouts_approved", "paid_tasks_payer", "readiness"],
   TaskPaymentSummary: ["paid", "funded"],
   StripeNudge: ["event_id", "event_type", "object_id", "account_id"],
@@ -143,7 +143,12 @@ export function paidTaskProblems(api, classes, text) {
   const detail = api.components?.responses?.TaskDetail?.content?.["application/json"]?.schema;
   const payment = detail?.properties?.payment;
   if (payment?.$ref !== "#/components/schemas/TaskPaymentSummary") problems.push("TaskDetail.payment: must be the TaskPaymentSummary schema");
-  if (detail?.required?.includes("payment") || !/\*\*not built \(paid tasks, slice P5\)/i.test(payment?.description ?? "")) problems.push("TaskDetail.payment: not built until slice P5, so not required, and its description says so");
+  if (detail?.required?.includes("payment") || !/\*\*built \(paid tasks, slice P5\)/i.test(payment?.description ?? "")) problems.push("TaskDetail.payment: built in slice P5, not required since a public room leaves it out, and its description says so");
+  // Ruling 43 (the owner's decision of 2026-12-04): card for $1,000 or less, ACH Direct Debit over it, funded only on succeeded.
+  const method = schemas.TaskPayment?.properties?.payment_method;
+  if (method?.enum?.join() !== "card,us_bank_account") problems.push("TaskPayment.payment_method: must be exactly card or us_bank_account");
+  const checkout = operations.get("startTaskCheckout")?.op.summary ?? "";
+  for (const phrase of ["card for 100000 cents (1,000 USD) or less, ACH Direct Debit (Stripe's `us_bank_account`) over it", "while it's processing the record stays `checkout_open`, unfunded", "`failure_code` `payment_failed`", "Every one of these checks passes before anything is sent to Stripe"]) if (!checkout.includes(phrase)) problems.push(`startTaskCheckout: its summary must say "${phrase}"`);
   if (!(payment?.description ?? "").includes("Absent in a public room")) problems.push("TaskDetail.payment: must say it's absent in a public room");
   // Section 4.4's reasons and ruling M1's, named only: each joins `Error.code` with the PR that first answers it.
   for (const reason of REASONS) if (!text.includes(`\`${reason}\``)) problems.push(`${reason}: issue 846's reason, named only until it's built, isn't named in the contract`);

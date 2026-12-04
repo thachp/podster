@@ -1,12 +1,13 @@
 import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
-import { alarmQuiet } from "./alarm.ts";
+import { alarmQuiet, manualAlarms } from "./alarm.ts";
 
 // Payouts with `PAID_TASKS` off, as it is in this pool and on staging (issue 846, docs/spec/PAID-TASKS.md section 6; slice
 // P4). The kill switch refuses setting up payouts with `payments_off`, before approval is looked at and with no call to
 // Stripe; the person's read of their standing and the operators' flags keep working. payouts.spec.ts holds the rest, in a
-// pool with it on.
+// pool with it on. A task's budget and its checkout (slice P5) answer `payments_off` too, and its payment's read and an
+// unfunded budget's removal keep working; payments.spec.ts holds the rest.
 
 const BINDINGS = env as any;
 let key: any;
@@ -15,7 +16,8 @@ const OPERATOR = "per_operator_one";
 
 async function assertion(id: string) {
   const now = Math.floor(Date.now() / 1000);
-  return new SignJWT({ kind: "person", org: ORG, orgs: [ORG], admin_orgs: [], org_since: { [ORG]: 1 } })
+  // A room's owner (slice P5's test) is an admin of the organization; nobody else here is.
+  return new SignJWT({ kind: "person", org: ORG, orgs: [ORG], admin_orgs: id.startsWith("per_PofOwner") ? [ORG] : [], org_since: { [ORG]: 1 } })
     .setProtectedHeader({ alg: "EdDSA", kid: "test" }).setIssuer("podster-gateway").setSubject(id).setAudience("podster-api")
     .setIssuedAt(now).setExpirationTime(now + 60).setJti(crypto.randomUUID()).sign(key);
 }
@@ -58,5 +60,23 @@ describe("with PAID_TASKS off", () => {
     expect((await stripeCalls("path=/v1/account_links")).filter((c) => (c.idempotencyKey ?? "").includes(person))).toEqual([]);
     const made = await runInDurableObject(principal(person), (_: any, state: any) => state.storage.sql.exec("SELECT stripe_account_id FROM payout_account").toArray()[0].stripe_account_id);
     expect(made).toBeNull();
+  });
+
+  it("refuses a task's budget and its checkout, keeps its payment's read and removal working, and calls Stripe for nothing", async () => {
+    const owner = `per_PofOwner${Date.now().toString(36)}`;
+    const room = await api(owner, "POST", "/v1/workspaces", { name: "Paid work off" });
+    expect(room.status).toBe(200);
+    const stub = BINDINGS.WORKSPACE.get(BINDINGS.WORKSPACE.idFromName(room.body.id));
+    await manualAlarms(stub);
+    const task = await api(owner, "POST", `/v1/workspaces/${room.body.id}/tasks`, { title: "Paid", instructions: "x" });
+    expect(task.status).toBe(200);
+    const at = (tail: string) => `/v1/workspaces/${room.body.id}/tasks/${task.body.id}/payment${tail}`;
+    expect((await api(owner, "PUT", at(""), { amount_minor: 2500, currency: "usd", version: null })).code).toBe("payments_off");
+    expect((await api(owner, "POST", at("/checkout"), { version: 1 })).code).toBe("payments_off");
+    const read = await api(owner, "GET", at(""));
+    expect([read.status, read.body]).toEqual([200, { paid: false, funded: false }]);
+    expect((await api(owner, "DELETE", at(""), { version: 1 })).code).toBe("not_found");
+    expect((await stripeCalls("path=/v1/checkout/sessions")).filter((c) => (c.body ?? "").includes(task.body.id))).toEqual([]);
+    await alarmQuiet(stub);
   });
 });

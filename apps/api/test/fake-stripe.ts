@@ -53,6 +53,18 @@ const accountAnswer = (id: string) => {
     requirements: { currently_due: state.currently_due, past_due: state.past_due, disabled_reason: state.disabled_reason },
   };
 };
+/**
+ * A Checkout Session and a PaymentIntent as reads answer them (slice P5), scripted by a test through `/session` and
+ * `/intent`. A session made here starts `open`, with no PaymentIntent yet, as Stripe's does in `payment` mode until the
+ * payer confirms. Only the fields Podster reads are made up here; an ID the test never made or scripted answers as before.
+ */
+type SessionState = { status?: string; payment_intent?: string | null; url?: string; expires_at?: number };
+type IntentState = { status?: string; latest_charge?: string | null; amount?: number; currency?: string };
+const sessions = new Map<string, SessionState>();
+const intents = new Map<string, IntentState>();
+/** The session a made-up idempotency key makes, the same one every time, as Stripe's replay of a key answers. */
+const sessionFor = async (key: string) => `cs_test_Fake${[...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key)))].slice(0, 8).map((b) => b.toString(16).padStart(2, "0")).join("")}`;
+
 /** The account a made-up idempotency key makes, the same one every time, as Stripe's replay of a key answers. */
 const accountFor = async (key: string) => `acct_Fake${[...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key)))].slice(0, 8).map((b) => b.toString(16).padStart(2, "0")).join("")}`;
 
@@ -73,6 +85,16 @@ async function control(request: Request, url: URL) {
   if (url.pathname === "/account") {
     const { id, ...state } = (await request.json()) as AccountState & { id: string };
     accounts.set(id, state);
+    return json({ ok: true });
+  }
+  if (url.pathname === "/session") {
+    const { id, ...state } = (await request.json()) as SessionState & { id: string };
+    sessions.set(id, { ...(sessions.get(id) ?? {}), ...state });
+    return json({ ok: true });
+  }
+  if (url.pathname === "/intent") {
+    const { id, ...state } = (await request.json()) as IntentState & { id: string };
+    intents.set(id, { ...(intents.get(id) ?? {}), ...state });
     return json({ ok: true });
   }
   if (url.pathname === "/calls") {
@@ -132,6 +154,14 @@ async function written(call: Call, url: URL, fault: Fault | undefined): Promise<
       const country = new URLSearchParams(call.body).get("country") ?? undefined;
       return json({ ...accountAnswer(id), country, ...(fault?.kind === "live" ? { livemode: true } : fault?.kind === "wrong_object" ? { object: "fake" } : {}) });
     }
+    // A Checkout Session (slice P5): one per idempotency key, as Stripe replays a key's answer. Its URL is made up, on
+    // Stripe-hosted Checkout's host.
+    if (url.pathname === "/v1/checkout/sessions") {
+      const id = await sessionFor(call.idempotencyKey ?? "");
+      if (!sessions.has(id)) sessions.set(id, { status: "open", payment_intent: null, url: `https://checkout.stripe.com/c/pay/${id}#fidFake`, expires_at: 2000000000 });
+      const state = sessions.get(id) ?? {};
+      return json({ id, object: "checkout.session", livemode: fault?.kind === "live", status: state.status, payment_intent: state.payment_intent ?? null, url: fault?.kind === "other_id" ? "https://evil.example/pay" : state.url, expires_at: state.expires_at });
+    }
     // An Account Link (slice P4): Stripe's answer has no ID and no `livemode`. The URL is made up, on Stripe's onboarding host.
     if (url.pathname === "/v1/account_links") {
       const account = new URLSearchParams(call.body).get("account") ?? "";
@@ -149,7 +179,9 @@ function readAnswer(kind: string, id: string, fault: Fault | undefined): Respons
     const answer = accountAnswer(id);
     return json({ ...answer, ...(fault?.kind === "other_id" ? { id: `${id}x` } : {}), ...(fault?.kind === "wrong_object" ? { object: "charge" } : {}), ...(fault?.kind === "live" ? { livemode: true } : {}) });
   }
+  const scripted = kind === "checkout/sessions" ? sessions.get(id) : kind === "payment_intents" ? intents.get(id) : undefined;
   return json({
+    ...(scripted ?? {}),
     id: fault?.kind === "other_id" ? `${id}x` : id,
     object: fault?.kind === "wrong_object" ? "charge" : OBJECTS[kind],
     livemode: fault?.kind === "live",

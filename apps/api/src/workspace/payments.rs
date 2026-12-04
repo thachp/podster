@@ -1,26 +1,505 @@
-//! A task's payment record and Stripe (issue 846, docs/spec/PAID-TASKS.md sections 3.1 and 3.2; slice P3).
+//! A task's payment record and Stripe (issue 846, docs/spec/PAID-TASKS.md sections 2.3, 3.1, 3.2 and 4.4; slices P3 and
+//! P5).
+//!
+//! **The routes** (slice P5): `getTaskPayment`, `setTaskBudget`, `removeTaskBudget` and `startTaskCheckout`. People only,
+//! by kind first (`person_only`); then the test-key guard (`payments_off`); then, for a new budget and a checkout, the kill
+//! switch and the room's visibility (`payments_off` while `PAID_TASKS` isn't `"true"`, and in a public room). Who may do
+//! what is `podster_policy::payments`; what each does to the record is `podster_core::payments`.
+//!
+//! **Funding** goes in this order, and nothing is sent to Stripe until every check has passed: the room's row checks
+//! (`decide_checkout`), the payer's `paid_tasks_payer` and the payee's readiness from their own objects, the pilot's limits
+//! from its ledger (`crate::principal::payment_ledger`), then the command's own transaction, which checks the rows again
+//! and commits `checkout_open` with the payee locked. Only then is the Checkout Session made, keyed by the record's ID and
+//! its attempt (`checkout_<n>`), so a retried command makes one session; or, when the record holds an open one, read back.
+//! Card for $1,000 or less, ACH Direct Debit over it (ruling 43). The session's URL is a bearer link: it goes back in the
+//! answer to the payer and nowhere else, never into a log, an event, a kept answer or the room.
 //!
 //! **A nudge** marks the record as due a read, and does nothing else. The room takes one only for an object that is one of
 //! the record's own Stripe IDs (its Checkout Session, PaymentIntent, charge or transfer), for the task the index named,
 //! so `stripe_object_index`, which authorizes nothing, can only send a nudge somewhere that drops it.
 //!
 //! **A read** happens on the room's alarm: each due record's own objects are read from Stripe with Podster's key, and
-//! only an answer that is the object asked for, in test mode, counts. A read settles the record only if no nudge came
-//! while it ran, so duplicate, late and out-of-order nudges all end in the same state (`podster_core::stripe_nudges`).
-//! In this slice a read moves nothing but `last_read_at`: what a read finds moves the payment's state from slice P5 on,
-//! through `crates/core`'s state machine. While `STRIPE_API_KEY` isn't a test key nothing is read, and the alarm isn't
-//! woken for it.
+//! only an answer that is the object asked for, in test mode, counts. The session's PaymentIntent and the PaymentIntent's
+//! charge, once read, are kept on the record and indexed, so their nudges reach it (PR 916's review, F3). What the read
+//! says moves the record through `podster_core::payments::observe`: funded only on `succeeded`; an ACH debit `processing`
+//! stays `checkout_open`; one that fails after Checkout completed goes back to `checkout_open` with `payment_failed` and an
+//! ID-only event to the payer; an expired session goes back to `budgeted`. A read settles the record only if no nudge came
+//! while it ran and the record's version didn't change, so duplicate, late and out-of-order nudges all end in the same
+//! state. A record waiting on Stripe is read again every hour even with no nudge, and one whose reads keep failing stops
+//! being due after twelve, until the next nudge (F4.1). While `STRIPE_API_KEY` isn't a test key nothing is read, and the
+//! alarm isn't woken for it.
 //!
 //! Logs carry the record's ID and fixed codes. Never an amount, a URL, a key or anything Stripe answered.
 use super::*;
-use crate::stripe::Stripe;
-use podster_core::stripe_nudges::{
-    acts_on, due_after_failed_read, due_after_nudge, read_settles, Outcome, MAX_READS_PER_PASS,
+use crate::principal::payment_ledger;
+use crate::principal::payouts::{PAYEE_STANDING, PAYER_STANDING};
+use crate::stripe::{key_is_test, paid_tasks_on, payments_off, Failure, Stripe};
+use podster_core::payments::{
+    after_read, checkout_step, decide_budget, decide_checkout, decide_remove, decide_standing,
+    due_after_nudge, due_after_settled_read, method_for, observe, summary_funded,
+    task_move_allowed, waits_on_stripe, BudgetMove, CheckoutFacts, CheckoutMove, Found,
+    Observed as Seen, PaymentRefusal, ReadMove, Standing, Status, TaskMove, FAILURE_PAYMENT_FAILED,
+    MAX_BUDGET_MINOR, OPEN_RECHECK_MS, REVIEW_AMOUNT_MISMATCH, REVIEW_PAYMENT_FAILED,
 };
-use podster_egress::stripe::ReadKind;
+use podster_core::stripe_nudges::{acts_on, read_settles, Outcome, MAX_READS_PER_PASS};
+use podster_egress::stripe::{self as policy, Answer, ReadKind};
+
+/// The actor of what a read of Stripe did: Podster itself, never a person.
+const PODSTER: &str = "podster";
+const BUDGET_SET: &str = "payment.budget_set";
+const BUDGET_REMOVED: &str = "payment.budget_removed";
+const CHECKOUT_STARTED: &str = "payment.checkout_started";
+const FUNDED: &str = "payment.funded";
+const CHECKOUT_EXPIRED: &str = "payment.checkout_expired";
+const FAILED: &str = "payment.failed";
+const NEEDS_REVIEW: &str = "payment.needs_review";
+
+/// Which payment command a route is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum PaymentRoute {
+    SetBudget,
+    RemoveBudget,
+    Checkout,
+}
 
 fn now() -> i64 {
     Date::now().as_millis() as i64
+}
+
+fn refused(refusal: PaymentRefusal) -> ApiError {
+    ApiError::api(refusal.status(), refusal.code())
+}
+
+/// The record of a task, with its funding row (step 97) beside it.
+fn load(sql: &SqlStorage, task_id: &str) -> R<Option<Value>> {
+    Ok(rows(
+        sql,
+        "SELECT p.*, COALESCE(f.checkout_attempt, 0) AS checkout_attempt, f.failure_code, COALESCE(f.read_failures, 0) AS read_failures
+           FROM task_payment p LEFT JOIN task_payment_funding f ON f.payment_id = p.id WHERE p.task_id = ?",
+        vec![task_id.into()],
+    )?
+    .into_iter()
+    .next())
+}
+
+fn load_by_id(sql: &SqlStorage, id: &str) -> R<Option<Value>> {
+    Ok(rows(
+        sql,
+        "SELECT p.*, COALESCE(f.checkout_attempt, 0) AS checkout_attempt, f.failure_code, COALESCE(f.read_failures, 0) AS read_failures
+           FROM task_payment p LEFT JOIN task_payment_funding f ON f.payment_id = p.id WHERE p.id = ?",
+        vec![id.into()],
+    )?
+    .into_iter()
+    .next())
+}
+
+fn status_of(row: &Value) -> R<Status> {
+    row["status"]
+        .as_str()
+        .and_then(Status::from_name)
+        .ok_or_else(|| ApiError::internal("a payment record in no known state"))
+}
+
+fn found_of(row: &Value) -> R<Found<'_>> {
+    Ok(Found {
+        status: status_of(row)?,
+        version: int(&row["version"]),
+        payer: row["payer_person_id"].as_str().unwrap_or_default(),
+        payee: row["payee_person_id"].as_str(),
+        has_session: row["checkout_session_id"].is_string(),
+        failed: row["failure_code"].as_str() == Some(FAILURE_PAYMENT_FAILED),
+    })
+}
+
+/// The contract's `TaskPayment`: no Stripe ID, URL, name or email.
+fn record_json(row: &Value) -> Value {
+    json!({
+        "id": row["id"], "task_id": row["task_id"], "status": row["status"], "version": row["version"],
+        "amount_minor": row["amount_minor"], "currency": row["currency"], "fee_minor": row["fee_minor"],
+        "payment_method": method_for(int(&row["amount_minor"])).name(),
+        "payer_id": row["payer_person_id"], "payee_id": row["payee_person_id"], "funded_at": row["funded_at"],
+        "failure_code": row["failure_code"],
+        "release_approved_by": row["release_approved_by"], "release_approved_at": row["release_approved_at"],
+        "release_confirmed_by": row["release_confirmed_by"], "release_confirmed_at": row["release_confirmed_at"],
+        "transferred_at": row["transferred_at"], "payout_status": row["payout_status"],
+        "refund_status": row["refund_status"], "dispute_status": row["dispute_status"],
+        "review_reason": row["review_reason"], "created_at": row["created_at"], "updated_at": row["updated_at"],
+    })
+}
+
+/// The contract's `TaskPaymentSummary`: whether the task is paid and funded, and nothing else.
+fn summary(row: Option<&Value>) -> R<Value> {
+    Ok(match row {
+        None => json!({ "paid": false, "funded": false }),
+        Some(row) => json!({
+            "paid": true,
+            "funded": summary_funded(status_of(row)?, row["funded_at"].as_i64(), row["review_reason"].as_str()),
+        }),
+    })
+}
+
+fn is_public(sql: &SqlStorage) -> R<bool> {
+    Ok(rows(sql, "SELECT visibility FROM workspace", vec![])?
+        .first()
+        .is_some_and(|r| r["visibility"].as_str() == Some("public")))
+}
+
+/// `get_task`'s `payment`, for anyone who may read the task, an agent included: `paid` and `funded`. Absent in a public
+/// room, for every reader.
+pub(super) fn with_task(sql: &SqlStorage, mut read: Value) -> R<Value> {
+    if is_public(sql)? {
+        return Ok(read);
+    }
+    let Some(task) = read["task"]["id"].as_str().map(str::to_string) else {
+        return Ok(read);
+    };
+    read["payment"] = summary(load(sql, &task)?.as_ref())?;
+    Ok(read)
+}
+
+/// The payee lock and funding, for a task command (`podster_core::payments::task_move_allowed`): while Checkout is open or
+/// the task is funded, only the locked payee accepts, the task is offered to no one else and isn't given back
+/// (`payment_locked`); and an accept waits for funding (`payment_not_funded`), an ACH debit still processing included.
+pub(super) fn guard_task_move(sql: &SqlStorage, task_id: &str, task_move: TaskMove<'_>) -> R<()> {
+    let row = load(sql, task_id)?;
+    let record = match &row {
+        Some(row) => Some((status_of(row)?, row["payee_person_id"].as_str())),
+        None => None,
+    };
+    task_move_allowed(record, task_move).map_err(refused)
+}
+
+/// Whether any task here has a payment record that isn't final, which keeps the room from going public or being
+/// deleted (`payments_open`).
+pub(super) fn require_none_open(sql: &SqlStorage) -> R<()> {
+    let open = rows(
+        sql,
+        "SELECT 1 FROM task_payment WHERE status NOT IN ('paid_out', 'refunded') LIMIT 1",
+        vec![],
+    )?;
+    if open.is_empty() {
+        Ok(())
+    } else {
+        Err(ApiError::api(409, "payments_open"))
+    }
+}
+
+/// The pilot's largest budget. Test builds only: a room holding `test_paid_tasks_max_budget` takes its amount instead, so a
+/// test can fund an amount over $1,000 and see ACH Direct Debit chosen. Everywhere else it's the pilot's 500 USD.
+fn max_budget(sql: &SqlStorage) -> R<i64> {
+    #[cfg(feature = "failpoints")]
+    if has_test_table(sql, "test_paid_tasks_max_budget")? {
+        if let Some(max) = rows(sql, "SELECT amount FROM test_paid_tasks_max_budget", vec![])?
+            .first()
+            .and_then(|r| r["amount"].as_i64())
+        {
+            return Ok(max);
+        }
+    }
+    let _ = sql;
+    Ok(MAX_BUDGET_MINOR)
+}
+
+/// The ledger's object. Test builds only: a room holding `test_payment_ledger` names its own, so tests running at the same
+/// time don't share the pilot's limits.
+fn ledger_name(sql: &SqlStorage) -> R<String> {
+    #[cfg(feature = "failpoints")]
+    if has_test_table(sql, "test_payment_ledger")? {
+        if let Some(name) = rows(sql, "SELECT name FROM test_payment_ledger", vec![])?
+            .first()
+            .and_then(|r| text(&r["name"]))
+        {
+            return Ok(name);
+        }
+    }
+    let _ = sql;
+    Ok(payment_ledger::LEDGER.to_string())
+}
+
+#[cfg(feature = "failpoints")]
+fn has_test_table(sql: &SqlStorage, name: &str) -> R<bool> {
+    Ok(!rows(
+        sql,
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?",
+        vec![name.into()],
+    )?
+    .is_empty())
+}
+
+/// The person who would be paid: the assignee, when that's a person still in the room. An agent's controlling person isn't
+/// something the room holds before the agent acts, so a task offered to an agent has no payee yet (`payee_not_ready`).
+fn payee_of(sql: &SqlStorage, task: &Task) -> R<Option<String>> {
+    let Some(assignee) = task.assignee.as_deref() else {
+        return Ok(None);
+    };
+    Ok(match participant(sql, assignee)? {
+        Some((kind, _)) if kind == "person" => Some(assignee.to_string()),
+        _ => None,
+    })
+}
+
+/// Records a payment event: IDs only, the payer as its subject, delivered to `to` when they're still here.
+fn event(
+    sql: &SqlStorage,
+    kind: &str,
+    actor: &str,
+    payer: &str,
+    task_id: &str,
+    to: Option<&str>,
+    now: i64,
+) -> R<()> {
+    let recipients: Vec<String> = match to {
+        Some(to) if to != actor && participant(sql, to)?.is_some() => vec![to.to_string()],
+        _ => vec![],
+    };
+    store::record_event_with_id(
+        sql,
+        kind,
+        actor,
+        Some(payer),
+        Some(task_id),
+        &Transition::NONE,
+        recipients,
+        now,
+    )?;
+    Ok(())
+}
+
+/// The task, if the caller may read it, and the caller as a person who may use payment routes.
+fn readable_task(sql: &SqlStorage, caller: &Caller, task_id: &str) -> R<Task> {
+    let task = load_task(sql, task_id)?.ok_or_else(ApiError::task_not_found)?;
+    ApiError::from_verdict(authorize_task(caller, &task, TaskAction::Read))?;
+    Ok(task)
+}
+
+/// Exactly `amount_minor`, `currency` and `version`.
+fn budget_body(body: &Value) -> R<(i64, String, Option<i64>)> {
+    let fields = body
+        .as_object()
+        .filter(|f| {
+            f.len() == 3
+                && f.contains_key("amount_minor")
+                && f.contains_key("currency")
+                && f.contains_key("version")
+        })
+        .ok_or_else(ApiError::invalid_argument)?;
+    let amount = fields["amount_minor"]
+        .as_i64()
+        .filter(|a| *a >= 1)
+        .ok_or_else(ApiError::invalid_argument)?;
+    let currency = fields["currency"]
+        .as_str()
+        .ok_or_else(ApiError::invalid_argument)?
+        .to_string();
+    let version = match &fields["version"] {
+        Value::Null => None,
+        v => Some(
+            v.as_i64()
+                .filter(|v| *v >= 1)
+                .ok_or_else(ApiError::invalid_argument)?,
+        ),
+    };
+    Ok((amount, currency, version))
+}
+
+/// Exactly `version`.
+fn version_body(body: &Value) -> R<i64> {
+    body.as_object()
+        .filter(|f| f.len() == 1)
+        .and_then(|f| f.get("version"))
+        .and_then(Value::as_i64)
+        .filter(|v| *v >= 1)
+        .ok_or_else(ApiError::invalid_argument)
+}
+
+/// `setTaskBudget`, in the command's transaction. The caller's `paid_tasks_payer` was read from their own object first.
+fn set_budget(
+    sql: &SqlStorage,
+    caller: &Caller,
+    task_id: &str,
+    body: &Value,
+    max: i64,
+    now: i64,
+) -> R<Value> {
+    let task = readable_task(sql, caller, task_id)?;
+    if !podster_policy::payments::may_set_budget(caller, &task) {
+        return Err(ApiError::not_allowed());
+    }
+    let (amount, currency, version) = budget_body(body)?;
+    let row = load(sql, task_id)?;
+    let found = row.as_ref().map(found_of).transpose()?;
+    let made =
+        decide_budget(found, version, task.status, amount, &currency, max).map_err(refused)?;
+    let id = match (made, &row) {
+        (BudgetMove::Create, _) => {
+            let id = format!("pay_{}", uuid::Uuid::new_v4().simple());
+            exec(
+                sql,
+                "INSERT INTO task_payment (id, task_id, payer_person_id, amount_minor, currency, fee_minor, status, version, created_at, updated_at)
+                   VALUES (?, ?, ?, ?, 'usd', 0, 'budgeted', 1, ?, ?)",
+                vec![id.as_str().into(), task_id.into(), caller.id.as_str().into(), amount.into(), now.into(), now.into()],
+            )?;
+            exec(
+                sql,
+                "INSERT INTO task_payment_funding (payment_id) VALUES (?)",
+                vec![id.as_str().into()],
+            )?;
+            id
+        }
+        (BudgetMove::Change, Some(row)) => {
+            let id =
+                text(&row["id"]).ok_or_else(|| ApiError::internal("a payment without an ID"))?;
+            exec(
+                sql,
+                "UPDATE task_payment SET amount_minor = ?, payer_person_id = ?, version = version + 1, updated_at = ? WHERE id = ?",
+                vec![amount.into(), caller.id.as_str().into(), now.into(), id.as_str().into()],
+            )?;
+            id
+        }
+        (BudgetMove::Change, None) => return Err(ApiError::internal("a change to no record")),
+    };
+    event(sql, BUDGET_SET, &caller.id, &caller.id, task_id, None, now)?;
+    let row = load_by_id(sql, &id)?.ok_or_else(|| ApiError::internal("a budget not kept"))?;
+    Ok(record_json(&row))
+}
+
+/// `removeTaskBudget`, in the command's transaction. Answers the record's ID beside the summary, for the ledger.
+fn remove_budget(
+    sql: &SqlStorage,
+    caller: &Caller,
+    task_id: &str,
+    body: &Value,
+    now: i64,
+) -> R<Value> {
+    readable_task(sql, caller, task_id)?;
+    let version = version_body(body)?;
+    let row = load(sql, task_id)?;
+    if let Some(row) = &row {
+        if !podster_policy::payments::may_remove_budget(
+            caller,
+            row["payer_person_id"].as_str().unwrap_or_default(),
+        ) {
+            return Err(ApiError::not_allowed());
+        }
+    }
+    decide_remove(row.as_ref().map(found_of).transpose()?, version).map_err(refused)?;
+    let row = row.ok_or_else(|| ApiError::internal("a removal of no record"))?;
+    let id = text(&row["id"]).unwrap_or_default();
+    let payer = text(&row["payer_person_id"]).unwrap_or_default();
+    exec(
+        sql,
+        "DELETE FROM task_payment_funding WHERE payment_id = ?",
+        vec![id.as_str().into()],
+    )?;
+    exec(
+        sql,
+        "DELETE FROM task_payment WHERE id = ?",
+        vec![id.as_str().into()],
+    )?;
+    event(
+        sql,
+        BUDGET_REMOVED,
+        &caller.id,
+        &payer,
+        task_id,
+        Some(&payer),
+        now,
+    )?;
+    owe_ledger_close(sql, &id, now)?;
+    Ok(json!({ "paid": false, "funded": false }))
+}
+
+/// Owes the ledger the close of a record's reservation, in the caller's transaction (the lifecycle checklist's
+/// at-least-once rule; PR 955's review, L2). The room then closes it, and keeps trying on its alarm until the ledger says
+/// it's closed. Closing twice is closing once.
+fn owe_ledger_close(sql: &SqlStorage, payment: &str, now: i64) -> R<()> {
+    let ledger = ledger_name(sql)?;
+    exec(
+        sql,
+        "INSERT OR REPLACE INTO payment_ledger_close_owed (payment_id, ledger, next_attempt_at) VALUES (?, ?, ?)",
+        vec![payment.into(), ledger.as_str().into(), now.into()],
+    )
+}
+
+/// What the row checks found for a checkout, before anything outside the room is asked.
+struct CheckoutPlan {
+    payment: String,
+    payer: String,
+    payee: String,
+    amount: i64,
+}
+
+/// `startTaskCheckout`'s row checks, as `decide_checkout` makes them.
+fn checkout_rows(
+    sql: &SqlStorage,
+    caller: &Caller,
+    task_id: &str,
+    version: i64,
+) -> R<(CheckoutMove, CheckoutPlan)> {
+    let task = readable_task(sql, caller, task_id)?;
+    let row = load(sql, task_id)?;
+    let payee = payee_of(sql, &task)?;
+    let facts = CheckoutFacts {
+        found: row.as_ref().map(found_of).transpose()?,
+        expected_version: version,
+        caller: &caller.id,
+        task_status: task.status,
+        payee: payee.as_deref(),
+    };
+    let made = decide_checkout(&facts).map_err(refused)?;
+    let row = row.ok_or_else(|| ApiError::internal("a checkout of no record"))?;
+    Ok((
+        made,
+        CheckoutPlan {
+            payment: text(&row["id"]).unwrap_or_default(),
+            payer: caller.id.clone(),
+            payee: payee.unwrap_or_default(),
+            amount: int(&row["amount_minor"]),
+        },
+    ))
+}
+
+/// `startTaskCheckout`'s commit: the rows checked again, then `checkout_open` with the payee and their account locked. A
+/// record that was `budgeted`, or whose debit failed, gets its next attempt; one opened before whose session was never
+/// recorded keeps its attempt, so Stripe answers the same session.
+fn open_checkout(
+    sql: &SqlStorage,
+    caller: &Caller,
+    task_id: &str,
+    version: i64,
+    account: &str,
+    now: i64,
+) -> R<Value> {
+    let (made, plan) = checkout_rows(sql, caller, task_id, version)?;
+    if made == CheckoutMove::Open {
+        let row =
+            load(sql, task_id)?.ok_or_else(|| ApiError::internal("a checkout of no record"))?;
+        let fresh = status_of(&row)? == Status::Budgeted || !row["failure_code"].is_null();
+        let attempt = int(&row["checkout_attempt"]) + i64::from(fresh);
+        exec(
+            sql,
+            "UPDATE task_payment SET status = 'checkout_open', payee_person_id = ?, payee_account_id = ?, checkout_session_id = NULL,
+               payment_intent_id = NULL, charge_id = NULL, version = version + 1, updated_at = ? WHERE id = ?",
+            vec![plan.payee.as_str().into(), account.into(), now.into(), plan.payment.as_str().into()],
+        )?;
+        exec(
+            sql,
+            "INSERT INTO task_payment_funding (payment_id, checkout_attempt, failure_code) VALUES (?, ?, NULL)
+               ON CONFLICT (payment_id) DO UPDATE SET checkout_attempt = excluded.checkout_attempt, failure_code = NULL",
+            vec![plan.payment.as_str().into(), attempt.max(1).into()],
+        )?;
+        event(
+            sql,
+            CHECKOUT_STARTED,
+            &caller.id,
+            &caller.id,
+            task_id,
+            None,
+            now,
+        )?;
+    }
+    let row = load(sql, task_id)?.ok_or_else(|| ApiError::internal("a checkout not kept"))?;
+    Ok(record_json(&row))
 }
 
 /// The room's side of a nudge, in a transaction of its own.
@@ -37,8 +516,9 @@ fn mark_due(sql: &SqlStorage, body: &Value, now: i64) -> R<Outcome> {
     }
     let found = rows(
         sql,
-        "SELECT id, due_read_at FROM task_payment WHERE task_id = ?
-           AND (checkout_session_id = ? OR payment_intent_id = ? OR charge_id = ? OR transfer_id = ?)",
+        "SELECT p.id, p.due_read_at, COALESCE(f.read_failures, 0) AS read_failures FROM task_payment p
+           LEFT JOIN task_payment_funding f ON f.payment_id = p.id WHERE p.task_id = ?
+           AND (p.checkout_session_id = ? OR p.payment_intent_id = ? OR p.charge_id = ? OR p.transfer_id = ?)",
         vec![
             task.into(),
             object.into(),
@@ -51,91 +531,273 @@ fn mark_due(sql: &SqlStorage, body: &Value, now: i64) -> R<Outcome> {
         return Ok(Outcome::NoRecord);
     };
     let id = text(&record["id"]).ok_or_else(|| ApiError::internal("payment without an ID"))?;
-    let due = due_after_nudge(record["due_read_at"].as_i64(), now);
+    let current = record["due_read_at"].as_i64();
+    let backing_off = int(&record["read_failures"]) > 0 && current.is_some();
+    let due = due_after_nudge(current, now, backing_off);
     exec(
         sql,
         "UPDATE task_payment SET due_read_at = ? WHERE id = ?",
-        vec![due.into(), id.into()],
+        vec![due.into(), id.as_str().into()],
     )?;
+    // A nudge to a record that gave up after its failed reads starts them over (F4.1); one still backing off keeps its count.
+    if current.is_none() {
+        exec(
+            sql,
+            "UPDATE task_payment_funding SET read_failures = 0 WHERE payment_id = ?",
+            vec![id.into()],
+        )?;
+    }
     Ok(Outcome::MarkedDue)
 }
 
-/// When the next read is due, for the alarm. `None` when nothing is.
+/// When the next read, or the next owed ledger close, is due, for the alarm. `None` when nothing is.
 pub(super) fn next_read_due(sql: &SqlStorage) -> R<Option<i64>> {
     Ok(rows(
         sql,
-        "SELECT min(due_read_at) AS due FROM task_payment WHERE due_read_at IS NOT NULL",
+        "SELECT min(due) AS due FROM (SELECT min(due_read_at) AS due FROM task_payment WHERE due_read_at IS NOT NULL
+           UNION ALL SELECT min(next_attempt_at) AS due FROM payment_ledger_close_owed)",
         vec![],
     )?
     .first()
     .and_then(|row| row["due"].as_i64()))
 }
 
-/// One due record's own Stripe objects.
+/// One due record's own Stripe objects, and what it was when the read began.
+#[derive(Clone)]
 struct Due {
     id: String,
+    task: String,
     /// The due time the read found, which settles the record only if no nudge has changed it since.
     seen: i64,
-    objects: Vec<(ReadKind, String)>,
+    /// The record's version when the read began: a command since makes the read old news.
+    version: i64,
+    session: Option<String>,
+    intent: Option<String>,
+    charge: Option<String>,
+    transfer: Option<String>,
 }
 
 fn due_records(sql: &SqlStorage, now: i64) -> R<Vec<Due>> {
     let found = rows(
         sql,
-        "SELECT id, due_read_at, checkout_session_id, payment_intent_id, transfer_id FROM task_payment
+        "SELECT id, task_id, due_read_at, version, checkout_session_id, payment_intent_id, charge_id, transfer_id FROM task_payment
            WHERE due_read_at IS NOT NULL AND due_read_at <= ? ORDER BY due_read_at, id LIMIT ?",
         vec![now.into(), (MAX_READS_PER_PASS as i64).into()],
     )?;
     Ok(found
         .iter()
         .filter_map(|row| {
-            let objects = [
-                (ReadKind::CheckoutSession, "checkout_session_id"),
-                (ReadKind::PaymentIntent, "payment_intent_id"),
-                (ReadKind::Transfer, "transfer_id"),
-            ]
-            .into_iter()
-            .filter_map(|(kind, column)| Some((kind, text(&row[column])?)))
-            .collect();
             Some(Due {
                 id: text(&row["id"])?,
+                task: text(&row["task_id"])?,
                 seen: row["due_read_at"].as_i64()?,
-                objects,
+                version: int(&row["version"]),
+                session: text(&row["checkout_session_id"]),
+                intent: text(&row["payment_intent_id"]),
+                charge: text(&row["charge_id"]),
+                transfer: text(&row["transfer_id"]),
             })
         })
         .collect())
 }
 
-/// After a read that started at `started` and found the record due at `seen`: settled if it was good and no nudge came
-/// since, due again later if it wasn't, and left as a nudge since made it.
-fn settle(sql: &SqlStorage, id: &str, seen: i64, started: i64, good: bool) -> R<()> {
-    let found = rows(
-        sql,
-        "SELECT due_read_at FROM task_payment WHERE id = ?",
-        vec![id.into()],
-    )?;
-    let Some(row) = found.first() else {
-        return Ok(());
+/// What one pass read of a record's objects.
+#[derive(Clone, Default)]
+struct Read {
+    session: Option<String>,
+    intent_status: Option<String>,
+    /// The PaymentIntent's `amount` and `currency`, compared with the record's before anything is funded (L3).
+    intent_amount: Option<i64>,
+    intent_currency: Option<String>,
+    /// A PaymentIntent the session named that the record didn't hold yet.
+    learned_intent: Option<String>,
+    /// A charge the PaymentIntent named that the record didn't hold yet.
+    learned_charge: Option<String>,
+}
+
+/// Reads the record's own objects: its session, then its PaymentIntent (the one it holds, or the one its session names),
+/// then its transfer. The first failure stops the pass.
+async fn read_objects(stripe: &Stripe, due: &Due) -> std::result::Result<Read, Failure> {
+    let mut read = Read::default();
+    let mut intent = due.intent.clone();
+    if let Some(session) = &due.session {
+        let answer = stripe.read(ReadKind::CheckoutSession, session).await?;
+        read.session = text(&answer["status"]);
+        if intent.is_none() {
+            read.learned_intent = answer["payment_intent"]
+                .as_str()
+                .filter(|id| policy::is_id_of(id, "pi"))
+                .map(str::to_string);
+            intent = read.learned_intent.clone();
+        }
+    }
+    if let Some(intent) = &intent {
+        let answer = stripe.read(ReadKind::PaymentIntent, intent).await?;
+        read.intent_status = text(&answer["status"]);
+        read.intent_amount = answer["amount"].as_i64();
+        read.intent_currency = text(&answer["currency"]);
+        if due.charge.is_none() {
+            // A card's charge is `ch_`; an ACH debit's is `py_`.
+            read.learned_charge = answer["latest_charge"]
+                .as_str()
+                .filter(|id| policy::is_id_of(id, "ch") || policy::is_id_of(id, "py"))
+                .map(str::to_string);
+        }
+    }
+    if let Some(transfer) = &due.transfer {
+        stripe.read(ReadKind::Transfer, transfer).await?;
+    }
+    Ok(read)
+}
+
+/// After a read that started at `started`: the record moved by what it read, if no command changed it meanwhile, and
+/// settled if no nudge came either; or, after a failed read, due again later until it gives up. Answers what moved.
+fn settle(sql: &SqlStorage, due: &Due, started: i64, read: Option<&Read>) -> R<ReadMove> {
+    let Some(row) = load_by_id(sql, &due.id)? else {
+        return Ok(ReadMove::Stay);
     };
-    let due = row["due_read_at"].as_i64();
-    if good && read_settles(due, seen) {
-        exec(
-            sql,
-            "UPDATE task_payment SET due_read_at = NULL, last_read_at = ? WHERE id = ?",
-            vec![started.into(), id.into()],
-        )
-    } else {
-        let next = due_after_failed_read(due, seen, started);
+    let current_due = row["due_read_at"].as_i64();
+    let Some(read) = read else {
+        let failures = int(&row["read_failures"]) + 1;
+        let next =
+            podster_core::payments::due_after_failed_read(current_due, due.seen, started, failures);
         exec(
             sql,
             "UPDATE task_payment SET due_read_at = ? WHERE id = ?",
-            vec![opt_int(next), id.into()],
-        )
+            vec![next.map_or(V::Null, V::from), due.id.as_str().into()],
+        )?;
+        exec(
+            sql,
+            "INSERT INTO task_payment_funding (payment_id, read_failures) VALUES (?, ?)
+               ON CONFLICT (payment_id) DO UPDATE SET read_failures = excluded.read_failures",
+            vec![due.id.as_str().into(), failures.into()],
+        )?;
+        return Ok(ReadMove::Stay);
+    };
+    exec(
+        sql,
+        "UPDATE task_payment_funding SET read_failures = 0 WHERE payment_id = ?",
+        vec![due.id.as_str().into()],
+    )?;
+    // A command changed the record while this read ran: what it read may be older than what the command did. The record
+    // stays due, and the next pass reads it again.
+    if int(&row["version"]) != due.version {
+        return Ok(ReadMove::Stay);
     }
-}
-
-fn opt_int(value: Option<i64>) -> V {
-    value.map_or(V::Null, V::from)
+    let id = due.id.as_str();
+    // What the read learned is kept, if the record still has none: the PaymentIntent and its charge, so their nudges
+    // reach it.
+    if let Some(intent) = &read.learned_intent {
+        exec(
+            sql,
+            "UPDATE task_payment SET payment_intent_id = ? WHERE id = ? AND payment_intent_id IS NULL",
+            vec![intent.as_str().into(), id.into()],
+        )?;
+    }
+    if let Some(charge) = &read.learned_charge {
+        exec(
+            sql,
+            "UPDATE task_payment SET charge_id = ? WHERE id = ? AND charge_id IS NULL",
+            vec![charge.as_str().into(), id.into()],
+        )?;
+    }
+    let status = status_of(&row)?;
+    let moved = observe(
+        status,
+        Seen {
+            session: read.session.as_deref(),
+            intent: read.intent_status.as_deref(),
+            amount_matches: read.intent_amount == Some(int(&row["amount_minor"]))
+                && read.intent_currency.as_deref() == row["currency"].as_str(),
+        },
+    );
+    let payer = text(&row["payer_person_id"]).unwrap_or_default();
+    let now = now();
+    match moved {
+        ReadMove::Stay | ReadMove::Waiting => {}
+        ReadMove::Funded => {
+            exec(
+                sql,
+                "UPDATE task_payment SET status = 'funded', funded_at = ?, version = version + 1, updated_at = ? WHERE id = ?",
+                vec![now.into(), now.into(), id.into()],
+            )?;
+            event(sql, FUNDED, PODSTER, &payer, &due.task, Some(&payer), now)?;
+        }
+        ReadMove::Expired => {
+            exec(
+                sql,
+                "UPDATE task_payment SET status = 'budgeted', checkout_session_id = NULL, payment_intent_id = NULL, charge_id = NULL,
+                   payee_person_id = NULL, payee_account_id = NULL, version = version + 1, updated_at = ? WHERE id = ?",
+                vec![now.into(), id.into()],
+            )?;
+            event(sql, CHECKOUT_EXPIRED, PODSTER, &payer, &due.task, None, now)?;
+            // An expired session releases the record's place under the pilot's limits.
+            owe_ledger_close(sql, id, now)?;
+        }
+        ReadMove::Failed => {
+            exec(
+                sql,
+                "UPDATE task_payment SET checkout_session_id = NULL, payment_intent_id = NULL, charge_id = NULL,
+                   version = version + 1, updated_at = ? WHERE id = ?",
+                vec![now.into(), id.into()],
+            )?;
+            exec(
+                sql,
+                "INSERT INTO task_payment_funding (payment_id, failure_code) VALUES (?, ?)
+                   ON CONFLICT (payment_id) DO UPDATE SET failure_code = excluded.failure_code",
+                vec![id.into(), FAILURE_PAYMENT_FAILED.into()],
+            )?;
+            event(sql, FAILED, PODSTER, &payer, &due.task, Some(&payer), now)?;
+        }
+        ReadMove::AmountMismatch => {
+            // Never funded: the record's check needs a time in `needs_review`, which is when this read found it.
+            exec(
+                sql,
+                "UPDATE task_payment SET status = 'needs_review', review_reason = ?, funded_at = ?, version = version + 1, updated_at = ? WHERE id = ?",
+                vec![REVIEW_AMOUNT_MISMATCH.into(), now.into(), now.into(), id.into()],
+            )?;
+            event(
+                sql,
+                NEEDS_REVIEW,
+                PODSTER,
+                &payer,
+                &due.task,
+                Some(&payer),
+                now,
+            )?;
+        }
+        ReadMove::FailedAfterFunding => {
+            exec(
+                sql,
+                "UPDATE task_payment SET status = 'needs_review', review_reason = ?, version = version + 1, updated_at = ? WHERE id = ?",
+                vec![REVIEW_PAYMENT_FAILED.into(), now.into(), id.into()],
+            )?;
+            event(
+                sql,
+                NEEDS_REVIEW,
+                PODSTER,
+                &payer,
+                &due.task,
+                Some(&payer),
+                now,
+            )?;
+        }
+    }
+    let after = after_read(status, moved);
+    let has_session = load_by_id(sql, id)?.is_some_and(|r| r["checkout_session_id"].is_string());
+    if read_settles(current_due, due.seen) {
+        exec(
+            sql,
+            "UPDATE task_payment SET due_read_at = ?, last_read_at = ? WHERE id = ?",
+            vec![
+                due_after_settled_read(waits_on_stripe(after, has_session), started)
+                    .map_or(V::Null, V::from),
+                started.into(),
+                id.into(),
+            ],
+        )?;
+    }
+    Ok(moved)
 }
 
 impl Workspace {
@@ -177,29 +839,573 @@ impl Workspace {
         };
         let started = now();
         for record in due_records(&sql, started)? {
-            let mut failure = None;
-            for (kind, object) in &record.objects {
-                if let Err(error) = stripe.read(*kind, object).await {
-                    failure = Some(error);
-                    break;
-                }
-            }
-            let good = failure.is_none();
+            let read = match read_objects(&stripe, &record).await {
+                // What the read learned is indexed before it's kept, so a nudge for it can always find the room (F3).
+                Ok(read) => match self.index_learned(&record, &read).await {
+                    Ok(()) => Ok(read),
+                    Err(_) => Err("index_unavailable"),
+                },
+                Err(failure) => Err(failure.code()),
+            };
+            let store = sql.clone();
+            let (kept, seen) = (
+                Rc::new(RefCell::new(ReadMove::Stay)),
+                read.as_ref().ok().cloned(),
+            );
+            let (slot, due) = (kept.clone(), record.clone());
+            transaction_sync(&self.state, move || {
+                *slot.borrow_mut() = settle(&store, &due, started, seen.as_ref())?;
+                Ok(())
+            })?;
+            let moved = *kept.borrow();
             console_log!(
                 "{}",
                 json!({
                     "at": "payments.read",
                     "payment": record.id,
-                    "outcome": failure.map_or("read", |f| f.code()),
-                    "status": match failure { Some(crate::stripe::Failure::Status(s)) => Some(s), _ => None },
+                    "outcome": read.as_ref().err().copied().unwrap_or("read"),
+                    "moved": format!("{moved:?}").to_lowercase(),
                 })
             );
-            let store = sql.clone();
-            let (id, seen) = (record.id.clone(), record.seen);
+        }
+        self.close_owed_ledgers().await
+    }
+
+    /// Closes the ledger reservations this room owes, as each comes due. One the ledger didn't confirm is tried again in
+    /// five minutes, and stays owed until it does. IDs only in the log.
+    pub(super) async fn close_owed_ledgers(&self) -> R<()> {
+        let sql = self.state.storage().sql();
+        let now = now();
+        let owed = rows(
+            &sql,
+            "SELECT payment_id, ledger FROM payment_ledger_close_owed WHERE next_attempt_at <= ? ORDER BY next_attempt_at LIMIT 20",
+            vec![now.into()],
+        )?;
+        for row in owed {
+            let (Some(payment), Some(ledger)) = (text(&row["payment_id"]), text(&row["ledger"]))
+            else {
+                continue;
+            };
+            let closed = payment_ledger::call(
+                &self.env,
+                &ledger,
+                payment_ledger::CLOSE,
+                &json!({ "payment_id": payment }),
+            )
+            .await
+            .is_ok();
+            let (store, pay) = (sql.clone(), payment.clone());
             transaction_sync(&self.state, move || {
-                settle(&store, &id, seen, started, good)
+                if closed {
+                    exec(
+                        &store,
+                        "DELETE FROM payment_ledger_close_owed WHERE payment_id = ?",
+                        vec![pay.as_str().into()],
+                    )
+                } else {
+                    exec(
+                        &store,
+                        "UPDATE payment_ledger_close_owed SET next_attempt_at = ? WHERE payment_id = ?",
+                        vec![(now + podster_core::stripe_nudges::READ_RETRY_MS).into(), pay.as_str().into()],
+                    )
+                }
             })?;
+            if !closed {
+                console_error!(
+                    "{}",
+                    json!({ "at": "payments.ledger_close_failed", "payment": payment })
+                );
+            }
+        }
+        if !rows(
+            &sql,
+            "SELECT 1 FROM payment_ledger_close_owed LIMIT 1",
+            vec![],
+        )?
+        .is_empty()
+        {
+            self.arm(false, false).await?;
         }
         Ok(())
     }
+
+    /// Writes the index rows for a PaymentIntent and a charge a read learned.
+    async fn index_learned(&self, due: &Due, read: &Read) -> R<()> {
+        let room = self.room_id()?;
+        for (object, kind) in [
+            (&read.learned_intent, "payment_intent"),
+            (&read.learned_charge, "charge"),
+        ] {
+            if let Some(object) = object {
+                index(&self.env, object, kind, &room, &due.task).await?;
+            }
+        }
+        Ok(())
+    }
+
+    fn room_id(&self) -> R<String> {
+        rows(
+            &self.state.storage().sql(),
+            "SELECT id FROM workspace",
+            vec![],
+        )?
+        .first()
+        .and_then(|r| text(&r["id"]))
+        .ok_or_else(ApiError::workspace_not_found)
+    }
+
+    /// The payment routes' gates, in order: people only, then the test key, then, for what puts new money in, the kill
+    /// switch and the room's visibility.
+    fn payment_gates(&self, sql: &SqlStorage, caller: &Caller, adds_money: bool) -> R<()> {
+        podster_policy::payouts::authorize_person(caller.kind).map_err(crate::payouts::refused)?;
+        if !key_is_test(&self.env) {
+            return Err(payments_off());
+        }
+        if adds_money && (!paid_tasks_on(&self.env) || is_public(sql)?) {
+            return Err(payments_off());
+        }
+        Ok(())
+    }
+
+    /// `getTaskPayment`.
+    pub(super) fn payment_read(
+        &self,
+        sql: &SqlStorage,
+        who: &Participant,
+        task_id: &str,
+    ) -> R<Value> {
+        let caller = &who.caller;
+        self.payment_gates(sql, caller, false)?;
+        readable_task(sql, caller, task_id)?;
+        let row = load(sql, task_id)?;
+        let operators = crate::moderation::configured_operators(&self.env);
+        let operator = podster_policy::moderation::is_operator(
+            "person",
+            &caller.id,
+            &podster_policy::moderation::parse_operators(&operators),
+        );
+        let sees = row.as_ref().is_some_and(|r| {
+            podster_policy::payments::sees_record(
+                caller,
+                r["payer_person_id"].as_str().unwrap_or_default(),
+                r["payee_person_id"].as_str(),
+                operator,
+            )
+        });
+        if sees {
+            return Ok(record_json(row.as_ref().unwrap_or(&Value::Null)));
+        }
+        // In a public room, where get_task leaves `payment` out, anyone else learns nothing, whether or not there's a record.
+        let would_see_without_record = row.is_none()
+            && podster_policy::payments::sees_record(caller, &caller.id, None, operator);
+        if is_public(sql)? && !would_see_without_record {
+            return Err(ApiError::not_found());
+        }
+        summary(row.as_ref())
+    }
+
+    /// `setTaskBudget`, `removeTaskBudget` and `startTaskCheckout`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn payment_command(
+        &self,
+        identity: &Identity,
+        who: &Participant,
+        route: PaymentRoute,
+        task_id: &str,
+        key: Option<String>,
+        hash: String,
+        body: Value,
+        stops_when_archived: bool,
+        test_fail: bool,
+    ) -> R<Value> {
+        let sql = self.state.storage().sql();
+        let adds_money = route != PaymentRoute::RemoveBudget;
+        self.payment_gates(&sql, &who.caller, adds_money)?;
+        let task = task_id.to_string();
+        if route == PaymentRoute::Checkout {
+            return self
+                .checkout(
+                    identity,
+                    who,
+                    &task,
+                    key,
+                    hash,
+                    body,
+                    stops_when_archived,
+                    test_fail,
+                )
+                .await;
+        }
+        if route == PaymentRoute::RemoveBudget {
+            let answer = self.command(
+                identity,
+                key,
+                hash,
+                stops_when_archived,
+                test_fail,
+                move |sql, who, now| remove_budget(sql, &who.caller, &task, &body, now),
+            )?;
+            // The removed record's place under the pilot's limits, owed in the removal's transaction.
+            self.close_owed_ledgers().await?;
+            return Ok(answer);
+        }
+        // A new budget: the caller must hold `paid_tasks_payer`, by their own object, before anything is committed. The
+        // room's own refusals come first, so someone who may not set one learns nothing about their flag.
+        readable_task(&sql, &who.caller, task_id)?;
+        let task_row = load_task(&sql, task_id)?.ok_or_else(ApiError::task_not_found)?;
+        if !podster_policy::payments::may_set_budget(&who.caller, &task_row) {
+            return Err(ApiError::not_allowed());
+        }
+        if !self.payer_approved(&who.caller.id).await? {
+            return Err(refused(PaymentRefusal::PayerNotApproved));
+        }
+        let max = max_budget(&sql)?;
+        self.command(
+            identity,
+            key,
+            hash,
+            stops_when_archived,
+            test_fail,
+            move |sql, who, now| set_budget(sql, &who.caller, &task, &body, max, now),
+        )
+    }
+
+    async fn payer_approved(&self, person: &str) -> R<bool> {
+        if !crate::payouts::is_person_id(person) {
+            return Ok(false);
+        }
+        let mut answer = crate::principal::payouts::call(
+            &self.env,
+            person,
+            PAYER_STANDING,
+            &json!({ "person": person }),
+        )
+        .await?;
+        if answer.status_code() != 200 {
+            return Ok(false);
+        }
+        let read: Value = answer.json().await?;
+        Ok(read["payer"].as_bool() == Some(true))
+    }
+
+    /// The payee's readiness and account, by their own object. Not ready when it can't say.
+    async fn payee_standing(&self, person: &str) -> R<Option<String>> {
+        if !crate::payouts::is_person_id(person) {
+            return Ok(None);
+        }
+        let mut answer = crate::principal::payouts::call(
+            &self.env,
+            person,
+            PAYEE_STANDING,
+            &json!({ "person": person }),
+        )
+        .await?;
+        if answer.status_code() != 200 {
+            return Ok(None);
+        }
+        let read: Value = answer.json().await?;
+        Ok((read["ready"].as_bool() == Some(true))
+            .then(|| text(&read["account"]))
+            .flatten()
+            .filter(|account| policy::is_id_of(account, "acct")))
+    }
+
+    /// `startTaskCheckout`: every check, then the commit, then Stripe.
+    #[allow(clippy::too_many_arguments)]
+    async fn checkout(
+        &self,
+        identity: &Identity,
+        who: &Participant,
+        task_id: &str,
+        key: Option<String>,
+        hash: String,
+        body: Value,
+        stops_when_archived: bool,
+        test_fail: bool,
+    ) -> R<Value> {
+        let sql = self.state.storage().sql();
+        let version = version_body(&body)?;
+        // A retry of a checkout that committed is answered from what it committed, by the command below, which checks the
+        // caller's place again first. Before that, and before any call to Stripe, the rows are checked again as they are
+        // now, at the record's current version (the task still offered, the record still `checkout_open`, the same payee),
+        // and so are the payer's flag and the payee's readiness (PR 955's review, L1). Anything else goes through every check.
+        let replay = match &key {
+            Some(key) => stored_answer(&sql, &identity.id, key, &hash, now())?.is_some(),
+            None => false,
+        };
+        let account = if replay {
+            let current = load(&sql, task_id)?
+                .map(|row| int(&row["version"]))
+                .ok_or_else(|| refused(PaymentRefusal::NotFound))?;
+            let (_, plan) = checkout_rows(&sql, &who.caller, task_id, current)?;
+            if !self.payer_approved(&plan.payer).await? {
+                return Err(refused(PaymentRefusal::PayerNotApproved));
+            }
+            if self.payee_standing(&plan.payee).await?.is_none() {
+                return Err(refused(PaymentRefusal::PayeeNotReady));
+            }
+            String::new()
+        } else {
+            self.checkout_checks(&sql, who, task_id, version).await?
+        };
+        // 3. The commit, the rows checked again in its transaction. A retry with the same key answers what it committed.
+        let task = task_id.to_string();
+        let held_account = account.clone();
+        self.command(
+            identity,
+            key,
+            hash,
+            stops_when_archived,
+            test_fail,
+            move |sql, who, now| {
+                open_checkout(sql, &who.caller, &task, version, &held_account, now)
+            },
+        )?;
+        // 4. Stripe: the session on the record, read back, or the attempt's session, made.
+        let row = load(&sql, task_id)?.ok_or_else(|| ApiError::internal("a checkout not kept"))?;
+        if status_of(&row)? != Status::CheckoutOpen {
+            return Err(refused(PaymentRefusal::Locked));
+        }
+        let stripe = Stripe::from_env(&self.env).ok_or_else(payments_off)?;
+        let payment = text(&row["id"]).unwrap_or_default();
+        let (url, expires_at) = match text(&row["checkout_session_id"]) {
+            Some(session) => {
+                let answer = stripe
+                    .read(ReadKind::CheckoutSession, &session)
+                    .await
+                    .map_err(unavailable)?;
+                // A session that isn't open any more is the alarm's to read and move; the payer tries again after.
+                let url = answer["url"]
+                    .as_str()
+                    .filter(|url| policy::checkout_url_ok(url));
+                match (
+                    answer["status"].as_str(),
+                    url,
+                    answer["expires_at"].as_i64(),
+                ) {
+                    (Some("open"), Some(url), Some(at)) => (url.to_string(), at),
+                    _ => {
+                        self.mark_due_now(&payment).await?;
+                        return Err(refused(PaymentRefusal::Locked));
+                    }
+                }
+            }
+            None => {
+                let room = self.room_id()?;
+                let made = self.make_session(&stripe, &row, &room, task_id).await?;
+                // The session is indexed before the room holds it, so its nudges can always find the room.
+                index(&self.env, &made.0, "checkout_session", &room, task_id).await?;
+                let (store, attempt, session) =
+                    (sql.clone(), int(&row["checkout_attempt"]), made.0.clone());
+                let pay = payment.clone();
+                let stored = Rc::new(RefCell::new(false));
+                let slot = stored.clone();
+                transaction_sync(&self.state, move || {
+                    *slot.borrow_mut() = record_session(&store, &pay, attempt, &session, now())?;
+                    Ok(())
+                })?;
+                // The URL goes back only if the record holds this very session (PR 955's review, M1). Otherwise the record
+                // moved on while Stripe answered, and the session it made is expired, so nobody can pay what no record
+                // holds.
+                let held = load(&sql, task_id)?
+                    .and_then(|r| text(&r["checkout_session_id"]))
+                    .is_some_and(|held| held == made.0);
+                if !*stored.borrow() && !held {
+                    self.expire_orphan(&stripe, &payment, attempt, &made.0)
+                        .await;
+                    return Err(refused(PaymentRefusal::Locked));
+                }
+                self.arm(false, false).await?;
+                (made.1, made.2)
+            }
+        };
+        let row = load(&sql, task_id)?.ok_or_else(|| ApiError::internal("a checkout not kept"))?;
+        Ok(
+            json!({ "url": url, "expires_at": expires_at.saturating_mul(1000), "payment": record_json(&row) }),
+        )
+    }
+
+    /// `startTaskCheckout`'s checks, in order, before anything is committed or sent to Stripe: the room's rows, then the
+    /// payer's flag, the payee's standing and the pilot's limits from their own objects. Answers the payee's account.
+    async fn checkout_checks(
+        &self,
+        sql: &SqlStorage,
+        who: &Participant,
+        task_id: &str,
+        version: i64,
+    ) -> R<String> {
+        let (_, plan) = checkout_rows(sql, &who.caller, task_id, version)?;
+        let payer_approved = self.payer_approved(&plan.payer).await?;
+        let account = if payer_approved {
+            self.payee_standing(&plan.payee).await?
+        } else {
+            None
+        };
+        let within_limits = if payer_approved && account.is_some() {
+            let ledger = ledger_name(sql)?;
+            let room = self.room_id()?;
+            payment_ledger::call(
+                &self.env,
+                &ledger,
+                payment_ledger::RESERVE,
+                &json!({ "payment_id": plan.payment, "workspace_id": room, "payer": plan.payer, "payee": plan.payee, "amount_minor": plan.amount }),
+            )
+            .await?["reserved"]
+                .as_bool()
+                == Some(true)
+        } else {
+            false
+        };
+        decide_standing(Standing {
+            payer_approved,
+            payee_ready: account.is_some(),
+            within_limits,
+        })
+        .map_err(refused)?;
+        Ok(account.unwrap_or_default())
+    }
+
+    /// Makes the attempt's Checkout Session: card for $1,000 or less, ACH Direct Debit over it. The payer comes back to the
+    /// task's page either way; coming back proves nothing.
+    async fn make_session(
+        &self,
+        stripe: &Stripe,
+        row: &Value,
+        room: &str,
+        task_id: &str,
+    ) -> R<(String, String, i64)> {
+        let payment = text(&row["id"]).unwrap_or_default();
+        let amount = int(&row["amount_minor"]);
+        let base = self
+            .env
+            .var("APP_URL")
+            .map(|v| v.to_string())
+            .map_err(|_| ApiError::internal("APP_URL isn't set"))?;
+        let base = base.trim_end_matches('/');
+        let page = format!("{base}/w/{room}/tasks/{task_id}");
+        let fields = policy::checkout_session_fields(
+            &payment,
+            amount,
+            method_for(amount).name(),
+            &format!("{page}?payment=return"),
+            &format!("{page}?payment=cancel"),
+        )
+        .ok_or_else(|| ApiError::internal("a checkout that can't be asked for"))?;
+        let fields: Vec<(&str, &str)> = fields.iter().map(|(n, v)| (*n, v.as_str())).collect();
+        let step = checkout_step(int(&row["checkout_attempt"]).max(1));
+        let answer = stripe
+            .write_taking(
+                policy::CHECKOUT_SESSIONS_PATH,
+                &fields,
+                &payment,
+                &step,
+                |answer| {
+                    policy::checkout_session_matches(
+                        &Answer {
+                            id: answer["id"].as_str(),
+                            object: answer["object"].as_str(),
+                            livemode: answer["livemode"].as_bool(),
+                        },
+                        answer["url"].as_str(),
+                        answer["expires_at"].as_i64(),
+                    )
+                },
+            )
+            .await
+            .map_err(unavailable)?;
+        Ok((
+            text(&answer["id"]).unwrap_or_default(),
+            text(&answer["url"]).unwrap_or_default(),
+            answer["expires_at"].as_i64().unwrap_or_default(),
+        ))
+    }
+
+    /// Expires a session no record holds, keyed by the record and its attempt. A failure is logged by IDs; the session
+    /// expires on its own within Stripe's 24 hours either way, and its URL was never handed out.
+    async fn expire_orphan(&self, stripe: &Stripe, payment: &str, attempt: i64, session: &str) {
+        let path = format!("{}/{session}/expire", policy::CHECKOUT_SESSIONS_PATH);
+        let expired = policy::is_id_of(session, "cs")
+            && stripe
+                .write(&path, &[], payment, &format!("expire_{attempt}"))
+                .await
+                .is_ok();
+        console_log!(
+            "{}",
+            json!({ "at": "payments.orphan_session", "payment": payment, "expired": expired })
+        );
+    }
+
+    /// Marks a record due a read now, as a nudge would.
+    async fn mark_due_now(&self, payment: &str) -> R<()> {
+        let (store, pay) = (self.state.storage().sql(), payment.to_string());
+        transaction_sync(&self.state, move || {
+            let now = now();
+            exec(
+                &store,
+                "UPDATE task_payment SET due_read_at = MIN(COALESCE(due_read_at, ?), ?) WHERE id = ?",
+                vec![now.into(), now.into(), pay.as_str().into()],
+            )
+        })?;
+        self.arm(false, false).await
+    }
+}
+
+/// Keeps a made session on the record, if the record is still on the attempt that made it and holds none, answering whether
+/// it did, and makes the
+/// record due a read within the hour: the reconciliation that catches a lost delivery.
+fn record_session(
+    sql: &SqlStorage,
+    payment: &str,
+    attempt: i64,
+    session: &str,
+    now: i64,
+) -> R<bool> {
+    let held = rows(
+        sql,
+        "SELECT p.status, p.checkout_session_id, COALESCE(f.checkout_attempt, 0) AS attempt FROM task_payment p
+           LEFT JOIN task_payment_funding f ON f.payment_id = p.id WHERE p.id = ?",
+        vec![payment.into()],
+    )?;
+    let Some(held) = held.first() else {
+        return Ok(false);
+    };
+    if held["status"].as_str() != Some("checkout_open")
+        || held["checkout_session_id"].is_string()
+        || int(&held["attempt"]) != attempt
+    {
+        return Ok(false);
+    }
+    exec(
+        sql,
+        "UPDATE task_payment SET checkout_session_id = ?, due_read_at = MIN(COALESCE(due_read_at, ?), ?) WHERE id = ?",
+        vec![
+            session.into(),
+            (now + OPEN_RECHECK_MS).into(),
+            (now + OPEN_RECHECK_MS).into(),
+            payment.into(),
+        ],
+    )?;
+    Ok(true)
+}
+
+/// One row of `stripe_object_index`, routing a nudge for `object` to this room's task. Written once; a second write of
+/// the same object is the same row.
+async fn index(env: &Env, object: &str, kind: &str, room: &str, task: &str) -> R<()> {
+    env.d1("DB")?
+        .prepare("INSERT OR IGNORE INTO stripe_object_index (object_id, kind, workspace_id, task_id, created_at) VALUES (?, ?, ?, ?, ?)")
+        .bind(&[
+            object.into(),
+            kind.into(),
+            room.into(),
+            task.into(),
+            (now() as f64).into(),
+        ])?
+        .run()
+        .await?;
+    Ok(())
+}
+
+/// Stripe didn't give a usable answer. Never Stripe's text.
+fn unavailable(_: Failure) -> ApiError {
+    ApiError::api(502, "provider_unavailable")
 }

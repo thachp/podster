@@ -21,6 +21,7 @@ mod notices;
 mod org_delete;
 pub mod pairing;
 mod participation;
+pub(crate) mod payment_ledger;
 pub(crate) mod payouts;
 mod presence;
 mod public_claims;
@@ -2122,6 +2123,16 @@ impl Principal {
         }
         if payouts::handles(&path) {
             return self.payouts(&path, req).await;
+        }
+        // The paid-task pilot's limits (issue 846, slice P5), in the one object named for them.
+        if payment_ledger::handles(&path) {
+            let body: Value = serde_json::from_str(&req.text().await?)
+                .map_err(|_| ApiError::invalid_argument())?;
+            let (store, now) = (sql.clone(), now_ms());
+            return self.in_transaction(move || match path.as_str() {
+                payment_ledger::RESERVE => payment_ledger::reserve(&store, &body, now),
+                _ => payment_ledger::close(&store, &body, now),
+            });
         }
         match path.as_str() {
             // Deleting this organization (decision 278): the decision and its one transaction, from the Worker's route.

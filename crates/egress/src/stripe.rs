@@ -206,6 +206,94 @@ pub fn write_answer_matches(answer: &Answer<'_>) -> bool {
     answer.id.is_some_and(|id| !id.is_empty()) && answer.livemode == Some(false)
 }
 
+/// Where a Checkout Session is made (slice P5).
+pub const CHECKOUT_SESSIONS_PATH: &str = "/v1/checkout/sessions";
+/// The only place a Checkout Session may send a payer: Stripe-hosted Checkout.
+pub const CHECKOUT_ORIGIN: &str = "https://checkout.stripe.com/";
+/// The one product name every task's Checkout shows. Never a task's title or anything else someone wrote.
+pub const CHECKOUT_PRODUCT_NAME: &str = "Podster task";
+
+/// The fields of a task's Checkout Session (PAID-TASKS.md sections 2.3 and 4.5; slice P5): `payment` mode, one line of
+/// `amount_minor` US cents, one payment method (`card`, or `us_bank_account` for ACH Direct Debit over $1,000: ruling 43),
+/// the record's ID as the PaymentIntent's `transfer_group` and the session's `client_reference_id`, and the two web pages
+/// to come back to. No email, name, metadata or customer: Stripe's page collects what it needs, and Podster keeps none of
+/// it. `None` if the record isn't a payment's ID, the amount isn't positive, the method isn't one of the two, or either
+/// URL isn't a plain `http(s)` URL.
+pub fn checkout_session_fields(
+    payment_id: &str,
+    amount_minor: i64,
+    method: &str,
+    success_url: &str,
+    cancel_url: &str,
+) -> Option<Vec<(&'static str, String)>> {
+    let plain = |url: &str| {
+        (url.starts_with("https://") || url.starts_with("http://"))
+            && url.len() <= 512
+            && url.bytes().all(|b| b.is_ascii_graphic())
+            && !url.contains('#')
+    };
+    if !is_id_with(payment_id, "pay")
+        || amount_minor <= 0
+        || !matches!(method, "card" | "us_bank_account")
+        || !plain(success_url)
+        || !plain(cancel_url)
+    {
+        return None;
+    }
+    Some(vec![
+        ("mode", "payment".to_string()),
+        ("line_items[0][quantity]", "1".to_string()),
+        ("line_items[0][price_data][currency]", "usd".to_string()),
+        (
+            "line_items[0][price_data][unit_amount]",
+            amount_minor.to_string(),
+        ),
+        (
+            "line_items[0][price_data][product_data][name]",
+            CHECKOUT_PRODUCT_NAME.to_string(),
+        ),
+        ("payment_method_types[0]", method.to_string()),
+        (
+            "payment_intent_data[transfer_group]",
+            payment_id.to_string(),
+        ),
+        ("client_reference_id", payment_id.to_string()),
+        ("success_url", success_url.to_string()),
+        ("cancel_url", cancel_url.to_string()),
+    ])
+}
+
+/// Whether a Checkout Session's answer is one to hand the payer: a test-mode `checkout.session` with a `cs_` ID, a URL on
+/// Stripe-hosted Checkout with nothing that could leave it, and an expiry.
+pub fn checkout_session_matches(
+    answer: &Answer<'_>,
+    url: Option<&str>,
+    expires_at: Option<i64>,
+) -> bool {
+    answer.id.is_some_and(|id| is_id_with(id, "cs"))
+        && answer.object == Some("checkout.session")
+        && answer.livemode == Some(false)
+        && url.is_some_and(checkout_url_ok)
+        && expires_at.is_some_and(|at| at > 0)
+}
+
+/// A URL on Stripe-hosted Checkout, with nothing that could leave it.
+pub fn checkout_url_ok(url: &str) -> bool {
+    url.strip_prefix(CHECKOUT_ORIGIN).is_some_and(|rest| {
+        !rest.is_empty()
+            && url.len() <= 2048
+            && rest
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"/_-.~#%".contains(&b))
+    })
+}
+
+/// Whether this is an ID of `kind`'s shape, for an ID a read learned from another object (a session's PaymentIntent, a
+/// PaymentIntent's charge).
+pub fn is_id_of(id: &str, prefix: &str) -> bool {
+    is_id_with(id, prefix)
+}
+
 /// The three fields a read's answer is checked by, taken out of Stripe's JSON by the caller, so this crate needs no JSON
 /// library.
 #[derive(Debug, Clone, Copy, Default)]
@@ -653,6 +741,110 @@ mod tests {
                 "a bad link was taken"
             );
         }
+    }
+
+    #[test]
+    fn a_checkout_session_is_one_method_one_line_and_ids_only() {
+        let card = checkout_session_fields(
+            "pay_0123456789abcdef0123456789abcdef",
+            2_500,
+            "card",
+            "https://app.example/w/ws_1/tasks/tsk_1?payment=return",
+            "https://app.example/w/ws_1/tasks/tsk_1?payment=cancel",
+        )
+        .unwrap();
+        let has = |name: &str, value: &str| card.iter().any(|(n, v)| *n == name && v == value);
+        assert!(has("mode", "payment"));
+        assert!(has("line_items[0][price_data][currency]", "usd"));
+        assert!(has("line_items[0][price_data][unit_amount]", "2500"));
+        assert!(has("payment_method_types[0]", "card"));
+        assert!(has(
+            "payment_intent_data[transfer_group]",
+            "pay_0123456789abcdef0123456789abcdef"
+        ));
+        assert!(has(
+            "line_items[0][price_data][product_data][name]",
+            CHECKOUT_PRODUCT_NAME
+        ));
+        assert_eq!(
+            card.iter()
+                .filter(|(n, _)| n.starts_with("payment_method_types"))
+                .count(),
+            1
+        );
+        let personal = card
+            .iter()
+            .filter(|(n, _)| {
+                n.contains("email") || n.contains("metadata") || n.contains("customer")
+            })
+            .count();
+        assert_eq!(personal, 0, "a session asks for nothing personal");
+        let ach = checkout_session_fields(
+            "pay_1",
+            150_000,
+            "us_bank_account",
+            "https://a/x",
+            "https://a/y",
+        )
+        .unwrap();
+        assert!(ach.contains(&("payment_method_types[0]", "us_bank_account".to_string())));
+        for (id, amount, method, ok, cancel) in [
+            ("tsk_1", 1, "card", "https://a/x", "https://a/y"),
+            ("pay_1", 0, "card", "https://a/x", "https://a/y"),
+            ("pay_1", 1, "sepa_debit", "https://a/x", "https://a/y"),
+            ("pay_1", 1, "card", "javascript:x", "https://a/y"),
+            ("pay_1", 1, "card", "https://a/x", "https://a/y#z"),
+        ] {
+            assert!(checkout_session_fields(id, amount, method, ok, cancel).is_none());
+        }
+    }
+
+    #[test]
+    fn a_checkout_session_is_taken_only_on_stripes_checkout() {
+        let good = Answer {
+            id: Some("cs_test_a1"),
+            object: Some("checkout.session"),
+            livemode: Some(false),
+        };
+        let url = "https://checkout.stripe.com/c/pay/cs_test_a1#fid";
+        assert!(checkout_session_matches(&good, Some(url), Some(1)));
+        assert!(!checkout_session_matches(&good, Some(url), None));
+        assert!(!checkout_session_matches(&good, None, Some(1)));
+        for bad in [
+            "https://checkout.stripe.com.evil.example/x",
+            "https://evil.example/https://checkout.stripe.com/x",
+            "http://checkout.stripe.com/x",
+            "https://checkout.stripe.com/",
+            "https://checkout.stripe.com/x?next=https://evil",
+        ] {
+            assert!(
+                !checkout_session_matches(&good, Some(bad), Some(1)),
+                "a bad URL was taken"
+            );
+        }
+        for answer in [
+            Answer {
+                livemode: Some(true),
+                ..good
+            },
+            Answer {
+                livemode: None,
+                ..good
+            },
+            Answer {
+                id: Some("pi_1"),
+                ..good
+            },
+            Answer {
+                object: Some("payment_intent"),
+                ..good
+            },
+        ] {
+            assert!(!checkout_session_matches(&answer, Some(url), Some(1)));
+        }
+        assert!(is_id_of("pi_3Abc", "pi"));
+        assert!(!is_id_of("pi_3Abc/../x", "pi"));
+        assert!(!is_id_of("ch_1", "pi"));
     }
 
     #[test]

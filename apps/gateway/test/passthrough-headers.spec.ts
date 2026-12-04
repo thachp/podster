@@ -22,6 +22,9 @@ describe("the dashboard passthrough's headers", () => {
     expect(allowedPassthrough("/v1/me/payouts/onboarding")).toBe(true);
     const answer = new Response("{}", { status: 200, headers: { "cache-control": "max-age=60" } });
     expect(passthroughHeaders(answer, "/v1/me/payouts/onboarding")).toEqual({ "content-type": "application/json", "cache-control": "no-store", "referrer-policy": "no-referrer" });
+    // A task's Checkout URL (issue 846, slice P5) is a bearer link too.
+    expect(passthroughHeaders(answer, "/v1/workspaces/ws_1/tasks/tsk_1/payment/checkout")).toEqual({ "content-type": "application/json", "cache-control": "no-store", "referrer-policy": "no-referrer" });
+    expect(passthroughHeaders(answer, "/v1/workspaces/ws_1/tasks/tsk_1/payment")).toEqual({ "content-type": "application/json" });
     // The standing read carries no link, and keeps the plain headers.
     expect(passthroughHeaders(answer, "/v1/me/payouts")).toEqual({ "content-type": "application/json" });
   });

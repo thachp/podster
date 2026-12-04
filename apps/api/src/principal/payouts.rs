@@ -32,6 +32,11 @@ pub(crate) const FLAG: &str = "/internal/payouts-flag";
 pub(crate) const NUDGE: &str = "/internal/payouts-nudge";
 /// The Worker wrote the operators' record of a flag change: it isn't owed again.
 pub(crate) const FLAG_RECORDED: &str = "/internal/payouts-flag-recorded";
+/// A room asks, before it opens Checkout (slice P5), whether this person may fund a task.
+pub(crate) const PAYER_STANDING: &str = "/internal/payouts-payer";
+/// A room asks, before it opens Checkout (slice P5), whether this person can be paid, and to which account. The account ID
+/// goes only to the room, which keeps it on the record and never answers it to anyone but operators.
+pub(crate) const PAYEE_STANDING: &str = "/internal/payouts-payee";
 
 const MAX_KEY_BYTES: usize = 255;
 /// A kept answer to an operator's retried command, as long as a room keeps one.
@@ -71,7 +76,10 @@ CREATE TABLE IF NOT EXISTS payout_command (actor_id TEXT NOT NULL, key TEXT NOT 
 ";
 
 pub(super) fn handles(path: &str) -> bool {
-    matches!(path, STANDING | ONBOARD | FLAG | FLAG_RECORDED | NUDGE)
+    matches!(
+        path,
+        STANDING | ONBOARD | FLAG | FLAG_RECORDED | NUDGE | PAYER_STANDING | PAYEE_STANDING
+    )
 }
 
 /// Calls the person's own object.
@@ -193,6 +201,21 @@ impl Principal {
                 Ok(json!({ "recorded": true }))
             }
             NUDGE => self.mark_due(&body).await,
+            PAYER_STANDING => Ok(json!({ "payer": payer(&sql)? })),
+            PAYEE_STANDING => {
+                // Ready by Podster's last read and approved now: `podster_core::payouts::payee_ready`. Nothing is read
+                // from Stripe here; readiness is read again before any transfer (slice P6).
+                let row = record(&sql)?;
+                let approved = row
+                    .as_ref()
+                    .is_some_and(|r| int(&r["payouts_approved"]) == 1);
+                let ready = podster_core::payouts::payee_ready(approved, readiness(row.as_ref()));
+                let account = row
+                    .as_ref()
+                    .and_then(|r| text(&r["stripe_account_id"]))
+                    .filter(|_| ready);
+                Ok(json!({ "ready": ready && account.is_some(), "account": account }))
+            }
             _ => Err(ApiError::not_found()),
         }
     }

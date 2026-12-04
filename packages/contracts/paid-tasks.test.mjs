@@ -68,7 +68,7 @@ check(finds("removeTaskBudget:", ({ api }) => { delete api.paths["/v1/workspaces
 
 // L8 and the get_task field.
 check(finds("TaskDetail.payment:", ({ api }) => { const p = api.components.responses.TaskDetail.content["application/json"].schema.properties.payment; p.description = p.description.replace("Absent in a public room", "Shown everywhere"); }), "a get_task field silent on public rooms is found");
-check(finds("TaskDetail.payment:", ({ api }) => { api.components.responses.TaskDetail.content["application/json"].schema.required.push("payment"); }), "a required get_task field before it's built is found");
+check(finds("TaskDetail.payment:", ({ api }) => { api.components.responses.TaskDetail.content["application/json"].schema.required.push("payment"); }), "a required get_task field, which a public room leaves out, is found");
 // PR 904's review, N1: the record's own read tells anyone else no more than get_task does, so in a public room it answers
 // them as if there were nothing, whether or not there is.
 check(finds("getTaskPayment:", ({ api }) => { const o = op(api, "getTaskPayment"); o.summary = o.summary.replace("In a public room, where `get_task` leaves `payment` out for every reader, anyone else gets `not_found` (404)", "In a public room anyone else gets `{ paid, funded }` too"); }), "a payment read that tells others more than get_task in a public room is found");
@@ -84,6 +84,13 @@ check(finds("receiveStripeNudge:", ({ api }) => { const o = op(api, "receiveStri
 check(finds("receiveStripeNudge:", ({ api }) => { const o = op(api, "receiveStripeNudge"); o.summary = o.summary.replace("doesn't start with `rk_test_`", "is set"); }), "the built nudge without the test-key guard is found");
 check(finds("getTaskPayment:", ({ classes }) => { classes.person_only = classes.person_only.filter((id) => id !== "getTaskPayment"); }), "a payment route that isn't person_only is found");
 check(finds("receiveStripeNudge:", ({ classes }) => { classes.provider_only = classes.provider_only.filter((id) => id !== "receiveStripeNudge"); }), "a nudge that isn't provider_only is found");
+
+// Slice P5 built the budget, the checkout and the record's read: a summary that still says it isn't built is found.
+check(finds("startTaskCheckout:", ({ api }) => { const o = op(api, "startTaskCheckout"); o.summary = o.summary.replace("**Built (paid tasks, slice P5).**", "**Not built (paid tasks, slice P5).**"); }), "a built checkout that says it isn't built is found");
+// Ruling 43: card for $1,000 or less, ACH Direct Debit over it, funded only on succeeded, a failure after processing handled.
+check(finds("startTaskCheckout:", ({ api }) => { const o = op(api, "startTaskCheckout"); o.summary = o.summary.replace("ACH Direct Debit (Stripe's `us_bank_account`) over it", "card over it too"); }), "a checkout that doesn't take ACH over $1,000 is found");
+check(finds("startTaskCheckout:", ({ api }) => { const o = op(api, "startTaskCheckout"); o.summary = o.summary.replace("while it's processing the record stays `checkout_open`, unfunded", "it's funded once processing"); }), "a checkout that funds a processing debit is found");
+check(finds("TaskPayment.payment_method:", ({ api }) => { api.components.schemas.TaskPayment.properties.payment_method.enum = ["card"]; }), "a record that can't say ACH is found");
 
 // L4: a reason named only, and missing.
 check(finds("payments_open:", (input) => { input.text = input.text.replaceAll("`payments_open`", "`x`"); }), "a reason the contract doesn't name is found");

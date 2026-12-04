@@ -95,6 +95,7 @@ mod notices;
 mod objects;
 mod outputs;
 mod payments;
+use payments::PaymentRoute;
 mod person_invitations;
 mod plan;
 mod planned;
@@ -689,6 +690,19 @@ fn handle_task_command_with(
     }
 
     let command = parse_command(verb, body)?;
+    // A paid task's payee lock (issue 846, slice P5): while Checkout is open or it's funded, only the locked payee accepts
+    // and the task goes to no one else; and it's accepted only once Podster read its payment succeeded.
+    let task_move = match (&command, action) {
+        (Command::Assign { assignee, .. }, _) => {
+            podster_core::payments::TaskMove::Offer { to: assignee }
+        }
+        (_, TaskAction::Accept) => podster_core::payments::TaskMove::Accept { by: &caller.id },
+        (_, TaskAction::Decline | TaskAction::Release) => {
+            podster_core::payments::TaskMove::GiveBack
+        }
+        _ => podster_core::payments::TaskMove::Other,
+    };
+    payments::guard_task_move(sql, task_id, task_move)?;
     // The assignee's record of the specialists that ran, with its submit or release (issue 749, slice 5).
     let ran = match action {
         TaskAction::Submit | TaskAction::Release => specialists::record_of(body)?,
@@ -5041,7 +5055,8 @@ impl Workspace {
                                 provisioning::enabled(&self.env, &sql)?,
                             )
                         })
-                        .and_then(|read| cycles::with_task(&sql, &view.caller, read)),
+                        .and_then(|read| cycles::with_task(&sql, &view.caller, read))
+                        .and_then(|read| payments::with_task(&sql, read)),
                     [task, "messages"] => queries::list_messages(&sql, &view, task, &url),
                     _ => Err(ApiError::not_found()),
                 };
@@ -5208,7 +5223,11 @@ impl Workspace {
                     })
                     .and_then(|read| cycles::with_task(&sql, &who.caller, read))
                     .and_then(|read| specialists::with_task(&sql, &who.caller, read))
-                    .and_then(|read| ideas::with_task(&sql, read)),
+                    .and_then(|read| ideas::with_task(&sql, read))
+                    // Whether it's paid and funded (issue 846, slice P5), for anyone who reads it, in a private room.
+                    .and_then(|read| payments::with_task(&sql, read)),
+                // A task's payment record (issue 846, slice P5): people only, the whole record for its people.
+                ["tasks", id, "payment"] => self.payment_read(&sql, &who, id),
                 // What an agent here advertises, what the room grants it and which of its tasks run as which (issue
                 // 749, slice 3): the room's owner and human admins only.
                 ["members", agent, "specialists"] => {
@@ -5439,6 +5458,49 @@ impl Workspace {
                         task_archive::handle(sql, &who.caller, &task, wanted, &body, now)
                     },
                 )
+            }
+            // A task's budget and its funding through Checkout (issue 846, slice P5).
+            (Method::Put, ["tasks", task, "payment"]) => {
+                self.payment_command(
+                    &identity,
+                    &who,
+                    PaymentRoute::SetBudget,
+                    task,
+                    key,
+                    hash,
+                    body,
+                    stops_when_archived,
+                    test_fail,
+                )
+                .await
+            }
+            (Method::Delete, ["tasks", task, "payment"]) => {
+                self.payment_command(
+                    &identity,
+                    &who,
+                    PaymentRoute::RemoveBudget,
+                    task,
+                    key,
+                    hash,
+                    body,
+                    stops_when_archived,
+                    test_fail,
+                )
+                .await
+            }
+            (Method::Post, ["tasks", task, "payment", "checkout"]) => {
+                self.payment_command(
+                    &identity,
+                    &who,
+                    PaymentRoute::Checkout,
+                    task,
+                    key,
+                    hash,
+                    body,
+                    stops_when_archived,
+                    test_fail,
+                )
+                .await
             }
             (Method::Post, ["tasks", _, _]) => {
                 let accept = verb == "accept";

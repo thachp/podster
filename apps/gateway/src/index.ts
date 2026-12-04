@@ -556,7 +556,7 @@ export const sameOrigin = (request: Request, env: Env) => request.headers.get("o
  */
 export function passthroughHeaders(response: Response, path = ""): Record<string, string> {
   const retryAfter = response.status === 429 ? response.headers.get("retry-after") : null;
-  return { "content-type": "application/json", ...(retryAfter && /^\d{1,5}$/.test(retryAfter) ? { "retry-after": retryAfter } : {}), ...(path === PREVIEW_ACCESS_PATH || path === PAYOUT_ONBOARDING_PATH ? NO_STORE : {}) };
+  return { "content-type": "application/json", ...(retryAfter && /^\d{1,5}$/.test(retryAfter) ? { "retry-after": retryAfter } : {}), ...(path === PREVIEW_ACCESS_PATH || path === PAYOUT_ONBOARDING_PATH || TASK_CHECKOUT_PATH.test(path) ? NO_STORE : {}) };
 }
 
 /**
@@ -572,6 +572,8 @@ const NO_STORE = { "cache-control": "no-store", "referrer-policy": "no-referrer"
  * keeps or logs it.
  */
 const PAYOUT_ONBOARDING_PATH = "/v1/me/payouts/onboarding";
+/** A task's Checkout (issue 846, slice P5): the answer is a Stripe Checkout URL, a bearer link for the payer alone, held as the onboarding link is. */
+const TASK_CHECKOUT_PATH = /^\/v1\/workspaces\/[^/]+\/tasks\/[^/]+\/payment\/checkout$/;
 
 export function allowedPassthrough(path: string) {
   // Something between here and the API may collapse a double slash, which would slip past the prefix checks below.

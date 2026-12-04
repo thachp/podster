@@ -2,6 +2,7 @@ import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { alarmQuiet, manualAlarms } from "./alarm";
+import { rewindTo, schemaVersionOf } from "./schema-steps.ts";
 
 // The room's Ideas (docs/spec/IDEAS.md phase 1, issue 919; the architect's rulings 33 and 35): the owner's switch and monthly
 // limit, any person sending, triage by the owner, human admins and person Coordinators (accept into a new or existing task in
@@ -566,5 +567,29 @@ describe("recognition (IDEAS.md section 7.1; rulings 33 and 35)", () => {
     expect(refused(await api(r.guest2, "GET", path(r, "/ideas/recognition")))).toEqual([400, "invalid_argument"]);
     const outsider: Who = { id: "per_idea_outsider_2", org: "org_idea_elsewhere" };
     expect(refused(await api(outsider, "GET", path(r, `/ideas/recognition?person=${r.guest.id}`)))).toEqual([404, "workspace_not_found"]);
+  });
+});
+
+describe("room step 93 (IDEAS.md section 11.4)", () => {
+  it("keeps ideas when the step runs again, and gives a room from before the step its tables", async () => {
+    const r = await room();
+    await turnOn(r);
+    const idea = await sent(r);
+    const newest = await inRoom(r.id, (sql) => {
+      const at = schemaVersionOf(sql);
+      rewindTo(sql, 93);
+      return at;
+    });
+    expect((await read(r, idea.id)).status).toBe(200);
+    expect(await inRoom(r.id, (sql) => [schemaVersionOf(sql), sql.exec("SELECT count(*) AS n FROM idea").one().n, sql.exec("SELECT enabled FROM idea_settings").one().enabled]))
+      .toEqual([newest, 1, 1]);
+    const fresh = await room();
+    await inRoom(fresh.id, (sql) => {
+      for (const index of ["task_from_idea_by_task", "idea_status_change_by_idea", "idea_by_submitter", "idea_by_status", "idea_by_created"]) sql.exec(`DROP INDEX ${index}`);
+      for (const table of ["task_from_idea", "idea_attachment", "idea_status_change", "idea_block", "idea", "idea_settings"]) sql.exec(`DROP TABLE ${table}`);
+      rewindTo(sql, 93);
+    });
+    await turnOn(fresh);
+    expect((await submit(fresh, fresh.guest)).status).toBe(200);
   });
 });

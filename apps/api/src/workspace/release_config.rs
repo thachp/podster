@@ -19,7 +19,10 @@
 //!
 //! **Branches** (issue 835, step 89): the configuration names the room's Preview branch, a separate Release branch if
 //! one was set and where its setup stands, to the same people and nobody else, so a branch name never reaches an agent.
-//! Nothing sets a separate Release branch yet (slice R4), so every room reads the default branch and `ready`.
+//! **Setting the Release branch** (slice R4) is this same command with `release_branch`, a change to a configuration
+//! that is on: policy decides who and where as for any change (release on, a ready repository), then
+//! `release_branch_setup` what, and the version goes up. A name GitHub already has is refused `release_branch_exists`,
+//! read with the merge App before the transaction; while a setup runs every change is refused `branch_setup_in_flight`.
 //!
 //! The route exists only while the deployment's setting is on, as every M6 route; otherwise the room answers it as an
 //! unknown route. Logs carry IDs and codes only.
@@ -39,6 +42,9 @@ pub(super) struct ConfigReads {
     caller: Asked,
     /// Only read to switch on. `None` inside when it couldn't be read.
     on: Option<OnReads>,
+    /// For a request naming a new Release branch: whether GitHub has a branch of that name now, by the merge App.
+    /// `None` when it wasn't asked or couldn't be read; the setup job reads again before it makes anything.
+    branch_exists: Option<bool>,
 }
 
 /// The facts only switching on needs, and asking for a release (`release_request`).
@@ -88,6 +94,7 @@ pub(super) fn view(sql: &SqlStorage, domain: Option<&str>) -> R<Value> {
         "release_branch": branches.release,
         "branches_state": branches.state.name(),
         "branches_reason": branches.reason,
+        "releasing_branch": super::release_branch_setup::ready_branch(sql)?,
         // The room's Ship switch (issue 891): whether Ship is on, so a screen that read this knows without another read.
         "ship_enabled": super::ship::state(sql)?.on,
     }))
@@ -163,29 +170,60 @@ pub(super) fn caller_holds(sql: &SqlStorage, reads: &ConfigReads, caller_id: &st
     settled(sql, &reads.caller, Some(caller_id), true)?.ok_or_else(standing_unknown)
 }
 
-/// The request's body: `{ enabled, expected_version }`, and nothing else.
-fn parse(body: &Value) -> R<(bool, u64)> {
+/// The request's body: `{ enabled, expected_version }` and, optionally, `release_branch` (a name, or null for the
+/// Preview branch), and nothing else.
+struct SetBody {
+    enabled: bool,
+    expected_version: u64,
+    /// `Some` when the body names the Release branch: `Some(None)` for the Preview branch.
+    release_branch: Option<Option<String>>,
+}
+
+fn parse(body: &Value) -> R<SetBody> {
     let fields = body.as_object().ok_or_else(ApiError::invalid_argument)?;
     if fields
         .keys()
-        .any(|key| key != "enabled" && key != "expected_version")
+        .any(|key| key != "enabled" && key != "expected_version" && key != "release_branch")
     {
         return Err(ApiError::invalid_argument());
     }
     let enabled = body["enabled"]
         .as_bool()
         .ok_or_else(ApiError::invalid_argument)?;
-    let expected = body["expected_version"]
+    let expected_version = body["expected_version"]
         .as_u64()
         .ok_or_else(ApiError::invalid_argument)?;
-    Ok((enabled, expected))
+    let release_branch = match fields.get("release_branch") {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(Value::String(name)) => Some(Some(name.clone())),
+        Some(_) => return Err(ApiError::invalid_argument()),
+    };
+    Ok(SetBody {
+        enabled,
+        expected_version,
+        release_branch,
+    })
 }
 
-/// Whether the body asks to switch release on. A body that can't be read asks nothing; the transaction refuses it.
+/// Whether the body asks to switch release on, or to set the Release branch, which needs everything switching on needs.
+/// A body that can't be read asks nothing; the transaction refuses it.
 pub(super) fn asks_on(body: &str) -> bool {
     serde_json::from_str::<Value>(body)
         .ok()
-        .is_some_and(|body| body["enabled"].as_bool() == Some(true))
+        .is_some_and(|body| {
+            body["enabled"].as_bool() == Some(true) || body.get("release_branch").is_some()
+        })
+}
+
+/// The new Release branch a body names, if it names one by a name Podster accepts: the one GitHub is asked about
+/// before the transaction.
+fn asked_branch(body: &str) -> Option<String> {
+    let body = serde_json::from_str::<Value>(body).ok()?;
+    let name = body.get("release_branch")?.as_str()?;
+    podster_core::release_branches::validate_branch_name(name)
+        .is_ok()
+        .then(|| name.to_string())
 }
 
 pub(super) fn denial(denial: podster_policy::release::ReleaseDenial) -> ApiError {
@@ -216,10 +254,15 @@ pub(super) fn handle_set(
     // their body should be. Then the body, then whether their authority still holds, which only their own
     // `Principal` says.
     may_configure(who)?;
-    let (enabled, expected_version) = parse(body)?;
-    // Ship off (issue 891; rulings 23 and 36) refuses switching release on, after who is asking and the body's form. Switching
-    // it off is a takedown (decision 204's `release_off`) and stays allowed.
-    if enabled {
+    let SetBody {
+        enabled,
+        expected_version,
+        release_branch,
+    } = parse(body)?;
+    // Ship off (issue 891; rulings 23, 32 and 36) refuses switching release on, after who is asking and the body's form, and
+    // every Release-branch change, going back included (issue 835, slice R4): none of them is a takedown. Switching release
+    // off is (decision 204's `release_off`) and stays allowed.
+    if enabled || release_branch.is_some() {
         super::ship::require_on(sql)?;
     }
     let holds =
@@ -230,8 +273,13 @@ pub(super) fn handle_set(
         .map(|c| (int(&c["enabled"]) == 1, int(&c["version"]).max(0) as u64));
     let change = release_config_change(now_config, enabled, expected_version)
         .map_err(|refusal| ApiError::api(409, refusal.code()))?;
+    // Naming the Release branch is a change to a configuration as it stands: never with switching it on or off.
+    if release_branch.is_some() && change != ReleaseConfigChange::Unchanged {
+        return Err(ApiError::invalid_argument());
+    }
     let policy_change = match (change, enabled) {
         (ReleaseConfigChange::TurnOn, _) => ConfigChange::TurnOn,
+        _ if release_branch.is_some() => ConfigChange::Change,
         (ReleaseConfigChange::TurnOff, _) | (ReleaseConfigChange::Unchanged, false) => {
             ConfigChange::TurnOff
         }
@@ -242,7 +290,21 @@ pub(super) fn handle_set(
         ConfigChange::TurnOn | ConfigChange::Change => on_room(sql, reads)?,
     };
     authorize_release_config(caller, holds, &room, policy_change).map_err(denial)?;
-    if change == ReleaseConfigChange::Unchanged {
+    // The Release branch (issue 835, slice R4): where, then what, then whether GitHub already has the name.
+    let branch_change = match &release_branch {
+        None => None,
+        Some(asked) => {
+            release_branch_setup::room_takes_branches(sql)?;
+            let decided = release_branch_setup::decide(sql, asked.as_deref())?;
+            if matches!(decided, release_branch_setup::OwnedChange::SetUp(_))
+                && reads.branch_exists == Some(true)
+            {
+                return Err(ApiError::api(409, "release_branch_exists"));
+            }
+            Some(decided).filter(|d| *d != release_branch_setup::OwnedChange::Unchanged)
+        }
+    };
+    if change == ReleaseConfigChange::Unchanged && branch_change.is_none() {
         return view(sql, domain);
     }
     let prior = view(sql, domain)?;
@@ -258,7 +320,11 @@ pub(super) fn handle_set(
             vec![i64::from(enabled).into(), caller.id.as_str().into(), now.into(), now.into()],
         )?,
     }
+    if let Some(branch_change) = &branch_change {
+        release_branch_setup::apply(sql, caller, branch_change, now)?;
+    }
     let after = view(sql, domain)?;
+    // A branch change has its own audit entry (`release_branches.changed`), with no name in either.
     let record = |config: &Value| {
         json!({ "enabled": config["enabled"], "version": config["version"] }).to_string()
     };
@@ -348,7 +414,20 @@ impl Workspace {
     /// Everything `PUT release-config` reads outside the room, before its transaction. Switching on also passes the
     /// release path's gate, as every release command does; switching off never waits on it, since it only takes down.
     pub(super) async fn release_config_reads(&self, caller_id: &str, body: &str) -> R<ConfigReads> {
-        self.config_reads(caller_id, asks_on(body)).await
+        let mut reads = self.config_reads(caller_id, asks_on(body)).await?;
+        // A new Release branch's name is asked of GitHub only when the room doesn't hold it already: the same name again,
+        // after a failed setup, is the branch that setup may have made, which the job tells apart.
+        if let Some(branch) = asked_branch(body) {
+            let held = rows(
+                &self.state.storage().sql(),
+                "SELECT 1 AS held FROM release_branches WHERE release_branch = ?",
+                vec![branch.as_str().into()],
+            )?;
+            if held.is_empty() {
+                reads.branch_exists = self.branch_on_github(&branch).await;
+            }
+        }
+        Ok(reads)
     }
 
     /// The same reads, for a change that needs everything switching on needs (`on`), such as asking to map a custom
@@ -361,7 +440,11 @@ impl Workspace {
             None
         };
         let caller = self.still_holds(Some(caller_id), true).await?;
-        Ok(ConfigReads { caller, on })
+        Ok(ConfigReads {
+            caller,
+            on,
+            branch_exists: None,
+        })
     }
 
     /// The facts outside the room that everything release needs at all depends on: the deployment's setting, and the

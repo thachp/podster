@@ -385,6 +385,9 @@ impl Workspace {
             merge_app_id: config.merge_app_id,
             public: !upstream.private,
             upstream: true,
+            // A working copy never covers a separate Release branch (issue 835): release is off in its room.
+            release_branch: None,
+            release_branch_before: None,
         };
         let (observed, _) = match provider.read_back(fork_id).await {
             Ok(read) => read,

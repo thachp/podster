@@ -11,7 +11,8 @@ import { releaseAvailability, type ReleaseConfig } from "./release-model";
 import { CompactRow } from "./compact-row";
 import { availability, type RoomRepository } from "./repository-model";
 import { PlanningSwitch } from "./planning-switch";
-import { decisionsText, planningText } from "./planning-text";
+import { decisionsText, planningText, shipText } from "./planning-text";
+import { ShipSwitch } from "./ship-switch";
 import { RoomControls } from "./room-controls";
 import { settingsHref } from "./settings-model";
 import { OwnershipRow } from "./transfer-ownership";
@@ -45,6 +46,9 @@ export async function generalSection(id: string, room: Workroom): Promise<React.
     manages ? settled(gatewayQuery<ReleaseConfig>(`/api/v1/workspaces/${id}/release-config`)) : null,
   ]);
   const isOwner = identity.ok && identity.data.id === room.owner;
+  // The room's Ship switch (issue 891): on unless turned off, and off and locked on an existing repository.
+  const shipLocked = room.ship_locked === true;
+  const shipOn = room.ship_enabled !== false && !shipLocked;
 
   // Who could take over, offered only to the owner, as Rules offered it. Names are only worth a read for someone choosing one.
   const heirs = manages ? membersOf(room).filter((member) => member.role === "admin" && member.kind === "person" && member.org_id === room.owner_org) : [];
@@ -108,17 +112,21 @@ export async function generalSection(id: string, room: Workroom): Promise<React.
           {seen}
         </CompactRow>
         <CompactRow label="Code">{code}</CompactRow>
-        <CompactRow label="Goes live at">{goesLive}</CompactRow>
-        <CompactRow label="Approve and release">{approves}</CompactRow>
+        <CompactRow label="Goes live at">{shipLocked ? quiet("Not released by Podster") : goesLive}</CompactRow>
+        <CompactRow label={shipOn ? "Approve and release" : "Approve"}>{approves}</CompactRow>
         <CompactRow label="Checks, approvers, releases">
           <Link href={settingsHref(id, "code")} prefetch={false} className="text-foreground underline">
             Code and releases
           </Link>
         </CompactRow>
         <CompactRow label="Environment variables and domains">
-          <Link href={`/w/${encodeURIComponent(id)}/ship?section=settings`} prefetch={false} className="text-foreground underline">
-            Ship settings
-          </Link>
+          {shipOn ? (
+            <Link href={`/w/${encodeURIComponent(id)}/ship?section=settings`} prefetch={false} className="text-foreground underline">
+              Ship settings
+            </Link>
+          ) : (
+            quiet("Ship is off")
+          )}
         </CompactRow>
         {manages ? (
           <OwnershipRow
@@ -152,6 +160,14 @@ export async function generalSection(id: string, room: Workroom): Promise<React.
         {/* Decisions (issue 837, ruling 16): on unless the owner or a human admin turned it off. Off keeps every record. */}
         <CompactRow label="Decisions" description={decisionsText(room.decisions_enabled !== false)}>
           <PlanningSwitch setting="decisions" roomId={id} on={room.decisions_enabled !== false} policyVersion={room.policy_version} manages={manages} archived={archived} />
+        </CompactRow>
+      </Group>
+
+      {/* Shipping (issue 891, the demo's `shipSwitch()`): Ship on by default, turned by the owner or a human admin, and off and
+          locked in a room on an existing repository. Rust refuses every Ship write while it's off. */}
+      <Group id="general-shipping" label="Shipping">
+        <CompactRow label="Ship" description={shipText(shipOn, shipLocked)}>
+          <ShipSwitch roomId={id} on={shipOn} locked={shipLocked} policyVersion={room.policy_version} manages={manages} archived={archived} />
         </CompactRow>
       </Group>
 

@@ -12,6 +12,7 @@
  *
  * The words are data. Nothing here reads them for meaning, and nothing they say changes what Runner does.
  */
+import type { TaskSpecialist } from "./specialists.js";
 import { isId } from "./state.js";
 
 export type InputName = "title" | "instructions" | "acceptance_criteria" | "change_request";
@@ -23,7 +24,29 @@ const STATUS = /^[a-z_]{1,32}$/;
  * design, submitted as text with no commit. True only when the answer says exactly `true`; Podster decides it, never the
  * task's words.
  */
-export type TaskView = { id: string; status: string; version: number; assignee: string | null; no_code?: boolean };
+export type TaskView = { id: string; status: string; version: number; assignee: string | null; no_code?: boolean } & TaskSpecialist;
+
+/** A role catalog ID or `auto`, as Podster writes one. */
+const SPECIALIST = /^[a-z][a-z0-9_]{1,47}$/;
+/** What a specialist that isn't one Podster could write reads as: it matches nothing, so the task never runs plainly. */
+export const MALFORMED_SPECIALIST = "!malformed";
+
+/**
+ * What the task runs as, from `get_task` only (issue 749): Podster sends `specialist` and `granted_specialists` to the
+ * assignee only, and only for a task offered as a specialist or `auto`. Absent or null is a plain run. Anything else
+ * there, or a grant that isn't a list of IDs, reads as a specialist that matches nothing and a grant of none, so it's
+ * refused, never run plainly.
+ */
+function specialistOf(task: Record<string, unknown>): TaskSpecialist {
+  const specialist = own(task, "specialist");
+  if (specialist === undefined || specialist === null) return {};
+  const granted = own(task, "granted_specialists");
+  const grantedOk = Array.isArray(granted) && granted.length <= 64 && granted.every((g) => typeof g === "string" && SPECIALIST.test(g));
+  return {
+    specialist: typeof specialist === "string" && SPECIALIST.test(specialist) ? specialist : MALFORMED_SPECIALIST,
+    granted_specialists: grantedOk ? [...(granted as string[])] : [],
+  };
+}
 
 export type Prompt = {
   /** The policy's `prompt` input: the names provenance lists, and the change request's event. */
@@ -82,7 +105,7 @@ export async function readTaskDetail(answer: unknown): Promise<TaskDetail | null
   const version = own(task, "version");
   const assignee = own(task, "assignee");
   if (!isId(id) || typeof status !== "string" || !STATUS.test(status) || typeof version !== "number" || !Number.isSafeInteger(version) || version < 0) return null;
-  const view: TaskView = { id, status, version, assignee: isId(assignee) ? assignee : null, no_code: own(task, "no_code") === true };
+  const view: TaskView = { id, status, version, assignee: isId(assignee) ? assignee : null, no_code: own(task, "no_code") === true, ...specialistOf(task) };
   const provenance = own(answer, "provenance");
   const names = listed(provenance);
   if (!names) return { task: view, provenance, prompt: null };

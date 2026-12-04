@@ -20,6 +20,15 @@ export type ReleaseConfig = {
   version: number;
   set_by: string | null;
   updated_at: number | null;
+  /** Issue 835: the Preview branch, the linked repository's default branch; null without a repository. */
+  preview_branch: string | null;
+  /** Issue 835: a separate Release branch, or null for the Preview branch. A name only the owner and admins read. */
+  release_branch: string | null;
+  branches_state: "ready" | "setting_up" | "failed";
+  /** A reason code while the setup has failed, else null. */
+  branches_reason: string | null;
+  /** The separate Release branch releases come from now, kept while another sets up or fails; null for the Preview branch. */
+  releasing_branch: string | null;
 };
 
 /**

@@ -162,6 +162,9 @@ export const EVENT_LABELS = {
 
   // Releases and the app.
   "release.config_set": "changed this workroom's release settings",
+  "release_branches.changed": "changed which branch this workroom releases from",
+  "release_branches.ready": "finished setting up the release branch",
+  "release_branches.failed": "couldn't set up the release branch",
   "release.requested": "asked to release",
   "release.approved": "approved a release",
   "release.declined": "declined a release",

@@ -37,6 +37,7 @@
  *
  * The words are written to this terminal only, never to a log.
  */
+import { isSpecialistId, SPECIALISTS } from "../core/specialists.js";
 import type { AskView, OwnerAnswer, OwnerPrompter, PublicationView } from "../core/lifecycle.js";
 import { markHidden, type ResultView } from "../core/results.js";
 import { QuestionInterrupted, type RolePrompter, type RoleView } from "../core/roles.js";
@@ -136,6 +137,8 @@ export function askScreen(view: AskView, width = 80): { screen: string; cut: boo
     ...(view.public_share_held === true ? sharePointer(view.workspace_id).map((l) => `  ${l}`) : []),
     `  requester: ${view.requester}`,
     ...view.authors.map((a) => `  ${a.input} written by: ${a.authors.join(", ")}`),
+    // Runner's own label for the specialist, never Podster's words.
+    ...(view.specialist === undefined ? [] : [`  runs as: ${SPECIALISTS.find((sp) => sp.catalog_id === view.specialist)?.label ?? "an unknown specialist"} (${isSpecialistId(view.specialist) ? view.specialist : "refused"})`]),
     `  tools: ${view.tools.join(", ") || "none"}; network: ${view.network.join(", ") || "none"}`,
     `  repository: ${view.repository ? `${view.repository.full_name} (GitHub ID ${view.repository.provider_repo_id}), pushed to ${view.repository.branch} with a pull request` : "none"}`,
     `  caps: ${money(view.caps.spend_micro_usd)}, ${Math.round(view.caps.run_time_ms / 60_000)} min, ${view.caps.turns} turns, ${view.caps.output_tokens} output tokens`,

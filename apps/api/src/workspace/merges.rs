@@ -1304,12 +1304,25 @@ impl Workspace {
                 vec![repo_id.into()],
             )
             .is_ok_and(|found| !found.is_empty());
+        // A separate Release branch the rulesets cover (issue 835, slice R4), from the room's own record, never from GitHub:
+        // a working copy covers none. While a setup is moving them, either coverage reads ready.
+        let coverage = if upstream {
+            super::release_branch_setup::Coverage::default()
+        } else {
+            match super::release_branch_setup::coverage(&self.state.storage().sql()) {
+                Ok(coverage) => coverage,
+                // Never judged on a coverage the room couldn't read: that says nothing about the repository.
+                Err(_) => return Readiness::CouldNotRead(0),
+            }
+        };
         let expected = Expected {
             repo_id,
             org_id: provider.config().org_id,
             merge_app_id: provider.config().merge_app_id,
             public,
             upstream,
+            release_branch: coverage.covered.as_deref(),
+            release_branch_before: coverage.before(),
         };
         let mut read_back = provider.read_back(repo_id).await;
         // The one repair a read-back makes (2026-12-02): a working copy set up with a review ruleset, which refuses the

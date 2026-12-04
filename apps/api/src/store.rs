@@ -1295,9 +1295,34 @@ CREATE TABLE IF NOT EXISTS ship_setting (singleton INTEGER PRIMARY KEY CHECK (si
   changed_by TEXT NOT NULL CHECK (length(changed_by) BETWEEN 1 AND 128),
   changed_at INTEGER NOT NULL CHECK (typeof(changed_at) = 'integer'));
 ",
-// Step 93, pending (issue 919, Ideas phase 1, slice I2; docs/spec/IDEAS.md section 11.1, the architect's rulings 33 and 35).
-// Step 92 is PR 940's (ruling 38's order); until it merges this is the 92nd entry, and its place in the list is all that
-// numbers it. The room's Ideas inbox (`workspace::ideas`):
+// Step 92 (issue 835, slice R4; docs/spec/RELEASE-BRANCHES.md 3.4 and spike R1): the setup job's record of a separate
+// Release branch. `covered` is the Release branch the repository's two rulesets cover beside the default branch, once a
+// setup has started moving them; a branch the room went back from stays covered, as the design says it stays protected.
+// While `moving` is 1 the rulesets may still read back as `covered_before`, and readiness accepts either, so a move cut off
+// halfway never degrades the link; only while a setup or a revert is under way. `origin` is what the rulesets covered when
+// the current setup began, which a failed setup moves them back to (`reverting` 1 until that is read back, the review of
+// PR 940). `releasing` is the separate Release branch releases come from now: set when a setup is read back ready, kept
+// while another one sets up or fails, and cleared by going back (spec section 2). `start_sha` is the commit the current
+// setup marks and creates the branch at, kept so a later pass finds the branch it made and not one made by anyone else.
+// `passes` and `next_at` are the job's count and its next turn, null when none is owed. Names for GitHub calls only,
+// **never in an event, a log or an agent's answer**; commits and times otherwise. A new table, so the step runs again
+// safely; forward-only. The room's erasure empties it.
+"
+CREATE TABLE IF NOT EXISTS release_branch_setup (singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+  covered TEXT CHECK (covered IS NULL OR length(covered) BETWEEN 1 AND 100),
+  covered_before TEXT CHECK (covered_before IS NULL OR length(covered_before) BETWEEN 1 AND 100),
+  moving INTEGER NOT NULL CHECK (moving IN (0, 1)),
+  origin TEXT CHECK (origin IS NULL OR length(origin) BETWEEN 1 AND 100),
+  reverting INTEGER NOT NULL DEFAULT 0 CHECK (reverting IN (0, 1)),
+  releasing TEXT CHECK (releasing IS NULL OR length(releasing) BETWEEN 1 AND 100),
+  start_sha TEXT CHECK (start_sha IS NULL OR length(start_sha) BETWEEN 1 AND 64),
+  passes INTEGER NOT NULL CHECK (typeof(passes) = 'integer' AND passes >= 0),
+  next_at INTEGER CHECK (next_at IS NULL OR typeof(next_at) = 'integer'),
+  updated_at INTEGER NOT NULL CHECK (typeof(updated_at) = 'integer'),
+  CHECK (moving = 1 OR covered_before IS NULL));
+",
+// Step 93 (issue 919, Ideas phase 1, slice I2; docs/spec/IDEAS.md section 11.1, the architect's rulings 33 and 35): the
+// room's Ideas inbox (`workspace::ideas`):
 // - `idea_settings`, one row once the room's owner changed it: the switch and the monthly limit per person, with who and
 //   when, an ID and a time. A room with no row has Ideas off and the limit at 3, so no room needs a backfill.
 // - `idea`, one row an idea, never deleted while the room lives: its number (the key `IDEA-0001` is made from it), the

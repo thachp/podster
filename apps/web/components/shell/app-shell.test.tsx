@@ -7,7 +7,8 @@ import { AppShell, type ShellRoom } from "./app-shell";
 import { notificationsChanged } from "./today-badge";
 import { forgetDeletedRoom, forgetDeletedRoomsForTests, forgetRoomList, type RoomList } from "./room-list";
 import type { MenuOrg } from "./workroom-menu";
-import { ReportRoom } from "./shell-room";
+import { ReportRoom, useShipOff } from "./shell-room";
+import { memo } from "react";
 
 const account = {
   name: "Pat Lee",
@@ -147,6 +148,32 @@ describe("the Sidebar", () => {
     setUrl("/w/ws_1/tasks");
     shell({ at: { ...room, decisionsOn: false } });
     expect(names("Workroom")).toEqual(["Brief", "Board", "Ship", "History", "Team", "Settings"]);
+  });
+
+  it("tells a page part whether this room has Ship off, and doesn't re-render it when the same room is reported again", () => {
+    // The page below the shell may still be hydrating when its layout reports the room: a context value that changed then
+    // made React re-render the page on the client and drop what was chosen early (the a11y keyboard path "a filter ticked
+    // before the page is ready", PR 935). The value is the room's ID, so a report of the same room changes nothing.
+    setUrl("/w/ws_1/tasks");
+    let renders = 0;
+    const Probe = memo(function Probe() {
+      renders += 1;
+      return <p>{useShipOff("ws_1") ? "ship off here" : "ship on here"}</p>;
+    });
+    render(
+      <AppShell account={account} room={{ ...room, shipOn: false }} sidebarOpen rooms={listed} orgs={orgs} lastRoom={null}>
+        <ReportRoom {...room} shipOn={false} />
+        <Probe />
+      </AppShell>,
+    );
+    expect(screen.getByText("ship off here")).toBeInTheDocument();
+    expect(renders).toBe(1);
+  });
+
+  it("leaves Ship out of the room's pages while the room has it off (issue 891)", () => {
+    setUrl("/w/ws_1/tasks");
+    shell({ at: { ...room, shipOn: false } });
+    expect(names("Workroom")).toEqual(["Brief", "Decisions", "Board", "History", "Team", "Settings"]);
   });
 
   it("inside a room shows its card, the switcher, and its pages on today's routes", () => {

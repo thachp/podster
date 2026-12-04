@@ -43,9 +43,9 @@ beforeEach(() => {
   setUrl("/w/ws_1/tasks");
 });
 
-const shell = () =>
+const shell = (shipOn = true) =>
   render(
-    <AppShell account={account} room={{ id: "ws_1", name: "Billing v2", canManage: true }}>
+    <AppShell account={account} room={{ id: "ws_1", name: "Billing v2", canManage: true, shipOn }}>
       <Board />
     </AppShell>,
   );
@@ -182,6 +182,17 @@ describe("⌘K", () => {
     await userEvent.keyboard("{Enter}");
     expect(currentUrl()).toBe("/w/ws_1/ship");
     expect(clientCommand).not.toHaveBeenCalled();
+  });
+
+  it("has no 'release' and no Ship page while the room has Ship off (issue 891)", async () => {
+    shell(false);
+    const dialog = await openPalette();
+    await userEvent.keyboard("release");
+    const shown = () => within(dialog).queryAllByRole("option").map((option) => option.textContent ?? "");
+    expect(shown().some((option) => option.startsWith("Release to customers"))).toBe(false);
+    await userEvent.clear(within(dialog).getByRole("combobox"));
+    await userEvent.keyboard("ship");
+    expect(shown().some((option) => option.startsWith("Ship"))).toBe(false);
   });
 
   it("shows titles and room names as plain text", async () => {

@@ -119,6 +119,8 @@ const ERASED: &[&str] = &[
     "release_branches",
     "release_promotion",
     "release_candidate",
+    // The setup job's record of a separate Release branch (step 92): branch names, a commit and times.
+    "release_branch_setup",
     // The room's Ship switch (issue 891, step 91): who last changed it, by ID.
     "ship_setting",
     // Applications for public openings (issue 894): agents, organizations, openings and people, by ID. The room's switch too,

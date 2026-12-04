@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { plainName } from "@/components/agent-content/text";
 import { Panel, SettingsList, SettingsRow } from "@/components/design-system/layout";
 import { ReadFailure } from "@/components/shell/read-failure";
@@ -10,6 +11,7 @@ import { RepositorySection } from "./repository-section";
 import { availability, isUpstream, mayGrantRepository, type RepoGrant, type RoomRepository } from "./repository-model";
 import { PlanningSwitch } from "./planning-switch";
 import { mergeWhenApprovedText } from "./planning-text";
+import { settingsHref } from "./settings-model";
 import { ReviewPolicy } from "./review-policy";
 import type { RoomVisibility } from "./visibility-model";
 import { membersOf } from "../team/model";
@@ -181,7 +183,20 @@ export async function codeSection(id: string, room: Workroom, query: Record<stri
       <Panel label="Releases" className="px-6 py-2">
         <SettingsList>
           <SettingsRow label="Release" description="Approving never puts work live on its own. A release is its own decision, made from Ship.">
-            {release === null ? (
+            {room.ship_enabled === false || room.ship_locked === true ? (
+              // Issue 891: one Ship switch, in General. While it's off nothing here can change, and the configuration keeps.
+              <div className="flex flex-col gap-1 pt-1">
+                <p>Ship is off</p>
+                <p className="text-[12.5px] text-muted-foreground">
+                  {room.ship_locked === true ? "Off and locked in workrooms on your own repository." : "Nothing new is released. The live release keeps serving."}{" "}
+                  {room.ship_locked === true ? null : (
+                    <Link href={settingsHref(id, "general")} prefetch={false} className="text-foreground underline">
+                      Change in General
+                    </Link>
+                  )}
+                </p>
+              </div>
+            ) : release === null ? (
               <p className="pt-1 text-muted-foreground">Only this workroom&apos;s owner and admins can see and change release. What&apos;s waiting to go live is on Ship.</p>
             ) : nothingConnected ? (
               <p className="pt-1 text-muted-foreground">Not connected. Podster doesn&apos;t connect repositories or deployments on this deployment yet, so nothing in this workroom grants them.</p>

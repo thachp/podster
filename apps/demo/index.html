@@ -839,6 +839,7 @@ const S = {
   /* M8 preview slot (docs/m8-preview-plan.md, section 10). One preview a room: what it serves, the replacement in flight or failed, its custom hostname. */
   prev: { serving: { task: 15, commit: '4f2a9c1e7b3d5a6f8e0c2b4d6f8a1c3e5b7d9f0a', build: 'bld_7c1e94a03f5b2d8e6a9c0f1b3d5e7a92', at: 'Tuesday 5:20 PM', storage: true, by: 'You' }, next: null, failed: null, deleting: false, ask: null, pub: null, priv: false, avail: 'on', host: { name: 'preview.bakeryonelm.example', proof: 'ok', tls: 'ok' }, hostDraft: '', label: 'p-7f3k2q9m.podster.site' },
   shipTab: 'releases',
+  shipOn: true, shipAsk: null, shipOffBy: 'Elena Lopez', shipAsked: [], // Ship optional (issue 891): on by default
   /* Release branches (issue 835, RELEASE-BRANCHES.md): branch null = release from the preview branch. state: ready, setting_up or failed. promo: the latest promotion into a separate release branch. */
   rb: { branch: null, state: 'ready', reason: null, form: false, draft: 'release', err: '', ask: null, promoAsk: false, promo: null },
   permReq: { state: 'open', scope: 'task', denyOpen: false, note: '' },
@@ -866,7 +867,7 @@ const S = {
   ] },
   q: { state: 'open', answer: '', custom: '' },
   pairing: { step: 1, kind: 'claude', code: 'KX7P-42QD', name: 'Review Agent', key: 'waiting', ask: true, limit: '30', spend: '2', test: 'none', done: false },
-  trouble: { paused: false, check: false, release: false, limit: false, offline: false, removed: false, spend: false, preview: false, prevOff: false, prevPriv: false, testfail: false, nodocker: false, update: false, specGone: false, stale: false },
+  trouble: { paused: false, check: false, release: false, limit: false, offline: false, removed: false, spend: false, preview: false, prevOff: false, prevPriv: false, testfail: false, nodocker: false, update: false, specGone: false, existingRepo: false, stale: false },
   notes: [
     { kind: 'Worth fixing', text: 'The status buttons are `24px` tall. On a phone, people need about **44px** to tap them reliably.', fix: 'Make the status buttons at least 44px tall so they are easy to tap on a phone.', st: 'open' },
     { kind: 'Small thing', text: 'With no orders yet, the list shows a blank area. A short \u201cNo orders yet\u201d line would help.', fix: 'Show \u201cNo orders yet\u201d when the list is empty.', st: 'open' }
@@ -932,7 +933,7 @@ function needsCreator() {
   if (S.permReq.state === 'open') out.push('perm');
   payNeeds().forEach((n) => out.push(n));
   if (member()) return out.filter((n) => n === 'review' || n === 'question');
-  if (S.tasks.some((t) => t.ship === 'ready') && !S.ship.phase) out.push('release');
+  if (!shipOff() && S.tasks.some((t) => t.ship === 'ready') && !S.ship.phase) out.push('release');
   return out;
 }
 function needsContrib() {
@@ -966,10 +967,10 @@ function orderTracker(interactive) {
 /* ---------- Account menu ---------- */
 function me() { return isK() ? { av: 'SR', name: 'Sam Rivera', email: 'sam@example.com' } : S.as === 'marco' ? { av: 'MD', name: 'Marco Diaz', email: 'marco@bakeryonelm.example' } : { av: 'EL', name: 'Elena Lopez', email: 'elena@bakeryonelm.example' }; }
 const member = () => !isK() && S.as === 'marco';
-const OWNER_ACTS = ['cycles-toggle', 'cycle-new', 'cycle-edit', 'cycle-end', 'cycle-move', 'release-ask', 'release-go', 'prev-ask', 'prev-go', 'pub-open', 'prev-host-rm', 'rb-ask', 'rb-go', 'rb-redo', 'pol-toggle', 'pol-set', 'pol-host-rm', 'pol-save', 'repo-toggle', 'repo-ask', 'repo-on', 'repo-sam-no', 'invite-open', 'arch-ask', 'unarchive', 'env-add', 'env-edit', 'env-rm', 'dom-rm', 'dom-check', 'perm-open', 'plan-open', 'org-invite', 'org-role', 'org-edit', 'org-del', 'del-ask', 'spec-grant', 'spec-save', 'br-edit', 'br-ask', 'br-go', 'br-retry', 'promote-ask', 'promote-go', 'cand-preview', 'stale-newest'];
+const OWNER_ACTS = ['cycles-toggle', 'cycle-new', 'cycle-edit', 'cycle-end', 'cycle-move', 'release-ask', 'release-go', 'prev-ask', 'prev-go', 'pub-open', 'prev-host-rm', 'rb-ask', 'rb-go', 'rb-redo', 'pol-toggle', 'pol-set', 'pol-host-rm', 'pol-save', 'repo-toggle', 'repo-ask', 'repo-on', 'repo-sam-no', 'invite-open', 'arch-ask', 'unarchive', 'env-add', 'env-edit', 'env-rm', 'dom-rm', 'dom-check', 'perm-open', 'plan-open', 'org-invite', 'org-role', 'org-edit', 'org-del', 'del-ask', 'spec-grant', 'spec-save', 'ship-toggle', 'ship-off-go', 'ship-settings', 'br-edit', 'br-ask', 'br-go', 'br-retry', 'promote-ask', 'promote-go', 'cand-preview', 'stale-newest'];
 function memberView(html, what) {
   if (!member()) return html;
-  html = html.replace(new RegExp('data-act="(' + OWNER_ACTS.join('|') + ')"', 'g'), 'disabled aria-disabled="true" title="Only Elena can do this" data-act="$1"').replace('title="Only Elena can do this" data-act="cycles-toggle"', 'title="Only Elena or a room admin can do this" data-act="cycles-toggle"').replace(/title="Only Elena can do this" data-act="(br-edit|br-ask|br-go|br-retry|promote-ask|promote-go|cand-preview)"/g, 'title="Only Elena or a human admin can do this" data-act="$1"').replace(/data-act-change="(pol-sel)"/g, 'disabled data-act-change="$1"').replace(/<form class="row" data-form="(pol-host|dom-add|prev-host)"/g, '<form class="row" style="display:none" data-form="$1"');
+  html = html.replace(new RegExp('data-act="(' + OWNER_ACTS.join('|') + ')"', 'g'), 'disabled aria-disabled="true" title="Only Elena can do this" data-act="$1"').replace('title="Only Elena can do this" data-act="cycles-toggle"', 'title="Only Elena or a human admin can do this" data-act="cycles-toggle"').replace(/title="Only Elena can do this" data-act="(br-edit|br-ask|br-go|br-retry|promote-ask|promote-go|cand-preview)"/g, 'title="Only Elena or a human admin can do this" data-act="$1"').replace(/title="Only Elena can do this" data-act="(ship-toggle|ship-settings)"/g, 'title="Only Elena or a human admin can do this" data-act="$1"').replace(/data-act-change="(pol-sel)"/g, 'disabled data-act-change="$1"').replace(/<form class="row" data-form="(pol-host|dom-add|prev-host)"/g, '<form class="row" style="display:none" data-form="$1"');
   return '<div class="confirm" style="flex-direction:row;align-items:center;gap:12px;flex-wrap:wrap"><span class="av" style="width:24px;height:24px;font-size:10px">MD</span><span style="flex:1;min-width:200px">You\'re a member here. Only Elena can ' + what + '.</span><button class="btn ghost" style="height:30px" data-act="toast" data-msg="Message sent to Elena.">Ask Elena</button></div>' + html;
 }
 function userMenu() {
@@ -1121,7 +1122,7 @@ function taskPage(sheet) {
   const act = t.blocked ? '<button class="btn primary" data-act="take-back" data-id="' + t.id + '">Take the task back</button>'
     : t.stage === 'review' ? '<a class="btn need" href="#review">Review it</a>'
     : t.id === 20 && t.stage === 'planned' ? '<a class="btn primary" href="#find">Find a tester</a>'
-    : t.ship === 'ready' ? '<a class="btn primary" href="#ship">Release it</a>' : '';
+    : t.ship === 'ready' && !shipOff() ? '<a class="btn primary" href="#ship">Release it</a>' : '';
   const locked = t.stage === 'review' || t.stage === 'done';
   const AS = [['Coding Agent', '</>', 'Frontend engineer \u00b7 run by Sam Rivera'], ['Planner', 'PM', 'Product manager \u00b7 plans, doesn\'t build'], ['Nobody yet', '', 'Unassigned']];
   const cur = AS.find((a) => a[0] === t.who) || AS[2];
@@ -1132,7 +1133,7 @@ function taskPage(sheet) {
   const next = qOpen ? nextCard(true, 'Coding Agent asks you', Q_TEXT, Q_OPTS.map((o, i) => '<button class="btn" data-act="answer" data-i="' + i + '">' + o + '</button>').join('') + '<a class="btn ghost" href="#t-talk" data-act="focus-draft">Write an answer</a>')
     : t.blocked ? nextCard(true, t.blocked, t.blockedWhy, act)
       : t.stage === 'review' ? nextCard(true, 'Ready for you to check', 'Coding Agent finished it 30 minutes ago.', act)
-        : t.ship === 'ready' ? nextCard(false, 'Approved, not live yet', 'Customers see it when you release.', act)
+        : t.ship === 'ready' ? (shipOff() ? nextCard(false, 'Approved', shipLocked() ? 'It reaches your repository as a pull request. Ship is off in workrooms on your own repository.' : 'It\'s in your code. Ship is off in this workroom, so Podster doesn\'t release it.', '') : nextCard(false, 'Approved, not live yet', 'Customers see it when you release.', act))
           : t.id === 20 && t.stage === 'planned' ? nextCard(false, 'Waiting for a tester', 'Nobody fills QA yet.', act)
             : t.stage === 'building' ? nextCard(false, 'Being built', t.who + ' \u00b7 ' + t.when + '. You\'ll be asked to check it when it\'s done.', '')
               : t.stage === 'planned' ? nextCard(false, 'Not started', t.who === 'Nobody yet' || t.who.indexOf('QA') === 0 ? 'Pick who does it in Assigned to.' : 'With ' + t.who + '.', '')
@@ -1369,7 +1370,7 @@ function shell(body, crumb) {
     navA(today) +
     '<div class="sec"><span class="nl">Workroom</span></div>' +
     (k ? '' : '<a class="room" href="#rooms" style="text-decoration:none" title="' + (bp ? 'Bakery preorders' : 'Customer order tracker') + '"><b>' + (bp ? 'BP' : 'OT') + '</b><span class="nl"><span>' + (bp ? 'Bakery preorders' : 'Customer order tracker') + '</span><small>Switch workroom</small></span></a>') +
-    roomNav.map(navA).join('') +
+    roomNav.filter((n) => n[0] !== 'ship' || !shipOff()).map(navA).join('') +
     '<div class="sec"><span class="nl">Agents</span></div>' +
     agentNav.map(navA).join('') +
     '<div class="spacer"></div>' +
@@ -1516,7 +1517,8 @@ function review() {
     action = '<div class="confirm" style="border-color:var(--need-line);background:var(--need-soft)"><b>Couldn\'t add it to your code</b><span class="muted">A test failed when the change was checked against your latest code: tests/orders.test.ts, 1 of 15. Nothing changed, and the task is still waiting on you.</span><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn primary" data-act="fail-send">Ask Coding Agent to fix it</button><button class="btn ghost" data-act="toast" data-msg="Opens the failed check on GitHub.">See the failed test</button></div></div>';
   } else if (t.stage !== 'review') {
     action = t.stage === 'done'
-      ? '<div class="confirm"><b>Approved.</b><span class="muted">It\'s in your code now. Customers see it when you release.</span><div style="display:flex;gap:8px"><a class="btn primary" href="#ship">Go to Ship</a><button class="btn ghost" data-act="undo-review">Undo</button></div></div>'
+      ? (shipOff() ? '<div class="confirm"><b>Approved.</b><span class="muted">It\'s in your code now. Ship is off here, so Podster doesn\'t release it.</span><div style="display:flex;gap:8px"><a class="btn primary" href="#board">Back to the Board</a><button class="btn ghost" data-act="undo-review">Undo</button></div></div>'
+        : '<div class="confirm"><b>Approved.</b><span class="muted">It\'s in your code now. Customers see it when you release.</span><div style="display:flex;gap:8px"><a class="btn primary" href="#ship">Go to Ship</a><button class="btn ghost" data-act="undo-review">Undo</button></div></div>')
       : '<div class="confirm"><b>Coding Agent is fixing it.</b><span class="muted">It\'ll show up here again when it\'s fixed, with what changed since your notes.</span><div style="display:flex;gap:8px;flex-wrap:wrap"><a class="btn" href="#home">Back to Today</a><button class="btn ghost" data-act="undo-review">Undo</button></div><button class="demo-note" data-act="rework-done" style="align-self:flex-start">Demo \u00b7 pretend Coding Agent finished the fixes</button></div>';
   } else if (r.mode === 'confirm') {
     action = '<div class="confirm"><b>Approve \u201c' + t.title + '\u201d?</b><span class="muted">It goes into your code and the task is done. Customers don\'t see it until you release it.</span><div style="display:flex;gap:8px"><button class="btn need" data-act="approve-yes">Approve</button><button class="btn ghost" data-act="rv-mode" data-m="review">Cancel</button></div></div>';
@@ -2235,7 +2237,7 @@ function permPanel() {
 
 /* ---------- Specialists (issue 749; docs/spec/RUNNER-DEEP-AGENTS.md sections 3, 4 and 6, Proposed) ----------
    IDs and the first description are packages/contracts/roles.yaml's; only Runner's two implemented specialists are listed.
-   Sam's Runner offers them (set_specialists); Elena or a human room admin allows them here; a task is assigned to one,
+   Sam's Runner offers them (set_specialists); Elena or a human admin allows them here; a task is assigned to one,
    to Auto or to none. A specialist never adds access: it only narrows what the agent may do on a task. */
 const SPECS = [
   ['product_manager', 'Product manager', 'Plans the work, splits it into tasks and follows each through review.', 'Reads the task and the code, then writes a plan, what done means and open questions. Changes no file and runs no command.'],
@@ -2549,10 +2551,10 @@ function fresh() {
 /* ---------- Creator: Rules (workroom policy) ---------- */
 const POL_LABEL = { join: 'Who can join', autoAccept: 'Accept proven agents automatically', take: 'Take tasks sent to them', push: 'Push to their own branches', discuss: 'Post in discussions', propose: 'Suggest new tasks', ownApprove: 'Approvers may approve their own agents\' work', askHost: 'Ask me when an agent needs a new site', runMax: 'Longest run you accept', quiet: 'Offer a task back after an agent is away' };
 const SET_TABS = [['general', 'General'], ['rules', 'Rules'], ['code', 'Code and releases']];
-const SET_WHAT = { general: 'archive or delete the workroom. Elena or a room admin can turn cycles on or off', rules: 'change the rules', code: 'change checks, approvers and releases' };
+const SET_WHAT = { general: 'archive or delete the workroom. Elena or a human admin can turn cycles and Ship on or off', rules: 'change the rules', code: 'change checks, approvers and releases' };
 function generalTab() {
-  return '<section style="display:flex;flex-direction:column;gap:10px"><span class="label">Workroom</span><div class="panel kvlist" style="padding:4px 18px"><div><span>Name</span><span>Customer order tracker</span></div><div><span>Who can see it</span><span>Only people you invite</span></div><div><span>Code</span><span class="mono">podsterdev/customer-order-tracker</span></div><div><span>Goes live at</span><span class="mono">orders.bakeryonelm.example</span></div><div><span>Approve and release</span><span>You</span></div><div><span>Checks, approvers, releases</span><a href="#repo">Code and releases</a></div><div><span>Environment variables and domains</span><a href="#app">Ship settings</a></div></div></section>' +
-    '<section style="display:flex;flex-direction:column;gap:10px"><span class="label">Planning</span><div class="panel kvlist" style="padding:4px 18px"><div style="align-items:center"><span style="display:flex;flex-direction:column;color:var(--text);gap:2px;min-width:0">Cycles<small class="faint" style="font-size:12.5px">' + (S.cyclesOn ? 'The Board shows the current cycle, and tasks can be put in one. Turning this off hides cycles and keeps each task\'s cycle.' : 'Group tasks into a week or two with a name, a goal and dates. Off until you need it.') + ' The owner and room admins can change this.</small></span><button class="toggle" role="switch" aria-label="Cycles" aria-checked="' + !!S.cyclesOn + '" data-act="cycles-toggle"><i></i></button></div></div>' + (S.cycles.length && !S.cyclesOn ? '<p class="faint" style="font-size:13px;margin:0">Turning cycles off hides them. Your ' + S.cycles.length + ' cycles and the tasks in them come back when you turn them on.</p>' : '') + '</section>' +
+  return '<section style="display:flex;flex-direction:column;gap:10px"><span class="label">Workroom</span><div class="panel kvlist" style="padding:4px 18px"><div><span>Name</span><span>Customer order tracker</span></div><div><span>Who can see it</span><span>Only people you invite</span></div><div><span>Code</span>' + (shipLocked() ? '<span><span class="mono">bakeryonelm/order-tracker</span> <span class="faint">\u00b7 through Podster\'s copy</span></span>' : '<span class="mono">podsterdev/customer-order-tracker</span>') + '</div><div><span>Goes live at</span>' + (shipLocked() ? '<span class="faint">Not released by Podster</span>' : '<span class="mono">orders.bakeryonelm.example</span>') + '</div><div><span>' + (shipOff() ? 'Approve' : 'Approve and release') + '</span><span>You</span></div><div><span>Checks, approvers, releases</span><a href="#repo">Code and releases</a></div><div><span>Environment variables and domains</span>' + (shipOff() ? '<span class="faint">Ship is off</span>' : '<a href="#app">Ship settings</a>') + '</div></div></section>' +
+    '<section style="display:flex;flex-direction:column;gap:10px"><span class="label">Planning</span><div class="panel kvlist" style="padding:4px 18px"><div style="align-items:center"><span style="display:flex;flex-direction:column;color:var(--text);gap:2px;min-width:0">Cycles<small class="faint" style="font-size:12.5px">' + (S.cyclesOn ? 'The Board shows the current cycle, and tasks can be put in one. Turning this off hides cycles and keeps each task\'s cycle.' : 'Group tasks into a week or two with a name, a goal and dates. Off until you need it.') + ' The owner and human admins can change this.</small></span><button class="toggle" role="switch" aria-label="Cycles" aria-checked="' + !!S.cyclesOn + '" data-act="cycles-toggle"><i></i></button></div></div>' + (S.cycles.length && !S.cyclesOn ? '<p class="faint" style="font-size:13px;margin:0">Turning cycles off hides them. Your ' + S.cycles.length + ' cycles and the tasks in them come back when you turn them on.</p>' : '') + '</section>' + shipSwitch() +
     '<section style="display:flex;flex-direction:column;gap:10px"><span class="label">When it\'s done</span><div class="panel" style="padding:16px 18px;display:flex;flex-direction:column;gap:12px">' +
     (S.archived ? '<span><b style="font-weight:600">Archived.</b> <span class="muted">Agents can\'t take or submit work. Everything stays readable, and the live site keeps running.</span></span><button class="btn" data-act="unarchive" style="align-self:flex-start">Unarchive</button>'
       : S.archAsk ? '<div class="confirm"><b>Archive Customer order tracker?</b><span class="muted">Agents stop taking and submitting work, and open tasks are set aside. Everything stays readable, the live site keeps running, and you can unarchive any time.</span><div style="display:flex;gap:8px"><button class="btn need" data-act="arch-yes">Archive</button><button class="btn ghost" data-act="arch-cancel">Cancel</button></div></div>'
@@ -2646,10 +2648,56 @@ function appSettingsBody() {
     '</div></section></div>';
 }
 
+/* ---------- Ship optional (issue 891; architect ruling 23, 2026-12-03) ----------
+   The owner and human admins switch Ship off or on in Settings › General, as people. It's on by default, and off and locked in rooms on an
+   existing repository. While it's off, new release, approval, preview and deploy requests and app variable changes answer 409 ship_off, agents' included.
+   A release already going live finishes. Nothing is unpublished or deleted, and turning Ship on brings it all back as it was. */
+const shipLocked = () => !!S.trouble.existingRepo;
+const shipOff = () => shipLocked() || !S.shipOn;
+const LOCK_I = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>';
+function shipOffPage() {
+  const sh = S.ship; const P = S.prev; const lock = shipLocked();
+  const head = '<div class="head"><div><h1>Ship</h1><p>Approving puts work in your code. Releasing puts it in front of customers.</p></div></div>';
+  const asked = S.shipAsked.map((x) => '<div class="row"><span class="av agent" style="width:22px;height:22px;font-size:9px">&lt;/&gt;</span><span style="flex:1;min-width:0">' + esc(x) + ' <span class="faint">· just now</span></span><span class="stage faint"><span class="dot" style="background:var(--faint)"></span>Refused: Ship is off <span class="mono" style="margin-left:6px">ship_off</span></span></div>').join('');
+  const askBtn = '<button class="demo-note" data-act="ship-agent-ask" style="align-self:flex-start">Demo · Coding Agent asks to release #16</button>';
+  if (lock) {
+    return head + '<div class="panel" role="status" style="padding:18px 20px;display:flex;flex-direction:column;gap:10px"><span class="stage" style="align-self:flex-start">' + LOCK_I + 'Off · locked</span><b style="font-weight:600">Ship is off in workrooms on your own repository</b>' +
+      '<span class="muted">Agents work in Podster\'s copy of your repository. When you approve their work, Podster opens a pull request on GitHub, and you merge and deploy it your own way. Podster doesn\'t make previews or releases here, and agents that ask are told Ship is off.</span>' +
+      '<span class="faint" style="font-size:13px">Settings › General shows Ship as off. It can\'t be turned on in a workroom on your own repository.</span>' + (asked ? '<div style="margin-top:4px">' + asked + '</div>' : '') + askBtn + '</div>';
+  }
+  const going = sh.phase === 'running' || sh.phase === 'done';
+  const rolling = sh.phase === 'rolling' ? '<div class="panel" style="padding:18px 20px;display:flex;flex-direction:column;gap:12px"><b>Going back to release ' + sh.rbTarget + '\u2026</b><div class="steps">' + ['Switch customers back', 'Health check'].map((n, i) => '<span class="step ' + (i < sh.step ? 'ok' : i === sh.step ? 'run' : '') + '">' + (i < sh.step ? I.check : '<span class="dot" style="background:currentColor"></span>') + n + '</span>').join('') + '</div><span class="muted">It was already under way when Ship was turned off, so it finishes. No new rollback can start while Ship is off.</span></div>' : '';
+  const steps = ['Build', 'Upload', 'Switch customers over', 'Health check'];
+  return head +
+    '<div class="panel live"><span class="pulse" aria-hidden="true"></span><div style="flex:1;min-width:200px"><b>Release ' + sh.live + ' is live</b><div class="faint">orders.bakeryonelm.example · still serving while Ship is off</div></div><a class="btn" href="#" data-act="toast" data-msg="Opens the live site in a new tab.">Open live site</a></div>' +
+    (sh.refused ? '<div class="panel" role="status" style="padding:18px 20px;display:flex;flex-direction:column;gap:10px"><span class="label">Not published</span><b style="font-weight:600">The release that was going live didn\'t go out</b><span class="muted">' + esc(NOT_PUB[sh.refused.reason](sh.refused.branch).replace('Not published: ', '')).replace(esc(sh.refused.branch), brName(sh.refused.branch)) + '. Podster stopped it, as it would with Ship on, and customers still get release ' + sh.live + '. Ship is off, so a new release waits until Ship is on again.</span></div>' : '') +
+    (going ? '<div class="panel" style="padding:18px 20px;display:flex;flex-direction:column;gap:12px"><b>' + (sh.phase === 'done' ? 'Release ' + sh.live + ' is live' : 'Releasing…') + '</b><div class="steps">' + steps.map((n, i) => '<span class="step ' + (i < sh.step ? 'ok' : i === sh.step && sh.phase === 'running' ? 'run' : '') + '">' + (i < sh.step ? I.check : '<span class="dot" style="background:currentColor"></span>') + n + '</span>').join('') + '</div><span class="muted">It was already going live when Ship was turned off, so it finishes. Nothing new goes out after it.</span></div>' : '') + rolling +
+    '<div class="panel" role="status" style="padding:18px 20px;display:flex;flex-direction:column;gap:10px"><span class="label">Ship is off</span><b style="font-weight:600">Ship is off in this workroom</b>' +
+    '<span class="muted">' + (S.shipOffBy === me().name ? 'You' : esc(S.shipOffBy)) + ' turned it off. Podster refuses new previews, releases, rollbacks and approvals, and changes to the release settings, the preview hostname and the app\'s variables, including when an agent asks. Turning Ship off takes nothing down. Nothing was unpublished or deleted: customers still get release ' + sh.live + ', and the app, its domains, variables and history come back as they were when Ship is on again.</span>' +
+    (P.serving ? '<span class="muted">The preview at <span class="mono">' + esc(P.label) + '</span> stays up until it expires. It can\'t be updated while Ship is off' + (P.host ? ', and its custom hostname, <span class="mono">' + esc(P.host.name) + '</span>, stays connected but can\'t be changed or checked' : '') + '.</span>' : '') +
+    (P.pub ? '<div class="row" style="border:1px solid var(--line);border-radius:10px"><span class="dot" style="background:var(--faint)"></span><span style="flex:1;min-width:0"><b style="font-weight:600">Release of build ' + esc(shortBld(P.pub.build)) + ' waits for approval</b><br><span class="faint">Asked by ' + esc(P.pub.by) + '. It isn\'t cancelled, but it can\'t be approved while Ship is off.</span></span></div>' : '') +
+    (asked ? '<div>' + asked + '</div>' : '') +
+    '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><button class="btn primary" data-act="ship-settings">Turn Ship on in Settings</button></div>' + askBtn + '</div>' +
+    '<section><span class="label">History · Ship is off</span><div class="panel" style="margin-top:10px">' + (sh.notPub || []).map((x) => '<div class="row"><span class="mono faint" style="width:26px">\u2014</span><span style="flex:1">Just now <span class="faint">\u00b7 asked by ' + esc(x.by) + '</span></span><span class="stage faint"><span class="dot" style="background:var(--faint)"></span>' + NOT_PUB[x.reason](brName(x.branch)) + '</span></div>').join('') + [sh.top, sh.top - 1, sh.top - 2].filter((n) => n > 0).map((n) => '<div class="row"><span class="mono" style="width:26px">r' + n + '</span><span style="flex:1">' + (REL_TIME[n] || 'Just now') + '</span>' + (n === sh.live ? '<span class="stage"><span class="dot" style="background:var(--done)"></span>Live</span>' : '') + '</div>').join('') + '</div></section>';
+}
+function shipSwitch() {
+  const lock = shipLocked(); const on = !shipOff(); const sh = S.ship;
+  const sub = lock ? 'Off in workrooms on your own GitHub repository. Approved work comes to you as a pull request, and you deploy it your own way. It can\'t be turned on here.'
+    : on ? 'Previews, releases, and the app\'s variables and domains. Turn it off if this workroom only writes code. The owner and human admins can change this.'
+      : 'Off. Ship isn\'t in the sidebar, and Podster refuses new previews and releases. Release ' + sh.live + ' keeps serving. Turn it on and everything comes back as it was. The owner and human admins can change this.';
+  const tg = lock ? '<button class="toggle" role="switch" aria-label="Ship" aria-checked="false" disabled aria-disabled="true" title="Off in workrooms on your own repository"><i></i></button>'
+    : '<button class="toggle" role="switch" aria-label="Ship" aria-checked="' + on + '" data-act="ship-toggle"><i></i></button>';
+  const ask = S.shipAsk === 'off' && !lock ? '<div class="confirm"><b>Turn off Ship?</b><span class="muted">Ship leaves the sidebar. Podster refuses new previews, releases, rollbacks and approvals, and changes to the release settings, the preview hostname and the app\'s variables, including when an agent asks. Turning Ship off takes nothing down. Nothing is unpublished or deleted: customers keep release ' + sh.live + ', and the app, domains, variables and history come back when you turn it on.</span>' +
+    (sh.phase === 'running' || sh.phase === 'rolling' ? '<span class="muted">The ' + (sh.phase === 'rolling' ? 'rollback' : 'release') + ' under way now finishes.</span>' : '') + (S.prev.pub ? '<span class="muted">The release waiting for approval isn\'t cancelled, but it can\'t be approved while Ship is off.</span>' : '') +
+    '<div style="display:flex;gap:8px"><button class="btn need" data-act="ship-off-go">Turn off Ship</button><button class="btn ghost" data-act="ship-cancel">Cancel</button></div></div>' : '';
+  return '<section style="display:flex;flex-direction:column;gap:10px"><span class="label">Shipping</span><div class="panel kvlist" style="padding:4px 18px"><div style="align-items:center"><span style="display:flex;flex-direction:column;color:var(--text);gap:2px;min-width:0"><span style="display:flex;align-items:center;gap:8px">Ship' + (lock ? '<span class="stage faint" style="font-size:12px">' + LOCK_I + 'Locked</span>' : '') + '</span><small class="faint" style="font-size:12.5px">' + sub + '</small></span>' + tg + '</div></div>' + ask + '</section>';
+}
+
 /* ---------- Creator: Ship sections (Releases, Infrastructure, Settings) ---------- */
 const SHIP_TABS = [['releases', 'Releases'], ['infra', 'Infrastructure'], ['settings', 'Settings']];
 const SHIP_WHAT = { releases: 'release, or go back to an earlier release', settings: 'change secrets and domains', infra: 'release changes to it' };
 function shipPage(tab) {
+  if (shipOff()) return shipLocked() ? shipOffPage() : memberView(shipOffPage(), 'turn Ship on').replace('Only Elena can turn Ship on.', 'Only Elena or a human admin can turn Ship on.');
   if (!SHIP_WHAT[tab]) tab = 'releases';
   const body = tab === 'settings' ? appSettingsBody() : tab === 'infra' ? infraTab() : ship();
   // Owner 2026-11-28: Ship switches sections with a button group in the header, like Today's workroom switch (an exception to underline tabs).
@@ -2752,9 +2800,9 @@ function repo() {
     [['comment', 'Comment only', 'Review Agent leaves notes. You decide what matters.'], ['hold', 'Hold approval on \u201cworth fixing\u201d notes', 'You can\'t approve until you\'ve asked for each one or marked it not needed. Smaller notes never hold anything.']].map((o) => '<label class="check"><input type="radio" name="reviewer" data-act="reviewer" data-v="' + o[0] + '"' + (r.reviewer === o[0] ? ' checked' : '') + '><span><b style="font-weight:600">' + o[1] + '</b><br><span class="muted">' + o[2] + '</span></span></label>').join('') +
     '</div><p class="faint" style="font-size:13px">Either way, only you approve. Agents never can.</p></section>' +
     '<section style="display:flex;flex-direction:column;gap:10px"><span class="label">Releases</span><div class="panel kvlist" style="padding:4px 18px">' +
-    (r.releases
-      ? '<div><span>Goes live at</span><span class="mono">orders.bakeryonelm.example</span></div><div><span>Hosting</span><span>Cloudflare Workers</span></div><div><span>Who can release</span><span>You</span></div><div><span>Released from</span><span>' + brName(relBranch()) + ' \u00b7 <a href="#app">Ship settings</a></span></div><div><span>Preview for every change</span><span>On</span></div><div><span>Releases</span><button class="btn ghost danger" data-act="repo-ask" data-k="off">Turn off</button></div>'
-      : '<div><span>Releases are off</span><button class="btn primary" data-act="repo-on">Turn on</button></div>') +
+    (shipOff()
+      ? '<div style="align-items:center"><span style="display:flex;flex-direction:column;gap:2px;color:var(--text)">Ship is off<small class="faint" style="font-size:12.5px">' + (shipLocked() ? 'Off and locked in workrooms on your own repository.' : 'Nothing new is released. Release ' + S.ship.live + ' keeps serving.') + '</small></span>' + (shipLocked() ? '' : '<button class="btn ghost" data-act="set-tab" data-v="general">Change in General</button>') + '</div>'
+      : '<div><span>Goes live at</span><span class="mono">orders.bakeryonelm.example</span></div><div><span>Hosting</span><span>Cloudflare Workers</span></div><div><span>Who can release</span><span>You</span></div><div><span>Released from</span><span>' + brName(relBranch()) + ' \u00b7 <a href="#app">Ship settings</a></span></div><div><span>Preview for every change</span><span>On</span></div><div><span>Ship</span><button class="btn ghost" data-act="set-tab" data-v="general">On \u00b7 change in General</button></div>') +
     '</div>' + (r.ask === 'off' ? ask : '') + '<p class="faint" style="font-size:13px">Approving never puts work live on its own. You release from Ship.</p></section></div>';
 }
 
@@ -2846,7 +2894,7 @@ function overlays() {
       : t.stage === 'planned' && t.id !== 20 ? '<button class="btn primary" data-act="send" data-id="' + t.id + '">Assign to Coding Agent</button>'
       : t.id === 20 ? '<a class="btn primary" href="#team">Invite a tester</a>'
       : t.stage === 'building' ? ''
-      : t.ship === 'ready' ? '<a class="btn primary" href="#ship">Release it</a>' : '';
+      : t.ship === 'ready' && !shipOff() ? '<a class="btn primary" href="#ship">Release it</a>' : '';
     S.taskId = S.drawer;
     h += '<div class="scrim' + (S.drawerEnter ? ' enter' : '') + '" data-act="close"></div><aside class="drawer sheet-wide' + (S.drawerEnter ? ' enter' : '') + '" role="dialog" aria-label="Task #' + t.id + '">' + taskPage(true) + '</aside>';
   }
@@ -2915,6 +2963,7 @@ function overlays() {
       ['update', 'Runner needs an update', 'Sam\'s Runner is too old for this Podster. Runs keep working until Sam updates.', 'k-home', 'Try it as Sam'],
       ['testfail', 'A test fails in a run', 'Coding Agent\'s run ends with a failing test, so it isn\'t sent to Elena. Sam can run it again with a note.', 'k-run', 'Try it as Sam'],
       ['prevOff', 'Previews are off on this deployment', 'Ship says previews are off, and a release goes live from the approved code without one.', 'ship', 'See it in Ship'],
+      ['existingRepo', 'The workroom is on your own GitHub repository', 'Agents work in a copy, and approved work comes to you as a pull request. Ship is off and locked, and leaves the sidebar.', 'settings', 'See it in Settings'],
       ['prevPriv', 'The workroom is private', 'Only a public workroom can release. Ship says so and where to change it.', 'ship', 'See it in Ship'],
       ['specGone', 'Sam stops offering a specialist', 'Sam turns Full-stack engineer off on his machine. Team \u203a Coding Agent says so, no new task can use it, and #19\'s next run stops and comes back to you.', 'agent', 'See it in Team']
     ];
@@ -2935,7 +2984,7 @@ function paletteItems() {
     ['Today', 'Page', () => go(isK() ? 'k-home' : 'home')],
     ['Board', 'Page', () => go('board')],
     ['Review: Track customer orders', 'Task #18', () => go('review')],
-    ['Ship', 'Page', () => go('ship')],
+    ...(shipOff() ? [] : [['Ship', 'Page', () => go('ship')]]),
     ['Team', 'Page', () => go('team')],
     ['New task', 'Action', () => { go('board'); S.modal = 'newtask'; }],
     ['Your agents', 'Contributor', () => go('k-agents')],
@@ -3010,7 +3059,7 @@ function commandItems(q) {
     const a = m[1]; const pick = /utc/.test(a) ? [1] : /shop|east|local/.test(a) ? [0] : [0, 1];
     pick.forEach((i) => C('Answer Coding Agent: ' + Q_OPTS[i], 'Command \u00b7 sends your answer', () => { S.q.state = 'answered'; S.q.answer = Q_OPTS[i]; T(19).when = 'carrying on with your answer'; toast('Answered. Coding Agent carries on.'); }));
   }
-  if (/^rel\w*/.test(q) && S.tasks.some((t) => t.ship === 'ready')) C('Release to customers', 'Command \u00b7 confirm in Ship', () => goThen('ship', () => { S.ship.confirm = canRelease(); if (!S.ship.confirm) toast('Not yet. Ship shows what has to happen first.'); }));
+  if (/^rel\w*/.test(q) && !shipOff() && S.tasks.some((t) => t.ship === 'ready')) C('Release to customers', 'Command \u00b7 confirm in Ship', () => goThen('ship', () => { S.ship.confirm = canRelease(); if (!S.ship.confirm) toast('Not yet. Ship shows what has to happen first.'); }));
   if (/^allow/.test(q) && S.permReq.state === 'open') C('Allow registry.npmjs.org for Coding Agent\u2026', 'Command \u00b7 review the request', () => goThen('home', () => { S.modal = 'perm'; S.modalEnter = true; }));
   if ((m = q.match(/^(?:message|tell|msg)\s*#?(\d+)\s*:?\s*(.*)/))) { const t = T(Number(m[1])); if (t) C('Message #' + t.id + (m[2] ? ': \u201c' + esc(m[2]) + '\u201d' : ' ' + t.title), 'Command \u00b7 review, then Post', () => { openTask(t.id); S.draft = m[2]; }); }
   if (/^(what|needs?|waiting|todo)/.test(q)) {
@@ -3292,6 +3341,11 @@ document.addEventListener('click', (e) => {
     case 'org-inbox': S.orgInbox = el.dataset.v; break;
     case 'cycles-toggle': S.cyclesOn = !S.cyclesOn; S.cycEnd = null; if (S.cyclesOn) S.cycleF = 'current'; toast(S.cyclesOn ? 'Cycles are on. The Board shows the current cycle.' : 'Cycles are off. Nothing was deleted.'); break;
     case 'set-tab': S.setTab = el.dataset.v; if (S.route !== 'settings') { go('settings'); return; } break;
+    case 'ship-toggle': if (shipLocked()) break; if (S.shipOn) S.shipAsk = 'off'; else { S.shipOn = true; S.shipAsk = null; toast('Ship is on. Releases, previews and the app\'s settings are back as they were.'); } break;
+    case 'ship-cancel': S.shipAsk = null; break;
+    case 'ship-off-go': S.shipOn = false; S.shipAsk = null; S.shipOffBy = me().name; S.ship.confirm = false; S.ship.rbAsk = null; S.prev.ask = null; toast('Ship is off. Release ' + S.ship.live + ' keeps serving.'); break;
+    case 'ship-settings': S.setTab = 'general'; go('settings'); return;
+    case 'ship-agent-ask': S.shipAsked.unshift('Coding Agent asked to release #16'); break;
     case 'ship-tab': S.shipTab = el.dataset.v; if (S.route !== 'ship') { go('ship'); return; } break;
     case 'org-pause': S.orgPaused = !S.orgPaused; toast(S.orgPaused ? 'Paused. Marco and the owner are told.' : 'Resumed.'); break;
     case 'door': S.door = el.dataset.v; S.resendAsked = false; break;

@@ -1539,3 +1539,68 @@ describe("archiving a completed task (issue 833)", () => {
     expect(await screen.findByText(/Only this workroom's owner, an admin or a coordinator can archive tasks\./)).toBeInTheDocument();
   });
 });
+
+describe("running as a specialist (issue 749)", () => {
+  const owner: Room = { ...ROOM, members: [{ principal_id: "per_me", kind: "person", org_id: "org_a", role: "owner" }, ...ROOM.members!.slice(1)] };
+  const specialists = (over: Record<string, unknown> = {}) => ({ agent_id: "agt_a", advertised: ["product_manager", "full_stack_engineer"], granted: ["product_manager"], tasks: [], ...over });
+  const isSpecialistsRead = (url: string) => url.includes("/members/") && url.endsWith("/specialists");
+
+  it("asks the owner how to run an agent that offers specialists, greys out what isn't allowed, and sends the choice", async () => {
+    const user = userEvent.setup();
+    answer = (url, method) => (method === "POST" ? json(200, task()) : isSpecialistsRead(url) ? json(200, specialists()) : json(200, detail({ status: "open", assignee: null, requester: "per_me", reviewer: "agt_b" })));
+    await open({ room: owner });
+    const menu = await peopleMenu(user, "Assignee");
+    await user.click(within(menu).getByRole("menuitemradio", { name: "Architect" }));
+    expect(await within(menu).findByText("Run Architect as")).toBeInTheDocument();
+    const options = within(menu).getAllByRole("menuitem").map((item) => [item.firstChild?.textContent, item.hasAttribute("data-disabled")]);
+    expect(options).toEqual([
+      ["No specialist", false],
+      ["Auto", false],
+      ["Product manager", false],
+      ["Full-stack engineer", true],
+    ]);
+    expect(commands()).toEqual([]);
+    await user.click(within(menu).getByRole("menuitem", { name: /^Product manager/ }));
+    await waitFor(() => expect(commands()).toHaveLength(1));
+    expect(commands()[0]).toMatchObject({ method: "POST", url: "/api/v1/workspaces/ws_1/tasks/tsk_1/assign", body: { version: 5, assignee: "agt_a", specialist: "product_manager" } });
+    expect(await screen.findByText(/Offered to Architect as Product manager/)).toBeInTheDocument();
+  });
+
+  it("sends a plain offer for No specialist, and for an agent that offers none", async () => {
+    const user = userEvent.setup();
+    let read = specialists();
+    answer = (url, method) => (method === "POST" ? json(200, task()) : isSpecialistsRead(url) ? json(200, read) : json(200, detail({ status: "open", assignee: null, requester: "per_me", reviewer: "agt_b" })));
+    await open({ room: owner });
+    let menu = await peopleMenu(user, "Assignee");
+    await user.click(within(menu).getByRole("menuitemradio", { name: "Architect" }));
+    await user.click(await within(menu).findByRole("menuitem", { name: /^No specialist/ }));
+    await waitFor(() => expect(commands()).toHaveLength(1));
+    expect(commands()[0]!.body).toEqual({ version: 5, assignee: "agt_a" });
+    read = specialists({ advertised: [], granted: [] });
+    menu = await peopleMenu(user, "Assignee");
+    await user.click(within(menu).getByRole("menuitemradio", { name: "Architect" }));
+    await waitFor(() => expect(commands()).toHaveLength(2));
+    expect(commands()[1]!.body).toEqual({ version: 5, assignee: "agt_a" });
+  });
+
+  it("gives a member who may offer a plain offer only, and reads no specialists", async () => {
+    const user = userEvent.setup();
+    answer = (_, method) => (method === "POST" ? json(200, task()) : json(200, detail({ status: "open", assignee: null, requester: "per_me", reviewer: "agt_b" })));
+    await open();
+    await choose(user, "Assignee", "Architect");
+    await waitFor(() => expect(commands()).toHaveLength(1));
+    expect(commands()[0]!.body).toEqual({ version: 5, assignee: "agt_a" });
+    expect(calls.some((call) => isSpecialistsRead(call.url))).toBe(false);
+    expect(screen.queryByText("Runs as")).toBeNull();
+  });
+
+  it("shows the owner a read-only Runs as row, with a note when it can't run any more", async () => {
+    answer = (url) => (isSpecialistsRead(url) ? json(200, specialists({ granted: [], tasks: [{ task_id: "tsk_1", specialist: "product_manager" }] })) : json(200, detail({ status: "accepted", requester: "per_me", reviewer: "per_me" })));
+    await open({ room: owner });
+    const properties = screen.getByRole("complementary", { name: "Task properties" });
+    expect(await within(properties).findByText("Runs as")).toBeInTheDocument();
+    expect(within(properties).getByText("Product manager")).toBeInTheDocument();
+    expect(within(properties).getByText(/No longer allowed here. Its next run stops, and the task comes back to you./)).toBeInTheDocument();
+    expect(calls.filter((call) => isSpecialistsRead(call.url)).map((call) => call.url)).toEqual(["/api/v1/workspaces/ws_1/members/agt_a/specialists"]);
+  });
+});

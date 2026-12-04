@@ -1,10 +1,12 @@
 "use client";
 
 import { ChevronDownIcon } from "lucide-react";
-import { useRef } from "react";
-import type { SheetApi } from "@/components/sheet/target-sheet";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { clientCommand } from "@/lib/gateway/client";
+import { useEffect, useRef, useState } from "react";
+import { FAILURE_COPY, type SheetApi } from "@/components/sheet/target-sheet";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { clientCommand, clientQuery } from "@/lib/gateway/client";
+import { specialistsPath } from "../team/specialists-panel";
+import { asSpecialists, assignOptions, NONE, runsAs, runsAsWarning, specialistLabel, specialistProblem, type AgentSpecialists } from "../team/specialists-model";
 import { taskPath } from "./task-actions";
 import { PrincipalName } from "./task-bits";
 import { asConflict, changeProblem, flagged, nameOf, newRequesterChoices, newReviewerChoices, textNameOf, viewerActions, type Names } from "./task-model";
@@ -52,12 +54,15 @@ export function PeopleRows({ api, me, names, role, live, onNotice }: Props) {
     if (result?.ok) onNotice(person === me ? `You're now the ${which}.` : `${named} is now the ${which}.`);
   };
 
-  const offer = async (assignee: string) => {
+  // `specialist` (issue 749): a catalog ID or Auto from the owner's or a human admin's second step, or none for a plain run.
+  const offer = async (assignee: string, specialist: string | null = null) => {
     onNotice(null);
     const offeredTo = textNameOf(assignee, me, names);
-    const key = keyFor(`assign:${assignee}`);
-    const result = await run(async (binding) => asConflict(await clientCommand(taskPath(data, "assign"), { version: binding.version, assignee }, { idempotencyKey: key })), undefined, PEOPLE_FAILURE_SLOT);
-    if (result?.ok) onNotice(`Offered to ${offeredTo}. It will see this at its next session or wake.`);
+    const key = keyFor(`assign:${assignee}:${specialist ?? NONE}`);
+    const body = specialist ? { assignee, specialist } : { assignee };
+    const result = await run(async (binding) => asConflict(await clientCommand(taskPath(data, "assign"), { ...body, version: binding.version }, { idempotencyKey: key })), specialist ? (code, status) => specialistProblem(code) ?? FAILURE_COPY[code === "unknown" || status >= 500 ? "unknown" : status === 429 ? "rate_limited" : code === "workspace_archived" ? code : "refused"] : undefined, PEOPLE_FAILURE_SLOT);
+    const as = specialist ? (specialist === "auto" ? " on Auto" : ` as ${specialistLabel(specialist)}`) : "";
+    if (result?.ok) onNotice(`Offered to ${offeredTo}${as}. It will see this at its next session or wake.`);
   };
 
   // Saving an edit starts these afresh, and a draft shouldn't vanish because of it, as with the forms these replace.
@@ -66,6 +71,7 @@ export function PeopleRows({ api, me, names, role, live, onNotice }: Props) {
   const assigneeMenu = live && can.assign;
   const manager = role === "owner" || role === "admin";
   // Never the reviewer, which the server refuses, and not the one it's already offered to.
+  const assigned = (room.members ?? []).some((member) => member.kind === "agent" && member.principal_id === task.assignee);
   const agents = (room.members ?? []).filter((member) => member.kind === "agent" && member.principal_id !== task.reviewer && member.principal_id !== task.assignee).map((member) => member.principal_id);
 
   return (
@@ -91,6 +97,8 @@ export function PeopleRows({ api, me, names, role, live, onNotice }: Props) {
             choices={agents}
             none={task.assignee ? "No other agent in this workroom can take this." : `No agent in this workroom can take this yet.${manager ? " Add one on the Team tab." : ""}`}
             onPick={offer}
+            // Only the owner and human admins get the second step, for an agent that offers specialists (issue 749).
+            secondStep={manager ? { roomId: data.workspace } : undefined}
           />
         ) : task.assignee ? (
           <PrincipalName id={task.assignee} label={nameOf(task.assignee, me, names)} me={me} />
@@ -98,6 +106,7 @@ export function PeopleRows({ api, me, names, role, live, onNotice }: Props) {
           "Nobody yet"
         )}
       </dd>
+      {manager && task.assignee && assigned ? <RunsAsRow roomId={data.workspace} agent={task.assignee} task={task.id} running={task.status === "accepted" || task.status === "offered"} /> : null}
       <dt className="text-muted-foreground">Reviewer</dt>
       <dd className="min-w-0">
         {reviewerMenu ? (
@@ -125,8 +134,24 @@ export function PeopleRows({ api, me, names, role, live, onNotice }: Props) {
  * can become, with the current one ticked. The current one is listed but can't be chosen unless choosing it again is what
  * fixes a flag, as the forms these replace allowed.
  */
-function PersonMenu({ row, current, me, names, saving, heading, choices, none, onPick }: { row: string; current: string | null; me: string; names: Names; saving: boolean; heading: string; choices: string[]; none: string; onPick: (id: string) => void }) {
+function PersonMenu({ row, current, me, names, saving, heading, choices, none, onPick, secondStep }: { row: string; current: string | null; me: string; names: Names; saving: boolean; heading: string; choices: string[]; none: string; onPick: (id: string, specialist?: string | null) => void; secondStep?: { roomId: string } }) {
   const shown = current ? textNameOf(current, me, names) : "Nobody yet";
+  const [open, setOpen] = useState(false);
+  // The assign menu's second step (issue 749, apps/demo's `specStep`): "Run … as", for an agent that offers specialists.
+  const [step, setStep] = useState<{ agent: string; read: AgentSpecialists } | null>(null);
+  const [asking, setAsking] = useState(false);
+  const pick = async (event: Event, id: string) => {
+    if (!secondStep) return onPick(id);
+    event.preventDefault();
+    setAsking(true);
+    const result = await clientQuery<unknown>(specialistsPath(secondStep.roomId, id)).catch(() => null);
+    setAsking(false);
+    // An agent that offers none, or a read that fails, is a plain offer: the server refuses anything else anyway.
+    const read = result?.ok ? asSpecialists(result.data) : null;
+    if (read && read.advertised.length > 0) return setStep({ agent: id, read });
+    setOpen(false);
+    onPick(id);
+  };
   const listed = current && !choices.includes(current) ? [current, ...choices] : choices;
   // Nothing to list at all, so no menu: a menu holding no items is a dead end for focus. The row says why instead.
   if (listed.length === 0) {
@@ -138,7 +163,13 @@ function PersonMenu({ row, current, me, names, saving, heading, choices, none, o
     );
   }
   return (
-    <DropdownMenu>
+    <DropdownMenu
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (!next) setStep(null);
+      }}
+    >
       <DropdownMenuTrigger
         // While a command is out, as the forms' buttons were. Another choice would wait on it anyway.
         disabled={saving}
@@ -149,16 +180,92 @@ function PersonMenu({ row, current, me, names, saving, heading, choices, none, o
         <ChevronDownIcon aria-hidden className="size-3 shrink-0 text-muted-foreground" />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-[280px] max-w-[calc(100vw-32px)]">
+        {step ? (
+          <SpecialistStep
+            agentName={textNameOf(step.agent, me, names)}
+            read={step.read}
+            onBack={() => setStep(null)}
+            onPick={(value) => {
+              setOpen(false);
+              setStep(null);
+              onPick(step.agent, value === NONE ? null : value);
+            }}
+          />
+        ) : (
+          <>
         <DropdownMenuLabel className="text-muted-foreground">{heading}</DropdownMenuLabel>
         <DropdownMenuRadioGroup value={current ?? ""}>
           {listed.map((id) => (
-            <DropdownMenuRadioItem key={id} value={id} disabled={!choices.includes(id)} className="min-h-11 break-words sm:min-h-8" onSelect={() => onPick(id)}>
+            <DropdownMenuRadioItem key={id} value={id} disabled={!choices.includes(id) || asking} className="min-h-11 break-words sm:min-h-8" onSelect={(event) => void pick(event, id)}>
               {textNameOf(id, me, names)}
             </DropdownMenuRadioItem>
           ))}
         </DropdownMenuRadioGroup>
         {choices.length === 0 ? <p className="px-2 py-1.5 text-sm text-muted-foreground">{none}</p> : null}
+          </>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
+  );
+}
+
+/**
+ * "Run … as": no specialist, Auto, or one specialist the agent offers. One that can't be used now is listed greyed out with
+ * the reason, as the demo shows it. The server decides the choice again when the offer is sent.
+ */
+function SpecialistStep({ agentName, read, onBack, onPick }: { agentName: string; read: AgentSpecialists; onBack: () => void; onPick: (value: string) => void }) {
+  return (
+    <>
+      <div className="flex items-center gap-2 px-2 py-1.5 text-[12.5px] text-muted-foreground">
+        <button
+          type="button"
+          aria-label="Back"
+          className="rounded px-1.5 py-0.5 hover:bg-sunk"
+          onClick={(event) => {
+            event.preventDefault();
+            onBack();
+          }}
+        >
+          ‹
+        </button>
+        <DropdownMenuLabel className="p-0 font-normal">Run {agentName} as</DropdownMenuLabel>
+      </div>
+      {assignOptions(read, agentName).map((option) => (
+        <DropdownMenuItem key={option.value} disabled={!option.enabled} className="min-h-11 flex-col items-start gap-0.5 sm:min-h-8" onSelect={() => onPick(option.value)}>
+          <span>{option.label}</span>
+          <small className="text-[12px] text-faint">{option.detail}</small>
+        </DropdownMenuItem>
+      ))}
+      <p className="px-2 py-1.5 text-[12.5px] text-faint">Set when it&apos;s assigned. To change it, unassign and assign again. Choose which are allowed in Team › {agentName}.</p>
+    </>
+  );
+}
+
+/**
+ * The task's read-only "Runs as" row (issue 749, apps/demo's `specProp`), for the owner and human admins only: what the
+ * assignee runs this task as, from the room's read of that agent, and a note when that can't run any more. Members see no
+ * row. The assignee's own read is the one its Runner uses; this only shows it.
+ */
+function RunsAsRow({ roomId, agent, task, running }: { roomId: string; agent: string; task: string; running: boolean }) {
+  const [read, setRead] = useState<AgentSpecialists | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    void clientQuery<unknown>(specialistsPath(roomId, agent), { signal: controller.signal })
+      .then((result) => setRead(result.ok ? asSpecialists(result.data) : null))
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [roomId, agent, task]);
+  // Nothing offered and nothing chosen: there's nothing to say, as the demo shows no row for an agent without specialists.
+  if (!read || (read.advertised.length === 0 && read.granted.length === 0 && !runsAs(read, task))) return null;
+  const specialist = runsAs(read, task);
+  const warning = running ? runsAsWarning(read, specialist) : "";
+  return (
+    <>
+      <dt className="text-muted-foreground">Runs as</dt>
+      <dd className="min-w-0">
+        <span className="block">{specialistLabel(specialist)}</span>
+        {warning ? <small className="block text-[12px] text-faint">{warning}</small> : null}
+      </dd>
+    </>
   );
 }

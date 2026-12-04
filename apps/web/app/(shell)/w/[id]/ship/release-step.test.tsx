@@ -347,3 +347,50 @@ describe("where a release comes from (issue 835, slice R3)", () => {
     expect(results.violations).toEqual([]);
   });
 });
+
+describe("a separate Release branch's candidate (issue 835, slice R5)", () => {
+  const CANDIDATE = "c".repeat(40);
+  const branchCandidate: Candidate = { branch: "release", sha: CANDIDATE, taskId: null, tasksSinceLive: ["tsk_a"], liveReleaseId: REL_A, state: "ready" };
+  const showCandidate = (plan: ReleasePlan, opts: { mayRelease?: boolean; managesPreview?: boolean } = {}) =>
+    render(<ReleaseStep roomId="ws_1" plan={plan} mayRelease={opts.mayRelease ?? true} managesPreview={opts.managesPreview ?? true} candidate={branchCandidate} titles={{ tsk_a: "Spanish" }} liveName="r12" liveCommit={SHA_B} />);
+
+  it("offers to preview an unpreviewed candidate, and releases it by the head it shows", async () => {
+    replies["POST /api/v1/workspaces/ws_1/release-candidate/preview"] = { status: 200, body: { id: `rel_${"0d".repeat(16)}`, state: "queued" } };
+    showCandidate({ kind: "candidate", sha: CANDIDATE, preview: null, previewsOn: true });
+    expect(document.body).toHaveTextContent("From release at ccccccc · includes 1 task since r12 (Spanish)");
+    expect(document.body).toHaveTextContent("Not previewed yet. A promotion makes a new build");
+    const previewDialog = await open("Preview the release candidate");
+    await userEvent.click(within(previewDialog).getByRole("button", { name: "Make preview" }));
+    expect(await screen.findByText(/until the release candidate answers/)).toBeInTheDocument();
+    const releaseDialog = await open("Release to customers");
+    expect(releaseDialog).toHaveTextContent("This build wasn't previewed.");
+    await userEvent.click(within(releaseDialog).getByRole("button", { name: "Ask to release" }));
+    expect(await screen.findByText(/waits for the owner or an admin to approve it/)).toBeInTheDocument();
+    expect(sent.map((s) => [s.url, s.body])).toEqual([
+      ["/api/v1/workspaces/ws_1/release-candidate/preview", { expected_sha: CANDIDATE }],
+      ["/api/v1/workspaces/ws_1/releases", { candidate: "release_branch_head", expected_sha: CANDIDATE }],
+    ]);
+  });
+
+  it("publishes the candidate's preview build when the preview shows it, and offers no preview of it again", async () => {
+    const previewed = { ...serving, task_id: null, commit_sha: CANDIDATE, storage_warning: false };
+    showCandidate({ kind: "candidate", sha: CANDIDATE, preview: previewed, previewsOn: true });
+    expect(document.body).toHaveTextContent("The preview shows this build.");
+    expect(screen.queryByRole("button", { name: "Preview the release candidate" })).toBeNull();
+    const dialog = await open("Release to customers");
+    expect(within(dialog).getByRole("heading")).toHaveTextContent("Release build bld_1a1a1a1a to customers?");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Ask to release" }));
+    await screen.findByText(/waits for the owner or an admin/);
+    expect(sent[0].body).toEqual({ candidate: "release_branch_head", expected_sha: CANDIDATE, from_preview: REL_A });
+  });
+
+  it("offers neither control to someone without a grant who doesn't manage previews, and says to promote when nothing is new", () => {
+    const { unmount } = showCandidate({ kind: "candidate", sha: CANDIDATE, preview: null, previewsOn: true }, { mayRelease: false, managesPreview: false });
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(document.body).toHaveTextContent(RELEASE_NEEDS_GRANT);
+    unmount();
+    showCandidate({ kind: "promote-first" });
+    expect(document.body).toHaveTextContent("Nothing new on release since r12. Customers get only what's on it, so promote it from the preview above first.");
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+});

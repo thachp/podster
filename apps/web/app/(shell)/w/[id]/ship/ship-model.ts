@@ -144,7 +144,11 @@ export type ReleasePlan =
   | { kind: "waiting"; release: TaskRelease; task: ShipTask; build: string | null }
   | { kind: "going-live"; release: TaskRelease; task: ShipTask }
   | { kind: "from-preview"; serving: PreviewRelease & { build_id: string }; task: ShipTask | null; included: number; storage: boolean; env: EnvPending | null; envOnly: boolean }
-  | { kind: "direct"; task: ShipTask & { mergeSha: string }; env: EnvPending | null; envOnly: boolean };
+  | { kind: "direct"; task: ShipTask & { mergeSha: string }; env: EnvPending | null; envOnly: boolean }
+  /** A separate Release branch releases (issue 835, slice R5): nothing on it newer than what customers have; promote first. */
+  | { kind: "promote-first" }
+  /** A separate Release branch releases: its head, the release candidate, and the preview of it, where the preview shows it. */
+  | { kind: "candidate"; sha: string; preview: (PreviewRelease & { build_id: string }) | null; previewsOn: boolean };
 
 /**
  * `env` is the app variables' read (decision 277). Where the code customers have is already the newest, a release still
@@ -242,3 +246,19 @@ export const SHIP_SECTIONS: { value: ShipSection; label: string }[] = [
 
 /** The section in the URL, `?section=`. Anything unknown is Releases. */
 export const sectionOf = (value: string | string[] | undefined): ShipSection => (value === "infrastructure" || value === "settings" ? value : "releases");
+
+/**
+ * What step 3 offers while a separate Release branch releases (issue 835, slice R5; the demo's `releaseStep` for a separate
+ * branch): customers get only what's on it, so a release is of its head, the candidate, which `getReleaseCandidate` read.
+ * Nothing newer than what's live there is "promote first"; otherwise the candidate, previewed when the preview serves that
+ * very commit with its build recorded. The room's earlier refusals (private, archived, a read that failed) stand as they
+ * are. Display only: Rust decides the request again, and refuses a head that moved `release_candidate_stale`.
+ */
+export function candidatePlan(base: ReleasePlan, candidateSha: string | null, liveCommit: string | null, read: PreviewRead): ReleasePlan {
+  if (base.kind === "unavailable" || base.kind === "unknown" || base.kind === "private" || base.kind === "archived") return base;
+  if (candidateSha === null) return { kind: "unchecked" };
+  if (candidateSha === liveCommit) return { kind: "promote-first" };
+  const serving = read.kind === "read" ? (read.preview?.serving ?? null) : null;
+  const preview = serving && serving.commit_sha === candidateSha && serving.state === "served" && serving.build_id !== null ? (serving as PreviewRelease & { build_id: string }) : null;
+  return { kind: "candidate", sha: candidateSha, preview, previewsOn: read.kind === "read" };
+}

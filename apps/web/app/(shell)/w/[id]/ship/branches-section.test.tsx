@@ -22,6 +22,7 @@ const config = (over: Partial<ReleaseConfig> = {}): ReleaseConfig => ({
   release_branch: null,
   branches_state: "ready",
   branches_reason: null,
+  releasing_branch: null,
   ...over,
 });
 const branches = (over: Partial<ReleaseConfig> = {}) => branchesOf(config(over)) as Branches;
@@ -46,7 +47,7 @@ describe("the branches model", () => {
     expect(branchesOf(null)).toBeNull();
     expect(branchesOf(config({ enabled: false }))).toBeNull();
     expect(branchesOf(config({ preview_branch: null }))).toBeNull();
-    expect(branchesOf(config({ release_branch: "release", branches_state: "failed", branches_reason: "branch_create_refused" }))).toEqual({ preview: "main", release: "release", state: "failed", reason: "branch_create_refused", version: 4 });
+    expect(branchesOf(config({ release_branch: "release", branches_state: "failed", branches_reason: "branch_create_refused" }))).toEqual({ preview: "main", release: "release", state: "failed", reason: "branch_create_refused", releasingFrom: "main", version: 4 });
     // A reason is kept only for a failed setup.
     expect(branchesOf(config({ release_branch: "release", branches_state: "ready", branches_reason: "x" }))?.reason).toBeNull();
   });
@@ -119,6 +120,11 @@ describe("the branches section", () => {
     expect(screen.getByText("Setting up")).toBeInTheDocument();
     expect(screen.queryByRole("button")).toBeNull();
     unmount();
+
+    // Moving from one separate branch to another: the earlier one releases until the new one is ready.
+    const moving = show(branches({ release_branch: "production", branches_state: "setting_up", releasing_branch: "release" }));
+    expect(screen.getByRole("region", { name: "Release branch" })).toHaveTextContent("Until it's ready, releases still come from release.");
+    moving.unmount();
 
     const user = userEvent.setup();
     show(branches({ release_branch: "release", branches_state: "failed", branches_reason: "preview_branch_unexpected" }));

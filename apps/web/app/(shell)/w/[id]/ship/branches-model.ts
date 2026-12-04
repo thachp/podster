@@ -15,6 +15,8 @@ export type Branches = {
   release: string | null;
   state: "ready" | "setting_up" | "failed";
   reason: string | null;
+  /** The branch releases come from now: an earlier separate branch while a new one sets up or after it failed (spec section 2), else the Preview branch. */
+  releasingFrom: string;
   version: number;
 };
 
@@ -22,7 +24,7 @@ export type Branches = {
 export function branchesOf(config: ReleaseConfig | null): Branches | null {
   if (!config || !config.enabled || !config.preview_branch) return null;
   const state = config.branches_state === "setting_up" || config.branches_state === "failed" ? config.branches_state : "ready";
-  return { preview: config.preview_branch, release: config.release_branch, state, reason: state === "failed" ? config.branches_reason : null, version: config.version };
+  return { preview: config.preview_branch, release: config.release_branch, state, reason: state === "failed" ? config.branches_reason : null, releasingFrom: config.releasing_branch ?? config.preview_branch, version: config.version };
 }
 
 /** The Release branch row's chip, shown only for a separate branch. */

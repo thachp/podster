@@ -8,7 +8,7 @@ import type { DeployGrantsProps } from "./deploy-grants";
 import type { RepoGrant } from "./repository-model";
 import { deployCandidates, deployGrants, shortIds, describeHostname, explainDeployGrantRefusal, explainReleaseRefusal, holdsName, hostnameProblem, releaseAvailability, releaseView, setupRelease, switchGranted, UNAVAILABLE, WHAT_AN_APP_IS, type HostnameRequest, type Prerequisites, type ReleaseConfig } from "./release-model";
 
-const config = (over: Partial<ReleaseConfig> = {}): ReleaseConfig => ({ enabled: false, approval_policy: "person", environments: ["production"], default_host: null, custom_host: null, version: 4, set_by: null, updated_at: null, preview_branch: null, release_branch: null, branches_state: "ready", branches_reason: null, ...over });
+const config = (over: Partial<ReleaseConfig> = {}): ReleaseConfig => ({ enabled: false, approval_policy: "person", environments: ["production"], default_host: null, custom_host: null, version: 4, set_by: null, updated_at: null, preview_branch: null, release_branch: null, branches_state: "ready", branches_reason: null, releasing_branch: null, ...over });
 const request = (over: Partial<HostnameRequest> = {}): HostnameRequest => ({
   id: "hr_1",
   hostname: "app.example.com",

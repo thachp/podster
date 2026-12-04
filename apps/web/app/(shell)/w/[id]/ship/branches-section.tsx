@@ -27,7 +27,7 @@ export function BranchesSection({ roomId, branches, controls }: { roomId: string
   const [touched, setTouched] = useState(false);
   const [asking, setAsking] = useState<string | null>(null);
   const ids = { name: useId(), help: useId() };
-  const { preview, release, state, reason } = branches;
+  const { preview, release, state, reason, releasingFrom } = branches;
   const base = `/api/v1/workspaces/${encodeURIComponent(roomId)}/release-config`;
   const setBranch = (name: string | null, success: string) =>
     send(base, { enabled: true, expected_version: branches.version, release_branch: name }, success, {
@@ -52,11 +52,11 @@ export function BranchesSection({ roomId, branches, controls }: { roomId: string
     </>
   ) : state === "setting_up" ? (
     <>
-      <Mono>{release}</Mono> · Podster is creating it from the newest reviewed build on <Mono>{preview}</Mono> and protecting it. Until it&apos;s ready, releases still come from <Mono>{preview}</Mono>.
+      <Mono>{release}</Mono> · Podster is creating it from the newest reviewed build on <Mono>{preview}</Mono> and protecting it. Until it&apos;s ready, releases still come from <Mono>{releasingFrom}</Mono>.
     </>
   ) : (
     <>
-      <Mono>{release}</Mono> · {setupReason(reason)} Releases still come from <Mono>{preview}</Mono>.
+      <Mono>{release}</Mono> · {setupReason(reason)} Releases still come from <Mono>{releasingFrom}</Mono>.
     </>
   );
 
@@ -150,7 +150,7 @@ export function BranchesSection({ roomId, branches, controls }: { roomId: string
         confirm={`Set up ${asking ?? ""}`}
         action={async () => {
           const name = asking;
-          await setBranch(name, `Setting up ${name}. Releases come from ${preview} until it's ready.`);
+          await setBranch(name, `Setting up ${name}. Releases come from ${releasingFrom} until it's ready.`);
           setAsking(null);
         }}
         focusAfter={after}

@@ -27,6 +27,8 @@ export type ReleaseConfig = {
   branches_state: "ready" | "setting_up" | "failed";
   /** A reason code while the setup has failed, else null. */
   branches_reason: string | null;
+  /** The separate Release branch releases come from now, kept while another sets up or fails; null for the Preview branch. */
+  releasing_branch: string | null;
 };
 
 /**

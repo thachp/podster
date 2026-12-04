@@ -323,6 +323,63 @@ export function ReleaseStep({
       );
       break;
     }
+    case "promote-first":
+      body = <p className="text-muted-foreground">Nothing new on {candidate ? <code className="font-mono text-foreground">{candidate.branch}</code> : "the release branch"}{liveName ? ` since ${liveName}` : ""}. Customers get only what&apos;s on it, so promote it from the preview above first.</p>;
+      break;
+    case "candidate": {
+      // A separate Release branch (issue 835, slice R5; the demo's separate-branch release card): its head, the candidate.
+      const { sha, preview, previewsOn } = plan;
+      const branch = candidate?.branch ?? "the release branch";
+      body = (
+        <>
+          {candidate ? <Source candidate={candidate} commit={sha} titles={titles} liveName={liveName} /> : null}
+          <p className="text-muted-foreground">{preview ? "The preview shows this build." : "Not previewed yet. A promotion makes a new build, so the preview of the preview branch isn't it."}</p>
+          <div className="flex flex-wrap gap-2">
+            {!preview && previewsOn && managesPreview ? (
+              <ShipConfirm
+                kind="plain"
+                label="Preview the release candidate"
+                disabled={retrying}
+                title={`Preview ${branch} at ${shortCommit(sha)}?`}
+                description={
+                  <>
+                    <p>Podster builds the release candidate with the preview&apos;s own store, apart from production&apos;s, and shows it on the preview instead of what it shows now.</p>
+                    <p>Customers aren&apos;t affected, and nothing is released.</p>
+                  </>
+                }
+                confirm="Make preview"
+                action={() => send(`${base}/release-candidate/preview`, { expected_sha: sha }, "Asked. The preview keeps serving its current build, if it has one, until the release candidate answers.", { explain: explainPreviewRefusal })}
+                focusAfter={after}
+              />
+            ) : null}
+            {mayRelease ? (
+              <ShipConfirm
+                kind="ink"
+                size="lg"
+                label="Release to customers"
+                disabled={retrying}
+                title={preview ? `Release build ${shortBuild(preview.build_id)} to customers?` : `Release ${branch} at ${shortCommit(sha)} to customers?`}
+                description={
+                  <>
+                    <p>
+                      Once the owner or an admin approves it, Podster puts exactly {preview ? <>build <code className="font-mono break-all text-foreground">{preview.build_id}</code>, </> : null}commit <code className="font-mono">{shortCommit(sha)}</code> on {branch}, live.
+                    </p>
+                    {preview ? <p>{PREVIEW_DIFFERENCES}</p> : <p className="text-foreground">This build wasn&apos;t previewed. A promotion makes a new build, so no preview has shown it.</p>}
+                    {preview?.storage_warning ? <p className="text-foreground">{STORAGE_WARNING}</p> : null}
+                    <p>{WHAT_AN_APP_IS}</p>
+                  </>
+                }
+                confirm="Ask to release"
+                action={() => asked(`${base}/releases`, { candidate: "release_branch_head", expected_sha: sha, ...(preview ? { from_preview: preview.id } : {}) }, `Asked. ${branch} at ${shortCommit(sha)} waits for the owner or an admin to approve it.`)}
+                focusAfter={after}
+              />
+            ) : null}
+          </div>
+          {mayRelease ? null : <NeedsGrant roomId={roomId} manages={managesPreview} />}
+        </>
+      );
+      break;
+    }
     case "direct": {
       const { task, env, envOnly } = plan;
       body = (

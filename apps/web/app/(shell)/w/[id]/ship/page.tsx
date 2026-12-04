@@ -32,8 +32,10 @@ import { roomAppRead } from "./room-app";
 import { appEnvRead } from "./env-model";
 import { EnvSection } from "./env-section";
 import { branchesOf } from "./branches-model";
+import { candidateHeads, promotionsRead, promotionView } from "./promotion-model";
+import { PromotionSection } from "./promotion-section";
 import { BranchesSection } from "./branches-section";
-import { holdsDeployGrant, liveNow, MAX_TASK_CHECKS, releasePlan, shipTaskOf, type ShipTask } from "./ship-model";
+import { candidatePlan, holdsDeployGrant, liveNow, MAX_TASK_CHECKS, releasePlan, shipTaskOf, type ReleasePlan, type ShipTask } from "./ship-model";
 
 /** A read that threw, such as a lost connection, is a failed read: its section says so, and the page still renders. */
 const settled = <T,>(read: Promise<GatewayResult<T>>) => read.catch((): GatewayResult<T> => ({ ok: false, status: 0, code: "read_failed" }));
@@ -63,7 +65,8 @@ const TASK_PAGES = 2;
  *
  * Reads, at most: the room, the preview, the release configuration, visibility, the repository, two task pages, the
  * grants, the approvals, the custom domain, the preview's custom hostname, what the app is bound to, the room's releases, the app's variables, the release candidate,
- * and the release status of the 8 newest finished tasks and the preview's own: 24, plus names and the agents list only where an approval or a domain request names someone.
+ * and the release status of the 8 newest finished tasks and the preview's own: 24, and where a separate Release branch releases the
+ * room's promotions (issue 835, slice R5): 25, plus names and the agents list only where an approval or a domain request names someone.
  */
 export default async function Ship({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
@@ -119,9 +122,11 @@ export default async function Ship({ params }: { params: Promise<{ id: string }>
 
   // The release status of the newest finished tasks, and always the preview's own task, which says whether it is current.
   const checked = finished.slice(0, MAX_TASK_CHECKS).map((task) => ({ id: task.id, title: task.title }));
-  if (serving && !checked.some((task) => task.id === serving.task_id)) {
-    const own = finished.find((task) => task.id === serving.task_id);
-    checked.push({ id: serving.task_id, title: own?.title ?? "" });
+  // A preview of the release candidate a promotion made names no task (issue 835, slice R5).
+  const servingTask = serving?.task_id ?? null;
+  if (servingTask !== null && !checked.some((task) => task.id === servingTask)) {
+    const own = finished.find((task) => task.id === servingTask);
+    checked.push({ id: servingTask, title: own?.title ?? "" });
   }
   const statuses = releaseExists ? await Promise.all(checked.map((task) => settled(gatewayQuery<unknown>(`/api/v1/workspaces/${ws}/tasks/${encodeURIComponent(task.id)}/release-status`)))) : [];
   const shipTasks: ShipTask[] = [];
@@ -132,6 +137,13 @@ export default async function Ship({ params }: { params: Promise<{ id: string }>
     else failedChecks += 1;
   });
   const unchecked = Math.max(0, finished.length - MAX_TASK_CHECKS);
+
+  // Promotion (issue 835, slice R5): only where a separate Release branch releases, for the owner and admins, who read the
+  // configuration that names it. The room's promotions, and the candidate's two heads from the candidate read above.
+  const branchConfig = releaseAnswer.kind === "on" ? releaseAnswer.data : null;
+  const releasingFrom = branchConfig?.releasing_branch ?? null;
+  const promoting = releaseExists && manages && branchConfig !== null && branchConfig.enabled && releasingFrom !== null && branchConfig.preview_branch !== null && releasingFrom !== branchConfig.preview_branch;
+  const promotionsAnswer = promoting ? await settled(gatewayQuery<unknown>(`/api/v1/workspaces/${ws}/release-promotions`)) : null;
 
   const mayRelease = holdsDeployGrant(grantsRead, me);
   const envRead = appEnvRead(envAnswer);
@@ -160,7 +172,9 @@ export default async function Ship({ params }: { params: Promise<{ id: string }>
   // What customers have: the room's live release, or else a checked task's served one, with the preview the server compared.
   const liveCommit = now.live?.release.commitSha ?? liveNow(shipTasks)?.release.commit_sha ?? null;
   const live = liveCommit ? { commitSha: liveCommit, serving } : null;
-  const plan = guarded(id, "plan", () => releasePlan({ read, tasks: shipTasks, failedChecks: taskList?.ok === false ? failedChecks + 1 : failedChecks, isPublic, archived, env: envRead, live }), { kind: "unknown" });
+  const taskPlan = guarded(id, "plan", () => releasePlan({ read, tasks: shipTasks, failedChecks: taskList?.ok === false ? failedChecks + 1 : failedChecks, isPublic, archived, env: envRead, live }), { kind: "unknown" });
+  // A separate Release branch releases (issue 835, slice R5): a release is of its head, the candidate, never a task's merge.
+  const plan: ReleasePlan = promoting ? guarded(id, "plan", () => candidatePlan(taskPlan, candidateHeads(candidateAnswer)?.sha ?? null, liveCommit, read), { kind: "unknown" }) : taskPlan;
   const mayGoBack = mayRelease && isPublic !== false && !archived;
   const candidate = candidateOf(candidateAnswer);
   // The live release's name in History ("r12", as the demo says it), only where the server numbered it for this viewer.
@@ -169,6 +183,23 @@ export default async function Ship({ params }: { params: Promise<{ id: string }>
   // Write a fix task goes to the Board's New task, shown only to whom the Board shows it: a person who is the owner, an admin
   // or a member, in a room that isn't archived. Display only: Rust decides the task again.
   const fixTaskHref = me && canCreateTask(roleOf(room as Parameters<typeof roleOf>[0], me)) && !archived ? `/w/${ws}/tasks` : null;
+
+  const promotions = promotionsRead(promotionsAnswer);
+  const heads = candidateHeads(candidateAnswer);
+  const promotion =
+    !promoting || !branchConfig?.preview_branch || !releasingFrom ? null : promotions?.kind !== "read" || heads === null ? (
+      <ReadFailure />
+    ) : (
+      <PromotionSection
+        roomId={id}
+        view={guarded(id, "promotion", () => promotionView(promotions.promotions, heads), { kind: "none" })}
+        preview={branchConfig.preview_branch}
+        release={releasingFrom}
+        previewing={serving?.commit_sha ?? null}
+        repository={fullName}
+        controls={!archived}
+      />
+    );
 
   const releases = !releaseExists ? (
     <Step n={1} id="ship-release" title="Release to customers">
@@ -185,6 +216,7 @@ export default async function Ship({ params }: { params: Promise<{ id: string }>
       </Step>
       <Step n={2} id="ship-preview" title="Preview" chip={read.kind === "read" ? <Status meaning={shown.meaning}>{shown.label}</Status> : undefined}>
         <PreviewSection roomId={id} read={read} manages={manages} archived={archived} repository={fullName} tasks={finished.map((task) => ({ id: task.id, title: task.title }))} taskTitles={titles} />
+        {promotion}
       </Step>
       <Step n={3} id="ship-release" title="Release to customers">
         {approvalsRead && !approvalsRead.ok && approvalsRead.status !== 404 ? <ReadFailure /> : null}

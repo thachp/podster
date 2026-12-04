@@ -13,7 +13,8 @@ export type PreviewReleaseState = (typeof PREVIEW_RELEASE_STATES)[number];
 
 export type PreviewRelease = {
   id: string;
-  task_id: string;
+  /** The task whose merged commit it previews; null for a preview of the release candidate that a promotion made (issue 835, slice R5). */
+  task_id: string | null;
   commit_sha: string;
   state: PreviewReleaseState;
   build_id: string | null;
@@ -72,7 +73,7 @@ function isPreviewRelease(value: unknown): value is PreviewRelease {
   return (
     typeof value.id === "string" &&
     REL.test(value.id) &&
-    typeof value.task_id === "string" &&
+    nullOr(value.task_id, isString) &&
     typeof value.commit_sha === "string" &&
     SHA.test(value.commit_sha) &&
     (PREVIEW_RELEASE_STATES as readonly unknown[]).includes(value.state) &&

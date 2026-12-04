@@ -74,7 +74,9 @@ check(finds("TaskDetail.payment:", ({ api }) => { api.components.responses.TaskD
 check(finds("getTaskPayment:", ({ api }) => { const o = op(api, "getTaskPayment"); o.summary = o.summary.replace("In a public room, where `get_task` leaves `payment` out for every reader, anyone else gets `not_found` (404)", "In a public room anyone else gets `{ paid, funded }` too"); }), "a payment read that tells others more than get_task in a public room is found");
 
 // The summaries' switch, key guard, slice and class.
-check(finds("setPersonPayoutsApproval:", ({ api }) => { const o = op(api, "setPersonPayoutsApproval"); o.summary = o.summary.replace("Once built it keeps working while `PAID_TASKS` is off, and answers", "Once built, while `PAID_TASKS` isn't `\"true\"` it answers `payments_off` (404), and answers"); }), "a keep-working route that says it refuses is found");
+check(finds("setPersonPayoutsApproval:", ({ api }) => { const o = op(api, "setPersonPayoutsApproval"); o.summary = o.summary.replace("It keeps working while `PAID_TASKS` is off, and answers", "Even so, while `PAID_TASKS` isn't `\"true\"` it answers `payments_off` (404), and answers"); }), "a keep-working route that says it refuses is found");
+// Slice P4 built the payout routes: a summary that still says it isn't built is found.
+check(finds("startPayoutOnboarding:", ({ api }) => { const o = op(api, "startPayoutOnboarding"); o.summary = o.summary.replace("**Built (paid tasks, slice P4).**", "**Not built (paid tasks, slice P4).**"); }), "a built payout route that says it isn't built is found");
 check(finds("approveTaskPaymentRelease:", ({ api }) => { const o = op(api, "approveTaskPaymentRelease"); o.summary = o.summary.replace("**Not built (paid tasks, slice P6).**", "Built."); }), "a route that says it's built is found");
 check(finds("getMyPayouts:", ({ api }) => { const o = op(api, "getMyPayouts"); o.summary = o.summary.replace("doesn't start with `rk_test_`", "is set"); }), "a route without the test-key guard is found");
 // Slice P3 built the nudge: its summary says so, and a summary that still says it isn't built is found.

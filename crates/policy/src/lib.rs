@@ -18,6 +18,7 @@ pub mod nudge;
 pub mod org_delete;
 pub mod outputs;
 pub mod pairing;
+pub mod payouts;
 pub mod preview;
 pub mod provenance;
 pub mod public;

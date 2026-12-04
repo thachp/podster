@@ -415,7 +415,9 @@ describe("the read's own boundaries", () => {
     // The room's upload command is the read's one caller, with the provider's upload, which takes the attempt's clock.
     const callers = Object.entries(sources).filter(([name, text]) => name !== "github/release_read.rs" && /release_read::(?!probe)/.test(text)).map(([name]) => name);
     // And the upstream App's configuration (issue 741, slice E5), for its App's names alone, to tell the two Apps apart.
-    expect(callers).toEqual(["content_provider/upload.rs", "github/upstream.rs", "workspace/release_upload.rs"]);
+    // And the Release branch's head read and compare (issue 835, slice R3), with the same App, token and budget.
+    expect(callers).toEqual(["content_provider/upload.rs", "github/upstream.rs", "workspace/release_branch_check.rs", "workspace/release_upload.rs"]);
+    expect(sources["workspace/release_branch_check.rs"].match(/release_read::[\w{}, ]+/g)).toEqual(["release_read::{reserve, Attempt, ReleaseApp, ReleaseReader}"]);
     expect(sources["content_provider/upload.rs"].match(/release_read::\w+/g)).toEqual(["release_read::Attempt"]);
     expect(sources["github/upstream.rs"].match(/release_read::\w+/g)).toEqual(["release_read::RELEASE_APP_NAMES"]);
   });

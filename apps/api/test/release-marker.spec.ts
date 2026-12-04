@@ -4,7 +4,7 @@ import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { alarmPass, alarmQuiet, clearAlarm, manualAlarms, nextAlarm } from "./alarm";
 import { fakeIds } from "./fake-ids";
-import { recordMerges } from "./release-moves";
+import { recordMerges, syncBranch } from "./release-moves";
 import { rewindTo } from "./schema-steps.ts";
 
 // M6 step 5, the release job's marker (ADR 0010's "The release job", step 6): once the room commits a release live, its
@@ -142,6 +142,7 @@ async function room(extra: string[] = []): Promise<Room> {
     sql.exec("INSERT INTO test_release_clock (now) VALUES (?)", T);
     for (const statement of extra) sql.exec(statement);
   });
+  await syncBranch(id);
   await BINDINGS.DB.prepare("INSERT INTO app_label_index (label, workspace_id, created_at) VALUES (?, ?, 1)").bind(label, id).run();
   return { room: id, label, host, script: `${label}.${REL}`, previous: `${label}.${PREV}`, admin };
 }

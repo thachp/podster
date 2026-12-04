@@ -4,7 +4,7 @@ import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { alarmQuiet, manualAlarms } from "./alarm";
 import { fakeIds } from "./fake-ids";
-import { recordMerges } from "./release-moves";
+import { recordMerges, syncBranch } from "./release-moves";
 
 // M6 step 7: `get_task_release_status` reports the release beside checks and merge. The latest attempt for the task's
 // merged commit, in the room's own state with the time the room recorded it; `served` and the default host's address
@@ -132,6 +132,7 @@ async function room(previousCommit = ELSEWHERE): Promise<Room> {
     sql.exec("CREATE TABLE test_release_clock (now INTEGER)");
     sql.exec("INSERT INTO test_release_clock (now) VALUES (?)", T);
   });
+  await syncBranch(id);
   await BINDINGS.DB.prepare("INSERT INTO app_label_index (label, workspace_id, created_at) VALUES (?, ?, 1)").bind(label, id).run();
   await manualAlarms(stub(id));
   return { room: id, label, host, script: `${label}.${REL}`, previous: `${label}.${PREV}` };

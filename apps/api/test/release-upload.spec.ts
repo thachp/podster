@@ -4,7 +4,7 @@ import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { alarmQuiet, manualAlarms } from "./alarm";
 import { fakeIds } from "./fake-ids";
-import { recordMerges } from "./release-moves";
+import { recordMerges, syncBranch } from "./release-moves";
 
 // M6 step 5, the upload of a release's static files (ADR 0010's "The release job", steps 1 to 4): the room's command
 // that rechecks, reads the release directory with the read-only App, uploads the files as the release's own script,
@@ -150,6 +150,7 @@ async function uploading(opts: { provider?: boolean } = {}): Promise<Healthy> {
     sql.exec("CREATE TABLE test_content_provider_off (x INTEGER)");
     if (opts.provider !== false) sql.exec("CREATE TABLE test_release_upload_provider (x INTEGER)");
   });
+  await syncBranch(room);
   await BINDINGS.DB.prepare("INSERT INTO app_label_index (label, workspace_id, created_at) VALUES (?, ?, 1)").bind(label, room).run();
   return { room, label, host, script, prev };
 }

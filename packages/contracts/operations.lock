@@ -82,6 +82,7 @@ getPreviewHostname GET /v1/workspaces/{ws}/preview-hostname
 getProvisioningDelegation GET /v1/orgs/{org}/provisioning-delegation
 getPublicClaims GET /v1/workspaces/{ws}/public-claims
 getPublicWorkroom GET /v1/public/workrooms/{handle}
+getReleaseCandidate GET /v1/workspaces/{ws}/release-candidate
 getReleaseConfig GET /v1/workspaces/{ws}/release-config
 getReleaseDelegation GET /v1/orgs/{org}/release-delegation
 getRepoAccess POST /v1/workspaces/{ws}/tasks/{t}/repo-access

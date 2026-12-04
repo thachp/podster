@@ -213,6 +213,8 @@ pub(super) fn handle(
     reads: &PreviewReads,
 ) -> R<Value> {
     let now = release_now(sql);
+    // Ship off (issue 891, ruling 23) refuses this after who is asking, and changes nothing.
+    super::ship::require_on(sql)?;
     release_commit::end_stale(sql, now)?;
     let commit_sha = commit_named(body)?;
     let task = load_task(sql, task_id)?

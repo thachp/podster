@@ -576,6 +576,8 @@ pub(super) fn handle_request(
 ) -> R<Value> {
     let role = reads.role();
     may_change_role(who, role)?;
+    // Ship off (issue 891, ruling 23) refuses this after who is asking, and changes nothing.
+    super::ship::require_on(sql)?;
     let asked = asked(body)?;
     standing_holds(
         sql,
@@ -803,6 +805,8 @@ pub(super) fn handle_check(
 ) -> R<Value> {
     let role = standing_role(standing);
     may_change_role(who, role)?;
+    // Ship off (issue 891, ruling 23) refuses this after who is asking, and changes nothing.
+    super::ship::require_on(sql)?;
     standing_holds(
         sql,
         who,

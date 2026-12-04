@@ -88,6 +88,8 @@ pub(super) fn view(sql: &SqlStorage, domain: Option<&str>) -> R<Value> {
         "release_branch": branches.release,
         "branches_state": branches.state.name(),
         "branches_reason": branches.reason,
+        // The room's Ship switch (issue 891): whether Ship is on, so a screen that read this knows without another read.
+        "ship_enabled": super::ship::state(sql)?.on,
     }))
 }
 
@@ -215,6 +217,11 @@ pub(super) fn handle_set(
     // `Principal` says.
     may_configure(who)?;
     let (enabled, expected_version) = parse(body)?;
+    // Ship off (issue 891; rulings 23 and 36) refuses switching release on, after who is asking and the body's form. Switching
+    // it off is a takedown (decision 204's `release_off`) and stays allowed.
+    if enabled {
+        super::ship::require_on(sql)?;
+    }
     let holds =
         settled(sql, &reads.caller, Some(&caller.id), true)?.ok_or_else(standing_unknown)?;
     let config = rows(sql, "SELECT enabled, version FROM release_config", vec![])?;

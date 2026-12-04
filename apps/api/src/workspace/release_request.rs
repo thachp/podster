@@ -453,6 +453,8 @@ pub(super) fn handle(
     reads: &RequestReads,
 ) -> R<Value> {
     let now = release_now(sql);
+    // Ship off (issue 891, ruling 23) refuses this after who is asking, and changes nothing.
+    super::ship::require_on(sql)?;
     // Release bookkeeping first, as at the start of every release command: a release left from before an unpublish is
     // ended, so it neither holds its commit pending nor is offered for approval.
     release_commit::end_stale(sql, now)?;

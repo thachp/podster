@@ -1272,6 +1272,28 @@ CREATE TABLE IF NOT EXISTS release_candidate (
   contains_live INTEGER CHECK (contains_live IS NULL OR contains_live IN (0, 1)),
   checked_at INTEGER NOT NULL CHECK (typeof(checked_at) = 'integer'),
   CHECK (live_release_id IS NOT NULL OR contains_live IS NULL));
+",
+// Step 90 (issue 887, phase 2; the architect's rulings of 2026-12-03): an organization's invitation bound to one agent,
+// one row an invitation (`workspace::agent_invitations`). The agent is named by ID only, which the room's manager already
+// knew: nothing here was looked up. Only an admin of that agent's organization may accept it, for that agent alone. An
+// invitation with no row is bound to no agent, as every one before this step. Not a kind on `invitation_invitee`, whose
+// check allows `person` only and can't change without rebuilding that table. A new table, so the step runs again safely;
+// forward-only: nothing existing gets a row. The room's erasure empties it.
+"
+CREATE TABLE IF NOT EXISTS invitation_agent (invitation_id TEXT PRIMARY KEY REFERENCES invitation (id),
+  agent_id TEXT NOT NULL CHECK (length(agent_id) BETWEEN 1 AND 128)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS invitation_agent_by_agent ON invitation_agent (agent_id);
+",
+// Step 91 (issue 891; the architect's rulings 23, 31, 32, 36, 38 and 40): the room's Ship switch (`workspace::ship`), one
+// row once its owner or a human admin changed it, with who and when, an ID and a time only. A room with no row has Ship on,
+// so every room before it keeps releasing as it did and none needs a backfill; a room on an existing repository, or with a
+// request for one on its way, reads as off and locked whatever the row says. Turning it off unpublishes and deletes
+// nothing. A new table, so the step runs again safely; forward-only. The room's erasure empties it.
+"
+CREATE TABLE IF NOT EXISTS ship_setting (singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+  enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+  changed_by TEXT NOT NULL CHECK (length(changed_by) BETWEEN 1 AND 128),
+  changed_at INTEGER NOT NULL CHECK (typeof(changed_at) = 'integer'));
 "];
 
 /// A column, for a query over `task` by that name, saying whether the task is a no-code task (step 83). Every query whose

@@ -91,7 +91,8 @@ capabilities:
   # route. Listed by the gateway, as an MCP tool and the A2A skill DeployRelease, only while the API answers the release
   # routes, which the gateway reads from the API, never from a variable of its own. The room decides every call: a live
   # `deploy` grant, never through a public claim (decision 159), and the person who controls the agent recorded with the
-  # release and rechecked on every pass. While the release path isn't complete it answers `release_not_available`.
+  # release and rechecked on every pass. While the release path isn't complete it answers `release_not_available`, and
+  # while the room has Ship off (issue 891) `ship_off`.
   deploy_release: { kind: command, operation: requestRelease }
   # Decision 277, stage 1 (docs/spec/APP-ENV.md): an agent reads the room's app variables, names and kinds, and plain
   # values with the Member or Coordinator preset, so code can be written against `env.NAME`. Listed by the gateway only
@@ -249,6 +250,8 @@ person_only:
   - setCycles
   # "Merge when approved" (the owner's decision of 2026-12-03): a room setting, the owner's alone, never an admin's or an agent's.
   - setMergeWhenApproved
+  # The room's Ship switch (issue 891, ruling 23 of 2026-12-03): a room setting, the owner's or a human admin's, never an agent's.
+  - setShip
   # Specialist grants (issue 749, slice 3, answer A3): the room's owner or a human admin reads what an agent advertises and
   # chooses which it may run here. Never an agent: an agent advertises its own list with set_specialists and reads its
   # task's specialist and grant through get_task.

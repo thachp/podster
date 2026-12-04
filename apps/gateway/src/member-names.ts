@@ -1,8 +1,9 @@
 /**
  * People's display names on a room's members read (issue 784). The API decides which member rows a person may see, and
  * it holds no names. On a successful `GET /v1/workspaces/{ws}` the gateway adds `name`, the person's own account name
- * from Better Auth's rows, to each person row the API already returned, and `owner_name` for the `owner` ID the read
- * already holds. It adds no row and no other field: never an email or an image, and nothing on an agent's row. A person
+ * from Better Auth's rows, to each person row the API already returned, `owner_name` for the `owner` ID the read
+ * already holds, and `ship_off_by_name` for the `ship_off_by` ID it holds (issue 891: who turned the room's Ship off, which
+ * the API names only to people who aren't guests). It adds no row and no other field: never an email or an image, and nothing on an agent's row. A person
  * with no name, or no account row, gets no `name` (or `owner_name`).
  *
  * It's display data. It's what that person calls themselves, so screens show it as untrusted text, and nothing decides
@@ -44,16 +45,18 @@ export async function personNames(db: D1Database, people: string[]): Promise<Map
  */
 export async function withMemberNames(db: D1Database, body: unknown): Promise<unknown> {
   if (!body || typeof body !== "object" || Array.isArray(body)) return body;
-  const read = body as { members?: unknown; owner?: unknown; owner_name?: unknown };
+  const read = body as { members?: unknown; owner?: unknown; owner_name?: unknown; ship_off_by?: unknown; ship_off_by_name?: unknown };
   // Never a value the API sent under these keys: only the gateway's own rows name anyone.
   delete read.owner_name;
+  delete read.ship_off_by_name;
   const isPerson = (row: unknown): row is { principal_id: string; kind: "person"; name?: string } =>
     !!row && typeof row === "object" && (row as { kind?: unknown }).kind === "person" && typeof (row as { principal_id?: unknown }).principal_id === "string";
   const people = Array.isArray(read.members) ? read.members.filter(isPerson) : [];
   for (const row of people) delete row.name;
   const owner = typeof read.owner === "string" && PERSON_ID.test(read.owner) ? read.owner : null;
-  if (!people.length && !owner) return body;
-  const ids = [...people.map((row) => row.principal_id), ...(owner ? [owner] : [])];
+  const shipOffBy = typeof read.ship_off_by === "string" && PERSON_ID.test(read.ship_off_by) ? read.ship_off_by : null;
+  if (!people.length && !owner && !shipOffBy) return body;
+  const ids = [...people.map((row) => row.principal_id), ...(owner ? [owner] : []), ...(shipOffBy ? [shipOffBy] : [])];
   const names = await personNames(db, ids).catch(() => new Map<string, string>());
   for (const row of people) {
     const name = names.get(row.principal_id);
@@ -61,5 +64,7 @@ export async function withMemberNames(db: D1Database, body: unknown): Promise<un
   }
   const ownerName = owner ? names.get(owner) : undefined;
   if (ownerName) read.owner_name = ownerName;
+  const shipOffByName = shipOffBy ? names.get(shipOffBy) : undefined;
+  if (shipOffByName) read.ship_off_by_name = shipOffByName;
   return body;
 }

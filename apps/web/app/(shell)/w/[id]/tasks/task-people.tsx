@@ -138,7 +138,8 @@ function PersonMenu({ row, current, me, names, saving, heading, choices, none, o
   const shown = current ? textNameOf(current, me, names) : "Nobody yet";
   const [open, setOpen] = useState(false);
   // The assign menu's second step (issue 749, apps/demo's `specStep`): "Run … as", for an agent that offers specialists.
-  const [step, setStep] = useState<{ agent: string; read: AgentSpecialists } | null>(null);
+  // `read` is null when the agent's specialists couldn't be read: the step then says so and offers only a plain run.
+  const [step, setStep] = useState<{ agent: string; read: AgentSpecialists | null } | null>(null);
   const [asking, setAsking] = useState(false);
   const pick = async (event: Event, id: string) => {
     if (!secondStep) return onPick(id);
@@ -146,9 +147,11 @@ function PersonMenu({ row, current, me, names, saving, heading, choices, none, o
     setAsking(true);
     const result = await clientQuery<unknown>(specialistsPath(secondStep.roomId, id)).catch(() => null);
     setAsking(false);
-    // An agent that offers none, or a read that fails, is a plain offer: the server refuses anything else anyway.
     const read = result?.ok ? asSpecialists(result.data) : null;
-    if (read && read.advertised.length > 0) return setStep({ agent: id, read });
+    // A read that failed is said, never passed off as "offers none": the owner chooses the plain offer themselves.
+    if (!read) return setStep({ agent: id, read: null });
+    if (read.advertised.length > 0) return setStep({ agent: id, read });
+    // An agent that offers no specialists gets a plain offer, as before specialists.
     setOpen(false);
     onPick(id);
   };
@@ -213,7 +216,8 @@ function PersonMenu({ row, current, me, names, saving, heading, choices, none, o
  * "Run … as": no specialist, Auto, or one specialist the agent offers. One that can't be used now is listed greyed out with
  * the reason, as the demo shows it. The server decides the choice again when the offer is sent.
  */
-function SpecialistStep({ agentName, read, onBack, onPick }: { agentName: string; read: AgentSpecialists; onBack: () => void; onPick: (value: string) => void }) {
+function SpecialistStep({ agentName, read, onBack, onPick }: { agentName: string; read: AgentSpecialists | null; onBack: () => void; onPick: (value: string) => void }) {
+  const options = read ? assignOptions(read, agentName) : [{ value: NONE, label: "No specialist", detail: "Runs as it does today.", enabled: true }];
   return (
     <>
       <div className="flex items-center gap-2 px-2 py-1.5 text-[12.5px] text-muted-foreground">
@@ -230,7 +234,12 @@ function SpecialistStep({ agentName, read, onBack, onPick }: { agentName: string
         </button>
         <DropdownMenuLabel className="p-0 font-normal">Run {agentName} as</DropdownMenuLabel>
       </div>
-      {assignOptions(read, agentName).map((option) => (
+      {read ? null : (
+        <p role="status" className="px-2 py-1.5 text-[12.5px] text-muted-foreground">
+          Couldn&apos;t read which specialists {agentName} offers, so only a plain run can be chosen now. Go back and try again to choose one.
+        </p>
+      )}
+      {options.map((option) => (
         <DropdownMenuItem key={option.value} disabled={!option.enabled} className="min-h-11 flex-col items-start gap-0.5 sm:min-h-8" onSelect={() => onPick(option.value)}>
           <span>{option.label}</span>
           <small className="text-[12px] text-faint">{option.detail}</small>

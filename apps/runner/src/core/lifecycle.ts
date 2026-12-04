@@ -170,6 +170,8 @@ export type AskView = {
   requester: string;
   authors: RunFacts["authors"];
   tools: RunFacts["tools"];
+  /** The specialist the run would be, by catalog ID (issue 749, slice 4); absent for a plain run. */
+  specialist?: string;
   network: string[];
   caps: RunFacts["caps"];
   /** The owner's repository for the room, which the run is checked out from and published to (step 10). */
@@ -1799,6 +1801,7 @@ function askView(entry: RunEntry, decision: Decision & { outcome: "ask" }, detai
     requester: facts.requester,
     authors: facts.authors,
     tools: facts.tools,
+    ...(facts.specialist === undefined ? {} : { specialist: facts.specialist }),
     network: facts.network,
     caps: facts.caps,
     repository: facts.repository,

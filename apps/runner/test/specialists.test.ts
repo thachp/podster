@@ -2,7 +2,8 @@
 // (nothing by default), the choice is kept in specialists.json, and Podster is told with the agent's own set_specialists.
 // Advertising grants nothing. Slice 4: Runner runs a task as a specialist it implements, advertises and is granted, and
 // refuses anything else with no fallback to a plain run.
-import { mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { link, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -11,7 +12,7 @@ import { AuthorityEnded } from "../src/core/poller.js";
 import { readTaskDetail } from "../src/core/prompt.js";
 import { advertisedOf, chooseSpecialist, SPECIALIST_PROFILES, specialistFacts, specialistFactsHold, specialistSkill, choiceRecord, menu, parseChoice, parseChoiceRecord, readChoice, SPECIALISTS, SPECIALISTS_FILE, tellPodster, type SpecialistsPoller } from "../src/core/specialists.js";
 import type { Terminal } from "../src/node/prompter.js";
-import { readChoiceFile, runSpecialists } from "../src/node/specialists-command.js";
+import { MAX_CHOICE_BYTES, readChoiceFile, runSpecialists } from "../src/node/specialists-command.js";
 
 const homes: string[] = [];
 afterEach(async () => {
@@ -204,7 +205,9 @@ describe("config specialists", () => {
     const linked = await newHome();
     await writeFile(join(linked, "elsewhere.json"), JSON.stringify(choiceRecord([])));
     await symlink(join(linked, "elsewhere.json"), join(linked, SPECIALISTS_FILE));
-    await expect(runSpecialists({ home: linked, terminal: terminal([]), set: "1", poller: async () => poller, say: () => {} })).rejects.toThrow(/isn't a plain file/);
+    // A link is now refused when it's read (review of PR 932), before any write is tried; its target is untouched.
+    expect(await runSpecialists({ home: linked, terminal: terminal([]), set: "1", poller: async () => poller, say: () => {} })).toBe(1);
+    expect(await readFile(join(linked, "elsewhere.json"), "utf8")).toBe(JSON.stringify(choiceRecord([])));
     expect(poller.calls).toEqual([]);
   });
 });
@@ -264,5 +267,48 @@ describe("choosing what a task runs as (slice 4)", () => {
     expect(odd && chooseSpecialist(odd, ["product_manager"])).toEqual({ kind: "refused", reason: "specialist_unavailable" });
     const badGrant = (await readTaskDetail(answer({ specialist: "product_manager", granted_specialists: [1] })))?.task;
     expect(badGrant && chooseSpecialist(badGrant, ["product_manager"])).toEqual({ kind: "refused", reason: "specialist_revoked" });
+  });
+});
+
+describe("reading the owner's choice on the run path (review of PR 932)", () => {
+  const record = JSON.stringify(choiceRecord(["product_manager"]));
+  it("reads Runner's own small regular file, and no file as nothing advertised", async () => {
+    const home = await newHome();
+    expect(await readChoiceFile(home)).toEqual([]);
+    await writeFile(join(home, SPECIALISTS_FILE), record, { mode: 0o600 });
+    expect(await readChoiceFile(home)).toEqual(["product_manager"]);
+  });
+
+  it("refuses a link, a hard link, a FIFO, an oversized file and one owned by someone else; each reads as nothing advertised", async () => {
+    const home = await newHome();
+    const real = join(home, "elsewhere.json");
+    await writeFile(real, record, { mode: 0o600 });
+    // A symbolic link, even to a good record.
+    await symlink(real, join(home, SPECIALISTS_FILE));
+    expect(await readChoiceFile(home)).toBeNull();
+    await rm(join(home, SPECIALISTS_FILE));
+    // A dangling one too.
+    await symlink(join(home, "missing.json"), join(home, SPECIALISTS_FILE));
+    expect(await readChoiceFile(home)).toBeNull();
+    await rm(join(home, SPECIALISTS_FILE));
+    // A hard link: the file is linked elsewhere.
+    await link(real, join(home, SPECIALISTS_FILE));
+    expect(await readChoiceFile(home)).toBeNull();
+    await rm(join(home, SPECIALISTS_FILE));
+    // A FIFO with no writer: refused at once, never waited on.
+    execFileSync("mkfifo", [join(home, SPECIALISTS_FILE)]);
+    expect(await readChoiceFile(home)).toBeNull();
+    await rm(join(home, SPECIALISTS_FILE));
+    // Over the cap, even when the record inside would parse.
+    await writeFile(join(home, SPECIALISTS_FILE), record + " ".repeat(MAX_CHOICE_BYTES), { mode: 0o600 });
+    expect(await readChoiceFile(home)).toBeNull();
+    await rm(join(home, SPECIALISTS_FILE));
+    // Owned by another user: shown by asking for an owner other than the file's.
+    await writeFile(join(home, SPECIALISTS_FILE), record, { mode: 0o600 });
+    const owner = (await stat(join(home, SPECIALISTS_FILE))).uid;
+    expect(await readChoiceFile(home, owner + 1)).toBeNull();
+    expect(await readChoiceFile(home, owner)).toEqual(["product_manager"]);
+    // And a refused file advertises nothing, so a specialist task is never run plainly.
+    expect(chooseSpecialist({ specialist: "product_manager", granted_specialists: ["product_manager"] }, advertisedOf(null))).toEqual({ kind: "refused", reason: "specialist_unavailable" });
   });
 });

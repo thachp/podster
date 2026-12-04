@@ -1,6 +1,6 @@
 // The no-log check's self-test (M8 step 7): each kind of log line, planted, fails; comments and near misses don't.
 import assert from "node:assert/strict";
-import { logLines, previewAccessLogProblems, rustFunction } from "./no-log.mjs";
+import { logLines, payoutLinkLogProblems, previewAccessLogProblems, rustFunction } from "./no-log.mjs";
 
 const cases = [];
 const it = (name, fn) => cases.push([name, fn]);
@@ -34,6 +34,18 @@ it("the repository's access path: clean files pass, a planted line in each file 
   const dirty = { "apps/api/src/workspace.rs": "fn x() { console_log!(\"elsewhere\"); }\nasync fn preview_access(&self) {\n    console_log!(\"{}\", st);\n}\n" };
   assert.deepEqual(previewAccessLogProblems(read(dirty)), ["apps/api/src/workspace.rs, fn preview_access, line 2 of it: the preview access path must log nothing"]);
   assert.equal(previewAccessLogProblems(read({ "apps/api/src/workspace.rs": "fn x() {}" })).length, 1, "a handler that can't be found is a problem");
+});
+
+it("the payout onboarding path: clean files pass, a planted line in the routes or either function fails", () => {
+  const clean = { "apps/api/src/principal/payouts.rs": "fn x() { console_error!(\"elsewhere\"); }\nasync fn onboard(&self) {\n    ok();\n}\nasync fn create_account(&self) {\n    ok();\n}\n" };
+  const read = (files) => (path) => files[path] ?? "fn clean() {}\n";
+  assert.deepEqual(payoutLinkLogProblems(read(clean)), []);
+  assert.equal(payoutLinkLogProblems(read({ ...clean, "apps/api/src/payouts.rs": 'fn f() { console_log!("x"); }' })).length, 1);
+  for (const name of ["onboard", "create_account"]) {
+    const dirty = clean["apps/api/src/principal/payouts.rs"].replace(`fn ${name}(&self) {\n    ok();`, `fn ${name}(&self) {\n    console_log!("{}", url);`);
+    assert.deepEqual(payoutLinkLogProblems(read({ "apps/api/src/principal/payouts.rs": dirty })), [`apps/api/src/principal/payouts.rs, fn ${name}, line 2 of it: the onboarding path must log nothing`]);
+  }
+  assert.equal(payoutLinkLogProblems(read({ "apps/api/src/principal/payouts.rs": "fn x() {}" })).length, 2, "functions that can't be found are problems");
 });
 
 let failed = 0;

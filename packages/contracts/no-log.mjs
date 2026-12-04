@@ -63,3 +63,21 @@ export function previewAccessLogProblems(read) {
   else for (const line of logLines(dispatch, true)) problems.push(`apps/api/src/workspace.rs, fn preview_access, line ${line} of it: the preview access path must log nothing`);
   return problems;
 }
+
+/**
+ * Issue 846, slice P4: an Account Link is a bearer link, so the code that asks Stripe for one and hands it back writes no
+ * log line at all: the Worker's payout routes, whole, and in the person's object the two functions on the onboarding path.
+ */
+export function payoutLinkLogProblems(read) {
+  const problems = [];
+  const file = "apps/api/src/payouts.rs";
+  for (const line of logLines(read(file), true)) problems.push(`${file}:${line}: the payout routes must log nothing`);
+  const record = "apps/api/src/principal/payouts.rs";
+  const source = read(record);
+  for (const name of ["onboard", "create_account"]) {
+    const body = rustFunction(source, name);
+    if (body === null) problems.push(`${record}: fn ${name} wasn't found, so it can't be checked for logs`);
+    else for (const line of logLines(body, true)) problems.push(`${record}, fn ${name}, line ${line} of it: the onboarding path must log nothing`);
+  }
+  return problems;
+}

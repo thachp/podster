@@ -21,6 +21,7 @@ mod notices;
 mod org_delete;
 pub mod pairing;
 mod participation;
+pub(crate) mod payouts;
 mod presence;
 mod public_claims;
 mod rename;
@@ -1925,7 +1926,8 @@ impl Principal {
         applied
     }
 
-    /// Sets the alarm for whichever departure or release switch notice is due first, or clears it when none are left.
+    /// Sets the alarm for whichever departure, release switch notice, organization erasure step or payout account read is
+    /// due first, or clears it when none are left.
     async fn arm_next_sweep(&self) -> R<()> {
         let sql = self.state.storage().sql();
         exec(&sql, DEPARTURE_SCHEMA, vec![])?;
@@ -1945,6 +1947,7 @@ impl Principal {
             .iter()
             .filter_map(|found| found.first().and_then(|row| row["next"].as_i64()))
             .chain(org_delete::next_due(&sql)?)
+            .chain(payouts::next_due(&sql)?)
             .min();
         let Some(next) = next else {
             self.state.storage().delete_alarm().await?;
@@ -2116,6 +2119,9 @@ impl Principal {
         let path = req.path();
         if pairing::handles(&path) {
             return self.pairing(&path, req).await;
+        }
+        if payouts::handles(&path) {
+            return self.payouts(&path, req).await;
         }
         match path.as_str() {
             // Deleting this organization (decision 278): the decision and its one transaction, from the Worker's route.
@@ -3252,9 +3258,13 @@ impl DurableObject for Principal {
             // An organization's object has release switch notices and no departures; a person's, the reverse. Each
             // runs whatever it has, and the last arms for whichever of both is due first.
             // A deleted organization's object also has its agents' disconnects and its erasure (decision 278).
+            // A person's payout account is read here when a nudge marked it due (issue 846, slice P4).
             match self.sweep_departures().await {
                 Ok(()) => match self.org_delete_upkeep().await {
-                    Ok(()) => self.send_release_notices().await,
+                    Ok(()) => match self.payout_reads().await {
+                        Ok(()) => self.send_release_notices().await,
+                        Err(error) => Err(error),
+                    },
                     Err(error) => Err(error),
                 },
                 Err(error) => Err(error),

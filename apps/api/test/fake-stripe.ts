@@ -26,13 +26,40 @@ type Call = { method: string; path: string; id: string | null; version: string |
 
 const calls: Call[] = [];
 const faults: Fault[] = [];
-const OBJECTS: Record<string, string> = { "checkout/sessions": "checkout.session", payment_intents: "payment_intent", transfers: "transfer" };
+const OBJECTS: Record<string, string> = { "checkout/sessions": "checkout.session", payment_intents: "payment_intent", transfers: "transfer", accounts: "account" };
+
+/**
+ * A connected account's state as a read answers it (slice P4), scripted by a test through `/account`. An account the
+ * test never scripted reads as Stripe's answer for a new Express account: nothing collected yet, `transfers` inactive.
+ * Stripe's v1 Account isn't documented as having `livemode`, so these answers leave it out; whether Stripe's do is owed
+ * to the first staging run. Only the fields Podster reads are made up here.
+ */
+type AccountState = { country?: string; transfers?: string; currently_due?: string[]; past_due?: string[]; disabled_reason?: string | null };
+const accounts = new Map<string, AccountState>();
+const NEW_ACCOUNT: AccountState = { country: "US", transfers: "inactive", currently_due: ["individual.first_name", "external_account"], past_due: [], disabled_reason: "requirements.past_due" };
+const accountAnswer = (id: string) => {
+  const state = { ...NEW_ACCOUNT, ...(accounts.get(id) ?? {}) };
+  return {
+    id,
+    object: "account",
+    country: state.country,
+    capabilities: { transfers: state.transfers },
+    requirements: { currently_due: state.currently_due, past_due: state.past_due, disabled_reason: state.disabled_reason },
+  };
+};
+/** The account a made-up idempotency key makes, the same one every time, as Stripe's replay of a key answers. */
+const accountFor = async (key: string) => `acct_Fake${[...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key)))].slice(0, 8).map((b) => b.toString(16).padStart(2, "0")).join("")}`;
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
 async function control(request: Request, url: URL) {
   if (url.pathname === "/fault") {
     faults.push((await request.json()) as Fault);
+    return json({ ok: true });
+  }
+  if (url.pathname === "/account") {
+    const { id, ...state } = (await request.json()) as AccountState & { id: string };
+    accounts.set(id, state);
     return json({ ok: true });
   }
   if (url.pathname === "/calls") {
@@ -47,7 +74,7 @@ export async function fakeStripe(request: Request): Promise<Response | null> {
   const url = new URL(request.url);
   if (url.hostname === "stripe-fake.example.com") return control(request, url);
   if (url.hostname !== "api.stripe.com") return null;
-  const read = /^\/v1\/(checkout\/sessions|payment_intents|transfers)\/([A-Za-z0-9_]+)$/.exec(url.pathname);
+  const read = /^\/v1\/(checkout\/sessions|payment_intents|transfers|accounts)\/([A-Za-z0-9_]+)$/.exec(url.pathname);
   const call: Call = {
     method: request.method,
     path: url.pathname,
@@ -64,6 +91,20 @@ export async function fakeStripe(request: Request): Promise<Response | null> {
     // A write's fault is scripted by its idempotency key, which names Podster's record and the step.
     const fault = faults.find((f) => f.id === call.idempotencyKey && f.times > 0);
     if (fault) fault.times--;
+    if (fault?.kind === "status") return json({ error: { type: "api_error" } }, 500);
+    // A connected account (slice P4): one per idempotency key, as Stripe replays a key's answer.
+    if (url.pathname === "/v1/accounts") {
+      const id = await accountFor(call.idempotencyKey ?? "");
+      const country = new URLSearchParams(call.body).get("country") ?? undefined;
+      return json({ ...accountAnswer(id), country, ...(fault?.kind === "live" ? { livemode: true } : fault?.kind === "wrong_object" ? { object: "fake" } : {}) });
+    }
+    // An Account Link (slice P4): Stripe's answer has no ID and no `livemode`. The URL is made up, on Stripe's onboarding host.
+    if (url.pathname === "/v1/account_links") {
+      const account = new URLSearchParams(call.body).get("account") ?? "";
+      const suffix = (call.idempotencyKey ?? "").split(":").pop();
+      const link = fault?.kind === "other_id" ? `https://evil.example/onboarding/${account}` : `https://connect.stripe.com/setup/e/${account}/${suffix}`;
+      return json({ object: fault?.kind === "wrong_object" ? "account" : "account_link", created: 1, expires_at: 2000000000, url: link });
+    }
     return json({ id: "obj_FakeWrite", object: "fake", ...(fault?.kind === "live" ? { livemode: true } : fault?.kind === "wrong_object" ? {} : { livemode: false }) });
   }
   if (request.method !== "GET" || !read) return json({ error: { type: "invalid_request_error" } }, 404);
@@ -71,6 +112,10 @@ export async function fakeStripe(request: Request): Promise<Response | null> {
   const fault = faults.find((f) => f.id === id && f.times > 0);
   if (fault) fault.times--;
   if (fault?.kind === "status") return json({ error: { type: "api_error" } }, 500);
+  if (kind === "accounts") {
+    const answer = accountAnswer(id);
+    return json({ ...answer, ...(fault?.kind === "other_id" ? { id: `${id}x` } : {}), ...(fault?.kind === "wrong_object" ? { object: "charge" } : {}), ...(fault?.kind === "live" ? { livemode: true } : {}) });
+  }
   return json({
     id: fault?.kind === "other_id" ? `${id}x` : id,
     object: fault?.kind === "wrong_object" ? "charge" : OBJECTS[kind],

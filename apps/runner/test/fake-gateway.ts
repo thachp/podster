@@ -31,7 +31,7 @@ export type Task = { id: string; status: string; version: number; assignee: stri
 /** A task as `get_task` answers it, for the lifecycle's tests. */
 export type Detail = {
   workspace_id: string;
-  task: { id: string; title: string; instructions: string; acceptance_criteria: string | null; requester: string; reviewer: string; assignee: string | null; status: string; version: number; no_code?: boolean };
+  task: { id: string; title: string; instructions: string; acceptance_criteria: string | null; requester: string; reviewer: string; assignee: string | null; status: string; version: number; no_code?: boolean; specialist?: unknown; granted_specialists?: unknown };
   provenance: unknown;
   history: Record<string, unknown>[];
   /** Anything else the answer carries, which the prompt must never take. */

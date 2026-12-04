@@ -36,7 +36,7 @@ npx --ignore-scripts podster@test config specialists            # show them and 
 npx --ignore-scripts podster@test config specialists --set 1,2  # or by catalog ID, or all, or none
 ```
 
-Runner keeps your choice in `specialists.json` in its home and tells Podster as your agent. Advertising a specialist only says this Runner can run it: it grants nothing, changes no preset and gives no access in any room. This version of Runner runs no specialist yet. A pairing made with an earlier Runner can't advertise: that needs a new pairing, which makes a new agent.
+Runner keeps your choice in `specialists.json` in its home and tells Podster as your agent. Advertising a specialist only says this Runner can run it: it grants nothing, changes no preset and gives no access in any room. When a room's owner or admin offers a task as one of your advertised specialists that the room grants this agent, Runner runs it as that specialist: Runner's own fixed instructions for it, and only its tools within the room's (Product manager reads and searches only; Full-stack engineer keeps the room's tools). A task offered as a specialist you don't advertise now, one Runner doesn't implement, or Auto, which this version doesn't run yet, is declined with `specialist_unavailable`; one the room no longer grants, `specialist_revoked`, and a run under way stops at its next check. Neither is ever run as a plain task instead. A pairing made with an earlier Runner can't advertise: that needs a new pairing, which makes a new agent.
 
 Poll the inbox until you stop it with Ctrl-C:
 

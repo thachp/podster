@@ -1284,9 +1284,20 @@ CREATE TABLE IF NOT EXISTS invitation_agent (invitation_id TEXT PRIMARY KEY REFE
   agent_id TEXT NOT NULL CHECK (length(agent_id) BETWEEN 1 AND 128)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS invitation_agent_by_agent ON invitation_agent (agent_id);
 ",
-// Step 93 (issue 919, Ideas phase 1, slice I2; docs/spec/IDEAS.md section 11.1, the architect's rulings 33 and 35). Steps 91
-// and 92 are PR 934's and PR 940's (ruling 38's order); until they merge this is the step after 90, and its place in the list
-// is all that numbers it. The room's Ideas inbox (`workspace::ideas`):
+// Step 91 (issue 891; the architect's rulings 23, 31, 32, 36, 38 and 40): the room's Ship switch (`workspace::ship`), one
+// row once its owner or a human admin changed it, with who and when, an ID and a time only. A room with no row has Ship on,
+// so every room before it keeps releasing as it did and none needs a backfill; a room on an existing repository, or with a
+// request for one on its way, reads as off and locked whatever the row says. Turning it off unpublishes and deletes
+// nothing. A new table, so the step runs again safely; forward-only. The room's erasure empties it.
+"
+CREATE TABLE IF NOT EXISTS ship_setting (singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+  enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+  changed_by TEXT NOT NULL CHECK (length(changed_by) BETWEEN 1 AND 128),
+  changed_at INTEGER NOT NULL CHECK (typeof(changed_at) = 'integer'));
+",
+// Step 93, pending (issue 919, Ideas phase 1, slice I2; docs/spec/IDEAS.md section 11.1, the architect's rulings 33 and 35).
+// Step 92 is PR 940's (ruling 38's order); until it merges this is the 92nd entry, and its place in the list is all that
+// numbers it. The room's Ideas inbox (`workspace::ideas`):
 // - `idea_settings`, one row once the room's owner changed it: the switch and the monthly limit per person, with who and
 //   when, an ID and a time. A room with no row has Ideas off and the limit at 3, so no room needs a backfill.
 // - `idea`, one row an idea, never deleted while the room lives: its number (the key `IDEA-0001` is made from it), the

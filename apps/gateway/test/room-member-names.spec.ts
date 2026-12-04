@@ -119,4 +119,23 @@ describe("people's names on a room's members read", () => {
     const failing = { prepare: () => { throw new Error("d1 down"); } } as unknown as D1Database;
     expect(await withMemberNames(failing, { id: "ws_x", owner: named.id, owner_name: "Spoofed", members: [{ principal_id: named.id, kind: "person", name: "Spoofed" }] })).toEqual({ id: "ws_x", owner: named.id, members: [{ principal_id: named.id, kind: "person" }] });
   });
+
+  it("names who turned Ship off to the people the API tells, by their own name, and never a guest (issue 891)", async () => {
+    const [owner, guest] = [await signUp("Elena Owner"), await signUp("Marco Guest")];
+    const room = await roomWithExternalGuest(owner, guest);
+    const on = await dash(owner, "GET", `/v1/workspaces/${room}`);
+    expect([on.body.ship_enabled, on.body.ship_locked, on.body.ship_off_by]).toEqual([true, false, null]);
+    expect(on.body).not.toHaveProperty("ship_off_by_name");
+    const off = await dash(owner, "PUT", `/v1/workspaces/${room}/ship`, { policy_version: on.body.policy_version, ship: false });
+    expect(off.status, off.text).toBe(200);
+    const owned = await dash(owner, "GET", `/v1/workspaces/${room}`);
+    expect([owned.body.ship_enabled, owned.body.ship_off_by, owned.body.ship_off_by_name]).toEqual([false, owner.id, "Elena Owner"]);
+    // The external guest reads that it's off, and not who turned it off.
+    const seen = await dash(guest, "GET", `/v1/workspaces/${room}`);
+    expect([seen.body.ship_enabled, seen.body.ship_off_by]).toEqual([false, null]);
+    expect(seen.body).not.toHaveProperty("ship_off_by_name");
+    // A name the API sent is dropped, and one is added only for a person ID the read holds.
+    expect(await withMemberNames(e.DB, { id: "ws_x", ship_off_by: null, ship_off_by_name: "Spoofed" })).toEqual({ id: "ws_x", ship_off_by: null });
+    expect(await withMemberNames(e.DB, { id: "ws_x", ship_off_by: owner.id })).toEqual({ id: "ws_x", ship_off_by: owner.id, ship_off_by_name: "Elena Owner" });
+  });
 });

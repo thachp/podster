@@ -368,6 +368,8 @@ pub(super) fn approve(
     domain: Option<&str>,
 ) -> R<Value> {
     let now = release_now(sql);
+    // Ship off (issue 891, ruling 23) refuses this after who is asking, and changes nothing.
+    super::ship::require_on(sql)?;
     // The body's form first: nothing, or `{ build }` alone (M8 step 9).
     let sent = super::release_build::approval_body(body)?;
     let sent_env = super::release_build::approval_env_version(body)?;

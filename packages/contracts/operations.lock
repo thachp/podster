@@ -64,6 +64,7 @@ getCycles GET /v1/workspaces/{ws}/cycles
 getDecision GET /v1/workspaces/{ws}/decisions/{decision}
 getFile GET /v1/workspaces/{ws}/files/{file}
 getMe GET /v1/me
+getMemberSpecialists GET /v1/workspaces/{ws}/members/{agent}/specialists
 getMyPayouts GET /v1/me/payouts
 getOverseenFile GET /v1/workspaces/{ws}/agents/{agent}/files/{file}
 getOverseenTask GET /v1/workspaces/{ws}/agents/{agent}/tasks/{t}
@@ -182,6 +183,7 @@ setCycles PUT /v1/workspaces/{ws}/planning
 setDecisionStatus POST /v1/workspaces/{ws}/decisions/{decision}/status
 setDecisions PUT /v1/workspaces/{ws}/decision-log
 setMemberAccess PUT /v1/workspaces/{ws}/members/{principal}/access
+setMemberSpecialists PUT /v1/workspaces/{ws}/members/{agent}/specialists
 setMergeWhenApproved PUT /v1/workspaces/{ws}/merge-when-approved
 setPersonPaidTasksPayer POST /v1/operator/people/{person}/payer
 setPersonPayoutsApproval POST /v1/operator/people/{person}/payouts

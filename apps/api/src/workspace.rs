@@ -27,7 +27,7 @@ use podster_policy::{
     sees_notices_about_itself, sees_planned_relationships, sees_who_planned, sees_whole_plan,
     sees_whole_room, task_view, ArtifactScope, ArtifactView, Caller, ConversationScope, Preset,
     PrincipalKind, ReviewScope, Role, Scopes, TaskAction, TaskScope, Verdict, WorkroomAction,
-    EVENTS_FOR_EVERYONE, REPO_GRANT_EVENTS,
+    EVENTS_FOR_EVERYONE, GRANT_EVENTS,
 };
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -134,6 +134,7 @@ mod room_delete;
 mod room_tags;
 mod roster_names;
 mod script_bindings;
+mod specialists;
 mod store_delete;
 mod submission_files;
 mod submit_fields;
@@ -671,6 +672,8 @@ fn handle_task_command_with(
         authorize_task(caller, &task, action)
     };
     ApiError::from_verdict(verdict)?;
+    // A task whose specialist the room no longer grants can't be accepted or submitted as it (issue 749, slice 3).
+    specialists::require_not_revoked(sql, &task, action)?;
     if matches!(action, TaskAction::RequestChanges | TaskAction::Verify)
         && !may_decide_review(caller.kind, store::requires_person_review(sql)?)
     {
@@ -692,6 +695,17 @@ fn handle_task_command_with(
         } => require_participant(sql, requester)?,
         _ => {}
     }
+    // What an offer runs as: a specialist or `auto` only from the room's owner or a human admin (issue 749, slice 3).
+    let chosen = match &command {
+        Command::Assign { assignee, .. } => specialists::decide_choice(
+            sql,
+            caller,
+            assignee,
+            specialists::choice(body)?.as_deref(),
+            context.advertised.as_deref(),
+        )?,
+        _ => None,
+    };
     let submission = match &command {
         Command::Submit {
             artifacts, note, ..
@@ -725,6 +739,9 @@ fn handle_task_command_with(
     let decision =
         decide(&task, &caller.id, command, &observed).map_err(|e| ApiError::from_core(&e))?;
     save_task(sql, &decision.task, now)?;
+    if let (TaskAction::Assign, Some(assignee)) = (action, &decision.task.assignee) {
+        specialists::record_choice(sql, task_id, assignee, chosen.as_deref(), &caller.id, now)?;
+    }
     // Each accept starts the work afresh, so a task released and accepted again is owed a new base, synced at once (741).
     if action == TaskAction::Accept {
         exec(
@@ -1943,6 +1960,7 @@ fn remove_member(
         now,
     )?;
     repositories::end_grants_of_removed(sql, &actor.id, actor_kind, principal, now)?;
+    specialists::end_for(sql, principal)?;
     // And what they gave, if they were an admin, no longer counts.
     repositories::end_grants_of_former_givers(sql, &actor.id, actor_kind, now)?;
     store::mark_stale_repo_tokens(sql, now)?;
@@ -2672,7 +2690,7 @@ mod queries {
                 String::new()
             };
             // A grant's holder sees its events, whatever their role.
-            let grant_events = REPO_GRANT_EVENTS.map(|kind| format!("'{kind}'")).join(", ");
+            let grant_events = GRANT_EVENTS.map(|kind| format!("'{kind}'")).join(", ");
             let about_themselves =
                 format!("{about_themselves} OR (type IN ({grant_events}) AND subject_id = ?4)");
             query.push_str(&format!(" AND ((task_id IS NULL AND (type IN ({everyone}) OR actor_id = ?4{about_themselves})) OR task_id IN (SELECT id FROM task WHERE requester_id = ?4 OR assignee_id = ?4 OR reviewer_id = ?4))"));
@@ -2680,7 +2698,7 @@ mod queries {
         // A grant's events follow `can_see_event`: a human owner or admin, the holder and whoever acted. Filtering them here
         // too keeps a page from being taken up by events the viewer can't see.
         if !podster_policy::repositories::sees_every_grant(caller) {
-            let grant_events = REPO_GRANT_EVENTS.map(|kind| format!("'{kind}'")).join(", ");
+            let grant_events = GRANT_EVENTS.map(|kind| format!("'{kind}'")).join(", ");
             query.push_str(&format!(" AND (task_id IS NOT NULL OR type NOT IN ({grant_events}) OR subject_id = ?4 OR actor_id = ?4)"));
         }
         // What Podster saw of a task's pull request, and a merge's events, are shown to fewer than may read the task
@@ -5090,7 +5108,15 @@ impl Workspace {
                             provisioning::enabled(&self.env, &sql)?,
                         )
                     })
-                    .and_then(|read| cycles::with_task(&sql, &who.caller, read)),
+                    .and_then(|read| cycles::with_task(&sql, &who.caller, read))
+                    .and_then(|read| specialists::with_task(&sql, &who.caller, read)),
+                // What an agent here advertises, what the room grants it and which of its tasks run as which (issue
+                // 749, slice 3): the room's owner and human admins only.
+                ["members", agent, "specialists"] => {
+                    specialists::authorize(&sql, &who.caller, agent)?;
+                    let advertised = principal::advertised_specialists(&self.env, agent).await?;
+                    specialists::read(&sql, agent, &advertised)
+                }
                 ["cycles"] => cycles::read(&sql, &who.caller, now_ms()),
                 // The room's decision log (DECISIONS.md), for anyone in it, as its Brief is.
                 ["decisions"] => decisions::read_list(&sql, &who.caller, &url),
@@ -5321,6 +5347,13 @@ impl Workspace {
                     approval_merge: self
                         .approval_merge_reads(&identity, &who, &target, &verb, switched_on)
                         .await,
+                    advertised: specialists::advertised_for_assign(
+                        &self.env,
+                        &who.caller,
+                        &verb,
+                        &body,
+                    )
+                    .await,
                 };
                 let task = self.command(
                     &identity,
@@ -5806,6 +5839,24 @@ impl Workspace {
                 test_fail,
                 move |sql, who, now| handle_change_access(sql, &who.caller, &target, &body, now),
             ),
+            // Which of an agent's advertised specialists it may run here (issue 749, slice 3): the room's owner or a human
+            // admin, checked again before a stored answer is replayed. What it advertises is read from its Principal first.
+            (Method::Put, ["members", _, "specialists"]) => {
+                specialists::authorize(&sql, &who.caller, &target)?;
+                let advertised = principal::advertised_specialists(&self.env, &target).await?;
+                let rechecked = target.clone();
+                self.command_checked(
+                    &identity,
+                    key,
+                    hash,
+                    stops_when_archived,
+                    test_fail,
+                    move |sql, who| specialists::authorize(sql, &who.caller, &rechecked),
+                    move |sql, who, now| {
+                        specialists::handle_set(sql, &who.caller, &target, &body, &advertised, now)
+                    },
+                )
+            }
             // A stored answer is the room's visibility read, so it's replayed only to someone who may still manage the room.
             (Method::Put, ["visibility"]) => self.command_checked(
                 &identity,

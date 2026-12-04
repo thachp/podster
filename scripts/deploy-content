@@ -188,10 +188,11 @@ It refuses, before changing anything, unless:
     exactly the committed shape: the binding WRITE_COUNTER to this Worker's own class WriteCounter,
     the one migration v1 making it a SQLite-backed class, and WRITE_BUDGET_WRITES and
     WRITE_BUDGET_WINDOW_MS as decimal strings the content Worker takes as a cap (writes 0 to
-    4294967295, the window 1 to 9223372036854775807), and APP_LIMIT_CPU_MS and APP_LIMIT_SUBREQUESTS
-    as decimal strings the content Worker takes as a dispatch's limits (CPU 1 to 300000 ms, the
-    platform's maximum, and subrequests 0 to 999999999). The deploy carries those six and nothing else from that file
-    beyond the name, entry point and compatibility date.
+    4294967295, the window 1 to 9223372036854775807), READ_BUDGET_READS and READ_BUDGET_WINDOW_MS
+    as decimal strings it takes as the read-dispatch cap (F-1; the same bounds), and APP_LIMIT_CPU_MS
+    and APP_LIMIT_SUBREQUESTS as decimal strings the content Worker takes as a dispatch's limits (CPU
+    1 to 300000 ms, the platform's maximum, and subrequests 0 to 999999999). The deploy carries those
+    eight and nothing else from that file beyond the name, entry point and compatibility date.
   - Cloudflare's API says, read with the token, each answer in exactly the shape expected:
       the token is active
       the token can't read API tokens, its own included (a token that can is more than a deploy needs)
@@ -226,7 +227,8 @@ Then it checks by Cloudflare's API, with the token: podster-outbound exists, has
 preview address, and no route on the content domain's zone names it (other zones the token can't
 see, and can't add routes on); that podster-content's routes on that zone are exactly the two
 deployed, the two no-Worker routes are there, and no route there runs another Worker; and, from
-podster-content's deployed settings, that its APPS binding names podster-outbound as outbound; and
+podster-content's deployed settings, that its APPS binding names podster-outbound as outbound, and
+that the dispatch's limits and the write and read-dispatch caps are the committed figures; and
 that no custom domain on the account runs podster-outbound; and that the zone's rate limiting rule
 is there exactly as deployed. A route someone adds on the zone during
 a deploy is reported by that check, never prevented.
@@ -766,6 +768,7 @@ const c = parseJsonc(readFileSync("apps/content/wrangler.jsonc", "utf8"));
 process.stdout.write(JSON.stringify({ name: c.name, main: c.main, compatibility_date: c.compatibility_date,
   durable_objects: c.durable_objects ?? null, migrations: c.migrations ?? null,
   writes: c.vars?.WRITE_BUDGET_WRITES ?? null, window_ms: c.vars?.WRITE_BUDGET_WINDOW_MS ?? null,
+  reads: c.vars?.READ_BUDGET_READS ?? null, reads_window_ms: c.vars?.READ_BUDGET_WINDOW_MS ?? null,
   cpu_ms: c.vars?.APP_LIMIT_CPU_MS ?? null, subrequests: c.vars?.APP_LIMIT_SUBREQUESTS ?? null }));
 ') || refuse "couldn't read apps/content/wrangler.jsonc"
 [ "$(jq -r .name <<< "$committed")" = podster-content ] || refuse "apps/content/wrangler.jsonc doesn't name the Worker podster-content"
@@ -780,6 +783,11 @@ jq -e '.migrations == [{"tag": "v1", "new_sqlite_classes": ["WriteCounter"]}]' <
 jq -e '(.writes | type == "string" and test("^(0|[1-9][0-9]{0,9})$") and (length < 10 or . <= "4294967295"))
   and (.window_ms | type == "string" and test("^[1-9][0-9]{0,18}$") and (length < 19 or . <= "9223372036854775807"))' <<< "$committed" > /dev/null \
   || refuse "apps/content/wrangler.jsonc's WRITE_BUDGET_WRITES and WRITE_BUDGET_WINDOW_MS must be decimal strings the content Worker takes as a cap: writes 0 to 4294967295, the window 1 to 9223372036854775807"
+# The read-dispatch cap (F-1 of the M6 security review, option A): read by the same `capFromSettings`, so the same
+# bounds. Without it every read that would run an app's code is refused.
+jq -e '(.reads | type == "string" and test("^(0|[1-9][0-9]{0,9})$") and (length < 10 or . <= "4294967295"))
+  and (.reads_window_ms | type == "string" and test("^[1-9][0-9]{0,18}$") and (length < 19 or . <= "9223372036854775807"))' <<< "$committed" > /dev/null \
+  || refuse "apps/content/wrangler.jsonc's READ_BUDGET_READS and READ_BUDGET_WINDOW_MS must be decimal strings the content Worker takes as a cap: reads 0 to 4294967295, the window 1 to 9223372036854775807"
 # Exactly what the content Worker's `limitsFromSettings` (apps/content/src/limits.ts) takes as a dispatch's limits, and
 # nothing it would read as none: decimal strings with no sign and no leading zero; the CPU time 1 to 300000 ms (the
 # platform's maximum, compared as a string by length and then digit by digit), the subrequests 0 to 999999999. Without them every request to an app with code would be refused.
@@ -799,6 +807,8 @@ jq -e --arg o "$OUTBOUND" '(keys == ["account_id", "compatibility_date", "main",
   || refuse "apps/outbound/wrangler.jsonc must hold exactly its name $OUTBOUND, entry point src/index.ts, compatibility date, placeholder account and both public addresses off, and nothing else: no route and no binding"
 writes=$(jq -r .writes <<< "$committed")
 window_ms=$(jq -r .window_ms <<< "$committed")
+reads=$(jq -r .reads <<< "$committed")
+reads_window_ms=$(jq -r .reads_window_ms <<< "$committed")
 cpu_ms=$(jq -r .cpu_ms <<< "$committed")
 subrequests=$(jq -r .subrequests <<< "$committed")
 jq -n --argjson c "$committed" --arg main "$root/apps/content/$(jq -r .main <<< "$committed")" --arg account "$account" \
@@ -807,6 +817,7 @@ jq -n --argjson c "$committed" --arg main "$root/apps/content/$(jq -r .main <<< 
     workers_dev: false, preview_urls: false,
     routes: [{ pattern: $route, zone_name: $domain }, { pattern: $all, zone_name: $domain }],
     vars: { CONTENT_DOMAIN: $domain, WRITE_BUDGET_WRITES: $c.writes, WRITE_BUDGET_WINDOW_MS: $c.window_ms,
+            READ_BUDGET_READS: $c.reads, READ_BUDGET_WINDOW_MS: $c.reads_window_ms,
             APP_LIMIT_CPU_MS: $c.cpu_ms, APP_LIMIT_SUBREQUESTS: $c.subrequests },
     kv_namespaces: [{ binding: "SERVE", id: $kv }],
     dispatch_namespaces: [{ binding: "APPS", namespace: $namespace, outbound: { service: $outbound } }],
@@ -881,6 +892,7 @@ echo "then it would deploy podster-content at $here, origin/main's tip with ci.y
 echo "on the routes $route_default and $route_all, both on the content domain's zone only, with the content domain $domain, its KV namespace and its dispatch namespace,"
 echo "the dispatch binding APPS naming $OUTBOUND as the namespace's outbound Worker,"
 echo "and its write counter (migration v1, the class WriteCounter) with a cap of $writes writes per $window_ms ms for each app."
+echo "Each app's code-running reads are capped at $reads per $reads_window_ms ms, counted by the same class."
 echo "Each dispatch to an app with code is limited to $cpu_ms CPU ms and $subrequests subrequests."
 if [ "$previews" = true ]; then
   echo "Previews on: the binding PREVIEW_APPS to the preview namespace $preview_namespace, naming $OUTBOUND as outbound, $(tr -cd , <<< "$preview_keys" | wc -c | awk '{print $1 + 1}') public key(s) by ID ($(tr ',' '\n' <<< "$preview_keys" | cut -d: -f1 | paste -sd ' ' -)), and the application host $preview_origin."
@@ -1116,6 +1128,16 @@ if [ "$status" = 200 ] && shaped '(.result | type) == "object" and (.result.bind
   else
     fail "podster-content's deployed settings don't hold APP_LIMIT_CPU_MS $cpu_ms and APP_LIMIT_SUBREQUESTS $subrequests as plain text"
   fi
+  # The write cap and the read-dispatch cap (F-1), as the deployed Worker holds them: all four plain-text variables,
+  # exactly the committed figures. Without the write cap every write to an app with code is refused, and without the
+  # read cap every read that would run an app's code is, so a deploy that lost or changed them is a failure.
+  if jq -e --arg w "$writes" --arg ww "$window_ms" --arg r "$reads" --arg rw "$reads_window_ms" '[.result.bindings[] | select(type == "object")] as $b
+      | def held($n; $t): [$b[] | select(.name == $n)] == [{"type": "plain_text", "name": $n, "text": $t}];
+      held("WRITE_BUDGET_WRITES"; $w) and held("WRITE_BUDGET_WINDOW_MS"; $ww) and held("READ_BUDGET_READS"; $r) and held("READ_BUDGET_WINDOW_MS"; $rw)' "$work/body" > /dev/null; then
+    pass "podster-content's deployed caps for each app are $writes writes per $window_ms ms and $reads code-running reads per $reads_window_ms ms"
+  else
+    fail "podster-content's deployed settings don't hold WRITE_BUDGET_WRITES $writes, WRITE_BUDGET_WINDOW_MS $window_ms, READ_BUDGET_READS $reads and READ_BUDGET_WINDOW_MS $reads_window_ms as plain text"
+  fi
   # The preview binding, as configured: there with the preview namespace and the same outbound Worker, or not at all.
   preview_binding=$(jq -c '[.result.bindings[] | select(type == "object" and .name == "PREVIEW_APPS")]' "$work/body")
   if [ "$previews" = true ]; then
@@ -1144,6 +1166,7 @@ if [ "$status" = 200 ] && shaped '(.result | type) == "object" and (.result.bind
 else
   not_shown "whether podster-content's deployed binding names $OUTBOUND as outbound: its settings couldn't be read in the shape expected (HTTP $status). Check it in the dashboard."
   not_shown "whether podster-content's deployed limits are $cpu_ms CPU ms and $subrequests subrequests: its settings couldn't be read"
+  not_shown "whether podster-content's deployed caps are $writes writes per $window_ms ms and $reads code-running reads per $reads_window_ms ms: its settings couldn't be read"
   if [ "$previews" = true ]; then not_shown "whether podster-content's deployed binding PREVIEW_APPS names the preview namespace and its two preview variables are the configuration's: its settings couldn't be read"; fi
 fi
 cf "/accounts/$account/workers/domains"

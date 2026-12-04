@@ -1,6 +1,7 @@
 // The content Worker's entry (M6 step 4(b), ADR 0010). Its bindings are the serve entries, to read, the dispatch
-// namespace, and its own write counter's namespace (stage 1, S6); its variables are the content domain's name, the
-// write cap's two settings and the dispatch limits' two settings. It holds no binding to the gateway, the API, D1 or R2, and no secret. It logs one line for
+// namespace, and its own write counter's namespace (stage 1, S6), which also holds each app's read-dispatch counter
+// (F-1, option A); its variables are the content domain's name, the write cap's two settings, the read-dispatch cap's
+// two settings and the dispatch limits' two settings. It holds no binding to the gateway, the API, D1 or R2, and no secret. It logs one line for
 // a dispatch that failed, its class and the release's ID, and nothing else of a request.
 //
 // **Previews** (M8 step 8) need three more, each read by name and each absent until the owner's wizard sets it
@@ -8,7 +9,7 @@
 // application host's origin `PREVIEW_ACCESS_ORIGIN`. Any one missing or malformed and previews are off: every preview
 // host is not-found. They are public: the keys can check a token and never make one.
 import { capFromSettings } from "./budget";
-import { WriteCounter, writeCounter } from "./counter";
+import { readCounter, WriteCounter, writeCounter } from "./counter";
 import { CODE_APPS_ENABLED, handle, type Previews, type StopMemory } from "./handle";
 import { limitsFromSettings } from "./limits";
 import { accessOriginFromSetting, publicKeysFromSetting, webCryptoKeys } from "./preview";
@@ -19,7 +20,7 @@ export { WriteCounter };
 interface Env {
   SERVE: KVNamespace;
   APPS: DispatchNamespace;
-  /** The write counter's objects: this Worker's own class, bound by no other Worker. */
+  /** The write counter's objects, each app's read-dispatch counter among them: this Worker's own class, bound by no other Worker. */
   WRITE_COUNTER: DurableObjectNamespace;
   /** The content domain, as the private API has it: an app's default host is `<label>.<this>`. */
   CONTENT_DOMAIN?: unknown;
@@ -27,6 +28,10 @@ interface Env {
   WRITE_BUDGET_WRITES?: unknown;
   /** The write cap's window, in milliseconds. A decimal string; no default. */
   WRITE_BUDGET_WINDOW_MS?: unknown;
+  /** The read-dispatch cap (F-1): how many code-running reads each app may take in a window. A decimal string; no default. */
+  READ_BUDGET_READS?: unknown;
+  /** The read-dispatch cap's window, in milliseconds. A decimal string; no default. */
+  READ_BUDGET_WINDOW_MS?: unknown;
   /** The CPU milliseconds each dispatch to an app with code may use. A decimal string; no default. */
   APP_LIMIT_CPU_MS?: unknown;
   /** The subrequests each dispatch to an app with code may make. A decimal string; no default. */
@@ -82,6 +87,9 @@ export default {
       // Asked only for a write to a host with code that passes every rule. Either setting missing or malformed is no
       // cap, and every write is refused.
       writes: writeCounter(env.WRITE_COUNTER, capFromSettings(env.WRITE_BUDGET_WRITES, env.WRITE_BUDGET_WINDOW_MS)),
+      // Asked only for a read to a host with code that passes every rule (F-1, option A). Either setting missing or
+      // malformed is no cap, and every read that would run an app's code is refused; static hosts still serve.
+      reads: readCounter(env.WRITE_COUNTER, capFromSettings(env.READ_BUDGET_READS, env.READ_BUDGET_WINDOW_MS)),
       // The one line logged, for a failed dispatch: its two fields, built in the handler, and nothing else.
       log: (line) => console.log(JSON.stringify({ event: line.event, release: line.release })),
       // Previews: the preview namespace, the public keys and the application host's origin, or null while any is unset.

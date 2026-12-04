@@ -120,8 +120,10 @@ pub(super) enum Reads {
 }
 
 impl Workspace {
-    /// The reads for [`after_approval`], spent only on an approval in a room with managed repositories on and the switch
-    /// on now. The transaction decides again from its own rows, and a read that couldn't answer asks for nothing.
+    /// The reads for [`after_approval`], spent only on a person's approval in a room with managed repositories on and the
+    /// switch on now. An agent's approval reads nothing, not even its controller's `Principal`, since [`after_approval`]
+    /// asks for nothing on it. The transaction decides again from its own rows, and a read that couldn't answer asks for
+    /// nothing.
     pub(super) async fn approval_merge_reads(
         &self,
         identity: &Identity,
@@ -131,7 +133,11 @@ impl Workspace {
         switched_on: bool,
     ) -> Reads {
         let sql = self.state.storage().sql();
-        if verb != "verify" || !switched_on || !enabled(&sql).unwrap_or(false) {
+        if verb != "verify"
+            || !switched_on
+            || who.caller.kind != PrincipalKind::Person
+            || !enabled(&sql).unwrap_or(false)
+        {
             return Reads::NotRead;
         }
         let Some(giver) = self.merge_giver(&identity.id, task_id).await else {

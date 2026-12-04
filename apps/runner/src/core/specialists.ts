@@ -94,7 +94,7 @@ export type SpecialistsPoller = {
 };
 
 /**
- * Tells Podster the owner's choice with the agent's own `set_specialists`. `told`: Podster stores exactly this list.
+ * Tells Podster the owner's choice with the agent's own `set_specialists`. `told`: Podster stores exactly this list, in any order.
  * `not_held`: this pairing predates the capability, so only a new pairing can advertise. `refused`: Podster refused it,
  * with its code. `ended`: the agent's connection has ended in Podster; `run` retires the key when it meets that.
  * `unreachable`: Podster couldn't be reached or answered something else; running it again tells it again.
@@ -113,7 +113,10 @@ export async function tellPodster(
     return { outcome: "unreachable" };
   }
   const stored = answer && typeof answer === "object" ? (answer as Record<string, unknown>).specialists : undefined;
-  const same = Array.isArray(stored) && stored.length === advertised.length && stored.every((id, i) => id === advertised[i]);
+  // The same set as was sent, in any order: Podster may store the list in its own order.
+  const sent = new Set<string>(advertised);
+  const same =
+    Array.isArray(stored) && stored.length === sent.size && new Set(stored).size === sent.size && stored.every((id) => typeof id === "string" && sent.has(id));
   return { outcome: same ? "told" : "unreachable" };
 }
 

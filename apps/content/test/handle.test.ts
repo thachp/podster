@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import fixture from "../../../packages/contracts/serve-entry.fixture.json";
 import { CODE_APPS_ENABLED, type Deps, FORWARDED_REQUEST_HEADERS, handle, isValidationPath, KV_CACHE_SECONDS, PASSED_RESPONSE_HEADERS, sandboxPolicy, STOP_KEPT_MS, VALIDATION_PATHS } from "../src/handle";
 import { CODE_MARK, customEntryScript, defaultHostLabel, isHost, isScriptName, isWrittenHost, scriptLabel, STOP_KEY } from "../src/names";
-import type { Admission } from "../src/counter";
+import type { Admission, ReadAdmission } from "../src/counter";
 import { HOLD_BYTES } from "../src/hold";
 import { MAX_WRITE_BODY_BYTES, READ_HEADERS, WRITE_METHODS } from "../src/requests";
 
@@ -30,8 +30,12 @@ type World = {
   counted: string[];
   /** What the write counter answers. */
   budget: Admission;
-  /** The order in which the counter and the app were asked. */
-  order: ("count" | "dispatch")[];
+  /** Every label the read-dispatch counter was asked to count a read for. */
+  readsCounted: string[];
+  /** What the read-dispatch counter answers. */
+  readBudget: ReadAdmission;
+  /** The order in which the counters and the app were asked. */
+  order: ("count" | "read" | "dispatch")[];
   /** Every line logged. */
   logged: unknown[];
   /** Every script asked of the namespace, with the options it was asked with: none, or a dispatch's limits. */
@@ -42,7 +46,7 @@ type World = {
 const LIMITS = { cpuMs: 50, subRequests: 5 } as const;
 
 function world(): World {
-  const w: World = { kv: new Map([[HOST, SCRIPT]]), reads: [], sent: [], apps: new Map(), clock: { now: 1_000_000 }, failReads: { all: false, keys: new Set() }, counted: [], budget: { ok: true }, order: [], logged: [], asked: [], deps: undefined as unknown as Deps };
+  const w: World = { kv: new Map([[HOST, SCRIPT]]), reads: [], sent: [], apps: new Map(), clock: { now: 1_000_000 }, failReads: { all: false, keys: new Set() }, counted: [], budget: { ok: true }, readsCounted: [], readBudget: { ok: true }, order: [], logged: [], asked: [], deps: undefined as unknown as Deps };
   w.apps.set(SCRIPT, () => new Response("<h1>app</h1>", { headers: { "content-type": "text/html" } }));
   w.deps = {
     entries: {
@@ -78,6 +82,13 @@ function world(): World {
         w.order.push("count");
         w.counted.push(label);
         return w.budget;
+      },
+    },
+    reads: {
+      async admit(label) {
+        w.order.push("read");
+        w.readsCounted.push(label);
+        return w.readBudget;
       },
     },
     log: (line) => w.logged.push(line),
@@ -983,7 +994,7 @@ describe("a host whose release carries code", () => {
       const answer = await get(w, "/", { method });
       expect(await answerOf(answer), method).toEqual([503, CODE_OWN, method === "HEAD" ? "" : "code_apps_off\n"]);
     }
-    expect([w.sent, w.asked]).toEqual([[], []]);
+    expect([w.sent, w.asked, w.readsCounted]).toEqual([[], [], []]);
     // The same request to a static host is served, as it always was.
     w.kv.set(HOST, SCRIPT);
     expect((await get(w)).status).toBe(200);
@@ -1004,8 +1015,8 @@ describe("a host whose release carries code", () => {
       { script: SCRIPT, options: { args: {}, options: { limits: { cpuMs: 50, subRequests: 5 } } } },
       { script: SCRIPT, options: { args: {}, options: { limits: { cpuMs: 50, subRequests: 5 } } } },
     ]);
-    // Nothing is counted for a read.
-    expect(w.counted).toEqual([]);
+    // No write is counted for a read; each read is counted once against the read-dispatch cap (F-1), before the app.
+    expect([w.counted, w.readsCounted, w.order]).toEqual([[], ["k3v9q2", "k3v9q2"], ["read", "dispatch", "read", "dispatch"]]);
     // A static host is asked with the same limits, so an entry that lost its code mark can't run a module unlimited.
     w.kv.set(HOST, SCRIPT);
     expect((await get(w)).status).toBe(200);
@@ -1036,7 +1047,7 @@ describe("a host whose release carries code", () => {
     for (const [method, init] of [["GET", {}], ["HEAD", {}], ...WRITE_METHODS.map((method) => [method, { body: "{}", headers: JSON_HEADERS }])] as [string, RequestInit][]) {
       expect(await answerOf(await get(w, "/api/items", { method, ...init })), method).toEqual([503, CODE_OWN, method === "HEAD" ? "" : "app_limits_unknown\n"]);
     }
-    expect([w.sent, w.asked, w.counted]).toEqual([[], [], []]);
+    expect([w.sent, w.asked, w.counted, w.readsCounted]).toEqual([[], [], [], []]);
     // A preflight reaches no app, so it is still answered; a static host still serves, asked with no limits.
     expect((await get(w, "/api/items", { method: "OPTIONS", headers: { "access-control-request-method": "POST" } })).status).toBe(204);
     w.kv.set(HOST, SCRIPT);
@@ -1270,6 +1281,78 @@ describe("a host whose release carries code", () => {
     };
     expect(await answerOf(await get(w, "/api/items", { method: "POST", body: "{}", headers: JSON_HEADERS }))).toEqual([502, CODE_OWN, "error\n"]);
     expect(w.sent).toEqual([]);
+  });
+
+  // F-1 of the M6 security review, option A (the owner's choice of 2026-12-03): an app's code can write to its store
+  // while it handles a read, so every read that reaches its code is counted against a per-app read-dispatch cap.
+  it("refuses a code-running read over the read-dispatch cap with 429 and when to come back, and never runs the app", async () => {
+    for (const [retryAfterMs, seconds] of [[1n, "1"], [1_001n, "2"], [599_990n, "600"]] as const) {
+      const w = codeWorld();
+      w.readBudget = { ok: false, refusal: { code: "read_budget_spent", retryAfterMs } };
+      for (const method of ["GET", "HEAD"]) {
+        const answer = await get(w, "/api/items?x=1", { method });
+        expect(await answerOf(answer), `${method} ${retryAfterMs}`).toEqual([429, { ...CODE_OWN, "retry-after": seconds, "access-control-expose-headers": "retry-after" }, method === "HEAD" ? "" : "read_budget_spent\n"]);
+      }
+      expect([w.readsCounted, w.order, w.sent, w.asked, w.counted], String(retryAfterMs)).toEqual([["k3v9q2", "k3v9q2"], ["read", "read"], [], [], []]);
+      // Over the cap, the app's writes are still its write counter's to decide, and a static host's files still serve.
+      expect((await get(w, "/api/items", { method: "POST", body: "{}", headers: JSON_HEADERS })).status).toBe(200);
+      w.kv.set(HOST, SCRIPT);
+      expect(await (await get(w)).text()).toBe("<h1>app</h1>");
+      expect(w.readsCounted).toEqual(["k3v9q2", "k3v9q2"]);
+    }
+  });
+
+  it("refuses a code-running read as unknown, 503, when the read-dispatch cap can't be read, and never runs the app", async () => {
+    const w = codeWorld();
+    w.readBudget = { ok: false, refusal: { code: "read_budget_unknown" } };
+    for (const method of ["GET", "HEAD"]) {
+      expect(await answerOf(await get(w, "/", { method })), method).toEqual([503, CODE_OWN, method === "HEAD" ? "" : "read_budget_unknown\n"]);
+    }
+    expect([w.readsCounted.length, w.sent]).toEqual([2, []]);
+    // A counter that throws, though the real one never does, is this Worker's own error, and the app isn't asked.
+    w.deps.reads = {
+      admit: async () => {
+        throw new Error("counter down");
+      },
+    };
+    expect(await answerOf(await get(w))).toEqual([502, CODE_OWN, "error\n"]);
+    expect(w.sent).toEqual([]);
+  });
+
+  it("counts reads by the app's label, so a new release keeps the count and a custom hostname shares its app's", async () => {
+    const w = codeWorld();
+    expect((await get(w)).status).toBe(200);
+    const next = "k3v9q2.rel_ffffffffffffffffffffffffffffffff";
+    w.apps.set(next, () => new Response("{}", { headers: { "content-type": "application/json" } }));
+    w.kv.set(HOST, `${CODE_MARK}${next}`);
+    expect((await get(w, "/", { method: "HEAD" })).status).toBe(200);
+    const custom = "app.example.org";
+    w.kv.set(custom, `${CODE_MARK}${next}@${custom}`);
+    expect((await get(w, "/", {}, custom)).status).toBe(200);
+    expect(w.readsCounted).toEqual(["k3v9q2", "k3v9q2", "k3v9q2"]);
+  });
+
+  it("counts no read this Worker answers itself, no preflight, no write and no static host's read", async () => {
+    const w = codeWorld();
+    const requests: [string, RequestInit][] = [
+      ["/", { method: "OPTIONS", headers: { "access-control-request-method": "POST" } }],
+      ["/", { method: "OPTIONS", headers: { "access-control-request-method": "TRACE" } }],
+      ["/sw.js", { headers: { "service-worker": "script" } }],
+      ["/ws", { headers: { upgrade: "websocket" } }],
+      ["/__podster/enter", {}],
+      ["/.well-known/acme-challenge/x", {}],
+      ["/api/items", { method: "POST", body: "{}", headers: JSON_HEADERS }],
+    ];
+    for (const [path, init] of requests) await get(w, path, init);
+    expect(w.readsCounted).toEqual([]);
+    // Plain HTTP, the stop, and a static host: none counted.
+    expect((await handle(new Request(`http://${HOST}/`), w.deps)).status).toBe(301);
+    w.kv.set(HOST, SCRIPT);
+    expect((await get(w)).status).toBe(200);
+    w.kv.set(STOP_KEY, "stopped");
+    w.deps.stop.read = null;
+    expect((await get(w)).status).toBe(404);
+    expect(w.readsCounted).toEqual([]);
   });
 
   it("counts no write this Worker refuses itself, and no read or preflight", async () => {

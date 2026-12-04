@@ -2210,6 +2210,23 @@ describe("Merge when approved", () => {
     expect(await events(id)).toEqual([]);
   });
 
+  it("on, an agent's approval reads nothing for a merge, not even its controller's Principal", async () => {
+    const id = await room();
+    await switchTo(OWNER, id, true);
+    const linker = `per_mt_quiet_linker_${REPO_ID}`;
+    // The reviewing agent, linked by a person no other test reads, so their Principal is untouched until something asks it.
+    const quiet: Who = { id: ROBOT.id, org: ORG, linker };
+    const task = await submitted(id, 7, ROBOT);
+    // A departure check creates these tables in the person's Principal, so their absence means it was never asked.
+    const asked = () => runInDurableObject(BINDINGS.PRINCIPAL.get(BINDINGS.PRINCIPAL.idFromName(linker)), (_: any, state: any) =>
+      state.storage.sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('org_departure', 'org_left')").toArray().length > 0);
+    expect(await asked()).toBe(false);
+    expect((await approveWith(quiet, id, task, {})).status).toBe(200);
+    expect(await taskRow(id, task)).toMatchObject({ status: "completed" });
+    expect(await events(id)).toEqual([]);
+    expect(await asked()).toBe(false);
+  });
+
   it("migrates safely a second time and keeps the owner's setting", async () => {
     const id = await room();
     await switchTo(OWNER, id, true);

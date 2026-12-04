@@ -87,6 +87,7 @@ function world(previews = true): World {
     codeApps: true,
     limits: { cpuMs: 50, subRequests: 5 },
     writes: { admit: async () => ({ ok: true }) },
+    reads: { admit: async () => ({ ok: true }) },
     log: (line) => w.logged.push(line),
     previews: previews ? { apps: { get: (script) => app(script, "PREVIEW_APPS") }, keys: webCryptoKeys(keys), accessOrigin: ACCESS } : null,
     random: () => {
@@ -463,6 +464,32 @@ describe("headers, writes and service workers on a preview host", () => {
       expect(answer.headers.has("access-control-allow-origin")).toBe(false);
       expect(answer.headers.has("access-control-expose-headers")).toBe(false);
     }
+  });
+
+  it("counts a code-running read past the gate against the read-dispatch cap (F-1), and over it refuses with no Access-Control header", async () => {
+    const session = cookie(await token({ typ: "session" }));
+    const w = world();
+    const counted: string[] = [];
+    w.deps.reads = {
+      admit: async (label) => {
+        counted.push(label);
+        return { ok: true };
+      },
+    };
+    // A read the gate refuses is never counted; one it lets through is, by the preview script's label, before the app.
+    expect((await req(w, "/x", fetchy())).status).toBe(401);
+    expect(counted).toEqual([]);
+    expect((await req(w, "/data", fetchy(session))).status).toBe(200);
+    expect([counted, w.sent.length]).toEqual([[LABEL], 1]);
+    // Over the cap: 429 with when to come back, same-origin so nothing is exposed, and the app never asked.
+    w.deps.reads = { admit: async () => ({ ok: false, refusal: { code: "read_budget_spent", retryAfterMs: 1_500n } }) };
+    const refused = await req(w, "/data", fetchy(session));
+    expect([refused.status, await refused.text(), refused.headers.get("retry-after"), w.sent.length]).toEqual([429, "read_budget_spent\n", "2", 1]);
+    expect(refused.headers.has("access-control-allow-origin")).toBe(false);
+    expect(refused.headers.has("access-control-expose-headers")).toBe(false);
+    w.deps.reads = { admit: async () => ({ ok: false, refusal: { code: "read_budget_unknown" } }) };
+    const unknown = await req(w, "/data", fetchy(session));
+    expect([unknown.status, await unknown.text(), w.sent.length]).toEqual([503, "read_budget_unknown\n", 1]);
   });
 
   it("answers robots.txt itself, before the gate, with Disallow: /", async () => {

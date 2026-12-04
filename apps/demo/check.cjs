@@ -1,7 +1,7 @@
 // Render check for the demo: runs every view and the main flows under a tiny DOM stub, and throws on any error.
 // Run from this folder: node check.cjs
 const store = {}; let html = '';
-global.document = { getElementById: (id) => id === 'app' ? { classList: { toggle() {} }, set innerHTML(v) { html = v; } } : null, addEventListener() {}, activeElement: null };
+global.document = { getElementById: (id) => id === 'app' ? { classList: { toggle() {} }, set innerHTML(v) { html = v; } } : null, addEventListener(type, fn) { (global.__on = global.__on || {})[type] = (global.__on[type] || []).concat(fn); }, activeElement: null };
 global.window = { addEventListener() {}, scrollTo() {}, matchMedia: () => ({ matches: false, addEventListener() {} }) };
 global.location = { hash: '' };
 global.navigator = {};
@@ -248,6 +248,43 @@ console.log('AUTH-OK');
   location.hash = '#add-agent'; __t.fromHash(); if (html.indexOf('data-act="add-agent-go"') < 0) throw new Error('add agent');
   location.hash = '#k-start'; __t.fromHash(); if (html.indexOf('data-act="k-start-go"') < 0 || html.indexOf('Sam Rivera') < 0) throw new Error('k start');
   console.log('SIDEBAR-OK');
+  { // Paid tasks (issue 846, Stripe test mode): budget, Checkout as a link-out only, the paid/funded indicator, release and the operator's confirmation, refunds, payouts, the operators' queue.
+    const P = __t.S; P.as = 'elena'; P.modal = null; P.palette = false; P.view = 'board'; for (const k of ['payOff', 'payDispute', 'payeeSetup', 'payeeRestricted', 'payeeUninvited', 'payoutFailed']) P.trouble[k] = false;
+    const t21 = P.tasks.find((t) => t.id === 21); const keep = { who: t21.who, av: t21.av, stage: t21.stage, when: t21.when };
+    const box = () => { const i = html.indexOf('aria-label="Payment"'); return i < 0 ? '' : html.slice(i, html.indexOf('</div></div></div>', i) + 1 || undefined); };
+    location.hash = '#board'; __t.fromHash(); if (html.indexOf('<span class="paytag" title="Paid task">Funded</span>') < 0) throw new Error('paid tag on the board');
+    P.drawer = 19; __t.render(); if (html.indexOf('$80.00 · Funded') < 0 || html.indexOf('class="testmode"') < 0 || html.indexOf('data-act="pay-ask" data-v="cancel"') < 0) throw new Error('funded panel');
+    if (/card number|cvc|expir/i.test(html)) throw new Error('no card fields');
+    P.as = 'marco'; __t.render(); if (html.indexOf('Paid · funded') < 0 || html.indexOf('$80.00') >= 0 || html.indexOf('aria-label="Payment"') >= 0) throw new Error('member sees only paid and funded');
+    P.as = 'elena'; P.drawer = 21; P.taskId = 21; P.pay.form = { id: 21, v: '5' }; __t.render(); if (html.indexOf('Pick an amount from $10 to $500.') < 0 || html.indexOf('data-act="pay-set" disabled') < 0) throw new Error('budget limits');
+    P.pay.form = { id: 21, v: '501' }; __t.render(); if (html.indexOf('data-act="pay-set" disabled') < 0) throw new Error('budget max');
+    P.pay.form = { id: 21, v: '120' }; __t.render(); if (html.indexOf('data-act="pay-set" disabled') >= 0 || html.indexOf('Podster fee</span><span>None') < 0 || html.indexOf('Only in private workrooms.') < 0) throw new Error('budget form');
+    P.pay.form = null; P.pay.rec[21] = { status: 'budgeted', amt: 12000, payee: null, funded: '', reason: null }; __t.render(); if (html.indexOf('Assign it next') < 0 || html.indexOf('data-v="fund"') >= 0) throw new Error('budget before offer');
+    Object.assign(t21, { who: 'Coding Agent', av: '</>', stage: 'planned' }); __t.render(); if (html.indexOf('data-act="pay-ask" data-v="fund"') < 0 || html.indexOf('Sam Rivera receives') < 0) throw new Error('fund offered');
+    location.hash = '#home'; __t.fromHash(); if (html.indexOf('fund it before work starts') < 0) throw new Error('fund on Today');
+    location.hash = '#board'; __t.fromHash(); P.drawer = 21; P.pay.ask = 'fund'; __t.render(); if (html.indexOf('data-act="pay-checkout">Continue to Stripe Checkout') < 0 || [...html.matchAll(/(?:href|src|action)="([^"]*)"/g)].some((m) => { try { return new URL(m[1], 'https://demo.podster.dev/').hostname === 'checkout.stripe.com'; } catch (err) { return false; } }) || html.indexOf('Podster never sees your card') < 0) throw new Error('checkout link-out');
+    P.pay.ask = null; P.trouble.payeeSetup = true; P.payee.flow = 'none'; __t.render(); if (html.indexOf('hasn\'t finished setting up payouts') < 0 || html.indexOf('data-v="fund"') >= 0) throw new Error('payee not ready');
+    P.trouble.payeeSetup = false; P.trouble.payOff = true; __t.render(); if (html.indexOf('switched off') < 0 || html.indexOf('data-v="fund"') >= 0 || html.indexOf('data-act="pay-budget"') >= 0 || html.indexOf('data-v="remove"') < 0) throw new Error('kill switch'); P.trouble.payOff = false;
+    const R = P.pay.rec[21]; const want = (st, stage, x) => { R.status = st; t21.stage = stage; __t.render(); for (const w of [].concat(x)) if (html.indexOf(w) < 0) throw new Error('pay state ' + st + ': ' + w); };
+    want('checkout_open', 'planned', ['Coming back from it isn', 'Demo · Stripe says the test payment succeeded']);
+    R.funded = 'just now'; R.payee = 'Sam Rivera'; want('funded', 'planned', ['within 7 days, you', 'data-v="refund"']);
+    P.pay.ask = 'refund'; want('funded', 'planned', ['data-act="pay-refund"']); P.pay.ask = null;
+    want('funded', 'building', ['data-v="cancel"', 'never moves money']);
+    P.pay.ask = 'cancel'; want('funded', 'building', ['operators review it and can refund you in full']); P.pay.ask = null;
+    want('funded', 'done', ['data-act="pay-ask" data-v="release"']);
+    P.reviewer = P.reviewer || {}; P.reviewer[21] = 'Sam Rivera'; want('funded', 'done', ['is the one being paid']); if (html.indexOf('data-v="release"') >= 0) throw new Error('self-reviewed release offered'); delete P.reviewer[21];
+    P.trouble.payDispute = true; want('funded', 'done', ['card dispute holds']); P.trouble.payDispute = false;
+    want('release_approved', 'done', ['A Podster operator confirms it']); want('transferred', 'done', ['Transferred to Sam Rivera']); want('paid_out', 'done', ['Paid out: $120.00']);
+    want('refund_pending', 'planned', ['Refund of $120.00 pending']); want('refunded', 'planned', ['Refunded in full']); location.hash = '#board'; __t.fromHash(); if (html.indexOf('<span class="paytag" title="Paid task">Paid \u00b7 not funded</span>') < 0) throw new Error('refunded tag'); P.drawer = 21; __t.render();
+    R.reason = 'canceled_after_accept'; want('needs_review', 'planned', ['For now they can refund you in full; paying Sam Rivera from review comes later.']);
+    R.status = 'release_approved'; location.hash = '#ops'; __t.fromHash(); for (const w of ['Payments to check', 'data-act="ops-confirm" data-id="21"', 'You\'re its payee. Another operator confirms it.', 'You\'re its payer. Another operator confirms it.', 'You. Another operator changes your flags.', 'unreviewed_14_days', 'class="testmode"']) if (html.indexOf(w) < 0) throw new Error('ops ' + w); if (/@|Elena|Sam Rivera/.test(html)) throw new Error('ops shows names or emails');
+    location.hash = '#k-me'; P.trouble.payeeSetup = true; for (const [fl, w] of [['none', 'data-act="payee-setup">Set up payouts on Stripe'], ['pending', 'Stripe still needs something from you']]) { P.payee.flow = fl; __t.fromHash(); if (html.indexOf(w) < 0) throw new Error('payee ' + fl); }
+    P.trouble.payeeSetup = false; P.trouble.payeeRestricted = true; __t.fromHash(); if (html.indexOf('Payouts paused') < 0) throw new Error('payee restricted'); P.trouble.payeeRestricted = false;
+    P.trouble.payeeUninvited = true; __t.fromHash(); if (html.indexOf('A Podster operator turns payouts on for you') < 0 || html.indexOf('payee-setup') >= 0) throw new Error('payee uninvited'); P.trouble.payeeUninvited = false;
+    R.status = 'transferred'; P.trouble.payoutFailed = true; __t.fromHash(); if (html.indexOf('Payout failed: update your bank details in Stripe') < 0) throw new Error('payout failed'); P.trouble.payoutFailed = false;
+    P.as = 'marco'; location.hash = '#me'; __t.fromHash(); if (html.indexOf('you haven\'t been approved') < 0) throw new Error('member account'); P.as = 'elena';
+    delete P.pay.rec[21]; Object.assign(t21, keep); P.drawer = null; P.pay.ask = null;
+    console.log('PAID-TASKS-OK'); }
   // Settings: General, Rules, Code and releases in one page.
   location.hash = '#settings'; __t.S.setTab = 'general'; __t.fromHash();
   if (html.indexOf('<h1>Settings</h1>') < 0 || html.indexOf('data-act="arch-ask"') < 0 || html.indexOf('href="#app"') < 0) throw new Error('settings general');
@@ -272,4 +309,39 @@ console.log('AUTH-OK');
   S.as = 'marco'; __t.render(); if (html.indexOf('title="Only Elena can change cycles" data-act="cycle-new"') < 0) throw new Error('member cycles read-only'); S.as = 'elena'; __t.render();
   console.log('CYCLES-OK');
 }
+{ // Specialists (issue 749, Proposed): Sam's Runner offers them, Elena or a human admin allows them here, a task is assigned to one, Auto or none. Members see only what ran.
+  const S = __t.S; S.as = 'elena'; S.modal = null; S.palette = false; S.trouble.specGone = false; S.spec.draft = null;
+  location.hash = '#agent'; __t.fromHash();
+  if (html.indexOf('data-act="spec-grant" data-k="product_manager"') < 0 || html.indexOf('data-act="spec-grant" data-k="full_stack_engineer"') < 0 || html.indexOf('frontend_engineer') >= 0 || html.indexOf('No specialist gives these') < 0 || html.indexOf('A way to run, not a role') < 0) throw new Error('spec panel');
+  S.spec.draft = ['product_manager']; __t.render(); if (html.indexOf('Stops allowing: Full-stack engineer') < 0 || html.indexOf('#19 runs as Full-stack engineer. Its run stops') < 0 || html.indexOf('data-act="spec-save"') < 0) throw new Error('spec draft');
+  S.spec.draft = null; S.as = 'marco'; __t.render(); if (html.indexOf('data-act="spec-grant"') >= 0 || html.indexOf('Only Elena and human admins see') < 0) throw new Error('spec member panel');
+  location.hash = '#board'; __t.fromHash(); S.drawer = 19; __t.render(); if (html.indexOf('<span>Runs as</span>') >= 0) throw new Error('member sees runs-as');
+  S.drawer = 18; __t.render(); if (html.indexOf('Coding Agent ran as Full-stack engineer') < 0) throw new Error('member sees what ran');
+  S.as = 'elena'; S.drawer = 19; __t.render(); if (html.indexOf('<span>Runs as</span>') < 0 || html.indexOf('<span>Full-stack engineer</span>') < 0) throw new Error('owner runs-as');
+  S.assignOpen = true; S.asgStep = 'Coding Agent'; __t.render(); if (html.indexOf('aria-label="Run Coding Agent as"') < 0 || html.indexOf('Set when it was assigned') < 0 || html.indexOf('data-act="assign-spec"') >= 0) throw new Error('spec step fixed');
+  S.drawer = 21; S.taskId = 21; S.assignOpen = true; S.asgStep = 'Coding Agent'; __t.render(); for (const v of ['none', 'auto', 'product_manager', 'full_stack_engineer']) if (html.indexOf('data-act="assign-spec" data-v="' + v + '"') < 0) throw new Error('spec option ' + v); if (html.indexOf('data-v="frontend_engineer"') >= 0) throw new Error('unimplemented specialist offered');
+  S.spec.grant = []; __t.render(); if (html.indexOf('data-act="assign-spec" data-v="auto"') >= 0 || html.indexOf('Allow a specialist first.') < 0 || html.indexOf('data-act="assign-spec" data-v="product_manager"') >= 0) throw new Error('spec deny by default');
+  S.spec.grant = ['product_manager', 'full_stack_engineer']; S.trouble.specGone = true; __t.render(); if (html.indexOf('data-act="assign-spec" data-v="full_stack_engineer"') >= 0 || html.indexOf('Runner doesn\'t offer this now') < 0) throw new Error('spec not offered');
+  S.assignOpen = false; S.asgStep = null; S.drawer = 19; __t.render(); if (html.indexOf('Its next run stops, and the task comes back to you.') < 0) throw new Error('spec unavailable on task');
+  S.drawer = null; location.hash = '#agent'; __t.fromHash(); if (html.indexOf('no task can use it until Sam offers it again') < 0) throw new Error('spec panel not offered');
+  S.agentSel = 'coder'; location.hash = '#k-agent'; __t.fromHash(); if (html.indexOf('Specialists it offers') < 0 || html.indexOf('No longer offered') < 0 || html.indexOf('npx podster config specialists') < 0) throw new Error('k-agent specialists');
+  S.trouble.specGone = false; S.agentSel = 'planner'; __t.render(); if (html.indexOf('None. Offering none is the default.') < 0) throw new Error('planner offers none');
+  S.agentSel = 'coder'; S.drawer = null;
+  console.log('SPECIALISTS-OK'); }
+{ // Specialists and paid tasks together: a budgeted task still gets the specialist step, and assigning it through the step only offers it until it's funded (payment_not_funded).
+  const S = __t.S; S.as = 'elena'; S.modal = null; S.palette = false; for (const k of ['payOff', 'payeeSetup', 'payeeRestricted', 'payeeUninvited', 'specGone']) S.trouble[k] = false; S.spec.grant = ['product_manager', 'full_stack_engineer'];
+  const click = (ds) => { const el = { dataset: ds, tagName: 'BUTTON', getAttribute: () => null, closest: (q) => (q === '[data-act]' || q === '.asg-wrap') ? el : null }; for (const fn of global.__on.click) fn({ target: el, preventDefault() {} }); };
+  const t21 = S.tasks.find((t) => t.id === 21); const keep = { who: t21.who, av: t21.av, stage: t21.stage, when: t21.when }; const was = S.spec.of[21];
+  const reset = () => Object.assign(t21, { who: 'Nobody yet', av: '?', stage: 'planned' });
+  reset(); S.pay.rec[21] = { status: 'budgeted', amt: 12000, payee: null, funded: '', reason: null };
+  location.hash = '#board'; __t.fromHash(); S.drawer = 21; S.taskId = 21; S.assignOpen = true; __t.render();
+  click({ act: 'assign', who: 'Coding Agent' });
+  if (S.asgStep !== 'Coding Agent' || html.indexOf('aria-label="Run Coding Agent as"') < 0 || t21.who !== 'Nobody yet') throw new Error('a budgeted task skips the specialist step');
+  click({ act: 'assign-spec', v: 'product_manager' });
+  if (t21.stage !== 'planned' || t21.who !== 'Coding Agent' || S.spec.of[21] !== 'product_manager' || S.toast.indexOf('Offered to Coding Agent as Product manager') < 0 || html.indexOf('data-act="pay-ask" data-v="fund"') < 0) throw new Error('assign-spec bypasses payHold');
+  S.pay.rec[21].status = 'checkout_open'; reset(); S.assignOpen = true; click({ act: 'assign', who: 'Coding Agent' }); click({ act: 'assign-spec', v: 'auto' }); if (t21.stage !== 'planned' || S.spec.of[21] !== 'auto') throw new Error('checkout open still holds');
+  S.pay.rec[21].status = 'funded'; reset(); S.assignOpen = true; click({ act: 'assign', who: 'Coding Agent' }); click({ act: 'assign-spec', v: 'none' }); if (t21.stage !== 'building') throw new Error('a funded task starts');
+  delete S.pay.rec[21]; reset(); S.assignOpen = true; click({ act: 'assign', who: 'Coding Agent' }); click({ act: 'assign-spec', v: 'full_stack_engineer' }); if (t21.stage !== 'building') throw new Error('an unpaid task starts');
+  Object.assign(t21, keep); S.spec.of[21] = was; S.drawer = null; S.assignOpen = false; S.asgStep = null; S.toast = '';
+  console.log('SPEC-PAY-OK'); }
 process.exit(0);

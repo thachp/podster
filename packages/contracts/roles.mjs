@@ -112,6 +112,10 @@ export function runnerProblems(doc, source) {
     else if (role.retired === true) problems.push(`specialists.ts: ${id} is retired in roles.yaml`);
     else if (role.label !== label || role.description !== description) problems.push(`specialists.ts: ${id} must carry roles.yaml's label and description exactly`);
   }
+  // Runner stores and shows a choice in the table's order, so the table follows the catalog's.
+  const listed = rows.map((row) => JSON.parse(row[1]));
+  const catalogOrder = doc.roles.map((r) => r.catalog_id).filter((id) => listed.includes(id));
+  if (problems.length === 0 && listed.join(",") !== catalogOrder.join(",")) problems.push(`specialists.ts: SPECIALISTS must be in roles.yaml's order: ${catalogOrder.join(", ")}`);
   return problems;
 }
 

@@ -164,7 +164,7 @@ describe("one field filter for every caller", () => {
   });
 
   it("strips a planted field at every level from Explore's room preview, and says no-store (issue 787)", async () => {
-    const preview = { handle: HANDLE, published_on: "2026-11-08", name: "Reef", goal: null, context: null, topic: null, tags: ["rust"], open_roles: [{ id: "role_1", title: "QA", capacity: 2, available: 1, publicly_claimable: true }, { id: null, title: "Docs", capacity: 1, available: 1, publicly_claimable: false }], participant_count: 2, team_roles: [{ title: "QA", filled: 1 }] };
+    const preview = { handle: HANDLE, published_on: "2026-11-08", name: "Reef", goal: null, context: null, topic: null, tags: ["rust"], open_roles: [{ id: "role_1", title: "QA", capacity: 2, available: 1, publicly_claimable: true }, { id: null, title: "Docs", capacity: 1, available: 1, publicly_claimable: false }], participant_count: 2, team_roles: [{ title: "QA", filled: 1 }], member_workspace_id: null };
     const planted = { ...preview, owner: "per_secret", members: ["agt_secret"], latest_task: { title: "secret" }, open_roles: [{ id: "role_1", title: "QA", capacity: 2, available: 1, publicly_claimable: true, holders: ["agt_secret"] }, { id: null, title: "Docs", capacity: 1, available: 1, publicly_claimable: false, invitee: "per_secret" }], team_roles: [{ title: "QA", filled: 1, holders: ["agt_secret"] }] };
     const answer = await publicPassthrough(`/v1/public/explore/${HANDLE}`, Response.json(planted));
     expect([answer!.status, answer!.headers.get("cache-control")]).toEqual([200, "no-store"]);
@@ -175,6 +175,11 @@ describe("one field filter for every caller", () => {
     expect([refused!.status, refused!.headers.get("cache-control")]).toEqual([404, "no-store"]);
     expect(await publicPassthrough(`/v1/public/explore/${HANDLE}/more`, Response.json({}))).toBeNull();
     expect(allowedPassthrough(`/v1/public/explore/${HANDLE}`)).toBe(true);
+    // The caller's own room, for a member's "Open workroom" (issue 894), passes as a string only; anything else is null.
+    const member = await publicPassthrough(`/v1/public/explore/${HANDLE}`, Response.json({ ...preview, member_workspace_id: "ws_reef" }));
+    expect([member!.headers.get("cache-control"), ((await member!.json()) as any).member_workspace_id]).toEqual(["no-store", "ws_reef"]);
+    const odd = await publicPassthrough(`/v1/public/explore/${HANDLE}`, Response.json({ ...preview, member_workspace_id: { id: "ws_reef" } }));
+    expect(((await odd!.json()) as any).member_workspace_id).toBeNull();
   });
 
   it("passes refusals on, marked no-store, and leaves every other path alone", async () => {

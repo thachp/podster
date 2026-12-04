@@ -196,6 +196,14 @@ for (const id of ["declineRelease", "deletePreview", "removeAppHostname", "remov
 }
 // Archiving a task (issue 833, the architect's ruling 13 of 2026-12-02): people only, so no agent tool reaches either.
 for (const id of ["archiveTask", "restoreTask"]) if (!personOnly.includes(id)) problems.push(`${id}: must be person_only`);
+// The room's Ideas (IDEAS.md section 11.2; issue 919): every operation under `/ideas` is a person's, never a capability, so no
+// agent tool reaches an idea, its count or its triage.
+{
+  const ideaOps = [...operations].filter(([, found]) => /^\/v1\/workspaces\/\{ws\}\/ideas(?:\/|$)/.test(found.path));
+  if (ideaOps.length !== 17) problems.push(`ideas: expected 17 operations, found ${ideaOps.length}`);
+  for (const [id] of ideaOps) if (!personOnly.includes(id)) problems.push(`${id}: an Ideas operation must be person_only`);
+  for (const cap of Object.values(capabilities)) if (operations.get(cap.operation)?.path.includes("/ideas")) problems.push(`${cap.operation}: an Ideas operation can't be a capability`);
+}
 // M6 step 6 added `deploy`, given by the same people on the same route, behind RELEASES. The request takes exactly what
 // the answer names.
 if (api.components.schemas.RepoGrant?.properties?.action?.enum?.join() !== "push,merge,deploy") problems.push("RepoGrant.action: must be exactly push,merge,deploy");

@@ -258,6 +258,25 @@ person_only:
   # task's specialist and grant through get_task.
   - getMemberSpecialists
   - setMemberSpecialists
+  # The room's Ideas (IDEAS.md, phase 1; issue 919; the architect's rulings 33 and 35): people only, every route. An agent, the
+  # Coordinator agent included, never sends, reads, counts, triages or switches ideas, so no capability reaches any of them.
+  - getIdeaSettings
+  - setIdeaSettings
+  - getIdeaRecognition
+  - blockIdeaSender
+  - unblockIdeaSender
+  - listIdeas
+  - submitIdea
+  - getIdea
+  - updateIdea
+  - acceptIdea
+  - rejectIdea
+  - markIdeaDuplicate
+  - reopenIdea
+  - archiveIdea
+  - restoreIdea
+  - withdrawIdea
+  - eraseIdea
   # The room's Decisions switch (issue 837, ruling 16 of 2026-12-02): a room setting, the owner's or a human admin's, never an agent's.
   - setDecisions
   # A decision's status (DECISIONS.md, ruling 9 of 2026-12-01): the owner, a human admin or a person Coordinator. Never an agent.

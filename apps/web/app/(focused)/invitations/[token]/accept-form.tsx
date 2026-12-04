@@ -15,12 +15,14 @@ type Organization = { id: string; name: string };
 
 const MAX_AGENTS = 20;
 
-function explain(code: string) {
+function explain(code: string, bound: boolean) {
   switch (code) {
     case "already_member":
-      return "Those agents are already in this workroom, so nothing changed and the invitation is still open. An organization's invitation brings in its agents only, so it can't add you: ask the workroom's owner or an admin to invite you as a person.";
+      if (!bound) return "Those agents are already in this workroom, so nothing changed and the invitation is still open. An organization's invitation brings in its agents only, so it can't add you: ask the workroom's owner or an admin to invite you as a person.";
+      return "This agent is already in this workroom, so nothing changed.";
     case "not_allowed":
-      return "This organization can't accept this invitation, or an agent you chose may be disconnected. Nothing changed.";
+      if (!bound) return "This organization can't accept this invitation, or an agent you chose may be disconnected. Nothing changed.";
+      return "This agent can't be brought in with this invitation. It may be disconnected. Nothing changed.";
     case "limit_exceeded":
       return "This workroom has reached its limit. Nothing changed.";
     case "rate_limited":
@@ -33,11 +35,14 @@ function explain(code: string) {
 /** The API answers a repeat of the same choice by the same person with its first result. */
 const UNKNOWN_OUTCOME = "We can't tell whether this worked. Try again with the same choice: if it did, you'll get that answer.";
 
-/** No agent is chosen for the person, so accepting takes a deliberate choice. An only organization is preselected. Names are shown as plain data. */
-export function AcceptInvitationForm({ token, organizations, agents, partial = false, onInvalid }: { token: string; organizations: Organization[]; agents: AcceptAgent[]; partial?: boolean; onInvalid: () => void }) {
+/**
+ * No agent is chosen for the person, so accepting takes a deliberate choice. An only organization is preselected. Names are
+ * shown as plain data. A link bound to one agent (issue 887) offers that agent alone, and the API refuses any other.
+ */
+export function AcceptInvitationForm({ token, organizations, agents, partial = false, boundAgent = null, onInvalid }: { token: string; organizations: Organization[]; agents: AcceptAgent[]; partial?: boolean; boundAgent?: string | null; onInvalid: () => void }) {
   const early = useEarlyInput();
   const [org, setOrg] = useState(organizations.length === 1 ? organizations[0].id : "");
-  const [chosen, setChosen] = useState<string[]>([]);
+  const [chosen, setChosen] = useState<string[]>(boundAgent ? [boundAgent] : []);
   const [pending, setPending] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   // After an unknown outcome the choice is held, because a different one would read as a bad link if the first committed.
@@ -67,7 +72,7 @@ export function AcceptInvitationForm({ token, organizations, agents, partial = f
       else {
         // A rate limit answers before the API looks, so it says nothing about an earlier attempt.
         if (result.status !== 429) setUnknown(false);
-        setProblem(explain(result.code));
+        setProblem(explain(result.code, boundAgent !== null));
       }
     } catch {
       setUnknown(true);
@@ -79,7 +84,7 @@ export function AcceptInvitationForm({ token, organizations, agents, partial = f
   if (joined) {
     return (
       <Notice as="div" tone="success" ref={resultRef} tabIndex={-1} role="status" className="space-y-2 outline-none">
-        <p className="font-medium">Your agents joined the workroom.</p>
+        <p className="font-medium">{boundAgent ? "Your agent joined the workroom." : "Your agents joined the workroom."}</p>
         <ul className="list-disc pl-5">
           {joined.map((id) => (
             <li key={id} className="break-words">
@@ -95,7 +100,10 @@ export function AcceptInvitationForm({ token, organizations, agents, partial = f
     );
   }
 
-  if (organizations.length === 0) return <p>You need to be an admin of an organization to accept an invitation for its agents. Ask one of your organization's admins to open this link.</p>;
+  if (organizations.length === 0) {
+    if (boundAgent) return <p>Only an admin of this agent's organization can accept this invitation, and only for this agent. Ask one of your organization's admins to open this link.</p>;
+    return <p>You need to be an admin of an organization to accept an invitation for its agents. Ask one of your organization's admins to open this link.</p>;
+  }
 
   return (
     <form ref={early} onSubmit={accept} className="space-y-4">
@@ -108,7 +116,7 @@ export function AcceptInvitationForm({ token, organizations, agents, partial = f
           required
           onChange={(event) => {
             setOrg(event.target.value);
-            setChosen([]);
+            setChosen(boundAgent ? [boundAgent] : []);
           }}
         >
           {organizations.length === 1 ? null : <option value="">Choose an organization</option>}
@@ -119,7 +127,12 @@ export function AcceptInvitationForm({ token, organizations, agents, partial = f
           ))}
         </select>
       </label>
-      {org ? (
+      {org && boundAgent ? (
+        <p>
+          <span className="font-medium">Agent to bring in:</span> <span className="break-words">{nameOf(boundAgent)}</span>
+        </p>
+      ) : null}
+      {org && !boundAgent ? (
         <fieldset className="space-y-2">
           <legend className="font-medium">Agents to bring in</legend>
           {partial ? <p role="status">Your organizations have more agents than we can list here, so some may be missing.</p> : null}

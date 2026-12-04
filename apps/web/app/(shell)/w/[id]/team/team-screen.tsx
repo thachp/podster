@@ -377,7 +377,7 @@ function PendingInvitations({ openings, base, room, archived, invitations, orgLa
                   <Badge variant="outline">{archived ? "Paused" : "Pending"}</Badge>
                 </p>
                 <p className="break-words text-muted-foreground">
-                  {roleLabel(invitation.role)} · {invitation.workRole ? `Opening: ${openingName(invitation.workRole)} · ` : ""}{invitation.email ? `Person: ${invitation.email}` : invitation.invitedOrg ? `Only ${plainName(orgLabel(invitation.invitedOrg))}` : "Any organization"} · Created by {label(invitation.createdBy)} · Expires {new Date(invitation.expiresAt).toUTCString()}
+                  {roleLabel(invitation.role)} · {invitation.workRole ? `Opening: ${openingName(invitation.workRole)} · ` : ""}{invitation.email ? `Person: ${invitation.email}` : invitation.agent ? `Only the agent ${plainName(label(invitation.agent))}${invitation.invitedOrg ? ` of ${plainName(orgLabel(invitation.invitedOrg))}` : ""}` : invitation.invitedOrg ? `Only ${plainName(orgLabel(invitation.invitedOrg))}` : "Any organization"} · Created by {label(invitation.createdBy)} · Expires {new Date(invitation.expiresAt).toUTCString()}
                 </p>
               </div>
               <ConfirmAction

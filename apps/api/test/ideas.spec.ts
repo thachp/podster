@@ -1,7 +1,7 @@
 import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
-import { alarmQuiet, manualAlarms } from "./alarm";
+import { alarmPass, alarmQuiet, manualAlarms } from "./alarm";
 import { rewindTo, schemaVersionOf } from "./schema-steps.ts";
 
 // The room's Ideas (docs/spec/IDEAS.md phase 1, issue 919; the architect's rulings 33 and 35): the owner's switch and monthly
@@ -591,5 +591,166 @@ describe("room step 93 (IDEAS.md section 11.4)", () => {
     });
     await turnOn(fresh);
     expect((await submit(fresh, fresh.guest)).status).toBe(200);
+  });
+});
+
+// Slice I5: an idea's files, through the room's own upload, scan and download path, and the Ideas kinds of a person's
+// notifications (IDEAS.md sections 3, 6, 10 and 11.3).
+const bytes = new TextEncoder().encode("screenshot bytes\n".repeat(20));
+const sha256 = async (data: Uint8Array) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", data))].map((b) => b.toString(16).padStart(2, "0")).join("");
+const startUpload = async (r: Room, who: Who, body: object) =>
+  api(who, "POST", path(r, "/uploads"), { name: "stuck-here.png", size: bytes.length, sha256: await sha256(bytes), ...body });
+/** One of an idea's files, sent and then made `ready` directly: the scanner isn't what's under test. */
+async function ideaFile(r: Room, who: Who, idea: string, state = "ready") {
+  const made = await startUpload(r, who, { idea_id: idea });
+  expect(made.status, made.text).toBe(200);
+  const put = await SELF.fetch(`https://api.internal${made.body.upload_path}`, { method: "PUT", headers: { authorization: `Bearer ${made.body.token}` }, body: bytes as any });
+  expect(put.status).toBe(200);
+  await put.text();
+  await inRoom(r.id, (sql) => sql.exec("UPDATE stored_object SET state = ? WHERE id = ?", state, made.body.id));
+  return made.body.id as string;
+}
+const fileRead = (r: Room, who: Who, file: string) => api(who, "GET", path(r, `/files/${file}`));
+const listedFiles = async (r: Room, who: Who) => ((await api(who, "GET", path(r, "/files"))).body.files as any[]).map((f) => f.id);
+
+describe("an idea's files (slice I5)", () => {
+  it("are its sender's to add while new, seen only by the idea's readers until accepted into a task", async () => {
+    const r = await room();
+    await turnOn(r);
+    const idea = await sent(r);
+    const first = await ideaFile(r, r.guest, idea.id);
+    const second = await ideaFile(r, r.guest, idea.id);
+    // Only its sender, a person: an agent is person_only, a triager not_allowed, another person idea_not_found.
+    expect(refused(await startUpload(r, agents.member, { idea_id: idea.id }))).toEqual([403, "person_only"]);
+    expect(refused(await startUpload(r, r.owner, { idea_id: idea.id }))).toEqual([403, "not_allowed"]);
+    expect(refused(await startUpload(r, r.guest2, { idea_id: idea.id }))).toEqual([404, "idea_not_found"]);
+    expect(refused(await startUpload(r, r.guest, { idea_id: idea.id, task_id: "tsk_x" }))).toEqual([400, "invalid_argument"]);
+    expect(refused(await startUpload(r, r.guest, { idea_id: 7 }))).toEqual([400, "invalid_argument"]);
+    // The idea's readers see them; nobody else does, a member and an agent who see the whole room included.
+    const seen = await read(r, idea.id, r.guest);
+    expect(seen.body.attachments.map((f: any) => [f.id, f.name, f.state])).toEqual([[first, "stuck-here.png", "ready"], [second, "stuck-here.png", "ready"]]);
+    expect(seen.body.attachments[0].download_path).toBe(`/v1/files/${r.id}/${first}`);
+    for (const who of [r.owner, r.admin, r.coordinator]) expect((await fileRead(r, who, first)).status).toBe(200);
+    for (const who of [r.member, r.guest2, agents.member, agents.admin, agents.coordinator]) {
+      expect(refused(await fileRead(r, who, first)), who.id).toEqual([404, "file_not_found"]);
+      expect(await listedFiles(r, who), who.id).toEqual([]);
+    }
+    // Not an input asset: the triager's file list leaves it out, and linkFile can't make it one.
+    expect(await listedFiles(r, r.owner)).toEqual([]);
+    const other = await api(r.owner, "POST", path(r, "/tasks"), { title: "Other", instructions: "x" });
+    expect(refused(await api(r.owner, "POST", path(r, `/files/${first}/links`), { task_id: other.body.id }))).toEqual([404, "file_not_found"]);
+    // Three at most.
+    await ideaFile(r, r.guest, idea.id);
+    expect(refused(await startUpload(r, r.guest, { idea_id: idea.id }))).toEqual([409, "limit_exceeded"]);
+    // Accepting links only the ticked file to the new task: now whoever sees that task sees it, and the other stays the idea's.
+    const accepted = await act(r, idea.id, "accept", { version: seen.body.version, title: "Search orders", instructions: "Add a search box", attachments: [first] });
+    expect(accepted.status, accepted.text).toBe(200);
+    const task = accepted.body.task.id;
+    expect(await all(r.id, "SELECT object_id FROM asset_link WHERE task_id = ?", task)).toEqual([{ object_id: first }]);
+    for (const who of [r.member, agents.member]) {
+      expect((await fileRead(r, who, first)).body.linked_tasks, who.id).toEqual([task]);
+      expect(refused(await fileRead(r, who, second)), who.id).toEqual([404, "file_not_found"]);
+      expect(await listedFiles(r, who), who.id).toEqual([first]);
+    }
+    // Once triaged, no more files.
+    expect(refused(await startUpload(r, r.guest, { idea_id: idea.id }))).toEqual([409, "already_triaged"]);
+  });
+
+  it("refuses a tick that isn't the idea's file or isn't available, and makes nothing", async () => {
+    const r = await room();
+    await turnOn(r);
+    const idea = await sent(r);
+    const other = await sent(r, r.guest2);
+    const theirs = await ideaFile(r, r.guest2, other.id);
+    const uploading = (await startUpload(r, r.guest, { idea_id: idea.id })).body.id;
+    const blocked = await ideaFile(r, r.guest, idea.id, "blocked");
+    const fields = { version: 1, title: "Search orders", instructions: "Add a search box" };
+    expect(refused(await act(r, idea.id, "accept", { ...fields, attachments: [theirs] }))).toEqual([404, "file_not_found"]);
+    expect(refused(await act(r, idea.id, "accept", { ...fields, attachments: [uploading] }))).toEqual([409, "file_not_available"]);
+    expect(refused(await act(r, idea.id, "accept", { ...fields, attachments: [blocked] }))).toEqual([409, "file_not_available"]);
+    expect(refused(await act(r, idea.id, "accept", { ...fields, attachments: [blocked, blocked] }))).toEqual([400, "invalid_argument"]);
+    expect(refused(await act(r, idea.id, "accept", { ...fields, attachments: "x" }))).toEqual([400, "invalid_argument"]);
+    expect((await read(r, idea.id)).body.status).toBe("new");
+    expect(await all(r.id, "SELECT id FROM task")).toEqual([]);
+  });
+
+  it("are taken off by their sender while new, and go with the idea's erasure, names scrubbed from kept answers", async () => {
+    const r = await room();
+    await turnOn(r);
+    const idea = await sent(r);
+    const kept = await startUpload(r, r.guest, { idea_id: idea.id });
+    expect(kept.status).toBe(200);
+    const first = await ideaFile(r, r.guest, idea.id);
+    const second = await ideaFile(r, r.guest, idea.id);
+    expect(refused(await api(r.owner, "DELETE", path(r, `/ideas/${idea.id}/attachments/${first}`)))).toEqual([403, "not_allowed"]);
+    expect(refused(await api(agents.member, "DELETE", path(r, `/ideas/${idea.id}/attachments/${first}`)))).toEqual([403, "person_only"]);
+    const other = await sent(r, r.guest2);
+    expect(refused(await api(r.guest2, "DELETE", path(r, `/ideas/${other.id}/attachments/${first}`)))).toEqual([404, "file_not_found"]);
+    const off = await api(r.guest, "DELETE", path(r, `/ideas/${idea.id}/attachments/${first}`));
+    expect(off.status, off.text).toBe(200);
+    expect(off.body.attachments.map((f: any) => f.id).sort()).toEqual([kept.body.id, second].sort());
+    expect(await all(r.id, "SELECT state, name FROM stored_object WHERE id = ?", first)).toEqual([{ state: "removed", name: "" }]);
+    // Taken off, it frees its place among the three.
+    await ideaFile(r, r.guest, idea.id);
+    // Erasure takes every file, and scrubs their names from what a replay would answer.
+    const erased = await act(r, idea.id, "erase", { version: (await read(r, idea.id, r.guest)).body.version }, r.guest);
+    expect(erased.status, erased.text).toBe(200);
+    expect(erased.body.attachments).toEqual([]);
+    expect(await all(r.id, "SELECT count(*) AS n FROM stored_object o JOIN idea_attachment a ON a.asset_id = o.id WHERE a.idea_id = ? AND (o.state <> 'removed' OR o.name <> '')", idea.id)).toEqual([{ n: 0 }]);
+    const answers = await all(r.id, "SELECT response_json FROM idempotency");
+    expect(answers.map((a: any) => a.response_json).join("")).not.toContain("stuck-here.png");
+    // An erased idea's files stay known as the idea's, so none of them turns into an input asset.
+    expect(await listedFiles(r, r.owner)).toEqual([]);
+  });
+});
+
+describe("Ideas notifications (slice I5, IDEAS.md section 11.3)", () => {
+  const notices = async (r: Room, who: Who) => {
+    const answer = await api(who, "GET", "/v1/notifications");
+    expect(answer.status, answer.text).toBe(200);
+    return (answer.body.items as any[]).filter((i) => i.workspace_id === r.id).map((i) => [i.kind, i.idea_id, i.task_id]);
+  };
+  it("tells triagers of a new idea and its sender what became of it, IDs only, rechecked at read", async () => {
+    const r = await room();
+    await turnOn(r);
+    const idea = await sent(r);
+    await alarmPass(stub(r.id));
+    for (const who of [r.owner, r.admin, r.coordinator]) expect(await notices(r, who), who.id).toEqual([["idea_submitted", idea.id, null]]);
+    for (const who of [r.member, r.guest, r.guest2]) expect(await notices(r, who), who.id).toEqual([]);
+    expect(await all(r.id, "SELECT count(*) AS n FROM outbox_idea_notice")).toEqual([{ n: 0 }]);
+    const rejected = await act(r, idea.id, "reject", { version: 1, reason: "Not now" });
+    expect(rejected.status, rejected.text).toBe(200);
+    const reopened = await act(r, idea.id, "reopen", { version: 2 }, r.admin);
+    expect(reopened.status, reopened.text).toBe(200);
+    const accepted = await act(r, idea.id, "accept", { version: 3, title: "Search", instructions: "Add it" }, r.coordinator);
+    expect(accepted.status, accepted.text).toBe(200);
+    await alarmPass(stub(r.id));
+    expect(await notices(r, r.guest)).toEqual([["idea_accepted", idea.id, null], ["idea_reopened", idea.id, null], ["idea_rejected", idea.id, null]]);
+    // No item names a title or reason, and no agent has a notification store.
+    expect(JSON.stringify((await api(r.guest, "GET", "/v1/notifications")).body)).not.toContain("Not now");
+    expect((await api(agents.coordinator, "GET", "/v1/notifications")).code).toBe("not_allowed");
+    // Rechecked at read: a Coordinator made a plain member no longer sees the new-idea item.
+    await inRoom(r.id, (sql) => sql.exec("UPDATE access_grant SET tasks = 'all_create' WHERE principal_id = ?", r.coordinator.id));
+    expect(await notices(r, r.coordinator)).toEqual([]);
+    expect(await notices(r, r.owner)).toEqual([["idea_submitted", idea.id, null]]);
+  });
+
+  it("brings an older notification store to the new shape, keeping its items, their order and marks", async () => {
+    const who: Who = { id: "per_idea_old_store", org: "org_idea_old" };
+    const principal = BINDINGS.PRINCIPAL.get(BINDINGS.PRINCIPAL.idFromName(who.id));
+    await runInDurableObject(principal, (_: any, state: any) => {
+      state.storage.sql.exec(`CREATE TABLE notice (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, event_id TEXT UNIQUE NOT NULL,
+        workspace_id TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('mention', 'review_request', 'approval')), task_id TEXT,
+        release_id TEXT, actor_id TEXT NOT NULL, created_at INTEGER NOT NULL, read_at INTEGER, done_at INTEGER)`);
+      state.storage.sql.exec("INSERT INTO notice (seq, id, event_id, workspace_id, kind, task_id, actor_id, created_at, read_at) VALUES (41, 'ntf_old', 'evt_old', 'ws_old', 'mention', 'tsk_old', 'per_x', ?, ?)", Date.now(), Date.now());
+    });
+    const res = await principal.fetch("https://principal/internal/deliver", { method: "POST", body: JSON.stringify({ event_id: "evt_idea_new", event_seq: 1, workspace_id: "ws_old", type: "idea.submitted", actor_id: "per_x", task_id: null, subject_id: "idea_0123", created_at: Date.now(), notice: "idea_submitted" }) });
+    expect(res.status).toBe(200);
+    await res.text();
+    const rows = await runInDurableObject(principal, (_: any, state: any) => state.storage.sql.exec("SELECT seq, id, kind, task_id, idea_id, read_at IS NOT NULL AS read FROM notice ORDER BY seq").toArray());
+    expect(rows).toEqual([
+      { seq: 41, id: "ntf_old", kind: "mention", task_id: "tsk_old", idea_id: null, read: 1 },
+      { seq: 42, id: expect.any(String), kind: "idea_submitted", task_id: null, idea_id: "idea_0123", read: 0 },
+    ]);
   });
 });

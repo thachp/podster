@@ -17,6 +17,8 @@ mod hostname_proof;
 mod moderation;
 mod notices;
 mod objects;
+/// An operator's confirmation of a payment's release (issue 846, slice P6).
+mod operator_payments;
 mod org_delete;
 /// A person's payouts (issue 846, slice P4).
 mod payouts;
@@ -560,6 +562,11 @@ async fn route(
         {
             let key = req.headers().get("idempotency-key")?;
             return payouts::set_flag(&env, &caller, person, flag, body.as_deref(), key).await;
+        }
+        // An operator confirms a payment's release (issue 846, slice P6). People only, operators only.
+        ["v1", "operator", "payments", payment, "confirm"] if method == Method::Post => {
+            let key = req.headers().get("idempotency-key")?;
+            return operator_payments::confirm(&env, &caller, payment, body.as_deref(), key).await;
         }
         // A person asks to open a preview host (M8 step 7). A path nobody defined while previews are off or the owner's
         // key isn't set; never an agent's.

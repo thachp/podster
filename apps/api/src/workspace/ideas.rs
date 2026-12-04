@@ -1,0 +1,962 @@
+//! A room's Ideas inbox (`docs/spec/IDEAS.md`, phase 1: recognition only; issue 919; the architect's rulings 33 and 35).
+//! Policy decides who (`podster_policy::ideas`), core decides what (`podster_core::ideas`), and this reads the rows and
+//! writes what core decided, the status record and an ID-only event, in the command's transaction, beside the idempotency
+//! record `Workspace::command` keeps.
+//!
+//! **People only.** Every route here answers an agent, the Coordinator agent included, `person_only` before anything else,
+//! so no agent sends, reads, counts or triages an idea, and no Ideas event reaches an agent's inbox. A person who may not
+//! read an idea is told it doesn't exist, `idea_not_found`. Reads authorize from this room's current state only.
+//!
+//! An idea is data. Its title and description are a person's text, stored as written and shown through the inert Markdown
+//! path; nothing in them becomes an instruction, a permission, or a task field other than what a triager writes into the
+//! accept command. Accepting creates the task through `handle_create_task`, the same path as any task, in this transaction:
+//! the idea and its task commit together or not at all. Events carry IDs only: never a title, description or reason.
+//!
+//! The switch is off in a room with no `idea_settings` row. Turning it off refuses new ideas with `ideas_off` and keeps every
+//! idea, its triage and its archive. No command deletes an idea: the sender's erasure empties its text and keeps an ID-only
+//! row, so the month's count stays right, and only the room's erasure removes the rows (`room_delete::ERASED`).
+use super::*;
+use podster_core::ideas::{
+    check_archive_change, check_editable, check_monthly_limit, check_not_own, check_submit,
+    check_version, clean_description, clean_reason, clean_title, decide_erase, decide_move, key,
+    month_start, next_month_start, remaining, IdeaError, IdeaMove, IdeaState, IdeaStatus,
+    SubmitFacts, DEFAULT_MONTHLY_LIMIT, HOUR_MS, ID_PREFIX,
+};
+use podster_core::CoreError;
+use podster_policy::ideas::{
+    blockable, may_block, may_read, may_submit, may_switch, may_triage, person_only,
+    sees_recognition, IDEAS_SETTINGS_CHANGED, IDEA_ACCEPTED, IDEA_ARCHIVED, IDEA_BLOCKED,
+    IDEA_DUPLICATE, IDEA_ERASED, IDEA_REJECTED, IDEA_REOPENED, IDEA_RESTORED, IDEA_SUBMITTED,
+    IDEA_UNBLOCKED, IDEA_UPDATED, IDEA_WITHDRAWN,
+};
+
+/// A list page's default size, and its largest.
+const PAGE_DEFAULT: i64 = 50;
+const PAGE_MAX: i64 = 100;
+/// The accepted ideas' dates a recognition read names, newest first.
+const RECOGNITION_LISTED: i64 = 50;
+
+fn idea_not_found() -> ApiError {
+    ApiError::api(404, "idea_not_found")
+}
+
+/// Refuses an agent on every Ideas route, before anything about the request is asked.
+fn require_person(caller: &Caller) -> R<()> {
+    if person_only(caller) {
+        Ok(())
+    } else {
+        Err(ApiError::api(403, "person_only"))
+    }
+}
+
+/// A refusal from core as its stable code.
+fn refused(error: IdeaError) -> ApiError {
+    match error {
+        IdeaError::InvalidArgument(_) => ApiError::invalid_argument(),
+        IdeaError::InvalidTransition => ApiError::from_core(&CoreError::InvalidTransition),
+        IdeaError::AlreadyTriaged => ApiError::api(409, "already_triaged"),
+        IdeaError::VersionConflict => ApiError::from_core(&CoreError::VersionConflict),
+        IdeaError::Off => ApiError::api(409, "ideas_off"),
+        IdeaError::Blocked => ApiError::api(403, "idea_blocked"),
+        IdeaError::Limit { resets_at } => {
+            ApiError::api(429, "idea_limit").with_details(json!({ "resets_at": resets_at }))
+        }
+        IdeaError::Full => ApiError::api(429, "ideas_full"),
+        IdeaError::SelfTriage => ApiError::api(403, "self_triage"),
+    }
+}
+
+/// Refuses a key the command doesn't take, so a misspelled field is never silently ignored.
+fn only_keys(body: &Value, allowed: &[&str]) -> R<()> {
+    let object = body.as_object().ok_or_else(ApiError::invalid_argument)?;
+    if object.keys().all(|key| allowed.contains(&key.as_str())) {
+        Ok(())
+    } else {
+        Err(ApiError::invalid_argument())
+    }
+}
+
+/// An optional string. Present, it must be a string.
+fn string(body: &Value, name: &str) -> R<Option<String>> {
+    match body.get(name) {
+        None => Ok(None),
+        Some(Value::String(value)) => Ok(Some(value.clone())),
+        Some(_) => Err(ApiError::invalid_argument()),
+    }
+}
+
+fn version_of(body: &Value) -> R<i64> {
+    body.get("version")
+        .and_then(Value::as_i64)
+        .ok_or_else(ApiError::invalid_argument)
+}
+
+/// The room's switch and monthly limit. A room with no row has Ideas off and the limit at 3 (IDEAS.md, section 2).
+struct Settings {
+    enabled: bool,
+    monthly_limit: i64,
+}
+
+fn settings(sql: &SqlStorage) -> R<Settings> {
+    Ok(
+        match rows(
+            sql,
+            "SELECT enabled, monthly_limit FROM idea_settings",
+            vec![],
+        )?
+        .first()
+        {
+            Some(row) => Settings {
+                enabled: int(&row["enabled"]) == 1,
+                monthly_limit: int(&row["monthly_limit"]),
+            },
+            None => Settings {
+                enabled: false,
+                monthly_limit: DEFAULT_MONTHLY_LIMIT,
+            },
+        },
+    )
+}
+
+fn count(sql: &SqlStorage, query: &str, bindings: Vec<V>) -> R<i64> {
+    Ok(rows(sql, query, bindings)?
+        .first()
+        .map_or(0, |row| int(&row["n"])))
+}
+
+/// Ideas this person sent in the room since this calendar month began, in UTC, in every state: withdrawn, rejected and
+/// erased ones count. Read from the rows, never from anything the client sent.
+fn sent_this_month(sql: &SqlStorage, person: &str, now: i64) -> R<i64> {
+    count(
+        sql,
+        "SELECT count(*) AS n FROM idea WHERE submitter_id = ? AND created_at >= ?",
+        vec![person.into(), month_start(now).into()],
+    )
+}
+
+/// Whether the room blocked this caller and the block applies: never to the owner or a human admin (ruling 35).
+fn blocked(sql: &SqlStorage, caller: &Caller) -> R<bool> {
+    Ok(blockable(caller.kind, caller.role)
+        && !rows(
+            sql,
+            "SELECT person_id FROM idea_block WHERE person_id = ?",
+            vec![caller.id.as_str().into()],
+        )?
+        .is_empty())
+}
+
+/// An idea as the room holds it.
+struct Stored {
+    row: Value,
+    status: IdeaStatus,
+}
+
+impl Stored {
+    fn id(&self) -> &str {
+        self.row["id"].as_str().unwrap_or_default()
+    }
+
+    fn submitter(&self) -> &str {
+        self.row["submitter_id"].as_str().unwrap_or_default()
+    }
+
+    fn state(&self) -> IdeaState {
+        IdeaState {
+            status: self.status,
+            archived: !self.row["archived_at"].is_null(),
+            erased: !self.row["erased_at"].is_null(),
+        }
+    }
+}
+
+fn stored(row: Value) -> R<Stored> {
+    let status = row["status"]
+        .as_str()
+        .and_then(IdeaStatus::from_name)
+        .ok_or_else(|| ApiError::internal("idea row without a status"))?;
+    Ok(Stored { row, status })
+}
+
+/// The idea with this ID in this room, or `idea_not_found`. An ID that isn't one answers the same, so it tells nothing.
+fn one(sql: &SqlStorage, id: &str) -> R<Stored> {
+    if !crate::valid_id(id) {
+        return Err(idea_not_found());
+    }
+    let found = rows(sql, "SELECT * FROM idea WHERE id = ?", vec![id.into()])?;
+    stored(found.into_iter().next().ok_or_else(idea_not_found)?)
+}
+
+/// The idea, if this caller may read it: its sender or a triager. Anyone else is told it doesn't exist.
+fn visible(sql: &SqlStorage, caller: &Caller, id: &str) -> R<Stored> {
+    let idea = one(sql, id)?;
+    if may_read(caller, idea.submitter()) {
+        Ok(idea)
+    } else {
+        Err(idea_not_found())
+    }
+}
+
+/// An idea's summary, as a list shows it to someone who may read it.
+fn summary(idea: &Stored) -> Value {
+    let row = &idea.row;
+    json!({
+        "id": row["id"], "key": key(int(&row["number"])), "title": row["title"], "status": idea.status.name(),
+        "submitter_id": row["submitter_id"], "version": row["version"], "created_at": row["created_at"],
+        "updated_at": row["updated_at"], "archived_at": row["archived_at"], "erased": !row["erased_at"].is_null(),
+    })
+}
+
+/// A task as an idea names it: its ID, key and title, only if this reader can see the task, and null otherwise.
+fn task_ref(sql: &SqlStorage, caller: &Caller, id: Option<&str>) -> R<Value> {
+    let Some(id) = id else {
+        return Ok(Value::Null);
+    };
+    Ok(match load_task(sql, id)? {
+        Some(task) if can_see_task(caller, &task) => {
+            json!({ "id": task.id, "key": crate::task_keys::of_task(sql, &task.id)?, "title": task.title })
+        }
+        _ => Value::Null,
+    })
+}
+
+/// A whole idea for one who may read it. Who moved its status, who archived it and what this caller may do now are told in
+/// full only to triagers; its sender sees their own idea, its status, a reject reason, and what it led to only as far as they
+/// can already see that task or idea. `can` authorizes nothing.
+fn full(sql: &SqlStorage, caller: &Caller, idea: &Stored) -> R<Value> {
+    let row = &idea.row;
+    let triager = may_triage(caller);
+    let own = caller.id == idea.submitter();
+    let state = idea.state();
+    let mut answer = summary(idea);
+    answer["description"] = row["description"].clone();
+    answer["reject_reason"] = row["reject_reason"].clone();
+    answer["erased_at"] = row["erased_at"].clone();
+    answer["archived_by"] = if triager {
+        row["archived_by"].clone()
+    } else {
+        Value::Null
+    };
+    answer["task"] = task_ref(sql, caller, row["task_id"].as_str())?;
+    answer["duplicate_of"] = if let Some(other) = row["duplicate_of_idea"].as_str() {
+        let target = one(sql, other)?;
+        if may_read(caller, target.submitter()) {
+            json!({ "kind": "idea", "id": target.id(), "key": key(int(&target.row["number"])), "title": target.row["title"] })
+        } else {
+            json!({ "kind": "idea", "id": null, "key": null, "title": null })
+        }
+    } else if let Some(task) = row["duplicate_of_task"].as_str() {
+        let shown = task_ref(sql, caller, Some(task))?;
+        if shown.is_null() {
+            json!({ "kind": "task", "id": null, "key": null, "title": null })
+        } else {
+            json!({ "kind": "task", "id": shown["id"], "key": shown["key"], "title": shown["title"] })
+        }
+    } else {
+        Value::Null
+    };
+    let history: Vec<Value> = rows(
+        sql,
+        "SELECT actor_id, old_status, new_status, created_at FROM idea_status_change WHERE idea_id = ? ORDER BY seq",
+        vec![idea.id().into()],
+    )?
+    .iter()
+    .map(|change| {
+        json!({
+            "from": change["old_status"], "to": change["new_status"], "at": change["created_at"],
+            "actor_id": if triager { change["actor_id"].clone() } else { Value::Null },
+        })
+    })
+    .collect();
+    answer["history"] = json!(history);
+    let triages = triager && !own;
+    let open = !state.archived && !state.erased;
+    answer["can"] = json!({
+        "edit": own && check_editable(state).is_ok(),
+        "withdraw": own && decide_move(state, IdeaMove::Withdraw).is_ok(),
+        "erase": own && decide_erase(state).is_ok(),
+        "triage": triages && open && idea.status == IdeaStatus::New,
+        "reopen": triages && decide_move(state, IdeaMove::Reopen).is_ok(),
+        "archive": triager && check_archive_change(state, !state.archived).is_ok(),
+    });
+    Ok(answer)
+}
+
+/// `listIdeas`, people only. `view=mine` (the default): the caller's own ideas. `inbox`: every idea that isn't archived, and
+/// `archived`: the archived ones, for triagers only. Newest first, by number, `limit` (1 to 100, default 50) at a time;
+/// `next_before` reads the page after.
+pub(super) fn read_list(sql: &SqlStorage, caller: &Caller, url: &Url) -> R<Value> {
+    require_person(caller)?;
+    let (filter, mine) = match query_str(url, "view").as_deref() {
+        None | Some("mine") => ("submitter_id = ?2", true),
+        Some("inbox") => ("archived_at IS NULL", false),
+        Some("archived") => ("archived_at IS NOT NULL", false),
+        Some(_) => return Err(ApiError::invalid_argument()),
+    };
+    if !mine && !may_triage(caller) {
+        return Err(ApiError::not_allowed());
+    }
+    let limit = match query_int(url, "limit")? {
+        None => PAGE_DEFAULT,
+        Some(asked) if (1..=PAGE_MAX).contains(&asked) => asked,
+        Some(_) => return Err(ApiError::invalid_argument()),
+    };
+    let before = query_int(url, "before")?.unwrap_or(i64::MAX);
+    let found = rows(
+        sql,
+        &format!("SELECT * FROM idea WHERE number < ?1 AND {filter} ORDER BY number DESC LIMIT ?3"),
+        vec![before.into(), caller.id.as_str().into(), (limit + 1).into()],
+    )?;
+    let more = found.len() as i64 > limit;
+    let page: Vec<Value> = found.into_iter().take(limit as usize).collect();
+    let next_before = if more {
+        page.last().map(|row| int(&row["number"]))
+    } else {
+        None
+    };
+    let ideas: Vec<Value> = page
+        .into_iter()
+        .map(|row| stored(row).map(|idea| summary(&idea)))
+        .collect::<R<_>>()?;
+    let on = settings(sql)?.enabled;
+    Ok(json!({
+        "ideas": ideas,
+        "next_before": next_before,
+        "enabled": on,
+        "can": { "submit": on && may_submit(caller), "triage": may_triage(caller) },
+    }))
+}
+
+/// `getIdea`: for its sender and for triagers; anyone else gets `idea_not_found`.
+pub(super) fn read_one(sql: &SqlStorage, caller: &Caller, id: &str) -> R<Value> {
+    require_person(caller)?;
+    full(sql, caller, &visible(sql, caller, id)?)
+}
+
+/// `getIdeaSettings`, for any person in the room: the switch, the monthly limit and how many of this month's ideas the caller
+/// has left, when that resets, and whether they're blocked. The room's owner and human admins also get who is blocked; the
+/// owner gets the policy version the switch is set at.
+pub(super) fn read_settings(sql: &SqlStorage, caller: &Caller, now: i64) -> R<Value> {
+    require_person(caller)?;
+    let found = settings(sql)?;
+    let sent = sent_this_month(sql, &caller.id, now)?;
+    let left = remaining(found.monthly_limit, sent);
+    let is_blocked = blocked(sql, caller)?;
+    let mut answer = json!({
+        "enabled": found.enabled,
+        "monthly_limit": found.monthly_limit,
+        "sent_this_month": sent,
+        "remaining": left,
+        "resets_at": next_month_start(now),
+        "blocked": is_blocked,
+        "can": {
+            "submit": found.enabled && may_submit(caller) && !is_blocked && left > 0,
+            "triage": may_triage(caller), "switch": may_switch(caller), "block": may_block(caller),
+        },
+    });
+    if may_block(caller) {
+        answer["blocks"] = json!(rows(
+            sql,
+            "SELECT person_id, blocked_by, blocked_at FROM idea_block ORDER BY blocked_at, person_id",
+            vec![]
+        )?);
+    }
+    if may_switch(caller) {
+        answer["policy_version"] =
+            json!(rows(sql, "SELECT policy_version FROM workspace", vec![])?
+                .first()
+                .map_or(0, |row| int(&row["policy_version"])));
+    }
+    Ok(answer)
+}
+
+/// `getIdeaRecognition`, for any person in the room (ruling 35): how many of a person's ideas this room accepted, and when,
+/// for their profile's "Idea accepted in {room}" lines. Only someone who holds a place in this room reaches it, so the lines
+/// are filtered per room. Counts and times only: never a title. Kept while Ideas is off.
+pub(super) fn read_recognition(sql: &SqlStorage, caller: &Caller, url: &Url) -> R<Value> {
+    require_person(caller)?;
+    if !sees_recognition(caller) {
+        return Err(ApiError::not_allowed());
+    }
+    let person = query_str(url, "person").ok_or_else(ApiError::invalid_argument)?;
+    require_id(&person)?;
+    let accepted = count(
+        sql,
+        "SELECT count(*) AS n FROM idea WHERE submitter_id = ? AND status = 'accepted'",
+        vec![person.as_str().into()],
+    )?;
+    let dates: Vec<Value> = rows(
+        sql,
+        "SELECT max(c.created_at) AS at FROM idea i JOIN idea_status_change c ON c.idea_id = i.id AND c.new_status = 'accepted'
+           WHERE i.submitter_id = ? AND i.status = 'accepted' GROUP BY i.id ORDER BY at DESC LIMIT ?",
+        vec![person.as_str().into(), RECOGNITION_LISTED.into()],
+    )?
+    .iter()
+    .map(|row| row["at"].clone())
+    .collect();
+    Ok(json!({ "person_id": person, "accepted": accepted, "accepted_at": dates }))
+}
+
+/// The task's `from_ideas`: the IDs of the ideas accepted into it, oldest link first. IDs only, so a task never names who
+/// sent one, and whoever can see the task sees that much.
+pub(super) fn with_task(sql: &SqlStorage, mut read: Value) -> R<Value> {
+    if let Some(id) = read["task"]["id"].as_str().map(str::to_string) {
+        let ideas: Vec<Value> = rows(
+            sql,
+            "SELECT l.idea_id FROM task_from_idea l JOIN idea i ON i.id = l.idea_id WHERE l.task_id = ? ORDER BY l.linked_at, i.number",
+            vec![id.into()],
+        )?
+        .iter()
+        .map(|row| row["idea_id"].clone())
+        .collect();
+        read["task"]["from_ideas"] = json!(ideas);
+    }
+    Ok(read)
+}
+
+/// The people who triage here now: the owner, human admins and person Coordinators, as the room holds them.
+fn triagers(sql: &SqlStorage) -> R<Vec<String>> {
+    let mut people: Vec<String> = rows(
+        sql,
+        "SELECT owner_person_id AS id FROM workspace WHERE owner_left_at IS NULL",
+        vec![],
+    )?
+    .iter()
+    .filter_map(|row| text(&row["id"]))
+    .collect();
+    people.extend(
+        rows(
+            sql,
+            "SELECT principal_id AS id FROM member WHERE kind = 'person' AND revoked_at IS NULL ORDER BY principal_id",
+            vec![],
+        )?
+        .iter()
+        .filter_map(|row| text(&row["id"])),
+    );
+    let mut found = Vec::new();
+    for person in people {
+        if !found.contains(&person) && may_triage(&caller_now(sql, &person)?) {
+            found.push(person);
+        }
+    }
+    Ok(found)
+}
+
+/// An idea's event, IDs only, its subject the idea, to these people. No agent is ever among them.
+fn record(
+    sql: &SqlStorage,
+    kind: &str,
+    actor: &str,
+    subject: &str,
+    to: Vec<String>,
+    now: i64,
+) -> R<()> {
+    let to: Vec<String> = to
+        .into_iter()
+        .filter(|id| id != actor && !id.starts_with(AGENT_ID_PREFIX))
+        .collect();
+    store::record_event_about(
+        sql,
+        kind,
+        actor,
+        Some(subject),
+        None,
+        &Transition::NONE,
+        to,
+        now,
+    )
+}
+
+/// The idea's sender, if they still hold a place here, to be told what happened to it.
+fn sender(sql: &SqlStorage, idea: &Stored) -> R<Vec<String>> {
+    Ok(match participant(sql, idea.submitter())? {
+        Some(_) => vec![idea.submitter().to_string()],
+        None => Vec::new(),
+    })
+}
+
+fn status_change(
+    sql: &SqlStorage,
+    idea: &str,
+    actor: &str,
+    from: IdeaStatus,
+    to: IdeaStatus,
+    now: i64,
+) -> R<()> {
+    exec(
+        sql,
+        "INSERT INTO idea_status_change (idea_id, actor_id, old_status, new_status, created_at) VALUES (?, ?, ?, ?, ?)",
+        vec![idea.into(), actor.into(), from.name().into(), to.name().into(), now.into()],
+    )
+}
+
+/// `setIdeaSettings`: the room's Ideas switch and monthly limit (IDEAS.md, section 2), the owner's alone, as a person, at the
+/// room's `policy_version`. Saving what's there changes nothing. A change writes an audit entry, moves the policy version and
+/// records `ideas.settings_changed` for triagers' history, notifying nobody. It deletes and changes no idea.
+pub(super) fn handle_settings(
+    sql: &SqlStorage,
+    caller: &Caller,
+    body: &Value,
+    now: i64,
+) -> R<Value> {
+    require_person(caller)?;
+    if !may_switch(caller) {
+        return Err(ApiError::not_allowed());
+    }
+    require_policy_version(sql, body)?;
+    only_keys(body, &["policy_version", "enabled", "monthly_limit"])?;
+    let enabled = match body.get("enabled") {
+        None => None,
+        Some(Value::Bool(on)) => Some(*on),
+        Some(_) => return Err(ApiError::invalid_argument()),
+    };
+    let limit = match body.get("monthly_limit") {
+        None => None,
+        Some(value) => Some(value.as_i64().ok_or_else(ApiError::invalid_argument)?),
+    };
+    if enabled.is_none() && limit.is_none() {
+        return Err(ApiError::invalid_argument());
+    }
+    if let Some(limit) = limit {
+        check_monthly_limit(limit).map_err(refused)?;
+    }
+    let prior = settings(sql)?;
+    let next = Settings {
+        enabled: enabled.unwrap_or(prior.enabled),
+        monthly_limit: limit.unwrap_or(prior.monthly_limit),
+    };
+    if next.enabled != prior.enabled || next.monthly_limit != prior.monthly_limit {
+        exec(sql, "INSERT INTO idea_settings (singleton, enabled, monthly_limit, changed_by, changed_at) VALUES (1, ?, ?, ?, ?)
+            ON CONFLICT (singleton) DO UPDATE SET enabled = excluded.enabled, monthly_limit = excluded.monthly_limit,
+              changed_by = excluded.changed_by, changed_at = excluded.changed_at",
+            vec![flag(next.enabled), next.monthly_limit.into(), caller.id.as_str().into(), now.into()])?;
+        audit(
+            sql,
+            caller,
+            IDEAS_SETTINGS_CHANGED,
+            "workspace",
+            Some(
+                json!({ "enabled": prior.enabled, "monthly_limit": prior.monthly_limit })
+                    .to_string(),
+            ),
+            Some(
+                json!({ "enabled": next.enabled, "monthly_limit": next.monthly_limit }).to_string(),
+            ),
+            now,
+        )?;
+        store::record_event_about(
+            sql,
+            IDEAS_SETTINGS_CHANGED,
+            &caller.id,
+            None,
+            None,
+            &Transition::NONE,
+            Vec::<String>::new(),
+            now,
+        )?;
+    }
+    read_settings(sql, caller, now)
+}
+
+/// `submitIdea`: a person in the room sends an idea, `new` at version 1, numbered next. Ideas on, the sender not blocked,
+/// within their month and what the room takes, all counted here in this transaction; then a title and a description.
+/// Triagers are told, IDs only.
+pub(super) fn handle_submit(sql: &SqlStorage, caller: &Caller, body: &Value, now: i64) -> R<Value> {
+    require_person(caller)?;
+    if !may_submit(caller) {
+        return Err(ApiError::not_allowed());
+    }
+    only_keys(body, &["title", "description"])?;
+    let found = settings(sql)?;
+    check_submit(&SubmitFacts {
+        on: found.enabled,
+        blocked: blocked(sql, caller)?,
+        monthly_limit: found.monthly_limit,
+        sent_this_month: sent_this_month(sql, &caller.id, now)?,
+        room_last_hour: count(
+            sql,
+            "SELECT count(*) AS n FROM idea WHERE created_at > ?",
+            vec![(now - HOUR_MS).into()],
+        )?,
+        room_new: count(
+            sql,
+            "SELECT count(*) AS n FROM idea WHERE status = 'new'",
+            vec![],
+        )?,
+        room_total: count(sql, "SELECT count(*) AS n FROM idea", vec![])?,
+        now,
+    })
+    .map_err(refused)?;
+    let title = clean_title(&string(body, "title")?.unwrap_or_default()).map_err(refused)?;
+    let description =
+        clean_description(&string(body, "description")?.unwrap_or_default()).map_err(refused)?;
+    // Numbers are never reused, and no row is deleted while the room lives, so the next is one past the highest.
+    let number = count(
+        sql,
+        "SELECT coalesce(max(number), 0) + 1 AS n FROM idea",
+        vec![],
+    )?;
+    let id = format!("{ID_PREFIX}{}", uuid::Uuid::new_v4().simple());
+    exec(sql, "INSERT INTO idea (id, number, title, description, status, submitter_id, version, created_at, updated_at)
+        VALUES (?, ?, ?, ?, 'new', ?, 1, ?, ?)", vec![
+        id.as_str().into(), number.into(), title.as_str().into(), description.as_str().into(),
+        caller.id.as_str().into(), now.into(), now.into(),
+    ])?;
+    record(sql, IDEA_SUBMITTED, &caller.id, &id, triagers(sql)?, now)?;
+    full(sql, caller, &one(sql, &id)?)
+}
+
+/// `updateIdea`: its sender changes the title or description of their `new` idea, at its current `version`. Saving what's
+/// already there changes nothing.
+pub(super) fn handle_update(
+    sql: &SqlStorage,
+    caller: &Caller,
+    id: &str,
+    body: &Value,
+    now: i64,
+) -> R<Value> {
+    require_person(caller)?;
+    let idea = visible(sql, caller, id)?;
+    if caller.id != idea.submitter() {
+        return Err(ApiError::not_allowed());
+    }
+    only_keys(body, &["version", "title", "description"])?;
+    let version = version_of(body)?;
+    let title = string(body, "title")?
+        .map(|t| clean_title(&t))
+        .transpose()
+        .map_err(refused)?;
+    let description = string(body, "description")?
+        .map(|d| clean_description(&d))
+        .transpose()
+        .map_err(refused)?;
+    if title.is_none() && description.is_none() {
+        return Err(ApiError::invalid_argument());
+    }
+    check_version(int(&idea.row["version"]), version).map_err(refused)?;
+    check_editable(idea.state()).map_err(refused)?;
+    let title = title.unwrap_or_else(|| text(&idea.row["title"]).unwrap_or_default());
+    let description =
+        description.unwrap_or_else(|| text(&idea.row["description"]).unwrap_or_default());
+    if idea.row["title"].as_str() == Some(title.as_str())
+        && idea.row["description"].as_str() == Some(description.as_str())
+    {
+        return full(sql, caller, &idea);
+    }
+    exec(
+        sql,
+        "UPDATE idea SET title = ?, description = ?, version = version + 1, updated_at = ? WHERE id = ?",
+        vec![title.as_str().into(), description.as_str().into(), now.into(), id.into()],
+    )?;
+    record(sql, IDEA_UPDATED, &caller.id, id, Vec::new(), now)?;
+    full(sql, caller, &one(sql, id)?)
+}
+
+/// Whether the caller may still triage, for `Workspace::command_checked` to ask before a stored answer is replayed, and on
+/// every first attempt: an agent is `person_only`, and a person who doesn't triage `not_allowed`, before the idea is looked
+/// up, so neither learns whether it exists.
+pub(super) fn recheck_triage(caller: &Caller) -> R<()> {
+    require_person(caller)?;
+    if may_triage(caller) {
+        Ok(())
+    } else {
+        Err(ApiError::not_allowed())
+    }
+}
+
+/// What an accept takes the idea into: a new task the triager writes, or an existing task in this room.
+enum AcceptInto {
+    New(Value),
+    Existing(String),
+}
+
+fn accept_target(body: &Value) -> R<AcceptInto> {
+    only_keys(
+        body,
+        &[
+            "version",
+            "task_id",
+            "title",
+            "instructions",
+            "acceptance_criteria",
+        ],
+    )?;
+    match string(body, "task_id")? {
+        Some(task) => {
+            if ["title", "instructions", "acceptance_criteria"]
+                .iter()
+                .any(|field| body.get(*field).is_some())
+            {
+                return Err(ApiError::invalid_argument());
+            }
+            require_id(&task)?;
+            Ok(AcceptInto::Existing(task))
+        }
+        // The task's fields are what the triager wrote, prefilled by the web from the idea: nothing is copied here, so an
+        // idea's text reaches a task only through a person.
+        None => {
+            let mut task = json!({
+                "title": string(body, "title")?.ok_or_else(ApiError::invalid_argument)?,
+                "instructions": string(body, "instructions")?.ok_or_else(ApiError::invalid_argument)?,
+            });
+            if let Some(criteria) = string(body, "acceptance_criteria")? {
+                task["acceptance_criteria"] = json!(criteria);
+            }
+            Ok(AcceptInto::New(task))
+        }
+    }
+}
+
+/// `acceptIdea`, `rejectIdea`, `markIdeaDuplicate` and `reopenIdea`: a triager's move, at the idea's current `version`. Never
+/// on their own idea (`self_triage`). Accepting creates the task, or links an existing one, in this transaction; the task
+/// starts unassigned, in no cycle, with the triager as requester. Every move is kept in the idea's history, and its sender is
+/// told, IDs only.
+pub(super) fn handle_move(
+    sql: &SqlStorage,
+    caller: &Caller,
+    id: &str,
+    body: &Value,
+    step: IdeaMove,
+    switched_on: bool,
+    now: i64,
+) -> R<Value> {
+    recheck_triage(caller)?;
+    let idea = one(sql, id)?;
+    check_not_own(idea.submitter(), &caller.id).map_err(refused)?;
+    let into = match step {
+        IdeaMove::Accept => Some(accept_target(body)?),
+        IdeaMove::Reject => {
+            only_keys(body, &["version", "reason"])?;
+            None
+        }
+        IdeaMove::Duplicate => {
+            only_keys(body, &["version", "of_idea", "of_task"])?;
+            None
+        }
+        IdeaMove::Reopen | IdeaMove::Withdraw => {
+            only_keys(body, &["version"])?;
+            None
+        }
+    };
+    let version = version_of(body)?;
+    check_version(int(&idea.row["version"]), version).map_err(refused)?;
+    let to = decide_move(idea.state(), step).map_err(refused)?;
+    let reason = match step {
+        IdeaMove::Reject => match string(body, "reason")? {
+            Some(raw) => clean_reason(&raw).map_err(refused)?,
+            None => None,
+        },
+        _ => None,
+    };
+    let (mut of_idea, mut of_task) = (None, None);
+    if step == IdeaMove::Duplicate {
+        match (string(body, "of_idea")?, string(body, "of_task")?) {
+            (Some(other), None) => {
+                // Another idea in this room; the triager sees them all.
+                let target = one(sql, &other)?;
+                if target.id() == idea.id() {
+                    return Err(ApiError::invalid_argument());
+                }
+                of_idea = Some(target.id().to_string());
+            }
+            (None, Some(task)) => {
+                require_id(&task)?;
+                if !load_task(sql, &task)?.is_some_and(|t| can_see_task(caller, &t)) {
+                    return Err(ApiError::task_not_found());
+                }
+                of_task = Some(task);
+            }
+            _ => return Err(ApiError::invalid_argument()),
+        }
+    }
+    let task_id = match into {
+        Some(AcceptInto::Existing(task)) => {
+            let found = load_task(sql, &task)?
+                .filter(|t| can_see_task(caller, t))
+                .ok_or_else(ApiError::task_not_found)?;
+            if matches!(found.status, TaskStatus::Completed | TaskStatus::Canceled) {
+                return Err(ApiError::api(409, "task_closed"));
+            }
+            Some(found.id)
+        }
+        Some(AcceptInto::New(fields)) => {
+            let made = handle_create_task(sql, caller, &fields, switched_on, now)?;
+            Some(
+                text(&made["id"])
+                    .ok_or_else(|| ApiError::internal("created task without an ID"))?,
+            )
+        }
+        None => None,
+    };
+    if let Some(task) = &task_id {
+        exec(
+            sql,
+            "INSERT INTO task_from_idea (idea_id, task_id, linked_at) VALUES (?, ?, ?)",
+            vec![id.into(), task.as_str().into(), now.into()],
+        )?;
+    }
+    exec(sql, "UPDATE idea SET status = ?, task_id = ?, duplicate_of_idea = ?, duplicate_of_task = ?, reject_reason = ?,
+        version = version + 1, updated_at = ? WHERE id = ?", vec![
+        to.name().into(), opt(&task_id), opt(&of_idea), opt(&of_task), opt(&reason), now.into(), id.into(),
+    ])?;
+    status_change(sql, id, &caller.id, idea.status, to, now)?;
+    let kind = match step {
+        IdeaMove::Accept => IDEA_ACCEPTED,
+        IdeaMove::Reject => IDEA_REJECTED,
+        IdeaMove::Duplicate => IDEA_DUPLICATE,
+        IdeaMove::Reopen | IdeaMove::Withdraw => IDEA_REOPENED,
+    };
+    record(sql, kind, &caller.id, id, sender(sql, &idea)?, now)?;
+    full(sql, caller, &one(sql, id)?)
+}
+
+/// `withdrawIdea` and `eraseIdea`: its sender's own acts. Withdrawing a `new` idea ends it and doesn't give back the month's
+/// idea. Erasing, in any state, empties its title and description and leaves an ID-only row, its status history and any
+/// task made from it, which keeps what the triager wrote; a `new` idea is withdrawn too, since nothing is left to triage.
+pub(super) fn handle_own(
+    sql: &SqlStorage,
+    caller: &Caller,
+    id: &str,
+    body: &Value,
+    erase: bool,
+    now: i64,
+) -> R<Value> {
+    require_person(caller)?;
+    let idea = visible(sql, caller, id)?;
+    if caller.id != idea.submitter() {
+        return Err(ApiError::not_allowed());
+    }
+    only_keys(body, &["version"])?;
+    let version = version_of(body)?;
+    check_version(int(&idea.row["version"]), version).map_err(refused)?;
+    let to = if erase {
+        decide_erase(idea.state())
+    } else {
+        decide_move(idea.state(), IdeaMove::Withdraw)
+    }
+    .map_err(refused)?;
+    if erase {
+        exec(sql, "UPDATE idea SET title = NULL, description = NULL, erased_at = ?, status = ?, version = version + 1, updated_at = ?
+            WHERE id = ?", vec![now.into(), to.name().into(), now.into(), id.into()])?;
+        exec(
+            sql,
+            "DELETE FROM idea_attachment WHERE idea_id = ?",
+            vec![id.into()],
+        )?;
+    } else {
+        exec(
+            sql,
+            "UPDATE idea SET status = ?, version = version + 1, updated_at = ? WHERE id = ?",
+            vec![to.name().into(), now.into(), id.into()],
+        )?;
+    }
+    if to != idea.status {
+        status_change(sql, id, &caller.id, idea.status, to, now)?;
+    }
+    record(
+        sql,
+        if erase { IDEA_ERASED } else { IDEA_WITHDRAWN },
+        &caller.id,
+        id,
+        Vec::new(),
+        now,
+    )?;
+    full(sql, caller, &one(sql, id)?)
+}
+
+/// `archiveIdea` and `restoreIdea`: triagers hide an idea that isn't `new` from the inbox, or bring it back, at its current
+/// `version`. Its status, history and task never change, and it stays readable by its ID.
+pub(super) fn handle_archive(
+    sql: &SqlStorage,
+    caller: &Caller,
+    id: &str,
+    body: &Value,
+    archive: bool,
+    now: i64,
+) -> R<Value> {
+    recheck_triage(caller)?;
+    only_keys(body, &["version"])?;
+    let version = version_of(body)?;
+    let idea = one(sql, id)?;
+    check_version(int(&idea.row["version"]), version).map_err(refused)?;
+    check_archive_change(idea.state(), archive).map_err(refused)?;
+    let (at, by) = if archive {
+        (V::from(now), V::from(caller.id.as_str()))
+    } else {
+        (V::Null, V::Null)
+    };
+    exec(sql, "UPDATE idea SET archived_at = ?, archived_by = ?, version = version + 1, updated_at = ? WHERE id = ?",
+        vec![at, by, now.into(), id.into()])?;
+    record(
+        sql,
+        if archive {
+            IDEA_ARCHIVED
+        } else {
+            IDEA_RESTORED
+        },
+        &caller.id,
+        id,
+        Vec::new(),
+        now,
+    )?;
+    full(sql, caller, &one(sql, id)?)
+}
+
+/// `blockIdeaSender` and `unblockIdeaSender`: the room's owner or a human admin stops a person sending ideas here, or lets
+/// them again. Never the owner or a human admin (ruling 35), and never an agent, which can't send any. It removes no place,
+/// hides no idea and changes no triage. A change writes an audit entry and records an ID-only event; asking for what already
+/// holds changes nothing.
+pub(super) fn handle_block(
+    sql: &SqlStorage,
+    caller: &Caller,
+    person: &str,
+    block: bool,
+    now: i64,
+) -> R<Value> {
+    require_person(caller)?;
+    if !may_block(caller) {
+        return Err(ApiError::not_allowed());
+    }
+    require_id(person)?;
+    if person.starts_with(AGENT_ID_PREFIX) {
+        return Err(ApiError::invalid_argument());
+    }
+    // As the room holds them now. Someone with no place here may still be blocked, so a block outlives a departure.
+    if let Some((kind, role)) = participant(sql, person)? {
+        if !blockable(parse_kind(&kind), parse_role(&role)) {
+            return Err(ApiError::not_allowed());
+        }
+    }
+    let held = !rows(
+        sql,
+        "SELECT person_id FROM idea_block WHERE person_id = ?",
+        vec![person.into()],
+    )?
+    .is_empty();
+    if held != block {
+        if block {
+            exec(
+                sql,
+                "INSERT INTO idea_block (person_id, blocked_by, blocked_at) VALUES (?, ?, ?)",
+                vec![person.into(), caller.id.as_str().into(), now.into()],
+            )?;
+        } else {
+            exec(
+                sql,
+                "DELETE FROM idea_block WHERE person_id = ?",
+                vec![person.into()],
+            )?;
+        }
+        let kind = if block { IDEA_BLOCKED } else { IDEA_UNBLOCKED };
+        audit(
+            sql,
+            caller,
+            kind,
+            person,
+            Some(json!({ "idea_blocked": held }).to_string()),
+            Some(json!({ "idea_blocked": block }).to_string()),
+            now,
+        )?;
+        record(sql, kind, &caller.id, person, Vec::new(), now)?;
+    }
+    Ok(json!({ "person_id": person, "blocked": block }))
+}

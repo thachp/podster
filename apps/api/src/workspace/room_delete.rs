@@ -132,6 +132,15 @@ const ERASED: &[&str] = &[
     // task, so it goes before the task.
     "specialist_grant",
     "task_specialist",
+    // The room's Ideas (IDEAS.md, section 10; issue 919, step 93): each link, file, status change and duplicate names an idea,
+    // and a link names a task, so they go before the ideas, and the ideas before the tasks. An idea names its duplicate
+    // within one statement's delete. The blocks and the switch name people by ID.
+    "task_from_idea",
+    "idea_attachment",
+    "idea_status_change",
+    "idea",
+    "idea_block",
+    "idea_settings",
     "task",
 ];
 

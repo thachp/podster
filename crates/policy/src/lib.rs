@@ -12,6 +12,7 @@ pub mod app_env;
 pub mod cycles;
 pub mod decisions;
 pub mod files;
+pub mod ideas;
 pub mod invitations;
 pub mod moderation;
 pub mod nudge;
@@ -911,6 +912,10 @@ pub fn can_see_event(
 ) -> bool {
     if caller.role == Role::None {
         return false;
+    }
+    // An Ideas event is for those who triage alone, whatever task it might name (IDEAS.md, section 11.3).
+    if ideas::is_idea_event(kind) {
+        return ideas::may_triage(caller);
     }
     if task.is_none() && GRANT_EVENTS.contains(&kind) {
         return is_human_admin(caller) || actor == caller.id || subject == Some(caller.id.as_str());

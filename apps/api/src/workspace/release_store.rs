@@ -325,9 +325,9 @@ fn log(sql: &SqlStorage, release_id: &str, code: &str) {
 }
 
 /// **The store reconcile's question** (S5 of the store plan, its second PR): `{ kind: "store", label }` from the
-/// `Moderation` object's hourly pass, in the caller's transaction. Answers `{ known, store, settled }`: whether the label
-/// is this room's, its record of that label's store as the row holds it (or `null`), and whether this answer recorded it
-/// made.
+/// `Moderation` object's hourly pass, in the caller's transaction. Answers `{ known, store, settled, services }`: whether
+/// the label is this room's, its record of that label's store as the row holds it (or `null`), whether this answer
+/// recorded it made, and (issue 892, slice 3) the names of the room's managed service databases not yet gone.
 ///
 /// **With `settle: { name, id }`** the pass read a whole list that shows this record's name under that ID, while the
 /// record holds no ID. The room records it made, here, in this module, the only writer of `app_store`: only while the
@@ -386,7 +386,19 @@ pub(super) fn store_question(sql: &SqlStorage, body: &Value, now: i64) -> R<Valu
             "create_sent_at": kept.create_sent_at, "delete_owed_at": kept.delete_owed_at, "gone_at": kept.gone_at,
         })
     });
-    Ok(json!({ "known": true, "store": store, "settled": settled }))
+    // Every managed service database's name the room holds (issue 892, slice 3), made, being made or owed a deletion and
+    // not yet gone, so the reconcile tells none of them as an orphan. Names only, to the reconcile alone.
+    let services: Vec<String> = rows(
+        sql,
+        "SELECT resource_name FROM app_service_resource
+         UNION SELECT resource_name FROM app_service_deletion WHERE gone_at IS NULL
+         ORDER BY resource_name",
+        vec![],
+    )?
+    .iter()
+    .filter_map(|row| text(&row["resource_name"]))
+    .collect();
+    Ok(json!({ "known": true, "store": store, "settled": settled, "services": services }))
 }
 
 impl Workspace {

@@ -140,12 +140,18 @@ fn view(sql: &SqlStorage) -> R<Value> {
     Ok(json!({
         "version": version(sql)?,
         "services": services,
+        "deletions": super::service_delete::deletions_view(sql)?,
         "limits": {
             "databases_per_app": podster_core::app_services::MAX_DATABASES_PER_APP,
             "store_counted": true,
             "changes_per_day": podster_core::app_services::MAX_CHANGES_PER_DAY,
         },
     }))
+}
+
+/// The set as every read and change answers it.
+pub(super) fn read_view(sql: &SqlStorage) -> R<Value> {
+    view(sql)
 }
 
 /// `GET app-services`: binding names, kinds and states. `not_allowed` to anyone who sees nothing. Nobody's `Principal` is
@@ -384,8 +390,9 @@ fn record_of(service: &Service<'_>) -> Value {
 }
 
 /// The room's services, the day's changes and every release's record of its services, gone at a deleted room's erasure,
-/// in its transaction. **Each database's record (`app_service_resource`) is kept,** IDs only, so a billed database is
-/// never forgotten: the deletion job of a later slice deletes them and the rows with them.
+/// in its transaction. **Each database's record (`app_service_resource`, and `app_service_deletion` since slice 3) is
+/// kept,** IDs only, so a billed database is never forgotten: the room's delete owed every one of them at once
+/// (`service_delete::on_room_deleted`), and the deletion job deletes them after the erasure as before it.
 pub(super) fn forget(sql: &SqlStorage) -> R<()> {
     for table in [
         "app_service",
@@ -1014,7 +1021,7 @@ impl Workspace {
 
     /// Records a database made, by the ID D1 gave, only while the record is still creating under this name and the ID
     /// is of D1's form and no other record of the room holds it.
-    fn made_service_database(
+    pub(super) fn made_service_database(
         &self,
         service_id: &str,
         environment: Environment,
@@ -1034,9 +1041,10 @@ impl Workspace {
         in_txn(&self.state, move || {
             let taken = !rows(
                 &sql,
-                "SELECT 1 AS t FROM app_service_resource WHERE resource_id = ?
-                 UNION ALL SELECT 1 AS t FROM app_store WHERE store_id = ?",
-                vec![made.as_str().into(), made.as_str().into()],
+                "SELECT 1 AS t FROM app_service_resource WHERE resource_id = ?1
+                 UNION ALL SELECT 1 AS t FROM app_service_deletion WHERE resource_id = ?1
+                 UNION ALL SELECT 1 AS t FROM app_store WHERE store_id = ?1",
+                vec![made.as_str().into()],
             )?
             .is_empty();
             if taken {

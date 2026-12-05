@@ -373,6 +373,26 @@ pub fn read(envelope: &Envelope, result: &Described<'_>, id: &str, name: &str) -
     StoreRead::Unknown
 }
 
+/// A read by ID of a managed service's database (decision 279, slice 3), exactly as [`read`] reads a store's, for a name
+/// of a service database's form (`crate::app_services::is_resource_name`) instead of a store's.
+pub fn read_service(
+    envelope: &Envelope,
+    result: &Described<'_>,
+    id: &str,
+    name: &str,
+) -> StoreRead {
+    if !d1_id_form(id) || !crate::app_services::is_resource_name(name) {
+        return StoreRead::Unknown;
+    }
+    if envelope.succeeded() && result.id == Some(id) && result.name == Some(name) {
+        return StoreRead::Present;
+    }
+    if envelope.not_found() {
+        return StoreRead::Gone;
+    }
+    StoreRead::Unknown
+}
+
 /// What one page of the list adds, as the client read it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ListPage<'a> {

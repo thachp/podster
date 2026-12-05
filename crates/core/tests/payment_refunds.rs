@@ -32,6 +32,7 @@ fn facts() -> RefundFacts<'static> {
         ever_accepted: false,
         review_reason: None,
         dispute_open: false,
+        dispute_lost: false,
         release_confirmed: false,
         transfer: TransferStage::None,
         refund: RefundStage::None,
@@ -247,6 +248,18 @@ fn no_refund_while_a_transfer_may_exist_or_a_dispute_is_open() {
         }),
         Err(PaymentRefusal::Locked)
     );
+    // A dispute lost for part of the charge (slice P8c): a full refund would pay the payer twice, by anyone.
+    for facts in [facts(), by_operator()] {
+        assert_eq!(
+            decide_refund(&RefundFacts {
+                dispute_lost: true,
+                status: Status::NeedsReview,
+                review_reason: Some("refund_failed"),
+                ..facts
+            }),
+            Err(PaymentRefusal::Locked)
+        );
+    }
     assert_eq!(
         decide_refund(&RefundFacts {
             refund: RefundStage::Open,

@@ -102,6 +102,7 @@ mod payment_operator;
 mod payment_reads;
 mod payment_refunds;
 mod payment_release;
+mod payment_remainder;
 mod payments;
 use payments::PaymentRoute;
 mod person_invitations;
@@ -5179,6 +5180,12 @@ impl Workspace {
             let body: Value = serde_json::from_str(&req.text().await?)
                 .map_err(|_| ApiError::invalid_argument())?;
             return payment_reads::paid_work_check(&sql, &identity, &body);
+        }
+        // The tasks of a payee's records here, by ID, when their index of paid work is filled once (issue 846, slice P8c).
+        if path == payment_reads::INTERNAL_PAID_WORK_TASKS && method == Method::Post {
+            let body: Value = serde_json::from_str(&req.text().await?)
+                .map_err(|_| ApiError::invalid_argument())?;
+            return payment_reads::paid_work_tasks(&sql, &identity, &body);
         }
         if path == crate::INTERNAL_DOWNLOAD {
             let body: Value = serde_json::from_str(&req.text().await?)

@@ -258,8 +258,14 @@ fn settle_dispute_outcome(
 }
 
 /// A read of the refund of a record that isn't `refund_pending`: one refunded whose refund now reads failed, or one in
-/// review for an overdue refund that now settled.
-pub(super) fn refund_later(sql: &SqlStorage, row: &Value, stripe_status: Option<&str>) -> R<()> {
+/// review for an overdue refund that now settled, which is `refunded` only when the read shows the payer whole (`whole`,
+/// as `settle_refund_read` takes it).
+pub(super) fn refund_later(
+    sql: &SqlStorage,
+    row: &Value,
+    stripe_status: Option<&str>,
+    whole: bool,
+) -> R<()> {
     let id = text(&row["id"]).unwrap_or_default();
     let now = now();
     match after_refund_read(
@@ -268,6 +274,7 @@ pub(super) fn refund_later(sql: &SqlStorage, row: &Value, stripe_status: Option<
         stripe_status,
     ) {
         RefundLater::Nothing => Ok(()),
+        RefundLater::Refunded if !whole => Ok(()),
         RefundLater::Refunded => {
             exec(
                 sql,
@@ -710,7 +717,8 @@ fn commit_refund(sql: &SqlStorage, act: &Act, now: i64) -> R<Value> {
 }
 
 impl Workspace {
-    /// `crate::operator_payments`'s calls: the queue, settle, resume and refund.
+    /// `crate::operator_payments`'s calls: the queue, settle, resume, refund, close (slice P8b) and a remainder's refund
+    /// (slice P8c).
     pub(super) async fn payment_operator(&self, mut req: Request) -> R<Value> {
         let body: Value =
             serde_json::from_str(&req.text().await?).map_err(|_| ApiError::invalid_argument())?;
@@ -760,6 +768,8 @@ impl Workspace {
             "resume" => self.resume(act).await,
             // Slice P8b: closing a record held in review by design.
             "close" => self.close_payment(act).await,
+            // Slice P8c: refunding what a partly lost dispute left the payer short.
+            "refund_remainder" => self.refund_remainder(act).await,
             // Slice P8b: a `transfer_failed` record's refund, once Stripe's list shows no transfer.
             "refund"
                 if load_by_id(&sql, &act.payment)?

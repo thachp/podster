@@ -41,7 +41,7 @@ pub(super) enum Listed {
 }
 
 impl Listed {
-    fn found(&self) -> TransferFound<'_> {
+    pub(super) fn found(&self) -> TransferFound<'_> {
         match self {
             Listed::One(id) => TransferFound::One(id),
             Listed::NoneMade => TransferFound::None,

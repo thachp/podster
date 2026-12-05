@@ -37,6 +37,7 @@ pub mod payment_notices;
 pub mod payment_operator;
 pub mod payment_refunds;
 pub mod payment_release;
+pub mod payment_remainder;
 pub mod payments;
 pub mod payouts;
 pub mod preview;

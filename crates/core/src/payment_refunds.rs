@@ -153,6 +153,10 @@ pub struct RefundFacts<'a> {
     pub ever_accepted: bool,
     pub review_reason: Option<&'a str>,
     pub dispute_open: bool,
+    /// Whether a dispute on the charge is recorded lost (slice P8c): the payer took some of it back through the card network,
+    /// so a full refund would pay them twice. Only an operator's refund of the remainder
+    /// (`crate::payment_remainder`) gives back what's left.
+    pub dispute_lost: bool,
     /// Whether an operator confirmed the record's release.
     pub release_confirmed: bool,
     pub transfer: TransferStage,
@@ -161,7 +165,7 @@ pub struct RefundFacts<'a> {
 
 /// `refundTaskPayment`: the payer before acceptance, or an operator before any confirmed release. An operator who is the
 /// payer is held to the payer's rule; one who is the payee may refund, since a refund gives the payee nothing. Never while
-/// a transfer may exist, a dispute is open, or a refund is under way. Answers the attempt to make.
+/// a transfer may exist, a dispute is open or was lost (slice P8c), or a refund is under way. Answers the attempt to make.
 pub fn decide_refund(facts: &RefundFacts<'_>) -> Result<i64, PaymentRefusal> {
     let as_payer = facts.caller == facts.payer;
     if !as_payer && !facts.operator {
@@ -170,6 +174,7 @@ pub fn decide_refund(facts: &RefundFacts<'_>) -> Result<i64, PaymentRefusal> {
     if transfer_may_exist(facts.transfer)
         || facts.release_confirmed
         || facts.dispute_open
+        || facts.dispute_lost
         || facts.refund == RefundStage::Open
     {
         return Err(PaymentRefusal::Locked);

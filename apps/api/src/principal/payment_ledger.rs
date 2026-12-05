@@ -29,11 +29,14 @@ pub(crate) const CLOSE: &str = "/internal/payment-ledger-close";
 pub(crate) const REOPEN: &str = "/internal/payment-ledger-reopen";
 pub(crate) const ROOMS: &str = "/internal/payment-ledger-rooms";
 pub(crate) const FIND: &str = "/internal/payment-ledger-find";
+pub(crate) const PAYEE: &str = "/internal/payment-ledger-payee";
 /// How long after its reservation closed a room is still asked for the queue: a record can reach review after its close,
 /// such as one transferred whose charge was then refunded in Stripe's Dashboard.
 const RECENT_MS: i64 = 90 * podster_core::payments::DAY_MS;
 /// The most rooms one queue read asks.
 pub(crate) const MAX_ROOMS: i64 = 500;
+/// The most records one payee's list answers (slice P8c): the payee's own index keeps no more.
+pub(crate) const MAX_PAYEE_RECORDS: i64 = 500;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS payment_ledger (payment_id TEXT PRIMARY KEY CHECK (length(payment_id) = 36 AND substr(payment_id, 1, 4) = 'pay_'),
@@ -45,6 +48,7 @@ CREATE TABLE IF NOT EXISTS payment_ledger (payment_id TEXT PRIMARY KEY CHECK (le
   reserved_at INTEGER NOT NULL, closed_at INTEGER) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS payment_ledger_payer ON payment_ledger (payer_person_id, reserved_at);
 CREATE INDEX IF NOT EXISTS payment_ledger_payee ON payment_ledger (payee_person_id) WHERE open = 1;
+CREATE INDEX IF NOT EXISTS payment_ledger_payee_all ON payment_ledger (payee_person_id, reserved_at);
 CREATE TABLE IF NOT EXISTS payment_ledger_seq (payment_id TEXT PRIMARY KEY CHECK (length(payment_id) = 36 AND substr(payment_id, 1, 4) = 'pay_'),
   seq INTEGER NOT NULL CHECK (typeof(seq) = 'integer' AND seq >= 1)) WITHOUT ROWID;
 ";
@@ -87,7 +91,7 @@ fn applied(sql: &SqlStorage, payment: &str, seq: Option<i64>) -> R<()> {
 }
 
 pub(super) fn handles(path: &str) -> bool {
-    matches!(path, RESERVE | CLOSE | REOPEN | ROOMS | FIND)
+    matches!(path, RESERVE | CLOSE | REOPEN | ROOMS | FIND | PAYEE)
 }
 
 fn field<'a>(body: &'a Value, name: &str) -> R<&'a str> {
@@ -232,6 +236,21 @@ pub(super) fn find(sql: &SqlStorage, body: &Value) -> R<Value> {
         vec![payment.into()],
     )?;
     Ok(json!({ "workspace_id": found.first().map_or(Value::Null, |r| r["workspace_id"].clone()) }))
+}
+
+/// The records reserved with `payee` as their payee, open or closed, newest first, at most [`MAX_PAYEE_RECORDS`]: each one's
+/// ID, its room and when it was reserved, so the payee's own index of their paid work can be filled once for records
+/// locked before it was kept (slice P8c). Routing only, as the rest of the ledger is: each room answers its own record.
+pub(super) fn payee(sql: &SqlStorage, body: &Value) -> R<Value> {
+    exec(sql, SCHEMA, vec![])?;
+    let payee = field(body, "payee")?;
+    let found = rows(
+        sql,
+        "SELECT payment_id, workspace_id, reserved_at FROM payment_ledger WHERE payee_person_id = ?
+           ORDER BY reserved_at DESC, payment_id DESC LIMIT ?",
+        vec![payee.into(), MAX_PAYEE_RECORDS.into()],
+    )?;
+    Ok(json!({ "items": found }))
 }
 
 /// Calls the ledger named `name`: [`LEDGER`], or in test builds a room's own (`workspace::payments`).

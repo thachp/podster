@@ -84,8 +84,34 @@ fn a_transfer_from_money_in_doubt_closes_for_each_reason_it_was_held_for() {
 }
 
 #[test]
-fn no_transfer_closes_only_for_a_debit_that_failed_after_funding() {
+fn no_transfer_closes_for_a_failed_debit_a_dashboard_refund_or_a_charge_for_another_amount() {
     assert_eq!(decide_close(&none_made()), Ok(CloseTransfer::NoneMade));
+    // Slice P8c: a charge refunded in Stripe's Dashboard, or one for another amount, with no transfer made. Stripe must still
+    // show the payer whole (`close_finding`).
+    for reason in [REVIEW_REFUNDED_OUTSIDE, REVIEW_AMOUNT_MISMATCH] {
+        let held = CloseFacts {
+            review_reason: Some(reason),
+            ..none_made()
+        };
+        assert_eq!(decide_close(&held), Ok(CloseTransfer::NoneMade), "{reason}");
+        // Never while a refund of Podster's is under way, or a dispute is open.
+        for other in [
+            CloseFacts {
+                refund: RefundStage::Open,
+                ..held
+            },
+            CloseFacts {
+                dispute_status: Some("open"),
+                ..held
+            },
+        ] {
+            assert_eq!(
+                decide_close(&other),
+                Err(PaymentRefusal::Locked),
+                "{reason}"
+            );
+        }
+    }
     // After a refused attempt, only once its last call is an hour old.
     let refused = CloseFacts {
         transfer: TransferStage::Failed { attempt: 1 },
@@ -98,9 +124,8 @@ fn no_transfer_closes_only_for_a_debit_that_failed_after_funding() {
         ..refused
     };
     assert_eq!(decide_close(&recent), Err(PaymentRefusal::TransferUnclear));
+    // A lost dispute with no transfer stays for the remainder's refund (slice P8c), and the rest for their own ways out.
     for reason in [
-        REVIEW_REFUNDED_OUTSIDE,
-        REVIEW_AMOUNT_MISMATCH,
         REVIEW_DISPUTE_LOST,
         REVIEW_PAYEE_NOT_READY,
         REVIEW_FUNDED_30_DAYS,
@@ -430,6 +455,7 @@ fn failed_transfer() -> RefundFacts<'static> {
         ever_accepted: true,
         review_reason: None,
         dispute_open: false,
+        dispute_lost: false,
         release_confirmed: true,
         transfer: TransferStage::Failed { attempt: 1 },
         refund: RefundStage::None,
@@ -497,6 +523,10 @@ fn a_transfer_failed_record_is_refunded_by_an_operator_by_p7s_rules() {
         },
         RefundFacts {
             dispute_open: true,
+            ..failed_transfer()
+        },
+        RefundFacts {
+            dispute_lost: true,
             ..failed_transfer()
         },
         RefundFacts {

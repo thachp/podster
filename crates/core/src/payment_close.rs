@@ -4,7 +4,8 @@
 //! - **An operator's close** ([`decide_close`], [`close_finding`]): the way out of review for a record held there by design,
 //!   whose money is in doubt and which no other action may end. A transfer made from a charge whose money is in doubt
 //!   (a charge that failed or was for another amount, refunded in Stripe's Dashboard, or charged back by a lost dispute),
-//!   or a debit that failed after funding with no transfer made. Close moves no money: it records what Stripe holds, and
+//!   or, with no transfer made, a debit that failed after funding, a charge refunded in the Dashboard or a charge for
+//!   another amount (the last two from slice P8c). Close moves no money: it records what Stripe holds, and
 //!   only when Stripe shows the payer has their money back (the debit failed and its PaymentIntent is canceled, so it can't
 //!   be paid later; the charge was refunded in full and every refund on it succeeded; or every dispute on it was lost, for
 //!   amounts that with what was refunded cover the whole charge), with the record's transfers listed whole and matching
@@ -41,8 +42,14 @@ pub const CLOSABLE_WITH_TRANSFER: [&str; 4] = [
     REVIEW_DISPUTE_LOST,
 ];
 
-/// What holds a record with no transfer made in review that only a close ends: the debit failed after funding.
-pub const CLOSABLE_WITHOUT_TRANSFER: [&str; 1] = [REVIEW_PAYMENT_FAILED];
+/// What holds a record with no transfer made in review that only a close ends: the debit failed after funding, the charge
+/// was refunded in Stripe's Dashboard, or the charge was for another amount than the record's (slice P8c). The close still
+/// needs Stripe to show the payer has their money back.
+pub const CLOSABLE_WITHOUT_TRANSFER: [&str; 3] = [
+    REVIEW_PAYMENT_FAILED,
+    REVIEW_REFUNDED_OUTSIDE,
+    REVIEW_AMOUNT_MISMATCH,
+];
 
 /// What a record is held for: its review reason, or, when that is `transfer_outcome_unknown`, the cause kept beside it.
 pub fn held_for<'a>(reason: Option<&'a str>, cause: Option<&'a str>) -> Option<&'a str> {
@@ -357,6 +364,7 @@ pub fn decide_failed_transfer_refund(
         && facts.status == Status::TransferFailed
         && matches!(facts.transfer, TransferStage::Failed { .. })
         && !facts.dispute_open
+        && !facts.dispute_lost
         && facts.refund != RefundStage::Open;
     if !allowed {
         return Err(PaymentRefusal::Locked);

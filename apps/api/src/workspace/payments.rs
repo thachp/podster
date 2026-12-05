@@ -1187,12 +1187,12 @@ impl Workspace {
         if !store::is_initialized(&sql)? || store::needs_migration(&sql)? {
             return Ok(());
         }
-        let Some(stripe) = Stripe::from_env(&self.env) else {
+        let Some(stripe) = self.stripe() else {
             return Ok(());
         };
         let started = now();
         for record in due_records(&sql, started)? {
-            let read = match read_objects(&stripe, &record).await {
+            let read = match read_objects(&stripe.for_payment(&record.id), &record).await {
                 // What the read learned is indexed before it's kept, so a nudge for it can always find the room (F3).
                 Ok(read) => match self.index_learned(&record, &read).await {
                     Ok(()) => Ok(read),
@@ -1303,6 +1303,11 @@ impl Workspace {
             }
         }
         Ok(())
+    }
+
+    /// The Stripe client, its failures logged as this room's; `None` without a test key.
+    pub(super) fn stripe(&self) -> Option<Stripe> {
+        Stripe::from_env(&self.env).map(|stripe| stripe.in_room(self.room_id().ok()))
     }
 
     pub(super) fn room_id(&self) -> R<String> {
@@ -1586,8 +1591,11 @@ impl Workspace {
         if status_of(&row)? != Status::CheckoutOpen {
             return Err(refused(PaymentRefusal::Locked));
         }
-        let stripe = Stripe::from_env(&self.env).ok_or_else(payments_off)?;
         let payment = text(&row["id"]).unwrap_or_default();
+        let stripe = self
+            .stripe()
+            .ok_or_else(payments_off)?
+            .for_payment(&payment);
         let (url, expires_at) = match text(&row["checkout_session_id"]) {
             Some(session) => {
                 let answer = stripe

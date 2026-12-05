@@ -5280,7 +5280,7 @@ impl Workspace {
                         })
                         .and_then(|read| cycles::with_task(&sql, &view.caller, read))
                         // Its testing summary only where the agent sees the task, never through a tester row.
-                        .and_then(|read| testing::with_task(&sql, &view.caller, read))
+                        .and_then(|read| testing::with_task(&sql, &view.caller, true, read))
                         .and_then(|read| payments::with_task(&sql, read)),
                     [task, "messages"] => queries::list_messages(&sql, &view, task, &url),
                     _ => Err(ApiError::not_found()),
@@ -5473,7 +5473,7 @@ impl Workspace {
                     .and_then(|read| cycles::with_task(&sql, &who.caller, read))
                     .and_then(|read| specialists::with_task(&sql, &who.caller, read))
                     .and_then(|read| ideas::with_task(&sql, read))
-                    .and_then(|read| testing::with_task(&sql, &who.caller, read))
+                    .and_then(|read| testing::with_task(&sql, &who.caller, false, read))
                     // Whether it's paid and funded (issue 846, slice P5), for anyone who reads it, in a private room.
                     .and_then(|read| payments::with_task(&sql, read)),
                 // A task's payment record (issue 846, slice P5): people only, the whole record for its people.

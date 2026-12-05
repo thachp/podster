@@ -269,6 +269,47 @@ describe("derived status", () => {
   });
 });
 
+describe("the room's Testing page, bounded", () => {
+  it("looks at no more than 200 tasks a request, filters before the rest, and pages on through many tasks", async () => {
+    const r = await room();
+    await switchTesting(r, true);
+    const MANY = 250;
+    await inRoom(r.id, (sql) => {
+      for (let i = 0; i < MANY; i++) {
+        const id = `tsk_many_${String(i).padStart(4, "0")}`;
+        sql.exec("INSERT INTO task (id, title, instructions, acceptance_criteria, requester_id, reviewer_id, status, version, created_at, updated_at) VALUES (?, 'Many', 'x', NULL, ?, ?, 'open', 1, 1, 1)", id, r.owner.id, r.owner.id);
+        sql.exec(
+          "INSERT INTO qa_report (id, task_id, task_version, criteria_text, criteria_sha256, reporter_id, reporter_kind, by_assignee, method, overall, target_kind, submission_no, created_at) VALUES (?, ?, 1, NULL, ?, ?, 'person', 0, 'manual', 'pass', 'submission', 1, ?)",
+          `trp_${String(i).padStart(32, "0")}`, id, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", r.owner.id, i + 1);
+      }
+    });
+    // Everything: two full pages of 100, then the last 50.
+    const seen: string[] = [];
+    let page = await api(r.member, "GET", path(r, "/test-reports?limit=100"));
+    for (let pages = 0; pages < 5; pages++) {
+      expect(page.status, page.text).toBe(200);
+      seen.push(...page.body.tasks.map((t: any) => t.task_id));
+      if (page.body.next_before === undefined) break;
+      page = await api(r.member, "GET", path(r, `/test-reports?limit=100&before=${page.body.next_before}`));
+    }
+    expect(seen).toHaveLength(MANY);
+    expect(new Set(seen).size).toBe(MANY);
+    // A filter nothing matches: the first request stops at 200 tasks looked at, with nothing shown and a place to go on from.
+    const none = await api(r.member, "GET", path(r, "/test-reports?status=failed&limit=100"));
+    expect(none.body.tasks).toEqual([]);
+    expect(typeof none.body.next_before).toBe("number");
+    const rest = await api(r.member, "GET", path(r, `/test-reports?status=failed&limit=100&before=${none.body.next_before}`));
+    expect(rest.body).toMatchObject({ tasks: [] });
+    expect(rest.body.next_before).toBeUndefined();
+    // Each task's status there is the same as its own read's.
+    const one = seen[0];
+    const own = await api(r.member, "GET", path(r, `/tasks/${one}/test-reports`));
+    const listed = (await api(r.member, "GET", path(r, "/test-reports?limit=1"))).body.tasks[0];
+    expect(listed.task_id).toBe(one);
+    expect(listed.testing).toEqual(own.body.status);
+  });
+});
+
 describe("named testers", () => {
   it("lets a named guest read that task narrowly and report on it, and drops the row when they leave", async () => {
     const r = await room();

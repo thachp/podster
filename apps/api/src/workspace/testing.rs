@@ -37,6 +37,8 @@ const RELEASES_READ: i64 = 500;
 const PAGE: i64 = 50;
 /// The largest page a caller may ask for.
 const MAX_PAGE: i64 = 100;
+/// The tasks the Testing page looks at in one request, whatever its filter.
+const MAX_EXAMINED: usize = 200;
 /// A UTC day, in milliseconds.
 const DAY_MS: i64 = 86_400_000;
 
@@ -166,58 +168,57 @@ pub(super) fn on_departure(sql: &SqlStorage, principal: &str) -> R<()> {
 
 // ---- What the room knows of a task's versions ----
 
-/// The task's commit as merged, when its merge succeeded.
-fn merge_sha(sql: &SqlStorage, task_id: &str) -> R<Option<String>> {
-    Ok(rows(
-        sql,
-        "SELECT merge_sha FROM task_change WHERE task_id = ? AND merge_state = 'succeeded' AND merge_sha IS NOT NULL",
-        vec![task_id.into()],
-    )?
-    .first()
-    .and_then(|row| text(&row["merge_sha"])))
+/// One of the room's releases, as read once for every task a request looks at.
+struct RawRelease {
+    id: String,
+    commit: String,
+    task_id: Option<String>,
+    preview: bool,
+    reached: bool,
+    build_id: Option<String>,
+    /// The preview a production release was made from: its ID, task and commit.
+    parent: Option<(String, Option<String>, String)>,
 }
 
-/// The room's releases, newest first, as core reads them for one task: at most [`RELEASES_READ`] of the newest, and the
-/// release `named`, whatever its age. A release contains the task's change when it was made for the task, its commit is
-/// the task's merge, or the job found the merge in it (`preview_merge_check`, as `getPreview`'s merges are read); a
-/// production release made from a preview contains what that preview does.
-fn releases(
-    sql: &SqlStorage,
-    task_id: &str,
-    merge: Option<&str>,
-    named: Option<&str>,
-) -> R<Vec<KnownRelease>> {
-    let contains = "(r.task_id = ?1
-        OR r.commit_sha = ?2
-        OR EXISTS (SELECT 1 FROM preview_merge_check k WHERE k.release_id = r.id AND k.task_id = ?1 AND k.merge_sha = ?2 AND k.contains = 1)
-        OR EXISTS (SELECT 1 FROM release_from_preview f JOIN release p ON p.id = f.preview_release_id
-             WHERE f.release_id = r.id AND (p.task_id = ?1 OR p.commit_sha = ?2
-               OR EXISTS (SELECT 1 FROM preview_merge_check k WHERE k.release_id = p.id AND k.task_id = ?1 AND k.merge_sha = ?2 AND k.contains = 1))))";
-    let found = rows(
-        sql,
-        &format!(
-            "SELECT r.seq, r.id, r.commit_sha, r.state, r.served_at, b.build_id,
-               EXISTS (SELECT 1 FROM release_environment e WHERE e.release_id = r.id AND e.environment = 'preview') AS preview,
-               {contains} AS contains_task
-             FROM release r LEFT JOIN release_build b ON b.release_id = r.id
-             WHERE r.seq IN (SELECT seq FROM release ORDER BY seq DESC LIMIT {RELEASES_READ}) OR r.id = ?3
-             ORDER BY r.seq DESC"
-        ),
-        vec![task_id.into(), opt(&merge.map(str::to_string)), opt(&named.map(str::to_string))],
-    )?;
-    Ok(found
+/// The room's releases and merges, read once a request (TESTING.md section 5): at most [`RELEASES_READ`] of the newest
+/// releases and the one named, newest first; each task's merge commit; and which merges the job found in which preview.
+/// A release contains a task's change when it was made for the task, its commit is the task's merge, or the job found the
+/// merge in it (`preview_merge_check`, as `getPreview`'s merges are read); a production release made from a preview
+/// contains what that preview does.
+struct RoomVersions {
+    releases: Vec<RawRelease>,
+    merges: std::collections::HashMap<String, String>,
+    found: std::collections::HashSet<(String, String, String)>,
+}
+
+impl RoomVersions {
+    fn read(sql: &SqlStorage, named: Option<&str>) -> R<RoomVersions> {
+        let chosen = format!(
+            "(SELECT id FROM release WHERE seq IN (SELECT seq FROM release ORDER BY seq DESC LIMIT {RELEASES_READ}) OR id = ?1)"
+        );
+        let named_value = opt(&named.map(str::to_string));
+        let releases = rows(
+            sql,
+            &format!(
+                "SELECT r.id, r.commit_sha, r.task_id, r.state, r.served_at, b.build_id,
+                   EXISTS (SELECT 1 FROM release_environment e WHERE e.release_id = r.id AND e.environment = 'preview') AS preview,
+                   p.id AS parent_id, p.task_id AS parent_task, p.commit_sha AS parent_commit
+                 FROM release r LEFT JOIN release_build b ON b.release_id = r.id
+                   LEFT JOIN release_from_preview f ON f.release_id = r.id LEFT JOIN release p ON p.id = f.preview_release_id
+                 WHERE r.id IN {chosen} ORDER BY r.seq DESC"
+            ),
+            vec![named_value.clone()],
+        )?
         .iter()
         .filter_map(|row| {
             let preview = int(&row["preview"]) == 1;
             let state = row["state"].as_str().unwrap_or_default();
             let ever_served = !row["served_at"].is_null();
-            Some(KnownRelease {
+            Some(RawRelease {
                 id: text(&row["id"])?,
-                kind: if preview {
-                    ReleaseKind::Preview
-                } else {
-                    ReleaseKind::Production
-                },
+                commit: text(&row["commit_sha"])?,
+                task_id: text(&row["task_id"]),
+                preview,
                 // A preview that reached `served`; a production release that was or is live.
                 reached: if preview {
                     state == "served" || ever_served
@@ -225,33 +226,105 @@ fn releases(
                     matches!(state, "live" | "served") || ever_served
                 },
                 build_id: text(&row["build_id"]),
-                commit_sha: text(&row["commit_sha"])?,
-                contains_task: int(&row["contains_task"]) == 1,
+                parent: match (text(&row["parent_id"]), text(&row["parent_commit"])) {
+                    (Some(id), Some(commit)) => Some((id, text(&row["parent_task"]), commit)),
+                    _ => None,
+                },
             })
         })
-        .collect())
+        .collect();
+        let merges = rows(
+            sql,
+            "SELECT task_id, merge_sha FROM task_change WHERE merge_state = 'succeeded' AND merge_sha IS NOT NULL",
+            vec![],
+        )?
+        .iter()
+        .filter_map(|row| Some((text(&row["task_id"])?, text(&row["merge_sha"])?)))
+        .collect();
+        let found = rows(
+            sql,
+            &format!(
+                "SELECT release_id, task_id, merge_sha FROM preview_merge_check WHERE contains = 1 AND (release_id IN {chosen}
+                   OR release_id IN (SELECT preview_release_id FROM release_from_preview WHERE release_id IN {chosen}))"
+            ),
+            vec![named_value],
+        )?
+        .iter()
+        .filter_map(|row| Some((text(&row["release_id"])?, text(&row["task_id"])?, text(&row["merge_sha"])?)))
+        .collect();
+        Ok(RoomVersions {
+            releases,
+            merges,
+            found,
+        })
+    }
+
+    /// Whether one release (by its ID, task and commit) contains the task's change.
+    fn holds(
+        &self,
+        id: &str,
+        made_for: Option<&str>,
+        commit: &str,
+        task: &str,
+        merge: Option<&str>,
+    ) -> bool {
+        made_for == Some(task)
+            || merge == Some(commit)
+            || merge.is_some_and(|m| {
+                self.found
+                    .contains(&(id.to_string(), task.to_string(), m.to_string()))
+            })
+    }
+
+    /// Everything the room records of one task's versions.
+    fn of_task(&self, sql: &SqlStorage, task_id: &str) -> R<TaskVersions> {
+        let submissions = rows(
+            sql,
+            "SELECT submission_no, commit_sha FROM submission WHERE task_id = ? ORDER BY submission_no",
+            vec![task_id.into()],
+        )?
+        .iter()
+        .filter_map(|row| {
+            let no = u32::try_from(int(&row["submission_no"])).ok()?;
+            Some((no, text(&row["commit_sha"])))
+        })
+        .collect();
+        let merge = self.merges.get(task_id).cloned();
+        let releases = self
+            .releases
+            .iter()
+            .map(|r| KnownRelease {
+                id: r.id.clone(),
+                kind: if r.preview {
+                    ReleaseKind::Preview
+                } else {
+                    ReleaseKind::Production
+                },
+                reached: r.reached,
+                build_id: r.build_id.clone(),
+                commit_sha: r.commit.clone(),
+                contains_task: self.holds(
+                    &r.id,
+                    r.task_id.as_deref(),
+                    &r.commit,
+                    task_id,
+                    merge.as_deref(),
+                ) || r.parent.as_ref().is_some_and(|(id, made_for, commit)| {
+                    self.holds(id, made_for.as_deref(), commit, task_id, merge.as_deref())
+                }),
+            })
+            .collect();
+        Ok(TaskVersions {
+            submissions,
+            merge_sha: merge,
+            releases,
+        })
+    }
 }
 
 /// Everything the room records of a task's versions (section 5).
 fn task_versions(sql: &SqlStorage, task_id: &str, named: Option<&str>) -> R<TaskVersions> {
-    let submissions = rows(
-        sql,
-        "SELECT submission_no, commit_sha FROM submission WHERE task_id = ? ORDER BY submission_no",
-        vec![task_id.into()],
-    )?
-    .iter()
-    .filter_map(|row| {
-        let no = u32::try_from(int(&row["submission_no"])).ok()?;
-        Some((no, text(&row["commit_sha"])))
-    })
-    .collect();
-    let merge = merge_sha(sql, task_id)?;
-    let releases = releases(sql, task_id, merge.as_deref(), named)?;
-    Ok(TaskVersions {
-        submissions,
-        merge_sha: merge,
-        releases,
-    })
+    RoomVersions::read(sql, named)?.of_task(sql, task_id)
 }
 
 // ---- Reads ----
@@ -270,10 +343,13 @@ fn recorded(row: &Value) -> Option<RecordedReport> {
     })
 }
 
-/// A task's testing summary (the contract's `TaskTestingSummary`): its status worked out now, never stored, from its
-/// newest report on its current target with its current criteria; the report that status comes from; how many reports it
-/// has; and its named testers. It gates nothing.
-fn summary(sql: &SqlStorage, task: &Task) -> R<Value> {
+/// A task's testing status, worked out now and never stored, from its newest report on its current target with its current
+/// criteria; the report that status comes from (for `stale`, the newest); and how many reports it has.
+fn status_of(
+    sql: &SqlStorage,
+    task: &Task,
+    room: &RoomVersions,
+) -> R<(TestingStatus, Option<String>, usize)> {
     let found = rows(
         sql,
         "SELECT id, overall, build_id, commit_sha, target_kind, submission_no, criteria_sha256 FROM qa_report
@@ -284,11 +360,10 @@ fn summary(sql: &SqlStorage, task: &Task) -> R<Value> {
         .iter()
         .filter_map(|row| Some((text(&row["id"])?, recorded(row)?)))
         .collect();
-    let current = current_target(&task_versions(sql, &task.id, None)?);
+    let current = current_target(&room.of_task(sql, &task.id)?);
     let hash = criteria_sha256(criteria_of(task));
     let all: Vec<RecordedReport> = reports.iter().map(|(_, r)| r.clone()).collect();
     let status = derived_status(&all, &current, &hash);
-    // The report the status comes from: the first, newest first, that alone gives it; for `stale`, the newest.
     let from = match status {
         TestingStatus::Untested => None,
         TestingStatus::Stale => reports.first().map(|(id, _)| id.clone()),
@@ -297,17 +372,38 @@ fn summary(sql: &SqlStorage, task: &Task) -> R<Value> {
             .find(|(_, r)| derived_status(std::slice::from_ref(r), &current, &hash) == status)
             .map(|(id, _)| id.clone()),
     };
+    Ok((status, from, reports.len()))
+}
+
+/// The contract's `TaskTestingSummary` from a worked-out status, with the task's named testers. It gates nothing.
+fn summary_json(
+    sql: &SqlStorage,
+    task: &Task,
+    (status, from, count): (TestingStatus, Option<String>, usize),
+) -> R<Value> {
     Ok(json!({
         "status": status.name(),
         "report_id": from,
-        "reports": reports.len(),
+        "reports": count,
         "tester_ids": testers_of(sql, &task.id)?,
     }))
 }
 
+/// A task's testing summary, for one task's read.
+fn summary(sql: &SqlStorage, task: &Task) -> R<Value> {
+    let room = RoomVersions::read(sql, None)?;
+    summary_json(sql, task, status_of(sql, task, &room)?)
+}
+
 /// Adds `testing` to a task's read (`getTask`), while the room has ever switched Testing, for anyone the read already let
-/// see the task. An oversight read comes here with its oversight caller, so it shows only what the agent sees.
-pub(super) fn with_task(sql: &SqlStorage, caller: &Caller, mut read: Value) -> R<Value> {
+/// see the task. `oversight` is an organization admin's read-only oversight of its agent (decision 7; TESTING.md section 9.5):
+/// it comes with its oversight caller and is decided by `can_see_task` alone, never through a tester row.
+pub(super) fn with_task(
+    sql: &SqlStorage,
+    caller: &Caller,
+    oversight: bool,
+    mut read: Value,
+) -> R<Value> {
     if !ever_switched(sql)? {
         return Ok(read);
     }
@@ -316,7 +412,7 @@ pub(super) fn with_task(sql: &SqlStorage, caller: &Caller, mut read: Value) -> R
     };
     if let Some(task) = load_task(sql, &id)? {
         // Never through a tester row: the read was already decided, and this only reports on it.
-        if can_see_task(caller, &task) || is_named_tester(sql, caller, &id)? {
+        if can_see_task(caller, &task) || (!oversight && is_named_tester(sql, caller, &id)?) {
             read["testing"] = summary(sql, &task)?;
         }
     }
@@ -489,7 +585,9 @@ pub(super) fn read_report(
 
 /// `listTestReports`: the room's Testing page, people only. One row a task with reports the caller may read now, newest
 /// report first, with its derived status; `status` narrows to one. Paged by the task's newest report's place, which no other
-/// task shares.
+/// task shares. Its cost is bounded: the room's releases and merges are read once a request, the status filter applies
+/// before a row's testers, latest report and key are read, and at most [`MAX_EXAMINED`] tasks are looked at a request.
+/// Past that a short page carries `next_before` from the last task looked at, so the reader goes on from there.
 pub(super) fn read_room_page(sql: &SqlStorage, who: &Participant, url: &Url) -> R<Value> {
     person_only(&who.caller)?;
     let wanted = match query_str(url, "status") {
@@ -500,12 +598,25 @@ pub(super) fn read_room_page(sql: &SqlStorage, who: &Participant, url: &Url) -> 
     let before = query_int(url, "before")?.unwrap_or(i64::MAX);
     let found = rows(
         sql,
-        "SELECT task_id, count(*) AS n, max(rowid) AS at FROM qa_report GROUP BY task_id HAVING max(rowid) < ? ORDER BY at DESC",
+        &format!("SELECT task_id, count(*) AS n, max(rowid) AS at FROM qa_report GROUP BY task_id HAVING max(rowid) < ? ORDER BY at DESC LIMIT {}", MAX_EXAMINED + 1),
         vec![before.into()],
     )?;
+    let room = RoomVersions::read(sql, None)?;
     let mut tasks = Vec::new();
-    let mut more = false;
-    for row in &found {
+    let mut next = None;
+    for (examined, row) in found.iter().enumerate() {
+        if tasks.len() == limit || examined == MAX_EXAMINED {
+            // More may follow: from the last row shown, or the last task looked at.
+            next = Some(if tasks.len() == limit {
+                tasks
+                    .last()
+                    .map(|(at, _): &(Value, Value)| at.clone())
+                    .unwrap_or(Value::Null)
+            } else {
+                found[examined - 1]["at"].clone()
+            });
+            break;
+        }
         let Some(task_id) = text(&row["task_id"]) else {
             continue;
         };
@@ -516,13 +627,9 @@ pub(super) fn read_room_page(sql: &SqlStorage, who: &Participant, url: &Url) -> 
         if !may_read_reports(&who.caller, &task, named) {
             continue;
         }
-        let testing = summary(sql, &task)?;
-        if wanted.is_some_and(|w| testing["status"].as_str() != Some(w.name())) {
+        let status = status_of(sql, &task, &room)?;
+        if wanted.is_some_and(|w| status.0 != w) {
             continue;
-        }
-        if tasks.len() == limit {
-            more = true;
-            break;
         }
         let latest = rows(
             sql,
@@ -538,7 +645,7 @@ pub(super) fn read_room_page(sql: &SqlStorage, who: &Participant, url: &Url) -> 
                 "latest_report_id": latest.map_or(Value::Null, |l| l["id"].clone()),
                 "latest_reporter_id": latest.map_or(Value::Null, |l| l["reporter_id"].clone()),
                 "latest_at": latest.map_or(Value::Null, |l| l["created_at"].clone()),
-                "testing": testing,
+                "testing": summary_json(sql, &task, status)?,
             }),
         ));
     }
@@ -546,10 +653,8 @@ pub(super) fn read_room_page(sql: &SqlStorage, who: &Participant, url: &Url) -> 
         "enabled": enabled(sql)?,
         "tasks": tasks.iter().map(|(_, t)| t.clone()).collect::<Vec<_>>(),
     });
-    if more {
-        if let Some((at, _)) = tasks.last() {
-            answer["next_before"] = at.clone();
-        }
+    if let Some(at) = next.filter(|at| !at.is_null()) {
+        answer["next_before"] = at;
     }
     Ok(answer)
 }
@@ -678,7 +783,7 @@ pub(super) fn handle_set_testers(
         )?;
     }
     let read = queries::get_task(sql, who, task_id, false)?;
-    with_task(sql, caller, read)
+    with_task(sql, caller, false, read)
 }
 
 /// Whether the caller may still read the task's reports, asked again before a stored report is replayed to them.

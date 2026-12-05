@@ -145,10 +145,10 @@ describe("the switch", () => {
 describe("who may change them", () => {
   it("the owner and an admin, as people; the set's version rises on each change, and disconnecting keeps the service", async () => {
     const r = await room();
-    expect((await read(r)).body).toEqual({ version: 0, services: [], limits: LIMITS });
+    expect((await read(r)).body).toEqual({ version: 0, services: [], deletions: [], limits: LIMITS });
     const added = await add(r, "ORDERS", 0);
     expect(added.status, added.text).toBe(200);
-    expect(added.body).toEqual({ version: 1, limits: LIMITS, services: [
+    expect(added.body).toEqual({ version: 1, limits: LIMITS, deletions: [], services: [
       { id: expect.stringMatching(/^svc_[0-9a-f]{32}$/), binding: "ORDERS", kind: "d1", state: "connected", added_by: r.owner.id, added_at: expect.any(Number), updated_at: expect.any(Number), preview: NONE, production: NONE },
     ] });
     const off = await act(r, "ORDERS", "disconnect", 1, r.admin);

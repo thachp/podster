@@ -457,4 +457,44 @@ describe("logs", () => {
     expect(logged).toContain('"at":"payouts.read_failed"');
     for (const banned of ["connect.stripe.com", link.body.url, "rk_test_", "Bearer", "api.stripe.com", "currently_due", "external_account"]) expect(logged, banned).not.toContain(banned);
   });
+
+  it("name Stripe's status, error type and code when Stripe refuses a call, by IDs only, and answer as before (P10)", async () => {
+    const lines: string[] = [];
+    for (const level of ["log", "info", "warn", "error", "debug"] as const) vi.spyOn(console, level).mockImplementation((...args: unknown[]) => void lines.push(args.map(String).join(" ")));
+    const failed = () => lines.filter((line) => line.includes('"at":"stripe.failed"')).map((line) => JSON.parse(line));
+
+    // A key missing Accounts write, as P10's staging run had: the person is still answered provider_unavailable.
+    const who = newPerson();
+    await flag(OP1, who.id, "payouts", true);
+    await fault(`podster:${who.id}:create_account`, "permission");
+    const refused = await onboard(who);
+    expect([refused.status, refused.code]).toEqual([502, "provider_unavailable"]);
+    expect(refused.text).not.toContain("permission");
+    expect(failed()).toEqual([
+      { at: "stripe.failed", endpoint: "accounts.create", failure: "status", status: 403, type: "invalid_request_error", code: "more_permissions_required", room: null, payment: null, person: who.id },
+    ]);
+
+    // A read of the account refused the same way names the read, and the person whose account it is.
+    const { who: other, account } = await onboarded();
+    lines.length = 0;
+    await fault(account, "permission");
+    await deliver(accountUpdated(account));
+    await alarmPass(principal(other.id));
+    expect(failed()).toEqual([
+      { at: "stripe.failed", endpoint: "accounts.retrieve", failure: "status", status: 403, type: "invalid_request_error", code: "more_permissions_required", room: null, payment: null, person: other.id },
+    ]);
+
+    // A type or code that isn't a fixed lower-case word is logged as `other`, never as Stripe wrote it.
+    const odd = newPerson();
+    await flag(OP1, odd.id, "payouts", true);
+    lines.length = 0;
+    await fault(`podster:${odd.id}:create_account`, "odd_error");
+    expect((await onboard(odd)).code).toBe("provider_unavailable");
+    expect(failed()).toEqual([
+      { at: "stripe.failed", endpoint: "accounts.create", failure: "status", status: 403, type: "other", code: "other", room: null, payment: null, person: odd.id },
+    ]);
+
+    const logged = lines.join("\n");
+    for (const banned of ["required permissions", "rk_test_", "acct_FakePlatform", account, "stripe.com", "req_FakeLog", "podster:", "Invalid Request", "Bearer"]) expect(logged, banned).not.toContain(banned);
+  });
 });

@@ -176,6 +176,15 @@ const ERASED: &[&str] = &[
     "idea_block",
     "idea_settings",
     "idea_agent_settings",
+    // The room's Testing (TESTING.md, section 9.5; issue 976, step 108): each item, piece of evidence and link names a report,
+    // and a report, a link and a tester name a task, so they go before the reports, and the reports before the tasks. The
+    // switch names who last changed it, by ID.
+    "qa_report_task",
+    "qa_report_evidence",
+    "qa_report_item",
+    "qa_report",
+    "task_tester",
+    "testing_setting",
     "task",
 ];
 
@@ -221,6 +230,9 @@ pub(super) fn handle(sql: &SqlStorage, who: &Participant, body: &Value, now: i64
            SELECT id, assignee_id, updated_at FROM task WHERE status = 'completed' AND assignee_id IS NOT NULL",
         vec![],
     )?;
+    // Every managed service gone and its databases owed at once (issue 892, slice 3), before the label retires, so the
+    // cause is the room's and an operator's restore brings the room back with none.
+    super::service_delete::on_room_deleted(sql, now)?;
     // The app, its preview and its label, in this transaction (ADR 0010; decision 204). A room with no release configuration
     // has nothing to unpublish there, and still has any current label retired, so a store is never left behind.
     takedown::unpublish_for(

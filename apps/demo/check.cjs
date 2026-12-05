@@ -622,10 +622,50 @@ console.log('AUTH-OK');
   // Off again: sending stops, triage and the sender's own list stay.
   location.hash = '#settings'; __t.fromHash(); click({ act: 'ideas-toggle' }); want('off again', html, 'aria-label="Ideas" aria-checked="false"');
   c = page('rosa'); want('off sender', c, 'Ideas are off', 'IDEA-0004'); none('off sender', c, 'data-act="idea-new"');
-  c = page('elena'); want('off triager', c, 'Ideas are off.', 'id="ideastab-inbox"'); want('off sidebar', side(), 'href="#ideas"');
+  c = page('elena'); want('off triager', c, 'Ideas are off.', 'id="ideastab-inbox"'); none('off sidebar', side(), 'href="#ideas"'); // issue 958: off leaves the sidebar
 
   // Reset.
   S.tasks = S.tasks.filter((t) => !t.fromIdea || t.id <= 22); S.tasks.forEach((t) => { delete t.fromIdea; });
   S.ideas = { on: false, ever: false, limit: 3, as: 'elena', tab: 'inbox', f: 'new', list: [], blocked: [], sel: null, act: null, acc: null, rej: '', dup: '', ask: null, race: null, form: null }; S.as = 'elena'; S.modal = null; S.trouble.ideaRace = false;
   console.log('IDEAS-OK'); }
+{ // Settings › General › Features (issue 958): Cycles, Ideas, Decisions and Ship in that order, in one section; one toast per saved change,
+  // nothing under the switch, and a failed save says so in a toast and leaves the switch where it was.
+  const S = __t.S; S.as = 'elena'; S.modal = null; S.palette = false; S.drawer = null; S.trouble.existingRepo = false; S.trouble.featureFail = false;
+  S.shipOn = true; S.shipAsk = null; S.cyclesOn = false; S.decisionsOn = true;
+  const click = (ds) => { const el = { dataset: ds, tagName: 'BUTTON', getAttribute: () => null, closest: (q) => q === '[data-act]' ? el : null }; for (const fn of global.__on.click) fn({ target: el, preventDefault() {} }); };
+  const fail = (m) => { throw new Error('features: ' + m); };
+  const side = () => html.slice(html.indexOf('<aside'), html.indexOf('</aside>'));
+  const toastNow = () => { const m = html.match(/<div class="toast" role="status">([^<]*)<\/div>/); return m ? m[1] : null; };
+  location.hash = '#settings'; S.setTab = 'general'; __t.fromHash();
+  for (const gone of ['>Planning</span>', '>Shipping</span>']) if (html.indexOf(gone) >= 0) fail('old section ' + gone);
+  const sec = html.slice(html.indexOf('id="features-h">Features</span>'), html.indexOf('</section>', html.indexOf('id="features-h"')));
+  if (!sec) fail('no Features section');
+  const order = ['Cycles', 'Ideas', 'Decisions', 'Ship'].map((n) => sec.indexOf('aria-label="' + n + '"'));
+  if (order.some((x) => x < 0) || order.some((x, i) => i && x < order[i - 1])) fail('order ' + order);
+  for (const n of ['Cycles', 'Ideas', 'Decisions', 'Ship']) if ((html.match(new RegExp('role="switch" aria-label="' + n + '"', 'g')) || []).length !== 1) fail('one ' + n + ' switch');
+  // Ideas off: the exact toast, no message under the switch, and Ideas leaves the sidebar.
+  click({ act: 'ideas-toggle' }); __t.render(); if (!S.ideas.on || side().indexOf('href="#ideas"') < 0) fail('ideas on');
+  click({ act: 'ideas-toggle' }); __t.render();
+  if (toastNow() !== 'Ideas turned off. New submissions are closed, and existing ideas are kept.') fail('ideas off toast: ' + toastNow());
+  if (side().indexOf('href="#ideas"') >= 0) fail('ideas off still in the sidebar');
+  if (html.indexOf('aria-label="Ideas" aria-checked="false"') < 0) fail('ideas switch stays to turn it back on');
+  if (html.indexOf('Turning cycles off hides them.') >= 0) fail('inline message under a switch');
+  // Each switch toasts its feature and new state.
+  click({ act: 'cycles-toggle' }); __t.render(); if (!/^Cycles turned on\./.test(toastNow())) fail('cycles toast');
+  click({ act: 'decisions-toggle' }); __t.render(); if (S.decisionsOn || !/^Decisions turned off\./.test(toastNow())) fail('decisions toast');
+  click({ act: 'decisions-toggle' }); __t.render(); if (!S.decisionsOn || !/^Decisions turned on\./.test(toastNow())) fail('decisions on');
+  click({ act: 'ship-toggle' }); click({ act: 'ship-off-go' }); __t.render(); if (S.shipOn || !/^Ship turned off\./.test(toastNow())) fail('ship toast');
+  click({ act: 'ship-toggle' }); __t.render(); if (!S.shipOn || !/^Ship turned on\./.test(toastNow())) fail('ship on');
+  // A member can't flip Decisions; it says who can.
+  S.as = 'marco'; __t.render(); if (html.indexOf('title="Only Elena or a human admin can do this" data-act="decisions-toggle"') < 0) fail('member decisions'); S.as = 'elena';
+  // A failed save: an error toast, and every switch stays where it was.
+  S.trouble.featureFail = true; const before = [S.cyclesOn, S.ideas.on, S.decisionsOn, S.shipOn];
+  for (const a of ['cycles-toggle', 'ideas-toggle', 'decisions-toggle']) { click({ act: a }); __t.render(); if (!/^Couldn't turn \w+ (on|off)\. Nothing changed/.test(toastNow() || '')) fail('fail toast ' + a); }
+  click({ act: 'ship-toggle' }); click({ act: 'ship-off-go' }); __t.render(); if (!/^Couldn't turn Ship off\./.test(toastNow() || '')) fail('fail toast ship');
+  if (String([S.cyclesOn, S.ideas.on, S.decisionsOn, S.shipOn]) !== String(before)) fail('a failed save changed a switch');
+  // Reset.
+  S.trouble.featureFail = false; S.cyclesOn = false; S.decisionsOn = true; S.shipOn = true; S.shipAsk = null; S.toast = '';
+  S.tasks = S.tasks.filter((t) => !t.fromIdea || t.id <= 22); S.tasks.forEach((t) => { delete t.fromIdea; });
+  S.ideas = { on: false, ever: false, limit: 3, as: 'elena', tab: 'inbox', f: 'new', list: [], blocked: [], sel: null, act: null, acc: null, rej: '', dup: '', ask: null, race: null, form: null };
+  console.log('FEATURES-OK'); }
 process.exit(0);

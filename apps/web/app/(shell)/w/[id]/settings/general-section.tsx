@@ -9,6 +9,7 @@ import { membersOf } from "../team/model";
 import { Group, ONLY_MANAGERS, ONLY_MEMBERS, settled } from "./group";
 import { releaseAvailability, type ReleaseConfig } from "./release-model";
 import { CompactRow } from "./compact-row";
+import { FeatureToasts } from "./feature-toasts";
 import { availability, type RoomRepository } from "./repository-model";
 import { PlanningSwitch } from "./planning-switch";
 import { decisionsText, IDEAS_LIMIT_TEXT, ideasText, planningText, shipText } from "./planning-text";
@@ -29,7 +30,7 @@ const visibilityAction = (isOwner: boolean, isPublic: boolean) => (isOwner || is
 
 /**
  * Settings · General (after `apps/demo`'s `generalTab()`, 2026-11-29; compact rows since issue 739): the workroom at a glance,
- * its name and owner, Planning's Cycles and Decisions switches, and "When it's done". Every value comes from a read another screen already
+ * its name and owner, Features' Cycles, Ideas, Decisions and Ship switches (issue 958), and "When it's done". Every value comes from a read another screen already
  * makes, and is shown only where that read answers this viewer: who can see it from the visibility read (a member gets the
  * value alone, decision 275; a guest is refused), the repository from its read (refused to anyone who doesn't see the whole
  * room), and where it goes live and who approves a release from release's configuration, which answers only the owner and
@@ -158,37 +159,38 @@ export async function generalSection(id: string, room: Workroom): Promise<React.
         ) : null}
       </Group>
 
-      {/* Cycles (CYCLES.md): off until the owner or a human admin turns them on, and read by everyone else in the room. Decisions
-          (issue 837) sits beside it with the same switch. */}
-      <Group id="general-planning" label="Planning">
-        <CompactRow label="Cycles" description={planningText(room.cycles_enabled === true)}>
-          <PlanningSwitch roomId={id} on={room.cycles_enabled === true} policyVersion={room.policy_version} manages={manages} archived={archived} />
-        </CompactRow>
-        {/* Ideas (issue 919, IDEAS.md section 2; the demo's `ideasSettingRows()`): off by default, beside Cycles, and the owner's
-            alone, as the server's `can.switch` says. Its monthly limit shows while it's on. */}
-        {ideas || ideasOutage ? (
-          <CompactRow label="Ideas" description={ideasText(ideas?.enabled === true)}>
-            {ideas ? <PlanningSwitch setting="ideas" roomId={id} on={ideas.enabled} policyVersion={ideas.policy_version ?? null} manages={ideas.can.switch && ideas.policy_version !== undefined} archived={archived} /> : <ReadFailure />}
+      {/* Features (issue 958, the demo's `featuresSection()`): the room's feature switches in one place, Cycles, Ideas, Decisions
+          and Ship in that order. Each keeps its own rule for who may change it, and Rust decides each change again. A change says
+          so in one toast once it saves, and a failure says so in a toast while the switch keeps the saved state. */}
+      <FeatureToasts>
+        <Group id="general-features" label="Features">
+          {/* Cycles (CYCLES.md): off until the owner or a human admin turns them on, and read by everyone else in the room. */}
+          <CompactRow label="Cycles" description={planningText(room.cycles_enabled === true)}>
+            <PlanningSwitch roomId={id} on={room.cycles_enabled === true} policyVersion={room.policy_version} manages={manages} archived={archived} />
           </CompactRow>
-        ) : null}
-        {ideas?.enabled ? (
-          <CompactRow label="Ideas per person each month" description={IDEAS_LIMIT_TEXT}>
-            <IdeasLimit roomId={id} limit={ideas.monthly_limit} policyVersion={ideas.policy_version ?? null} mayChange={ideas.can.switch} archived={archived} />
+          {/* Ideas (issue 919, IDEAS.md section 2; the demo's `ideasSettingRows()`): off by default, and the owner's alone, as the
+              server's `can.switch` says. Its monthly limit shows while it's on. */}
+          {ideas || ideasOutage ? (
+            <CompactRow label="Ideas" description={ideasText(ideas?.enabled === true)}>
+              {ideas ? <PlanningSwitch setting="ideas" roomId={id} on={ideas.enabled} policyVersion={ideas.policy_version ?? null} manages={ideas.can.switch && ideas.policy_version !== undefined} archived={archived} /> : <ReadFailure />}
+            </CompactRow>
+          ) : null}
+          {ideas?.enabled ? (
+            <CompactRow label="Ideas per person each month" description={IDEAS_LIMIT_TEXT}>
+              <IdeasLimit roomId={id} limit={ideas.monthly_limit} policyVersion={ideas.policy_version ?? null} mayChange={ideas.can.switch} archived={archived} />
+            </CompactRow>
+          ) : null}
+          {/* Decisions (issue 837, ruling 16): on unless the owner or a human admin turned it off. Off keeps every record. */}
+          <CompactRow label="Decisions" description={decisionsText(room.decisions_enabled !== false)}>
+            <PlanningSwitch setting="decisions" roomId={id} on={room.decisions_enabled !== false} policyVersion={room.policy_version} manages={manages} archived={archived} />
           </CompactRow>
-        ) : null}
-        {/* Decisions (issue 837, ruling 16): on unless the owner or a human admin turned it off. Off keeps every record. */}
-        <CompactRow label="Decisions" description={decisionsText(room.decisions_enabled !== false)}>
-          <PlanningSwitch setting="decisions" roomId={id} on={room.decisions_enabled !== false} policyVersion={room.policy_version} manages={manages} archived={archived} />
-        </CompactRow>
-      </Group>
-
-      {/* Shipping (issue 891, the demo's `shipSwitch()`): Ship on by default, turned by the owner or a human admin, and off and
-          locked in a room on an existing repository. Rust refuses every Ship write while it's off. */}
-      <Group id="general-shipping" label="Shipping">
-        <CompactRow label="Ship" description={shipText(shipOn, shipLocked)}>
-          <ShipSwitch roomId={id} on={shipOn} locked={shipLocked} policyVersion={room.policy_version} manages={manages} archived={archived} />
-        </CompactRow>
-      </Group>
+          {/* Ship (issue 891, the demo's `shipRow()`): on by default, turned by the owner or a human admin, and off and locked in a
+              room on an existing repository. Rust refuses every Ship write while it's off. */}
+          <CompactRow label="Ship" description={shipText(shipOn, shipLocked)}>
+            <ShipSwitch roomId={id} on={shipOn} locked={shipLocked} policyVersion={room.policy_version} manages={manages} archived={archived} />
+          </CompactRow>
+        </Group>
+      </FeatureToasts>
 
       {/* Archive and unarchive go to the owner and admins, whom the server sends a policy version; delete is the owner's alone. */}
       {manages ? <WhenDone base={`/api/v1/workspaces/${encodeURIComponent(id)}`} room={plainName(room.name)} name={room.name} archived={archived} policyVersion={room.policy_version as number} isOwner={isOwner} /> : null}

@@ -21,7 +21,7 @@ export const FAKE_STRIPE = {
 };
 
 /** How a read of one ID, or a write under one idempotency key, misbehaves, for its next `times` calls. */
-type Fault = { id: string; times: number; kind: "status" | "declined" | "idempotency" | "live" | "other_id" | "wrong_object" | "hold" | "lost" | "more" };
+type Fault = { id: string; times: number; kind: "status" | "declined" | "idempotency" | "live" | "other_id" | "wrong_object" | "hold" | "lost" | "more" | "permission" | "odd_error" };
 type Call = { method: string; path: string; id: string | null; version: string | null; keyed: boolean; idempotencyKey: string | null; contentType: string | null; body: string };
 
 const calls: Call[] = [];
@@ -99,6 +99,18 @@ const disputes = new Map<string, DisputeState>();
 const accountFor = async (key: string) => `acct_Fake${[...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key)))].slice(0, 8).map((b) => b.toString(16).padStart(2, "0")).join("")}`;
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+
+/**
+ * A `permission` fault answers as Stripe answered P10's staging run for a key missing a permission: a 403
+ * `invalid_request_error` coded `more_permissions_required`, whose message names the key's start and the platform's
+ * account. An `odd_error` fault answers a type and a code that aren't fixed lower-case words. Either makes nothing.
+ */
+const refusedFor = (kind: Fault["kind"] | undefined): Response | null => {
+  const message = `The provided key '${FAKE_STRIPE.testKey.slice(0, 12)}********' does not have the required permissions for this endpoint on account 'acct_FakePlatform'.`;
+  if (kind === "permission") return json({ error: { type: "invalid_request_error", code: "more_permissions_required", message, doc_url: "https://stripe.com/docs/error-codes/more-permissions-required", request_log_url: "https://dashboard.stripe.com/test/logs/req_FakeLog" } }, 403);
+  if (kind === "odd_error") return json({ error: { type: "Invalid Request", code: `more_permissions_required\n${message}`, message } }, 403);
+  return null;
+};
 
 async function control(request: Request, url: URL) {
   if (url.pathname === "/fault") {
@@ -214,6 +226,8 @@ export async function fakeStripe(request: Request): Promise<Response | null> {
 async function written(call: Call, url: URL, fault: Fault | undefined): Promise<Response> {
   {
     if (fault?.kind === "status") return json({ error: { type: "api_error" } }, 500);
+    const refused = refusedFor(fault?.kind);
+    if (refused) return refused;
     // A connected account (slice P4): one per idempotency key, as Stripe replays a key's answer.
     if (url.pathname === "/v1/accounts") {
       const id = await accountFor(call.idempotencyKey ?? "");
@@ -303,6 +317,8 @@ async function written(call: Call, url: URL, fault: Fault | undefined): Promise<
 
 function readAnswer(kind: string, id: string, fault: Fault | undefined): Response {
   if (fault?.kind === "status") return json({ error: { type: "api_error" } }, 500);
+  const refused = refusedFor(fault?.kind);
+  if (refused) return refused;
   if (kind === "accounts") {
     const answer = accountAnswer(id);
     return json({ ...answer, ...(fault?.kind === "other_id" ? { id: `${id}x` } : {}), ...(fault?.kind === "wrong_object" ? { object: "charge" } : {}), ...(fault?.kind === "live" ? { livemode: true } : {}) });

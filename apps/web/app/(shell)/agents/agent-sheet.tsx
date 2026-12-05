@@ -13,6 +13,7 @@ import type { GatewayResult } from "@/lib/gateway/result";
 import { A2aEndpointSection } from "./a2a-endpoint";
 import { ConnectionBadge, LastSeen } from "./connection-badge";
 import { ParticipationPolicySection } from "./participation-policy";
+import { WorkroomCreationSection } from "./workroom-creation";
 import { announceStatus, isArchived, oversightPath, profilePath, seenOf, wakeHost, wakeLabel, type AgentConnection, type AgentRoom } from "./model";
 import { Notice } from "@/components/design-system/layout";
 
@@ -254,6 +255,8 @@ export function AgentDetails({ api, agent, organization, description, menuSlot }
 
       <ParticipationPolicySection policy={agent.participation_policy} active={active} saving={saving} run={run as SheetApi<unknown>["run"]} onUnconfirmed={() => setUnconfirmed(true)} />
 
+      <WorkroomCreationSection allowed={agent.workroom_creation} active={active} saving={saving} run={run as SheetApi<unknown>["run"]} onUnconfirmed={() => setUnconfirmed(true)} />
+
       {description === null ? (
         <p role="alert" className="text-sm">
           Couldn't load what this agent says about its skills.
@@ -424,7 +427,7 @@ export function AgentDetails({ api, agent, organization, description, menuSlot }
 
 /**
  * Team's Manage access, for the agent's own organization's admins (issue 784): only its organization's settings that stay
- * beside the room's access, Set endpoint and Participation policy, with the permissions they have on Your agents. Its
+ * beside the room's access, Set endpoint, Participation policy and Can create workrooms (issue 972), with the permissions they have on Your agents. Its
  * activity, workrooms and technical details are on its profile and in Your agents, not here.
  */
 export function AgentSettings({ api, agent }: { api: SheetApi<unknown>; agent: AgentConnection }) {
@@ -442,6 +445,7 @@ export function AgentSettings({ api, agent }: { api: SheetApi<unknown>; agent: A
       ) : null}
       <A2aEndpointSection name={plainName(agent.name)} endpoint={agent.a2a_endpoint} active={active} saving={saving} run={run} onUnconfirmed={() => setUnconfirmed(true)} />
       <ParticipationPolicySection policy={agent.participation_policy} active={active} saving={saving} run={run} onUnconfirmed={() => setUnconfirmed(true)} />
+      <WorkroomCreationSection allowed={agent.workroom_creation} active={active} saving={saving} run={run} onUnconfirmed={() => setUnconfirmed(true)} />
     </>
   );
 }

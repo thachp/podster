@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { currentUrl, setUrl } from "@/test/next-navigation";
 import { DecisionEditor } from "./decision-editor";
+import type { Category, Decision } from "./model";
 
 type Sent = { method: string; url: string; body: Record<string, unknown> };
 const sent: Sent[] = [];
@@ -86,5 +87,57 @@ describe("proposing a decision", () => {
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
     await screen.findByText("Saved. It's still proposed.");
     expect(sent[0]?.body).toMatchObject({ version: 2, title: "Old", context: "" });
+  });
+});
+
+describe("the decision outcome, shown by default (issue 978)", () => {
+  const record = (category: Category, outcome: string): Decision => ({ id: "dec_1", key: "ADR-0001", title: "Old", category, status: "proposed", superseded_by: null, author_id: null, version: 2, created_at: 0, updated_at: 0, archived_at: null, archived_by: null, context: "Why", drivers: "", options: "", outcome, rationale: "", consequences: "", deciders: [], references: [], tasks: [], replacement: null, supersedes: [], history: [], can: { edit: true, decide: false, archive: false } });
+  const cases = [
+    ["architecture", "Context and problem statement", "Decision outcome"],
+    ["product", "Context", "Choice"],
+    ["delivery", "Context", "Choice"],
+  ] as const;
+
+  for (const creating of [true, false])
+    it.each(cases)(`shows %s's outcome just below its context, outside More details, with nothing pressed (${creating ? "create" : "edit"})`, (category, contextLabel, outcomeLabel) => {
+      render(<DecisionEditor roomId="ws_1" record={creating ? null : record(category, "")} category={category} tasks={[]} onDone={creating ? undefined : () => {}} />);
+      const context = screen.getByRole("textbox", { name: contextLabel });
+      const outcome = screen.getByRole("textbox", { name: outcomeLabel });
+      expect(outcome).toBeVisible();
+      expect(more().open).toBe(false);
+      expect(more()).not.toContainElement(outcome);
+      // Context, then the outcome, then More details.
+      expect(context.compareDocumentPosition(outcome) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(outcome.compareDocumentPosition(more()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(outcome).toHaveAccessibleDescription(/It can wait while this is proposed/);
+    });
+
+  it("loads an existing outcome on edit, keeps More details closed for it, and saves it unchanged", async () => {
+    render(<DecisionEditor roomId="ws_1" record={record("architecture", "Use D1")} tasks={[]} onDone={() => {}} />);
+    expect(screen.getByRole("textbox", { name: "Decision outcome" })).toHaveValue("Use D1");
+    expect(more().open).toBe(false);
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await screen.findByText("Saved. It's still proposed.");
+    expect(sent[0]?.body).toMatchObject({ version: 2, outcome: "Use D1" });
+  });
+
+  it("proposes with the outcome left blank", async () => {
+    render(<DecisionEditor roomId="ws_1" record={null} category="architecture" tasks={[]} />);
+    await userEvent.type(screen.getByRole("textbox", { name: "Title" }), "Pick a database");
+    await userEvent.type(screen.getByRole("textbox", { name: "Context and problem statement" }), "We need storage.");
+    await userEvent.click(screen.getByRole("button", { name: "Propose" }));
+    await screen.findByText("Proposed PDR-0001.");
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.body).toMatchObject({ category: "architecture", context: "We need storage.", outcome: "" });
+  });
+
+  it("sends an outcome written up front", async () => {
+    render(<DecisionEditor roomId="ws_1" record={null} category="delivery" tasks={[]} />);
+    await userEvent.type(screen.getByRole("textbox", { name: "Title" }), "Staging first");
+    await userEvent.type(screen.getByRole("textbox", { name: "Context" }), "Releases need a gate.");
+    await userEvent.type(screen.getByRole("textbox", { name: "Choice" }), "Staging, then production");
+    await userEvent.click(screen.getByRole("button", { name: "Propose" }));
+    await screen.findByText("Proposed PDR-0001.");
+    expect(sent[0]?.body).toMatchObject({ category: "delivery", outcome: "Staging, then production" });
   });
 });

@@ -328,16 +328,19 @@ fn full(sql: &SqlStorage, caller: &Caller, idea: &Stored) -> R<Value> {
     .collect();
     answer["history"] = json!(history);
     answer["attachments"] = attachments(sql, caller, idea.id())?;
-    let triages =
-        triager && !own && controller(sql, idea.id())?.as_deref() != Some(caller.id.as_str());
+    // The person who controls the agent that sent it (issue 952) never triages it, but may withdraw it while it's new and
+    // archive or restore it after, so it never sticks in a room where they are the only triager (PR 973's review).
+    let controls = controller(sql, idea.id())?.as_deref() == Some(caller.id.as_str());
+    let triages = triager && !own && !controls;
+    answer["sent_by_your_agent"] = json!(controls);
     let open = !state.archived && !state.erased;
     answer["can"] = json!({
         "edit": own && check_editable(state).is_ok(),
-        "withdraw": own && decide_move(state, IdeaMove::Withdraw).is_ok(),
+        "withdraw": (own || (controls && triager)) && decide_move(state, IdeaMove::Withdraw).is_ok(),
         "erase": own && decide_erase(state).is_ok(),
         "triage": triages && open && idea.status == IdeaStatus::New,
         "reopen": triages && decide_move(state, IdeaMove::Reopen).is_ok(),
-        "archive": triages && check_archive_change(state, !state.archived).is_ok(),
+        "archive": (triages || (controls && triager)) && check_archive_change(state, !state.archived).is_ok(),
     });
     Ok(answer)
 }
@@ -958,6 +961,7 @@ pub(super) fn handle_move(
         idea.submitter(),
         controller(sql, idea.id())?.as_deref(),
         &caller.id,
+        false,
     )
     .map_err(refused)?;
     let into = match step {
@@ -1053,7 +1057,8 @@ pub(super) fn handle_move(
     full(sql, caller, &one(sql, id)?)
 }
 
-/// `withdrawIdea` and `eraseIdea`: its sender's own acts. Withdrawing a `new` idea ends it and doesn't give back the month's
+/// `withdrawIdea` and `eraseIdea`: its sender's own acts; an agent's idea may also be withdrawn by the person who controls the
+/// agent, while they triage here (issue 952). Withdrawing a `new` idea ends it and doesn't give back the month's
 /// idea. Erasing, in any state, empties its title and description and leaves an ID-only row, its status history and any
 /// task made from it, which keeps what the triager wrote; a `new` idea is withdrawn too, since nothing is left to triage.
 pub(super) fn handle_own(
@@ -1066,7 +1071,12 @@ pub(super) fn handle_own(
 ) -> R<Value> {
     require_person(caller)?;
     let idea = visible(sql, caller, id)?;
-    if caller.id != idea.submitter() {
+    // The sender, or (issue 952, PR 973's review) the person who controls the agent that sent it, while they triage here: they
+    // may withdraw it, so it never sticks, but never erase it, since its text isn't theirs.
+    let controls = !erase
+        && may_triage(caller)
+        && controller(sql, idea.id())?.as_deref() == Some(caller.id.as_str());
+    if caller.id != idea.submitter() && !controls {
         return Err(ApiError::not_allowed());
     }
     only_keys(body, &["version"])?;
@@ -1141,10 +1151,12 @@ pub(super) fn handle_archive(
     let version = version_of(body)?;
     let idea = one(sql, id)?;
     // One rule for every triager's act: never on their own idea.
+    // The person who controls the agent that sent it may archive or restore it (PR 973's review), and nothing else.
     check_not_own(
         idea.submitter(),
         controller(sql, idea.id())?.as_deref(),
         &caller.id,
+        true,
     )
     .map_err(refused)?;
     check_version(int(&idea.row["version"]), version).map_err(refused)?;

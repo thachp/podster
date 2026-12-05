@@ -622,11 +622,16 @@ console.log('AUTH-OK');
   S.as = 'marco'; __t.render(); want('agent switch member', html, 'title="Only Elena can do this" data-act="ideas-agents-toggle"'); S.as = 'elena';
   location.hash = '#settings'; __t.fromHash(); click({ act: 'ideas-agents-toggle' }); want('agent switch on', html, 'aria-label="Allow agent ideas" aria-checked="true"', '3 each a month'); noMoney('agent switch on', content());
   c = page('elena'); want('agent idea row', c, 'IDEA-0007', 'Coding Agent · agent, through MCP');
-  sh = open('IDEA-0007'); want('agent idea sheet', sh, 'an idea from Coding Agent, an agent', 'can\'t be blocked here', 'href="#agent">Coding Agent'); none('agent idea sheet', sh, 'data-v="block"', 'Block Coding');
+  // Coding Agent is Elena's: she gets only Withdraw on its idea, and Ana, who triages, decides it (PR 973's review).
+  sh = open('IDEA-0007'); want('own agent idea', sh, 'Your agent sent this one', 'data-act="idea-agent-withdraw">Withdraw'); none('own agent idea', sh, 'data-v="accept"', 'data-v="reject"', 'data-act="idea-reopen"'); S.modal = null;
+  page('ana'); change('idea-f', 'new');
+  sh = open('IDEA-0007'); want('agent idea sheet', sh, 'an idea from Coding Agent, an agent', 'can\'t be blocked here', 'href="#agent">Coding Agent', 'data-v="accept"'); none('agent idea sheet', sh, 'data-v="block"', 'Block Coding', 'idea-agent-withdraw');
   click({ act: 'idea-act', v: 'accept' }); want('agent accept', sheet(), 'Coding Agent isn\'t told', 'its description isn\'t copied into the task', 'id="ia-desc" rows="4" data-input="idea-acc-desc"></textarea>'); noMoney('agent accept', sheet()); click({ act: 'idea-act', v: '' }); S.modal = null;
   c = page('agent'); want('agent on', c, 'submit_idea', 'One way to send, nothing to read'); none('agent on', c, 'IDEA-0', 'Warn before two orders');
   location.hash = '#settings'; __t.fromHash(); click({ act: 'ideas-agents-toggle' }); want('agent switch off again', html, 'aria-label="Allow agent ideas" aria-checked="false"');
   c = page('elena'); want('agent idea stays', c, 'IDEA-0007');
+  open('IDEA-0007'); click({ act: 'idea-agent-withdraw' }); if (S.ideas.list.find((x) => x.key === 'IDEA-0007').st !== 'withdrawn') throw new Error('ideas: own agent idea withdrawn');
+  want('own agent withdrawn', sheet(), 'data-act="idea-archive">Withdraw'); click({ act: 'idea-archive' }); if (!S.ideas.list.find((x) => x.key === 'IDEA-0007').arch) throw new Error('ideas: own agent idea archived'); S.modal = null;
 
   // Recognition: the profile says an idea was accepted, never what it said.
   page('elena'); click({ act: 'idea-person', p: 'rosa' }); location.hash = '#person'; __t.fromHash(); c = content(); noMoney('profile', c);

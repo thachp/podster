@@ -329,6 +329,24 @@ type SendFn = (path: string, body: Record<string, unknown>, success: string, met
 /** What a triager may do with someone else's idea: decide a new one, reopen a rejected or duplicate one, archive or restore. */
 function Decide({ context, act, setAct, busy, send, base, first }: { context: IdeaSheetContext; act: Act; setAct: (act: Act) => void; busy: boolean; send: SendFn; base: string; first: string }) {
   const { idea } = context;
+  // Issue 952, PR 973's review: an idea the viewer's own agent sent is never theirs to decide. They get one control,
+  // "Withdraw": while it's new it withdraws it, and after that it takes it out of the inbox, so it never sticks.
+  if (idea.sent_by_your_agent) {
+    const withdraw = idea.can.withdraw ? "withdraw" : idea.can.archive && idea.archived_at === null ? "archive" : null;
+    return (
+      <Section label="Decide">
+        <p className="text-sm text-muted-foreground">Your agent sent this one, so someone else who triages decides on it.</p>
+        {withdraw ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <Button type="button" kind="ghost" disabled={busy} onClick={() => void send(`${base}/${withdraw}`, { version: idea.version }, withdraw === "withdraw" ? "Withdrawn. Nobody will decide on it." : "Withdrawn from the inbox. Show › Archived lists it.")}>
+              Withdraw
+            </Button>
+            <span className={HINT}>Takes it out of the inbox. Nobody decides on it, and nothing else changes.</span>
+          </div>
+        ) : null}
+      </Section>
+    );
+  }
   const archive = idea.can.archive ? (
     <div className="flex flex-wrap items-center gap-2">
       <Button type="button" kind="ghost" disabled={busy} onClick={() => void send(`${base}/${idea.archived_at !== null ? "restore" : "archive"}`, { version: idea.version }, idea.archived_at !== null ? "Restored to the inbox." : "Archived. Show › Archived lists it.")}>

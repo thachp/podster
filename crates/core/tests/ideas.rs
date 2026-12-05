@@ -194,17 +194,20 @@ fn erasing_works_once_in_any_state_and_withdraws_a_new_idea() {
 
 #[test]
 fn a_triager_never_triages_their_own_idea() {
+    for archiving in [false, true] {
+        assert_eq!(
+            check_not_own("per_a", None, "per_a", archiving),
+            Err(IdeaError::SelfTriage)
+        );
+        assert!(check_not_own("per_a", None, "per_b", archiving).is_ok());
+        assert!(check_not_own("agt_a", Some("per_c"), "per_b", archiving).is_ok());
+    }
+    // Issue 952: nor one the triager's own agent sent, except to archive or restore it (PR 973's review).
     assert_eq!(
-        check_not_own("per_a", None, "per_a"),
+        check_not_own("agt_a", Some("per_b"), "per_b", false),
         Err(IdeaError::SelfTriage)
     );
-    assert!(check_not_own("per_a", None, "per_b").is_ok());
-    // Issue 952: nor one the triager's own agent sent.
-    assert_eq!(
-        check_not_own("agt_a", Some("per_b"), "per_b"),
-        Err(IdeaError::SelfTriage)
-    );
-    assert!(check_not_own("agt_a", Some("per_c"), "per_b").is_ok());
+    assert!(check_not_own("agt_a", Some("per_b"), "per_b", true).is_ok());
     assert!(IdeaMove::Accept.is_triage() && IdeaMove::Reopen.is_triage());
     assert!(!IdeaMove::Withdraw.is_triage());
 }

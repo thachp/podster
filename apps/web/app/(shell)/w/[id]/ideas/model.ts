@@ -34,6 +34,8 @@ export type IdeaChange = { from: IdeaStatus | null; to: IdeaStatus; at: number; 
 export type IdeaCan = { edit: boolean; withdraw: boolean; erase: boolean; triage: boolean; reopen: boolean; archive: boolean };
 
 export type Idea = IdeaSummary & {
+  /** The caller controls the agent that sent it (issue 952): they may only withdraw it, then archive it. Display only. */
+  sent_by_your_agent?: boolean;
   description: string | null;
   reject_reason: string | null;
   erased_at: number | null;

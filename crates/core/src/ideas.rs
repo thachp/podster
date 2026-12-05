@@ -184,12 +184,17 @@ pub fn check_editable(idea: IdeaState) -> Result<(), IdeaError> {
 /// A triager never triages their own idea, nor one their own agent sent (issue 952): `controller` is the person who controlled
 /// the sending agent when it sent the idea, as the room recorded it, and `None` for a person's idea. Checked after who is
 /// asking and before anything about the idea's state.
+///
+/// The one exception (the architect, PR 973's review): the controller may archive or restore their own agent's idea
+/// (`archiving`), so an idea their agent sent never sticks in a room where they are the only triager. They still never
+/// accept, reject, mark duplicate or reopen it. A person's own idea allows no exception.
 pub fn check_not_own(
     submitter: &str,
     controller: Option<&str>,
     triager: &str,
+    archiving: bool,
 ) -> Result<(), IdeaError> {
-    if submitter == triager || controller == Some(triager) {
+    if submitter == triager || (controller == Some(triager) && !archiving) {
         return Err(IdeaError::SelfTriage);
     }
     Ok(())

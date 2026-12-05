@@ -294,6 +294,36 @@ describe("the person who controls the agent (issue 952, security review)", () =>
   });
 });
 
+describe("an owner who is the only triager and controls the agent (PR 973's review)", () => {
+  it("lets them withdraw and then archive their own agent's idea, and nothing else", async () => {
+    const r = await room();
+    await turnOn(r);
+    await inRoom(r.id, (sql) => sql.exec("UPDATE member SET revoked_at = 1 WHERE principal_id IN (?, ?)", r.admin.id, r.coordinator.id));
+    const sent = (await send(r, { ...agents.member, linker: r.owner.id })).body;
+    const idea = (await api(r.owner, "GET", path(r, `/ideas/${sent.id}`))).body;
+    expect(idea.can).toEqual({ edit: false, withdraw: true, erase: false, triage: false, reopen: false, archive: false });
+    for (const [verb, body] of [["accept", { version: idea.version, title: "t", instructions: "i" }], ["reject", { version: idea.version }], ["duplicate", { version: idea.version, of_task: "tsk_x" }]] as const) {
+      expect(refused(await api(r.owner, "POST", path(r, `/ideas/${sent.id}/${verb}`), body)), verb).toEqual([403, "self_triage"]);
+    }
+    expect(refused(await api(r.owner, "POST", path(r, `/ideas/${sent.id}/erase`), { version: idea.version }))).toEqual([403, "not_allowed"]);
+    // Withdrawn, so it leaves the "new" pile; then archived, out of the inbox.
+    const withdrawn = await api(r.owner, "POST", path(r, `/ideas/${sent.id}/withdraw`), { version: idea.version });
+    expect(withdrawn.status, withdrawn.text).toBe(200);
+    expect(withdrawn.body).toMatchObject({ status: "withdrawn", can: { withdraw: false, archive: true, triage: false, reopen: false } });
+    const archived = await api(r.owner, "POST", path(r, `/ideas/${sent.id}/archive`), { version: withdrawn.body.version });
+    expect(archived.status, archived.text).toBe(200);
+    expect((await api(r.owner, "GET", path(r, "/ideas?view=inbox"))).body.ideas).toEqual([]);
+    expect(await all(r.id, "SELECT new_status, actor_id FROM idea_status_change WHERE idea_id = ?", sent.id)).toEqual([{ new_status: "withdrawn", actor_id: r.owner.id }]);
+  });
+
+  it("keeps the withdraw to a controller who triages: the agent's controller with no place to triage is refused", async () => {
+    const r = await room();
+    await turnOn(r);
+    const sent = (await send(r, { ...agents.member, linker: r.member.id })).body;
+    expect(refused(await api(r.member, "POST", path(r, `/ideas/${sent.id}/withdraw`), { version: 1 }))).toEqual([404, "idea_not_found"]);
+  });
+});
+
 describe("room step 101 (issue 952)", () => {
   it("keeps the switch when the step runs again, and gives a room from before the step its table", async () => {
     const r = await room();

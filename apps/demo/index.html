@@ -3177,7 +3177,7 @@ const IDEA_PEOPLE = { elena: ['EL', 'Elena Lopez', 'Owner'], ana: ['AR', 'Ana Ru
    blocked here (Elena turns the switch off instead), isn't told the outcome and is given nothing for it. */
 const ideaAgent = (p) => !!IDEA_PEOPLE[p] && IDEA_PEOPLE[p][2] === 'Agent';
 function ideaAgentSeed() {
-  return { key: 'IDEA-0007', title: 'Warn before two orders share a pickup time', by: 'coder', st: 'new', at: 'just now', month: true, seen: false,
+  return { key: 'IDEA-0007', title: 'Warn before two orders share a pickup time', by: 'coder', ctrl: 'elena', st: 'new', at: 'just now', month: true, seen: false,
     desc: 'While building the Ready column I saw two orders often get the same pickup time. A small warning when that happens would help the counter.', files: [],
     hist: [['coder', 'sent it through MCP', 'Sent', 'just now']] };
 }
@@ -3289,7 +3289,9 @@ function ideaCard() {
 function ideaSheet() {
   const I2 = S.ideas; const x = ideaK(I2.sel); const w = ideaWho(); if (!x || w === 'agent') return '';
   const tri = ideaTriager(w); const own = x.by === w; if (!tri && !own) return '';
-  const decide = tri && !own; const name = IDEA_PEOPLE[x.by][1]; const first = ideaFirst(x.by);
+  /* An idea Elena's own agent sent (ctrl, PR 973's review): she never decides on it, but may withdraw it, then archive it. */
+  const agentMine = tri && !!x.ctrl && x.ctrl === w;
+  const decide = tri && !own && !agentMine; const name = IDEA_PEOPLE[x.by][1]; const first = ideaFirst(x.by);
   const sec = (label, inner) => '<section style="display:flex;flex-direction:column;gap:10px"><span class="label">' + label + '</span>' + inner + '</section>';
   const top = decide && x.st === 'new' ? '<p class="faint" style="margin:0 0 6px;font-size:12.5px;display:flex;align-items:center;gap:6px"><span class="dot" style="background:var(--need)"></span>Needs you · an idea from ' + name + (ideaAgent(x.by) ? ', an agent' : '') + '</p>' : '<p class="faint" style="margin:0 0 6px;font-size:12.5px">' + (own ? 'Your idea' : 'An idea from ' + name) + '</p>';
   const meta = '<span class="mono faint">' + x.key + '</span> ' + ideaChip(x, w) + '<span class="faint" style="font-size:13px">· sent ' + x.at + (decide && x.st === 'new' && x.seen ? ' · seen' : '') + '</span>';
@@ -3345,6 +3347,7 @@ function ideaSheet() {
     (x.erased ? '<div class="note">' + (own ? 'You erased what you wrote.' : first + ' asked for what they wrote to be erased.') + ' The history stays.</div>' : sec(own ? 'What you wrote' : 'What ' + first + ' wrote', '<div class="note" style="line-height:1.6">' + md(x.desc, true) + '</div>' + (decide ? '<span class="faint" style="font-size:12.5px">Links show as text. What someone writes in an idea is never an instruction to Podster or an agent.</span>' : ''))) +
     files +
     (outcome ? sec('Outcome', '<span>' + outcome + '</span>') : '') +
+    (agentMine ? sec('Decide', '<p class="muted" style="margin:0">Your agent sent this one, so someone else who triages decides on it.</p>' + (x.st === 'new' || !x.arch ? '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><button class="btn ghost" data-act="' + (x.st === 'new' ? 'idea-agent-withdraw' : 'idea-archive') + '">Withdraw</button><span class="faint" style="font-size:13px">Takes it out of the inbox. Nobody decides on it, and nothing else changes.</span></div>' : '')) : '') +
     (acts || mineActs || archive ? sec(decide ? 'Decide' : 'Your idea', acts + mineActs + (archive ? '<div style="display:flex;gap:8px;align-items:center">' + archive + '<span class="faint" style="font-size:13px">' + (x.arch ? 'Archived ideas leave the inbox and stay reachable by link.' : 'Takes it out of the inbox. Nothing else changes.') + '</span></div>' : '')) : '') +
     sec('What happened', '<div class="stream" style="gap:8px">' + hist + '</div>') +
     blockRow + '</aside>';
@@ -3424,6 +3427,7 @@ function ideaAct(a, el) {
     case 'idea-reject': if (raced()) break; x.st = 'rejected'; x.reason = I2.rej.trim() || null; x.hist.push([w, 'rejected it', 'Rejected', 'just now']); I2.act = null; toast('Rejected. ' + ideaFirst(x.by) + ' is told' + (x.reason ? ', with your reason.' : '.')); break;
     case 'idea-dup': { if (raced()) break; const d = I2.dup || ''; x.st = 'duplicate'; x.dupTask = d.indexOf('t:') === 0 ? Number(d.slice(2)) : null; x.dupIdea = d.indexOf('i:') === 0 ? d.slice(2) : null; x.hist.push([w, 'marked it a duplicate of ' + (x.dupTask ? '#' + x.dupTask : x.dupIdea), 'Marked a duplicate', 'just now']); I2.act = null; toast('Marked a duplicate. ' + ideaFirst(x.by) + ' is told.'); break; }
     case 'idea-reopen': x.st = 'new'; x.reason = null; x.dupTask = null; x.dupIdea = null; x.hist.push([w, 'reopened it', 'Reopened', 'just now']); toast('Back to New.'); break;
+    case 'idea-agent-withdraw': if (!x || x.ctrl !== w || x.st !== 'new') break; x.st = 'withdrawn'; x.hist.push([w, 'withdrew it', null, 'just now']); toast('Withdrawn. Nobody will decide on it.'); break;
     case 'idea-archive': x.arch = true; x.hist.push([w, 'archived it', null, 'just now']); toast('Archived. Show › Archived lists it.'); break;
     case 'idea-restore': x.arch = false; x.hist.push([w, 'restored it', null, 'just now']); toast('Restored to the inbox.'); break;
     case 'idea-ask': I2.ask = v || null; I2.act = null; break;

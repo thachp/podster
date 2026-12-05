@@ -61,6 +61,21 @@ describe("an agent's idea (issue 952), for someone who triages it", () => {
     expect(sent).toEqual([]);
   });
 
+  it("gives the person whose agent sent it only Withdraw, which withdraws a new idea (PR 973's review)", async () => {
+    const { unmount } = sheet({ ...agentIdea, sent_by_your_agent: true, can: { triage: false, withdraw: true, archive: false } }, { names, canBlock: false });
+    const decide = await screen.findByRole("region", { name: "Decide" });
+    expect(within(decide).getByText("Your agent sent this one, so someone else who triages decides on it.")).toBeInTheDocument();
+    expect(within(decide).getAllByRole("button").map((button) => button.textContent)).toEqual(["Withdraw"]);
+    await userEvent.click(within(decide).getByRole("button", { name: "Withdraw" }));
+    expect(sent).toEqual([{ method: "POST", url: "/api/v1/workspaces/ws_1/ideas/idea_1/withdraw", body: { version: 2 } }]);
+    unmount();
+    sent.length = 0;
+    // Once withdrawn, the same control takes it out of the inbox.
+    sheet({ ...agentIdea, status: "withdrawn", sent_by_your_agent: true, can: { triage: false, withdraw: false, archive: true } }, { names, canBlock: false });
+    await userEvent.click(within(await screen.findByRole("region", { name: "Decide" })).getByRole("button", { name: "Withdraw" }));
+    expect(sent).toEqual([{ method: "POST", url: "/api/v1/workspaces/ws_1/ideas/idea_1/archive", body: { version: 2 } }]);
+  });
+
   it("tells the triager a reject reason is never shown to the agent, and that the agent isn't told", async () => {
     sheet(agentIdea, { names, canBlock: false });
     await userEvent.click(await screen.findByRole("button", { name: "Reject…" }));

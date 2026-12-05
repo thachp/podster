@@ -212,7 +212,7 @@ for (const id of ["archiveTask", "restoreTask"]) if (!personOnly.includes(id)) p
     if (!(agentIdea.op.parameters ?? []).some((p) => p.$ref?.endsWith("/idempotencyKey"))) problems.push("submitAgentIdea: needs an idempotency key");
     if (agentIdea.op.requestBody?.content?.["application/json"]?.schema?.$ref !== "#/components/schemas/SubmitIdea") problems.push("submitAgentIdea: its body must be SubmitIdea");
     if (agentIdea.op.responses?.["200"]?.content?.["application/json"]?.schema?.$ref !== "#/components/schemas/AgentIdeaSent") problems.push("submitAgentIdea: must answer AgentIdeaSent");
-    for (const code of ["`ideas_off`", "`agent_ideas_off`", "`idea_limit`", "`ideas_full`", "`not_allowed`"]) if (!agentIdea.op.summary?.includes(code)) problems.push(`submitAgentIdea: its summary must name ${code}`);
+    for (const code of ["`ideas_off`", "`agent_ideas_off`", "`idea_blocked`", "`idea_limit`", "`ideas_full`", "`not_allowed`"]) if (!agentIdea.op.summary?.includes(code)) problems.push(`submitAgentIdea: its summary must name ${code}`);
   }
   const sent = api.components.schemas.AgentIdeaSent;
   if (sent?.additionalProperties !== false || Object.keys(sent?.properties ?? {}).sort().join() !== "id,monthly_limit,remaining,resets_at") problems.push("AgentIdeaSent: must be closed and carry exactly id, remaining, monthly_limit and resets_at");

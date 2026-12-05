@@ -234,3 +234,48 @@ fn a_draft_expires_after_seven_days() {
         "a clock behind the attach time never expires one"
     );
 }
+
+#[test]
+fn a_token_hidden_by_a_spacing_mark_fullwidth_letters_or_a_look_alike_is_still_refused() {
+    for text in [
+        "ghp_0123456789\u{0903}abcdefghijABCDEFGHIJ",
+        "\u{FF53}\u{FF4B}-ant-api03-AbCdEfGhIjKlMnOpQrStUv",
+        "p\u{0430}ssword: hunter2hunter2",
+    ] {
+        assert!(holds_secret(text), "{text:?}");
+        assert_eq!(check(&said(&[text])), Err(WorkLogError::Secret), "{text:?}");
+    }
+    // The table pairs each look-alike with one Latin letter.
+    assert_eq!(CONFUSABLES.chars().count() % 2, 0);
+    assert!(CONFUSABLES
+        .chars()
+        .skip(1)
+        .step_by(2)
+        .all(|c| c.is_ascii_alphabetic()));
+    assert_eq!(
+        fold_for_secrets("\u{0440}\u{0430}ss\u{FF57}\u{0301}ord")
+            .into_iter()
+            .collect::<String>(),
+        "password"
+    );
+}
+
+#[test]
+fn only_a_full_commit_id_is_copied() {
+    let sha = "ab".repeat(20);
+    assert_eq!(recorded_commit(Some(&sha)), Some(sha.as_str()));
+    assert_eq!(
+        recorded_commit(Some(&"0".repeat(64))),
+        Some("0".repeat(64).as_str())
+    );
+    for bad in [
+        "ABCD".repeat(10),
+        "ab".repeat(19),
+        "g".repeat(40),
+        "a".repeat(65),
+        String::new(),
+    ] {
+        assert_eq!(recorded_commit(Some(&bad)), None, "{bad}");
+    }
+    assert_eq!(recorded_commit(None), None);
+}

@@ -808,7 +808,10 @@ console.log('AUTH-OK');
   click({ act: 'demo-access', v: 'public' }); click({ act: 'demo-access-go' }); if (S.design.access !== 'public' || S.design.accessBy !== 'Dana Kim') fail('admin public in a public room');
   c = page('elena'); want('public', c, 'aria-pressed="true">Anyone with the link', 'Public since');
   // Agents: a host only when the Demo is public, never a ticket.
-  c = page('agent'); want('agent public', c, 'What Design Agent gets from Design', 'd-2m8x4kq7.podster.site', 'Drafts stay Room only'); none('agent', c, 'Open demo', 'data-act="demo-cur-ask"', 'data-act="demo-pub-ask"');
+  c = page('agent'); want('agent public', c, 'What Design Agent gets from Design', 'd-2m8x4kq7.podster.site', 'Drafts stay Room only'); none('agent', c, 'Open demo', 'data-act="demo-cur-ask"', 'data-act="demo-pub-ask"', 'd-7q2n5w8c');
+  // A draft's host stays Room only while the Demo is public: neither the agent's page nor the design task's Sheet names it.
+  if (rev(DRAFT).st !== 'served' || rev(DRAFT).label !== 'd-7q2n5w8c.podster.site') fail('the draft is served on its own host');
+  c = sheet(25); none('agent sheet while public', c, 'd-7q2n5w8c'); c = page('agent'); none('agent page again', c, 'd-7q2n5w8c');
   click({ act: 'demo-as', v: 'elena' }); click({ act: 'demo-access', v: 'room' }); if (S.design.access !== 'room') fail('back to Room only');
   S.trouble.demoPubRoom = false;
   c = page('agent'); want('agent room only', c, 'No address and no ticket', 'drv_c0f9d7d3f01c166f0cfb1290fa6d520a', 'It holds a Demo grant'); none('agent room only', c, 'd-2m8x4kq7.podster.site', 'Open demo', 'podster.site');
@@ -817,6 +820,21 @@ console.log('AUTH-OK');
   c = page('marco'); if (S.as !== 'marco') fail('member persona'); want('member', c, 'Open demo', 'Revisions', 'title="Only Elena or a human admin can do this"'); none('member', c, 'data-act="demo-grant-add">', 'data-form="demo-host"');
   c = page('rosa'); want('guest', c, 'Current Demo', 'Rosa Kim, a guest'); none('guest', c, 'Revisions', 'Demo grants', 'data-act="open"', '#25');
   click({ act: 'demo-as', v: 'elena' });
+  // A revision's title is agent content: it renders escaped, and never inside a button or a confirmation.
+  const XSS = '<img src=x onerror=alert(1)>';
+  const XID = 'drv_0123456789abcdef0123456789abcdef';
+  S.design.revs.unshift({ id: XID, src: 'task', task: 25, ver: 3, title: XSS, commit: 'aaaaaaa0123456789abcdef0123456789abcdef0', build: 'bld_0123456789abcdef0123456789abcdef', label: 'd-xss0test.podster.site', st: 'approved', at: 'Just now', by: 'Design Agent', exp: '' });
+  const inside = (h, open, close) => { const out = []; let at = 0; while ((at = h.indexOf(open, at)) >= 0) { const end = h.indexOf(close, at); out.push(h.slice(at, end < 0 ? h.length : end)); at = end < 0 ? h.length : end; } return out; };
+  const safe = (what, h) => {
+    if (h.indexOf(XSS) >= 0 || /<img[^>]*onerror/i.test(h)) fail(what + ': a title rendered as markup');
+    for (const b of inside(h, '<button', '</button>')) if (/onerror/i.test(b)) fail(what + ': a title inside a button');
+    for (const k of inside(h, 'class="confirm"', '</div></div>')) if (/onerror/i.test(k)) fail(what + ': a title inside a confirmation');
+  };
+  change('demo-rev-f', 'all'); c = page('elena'); want('escaped title', c, '&lt;img src=x onerror=alert(1)&gt;'); safe('page', c);
+  click({ act: 'demo-retire-ask', r: XID }); safe('retire confirm', content()); click({ act: 'demo-ask-cancel' });
+  click({ act: 'demo-cur-ask', r: XID }); safe('current confirm', content()); S.design.ask = null;
+  c = sheet(25); safe('sheet', c); c = sheet(21); safe('reference sheet', c);
+  S.design.revs = S.design.revs.filter((r) => r.id !== XID); change('demo-rev-f', 'live'); location.hash = '#design'; __t.fromHash();
   // Make one current again for the rest.
   click({ act: 'demo-cur-ask', r: APPR }); click({ act: 'demo-cur-go' });
 

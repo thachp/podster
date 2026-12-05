@@ -96,6 +96,10 @@ capabilities:
   # checks and merge, in its answer only: still a query, and nothing it reads deploys or reaches a host. M8 step 3 adds the
   # preview's state and commit beside the release (the preview plan's 9.2), never a host or a link; M8 step 6 builds it.
   get_task_release_status: { kind: query, operation: getTaskReleaseStatus }
+  # Issue 980 (AGENT-WORK-LOG.md): the submission's agent attaches its work log as a draft its controller reviews, and reads
+  # a log as policy lets it. Sharing, omitting, withdrawing, removing and the agent's settings are people's, in later slices.
+  attach_work_log: { kind: command, operation: attachWorkLog }
+  get_work_log: { kind: query, operation: getWorkLog }
   # M6 step 6, 6g (ADR 0010's `deploy_release`): an agent asks for a release of a task's merged commit, through the person's
   # route. Listed by the gateway, as an MCP tool and the A2A skill DeployRelease, only while the API answers the release
   # routes, which the gateway reads from the API, never from a variable of its own. The room decides every call: a live
@@ -409,6 +413,7 @@ person_only:
   - listOverseenTasks
   - getOverseenTask
   - listOverseenMessages
+  - getOverseenWorkLog
   - changeMemberRole
   - listEvents
   - listDenials

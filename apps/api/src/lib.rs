@@ -4,6 +4,8 @@
 #![allow(clippy::indexing_slicing)]
 
 mod a2a_out;
+/// An agent's workroom creation (issue 972).
+mod agent_workrooms;
 mod app_env;
 mod app_services;
 mod app_stores;
@@ -57,6 +59,7 @@ const CARDS_PER_PAGE: u32 = 20;
 /// slow to wake on a loaded runner lose its card.
 const CARD_TIMEOUT_MS: u64 = 3_000;
 pub const INTERNAL_INIT_PATH: &str = "/internal/init";
+pub const INTERNAL_AGENT_INIT_PATH: &str = "/internal/agent-init";
 pub const INTERNAL_ACCEPT_PATH: &str = "/internal/accept";
 pub const INTERNAL_PREVIEW_PATH: &str = "/internal/invitation-preview";
 pub const INTERNAL_DECLINE_PATH: &str = "/internal/invitation-decline";
@@ -778,6 +781,11 @@ async fn route(
                 }
             }
             return forward(stub, &path, &query, headers, method, body).await;
+        }
+        // Issue 972: an agent with its organization's grant creates a room there, owned by the person who linked it.
+        ["v1", "agent-workrooms"] if method == Method::Post => {
+            let key = req.headers().get("idempotency-key")?;
+            return agent_workrooms::create(&env, &mut caller, key, body.as_deref()).await;
         }
         ["v1", "workspaces"] if method == Method::Post => {
             if is_agent {

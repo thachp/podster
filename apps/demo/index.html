@@ -3527,6 +3527,8 @@ const wlKv = (rows) => '<div style="display:grid;grid-template-columns:minmax(96
 const wlPart = (title, sub, body) => '<div style="display:flex;flex-direction:column;gap:8px;padding:12px 14px;border:1px solid var(--line);border-radius:10px"><div style="display:flex;flex-direction:column;gap:2px"><b style="font-weight:600;font-size:13.5px">' + title + '</b><span class="faint" style="font-size:12.5px">' + sub + '</span></div>' + body + '</div>';
 // The view a reviewer gets of a shared log. source: runner | mcp. log: { items, edited, excerpts }.
 function wlogView(source, log) {
+  // The Recorded and Runner-observed values below are fixed demo constants, so they're written as HTML here. In the web
+  // they come from the API (Runner's part from the owner's machine) and must be escaped like the agent's items.
   const runner = source === 'runner';
   const rec = runner
     ? [['Submission', String(S.rv.round)], ['Submitted by', 'Coding Agent, run by Sam Rivera'], ['Submitted', S.rv.round > 1 ? 'just now' : '30 min ago'], ['Commit', '<span class="mono">a1b2c3d</span> · pull request #4'], ['Checks', 'Build, 14 tests and security scan passed'], ['Connected', 'Paired through Podster Runner']]

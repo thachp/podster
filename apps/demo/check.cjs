@@ -746,6 +746,17 @@ console.log('AUTH-OK');
   S.trouble.wlogWithdrawn = false; click({ act: 'wlog-rm-ask' }); click({ act: 'wlog-rm-yes' }); __t.render(); if (html.indexOf('Removed by Elena Lopez') < 0 || html.indexOf('The agent says') >= 0 || html.indexOf('Kept orders') >= 0) throw new Error('wlog removed');
   S.trouble.wlogNone = true; __t.render(); if (html.indexOf('Not provided') < 0 || html.indexOf('data-act="rv-mode" data-m="confirm"') < 0) throw new Error('wlog not provided');
   S.trouble.wlogNone = false; S.wlog.rv = 'shared';
+  // While Sam's draft still exists: Elena's Today and every public page say nothing of it.
+  click({ act: 'wlog-demo-reset' }); if (S.wlog.d.state !== 'draft') throw new Error('wlog draft for the never-public checks');
+  S.as = 'elena'; location.hash = '#home'; __t.fromHash(); if (/work log/i.test(html)) throw new Error('wlog draft on Elena\'s Today');
+  for (const v of ['public', 'k-explore', 'k-room', 'explore']) { location.hash = '#' + v; __t.fromHash(); if (/work log|Agent work log/i.test(html)) throw new Error('wlog draft on ' + v); }
+  if (S.wlog.d.state !== 'draft') throw new Error('wlog draft gone during the never-public checks');
+  // Agent text is inert: an item and an excerpt holding markup render escaped, and no control carries agent words.
+  S.wlog.d.items.instr[0] = '<b>ZQagent item</b>'; S.wlog.d.excerpts[0] = '<b>ZQagent excerpt</b>'; S.wlog.set.excerpts = true;
+  location.hash = '#k-wlog'; __t.fromHash();
+  if (html.indexOf('&lt;b&gt;ZQagent item&lt;/b&gt;') < 0 || html.indexOf('&lt;b&gt;ZQagent excerpt&lt;/b&gt;') < 0 || html.indexOf('<b>ZQagent') >= 0) throw new Error('wlog agent markup not escaped');
+  for (const m of html.matchAll(/<[^>]*data-act[^>]*>[^<]*/g)) if (m[0].indexOf('ZQagent') >= 0) throw new Error('wlog agent text inside a control: ' + m[0].slice(0, 80));
+  S.wlog.set.excerpts = false; click({ act: 'wlog-demo-reset' });
   // Sam: a Needs you card, the draft, edits, excerpts behind the setting, share, omit, withdraw, expiry.
   location.hash = '#k-home'; __t.fromHash(); if (html.indexOf('Notes Agent sent a work log') < 0 || html.indexOf('data-act="wlog-open"') < 0) throw new Error('wlog today card');
   click({ act: 'wlog-open' }); location.hash = '#k-wlog'; __t.fromHash();

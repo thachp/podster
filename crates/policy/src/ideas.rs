@@ -2,10 +2,14 @@
 //! default, and **people only**: an agent, the Coordinator agent included, may not send, read, count, triage or switch ideas,
 //! whatever its role, preset or scope, and every Ideas route answers it `person_only` ([`person_only`]).
 //!
+//! The one exception is write-only (issue 952): while the owner allows agent ideas, a member agent may **send** one through its
+//! own route ([`may_submit_as_agent`]), and nothing else. It still reads, lists, counts, triages and switches nothing.
+//!
 //! | Act | Who |
 //! | --- | --- |
 //! | Turn Ideas on or off, set the monthly limit ([`may_switch`]) | The room's owner, as a person |
 //! | Send an idea ([`may_submit`]) | Any person in the room: the owner, human admins, members, Coordinators and guests |
+//! | Send an idea as an agent, write-only ([`may_submit_as_agent`]) | An agent with the member role (the Member or Coordinator preset), while the owner allows agent ideas; never a guest or public-claim agent, nor one stored as an admin |
 //! | Read one idea ([`may_read`]) | Its sender, and those who triage |
 //! | List the inbox, accept, reject, mark duplicate, reopen, archive, restore ([`may_triage`]) | The owner, a human admin, or a person member with the Coordinator preset; never an agent, and none of these acts on their own idea (`self_triage`) |
 //! | Edit while new, withdraw, erase | The idea's sender, as a person |
@@ -80,6 +84,14 @@ pub fn may_switch(caller: &Caller) -> bool {
 /// Whether the caller may send an idea: any person who holds a place in the room, a guest included (ruling 33).
 pub fn may_submit(caller: &Caller) -> bool {
     caller.kind == PrincipalKind::Person && caller.role != Role::None
+}
+
+/// Whether the caller may send an idea as an agent (issue 952), through the agent route only: an agent in the room with the
+/// member role, so the Member or Coordinator preset. Not a guest agent or one through a public claim (a guest's place), and not
+/// one stored as an owner or admin, which holds a guest's scope. Whether the room lets agents send now is core's
+/// (`check_agent_submit`), and an agent never reads, counts or triages what it sent.
+pub fn may_submit_as_agent(caller: &Caller) -> bool {
+    caller.kind == PrincipalKind::Agent && caller.role == Role::Member
 }
 
 /// Whether the caller triages: the room's owner, a human admin, or a person member with the Coordinator preset. Never an

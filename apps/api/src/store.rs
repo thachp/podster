@@ -1550,6 +1550,20 @@ CREATE TABLE IF NOT EXISTS task_payment_refund_watch (payment_id TEXT PRIMARY KE
 CREATE TABLE IF NOT EXISTS payment_ledger_reopen_owed (payment_id TEXT PRIMARY KEY CHECK (length(payment_id) = 36 AND substr(payment_id, 1, 4) = 'pay_'),
   ledger TEXT NOT NULL CHECK (length(ledger) BETWEEN 1 AND 128),
   next_attempt_at INTEGER NOT NULL CHECK (typeof(next_attempt_at) = 'integer')) WITHOUT ROWID;
+",
+// Step 101 (issue 952; IDEAS.md section 3.1): the room owner's "Allow agent ideas" switch, one row once the owner changed it,
+// beside step 93's `idea_settings`: whether member agents may send ideas, with who changed it and when, an ID and a time. A
+// room with no row has it off, so no room needs a backfill. It counts only while Ideas itself is on. An agent's idea is an
+// ordinary `idea` row whose `submitter_id` is the agent's ID; `idea_agent_controller` keeps, one row an agent's idea, the
+// person who controlled the agent when it sent it (the linker on its credential, from the gateway's assertion), so that
+// person never triages it. New tables, so the step runs again safely; the room's erasure empties them. Forward-only.
+"
+CREATE TABLE IF NOT EXISTS idea_agent_settings (singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+  enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+  changed_by TEXT NOT NULL CHECK (length(changed_by) BETWEEN 1 AND 128),
+  changed_at INTEGER NOT NULL CHECK (typeof(changed_at) = 'integer'));
+CREATE TABLE IF NOT EXISTS idea_agent_controller (idea_id TEXT PRIMARY KEY REFERENCES idea (id),
+  controller_id TEXT NOT NULL CHECK (length(controller_id) BETWEEN 1 AND 128)) WITHOUT ROWID;
 "];
 
 /// A column, for a query over `task` by that name, saying whether the task is a no-code task (step 83). Every query whose

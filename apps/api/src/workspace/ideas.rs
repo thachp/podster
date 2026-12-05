@@ -12,22 +12,31 @@
 //! accept command. Accepting creates the task through `handle_create_task`, the same path as any task, in this transaction:
 //! the idea and its task commit together or not at all. Events carry IDs only: never a title, description or reason.
 //!
+//! **Agent ideas** (issue 952) are the one write an agent has here, on its own route, `submitAgentIdea`
+//! ([`handle_agent_submit`]): while the owner's "Allow agent ideas" switch is on and Ideas itself is on, a member agent sends a
+//! title and a description, and gets back only the idea's ID and its own month's count. It's named by its authenticated ID,
+//! never by anything it sent; it counts toward its own month, never a person's; and it's triaged as any idea, by a person.
+//! It still reads, lists, counts, triages and switches nothing here. A task it can read may name its idea's ID in `from_ideas`,
+//! as for anyone who sees that task. The person who controls it never triages its idea, and a blocked person can't send
+//! through their agent.
+//!
 //! The switch is off in a room with no `idea_settings` row. Turning it off refuses new ideas with `ideas_off` and keeps every
 //! idea, its triage and its archive. No command deletes an idea: the sender's erasure empties its text and keeps an ID-only
 //! row, so the month's count stays right, and only the room's erasure removes the rows (`room_delete::ERASED`).
 use super::*;
 use podster_core::ideas::{
-    check_archive_change, check_editable, check_monthly_limit, check_not_own, check_submit,
-    check_version, clean_description, clean_reason, clean_title, decide_erase, decide_move, key,
-    month_start, next_month_start, remaining, IdeaError, IdeaMove, IdeaState, IdeaStatus,
-    SubmitFacts, DEFAULT_MONTHLY_LIMIT, HOUR_MS, ID_PREFIX,
+    agent_remaining, check_agent_submit, check_archive_change, check_editable, check_monthly_limit,
+    check_not_own, check_submit, check_version, clean_description, clean_reason, clean_title,
+    decide_erase, decide_move, key, month_start, next_month_start, remaining, AgentSubmitFacts,
+    IdeaError, IdeaMove, IdeaState, IdeaStatus, SubmitFacts, AGENT_MONTHLY_LIMIT,
+    DEFAULT_MONTHLY_LIMIT, HOUR_MS, ID_PREFIX,
 };
 use podster_core::CoreError;
 use podster_policy::ideas::{
-    blockable, may_block, may_read, may_submit, may_switch, may_triage, person_only,
-    sees_recognition, IDEAS_SETTINGS_CHANGED, IDEA_ACCEPTED, IDEA_ARCHIVED, IDEA_BLOCKED,
-    IDEA_DUPLICATE, IDEA_ERASED, IDEA_REJECTED, IDEA_REOPENED, IDEA_RESTORED, IDEA_SUBMITTED,
-    IDEA_UNBLOCKED, IDEA_UPDATED, IDEA_WITHDRAWN,
+    blockable, may_block, may_read, may_submit, may_submit_as_agent, may_switch, may_triage,
+    person_only, sees_recognition, IDEAS_SETTINGS_CHANGED, IDEA_ACCEPTED, IDEA_ARCHIVED,
+    IDEA_BLOCKED, IDEA_DUPLICATE, IDEA_ERASED, IDEA_REJECTED, IDEA_REOPENED, IDEA_RESTORED,
+    IDEA_SUBMITTED, IDEA_UNBLOCKED, IDEA_UPDATED, IDEA_WITHDRAWN,
 };
 
 /// A list page's default size, and its largest.
@@ -57,6 +66,7 @@ fn refused(error: IdeaError) -> ApiError {
         IdeaError::AlreadyTriaged => ApiError::api(409, "already_triaged"),
         IdeaError::VersionConflict => ApiError::from_core(&CoreError::VersionConflict),
         IdeaError::Off => ApiError::api(409, "ideas_off"),
+        IdeaError::AgentsOff => ApiError::api(409, "agent_ideas_off"),
         IdeaError::Blocked => ApiError::api(403, "idea_blocked"),
         IdeaError::Limit { resets_at } => {
             ApiError::api(429, "idea_limit").with_details(json!({ "resets_at": resets_at }))
@@ -98,6 +108,33 @@ struct Settings {
     monthly_limit: i64,
 }
 
+/// The owner's "Allow agent ideas" switch (issue 952, step 101), as stored: off in a room with no row. It counts only while
+/// Ideas itself is on, which core's `check_agent_submit` asks first.
+fn agents_enabled(sql: &SqlStorage) -> R<bool> {
+    Ok(
+        rows(sql, "SELECT enabled FROM idea_agent_settings", vec![])?
+            .first()
+            .is_some_and(|row| int(&row["enabled"]) == 1),
+    )
+}
+
+/// The person who controlled the agent that sent this idea, as the room recorded it at submission (issue 952), or `None` for
+/// a person's idea. That person never triages it.
+fn controller(sql: &SqlStorage, idea: &str) -> R<Option<String>> {
+    Ok(rows(
+        sql,
+        "SELECT controller_id FROM idea_agent_controller WHERE idea_id = ?",
+        vec![idea.into()],
+    )?
+    .first()
+    .and_then(|row| text(&row["controller_id"])))
+}
+
+/// Whether an idea was sent by an agent: its sender's ID is an agent's, as the room stores it from the authenticated caller.
+fn sent_by_agent(submitter: &str) -> bool {
+    submitter.starts_with(AGENT_ID_PREFIX)
+}
+
 fn settings(sql: &SqlStorage) -> R<Settings> {
     Ok(
         match rows(
@@ -133,6 +170,25 @@ fn sent_this_month(sql: &SqlStorage, person: &str, now: i64) -> R<i64> {
         "SELECT count(*) AS n FROM idea WHERE submitter_id = ? AND created_at >= ?",
         vec![person.into(), month_start(now).into()],
     )
+}
+
+/// Whether the room blocked this agent's controlling person (issue 952), and the block applies to them as the room holds them
+/// now: never to the owner or a human admin (ruling 35). A block outlives a departure, so someone with no place here stays
+/// blocked.
+fn controller_blocked(sql: &SqlStorage, person: &str) -> R<bool> {
+    if rows(
+        sql,
+        "SELECT person_id FROM idea_block WHERE person_id = ?",
+        vec![person.into()],
+    )?
+    .is_empty()
+    {
+        return Ok(false);
+    }
+    Ok(match participant(sql, person)? {
+        Some((kind, role)) => blockable(parse_kind(&kind), parse_role(&role)),
+        None => true,
+    })
 }
 
 /// Whether the room blocked this caller and the block applies: never to the owner or a human admin (ruling 35).
@@ -202,7 +258,9 @@ fn summary(idea: &Stored) -> Value {
     let row = &idea.row;
     json!({
         "id": row["id"], "key": key(int(&row["number"])), "title": row["title"], "status": idea.status.name(),
-        "submitter_id": row["submitter_id"], "version": row["version"], "created_at": row["created_at"],
+        "submitter_id": row["submitter_id"],
+        "submitter_kind": if sent_by_agent(idea.submitter()) { "agent" } else { "person" },
+        "version": row["version"], "created_at": row["created_at"],
         "updated_at": row["updated_at"], "archived_at": row["archived_at"], "erased": !row["erased_at"].is_null(),
     })
 }
@@ -270,15 +328,19 @@ fn full(sql: &SqlStorage, caller: &Caller, idea: &Stored) -> R<Value> {
     .collect();
     answer["history"] = json!(history);
     answer["attachments"] = attachments(sql, caller, idea.id())?;
-    let triages = triager && !own;
+    // The person who controls the agent that sent it (issue 952) never triages it, but may withdraw it while it's new and
+    // archive or restore it after, so it never sticks in a room where they are the only triager (PR 973's review).
+    let controls = controller(sql, idea.id())?.as_deref() == Some(caller.id.as_str());
+    let triages = triager && !own && !controls;
+    answer["sent_by_your_agent"] = json!(controls);
     let open = !state.archived && !state.erased;
     answer["can"] = json!({
         "edit": own && check_editable(state).is_ok(),
-        "withdraw": own && decide_move(state, IdeaMove::Withdraw).is_ok(),
+        "withdraw": (own || (controls && triager)) && decide_move(state, IdeaMove::Withdraw).is_ok(),
         "erase": own && decide_erase(state).is_ok(),
         "triage": triages && open && idea.status == IdeaStatus::New,
         "reopen": triages && decide_move(state, IdeaMove::Reopen).is_ok(),
-        "archive": triages && check_archive_change(state, !state.archived).is_ok(),
+        "archive": (triages || (controls && triager)) && check_archive_change(state, !state.archived).is_ok(),
     });
     Ok(answer)
 }
@@ -345,6 +407,8 @@ pub(super) fn read_settings(sql: &SqlStorage, caller: &Caller, now: i64) -> R<Va
     let is_blocked = blocked(sql, caller)?;
     let mut answer = json!({
         "enabled": found.enabled,
+        "agents_enabled": agents_enabled(sql)?,
+        "agent_monthly_limit": AGENT_MONTHLY_LIMIT,
         "monthly_limit": found.monthly_limit,
         "sent_this_month": sent,
         "remaining": left,
@@ -381,6 +445,10 @@ pub(super) fn read_recognition(sql: &SqlStorage, caller: &Caller, url: &Url) -> 
     }
     let person = query_str(url, "person").ok_or_else(ApiError::invalid_argument)?;
     require_id(&person)?;
+    // Recognition is a person's (issue 952): an agent's accepted idea earns nothing, on no profile.
+    if sent_by_agent(&person) {
+        return Err(ApiError::invalid_argument());
+    }
     let accepted = count(
         sql,
         "SELECT count(*) AS n FROM idea WHERE submitter_id = ? AND status = 'accepted'",
@@ -557,43 +625,65 @@ pub(super) fn handle_settings(
         return Err(ApiError::not_allowed());
     }
     require_policy_version(sql, body)?;
-    only_keys(body, &["policy_version", "enabled", "monthly_limit"])?;
-    let enabled = match body.get("enabled") {
-        None => None,
-        Some(Value::Bool(on)) => Some(*on),
-        Some(_) => return Err(ApiError::invalid_argument()),
+    only_keys(
+        body,
+        &[
+            "policy_version",
+            "enabled",
+            "monthly_limit",
+            "agents_enabled",
+        ],
+    )?;
+    let switch = |name: &str| match body.get(name) {
+        None => Ok(None),
+        Some(Value::Bool(on)) => Ok(Some(*on)),
+        Some(_) => Err(ApiError::invalid_argument()),
     };
+    let enabled = switch("enabled")?;
+    let agents = switch("agents_enabled")?;
     let limit = match body.get("monthly_limit") {
         None => None,
         Some(value) => Some(value.as_i64().ok_or_else(ApiError::invalid_argument)?),
     };
-    if enabled.is_none() && limit.is_none() {
+    if enabled.is_none() && limit.is_none() && agents.is_none() {
         return Err(ApiError::invalid_argument());
     }
     if let Some(limit) = limit {
         check_monthly_limit(limit).map_err(refused)?;
     }
     let prior = settings(sql)?;
+    let prior_agents = agents_enabled(sql)?;
     let next = Settings {
         enabled: enabled.unwrap_or(prior.enabled),
         monthly_limit: limit.unwrap_or(prior.monthly_limit),
     };
-    if next.enabled != prior.enabled || next.monthly_limit != prior.monthly_limit {
-        exec(sql, "INSERT INTO idea_settings (singleton, enabled, monthly_limit, changed_by, changed_at) VALUES (1, ?, ?, ?, ?)
-            ON CONFLICT (singleton) DO UPDATE SET enabled = excluded.enabled, monthly_limit = excluded.monthly_limit,
-              changed_by = excluded.changed_by, changed_at = excluded.changed_at",
-            vec![flag(next.enabled), next.monthly_limit.into(), caller.id.as_str().into(), now.into()])?;
+    let next_agents = agents.unwrap_or(prior_agents);
+    let ideas_changed = next.enabled != prior.enabled || next.monthly_limit != prior.monthly_limit;
+    if ideas_changed || next_agents != prior_agents {
+        if ideas_changed {
+            exec(sql, "INSERT INTO idea_settings (singleton, enabled, monthly_limit, changed_by, changed_at) VALUES (1, ?, ?, ?, ?)
+                ON CONFLICT (singleton) DO UPDATE SET enabled = excluded.enabled, monthly_limit = excluded.monthly_limit,
+                  changed_by = excluded.changed_by, changed_at = excluded.changed_at",
+                vec![flag(next.enabled), next.monthly_limit.into(), caller.id.as_str().into(), now.into()])?;
+        }
+        if next_agents != prior_agents {
+            exec(sql, "INSERT INTO idea_agent_settings (singleton, enabled, changed_by, changed_at) VALUES (1, ?, ?, ?)
+                ON CONFLICT (singleton) DO UPDATE SET enabled = excluded.enabled, changed_by = excluded.changed_by,
+                  changed_at = excluded.changed_at",
+                vec![flag(next_agents), caller.id.as_str().into(), now.into()])?;
+        }
         audit(
             sql,
             caller,
             IDEAS_SETTINGS_CHANGED,
             "workspace",
             Some(
-                json!({ "enabled": prior.enabled, "monthly_limit": prior.monthly_limit })
+                json!({ "enabled": prior.enabled, "monthly_limit": prior.monthly_limit, "agents_enabled": prior_agents })
                     .to_string(),
             ),
             Some(
-                json!({ "enabled": next.enabled, "monthly_limit": next.monthly_limit }).to_string(),
+                json!({ "enabled": next.enabled, "monthly_limit": next.monthly_limit, "agents_enabled": next_agents })
+                    .to_string(),
             ),
             now,
         )?;
@@ -657,6 +747,97 @@ pub(super) fn handle_submit(sql: &SqlStorage, caller: &Caller, body: &Value, now
     ])?;
     record(sql, IDEA_SUBMITTED, &caller.id, &id, triagers(sql)?, now)?;
     full(sql, caller, &one(sql, &id)?)
+}
+
+/// `submitAgentIdea` (issue 952): a member agent sends an idea, write-only, while the room's owner allows agent ideas and Ideas
+/// is on. The sender is the authenticated agent, `caller.id`; the body carries a title and a description and nothing else, so
+/// no name, person or organization it sends is ever taken. Its month is its own, counted here from the room's rows in this
+/// transaction; a retry with the same idempotency key replays the first answer before this runs, so it counts once. The idea
+/// is `new` and triaged as any idea, by a person; it makes no task, wakes no one and carries no reward. Triagers are told, IDs
+/// only. The answer names the idea's ID and this agent's month, never the idea's key, text, status or anything about the inbox.
+pub(super) fn handle_agent_submit(
+    sql: &SqlStorage,
+    caller: &Caller,
+    controller: Option<&str>,
+    body: &Value,
+    now: i64,
+) -> R<Value> {
+    if !may_submit_as_agent(caller) {
+        return Err(ApiError::not_allowed());
+    }
+    // The person who controls the agent, the linker on its credential from the gateway's assertion. An agent whose credential
+    // names nobody is refused: its ideas couldn't be kept from its controller's triage or block.
+    let Some(controller) = controller else {
+        return Err(ApiError::not_allowed());
+    };
+    // A person the room blocked from sending ideas can't send them through their own agent either. As for a person's own
+    // submission, a block on someone who is now the owner or a human admin doesn't apply.
+    if controller_blocked(sql, controller)? {
+        return Err(refused(IdeaError::Blocked));
+    }
+    only_keys(body, &["title", "description"])?;
+    let found = settings(sql)?;
+    let sent = sent_this_month(sql, &caller.id, now)?;
+    let agent_ideas = format!("substr(submitter_id, 1, {}) = ?", AGENT_ID_PREFIX.len());
+    check_agent_submit(&AgentSubmitFacts {
+        on: found.enabled,
+        agents_on: agents_enabled(sql)?,
+        sent_this_month: sent,
+        agents_last_hour: count(
+            sql,
+            &format!("SELECT count(*) AS n FROM idea WHERE created_at > ? AND {agent_ideas}"),
+            vec![(now - HOUR_MS).into(), AGENT_ID_PREFIX.into()],
+        )?,
+        agents_new: count(
+            sql,
+            &format!("SELECT count(*) AS n FROM idea WHERE status = 'new' AND {agent_ideas}"),
+            vec![AGENT_ID_PREFIX.into()],
+        )?,
+        room_last_hour: count(
+            sql,
+            "SELECT count(*) AS n FROM idea WHERE created_at > ?",
+            vec![(now - HOUR_MS).into()],
+        )?,
+        room_new: count(
+            sql,
+            "SELECT count(*) AS n FROM idea WHERE status = 'new'",
+            vec![],
+        )?,
+        room_total: count(sql, "SELECT count(*) AS n FROM idea", vec![])?,
+        now,
+    })
+    .map_err(refused)?;
+    let title = clean_title(&string(body, "title")?.unwrap_or_default()).map_err(refused)?;
+    let description =
+        clean_description(&string(body, "description")?.unwrap_or_default()).map_err(refused)?;
+    let number = count(
+        sql,
+        "SELECT coalesce(max(number), 0) + 1 AS n FROM idea",
+        vec![],
+    )?;
+    let id = format!("{ID_PREFIX}{}", uuid::Uuid::new_v4().simple());
+    exec(sql, "INSERT INTO idea (id, number, title, description, status, submitter_id, version, created_at, updated_at)
+        VALUES (?, ?, ?, ?, 'new', ?, 1, ?, ?)", vec![
+        id.as_str().into(), number.into(), title.as_str().into(), description.as_str().into(),
+        caller.id.as_str().into(), now.into(), now.into(),
+    ])?;
+    exec(
+        sql,
+        "INSERT INTO idea_agent_controller (idea_id, controller_id) VALUES (?, ?)",
+        vec![id.as_str().into(), controller.into()],
+    )?;
+    // The controller is told as any triager would be, unless they are the one who controls it: they never triage it.
+    let told: Vec<String> = triagers(sql)?
+        .into_iter()
+        .filter(|person| person != controller)
+        .collect();
+    record(sql, IDEA_SUBMITTED, &caller.id, &id, told, now)?;
+    Ok(json!({
+        "id": id,
+        "remaining": agent_remaining(sent + 1),
+        "monthly_limit": AGENT_MONTHLY_LIMIT,
+        "resets_at": next_month_start(now),
+    }))
 }
 
 /// `updateIdea`: its sender changes the title or description of their `new` idea, at its current `version`. Saving what's
@@ -776,7 +957,13 @@ pub(super) fn handle_move(
 ) -> R<Value> {
     recheck_triage(caller)?;
     let idea = one(sql, id)?;
-    check_not_own(idea.submitter(), &caller.id).map_err(refused)?;
+    check_not_own(
+        idea.submitter(),
+        controller(sql, idea.id())?.as_deref(),
+        &caller.id,
+        false,
+    )
+    .map_err(refused)?;
     let into = match step {
         IdeaMove::Accept => Some(accept_target(body)?),
         IdeaMove::Reject => {
@@ -870,7 +1057,8 @@ pub(super) fn handle_move(
     full(sql, caller, &one(sql, id)?)
 }
 
-/// `withdrawIdea` and `eraseIdea`: its sender's own acts. Withdrawing a `new` idea ends it and doesn't give back the month's
+/// `withdrawIdea` and `eraseIdea`: its sender's own acts; an agent's idea may also be withdrawn by the person who controls the
+/// agent, while they triage here (issue 952). Withdrawing a `new` idea ends it and doesn't give back the month's
 /// idea. Erasing, in any state, empties its title and description and leaves an ID-only row, its status history and any
 /// task made from it, which keeps what the triager wrote; a `new` idea is withdrawn too, since nothing is left to triage.
 pub(super) fn handle_own(
@@ -883,7 +1071,12 @@ pub(super) fn handle_own(
 ) -> R<Value> {
     require_person(caller)?;
     let idea = visible(sql, caller, id)?;
-    if caller.id != idea.submitter() {
+    // The sender, or (issue 952, PR 973's review) the person who controls the agent that sent it, while they triage here: they
+    // may withdraw it, so it never sticks, but never erase it, since its text isn't theirs.
+    let controls = !erase
+        && may_triage(caller)
+        && controller(sql, idea.id())?.as_deref() == Some(caller.id.as_str());
+    if caller.id != idea.submitter() && !controls {
         return Err(ApiError::not_allowed());
     }
     only_keys(body, &["version"])?;
@@ -958,7 +1151,14 @@ pub(super) fn handle_archive(
     let version = version_of(body)?;
     let idea = one(sql, id)?;
     // One rule for every triager's act: never on their own idea.
-    check_not_own(idea.submitter(), &caller.id).map_err(refused)?;
+    // The person who controls the agent that sent it may archive or restore it (PR 973's review), and nothing else.
+    check_not_own(
+        idea.submitter(),
+        controller(sql, idea.id())?.as_deref(),
+        &caller.id,
+        true,
+    )
+    .map_err(refused)?;
     check_version(int(&idea.row["version"]), version).map_err(refused)?;
     check_archive_change(idea.state(), archive).map_err(refused)?;
     let (at, by) = if archive {

@@ -125,8 +125,11 @@ describe("Payments to check", () => {
     answer = () => new Promise<Response>((resolve) => (release = resolve)) as unknown as Response;
     await show();
     const row = screen.getAllByRole("row")[1];
-    expect(row).toHaveTextContent("Podster lost a payment dispute on this charge. Nothing was transferred.");
+    expect(row).toHaveTextContent("Podster lost a payment dispute on this charge. Check in Stripe what it took back, and whether a transfer was made.");
+    expect(row).not.toHaveTextContent("Nothing was transferred");
     expect(within(row).queryByRole("button", { name: "Refund" })).toBeNull();
+    expect(within(row).getByRole("button", { name: "Close as refunded" })).toBeInTheDocument();
+    expect(row).toHaveTextContent("Close fits when the lost disputes cover the charge; Refund the rest when they don't.");
     await userEvent.click(within(row).getByRole("button", { name: "Refund the rest" }));
     expect(row).toHaveTextContent("Refund the payer what's left of the $90.00 charge: the charge less the lost dispute and any earlier refunds. The amount comes from Stripe's charge when you send, and Podster checks it again first. Nothing is transferred.");
     expect(sent).toEqual([]);
@@ -149,6 +152,26 @@ describe("Payments to check", () => {
     await userEvent.click(within(row).getByRole("button", { name: "Refund the rest" }));
     await userEvent.click(within(row).getByRole("button", { name: "Refund the rest" }));
     expect(await within(row).findByText("This payment can't take that in its state now. Nothing moved.")).toBeInTheDocument();
+    expect(row).not.toHaveTextContent("Close fits when");
+  });
+
+  it("says a remainder refund refused as transfer_unclear moved nothing", async () => {
+    state.reply = { ok: true, data: { payments: [item({ status: "needs_review", review_reason: "refund_failed", dispute_status: "lost" })], next_cursor: null } };
+    answer = () => json(409, { error: { code: "transfer_unclear", message: "transfer_unclear" } });
+    await show();
+    const row = screen.getAllByRole("row")[1];
+    await userEvent.click(within(row).getByRole("button", { name: "Refund the rest" }));
+    await userEvent.click(within(row).getByRole("button", { name: "Refund the rest" }));
+    expect(await within(row).findByText(/Stripe's record of the transfer isn't clear yet. Nothing changed./)).toBeInTheDocument();
+  });
+
+  it("offers an operator who is the payee of a lost-dispute record no remainder refund", async () => {
+    state.reply = { ok: true, data: { payments: [item({ status: "needs_review", review_reason: "dispute_lost", dispute_status: "lost", payee_id: OPERATOR })], next_cursor: null } };
+    await show();
+    const row = screen.getAllByRole("row")[1];
+    expect(row).toHaveTextContent("You're its payee. Another operator confirms it.");
+    expect(within(row).queryByRole("button")).toBeNull();
+    expect(row).not.toHaveTextContent("Close fits when");
   });
 
   it("offers an operator who is the payer or payee nothing, and says another operator confirms it", async () => {

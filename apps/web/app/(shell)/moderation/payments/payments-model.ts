@@ -31,7 +31,7 @@ export const OPS_WHY: Record<string, string> = {
   payment_amount_mismatch: "The charge doesn't match the budget. Check it in Stripe.",
   transfer_outcome_unknown: "A transfer may or may not exist. Check Stripe before anything else.",
   payee_control_changed: "The agent left or changed hands after funding. Refund.",
-  dispute_lost: "Podster lost a payment dispute on this charge. Nothing was transferred.",
+  dispute_lost: "Podster lost a payment dispute on this charge. Check in Stripe what it took back, and whether a transfer was made.",
 };
 
 /** Why it's here, as a plain line. A review's code is shown beside it by the page. */
@@ -68,7 +68,9 @@ const REMAINDER_REASONS = new Set(["dispute_lost", "refunded_outside_podster", "
 
 /**
  * Whether the record might take a remainder refund: in review for one of those reasons, a dispute recorded lost, no transfer
- * made or held in Stripe's IDs, and no refund of Podster's under way. A hint only: Rust reads Stripe and decides.
+ * made or held in Stripe's IDs, and no refund of Podster's under way. A hint only: Rust reads Stripe and decides. The queue's read
+ * doesn't say whether a transfer attempt's outcome is unknown beyond `transfer_outcome_unknown`, or when a refused transfer was
+ * last tried, so Rust's `transfer_unclear` (an hour after a refused attempt) is learned from its refusal.
  */
 export function mayRefundRemainder(item: OperatorPayment) {
   const { payment } = item;
@@ -110,6 +112,10 @@ export function offersFor(item: OperatorPayment, me: string): Offer[] {
       return [];
   }
 }
+
+/** Under a record that offers both: which one fits (ruling 69). Rust refuses the other. */
+export const PICK_HINT = "Close fits when the lost disputes cover the charge; Refund the rest when they don't.";
+export const needsPickHint = (offers: Offer[]) => offers.some((offer) => offer.action === "remainder") && offers.some((offer) => offer.action === "close");
 
 export const RESUME_REASONS = ["payee_ready", "reviewed", "requested", "dispute_won", "other"] as const;
 export const CLOSE_REASONS = ["reviewed", "loss_absorbed", "other"] as const;

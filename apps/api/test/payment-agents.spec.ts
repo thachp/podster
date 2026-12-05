@@ -377,6 +377,27 @@ describe("releasing an agent's paid task", () => {
     expect(await transfers(f.pay)).toEqual([]);
   });
 
+  it("still pays Sam when Sam links a second credential to the agent after funding and it acts under that", async () => {
+    const r = await room();
+    const f = await completed(r);
+    // The same person, a newer link: `since` changes, the controller doesn't.
+    const second = async () => {
+      const now = Math.floor(Date.now() / 1000);
+      return new SignJWT({ kind: "agent", org: r.agent.org, gen: 1, linker: { person: r.sam.id, since: 2 } })
+        .setProtectedHeader({ alg: "EdDSA", kid: "test" }).setIssuer("podster-gateway").setSubject(r.agent.id).setAudience("podster-api")
+        .setIssuedAt(now).setExpirationTime(now + 60).setJti(crypto.randomUUID()).sign(key);
+    };
+    const made = await SELF.fetch(`https://api.internal${at(r, "/tasks")}`, { method: "POST", headers: { "content-type": "application/json", "idempotency-key": `pa-key-${unique()}`, "x-podster-assertion": await second() }, body: JSON.stringify({ title: "Note", instructions: "Nothing." }) });
+    expect(made.status).toBe(200);
+    expect(await inRoom(r.id, (sql) => ({ ...sql.exec("SELECT person_id, since FROM agent_controller WHERE agent_id = ?", r.agent.id).one() }))).toEqual({ person_id: r.sam.id, since: 2 });
+    expect(await inRoom(r.id, (sql) => sql.exec("SELECT control_changed_at FROM task_payment_agent WHERE payment_id = ?", f.pay).one().control_changed_at)).toBeNull();
+    const asked = await release(r, f.task, (await row(r, f.task)).version);
+    expect([asked.status, asked.body?.status], asked.text).toEqual([200, "release_approved"]);
+    const done = await confirm(f.pay, asked.body.version);
+    expect([done.status, done.body?.status], done.text).toEqual([200, "transferred"]);
+    expect(form((await transfers(f.pay))[0])).toMatchObject({ destination: r.account });
+  });
+
   it("pays Sam's account on confirm, and holds it for review when the agent changed hands after the release", async () => {
     const r = await room();
     const f = await completed(r);

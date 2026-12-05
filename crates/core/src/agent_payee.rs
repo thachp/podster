@@ -44,8 +44,9 @@ pub struct ControlFacts<'a> {
     pub recorded: Option<Controller<'a>>,
     /// Whether the locked person has left the agent's organization since the `since` locked with them.
     pub departed: bool,
-    /// Whether the room's record of the agent's controller was written or removed at all after the lock, even back to the
-    /// same person (PR 985's review): a record whose control flipped away and back doesn't hold.
+    /// Whether the room's record of the agent's controller named another person, or was removed, at any time after the lock,
+    /// even if it names the locked person again now (PR 985's review): a record whose control flipped away and back doesn't
+    /// hold. A newer link by the same person isn't a change.
     pub changed_since_lock: bool,
 }
 

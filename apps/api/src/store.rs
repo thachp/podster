@@ -1635,8 +1635,8 @@ CREATE TABLE IF NOT EXISTS app_service_resource (service_id TEXT NOT NULL CHECK 
 // `task_payment_agent` is, one row a record, the agent locked with the record's payee when Checkout opened for a task
 // offered to an agent, with the link's `since` the payee was locked under; it goes when the payee is unlocked. A record
 // with no row pays its person assignee, as every record before this step. `control_changed_at` is when the agent's
-// controller record was first written or removed after the lock, even back to the same person (PR 985's review): control
-// then never holds again for that record. IDs and times only. No agent's controller was
+// controller record first named another person, or was removed, after the lock, even if it later names the locked person
+// again (PR 985's review): control then never holds again for that record. A newer link by the same person isn't a change. IDs and times only. No agent's controller was
 // kept and no record was locked to an agent before this step, so nothing needs a backfill: an agent's controller is
 // learned from its next command. New tables, so the step runs again safely; the room's erasure empties them, the second
 // before `task_payment`. Forward-only.

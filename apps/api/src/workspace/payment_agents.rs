@@ -44,6 +44,14 @@ pub(super) fn record_controller(sql: &SqlStorage, identity: &Identity, now: i64)
         )?,
         None => forget(sql, agent)?,
     }
+    // Only a change of person, or the record going, is a change of control (PR 985's delta review; ruling 62). The same
+    // person under a newer or second link still controls it; a departure is still checked against the `since` locked
+    // at checkout.
+    let same_person =
+        matches!((&before, &after), (Some((was, _)), Some((now_person, _))) if was == now_person);
+    if same_person {
+        return Ok(());
+    }
     mark_changed(sql, agent, now)
 }
 

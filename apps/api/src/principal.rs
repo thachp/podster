@@ -29,6 +29,7 @@ mod public_claims;
 mod rename;
 pub(crate) mod service_ledger;
 mod specialists;
+mod workroom_creation;
 
 const SCHEMA: &str = "
 CREATE TABLE connection (id TEXT PRIMARY KEY, org_id TEXT NOT NULL, name TEXT NOT NULL, generation INTEGER NOT NULL,
@@ -219,6 +220,21 @@ pub async fn check_not_departed(env: &Env, person: &str, org: &str, since: i64) 
 /// Whether a person has left an organization since `since`, in milliseconds, from their own Principal. Unlike
 /// [`check_not_departed`], an answer that isn't a clear yes or no is an error, never a departure, so the caller can refuse to
 /// act without treating an outage as a departure.
+/// The agent's own organization and the organization its workroom-creation grant names, if it holds one (issue 972).
+/// An agent with no connection has neither. An answer that isn't 200 is an error.
+pub async fn workroom_creation_grant(
+    env: &Env,
+    agent: &str,
+) -> R<(Option<String>, Option<String>)> {
+    let mut response =
+        internal(env, agent, "/internal/workroom-creation-grant", &json!({})).await?;
+    if response.status_code() != 200 {
+        return Err(ApiError::internal("workroom creation grant unavailable"));
+    }
+    let answer: Value = response.json().await?;
+    Ok((text(&answer["org_id"]), text(&answer["granted_org"])))
+}
+
 pub async fn departed_since(env: &Env, person: &str, org: &str, since: i64) -> R<bool> {
     let body = json!({ "org": org, "since": since, "person": person });
     let mut response = internal(env, person, "/internal/departed", &body).await?;
@@ -1487,6 +1503,8 @@ fn begin_disconnect(sql: &SqlStorage) -> R<()> {
     participation::reset(sql, now_ms())?;
     // And the specialists its Runner advertised (issue 749): a reconnect advertises nothing until it says so again.
     specialists::clear(sql)?;
+    // And its workroom-creation grant (issue 972), which was given for this connection.
+    workroom_creation::reset(sql, now_ms())?;
     Ok(())
 }
 
@@ -2615,6 +2633,18 @@ impl Principal {
                 self.arm_next_sweep().await?;
                 return Ok(json!({ "recorded": true }));
             }
+            // An agent's workroom creation (issue 972): its organization while it's connected, and what its grant names.
+            "/internal/workroom-creation-grant" => {
+                let org = connection(&sql)?
+                    .filter(|c| c["status"].as_str() == Some(ACTIVE))
+                    .and_then(|c| text(&c["org_id"]));
+                let granted = if org.is_some() {
+                    workroom_creation::granted_org(&sql)?
+                } else {
+                    None
+                };
+                return Ok(json!({ "org_id": org, "granted_org": granted }));
+            }
             "/internal/departed" => {
                 let body: Value = req.json().await?;
                 // Tests can't otherwise make this Principal fail to answer.
@@ -3081,6 +3111,8 @@ impl Principal {
                 identity["a2a_endpoint"] =
                     a2a_endpoint::status_json(&sql, a2a_endpoint::key(&self.env).as_deref())?;
                 identity["participation_policy"] = participation::json(&sql)?["policy"].clone();
+                // Whether its organization's admins let it create workrooms there (issue 972).
+                identity["workroom_creation"] = workroom_creation::json(&sql)?["allowed"].clone();
                 // What its Runner says it can run (issue 749): a statement, never a grant.
                 identity["specialists"] = specialists::json(&sql)?["specialists"].clone();
                 // Made by a Runner pairing: only its starter's confirmation links a credential to it (M7 step 5(c)).
@@ -3135,6 +3167,45 @@ impl Principal {
                         return Err(ApiError::agent_disconnected());
                     }
                     participation::set(&store, &actor, &body, now)
+                })
+            }
+            // Issue 972: the agent and its organization's admins can read its workroom-creation grant, and the admins see
+            // its history.
+            (Method::Get, Some("workroom-creation")) => {
+                let mut grant = workroom_creation::json(&sql)?;
+                if is_org_admin {
+                    grant["history"] = workroom_creation::audit(&sql)?["entries"].clone();
+                }
+                Ok(grant)
+            }
+            // Only a person who administers the agent's organization gives or takes it back, never the agent itself.
+            (Method::Put, Some("workroom-creation")) => {
+                let kind = if caller.kind == "person" {
+                    podster_policy::PrincipalKind::Person
+                } else {
+                    podster_policy::PrincipalKind::Agent
+                };
+                let administers = caller.admin_orgs.iter().any(|o| o == org);
+                if !podster_policy::workroom_creation::may_set_workroom_creation(kind, administers)
+                {
+                    return Err(ApiError::not_allowed());
+                }
+                // As for the participation policy: the connection is checked again in the transaction that writes, against
+                // the generation seen before the body arrived, so a grant given before a disconnect is never written after it.
+                let body: Value = serde_json::from_str(&req.text().await?)
+                    .map_err(|_| ApiError::invalid_argument())?;
+                let seen_generation = int(&conn["generation"]);
+                let (store, actor, org, now) =
+                    (sql.clone(), caller.id.clone(), org.to_string(), now_ms());
+                self.in_transaction(move || {
+                    let still = connection(&store)?.is_some_and(|c| {
+                        c["status"].as_str() == Some(ACTIVE)
+                            && int(&c["generation"]) == seen_generation
+                    });
+                    if !still {
+                        return Err(ApiError::agent_disconnected());
+                    }
+                    workroom_creation::set(&store, &actor, &org, &body, now)
                 })
             }
             (method @ (Method::Put | Method::Delete), Some("wake")) => {

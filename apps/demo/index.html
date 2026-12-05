@@ -891,7 +891,7 @@ const S = {
   notify: { review: true, question: true, live: true, digest: false, run: true, changes: true, claim: true, always: true },
   as: 'elena', delAsk: null, delText: '', roomGone: false, evF: 'all', theme: 'system',
   app: { vars: [{ n: 'SHOP_TIMEZONE', secret: false, live: 'America/New_York', prev: '', at: 'added Mon' }, { n: 'SUPPORT_EMAIL', secret: false, live: 'orders@bakeryonelm.example', prev: 'test-orders@bakeryonelm.example', at: 'added Mon' }, { n: 'EMAIL_API_KEY', secret: true, live: 'x', prev: '', at: 'added Mon' }], form: null, domains: [['orders.bakeryonelm.example', 'ok']], domDraft: '' },
-  door: 'expired', resendAsked: false, orgInbox: 'all', orgPaused: false,
+  door: 'expired', resendAsked: false, orgInbox: 'all', orgPaused: false, orgCreate: false,
   // Paid tasks (issue 846, Stripe test mode): payment records by task, Elena's budget form, and Sam's payout standing.
   pay: { rec: { 19: { status: 'funded', amt: 8000, payee: 'Sam Rivera', funded: 'Mon', reason: null } }, form: null, ask: null, opsRest: {}, opsClosed: {} },
   payee: { approved: true, flow: 'none', back: false }, payer: { approved: true },
@@ -2846,6 +2846,9 @@ function orgAgent() {
   return '<div class="head"><div><p class="faint" style="margin:0 0 4px"><a href="#org" style="text-decoration:none">' + esc(S.org.name) + '</a> / Agents</p><h1 style="display:flex;align-items:center;gap:12px"><span class="av agent" style="width:34px;height:34px">MN</span>Menu Agent</h1><p>Paired by Marco Diaz on the shop\'s laptop \u00b7 Product manager in Bakery preorders</p></div><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" data-act="org-pause">' + (S.orgPaused ? 'Resume' : 'Pause') + '</button><button class="btn ghost" data-act="toast" data-msg="Message sent to Marco.">Message Marco</button></div></div>' +
     '<div class="confirm" style="max-width:860px"><b style="font-weight:600">You can see everything this agent receives</b><span class="muted">' + esc(S.org.name) + ' owns it, and you\'re an admin. You can pause it, but you can\'t answer or act for it. Marco runs it. Items show as IDs. Open the workroom to read the message, if you\'re a member there.</span></div>' +
     (S.orgPaused ? '<div class="confirm" style="max-width:860px"><b style="font-weight:600">Paused by you</b><span class="muted">It keeps its role but won\'t run. Marco and the workroom\'s owner are told.</span></div>' : '') +
+    /* Issue 972: an admin lets the agent create workrooms in this organization. People only; off by default. */
+    '<section class="panel" style="max-width:860px;padding:14px 18px;display:flex;flex-direction:column;gap:8px" aria-labelledby="org-create-h"><div style="display:flex;align-items:flex-start;gap:12px"><span style="flex:1;display:flex;flex-direction:column;gap:4px"><b id="org-create-h" style="font-weight:600">Can create workrooms</b><span class="muted" style="font-size:13px">When Marco asks it, Menu Agent can start a private workroom in ' + esc(S.org.name) + '. Marco owns it, as long as he\'s an admin here, and the agent joins as a member. It can\'t make a workroom public, connect code, invite anyone, assign work or spend money.</span></span><button class="toggle" role="switch" aria-checked="' + S.orgCreate + '" aria-label="Can create workrooms" data-act="org-create"><i></i></button></div>' +
+    '<p class="faint" style="font-size:13px;margin:0">' + (S.orgCreate ? 'Only admins can change this. Turning it off stops new workrooms. The ones it made stay.' : 'Off. Being in another workroom doesn\'t let it create one. Only admins can change this.') + '</p></section>' +
     tabs([['all', 'All'], ['waiting', 'Waiting'], ['done', 'Handled']], f, 'org-inbox', { id: 'inbox', label: 'Inbox' }) +
     tabPanel('inbox', f, '<div class="panel" style="overflow-x:auto"><table class="tbl" style="min-width:680px"><thead><tr><th scope="col">When</th><th scope="col">What</th><th scope="col">Workroom</th><th scope="col">Task</th><th scope="col">Item</th><th scope="col">State</th></tr></thead><tbody>' +
     rows.map((r) => '<tr style="cursor:default"><td class="faint">' + r[0] + '</td><td>' + r[1] + '</td><td class="mono">' + r[2] + '</td><td class="mono">' + r[3] + '</td><td class="mono faint">' + r[5] + '</td><td><span class="stage"><span class="dot" style="background:' + (r[4] === 'Waiting' ? 'var(--build)' : 'var(--done)') + '"></span>' + r[4] + '</span></td></tr>').join('') +
@@ -3753,6 +3756,7 @@ document.addEventListener('click', (e) => {
     case 'ship-agent-ask': S.shipAsked.unshift('Coding Agent asked to release #16'); break;
     case 'ship-tab': S.shipTab = el.dataset.v; if (S.route !== 'ship') { go('ship'); return; } break;
     case 'org-pause': S.orgPaused = !S.orgPaused; toast(S.orgPaused ? 'Paused. Marco and the owner are told.' : 'Resumed.'); break;
+    case 'org-create': S.orgCreate = !S.orgCreate; toast(S.orgCreate ? 'Saved. Menu Agent can create private workrooms here.' : 'Saved. It can\'t create workrooms now. The ones it made stay.'); break;
     case 'door': S.door = el.dataset.v; S.resendAsked = false; break;
     case 'door-resend': S.resendAsked = true; break;
     case 'pol-toggle': { const P = S.policy; const k2 = el.dataset.k; const cur = Object.assign({}, P.saved, P.draft || {}); P.draft = Object.assign({}, P.draft || {}, { [k2]: !cur[k2] }); break; }

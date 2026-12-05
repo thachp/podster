@@ -1,0 +1,548 @@
+//! Design and the Demo site (issue 979, `docs/spec/DESIGN-DEMO.md`; the architect's decisions 1 to 11 accepted by ruling 71,
+//! the owner's answers to Q1 to Q4 by ruling 72). Pure, with no I/O: the room's Design switch, what a Demo revision may
+//! publish, its states, its approval through the design task's review, which revision may be current, the room's limits,
+//! and a task's design references. Who may is `podster_policy::demo`.
+//!
+//! - **The switch** ([`Design`]): per room, **off by default**; off and locked in a room on an existing repository, as
+//!   Ship is. Off refuses every Demo write that publishes or changes what's served (`design_off`); takedowns stay allowed
+//!   ([`DemoWrite::is_takedown`]). Off is never a takedown: the current Demo keeps serving.
+//! - **Ship never gates Design.** Nothing here reads Ship's module or its switch, and a test holds that no line of code here names it.
+//! - **Only `mockup/` is ever read** ([`mockup_directory`], [`plan_mockup`]): the release job's tree read with a fixed
+//!   directory, [`MOCKUP_DIRECTORY`], in place of the release directory. A room can't choose it, nothing outside it is
+//!   fetched, and the release tree's refusals and limits apply unchanged.
+//! - **Static only:** a `mockup/` that holds the code manifest or anything under the modules directory, or tries to, fails
+//!   `demo_code_refused`, never served as code ([`plan_mockup`]).
+//! - **A draft's commit changes only `mockup/`** ([`check_compare`]): every file GitHub's compare lists since the merge
+//!   base, and a renamed one's earlier name, is under `mockup/`, or the draft fails `demo_path_outside`; a compare GitHub
+//!   couldn't list whole fails `demo_compare_too_large`, never guessed.
+//! - **The upload** ([`DEMO_UPLOAD`]): the Demo namespace, the `demo` label kind, static assets and Podster's marker only:
+//!   no store, no variable, no secret, no binding.
+//! - **Approval is the task's review** ([`approved_by_verify`]): `verify_task` on the submission whose commit built a
+//!   served draft of that task approves that revision, in the same transaction, and nothing else does.
+//!
+//! **Codes.** Refusals a command answers ([`DemoError`], [`DesignError`]) reach a caller as `error.code`, so they're
+//! marked `errors`. Why the job failed a revision ([`DemoProblem`]) is a revision's `failure_code`, a reason.
+
+use crate::app_code::{split_release, ReleaseShape};
+use crate::preview_build::{build_id_of, publish_build_check, BuildRefusal, FetchedFile};
+use crate::release_tree::{check_release_tree, ContentProblem, EntryKind, ReleasePlan, TreeEntry};
+use crate::repositories::valid_commit_sha;
+
+/// The fixed folder a Demo is published from, the same in every room. A room can't choose it.
+pub const MOCKUP_DIRECTORY: &str = "mockup";
+/// Revisions a room keeps, drafts counted; past it, publishing is refused until one is retired.
+pub const MAX_REVISIONS: usize = 100;
+/// Publishes a room may ask for in a UTC day, its own count, apart from releases' asks.
+pub const MAX_PUBLISHES_PER_DAY: u32 = 20;
+/// A draft's life after it is served, unless the task's review approves it.
+pub const DRAFT_LIFETIME_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+/// Approved revisions a task may name as its design reference.
+pub const MAX_DESIGN_REFS: usize = 5;
+/// Files GitHub's compare lists at most. A compare that lists this many may have left some out, so it isn't whole.
+pub const MAX_COMPARE_FILES: usize = 300;
+/// Before every revision's ID.
+pub const REVISION_ID_PREFIX: &str = "drv_";
+
+/// The upload's fixed parts (DESIGN-DEMO.md sections 3 and 6). Every Demo upload is this, whatever the repository holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DemoUpload {
+    /// The dispatch namespace: the Demo's own, holding Demos only (the owner's answer to Q1).
+    pub namespace: Namespace,
+    /// The label kind every Demo label is indexed as.
+    pub label_kind: &'static str,
+    /// Whether the upload carries a store, variables, secrets or bindings: never.
+    pub bindings: bool,
+    /// Whether it carries modules: never.
+    pub modules: bool,
+}
+
+/// A dispatch namespace a script may live in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Namespace {
+    Production,
+    Preview,
+    Demo,
+}
+
+/// What every Demo upload is.
+pub const DEMO_UPLOAD: DemoUpload = DemoUpload {
+    namespace: Namespace::Demo,
+    label_kind: "demo",
+    bindings: false,
+    modules: false,
+};
+
+/// Why a Design write, or the switch, is refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DesignError {
+    /// `design_off`: the room has Design off.
+    Off,
+    /// `design_locked`: the room is on an existing repository, where Design is off and can't be turned on.
+    Locked,
+}
+
+impl DesignError {
+    // codes: errors
+    pub fn code(self) -> &'static str {
+        match self {
+            DesignError::Off => "design_off",
+            DesignError::Locked => "design_locked",
+        }
+    }
+}
+
+/// The room's Design state as its rows give it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Design {
+    pub on: bool,
+    pub locked: bool,
+}
+
+impl Design {
+    /// The room's state from its stored setting, if any, and whether it is on an existing repository (its link is a
+    /// working copy of one, or a request for one is on its way). Off with no setting; locked off on an existing
+    /// repository, whatever was stored.
+    pub fn of(set: Option<bool>, existing_repository: bool) -> Self {
+        if existing_repository {
+            Self {
+                on: false,
+                locked: true,
+            }
+        } else {
+            Self {
+                on: set.unwrap_or(false),
+                locked: false,
+            }
+        }
+    }
+}
+
+/// What turning Design to `on` does: `Ok(true)` when it changes the room, `Ok(false)` when it's already so. Turning it on
+/// in a locked room is `design_locked`; turning it off there is already so.
+pub fn switch(design: Design, on: bool) -> Result<bool, DesignError> {
+    if design.locked && on {
+        return Err(DesignError::Locked);
+    }
+    Ok(design.on != on)
+}
+
+/// A write to the room's Demo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DemoWrite {
+    Publish,
+    MakeCurrent,
+    SetAccess,
+    GiveGrant,
+    TakeGrant,
+    Retire,
+    LinkReference,
+    UnlinkReference,
+    RequestHostname,
+    CheckHostname,
+    RemoveHostname,
+}
+
+impl DemoWrite {
+    /// Whether the write takes something down, or narrows who has it, so it stays allowed while Design is off.
+    pub fn is_takedown(self) -> bool {
+        matches!(
+            self,
+            DemoWrite::Retire
+                | DemoWrite::TakeGrant
+                | DemoWrite::UnlinkReference
+                | DemoWrite::RemoveHostname
+        )
+    }
+}
+
+/// Whether a Demo write may go ahead under the room's switch: a takedown always; anything else only while Design is on,
+/// and `design_locked` in a locked room. Checked after who is asking. Reads never ask this.
+pub fn check_write(design: Design, write: DemoWrite) -> Result<(), DesignError> {
+    if write.is_takedown() || design.on {
+        Ok(())
+    } else if design.locked {
+        Err(DesignError::Locked)
+    } else {
+        Err(DesignError::Off)
+    }
+}
+
+/// Why the Demo job failed a revision. Stored as the revision's `failure_code` and told as `demo.revision_failed`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DemoProblem {
+    /// `demo_mockup_missing`: the commit's top tree has no `mockup` entry.
+    MockupMissing,
+    /// `demo_mockup_not_a_directory`: the `mockup` entry isn't a directory.
+    MockupNotDirectory,
+    /// `demo_code_refused`: `mockup/` holds the code manifest or anything under the modules directory.
+    CodeRefused,
+    /// `demo_path_outside`: the draft's commit changes something outside `mockup/` since its merge base.
+    PathOutside,
+    /// `demo_compare_too_large`: GitHub couldn't list the compare whole.
+    CompareTooLarge,
+    /// `build_mismatch`: making a revision current, the build the job recomputed from what it fetched again isn't the
+    /// revision's, so the earlier current revision keeps serving.
+    BuildMismatch,
+    /// One of the release tree's own refusals, by its own code.
+    Content(ContentProblem),
+}
+
+impl DemoProblem {
+    // codes: reasons
+    pub fn code(&self) -> &'static str {
+        match self {
+            DemoProblem::MockupMissing => "demo_mockup_missing",
+            DemoProblem::MockupNotDirectory => "demo_mockup_not_a_directory",
+            DemoProblem::CodeRefused => "demo_code_refused",
+            DemoProblem::PathOutside => "demo_path_outside",
+            DemoProblem::CompareTooLarge => "demo_compare_too_large",
+            DemoProblem::BuildMismatch => "build_mismatch",
+            DemoProblem::Content(problem) => problem.code(),
+        }
+    }
+}
+
+/// The `mockup` entry in the commit's top tree, which must be a directory: its sha is then read recursively, and nothing
+/// else is. Never `{commit}:mockup`, which follows a submodule entry to another commit's tree.
+pub fn mockup_directory<'a>(top: &[TreeEntry<'a>]) -> Result<&'a str, DemoProblem> {
+    let entry = top
+        .iter()
+        .find(|e| e.path == MOCKUP_DIRECTORY)
+        .ok_or(DemoProblem::MockupMissing)?;
+    if entry.mode == "040000" && entry.kind == EntryKind::Tree {
+        Ok(entry.sha)
+    } else {
+        Err(DemoProblem::MockupNotDirectory)
+    }
+}
+
+/// Judges `mockup/`'s recursive tree, its paths relative to it: the release tree's rules and limits unchanged, and static
+/// only. A tree that holds code, or tries to, is refused `demo_code_refused`, never split into modules. Every problem is
+/// returned, in the order found; any one fails the revision.
+pub fn plan_mockup(
+    entries: &[TreeEntry],
+    truncated: bool,
+) -> Result<ReleasePlan, Vec<DemoProblem>> {
+    let plan = check_release_tree(entries, truncated).map_err(|problems| {
+        problems
+            .into_iter()
+            .map(DemoProblem::Content)
+            .collect::<Vec<_>>()
+    })?;
+    match split_release(&plan) {
+        Ok(ReleaseShape::Static) => Ok(plan),
+        Ok(ReleaseShape::Code(_)) | Err(_) => Err(vec![DemoProblem::CodeRefused]),
+    }
+}
+
+/// One file of GitHub's compare between the draft's commit and its merge base with the default branch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ComparedFile<'a> {
+    pub filename: &'a str,
+    /// A renamed file's earlier name.
+    pub previous_filename: Option<&'a str>,
+}
+
+/// Whether a path is under `mockup/`, exactly as git names it: case counts, and nothing that steps out does.
+pub fn under_mockup(path: &str) -> bool {
+    path.strip_prefix(MOCKUP_DIRECTORY)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .is_some_and(|rest| {
+            !rest.is_empty()
+                && rest
+                    .split('/')
+                    .all(|s| !s.is_empty() && s != "." && s != "..")
+        })
+}
+
+/// Whether a draft's commit changes only `mockup/` since its merge base. `files` is the compare's list and `listed` how
+/// many files GitHub says changed; a list of [`MAX_COMPARE_FILES`] or more, or shorter than `listed`, isn't whole and is
+/// refused `demo_compare_too_large`, never guessed. A renamed file counts by both its names.
+pub fn check_compare(files: &[ComparedFile], listed: usize) -> Result<(), DemoProblem> {
+    if files.len() >= MAX_COMPARE_FILES || listed > files.len() {
+        return Err(DemoProblem::CompareTooLarge);
+    }
+    let outside = files.iter().any(|file| {
+        !under_mockup(file.filename) || file.previous_filename.is_some_and(|p| !under_mockup(p))
+    });
+    if outside {
+        Err(DemoProblem::PathOutside)
+    } else {
+        Ok(())
+    }
+}
+
+/// The build ID of a Demo revision: the preview plan's formula over the static path, from what the job fetched under
+/// `mockup/` and the `mockup` tree's SHA. So making a revision current can recompute it and compare.
+pub fn demo_build_id(
+    commit: &str,
+    mockup_tree: &str,
+    fetched: &[FetchedFile],
+) -> Result<String, BuildRefusal> {
+    build_id_of(
+        &crate::app_code::UploadForm::Static,
+        commit,
+        mockup_tree,
+        fetched,
+    )
+}
+
+/// Where a revision came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RevisionSource {
+    /// A design task's commit, before its review.
+    Draft,
+    /// A commit of the default branch, already merged, so reviewed as code.
+    DefaultBranch,
+}
+
+impl RevisionSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RevisionSource::Draft => "draft",
+            RevisionSource::DefaultBranch => "default_branch",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "draft" => Some(RevisionSource::Draft),
+            "default_branch" => Some(RevisionSource::DefaultBranch),
+            _ => None,
+        }
+    }
+}
+
+/// A revision's state (DESIGN-DEMO.md section 4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RevisionState {
+    Requested,
+    Uploading,
+    Served,
+    Approved,
+    Failed,
+    Retired,
+}
+
+impl RevisionState {
+    /// Every state, in the order the room's column check names them.
+    pub const ALL: [RevisionState; 6] = [
+        RevisionState::Requested,
+        RevisionState::Uploading,
+        RevisionState::Served,
+        RevisionState::Approved,
+        RevisionState::Failed,
+        RevisionState::Retired,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RevisionState::Requested => "requested",
+            RevisionState::Uploading => "uploading",
+            RevisionState::Served => "served",
+            RevisionState::Approved => "approved",
+            RevisionState::Failed => "failed",
+            RevisionState::Retired => "retired",
+        }
+    }
+
+    /// A stored state the room doesn't recognise is none, never read as served.
+    pub fn parse(text: &str) -> Option<Self> {
+        RevisionState::ALL.into_iter().find(|s| s.as_str() == text)
+    }
+
+    /// Whether a revision in this state is one the room keeps against [`MAX_REVISIONS`]: everything but failed and
+    /// retired ones, which hold no script.
+    pub fn is_kept(self) -> bool {
+        !matches!(self, RevisionState::Failed | RevisionState::Retired)
+    }
+
+    /// Whether a revision in this state is on its own host now.
+    pub fn serves(self) -> bool {
+        matches!(self, RevisionState::Served | RevisionState::Approved)
+    }
+}
+
+/// Why a Demo command is refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DemoError {
+    /// `invalid_transition`: the revision isn't in a state the command applies to.
+    InvalidTransition,
+    /// `invalid_argument`: a malformed revision ID, commit or list.
+    InvalidArgument,
+    /// `demo_not_found`: a revision the room doesn't have.
+    NotFound,
+    /// `demo_revision_referenced`: a task names the revision, so it can't be retired until it's unlinked.
+    Referenced,
+    /// `demo_revisions_full`: the room keeps [`MAX_REVISIONS`] already.
+    RevisionsFull,
+    /// `demo_limit`: the room asked for [`MAX_PUBLISHES_PER_DAY`] today already.
+    Limit,
+}
+
+impl DemoError {
+    // codes: errors
+    pub fn code(self) -> &'static str {
+        match self {
+            DemoError::InvalidTransition => "invalid_transition",
+            DemoError::InvalidArgument => "invalid_argument",
+            DemoError::NotFound => "demo_not_found",
+            DemoError::Referenced => "demo_revision_referenced",
+            DemoError::RevisionsFull => "demo_revisions_full",
+            DemoError::Limit => "demo_limit",
+        }
+    }
+}
+
+/// Whether text is a revision ID: `drv_` and 32 lower-case hexadecimal characters.
+pub fn is_revision_id(text: &str) -> bool {
+    text.strip_prefix(REVISION_ID_PREFIX).is_some_and(|hex| {
+        hex.len() == 32 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
+/// What the room counts before a publish: how many it asked for this UTC day and how many it keeps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PublishCounts {
+    pub today: u32,
+    pub kept: usize,
+}
+
+/// Whether a publish of `commit` may be asked for under the room's limits. The commit must be a full one: a 40-character
+/// SHA-1 or a 64-character SHA-256, lower-case.
+pub fn check_publish(commit: &str, counts: PublishCounts) -> Result<(), DemoError> {
+    if !valid_commit_sha(commit) {
+        return Err(DemoError::InvalidArgument);
+    }
+    if counts.kept >= MAX_REVISIONS {
+        return Err(DemoError::RevisionsFull);
+    }
+    if counts.today >= MAX_PUBLISHES_PER_DAY {
+        return Err(DemoError::Limit);
+    }
+    Ok(())
+}
+
+/// The job's move from asked to uploading.
+pub fn start_upload(state: RevisionState) -> Result<RevisionState, DemoError> {
+    match state {
+        RevisionState::Requested => Ok(RevisionState::Uploading),
+        _ => Err(DemoError::InvalidTransition),
+    }
+}
+
+/// The job's end when its marker came back through the revision's host: served, and for a draft, when it expires.
+pub fn served(
+    state: RevisionState,
+    source: RevisionSource,
+    now: i64,
+) -> Result<(RevisionState, Option<i64>), DemoError> {
+    match state {
+        RevisionState::Uploading => Ok((
+            RevisionState::Served,
+            (source == RevisionSource::Draft).then(|| now.saturating_add(DRAFT_LIFETIME_MS)),
+        )),
+        _ => Err(DemoError::InvalidTransition),
+    }
+}
+
+/// The job's end when it refused or failed: from asked or uploading only, with nothing served.
+pub fn failed(state: RevisionState) -> Result<RevisionState, DemoError> {
+    match state {
+        RevisionState::Requested | RevisionState::Uploading => Ok(RevisionState::Failed),
+        _ => Err(DemoError::InvalidTransition),
+    }
+}
+
+/// A served draft of a task, as the room reads it when the task's submission is verified.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TaskRevision<'a> {
+    pub id: &'a str,
+    pub commit_sha: &'a str,
+    pub source: RevisionSource,
+    pub state: RevisionState,
+    pub served_at: Option<i64>,
+}
+
+/// **Approval is the task's review** (decision 6): which revision `verify_task` on a submission approves, in its own
+/// transaction. The newest served draft of that task built from exactly the submission's commit, or none. A request for
+/// changes approves nothing, and nothing else ever calls this.
+pub fn approved_by_verify<'a>(
+    revisions: &[TaskRevision<'a>],
+    submission_commit: Option<&str>,
+) -> Option<&'a str> {
+    let commit = submission_commit?;
+    revisions
+        .iter()
+        .filter(|r| {
+            r.source == RevisionSource::Draft
+                && r.state == RevisionState::Served
+                && r.commit_sha == commit
+        })
+        .max_by_key(|r| r.served_at)
+        .map(|r| r.id)
+}
+
+/// Whether a revision may be made current (decision 7): an approved one, or one built from the default branch and served.
+/// A draft never is, so a draft is only ever on its own host. The job then re-uploads it and checks its build.
+pub fn may_be_current(source: RevisionSource, state: RevisionState) -> Result<(), DemoError> {
+    match (source, state) {
+        (_, RevisionState::Approved) | (RevisionSource::DefaultBranch, RevisionState::Served) => {
+            Ok(())
+        }
+        _ => Err(DemoError::InvalidTransition),
+    }
+}
+
+/// The switch to a new current revision goes ahead only if the build the job recomputed from what it fetched again
+/// equals the revision's; otherwise the earlier current revision keeps serving.
+pub fn current_build_check(recorded: &str, recomputed: &str) -> Result<(), DemoProblem> {
+    publish_build_check(recorded, recomputed).map_err(|_| DemoProblem::BuildMismatch)
+}
+
+/// Retiring: a served or approved revision, and only once no task names it.
+pub fn retire(state: RevisionState, referenced: bool) -> Result<RevisionState, DemoError> {
+    if !state.serves() {
+        return Err(DemoError::InvalidTransition);
+    }
+    if referenced {
+        return Err(DemoError::Referenced);
+    }
+    Ok(RevisionState::Retired)
+}
+
+/// Whether a served draft has expired by `now` and is due its retirement. An approved one never expires.
+pub fn draft_expired(state: RevisionState, expires_at: Option<i64>, now: i64) -> bool {
+    state == RevisionState::Served && expires_at.is_some_and(|at| now >= at)
+}
+
+/// What the room knows of a revision a task would name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefTarget {
+    /// The room has no such revision.
+    Unknown,
+    Known(RevisionState),
+}
+
+/// Whether a task may name these revisions as its design reference (decision 10): at most [`MAX_DESIGN_REFS`], each a
+/// revision ID once, and each one the room has and has approved, not retired. `lookup` says what the room has.
+pub fn check_design_refs(
+    ids: &[&str],
+    lookup: impl Fn(&str) -> RefTarget,
+) -> Result<(), DemoError> {
+    if ids.len() > MAX_DESIGN_REFS || ids.iter().any(|id| !is_revision_id(id)) {
+        return Err(DemoError::InvalidArgument);
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    if !ids.iter().all(|id| seen.insert(*id)) {
+        return Err(DemoError::InvalidArgument);
+    }
+    for id in ids {
+        match lookup(id) {
+            RefTarget::Unknown => return Err(DemoError::NotFound),
+            RefTarget::Known(RevisionState::Approved) => {}
+            RefTarget::Known(_) => return Err(DemoError::InvalidArgument),
+        }
+    }
+    Ok(())
+}

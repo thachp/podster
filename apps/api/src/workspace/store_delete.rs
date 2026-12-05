@@ -296,9 +296,10 @@ pub(super) fn next_due(sql: &SqlStorage, env: &Env) -> R<Option<i64>> {
 }
 
 /// One record's step: what D1 says, then what core makes of it, written only while the record is as it was read.
-async fn delete_one(sql: &SqlStorage, provider: &StoreProvider, label: &str) -> R<()> {
+/// Answers the store's name when this step recorded it gone, so its place in the deployment's ledger is given back.
+async fn delete_one(sql: &SqlStorage, provider: &StoreProvider, label: &str) -> R<Option<String>> {
     let Some(record) = kept(sql, label)? else {
-        return Ok(());
+        return Ok(None);
     };
     let name = record.name.clone().unwrap_or_default();
     let step = delete_step(Some(&record.record()), record.first_gone_at);
@@ -306,12 +307,12 @@ async fn delete_one(sql: &SqlStorage, provider: &StoreProvider, label: &str) -> 
         next: now.saturating_add(delete_wait_ms(record.delete_attempts)),
     };
     let outcome = match &step {
-        DeleteStep::Nothing => return Ok(()),
+        DeleteStep::Nothing => return Ok(None),
         DeleteStep::Malformed => {
             log(sql, "store_record_malformed");
             let now = release_now(sql);
             delete_write(sql, label, record.id.as_deref(), &retry(now), now)?;
-            return Ok(());
+            return Ok(None);
         }
         DeleteStep::Delete(_) if !store_unreachable(sql, label)? => {
             // Held, whatever the cause: never deleted while the edge may still route to a script bound to the store, or
@@ -319,7 +320,7 @@ async fn delete_one(sql: &SqlStorage, provider: &StoreProvider, label: &str) -> 
             let now = release_now(sql);
             delete_write(sql, label, record.id.as_deref(), &retry(now), now)?;
             log(sql, "store_delete_held");
-            return Ok(());
+            return Ok(None);
         }
         DeleteStep::Delete(id) => {
             // Its answer isn't trusted: only the read says gone.
@@ -368,14 +369,14 @@ async fn delete_one(sql: &SqlStorage, provider: &StoreProvider, label: &str) -> 
     let written = delete_write(sql, label, record.id.as_deref(), &write, now)?;
     if written {
         log(sql, code);
-        return Ok(());
+        return Ok(matches!(write, DeleteWrite::Gone).then_some(name));
     }
     // Nothing written (an ID found by the name that another record holds, or the record changed meanwhile): the step
     // still waits its turn, so the room isn't woken again at once (the coordinator's ruling F on PR #424's review). A
     // record that changed is left to whoever changed it, which sets its own wait.
     delete_write(sql, label, record.id.as_deref(), &retry(now), now)?;
     log(sql, "store_record_changed");
-    Ok(())
+    Ok(None)
 }
 
 /// After a step that failed outright: the record waits its backoff, as after any try that decided nothing, so a step
@@ -427,6 +428,10 @@ impl Workspace {
             }
             let store = sql.clone();
             let step = delete_one(&store, &provider, label).await;
+            // Gone: its place in the deployment's ledger goes back (issue 892, slice 3), while managed services are on.
+            if let Ok(Some(name)) = &step {
+                self.store_in_ledger(name, true).await;
+            }
             if let Err(error) = step {
                 log(&sql, error.code().unwrap_or("internal_error"));
                 if let Err(error) = retry_after_failure(&sql, label) {

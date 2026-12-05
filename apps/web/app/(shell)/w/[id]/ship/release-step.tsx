@@ -100,7 +100,7 @@ function Source({ candidate, commit, titles, liveName }: { candidate: Candidate;
  * what happened, that customers keep what they have, and the way on: the newest build, going back in History, or
  * nothing but waiting for operators. Orange only for a head Podster didn't leave, which needs someone.
  */
-function NotPublished({ code, branch, liveName, liveCommit, onNewest, onDismiss }: { code: NotPublishedCode; branch: string | null; liveName: string | null; liveCommit: string | null; onNewest: () => void; onDismiss: () => void }) {
+function NotPublished({ code, branch, liveName, liveCommit, onNewest, onRetry, retrying = false, onDismiss }: { code: NotPublishedCode; branch: string | null; liveName: string | null; liveCommit: string | null; onNewest: () => void; onRetry?: () => void; retrying?: boolean; onDismiss: () => void }) {
   const said = notPublished(code, branch, liveName, liveCommit);
   return (
     <div role="status" data-slot="panel" className="flex flex-col gap-2.5 rounded-[14px] border border-border bg-surface px-5 py-4">
@@ -116,6 +116,11 @@ function NotPublished({ code, branch, liveName, liveCommit, onNewest, onDismiss 
         {code === "release_would_discard_live" ? (
           <Button asChild size="sm" variant="outline">
             <a href="#ship-history">Roll back…</a>
+          </Button>
+        ) : null}
+        {code === "release_branch_unverified" && onRetry ? (
+          <Button type="button" size="sm" variant="outline" disabled={retrying} onClick={onRetry}>
+            {retrying ? "Trying…" : "Try again"}
           </Button>
         ) : null}
         <Button type="button" size="sm" variant="ghost" onClick={onDismiss}>
@@ -165,6 +170,14 @@ export function ReleaseStep({
         if (outcome.kind === "refused" && isNotPublished(outcome.code)) {
           commands.clear();
           setRefused(outcome.code);
+        } else if (outcome.kind === "unknown" && outcome.code === "release_branch_unverified") {
+          // GitHub couldn't be read, and the server wrote nothing (slice R3): the demo's panel with Try again, which
+          // repeats the same attempt under its key, rather than the "can't tell whether this saved" notice.
+          commands.hush();
+          setRefused(outcome.code);
+        } else {
+          // Anything else, a retry's answer included, is said by the notice line.
+          setRefused(null);
         }
       },
     });
@@ -445,6 +458,8 @@ export function ReleaseStep({
             setRefused(null);
             router.refresh();
           }}
+          onRetry={() => void commands.tryAgain()}
+          retrying={retrying}
           onDismiss={() => setRefused(null)}
         />
       ) : null}

@@ -894,8 +894,13 @@ impl Workspace {
             return reads;
         }
         let sql = self.state.storage().sql();
+        // Release bookkeeping first, in a transaction of its own, as `handle` runs it first in the request's (the 944
+        // delta review): a release past its upload's hour, or left from before an unpublish, no longer holds its commit
+        // pending here. Otherwise the rows below would refuse what the transaction then lets through with nothing read,
+        // `release_branch_unverified` (503) on every attempt, since that refusal rolls the transaction's bookkeeping back.
+        release_commit::bookkeeping(&self.state);
         // Every refusal the rows can give, as the transaction would give it, and no stored answer to replay: only then is
-        // GitHub asked (the security review of PR 944, F1). Nothing here writes; the transaction decides it all again.
+        // GitHub asked (the security review of PR 944, F1). Nothing else here writes; the transaction decides it all again.
         let now = release_now(&sql);
         // Any answer stored under this key, this request's or another's, is given back or refused without GitHub.
         let replay = match &reads.replay {

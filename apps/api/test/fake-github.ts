@@ -205,9 +205,10 @@ export function createFakeGithub(): (request: Request) => Promise<Response | nul
   /**
    * A pull request of a test's repository, for the server's own read (M5 step 7a). `head_repo` and `base_repo` default to
    * the repository itself; `head_repo: null` is a fork that's gone. `as_number` answers with another number than asked.
-   * `padding` makes the description that many bytes long. A null entry removes the pull request.
+   * `padding` makes the description that many bytes long. A null entry removes the pull request. `head_owner` is the login
+   * of the head branch's owner, as `head=<owner>:<branch>` names it: the test organization's unless said (a fork's other).
    */
-  type Pull = { head_sha: string; base_sha: string; base_ref?: string; head_ref?: string; head_repo?: number | null; base_repo?: number; state?: "open" | "closed"; merged?: boolean; merge_commit_sha?: string; merged_by?: number; as_number?: number; padding?: number; draft?: boolean };
+  type Pull = { head_sha: string; base_sha: string; base_ref?: string; head_ref?: string; head_owner?: string; head_repo?: number | null; base_repo?: number; state?: "open" | "closed"; merged?: boolean; merge_commit_sha?: string; merged_by?: number; as_number?: number; padding?: number; draft?: boolean };
   /**
    * An answer that doesn't end (`pullRead: "flood"`): 2 MB with no stated length, then nothing more until the caller gives
    * up. A reader that stops at its bound has its answer at once. One that reads to the end waits out its own time limit.
@@ -575,13 +576,15 @@ export function createFakeGithub(): (request: Request) => Promise<Response | nul
     if (!held.permissions.pull_requests) return answer({ message: "Resource not accessible by integration" }, 403);
     if (request.method === "GET") {
       // As GitHub lists them: open, newest first, filtered by `base` and by `head` as `<owner>:<branch>`, one page of
-      // `per_page` (30 unless asked). A `head` without an owner filters nothing, as GitHub ignores it.
+      // `per_page` (30 unless asked). A `head` without an owner filters nothing, as GitHub ignores it; with one, both the
+      // owner and the branch must match.
       const base = url.searchParams.get("base");
-      const head = url.searchParams.get("head")?.match(/^[^:]+:(.+)$/)?.[1] ?? null;
+      const named = url.searchParams.get("head")?.match(/^([^:]+):(.+)$/) ?? null;
+      const head = named ? { owner: named[1], branch: named[2] } : null;
       const perPage = Number(url.searchParams.get("per_page") ?? 30);
       const open = Object.entries(script.pulls ?? {})
         .filter(([, pull]) => pull && (pull.state ?? (pull.merged ? "closed" : "open")) === "open")
-        .filter(([, pull]) => (base === null || (pull!.base_ref ?? "main") === base) && (head === null || pull!.head_ref === head))
+        .filter(([, pull]) => (base === null || (pull!.base_ref ?? "main") === base) && (head === null || (pull!.head_ref === head.branch && (pull!.head_owner ?? FAKE_GITHUB.orgLogin) === head.owner)))
         .sort(([a], [b]) => Number(b) - Number(a))
         .slice(0, perPage);
       return answer(open.map(([number, pull]) => view(number, pull!)));
@@ -591,7 +594,7 @@ export function createFakeGithub(): (request: Request) => Promise<Response | nul
     const [base, head] = [String(body?.base ?? ""), String(body?.head ?? "")];
     const [baseSha, headSha] = [headOf(base), headOf(head)];
     if (!baseSha || !headSha) return answer({ message: "Validation Failed" }, 422);
-    const taken = Object.values(script.pulls ?? {}).some((pull) => pull && (pull.state ?? (pull.merged ? "closed" : "open")) === "open" && pull.base_ref === base && pull.head_ref === head);
+    const taken = Object.values(script.pulls ?? {}).some((pull) => pull && (pull.state ?? (pull.merged ? "closed" : "open")) === "open" && pull.base_ref === base && pull.head_ref === head && (pull.head_owner ?? FAKE_GITHUB.orgLogin) === FAKE_GITHUB.orgLogin);
     if (taken || baseSha === headSha) return answer({ message: "Validation Failed" }, 422);
     const number = String(100 + Object.keys(script.pulls ?? {}).length);
     const pull: Pull = { head_sha: headSha, base_sha: baseSha, base_ref: base, head_ref: head };

@@ -76,9 +76,9 @@ async function room() {
 }
 async function addPerson(id: string, who: Who, role: string) {
   const headers: Record<string, string> = {
-    "x-podster-assertion": await new SignJWT({ kind: "person", org: OWNER.org, orgs: [], admin_orgs: OWNER.adminOrgs, target_member: { person: who.id, orgs: { [who.org]: 1 } } })
-      .setProtectedHeader({ alg: "EdDSA", kid: "test" }).setIssuer("podster-gateway").setSubject(OWNER.id).setAudience("podster-api")
-      .setIssuedAt(Math.floor(Date.now() / 1000)).setExpirationTime(Math.floor(Date.now() / 1000) + 60).setJti(crypto.randomUUID()).sign(key),
+    // One clock reading for `iat` and `exp`, as `assertion` takes: two can fall either side of a second, making a 61-second
+    // lifetime the API refuses as too long.
+    "x-podster-assertion": await assertion(OWNER, { target_member: { person: who.id, orgs: { [who.org]: 1 } } }),
     "idempotency-key": `key-${++counter}`,
   };
   const res = await SELF.fetch(`https://api.internal/v1/workspaces/${id}/members`, { method: "POST", headers, body: JSON.stringify({ principal_id: who.id, kind: "person", org_id: who.org, role, policy_version: await version(id) }) });

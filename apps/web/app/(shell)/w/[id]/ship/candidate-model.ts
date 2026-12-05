@@ -47,8 +47,11 @@ export function includesLine(candidate: Candidate, titles: Record<string, string
   return `includes ${n === 1 ? "1 task" : `${n} tasks`}${since}${named.length ? ` (${named.join(", ")})` : ""}`;
 }
 
-/** The refusals of a release request the demo's "Not published" panel says, by their codes (`NOT_PUB` in apps/demo). */
-export const NOT_PUBLISHED = ["release_candidate_stale", "release_would_discard_live", "release_branch_unexpected"] as const;
+/**
+ * The refusals of a release request the demo's "Not published" panel says, by their codes (`NOT_PUB` in apps/demo).
+ * `release_branch_unverified` comes as a 503, which the server answers having written nothing; its panel offers Try again.
+ */
+export const NOT_PUBLISHED = ["release_candidate_stale", "release_would_discard_live", "release_branch_unverified", "release_branch_unexpected"] as const;
 export type NotPublishedCode = (typeof NOT_PUBLISHED)[number];
 export const isNotPublished = (code: string): code is NotPublishedCode => (NOT_PUBLISHED as readonly string[]).includes(code);
 
@@ -65,6 +68,8 @@ export function notPublished(code: NotPublishedCode, branch: string | null, live
       return { title: `This isn't the newest build on ${b} any more`, detail: `A task has merged since you chose it. Nothing was published, and ${customers}.`, needs: false };
     case "release_would_discard_live":
       return { title: "This build doesn't include what customers have now", detail: `It leaves out ${liveName ?? "the live release"}${liveCommit ? ` (${liveCommit.slice(0, 7)})` : ""}. Publishing it would take those changes away. To go back on purpose, use Roll back.`, needs: false };
+    case "release_branch_unverified":
+      return { title: `Podster couldn't check ${b} on GitHub`, detail: `So nothing was published. ${liveName ? `Customers still get ${liveName}` : "Customers keep what they have"}. Try again in a few minutes.`, needs: false };
     case "release_branch_unexpected":
       return { title: `${b} on GitHub isn't where Podster left it`, detail: `Nothing was published, and ${customers}. Podster's operators have been told.`, needs: true };
   }

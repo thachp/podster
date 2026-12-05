@@ -151,20 +151,24 @@ pub(super) fn promoted(sql: &SqlStorage, sha: &str) -> R<Option<(String, i64)>> 
 
 /// Whether the room's reviewer rule, as it is now, holds for the task whose confirmed merge is `sha`, as `commit_of` asks
 /// it of a task (ruling 46): the room doesn't require a person as reviewer, or that task's reviewer was one. A commit no
-/// confirmed merge names fails closed when the room requires a person. `merge_task` never checks the rule, so a promotion
-/// carries its source's.
+/// confirmed merge names fails closed when the room requires a person, and so does one that **any** confirmed merge naming
+/// it fails (the 953 delta review): every one must have had a person reviewer, never only the first the rows happen to
+/// give. `merge_task` never checks the rule, so a promotion carries its source's.
 pub(super) fn source_rule_holds(sql: &SqlStorage, sha: &str) -> R<bool> {
     if !store::requires_person_review(sql)? {
         return Ok(true);
     }
-    Ok(rows(
+    let reviewers = rows(
         sql,
         "SELECT reviewer_id FROM task_change WHERE merge_sha = ? AND merge_state = 'succeeded'",
         vec![sha.into()],
-    )?
-    .first()
-    .and_then(|row| row["reviewer_id"].as_str().map(str::to_string))
-    .is_some_and(|reviewer| parse_kind_of(&reviewer) == PrincipalKind::Person))
+    )?;
+    Ok(!reviewers.is_empty()
+        && reviewers.iter().all(|row| {
+            row["reviewer_id"]
+                .as_str()
+                .is_some_and(|reviewer| parse_kind_of(reviewer) == PrincipalKind::Person)
+        }))
 }
 
 /// [`source_rule_holds`] for a promotion's merge commit: the rule of the Preview branch commit it promoted. False for a
@@ -358,6 +362,93 @@ pub(super) fn handle(
         None,
         &Transition::NONE,
         roles::room_approvers(sql, &caller.id)?,
+        now,
+    )?;
+    one(sql, id)
+}
+
+/// `recheckReleasePromotion` (the 953 review's follow-up, ruling 46's "recovery path"), in the room's transaction, after
+/// [`Workspace::config_reads`] with the organization's facts. **Run only as the handler of `command_checked` whose
+/// recheck is [`may_promote`].** A promotion whose merge was called and whose job gave up reading it, `outcome_unknown`
+/// for good, may have merged on GitHub all the same: then the Release branch's head is its merge commit, which the room
+/// never recorded, and every release fails closed `release_branch_unexpected` until someone acts. This lets the same
+/// people who may promote have the job **read it once more**, exactly as its own reads after the call do: nothing is
+/// called on GitHub again, and only a read that shows the merge commit as the Release branch's head, with the recorded
+/// head and `expected_sha` as its parents, records it merged ([`decide_landed`]); a definite answer otherwise ends it
+/// `failed`, and a read that settles nothing leaves it `outcome_unknown`, given up again. So it fails closed as before.
+/// The body is `{}`. Refusals: who as [`handle`], then `not_found` for a promotion the room hasn't,
+/// `promotion_not_unknown` (409) for one that isn't `outcome_unknown` with its reads given up, and
+/// `promotion_in_flight` (409) while another promotion is on its way. One asked for under an earlier configuration
+/// version is ended `release_config_changed` instead of being read again. Ship off doesn't refuse
+/// it: it publishes nothing and changes nothing customers get, it only records what GitHub already shows. Writes the
+/// job's next read and an audit entry, by the caller; no event.
+pub(super) fn recheck(
+    sql: &SqlStorage,
+    who: &Participant,
+    body: &Value,
+    reads: &ConfigReads,
+    id: &str,
+    now: i64,
+) -> R<Value> {
+    let caller = &who.caller;
+    may_promote(who)?;
+    if !body.as_object().is_some_and(|fields| fields.is_empty()) {
+        return Err(ApiError::invalid_argument());
+    }
+    let holds = caller_holds(sql, reads, &caller.id)?;
+    let room = on_room(sql, reads)?;
+    authorize_promotion(caller, holds, &room).map_err(super::release_config::denial)?;
+    let Some(stuck) = job(sql, id)? else {
+        return Err(ApiError::not_found());
+    };
+    // Only one the job gave up on: called, never settled, and no read left owed. One still being read is the job's.
+    let stranded = !rows(
+        sql,
+        "SELECT 1 AS found FROM release_promotion p JOIN release_promotion_job j ON j.promotion_id = p.id
+          WHERE p.id = ? AND p.state = 'outcome_unknown' AND p.pr_number IS NOT NULL AND j.called_at IS NOT NULL
+            AND j.next_at IS NULL",
+        vec![id.into()],
+    )?
+    .is_empty();
+    if !stranded {
+        // error-codes: promotion_not_unknown
+        return Err(ApiError::api(409, "promotion_not_unknown"));
+    }
+    // One promotion on its way at a time (the 965 review): another one pending, or still being read, refuses this. The
+    // stranded one isn't on its way itself, since no read of it is owed.
+    if in_flight(sql)? {
+        return Err(refused(
+            podster_core::release_promotion::PromotionRefusal::InFlight,
+        ));
+    }
+    // The configuration moved since it was asked for (the 965 review): the Release branch may be another, so the read
+    // would be against the wrong branch. It ends `release_config_changed`, as the job's own rows check ends a pending one,
+    // and the room's candidate stays where it was. Answered as it now is.
+    let version = rows(sql, "SELECT version FROM release_config", vec![])?
+        .first()
+        .map_or(-1, |row| int(&row["version"]));
+    if version != stuck.config_version {
+        fail(sql, id, PromotionFailure::ConfigChanged, now)?;
+        return one(sql, id);
+    }
+    // One read: the job's pass counts it, reads at one short of the cap, and gives up again if it settles nothing.
+    exec(
+        sql,
+        "UPDATE release_promotion_job SET passes = ?, next_at = ?, updated_at = ? WHERE promotion_id = ?",
+        vec![
+            (MAX_UNKNOWN_PROMOTION_READS - 1).into(),
+            now.into(),
+            now.into(),
+            id.into(),
+        ],
+    )?;
+    audit(
+        sql,
+        caller,
+        "release_promotion.rechecked",
+        id,
+        Some(json!({ "state": "outcome_unknown" }).to_string()),
+        Some(json!({ "state": "outcome_unknown", "read_again": true }).to_string()),
         now,
     )?;
     one(sql, id)

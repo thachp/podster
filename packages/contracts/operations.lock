@@ -149,6 +149,7 @@ readAgentInbox GET /v1/agents/{agent}/inbox
 readInbox GET /v1/inbox
 receiveGithubDelivery POST /v1/provider/github/deliveries
 receiveStripeNudge POST /v1/stripe/nudges
+recheckReleasePromotion POST /v1/workspaces/{ws}/release-promotions/{promotion}/recheck
 recheckRepository POST /v1/moderation/repositories/{ws}/recheck
 reconnectAgent POST /v1/agents/{agent}/reconnect
 recordOrgDeparture POST /v1/org-departures

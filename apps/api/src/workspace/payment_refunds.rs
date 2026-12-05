@@ -38,7 +38,6 @@ use podster_core::payment_refunds::{
     RefundCause, RefundFacts, RefundOutcome, RefundRead, RefundStage, SweepFacts, SweepMove,
     TaskChange, REVIEW_OFFER_EXPIRED, REVIEW_REFUND_FAILED, REVIEW_TASK_MOVED,
 };
-use podster_core::payment_release::review_reason_for;
 use podster_core::payments::{PaymentRefusal, Status};
 use podster_core::stripe_nudges::READ_RETRY_MS;
 use podster_egress::stripe::{self as policy, Answer, RefundAnswer};
@@ -84,7 +83,8 @@ fn send_to_review(
     now: i64,
 ) -> R<()> {
     let id = text(&row["id"]).ok_or_else(|| ApiError::internal("a payment without an ID"))?;
-    let reason = review_reason_for(reason, transfer_of(sql, &id)?);
+    // The reason asked for is kept as the cause when a transfer that may exist makes it `transfer_outcome_unknown` (P8).
+    let reason = super::payment_operator::review_reason_kept(sql, &id, reason, now)?;
     exec(
         sql,
         "UPDATE task_payment SET status = 'needs_review', review_reason = ?, version = version + 1, updated_at = ? WHERE id = ?",
@@ -297,7 +297,8 @@ pub(super) fn settle_refund_read(
     stripe_status: Option<&str>,
 ) -> R<()> {
     if status_of(row)? != Status::RefundPending {
-        return Ok(());
+        // A refund read for a record already refunded, or held for an overdue refund (slice P8).
+        return super::payment_operator::refund_later(sql, row, stripe_status);
     }
     let id = text(&row["id"]).unwrap_or_default();
     let now = now();
@@ -313,7 +314,9 @@ pub(super) fn settle_refund_read(
             let payer = text(&row["payer_person_id"]).unwrap_or_default();
             let task = text(&row["task_id"]).unwrap_or_default();
             event(sql, REFUNDED, PODSTER, &payer, &task, Some(&payer), now)?;
-            // Refunded is final, and the record's place under the pilot's limits closes, once.
+            // Its refund is still read for a while, since one can fail after it succeeded (slice P8).
+            super::payment_operator::watch_refund(sql, &id, now)?;
+            // Refunded, and the record's place under the pilot's limits closes, once.
             owe_ledger_close(sql, &id, now)
         }
         RefundRead::Failed => {
@@ -363,10 +366,13 @@ pub(super) fn settle_dispute(sql: &SqlStorage, row: &Value) -> R<()> {
 
 /// The records a sweep looks at: funded ones, with their task's state and its latest submission's time.
 fn sweepable(sql: &SqlStorage) -> R<Vec<(Value, SweepFacts)>> {
+    // An operator's resume (slice P8) restarts the clocks: each deadline counts from the latest resume, if later.
     let found = rows(
         sql,
-        "SELECT p.id, p.funded_at, t.status AS task_status,
-           (SELECT max(s.created_at) FROM submission s WHERE s.task_id = p.task_id) AS submitted_at,
+        "SELECT p.id, max(p.funded_at, COALESCE((SELECT max(r.at) FROM task_payment_resume r WHERE r.payment_id = p.id), 0)) AS funded_at,
+           t.status AS task_status,
+           max((SELECT max(s.created_at) FROM submission s WHERE s.task_id = p.task_id),
+             COALESCE((SELECT max(r.at) FROM task_payment_resume r WHERE r.payment_id = p.id), 0)) AS submitted_at,
            EXISTS (SELECT 1 FROM task_payment_acceptance a WHERE a.payment_id = p.id) AS ever_accepted
            FROM task_payment p JOIN task t ON t.id = p.task_id WHERE p.status = 'funded' ORDER BY p.funded_at, p.id LIMIT ?",
         vec![MAX_SWEPT_PER_PASS.into()],
@@ -494,6 +500,43 @@ fn request_refund(
     start_refund(sql, &row, cause, &caller.id, attempt, now)?;
     let row = load_by_id(sql, &id)?.ok_or_else(|| ApiError::internal("a refund not kept"))?;
     Ok(record_json(&row))
+}
+
+/// An operator's refund from the queue (slice P8), in its transaction: the same rules as an operator's in the room, by
+/// `decide_refund`, for an operator who reaches the record through the queue rather than as a participant.
+pub(super) fn operator_refund(
+    sql: &SqlStorage,
+    row: &Value,
+    operator: &str,
+    version: i64,
+    now: i64,
+) -> R<()> {
+    let id = text(&row["id"]).ok_or_else(|| ApiError::internal("a payment without an ID"))?;
+    let task = load_task(sql, row["task_id"].as_str().unwrap_or_default())?
+        .ok_or_else(ApiError::not_found)?;
+    let payer = row["payer_person_id"].as_str().unwrap_or_default();
+    let attempt = decide_refund(&RefundFacts {
+        status: status_of(row)?,
+        version: int(&row["version"]),
+        expected_version: version,
+        payer,
+        caller: operator,
+        operator: true,
+        task_status: task.status,
+        ever_accepted: ever_accepted(sql, &id)?,
+        review_reason: row["review_reason"].as_str(),
+        dispute_open: dispute_open(row),
+        release_confirmed: row["release_confirmed_at"].is_i64(),
+        transfer: transfer_of(sql, &id)?,
+        refund: refund_of(sql, &id)?,
+    })
+    .map_err(refused)?;
+    let cause = if operator == payer {
+        RefundCause::Payer
+    } else {
+        RefundCause::Operator
+    };
+    start_refund(sql, row, cause, operator, attempt, now)
 }
 
 /// Commits a refund call before it's made: the attempt's first call, and its next try should this one never answer.
@@ -673,7 +716,9 @@ impl Workspace {
         let store = sql.clone();
         transaction_sync(&self.state, move || {
             let at = sweep_now(&store)?;
-            sweep_pass(&store, at, now())
+            sweep_pass(&store, at, now())?;
+            // A refund pending past its deadline goes to review (slice P8).
+            super::payment_operator::overdue_pass(&store, at, now())
         })?;
         self.refund_calls().await
     }

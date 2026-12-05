@@ -14,12 +14,14 @@
 //! that record's own. The event's payload never reaches here, and its metadata never routes anything. Every nudge past the
 //! assertion gets the same `202`, whether anything took it or not, and it keeps working while `PAID_TASKS` is off. A key
 //! that isn't a test key answers `payments_off`. A person's object, their connected account, goes to that person's own
-//! object instead (slice P4, `crate::payouts`). Logs carry the event's ID, the room's ID and a fixed code.
+//! object instead (slice P4, `crate::payouts`). A dispute's nudge (slice P8) names a dispute Podster never made, so no row
+//! routes it: Podster reads the dispute from Stripe with its own key and routes the nudge by the charge or PaymentIntent
+//! that read names, each only through its own row. Logs carry the event's ID, the room's ID and a fixed code.
 use crate::error::ApiError;
 use futures_util::future::{select, Either};
 use podster_assertion::{verify_provider_delivery, KeySet};
 use podster_core::stripe_nudges::{acts_on, is_well_formed, Nudge};
-use podster_egress::stripe::{self as policy, Answer, Call, ReadKind};
+use podster_egress::stripe::{self as policy, Answer, Call, ListKind, ReadKind};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -115,6 +117,36 @@ impl Stripe {
             return Err(Failure::Unreadable);
         }
         Ok(answer)
+    }
+
+    /// Reads one list (slice P8), and takes it only if Stripe answered a `list` whose every item is of the kind listed, in
+    /// test mode. Answers the items and the list's own `has_more`.
+    pub async fn list(
+        &self,
+        kind: ListKind,
+        id: &str,
+    ) -> std::result::Result<(Vec<Value>, Option<bool>), Failure> {
+        let call = policy::list(Some(&self.key), kind, id).ok_or(Failure::Refused)?;
+        let (status, answer) = send(call).await?;
+        if status != 200 {
+            return Err(Failure::Status(status));
+        }
+        let items = answer["data"].as_array().ok_or(Failure::Unreadable)?;
+        let taken = answer["object"].as_str() == Some("list")
+            && items.iter().all(|item| {
+                policy::list_item_matches(
+                    kind,
+                    &Answer {
+                        id: item["id"].as_str(),
+                        object: item["object"].as_str(),
+                        livemode: item["livemode"].as_bool(),
+                    },
+                )
+            });
+        if !taken {
+            return Err(Failure::Unreadable);
+        }
+        Ok((items.clone(), answer["has_more"].as_bool()))
     }
 
     /// One write to a fixed `/v1/…` path, keyed by Podster's record and the step, so a retry makes one Stripe object.
@@ -289,6 +321,29 @@ async fn indexed(db: &D1Database, object_id: &str) -> R<Option<Value>> {
         .await?)
 }
 
+/// The index row of the charge, or else the PaymentIntent, that a dispute is on, read from Stripe, and the object it
+/// names. `None` when the dispute can't be read, names neither, or neither is one Podster indexed.
+async fn dispute_route(env: &Env, db: &D1Database, dispute: &str) -> R<Option<(Value, String)>> {
+    let Some(stripe) = Stripe::from_env(env) else {
+        return Ok(None);
+    };
+    let Ok(read) = stripe.read(ReadKind::Dispute, dispute).await else {
+        return Ok(None);
+    };
+    let charge = read["charge"]
+        .as_str()
+        .filter(|id| policy::is_id_of(id, "ch") || policy::is_id_of(id, "py"));
+    let intent = read["payment_intent"]
+        .as_str()
+        .filter(|id| policy::is_id_of(id, "pi"));
+    for on in [charge, intent].into_iter().flatten() {
+        if let Some(row) = indexed(db, on).await? {
+            return Ok(Some((row, on.to_string())));
+        }
+    }
+    Ok(None)
+}
+
 pub async fn nudge(mut req: Request, env: Env) -> R<Response> {
     let token = req
         .headers()
@@ -330,9 +385,20 @@ pub async fn nudge(mut req: Request, env: Env) -> R<Response> {
 
     let db = env.d1("DB")?;
     let mut row = indexed(&db, &nudge.object_id).await?;
+    // The object the room is told about: the nudge's own, or, for a dispute, the charge or PaymentIntent it's on.
+    let mut object = nudge.object_id.clone();
     if row.is_none() {
         if let Some(account) = &nudge.account_id {
             row = indexed(&db, account).await?;
+        }
+    }
+    // A dispute (slice P8): Podster never made it, so no index row names it. Podster reads it from Stripe with its own
+    // key, and routes the nudge by the charge or PaymentIntent the read names, each only through its own index row. The
+    // payload still routes nothing.
+    if row.is_none() && nudge.event_type.starts_with("charge.dispute.") {
+        if let Some((found, on)) = dispute_route(&env, &db, &nudge.object_id).await? {
+            row = Some(found);
+            object = on;
         }
     }
     let room = row
@@ -363,7 +429,7 @@ pub async fn nudge(mut req: Request, env: Env) -> R<Response> {
     let message = json!({
         "event_id": nudge.event_id,
         "event_type": nudge.event_type,
-        "object_id": nudge.object_id,
+        "object_id": object,
         "task_id": task,
     });
     let call = Box::pin(crate::forward(

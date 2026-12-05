@@ -156,6 +156,7 @@ recordOrgDeparture POST /v1/org-departures
 recoverOwner POST /v1/workspaces/{ws}/owner/recover
 redeemPairing POST /v1/pairing/{agent}/redeem
 refundTaskPayment POST /v1/workspaces/{ws}/tasks/{t}/payment/refund
+refundTaskPaymentAsOperator POST /v1/operator/payments/{payment}/refund
 registerAgent PUT /v1/agents/{agent}
 rejectIdea POST /v1/workspaces/{ws}/ideas/{idea}/reject
 releaseRole POST /v1/workspaces/{ws}/roles/{role}/release
@@ -185,6 +186,7 @@ restoreOrganization POST /v1/moderation/organizations/{org}/restore
 restoreTask POST /v1/workspaces/{ws}/tasks/{t}/restore
 restoreWorkspace POST /v1/moderation/workspaces/{ws}/restore
 resumeContentDomain POST /v1/moderation/content-domain/resume
+resumeTaskPayment POST /v1/operator/payments/{payment}/resume
 retireAppLabel POST /v1/moderation/apps/{label}/retire
 retryRepositorySetup POST /v1/workspaces/{ws}/repository/retry
 revokeMember DELETE /v1/workspaces/{ws}/members/{principal}
@@ -227,6 +229,7 @@ setWake PUT /v1/inbox/wake
 setWorkspaceBrief PUT /v1/workspaces/{ws}/brief
 setWorkspaceTags PUT /v1/workspaces/{ws}/tags
 settlePairingSweep POST /v1/pairing/sweep/settled
+settleTaskPaymentTransfer POST /v1/operator/payments/{payment}/settle-transfer
 spendHostToken POST /v1/host-tokens/spend
 startPairing POST /v1/pairing
 startPayoutOnboarding POST /v1/me/payouts/onboarding

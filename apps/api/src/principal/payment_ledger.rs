@@ -8,6 +8,11 @@
 //!   the same people and amount is taken again without counting twice.
 //! - **Closed** when the room removes an unfunded budget, or reads that its Checkout Session expired unpaid; later slices
 //!   close it on a refund or a payout. A close that never arrives leaves the reservation counting, which fails closed.
+//!   **Reopened** (slice P8) when a refund read as succeeded later reads as failed: the money is Podster's again, so it
+//!   counts again, whatever the limits say now.
+//! - **Where the money is** (slice P8): the rooms holding a reservation open, or closed in the last 90 days, are the rooms
+//!   the operators' queue asks, and a record's own row names its room for an operator's action from outside it. That's
+//!   routing only: each room decides from its own record what's on the queue and what an operator may do.
 //! - **IDs, amounts in cents and times only.** It's an authority for the limits alone, never for who pays or is paid, which
 //!   the room decides from its own record.
 use super::*;
@@ -16,6 +21,14 @@ use super::*;
 pub(crate) const LEDGER: &str = "paid_tasks_ledger";
 pub(crate) const RESERVE: &str = "/internal/payment-ledger-reserve";
 pub(crate) const CLOSE: &str = "/internal/payment-ledger-close";
+pub(crate) const REOPEN: &str = "/internal/payment-ledger-reopen";
+pub(crate) const ROOMS: &str = "/internal/payment-ledger-rooms";
+pub(crate) const FIND: &str = "/internal/payment-ledger-find";
+/// How long after its reservation closed a room is still asked for the queue: a record can reach review after its close,
+/// such as one transferred whose charge was then refunded in Stripe's Dashboard.
+const RECENT_MS: i64 = 90 * podster_core::payments::DAY_MS;
+/// The most rooms one queue read asks.
+pub(crate) const MAX_ROOMS: i64 = 500;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS payment_ledger (payment_id TEXT PRIMARY KEY CHECK (length(payment_id) = 36 AND substr(payment_id, 1, 4) = 'pay_'),
@@ -30,7 +43,7 @@ CREATE INDEX IF NOT EXISTS payment_ledger_payee ON payment_ledger (payee_person_
 ";
 
 pub(super) fn handles(path: &str) -> bool {
-    matches!(path, RESERVE | CLOSE)
+    matches!(path, RESERVE | CLOSE | REOPEN | ROOMS | FIND)
 }
 
 fn field<'a>(body: &'a Value, name: &str) -> R<&'a str> {
@@ -120,6 +133,43 @@ pub(super) fn close(sql: &SqlStorage, body: &Value, now: i64) -> R<Value> {
         vec![now.into(), payment.into()],
     )?;
     Ok(json!({ "closed": true }))
+}
+
+/// Reopens the record's reservation, if it holds one, without checking the limits: the money is back, and counting it is
+/// failing closed. Reopening twice is reopening once.
+pub(super) fn reopen(sql: &SqlStorage, body: &Value) -> R<Value> {
+    exec(sql, SCHEMA, vec![])?;
+    let payment = field(body, "payment_id")?;
+    exec(
+        sql,
+        "UPDATE payment_ledger SET open = 1, closed_at = NULL WHERE payment_id = ?",
+        vec![payment.into()],
+    )?;
+    Ok(json!({ "reopened": true }))
+}
+
+/// The rooms holding a reservation open, or closed recently, by ID, at most [`MAX_ROOMS`].
+pub(super) fn rooms(sql: &SqlStorage, now: i64) -> R<Value> {
+    exec(sql, SCHEMA, vec![])?;
+    let found = rows(
+        sql,
+        "SELECT DISTINCT workspace_id FROM payment_ledger WHERE open = 1 OR closed_at > ? ORDER BY workspace_id LIMIT ?",
+        vec![(now - RECENT_MS).into(), MAX_ROOMS.into()],
+    )?;
+    let rooms: Vec<Value> = found.iter().map(|r| r["workspace_id"].clone()).collect();
+    Ok(json!({ "rooms": rooms }))
+}
+
+/// The room a record's reservation names, or null.
+pub(super) fn find(sql: &SqlStorage, body: &Value) -> R<Value> {
+    exec(sql, SCHEMA, vec![])?;
+    let payment = field(body, "payment_id")?;
+    let found = rows(
+        sql,
+        "SELECT workspace_id FROM payment_ledger WHERE payment_id = ?",
+        vec![payment.into()],
+    )?;
+    Ok(json!({ "workspace_id": found.first().map_or(Value::Null, |r| r["workspace_id"].clone()) }))
 }
 
 /// Calls the ledger named `name`: [`LEDGER`], or in test builds a room's own (`workspace::payments`).

@@ -132,13 +132,16 @@ const ERASED: &[&str] = &[
     // A task's payment record (paid tasks, issue 846): it names the task, so it goes before it, and the erasure never stalls
     // on it. Slice P5 refuses a room's deletion while any record isn't final, so only a final one is ever erased here. Its
     // funding row (step 97), its review and transfer rows (step 98) and its refund, earlier-attempt and acceptance rows
-    // (step 99) name the record, so they go first.
+    // (step 99) and its review cause, resumes and refund watch (step 100) name the record, so they go first.
     "task_payment_funding",
     "task_payment_review",
     "task_payment_transfer",
     "task_payment_refund",
     "task_payment_refund_earlier",
     "task_payment_acceptance",
+    "task_payment_review_cause",
+    "task_payment_resume",
+    "task_payment_refund_watch",
     "task_payment",
     // The room's "Merge when approved" switch (2026-12-03): who last changed it, by ID.
     "merge_approval_setting",

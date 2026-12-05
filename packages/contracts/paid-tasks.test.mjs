@@ -77,7 +77,10 @@ check(finds("getTaskPayment:", ({ api }) => { const o = op(api, "getTaskPayment"
 check(finds("setPersonPayoutsApproval:", ({ api }) => { const o = op(api, "setPersonPayoutsApproval"); o.summary = o.summary.replace("It keeps working while `PAID_TASKS` is off, and answers", "Even so, while `PAID_TASKS` isn't `\"true\"` it answers `payments_off` (404), and answers"); }), "a keep-working route that says it refuses is found");
 // Slice P4 built the payout routes: a summary that still says it isn't built is found.
 check(finds("startPayoutOnboarding:", ({ api }) => { const o = op(api, "startPayoutOnboarding"); o.summary = o.summary.replace("**Built (paid tasks, slice P4).**", "**Not built (paid tasks, slice P4).**"); }), "a built payout route that says it isn't built is found");
-check(finds("listOperatorPayments:", ({ api }) => { const o = op(api, "listOperatorPayments"); o.summary = o.summary.replace("**Not built (paid tasks, slice P8).**", "Built."); }), "a route that says it's built is found");
+// Slice P8 built the last of them: a built route whose summary drops the slice that built it is found.
+check(finds("listOperatorPayments:", ({ api }) => { const o = op(api, "listOperatorPayments"); o.summary = o.summary.replace("**Built (paid tasks, slice P8).**", "Built."); }), "a route that says it's built without its slice is found");
+check(finds("resumeTaskPayment:", ({ api }) => { const o = op(api, "resumeTaskPayment"); o.summary = o.summary.replace("while `PAID_TASKS` isn't `\"true\"` it answers `payments_off` (404), and ", ""); }), "a resume that keeps working with the switch off is found");
+check(finds("settleTaskPaymentTransfer:", ({ api }) => { const o = op(api, "settleTaskPaymentTransfer"); o.summary = o.summary.replace("`self_review` (403)", "allowed"); }), "an operator settling their own payment's transfer is found");
 // Slice P7 built the refund: a summary that still says it isn't built is found.
 check(finds("refundTaskPayment:", ({ api }) => { const o = op(api, "refundTaskPayment"); o.summary = o.summary.replace("**Built (paid tasks, slice P7).**", "**Not built (paid tasks, slice P7).**"); }), "a built refund that says it isn't built is found");
 // Slice P6 built the release and its confirmation: a summary that still says it isn't built is found.

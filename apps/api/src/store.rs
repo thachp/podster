@@ -1519,6 +1519,37 @@ CREATE TABLE IF NOT EXISTS task_payment_refund_earlier (payment_id TEXT NOT NULL
 CREATE INDEX IF NOT EXISTS task_payment_refund_earlier_id ON task_payment_refund_earlier (refund_id) WHERE refund_id IS NOT NULL;
 CREATE TABLE IF NOT EXISTS task_payment_acceptance (payment_id TEXT PRIMARY KEY REFERENCES task_payment (id),
   accepted_at INTEGER NOT NULL CHECK (typeof(accepted_at) = 'integer')) WITHOUT ROWID;
+",
+// Step 100 (issue 846, slice P8; PAID-TASKS.md sections 2.4, 3.5 and 6): what operators act on, beside step 86's record.
+// `task_payment_review_cause` keeps the reason a record was sent to review for when a transfer that may exist made its
+// reason `transfer_outcome_unknown` instead (PR 956's review), so the operators' queue shows a transfer that may have been
+// made from a charge that failed, was disputed or was refunded outside Podster: a code and a time. `task_payment_resume`
+// is each time an operator took a record from review back to `funded`: the operator's ID, their reason code, the review
+// reason it ended and when, one row each, so the audit names who and why by ID; the sweeps count their deadlines from
+// the latest. `task_payment_refund_watch` is when a refund read as succeeded, and until when its refund is still read, since
+// one can fail after succeeding. `payment_ledger_reopen_owed` holds the pilot ledger's reopenings the room owes, for a
+// refunded record whose refund then failed, as `payment_ledger_close_owed` holds closes: IDs and a time only, not erased
+// with the room, so a reopening is never lost. IDs, codes and times only: never an amount, a URL or anything Stripe
+// answered. No record reached review, was resumed or was refunded before P8 with PAID_TASKS ever on, so nothing needs a
+// backfill. New tables, so the step runs again safely; the room's erasure empties the first three before `task_payment`.
+// Forward-only.
+"
+CREATE TABLE IF NOT EXISTS task_payment_review_cause (payment_id TEXT PRIMARY KEY REFERENCES task_payment (id),
+  cause TEXT NOT NULL CHECK (length(cause) BETWEEN 1 AND 64 AND cause NOT GLOB '*[^a-z_]*'),
+  set_at INTEGER NOT NULL CHECK (typeof(set_at) = 'integer')) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS task_payment_resume (payment_id TEXT NOT NULL REFERENCES task_payment (id),
+  seq INTEGER NOT NULL CHECK (typeof(seq) = 'integer' AND seq >= 1),
+  operator_id TEXT NOT NULL CHECK (length(operator_id) BETWEEN 1 AND 128),
+  reason TEXT NOT NULL CHECK (reason IN ('payee_ready', 'reviewed', 'requested', 'dispute_won', 'other')),
+  ended_review TEXT NOT NULL CHECK (length(ended_review) BETWEEN 1 AND 64 AND ended_review NOT GLOB '*[^a-z_]*'),
+  at INTEGER NOT NULL CHECK (typeof(at) = 'integer'),
+  PRIMARY KEY (payment_id, seq)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS task_payment_refund_watch (payment_id TEXT PRIMARY KEY REFERENCES task_payment (id),
+  refunded_at INTEGER NOT NULL CHECK (typeof(refunded_at) = 'integer'),
+  watch_until INTEGER NOT NULL CHECK (typeof(watch_until) = 'integer')) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS payment_ledger_reopen_owed (payment_id TEXT PRIMARY KEY CHECK (length(payment_id) = 36 AND substr(payment_id, 1, 4) = 'pay_'),
+  ledger TEXT NOT NULL CHECK (length(ledger) BETWEEN 1 AND 128),
+  next_attempt_at INTEGER NOT NULL CHECK (typeof(next_attempt_at) = 'integer')) WITHOUT ROWID;
 "];
 
 /// A column, for a query over `task` by that name, saying whether the task is a no-code task (step 83). Every query whose

@@ -227,6 +227,9 @@ pub enum PaymentRefusal {
     /// The review a release rests on wasn't independent of the payee, or an operator would confirm a release they pay or
     /// are paid by (slice P6).
     SelfReview,
+    /// An operator asked to settle a transfer whose outcome Podster can't yet tell from Stripe: its last call is too
+    /// recent, or Stripe's list of the record's transfers isn't exactly none or exactly the one asked for (slice P8).
+    TransferUnclear,
 }
 
 impl PaymentRefusal {
@@ -245,6 +248,7 @@ impl PaymentRefusal {
             PaymentRefusal::NotFunded => "payment_not_funded",
             PaymentRefusal::ReleaseNotReviewed => "release_not_reviewed",
             PaymentRefusal::SelfReview => "self_review",
+            PaymentRefusal::TransferUnclear => "transfer_unclear",
         }
     }
 
@@ -260,7 +264,8 @@ impl PaymentRefusal {
             | PaymentRefusal::Locked
             | PaymentRefusal::PayeeNotReady
             | PaymentRefusal::NotFunded
-            | PaymentRefusal::ReleaseNotReviewed => 409,
+            | PaymentRefusal::ReleaseNotReviewed
+            | PaymentRefusal::TransferUnclear => 409,
             PaymentRefusal::Limit => 429,
         }
     }

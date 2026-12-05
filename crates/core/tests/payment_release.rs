@@ -308,6 +308,7 @@ fn before() -> BeforeTransfer<'static> {
         charge_known: true,
         payee_ready: true,
         same_account: true,
+        charge_refunded: false,
     }
 }
 
@@ -358,6 +359,15 @@ fn the_transfer_waits_on_a_succeeded_charge_and_a_payee_ready_on_the_locked_acco
         ..before()
     };
     assert_eq!(gate_transfer(&no_charge), TransferGate::Hold);
+    // Slice P8: a charge refunded in Stripe's Dashboard is never transferred from.
+    let refunded = BeforeTransfer {
+        charge_refunded: true,
+        ..before()
+    };
+    assert_eq!(
+        gate_transfer(&refunded),
+        TransferGate::Review(podster_core::payment_operator::REVIEW_REFUNDED_OUTSIDE)
+    );
 }
 
 #[test]

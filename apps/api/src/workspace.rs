@@ -94,6 +94,7 @@ mod moderation;
 mod notices;
 mod objects;
 mod outputs;
+mod payment_operator;
 mod payment_refunds;
 mod payment_release;
 mod payments;
@@ -4872,6 +4873,9 @@ impl Workspace {
         }
         if req.path() == crate::operator_payments::INTERNAL_PAYMENT_CONFIRM {
             return self.payment_confirm(req).await;
+        }
+        if req.path() == crate::operator_payments::INTERNAL_PAYMENT_OPERATOR {
+            return self.payment_operator(req).await;
         }
         if req.path() == repositories::INTERNAL_LINK_HOLDS {
             return self.answer_link_holds(req).await;

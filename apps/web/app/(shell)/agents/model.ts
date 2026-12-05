@@ -39,6 +39,8 @@ export type AgentConnection = {
   wake: Wake;
   a2a_endpoint?: A2aEndpoint;
   participation_policy?: ParticipationPolicy;
+  /** Whether its organization's admins let it create workrooms there (issue 972). Absent or false is no. */
+  workroom_creation?: boolean;
   archived_at?: number | null;
   paired?: boolean;
   last_seen_at?: number | null;

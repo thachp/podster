@@ -23,7 +23,7 @@ use super::payments::{
     event, index, load_by_id, now, owe_ledger_close, record_json, refused, status_of, unavailable,
 };
 use super::*;
-use crate::stripe::{key_is_test, paid_tasks_on, payments_off, Stripe};
+use crate::stripe::{key_is_test, paid_tasks_on, payments_off};
 use podster_core::payment_operator::{
     after_refund_read, decide_resume, decide_settle, in_queue, kept_cause, on_dispute_outcome,
     on_outside_refund, refund_overdue, resume_reason, settle_move, watch_until, DisputeSeen,
@@ -806,7 +806,10 @@ impl Workspace {
         let sql = self.state.storage().sql();
         let row = load_by_id(&sql, &act.payment)?.ok_or_else(ApiError::not_found)?;
         decide_settle(&settle_facts(&sql, &row, &act, now())?).map_err(refused)?;
-        let stripe = Stripe::from_env(&self.env).ok_or_else(payments_off)?;
+        let stripe = self
+            .stripe()
+            .ok_or_else(payments_off)?
+            .for_payment(&act.payment);
         let found = match super::payment_close::list_transfers(&stripe, &row, &act.payment).await? {
             Listed::One(transfer) => Some(transfer),
             Listed::NoneMade => None,
@@ -877,7 +880,10 @@ impl Workspace {
             .ok_or_else(ApiError::invalid_argument)?;
         let sql = self.state.storage().sql();
         let row = resume_rows(&sql, &act)?;
-        let stripe = Stripe::from_env(&self.env).ok_or_else(payments_off)?;
+        let stripe = self
+            .stripe()
+            .ok_or_else(payments_off)?
+            .for_payment(&act.payment);
         // The money must still be there: a PaymentIntent that succeeded for exactly the record's amount, a charge none of
         // which was refunded, and no dispute that isn't won. Anything else moves nothing; the next read records it.
         let intent =

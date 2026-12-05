@@ -87,9 +87,15 @@ pub(super) fn paid_work_check(sql: &SqlStorage, identity: &Identity, body: &Valu
             }
             _ => Value::Null,
         };
+        // Who pays is said only to a payee who may read the task here now, as the task itself is (PR 989's review).
+        let payer = if task.is_null() {
+            Value::Null
+        } else {
+            row["payer_person_id"].clone()
+        };
         answers.push(json!({
             "payment_id": row["id"], "task_id": row["task_id"], "status": row["status"],
-            "amount_minor": row["amount_minor"], "currency": row["currency"], "payer_id": row["payer_person_id"],
+            "amount_minor": row["amount_minor"], "currency": row["currency"], "payer_id": payer,
             "funded_at": row["funded_at"], "transferred_at": row["transferred_at"], "payout_status": row["payout_status"],
             "task": task,
         }));
@@ -136,10 +142,14 @@ impl Workspace {
         }
         let switched_on = paid_tasks_on(&self.env) && !public;
         // Whether the would-be payee could be paid now, for the payer alone, while funding is the next step: the payee the
-        // record locked, or the one it would lock (slice P5b). An agent nobody is recorded controlling can't be.
+        // record locked, or the one it would lock (slice P5b). An agent nobody is recorded controlling can't be. Only while
+        // funding could be done now: switched on, the room private and the task offered (PR 989's review).
         let payee_ready = match &row {
             Some(r)
-                if r["payer_person_id"].as_str() == Some(caller.id.as_str())
+                if switched_on
+                    && !public
+                    && task.status == TaskStatus::Offered
+                    && r["payer_person_id"].as_str() == Some(caller.id.as_str())
                     && matches!(status_of(r)?, Status::Budgeted | Status::CheckoutOpen)
                     && task.assignee.is_some() =>
             {

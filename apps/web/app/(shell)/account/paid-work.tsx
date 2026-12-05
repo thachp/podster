@@ -50,7 +50,7 @@ export function PaidWork({ quietWhenEmpty = false }: { quietWhenEmpty?: boolean 
       ) : (
         <ul aria-label="Paid tasks you're paid for" className="flex flex-col divide-y divide-border">
           {list.items.map((item) => {
-            const payer = names[item.payer_id] ? plainName(names[item.payer_id]) : null;
+            const payer = item.payer_id && names[item.payer_id] ? plainName(names[item.payer_id]) : null;
             const title = item.task ? `#${item.task.key ?? item.task_id} ${plainLine(item.task.title) || "Untitled task"}` : UNREADABLE_TASK;
             return (
               <li key={item.payment_id} className="flex items-start gap-4 py-2">

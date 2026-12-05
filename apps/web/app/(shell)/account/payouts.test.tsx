@@ -244,7 +244,7 @@ describe("Account's payouts", () => {
   it("lists Paid work under Payouts with each row's amount and the payee's word, and names a payer from the person's own organizations (P9b)", async () => {
     standing = () => json(200, { payouts_approved: true, paid_tasks_payer: false, readiness: "ready" });
     const row = (over: Record<string, unknown>) => ({ payment_id: "pay_1", workspace_id: "ws_1", task_id: "tsk_1", status: "funded", amount_minor: 8000, currency: "usd", payer_id: "per_elena", funded_at: 1, transferred_at: null, payout_status: null, task: { key: "CO-19", title: "Show order totals per day", status: "accepted", workspace_name: "Customer order tracker" }, ...over });
-    paidWork = () => json(200, { payments: [row({}), row({ payment_id: "pay_2", status: "transferred", amount_minor: 12000, task: { key: "CO-21", title: "Add a status filter", status: "completed", workspace_name: "Customer order tracker" } }), row({ payment_id: "pay_3", payer_id: "per_other", task: null })], incomplete: true });
+    paidWork = () => json(200, { payments: [row({}), row({ payment_id: "pay_2", status: "transferred", amount_minor: 12000, task: { key: "CO-21", title: "Add a status filter", status: "completed", workspace_name: "Customer order tracker" } }), row({ payment_id: "pay_3", payer_id: null, task: null })], incomplete: true });
     render(<PaidTasksAccount />);
     const panel = await screen.findByRole("region", { name: "Paid work" });
     await waitFor(() => expect(panel).toHaveTextContent("Customer order tracker · Elena Lopez pays"));

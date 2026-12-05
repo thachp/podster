@@ -141,6 +141,13 @@ describe("with PAID_TASKS off mid-flight (PT-11)", () => {
       const upfront = await api(owner, "GET", at(t, "/readiness"));
       expect([upfront.status, upfront.body], upfront.text).toEqual([200, { switched_on: false, payee_ready: null }]);
     }
+    // A budget on an offered task: with the switch off nothing can be funded, so the payee's readiness isn't said (PR 989's review).
+    const budgeted = await task();
+    await inRoom(room, (sql) => {
+      sql.exec("INSERT INTO task_payment (id, task_id, payer_person_id, amount_minor, currency, fee_minor, status, version, created_at, updated_at) VALUES (?, ?, ?, 2500, 'usd', 0, 'budgeted', 1, ?, ?)", `pay_${hex()}`, budgeted, owner.id, now, now);
+    });
+    const upfront = await api(owner, "GET", at(budgeted, "/readiness"));
+    expect([upfront.status, upfront.body], upfront.text).toEqual([200, { switched_on: false, payee_ready: null }]);
     const queue = await api(operator, "GET", "/v1/operator/payments");
     expect(queue.status, queue.text).toBe(200);
     const listed = queue.body.payments.filter((p: any) => p.workspace_id === room).map((p: any) => p.payment.status).sort();

@@ -248,6 +248,20 @@ describe("the panel's up-front read", () => {
     expect((await stripeCalls(`id=${r.account}`)).length).toBe(before);
   });
 
+  it("gives payee_ready only while funding could be done now: the task offered, switched on and private", async () => {
+    const r = await room();
+    const task = await offered(r);
+    await budget(r, task.id);
+    expect((await readiness(r, task.id, r.owner)).body).toEqual({ switched_on: true, payee_ready: true });
+    // Accepted, as a task can be while unfunded only in a test's own writing: no longer offered, so nothing to fund.
+    await inRoom(r.id, (sql) => sql.exec("UPDATE task SET status = 'accepted' WHERE id = ?", task.id));
+    expect((await readiness(r, task.id, r.owner)).body).toEqual({ switched_on: true, payee_ready: null });
+    await inRoom(r.id, (sql) => sql.exec("UPDATE task SET status = 'offered' WHERE id = ?", task.id));
+    // In a public room new money can't go in, so readiness isn't said either.
+    await makePublic(r);
+    expect((await readiness(r, task.id, r.owner)).body).toEqual({ switched_on: false, payee_ready: null });
+  });
+
   it("answers anyone who may set a budget while there's no record, and refuses others, as not found in a public room", async () => {
     const r = await room();
     const task = await offered(r);
@@ -313,7 +327,9 @@ describe("a payee's paid work", () => {
     const work = await paidWork(r.payee);
     expect(work.status, work.text).toBe(200);
     expect(work.body.payments).toHaveLength(1);
-    expect(work.body.payments[0]).toMatchObject({ payment_id: f.pay, status: "funded", task: null });
+    // Who pays is said only with the task (PR 989's review).
+    expect(work.body.payments[0]).toMatchObject({ payment_id: f.pay, status: "funded", task: null, payer_id: null });
+    expect(JSON.stringify(work.body)).not.toContain(r.owner.id);
   });
 });
 

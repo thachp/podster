@@ -31,6 +31,9 @@ describe("Paid work (issue 846, slice P9b)", () => {
     const good = { payment_id: "pay_1", workspace_id: "ws_1", task_id: "tsk_1", status: "funded", amount_minor: 100, currency: "usd", payer_id: "per_p", funded_at: 1, transferred_at: null, payout_status: null, task: null };
     expect(paidWorkOf({ payments: [good, { ...good, status: "escrow" }, { ...good, amount_minor: "1" }, null], incomplete: false })).toEqual({ items: [good], incomplete: false });
     expect(paidWorkOf({ payments: "x" })).toBeNull();
+    // A row whose task the payee can't read comes with no payer (PR 989's review), and is still shown.
+    const unreadable = { ...good, payer_id: null, task: null };
+    expect(paidWorkOf({ payments: [unreadable], incomplete: false })).toEqual({ items: [unreadable], incomplete: false });
     expect(paidWorkOf(null)).toBeNull();
   });
 });

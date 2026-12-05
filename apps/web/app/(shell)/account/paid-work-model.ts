@@ -14,7 +14,8 @@ export type PaidWork = {
   status: PaymentStatus;
   amount_minor: number;
   currency: "usd";
-  payer_id: string;
+  /** Null whenever `task` is: who pays is said only to a payee who may read the task. */
+  payer_id: string | null;
   funded_at: number | null;
   transferred_at: number | null;
   payout_status: string | null;
@@ -42,7 +43,7 @@ export function paidWorkOf(body: unknown): PaidWorkList | null {
       typeof item.workspace_id === "string" &&
       typeof item.task_id === "string" &&
       typeof item.amount_minor === "number" &&
-      typeof item.payer_id === "string" &&
+      (typeof item.payer_id === "string" || item.payer_id === null) &&
       (PAYMENT_STATUSES as readonly string[]).includes(item.status) &&
       (item.task === null || (typeof item.task === "object" && typeof item.task.title === "string")),
   );

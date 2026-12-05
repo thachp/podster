@@ -32,7 +32,7 @@ const faults: Fault[] = [];
  */
 const holds = new Map<string, (() => void)[]>();
 const held = (id: string) => new Promise<void>((resolve) => holds.set(id, [...(holds.get(id) ?? []), resolve]));
-const OBJECTS: Record<string, string> = { "checkout/sessions": "checkout.session", payment_intents: "payment_intent", transfers: "transfer", accounts: "account" };
+const OBJECTS: Record<string, string> = { "checkout/sessions": "checkout.session", payment_intents: "payment_intent", transfers: "transfer", accounts: "account", refunds: "refund", charges: "charge" };
 
 /**
  * A connected account's state as a read answers it (slice P4), scripted by a test through `/account`. An account the
@@ -72,6 +72,18 @@ const sessionFor = async (key: string) => `cs_test_Fake${[...new Uint8Array(awai
  */
 const transfers = new Map<string, Record<string, unknown>>();
 
+/**
+ * Refunds made (slice P7), one per idempotency key, as Stripe replays a key's answer, and kept by ID for their reads. A
+ * refund is for its PaymentIntent's whole amount, as Podster asks for no amount. It's made `succeeded`, as a test card's
+ * is at once, unless a test scripts its state through `/refund`. A `declined` fault answers a 400, as Stripe refuses a
+ * refund it won't make (a charge already refunded or disputed), and makes nothing.
+ */
+type RefundState = { status?: string; amount?: number; payment_intent?: string };
+const refundsByKey = new Map<string, string>();
+const refunds = new Map<string, Record<string, unknown>>();
+/** A charge as a read answers it (slice P7), scripted through `/charge`: only `disputed` is read. */
+const charges = new Map<string, { disputed?: boolean }>();
+
 /** The account a made-up idempotency key makes, the same one every time, as Stripe's replay of a key answers. */
 const accountFor = async (key: string) => `acct_Fake${[...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key)))].slice(0, 8).map((b) => b.toString(16).padStart(2, "0")).join("")}`;
 
@@ -104,6 +116,16 @@ async function control(request: Request, url: URL) {
     intents.set(id, { ...(intents.get(id) ?? {}), ...state });
     return json({ ok: true });
   }
+  if (url.pathname === "/refund") {
+    const { id, ...state } = (await request.json()) as RefundState & { id: string };
+    refunds.set(id, { ...(refunds.get(id) ?? {}), ...state });
+    return json({ ok: true });
+  }
+  if (url.pathname === "/charge") {
+    const { id, ...state } = (await request.json()) as { id: string; disputed?: boolean };
+    charges.set(id, { ...(charges.get(id) ?? {}), ...state });
+    return json({ ok: true });
+  }
   if (url.pathname === "/calls") {
     const id = url.searchParams.get("id");
     const path = url.searchParams.get("path");
@@ -116,7 +138,7 @@ export async function fakeStripe(request: Request): Promise<Response | null> {
   const url = new URL(request.url);
   if (url.hostname === "stripe-fake.example.com") return control(request, url);
   if (url.hostname !== "api.stripe.com") return null;
-  const read = /^\/v1\/(checkout\/sessions|payment_intents|transfers|accounts)\/([A-Za-z0-9_]+)$/.exec(url.pathname);
+  const read = /^\/v1\/(checkout\/sessions|payment_intents|transfers|accounts|refunds|charges)\/([A-Za-z0-9_]+)$/.exec(url.pathname);
   const call: Call = {
     method: request.method,
     path: url.pathname,
@@ -186,6 +208,21 @@ async function written(call: Call, url: URL, fault: Fault | undefined): Promise<
       const made = transfers.get(key) ?? {};
       return json({ ...made, ...(fault?.kind === "live" ? { livemode: true } : fault?.kind === "wrong_object" ? { object: "charge" } : {}) });
     }
+    // A refund (slice P7): one per idempotency key, of the whole PaymentIntent.
+    if (url.pathname === "/v1/refunds") {
+      if (fault?.kind === "declined") return json({ error: { type: "invalid_request_error", code: "charge_already_refunded" } }, 400);
+      if (fault?.kind === "idempotency") return json({ error: { type: "idempotency_error" } }, 400);
+      const key = call.idempotencyKey ?? "";
+      if (!refundsByKey.has(key)) {
+        const intent = new URLSearchParams(call.body).get("payment_intent") ?? "";
+        const id = `re_Fake${[...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key)))].slice(0, 8).map((b) => b.toString(16).padStart(2, "0")).join("")}`;
+        const paid = intents.get(intent) ?? {};
+        refunds.set(id, { status: "succeeded", ...(refunds.get(id) ?? {}), id, object: "refund", livemode: false, amount: paid.amount, currency: paid.currency ?? "usd", payment_intent: intent });
+        refundsByKey.set(key, id);
+      }
+      const made = refunds.get(refundsByKey.get(key) ?? "") ?? {};
+      return json({ ...made, ...(fault?.kind === "live" ? { livemode: true } : fault?.kind === "wrong_object" ? { object: "charge" } : {}) });
+    }
     // An Account Link (slice P4): Stripe's answer has no ID and no `livemode`. The URL is made up, on Stripe's onboarding host.
     if (url.pathname === "/v1/account_links") {
       const account = new URLSearchParams(call.body).get("account") ?? "";
@@ -203,7 +240,7 @@ function readAnswer(kind: string, id: string, fault: Fault | undefined): Respons
     const answer = accountAnswer(id);
     return json({ ...answer, ...(fault?.kind === "other_id" ? { id: `${id}x` } : {}), ...(fault?.kind === "wrong_object" ? { object: "charge" } : {}), ...(fault?.kind === "live" ? { livemode: true } : {}) });
   }
-  const scripted = kind === "checkout/sessions" ? sessions.get(id) : kind === "payment_intents" ? intents.get(id) : undefined;
+  const scripted = kind === "checkout/sessions" ? sessions.get(id) : kind === "payment_intents" ? intents.get(id) : kind === "refunds" ? refunds.get(id) : kind === "charges" ? { disputed: false, ...(charges.get(id) ?? {}) } : undefined;
   return json({
     ...(scripted ?? {}),
     id: fault?.kind === "other_id" ? `${id}x` : id,

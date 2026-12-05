@@ -8,7 +8,8 @@ import { alarmQuiet, manualAlarms } from "./alarm.ts";
 // Stripe; the person's read of their standing and the operators' flags keep working. payouts.spec.ts holds the rest, in a
 // pool with it on. A task's budget and its checkout (slice P5) answer `payments_off` too, and its payment's read and an
 // unfunded budget's removal keep working; payments.spec.ts holds the rest. A release and its confirmation (slice P6) answer
-// `payments_off` too; payment-release.spec.ts holds the rest.
+// `payments_off` too; payment-release.spec.ts holds the rest. A refund (slice P7) keeps working; payment-refunds.spec.ts
+// holds the rest.
 
 const BINDINGS = env as any;
 let key: any;
@@ -78,6 +79,10 @@ describe("with PAID_TASKS off", () => {
     expect((await api(owner, "POST", at("/release"), { version: 1 })).code).toBe("payments_off");
     expect((await api(OPERATOR, "POST", `/v1/operator/payments/pay_${"ab".repeat(16)}/confirm`, { version: 1 })).code).toBe("payments_off");
     expect((await stripeCalls("path=/v1/transfers")).filter((c) => (c.body ?? "").includes("ab".repeat(16)))).toEqual([]);
+    // Slice P7: a refund keeps working while the switch is off. With no record there's nothing to refund, and nothing is
+    // sent to Stripe.
+    expect((await api(owner, "POST", at("/refund"), { version: 1 })).code).toBe("not_found");
+    expect((await stripeCalls("path=/v1/refunds")).filter((c) => (c.idempotencyKey ?? "").includes(task.body.id))).toEqual([]);
     const read = await api(owner, "GET", at(""));
     expect([read.status, read.body]).toEqual([200, { paid: false, funded: false }]);
     expect((await api(owner, "DELETE", at(""), { version: 1 })).code).toBe("not_found");

@@ -416,7 +416,10 @@ fn finish_attempt(
 }
 
 /// Runs `f` in one transaction and hands back what it answered.
-fn in_transaction<T: 'static>(state: &State, f: impl FnOnce() -> R<T> + 'static) -> R<T> {
+pub(super) fn in_transaction<T: 'static>(
+    state: &State,
+    f: impl FnOnce() -> R<T> + 'static,
+) -> R<T> {
     let out: Rc<RefCell<Option<T>>> = Rc::new(RefCell::new(None));
     let slot = out.clone();
     transaction_sync(state, move || {

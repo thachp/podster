@@ -94,6 +94,7 @@ mod moderation;
 mod notices;
 mod objects;
 mod outputs;
+mod payment_refunds;
 mod payment_release;
 mod payments;
 use payments::PaymentRoute;
@@ -699,7 +700,7 @@ fn handle_task_command_with(
         }
         (_, TaskAction::Accept) => podster_core::payments::TaskMove::Accept { by: &caller.id },
         (_, TaskAction::Decline | TaskAction::Release) => {
-            podster_core::payments::TaskMove::GiveBack
+            podster_core::payments::TaskMove::GiveBack { by: &caller.id }
         }
         _ => podster_core::payments::TaskMove::Other,
     };
@@ -770,6 +771,9 @@ fn handle_task_command_with(
         decide(&task, &caller.id, command, &observed).map_err(|e| ApiError::from_core(&e))?;
     specialists::check_record(sql, &task, &ran)?;
     save_task(sql, &decision.task, now)?;
+    // What a cancel, a material change after acceptance, or the payee giving the task back does to its payment (issue 846,
+    // slice P7): a refund before acceptance, operator review after it, in this transaction.
+    payment_refunds::after_task_change(sql, &task, &decision.task, verb, &caller.id, now)?;
     if let (TaskAction::Assign, Some(assignee)) = (action, &decision.task.assignee) {
         specialists::record_choice(sql, task_id, assignee, chosen.as_deref(), &caller.id, now)?;
     }
@@ -1943,6 +1947,8 @@ fn end_invitations_of(
 
 /// Applies the departure table to a principal's open tasks, and drops anything still queued for them.
 fn apply_departure_rules(sql: &SqlStorage, actor: &Caller, principal: &str, now: i64) -> R<()> {
+    // A paid task whose payee or payer leaves goes to operator review, before the tasks move (issue 846, slice P7).
+    payment_refunds::on_departure(sql, principal, &actor.id, now)?;
     let affected = rows(sql, &format!("SELECT *, {} FROM task WHERE status NOT IN ('completed', 'canceled') AND (assignee_id = ? OR reviewer_id = ? OR requester_id = ?)", store::NO_CODE_COLUMN),
         vec![principal.into(), principal.into(), principal.into()])?;
     for row in &affected {
@@ -5162,6 +5168,8 @@ impl Workspace {
                 | (Method::Delete, ["preview-hostname"])
                 // Leaving only takes away, as a removal does.
                 | (Method::Post, ["leave"])
+                // A refund only gives the payer's money back (issue 846, slice P7).
+                | (Method::Post, ["tasks", _, "payment", "refund"])
                 // A sender erasing their idea's text only takes away (IDEAS.md, section 10).
                 | (Method::Post, ["ideas", _, "erase"])
                 | (
@@ -5493,6 +5501,20 @@ impl Workspace {
                     &identity,
                     &who,
                     PaymentRoute::RemoveBudget,
+                    task,
+                    key,
+                    hash,
+                    body,
+                    stops_when_archived,
+                    test_fail,
+                )
+                .await
+            }
+            // The payer or an operator refunds a funded task's payment (issue 846, slice P7).
+            (Method::Post, ["tasks", task, "payment", "refund"]) => {
+                self.payment_refund(
+                    &identity,
+                    &who,
                     task,
                     key,
                     hash,

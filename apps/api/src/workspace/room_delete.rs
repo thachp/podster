@@ -176,6 +176,15 @@ const ERASED: &[&str] = &[
     "idea_block",
     "idea_settings",
     "idea_agent_settings",
+    // The room's Testing (TESTING.md, section 9.5; issue 976, step 108): each item, piece of evidence and link names a report,
+    // and a report, a link and a tester name a task, so they go before the reports, and the reports before the tasks. The
+    // switch names who last changed it, by ID.
+    "qa_report_task",
+    "qa_report_evidence",
+    "qa_report_item",
+    "qa_report",
+    "task_tester",
+    "testing_setting",
     "task",
 ];
 
@@ -631,7 +640,12 @@ impl Workspace {
         let Some((org, room)) = slot_owed(sql)? else {
             return Ok(());
         };
-        principal::release_org_room(&self.env, &org, &room).await?;
+        let released = principal::release_org_room(&self.env, &org, &room).await?;
+        // The organization's object keeps the slot of a room it can't see is deleted (issue 972). Still deleted, that's a
+        // failed pass, retried with the upkeep's backoff, so the slot is never marked given back while it's held.
+        if !released && is_deleted(sql)? {
+            return Err(ApiError::internal("room slot not given back"));
+        }
         if !is_deleted(sql)? {
             // Restored while the release was on its way: the slot is owed again, taken by the same retrying upkeep.
             owe_slot(sql, now_ms())?;

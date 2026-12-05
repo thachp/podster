@@ -8,6 +8,13 @@
 //! carries an HTTP status or a fixed word, never Stripe's text. Tests never reach Stripe: the test pool's outbound
 //! service answers for it.
 //!
+//! **A failure's log line.** Every failed call logs one line, `stripe.failed`, so a cause such as a key missing a
+//! permission can be seen (P10's staging run saw only `provider_unavailable`). It carries only the Podster IDs the client
+//! was given (room, payment, person), a fixed label for the endpoint, the failure's word, Stripe's HTTP status, and
+//! Stripe's `error.type` and `error.code`, each kept only if it's a fixed lower-case word (`podster_egress::stripe::
+//! error_word`). Never Stripe's message, a body, a URL, the key, or any Stripe object's field or ID. What clients are
+//! answered doesn't change.
+//!
 //! **The nudge.** `POST /v1/stripe/nudges` takes the gateway's delivery assertion for a Stripe event whose signature it
 //! verified, and a body of IDs and the event's type. `stripe_object_index` (a read model that authorizes nothing) says
 //! which room's task the object belongs to, and that room marks its payment record as due a read, if the object is one of
@@ -91,22 +98,115 @@ impl Failure {
 /// A Stripe client holding a test key. There's no other way to make one.
 pub struct Stripe {
     key: String,
+    about: About,
 }
+
+/// The Podster IDs a failure's log line names, as the caller knows them. Never a Stripe ID.
+#[derive(Clone, Default)]
+struct About {
+    room: Option<String>,
+    payment: Option<String>,
+    person: Option<String>,
+}
+
+/// What Stripe answered a failed call with, as a log line may carry it.
+#[derive(Clone, Copy)]
+struct Answered<'a> {
+    status: Option<u16>,
+    error: Option<&'a Value>,
+}
+
+const NOT_ANSWERED: Answered<'static> = Answered {
+    status: None,
+    error: None,
+};
 
 impl Stripe {
     /// The client, or `None` unless `STRIPE_API_KEY` is a restricted test key.
     pub fn from_env(env: &Env) -> Option<Stripe> {
         let key = configured_key(env)?;
         policy::test_key(Some(&key))?;
-        Some(Stripe { key })
+        Some(Stripe {
+            key,
+            about: About::default(),
+        })
+    }
+
+    /// The same client, its failures logged as the room's. A room ID that isn't one is left out.
+    pub fn in_room(mut self, room: Option<String>) -> Stripe {
+        self.about.room = room.filter(|room| crate::valid_id(room));
+        self
+    }
+
+    /// A client like this one, its failures logged as this payment record's.
+    pub fn for_payment(&self, payment: &str) -> Stripe {
+        let mut about = self.about.clone();
+        about.payment = policy::is_id_of(payment, "pay").then(|| payment.to_string());
+        Stripe {
+            key: self.key.clone(),
+            about,
+        }
+    }
+
+    /// The same client, its failures logged as this person's.
+    pub fn for_person(mut self, person: &str) -> Stripe {
+        self.about.person = policy::is_id_of(person, "per").then(|| person.to_string());
+        self
+    }
+
+    /// The one log line of a failed call: Podster's IDs, the endpoint's label, the failure's word, and Stripe's status,
+    /// `error.type` and `error.code` as fixed words. A write's record, a payment's or a person's, names whichever the
+    /// client wasn't given.
+    fn failed(
+        &self,
+        endpoint: &'static str,
+        record: Option<&str>,
+        failure: Failure,
+        answered: Answered<'_>,
+    ) -> Failure {
+        let mut about = self.about.clone();
+        if let Some(record) = record {
+            if about.payment.is_none() && policy::is_id_of(record, "pay") {
+                about.payment = Some(record.to_string());
+            }
+            if about.person.is_none() && policy::is_id_of(record, "per") {
+                about.person = Some(record.to_string());
+            }
+        }
+        let word = |field: &str| {
+            policy::error_word(answered.error.and_then(|e| e[field].as_str())).to_string()
+        };
+        console_log!(
+            "{}",
+            json!({
+                "at": "stripe.failed",
+                "endpoint": endpoint,
+                "failure": failure.code(),
+                "status": answered.status,
+                "type": word("type"),
+                "code": word("code"),
+                "room": about.room,
+                "payment": about.payment,
+                "person": about.person,
+            })
+        );
+        failure
     }
 
     /// Reads one object, and takes it only if Stripe answered with that object, of that kind, in test mode.
     pub async fn read(&self, kind: ReadKind, id: &str) -> std::result::Result<Value, Failure> {
-        let call = policy::read(Some(&self.key), kind, id).ok_or(Failure::Refused)?;
-        let (status, answer) = send(call).await?;
+        let fail = |failure, answered| self.failed(kind.endpoint(), None, failure, answered);
+        let call = policy::read(Some(&self.key), kind, id)
+            .ok_or_else(|| fail(Failure::Refused, NOT_ANSWERED))?;
+        let (status, answer) = send(call)
+            .await
+            .map_err(|failure| fail(failure, NOT_ANSWERED))?;
+        let answered = Answered {
+            status: Some(status),
+            error: Some(&answer["error"]),
+        };
         if status != 200 {
-            return Err(Failure::Status(status));
+            return Err(fail(Failure::Status(status), answered));
         }
         let fields = Answer {
             id: answer["id"].as_str(),
@@ -114,7 +214,7 @@ impl Stripe {
             livemode: answer["livemode"].as_bool(),
         };
         if !policy::read_answer_matches(kind, id, &fields) {
-            return Err(Failure::Unreadable);
+            return Err(fail(Failure::Unreadable, answered));
         }
         Ok(answer)
     }
@@ -126,12 +226,22 @@ impl Stripe {
         kind: ListKind,
         id: &str,
     ) -> std::result::Result<(Vec<Value>, Option<bool>), Failure> {
-        let call = policy::list(Some(&self.key), kind, id).ok_or(Failure::Refused)?;
-        let (status, answer) = send(call).await?;
+        let fail = |failure, answered| self.failed(kind.endpoint(), None, failure, answered);
+        let call = policy::list(Some(&self.key), kind, id)
+            .ok_or_else(|| fail(Failure::Refused, NOT_ANSWERED))?;
+        let (status, answer) = send(call)
+            .await
+            .map_err(|failure| fail(failure, NOT_ANSWERED))?;
+        let answered = || Answered {
+            status: Some(status),
+            error: Some(&answer["error"]),
+        };
         if status != 200 {
-            return Err(Failure::Status(status));
+            return Err(fail(Failure::Status(status), answered()));
         }
-        let items = answer["data"].as_array().ok_or(Failure::Unreadable)?;
+        let items = answer["data"]
+            .as_array()
+            .ok_or_else(|| fail(Failure::Unreadable, answered()))?;
         let taken = answer["object"].as_str() == Some("list")
             && items.iter().all(|item| {
                 policy::list_item_matches(
@@ -144,7 +254,7 @@ impl Stripe {
                 )
             });
         if !taken {
-            return Err(Failure::Unreadable);
+            return Err(fail(Failure::Unreadable, answered()));
         }
         Ok((items.clone(), answer["has_more"].as_bool()))
     }
@@ -180,17 +290,27 @@ impl Stripe {
         step: &str,
         takes: impl Fn(&Value) -> bool,
     ) -> std::result::Result<Value, Failure> {
-        let key = policy::idempotency_key(record_id, step).ok_or(Failure::Refused)?;
-        let call = policy::write(Some(&self.key), path, fields, &key).ok_or(Failure::Refused)?;
-        let (status, answer) = send(call).await?;
+        let endpoint = policy::write_endpoint(path);
+        let fail = |failure, answered| self.failed(endpoint, Some(record_id), failure, answered);
+        let key = policy::idempotency_key(record_id, step)
+            .ok_or_else(|| fail(Failure::Refused, NOT_ANSWERED))?;
+        let call = policy::write(Some(&self.key), path, fields, &key)
+            .ok_or_else(|| fail(Failure::Refused, NOT_ANSWERED))?;
+        let (status, answer) = send(call)
+            .await
+            .map_err(|failure| fail(failure, NOT_ANSWERED))?;
+        let answered = || Answered {
+            status: Some(status),
+            error: Some(&answer["error"]),
+        };
         if !(200..300).contains(&status) {
             if answer["error"]["type"].as_str() == Some("idempotency_error") {
-                return Err(Failure::Idempotency(status));
+                return Err(fail(Failure::Idempotency(status), answered()));
             }
-            return Err(Failure::Status(status));
+            return Err(fail(Failure::Status(status), answered()));
         }
         if !takes(&answer) {
-            return Err(Failure::Unreadable);
+            return Err(fail(Failure::Unreadable, answered()));
         }
         Ok(answer)
     }

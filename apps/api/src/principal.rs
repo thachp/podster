@@ -954,6 +954,22 @@ pub async fn register_room(
     Ok(int(&body["generation"]) as u64)
 }
 
+/// Forgets a room an agent's creation recorded and then gave up, so its disconnect doesn't look for it (issue 972). Only
+/// for a room the room itself said will never exist.
+pub async fn forget_room(env: &Env, agent: &str, workspace_id: &str) -> R<()> {
+    let response = internal(
+        env,
+        agent,
+        "/internal/forget-room",
+        &json!({ "workspace_id": workspace_id }),
+    )
+    .await?;
+    if response.status_code() != 200 {
+        return Err(ApiError::internal("couldn't forget a room"));
+    }
+    Ok(())
+}
+
 /// Reserves a public claim on one Principal's count (M4 step 8). `held` is the room's word on whether the agent holds
 /// this claim now: `yes`, `no` or `unknown`. `Ok(Ok(retry))` when reserved, `retry` saying it counted nothing because the
 /// room said the claim is held, or `Ok(Err(..))` with the limit's code and the claims it counted as active, each as its
@@ -1470,11 +1486,43 @@ async fn refused_as_deleted(response: &mut Response) -> bool {
         .is_ok_and(|body| body["error"]["code"].as_str() == Some("organization_deleted"))
 }
 
-/// Gives a slot back when the room wasn't created.
-pub async fn release_org_room(env: &Env, org: &str, workspace: &str) -> R<()> {
+/// Gives a slot back when the room wasn't created. Answers whether it was given back: the organization's object keeps it
+/// for a room that exists now and isn't deleted, or when it can't tell (issue 972), so a room never stands without one.
+pub async fn release_org_room(env: &Env, org: &str, workspace: &str) -> R<bool> {
     let body = json!({ "org": org, "workspace": workspace });
-    internal(env, org, "/internal/org-room-release", &body).await?;
-    Ok(())
+    let mut response = internal(env, org, "/internal/org-room-release", &body).await?;
+    if response.status_code() != 200 {
+        return Ok(false);
+    }
+    Ok(response
+        .json::<Value>()
+        .await
+        .is_ok_and(|answer| answer["released"] == Value::Bool(true)))
+}
+
+/// Whether a room exists now and isn't deleted, from the room itself. An error is an error, never a no.
+async fn room_live(env: &Env, workspace: &str) -> R<bool> {
+    if !crate::valid_id(workspace) {
+        return Ok(false);
+    }
+    let stub = env
+        .durable_object("WORKSPACE")?
+        .id_from_name(workspace)?
+        .get_stub()?;
+    let mut init = RequestInit::new();
+    init.with_method(Method::Post);
+    let mut response = stub
+        .fetch_with_request(Request::new_with_init(
+            &format!("https://workspace{}", crate::workspace::INTERNAL_ROOM_LIVE),
+            &init,
+        )?)
+        .await?;
+    if response.status_code() != 200 {
+        return Err(ApiError::internal("room liveness unavailable"));
+    }
+    response.json::<Value>().await?["live"]
+        .as_bool()
+        .ok_or_else(|| ApiError::internal("room liveness unavailable"))
 }
 
 /// Hands a departure to the person's Principal, which carries it to their rooms until each has answered.
@@ -2578,6 +2626,12 @@ impl Principal {
             }
             "/internal/org-room-release" => {
                 let body: Value = req.json().await?;
+                // A room that exists now keeps its slot, whoever asks, and so does one this can't tell about (issue 972):
+                // two creations under one key can interleave, and only the room knows which made it.
+                let workspace = body["workspace"].as_str().unwrap_or_default();
+                if !matches!(room_live(&self.env, workspace).await, Ok(false)) {
+                    return Ok(json!({ "released": false }));
+                }
                 exec(&sql, ORG_ROOMS_SCHEMA, vec![])?;
                 exec(
                     &sql,
@@ -2926,6 +2980,17 @@ impl Principal {
                 let (store, now) = (sql.clone(), now_ms());
                 return self
                     .in_transaction(move || public_claims::set_suspension(&store, &body, now));
+            }
+            "/internal/forget-room" => {
+                let body: Value = req.json().await?;
+                if is_initialized(&sql)? {
+                    exec(
+                        &sql,
+                        "DELETE FROM room_registry WHERE workspace_id = ?",
+                        vec![body["workspace_id"].as_str().unwrap_or_default().into()],
+                    )?;
+                }
+                return Ok(json!({ "forgotten": true }));
             }
             "/internal/register-room" => {
                 let body: Value = req.json().await?;

@@ -249,3 +249,54 @@ describe("creating a workroom", () => {
     expect([over.status, over.code]).toEqual([409, "limit_exceeded"]);
   });
 });
+
+describe("a room's slot, under one key", () => {
+  const org = "org_limit_aw_race";
+  const admin: Who = { id: "per_aw_race_admin", kind: "person", org, adminOrgs: [org] };
+  const slots = (workspace: string) =>
+    runInDurableObject(principal(org), (_: any, state: any) => state.storage.sql.exec("SELECT count(*) AS n FROM org_room WHERE workspace_id = ?", workspace).toArray()[0].n as number);
+  const registered = (agent: Who) =>
+    runInDurableObject(principal(agent.id), (_: any, state: any) => state.storage.sql.exec("SELECT workspace_id FROM room_registry").toArray().map((r: any) => r.workspace_id as string));
+
+  it("stays held when two calls with one key and different requests race", async () => {
+    const agent = await granted(org, admin);
+    const key = "aw-race-1";
+    const id = await roomFor(agent.id, key);
+    const [a, b] = await Promise.all([
+      create(agent, { org_id: org, name: "First" }, key),
+      create(agent, { org_id: org, name: "Second" }, key),
+    ]);
+    const answers = [a, b].map((x) => x.status).sort();
+    expect(answers, `${a.text} ${b.text}`).toEqual([200, 422]);
+    expect(await exists(id)).toBe(true);
+    await manualAlarms(room(id));
+    expect(await slots(id)).toBe(1);
+    expect(await registered(agent)).toContain(id);
+  });
+
+  it("is kept by the organization's object for a room that exists, whoever asks to give it back", async () => {
+    const agent = await granted(org, admin);
+    const made = await create(agent, { org_id: org, name: "Kept" }, "aw-race-kept");
+    expect(made.status, made.text).toBe(200);
+    const released = await principal(org).fetch("https://principal.internal/internal/org-room-release", {
+      method: "POST",
+      body: JSON.stringify({ org, workspace: made.body.workspace_id }),
+    });
+    expect(await released.json()).toEqual({ released: false });
+    expect(await slots(made.body.workspace_id)).toBe(1);
+  });
+
+  it("is given back, with the agent's record of the room, when the room gave the creation up, and the key is spent", async () => {
+    const agent = await granted(org, admin);
+    const key = "aw-race-abandoned";
+    const id = await roomFor(agent.id, key);
+    // The room gave up a creation under this key before this call reached it, as a racing call's refusal would.
+    const given = await room(id).fetch("https://workspace/internal/agent-init-abandon", { method: "POST" });
+    expect(await given.json()).toEqual({ abandoned: true });
+    const refused = await create(agent, { org_id: org, name: "Never" }, key);
+    expect([refused.status, refused.code]).toEqual([422, "idempotency_mismatch"]);
+    expect(await exists(id)).toBe(false);
+    expect(await slots(id)).toBe(0);
+    expect(await registered(agent)).not.toContain(id);
+  });
+});

@@ -12,7 +12,9 @@
 //! gets the first answer. Only a definite refusal of a slot this call took gives it back.
 use crate::error::ApiError;
 use crate::{caller_header, forward, principal, room_limit_applies, valid_id, Caller};
-use podster_policy::workroom_creation::{may_agent_create_workroom, AgentCreation};
+use podster_policy::workroom_creation::{
+    may_agent_create_workroom, AgentCreation, CreationRefusal,
+};
 use podster_policy::PrincipalKind;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -63,7 +65,12 @@ pub async fn create(
         Some(_) => return Err(ApiError::invalid_argument()),
     };
 
-    // Authority first: nothing is taken or recorded for an agent that may not.
+    // Authority first: nothing is taken or recorded for an agent that may not. The assertion's organization is the agent's
+    // too, and must agree with what it asked for, before its Principal is read.
+    if caller.org != org {
+        return Err(ApiError::not_allowed()
+            .with_details(json!({ "rule": CreationRefusal::OtherOrganization.code() })));
+    }
     let (agent_org, granted_org) = principal::workroom_creation_grant(env, &caller.id).await?;
     let linker = caller
         .linker
@@ -126,15 +133,50 @@ pub async fn create(
         .await
     }
     .await;
-    // A failure can come after the room committed, so only a definite refusal gives back a slot this call took.
+    // A failure can come after the room committed, so only a definite refusal gives anything back. Even then, another call
+    // under the same key may have made the room, or be about to: the room gives the creation up only while it doesn't
+    // exist, marking it so it never will, and only then are this call's slot and the agent's record of the room given back.
+    // The organization's object also keeps the slot of any room that exists (`release_org_room`).
     let refused = match &made {
         Ok(response) => (400..500).contains(&response.status_code()),
         Err(error) => error.status_and_code().0 < 500,
     };
-    if newly && refused {
-        if let Err(error) = principal::release_org_room(env, &org, &workspace).await {
-            console_error!("couldn't give back a room slot: {:?}", error.code());
+    if refused && abandon(env, &workspace).await {
+        if newly {
+            if let Err(error) = principal::release_org_room(env, &org, &workspace).await {
+                console_error!("couldn't give back a room slot: {:?}", error.code());
+            }
+        }
+        if let Err(error) = principal::forget_room(env, &caller.id, &workspace).await {
+            console_error!("couldn't forget a room never made: {:?}", error.code());
         }
     }
     made
+}
+
+/// Gives up this agent's creation of the room, if the room doesn't exist. True only when the room said so: an error keeps
+/// everything, which can only leave a slot counted too many, never a room without one.
+async fn abandon(env: &Env, workspace: &str) -> bool {
+    let asked = async {
+        let stub = env
+            .durable_object("WORKSPACE")?
+            .id_from_name(workspace)?
+            .get_stub()?;
+        let mut init = RequestInit::new();
+        init.with_method(Method::Post);
+        let mut response = stub
+            .fetch_with_request(Request::new_with_init(
+                &format!(
+                    "https://workspace{}",
+                    crate::workspace::INTERNAL_AGENT_ABANDON
+                ),
+                &init,
+            )?)
+            .await?;
+        if response.status_code() != 200 {
+            return Ok::<bool, ApiError>(false);
+        }
+        Ok(response.json::<Value>().await?["abandoned"] == Value::Bool(true))
+    };
+    asked.await.unwrap_or(false)
 }

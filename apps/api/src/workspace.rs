@@ -545,6 +545,8 @@ fn flag_field(body: &Value, name: &'static str) -> R<bool> {
     }
 }
 
+pub(crate) use agent_created::{INTERNAL_AGENT_ABANDON, INTERNAL_ROOM_LIVE};
+
 /// A new room's name and goal, the same rules wherever a room is made: a person's creation and an agent's (issue 972).
 pub(crate) fn check_new_room(name: &str, goal: Option<&str>) -> R<()> {
     if name.trim().is_empty() || name.len() > MAX_NAME_BYTES {
@@ -5043,6 +5045,13 @@ impl Workspace {
         if req.path() == "/internal/org-departure" {
             let body: Value = req.json().await?;
             return self.org_departure(&body);
+        }
+        // Issue 972: an organization's object asks before giving a slot back, and the Worker gives up an agent's creation.
+        if req.path() == agent_created::INTERNAL_ROOM_LIVE {
+            return self.room_live();
+        }
+        if req.path() == agent_created::INTERNAL_AGENT_ABANDON {
+            return self.abandon_agent_init();
         }
         if req.path() == "/internal/revoke" {
             let body: Value = req.json().await?;

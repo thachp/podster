@@ -12,7 +12,20 @@
 //! its key: a retry reaches this same room, which replays what it stored for that key, or refuses a different request
 //! under it with `idempotency_mismatch`. The stored answer lasts as long as any command's; a retry after that is refused
 //! the same way, and makes nothing.
+//!
+//! The Worker gives the organization's slot back only for a creation this room has given up (`abandon`), which it marks
+//! here in the same turn as it checks the room doesn't exist. A creation of the same key still on its way then finds the
+//! mark and is refused, so a room never exists without its slot, however two calls under one key interleave. A key given
+//! up that way is spent: a retry under it is refused with `idempotency_mismatch`, and nothing is made.
 use super::*;
+
+/// The Worker's question, from an organization's object about to give a room's slot back: does this room exist now, not
+/// deleted? Answers `{ "live": bool }`.
+pub(crate) const INTERNAL_ROOM_LIVE: &str = "/internal/room-live";
+/// The Worker gives up an agent's creation of this room after a refusal: `{ "abandoned": true }` when the room doesn't
+/// exist, now marked so it never will, and `{ "abandoned": false }` when it already does, so its slot stays.
+pub(crate) const INTERNAL_AGENT_ABANDON: &str = "/internal/agent-init-abandon";
+const ABANDONED: &str = "agent_init_abandoned";
 
 impl Workspace {
     pub(super) fn init_by_agent(
@@ -26,6 +39,9 @@ impl Workspace {
         let hash = required(body, "hash")?;
         if identity.kind != "agent" {
             return Err(ApiError::not_allowed());
+        }
+        if !store::is_initialized(&sql)? && has_abandoned(&sql)? {
+            return Err(ApiError::idempotency_mismatch());
         }
         if store::is_initialized(&sql)? {
             // Only this agent's key leads here. A deleted room answers as a missing one does to everyone (decision 276).
@@ -130,4 +146,42 @@ impl Workspace {
         let answer = out.borrow_mut().take();
         answer.ok_or_else(|| ApiError::internal("no answer"))
     }
+
+    /// Whether this room exists now and isn't deleted, for an organization's object about to give its slot back.
+    pub(super) fn room_live(&self) -> R<Value> {
+        let sql = self.state.storage().sql();
+        if !store::is_initialized(&sql)? {
+            return Ok(json!({ "live": false }));
+        }
+        self.migrate_if_needed()?;
+        Ok(json!({ "live": !room_delete::is_deleted(&sql)? }))
+    }
+
+    /// Gives up an agent's creation of this room, in one turn with the check that it doesn't exist (see the module).
+    pub(super) fn abandon_agent_init(&self) -> R<Value> {
+        let sql = self.state.storage().sql();
+        if store::is_initialized(&sql)? {
+            return Ok(json!({ "abandoned": false }));
+        }
+        exec(
+            &sql,
+            "CREATE TABLE IF NOT EXISTS agent_init_abandoned (id INTEGER PRIMARY KEY CHECK (id = 1))",
+            vec![],
+        )?;
+        exec(
+            &sql,
+            "INSERT OR IGNORE INTO agent_init_abandoned (id) VALUES (1)",
+            vec![],
+        )?;
+        Ok(json!({ "abandoned": true }))
+    }
+}
+
+fn has_abandoned(sql: &SqlStorage) -> R<bool> {
+    Ok(!rows(
+        sql,
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?",
+        vec![ABANDONED.into()],
+    )?
+    .is_empty())
 }

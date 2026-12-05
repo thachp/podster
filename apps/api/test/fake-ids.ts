@@ -23,6 +23,7 @@ export const FAKE_ID_BLOCKS = {
   "existing-repo-send": { block: 18, tag: "en" },
   "existing-repo-lifecycle": { block: 19, tag: "ec" },
   "merge-task": { block: 1, tag: "mt" },
+  "no-code-switch": { block: 25, tag: "nc" },
   "preview": { block: 14, tag: "pw" },
   "preview-hostname": { block: 15, tag: "ph" },
   "provisioning": { block: 2, tag: "pv" },

@@ -1,0 +1,281 @@
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+//! Agent work log (docs/spec/AGENT-WORK-LOG.md, issue 980): the closed fields and their limits, refusal for secrets and
+//! hidden characters, the shared secret-shape fixture, when a log may be attached, and draft expiry.
+use podster_core::work_log::*;
+
+fn said(items: &[&str]) -> LogBody {
+    LogBody {
+        reported: Reported {
+            instructions: items.iter().map(|s| s.to_string()).collect(),
+            ..Reported::default()
+        },
+        excerpts: vec![],
+    }
+}
+
+/// The shared fixture: `secret` and `clean` lines, with `\n` for a line break.
+fn fixture() -> Vec<(bool, String)> {
+    include_str!("secret-shapes.txt")
+        .lines()
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(|l| {
+            let (kind, text) = l.split_once('\t').unwrap();
+            assert!(kind == "secret" || kind == "clean", "{l}");
+            (kind == "secret", text.replace("\\n", "\n"))
+        })
+        .collect()
+}
+
+#[test]
+fn every_fixture_line_is_found_or_not_as_it_says() {
+    let cases = fixture();
+    assert!(cases.iter().filter(|(s, _)| *s).count() >= 20);
+    assert!(cases.iter().filter(|(s, _)| !*s).count() >= 10);
+    for (secret, text) in cases {
+        assert_eq!(holds_secret(&text), secret, "{text:?}");
+        assert_eq!(
+            holds_secret(&format!("before {text} after")),
+            secret,
+            "{text:?} inside words"
+        );
+    }
+}
+
+#[test]
+fn a_combining_mark_inside_a_token_doesnt_hide_it() {
+    assert!(holds_secret("ghp_0123456789\u{0301}abcdefghijABCDEFGHIJ"));
+    assert!(holds_secret("AKIAIOSFODNN7\u{20DD}EXAMPLE"));
+    assert!(!holds_secret("caf\u{0065}\u{0301} au lait"));
+}
+
+#[test]
+fn a_log_holding_a_secret_is_refused_whole_in_any_list_or_excerpt() {
+    let mut body = said(&["Kept it short."]);
+    body.reported.checked = vec!["Ran it with Bearer abcdefghijklmnopqrstuvwxyz012345".into()];
+    assert_eq!(check(&body), Err(WorkLogError::Secret));
+    let mut body = said(&["Kept it short."]);
+    body.excerpts = vec!["my key is sk-ant-api03-AbCdEfGhIjKlMnOpQrStUv\nuse it".into()];
+    assert_eq!(check(&body), Err(WorkLogError::Secret));
+}
+
+#[test]
+fn a_hidden_or_control_character_is_invalid_and_checked_before_secrets() {
+    for c in [
+        '\u{200B}',
+        '\u{202E}',
+        '\u{FEFF}',
+        '\u{2066}',
+        '\u{0007}',
+        '\t',
+        '\u{00A0}',
+        '\u{2028}',
+        '\u{E000}',
+        '\u{2800}',
+        '\u{200D}',
+        '\u{E0041}',
+    ] {
+        let item = format!("fine{c}text");
+        assert_eq!(
+            check(&said(&[&item])),
+            Err(WorkLogError::InvalidArgument("instructions")),
+            "U+{:04X}",
+            c as u32
+        );
+    }
+    // A zero-width space can't split a token past the check: the item is refused before secrets are looked for.
+    assert_eq!(
+        check(&said(&["ghp_0123456789\u{200B}abcdefghijABCDEFGHIJ"])),
+        Err(WorkLogError::InvalidArgument("instructions"))
+    );
+    // An item is one line; an excerpt may have line breaks, but nothing else hidden.
+    assert_eq!(
+        check(&said(&["two\nlines"])),
+        Err(WorkLogError::InvalidArgument("instructions"))
+    );
+    let mut body = said(&["ok"]);
+    body.excerpts = vec!["line one\nline two".into()];
+    assert!(check(&body).is_ok());
+    body.excerpts = vec!["line\u{200B}one".into()];
+    assert_eq!(check(&body), Err(WorkLogError::InvalidArgument("excerpts")));
+    // Combining marks are text.
+    assert!(check(&said(&["Nghi\u{0303}a la\u{0300} ti\u{0301}nh"])).is_ok());
+}
+
+#[test]
+fn fields_are_closed_and_limited() {
+    assert_eq!(
+        check(&LogBody::default()),
+        Err(WorkLogError::InvalidArgument("work_log"))
+    );
+    let ten: Vec<String> = (0..MAX_ITEMS).map(|i| format!("item {i}")).collect();
+    let mut body = LogBody::default();
+    body.reported.choices = ten.clone();
+    assert!(check(&body).is_ok());
+    body.reported.choices.push("one more".into());
+    assert_eq!(check(&body), Err(WorkLogError::InvalidArgument("choices")));
+    let long = "é".repeat(MAX_ITEM_CHARS);
+    let mut body = LogBody::default();
+    body.reported.unverified = vec![long.clone()];
+    assert!(
+        check(&body).is_ok(),
+        "{MAX_ITEM_CHARS} characters, whatever their bytes"
+    );
+    body.reported.unverified = vec![format!("{long}x")];
+    assert_eq!(
+        check(&body),
+        Err(WorkLogError::InvalidArgument("unverified"))
+    );
+    body.reported.unverified = vec!["   ".into()];
+    assert_eq!(
+        check(&body),
+        Err(WorkLogError::InvalidArgument("unverified"))
+    );
+    let mut body = said(&["ok"]);
+    body.excerpts = vec!["a".into(); MAX_EXCERPTS + 1];
+    assert_eq!(check(&body), Err(WorkLogError::InvalidArgument("excerpts")));
+    body.excerpts = vec!["a".repeat(MAX_EXCERPT_BYTES)];
+    assert!(check(&body).is_ok());
+    body.excerpts = vec!["é".repeat(MAX_EXCERPT_BYTES / 2 + 1)];
+    assert_eq!(check(&body), Err(WorkLogError::InvalidArgument("excerpts")));
+}
+
+#[test]
+fn a_checked_log_is_trimmed() {
+    let mut body = said(&["  Read the brief first.  "]);
+    body.reported.checked = vec!["\nRan it at phone width ".into()];
+    let out = check(&body).unwrap();
+    assert_eq!(out.reported.instructions, vec!["Read the brief first."]);
+    assert_eq!(out.reported.checked, vec!["Ran it at phone width"]);
+}
+
+#[test]
+fn one_log_per_submission_only_while_it_is_latest_and_waiting() {
+    let open = AttachFacts {
+        latest: true,
+        awaiting_review: true,
+        existing: None,
+        has_excerpts: false,
+        excerpts_on: false,
+    };
+    assert_eq!(decide_attach(open), Ok(()));
+    assert_eq!(
+        decide_attach(AttachFacts {
+            latest: false,
+            ..open
+        }),
+        Err(WorkLogError::Closed)
+    );
+    assert_eq!(
+        decide_attach(AttachFacts {
+            awaiting_review: false,
+            ..open
+        }),
+        Err(WorkLogError::Closed)
+    );
+    for state in WorkLogState::ALL {
+        assert_eq!(
+            decide_attach(AttachFacts {
+                existing: Some(state),
+                ..open
+            }),
+            Err(WorkLogError::Exists)
+        );
+    }
+    // Closed wins over an existing log: a reviewed submission says so either way.
+    assert_eq!(
+        decide_attach(AttachFacts {
+            latest: false,
+            existing: Some(WorkLogState::Shared),
+            ..open
+        }),
+        Err(WorkLogError::Closed)
+    );
+    assert_eq!(
+        decide_attach(AttachFacts {
+            has_excerpts: true,
+            ..open
+        }),
+        Err(WorkLogError::ExcerptsOff)
+    );
+    assert_eq!(
+        decide_attach(AttachFacts {
+            has_excerpts: true,
+            excerpts_on: true,
+            ..open
+        }),
+        Ok(())
+    );
+}
+
+#[test]
+fn states_and_sources_round_trip_and_only_draft_and_shared_hold_text() {
+    for state in WorkLogState::ALL {
+        assert_eq!(WorkLogState::from_name(state.name()), Some(state));
+    }
+    let holding: Vec<_> = WorkLogState::ALL
+        .into_iter()
+        .filter(|s| s.holds_content())
+        .map(WorkLogState::name)
+        .collect();
+    assert_eq!(holding, ["draft", "shared"]);
+    for source in WorkLogSource::ALL {
+        assert_eq!(WorkLogSource::from_name(source.name()), Some(source));
+    }
+    assert_eq!(WorkLogState::from_name("published"), None);
+}
+
+#[test]
+fn a_draft_expires_after_seven_days() {
+    let at = 1_796_385_600_000;
+    assert!(!draft_expired(at, at + DRAFT_TTL_MS - 1));
+    assert!(draft_expired(at, at + DRAFT_TTL_MS));
+    assert!(
+        !draft_expired(at, at - 5),
+        "a clock behind the attach time never expires one"
+    );
+}
+
+#[test]
+fn a_token_hidden_by_a_spacing_mark_fullwidth_letters_or_a_look_alike_is_still_refused() {
+    for text in [
+        "ghp_0123456789\u{0903}abcdefghijABCDEFGHIJ",
+        "\u{FF53}\u{FF4B}-ant-api03-AbCdEfGhIjKlMnOpQrStUv",
+        "p\u{0430}ssword: hunter2hunter2",
+    ] {
+        assert!(holds_secret(text), "{text:?}");
+        assert_eq!(check(&said(&[text])), Err(WorkLogError::Secret), "{text:?}");
+    }
+    // The table pairs each look-alike with one Latin letter.
+    assert_eq!(CONFUSABLES.chars().count() % 2, 0);
+    assert!(CONFUSABLES
+        .chars()
+        .skip(1)
+        .step_by(2)
+        .all(|c| c.is_ascii_alphabetic()));
+    assert_eq!(
+        fold_for_secrets("\u{0440}\u{0430}ss\u{FF57}\u{0301}ord")
+            .into_iter()
+            .collect::<String>(),
+        "password"
+    );
+}
+
+#[test]
+fn only_a_full_commit_id_is_copied() {
+    let sha = "ab".repeat(20);
+    assert_eq!(recorded_commit(Some(&sha)), Some(sha.as_str()));
+    assert_eq!(
+        recorded_commit(Some(&"0".repeat(64))),
+        Some("0".repeat(64).as_str())
+    );
+    for bad in [
+        "ABCD".repeat(10),
+        "ab".repeat(19),
+        "g".repeat(40),
+        "a".repeat(65),
+        String::new(),
+    ] {
+        assert_eq!(recorded_commit(Some(&bad)), None, "{bad}");
+    }
+    assert_eq!(recorded_commit(None), None);
+}

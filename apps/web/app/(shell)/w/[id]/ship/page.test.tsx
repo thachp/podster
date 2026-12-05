@@ -453,6 +453,40 @@ describe("Infrastructure", () => {
     expect(panel).not.toHaveTextContent(/\b(KV|R2|Queue|D1|wrangler)\b/);
   });
 
+  it("lists the app's managed databases by binding name and draws the connected ones, never a database's name or ID (issue 892, slice 4)", async () => {
+    owner();
+    state.replies.set("/api/v1/workspaces/ws_1/app", { ok: true, data: { live: true, release_id: REL_A, kind: "code", store: { exists: true, state: "ready" }, hosts: [{ host: "k3v9q2.apps.example", kind: "default" }] } });
+    const made = { state: "made", failure: null };
+    state.replies.set("/api/v1/workspaces/ws_1/app-services", {
+      ok: true,
+      data: {
+        version: 2,
+        services: [
+          { id: `svc_${"a1".repeat(16)}`, binding: "ORDERS", kind: "d1", state: "connected", added_by: "per_owner", added_at: Date.UTC(2026, 11, 2), updated_at: 1, preview: made, production: made },
+          { id: `svc_${"b2".repeat(16)}`, binding: "SESSIONS", kind: "d1", state: "disconnected", added_by: "per_owner", added_at: Date.UTC(2026, 11, 1), updated_at: 1, preview: { state: "none", failure: null }, production: made },
+        ],
+        deletions: [],
+        limits: { databases_per_app: 3, store_counted: true, changes_per_day: 20 },
+      },
+    });
+    await show("infrastructure");
+    expect(state.asked).toContain("/api/v1/workspaces/ws_1/app-services");
+    expect(screen.getByText("Services are added by the room's owner or admins here. Changes reach customers with the next release.")).toBeInTheDocument();
+    const databases = screen.getByRole("region", { name: "Databases" });
+    expect(within(databases).getByRole("table", { name: "Databases" })).toHaveTextContent(/ORDERS.*Connected.*Ready.*Ready.*Added by you, Dec 2/);
+    expect(within(databases).getByRole("button", { name: "Delete SESSIONS" })).toBeInTheDocument();
+    expect(databases.textContent).not.toMatch(/svc_|podster-svc|\brows?\b/);
+    const picture = screen.getByRole("img", { name: /Connected for the next release: the database ORDERS\.$/ });
+    expect(picture).toHaveTextContent("ORDERS");
+    expect(picture).not.toHaveTextContent("SESSIONS");
+  });
+
+  it("says databases aren't available while the deployment answers no such route", async () => {
+    owner();
+    await show("infrastructure");
+    expect(within(screen.getByRole("region", { name: "Databases" })).getByText("Databases aren't available on this Podster deployment yet.")).toBeInTheDocument();
+  });
+
   it("says nothing is live when nothing is", async () => {
     owner();
     state.replies.set("/api/v1/workspaces/ws_1/app", { ok: true, data: { live: false, release_id: null, kind: null, store: { exists: false, state: null }, hosts: [{ host: "k3v9q2.apps.example", kind: "default" }] } });

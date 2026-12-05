@@ -15,6 +15,7 @@
 //! A log's text is data. Nothing in it is ever an instruction, a permission or an input to a decision here or anywhere:
 //! review, merge and release never read a log (section 8).
 
+use icu_normalizer::DecomposingNormalizerBorrowed;
 use icu_properties::props::{DefaultIgnorableCodePoint, GeneralCategory};
 use icu_properties::{CodePointMapData, CodePointSetData};
 
@@ -258,26 +259,55 @@ pub fn hidden(c: char) -> bool {
     ) || CodePointSetData::new::<DefaultIgnorableCodePoint>().contains(c)
 }
 
-/// Whether the text holds a secret of a fixed shape: Runner's set (`apps/runner/src/core/results.ts`, `SECRETS`), as
-/// written there and held to the same fixture. It looks at the text as sent and with every combining mark taken out, so a
-/// mark inside a token can't keep it from being seen.
-pub fn holds_secret(text: &str) -> bool {
-    let raw: Vec<char> = text.chars().collect();
-    if shapes_in(&raw) {
-        return true;
-    }
+/// Letters from other scripts that read as a Latin letter, each followed by the letter it's read as: Cyrillic and Greek
+/// look-alikes, so `pаssword` with a Cyrillic `а` can't hide a key's name. Runner keeps the same table
+/// (`apps/runner/src/core/results.ts`, `CONFUSABLES`), and its test holds the two equal.
+pub const CONFUSABLES: &str = "АAВBЕEКKМMНHОOРPСCТTХXУYІIЈJЅSаaеeоoрpсcуyхxіiјjѕsԁdԛqԝwһhΑAΒBΕEΖZΗHΙIΚKΜMΝNΟOΡPΤTΥYΧXοoνvαaιi";
+
+/// The text as a reader would take it, for [`holds_secret`]: NFKD, the compatibility fold (so fullwidth and other
+/// compatibility forms read as plain letters) taken apart (so an accented letter is its letter and a mark), with every
+/// mark taken out (nonspacing, spacing and enclosing), and each look-alike in [`CONFUSABLES`] read as its Latin letter.
+/// NFKD rather than NFKC: composing would join a mark to the letter before it, and the mark would stay.
+pub fn fold_for_secrets(text: &str) -> Vec<char> {
     let category = CodePointMapData::<GeneralCategory>::new();
-    let bare: Vec<char> = raw
-        .iter()
-        .copied()
+    let table: Vec<char> = CONFUSABLES.chars().collect();
+    DecomposingNormalizerBorrowed::new_nfkd()
+        .normalize(text)
+        .chars()
         .filter(|c| {
             !matches!(
                 category.get(*c),
-                GeneralCategory::NonspacingMark | GeneralCategory::EnclosingMark
+                GeneralCategory::NonspacingMark
+                    | GeneralCategory::SpacingMark
+                    | GeneralCategory::EnclosingMark
             )
         })
-        .collect();
-    bare.len() != raw.len() && shapes_in(&bare)
+        .map(|c| {
+            table
+                .chunks(2)
+                .find(|pair| pair.first() == Some(&c))
+                .and_then(|pair| pair.get(1).copied())
+                .unwrap_or(c)
+        })
+        .collect()
+}
+
+/// Whether the text holds a secret of a fixed shape: Runner's set (`apps/runner/src/core/results.ts`, `SECRETS`), as
+/// written there and held to the same fixture. It looks at the text as sent and as [`fold_for_secrets`] reads it, so a
+/// mark inside a token, a fullwidth token or a look-alike letter in a key's name can't keep it from being seen.
+pub fn holds_secret(text: &str) -> bool {
+    let raw: Vec<char> = text.chars().collect();
+    shapes_in(&raw) || shapes_in(&fold_for_secrets(text))
+}
+
+/// The submission's commit as a log may copy it: a full commit ID, 40 to 64 lowercase hex digits, as the room's table
+/// holds it. Anything else is left out rather than refused, so a log never fails on what the submission recorded.
+pub fn recorded_commit(sha: Option<&str>) -> Option<&str> {
+    sha.filter(|s| {
+        (40..=64).contains(&s.len())
+            && s.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
 }
 
 fn shapes_in(t: &[char]) -> bool {

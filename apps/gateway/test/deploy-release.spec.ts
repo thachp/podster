@@ -317,6 +317,20 @@ describe("the gateway's read of whether the API answers the release routes is ca
     expect(CAPABILITIES.filter((c) => c.path.includes("/app-services")).map((c) => c.name)).toEqual(["list_app_services"]);
   });
 
+  it("never lists Design's capabilities before slice G4 builds their routes (issue 979)", () => {
+    const design = ["get_demo", "publish_demo_revision", "set_task_design_refs"];
+    for (const options of [{}, { releases: true }, { releases: true, appEnv: true }, { releases: true, appEnv: true, appServices: true }]) {
+      for (const env of [{}, { MANAGED_REPOSITORIES: "true" }]) {
+        const names = capabilitiesFor(env, options).map((c) => c.name);
+        for (const name of design) expect(names, `${name} ${JSON.stringify([env, options])}`).not.toContain(name);
+      }
+    }
+    // An agent's publish names a task and a commit, never a folder, a path, a host or the default branch.
+    const publish = CAPABILITIES.find((c) => c.name === "publish_demo_revision")!;
+    expect([publish.kind, publish.method, publish.path, Object.keys(publish.fields ?? {})]).toEqual(["command", "POST", "/v1/workspaces/{workspace_id}/demo/revisions", ["workspace_id", "task_id", "commit_sha"]]);
+    expect(CAPABILITIES.filter((c) => /\/demo(\/|-|$)|\/design-refs$/.test(c.path)).map((c) => c.name).sort()).toEqual([...design].sort());
+  });
+
   it("asks the API once for many card reads in an isolate", async () => {
     const stand = standIn(() => reply(200, RELEASE));
     for (let n = 0; n < 10; n++) expect(await card(stand.env)).toContain(METHOD);

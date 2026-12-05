@@ -32,6 +32,7 @@ pub mod roster_names;
 pub mod ship;
 pub mod specialists;
 pub mod task_archive;
+pub mod testing;
 pub mod work_log;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

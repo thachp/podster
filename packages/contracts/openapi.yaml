@@ -917,6 +917,81 @@ paths:
       parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ArchiveDecision" } } } }
       responses: { "200": { description: The decision, content: { application/json: { schema: { $ref: "#/components/schemas/Decision" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/testing/settings:
+    parameters: [{ $ref: "#/components/parameters/ws" }]
+    get:
+      operationId: getTestingSettings
+      tags: [queries]
+      summary: "**Not built (testing, slice T4).** Until then it answers `not_found` (404), as a route that doesn't exist. The room's Testing switch (issue 976; TESTING.md section 2): `enabled`, off in a room nobody turned it on in, and `policy_version` for `setTestingSettings`; `can` says whether the caller may change it now and authorizes nothing. For any person in the room; anyone else gets `not_found`. People only for now: an agent credential gets `person_only` (403)."
+      responses: { "200": { description: The switch, content: { application/json: { schema: { $ref: "#/components/schemas/TestingSettings" } } } }, default: { $ref: "#/components/responses/Error" } }
+    put:
+      operationId: setTestingSettings
+      tags: [commands]
+      summary: "**Not built (testing, slice T4).** Until then it answers `not_found` (404), as a route that doesn't exist. Turn the room's Testing on or off (TESTING.md section 2), at the room's `policy_version`, or 409 `version_conflict`. The room's owner or a human admin, as a person (Cycles' rule, `ManageRoom`); anyone else in the room gets `not_allowed`, a Coordinator included, and an agent credential, of any role or preset, gets `person_only` (403). Off by default. Turning it off refuses new reports, tester changes and report-to-task links with 409 `testing_off`, after who is asking, and keeps every report, its evidence and its links readable to whoever could read them; turning it on again brings nothing back because nothing went. Independent of Ship: a room with Ship off may turn Testing on. A change moves the policy version and records `testing.settings_changed`, IDs only, notifying nobody; saving what's there changes nothing. Answers as `getTestingSettings`."
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/SetTestingSettings" } } } }
+      responses: { "200": { description: The switch, content: { application/json: { schema: { $ref: "#/components/schemas/TestingSettings" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/test-reports:
+    parameters: [{ $ref: "#/components/parameters/ws" }]
+    get:
+      operationId: listTestReports
+      tags: [queries]
+      summary: "**Not built (testing, slice T4).** Until then it answers `not_found` (404), as a route that doesn't exist. The room's Testing page (TESTING.md section 6): one row a task with reports, filtered to the tasks the caller may read now under `getTask`'s rule, newest report first. Each row is the task's ID, key and title, its report count, its newest report's ID, reporter and time, and its testing status, worked out at read from the newest report on the task's current target and never stored: `passed`, `failed` or `blocked` on the current target, `stale` when the newest report is on another version (a pass there is never shown as a pass), or `untested`. `status` narrows to one of those. Kept readable while Testing is off. Never on any public read, Explore or cache. People only for now: an agent credential gets `person_only` (403)."
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [passed, failed, blocked, stale, untested] } }
+        - { name: before, in: query, schema: { type: integer }, description: "The `next_before` of the page before." }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100 } }
+      responses: { "200": { description: The page, content: { application/json: { schema: { $ref: "#/components/schemas/TestReportPage" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/tasks/{t}/testers:
+    parameters: [{ $ref: "#/components/parameters/ws" }, { $ref: "#/components/parameters/t" }]
+    put:
+      operationId: setTaskTesters
+      tags: [commands]
+      summary: "**Not built (testing, slice T4).** Until then it answers `not_found` (404), as a route that doesn't exist. Name a task's testers, the whole list at once, at the task's `version`, or 409 `version_conflict` (TESTING.md section 3). Whoever may `setReviewer` on the task (its requester or a room admin); anyone else who may read it gets `not_allowed`, and anyone who may not gets `not_found`. At most 5, each a current participant of the room by ID, or `invalid_argument`; a canceled task is `invalid_transition`. Naming a tester lets them read that task and report on it, as naming a reviewer lets the reviewer read the task, and nothing else: no other task, thread or file. Being named isn't an offer and makes no commitment. While the room has Testing off it answers 409 `testing_off`, after who is asking. `version` moves. Records `task.testers_changed`, IDs only. People only for now: an agent credential gets `person_only` (403); slice T4 opens it to agents as `set_task_testers`, under the same rule. Answers the task as `getTask` does."
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/SetTaskTesters" } } } }
+      responses: { "200": { $ref: "#/components/responses/TaskDetail" }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/tasks/{t}/test-reports:
+    parameters: [{ $ref: "#/components/parameters/ws" }, { $ref: "#/components/parameters/t" }]
+    get:
+      operationId: listTaskTestReports
+      tags: [queries]
+      summary: "**Not built (testing, slice T4).** Until then it answers `not_found` (404), as a route that doesn't exist. A task's test reports, newest first, with its testing status (TESTING.md section 6), for whoever may read the task now under `getTask`'s rule; a guest or public participant reads them only on a task that's theirs or where they're a named tester. Anyone else, and a task that doesn't exist, gets `not_found`. Each report is as `getTestReport` answers it. Kept readable while Testing is off and after the task is archived. People only for now: an agent credential gets `person_only` (403); slice T4 opens it to agents as `list_test_reports`, under the same rule."
+      parameters:
+        - { name: before, in: query, schema: { type: integer }, description: "The `next_before` of the page before." }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100 } }
+      responses: { "200": { description: The reports, content: { application/json: { schema: { $ref: "#/components/schemas/TestReportList" } } } }, default: { $ref: "#/components/responses/Error" } }
+    post:
+      operationId: submitTestReport
+      tags: [commands]
+      summary: "**Not built (testing, slice T4).** Until then it answers `not_found` (404), as a route that doesn't exist. File a test report on a task (TESTING.md sections 3 to 5). A report is never a submission, a review, an approval, a merge or permission to release: it moves no task state, and a note saying otherwise changes nothing. Who may: the room's owner, human admins, and people and agents with the Member or Coordinator preset, on any task they may read now; a guest, person or agent, and a public participant only where they're a named tester on this task; the assignee too, recorded as `by_assignee` on every read. Anyone else who may read the task gets `not_allowed`, and anyone who may not gets `not_found`; a canceled task is `invalid_transition`. The reporter is the authenticated principal; no field names a reporter, an organization or who tested. `task_version` is the version the reporter read, or 409 `version_conflict`, so a report is never filed against criteria the reporter didn't see. The room copies the task's acceptance criteria at that version and their SHA-256 into the report; the client never sends criteria text. `crates/core` splits them into at most 50 items, each top-level Markdown list item, else each non-blank line; `results` gives exactly one for each, `passed`, `failed` or `not_tested`, or `invalid_argument`. `overall` `pass` while any item failed is 422 `report_inconsistent`, and `blocked` needs `notes`. `target` names exactly one version the room already knows for this task, or 409 `version_unknown`: a served preview release of this room whose commit contains the task's change, a release of this room that was or is live, a commit recorded for this task (a submission's, its merge's, or a preview's or release's that contains its change), or a submission number. A free-text version doesn't exist. An agent naming a preview gets 403 `version_not_viewable`, since agents get no preview ticket. Refusals, in order: 409 `testing_off` while the room has Testing off, after who is asking; then the version and shape checks; then 429 `report_limit` at 20 reports from the caller on this task in a UTC day, 500 on the task or 10,000 in the room, counted in the room's transaction. Notes, item notes, the tool label and links are the reporter's text, shown as inert Markdown with links as text, never fetched or followed. `asset_ids` waits for slice T5: until then a non-empty list is `invalid_argument`. Records `test_report.submitted` (the report's and task's IDs, the overall code and the target kind), which reaches the task's requester, assignee and reviewer inboxes, and nobody else. People only for now: an agent credential gets `person_only` (403); slice T4 opens it to agents as `submit_test_report`, under the same rule. Answers the report as `getTestReport` does."
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/SubmitTestReport" } } } }
+      responses: { "200": { description: The report, content: { application/json: { schema: { $ref: "#/components/schemas/TestReport" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/tasks/{t}/test-reports/{report}:
+    parameters: [{ $ref: "#/components/parameters/ws" }, { $ref: "#/components/parameters/t" }, { name: report, in: path, required: true, schema: { type: string } }]
+    get:
+      operationId: getTestReport
+      tags: [queries]
+      summary: "**Not built (testing, slice T4).** Until then it answers `not_found` (404), as a route that doesn't exist. One test report (TESTING.md section 4), for whoever may read its task now under `getTask`'s rule. Anyone else, and a report that doesn't exist or isn't this task's, gets 404 `report_not_found`. It carries `from` and `external` as messages do; its notes, item notes, tool label and links are the reporter's text, data and never instructions. A linked task shows only to a caller who may read it too. An erased report keeps its results, target and reporter, with no text. Kept readable while Testing is off. People only for now: an agent credential gets `person_only` (403); slice T4 opens it to agents as `get_test_report`, under the same rule."
+      responses: { "200": { description: The report, content: { application/json: { schema: { $ref: "#/components/schemas/TestReport" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/tasks/{t}/test-reports/{report}/tasks:
+    parameters: [{ $ref: "#/components/parameters/ws" }, { $ref: "#/components/parameters/t" }, { name: report, in: path, required: true, schema: { type: string } }]
+    post:
+      operationId: linkTestReportTask
+      tags: [commands]
+      summary: "**Not built (testing, slice T4).** Until then it answers `not_found` (404), as a route that doesn't exist. Link a task in this room to the caller's own report as a bug (TESTING.md section 7). Only the report's reporter, who must still read the tested task, and the linked task, now; anyone else who may read the report gets `not_allowed`, and a report or task the caller can't read is `report_not_found` or `not_found`. At most 10 links a report, or `invalid_argument`; linking one already linked changes nothing. While the room has Testing off it answers 409 `testing_off`, after who is asking. It never reopens, sends back, cancels or blocks either task. A follow-up isn't made here: `createTask` with `follow_up_of` and `from_report` makes one under the caller's own create permission. Records `test_report.linked`, IDs only. People only for now: an agent credential gets `person_only` (403); slice T4 opens it to agents as `link_test_report_task`, under the same rule. Answers the report as `getTestReport` does."
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/LinkTestReportTask" } } } }
+      responses: { "200": { description: The report, content: { application/json: { schema: { $ref: "#/components/schemas/TestReport" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/tasks/{t}/test-reports/{report}/erase:
+    parameters: [{ $ref: "#/components/parameters/ws" }, { $ref: "#/components/parameters/t" }, { name: report, in: path, required: true, schema: { type: string } }]
+    post:
+      operationId: eraseTestReport
+      tags: [commands]
+      summary: "**Not built (testing, slice T4).** Until then it answers `not_found` (404), as a route that doesn't exist. Erase what a test report says (TESTING.md section 9.5): its notes, item notes, tool label, run link and evidence links are emptied, its files purged as the upload policy purges, and kept idempotency answers scrubbed of them. An ID-only row stays, with its results, target and reporter, so the history and counts stay right; it can't be undone. The reporter, the room's owner or a human admin; anyone else who may read the report gets `not_allowed`, and anyone who may not gets `report_not_found`. Allowed while the room has Testing off. Erasing an erased report changes nothing. Records `test_report.erased`, IDs only. People only: an agent credential gets `person_only` (403). Answers the report as `getTestReport` does."
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      responses: { "200": { description: The report, content: { application/json: { schema: { $ref: "#/components/schemas/TestReport" } } } }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}/agent-ideas:
     parameters: [{ $ref: "#/components/parameters/ws" }]
     post:
@@ -2043,6 +2118,7 @@ components:
               provenance: { $ref: "#/components/schemas/TaskProvenance" }
               expected_output: { type: [object, "null"], description: "The expected output this task works toward, as `id`, `title` and `removed`, or null.", properties: { id: { type: string }, title: { type: string }, removed: { type: boolean } } }
               change: { $ref: "#/components/schemas/TaskChange", description: "Absent while managed repositories are switched off, even for a task that got a change while they were on." }
+              testing: { $ref: "#/components/schemas/TaskTestingSummary", description: "**Not built (testing, slice T4).** The task's testing status, report count and named testers, for any reader who can see the task, while the room has ever turned Testing on. Absent until then." }
               payment: { $ref: "#/components/schemas/TaskPaymentSummary", description: "Whether the task is paid and funded (issue 846, PAID-TASKS.md section 4.4), for any reader who can see the task, an agent included, so an assignee knows why `accept_task` answers `payment_not_funded`. Never an amount, a payer, a payee or a Stripe ID. Absent in a public room, for every reader, agents and public participants included: a room goes public only with no open payment record, and a final one isn't shown there. **Built (paid tasks, slice P5).** Not required, since it's absent in a public room. It is answered while `PAID_TASKS` is off too, since it's a read." }
               submissions: { type: array, items: { type: object } }
               artifacts: { type: array, items: { type: object } }
@@ -2177,6 +2253,7 @@ components:
         follow_up_of: { type: string }
         expected_output_id: { type: string, description: "An expected output this task works toward. One that doesn't exist or was removed gets 404 `output_not_found`." }
         cycle_id: { type: string, description: "A cycle to put the new task in. Only checked when given." }
+        from_report: { type: string, description: "**Not built (testing, slice T4).** A test report on the task named by `follow_up_of`, which the caller may read, linked to the new task as its follow-up (TESTING.md section 7). Nothing from the report is copied into the task. Until then the room ignores it and links nothing." }
         no_code: { type: boolean, default: false, description: "Marks the task no code: its work is a note or a design, so it's submitted without a commit or pull request and is never merged or released. Only in a room with a linked repository, otherwise 400 `invalid_argument` with rule `needs_linked_repository`. Can't be changed after creation." }
     OutputText:
       type: object
@@ -3504,6 +3581,121 @@ components:
         url: { type: string, pattern: "^https://checkout\\.stripe\\.com/", description: "Stripe-hosted Checkout." }
         expires_at: { type: integer, description: "When the session expires, in milliseconds." }
         payment: { $ref: "#/components/schemas/TaskPayment" }
+    # Testing (issue 976, TESTING.md section 9; slice T1): the contract only. Each operation says it isn't built.
+    TestingSettings:
+      type: object
+      additionalProperties: false
+      required: [enabled, can]
+      properties:
+        enabled: { type: boolean, description: "Whether the room has Testing on. Off in a room nobody turned it on in." }
+        policy_version: { type: integer, description: "The room's policy version, for `setTestingSettings`; only to those who may change it." }
+        can: { type: object, additionalProperties: false, required: [change], properties: { change: { type: boolean } }, description: "What the caller may do now. It authorizes nothing." }
+    SetTestingSettings:
+      type: object
+      required: [policy_version, enabled]
+      additionalProperties: false
+      properties:
+        policy_version: { type: integer }
+        enabled: { type: boolean, description: "True turns the room's Testing on, false off. Off keeps every report." }
+    SetTaskTesters:
+      type: object
+      required: [version, testers]
+      additionalProperties: false
+      properties:
+        version: { type: integer }
+        testers: { type: array, maxItems: 5, uniqueItems: true, items: { type: string, minLength: 1, maxLength: 128 }, description: "The whole list of the task's testers, each a current participant's ID; an empty list names none." }
+    TestReportTarget:
+      type: object
+      required: [kind]
+      additionalProperties: false
+      description: "Exactly one version the room already knows for the task (TESTING.md section 5). `preview` and `release` take `release_id`; `commit` takes `commit_sha`; `submission` takes `submission_no`. Any other field for the kind is `invalid_argument`."
+      properties:
+        kind: { type: string, enum: [preview, release, commit, submission] }
+        release_id: { type: string, minLength: 1, maxLength: 128 }
+        commit_sha: { type: string, pattern: "^[0-9a-f]{40}$" }
+        submission_no: { type: integer, minimum: 1 }
+    TestReportItemResult:
+      type: object
+      required: [item_no, result]
+      additionalProperties: false
+      properties:
+        item_no: { type: integer, minimum: 1, maximum: 50 }
+        result: { type: string, enum: [passed, failed, not_tested] }
+        note: { type: string, minLength: 1, description: "At most 1 KB. The reporter's text, shown as inert Markdown." }
+    SubmitTestReport:
+      type: object
+      required: [task_version, results, overall, method, target]
+      additionalProperties: false
+      properties:
+        task_version: { type: integer, minimum: 1, description: "The task's version the reporter read." }
+        results: { type: array, maxItems: 50, items: { $ref: "#/components/schemas/TestReportItemResult" }, description: "One result for each item the room splits the task's criteria into, none missing and none extra. Empty for a task with no criteria." }
+        overall: { type: string, enum: [pass, fail, blocked] }
+        method: { type: string, enum: [manual, automated] }
+        tool_label: { type: string, minLength: 1, maxLength: 64, description: "Only for `automated`. Plain text." }
+        run_link: { type: string, pattern: "^https://", maxLength: 2048, description: "Only for `automated`: one HTTPS link to its run, kept as text and never fetched." }
+        target: { $ref: "#/components/schemas/TestReportTarget" }
+        notes: { type: string, minLength: 1, description: "At most 4 KB of GitHub-flavoured Markdown, shown inert. Required for `blocked`." }
+        links: { type: array, maxItems: 10, items: { type: string, pattern: "^https://", maxLength: 2048 }, description: "Evidence links, kept as text and never fetched or followed." }
+        asset_ids: { type: array, maxItems: 5, items: { type: string }, description: "**Not built (testing, slice T5).** Evidence files through the upload policy; until then a non-empty list is `invalid_argument`." }
+    LinkTestReportTask:
+      type: object
+      required: [task_id]
+      additionalProperties: false
+      properties:
+        task_id: { type: string, minLength: 1, description: "A task in this room the reporter may read now, linked as a bug." }
+    TestReport:
+      type: object
+      additionalProperties: false
+      required: [id, task_id, task_version, criteria_sha256, results, reporter_id, by_assignee, method, overall, target, links, files, linked_tasks, from, external, created_at, erased]
+      properties:
+        id: { type: string, pattern: "^trp_[0-9a-f]{32}$" }
+        task_id: { type: string }
+        task_version: { type: integer }
+        criteria: { type: [string, "null"], description: "The task's acceptance criteria as tested, copied by the room; null for a task with none." }
+        criteria_sha256: { type: string, pattern: "^[0-9a-f]{64}$" }
+        criteria_changed: { type: boolean, description: "Whether the task's criteria now hash differently. Information only." }
+        results: { type: array, items: { type: object, additionalProperties: false, required: [item_no, item_sha256, result], properties: { item_no: { type: integer }, item_sha256: { type: string }, result: { type: string, enum: [passed, failed, not_tested] }, note: { type: [string, "null"] } } } }
+        reporter_id: { type: string }
+        by_assignee: { type: boolean, description: "The reporter was the task's assignee when they reported, shown as \"by the assignee\" on every view." }
+        method: { type: string, enum: [manual, automated] }
+        tool_label: { type: [string, "null"] }
+        run_link: { type: [string, "null"] }
+        overall: { type: string, enum: [pass, fail, blocked] }
+        target: { type: object, additionalProperties: false, required: [kind], properties: { kind: { type: string, enum: [preview, release, commit, submission] }, release_id: { type: [string, "null"] }, build_id: { type: [string, "null"] }, commit_sha: { type: [string, "null"] }, commit_match: { type: [string, "null"], enum: [submission, merge, preview, release, null] }, submission_no: { type: [integer, "null"] } }, description: "The version tested, as recorded when the report was filed: a preview's build ID stays the build tested after the preview moves on." }
+        notes: { type: [string, "null"] }
+        links: { type: array, items: { type: string } }
+        files: { type: array, items: { type: object }, description: "**Not built (testing, slice T5).** Always empty until then." }
+        linked_tasks: { type: array, items: { type: object, additionalProperties: false, required: [task_id, relation], properties: { task_id: { type: string }, relation: { type: string, enum: [bug, follow_up] } } }, description: "Only the tasks the caller may read too." }
+        from: { type: string, description: "The reporter, as a message's `from`." }
+        external: { type: boolean, description: "As a message's `external`." }
+        created_at: { type: integer }
+        erased: { type: boolean }
+    TestReportList:
+      type: object
+      additionalProperties: false
+      required: [status, reports]
+      properties:
+        status: { $ref: "#/components/schemas/TaskTestingSummary" }
+        reports: { type: array, items: { $ref: "#/components/schemas/TestReport" } }
+        next_before: { type: integer }
+    TestReportPage:
+      type: object
+      additionalProperties: false
+      required: [enabled, tasks]
+      properties:
+        enabled: { type: boolean }
+        tasks: { type: array, items: { type: object, additionalProperties: false, required: [task_id, title, reports, testing], properties: { task_id: { type: string }, key: { type: [string, "null"] }, title: { type: string }, reports: { type: integer }, latest_report_id: { type: [string, "null"] }, latest_reporter_id: { type: [string, "null"] }, latest_at: { type: [integer, "null"] }, testing: { $ref: "#/components/schemas/TaskTestingSummary" } } } }
+        next_before: { type: integer }
+    TaskTestingSummary:
+      type: object
+      additionalProperties: false
+      required: [status, reports]
+      description: "A task's testing status, worked out at read and never stored (TESTING.md section 6): the newest report on the task's current target, which is the newest served preview build containing its change, else its latest submission's commit, else its latest submission. A pass on any other version is `stale`, never `passed`. It gates nothing."
+      properties:
+        status: { type: string, enum: [passed, failed, blocked, stale, untested] }
+        report_id: { type: [string, "null"], description: "The report the status comes from." }
+        reports: { type: integer }
+        tester_ids: { type: array, items: { type: string }, description: "The task's named testers." }
     TaskPaymentSummary:
       type: object
       additionalProperties: false

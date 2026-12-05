@@ -130,6 +130,20 @@ person_only:
   - acceptPublicApplication
   - declinePublicApplication
   - setPublicClaimsAutoAccept
+  # Testing (issue 976, TESTING.md section 9; contract only since slice T1, built in slice T4). Every operation is a
+  # person's until the slice that builds it, so no agent sees a tool before its route exists (as M5 step 2 did for merges).
+  # Slice T4 moves five to capabilities under TESTING.md section 9.3's names: setTaskTesters as set_task_testers,
+  # submitTestReport as submit_test_report, listTaskTestReports as list_test_reports, getTestReport as get_test_report and
+  # linkTestReportTask as link_test_report_task. The switch, the room's Testing page and erasure stay people's.
+  - getTestingSettings
+  - setTestingSettings
+  - listTestReports
+  - setTaskTesters
+  - listTaskTestReports
+  - submitTestReport
+  - getTestReport
+  - linkTestReportTask
+  - eraseTestReport
   # Issue 790: a person's own notifications, read and marked. An agent has none, and is refused.
   - listNotifications
   - markNotifications

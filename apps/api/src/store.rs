@@ -1707,6 +1707,46 @@ CREATE TABLE IF NOT EXISTS app_service_deletion (resource_name TEXT PRIMARY KEY 
   next_at INTEGER CHECK (next_at IS NULL OR typeof(next_at) = 'integer'),
   updated_at INTEGER NOT NULL CHECK (typeof(updated_at) = 'integer'),
   CHECK (place_released_at IS NULL OR gone_at IS NOT NULL)) WITHOUT ROWID;
+",
+// Step 108 (issue 980; docs/spec/AGENT-WORK-LOG.md section 9.1): `submission_work_log` is one submission's Agent work log,
+// at most one a submission, named by the submission it belongs to and copying that submission's commit (none for a
+// no-code task). `source` is how it came: `mcp`, sent by the agent, or `runner`, drafted by Runner on its owner's machine.
+// `state` is `podster_core::work_log::WorkLogState`'s: a `draft` is seen only by the submitting agent and `controller_id`,
+// the person linked on its credential when it attached the log; a `shared` one as the submission is read. The parts are
+// JSON written only by the room from core's closed types: what Runner observed (`observed_json`), the agent's four lists
+// (`reported_json`) and a person's prompt excerpts (`excerpts_json`). The Recorded-by-Podster part is never stored: it's
+// derived at read. Content is held only while `draft` or `shared`; omitting, withdrawing or removing a log erases it in
+// the same write and keeps this ID-only row (who ended it and when), so the CHECKs hold it. **Logged nowhere and in no
+// event.** No submission had a log before this step, so nothing needs a backfill: older submissions show "Not provided".
+// A new table, so the step runs again safely; the room's erasure empties it before `submission`. Forward-only.
+"
+CREATE TABLE IF NOT EXISTS submission_work_log (task_id TEXT NOT NULL,
+  submission_no INTEGER NOT NULL CHECK (typeof(submission_no) = 'integer' AND submission_no >= 1),
+  source TEXT NOT NULL CHECK (source IN ('runner', 'mcp')),
+  state TEXT NOT NULL CHECK (state IN ('draft', 'shared', 'omitted', 'withdrawn', 'removed')),
+  commit_sha TEXT CHECK (commit_sha IS NULL OR (length(commit_sha) BETWEEN 40 AND 64 AND commit_sha NOT GLOB '*[^0-9a-f]*')),
+  observed_json TEXT CHECK (observed_json IS NULL OR (json_valid(observed_json) AND length(observed_json) <= 131072)),
+  reported_json TEXT CHECK (reported_json IS NULL OR (json_valid(reported_json) AND length(reported_json) <= 65536)),
+  excerpts_json TEXT CHECK (excerpts_json IS NULL OR (json_valid(excerpts_json) AND length(excerpts_json) <= 16384)),
+  has_excerpts INTEGER NOT NULL CHECK (has_excerpts IN (0, 1)),
+  controller_id TEXT NOT NULL CHECK (length(controller_id) BETWEEN 1 AND 128),
+  attached_by TEXT NOT NULL CHECK (length(attached_by) BETWEEN 1 AND 128),
+  attached_at INTEGER NOT NULL CHECK (typeof(attached_at) = 'integer'),
+  shared_by TEXT CHECK (shared_by IS NULL OR length(shared_by) BETWEEN 1 AND 128),
+  shared_at INTEGER CHECK (shared_at IS NULL OR typeof(shared_at) = 'integer'),
+  ended_by TEXT CHECK (ended_by IS NULL OR length(ended_by) BETWEEN 1 AND 128),
+  ended_at INTEGER CHECK (ended_at IS NULL OR typeof(ended_at) = 'integer'),
+  version INTEGER NOT NULL CHECK (typeof(version) = 'integer' AND version >= 1),
+  CHECK ((state IN ('draft', 'shared')) = (reported_json IS NOT NULL)),
+  CHECK (state IN ('draft', 'shared') OR (observed_json IS NULL AND excerpts_json IS NULL)),
+  CHECK (has_excerpts = (excerpts_json IS NOT NULL) OR state NOT IN ('draft', 'shared')),
+  CHECK (source = 'runner' OR observed_json IS NULL),
+  CHECK ((shared_by IS NULL) = (shared_at IS NULL)),
+  CHECK ((ended_by IS NULL) = (ended_at IS NULL)),
+  CHECK ((state IN ('omitted', 'withdrawn', 'removed')) = (ended_at IS NOT NULL)),
+  CHECK ((state IN ('shared', 'withdrawn', 'removed')) = (shared_at IS NOT NULL)),
+  PRIMARY KEY (task_id, submission_no),
+  FOREIGN KEY (task_id, submission_no) REFERENCES submission (task_id, submission_no)) WITHOUT ROWID;
 "];
 
 /// A column, for a query over `task` by that name, saying whether the task is a no-code task (step 83). Every query whose
@@ -2042,7 +2082,11 @@ pub fn save_task(sql: &SqlStorage, t: &Task, now: i64) -> R<()> {
         t.title.as_str().into(), t.instructions.as_str().into(), opt(&t.acceptance_criteria), t.requester.as_str().into(), opt(&t.assignee), t.reviewer.as_str().into(),
         t.status.name().into(), (t.version as i64).into(), opt_int(t.due_at), i64::from(t.submission_no).into(), opt(&t.submission_commit), t.approved_submission_no.map_or(V::Null, |no| V::from(i64::from(no))), i64::from(t.submission_files).into(), flag(t.assignee_departed),
         flag(t.needs_reviewer), flag(t.needs_requester), now.into(), t.id.as_str().into(),
-    ])
+    ])?;
+    // A work log's draft is for a submission still waiting for review (issue 980, AGENT-WORK-LOG.md section 5): once the
+    // task moves on, by a review, a cancel or a new submission, its drafts are erased in the same transaction.
+    exec(sql, "DELETE FROM submission_work_log WHERE task_id = ?1 AND state = 'draft' AND (?2 <> 'submitted' OR submission_no <> ?3)",
+        vec![t.id.as_str().into(), t.status.name().into(), i64::from(t.submission_no).into()])
 }
 
 /// Details recorded with a task transition.

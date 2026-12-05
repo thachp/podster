@@ -4,13 +4,13 @@ import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { alarmQuiet, manualAlarms } from "./alarm.ts";
 import { rewindTo, schemaVersionOf } from "./schema-steps.ts";
 
-// Design and the Demo site (issue 979, docs/spec/DESIGN-DEMO.md section 9.1; slice G2): room step 108 and D1's
+// Design and the Demo site (issue 979, docs/spec/DESIGN-DEMO.md section 9.1; slice G2): room step 110 and D1's
 // `0014_app_label_kind_demo.sql`. Nothing reads or writes these until slice G4, so this holds only that the step reaches a
 // fresh room and a populated room made before it, once, leaving what the room held as it was; that it runs again safely
 // over rows it holds; that a room whose migration fails keeps no part of it; that the rows keep to the record's rules; and
 // that D1's label kinds admit `demo` and keep every label's kind they held.
 
-const STEP = 108;
+const STEP = 110;
 const TABLES = ["design_setting", "demo_revision", "demo_config", "demo_grant", "task_design_ref"];
 const BINDINGS = env as any;
 let key: any;

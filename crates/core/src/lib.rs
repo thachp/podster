@@ -78,10 +78,12 @@ pub mod task_archive;
 pub mod task_change;
 pub mod task_inputs;
 pub mod task_key;
+pub mod testing;
 pub mod upstream_lifecycle;
 pub mod upstream_link;
 pub mod upstream_send;
 pub mod upstream_sync;
+pub mod work_log;
 pub mod write_budget;
 
 pub const MAX_ARTIFACTS: usize = 10;

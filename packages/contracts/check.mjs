@@ -11,6 +11,7 @@ import { exclusiveSchemeProblems } from "./security-classes.mjs";
 import { calls, passthroughRefuses } from "./gateway-wiring.mjs";
 import { payoutLinkLogProblems, previewAccessLogProblems } from "./no-log.mjs";
 import { paidTaskProblems } from "./paid-tasks.mjs";
+import { testingProblems } from "./testing.mjs";
 import { checkLock } from "./operations-lock.mjs";
 import { catalogProblems, committedVersions, historyProblems, readCatalog, RUNNER_SPECIALISTS, runnerProblems, rustProblems, WEB_COPY, webCopy } from "./roles.mjs";
 
@@ -364,7 +365,7 @@ const releaseEnums = {
   "AppDataDeletion.data": core.dataStates.join(), "AppDataDeletion.cause": [...core.deleteCauses, null].join(),
 };
 const store = readFileSync(new URL("apps/api/src/store.rs", root), "utf8");
-const columns = { "release.state": core.releaseStates, "hostname_request.state": core.hostnameRequestStates, "unpublish.cause": core.unpublishCauses, "task_input_author.input": core.promptInputs, "task_input_text.input": core.promptInputs };
+const columns = { "release.state": core.releaseStates, "hostname_request.state": core.hostnameRequestStates, "unpublish.cause": core.unpublishCauses, "task_input_author.input": core.promptInputs, "task_input_text.input": core.promptInputs, "submission_work_log.state": core.workLogStates, "submission_work_log.source": core.workLogSources };
 for (const [at, expected] of Object.entries(columns)) {
   const [table, column] = at.split(".");
   try {
@@ -564,6 +565,9 @@ for (const schema of ["AppEnv", "AppEnvVariable", "SetAppEnvVar", "RemoveAppEnvV
 // Paid tasks (issue 846, PAID-TASKS.md; slice P1, with the architect's rulings on PR 904's review): paid-tasks.mjs says what
 // it holds, and paid-tasks.test.mjs shows each rule finds what it must.
 problems.push(...paidTaskProblems(api, parse(readFileSync(new URL("capabilities.yaml", import.meta.url), "utf8")), readFileSync(new URL("openapi.yaml", import.meta.url), "utf8")));
+// Testing (issue 976, TESTING.md; slice T1, ruling 71): testing.mjs says what it holds, and testing.test.mjs shows each rule
+// finds what it must.
+problems.push(...testingProblems(api, parse(readFileSync(new URL("capabilities.yaml", import.meta.url), "utf8"))));
 
 // M8 step 7: the preview access path writes no log line at all (no-log.mjs, with its self-test).
 problems.push(...previewAccessLogProblems((file) => readFileSync(new URL(`../../${file}`, import.meta.url), "utf8")));

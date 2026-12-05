@@ -240,7 +240,7 @@ const pool = (partition: ContentPartition, github: GithubFake = "shared", stripe
           // A made-up restricted test key (issue 846, slice P3), or in the live-key project a made-up live one. Stripe's
           // stand-in (test/fake-stripe.ts) answers every call, so neither ever reaches Stripe.
           STRIPE_API_KEY: stripeKey,
-          // The kill switch (issue 846, slice P4): `"false"` as wrangler.jsonc has it, but in the one project whose files
+          // The kill switch (issue 846, slice P4): `"false"` as wrangler.jsonc's top level has it, but in the one project whose files
           // test what it lets through (`PAID_TASKS_ON` below). No environment is switched on by this.
           PAID_TASKS: paidTasks ? "true" : "false",
           PREVIEW_TICKET_KEY: `test-run:${previewSeed}`,

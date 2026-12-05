@@ -62,6 +62,10 @@ pub struct OrgDeletion {
 pub struct Linker {
     pub person: String,
     pub since: i64,
+    /// Whether that person administers the agent's organization now, from the same directory read (issue 972). Only an
+    /// agent's workroom creation reads it, to refuse a room whose owner couldn't have created it. Absent, it's false.
+    #[serde(default)]
+    pub admin: bool,
 }
 
 /// A fact from the gateway's directory (issue 887's staging follow-up): the person this assertion is for holds a credential

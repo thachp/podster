@@ -112,6 +112,13 @@ fn start_refund(
            updated_at = ? WHERE id = ?",
         vec![now.into(), id.as_str().into()],
     )?;
+    // The attempt this one replaces is kept, with its refund's ID if Stripe made one, so no refund is forgotten.
+    exec(
+        sql,
+        "INSERT OR IGNORE INTO task_payment_refund_earlier (payment_id, attempt, cause, requested_by, outcome, refund_id, ended_at)
+           SELECT payment_id, attempt, cause, requested_by, outcome, refund_id, ? FROM task_payment_refund WHERE payment_id = ?",
+        vec![now.into(), id.as_str().into()],
+    )?;
     exec(
         sql,
         "INSERT OR REPLACE INTO task_payment_refund (payment_id, cause, requested_by, requested_at, attempt, first_called_at,
@@ -197,6 +204,9 @@ pub(super) fn after_task_change(
     actor: &str,
     now: i64,
 ) -> R<()> {
+    if verb == "accept" {
+        return record_acceptance(sql, &before.id, now);
+    }
     let change = match verb {
         "cancel" => TaskChange::Canceled,
         "decline" => TaskChange::Declined,
@@ -214,8 +224,32 @@ pub(super) fn after_task_change(
     let accepted = matches!(
         before.status,
         TaskStatus::Accepted | TaskStatus::Submitted | TaskStatus::Completed
-    );
+    ) || ever_accepted(sql, row["id"].as_str().unwrap_or_default())?;
     apply_change(sql, &row, accepted, change, actor, now)
+}
+
+/// Records, in `accept_task`'s transaction, that a funded task was accepted: once, and never cleared, so "before
+/// acceptance" is decided from this fact rather than the task's state now (PR 966's review). A task with no record keeps
+/// nothing.
+fn record_acceptance(sql: &SqlStorage, task_id: &str, now: i64) -> R<()> {
+    let Some(row) = load(sql, task_id)? else {
+        return Ok(());
+    };
+    exec(
+        sql,
+        "INSERT OR IGNORE INTO task_payment_acceptance (payment_id, accepted_at) VALUES (?, ?)",
+        vec![row["id"].as_str().unwrap_or_default().into(), now.into()],
+    )
+}
+
+/// Whether the room recorded the task accepted under this record's funding, at any time.
+pub(super) fn ever_accepted(sql: &SqlStorage, payment: &str) -> R<bool> {
+    Ok(!rows(
+        sql,
+        "SELECT 1 FROM task_payment_acceptance WHERE payment_id = ?",
+        vec![payment.into()],
+    )?
+    .is_empty())
 }
 
 /// A person leaving the room (or being removed), in the departure's transaction: every record that isn't final and names
@@ -234,7 +268,7 @@ pub(super) fn on_departure(sql: &SqlStorage, principal: &str, actor: &str, now: 
         let accepted = matches!(
             found["task_status"].as_str(),
             Some("accepted" | "submitted" | "completed")
-        );
+        ) || ever_accepted(sql, found["id"].as_str().unwrap_or_default())?;
         let change = if row["payee_person_id"].as_str() == Some(principal) {
             TaskChange::PayeeLeft
         } else {
@@ -332,7 +366,8 @@ fn sweepable(sql: &SqlStorage) -> R<Vec<(Value, SweepFacts)>> {
     let found = rows(
         sql,
         "SELECT p.id, p.funded_at, t.status AS task_status,
-           (SELECT max(s.created_at) FROM submission s WHERE s.task_id = p.task_id) AS submitted_at
+           (SELECT max(s.created_at) FROM submission s WHERE s.task_id = p.task_id) AS submitted_at,
+           EXISTS (SELECT 1 FROM task_payment_acceptance a WHERE a.payment_id = p.id) AS ever_accepted
            FROM task_payment p JOIN task t ON t.id = p.task_id WHERE p.status = 'funded' ORDER BY p.funded_at, p.id LIMIT ?",
         vec![MAX_SWEPT_PER_PASS.into()],
     )?;
@@ -345,6 +380,7 @@ fn sweepable(sql: &SqlStorage) -> R<Vec<(Value, SweepFacts)>> {
                 task_status: row["task_status"]
                     .as_str()
                     .and_then(TaskStatus::from_name)?,
+                ever_accepted: int(&row["ever_accepted"]) != 0,
                 submitted_at: row["submitted_at"].as_i64(),
             };
             Some((row, facts))
@@ -442,6 +478,7 @@ fn request_refund(
         caller: &caller.id,
         operator,
         task_status: task.status,
+        ever_accepted: ever_accepted(sql, &id)?,
         review_reason: row["review_reason"].as_str(),
         dispute_open: dispute_open(&row),
         release_confirmed: row["release_confirmed_at"].is_i64(),

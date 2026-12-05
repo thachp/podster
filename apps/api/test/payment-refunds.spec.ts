@@ -514,6 +514,88 @@ describe("a dispute (PT-10)", () => {
   });
 });
 
+describe("PR 966's review", () => {
+  it("reads the charge before any transfer: a dispute opened since the last read holds the record and nothing moves", async () => {
+    const r = await room();
+    const f = await funded(r);
+    await accepted(r, f);
+    await submitted(r, f);
+    const verified = await api(r.admin, "POST", at(r, `/tasks/${f.task}/verify`), { submission_no: 1 });
+    expect(verified.status, verified.text).toBe(200);
+    const approved = await api(r.owner, "POST", at(r, `/tasks/${f.task}/payment/release`), { version: (await row(r, f.task)).version });
+    expect([approved.status, approved.body?.status], approved.text).toEqual([200, "release_approved"]);
+    // A charge read that fails moves nothing.
+    await fault(f.charge, "status");
+    const failed = await api(OP, "POST", `/v1/operator/payments/${f.pay}/confirm`, { version: approved.body.version });
+    expect(refused(failed)).toEqual([502, "provider_unavailable"]);
+    expect((await row(r, f.task)).status).toBe("release_approved");
+    // Disputed since the last six-hourly read: held, and the confirm is refused.
+    await script("charge", { id: f.charge, disputed: true });
+    const held = await api(OP, "POST", `/v1/operator/payments/${f.pay}/confirm`, { version: approved.body.version });
+    expect(refused(held)).toEqual([409, "payment_locked"]);
+    expect(await row(r, f.task)).toMatchObject({ status: "disputed", dispute_status: "open", release_confirmed_at: null, transfer_id: null });
+    expect(await inRoom(r.id, (sql) => sql.exec("SELECT count(*) AS n FROM task_payment_transfer WHERE payment_id = ?", f.pay).one().n)).toBe(0);
+    expect(await transferCalls(f.pay)).toEqual([]);
+  });
+
+  it("never refunds a record whose charge succeeded for another amount", async () => {
+    const r = await room();
+    const f = await funded(r);
+    await inRoom(r.id, (sql) => sql.exec("UPDATE task_payment SET status = 'needs_review', review_reason = 'payment_amount_mismatch' WHERE id = ?", f.pay));
+    const version = (await row(r, f.task)).version;
+    for (const who of [r.owner, OP]) expect(refused(await refund(r, f.task, version, who)), who.id).toEqual([409, "payment_locked"]);
+    expect(await refundCalls(f.pay)).toEqual([]);
+  });
+
+  it("judges 'before acceptance' by whether the task was ever accepted: accepted then canceled", async () => {
+    const r = await room();
+    const f = await funded(r);
+    await accepted(r, f);
+    expect(await inRoom(r.id, (sql) => sql.exec("SELECT count(*) AS n FROM task_payment_acceptance WHERE payment_id = ?", f.pay).one().n)).toBe(1);
+    const t = await task(r, f.task);
+    expect((await api(r.owner, "POST", at(r, `/tasks/${f.task}/cancel`), { version: t.version, reason: "Changed plans" })).status).toBe(200);
+    expect(await row(r, f.task)).toMatchObject({ status: "needs_review", review_reason: "canceled_after_accept" });
+    // Even back at `funded` (as an operator's later move would leave it), the task reads `canceled` but was accepted.
+    await inRoom(r.id, (sql) => sql.exec("UPDATE task_payment SET status = 'funded', review_reason = NULL WHERE id = ?", f.pay));
+    expect(refused(await refund(r, f.task, (await row(r, f.task)).version))).toEqual([409, "payment_locked"]);
+    expect(await refundCalls(f.pay)).toEqual([]);
+  });
+
+  it("judges 'before acceptance' by whether the task was ever accepted: given back and offered again", async () => {
+    const r = await room();
+    const f = await funded(r);
+    await accepted(r, f);
+    const t = await task(r, f.task);
+    expect((await api(r.payee, "POST", at(r, `/tasks/${f.task}/release`), { version: t.version, reason: "Back later" })).status).toBe(200);
+    expect(await row(r, f.task)).toMatchObject({ status: "needs_review", review_reason: "payee_released" });
+    await inRoom(r.id, (sql) => sql.exec("UPDATE task_payment SET status = 'funded', review_reason = NULL WHERE id = ?", f.pay));
+    const u = await task(r, f.task);
+    const offered = await api(r.owner, "POST", at(r, `/tasks/${f.task}/assign`), { assignee: r.payee.id, version: u.version });
+    expect([offered.status, offered.body?.status], offered.text).toEqual([200, "offered"]);
+    // The payer can't refund it, and the 7-day sweep doesn't: it was accepted once.
+    expect(refused(await refund(r, f.task, (await row(r, f.task)).version))).toEqual([409, "payment_locked"]);
+    await sweepAt(r, Date.now() + 8 * DAY);
+    await alarmPass(stub(r.id));
+    expect((await row(r, f.task)).status).toBe("funded");
+    expect(await refundCalls(f.pay)).toEqual([]);
+  });
+
+  it("keeps an earlier attempt and its refund's ID when a new attempt replaces it", async () => {
+    const r = await room();
+    const f = await funded(r);
+    expect((await refund(r, f.task, (await row(r, f.task)).version)).status).toBe(200);
+    const first = (await refundRow(r, f.pay)).refund_id;
+    await script("refund", { id: first, status: "failed" });
+    await nudge(first, "refund.failed");
+    await alarmPass(stub(r.id));
+    expect(await row(r, f.task)).toMatchObject({ status: "needs_review", review_reason: "refund_failed" });
+    expect((await refund(r, f.task, (await row(r, f.task)).version, OP)).status).toBe(200);
+    expect(await refundRow(r, f.pay)).toMatchObject({ attempt: 2, outcome: "created" });
+    const kept = await inRoom(r.id, (sql) => sql.exec("SELECT attempt, outcome, refund_id FROM task_payment_refund_earlier WHERE payment_id = ?", f.pay).toArray().map((e: any) => ({ ...e })));
+    expect(kept).toEqual([{ attempt: 1, outcome: "failed", refund_id: first }]);
+  });
+});
+
 describe("logs and events (PT-12)", () => {
   it("carry IDs and codes only", async () => {
     const lines: string[] = [];

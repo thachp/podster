@@ -19,7 +19,9 @@
 //!   and only an operator tries again, as a new attempt. Refunded means Podster read the refund back as `succeeded`.
 
 use crate::payment_release::{TransferStage, REVIEW_TRANSFER_UNKNOWN};
-use crate::payments::{PaymentRefusal, Status, DAY_MS, REVIEW_PAYMENT_FAILED};
+use crate::payments::{
+    PaymentRefusal, Status, DAY_MS, REVIEW_AMOUNT_MISMATCH, REVIEW_PAYMENT_FAILED,
+};
 use crate::TaskStatus;
 
 /// An offer still not accepted this long after funding refunds in full (question 8: "an offer not accepted within 7 days
@@ -67,10 +69,12 @@ pub const REVIEW_REFUND_UNKNOWN: &str = "refund_outcome_unknown";
 /// The reasons that say the task was never accepted under this funding, so the payer may still refund.
 pub const PAYER_REFUNDABLE: [&str; 3] =
     [REVIEW_PAYEE_DECLINED, REVIEW_PAYEE_LEFT, REVIEW_TASK_MOVED];
-/// The reasons no refund here may follow: no charge to refund, or a transfer or refund that may already exist. An
-/// operator settles them in Stripe's Dashboard.
-pub const NEVER_REFUNDED: [&str; 3] = [
+/// The reasons no refund here may follow: no charge to refund, a charge for another amount than the record's (a full
+/// refund of it isn't the record's to make, PR 966's review), or a transfer or refund that may already exist. An operator
+/// settles them in Stripe's Dashboard.
+pub const NEVER_REFUNDED: [&str; 4] = [
     REVIEW_PAYMENT_FAILED,
+    REVIEW_AMOUNT_MISMATCH,
     REVIEW_TRANSFER_UNKNOWN,
     REVIEW_REFUND_UNKNOWN,
 ];
@@ -119,12 +123,16 @@ pub fn transfer_may_exist(transfer: TransferStage) -> bool {
     )
 }
 
-/// Whether the task was still before acceptance: open, offered, or canceled from there.
-fn never_accepted(task_status: TaskStatus) -> bool {
-    matches!(
-        task_status,
-        TaskStatus::Open | TaskStatus::Offered | TaskStatus::Canceled
-    )
+/// Whether the funded task was never accepted: the room recorded no acceptance under this funding (`ever_accepted`, step
+/// 99's `task_payment_acceptance`, kept whatever the task did after), and the task isn't accepted or later now. Its
+/// current state alone isn't enough: a task accepted, then canceled, given back or re-offered, was accepted (PR 966's
+/// review).
+pub fn never_accepted(ever_accepted: bool, task_status: TaskStatus) -> bool {
+    !ever_accepted
+        && matches!(
+            task_status,
+            TaskStatus::Open | TaskStatus::Offered | TaskStatus::Canceled
+        )
 }
 
 /// What `refundTaskPayment` decides on, all from the room's own rows.
@@ -138,6 +146,8 @@ pub struct RefundFacts<'a> {
     /// Whether the caller is one of the deployment's `OPERATORS`.
     pub operator: bool,
     pub task_status: TaskStatus,
+    /// Whether the room recorded the task accepted under this funding, at any time.
+    pub ever_accepted: bool,
     pub review_reason: Option<&'a str>,
     pub dispute_open: bool,
     /// Whether an operator confirmed the record's release.
@@ -163,8 +173,10 @@ pub fn decide_refund(facts: &RefundFacts<'_>) -> Result<i64, PaymentRefusal> {
     }
     let reason = facts.review_reason.unwrap_or_default();
     let allowed = if as_payer {
-        (facts.status == Status::Funded && never_accepted(facts.task_status))
-            || (facts.status == Status::NeedsReview && PAYER_REFUNDABLE.contains(&reason))
+        let before_acceptance = never_accepted(facts.ever_accepted, facts.task_status);
+        before_acceptance
+            && (facts.status == Status::Funded
+                || (facts.status == Status::NeedsReview && PAYER_REFUNDABLE.contains(&reason)))
     } else {
         matches!(facts.status, Status::Funded | Status::ReleaseApproved)
             || (facts.status == Status::NeedsReview && !NEVER_REFUNDED.contains(&reason))
@@ -276,6 +288,9 @@ pub struct SweepFacts {
     pub status: Status,
     pub funded_at: Option<i64>,
     pub task_status: TaskStatus,
+    /// Whether the room recorded the task accepted under this funding, at any time: an offer once accepted is never the
+    /// 7-day rule's.
+    pub ever_accepted: bool,
     pub submitted_at: Option<i64>,
 }
 
@@ -290,7 +305,9 @@ pub fn sweep(facts: &SweepFacts, now: i64) -> SweepMove {
     let Some(funded_at) = facts.funded_at else {
         return SweepMove::Nothing;
     };
-    if facts.task_status == TaskStatus::Offered && now >= funded_at.saturating_add(OFFER_REFUND_MS)
+    if facts.task_status == TaskStatus::Offered
+        && !facts.ever_accepted
+        && now >= funded_at.saturating_add(OFFER_REFUND_MS)
     {
         return SweepMove::Refund;
     }
@@ -315,7 +332,7 @@ pub fn next_sweep_at(facts: &SweepFacts) -> Option<i64> {
     }
     let funded_at = facts.funded_at?;
     let mut due = funded_at.saturating_add(FUNDED_SWEEP_MS);
-    if facts.task_status == TaskStatus::Offered {
+    if facts.task_status == TaskStatus::Offered && !facts.ever_accepted {
         due = due.min(funded_at.saturating_add(OFFER_REFUND_MS));
     }
     if facts.task_status == TaskStatus::Submitted {

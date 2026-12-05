@@ -9,8 +9,9 @@
 //! `stripe_object_index` (kind `payment`) before it's committed, so an operator's confirm can find its room.
 //!
 //! **An operator confirms** (`confirmTaskPaymentRelease`, through `crate::operator_payments`): the room checks again that
-//! the caller is an operator, then `decide_confirm`. Before anything is committed, Podster reads the PaymentIntent again and
-//! the payee's account again, fresh from Stripe (`gate_transfer`): a charge not `succeeded` for exactly the record's amount,
+//! the caller is an operator, then `decide_confirm`. Before anything is committed, Podster reads the PaymentIntent, its
+//! charge (a dispute holds the record and refuses the confirm, slice P7) and the payee's account again, fresh from Stripe
+//! (`gate_transfer`): a charge not `succeeded` for exactly the record's amount,
 //! or a payee no longer approved and ready on the account locked at funding, sends the record to `needs_review`, payee
 //! unchanged, and nothing moves (ruling 43; PT-03). Otherwise the attempt is committed (`release_confirmed`, the attempt's
 //! number and when it was first called), then the transfer is asked for under the attempt's idempotency key, with
@@ -618,6 +619,31 @@ impl Workspace {
             .filter(|id| policy::is_id_of(id, "ch") || policy::is_id_of(id, "py"))
             .filter(|id| row["charge_id"].as_str().is_none_or(|held| held == *id))
             .map(str::to_string);
+        // The charge itself, read now (PR 966's review): a dispute opened since the last six-hourly read holds the record
+        // (`disputed`) and refuses the confirm, `payment_locked`, before anything moves. A read that fails, or doesn't say
+        // whether it's disputed, answers `provider_unavailable` and moves nothing.
+        if let Some(charge) = &charge {
+            let read = stripe
+                .read(ReadKind::Charge, charge)
+                .await
+                .map_err(unavailable)?;
+            match read["disputed"].as_bool() {
+                Some(false) => {}
+                Some(true) => {
+                    let (store, pay) = (
+                        self.state.storage().sql(),
+                        text(&row["id"]).unwrap_or_default(),
+                    );
+                    in_transaction(&self.state, move || match load_by_id(&store, &pay)? {
+                        Some(row) => super::payment_refunds::settle_dispute(&store, &row),
+                        None => Ok(()),
+                    })?;
+                    log(row["id"].as_str().unwrap_or_default(), "charge_disputed");
+                    return Err(refused(PaymentRefusal::Locked));
+                }
+                None => return Err(ApiError::api(502, "provider_unavailable")),
+            }
+        }
         let payee = text(&row["payee_person_id"]).unwrap_or_default();
         let standing = self.payee_fresh(&payee).await?;
         let locked = row["payee_account_id"].as_str();

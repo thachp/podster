@@ -519,9 +519,11 @@ fn mark_due(sql: &SqlStorage, body: &Value, now: i64) -> R<Outcome> {
         "SELECT p.id, p.due_read_at, COALESCE(f.read_failures, 0) AS read_failures FROM task_payment p
            LEFT JOIN task_payment_funding f ON f.payment_id = p.id WHERE p.task_id = ?
            AND (p.checkout_session_id = ? OR p.payment_intent_id = ? OR p.charge_id = ? OR p.transfer_id = ?
-             OR p.id IN (SELECT r.payment_id FROM task_payment_refund r WHERE r.refund_id = ?))",
+             OR p.id IN (SELECT r.payment_id FROM task_payment_refund r WHERE r.refund_id = ?)
+             OR p.id IN (SELECT e.payment_id FROM task_payment_refund_earlier e WHERE e.refund_id = ?))",
         vec![
             task.into(),
+            object.into(),
             object.into(),
             object.into(),
             object.into(),

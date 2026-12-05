@@ -1486,9 +1486,14 @@ CREATE TABLE IF NOT EXISTS task_payment_transfer (payment_id TEXT PRIMARY KEY RE
 // committed before the call; `next_call_at` is when it's sent, or sent again while its outcome is unknown; `outcome` is
 // what the call came to (`unknown` until a known answer, `failed` when Stripe refused it or read it back failed,
 // `created` once it exists); `refund_id` the `re_` Stripe made, read back until it settles. IDs, numbers, codes and times
-// only: never an amount beyond the record's, a URL or anything Stripe answered. No record was refunded before P7, so
-// nothing needs a backfill. A new table, so the step runs again safely; the room's erasure empties it before
-// `task_payment`. Forward-only.
+// only: never an amount beyond the record's, a URL or anything Stripe answered. A new attempt replaces the row, and the
+// attempt it replaces is kept first in `task_payment_refund_earlier`, one row an attempt, with its refund's ID if Stripe
+// made one, so no refund Podster asked for is forgotten (PR 966's review). `task_payment_acceptance` is when the task was
+// first accepted under the record's funding, written in `accept_task`'s transaction and never cleared, so "before
+// acceptance" (the payer's refund, the 7-day sweep) is decided from that fact, not from the task's state now. No record
+// was refunded or accepted before P7, and no funded task was accepted before P7 reached a room, so nothing needs a
+// backfill. New tables, so the step runs again safely; the room's erasure empties them before `task_payment`.
+// Forward-only.
 "
 CREATE TABLE IF NOT EXISTS task_payment_refund (payment_id TEXT PRIMARY KEY REFERENCES task_payment (id),
   cause TEXT NOT NULL CHECK (cause IN ('payer', 'operator', 'canceled_before_accept', 'offer_expired')),
@@ -1503,6 +1508,17 @@ CREATE TABLE IF NOT EXISTS task_payment_refund (payment_id TEXT PRIMARY KEY REFE
   CHECK (outcome <> 'created' OR refund_id IS NOT NULL), CHECK (outcome <> 'unknown' OR refund_id IS NULL)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS task_payment_refund_call ON task_payment_refund (next_call_at) WHERE next_call_at IS NOT NULL;
 CREATE INDEX IF NOT EXISTS task_payment_refund_id ON task_payment_refund (refund_id) WHERE refund_id IS NOT NULL;
+CREATE TABLE IF NOT EXISTS task_payment_refund_earlier (payment_id TEXT NOT NULL REFERENCES task_payment (id),
+  attempt INTEGER NOT NULL CHECK (typeof(attempt) = 'integer' AND attempt >= 1),
+  cause TEXT NOT NULL CHECK (cause IN ('payer', 'operator', 'canceled_before_accept', 'offer_expired')),
+  requested_by TEXT NOT NULL CHECK (length(requested_by) BETWEEN 1 AND 128),
+  outcome TEXT NOT NULL CHECK (outcome IN ('unknown', 'failed', 'created')),
+  refund_id TEXT CHECK (refund_id IS NULL OR (length(refund_id) BETWEEN 4 AND 255 AND substr(refund_id, 1, 3) = 're_')),
+  ended_at INTEGER NOT NULL CHECK (typeof(ended_at) = 'integer'),
+  PRIMARY KEY (payment_id, attempt)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS task_payment_refund_earlier_id ON task_payment_refund_earlier (refund_id) WHERE refund_id IS NOT NULL;
+CREATE TABLE IF NOT EXISTS task_payment_acceptance (payment_id TEXT PRIMARY KEY REFERENCES task_payment (id),
+  accepted_at INTEGER NOT NULL CHECK (typeof(accepted_at) = 'integer')) WITHOUT ROWID;
 "];
 
 /// A column, for a query over `task` by that name, saying whether the task is a no-code task (step 83). Every query whose

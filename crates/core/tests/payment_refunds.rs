@@ -29,6 +29,7 @@ fn facts() -> RefundFacts<'static> {
         caller: PAYER,
         operator: false,
         task_status: TaskStatus::Offered,
+        ever_accepted: false,
         review_reason: None,
         dispute_open: false,
         release_confirmed: false,
@@ -124,7 +125,6 @@ fn an_operator_refunds_any_time_before_a_confirmed_release() {
         (Status::NeedsReview, Some(REVIEW_CANCELED_AFTER_ACCEPT)),
         (Status::NeedsReview, Some(REVIEW_FUNDED_30_DAYS)),
         (Status::NeedsReview, Some(REVIEW_PAYEE_NOT_READY)),
-        (Status::NeedsReview, Some(REVIEW_AMOUNT_MISMATCH)),
     ] {
         assert_eq!(
             decide_refund(&RefundFacts {
@@ -147,9 +147,11 @@ fn an_operator_refunds_any_time_before_a_confirmed_release() {
         }),
         Ok(3)
     );
-    // No charge to refund, or a transfer or refund that may already exist: settled in Stripe's Dashboard.
+    // No charge to refund, a charge for another amount, or a transfer or refund that may already exist: settled in Stripe's
+    // Dashboard (PR 966's review: a mismatched charge isn't the record's to refund in full).
     for reason in [
         REVIEW_PAYMENT_FAILED,
+        REVIEW_AMOUNT_MISMATCH,
         REVIEW_TRANSFER_UNKNOWN,
         REVIEW_REFUND_UNKNOWN,
     ] {
@@ -356,6 +358,7 @@ fn swept(task_status: TaskStatus, submitted_at: Option<i64>) -> SweepFacts {
         status: Status::Funded,
         funded_at: Some(1_000),
         task_status,
+        ever_accepted: false,
         submitted_at,
     }
 }
@@ -568,4 +571,54 @@ fn every_review_reason_is_a_code_the_record_and_the_contract_take() {
             "{reason}"
         );
     }
+}
+
+#[test]
+fn before_acceptance_means_never_accepted_under_this_funding_not_the_tasks_state_now() {
+    // Accepted, then canceled: the task reads `canceled`, but it was accepted, so the payer can't refund it.
+    assert_eq!(
+        decide_refund(&RefundFacts {
+            task_status: TaskStatus::Canceled,
+            ever_accepted: true,
+            ..facts()
+        }),
+        Err(PaymentRefusal::Locked)
+    );
+    // Accepted, given back and offered again: `offered` now, but accepted before.
+    for status in [Status::Funded, Status::NeedsReview] {
+        assert_eq!(
+            decide_refund(&RefundFacts {
+                status,
+                task_status: TaskStatus::Offered,
+                ever_accepted: true,
+                review_reason: (status == Status::NeedsReview).then_some(REVIEW_PAYEE_DECLINED),
+                ..facts()
+            }),
+            Err(PaymentRefusal::Locked),
+            "{status:?}"
+        );
+    }
+    // An operator still may.
+    assert_eq!(
+        decide_refund(&RefundFacts {
+            task_status: TaskStatus::Offered,
+            ever_accepted: true,
+            ..by_operator()
+        }),
+        Ok(1)
+    );
+    // The 7-day rule is for an offer never accepted: one re-offered after acceptance waits for the 30-day review.
+    let reoffered = SweepFacts {
+        ever_accepted: true,
+        ..swept(TaskStatus::Offered, None)
+    };
+    assert_eq!(sweep(&reoffered, 1_000 + 8 * DAY_MS), SweepMove::Nothing);
+    assert_eq!(next_sweep_at(&reoffered), Some(1_000 + 30 * DAY_MS));
+    assert_eq!(
+        sweep(&reoffered, 1_000 + 30 * DAY_MS),
+        SweepMove::Review(REVIEW_FUNDED_30_DAYS)
+    );
+    assert!(never_accepted(false, TaskStatus::Canceled));
+    assert!(!never_accepted(true, TaskStatus::Canceled));
+    assert!(!never_accepted(false, TaskStatus::Accepted));
 }

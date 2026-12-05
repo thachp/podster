@@ -119,6 +119,61 @@ describe("Payments to check", () => {
     expect(sent[1].key).toBe(sent[0].key);
   });
 
+  it("asks before the remainder refund, saying the amount comes from Stripe's charge and is checked again, then sends it with the version and a key", async () => {
+    state.reply = { ok: true, data: { payments: [item({ status: "needs_review", review_reason: "dispute_lost", dispute_status: "lost", amount_minor: 9000 })], next_cursor: null } };
+    let release: (response: Response) => void = () => undefined;
+    answer = () => new Promise<Response>((resolve) => (release = resolve)) as unknown as Response;
+    await show();
+    const row = screen.getAllByRole("row")[1];
+    expect(row).toHaveTextContent("Podster lost a payment dispute on this charge. Check in Stripe what it took back, and whether a transfer was made.");
+    expect(row).not.toHaveTextContent("Nothing was transferred");
+    expect(within(row).queryByRole("button", { name: "Refund" })).toBeNull();
+    expect(within(row).getByRole("button", { name: "Close as refunded" })).toBeInTheDocument();
+    expect(row).toHaveTextContent("Close fits when the lost disputes cover the charge; Refund the rest when they don't.");
+    await userEvent.click(within(row).getByRole("button", { name: "Refund the rest" }));
+    expect(row).toHaveTextContent("Refund the payer what's left of the $90.00 charge: the charge less the lost dispute and any earlier refunds. The amount comes from Stripe's charge when you send, and Podster checks it again first. Nothing is transferred.");
+    expect(sent).toEqual([]);
+    const confirm = within(row).getByRole("button", { name: "Refund the rest" });
+    await userEvent.dblClick(confirm);
+    expect(confirm).toBeDisabled();
+    expect(within(row).getByRole("button", { name: "Cancel" })).toBeDisabled();
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ url: `/api/v1/operator/payments/pay_${"1".repeat(32)}/refund-remainder`, method: "POST", body: { version: 7 } });
+    expect(sent[0].key).toBeTruthy();
+    release(json(200, payment({ status: "refund_pending", refund_status: "pending", dispute_status: "lost", version: 8 })));
+    expect(await within(row).findByText("Refund of the rest asked for. Podster shows Refunded once Stripe shows the payer has all their money back.")).toBeInTheDocument();
+  });
+
+  it("says a refused remainder refund moved nothing", async () => {
+    state.reply = { ok: true, data: { payments: [item({ status: "needs_review", review_reason: "refund_failed", dispute_status: "lost" })], next_cursor: null } };
+    answer = () => json(409, { error: { code: "payment_locked", message: "payment_locked" } });
+    await show();
+    const row = screen.getAllByRole("row")[1];
+    await userEvent.click(within(row).getByRole("button", { name: "Refund the rest" }));
+    await userEvent.click(within(row).getByRole("button", { name: "Refund the rest" }));
+    expect(await within(row).findByText("This payment can't take that in its state now. Nothing moved.")).toBeInTheDocument();
+    expect(row).not.toHaveTextContent("Close fits when");
+  });
+
+  it("says a remainder refund refused as transfer_unclear moved nothing", async () => {
+    state.reply = { ok: true, data: { payments: [item({ status: "needs_review", review_reason: "refund_failed", dispute_status: "lost" })], next_cursor: null } };
+    answer = () => json(409, { error: { code: "transfer_unclear", message: "transfer_unclear" } });
+    await show();
+    const row = screen.getAllByRole("row")[1];
+    await userEvent.click(within(row).getByRole("button", { name: "Refund the rest" }));
+    await userEvent.click(within(row).getByRole("button", { name: "Refund the rest" }));
+    expect(await within(row).findByText(/Stripe's record of the transfer isn't clear yet. Nothing changed./)).toBeInTheDocument();
+  });
+
+  it("offers an operator who is the payee of a lost-dispute record no remainder refund", async () => {
+    state.reply = { ok: true, data: { payments: [item({ status: "needs_review", review_reason: "dispute_lost", dispute_status: "lost", payee_id: OPERATOR })], next_cursor: null } };
+    await show();
+    const row = screen.getAllByRole("row")[1];
+    expect(row).toHaveTextContent("You're its payee. Another operator confirms it.");
+    expect(within(row).queryByRole("button")).toBeNull();
+    expect(row).not.toHaveTextContent("Close fits when");
+  });
+
   it("offers an operator who is the payer or payee nothing, and says another operator confirms it", async () => {
     state.reply = { ok: true, data: { payments: [item({ payee_id: OPERATOR })], next_cursor: null } };
     await show();
@@ -180,11 +235,31 @@ describe("what a row offers", () => {
     expect(offersFor(item({ status: "transfer_failed" }), OPERATOR).map((offer) => offer.label)).toEqual(["Retry transfer", "Refund"]);
     expect(offersFor(item({ status: "release_confirmed" }), OPERATOR).map((offer) => offer.label)).toEqual(["Confirm again", "Settle from Stripe"]);
     expect(offersFor(item({ status: "disputed" }), OPERATOR)).toEqual([]);
-    // A dispute recorded lost (slice P8c): no refund in full, which the API refuses, and no remainder control until the demo
-    // has one. A lost dispute is still the close's.
-    expect(offersFor(item({ status: "needs_review", review_reason: "refund_failed", dispute_status: "lost" }), OPERATOR)).toEqual([]);
+    // A dispute recorded lost (slice P8c): never a refund in full, which the API refuses, but the remainder refund where no
+    // transfer was made. A lost dispute is still the close's too, for when the disputes cover the whole charge.
+    expect(offersFor(item({ status: "needs_review", review_reason: "refund_failed", dispute_status: "lost" }), OPERATOR).map((offer) => offer.action)).toEqual(["remainder"]);
     expect(offersFor(item({ status: "needs_review", review_reason: "refund_failed" }), OPERATOR).map((offer) => offer.action)).toEqual(["refund"]);
-    expect(offersFor(item({ status: "needs_review", review_reason: "dispute_lost", dispute_status: "lost" }), OPERATOR).map((offer) => offer.action)).toEqual(["close"]);
+    expect(offersFor(item({ status: "needs_review", review_reason: "dispute_lost", dispute_status: "lost" }), OPERATOR).map((offer) => offer.action)).toEqual(["remainder", "close"]);
+  });
+
+  it("offers the remainder refund only in review, with a dispute recorded lost, no transfer and no refund under way", () => {
+    const offers = (over: Partial<TaskPayment>, stripe: Partial<OperatorPayment["stripe"]> = {}) => {
+      const base = item({ status: "needs_review", review_reason: "dispute_lost", dispute_status: "lost", ...over });
+      return offersFor({ ...base, stripe: { ...base.stripe, ...stripe } }, OPERATOR).map((offer) => offer.action);
+    };
+    for (const reason of ["dispute_lost", "refunded_outside_podster", "refund_failed", "refund_failed_after_success"]) expect(offers({ review_reason: reason })).toContain("remainder");
+    expect(offers({ review_reason: "refund_outcome_unknown" })).not.toContain("remainder");
+    expect(offers({ review_reason: "transfer_outcome_unknown" })).not.toContain("remainder");
+    expect(offers({ review_reason: "payee_not_ready" })).not.toContain("remainder");
+    expect(offers({ dispute_status: "won" })).not.toContain("remainder");
+    expect(offers({ dispute_status: "open" })).not.toContain("remainder");
+    expect(offers({ dispute_status: null })).not.toContain("remainder");
+    expect(offers({ transferred_at: 5 })).not.toContain("remainder");
+    expect(offers({}, { transfer_id: "tr_1Pz" })).not.toContain("remainder");
+    expect(offers({ refund_status: "pending" })).not.toContain("remainder");
+    expect(offers({ refund_status: "failed" })).toContain("remainder");
+    expect(offersFor(item({ status: "refund_pending", review_reason: null, dispute_status: "lost" }), OPERATOR)).toEqual([]);
+    expect(offersFor(item({ status: "needs_review", review_reason: "dispute_lost", dispute_status: "lost", payer_id: OPERATOR }), OPERATOR)).toEqual([]);
   });
 
   it("says how long it's waited", () => {

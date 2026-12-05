@@ -6,9 +6,9 @@ import { Notice } from "@/components/design-system/layout";
 import { CommandNotice, useCommands, type Outcome } from "../../w/[id]/team/commands";
 import { FIELD } from "../../w/[id]/team/field";
 import type { TaskPayment } from "../../w/[id]/tasks/payment-model";
-import { CLOSE_REASONS, CONFIRM_BUTTON, confirmLine, explainOperatorPaymentRefusal, FLAG_REASONS, PERSON_ID, RESUME_REASONS, saidAfter, STRIPE_DOWN, type Offer, type OperatorAction } from "./payments-model";
+import { CLOSE_REASONS, CONFIRM_BUTTON, confirmLine, explainOperatorPaymentRefusal, FLAG_REASONS, needsPickHint, PERSON_ID, PICK_HINT, RESUME_REASONS, saidAfter, STRIPE_DOWN, type Offer, type OperatorAction } from "./payments-model";
 
-const PATH: Record<OperatorAction, string> = { confirm: "confirm", refund: "refund", settle: "settle-transfer", resume: "resume", close: "close" };
+const PATH: Record<OperatorAction, string> = { confirm: "confirm", refund: "refund", remainder: "refund-remainder", settle: "settle-transfer", resume: "resume", close: "close" };
 
 /** Couldn't reach Stripe: the API wrote nothing, so the frozen attempt is kept for Try again under the same key. */
 function useStripeDown(commands: ReturnType<typeof useCommands>) {
@@ -106,6 +106,7 @@ export function PaymentActions({ payment, offers }: { payment: Pick<TaskPayment,
           ))}
         </span>
       )}
+      {!asking && needsPickHint(offers) ? <p className="max-w-[300px] text-right text-[12px] text-faint">{PICK_HINT}</p> : null}
       <CommandNotice commands={commands} />
       {stripe.notice}
     </div>

@@ -8,6 +8,12 @@
 //! - **Released** only by the room that holds it, and only when no create was sent or D1 said in so many words that it
 //!   made nothing. A create whose answer was lost keeps its place
 //!   until a later slice settles it; a release that never arrives leaves it counting, which fails closed.
+//! - **Since slice 3, app stores count too** (the build plan's question 4): `store_ledger` notes each `podster-store-` name
+//!   a room records, from the store reconcile's hourly walk while `APP_SERVICES` is on, and drops it once the room's
+//!   record says it is gone. A store is never refused here, only counted: a reservation counts service databases and
+//!   stores together against the deployment cap and the owner's ceiling (`ledger_allows_with_stores`).
+//! - **A confirmed delete gives a place back** (slice 3): the room's deletion job releases a service database's name
+//!   once D1 said gone twice, ten minutes apart, or at once for a name no create was ever sent under.
 //! - **Database names and room IDs only,** never a binding name or a D1 ID.
 use super::*;
 
@@ -15,15 +21,19 @@ use super::*;
 pub(crate) const LEDGER: &str = "app_services_ledger";
 pub(crate) const RESERVE: &str = "/internal/service-ledger-reserve";
 pub(crate) const RELEASE: &str = "/internal/service-ledger-release";
+pub(crate) const NOTE_STORE: &str = "/internal/service-ledger-note-store";
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS service_ledger (resource_name TEXT PRIMARY KEY CHECK (length(resource_name) BETWEEN 1 AND 64),
   workspace_id TEXT NOT NULL CHECK (length(workspace_id) BETWEEN 1 AND 128),
   reserved_at INTEGER NOT NULL) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS store_ledger (resource_name TEXT PRIMARY KEY CHECK (length(resource_name) BETWEEN 1 AND 64),
+  workspace_id TEXT NOT NULL CHECK (length(workspace_id) BETWEEN 1 AND 128),
+  noted_at INTEGER NOT NULL) WITHOUT ROWID;
 ";
 
 pub(super) fn handles(path: &str) -> bool {
-    matches!(path, RESERVE | RELEASE)
+    matches!(path, RESERVE | RELEASE | NOTE_STORE)
 }
 
 fn field<'a>(body: &'a Value, name: &str) -> R<&'a str> {
@@ -50,10 +60,17 @@ pub(super) fn reserve(sql: &SqlStorage, body: &Value, now: i64) -> R<Value> {
         // A name is one room's: another room asking for it is refused, never counted twice.
         return Ok(json!({ "reserved": row["workspace_id"].as_str() == Some(room) }));
     }
-    let count = rows(sql, "SELECT COUNT(*) AS n FROM service_ledger", vec![])?
-        .first()
-        .map_or(0, |row| int(&row["n"]).max(0) as u64);
-    if let Err(refusal) = podster_core::app_services::ledger_allows(count) {
+    let count = |table: &str| -> R<u64> {
+        Ok(
+            rows(sql, &format!("SELECT COUNT(*) AS n FROM {table}"), vec![])?
+                .first()
+                .map_or(0, |row| int(&row["n"]).max(0) as u64),
+        )
+    };
+    if let Err(refusal) = podster_core::app_services::ledger_allows_with_stores(
+        count("service_ledger")?,
+        count("store_ledger")?,
+    ) {
         return Ok(json!({ "reserved": false, "reason": refusal.code() }));
     }
     exec(
@@ -65,23 +82,54 @@ pub(super) fn reserve(sql: &SqlStorage, body: &Value, now: i64) -> R<Value> {
 }
 
 /// Gives a database's place back, only to the room that holds it: another room naming it releases nothing. Releasing
-/// twice is releasing once. Answers whether a place was given back.
+/// twice is releasing once. A store's name is dropped from `store_ledger` the same way. Answers whether a place was
+/// given back.
 pub(super) fn release(sql: &SqlStorage, body: &Value) -> R<Value> {
     exec(sql, SCHEMA, vec![])?;
     let name = field(body, "resource_name")?;
     let room = field(body, "workspace_id")?;
+    let table = if podster_core::app_store::is_store_name(name) {
+        "store_ledger"
+    } else {
+        "service_ledger"
+    };
     let held = !rows(
         sql,
-        "SELECT 1 AS h FROM service_ledger WHERE resource_name = ? AND workspace_id = ?",
+        &format!("SELECT 1 AS h FROM {table} WHERE resource_name = ? AND workspace_id = ?"),
         vec![name.into(), room.into()],
     )?
     .is_empty();
     exec(
         sql,
-        "DELETE FROM service_ledger WHERE resource_name = ? AND workspace_id = ?",
+        &format!("DELETE FROM {table} WHERE resource_name = ? AND workspace_id = ?"),
         vec![name.into(), room.into()],
     )?;
     Ok(json!({ "released": held }))
+}
+
+/// Notes an app store's name as one more database the deployment holds (slice 3). Never refused for a limit: a store's
+/// own path makes it, and the ledger only counts it, so the 200 databases and the owner's ceiling are real for service
+/// databases. A name another room noted stays that room's. Noting twice is noting once. Answers whether it is noted
+/// for this room.
+pub(super) fn note_store(sql: &SqlStorage, body: &Value, now: i64) -> R<Value> {
+    exec(sql, SCHEMA, vec![])?;
+    let name = field(body, "resource_name")?;
+    let room = field(body, "workspace_id")?;
+    if !podster_core::app_store::is_store_name(name) {
+        return Err(ApiError::invalid_argument());
+    }
+    exec(
+        sql,
+        "INSERT INTO store_ledger (resource_name, workspace_id, noted_at) VALUES (?, ?, ?) ON CONFLICT (resource_name) DO NOTHING",
+        vec![name.into(), room.into(), now.into()],
+    )?;
+    let noted = !rows(
+        sql,
+        "SELECT 1 AS h FROM store_ledger WHERE resource_name = ? AND workspace_id = ?",
+        vec![name.into(), room.into()],
+    )?
+    .is_empty();
+    Ok(json!({ "noted": noted }))
 }
 
 /// Calls the ledger named `name`: [`LEDGER`], or in test builds a room's own.

@@ -304,7 +304,8 @@ describe("a deleted workroom", () => {
   // The room's Ship switch (issue 891, step 91), which names who last changed it.
   const SHIP_TABLES = ["ship_setting"];
   // The room's managed services (issue 892, step 103): binding names and who added them. Each database's record is kept.
-  const SERVICE_TABLES = ["app_service", "app_service_state", "app_service_change"];
+  // Since slice 3 the services themselves go with the delete, at once (`app_service`, below), and each database is owed.
+  const SERVICE_TABLES = ["app_service_state", "app_service_change"];
   // The room's Ideas (IDEAS.md, section 10; step 93): a link naming the kept task, a file, a status change, a block and the
   // switch, one row each. Two ideas, one a duplicate of the other, so the erasure must clear an idea that names another.
   const IDEA_TABLES = ["task_from_idea", "idea_attachment", "idea_status_change", "idea_block", "idea_settings"];
@@ -343,6 +344,8 @@ describe("a deleted workroom", () => {
       sql.exec("INSERT INTO app_service_state (singleton, version) VALUES (1, 1)");
       sql.exec("INSERT INTO app_service_change (at) VALUES (1)");
       sql.exec("INSERT INTO app_service_resource (service_id, environment, resource_name, state, updated_at) VALUES (?, 'preview', ?, 'creating', 1)", `svc_${"d".repeat(32)}`, `podster-svc-${"d".repeat(32)}`);
+      sql.exec("INSERT INTO release_services (release_id, services_version, bindings_json) VALUES (?, 1, ?)", ENV_REL,
+        JSON.stringify([{ binding: "SECRET_DB", kind: "d1", service_id: `svc_${"d".repeat(32)}`, resource_id: "dddddddd-0000-4000-8000-dddddddddddd" }]));
       sql.exec("INSERT INTO release_branch_move (branch_role, sha, kind, task_id, recorded_at) VALUES ('release', ?, 'merge', 'tsk_del_kept', 1)", "c".repeat(40));
       sql.exec("INSERT INTO release_branches (singleton, release_branch, state, set_by, set_at) VALUES (1, 'SECRET-branch', 'ready', ?, 1)", OWNER.id);
       sql.exec("INSERT INTO release_promotion (id, expected_sha, merge_sha, state, requested_by, requested_at, updated_at) VALUES ('prm_del_1', ?, ?, 'merged', ?, 1, 1)", "c".repeat(40), "d".repeat(40), OWNER.id);
@@ -373,6 +376,13 @@ describe("a deleted workroom", () => {
     expect((await del(id, OWNER)).status).toBe(200);
     await drain(id);
     const deletedAt = (await all(id, "SELECT deleted_at FROM room_deletion"))[0].deleted_at as number;
+    // Issue 892, slice 3: the room's services are gone with the delete, and every database is owed its deletion at once,
+    // so an operator's restore brings the room back with none. The record moves; its name and ID are never in a read.
+    expect(await all(id, "SELECT count(*) AS n FROM app_service")).toEqual([{ n: 0 }]);
+    expect(await all(id, "SELECT count(*) AS n FROM app_service_resource")).toEqual([{ n: 0 }]);
+    expect(await all(id, "SELECT service_id, environment, cause, owed_at, gone_at FROM app_service_deletion")).toEqual([
+      { service_id: `svc_${"d".repeat(32)}`, environment: "preview", cause: "room_deleted", owed_at: deletedAt, gone_at: null },
+    ]);
     const sevenDays = 7 * 24 * 60 * 60 * 1000;
     // Its next wake is the erasure, 7 days on.
     expect(await nextAlarm(stub(id))).toBe(deletedAt + sevenDays);
@@ -396,8 +406,13 @@ describe("a deleted workroom", () => {
     for (const table of ["task", "message", "work_role", "invitation", "idempotency", "decision", "idea", ...APP_ENV_TABLES, ...CYCLE_TABLES, ...UPSTREAM_TABLES, ...DECISION_TABLES, ...TASK_TABLES, ...RELEASE_BRANCH_TABLES, ...PAYMENT_TABLES, ...SHIP_TABLES, ...SERVICE_TABLES, ...IDEA_TABLES]) {
       expect(await all(id, `SELECT count(*) AS n FROM ${table}`), table).toEqual([{ n: 0 }]);
     }
-    // A billed database is never forgotten: its record, IDs only, stays for the deletion job (issue 892).
-    expect(await all(id, "SELECT service_id, environment FROM app_service_resource")).toEqual([{ service_id: `svc_${"d".repeat(32)}`, environment: "preview" }]);
+    // A release's record of what it was bound to keeps its IDs and loses its binding names, so the deletion job still holds a
+    // database a script the erasure left could reach (PR 994's review, item 3).
+    expect((await all(id, "SELECT bindings_json FROM release_services")).map((row: any) => JSON.parse(row.bindings_json))).toEqual([
+      [{ kind: "d1", service_id: `svc_${"d".repeat(32)}`, resource_id: "dddddddd-0000-4000-8000-dddddddddddd" }],
+    ]);
+    // A billed database is never forgotten: its record, IDs only, stays through the erasure for the deletion job (issue 892).
+    expect(await all(id, "SELECT service_id, environment, cause FROM app_service_deletion")).toEqual([{ service_id: `svc_${"d".repeat(32)}`, environment: "preview", cause: "room_deleted" }]);
     expect(await all(id, "SELECT name, goal, context, status FROM workspace")).toEqual([{ name: "", goal: null, context: null, status: "deleted" }]);
     expect(await all(id, "SELECT * FROM room_track_record")).toEqual([{ task_id: "tsk_del_kept", contributor_id: MEMBER.id, approved_at: 7 }]);
     const dump = JSON.stringify(await all(id, "SELECT * FROM audit_event")) + JSON.stringify(await all(id, "SELECT * FROM event"));

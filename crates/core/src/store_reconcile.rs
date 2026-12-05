@@ -7,6 +7,7 @@
 //! **Unknown decides nothing** (review standard 3): no whole list, a record not of the room's form, a read that isn't
 //! D1's own answer, or a walk of the rooms some room didn't answer, each decide nothing and are read again.
 
+use crate::app_services::RESOURCE_NAME_PREFIX;
 use crate::app_store::{binding, NoBinding, StoreRecord, GONE_SPAN_MS, STORE_NAME_PREFIX};
 
 /// The finding for a Podster-named store that no room records, by the store's name. Never deleted here.
@@ -35,10 +36,12 @@ pub fn unwhole_told(walks: i64) -> bool {
 /// pass, by the subject `d1`.
 pub const STORE_LIST_UNREAD: &str = "store_list_unread";
 
-/// Whether a database's name says it is Podster's: it starts with the prefix every store's name has. One whose rest
-/// isn't of a store's form can never be recorded by a room, so it is Podster-named and never Podster's own.
+/// Whether a database's name says it is Podster's: it starts with the prefix every store's name has, or, since slice 3 of
+/// issue 892's build plan, the prefix every managed service database's name has (`podster-svc-`). One whose rest isn't
+/// of the form can never be recorded by a room, so it is Podster-named and never Podster's own. Either kind no room
+/// records is told as an orphan the same way, by its name, and never deleted here.
 pub fn podster_named(name: &str) -> bool {
-    name.starts_with(STORE_NAME_PREFIX)
+    name.starts_with(STORE_NAME_PREFIX) || name.starts_with(RESOURCE_NAME_PREFIX)
 }
 
 /// What the reconcile makes of one room's record, against a whole list.

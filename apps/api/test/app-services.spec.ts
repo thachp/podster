@@ -213,7 +213,7 @@ describe("who may read them", () => {
         services: [{ binding: "ORDERS", kind: "d1", state: "connected", preview: none, production: none }],
         limits: { databases_per_app: 3, store_counted: true, changes_per_day: 20 },
       });
-      expect(answer.text, who.id).not.toMatch(/svc_|per_|added_|deletions/);
+      expect(answer.text, who.id).not.toMatch(/svc_|"per_|added_|updated_|deletions/);
     }
     // People keep the whole set.
     const whole = await read(r, r.member);

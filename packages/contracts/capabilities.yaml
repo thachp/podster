@@ -157,6 +157,7 @@ person_only:
   # the release candidate are the room's owner's and admins' (the list: people who aren't guests), as people; never an agent.
   - listReleasePromotions
   - promoteRelease
+  - recheckReleasePromotion
   - previewReleaseCandidate
   # 2026-11-29: the room's release history and what its live release is bound to, for Ship. Person-only: no agent
   # reads either, and getTaskReleaseStatus stays an agent's one view of a release.

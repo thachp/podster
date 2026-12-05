@@ -5114,6 +5114,7 @@ impl Workspace {
                 | ["release-candidate"]
                 | ["release-candidate", "preview"]
                 | ["release-promotions"]
+                | ["release-promotions", _, "recheck"]
                 | ["releases"]
                 | ["app"]
                 | ["releases", _, "approve" | "decline" | "rollback"]
@@ -6741,6 +6742,24 @@ impl Workspace {
                     |_: &SqlStorage, who: &Participant| release_promotion::may_promote(who),
                     move |sql, who, now| {
                         release_promotion::handle(sql, who, &body, &reads, &id, now)
+                    },
+                )
+            }
+            // Reading a stranded promotion again (issue 835, the 953 review's follow-up): the same people as a promotion, on
+            // the same reads; the transaction only lets the job read GitHub once more, and nothing here reads GitHub.
+            (Method::Post, ["release-promotions", promotion, "recheck"]) if release_route_on => {
+                release_promotion::may_promote(&who)?;
+                let reads = self.config_reads(&identity.id, true).await?;
+                let promotion = (*promotion).to_string();
+                self.command_checked(
+                    &identity,
+                    key,
+                    hash,
+                    stops_when_archived,
+                    test_fail,
+                    |_: &SqlStorage, who: &Participant| release_promotion::may_promote(who),
+                    move |sql, who, now| {
+                        release_promotion::recheck(sql, who, &body, &reads, &promotion, now)
                     },
                 )
             }

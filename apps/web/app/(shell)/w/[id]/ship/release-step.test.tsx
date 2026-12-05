@@ -337,6 +337,25 @@ describe("where a release comes from (issue 835, slice R3)", () => {
     expect(screen.queryByText(title)).toBeNull();
   });
 
+  it("shows release_branch_unverified (503) as the demo's panel with Try again, which repeats the same attempt under its key", async () => {
+    replies["POST /api/v1/workspaces/ws_1/releases"] = { status: 503, body: { error: { code: "release_branch_unverified", message: "x" } } };
+    showWith(candidate());
+    const dialog = await open("Release to customers");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Ask to release" }));
+    const panel = (await screen.findByText("Podster couldn't check main on GitHub")).closest("[data-slot=panel]") as HTMLElement;
+    expect(panel).toHaveTextContent("Not published");
+    expect(panel).toHaveTextContent("So nothing was published. Customers still get r12. Try again in a few minutes.");
+    expect(document.body).not.toHaveTextContent("We can't tell whether this saved");
+    replies["POST /api/v1/workspaces/ws_1/releases"] = { status: 200, body: { id: `rel_${"0e".repeat(16)}`, state: "awaiting_approval" } };
+    await userEvent.click(within(panel).getByRole("button", { name: "Try again" }));
+    expect(await screen.findByText(/waits for the owner or an admin/)).toBeInTheDocument();
+    expect(screen.queryByText("Podster couldn't check main on GitHub")).toBeNull();
+    const posts = sent.filter((s) => s.method === "POST");
+    expect(posts).toHaveLength(2);
+    expect(posts[1]!.key).toBe(posts[0]!.key);
+    expect(posts[1]!.body).toEqual(posts[0]!.body);
+  });
+
   it("has no accessibility violations with the panel shown", async () => {
     replies["POST /api/v1/workspaces/ws_1/releases"] = { status: 409, body: { error: { code: "release_branch_unexpected", message: "x" } } };
     const { container } = showWith(candidate());

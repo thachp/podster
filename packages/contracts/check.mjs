@@ -289,7 +289,7 @@ const SWITCH_741 = "`EXISTING_REPOSITORIES`";
 // agent's list (AC-17).
 const AGENT_RELEASE = { capability: "deploy_release", operation: "requestRelease" };
 const releaseOperations = {
-  getReleaseConfig: "ws", setReleaseConfig: "ws", listReleaseApprovals: "ws", getReleaseCandidate: "ws", listReleasePromotions: "ws", promoteRelease: "ws", listReleases: "ws", getRoomApp: "ws", requestRelease: "ws", approveRelease: "ws,release", declineRelease: "ws,release", rollbackRelease: "ws,release", getAppHostname: "ws", requestAppHostname: "ws", removeAppHostname: "ws", checkAppHostname: "ws",
+  getReleaseConfig: "ws", setReleaseConfig: "ws", listReleaseApprovals: "ws", getReleaseCandidate: "ws", listReleasePromotions: "ws", promoteRelease: "ws", recheckReleasePromotion: "ws,promotion", listReleases: "ws", getRoomApp: "ws", requestRelease: "ws", approveRelease: "ws,release", declineRelease: "ws,release", rollbackRelease: "ws,release", getAppHostname: "ws", requestAppHostname: "ws", removeAppHostname: "ws", checkAppHostname: "ws",
   deleteAppData: "ws,label", deleteAppDataAsOperator: "label", retireAppLabel: "label",
   createAppReport: "", suspendApp: "label", liftAppSuspension: "label", suspendAppHost: "host", liftAppHostSuspension: "host", stopContentDomain: "", resumeContentDomain: "", listTakedownFindings: "",
   getReleaseDelegation: "org", setReleaseDelegation: "org",
@@ -315,13 +315,14 @@ for (const [id, params] of Object.entries(releaseOperations)) {
     // S4 of the store plan built deleting an app's data, the owner's (which the room itself answers) and an operator's.
     // Step 6's 6f built an operator's retirement of a room's label another room's lookup row holds, behind the gate.
     // Issue 835's slice R5 built a person's promotion into the separate Release branch and the list of them, behind the gate.
-    const built = ["requestRelease", "approveRelease", "declineRelease", "rollbackRelease", "listReleaseApprovals", "listReleases", "getRoomApp", "suspendApp", "liftAppSuspension", "stopContentDomain", "resumeContentDomain", "listTakedownFindings", "createAppReport", "getReleaseDelegation", "setReleaseDelegation", "getReleaseConfig", "setReleaseConfig", "getReleaseCandidate", "listReleasePromotions", "promoteRelease", "getAppHostname", "requestAppHostname", "removeAppHostname", "checkAppHostname", "deleteAppData", "deleteAppDataAsOperator", "retireAppLabel"].includes(id);
+    // Its follow-up built a person's ask that the job read a stranded promotion once more, behind the same gate.
+    const built = ["requestRelease", "approveRelease", "declineRelease", "rollbackRelease", "listReleaseApprovals", "listReleases", "getRoomApp", "suspendApp", "liftAppSuspension", "stopContentDomain", "resumeContentDomain", "listTakedownFindings", "createAppReport", "getReleaseDelegation", "setReleaseDelegation", "getReleaseConfig", "setReleaseConfig", "getReleaseCandidate", "listReleasePromotions", "promoteRelease", "recheckReleasePromotion", "getAppHostname", "requestAppHostname", "removeAppHostname", "checkAppHostname", "deleteAppData", "deleteAppDataAsOperator", "retireAppLabel"].includes(id);
     if (!found.op.summary?.includes("`not_found`")) problems.push(`${id}: its summary must say what it answers while release is switched off`);
     // Asking for a custom hostname is built but gated: while the release path isn't complete, a deployment with release
     // and a content provider answers it `release_not_available`, and its summary must say exactly when. So is asking for a
     // release, and approving one, until the release path is complete (`RELEASE_PATH_COMPLETE`). Declining only takes
     // away and passes no gate, so its summary may not name `release_not_available` at all.
-    const gates = { requestAppHostname: "**While the release path isn't complete,**", requestRelease: "**Until the release path is complete**", promoteRelease: "**Until the release path is complete**", approveRelease: "**Until the release path is complete**", rollbackRelease: "**Until the release path is complete**", retireAppLabel: "**Until the release path is complete**" };
+    const gates = { requestAppHostname: "**While the release path isn't complete,**", requestRelease: "**Until the release path is complete**", promoteRelease: "**Until the release path is complete**", recheckReleasePromotion: "**Until the release path is complete**", approveRelease: "**Until the release path is complete**", rollbackRelease: "**Until the release path is complete**", retireAppLabel: "**Until the release path is complete**" };
     const gated = id in gates;
     if (gated && !found.op.summary?.includes(gates[id])) problems.push(`${id}: its summary must say when its gate answers \`release_not_available\``);
     if (built ? found.op.summary?.includes("Not built") || (!gated && found.op.summary?.includes("`release_not_available`")) : !found.op.summary?.includes("`release_not_available`")) problems.push(`${id}: its summary must say ${built ? "it is built, and not that it isn't" : "what it answers while it isn't built"}`);

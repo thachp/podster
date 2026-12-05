@@ -616,6 +616,9 @@ impl Workspace {
         // another release went live since the request.
         // Read only once Ship is on and the release awaits approval, by the rows (the security review of PR 944, F3):
         // otherwise the transaction refuses it by its own code, and an unread answer stands in, which fails closed.
+        // Release bookkeeping first, in a transaction of its own, as the approval's transaction runs it first: a release
+        // an unpublish already ended isn't taken as awaiting approval here, and GitHub isn't read for it (944 delta review).
+        super::release_commit::bookkeeping(&self.state);
         let worth = super::ship::require_on(&sql).is_ok()
             && rows(
                 &sql,

@@ -382,6 +382,28 @@ describe("how often a room reads", () => {
     expect(await release(r.room)).toEqual({ state: "failed", failure_code: "release_upload_expired" });
     expect(await reserved()).toEqual(held);
   });
+
+  // Issue 835, R6: a release a newer merge made stale ends on the room's rows before it takes an upload slot, or waits
+  // for one, so it never spends one of the room's two uploads an hour and reads nothing of GitHub.
+  it("ends a release the room's rows make stale before taking an upload slot, or waiting for one, and reads nothing", async () => {
+    await github("/seed", repository(SITE));
+    const slots = (id: string) => inRoom(id, (sql) => sql.exec("SELECT release_id FROM release_upload_attempt ORDER BY at").toArray().map((row: any) => row.release_id));
+    const newer = (id: string) => inRoom(id, (sql) => void sql.exec("INSERT INTO release_branch_move (branch_role, sha, kind, task_id, recorded_at) VALUES ('release', ?, 'merge', 'tsk_rd_newer', 2)", "e5".repeat(20)));
+    for (const full of [false, true]) {
+      const r = await room("uploading");
+      // The room's two uploads for the hour already spent by another release, or none.
+      if (full) await inRoom(r.room, (sql) => { for (const t of [T - 2000, T - 1000]) sql.exec("INSERT INTO release_upload_attempt (release_id, at) VALUES (?, ?)", PREV, t); });
+      await newer(r.room);
+      const before = await slots(r.room);
+      const ended = await drivenPass(r.room);
+      expect([ended.outcome, ended.code], `full=${full}`).toEqual(["done", "release_candidate_stale"]);
+      expect(await release(r.room)).toEqual({ state: "failed", failure_code: "release_candidate_stale" });
+      expect(await slots(r.room)).toEqual(before);
+      expect((await job(r.room)).attempts).toBe(0);
+      expect((await githubState()).calls).toEqual([]);
+      expect((await provider(r.script)).calls).toEqual([]);
+    }
+  });
 });
 
 describe("each owner's share of the read budget (docs/m6-release-read-share.md)", () => {

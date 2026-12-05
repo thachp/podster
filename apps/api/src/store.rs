@@ -1707,6 +1707,86 @@ CREATE TABLE IF NOT EXISTS app_service_deletion (resource_name TEXT PRIMARY KEY 
   next_at INTEGER CHECK (next_at IS NULL OR typeof(next_at) = 'integer'),
   updated_at INTEGER NOT NULL CHECK (typeof(updated_at) = 'integer'),
   CHECK (place_released_at IS NULL OR gone_at IS NOT NULL)) WITHOUT ROWID;
+",
+// Step 108 (issue 976, slice T1 of docs/spec/TESTING.md section 10; the architect's ruling 71): the room's Testing, QA
+// reports against a task's acceptance criteria. Nothing writes these until slice T4; a test report never moves a task.
+// - `testing_setting`, one row once the owner or a human admin changed the switch, with who and when. A room with no row
+//   has Testing off (section 2), so no room needs a backfill.
+// - `task_tester`, the named testers of a task (section 3), at most 5 a task, which `crates/core` holds; each names a
+//   current participant by ID, with who named them and when.
+// - `test_report`, one row a report, immutable once written (section 4): the task's version the reporter read, the
+//   acceptance criteria as tested and their SHA-256 (copied by the room, never sent by a client), the reporter as the
+//   assertion named them and whether they were the assignee, the method, the overall result, and exactly one target the
+//   room already knew (section 5), with the record that matched a commit. Its notes, tool label and run link are the
+//   reporter's own text; its erasure (section 9.5) sets them to null and keeps an ID-only row with its results and target.
+// - `test_report_item`, one result an item of the criteria, at most 50, with the item's SHA-256 and an optional note.
+// - `test_report_evidence`, at most 15 a report: an existing asset's ID (slice T5 binds uploads) or one HTTPS link kept as
+//   text, never fetched or followed.
+// - `test_report_task`, the tasks a reporter linked to their report as a bug, or a follow-up `create_task` made from it.
+// Text a reporter wrote is never in an event, a log or a read that authorizes; events carry IDs and fixed codes only. New
+// tables, so the step runs again safely; forward-only. The room's erasure empties all six; a task's archive keeps them.
+"
+CREATE TABLE IF NOT EXISTS testing_setting (singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+  enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+  changed_by TEXT NOT NULL CHECK (length(changed_by) BETWEEN 1 AND 128),
+  changed_at INTEGER NOT NULL CHECK (typeof(changed_at) = 'integer'));
+CREATE TABLE IF NOT EXISTS task_tester (task_id TEXT NOT NULL REFERENCES task (id),
+  principal_id TEXT NOT NULL CHECK (length(principal_id) BETWEEN 1 AND 128),
+  named_by TEXT NOT NULL CHECK (length(named_by) BETWEEN 1 AND 128),
+  named_at INTEGER NOT NULL CHECK (typeof(named_at) = 'integer'),
+  PRIMARY KEY (task_id, principal_id)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS test_report (id TEXT PRIMARY KEY CHECK (length(id) = 36 AND substr(id, 1, 4) = 'trp_' AND substr(id, 5) NOT GLOB '*[^0-9a-f]*'),
+  task_id TEXT NOT NULL REFERENCES task (id),
+  task_version INTEGER NOT NULL CHECK (typeof(task_version) = 'integer' AND task_version >= 1),
+  criteria_text TEXT CHECK (criteria_text IS NULL OR length(CAST(criteria_text AS BLOB)) BETWEEN 1 AND 16384),
+  criteria_sha256 TEXT NOT NULL CHECK (length(criteria_sha256) = 64 AND criteria_sha256 NOT GLOB '*[^0-9a-f]*'),
+  reporter_id TEXT NOT NULL CHECK (length(reporter_id) BETWEEN 1 AND 128),
+  reporter_kind TEXT NOT NULL CHECK (reporter_kind IN ('person', 'agent')),
+  by_assignee INTEGER NOT NULL CHECK (by_assignee IN (0, 1)),
+  method TEXT NOT NULL CHECK (method IN ('manual', 'automated')),
+  tool_label TEXT CHECK (tool_label IS NULL OR (method = 'automated' AND length(tool_label) BETWEEN 1 AND 64)),
+  run_link TEXT CHECK (run_link IS NULL OR (method = 'automated' AND substr(run_link, 1, 8) = 'https://' AND length(run_link) BETWEEN 9 AND 2048)),
+  overall TEXT NOT NULL CHECK (overall IN ('pass', 'fail', 'blocked')),
+  target_kind TEXT NOT NULL CHECK (target_kind IN ('preview', 'release', 'commit', 'submission')),
+  release_id TEXT REFERENCES release (id),
+  build_id TEXT CHECK (build_id IS NULL OR (length(build_id) = 36 AND substr(build_id, 1, 4) = 'bld_' AND substr(build_id, 5) NOT GLOB '*[^0-9a-f]*')),
+  commit_sha TEXT CHECK (commit_sha IS NULL OR (length(commit_sha) = 40 AND commit_sha NOT GLOB '*[^0-9a-f]*')),
+  commit_match TEXT CHECK (commit_match IS NULL OR commit_match IN ('submission', 'merge', 'preview', 'release')),
+  submission_no INTEGER CHECK (submission_no IS NULL OR (typeof(submission_no) = 'integer' AND submission_no >= 1)),
+  notes TEXT CHECK (notes IS NULL OR length(CAST(notes AS BLOB)) BETWEEN 1 AND 4096),
+  created_at INTEGER NOT NULL CHECK (typeof(created_at) = 'integer'),
+  erased_at INTEGER CHECK (erased_at IS NULL OR typeof(erased_at) = 'integer'),
+  erased_by TEXT CHECK (erased_by IS NULL OR length(erased_by) BETWEEN 1 AND 128),
+  CHECK (target_kind <> 'preview' OR (release_id IS NOT NULL AND build_id IS NOT NULL AND commit_sha IS NOT NULL AND submission_no IS NULL)),
+  CHECK (target_kind <> 'release' OR (release_id IS NOT NULL AND commit_sha IS NOT NULL AND submission_no IS NULL)),
+  CHECK (target_kind <> 'commit' OR (commit_sha IS NOT NULL AND release_id IS NULL AND build_id IS NULL AND submission_no IS NULL)),
+  CHECK (target_kind <> 'submission' OR (submission_no IS NOT NULL AND release_id IS NULL AND build_id IS NULL AND commit_sha IS NULL)),
+  CHECK ((target_kind = 'commit') = (commit_match IS NOT NULL)),
+  CHECK (reporter_kind = 'person' OR target_kind <> 'preview'),
+  CHECK ((erased_at IS NULL) = (erased_by IS NULL)),
+  CHECK (erased_at IS NULL OR (notes IS NULL AND tool_label IS NULL AND run_link IS NULL)),
+  CHECK (overall <> 'blocked' OR notes IS NOT NULL OR erased_at IS NOT NULL));
+CREATE INDEX IF NOT EXISTS test_report_by_task ON test_report (task_id, created_at);
+CREATE INDEX IF NOT EXISTS test_report_by_reporter ON test_report (reporter_id, task_id, created_at);
+CREATE TABLE IF NOT EXISTS test_report_item (report_id TEXT NOT NULL REFERENCES test_report (id),
+  item_no INTEGER NOT NULL CHECK (typeof(item_no) = 'integer' AND item_no BETWEEN 1 AND 50),
+  item_sha256 TEXT NOT NULL CHECK (length(item_sha256) = 64 AND item_sha256 NOT GLOB '*[^0-9a-f]*'),
+  result TEXT NOT NULL CHECK (result IN ('passed', 'failed', 'not_tested')),
+  note TEXT CHECK (note IS NULL OR length(CAST(note AS BLOB)) BETWEEN 1 AND 1024),
+  PRIMARY KEY (report_id, item_no)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS test_report_evidence (report_id TEXT NOT NULL REFERENCES test_report (id),
+  seq INTEGER NOT NULL CHECK (typeof(seq) = 'integer' AND seq BETWEEN 1 AND 15),
+  asset_id TEXT CHECK (asset_id IS NULL OR length(asset_id) BETWEEN 1 AND 128),
+  link TEXT CHECK (link IS NULL OR (substr(link, 1, 8) = 'https://' AND length(link) BETWEEN 9 AND 2048)),
+  CHECK ((asset_id IS NULL) <> (link IS NULL)),
+  PRIMARY KEY (report_id, seq)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS test_report_task (report_id TEXT NOT NULL REFERENCES test_report (id),
+  task_id TEXT NOT NULL REFERENCES task (id),
+  relation TEXT NOT NULL CHECK (relation IN ('bug', 'follow_up')),
+  linked_by TEXT NOT NULL CHECK (length(linked_by) BETWEEN 1 AND 128),
+  linked_at INTEGER NOT NULL CHECK (typeof(linked_at) = 'integer'),
+  PRIMARY KEY (report_id, task_id)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS test_report_task_by_task ON test_report_task (task_id);
 "];
 
 /// A column, for a query over `task` by that name, saying whether the task is a no-code task (step 83). Every query whose

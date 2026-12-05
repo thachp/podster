@@ -262,6 +262,16 @@ async function written(call: Call, url: URL, fault: Fault | undefined): Promise<
       const made = refunds.get(refundsByKey.get(key) ?? "") ?? {};
       return json({ ...made, ...(fault?.kind === "live" ? { livemode: true } : fault?.kind === "wrong_object" ? { object: "charge" } : {}) });
     }
+    // A PaymentIntent's cancel (slice P8b): it becomes `canceled`, as Stripe's does for one that isn't `succeeded` or
+    // `processing`; one that is answers a 400, as Stripe refuses it. A `declined` fault answers a 400 too.
+    const cancel = /^\/v1\/payment_intents\/([A-Za-z0-9_]+)\/cancel$/.exec(url.pathname);
+    if (cancel) {
+      const id = cancel[1];
+      const state = intents.get(id) ?? {};
+      if (fault?.kind === "declined" || state.status === "succeeded" || state.status === "processing") return json({ error: { type: "invalid_request_error", code: "payment_intent_unexpected_state" } }, 400);
+      intents.set(id, { ...state, status: "canceled" });
+      return json({ ...state, id, object: "payment_intent", livemode: fault?.kind === "live", status: "canceled" });
+    }
     // An Account Link (slice P4): Stripe's answer has no ID and no `livemode`. The URL is made up, on Stripe's onboarding host.
     if (url.pathname === "/v1/account_links") {
       const account = new URLSearchParams(call.body).get("account") ?? "";

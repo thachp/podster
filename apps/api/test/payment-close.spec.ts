@@ -224,6 +224,8 @@ async function ledgerCall(path: string, body: object) {
   expect(res.status).toBe(200);
   return res.json();
 }
+/** The record's PaymentIntent cancels Podster sent (slice P8b). */
+const cancels = async (intent: string) => (await stripeCalls(`path=/v1/payment_intents/${intent}/cancel`)).filter((c) => c.method === "POST");
 /** A charge refunded in full in Stripe's Dashboard, by one refund in `status`. */
 async function dashboardRefund(charge: string, status: string) {
   const refund = `re_pc${unique()}`;
@@ -301,10 +303,19 @@ describe("an operator's close", () => {
     expect(refused(await close(f.pay, f.version))).toEqual([409, "payment_locked"]);
     await alarmPass(stub(r.id));
     expect(await ledgerOpen(f.pay)).toBe(1);
+    expect(await cancels(f.intent)).toEqual([]);
     await script("charge", { id: f.charge, status: "failed" });
+    // Its PaymentIntent still `requires_payment_method`, so it could be confirmed later: it's canceled first. A cancel that
+    // fails answers provider_unavailable and changes nothing.
+    await fault(`podster:${f.pay}:cancel_intent`, "status");
+    expect(refused(await close(f.pay, f.version))).toEqual([502, "provider_unavailable"]);
+    expect([(await row(r, f.task)).status, (await row(r, f.task)).version]).toEqual(["needs_review", f.version]);
+    expect(await closeRow(r, f.pay)).toEqual([]);
     const closed = await close(f.pay, f.version);
     expect(closed.status, closed.text).toBe(200);
     expect(closed.body).toMatchObject({ status: "refunded", review_reason: null, transferred_at: null });
+    // Canceled under the record's key, the same key both times, and read back as canceled before the close.
+    expect((await cancels(f.intent)).map((c) => c.idempotencyKey)).toEqual([`podster:${f.pay}:cancel_intent`, `podster:${f.pay}:cancel_intent`]);
     expect(await closeRow(r, f.pay)).toEqual([{ operator_id: OP.id, reason: "reviewed", ended_review: "payment_failed_after_funding", finding: "payment_failed", transfer: "none" }]);
     expect(await transferPosts(f.pay)).toEqual([]);
     expect(await refundPosts(f.pay)).toEqual([]);
@@ -320,6 +331,8 @@ describe("an operator's close", () => {
     await script("charge", { id: f.charge, amount: 2500, status: "failed" });
     await script("transfer", { key: `by-hand-${f.pay}`, id: `tr_pc${unique()}`, amount: 2500, currency: "usd", destination: r.account, source_transaction: f.charge, transfer_group: f.pay });
     expect(refused(await close(f.pay, f.version))).toEqual([409, "transfer_unclear"]);
+    // Nothing was canceled for a close Stripe's list doesn't support.
+    expect(await cancels(f.intent)).toEqual([]);
     const after = await row(r, f.task);
     expect([after.status, after.review_reason, after.version]).toEqual(["needs_review", "payment_failed_after_funding", f.version]);
     expect(await closeRow(r, f.pay)).toEqual([]);
@@ -340,7 +353,7 @@ describe("an operator's close", () => {
     const a = await unknownTransfer(r, "lost");
     const dispute = `dp_pc${unique()}`;
     await script("charge", { id: a.charge, disputed: true, amount: 2500, status: "succeeded" });
-    await script("dispute", { id: dispute, charge: a.charge, payment_intent: a.intent, status: "lost" });
+    await script("dispute", { id: dispute, charge: a.charge, payment_intent: a.intent, status: "lost", amount: 1500 });
     await nudge(dispute, "charge.dispute.closed");
     await alarmPass(stub(r.id));
     await quietFor(r, a.pay, 2 * HOUR);
@@ -348,9 +361,13 @@ describe("an operator's close", () => {
     expect(settled.body, settled.text).toMatchObject({ status: "needs_review", review_reason: "dispute_lost" });
     await alarmPass(stub(r.id));
     expect(await ledgerOpen(a.pay)).toBe(1);
-    // A second dispute on the charge, still open: refused.
+    // A lost dispute for part of the charge (1500 of 2500) gives the payer only that part back: refused, nothing changes.
+    expect(refused(await close(a.pay, settled.body.version))).toEqual([409, "payment_locked"]);
+    expect(await closeRow(r, a.pay)).toEqual([]);
+    expect((await row(r, a.task)).version).toBe(settled.body.version);
+    // A second dispute on the charge, for the rest, still open: refused.
     const second = `dp_pc${unique()}`;
-    await script("dispute", { id: second, charge: a.charge, payment_intent: a.intent, status: "needs_response" });
+    await script("dispute", { id: second, charge: a.charge, payment_intent: a.intent, status: "needs_response", amount: 1000 });
     expect(refused(await close(a.pay, settled.body.version))).toEqual([409, "payment_locked"]);
     await script("dispute", { id: second, status: "lost" });
     const closed = await close(a.pay, settled.body.version, "loss_absorbed");
@@ -491,5 +508,41 @@ describe("P10's gate: the acceptance fact", () => {
     await inRoom(r.id, (sql) => rewindTo(sql, P8B_STEP));
     expect((await api(r.owner, "GET", at(r, ""))).status).toBe(200);
     expect(await inRoom(r.id, (sql) => sql.exec("SELECT count(*) AS n FROM task_payment_acceptance").one().n)).toBe(1);
+  });
+});
+
+describe("money after a close", () => {
+  it("sends a record closed as a failed debit back to review if its PaymentIntent reads succeeded, and counts it again", async () => {
+    const r = await room();
+    const f = await failedAfterFunding(r);
+    await script("charge", { id: f.charge, amount: 2500, status: "failed" });
+    const closed = await close(f.pay, f.version);
+    expect(closed.body?.status, closed.text).toBe("refunded");
+    await alarmPass(stub(r.id));
+    expect(await ledgerOpen(f.pay)).toBe(0);
+    // A canceled PaymentIntent can't be paid; were money to arrive all the same, the next read notices it.
+    await script("intent", { id: f.intent, status: "succeeded" });
+    await nudge(f.intent, "payment_intent.succeeded");
+    await alarmPass(stub(r.id));
+    const held = await row(r, f.task);
+    expect([held.status, held.review_reason]).toEqual(["needs_review", "paid_after_close"]);
+    expect(await events(r, "payment.needs_review")).toContain("podster");
+    await alarmPass(stub(r.id));
+    expect(await ledgerOpen(f.pay)).toBe(1);
+    // It's on the queue, never resumed or closed again; an operator may refund it.
+    expect((await ours(f.pay))?.payment.review_reason).toBe("paid_after_close");
+    expect(refused(await close(f.pay, held.version))).toEqual([409, "payment_locked"]);
+    expect(refused(await action(f.pay, "resume", { version: held.version, reason: "reviewed" }))).toEqual([409, "payment_locked"]);
+    // A record closed as a Dashboard refund isn't touched by a read: its PaymentIntent succeeded long before.
+    const a = await approved(r);
+    expect((await confirm(a.pay, a.version)).body?.status).toBe("transferred");
+    await dashboardRefund(a.charge, "succeeded");
+    await nudge(a.charge, "charge.refunded");
+    await alarmPass(stub(r.id));
+    const reviewed = await row(r, a.task);
+    expect((await close(a.pay, reviewed.version)).body?.status).toBe("refunded");
+    await nudge(a.intent, "payment_intent.succeeded");
+    await alarmPass(stub(r.id));
+    expect((await row(r, a.task)).status).toBe("refunded");
   });
 });

@@ -82,7 +82,13 @@ pub(super) fn cause_of(sql: &SqlStorage, payment: &str) -> R<Option<String>> {
 }
 
 /// Sends a record to `needs_review` for `asked`, keeping its cause, with an ID-only event to the payer.
-fn to_review(sql: &SqlStorage, row: &Value, asked: &'static str, actor: &str, now: i64) -> R<()> {
+pub(super) fn to_review(
+    sql: &SqlStorage,
+    row: &Value,
+    asked: &'static str,
+    actor: &str,
+    now: i64,
+) -> R<()> {
     let id = text(&row["id"]).ok_or_else(|| ApiError::internal("a payment without an ID"))?;
     let reason = review_reason_kept(sql, &id, asked, now)?;
     exec(
@@ -96,7 +102,7 @@ fn to_review(sql: &SqlStorage, row: &Value, asked: &'static str, actor: &str, no
 }
 
 /// Owes the ledger a reopening of the record's reservation, in the caller's transaction, dropping any close still owed.
-fn owe_ledger_reopen(sql: &SqlStorage, payment: &str, now: i64) -> R<()> {
+pub(super) fn owe_ledger_reopen(sql: &SqlStorage, payment: &str, now: i64) -> R<()> {
     let owed = rows(
         sql,
         "SELECT ledger FROM payment_ledger_close_owed WHERE payment_id = ?",

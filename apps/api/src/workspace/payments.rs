@@ -968,6 +968,10 @@ fn settle(sql: &SqlStorage, due: &Due, started: i64, read: Option<&Read>) -> R<R
             )?;
         }
     }
+    // Money arriving for a record an operator closed as a failed debit goes back to review (slice P8b).
+    if moved == ReadMove::Stay && status == Status::Refunded {
+        super::payment_close::after_close_read(sql, &row, read.intent_status.as_deref(), now)?;
+    }
     // A refund read back (slice P7): only `succeeded` makes the record `refunded`.
     if moved == ReadMove::Stay {
         if let (Some(refund), Some(row)) = (&read.refund_status, load_by_id(sql, id)?) {

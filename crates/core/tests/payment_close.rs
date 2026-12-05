@@ -212,6 +212,7 @@ fn read(transfers: TransferFound<'static>) -> CloseRead<'static> {
         amount_refunded: Some(0),
         refunds_settled: false,
         dispute: None,
+        lost_disputed: Some(0),
         transfers,
     }
 }
@@ -264,10 +265,12 @@ fn stripe_must_show_the_payers_money_back() {
         charge_status: Some("failed"),
         ..read(TransferFound::None)
     };
+    // Still `requires_payment_method`, it could be confirmed later: not closed until it's canceled, which comes first.
     assert_eq!(
         close_finding(&failed, CloseTransfer::NoneMade, None),
-        Ok(CloseFinding::PaymentFailed)
+        Err(PaymentRefusal::Locked)
     );
+    assert!(cancel_first(&failed, CloseTransfer::NoneMade, None));
     let canceled = CloseRead {
         intent_status: Some("canceled"),
         ..failed
@@ -276,23 +279,77 @@ fn stripe_must_show_the_payers_money_back() {
         close_finding(&canceled, CloseTransfer::NoneMade, None),
         Ok(CloseFinding::PaymentFailed)
     );
+    assert!(!cancel_first(&canceled, CloseTransfer::NoneMade, None));
+    // Nothing is canceled for a close Stripe doesn't otherwise support.
+    let listed = CloseRead {
+        transfers: TransferFound::One(TRANSFER),
+        ..failed
+    };
+    assert!(!cancel_first(&listed, CloseTransfer::NoneMade, None));
     // A failed PaymentIntent whose charge doesn't say it failed isn't enough.
     let unclear = CloseRead {
         charge_status: Some("pending"),
-        ..failed
+        ..canceled
     };
+    assert!(!cancel_first(
+        &CloseRead {
+            charge_status: Some("pending"),
+            ..failed
+        },
+        CloseTransfer::NoneMade,
+        None
+    ));
     assert_eq!(
         close_finding(&unclear, CloseTransfer::NoneMade, None),
         Err(PaymentRefusal::Locked)
     );
     let lost = CloseRead {
         dispute: Some(DisputeSeen::Lost),
+        lost_disputed: Some(2500),
         ..made
     };
     assert_eq!(
         close_finding(&lost, CloseTransfer::Made, Some(TRANSFER)),
         Ok(CloseFinding::DisputeLost)
     );
+    // A lost dispute for part of the charge gives back only that part: refused, unless refunds settled cover the rest.
+    let partial = CloseRead {
+        lost_disputed: Some(1000),
+        ..lost
+    };
+    assert_eq!(
+        close_finding(&partial, CloseTransfer::Made, Some(TRANSFER)),
+        Err(PaymentRefusal::Locked)
+    );
+    let rest_refunded = CloseRead {
+        amount_refunded: Some(1500),
+        refunds_settled: true,
+        ..partial
+    };
+    assert_eq!(
+        close_finding(&rest_refunded, CloseTransfer::Made, Some(TRANSFER)),
+        Ok(CloseFinding::DisputeLost)
+    );
+    for not_covered in [
+        CloseRead {
+            refunds_settled: false,
+            ..rest_refunded
+        },
+        CloseRead {
+            lost_disputed: None,
+            ..lost
+        },
+        CloseRead {
+            charge_amount: None,
+            ..lost
+        },
+    ] {
+        assert_eq!(
+            close_finding(&not_covered, CloseTransfer::Made, Some(TRANSFER)),
+            Err(PaymentRefusal::Locked),
+            "{not_covered:?}"
+        );
+    }
     let won = CloseRead {
         dispute: Some(DisputeSeen::Won),
         ..made
@@ -315,7 +372,7 @@ fn stripe_must_show_the_payers_money_back() {
 #[test]
 fn the_transfers_listed_must_be_exactly_what_the_room_recorded() {
     let back = |transfers| CloseRead {
-        intent_status: Some("requires_payment_method"),
+        intent_status: Some("canceled"),
         charge_status: Some("failed"),
         ..read(transfers)
     };
@@ -509,4 +566,46 @@ fn close_reasons_are_a_fixed_list() {
     );
     assert_eq!(CloseTransfer::Made.name(), "made");
     assert_eq!(CloseFinding::ChargeRefunded.name(), "charge_refunded");
+}
+
+#[test]
+fn lost_disputes_add_up_from_the_list() {
+    assert_eq!(lost_amount(&[]), Some(0));
+    assert_eq!(
+        lost_amount(&[
+            (Some("lost"), Some(1000)),
+            (Some("won"), Some(2500)),
+            (Some("lost"), Some(500))
+        ]),
+        Some(1500)
+    );
+    assert_eq!(lost_amount(&[(Some("lost"), None)]), None);
+    assert_eq!(lost_amount(&[(Some("lost"), Some(0))]), None);
+    assert_eq!(lost_amount(&[(Some("won"), None)]), Some(0));
+}
+
+#[test]
+fn money_arriving_after_a_close_as_a_failed_debit_is_noticed() {
+    assert!(paid_after_close(
+        Status::Refunded,
+        Some("payment_failed"),
+        Some("succeeded")
+    ));
+    assert!(!paid_after_close(
+        Status::Refunded,
+        Some("payment_failed"),
+        Some("canceled")
+    ));
+    assert!(!paid_after_close(
+        Status::Refunded,
+        Some("charge_refunded"),
+        Some("succeeded")
+    ));
+    assert!(!paid_after_close(Status::Refunded, None, Some("succeeded")));
+    assert!(!paid_after_close(
+        Status::NeedsReview,
+        Some("payment_failed"),
+        Some("succeeded")
+    ));
+    assert_eq!(REVIEW_PAID_AFTER_CLOSE, "paid_after_close");
 }

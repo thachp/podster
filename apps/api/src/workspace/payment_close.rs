@@ -21,14 +21,15 @@ use super::payments::{
 use super::*;
 use crate::stripe::{payments_off, Stripe};
 use podster_core::payment_close::{
-    close_finding, close_reason, decide_close, held_for, refunds_settled, CloseFacts, CloseFinding,
-    CloseRead, CloseTransfer,
+    cancel_first, close_finding, close_reason, decide_close, held_for, lost_amount,
+    paid_after_close, refunds_settled, CloseFacts, CloseFinding, CloseRead, CloseTransfer,
+    REVIEW_PAID_AFTER_CLOSE,
 };
 use podster_core::payment_operator::{
     classify_transfers, dispute_from_list, Expected, SeenTransfer, TransferFound,
 };
 use podster_core::payments::PaymentRefusal;
-use podster_egress::stripe::{ListKind, ReadKind};
+use podster_egress::stripe::{self as policy, Answer, ListKind, ReadKind};
 
 const CLOSED: &str = "payment.closed";
 
@@ -180,6 +181,32 @@ fn commit_failed_transfer_refund(sql: &SqlStorage, act: &Act, now: i64) -> R<Val
     Ok(answer)
 }
 
+/// A read of a `refunded` record, in the read's transaction (slice P8b): one an operator closed as a failed debit whose
+/// PaymentIntent now reads `succeeded` had money arrive after all. It goes back to `needs_review`, `paid_after_close`,
+/// and its place in the pilot's ledger counts again; nothing is refunded or released by this. The close stays kept.
+pub(super) fn after_close_read(
+    sql: &SqlStorage,
+    row: &Value,
+    intent_status: Option<&str>,
+    now: i64,
+) -> R<()> {
+    let id = text(&row["id"]).ok_or_else(|| ApiError::internal("a payment without an ID"))?;
+    let finding = rows(
+        sql,
+        "SELECT finding FROM task_payment_close WHERE payment_id = ?",
+        vec![id.as_str().into()],
+    )?
+    .first()
+    .and_then(|r| text(&r["finding"]));
+    if !paid_after_close(status_of(row)?, finding.as_deref(), intent_status) {
+        return Ok(());
+    }
+    super::payment_operator::to_review(sql, row, REVIEW_PAID_AFTER_CLOSE, "podster", now)?;
+    super::payment_operator::owe_ledger_reopen(sql, &id, now)?;
+    log(&id, "paid_after_close");
+    Ok(())
+}
+
 fn provider_unavailable() -> ApiError {
     ApiError::api(502, "provider_unavailable")
 }
@@ -213,15 +240,23 @@ impl Workspace {
         let amount_refunded = charged["amount_refunded"]
             .as_i64()
             .ok_or_else(provider_unavailable)?;
-        // Every dispute on the charge, from a whole list, whenever Stripe or the room says there was one.
-        let dispute = if disputed || !row["dispute_status"].is_null() {
+        // Every dispute on the charge, from a whole list, whenever Stripe or the room says there was one, with the lost
+        // ones' amounts added up: a lost dispute for part of the charge gives the payer only that part back.
+        let (dispute, lost_disputed) = if disputed || !row["dispute_status"].is_null() {
             let (items, more) = stripe
                 .list(ListKind::DisputesByCharge, &charge)
                 .await
                 .map_err(unavailable)?;
-            dispute_from_list(items.iter().map(|d| d["status"].as_str()), more)
+            let seen: Vec<(Option<&str>, Option<i64>)> = items
+                .iter()
+                .map(|d| (d["status"].as_str(), d["amount"].as_i64()))
+                .collect();
+            (
+                dispute_from_list(seen.iter().map(|(status, _)| *status), more),
+                lost_amount(&seen),
+            )
         } else {
-            None
+            (None, Some(0))
         };
         // Every refund of the charge, from a whole list, whenever any of it was refunded.
         let settled = if amount_refunded > 0 {
@@ -237,7 +272,7 @@ impl Workspace {
         } else {
             false
         };
-        let read = CloseRead {
+        let mut read = CloseRead {
             intent_status: intent_read["status"].as_str(),
             charge_status: charged["status"].as_str(),
             charge_amount: charged["amount"].as_i64(),
@@ -245,8 +280,39 @@ impl Workspace {
             amount_refunded: Some(amount_refunded),
             refunds_settled: settled,
             dispute,
+            lost_disputed,
             transfers: listed.found(),
         };
+        // A failed debit's PaymentIntent that still `requires_payment_method` could be confirmed later: it's canceled first,
+        // which moves no money, under a key of the record's, the rows checked again before; then read again, and closed
+        // only once it reads `canceled`. A cancel that fails answers `provider_unavailable` and changes nothing.
+        let reread;
+        if cancel_first(&read, expected, row["transfer_id"].as_str()) {
+            close_rows(&sql, &act, now())?;
+            let path = policy::payment_intent_cancel_path(&intent)
+                .ok_or_else(|| refused(PaymentRefusal::Locked))?;
+            stripe
+                .write_taking(&path, &[], &act.payment, "cancel_intent", |answer| {
+                    policy::cancel_answer_matches(
+                        &intent,
+                        &Answer {
+                            id: answer["id"].as_str(),
+                            object: answer["object"].as_str(),
+                            livemode: answer["livemode"].as_bool(),
+                        },
+                    )
+                })
+                .await
+                .map_err(|_| {
+                    log(&act.payment, "close_cancel_failed");
+                    provider_unavailable()
+                })?;
+            reread = stripe
+                .read(ReadKind::PaymentIntent, &intent)
+                .await
+                .map_err(unavailable)?;
+            read.intent_status = reread["status"].as_str();
+        }
         let finding =
             close_finding(&read, expected, row["transfer_id"].as_str()).map_err(|refusal| {
                 log(&act.payment, "close_refused");

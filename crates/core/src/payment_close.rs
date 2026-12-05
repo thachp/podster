@@ -5,9 +5,12 @@
 //!   whose money is in doubt and which no other action may end. A transfer made from a charge whose money is in doubt
 //!   (a charge that failed or was for another amount, refunded in Stripe's Dashboard, or charged back by a lost dispute),
 //!   or a debit that failed after funding with no transfer made. Close moves no money: it records what Stripe holds, and
-//!   only when Stripe shows the payer has their money back (the debit failed, the charge was refunded in full and every
-//!   refund on it succeeded, or every dispute on it was lost), with the record's transfers listed whole and matching what
-//!   the room recorded. The record then ends `refunded` for accounting, final, and its place in the pilot's ledger closes.
+//!   only when Stripe shows the payer has their money back (the debit failed and its PaymentIntent is canceled, so it can't
+//!   be paid later; the charge was refunded in full and every refund on it succeeded; or every dispute on it was lost, for
+//!   amounts that with what was refunded cover the whole charge), with the record's transfers listed whole and matching
+//!   what the room recorded. A failed debit's PaymentIntent still `requires_payment_method` is canceled first
+//!   ([`cancel_first`]), which moves no money; and should money ever arrive for a record closed that way
+//!   ([`paid_after_close`]), the record goes back to review. The record then ends `refunded` for accounting, final, and its place in the pilot's ledger closes.
 //! - **An operator's refund of a `transfer_failed` record** ([`decide_failed_transfer_refund`]): slice P7's rules, once
 //!   Stripe's whole list of the record's transfers shows none, and once the attempt's last call is an hour old.
 //! - **The ledger's order** ([`ledger_applies`]): each reserve, close and reopen a room sends the pilot's ledger carries
@@ -139,11 +142,12 @@ fn quiet(last_called_at: Option<i64>, now: i64) -> bool {
 /// What Stripe showed a close: how the payer has their money back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CloseFinding {
-    /// The debit failed: the PaymentIntent needs a new payment method or was canceled, and the charge failed.
+    /// The debit failed: the charge failed and the PaymentIntent is canceled, so it can't be paid later.
     PaymentFailed,
     /// The charge was refunded in full, and every refund on it succeeded.
     ChargeRefunded,
-    /// Every dispute on the charge was lost: the card network gave the payer their money back.
+    /// Every dispute on the charge was lost, for amounts that with what was refunded cover the whole charge: the card
+    /// network gave the payer their money back.
     DisputeLost,
 }
 
@@ -171,6 +175,9 @@ pub struct CloseRead<'a> {
     pub refunds_settled: bool,
     /// What the disputes on the charge add up to, from a whole list; `None` when the charge has none.
     pub dispute: Option<DisputeSeen>,
+    /// The amounts of the lost disputes on the charge, added up from that whole list ([`lost_amount`]); `None` when any
+    /// lost one doesn't say its amount.
+    pub lost_disputed: Option<i64>,
     /// What Stripe's whole list of the record's transfers shows.
     pub transfers: TransferFound<'a>,
 }
@@ -194,24 +201,82 @@ pub fn close_finding(
     if read.dispute == Some(DisputeSeen::Open) {
         return Err(PaymentRefusal::Locked);
     }
-    let debit_failed = matches!(
-        read.intent_status,
-        Some("requires_payment_method" | "canceled")
-    ) && read.charge_status == Some("failed");
+    // A PaymentIntent still `requires_payment_method` could be confirmed later: only a canceled one is closed.
+    let debit_failed =
+        read.intent_status == Some("canceled") && read.charge_status == Some("failed");
     if debit_failed {
         return Ok(CloseFinding::PaymentFailed);
     }
+    let charge_amount = read.charge_amount.filter(|amount| *amount > 0);
     let refunded_in_full = read.charge_refunded == Some(true)
-        && read.charge_amount.is_some_and(|amount| amount > 0)
-        && read.amount_refunded == read.charge_amount
+        && charge_amount.is_some()
+        && read.amount_refunded == charge_amount
         && read.refunds_settled;
     if refunded_in_full {
         return Ok(CloseFinding::ChargeRefunded);
     }
-    if read.dispute == Some(DisputeSeen::Lost) {
+    // A lost dispute for part of the charge gives the payer only that part back: the lost amounts, with what was refunded
+    // (every refund settled), must cover the whole charge.
+    let refunded = match read.amount_refunded {
+        Some(0) => Some(0),
+        Some(amount) if amount > 0 && read.refunds_settled => Some(amount),
+        _ => None,
+    };
+    let covered = match (charge_amount, read.lost_disputed, refunded) {
+        (Some(charge), Some(lost), Some(refunded)) => lost.saturating_add(refunded) >= charge,
+        _ => false,
+    };
+    if read.dispute == Some(DisputeSeen::Lost) && covered {
         return Ok(CloseFinding::DisputeLost);
     }
     Err(PaymentRefusal::Locked)
+}
+
+/// The lost disputes' amounts on a charge, added up from Stripe's list of `(status, amount)`; `None` when a lost one
+/// doesn't say its amount, or says one that isn't positive.
+pub fn lost_amount(items: &[(Option<&str>, Option<i64>)]) -> Option<i64> {
+    let mut total: i64 = 0;
+    for (status, amount) in items {
+        if *status == Some("lost") {
+            total = total.saturating_add(amount.filter(|a| *a > 0)?);
+        }
+    }
+    Some(total)
+}
+
+/// Whether a close must cancel the record's PaymentIntent first: it still `requires_payment_method`, so it could be
+/// confirmed later, and Stripe's read otherwise supports closing it as a failed debit. Canceling moves no money; the
+/// close then reads the PaymentIntent again and goes ahead only once it reads `canceled`.
+pub fn cancel_first(
+    read: &CloseRead<'_>,
+    expected: CloseTransfer,
+    transfer_id: Option<&str>,
+) -> bool {
+    read.intent_status == Some("requires_payment_method")
+        && close_finding(
+            &CloseRead {
+                intent_status: Some("canceled"),
+                ..*read
+            },
+            expected,
+            transfer_id,
+        ) == Ok(CloseFinding::PaymentFailed)
+}
+
+/// Why a record closed as a failed debit goes back to review when its PaymentIntent later reads `succeeded`: money
+/// arrived for a record Podster called final, so its place in the pilot's ledger counts again and an operator decides.
+pub const REVIEW_PAID_AFTER_CLOSE: &str = "paid_after_close";
+
+/// Whether a read of a record that's `refunded` after a close (`finding`, what the close found) shows money arriving after
+/// all: one closed as a failed debit whose PaymentIntent now reads `succeeded`.
+pub fn paid_after_close(
+    status: Status,
+    finding: Option<&str>,
+    intent_status: Option<&str>,
+) -> bool {
+    status == Status::Refunded
+        && finding == Some(CloseFinding::PaymentFailed.name())
+        && intent_status == Some("succeeded")
 }
 
 /// Whether one page of Stripe's refunds of a charge shows them all settled: the whole list (`has_more` false), at least one,

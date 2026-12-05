@@ -202,6 +202,20 @@ pub fn read_answer_matches(kind: ReadKind, id: &str, answer: &Answer<'_>) -> boo
     answer.id == Some(id) && answer.object == Some(kind.object()) && test_mode
 }
 
+/// Where a failed debit's PaymentIntent is canceled (slice P8b), before an operator closes its record, so it can't be
+/// confirmed later. `None` if the ID isn't a PaymentIntent's. Canceling moves no money.
+pub fn payment_intent_cancel_path(intent: &str) -> Option<String> {
+    is_id_with(intent, "pi").then(|| format!("/v1/payment_intents/{intent}/cancel"))
+}
+
+/// Whether a cancel's answer is the PaymentIntent asked for, in test mode. Its status is read again before anything is
+/// decided on it.
+pub fn cancel_answer_matches(intent: &str, answer: &Answer<'_>) -> bool {
+    answer.id == Some(intent)
+        && answer.object == Some("payment_intent")
+        && answer.livemode == Some(false)
+}
+
 /// Where a connected account is made (slice P4).
 pub const ACCOUNTS_PATH: &str = "/v1/accounts";
 /// Where an Account Link is made (slice P4).
@@ -1290,6 +1304,41 @@ mod tests {
         assert!(!list_item_matches(
             ListKind::DisputesByCharge,
             &item("dp_1", "charge", Some(false))
+        ));
+    }
+
+    #[test]
+    fn a_payment_intent_is_canceled_at_its_own_path() {
+        let path = payment_intent_cancel_path("pi_9").unwrap();
+        assert_eq!(path, "/v1/payment_intents/pi_9/cancel");
+        let call = write(Some(KEY), &path, &[], "podster:pay_1:cancel_intent").unwrap();
+        assert_eq!(
+            call.url,
+            "https://api.stripe.com/v1/payment_intents/pi_9/cancel"
+        );
+        for bad in ["ch_9", "pi_9/../x", "pi_9?x=1", ""] {
+            assert_eq!(payment_intent_cancel_path(bad), None, "{bad}");
+        }
+        let answer = |id, object, livemode| Answer {
+            id: Some(id),
+            object: Some(object),
+            livemode,
+        };
+        assert!(cancel_answer_matches(
+            "pi_9",
+            &answer("pi_9", "payment_intent", Some(false))
+        ));
+        assert!(!cancel_answer_matches(
+            "pi_9",
+            &answer("pi_8", "payment_intent", Some(false))
+        ));
+        assert!(!cancel_answer_matches(
+            "pi_9",
+            &answer("pi_9", "payment_intent", Some(true))
+        ));
+        assert!(!cancel_answer_matches(
+            "pi_9",
+            &answer("pi_9", "charge", Some(false))
         ));
     }
 

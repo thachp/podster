@@ -3,7 +3,7 @@
 //
 //   node test-timing-check.mjs [--self-test] [--json] [file.spec.ts ...]
 //
-// It reports eight things:
+// It reports nine things:
 //
 // - sleep: a timer used as a wait.
 //   - `setTimeout` or `setInterval` inside a `new Promise(...)`, or awaited. That includes reaching it as
@@ -58,6 +58,11 @@
 //   `MIGRATIONS` changed what it meant and had to be bumped. Use `rewindTo(sql, step)` from apps/api/test/schema-steps.ts,
 //   which names the step the test puts back. Not a timing rule; it lives here because this check already reads every
 //   API test, and `npm test` and CI run it. It misses SQL built by concatenation or a template's expressions.
+// - split-clock: a token whose `iat` and `exp` each come from their own clock reading: `.setIssuedAt(...)` and
+//   `.setExpirationTime(...)` in one chain, or `iat` and `exp` in one object literal, each with a reading written in
+//   it. Two readings can fall either side of a second, so a 60-second token is sometimes signed for 61 seconds, which
+//   the API refuses. Read the clock once (`const now = Math.floor(Date.now() / 1000)`) and use it for both. It misses
+//   readings reached through a name, or a helper that reads the clock for one of the two.
 //
 // It reads every file under apps/api/test and apps/gateway/test, specs and the helpers and stand-ins beside them, whether a
 // spec imports them or not, and the web app's tests: every `*.test.ts` and `*.test.tsx` in apps/web and every file under
@@ -616,6 +621,25 @@ export async function analyze(source, { api = false, file = "spec.ts", path = nu
     }
   }
 
+  // Rule 9: a token's `iat` and `exp` from two readings of the clock, which can fall either side of a second.
+  const readsClock = (node) => Boolean(node) && [...every(node)].some(isNow);
+  const SPLIT = "a token's iat and exp each read the clock, and two readings can fall either side of a second: read it once for both";
+  for (const node of every(tree)) {
+    if (node.type === "CallExpression" && calleeName(node) === "setExpirationTime" && node.callee.type === "MemberExpression" && readsClock(node.arguments[0])) {
+      // Down the chain this call is made on, for `.setIssuedAt(...)` with its own reading.
+      for (let link = node.callee.object; link?.type === "CallExpression"; link = link.callee.type === "MemberExpression" ? link.callee.object : null) {
+        if (calleeName(link) === "setIssuedAt" && readsClock(link.arguments[0])) {
+          report(node.callee.property, "split-clock", SPLIT);
+          break;
+        }
+      }
+    }
+    if (node.type === "ObjectExpression") {
+      const value = (name) => node.properties.find((p) => p.type === "Property" && !p.computed && (p.key.name ?? p.key.value) === name)?.value;
+      if (readsClock(value("iat")) && readsClock(value("exp"))) report(value("exp"), "split-clock", SPLIT);
+    }
+  }
+
   makers.delete(null);
   const seen = new Set();
   return {
@@ -833,6 +857,8 @@ async function selfTest() {
   await expect("relative-rewind: rewindTo, an absolute version, another table's counter and a comment aren't", '// UPDATE schema_version SET version = version - 1\nrewindTo(sql, 47);\nsql.exec("UPDATE schema_version SET version = ?", 46);\nsql.exec("UPDATE schema_version SET version = 0");\nsql.exec("UPDATE serve_state SET version = version + 1");\n', [], { api: false, file: "apps/api/test/x.spec.ts" });
   await expect("relative-rewind: arithmetic behind parentheses, or with the number first", 'sql.exec("UPDATE schema_version SET version = (version - 1)");\nsql.exec("UPDATE schema_version SET version = 1 + version");\nsql.exec("update schema_version set version=( 12+version )");\nsql.exec("UPDATE schema_version SET version = ? + version", 2);\n', ["1: relative-rewind", "2: relative-rewind", "3: relative-rewind", "4: relative-rewind"], { api: false, file: "apps/api/test/x.spec.ts" });
   await expect("relative-rewind: a parenthesized absolute version, a number added to another column and another table's counter aren't", 'sql.exec("UPDATE schema_version SET version = (?)", 46);\nsql.exec("UPDATE schema_version SET version = (40)");\nsql.exec("UPDATE schema_version SET version = 1 + versions_seen");\nsql.exec("UPDATE serve_state SET version = 1 + version");\nsql.exec("UPDATE serve_state SET version = (version - 1)");\n', [], { api: false, file: "apps/api/test/x.spec.ts" });
+  await expect("split-clock: iat and exp from two readings, in a jose chain and in an object literal, as PR 967 fixed", 'const signed = await new SignJWT({ kind: "person" })\n  .setIssuedAt(Math.floor(Date.now() / 1000)).setExpirationTime(Math.floor(Date.now() / 1000) + 60).sign(key);\nconst claims = { sub: "per_a", iat: Math.floor(Date.now() / 1000),\n  exp: Math.floor(Date.now() / 1000) + 60 };\n', ["2: split-clock", "4: split-clock"]);
+  await expect("split-clock: one reading used for both, a fixed time and a reading for exp alone aren't", 'const now = Math.floor(Date.now() / 1000);\nconst signed = await new SignJWT({}).setIssuedAt(now).setExpirationTime(now + 60).sign(key);\nconst old = await new SignJWT({}).setIssuedAt(1_700_000_000).setExpirationTime(Math.floor(Date.now() / 1000) - 1).sign(key);\nconst claims = { iat: now, exp: now + 60 };\n', []);
   await expect("relative-rewind: a gateway test is outside the rule", 'sql.exec("UPDATE schema_version SET version = version - 1");\n', [], { api: false, file: "apps/gateway/test/x.spec.ts" });
   await expect("sleep: a web test in TSX, with JSX in it, is read", 'it("a", async () => {\n  render(<p>x</p>);\n  await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));\n});\n', ["3: sleep"], { api: false, file: "apps/web/components/x.test.tsx" });
   await expect("margin: a web test's wall-clock budget is a margin", 'const started = performance.now();\nshow(<p>x</p>);\nexpect(performance.now() - started).toBeLessThan(50);\n', ["3: margin"], { api: false, file: "apps/web/lib/x.test.tsx" });

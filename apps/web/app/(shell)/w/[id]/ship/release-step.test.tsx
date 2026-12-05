@@ -306,7 +306,7 @@ describe("a release that carries only variable changes (decision 277)", () => {
 });
 
 describe("where a release comes from (issue 835, slice R3)", () => {
-  const candidate = (over: Partial<Candidate> = {}): Candidate => ({ branch: "main", sha: SHA_A, taskId: "tsk_a", tasksSinceLive: ["tsk_a", "tsk_c"], liveReleaseId: REL_A, state: "ready", ...over });
+  const candidate = (over: Partial<Candidate> = {}): Candidate => ({ branch: "main", sha: SHA_A, taskId: "tsk_a", tasksSinceLive: ["tsk_a", "tsk_c"], liveTasks: [], liveReleaseId: REL_A, state: "ready", ...over });
   const showWith = (c: Candidate, titles: Record<string, string> = {}) => render(<ReleaseStep roomId="ws_1" plan={fromPreview} mayRelease managesPreview candidate={c} titles={titles} liveName="r12" liveCommit={SHA_B} />);
 
   it("names the branch, the commit and the tasks since the live release, titles as plain text, as the demo does", () => {
@@ -396,7 +396,7 @@ describe("where a release comes from (issue 835, slice R3)", () => {
 
 describe("a separate Release branch's candidate (issue 835, slice R5)", () => {
   const CANDIDATE = "c".repeat(40);
-  const branchCandidate: Candidate = { branch: "release", sha: CANDIDATE, taskId: null, tasksSinceLive: ["tsk_a"], liveReleaseId: REL_A, state: "ready" };
+  const branchCandidate: Candidate = { branch: "release", sha: CANDIDATE, taskId: null, tasksSinceLive: ["tsk_a"], liveTasks: [], liveReleaseId: REL_A, state: "ready" };
   const showCandidate = (plan: ReleasePlan, opts: { mayRelease?: boolean; managesPreview?: boolean } = {}) =>
     render(<ReleaseStep roomId="ws_1" plan={plan} mayRelease={opts.mayRelease ?? true} managesPreview={opts.managesPreview ?? true} candidate={branchCandidate} titles={{ tsk_a: "Spanish" }} liveName="r12" liveCommit={SHA_B} />);
 

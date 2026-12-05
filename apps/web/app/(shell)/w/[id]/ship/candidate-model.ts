@@ -13,6 +13,12 @@ export type Candidate = {
   sha: string | null;
   taskId: string | null;
   tasksSinceLive: string[];
+  /**
+   * The tasks the live release carries, by the room's own record of the Preview branch's merges (issue 951's staging check),
+   * for step 1. A task missing from it may still be live: the server leaves out a merge whose order it can't be sure of.
+   * Empty from a server from before the field.
+   */
+  liveTasks: string[];
   liveReleaseId: string | null;
   state: CandidateState;
 };
@@ -24,15 +30,18 @@ const isObject = (value: unknown): value is Record<string, unknown> => typeof va
 /** The read's answer, or null for one that failed, isn't there (a guest, release off) or isn't the contract's shape. */
 export function candidateOf(answer: { ok: true; data: unknown } | { ok: false } | null): Candidate | null {
   if (!answer || !answer.ok || !isObject(answer.data)) return null;
-  const { branch, sha, task_id, task_ids_since_live, live_release_id, state } = answer.data;
+  const { branch, sha, task_id, task_ids_since_live, live_task_ids, live_release_id, state } = answer.data;
   if (typeof branch !== "string" || !branch || typeof state !== "string" || !STATES.includes(state)) return null;
   if (sha !== null && (typeof sha !== "string" || !SHA.test(sha))) return null;
   if (!Array.isArray(task_ids_since_live) || !task_ids_since_live.every((id) => typeof id === "string")) return null;
+  const liveTasks = live_task_ids === undefined ? [] : live_task_ids;
+  if (!Array.isArray(liveTasks) || !liveTasks.every((id) => typeof id === "string")) return null;
   return {
     branch,
     sha,
     taskId: typeof task_id === "string" ? task_id : null,
     tasksSinceLive: task_ids_since_live as string[],
+    liveTasks: liveTasks as string[],
     liveReleaseId: typeof live_release_id === "string" ? live_release_id : null,
     state: state as CandidateState,
   };

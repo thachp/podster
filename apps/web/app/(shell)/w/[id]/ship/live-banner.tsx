@@ -23,7 +23,8 @@ export function LiveBanner({ roomId, now, mayGoBack }: { roomId: string; now: Re
   const { live, goBackTo: target } = now;
   if (!live) return null;
   const heading = liveHeading(live);
-  const since = live.release.finishedAt;
+  // When it went live, as the demo's "since Tuesday" says it; a release live again after a go-back is its own release.
+  const since = live.release.servedAt;
   const detail = [
     live.host ? visibleText(live.host) : null,
     live.againOf ? `put back as ${releaseInSentence(live.release)}` : null,

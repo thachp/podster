@@ -261,7 +261,7 @@ describe("where the release stands now (gap item 4)", () => {
 
   it("shows the live banner with its host, Open live site and Go back to the newest replaced release, which asks for a rollback", async () => {
     owner();
-    releases(rec(4, "awaiting_confirmation", true, { finished_at: Date.UTC(2026, 10, 24, 9, 0) }), rec(3, "replaced"));
+    releases(rec(4, "awaiting_confirmation", true, { served_at: Date.UTC(2026, 10, 24, 9, 0) }), rec(3, "replaced"));
     state.replies.set("/api/v1/workspaces/ws_1/app", { ok: true, data: { live: true, release_id: ID(4), kind: "static", store: { exists: false, state: null }, hosts: [{ host: "k3v9q2.apps.example", kind: "default" }] } });
     await show();
     const banner = screen.getByRole("region", { name: "Release 4 is live" });
@@ -377,6 +377,50 @@ describe("where the release stands now (gap item 4)", () => {
     const { container } = await show();
     const results = await axe.run(container, { rules: { "color-contrast": { enabled: false } } });
     expect(results.violations.map((violation) => violation.id)).toEqual([]);
+  });
+});
+
+describe("a member in a room with a separate Release branch (issue 951's staging check)", () => {
+  const ID = (n: number) => `rel_${n.toString(16).padStart(32, "0")}`;
+  const SHA_C = "c".repeat(40);
+  const PROMOTED = "d".repeat(40);
+  const at = (h: number, m: number) => Date.UTC(2026, 11, 5, h, m);
+  // r1 released tsk_a and was replaced when r2 went live. r2 is a promotion's merge commit, which no task names, carrying
+  // tsk_a and tsk_b. tsk_c merged on the Preview branch after it and isn't promoted.
+  const r1 = { id: ID(1), number: 1, task_id: "tsk_a", commit_sha: SHA_A, state: "replaced", served: false, requested_at: at(5, 0), approved_at: at(5, 2), served_at: at(5, 4), finished_at: at(6, 31), rollback_to: null, failure_code: null };
+  const r2 = { id: ID(2), number: 2, task_id: null, commit_sha: PROMOTED, state: "served", served: true, requested_at: at(5, 36), approved_at: at(5, 37), served_at: at(6, 31), finished_at: null, rollback_to: null, failure_code: null };
+  const member = (candidate: Record<string, unknown> | null) => {
+    owner({ tasks: [task("tsk_c", "Khmer"), task("tsk_b", "Spanish"), task("tsk_a", "French")], statuses: { tsk_a: status(SHA_A, 100), tsk_b: status(SHA_B, 200), tsk_c: status(SHA_C, 300) } });
+    state.replies.set("/api/v1/workspaces/ws_1/release-config", { ok: false, status: 403, code: "not_allowed" });
+    state.replies.set("/api/v1/workspaces/ws_1/releases", { ok: true, data: { releases: [r2, r1], next_cursor: null } });
+    if (candidate) state.replies.set("/api/v1/workspaces/ws_1/release-candidate", { ok: true, data: { branch: "release", sha: PROMOTED, preview_sha: SHA_C, task_id: null, task_ids_since_live: [], live_release_id: ID(2), verified_at: 5, state: "ready", ...candidate } });
+  };
+  const approved = () => within(screen.getByRole("list", { name: "Approved, not live yet" })).getAllByRole("listitem").map((item) => item.textContent);
+
+  it("lists in step 1 only the work the live release doesn't carry, by the server's record", async () => {
+    member({ live_task_ids: ["tsk_b", "tsk_a"] });
+    await show();
+    expect(state.asked).toContain("/api/v1/workspaces/ws_1/release-candidate");
+    expect(approved()).toEqual([expect.stringContaining("Khmer")]);
+    // Step 3 still names no branch to a member: where a release comes from stays the owner's and admins'.
+    expect(document.body).not.toHaveTextContent("From release at");
+  });
+
+  it("keeps every merge in step 1 where the server names another release live, or none", async () => {
+    member({ live_task_ids: ["tsk_b", "tsk_a"], live_release_id: ID(1) });
+    await show();
+    expect(approved()).toHaveLength(3);
+  });
+
+  it("times each History row by when it went live, as the demo's rows do", async () => {
+    member({ live_task_ids: ["tsk_b", "tsk_a"] });
+    await show();
+    const [live, replaced] = within(screen.getByRole("list", { name: "Release history" })).getAllByRole("listitem");
+    expect(live.textContent).toMatch(/^r2ddddddd.*Dec 5, 6:31 AM UTC.*Live$/);
+    expect(live).not.toHaveTextContent("5:36 AM");
+    expect(replaced.textContent).toMatch(/^r1aaaaaaa.*Dec 5, 5:04 AM UTC.*Replaced by a later release/);
+    expect(replaced).not.toHaveTextContent("6:31 AM");
+    expect(screen.getByRole("region", { name: "Release 2 is live" })).toHaveTextContent("since Dec 5, 6:31 AM UTC");
   });
 });
 

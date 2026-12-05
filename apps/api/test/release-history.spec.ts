@@ -122,16 +122,16 @@ async function history(r: Room) {
 }
 const record = (n: number, number: number | null, fields: Record<string, unknown> = {}) => ({
   id: rel(n), number, task_id: "tsk_rh_b", commit_sha: SHA(n), state: "awaiting_approval", served: false, requested_at: 1000 + n,
-  approved_at: null, finished_at: null, rollback_to: null, failure_code: null, ...fields,
+  approved_at: null, served_at: null, finished_at: null, rollback_to: null, failure_code: null, ...fields,
 });
 const expected = (numbered: boolean) => {
   const at = (number: number) => (numbered ? number : null);
   return {
     6: record(6, at(5), { state: "awaiting_confirmation", approved_at: 2006 }),
     5: record(5, at(4), { task_id: "tsk_rh_a", commit_sha: SHA(1), rollback_to: rel(1) }),
-    4: record(4, at(3), { state: "served", served: true, approved_at: 2004 }),
+    4: record(4, at(3), { state: "served", served: true, approved_at: 2004, served_at: 3004 }),
     2: record(2, at(2), { task_id: "tsk_rh_a", state: "failed", finished_at: 3002, failure_code: "release_epoch_moved" }),
-    1: record(1, at(1), { state: "replaced", approved_at: 2001, finished_at: 3001 }),
+    1: record(1, at(1), { state: "replaced", approved_at: 2001, served_at: 3000, finished_at: 3001 }),
   };
 };
 

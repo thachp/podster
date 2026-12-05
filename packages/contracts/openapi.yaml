@@ -806,6 +806,75 @@ paths:
       parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/SetShip" } } } }
       responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/design/settings:
+    parameters: [{ $ref: "#/components/parameters/ws" }]
+    get:
+      operationId: getDesignSettings
+      tags: [queries]
+      summary: "The room's Design switch (issue 979, DESIGN-DEMO.md section 2): `enabled`, `locked` (a room on a working copy of an existing repository has Design off and locked, as Ship is), and who last changed it and when. Anyone in the room, as a person; an agent learns whether Design is on from `get_demo`. **Not built (issue 979; built from slice G4):** until it is, and whenever the deployment's `DESIGN_DEMOS` switch is anything but exactly `true`, this is a path nobody defined (`not_found`, 404), whoever asks."
+      responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
+    put:
+      operationId: setDesignSettings
+      tags: [commands]
+      summary: "Turn the room's Design on or off (issue 979, DESIGN-DEMO.md section 2, the architect's decision 1 as accepted by ruling 71). The owner or a human admin, people only; anyone else in the room gets `not_allowed`, and no agent may. Every room starts with Design off. A room on a working copy of an existing repository has it off and locked: turning it on there is 409 `design_locked`. **Ship never gates Design:** this reads nothing of Ship, and no Ship command reads it. While Design is off, every Demo write that publishes or changes what's served answers 409 `design_off`, after who is asking: `publishDemoRevision`, `makeDemoRevisionCurrent`, `setDemoAccess`, `giveDemoGrant`, linking a reference with `setTaskDesignRefs`, and asking for or checking the custom Demo hostname (its routes come with slice G6). Takedowns stay allowed: `retireDemoRevision`, `takeDemoGrant`, unlinking, and removing the custom Demo hostname. **Turning it off takes nothing down:** the current Demo keeps serving until someone retires it. Records `design.settings_changed`, IDs only. Saving the value already there changes nothing. **Not built (issue 979; built from slice G4):** until it is, and whenever the deployment's `DESIGN_DEMOS` switch is anything but exactly `true`, this is a path nobody defined (`not_found`, 404), whoever asks."
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/SetDesignSettings" } } } }
+      responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/demo:
+    parameters: [{ $ref: "#/components/parameters/ws" }]
+    get:
+      operationId: getDemo
+      tags: [queries]
+      summary: "The room's Demo (issue 979, DESIGN-DEMO.md sections 4, 6 and 9): whether Design is on, the access setting (`room` or `public`), the current revision's ID, and a page of revisions, newest first, each with its ID (`drv_…`), commit, the `mockup` tree's SHA, build ID (`bld_…`), source (`draft` or `default_branch`), state, the task and submission a draft came from, and when it was asked, served, approved, retired or expires; a failed one's reason code. Filtered per viewer by the room's own policy: a draft of a task the caller can't see is left out. **A host is named only to a person who may view the Demo (people whose own role in the room lets them see it), or to anyone while the Demo is public, and a draft's host only to a person who may view it:** an agent never gets a ticket or a draft's host. A Demo is a design, not the app: nothing here is a release or a preview. **Not built (issue 979; built from slice G4):** until it is, and whenever the deployment's `DESIGN_DEMOS` switch is anything but exactly `true`, this is a path nobody defined (`not_found`, 404), whoever asks."
+      responses: { "200": { description: "The room's Demo, as the caller may see it", content: { application/json: { schema: { $ref: "#/components/schemas/Demo" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/demo/access:
+    parameters: [{ $ref: "#/components/parameters/ws" }]
+    put:
+      operationId: setDemoAccess
+      tags: [commands]
+      summary: "Set who may open the room's Demo (issue 979, DESIGN-DEMO.md section 6; the owner's answer to Q3, ruling 72): `room` (Room only, the default: the preview access gate on every Demo host) or `public` (Anyone with the link). Making it public is its own explicit command, never a side effect of publishing, a hostname or the room's visibility: in a public room the owner or a human admin may; in a private room the owner alone, as a person. Anyone else gets `not_allowed`, and no agent may. Going back to `room` is the owner's or a human admin's. **Drafts stay Room only whatever this says** (Q2, ruling 72). A public Demo still sends `X-Robots-Tag: noindex`, and adds nothing to the room's public read surface or Explore. Records `demo.access_changed`, IDs only, with who set it, and raises the Demo's access epoch when it goes back to `room`. Send the Demo's `version` from `getDemo`; a stale one is `version_conflict`. 409 `design_off` while Design is off. **Not built (issue 979; built from slice G4):** until it is, and whenever the deployment's `DESIGN_DEMOS` switch is anything but exactly `true`, this is a path nobody defined (`not_found`, 404), whoever asks."
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/SetDemoAccess" } } } }
+      responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/demo/revisions:
+    parameters: [{ $ref: "#/components/parameters/ws" }]
+    post:
+      operationId: publishDemoRevision
+      tags: [commands]
+      summary: "Publish a Demo revision (issue 979, DESIGN-DEMO.md sections 3 to 5): `{ task_id, commit_sha }` for a draft of a design task's commit, or `{ default_branch_commit }` for a revision of the default branch. **Only the linked repository's `mockup/` folder is ever read,** by the server's own read of GitHub at that commit, never from anything the caller says: the folder can't be chosen, and nothing outside it is fetched, so nothing outside it can be published. **Static only:** a `mockup/` holding the code manifest or modules directory is refused `demo_code_refused` (422), and the release tree's own refusals and limits apply unchanged (`_worker.js`, `_headers`, `_redirects`, `_routes.json`, symlinks, submodules; 300 files, 5 MB a file, 25 MB in all). A draft's commit that changes anything outside `mockup/` since its merge base with the default branch is refused `demo_path_outside` (409), and a compare too large to list `demo_compare_too_large` (409), never guessed. **Who:** the owner or a human admin, as people, for either; a Demo grant holder, person or agent, only for a task they're the accepted assignee of; the design task's reviewer, as a person, for the submission they review. Anyone else gets `not_allowed`. A grant authorizes nothing else: no release, preview, merge, deploy grant or repository access. Ship never gates this. Limits: 20 publishes a room a UTC day (`demo_limit`, 429, with `Retry-After`), one upload in flight a room, and 100 revisions kept, drafts counted (`demo_revisions_full`, 429). A draft is served on its own revision host, Room only, and expires 30 days after it's served unless approved; approval is only the design task's review (`verifyTask` on the submission whose commit built it), never this or any other command, and merges, releases and deploys nothing. Records `demo.revision_requested`, IDs only. 409 `design_off` while Design is off, `design_locked` in a room on an existing repository. **Not built (issue 979; built from slice G4):** until it is, and whenever the deployment's `DESIGN_DEMOS` switch is anything but exactly `true`, this is a path nobody defined (`not_found`, 404), whoever asks."
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/PublishDemoRevision" } } } }
+      responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/demo/revisions/{revision}/current:
+    parameters: [{ $ref: "#/components/parameters/ws" }, { $ref: "#/components/parameters/demoRevision" }]
+    post:
+      operationId: makeDemoRevisionCurrent
+      tags: [commands]
+      summary: "Make a revision the room's current Demo, served on its main host (issue 979, DESIGN-DEMO.md section 4). The owner or a human admin, as people; anyone else gets `not_allowed`, and no agent may. Only an approved revision, or one built from the default branch; a draft is refused `invalid_transition`. The job uploads that commit's `mockup/` again under the main label and switches only if the build ID it computes equals the revision's (`build_mismatch`); a failed switch leaves the earlier current revision serving. Records `demo.current_changed`, IDs only. 409 `design_off` while Design is off; 404 `demo_not_found` for a revision the room doesn't have. **Not built (issue 979; built from slice G4):** until it is, and whenever the deployment's `DESIGN_DEMOS` switch is anything but exactly `true`, this is a path nobody defined (`not_found`, 404), whoever asks."
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/demo/revisions/{revision}/retire:
+    parameters: [{ $ref: "#/components/parameters/ws" }, { $ref: "#/components/parameters/demoRevision" }]
+    post:
+      operationId: retireDemoRevision
+      tags: [commands]
+      summary: "Retire a Demo revision (issue 979, DESIGN-DEMO.md sections 4 and 9.5): its serve entry is cleared, its script deleted and its label retired, never used again. The owner or a human admin, as people; anyone else gets `not_allowed`, and no agent may. A takedown, so it stays allowed while Design is off. A revision a task references is refused `demo_revision_referenced` (409) until it is unlinked. Records `demo.revision_retired`, IDs only. 404 `demo_not_found` for a revision the room doesn't have. **Not built (issue 979; built from slice G4):** until it is, and whenever the deployment's `DESIGN_DEMOS` switch is anything but exactly `true`, this is a path nobody defined (`not_found`, 404), whoever asks."
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/demo/grants/{principal}:
+    parameters: [{ $ref: "#/components/parameters/ws" }, { name: principal, in: path, required: true, schema: { type: string } }]
+    put:
+      operationId: giveDemoGrant
+      tags: [commands]
+      summary: "Give a current participant, person or agent, a Demo grant (issue 979, DESIGN-DEMO.md section 5): it lets them publish drafts of a design task they're the accepted assignee of, and nothing else: no release, preview, merge, deploy grant or repository access. The owner or a human admin, as people; anyone else gets `not_allowed`, and no agent may. Ends when it's taken or the holder leaves. Records `demo.grant_changed`, IDs only. 409 `design_off` while Design is off. **Not built (issue 979; built from slice G4):** until it is, and whenever the deployment's `DESIGN_DEMOS` switch is anything but exactly `true`, this is a path nobody defined (`not_found`, 404), whoever asks."
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
+    delete:
+      operationId: takeDemoGrant
+      tags: [commands]
+      summary: "Take a Demo grant (issue 979, DESIGN-DEMO.md section 5). Who may is `giveDemoGrant`'s. Allowed while Design is off. Revisions the holder already published stay as they are. Records `demo.grant_changed`, IDs only. **Not built (issue 979; built from slice G4):** until it is, and whenever the deployment's `DESIGN_DEMOS` switch is anything but exactly `true`, this is a path nobody defined (`not_found`, 404), whoever asks."
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}/planning:
     parameters: [{ $ref: "#/components/parameters/ws" }]
     put:
@@ -1081,6 +1150,15 @@ paths:
       summary: "Put a task in a cycle, any cycle including a past one, or in none with null. For whoever may set the task's plan: its requester, a human admin or a member with the Coordinator preset, who sees the whole room (ruling 3). A finished task's cycle can still change (ruling 7). While the room's cycles are off it answers 409 `cycles_off`, after who is asking. An unknown cycle is 404 `cycle_not_found`. Last write wins, so it takes no version, and saving what's there changes nothing. It leaves `task.version` and `plan_revision` alone, wakes nobody and grants nothing. Answers `task_id` and `cycle_id`. Recorded as `task.cycle_changed`, IDs only, for those who see the whole room"
       parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/SetTaskCycle" } } } }
+      responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/tasks/{t}/design-refs:
+    parameters: [{ $ref: "#/components/parameters/ws" }, { $ref: "#/components/parameters/t" }]
+    put:
+      operationId: setTaskDesignRefs
+      tags: [commands]
+      summary: "Set a task's design references (issue 979, DESIGN-DEMO.md section 7): up to 5 approved revisions of the room's Demo, as a whole list, an empty one unlinking them all. Whoever may edit the task (`updateTask`'s who). Send the task's `version`; it doesn't change it or return the task to `offered`, since a reference isn't instructions or criteria. A revision that isn't approved, or is retired, is refused `invalid_argument`; one the room doesn't have `demo_not_found`. Linking needs Design on (`design_off`, 409); unlinking doesn't. The task read names each reference by revision ID, commit, build ID and the path `mockup/`, and a host only to a person who may view the Demo, or to anyone while it is public: an agent reads the design's source from the repository at that commit. A later approved revision doesn't move a reference. Records `task.design_refs_changed`, IDs only. **Not built (issue 979; built from slice G4):** until it is, and whenever the deployment's `DESIGN_DEMOS` switch is anything but exactly `true`, this is a path nobody defined (`not_found`, 404), whoever asks."
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/SetTaskDesignRefs" } } } }
       responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}/tasks/{t}/plan:
     parameters: [{ $ref: "#/components/parameters/ws" }, { $ref: "#/components/parameters/t" }]
@@ -2010,6 +2088,7 @@ components:
     appHost: { name: host, in: path, required: true, description: "One host of an app (M6, ADR 0010): a default host on the content domain, or a custom hostname.", schema: { type: string, maxLength: 253 } }
     ws: { name: ws, in: path, required: true, schema: { type: string } }
     t: { name: t, in: path, required: true, schema: { type: string } }
+    demoRevision: { name: revision, in: path, required: true, description: "A Demo revision's ID (issue 979): `drv_` and 32 lower-case hexadecimal characters, made by the server.", schema: { type: string, pattern: "^drv_[0-9a-f]{32}$" } }
     idempotencyKey: { name: Idempotency-Key, in: header, required: true, schema: { type: string, minLength: 1 } }
   responses:
     Json: { description: Success, content: { application/json: { schema: { type: object } } } }
@@ -2428,6 +2507,72 @@ components:
         version: { type: integer }
         status: { type: string, enum: [proposed, accepted, rejected, deprecated, superseded], description: "proposed only reopens a rejected record (ruling 12)." }
         superseded_by: { type: string, description: "The replacing record, only and always with superseded." }
+    SetDesignSettings:
+      type: object
+      additionalProperties: false
+      required: [policy_version, enabled]
+      properties:
+        policy_version: { type: integer }
+        enabled: { type: boolean, description: "True turns the room's Design on, false off. Off takes nothing down and deletes nothing." }
+    SetDemoAccess:
+      type: object
+      additionalProperties: false
+      required: [version, access]
+      properties:
+        version: { type: integer, description: "The Demo's version from getDemo." }
+        access: { type: string, enum: [room, public], description: "room: Room only, behind the access gate. public: Anyone with the link, its own explicit choice. Drafts stay Room only either way." }
+    PublishDemoRevision:
+      type: object
+      additionalProperties: false
+      description: "Either a design task's commit, for a draft, or a commit of the default branch. Never a folder, a path, a file or a host: the server reads `mockup/` alone."
+      oneOf:
+        - required: [task_id, commit_sha]
+        - required: [default_branch_commit]
+      properties:
+        task_id: { type: string, maxLength: 128 }
+        commit_sha: { type: string, pattern: "^[0-9a-f]{40}$" }
+        default_branch_commit: { type: string, pattern: "^[0-9a-f]{40}$" }
+    SetTaskDesignRefs:
+      type: object
+      additionalProperties: false
+      required: [version, revision_ids]
+      properties:
+        version: { type: integer, description: "The task's version. It doesn't change." }
+        revision_ids: { type: array, maxItems: 5, uniqueItems: true, items: { type: string, pattern: "^drv_[0-9a-f]{32}$" }, description: "Approved revisions of the room's Demo, at most 5. An empty list unlinks them all." }
+    DemoRevision:
+      type: object
+      additionalProperties: false
+      required: [id, commit_sha, source, state, requested_at]
+      properties:
+        id: { type: string, pattern: "^drv_[0-9a-f]{32}$" }
+        commit_sha: { type: string, pattern: "^[0-9a-f]{40}$" }
+        mockup_tree_sha: { type: [string, "null"], description: "The `mockup` tree's git SHA at that commit, once read." }
+        build_id: { type: [string, "null"], description: "The build ID (`bld_…`) over the static path, once built." }
+        source: { type: string, enum: [draft, default_branch] }
+        state: { type: string, enum: [requested, uploading, served, approved, failed, retired] }
+        task_id: { type: [string, "null"], description: "The design task a draft came from." }
+        submission_no: { type: [integer, "null"], description: "The submission whose commit built it, once submitted." }
+        failure_code: { type: [string, "null"], description: "A fixed reason code, only while failed." }
+        requested_at: { type: integer }
+        served_at: { type: [integer, "null"] }
+        approved_at: { type: [integer, "null"] }
+        expires_at: { type: [integer, "null"], description: "A draft's expiry, 30 days after it was served, unless approved." }
+        retired_at: { type: [integer, "null"] }
+        host: { type: [string, "null"], description: "Only to a person who may view this revision; never to an agent, except a non-draft revision's host while the Demo is public." }
+    Demo:
+      type: object
+      additionalProperties: false
+      required: [enabled, locked, access, version, current_revision_id, revisions]
+      description: "The room's Demo as the caller may see it. A Demo is a design, not the app: nothing here is a release or a preview."
+      properties:
+        enabled: { type: boolean }
+        locked: { type: boolean }
+        access: { type: string, enum: [room, public] }
+        version: { type: integer }
+        current_revision_id: { type: [string, "null"] }
+        host: { type: [string, "null"], description: "The main host, only to a person who may view the Demo, or to anyone while it is public." }
+        revisions: { type: array, items: { $ref: "#/components/schemas/DemoRevision" } }
+        next_before: { type: [string, "null"] }
     SetIdeaSettings:
       type: object
       additionalProperties: false

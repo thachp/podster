@@ -908,6 +908,8 @@ const S = {
   payee: { approved: true, flow: 'none', back: false }, payer: { approved: true },
   // Ideas (issue 919, IDEAS.md phase 1): off by default; as = whom the Ideas page is shown as (demo only).
   ideas: { on: false, ever: false, agents: false, agentsEver: false, limit: 3, as: 'elena', tab: 'inbox', f: 'new', list: [], blocked: [], sel: null, act: null, acc: null, rej: '', dup: '', ask: null, race: null, form: null }, personSel: 'rosa',
+  // Design and the Demo site (issue 979, DESIGN-DEMO.md): off by default; as = whom the Design page is shown as (demo only).
+  design: { on: false, ever: false, as: 'elena', access: 'room', accessBy: '', accessAt: '', accessAsk: null, revs: [], current: null, refs: {}, grants: [], grantPick: null, host: null, hostDraft: '', ask: null, pubAsk: false, mainCommit: '5549cbf95a2a9eca821bd00636fe68f87f05857b', today: 0, tc: { commit: '' }, revF: 'live', refOpen: false, refPick: null, offBy: 'Elena Lopez', seq: 0 },
   // Testing (issue 976, TESTING.md): off by default; as = whom Testing is shown as (demo only); reports newest first; testers by task.
   testing: { on: false, ever: false, as: 'elena', f: 'all', reports: [], testers: {}, open: null, form: null, pick: null, link: null, linkT: null, fu: null, erase: null },
   // Deliverable (issue 977, DELIVERABLES.md, ruling 81): what each task asks its contributor to hand in. of = saved value by task (none = Not specified);
@@ -996,10 +998,10 @@ function orderTracker(interactive) {
 /* ---------- Account menu ---------- */
 function me() { return isK() ? { av: 'SR', name: 'Sam Rivera', email: 'sam@example.com' } : S.as === 'marco' ? { av: 'MD', name: 'Marco Diaz', email: 'marco@bakeryonelm.example' } : { av: 'EL', name: 'Elena Lopez', email: 'elena@bakeryonelm.example' }; }
 const member = () => !isK() && S.as === 'marco';
-const OWNER_ACTS = ['ideas-toggle', 'tst-toggle', 'ideas-agents-toggle', 'cycles-toggle', 'decisions-toggle', 'cycle-new', 'cycle-edit', 'cycle-end', 'cycle-move', 'release-ask', 'release-go', 'prev-ask', 'prev-go', 'pub-open', 'prev-host-rm', 'rb-ask', 'rb-go', 'rb-redo', 'pol-toggle', 'pol-set', 'pol-host-rm', 'pol-save', 'repo-toggle', 'repo-ask', 'repo-on', 'repo-sam-no', 'invite-open', 'arch-ask', 'unarchive', 'env-add', 'env-edit', 'env-rm', 'dom-rm', 'dom-check', 'perm-open', 'plan-open', 'org-invite', 'org-role', 'org-edit', 'org-del', 'del-ask', 'spec-grant', 'spec-save', 'ship-toggle', 'ship-off-go', 'ship-settings', 'br-edit', 'br-ask', 'br-go', 'br-retry', 'promote-ask', 'promote-go', 'cand-preview', 'stale-newest'];
+const OWNER_ACTS = ['design-toggle', 'ideas-toggle', 'tst-toggle', 'ideas-agents-toggle', 'cycles-toggle', 'decisions-toggle', 'cycle-new', 'cycle-edit', 'cycle-end', 'cycle-move', 'release-ask', 'release-go', 'prev-ask', 'prev-go', 'pub-open', 'prev-host-rm', 'rb-ask', 'rb-go', 'rb-redo', 'pol-toggle', 'pol-set', 'pol-host-rm', 'pol-save', 'repo-toggle', 'repo-ask', 'repo-on', 'repo-sam-no', 'invite-open', 'arch-ask', 'unarchive', 'env-add', 'env-edit', 'env-rm', 'dom-rm', 'dom-check', 'perm-open', 'plan-open', 'org-invite', 'org-role', 'org-edit', 'org-del', 'del-ask', 'spec-grant', 'spec-save', 'ship-toggle', 'ship-off-go', 'ship-settings', 'br-edit', 'br-ask', 'br-go', 'br-retry', 'promote-ask', 'promote-go', 'cand-preview', 'stale-newest'];
 function memberView(html, what) {
   if (!member()) return html;
-  html = html.replace(new RegExp('data-act="(' + OWNER_ACTS.join('|') + ')"', 'g'), 'disabled aria-disabled="true" title="Only Elena can do this" data-act="$1"').replace(/title="Only Elena can do this" data-act="(cycles-toggle|decisions-toggle|tst-toggle)"/g, 'title="Only Elena or a human admin can do this" data-act="$1"').replace(/title="Only Elena can do this" data-act="(br-edit|br-ask|br-go|br-retry|promote-ask|promote-go|cand-preview)"/g, 'title="Only Elena or a human admin can do this" data-act="$1"').replace(/title="Only Elena can do this" data-act="(ship-toggle|ship-settings)"/g, 'title="Only Elena or a human admin can do this" data-act="$1"').replace(/data-act-change="(pol-sel)"/g, 'disabled data-act-change="$1"').replace(/<form class="row" data-form="(pol-host|dom-add|prev-host)"/g, '<form class="row" style="display:none" data-form="$1"');
+  html = html.replace(new RegExp('data-act="(' + OWNER_ACTS.join('|') + ')"', 'g'), 'disabled aria-disabled="true" title="Only Elena can do this" data-act="$1"').replace(/title="Only Elena can do this" data-act="(cycles-toggle|decisions-toggle|design-toggle|tst-toggle)"/g, 'title="Only Elena or a human admin can do this" data-act="$1"').replace(/title="Only Elena can do this" data-act="(br-edit|br-ask|br-go|br-retry|promote-ask|promote-go|cand-preview)"/g, 'title="Only Elena or a human admin can do this" data-act="$1"').replace(/title="Only Elena can do this" data-act="(ship-toggle|ship-settings)"/g, 'title="Only Elena or a human admin can do this" data-act="$1"').replace(/data-act-change="(pol-sel)"/g, 'disabled data-act-change="$1"').replace(/<form class="row" data-form="(pol-host|dom-add|prev-host)"/g, '<form class="row" style="display:none" data-form="$1"');
   return '<div class="confirm" style="flex-direction:row;align-items:center;gap:12px;flex-wrap:wrap"><span class="av" style="width:24px;height:24px;font-size:10px">MD</span><span style="flex:1;min-width:200px">You\'re a member here. Only Elena can ' + what + '.</span><button class="btn ghost" style="height:30px" data-act="toast" data-msg="Message sent to Elena.">Ask Elena</button></div>' + html;
 }
 function userMenu() {
@@ -1281,11 +1283,11 @@ function taskPage(sheet) {
   const t = T(S.taskId) || T(18);
   const qOpen = t.id === 19 && S.q.state === 'open';
   const act = t.blocked ? '<button class="btn primary" data-act="take-back" data-id="' + t.id + '">Take the task back</button>'
-    : t.stage === 'review' ? '<a class="btn need" href="#review">Review it</a>'
+    : t.stage === 'review' && !t.design ? '<a class="btn need" href="#review">Review it</a>'
     : t.id === 20 && t.stage === 'planned' ? '<a class="btn primary" href="#find">Find a tester</a>'
     : t.ship === 'ready' && !shipOff() ? '<a class="btn primary" href="#ship">Release it</a>' : '';
   const locked = t.stage === 'review' || t.stage === 'done';
-  const AS = [['Coding Agent', '</>', 'Frontend engineer \u00b7 run by Sam Rivera'], ['Planner', 'PM', 'Product manager \u00b7 plans, doesn\'t build'], ['Nobody yet', '', 'Unassigned']];
+  const AS = [['Coding Agent', '</>', 'Frontend engineer \u00b7 run by Sam Rivera'], ['Planner', 'PM', 'Product manager \u00b7 plans, doesn\'t build'], ['Nobody yet', '', 'Unassigned']].concat(t.design ? [['Design Agent', 'UX', 'UI/UX designer \u00b7 connected over MCP']] : []);
   const cur = AS.find((a) => a[0] === t.who) || AS[2];
   const assignee = '<span class="asg-wrap"><button class="assignee" data-act="assign-open" aria-haspopup="listbox" aria-expanded="' + !!S.assignOpen + '"' + (locked ? ' disabled title="Can\'t change once the work is submitted"' : '') + '>' +
     (cur[1] ? '<span class="av agent" style="width:22px;height:22px;font-size:9px">' + esc(cur[1]) + '</span>' : '<span class="av" style="width:22px;height:22px;background:transparent;border:1.5px dashed var(--line)"></span>') + '<span>' + (cur[0] === 'Nobody yet' ? 'Unassigned' : cur[0]) + '</span>' + (locked ? '' : '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>') + '</button>' +
@@ -1293,7 +1295,7 @@ function taskPage(sheet) {
   const nextCard = (need, kind, body, btns) => '<div class="next' + (need ? ' need' : '') + '"><span class="kind">' + (need ? '<span class="dot" style="background:var(--need)"></span>' : '') + kind + '</span>' + (body ? '<span class="nbody">' + body + '</span>' : '') + (btns ? '<div class="nbtns">' + btns + '</div>' : '') + '</div>';
   const next = qOpen ? nextCard(true, 'Coding Agent asks you', Q_TEXT, Q_OPTS.map((o, i) => '<button class="btn" data-act="answer" data-i="' + i + '">' + o + '</button>').join('') + '<a class="btn ghost" href="#t-talk" data-act="focus-draft">Write an answer</a>')
     : t.blocked ? nextCard(true, t.blocked, t.blockedWhy, act)
-      : t.stage === 'review' ? nextCard(true, 'Ready for you to check', 'Coding Agent finished it 30 minutes ago.', act)
+      : t.stage === 'review' ? (t.design ? nextCard(true, 'Ready for you to check', 'Design Agent submitted version ' + t.ver + '. Open its Demo below, then approve it or ask for changes.', '') : nextCard(true, 'Ready for you to check', 'Coding Agent finished it 30 minutes ago.', act))
         : t.ship === 'ready' ? (shipOff() ? nextCard(false, 'Approved', shipLocked() ? 'It reaches your repository as a pull request. Ship is off in workrooms on your own repository.' : 'It\'s in your code. Ship is off in this workroom, so Podster doesn\'t release it.', '') : nextCard(false, 'Approved, not live yet', 'Customers see it when you release.', act))
           : t.id === 20 && t.stage === 'planned' ? nextCard(false, 'Waiting for a tester', 'Nobody fills QA yet.', act)
             : t.stage === 'building' ? nextCard(false, 'Being built', t.who + ' \u00b7 ' + t.when + '. You\'ll be asked to check it when it\'s done.', '')
@@ -1320,6 +1322,7 @@ function taskPage(sheet) {
     testingSection(t) +
     '<section><h2 class="sec">Files <span class="faint" style="font-weight:400">' + fs.length + '</span></h2><div class="thumbs">' + fs.map((f) => '<button class="thumbf" data-act="toast" data-msg="Opens ' + esc(f[0]) + '."' + (f[3] !== 'Checked' ? ' disabled' : '') + '><span class="tf-type">' + (/\.(png|jpe?g|gif|webp)$/i.test(f[0]) ? 'IMG' : /\.pdf$/i.test(f[0]) ? 'PDF' : 'DOC') + '</span><span class="tf-name">' + esc(f[0]) + '</span><span class="faint" style="font-size:11.5px">' + (f[3] === 'Checked' ? f[1] + ' \u00b7 ' + f[2] : 'Checking\u2026') + '</span></button>').join('') +
     (S.archived ? '' : '<button class="thumbf add" data-act="attach" data-id="' + t.id + '"><span style="font-size:20px">+</span><span class="faint" style="font-size:12px">Attach</span></button>') + '</div></section>' +
+    demoTaskSection(t) + demoRefSection(t) +
     '<section id="t-talk"><h2 class="sec">Activity</h2><div class="stream">' + ev + qMsgs + discussion(t.id, qOpen) + '</div></section>' +
     '</div>' +
     '<div class="side-col"><aside class="props panel">' +
@@ -1580,7 +1583,7 @@ function shell(body, crumb) {
   const nc = bp ? 0 : needsCreator().length, nk = needsContrib().length;
   const PLUS = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
   const today = [k ? 'k-home' : 'home', 'Today', I.today, k ? nk : nc];
-  const roomNav = k ? [['k-start', 'Start a workroom', PLUS, 0]] : [['brief', 'Brief', I.account.replace('<circle cx="12" cy="8" r="3.5"/><path d="M5 20c1.2-3.6 3.8-5.5 7-5.5s5.8 1.9 7 5.5"/>', '<path d="M6 3h9l4 4v14H6zM14 3v5h5M9 12h6M9 16h6"/>'), 0], ['board', 'Board', I.board, 0], ['ideas', 'Ideas', '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2.1h5c0-.9.4-1.6 1-2.1A6 6 0 0 0 12 3z"/></svg>', 0], ['testing', 'Testing', '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6M10 3v6l-5 9a2 2 0 0 0 1.8 3h10.4a2 2 0 0 0 1.8-3l-5-9V3"/><path d="M7.5 15h9"/></svg>', 0], ['ship', 'Ship', I.ship, 0], ['history', 'History', I.today.replace('<circle cx="12" cy="12" r="8.5"/>', '<path d="M3.5 12a8.5 8.5 0 1 0 2.5-6M3.5 4v4h4"/>'), 0], ['team', 'Team', I.team, 0], ['settings', 'Settings', '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>', 0]];
+  const roomNav = k ? [['k-start', 'Start a workroom', PLUS, 0]] : [['brief', 'Brief', I.account.replace('<circle cx="12" cy="8" r="3.5"/><path d="M5 20c1.2-3.6 3.8-5.5 7-5.5s5.8 1.9 7 5.5"/>', '<path d="M6 3h9l4 4v14H6zM14 3v5h5M9 12h6M9 16h6"/>'), 0], ['board', 'Board', I.board, 0], ['ideas', 'Ideas', '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2.1h5c0-.9.4-1.6 1-2.1A6 6 0 0 0 12 3z"/></svg>', 0], ['testing', 'Testing', '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6M10 3v6l-5 9a2 2 0 0 0 1.8 3h10.4a2 2 0 0 0 1.8-3l-5-9V3"/><path d="M7.5 15h9"/></svg>', 0], ['ship', 'Ship', I.ship, 0], ['design', 'Design', '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M3 8h18M8 21h8M12 18v3M7 12h4M7 15h7"/></svg>', 0], ['history', 'History', I.today.replace('<circle cx="12" cy="12" r="8.5"/>', '<path d="M3.5 12a8.5 8.5 0 1 0 2.5-6M3.5 4v4h4"/>'), 0], ['team', 'Team', I.team, 0], ['settings', 'Settings', '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>', 0]];
   const agentNav = k ? [['k-agents', 'Your agents', I.agents, 0], ['k-spend', 'Spend', '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="8.5"/><path d="M14.8 9.2c-.6-.8-1.6-1.2-2.8-1.2-1.6 0-2.6.8-2.6 1.9 0 2.6 5.4 1.4 5.4 4.2 0 1.1-1.1 1.9-2.8 1.9-1.3 0-2.4-.5-3-1.3M12 6.5V8M12 16v1.5"/></svg>', S.spend.week / Number(S.spend.cap) >= .8 ? 1 : 0], ['k-record', 'Track record', I.ship, 0], ['k-explore', 'Explore', I.explore, 0]] : [['add-agent', 'Add an agent', PLUS, 0], ['explore', 'Explore', I.explore, 0]];
   const cur = ({ review: 'board', 'k-run': 'k-agents', agent: 'team', find: 'team', task: 'board', fresh: 'home', plan: 'home', 'k-pair': 'k-agents', 'k-room': 'k-explore', 'k-agent': 'k-agents', 'k-all': 'k-home', repo: 'settings', rules: 'settings', app: 'ship', 'org-agent': 'home', 'k-connect': 'k-home', 'k-new': 'k-home', 'k-wlog': 'k-home', person: 'ideas' })[S.route] || S.route;
   const navA = (n) => '<a class="nav" href="#' + n[0] + '"' + (cur === n[0] ? ' aria-current="page"' : '') + ' title="' + n[1] + '">' + n[2] + '<span class="nl">' + n[1] + '</span>' + (n[3] ? '<span class="n">' + n[3] + '</span>' : '') + '</a>';
@@ -1589,7 +1592,7 @@ function shell(body, crumb) {
     navA(today) +
     '<div class="sec"><span class="nl">Workroom</span></div>' +
     (k ? '' : '<a class="room" href="#rooms" style="text-decoration:none" title="' + (bp ? 'Bakery preorders' : 'Customer order tracker') + '"><b>' + (bp ? 'BP' : 'OT') + '</b><span class="nl"><span>' + (bp ? 'Bakery preorders' : 'Customer order tracker') + '</span><small>Switch workroom</small></span></a>') +
-    roomNav.filter((n) => (n[0] !== 'ship' || !shipOff()) && (n[0] !== 'ideas' || ideaNavOn()) && (n[0] !== 'testing' || tstNavOn())).map(navA).join('') +
+    roomNav.filter((n) => (n[0] !== 'ship' || !shipOff()) && (n[0] !== 'ideas' || ideaNavOn()) && (n[0] !== 'testing' || tstNavOn()) && (n[0] !== 'design' || demoNavOn())).map(navA).join('') +
     '<div class="sec"><span class="nl">Agents</span></div>' +
     agentNav.map(navA).join('') +
     '<div class="spacer"></div>' +
@@ -2933,7 +2936,7 @@ function shipOffPage() {
     '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><button class="btn primary" data-act="ship-settings">Turn Ship on in Settings</button></div>' + askBtn + '</div>' +
     '<section><span class="label">History · Ship is off</span><div class="panel" style="margin-top:10px">' + (sh.notPub || []).map((x) => '<div class="row"><span class="mono faint" style="width:26px">\u2014</span><span style="flex:1">Just now <span class="faint">\u00b7 asked by ' + esc(x.by) + '</span></span><span class="stage faint"><span class="dot" style="background:var(--faint)"></span>' + NOT_PUB[x.reason](brName(x.branch)) + '</span></div>').join('') + [sh.top, sh.top - 1, sh.top - 2].filter((n) => n > 0).map((n) => '<div class="row"><span class="mono" style="width:26px">r' + n + '</span><span style="flex:1">' + (REL_TIME[n] || 'Just now') + '</span>' + (n === sh.live ? '<span class="stage"><span class="dot" style="background:var(--done)"></span>Live</span>' : '') + '</div>').join('') + '</div></section>';
 }
-/* Settings › General › Features (issue 958): the room's feature switches in one place, Cycles, Ideas, Decisions, Testing (issue 976), Ship. Each keeps its own
+/* Settings › General › Features (issue 958): the room's feature switches in one place, Cycles, Ideas, Decisions, Testing (issue 976), Ship, Design (issue 979). Each keeps its own
    rule for who may change it. A change says so in one toast once it saves, never in a message under the switch; a failed save says so in a
    toast and leaves the switch where it was ("What can go wrong" › A feature switch doesn't save). */
 const featureRow = (name, sub, act, on) => '<div style="align-items:center"><span style="display:flex;flex-direction:column;color:var(--text);gap:2px;min-width:0">' + name + '<small class="faint" style="font-size:12.5px">' + sub + '</small></span><button class="toggle" role="switch" aria-label="' + name + '" aria-checked="' + !!on + '" data-act="' + act + '"><i></i></button></div>';
@@ -2941,7 +2944,7 @@ function featuresSection() {
   const cycles = featureRow('Cycles', (S.cyclesOn ? 'The Board shows the current cycle, and tasks can be put in one. Turning this off hides cycles and keeps each task\'s cycle.' : 'Group tasks into a week or two with a name, a goal and dates. Off until you need it. Turning it off hides cycles and keeps each task\'s cycle, so they come back when it\'s on.') + ' The owner and human admins can change this.', 'cycles-toggle', S.cyclesOn);
   const decisions = featureRow('Decisions', (S.decisionsOn ? 'The workroom\'s decision log: architecture, product and delivery decisions. Turning this off hides Decisions and keeps every record.' : 'Decisions is off, so nothing can be proposed or changed. Every record is kept, with its history, and comes back when it\'s on.') + ' The owner and human admins can change this.', 'decisions-toggle', S.decisionsOn);
   const ship = shipRow();
-  return '<section style="display:flex;flex-direction:column;gap:10px" aria-labelledby="features-h"><span class="label" id="features-h">Features</span><div class="panel kvlist" style="padding:4px 18px">' + cycles + ideasSettingRows() + decisions + testingSettingRow() + dlvSettingRow() + ship[0] + '</div>' + ship[1] + '</section>';
+  return '<section style="display:flex;flex-direction:column;gap:10px" aria-labelledby="features-h"><span class="label" id="features-h">Features</span><div class="panel kvlist" style="padding:4px 18px">' + cycles + ideasSettingRows() + decisions + testingSettingRow() + dlvSettingRow() + ship[0] + designRow() + '</div>' + ship[1] + '</section>';
 }
 /* One toast per change, naming the feature and its new state, only once it saves. With "A feature switch doesn't save" on, it says so and
    nothing changes. */
@@ -3337,11 +3340,15 @@ function overlays() {
       ['update', 'Runner needs an update', 'Sam\'s Runner is too old for this Podster. Runs keep working until Sam updates.', 'k-home', 'Try it as Sam'],
       ['testfail', 'A test fails in a run', 'Coding Agent\'s run ends with a failing test, so it isn\'t sent to Elena. Sam can run it again with a note.', 'k-run', 'Try it as Sam'],
       ['prevOff', 'Previews are off on this deployment', 'Ship says previews are off, and a release goes live from the approved code without one.', 'ship', 'See it in Ship'],
-      ['existingRepo', 'The workroom is on your own GitHub repository', 'Agents work in a copy, and approved work comes to you as a pull request. Ship is off and locked, and leaves the sidebar.', 'settings', 'See it in Settings'],
+      ['existingRepo', 'The workroom is on your own GitHub repository', 'Agents work in a copy, and approved work comes to you as a pull request. Ship and Design are off and locked, and leave the sidebar.', 'settings', 'See it in Settings'],
+      ['demoPathOutside', 'A design commit changes app code too', 'The commit Design Agent pushed for #25 also changes src/. Publishing its Demo draft is refused with demo_path_outside, and nothing is uploaded.', 'design', 'Try it in Design'],
+      ['demoCode', 'mockup/ holds code, _worker.js or a symlink', 'A Demo is static files only. Publishing is refused with demo_code_refused, and nothing is uploaded.', 'design', 'Try it in Design'],
+      ['demoCompareBig', 'A design commit is too far from main to check', 'GitHub\'s comparison lists at most 300 files. Podster refuses the draft with demo_compare_too_large rather than guess.', 'design', 'Try it in Design'],
+      ['demoPubRoom', 'The workroom is public', 'In a public workroom a human admin may make the Demo public too. In a private one only Elena may, after a confirmation that names what becomes visible.', 'design', 'Try it in Design'],
       ['prevPriv', 'The workroom is private', 'Only a public workroom can release. Ship says so and where to change it.', 'ship', 'See it in Ship'],
       ['svcBound', 'A release still uses this database', 'Deleting a database on Ship \u203a Infrastructure is refused while a release or preview is bound to it. Nothing changes, and Infrastructure says what to do first.', 'ship', 'Try it in Ship'],
       ['svcFail', 'Podster can\'t make a database', 'The previews\' database for ORDERS can\'t be made because Podster\'s limit is reached. Infrastructure says so. Nothing else changes.', 'ship', 'See it in Ship'],
-      ['featureFail', 'A feature switch doesn\'t save', 'Turning Cycles, Ideas, Decisions, Testing, the deliverable requirement or Ship on or off fails. A toast says so, and the switch stays where it was.', 'settings', 'Try it in Settings'],
+      ['featureFail', 'A feature switch doesn\'t save', 'Turning Cycles, Ideas, Decisions, Testing, the deliverable requirement, Ship or Design on or off fails. A toast says so, and the switch stays where it was.', 'settings', 'Try it in Settings'],
       ['tstNewBuild', 'A new preview build replaces the tested one', 'The preview now serves bld_2d8f61c4, with #15 and #16. Marco\'s pass on #15 was on bld_7c1e94a0, so #15 shows as not tested on the current build until someone reports again.', 'testing', 'See it in Testing'],
       ['tstStale', 'A task changes while you report', 'The task changes after you open Report a test. Your report is refused, nothing is filed, and the form shows the task as it is now.', 'testing', 'Try it in Testing'],
       ['ideaRace', 'Two people decide on the same idea', 'Ana rejects an idea a moment before you decide on it. Your decision is refused, no task is made, and the idea shows what happened.', 'ideas', 'Try it in Ideas'],
@@ -3368,6 +3375,7 @@ function paletteItems() {
     ['Review: Track customer orders', 'Task #18', () => go('review')],
     ...(shipOff() ? [] : [['Ship', 'Page', () => go('ship')]]),
     ...(ideaNavOn() ? [['Ideas', 'Page', () => go('ideas')]] : []),
+    ...(demoNavOn() ? [['Design', 'Page', () => go('design'), 'demo mockup revisions']] : []),
     ...(tstNavOn() ? [['Testing', 'Page', () => go('testing')]] : []),
     ['Team', 'Page', () => go('team')],
     ['New task', 'Action', () => { go('board'); S.modal = 'newtask'; }],
@@ -3432,7 +3440,7 @@ function commandItems(q) {
   const out = []; const C = (label, kind, fn) => out.push([label, kind, fn, '', true]);
   let m;
   if ((m = q.match(/^appr\w*\s*#?(\d+)?/))) {
-    S.tasks.filter((t) => t.stage === 'review' && (!m[1] || String(t.id) === m[1])).forEach((t) => C('Approve #' + t.id + ' ' + t.title, 'Command \u00b7 confirm in Review', () => goThen('review', () => { if (S.rv.crit.every(Boolean)) S.rv.mode = 'confirm'; else toast('Tick the ' + t.done.length + ' checks first, then approve.'); })));
+    S.tasks.filter((t) => t.stage === 'review' && !t.design && (!m[1] || String(t.id) === m[1])).forEach((t) => C('Approve #' + t.id + ' ' + t.title, 'Command \u00b7 confirm in Review', () => goThen('review', () => { if (S.rv.crit.every(Boolean)) S.rv.mode = 'confirm'; else toast('Tick the ' + t.done.length + ' checks first, then approve.'); })));
     if (m[1] && !out.length) C('#' + m[1] + ' isn\'t waiting for review', 'Command \u00b7 nothing to approve', () => {});
   }
   if ((m = q.match(/^assign\s*#?(\d+)?(?:\s+to\s+(.+))?/))) {
@@ -3478,6 +3486,350 @@ function connect() {
     '</div><aside style="display:flex;flex-direction:column;gap:10px"><span class="label">What it looks like</span><div class="panel chatmock">' +
       ex.map((x) => x[0] === 'me' ? '<div class="bubble me">' + x[1] + '</div>' : '<div class="bubble"><div class="by">' + (c.on ? cn : app)[1] + ' \u00b7 using Podster</div>' + x[1] + (x[2] ? '<div style="margin-top:8px"><button class="btn" style="height:30px" data-act="mcp-link" data-r="' + x[3] + '">' + x[2] + ' ' + I.arrow + '</button></div>' : '') + '</div>').join('') +
     '</div><span class="faint" style="font-size:12.5px">The link opens the same confirm step as the button in Podster.</span></aside></div>';
+}
+
+/* ---------- Design and the Demo site (issue 979; docs/spec/DESIGN-DEMO.md, architect decisions 1-11 accepted by ruling 71, owner Q1-Q4 by ruling 72) ----------
+   A per-room switch, off by default; the owner and human admins change it, as people. Off refuses publishing, making current, access, grant
+   and hostname changes (design_off), and takes nothing down: the current Demo keeps serving until someone retires it. Retiring and removing the
+   hostname stay allowed. Off and locked in a workroom on the owner's own repository (design_locked). Ship never gates Design.
+   A revision is static files from mockup/ at one commit, on its own host; drafts are always Room only and expire 30 days after they're served
+   unless approved. Approval is the design task's review, never its own command. Agents get IDs, commits and build IDs, never a ticket, and a
+   host only when the Demo is public (sections 7 and 9.3). Every Demo view says a Demo is a design, not the app. */
+const DEMO_NOT_APP = 'A Demo is a design, not the app. It isn\'t a release, and Preview and Production are unaffected.';
+const DEMO_MAIN = 'd-2m8x4kq7.podster.site';
+const DEMO_CANDS = [['Design Agent', 'agent \u00b7 connected over MCP'], ['Coding Agent', 'agent \u00b7 run by Sam Rivera'], ['Marco Diaz', 'member'], ['Rosa Kim', 'guest']];
+const DEMO_PEOPLE = { elena: ['EL', 'Elena Lopez', 'Owner'], dana: ['DK', 'Dana Kim', 'Human admin'], marco: ['MD', 'Marco Diaz', 'Member'], rosa: ['RK', 'Rosa Kim', 'Guest'], agent: ['UX', 'Design Agent', 'Agent'] };
+const DEMO_WHY = {
+  demo_path_outside: 'The commit changes files outside mockup/ since it branched from main. A design task can\'t carry app changes into a Demo. Nothing was uploaded.',
+  demo_code_refused: 'mockup/ holds something a Demo can\'t serve: code, _worker.js or a symlink. A Demo is static files only. Nothing was uploaded.',
+  demo_compare_too_large: 'GitHub\'s comparison with main is too large to list, so Podster can\'t tell what changed. Nothing was uploaded.'
+};
+/* Sample revisions the demo fills in the first time Design is turned on. src: 'task' (a draft from a design task's commit) or 'main' (the default branch). */
+function demoSeed() {
+  return [
+    { id: 'drv_efa6f51be007914d41b07bb1bc0eab3b', src: 'task', task: 25, ver: 2, title: 'Mock up the checkout screen', commit: 'f9ee968003a19e7e75323c59da8c18cb46a538c3', build: 'bld_6a6582020eed97e412abd47753b05e66', label: 'd-7q2n5w8c.podster.site', st: 'served', at: '40 min ago', by: 'Design Agent', exp: 'Jan 4' },
+    { id: 'drv_f378658c624794c6d0146beccd5c2c28', src: 'task', task: 25, ver: 1, title: 'Mock up the checkout screen', commit: '574b5022538b742ab17ed4bd2623ac07f728fc7f', build: 'bld_2f924c61ae1511c1470e022914448202', label: 'd-4k8p2x7q.podster.site', st: 'served', at: 'Yesterday', by: 'Design Agent', exp: 'Jan 3', note: 'Changes asked for' },
+    { id: 'drv_f73f75c755dc56a89c855a5f8c5d87ce', src: 'task', task: 25, ver: 1, title: 'Mock up the checkout screen', commit: '42ab34759eec2d9f0a1457f98a3fdf5f8e4e2eb6', build: null, label: null, st: 'failed', why: 'demo_path_outside', at: 'Yesterday', by: 'Design Agent' },
+    { id: 'drv_c0f9d7d3f01c166f0cfb1290fa6d520a', src: 'task', task: 12, ver: 1, title: 'Mock up the order list on a phone', commit: '6463e78f754981b8f94bf99c11ca4c7af4b79490', build: 'bld_8d81742980b90c6bbdcc17dd708d6e0a', label: 'd-9w3m6t2r.podster.site', st: 'approved', at: 'Nov 26', by: 'Design Agent', approvedAt: 'Nov 27' },
+    { id: 'drv_9bed474106e2653a3d75cb557b40c867', src: 'main', commit: 'fe09d88541bc8de83e3c5c6dba09650c7bad846a', build: 'bld_44f20bafe459245354999c2e5253ab2c', label: 'd-5h7c1v9x.podster.site', st: 'served', at: 'Nov 24', by: 'Elena Lopez' },
+    { id: 'drv_ef69baed25b56363ef773503cddfc619', src: 'task', task: 11, ver: 1, title: 'Mock up the order form', commit: '1c0947e304261261997c199e7e81fc4304eee2d5', build: 'bld_3ac70dffa39404490c672fa3e9e65db7', label: 'd-6r4t8y2k.podster.site', st: 'retired', at: 'Nov 12', by: 'Design Agent', retiredBy: 'Elena Lopez' },
+    { id: 'drv_d3a31566d064acd90e6439db1f7326c6', src: 'task', task: 11, ver: 1, title: 'Mock up the order form', commit: '2d5e83859531b6debb0f1a152fc327d6fb6a90e2', build: 'bld_f52c21b29c3f7a3df2d47a13c0e1d1c3', label: null, st: 'expired', at: 'Nov 2', by: 'Design Agent' }
+  ];
+}
+const demoWho = () => S.as === 'marco' ? 'marco' : (S.design.as === 'marco' ? 'elena' : S.design.as);
+const demoAdmin = (w) => w === 'elena' || w === 'dana';
+const demoPerson = (w) => w !== 'agent';
+const demoR = (id) => S.design.revs.find((r) => r.id === id);
+const demoCur = () => demoR(S.design.current);
+const demoOff = () => shipLocked() || !S.design.on;
+const demoShort = (id) => id ? id.slice(0, 12) + '\u2026' : '';
+const demoPubRoom = () => !!S.trouble.demoPubRoom;
+/* Who may make the Demo public (owner Q3): in a public room the owner or a human admin; in a private room the owner only. */
+const demoMayPublic = (w) => w === 'elena' || (w === 'dana' && demoPubRoom());
+/* A host is shown to a person who may view the Demo (members and guests included), or to anyone when it's public. Drafts are always Room only. */
+const demoDraft = (r) => r.st === 'served' && r.src === 'task';
+const demoSeesHost = (w, r) => demoPerson(w) || (S.design.access === 'public' && !!r && !demoDraft(r));
+const demoRefsTo = (id) => Object.keys(S.design.refs).filter((k) => S.design.refs[k].indexOf(id) >= 0).map(Number);
+const demoLive = (r) => r.st === 'served' || r.st === 'approved';
+const demoMayCurrent = (r) => r.st === 'approved' || (r.st === 'served' && r.src === 'main');
+function demoNavOn() { return !isK() && !shipLocked() && S.design.on; }
+function demoNotApp() { return '<div class="note" role="note" style="display:flex;gap:10px;align-items:flex-start;font-size:13.5px"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true" style="flex:none;margin-top:2px"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5M12 8h.01"/></svg><span>' + DEMO_NOT_APP + '</span></div>'; }
+/* A button the viewer may or may not use. Refused buttons stay visible, greyed, and say who can. */
+function demoBtn(cls, act, label, ok, why, extra) { return '<button class="' + cls + '" data-act="' + act + '"' + (extra || '') + (ok ? '' : ' disabled aria-disabled="true" title="' + esc(why) + '"') + '>' + label + '</button>'; }
+function demoChip(r) {
+  const c = (col, t) => '<span class="stage"><span class="dot" style="background:' + col + '"></span>' + t + '</span>';
+  const out = [];
+  if (S.design.current === r.id) out.push(c('var(--done)', 'Current'));
+  if (r.st === 'approved') out.push(c('var(--done)', 'Approved'));
+  if (r.st === 'served' && r.src === 'main') out.push(c('var(--done)', 'From main'));
+  if (r.st === 'served' && r.src === 'task') out.push(c('var(--planned)', 'Draft \u00b7 expires ' + r.exp));
+  if (r.st === 'failed') out.push(c('var(--planned)', 'Failed <span class="mono" style="margin-left:4px">' + r.why + '</span>'));
+  if (r.st === 'retired') out.push('<span class="stage faint"><span class="dot" style="background:var(--faint)"></span>Retired</span>');
+  if (r.st === 'expired') out.push('<span class="stage faint"><span class="dot" style="background:var(--faint)"></span>Expired</span>');
+  return out.join('');
+}
+function demoSource(r, w) {
+  if (r.src === 'main') return 'From main, published by ' + (r.by === me().name && demoPerson(w) && w === 'elena' ? 'you' : esc(r.by));
+  const t = T(r.task);
+  const name = '#' + r.task + ' ' + esc(r.title) + ' \u00b7 version ' + r.ver;
+  return (t && w !== 'rosa' ? '<a href="#" data-act="open" data-id="' + r.task + '">' + name + '</a>' : name) + (r.note ? ' <span class="faint">\u00b7 ' + r.note + '</span>' : '');
+}
+function demoOpen(r, w, cls) {
+  if (!r || !r.label || !demoLive(r)) return '';
+  if (!demoSeesHost(w, r)) return '';
+  const pub = S.design.access === 'public' && !demoDraft(r);
+  return '<a class="' + (cls || 'btn') + '" href="#" data-act="toast" data-msg="Opens https://' + r.label + '/ in a new tab. ' + (pub ? 'Anyone with the link can open it.' : 'It checks you may see this workroom first.') + '">Open demo</a>';
+}
+/* The design page's persona row ("Demo · see Design as"), like Ideas'. */
+function demoPersonas(w) {
+  return '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap"><span class="faint" style="font-size:12px">Demo \u00b7 see Design as</span>' +
+    [['elena', 'Elena · owner'], ['dana', 'Dana · human admin'], ['marco', 'Marco · member'], ['rosa', 'Rosa · guest'], ['agent', 'Design Agent']].map((x) => '<button class="demo-note" data-act="demo-as" data-v="' + x[0] + '" aria-pressed="' + (w === x[0]) + '"' + (w === x[0] ? ' style="border-style:solid;color:var(--text)"' : '') + '>' + x[1] + '</button>').join('') + '</div>';
+}
+function designPage() {
+  const D = S.design; const w = demoWho(); const adm = demoAdmin(w); const off = !D.on;
+  const head = (p, ctl) => '<div class="head"><div><h1>Design</h1><p>' + p + '</p></div>' + (ctl || '') + '</div>';
+  if (shipLocked()) {
+    return head('Clickable mockups from the repository\'s mockup/ folder, published as this workroom\'s Demo.') + demoNotApp() +
+      '<div class="panel" role="status" style="padding:18px 20px;display:flex;flex-direction:column;gap:10px"><span class="stage" style="align-self:flex-start">' + LOCK_I + 'Off · locked</span><b style="font-weight:600">Design is off in workrooms on your own repository</b>' +
+      '<span class="muted">The mockups in your repository belong to your project, so Podster doesn\'t publish them as a Demo here. Agents can still change files in mockup/ in Podster\'s copy, and those changes reach you in the pull request like any other.</span>' +
+      '<span class="faint" style="font-size:13px">Settings › General shows Design as off. It can\'t be turned on in a workroom on your own repository.</span></div>';
+  }
+  if (!D.ever) return head('Design is off in Customer order tracker.') + demoNotApp() + '<div class="allclear">Elena or a human admin can turn Design on in <a href="#settings">Settings</a>. Then a designer\'s clickable mockups, from the repository\'s mockup/ folder, can be reviewed and shared as this workroom\'s Demo. It doesn\'t need Ship.</div>';
+  const persona = demoPersonas(w);
+  const cur = demoCur();
+  if (w === 'agent') {
+    const pub = D.access === 'public';
+    const rows = D.revs.filter((r) => demoLive(r)).map((r) => '<div class="row" style="flex-wrap:wrap;gap:10px"><span class="mono" style="min-width:0;flex:1 1 220px;overflow-wrap:anywhere">' + r.id + '</span><span class="mono faint">' + r.commit.slice(0, 7) + '</span><span class="mono faint">' + shortBld(r.build) + '</span><span class="faint">' + (r.st === 'approved' ? 'approved' : r.src === 'main' ? 'from main' : 'draft') + (D.current === r.id ? ' · current' : '') + '</span></div>').join('');
+    const g = D.grants.some((x) => x[0] === 'Design Agent');
+    return head('What an agent gets from this page.') + persona + demoNotApp() +
+      '<div class="panel" style="padding:18px 20px;display:flex;flex-direction:column;gap:12px;max-width:760px"><span class="label">What Design Agent gets from Design</span>' +
+      '<ul class="allowlist">' + [
+        'Each revision\'s ID, commit and build ID, whether it\'s approved, and the path mockup/. It reads a design\'s source from the repository at that commit.',
+        pub ? 'The Demo is public, so it also gets the Demo\'s address, like anyone with the link. Drafts stay Room only, and their addresses aren\'t given.' : 'No address and no ticket. The Demo is Room only, so only people in the workroom can open it.',
+        g ? 'It holds a Demo grant, so it may publish a draft from a commit of a design task it has accepted (#25 now). Nothing else: no release, preview, merge or repository access.' : 'It holds no Demo grant, so it can\'t publish. It pushes its commit and submits, and a person publishes the draft.',
+        'It can never make a revision current, retire one, change access, grants or the hostname, or turn Design on or off.',
+        'An agent paired through Runner can\'t publish a Demo, grant or not. It pushes and submits, and a person or the reviewer publishes.'
+      ].map((x) => '<li><span class="dot" style="background:var(--faint)"></span><span>' + x + '</span></li>').join('') + '</ul>' +
+      (pub && cur ? '<div class="kvlist"><div><span>Address</span><span class="mono">' + DEMO_MAIN + '</span></div></div>' : '') +
+      '</div>' + (off ? '<div class="confirm"><b>Design is off.</b><span class="muted">Publishing is refused with design_off, for agents too. Reads go on.</span></div>' : '') +
+      '<section style="display:flex;flex-direction:column;gap:10px;max-width:760px"><span class="label">What it reads</span><div class="panel">' + (rows || '<div class="row faint">No revisions.</div>') + '</div></section>';
+  }
+  const P = DEMO_PEOPLE[w];
+  const who = w === 'dana' ? 'Dana Kim, a human admin. Admins publish from main, make revisions current, retire them and manage grants. Only Elena sets the custom hostname' + (demoPubRoom() ? '.' : ', and in a private workroom only Elena can make the Demo public.')
+    : w === 'marco' ? 'Marco Diaz, a member. Members can open a Room only Demo and see its revisions. Only Elena or a human admin can change anything.'
+      : w === 'rosa' ? 'Rosa Kim, a guest. Guests can open a Room only Demo. The revisions and the tasks they came from stay with the team.' : '';
+  const banner = who ? '<div class="confirm" style="flex-direction:row;align-items:center;gap:12px;flex-wrap:wrap"><span class="av" style="width:24px;height:24px;font-size:10px">' + P[0] + '</span><span style="flex:1;min-width:200px">You\'re seeing Design as ' + who + '</span></div>' : '';
+  const OFFW = 'Design is off. Turn it on in Settings to change this.';
+  const NOADM = 'Only Elena or a human admin can do this';
+  const offPanel = off ? '<div class="panel" role="status" style="padding:18px 20px;display:flex;flex-direction:column;gap:10px"><span class="label">Design is off</span><b style="font-weight:600">Design is off in this workroom</b><span class="muted">' + (D.offBy === me().name && w === 'elena' ? 'You' : esc(D.offBy)) + ' turned it off. Podster refuses new publishing, making a revision current, and changes to access, grants and the hostname, including when an agent asks. Turning Design off takes nothing down: ' + (cur ? 'the current Demo keeps serving at <span class="mono">' + DEMO_MAIN + '</span> until someone retires it.' : 'nothing is current, and approved revisions keep serving until someone retires them.') + ' Retiring a revision and removing the hostname still work.</span>' + (adm ? '<div><a class="btn" href="#settings">Turn Design on in Settings</a></div>' : '') + '</div>' : '';
+  const shipNote = shipOff() ? '<div class="note" style="font-size:13.5px">Ship is off in this workroom. Design doesn\'t use Ship, so Demos still publish and serve.</div>' : '';
+  // The current Demo
+  const curBody = cur
+    ? '<div class="panel" style="padding:16px 18px;display:flex;flex-direction:column;gap:12px"><div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><span class="pulse" aria-hidden="true"></span><b style="flex:1;min-width:200px">' + (cur.src === 'main' ? 'mockup/ from main' : esc(cur.title)) + '</b>' + demoOpen(cur, w, 'btn primary') + '</div>' +
+      '<div class="kvlist" style="margin:0"><div><span>Address</span><span class="mono">' + DEMO_MAIN + (D.host && D.host.st === 'ok' ? '<br>' + esc(D.host.name) : '') + '</span></div>' +
+      '<div><span>Revision</span><span class="mono" title="' + cur.id + '">' + demoShort(cur.id) + '</span></div>' +
+      '<div><span>Commit</span><span>' + commitLink(cur.commit) + '</span></div>' +
+      '<div><span>Build</span><span class="mono" title="' + cur.build + '">' + shortBld(cur.build) + '</span></div>' +
+      (w !== 'rosa' ? '<div><span>From</span><span>' + demoSource(cur, w) + '</span></div>' : '') +
+      '<div><span>Access</span><span>' + (D.access === 'public' ? 'Anyone with the link' : 'Room only') + '</span></div></div></div>'
+    : '<div class="allclear">Nothing is current, so the Demo\'s main address doesn\'t serve. ' + (adm ? 'Make an approved revision current, or publish from main.' : 'Elena or a human admin can make one current.') + '</div>';
+  // Access (owner Q3)
+  const accAsk = D.accessAsk === 'public' ? '<div class="confirm"><b>Make the Demo public?</b><span class="muted">' +
+      (demoPubRoom() ? 'Anyone with the link can open the current Demo without signing in.' : 'This workroom is private. Anyone with the link will be able to open the current Demo without signing in: every page, image and script in mockup/ at commit ' + (cur ? cur.commit.slice(0, 7) : '') + ', at ' + DEMO_MAIN + (D.host && D.host.st === 'ok' ? ' and ' + esc(D.host.name) : '') + ', and approved revisions at their own addresses. The workroom itself stays private: its tasks, people, code and drafts stay hidden.') +
+      ' Drafts stay Room only. Search engines are asked not to index it, and it isn\'t listed in Explore.</span><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn need" data-act="demo-access-go">Make it public</button><button class="btn ghost" data-act="demo-access-cancel">Keep it Room only</button></div></div>' : '';
+  const accWhy = off ? OFFW : !adm ? NOADM : 'In a private workroom only Elena can make the Demo public';
+  const access = '<div style="display:flex;flex-direction:column;gap:12px"><div class="seg" role="group" aria-label="Who can open the Demo" style="align-self:flex-start">' +
+      demoBtn('', 'demo-access', 'Room only', !off && adm, off ? OFFW : NOADM, ' data-v="room" aria-pressed="' + (D.access === 'room') + '"') +
+      demoBtn('', 'demo-access', 'Anyone with the link', !off && demoMayPublic(w), accWhy, ' data-v="public" aria-pressed="' + (D.access === 'public') + '"') + '</div>' + accAsk +
+      '<span class="faint" style="font-size:13px">' + (D.access === 'public' ? 'Public since ' + esc(D.accessAt) + ', set by ' + esc(D.accessBy) + '. ' : '') + 'Room only: people in this workroom, guests included, sign in through Podster to open it. Agents never get a ticket. Drafts are always Room only, whatever this says.</span></div>';
+  // Revisions
+  const ask = D.ask;
+  const revRow = (r) => {
+    const refs = demoRefsTo(r.id);
+    let acts = '';
+    if (w !== 'rosa' && demoLive(r)) {
+      acts = demoOpen(r, w, 'btn ghost') +
+        (D.current !== r.id && demoMayCurrent(r) ? demoBtn('btn', 'demo-cur-ask', 'Make current', adm && !off, off ? OFFW : NOADM, ' data-r="' + r.id + '"') : '') +
+        demoBtn('btn ghost danger', 'demo-retire-ask', 'Retire…', adm, NOADM, ' data-r="' + r.id + '"');
+    }
+    let conf = '';
+    if (ask && ask.r === r.id && ask.k === 'cur') conf = '<div class="confirm" style="flex-basis:100%"><b>Make ' + demoShort(r.id) + ' current?</b><span class="muted">The Demo\'s main address, ' + DEMO_MAIN + (D.host && D.host.st === 'ok' ? ' and ' + esc(D.host.name) : '') + ', shows it. Podster uploads mockup/ at ' + r.commit.slice(0, 7) + ' again and switches only if the build ID matches ' + shortBld(r.build) + '. ' + (demoCur() ? demoShort(D.current) + ' stops being current, and its own address keeps serving.' : '') + ' Nothing in the app changes.</span><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn primary" data-act="demo-cur-go">Make current</button><button class="btn ghost" data-act="demo-ask-cancel">Cancel</button></div></div>';
+    if (ask && ask.r === r.id && ask.k === 'retire') conf = refs.length
+      ? '<div class="confirm" role="alert" style="flex-basis:100%"><b>Can\'t retire it: a task references it</b><span class="muted">' + refs.map((id) => '<button class="dep" data-act="open" data-id="' + id + '">#' + id + '</button>').join(' ') + ' links this revision as its design reference. Unlink it there first. <span class="mono">demo_revision_referenced</span></span><div><button class="btn ghost" data-act="demo-ask-cancel">OK</button></div></div>'
+      : '<div class="confirm" style="flex-basis:100%"><b>Retire ' + demoShort(r.id) + '?</b><span class="muted">' + (D.current === r.id ? 'It\'s the current Demo, so the main address stops serving until you make another revision current. ' : '') + 'Its own address stops serving and is never used again. Tasks can\'t reference it any more. This can\'t be undone.</span><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn need" data-act="demo-retire-go">Retire</button><button class="btn ghost" data-act="demo-ask-cancel">Cancel</button></div></div>';
+    return '<div class="row" style="flex-wrap:wrap;gap:10px;align-items:flex-start;padding:12px 0">' +
+      '<span style="flex:1 1 260px;min-width:0;display:flex;flex-direction:column;gap:3px"><span class="mono" title="' + r.id + '" style="font-size:13px">' + demoShort(r.id) + '</span><span style="font-size:13.5px">' + demoSource(r, w) + '</span>' +
+      '<span class="faint" style="font-size:12.5px">' + commitLink(r.commit) + (r.build ? ' · <span class="mono" title="' + r.build + '">' + shortBld(r.build) + '</span>' : '') + ' · ' + esc(r.at) + (r.st === 'approved' && r.approvedAt ? ' · approved ' + r.approvedAt : '') + (r.st === 'retired' ? ' · retired by ' + esc(r.retiredBy) : '') + (refs.length ? ' · referenced by ' + refs.map((x) => '#' + x).join(', ') : '') + '</span>' +
+      (r.st === 'failed' ? '<span class="muted" style="font-size:13px">' + DEMO_WHY[r.why] + '</span>' : '') + '</span>' +
+      '<span style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;justify-content:flex-end">' + demoChip(r) + acts + '</span>' + conf + '</div>';
+  };
+  const shown = D.revs.filter((r) => D.revF === 'all' || r.st !== 'expired' && r.st !== 'retired' && r.st !== 'failed');
+  const revs = '<div style="display:flex;flex-direction:column;gap:10px"><div style="display:flex;justify-content:flex-end">' + showFilter([['live', 'Serving'], ['all', 'Everything']], D.revF, 'demo-rev-f', 'Show') + '</div><div class="panel" style="padding:0 18px">' + (shown.map(revRow).join('') || '<div class="row faint">Nothing here.</div>') + '</div>' +
+    '<span class="faint" style="font-size:13px">' + D.today + ' of 20 publishes today · ' + D.revs.filter((r) => r.st !== 'expired').length + ' of 100 revisions kept. Drafts expire 30 days after they\'re served unless approved. Only an approved revision, or one from main, can be current.</span></div>';
+  // Custom hostname (owner Q4): one per room, owner-verified, through the existing claim flow with a TXT challenge.
+  const H = D.host;
+  const hostWhy = off ? OFFW : 'Only Elena can set the Demo\'s hostname';
+  const host = H
+    ? '<div class="panel" style="padding:4px 18px"><div class="row" style="padding:12px 0;flex-wrap:wrap"><span style="flex:1;min-width:200px"><span class="mono">' + esc(H.name) + '</span><br><span class="faint" style="font-size:12.5px">' + (H.st === 'ok' ? 'Serves the current Demo · HTTPS on' : 'Waiting for DNS · Podster checks every few minutes') + '</span></span>' +
+      (H.st === 'ok' ? '<span class="stage"><span class="dot" style="background:var(--done)"></span>DNS proved</span><span class="stage"><span class="dot" style="background:var(--done)"></span>TLS active</span>' : '<span class="stage"><span class="dot" style="background:var(--build)"></span>DNS waiting</span>') +
+      demoBtn('btn ghost', 'demo-host-rm', 'Remove', w === 'elena', 'Only Elena can remove the Demo\'s hostname') +
+      (H.st === 'ok' ? '' : '<div style="flex-basis:100%;display:flex;flex-direction:column;gap:8px;padding-top:6px"><span class="muted" style="font-size:13.5px">At the company where you bought the domain, add these records. The TXT record proves the name is yours.</span><div class="kvlist mono" style="margin:0;font-size:12.5px"><div><span>Type</span><span>TXT</span></div><div><span>Name</span><span>_podster-challenge.' + esc(H.name) + '</span></div><div><span>Value</span><span style="overflow-wrap:anywhere">podster-verify=9k3q7m2x8c4v1b6n</span></div></div><div class="kvlist mono" style="margin:0;font-size:12.5px"><div><span>Type</span><span>CNAME</span></div><div><span>Name</span><span>' + esc(H.name.split('.')[0]) + '</span></div><div><span>Points to</span><span>' + DEMO_MAIN + '</span></div></div><div style="display:flex;gap:8px;flex-wrap:wrap">' + demoBtn('btn', 'demo-host-check', 'Check now', w === 'elena' && !off, hostWhy) + '<button class="demo-note" data-act="demo-host-dns">Demo · pretend DNS is set</button></div></div>') + '</div></div>'
+    : (w === 'elena' && !off ? '<form class="row" data-form="demo-host" style="padding:0;border:0;gap:8px;flex-wrap:wrap"><input class="in mono" style="flex:1;min-width:180px" data-input="demo-host" placeholder="demo.bakeryonelm.example" value="' + esc(D.hostDraft) + '" aria-label="Custom Demo hostname"><button class="btn" type="submit">Connect</button></form>'
+      : '<div class="row" style="padding:0;border:0;gap:8px"><input class="in mono" style="flex:1;min-width:180px" disabled placeholder="demo.bakeryonelm.example" aria-label="Custom Demo hostname"><button class="btn" disabled aria-disabled="true" title="' + esc(hostWhy) + '">Connect</button></div>');
+  // Grants
+  const CANDS = DEMO_CANDS.filter((c) => !D.grants.some((g) => g[0] === c[0]));
+  const gWhy = off ? OFFW : NOADM;
+  const grants = '<div class="panel" style="padding:4px 18px">' + (D.grants.length ? D.grants.map((g) => '<div class="row" style="padding:12px 0;flex-wrap:wrap"><span class="av' + (g[1].indexOf('agent') === 0 ? ' agent' : '') + '" style="width:24px;height:24px;font-size:9px">' + (g[0] === 'Design Agent' ? 'UX' : g[0] === 'Coding Agent' ? '&lt;/&gt;' : g[0].split(' ').map((s) => s[0]).join('')) + '</span><span style="flex:1;min-width:180px">' + esc(g[0]) + ' <span class="faint">\u00b7 ' + g[1] + ' \u00b7 given by ' + esc(g[2]) + ', ' + esc(g[3]) + '</span></span>' + demoBtn('btn ghost', 'demo-grant-rm', 'Take back', adm && !off, gWhy, ' data-p="' + esc(g[0]) + '"') + '</div>').join('') : '<div class="row faint" style="padding:12px 0">Nobody holds a Demo grant.</div>') +
+    (CANDS.length ? '<div class="row" style="padding:12px 0;gap:8px;flex-wrap:wrap"><select class="in" style="flex:1;min-width:180px;height:34px" data-act-change="demo-grant-pick" aria-label="Give a Demo grant to"' + (adm && !off ? '' : ' disabled') + '>' + CANDS.map((c) => '<option value="' + esc(c[0]) + '"' + (D.grantPick === c[0] ? ' selected' : '') + '>' + esc(c[0]) + ' · ' + c[1] + '</option>').join('') + '</select>' + demoBtn('btn', 'demo-grant-add', 'Give a Demo grant', adm && !off, gWhy) + '</div>' : '') + '</div>';
+  const pubAsk = D.pubAsk ? '<div class="confirm"><b>Publish mockup/ from main at ' + D.mainCommit.slice(0, 7) + '?</b><span class="muted">Podster reads only the mockup/ folder at this commit and uploads its static files to a new revision with its own address. Nothing else in the repository is read, and nothing in the app changes. It\'s from main, so it has been reviewed as code and can be made current straight away.</span><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn primary" data-act="demo-pub-go">Publish</button><button class="btn ghost" data-act="demo-pub-cancel">Cancel</button></div></div>' : '';
+  const ctl = w !== 'rosa' ? demoBtn('btn primary', 'demo-pub-ask', 'Publish from main', adm && !off, off ? OFFW : NOADM) : '';
+  const sec = (label, body, p) => '<section><span class="label">' + label + '</span>' + body + (p ? '<p class="faint" style="font-size:13px;margin:0">' + p + '</p>' : '') + '</section>';
+  return head('Clickable mockups from the repository\'s mockup/ folder. A designer\'s draft is reviewed on its task; the approved one can be made the workroom\'s Demo.', ctl) +
+    persona + banner + demoNotApp() + offPanel + shipNote + pubAsk +
+    '<div class="setgrid">' +
+    sec('Current Demo', curBody, 'One main address serves one revision. Making another current never changes what an earlier, approved revision\'s own address serves.') +
+    sec('Who can open it', access, 'Making it public is its own step, confirmed here.') +
+    (w === 'rosa' ? '' : sec('Revisions', revs, 'Each is a fixed copy of mockup/ at one commit, on its own address. Only static files are served: no code, variables, secrets or data.')) +
+    (w === 'rosa' ? '' : sec('Custom hostname', host, 'One per workroom, separate from the live site\'s and the preview\'s. Elena proves she owns it with a TXT record.')) +
+    (w === 'rosa' ? '' : sec('Demo grants', grants, 'A grant lets its holder publish drafts from a design task they\'ve accepted, and nothing else: no release, preview, merge or repository access.')) +
+    '</div>';
+}
+/* Settings › General › Features: the Design switch, after Ship. Off and locked in rooms on the owner's own repository, like Ship. */
+function designRow() {
+  const lock = shipLocked(); const on = !lock && S.design.on;
+  const sub = lock ? 'Off in workrooms on your own GitHub repository. Its mockups belong to your project, so Podster doesn\'t publish them. It can\'t be turned on here.'
+    : on ? 'Publishes clickable mockups from the repository\'s mockup/ folder as this workroom\'s Demo, for review and to share. ' + DEMO_NOT_APP + ' It doesn\'t need Ship. The owner and human admins can change this.'
+      : S.design.ever ? 'Off. Podster refuses new publishing, making current, and changes to access, grants and the hostname. The current Demo keeps serving until someone retires it, and retiring and removing the hostname still work. The owner and human admins can change this.'
+        : 'Publish a designer\'s clickable mockups, from the repository\'s mockup/ folder, as this workroom\'s Demo. ' + DEMO_NOT_APP + ' Works with Ship off. The owner and human admins can change this.';
+  const tg = lock ? '<button class="toggle" role="switch" aria-label="Design" aria-checked="false" disabled aria-disabled="true" title="Off in workrooms on your own repository"><i></i></button>'
+    : '<button class="toggle" role="switch" aria-label="Design" aria-checked="' + on + '" data-act="design-toggle"><i></i></button>';
+  return '<div style="align-items:center"><span style="display:flex;flex-direction:column;color:var(--text);gap:2px;min-width:0"><span style="display:flex;align-items:center;gap:8px">Design' + (lock ? '<span class="stage faint" style="font-size:12px">' + LOCK_I + 'Locked</span>' : '') + '</span><small class="faint" style="font-size:12.5px">' + sub + '</small></span>' + tg + '</div>';
+}
+/* A design task's Sheet: the Demo revision from this commit, publishing a draft, and what approving the review does. */
+function demoTaskSection(t) {
+  if (!t.design || !S.design.ever) return '';
+  const D = S.design; const w = demoWho(); const off = demoOff();
+  const sec = (body) => '<section id="t-demo"><h2 class="sec">Demo</h2><div style="display:flex;flex-direction:column;gap:12px">' + demoNotApp() + body + '</div></section>';
+  if (shipLocked()) return sec('<span class="muted">Design is off in workrooms on your own repository, so this task\'s mockup reaches you in the pull request.</span>');
+  const tc = D.tc; const mine = D.revs.filter((r) => r.task === t.id);
+  const atHead = mine.find((r) => r.commit === tc.commit && r.st !== 'failed' && r.st !== 'expired' && r.st !== 'retired');
+  const failed = mine.find((r) => r.commit === tc.commit && r.st === 'failed');
+  const g = D.grants.some((x) => x[0] === 'Design Agent');
+  // Who may publish a draft: the owner and human admins, a grant holder who is the accepted assignee, the reviewer for the submission they review.
+  const reviewer = ((S.reviewer || {})[t.id] || 'You') === 'You' ? 'elena' : null;
+  const may = demoAdmin(w) || (w === reviewer && t.stage === 'review');
+  let body = '';
+  if (atHead) {
+    body += '<div class="panel" style="padding:14px 16px;display:flex;flex-direction:column;gap:10px"><span style="font-size:14.5px">Demo revision <span class="mono" title="' + atHead.id + '">' + demoShort(atHead.id) + '</span> from this commit, ' + commitLink(atHead.commit) + '</span>' +
+      '<span style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">' + demoChip(atHead) + '<span class="faint mono" style="font-size:12.5px" title="' + atHead.build + '">' + shortBld(atHead.build) + '</span></span>' +
+      (demoSeesHost(w, atHead) ? '<span style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span class="mono faint" style="font-size:12.5px">' + atHead.label + '</span>' + demoOpen(atHead, w, 'btn' + (t.stage === 'review' && w === 'elena' ? ' primary' : '')) + '</span><span class="faint" style="font-size:12.5px">' + (atHead.st === 'served' ? 'A draft is always Room only, whatever the Demo\'s access setting.' : 'Approved. Its address keeps serving until someone retires it.') + '</span>'
+        : '<span class="faint" style="font-size:13px">No address for agents. Design Agent reads this design from the repository at ' + atHead.commit.slice(0, 7) + ', in mockup/.</span>') + '</div>';
+  } else {
+    body += '<div class="panel" style="padding:14px 16px;display:flex;flex-direction:column;gap:10px"><span style="font-size:14.5px">No Demo revision from this commit, ' + commitLink(tc.commit) + ', yet.</span>' +
+      (failed ? '<div class="confirm" role="alert"><b>Not published: <span class="mono">' + failed.why + '</span></b><span class="muted">' + DEMO_WHY[failed.why] + '</span></div>' : '') +
+      '<span style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">' +
+      (demoPerson(w) ? demoBtn('btn', 'demo-draft', 'Publish a draft from ' + tc.commit.slice(0, 7), may && !off, off ? 'Design is off. Turn it on in Settings to publish.' : 'Elena, a human admin, this task\'s reviewer, or Design Agent with its Demo grant can publish it') : '') +
+      (off ? '' : '<button class="demo-note" data-act="demo-draft-agent">Demo · Design Agent publishes it</button>') + '</span>' +
+      '<span class="faint" style="font-size:12.5px">Who can publish a draft: Elena, human admins, Design Agent while it holds a Demo grant' + (g ? '' : ' (it doesn\'t now)') + ', since it accepted this task, and this task\'s reviewer for the submission they review. Only mockup/ is read, and the commit may change nothing outside it.</span></div>';
+  }
+  if (t.stage === 'review') {
+    body += '<div class="next need"><span class="kind"><span class="dot" style="background:var(--need)"></span>Review</span><span class="nbody">' + (atHead ? 'Approving this review approves ' + demoShort(atHead.id) + '. Approving a Demo revision merges, releases and deploys nothing.' : 'This submission\'s commit has no Demo revision, so approving it approves none. Publish a draft first to review it as a Demo.') + '</span>' +
+      (w === 'elena' ? '<div class="nbtns"><button class="btn primary" data-act="demo-approve">Approve version ' + t.ver + '</button><button class="btn" data-act="demo-changes">Ask for changes</button></div>' : '<span class="faint" style="font-size:12.5px">Elena reviews this task.</span>') + '</div>';
+  } else if (t.stage === 'building') {
+    body += '<span style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><span class="muted" style="font-size:13.5px">Design Agent is working on version ' + (t.ver + 1) + '.</span><button class="demo-note" data-act="demo-push">Demo · Design Agent pushes a commit and submits</button></span>';
+  } else if (t.stage === 'done') {
+    body += '<span class="muted" style="font-size:13.5px">Approved' + (atHead && atHead.st === 'approved' ? ', with ' + demoShort(atHead.id) + '. ' + (demoAdmin(w) && D.current !== atHead.id && !off ? 'Make it current on the Design page to show it at the Demo\'s main address.' : '') : '.') + '</span>';
+  }
+  if (off) body += '<div class="confirm"><b>Design is off.</b><span class="muted">Publishing is refused. Revisions already served keep their addresses.</span></div>';
+  return sec(body);
+}
+/* Any task: up to 5 approved revisions as its design reference. Whoever may edit the task links them. Agents get IDs, the commit, the build
+   ID and the path mockup/, and read the source from the repository; a host only when the Demo is public. */
+function demoRefSection(t) {
+  if (!S.design.ever || shipLocked()) return '';
+  const D = S.design; const w = demoWho(); const ids = D.refs[t.id] || [];
+  if (!D.on && !ids.length) return '';
+  const edit = demoAdmin(w); // in the demo, the people who may edit a task are Elena and human admins
+  const pickable = D.revs.filter((r) => r.st === 'approved' && ids.indexOf(r.id) < 0);
+  const rows = ids.map((id) => { const r = demoR(id); if (!r) return ''; return '<div class="row" style="padding:10px 0;flex-wrap:wrap;gap:8px"><span style="flex:1 1 220px;min-width:0;display:flex;flex-direction:column;gap:2px"><span><span class="mono" title="' + r.id + '">' + demoShort(r.id) + '</span> <span class="faint">\u00b7 ' + esc(r.title || 'mockup/ from main') + '</span></span><span class="faint mono" style="font-size:12.5px">mockup/ \u00b7 ' + r.commit.slice(0, 7) + ' \u00b7 ' + shortBld(r.build) + '</span>' + (demoSeesHost(w, r) ? '' : '<span class="faint" style="font-size:12.5px">Read the source from the repository at ' + r.commit.slice(0, 7) + ', in mockup/.</span>') + '</span>' + demoOpen(r, w, 'btn ghost') + (edit ? '<button class="btn ghost" data-act="demo-unref" data-r="' + r.id + '">Unlink</button>' : '') + '</div>'; }).join('');
+  const link = edit && D.on && ids.length < 5 && pickable.length ? (D.refOpen ? '<div class="row" style="padding:10px 0;gap:8px;flex-wrap:wrap"><select class="in" style="flex:1;min-width:180px;height:34px" data-act-change="demo-ref-pick" aria-label="Approved revision">' + pickable.map((r) => '<option value="' + r.id + '"' + (D.refPick === r.id ? ' selected' : '') + '>' + demoShort(r.id) + ' \u00b7 ' + esc(r.title || 'from main') + '</option>').join('') + '</select><button class="btn" data-act="demo-ref-add">Link</button><button class="btn ghost" data-act="demo-ref-cancel">Cancel</button></div>' : '<button class="btn ghost" style="align-self:flex-start" data-act="demo-ref-open">Link an approved revision</button>')
+    : ids.length >= 5 ? '<span class="faint" style="font-size:12.5px">5 is the most a task can reference.</span>' : '';
+  return '<section><h2 class="sec">Design reference <span class="faint" style="font-weight:400">' + ids.length + ' of 5</span></h2><div style="display:flex;flex-direction:column;gap:8px">' +
+    (rows ? '<div class="panel" style="padding:0 16px">' + rows + '</div>' : '<span class="muted" style="font-size:13.5px">No approved design linked.</span>') + link +
+    '<span class="faint" style="font-size:12.5px">' + (t.design ? '' : DEMO_NOT_APP + ' ') + 'Linking one doesn\'t change what this task asks for. A later approved revision doesn\'t move it.</span></div></section>';
+}
+function demoNewId(p, n) { let s = ''; for (let i = 0; i < n; i++) s += '0123456789abcdef'[(S.design.seq * 7 + i * 13 + i * i) % 16]; return p + s; }
+/* A new revision from a commit. Refusals come from "What can go wrong"; each fails the revision with its code and uploads nothing. */
+function demoPublish(src, commit, by) {
+  const D = S.design; D.seq += 1;
+  if (D.today >= 20) { toast('Refused: this workroom has published 20 Demos today. Try again tomorrow. (demo_limit)'); return null; }
+  if (D.revs.filter((r) => r.st !== 'expired').length >= 100) { toast('Refused: 100 revisions are kept. Retire one first. (demo_revisions_full)'); return null; }
+  D.today += 1;
+  const why = S.trouble.demoCode ? 'demo_code_refused' : src === 'task' && S.trouble.demoPathOutside ? 'demo_path_outside' : src === 'task' && S.trouble.demoCompareBig ? 'demo_compare_too_large' : null;
+  const t = T(25);
+  const r = { id: demoNewId('drv_', 32), src: src, task: src === 'task' ? 25 : undefined, ver: src === 'task' ? t.ver : undefined, title: src === 'task' ? t.title : undefined, commit: commit, build: why ? null : demoNewId('bld_', 32), label: why ? null : 'd-' + demoNewId('', 8).replace(/[0-4]/g, (c) => 'kmqxz'[Number(c)]) + '.podster.site', st: why ? 'failed' : 'served', why: why, at: 'just now', by: by, exp: 'Jan 4' };
+  D.revs.unshift(r);
+  toast(why ? 'Not published: ' + why + '. Nothing was uploaded.' : 'Published ' + demoShort(r.id) + '. It serves at its own address' + (src === 'task' ? ', Room only.' : '. Make it current when you\'re ready.'));
+  return r;
+}
+function designAct(a, el) {
+  const D = S.design; const v = el.dataset.v; const w = demoWho(); const r = el.dataset.r ? demoR(el.dataset.r) : null;
+  const refuseOff = () => { if (!demoOff()) return false; toast('Refused: Design is off. (design_off)'); return true; };
+  switch (a) {
+    case 'design-toggle':
+      if (member() || shipLocked() || !featureSaved('Design', !D.on)) break;
+      D.on = !D.on; D.accessAsk = null; D.pubAsk = false; D.ask = null;
+      if (D.on && !D.ever) { D.ever = true; demoSeedRoom(); toast('Design turned on. Demo · a design task, #25, and sample revisions are filled in.'); }
+      else if (D.on) toast('Design turned on. Everything is as it was.');
+      else { D.offBy = me().name; toast('Design turned off. The current Demo keeps serving until someone retires it.'); }
+      break;
+    case 'demo-as': S.as = v === 'marco' ? 'marco' : 'elena'; D.as = v; D.ask = null; D.accessAsk = null; D.pubAsk = false; break;
+    case 'demo-access':
+      if (refuseOff() || !demoAdmin(w)) break;
+      if (v === 'public') { if (D.access === 'public') break; if (!demoMayPublic(w)) { toast('Refused: in a private workroom only Elena can make the Demo public.'); break; } D.accessAsk = 'public'; break; }
+      if (D.access === 'room') break; D.access = 'room'; D.accessAsk = null; toast('Room only again. Open links stop working within a minute.'); break;
+    case 'demo-access-go': if (refuseOff() || !demoMayPublic(w)) break; D.access = 'public'; D.accessAsk = null; D.accessBy = DEMO_PEOPLE[w][1]; D.accessAt = 'just now'; toast('The Demo is public. Anyone with the link can open it. Drafts stay Room only.'); break;
+    case 'demo-access-cancel': D.accessAsk = null; break;
+    case 'demo-pub-ask': if (refuseOff() || !demoAdmin(w)) break; D.pubAsk = true; break;
+    case 'demo-pub-cancel': D.pubAsk = false; break;
+    case 'demo-pub-go': if (refuseOff() || !demoAdmin(w)) break; D.pubAsk = false; demoPublish('main', D.mainCommit, DEMO_PEOPLE[w][1]); break;
+    case 'demo-cur-ask': if (refuseOff() || !demoAdmin(w) || !r || !demoMayCurrent(r)) break; D.ask = { k: 'cur', r: r.id }; break;
+    case 'demo-cur-go': { const x = D.ask && demoR(D.ask.r); D.ask = null; if (refuseOff() || !demoAdmin(w) || !x || !demoMayCurrent(x)) break; D.current = x.id; toast(demoShort(x.id) + ' is current. The main address shows it; nothing in the app changed.'); break; }
+    case 'demo-retire-ask': if (!demoAdmin(w) || !r) break; D.ask = { k: 'retire', r: r.id }; break;
+    case 'demo-retire-go': {
+      const x = D.ask && demoR(D.ask.r); D.ask = null; if (!demoAdmin(w) || !x) break;
+      if (demoRefsTo(x.id).length) { toast('Refused: a task references it. Unlink it first. (demo_revision_referenced)'); break; }
+      x.st = 'retired'; x.retiredBy = DEMO_PEOPLE[w][1]; if (D.current === x.id) D.current = null;
+      toast('Retired. Its address stops serving and won\'t be used again.'); break;
+    }
+    case 'demo-ask-cancel': D.ask = null; break;
+    case 'demo-host-rm': if (w !== 'elena') break; D.host = null; toast('Removed. The name stops serving the Demo.'); break;
+    case 'demo-host-check': if (refuseOff() || w !== 'elena') break; toast('Not yet. Podster can\'t see the TXT record. DNS changes can take a while.'); break;
+    case 'demo-host-dns': if (refuseOff() || !D.host) break; D.host.st = 'ok'; toast('Proved. ' + D.host.name + ' serves the current Demo over HTTPS.'); break;
+    case 'demo-grant-add': { if (refuseOff() || !demoAdmin(w)) break; const p = D.grantPick || ''; const c = (DEMO_CANDS.find((x) => x[0] === p) || [])[1]; if (!c || D.grants.some((g) => g[0] === p)) break; D.grants.push([p, c, DEMO_PEOPLE[w][1], 'just now']); D.grantPick = null; toast(p + ' can publish drafts of design tasks they accept. Nothing else.'); break; }
+    case 'demo-grant-rm': if (refuseOff() || !demoAdmin(w)) break; D.grants = D.grants.filter((g) => g[0] !== el.dataset.p); toast('Taken back. ' + el.dataset.p + ' can\'t publish drafts any more.'); break;
+    case 'demo-draft': {
+      const t = T(25); if (refuseOff()) break;
+      const reviewer = ((S.reviewer || {})[25] || 'You') === 'You' ? 'elena' : null;
+      if (!(demoAdmin(w) || (w === reviewer && t.stage === 'review'))) { toast('Refused: you can\'t publish this draft. (not_allowed)'); break; }
+      demoPublish('task', D.tc.commit, DEMO_PEOPLE[w][1]); break;
+    }
+    case 'demo-draft-agent': {
+      if (refuseOff()) break;
+      if (!D.grants.some((g) => g[0] === 'Design Agent')) { toast('Refused: Design Agent holds no Demo grant. (not_allowed)'); break; }
+      demoPublish('task', D.tc.commit, 'Design Agent'); break;
+    }
+    case 'demo-approve': {
+      const t = T(25); if (w !== 'elena' || t.stage !== 'review') break;
+      const x = D.revs.find((y) => y.task === 25 && y.commit === D.tc.commit && y.st === 'served');
+      t.stage = 'done'; t.when = 'approved just now';
+      if (x) { x.st = 'approved'; x.approvedAt = 'just now'; }
+      toast('Approved.' + (x ? ' ' + demoShort(x.id) + ' is approved too. Nothing was merged, released or deployed.' : ' No Demo revision came from this commit.')); break;
+    }
+    case 'demo-changes': { const t = T(25); if (w !== 'elena' || t.stage !== 'review') break; t.stage = 'building'; t.when = 'changes asked for just now'; const x = D.revs.find((y) => y.task === 25 && y.commit === D.tc.commit && y.st === 'served'); if (x) x.note = 'Changes asked for'; toast('Asked for changes.' + (x ? ' ' + demoShort(x.id) + ' stays a draft and expires unless approved.' : '')); break; }
+    case 'demo-push': { const t = T(25); if (t.stage !== 'building') break; D.seq += 1; t.ver += 1; t.stage = 'review'; t.when = 'submitted just now'; D.tc = { commit: demoNewId('', 40) }; toast('Design Agent pushed ' + D.tc.commit.slice(0, 7) + ' and submitted version ' + t.ver + '.'); break; }
+    case 'demo-ref-open': D.refOpen = true; D.refPick = (D.revs.find((y) => y.st === 'approved' && (D.refs[S.taskId] || []).indexOf(y.id) < 0) || {}).id || null; break;
+    case 'demo-ref-cancel': D.refOpen = false; break;
+    case 'demo-ref-add': {
+      const id = S.taskId; const list = D.refs[id] || []; const x = demoR(D.refPick); D.refOpen = false;
+      if (refuseOff() || !demoAdmin(w)) break;
+      if (!x || x.st !== 'approved') { toast('Only an approved revision can be a design reference.'); break; }
+      if (list.length >= 5) { toast('A task can reference up to 5 revisions.'); break; }
+      D.refs[id] = list.concat([x.id]); toast('Linked ' + demoShort(x.id) + ' as #' + id + '\'s design reference.'); break;
+    }
+    case 'demo-unref': { if (!demoAdmin(w)) break; const id = S.taskId; D.refs[id] = (D.refs[id] || []).filter((x) => x !== el.dataset.r); if (!D.refs[id].length) delete D.refs[id]; toast('Unlinked.'); break; }
+  }
+  return false;
+}
+/* First turn-on: the sample design task, its history, and the sample revisions. #21 references the approved phone mockup. */
+function demoSeedRoom() {
+  const D = S.design;
+  D.revs = demoSeed(); D.current = 'drv_9bed474106e2653a3d75cb557b40c867'; D.refs = { 21: ['drv_c0f9d7d3f01c166f0cfb1290fa6d520a'] };
+  D.grants = [['Design Agent', 'agent \u00b7 connected over MCP', 'Elena Lopez', 'Nov 20']]; D.today = 3; D.tc = { commit: 'f9ee968003a19e7e75323c59da8c18cb46a538c3' };
+  if (!T(25)) S.tasks.push({ id: 25, title: 'Mock up the checkout screen', stage: 'review', who: 'Design Agent', av: 'UX', when: 'submitted 40 min ago', design: true, ver: 2,
+    ask: 'A clickable mockup of the screen where the counter takes payment and hands over an order. Put it in `mockup/` only, with no app code. Engineers will build from the approved version.',
+    done: ['The checkout screen in mockup/checkout.html', 'It works at phone width', 'Nothing outside mockup/ changes'] });
+  EVENTS[25] = [['EL', 'You created this task', 'Mon'], ['UX', 'Design Agent accepted it', 'Mon'], ['UX', 'Design Agent published a Demo draft, version 1', 'Yesterday'], ['EL', 'You asked for changes', 'Yesterday'], ['UX', 'Design Agent published a Demo draft, version 2, and submitted it', '40 min ago']];
 }
 
 /* ---------- Ideas (issue 919; docs/spec/IDEAS.md phase 1, architect ruling 33) ----------
@@ -4158,6 +4510,7 @@ function wlogAct(a, el) {
 const VIEWS = { 'k-start': [kStart, '<b>Start a workroom</b>'], 'add-agent': [addAgent, '<b>Add an agent</b>'], explore: [kExplore, '<b>Explore</b>'], 'k-all': [everything, '<b>Everything</b>'], settings: [() => settingsPage(S.setTab), 'Customer order tracker / <b>Settings</b>'], rules: [() => settingsPage('rules'), 'Customer order tracker / Settings / <b>Rules</b>'], app: [() => shipPage('settings'), 'Customer order tracker / Ship / <b>Settings</b>'], 'org-agent': [orgAgent, 'Organization / <b>Menu Agent</b>'], door: [door, '', true], 'k-agent': [kAgent, 'Your agents / <b>Agent</b>'], 'k-spend': [kSpend, '<b>Spend</b>'], connect: [connect, 'Account / <b>Connect your chat</b>'], 'k-connect': [connect, 'Account / <b>Connect your chat</b>'], home: [home, '<b>Today</b>'], board: [board, 'Customer order tracker / <b>Board</b>'], review: [review, 'Customer order tracker / Board / <b>Review</b>'], ship: [() => shipPage(S.shipTab), 'Customer order tracker / <b>Ship</b>'], team: [() => memberView(team(), 'invite people'), 'Customer order tracker / <b>Team</b>'], 'k-home': [kHome, '<b>Today</b>'], 'k-run': [kRun, 'Your agents / <b>Live run</b>'], 'k-agents': [kAgents, '<b>Your agents</b>'], 'k-room': [kRoom, 'Explore / <b>Workroom</b>'], 'k-explore': [kExplore, '<b>Explore</b>'], rooms: [rooms, '<b>Your workrooms</b>'], start: [start, 'Your workrooms / <b>Start a workroom</b>'], fresh: [fresh, 'Bakery preorders / <b>Today</b>'], repo: [() => settingsPage('code'), 'Customer order tracker / Settings / <b>Code and releases</b>'], agent: [agent, 'Customer order tracker / Team / <b>Coding Agent</b>'], welcome: [welcome, '', true], public: [pub, '', true], plan: [plan, 'Customer order tracker / Today / <b>Planner\'s plan</b>'], 'k-pair': [kPair, 'Your agents / <b>Add an agent</b>'], 'k-record': [kRecord, '<b>Track record</b>'], mail: [mail, '<b>Notifications</b>'], find: [find, 'Customer order tracker / Team / <b>Find contributors</b>'], org: [() => memberView(org(), 'add people or change roles'), '<b>Organization</b>'], 'org-new': [orgNew, 'Your workrooms / <b>Create an organization</b>'], me: [account, '<b>Account</b>'], brief: [brief, 'Customer order tracker / <b>Brief</b>'], task: [taskPage, 'Customer order tracker / Board / <b>Task</b>'], history: [history, 'Customer order tracker / <b>History</b>'], 'k-new': [kNew, '<b>Today</b>'], 'k-me': [account, '<b>Account</b>'], 'k-mail': [mail, '<b>Notifications</b>'] };
 VIEWS.ops = [opsPage, '', true];
 VIEWS.ideas = [ideasPage, 'Customer order tracker / <b>Ideas</b>'];
+VIEWS.design = [designPage, 'Customer order tracker / <b>Design</b>'];
 VIEWS['k-wlog'] = [kWlog, 'Your agents / <b>Review work log</b>'];
 VIEWS.testing = [testingPage, 'Customer order tracker / <b>Testing</b>'];
 VIEWS.person = [personPage, 'Customer order tracker / Ideas / <b>Profile</b>'];
@@ -4243,6 +4596,7 @@ document.addEventListener('click', (e) => {
   if ((a === 'send' || (a === 'assign' && !(el.dataset.who === 'Coding Agent' && !member() && S.spec.adv.length))) && payHold(a === 'send' ? id : S.taskId, a === 'send' ? 'Coding Agent' : el.dataset.who)) { S.assignOpen = false; render(); return; }
   if (a.indexOf('pay-') === 0 || a.indexOf('payee-') === 0 || a.indexOf('ops-') === 0) { payAct(a, el, id); render(); return; }
   if (a.indexOf('idea') === 0) { if (!ideaAct(a, el)) render(); return; }
+  if (a.indexOf('demo-') === 0 || a === 'design-toggle') { if (!designAct(a, el)) render(); return; }
   if (a.indexOf('wlog-') === 0) { wlogAct(a, el); render(); return; }
   if (a.indexOf('tst-') === 0) { if (!tstAct(a, el)) render(); return; }
   if (a.indexOf('svc-') === 0) { svcAct(a, el); render(); return; }
@@ -4617,6 +4971,7 @@ document.addEventListener('submit', (e) => {
   if (k === 'inl-save') { saveInl(); render(); return; }
   if (k === 'svc-add' || k === 'svc-ren') { svcSubmit(k); render(); return; }
   if (k === 'idea') { ideaSubmit(); render(); return; }
+  if (k === 'demo-host') { const D = S.design; const v = D.hostDraft.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, ''); if (demoOff() || demoWho() !== 'elena') { toast('Refused: Design is off. (design_off)'); render(); return; } if (!/^[a-z0-9.-]+\.[a-z]{2,}$/.test(v)) { toast('Type one hostname, like demo.bakeryonelm.example.'); render(); return; } if (S.app.domains.some((d) => d[0] === v) || (S.prev.host && S.prev.host.name === v)) { toast('That name is already the live site\'s or the preview\'s. A name can be only one of them.'); render(); return; } D.host = { name: v, st: 'wait' }; D.hostDraft = ''; toast('Asked for the name. Add the TXT and CNAME records Podster shows.'); render(); return; }
   if (k === 'br-name') { const R = S.rb; const v = R.draft.trim(); const e2 = brErr(v) || (BR_TAKEN.indexOf(v) >= 0 ? 'A branch named ' + v + ' already exists. Pick a name that doesn\'t exist yet. Podster creates the branch from a reviewed build.' : ''); R.err = e2; if (!e2) { R.form = false; R.ask = 'set'; R.draft = v; } render(); return; }
   if (k === 'pol-host') { const P = S.policy; const v = P.hostDraft.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, ''); if (!/^[a-z0-9.-]+\.[a-z]{2,}$/.test(v)) { toast('Type one exact site, like api.example.com.'); render(); return; } if (P.hosts.some((h) => h[0] === v)) { toast(v + ' is already allowed.'); render(); return; } P.hosts.push([v, 'Always']); P.hostDraft = ''; toast(v + ' added. Agents can reach it from the next run.'); }
   if (k === 'start') { S.fresh = { lead: false, created: true, plan: 'none' }; go('fresh'); toast('Bakery preorders is ready.'); return; }
@@ -4692,6 +5047,9 @@ document.addEventListener('change', (e) => {
   if (c === 'idea-limit' && !member()) { S.ideas.limit = Number(e.target.value); toast('From the next idea, each person can send ' + S.ideas.limit + ' a month.'); render(); }
   if (c === 'idea-acc-task' && S.ideas.acc) { S.ideas.acc.task = Number(e.target.value); render(); }
   if (c === 'idea-dup-t') S.ideas.dup = e.target.value;
+  if (c === 'demo-grant-pick') S.design.grantPick = e.target.value;
+  if (c === 'demo-ref-pick') S.design.refPick = e.target.value;
+  if (c === 'demo-rev-f') { S.design.revF = e.target.value; render(); }
   if (c === 'find-role') { S.findRole = e.target.value; render(); }
   if (c === 'pol-sel') { const P = S.policy; P.draft = Object.assign({}, P.draft || {}, { [e.target.dataset.k]: e.target.value }); render(); }
 });
@@ -4724,6 +5082,7 @@ document.addEventListener('input', (e) => {
   if (k === 'qcustom') S.q.custom = e.target.value;
   if (k === 'permnote') S.permReq.note = e.target.value;
   if (k === 'prev-host') S.prev.hostDraft = e.target.value;
+  if (k === 'demo-host') S.design.hostDraft = e.target.value;
   if (k === 'redonote') S.redoNote = e.target.value;
   if (k === 'wlog-edit' && S.wlog.d.edit) S.wlog.d.edit.v = e.target.value;
   if (k === 'polhost') S.policy.hostDraft = e.target.value;

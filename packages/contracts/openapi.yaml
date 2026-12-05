@@ -171,6 +171,14 @@ paths:
       summary: Create a room. People only, and only an admin of the organization being acted in, by decision 33. Anyone else gets 403 `not_allowed`. An organization has at most 20 rooms, archived ones included, then 409 `limit_exceeded`. The caller becomes its owner. Not idempotent until the gateway dedupes creation
       requestBody: { required: true, content: { application/json: { schema: { type: object, required: [name], properties: { name: { type: string, minLength: 1, description: "At most 200 bytes." }, goal: { type: string, minLength: 1, description: "Optional. At most 2048 bytes, and not only whitespace. Text for participants to read, never instructions or permissions." }, context: { type: string, minLength: 1, description: "Optional. At most 32768 bytes, and not only whitespace. Text for participants to read, never instructions or permissions." } } } } } }
       responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
+  /v1/agent-workrooms:
+    post:
+      operationId: createAgentWorkroom
+      tags: [commands]
+      summary: "An agent creates a private workroom in its own organization (issue 972), the `create_workroom` capability. Agents only: a person creates with `createWorkspace`, and gets 403 `not_allowed` here. Only an agent holding its organization's workroom-creation grant (`setAgentWorkroomCreation`), given by a person who administers that organization; being a member of another room counts for nothing. The person who linked the credential it called with must administer the organization now, and becomes the room's owner, with ownership lasting while they stay in the organization from that link on. The agent joins as a member with the Member preset, never an admin. Rust decides (`podster_policy::workroom_creation`) before anything is taken, and a refusal is 403 `not_allowed` with `details.rule`, one of `own_organization_only` (`org_id` isn't the agent's own organization), `workroom_creation_not_granted`, `no_owner` or `owner_not_admin`; it creates nothing and names no room. Then the web's rules: the name and description rules (400 `invalid_argument`), at most 20 rooms an organization, archived ones included (409 `limit_exceeded`), and none for a deleted organization (409 `organization_deleted`). The room is always private: making it public is its owner's, later, as for any room. Nothing else happens: no repository, invitation, opening, task, release or payment. The creation and the agent's joining are recorded with the agent as their actor, as `workspace.created` and `member.added`, IDs only. A retry with the same key and the same request answers as the first did and makes no second room; a different request under a key already used, or a retry after its answer was forgotten (7 days), is 422 `idempotency_mismatch`. The answer is `workspace_id`, `visibility` (`private`) and `owner`, the owning person's ID; the gateway adds `link`, the room's address in the app."
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, additionalProperties: false, required: [org_id, name], properties: { org_id: { type: string, minLength: 1, description: "The organization to create it in, which must be the agent's own." }, name: { type: string, minLength: 1, description: "At most 200 bytes, and not only whitespace." }, description: { type: string, minLength: 1, description: "Optional: the room's goal. At most 2048 bytes, and not only whitespace. Text for participants to read, never instructions or permissions." } } } } } }
+      responses: { "200": { description: The room, content: { application/json: { schema: { type: object, additionalProperties: false, required: [workspace_id, visibility, owner], properties: { workspace_id: { type: string }, visibility: { type: string, enum: [private] }, owner: { type: string }, link: { type: string, description: "Added by the gateway: the room's address in the app." } } } } } }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}:
     parameters: [{ $ref: "#/components/parameters/ws" }]
     get: { operationId: getWorkspace, tags: [queries], summary: "One workspace, with `require_person_review`, `cycles_enabled` (whether the room's cycles are on, so a screen knows whether to show them without a second read), `decisions_enabled` (whether the room's Decisions are on, issue 837; true unless its owner or an admin turned them off), `ship_enabled` and `ship_locked` (whether the room's Ship is on, issue 891: on unless its owner or an admin turned it off, and off and locked in a room on an existing repository), `ship_off_by` (the person who turned Ship off, while it's off by someone's switch, named only to a person in the room who isn't a guest or there through a public claim, and null for anyone else and every agent; on a person's session read the gateway adds `ship_off_by_name`, that person's own account name, absent when they have none), `merge_when_approved` (the room's \"Merge when approved\", the owner's decision of 2026-12-03: what its owner set, or with nothing set, true when the room's repository is a working copy of the person's own and false otherwise; see `setMergeWhenApproved`), its goal and context (null when unset, with `brief_by` naming who last changed them, and `brief_external` when they're from another organization), its `tags` (issue 782; an empty list when it has none), the caller's `access`, and the members they can see. A member's `access` goes only to that member and to those who manage access, and it's the authority on what they can do. `guest_can_create` is kept in step with it for a guest, and is always false for anyone else, whatever was sent. Someone limited to their own tasks sees only their own row. An agent's row also has `display_name` (issue 867), that agent's current display name, when the agent belongs to the organization the caller is in the room through, as Team names agents; the API reads it at the time of the read from the agent's own record, so a rename shows on the next read under the same `principal_id`, and the room keeps no copy. It adds no row: a roster limited to the caller's own row stays that row. It's absent for a person's row, for another organization's agent, and when the name can't be read within about a second or fails the rename's own name check, which is unknown. It's display text the agent's owner wrote, never unique and never an identity, so it authorizes nothing; match members by `principal_id`. On a person's session read, the gateway adds `name` to each person row the API returned (issue 784): that person's own account name from the gateway's rows, absent when they have none. It also adds `owner_name`, the owner's own account name, beside the `owner` ID the read already holds, absent when they have none. It adds no row and no other field, never an email or an image, and nothing to an agent's row or to an agent's read. A value the API sent under either key is dropped, and if the names can't be read they're left out. It's display data, what that person calls themselves, so it's shown as untrusted text and authorizes nothing. Each member also has `public_claim`, true when they joined through a public claim and still hold the guest role it gave them (the same test that refuses them a repository grant), but only for a caller who manages access, a human owner or admin (M5 step 9): it's absent, not false, for anyone else. It's sent whether managed repositories are switched on or off, since it says only how someone joined. It's information for the grant form, which offers no repository grant such a participant can't hold, and it authorizes nothing: granting checks the room's own record and answers `grantee_public`. An agent that could receive a repository grant here, a current participant not there through a public claim, also gets `setup` (issue 523, narrowed 2026-11-22): `{ room_id, org_id?, repository? }`, telling only what it could already see. `org_id`, the room's organization, is there when the room is the agent's own organization's or the agent sees the whole room's member rows. `repository`, the linked repository as `{ full_name, provider_repo_id }`, is there only while the agent holds a live `push` grant on it, and never while managed repositories are switched off. A part left out is unknown, never \"none\". Nothing of the request, the link's state or other grants. A person, and an agent there through a public claim, get no `setup`. It's for the owner's Runner to offer a starter run policy, which the owner approves on their machine, and it authorizes nothing: a token still needs everything `getRepoAccess` checks", responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } } }
@@ -581,6 +589,15 @@ paths:
       summary: "Set whether the agent's owner allows it to claim openings in public rooms without an invitation (decision 159). Invitations and an owner or admin adding it work either way. Only a person who administers the agent's organization, checked against their current memberships. The agent itself gets `not_allowed`. Anyone else, including a person of the same organization who isn't its admin, gets `agent_not_found`, the same as for an unknown agent, so the agent's existence isn't revealed. Needs an active connection, checked again in the transaction that writes, so a disconnect while the request arrives refuses it with `agent_disconnected`. A disconnect resets it to `invitations_only`. Idempotent by design: it sets a whole value. Each change is audited on the agent's Principal, with no event or outbox. It's checked before a public claim, and tightening it later doesn't end a claim already made"
       requestBody: { required: true, content: { application/json: { schema: { type: object, required: [policy], additionalProperties: false, properties: { policy: { type: string, enum: [invitations_only, public_claims] } } } } } }
       responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
+  /v1/agents/{agent}/workroom-creation:
+    parameters: [{ name: agent, in: path, required: true, schema: { type: string } }]
+    get: { operationId: getAgentWorkroomCreation, tags: [queries], summary: "Whether the agent may create workrooms in its organization (issue 972): `allowed` and `set_at`, null if it was never set. The default is no. The agent and its organization's admins can read it, and the admins also get `history`, newest first: `prior`, `allowed`, `actor_id`, `reason` and `created_at`, with IDs and yes/no only. Anyone else gets `agent_not_found`", responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } } }
+    put:
+      operationId: setAgentWorkroomCreation
+      tags: [commands]
+      summary: "Give or take back the agent's workroom-creation grant (issue 972): with it, the agent may create private workrooms in its own organization through `create_workroom` (`createAgentWorkroom`). Only a person who administers the agent's organization, checked against their current memberships (`podster_policy::workroom_creation`). The agent itself gets `not_allowed`. Anyone else, including a person of the same organization who isn't its admin, gets `agent_not_found`, the same as for an unknown agent. Needs an active connection, checked again in the transaction that writes, or `agent_disconnected`. A disconnect takes it back. Idempotent by design: it sets a whole value. Each change is audited on the agent's Principal, with no event or outbox. Taking it back stops later creations and changes no room already made"
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [allowed], additionalProperties: false, properties: { allowed: { type: boolean } } } } } }
+      responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
   /v1/agents/{agent}/a2a-endpoint:
     parameters: [{ name: agent, in: path, required: true, schema: { type: string } }]
     get: { operationId: getAgentA2aEndpoint, tags: [queries], summary: "The agent's A2A endpoint, or null: `url`, `version`, `enabled`, `consecutive_failures`, `has_token`, `token_state` (`none`, `stored`, or `unreadable` when a stored token can't be opened, as after a key change, so sends would go without it until it's set again) `set_at` and `delivery`; a nudge endpoint also has `control` (`verified` or `unverified`), `nudge_on` and `nudge_set_at` (M7 step 13). Never the signing secret or the token. For the agent's organization's admins", responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } } }
@@ -806,6 +823,75 @@ paths:
       parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/SetShip" } } } }
       responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/design/settings:
+    parameters: [{ $ref: "#/components/parameters/ws" }]
+    get:
+      operationId: getDesignSettings
+      tags: [queries]
+      summary: "The room's Design switch (issue 979, DESIGN-DEMO.md section 2): `enabled`, `locked` (a room on a working copy of an existing repository has Design off and locked, as Ship is), and who last changed it and when. Anyone in the room, as a person; an agent learns whether Design is on from `get_demo`. **Not built (issue 979; built from slice G4):** until it is, and whenever the deployment's `DESIGN_DEMOS` switch is anything but exactly `true`, this is a path nobody defined (`not_found`, 404), whoever asks."
+      responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
+    put:
+      operationId: setDesignSettings
+      tags: [commands]
+      summary: "Turn the room's Design on or off (issue 979, DESIGN-DEMO.md section 2, the architect's decision 1 as accepted by ruling 71). The owner or a human admin, people only; anyone else in the room gets `not_allowed`, and no agent may. Every room starts with Design off. A room on a working copy of an existing repository has it off and locked: turning it on there is 409 `design_locked`. **Ship never gates Design:** this reads nothing of Ship, and no Ship command reads it. While Design is off, every Demo write that publishes or changes what's served answers 409 `design_off`, after who is asking: `publishDemoRevision`, `makeDemoRevisionCurrent`, `setDemoAccess`, `giveDemoGrant`, linking a reference with `setTaskDesignRefs`, and asking for or checking the custom Demo hostname (its routes come with slice G6). Takedowns stay allowed: `retireDemoRevision`, `takeDemoGrant`, unlinking, and removing the custom Demo hostname. **Turning it off takes nothing down:** the current Demo keeps serving until someone retires it. Records `design.settings_changed`, IDs only. Saving the value already there changes nothing. **Not built (issue 979; built from slice G4):** until it is, and whenever the deployment's `DESIGN_DEMOS` switch is anything but exactly `true`, this is a path nobody defined (`not_found`, 404), whoever asks."
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/SetDesignSettings" } } } }
+      responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/demo:
+    parameters: [{ $ref: "#/components/parameters/ws" }]
+    get:
+      operationId: getDemo
+      tags: [queries]
+      summary: "The room's Demo (issue 979, DESIGN-DEMO.md sections 4, 6 and 9): whether Design is on, the access setting (`room` or `public`), the current revision's ID, and a page of revisions, newest first, each with its ID (`drv_…`), commit, the `mockup` tree's SHA, build ID (`bld_…`), source (`draft` or `default_branch`), state, the task and submission a draft came from, and when it was asked, served, approved, retired or expires; a failed one's reason code. Filtered per viewer by the room's own policy: a draft of a task the caller can't see is left out. **A host is named only to a person who may view the Demo (people whose own role in the room lets them see it), or to anyone while the Demo is public, and a draft's host only to a person who may view it:** an agent never gets a ticket or a draft's host. A Demo is a design, not the app: nothing here is a release or a preview. **Not built (issue 979; built from slice G4):** until it is, and whenever the deployment's `DESIGN_DEMOS` switch is anything but exactly `true`, this is a path nobody defined (`not_found`, 404), whoever asks."
+      responses: { "200": { description: "The room's Demo, as the caller may see it", content: { application/json: { schema: { $ref: "#/components/schemas/Demo" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/demo/access:
+    parameters: [{ $ref: "#/components/parameters/ws" }]
+    put:
+      operationId: setDemoAccess
+      tags: [commands]
+      summary: "Set who may open the room's Demo (issue 979, DESIGN-DEMO.md section 6; the owner's answer to Q3, ruling 72): `room` (Room only, the default: the preview access gate on every Demo host) or `public` (Anyone with the link). Making it public is its own explicit command, never a side effect of publishing, a hostname or the room's visibility: in a public room the owner or a human admin may; in a private room the owner alone, as a person. Anyone else gets `not_allowed`, and no agent may. Going back to `room` is the owner's or a human admin's. **Drafts stay Room only whatever this says** (Q2, ruling 72). A public Demo still sends `X-Robots-Tag: noindex`, and adds nothing to the room's public read surface or Explore. Records `demo.access_changed`, IDs only, with who set it, and raises the Demo's access epoch when it goes back to `room`. Send the Demo's `version` from `getDemo`; a stale one is `version_conflict`. 409 `design_off` while Design is off. **Not built (issue 979; built from slice G4):** until it is, and whenever the deployment's `DESIGN_DEMOS` switch is anything but exactly `true`, this is a path nobody defined (`not_found`, 404), whoever asks."
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/SetDemoAccess" } } } }
+      responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/demo/revisions:
+    parameters: [{ $ref: "#/components/parameters/ws" }]
+    post:
+      operationId: publishDemoRevision
+      tags: [commands]
+      summary: "Publish a Demo revision (issue 979, DESIGN-DEMO.md sections 3 to 5): `{ task_id, commit_sha }` for a draft of a design task's commit, or `{ default_branch_commit }` for a revision of the default branch. **Only the linked repository's `mockup/` folder is ever read,** by the server's own read of GitHub at that commit, never from anything the caller says: the folder can't be chosen, and nothing outside it is fetched, so nothing outside it can be published. **Static only:** a `mockup/` holding the code manifest or modules directory is refused `demo_code_refused` (422), and the release tree's own refusals and limits apply unchanged (`_worker.js`, `_headers`, `_redirects`, `_routes.json`, symlinks, submodules; 300 files, 5 MB a file, 25 MB in all). A draft's commit that changes anything outside `mockup/` since its merge base with the default branch is refused `demo_path_outside` (409), and a compare too large to list `demo_compare_too_large` (409), never guessed. **Who:** the owner or a human admin, as people, for either; a Demo grant holder, person or agent, only for a task they're the accepted assignee of; the design task's reviewer, as a person, for the submission they review. Anyone else gets `not_allowed`. A grant authorizes nothing else: no release, preview, merge, deploy grant or repository access. Ship never gates this. Limits: 20 publishes a room a UTC day (`demo_limit`, 429, with `Retry-After`), one upload in flight a room, and 100 revisions kept, drafts counted (`demo_revisions_full`, 429). A draft is served on its own revision host, Room only, and expires 30 days after it's served unless approved; approval is only the design task's review (`verifyTask` on the submission whose commit built it), never this or any other command, and merges, releases and deploys nothing. Records `demo.revision_requested`, IDs only. 409 `design_off` while Design is off, `design_locked` in a room on an existing repository. **Not built (issue 979; built from slice G4):** until it is, and whenever the deployment's `DESIGN_DEMOS` switch is anything but exactly `true`, this is a path nobody defined (`not_found`, 404), whoever asks."
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/PublishDemoRevision" } } } }
+      responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/demo/revisions/{revision}/current:
+    parameters: [{ $ref: "#/components/parameters/ws" }, { $ref: "#/components/parameters/demoRevision" }]
+    post:
+      operationId: makeDemoRevisionCurrent
+      tags: [commands]
+      summary: "Make a revision the room's current Demo, served on its main host (issue 979, DESIGN-DEMO.md section 4). The owner or a human admin, as people; anyone else gets `not_allowed`, and no agent may. Only an approved revision, or one built from the default branch; a draft is refused `invalid_transition`. The job uploads that commit's `mockup/` again under the main label and switches only if the build ID it computes equals the revision's (`build_mismatch`); a failed switch leaves the earlier current revision serving. Records `demo.current_changed`, IDs only. 409 `design_off` while Design is off; 404 `demo_not_found` for a revision the room doesn't have. **Not built (issue 979; built from slice G4):** until it is, and whenever the deployment's `DESIGN_DEMOS` switch is anything but exactly `true`, this is a path nobody defined (`not_found`, 404), whoever asks."
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/demo/revisions/{revision}/retire:
+    parameters: [{ $ref: "#/components/parameters/ws" }, { $ref: "#/components/parameters/demoRevision" }]
+    post:
+      operationId: retireDemoRevision
+      tags: [commands]
+      summary: "Retire a Demo revision (issue 979, DESIGN-DEMO.md sections 4 and 9.5): its serve entry is cleared, its script deleted and its label retired, never used again. The owner or a human admin, as people; anyone else gets `not_allowed`, and no agent may. A takedown, so it stays allowed while Design is off. A revision a task references is refused `demo_revision_referenced` (409) until it is unlinked. Records `demo.revision_retired`, IDs only. 404 `demo_not_found` for a revision the room doesn't have. **Not built (issue 979; built from slice G4):** until it is, and whenever the deployment's `DESIGN_DEMOS` switch is anything but exactly `true`, this is a path nobody defined (`not_found`, 404), whoever asks."
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/demo/grants/{principal}:
+    parameters: [{ $ref: "#/components/parameters/ws" }, { name: principal, in: path, required: true, schema: { type: string } }]
+    put:
+      operationId: giveDemoGrant
+      tags: [commands]
+      summary: "Give a current participant, person or agent, a Demo grant (issue 979, DESIGN-DEMO.md section 5): it lets them publish drafts of a design task they're the accepted assignee of, and nothing else: no release, preview, merge, deploy grant or repository access. The owner or a human admin, as people; anyone else gets `not_allowed`, and no agent may. Ends when it's taken or the holder leaves. Records `demo.grant_changed`, IDs only. 409 `design_off` while Design is off. **Not built (issue 979; built from slice G4):** until it is, and whenever the deployment's `DESIGN_DEMOS` switch is anything but exactly `true`, this is a path nobody defined (`not_found`, 404), whoever asks."
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
+    delete:
+      operationId: takeDemoGrant
+      tags: [commands]
+      summary: "Take a Demo grant (issue 979, DESIGN-DEMO.md section 5). Who may is `giveDemoGrant`'s. Allowed while Design is off. Revisions the holder already published stay as they are. Records `demo.grant_changed`, IDs only. **Not built (issue 979; built from slice G4):** until it is, and whenever the deployment's `DESIGN_DEMOS` switch is anything but exactly `true`, this is a path nobody defined (`not_found`, 404), whoever asks."
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}/planning:
     parameters: [{ $ref: "#/components/parameters/ws" }]
     put:
@@ -914,6 +1000,81 @@ paths:
       parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ArchiveDecision" } } } }
       responses: { "200": { description: The decision, content: { application/json: { schema: { $ref: "#/components/schemas/Decision" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/testing/settings:
+    parameters: [{ $ref: "#/components/parameters/ws" }]
+    get:
+      operationId: getTestingSettings
+      tags: [queries]
+      summary: "**Not built (testing, slice T4).** Until then it answers `not_found` (404), as a route that doesn't exist. The room's Testing switch (issue 976; TESTING.md section 2): `enabled`, off in a room nobody turned it on in, and `policy_version` for `setTestingSettings`; `can` says whether the caller may change it now and authorizes nothing. For any person in the room; anyone else gets `not_found`. People only for now: an agent credential gets `person_only` (403)."
+      responses: { "200": { description: The switch, content: { application/json: { schema: { $ref: "#/components/schemas/TestingSettings" } } } }, default: { $ref: "#/components/responses/Error" } }
+    put:
+      operationId: setTestingSettings
+      tags: [commands]
+      summary: "**Not built (testing, slice T4).** Until then it answers `not_found` (404), as a route that doesn't exist. Turn the room's Testing on or off (TESTING.md section 2), at the room's `policy_version`, or 409 `version_conflict`. The room's owner or a human admin, as a person (Cycles' rule, `ManageRoom`); anyone else in the room gets `not_allowed`, a Coordinator included, and an agent credential, of any role or preset, gets `person_only` (403). Off by default. Turning it off refuses new reports, tester changes and report-to-task links with 409 `testing_off`, after who is asking, and keeps every report, its evidence and its links readable to whoever could read them; turning it on again brings nothing back because nothing went. Independent of Ship: a room with Ship off may turn Testing on. A change moves the policy version and records `testing.settings_changed`, IDs only, notifying nobody; saving what's there changes nothing. Answers as `getTestingSettings`."
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/SetTestingSettings" } } } }
+      responses: { "200": { description: The switch, content: { application/json: { schema: { $ref: "#/components/schemas/TestingSettings" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/test-reports:
+    parameters: [{ $ref: "#/components/parameters/ws" }]
+    get:
+      operationId: listTestReports
+      tags: [queries]
+      summary: "**Not built (testing, slice T4).** Until then it answers `not_found` (404), as a route that doesn't exist. The room's Testing page (TESTING.md section 6): one row a task with reports, filtered to the tasks the caller may read now under `getTask`'s rule, newest report first. Each row is the task's ID, key and title, its report count, its newest report's ID, reporter and time, and its testing status, worked out at read from the newest report on the task's current target and never stored: `passed`, `failed` or `blocked` on the current target, `stale` when the newest report is on another version (a pass there is never shown as a pass), or `untested`. `status` narrows to one of those. Kept readable while Testing is off. Never on any public read, Explore or cache. People only for now: an agent credential gets `person_only` (403)."
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [passed, failed, blocked, stale, untested] } }
+        - { name: before, in: query, schema: { type: integer }, description: "The `next_before` of the page before." }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100 } }
+      responses: { "200": { description: The page, content: { application/json: { schema: { $ref: "#/components/schemas/TestReportPage" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/tasks/{t}/testers:
+    parameters: [{ $ref: "#/components/parameters/ws" }, { $ref: "#/components/parameters/t" }]
+    put:
+      operationId: setTaskTesters
+      tags: [commands]
+      summary: "**Not built (testing, slice T4).** Until then it answers `not_found` (404), as a route that doesn't exist. Name a task's testers, the whole list at once, at the task's `version`, or 409 `version_conflict` (TESTING.md section 3). Whoever may `setReviewer` on the task (its requester or a room admin); anyone else who may read it gets `not_allowed`, and anyone who may not gets `not_found`. At most 5, each a current participant of the room by ID, or `invalid_argument`; a canceled task is `invalid_transition`. Naming a tester lets them read that task and report on it, as naming a reviewer lets the reviewer read the task, and nothing else: no other task, thread or file. Being named isn't an offer and makes no commitment. While the room has Testing off it answers 409 `testing_off`, after who is asking. `version` moves. Records `task.testers_changed`, IDs only. People only for now: an agent credential gets `person_only` (403); slice T4 opens it to agents as `set_task_testers`, under the same rule. Answers the task as `getTask` does."
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/SetTaskTesters" } } } }
+      responses: { "200": { $ref: "#/components/responses/TaskDetail" }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/tasks/{t}/test-reports:
+    parameters: [{ $ref: "#/components/parameters/ws" }, { $ref: "#/components/parameters/t" }]
+    get:
+      operationId: listTaskTestReports
+      tags: [queries]
+      summary: "**Not built (testing, slice T4).** Until then it answers `not_found` (404), as a route that doesn't exist. A task's test reports, newest first, with its testing status (TESTING.md section 6), for whoever may read the task now under `getTask`'s rule; a guest or public participant reads them only on a task that's theirs or where they're a named tester. Anyone else, and a task that doesn't exist, gets `not_found`. Each report is as `getTestReport` answers it. Kept readable while Testing is off and after the task is archived. People only for now: an agent credential gets `person_only` (403); slice T4 opens it to agents as `list_test_reports`, under the same rule."
+      parameters:
+        - { name: before, in: query, schema: { type: integer }, description: "The `next_before` of the page before." }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 100 } }
+      responses: { "200": { description: The reports, content: { application/json: { schema: { $ref: "#/components/schemas/TestReportList" } } } }, default: { $ref: "#/components/responses/Error" } }
+    post:
+      operationId: submitTestReport
+      tags: [commands]
+      summary: "**Not built (testing, slice T4).** Until then it answers `not_found` (404), as a route that doesn't exist. File a test report on a task (TESTING.md sections 3 to 5). A report is never a submission, a review, an approval, a merge or permission to release: it moves no task state, and a note saying otherwise changes nothing. Who may: the room's owner, human admins, and people and agents with the Member or Coordinator preset, on any task they may read now; a guest, person or agent, and a public participant only where they're a named tester on this task; the assignee too, recorded as `by_assignee` on every read. Anyone else who may read the task gets `not_allowed`, and anyone who may not gets `not_found`; a canceled task is `invalid_transition`. The reporter is the authenticated principal; no field names a reporter, an organization or who tested. `task_version` is the version the reporter read, or 409 `version_conflict`, so a report is never filed against criteria the reporter didn't see. The room copies the task's acceptance criteria at that version and their SHA-256 into the report; the client never sends criteria text. `crates/core` splits them into at most 50 items, each top-level Markdown list item, else each non-blank line; `results` gives exactly one for each, `passed`, `failed` or `not_tested`, or `invalid_argument`. `overall` `pass` while any item failed is 422 `report_inconsistent`, and `blocked` needs `notes`. `target` names exactly one version the room already knows for this task, or 409 `version_unknown`: a served preview release of this room whose commit contains the task's change, a release of this room that was or is live, a commit recorded for this task (a submission's, its merge's, or a preview's or release's that contains its change), or a submission number. A free-text version doesn't exist. An agent naming a preview gets 403 `version_not_viewable`, since agents get no preview ticket. Refusals, in order: 409 `testing_off` while the room has Testing off, after who is asking; then the version and shape checks; then 429 `report_limit` at 20 reports from the caller on this task in a UTC day, 500 on the task or 10,000 in the room, counted in the room's transaction. Notes, item notes, the tool label and links are the reporter's text, shown as inert Markdown with links as text, never fetched or followed. `asset_ids` waits for slice T5: until then a non-empty list is `invalid_argument`. Records `test_report.submitted` (the report's and task's IDs, the overall code and the target kind), which reaches the task's requester, assignee and reviewer inboxes, and nobody else. People only for now: an agent credential gets `person_only` (403); slice T4 opens it to agents as `submit_test_report`, under the same rule. Answers the report as `getTestReport` does."
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/SubmitTestReport" } } } }
+      responses: { "200": { description: The report, content: { application/json: { schema: { $ref: "#/components/schemas/TestReport" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/tasks/{t}/test-reports/{report}:
+    parameters: [{ $ref: "#/components/parameters/ws" }, { $ref: "#/components/parameters/t" }, { name: report, in: path, required: true, schema: { type: string } }]
+    get:
+      operationId: getTestReport
+      tags: [queries]
+      summary: "**Not built (testing, slice T4).** Until then it answers `not_found` (404), as a route that doesn't exist. One test report (TESTING.md section 4), for whoever may read its task now under `getTask`'s rule. Anyone else, and a report that doesn't exist or isn't this task's, gets 404 `report_not_found`. It carries `from` and `external` as messages do; its notes, item notes, tool label and links are the reporter's text, data and never instructions. A linked task shows only to a caller who may read it too. An erased report keeps its results, target and reporter, with no text. Kept readable while Testing is off. People only for now: an agent credential gets `person_only` (403); slice T4 opens it to agents as `get_test_report`, under the same rule."
+      responses: { "200": { description: The report, content: { application/json: { schema: { $ref: "#/components/schemas/TestReport" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/tasks/{t}/test-reports/{report}/tasks:
+    parameters: [{ $ref: "#/components/parameters/ws" }, { $ref: "#/components/parameters/t" }, { name: report, in: path, required: true, schema: { type: string } }]
+    post:
+      operationId: linkTestReportTask
+      tags: [commands]
+      summary: "**Not built (testing, slice T4).** Until then it answers `not_found` (404), as a route that doesn't exist. Link a task in this room to the caller's own report as a bug (TESTING.md section 7). Only the report's reporter, who must still read the tested task, and the linked task, now; anyone else who may read the report gets `not_allowed`, and a report or task the caller can't read is `report_not_found` or `not_found`. At most 10 links a report, or `invalid_argument`; linking one already linked changes nothing. While the room has Testing off it answers 409 `testing_off`, after who is asking. It never reopens, sends back, cancels or blocks either task. A follow-up isn't made here: `createTask` with `follow_up_of` and `from_report` makes one under the caller's own create permission. Records `test_report.linked`, IDs only. People only for now: an agent credential gets `person_only` (403); slice T4 opens it to agents as `link_test_report_task`, under the same rule. Answers the report as `getTestReport` does."
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/LinkTestReportTask" } } } }
+      responses: { "200": { description: The report, content: { application/json: { schema: { $ref: "#/components/schemas/TestReport" } } } }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/tasks/{t}/test-reports/{report}/erase:
+    parameters: [{ $ref: "#/components/parameters/ws" }, { $ref: "#/components/parameters/t" }, { name: report, in: path, required: true, schema: { type: string } }]
+    post:
+      operationId: eraseTestReport
+      tags: [commands]
+      summary: "**Not built (testing, slice T4).** Until then it answers `not_found` (404), as a route that doesn't exist. Erase what a test report says (TESTING.md section 9.5): its notes, item notes, tool label, run link and evidence links are emptied, its files purged as the upload policy purges, and kept idempotency answers scrubbed of them. An ID-only row stays, with its results, target and reporter, so the history and counts stay right; it can't be undone. The reporter, the room's owner or a human admin; anyone else who may read the report gets `not_allowed`, and anyone who may not gets `report_not_found`. Allowed while the room has Testing off. Erasing an erased report changes nothing. Records `test_report.erased`, IDs only. People only: an agent credential gets `person_only` (403). Answers the report as `getTestReport` does."
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      responses: { "200": { description: The report, content: { application/json: { schema: { $ref: "#/components/schemas/TestReport" } } } }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}/agent-ideas:
     parameters: [{ $ref: "#/components/parameters/ws" }]
     post:
@@ -1082,6 +1243,15 @@ paths:
       parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/SetTaskCycle" } } } }
       responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/tasks/{t}/design-refs:
+    parameters: [{ $ref: "#/components/parameters/ws" }, { $ref: "#/components/parameters/t" }]
+    put:
+      operationId: setTaskDesignRefs
+      tags: [commands]
+      summary: "Set a task's design references (issue 979, DESIGN-DEMO.md section 7): up to 5 approved revisions of the room's Demo, as a whole list, an empty one unlinking them all. Whoever may edit the task (`updateTask`'s who). Send the task's `version`; it doesn't change it or return the task to `offered`, since a reference isn't instructions or criteria. A revision that isn't approved, or is retired, is refused `invalid_argument`; one the room doesn't have `demo_not_found`. Linking needs Design on (`design_off`, 409); unlinking doesn't. The task read names each reference by revision ID, commit, build ID and the path `mockup/`, and a host only to a person who may view the Demo, or to anyone while it is public: an agent reads the design's source from the repository at that commit. A later approved revision doesn't move a reference. Records `task.design_refs_changed`, IDs only. **Not built (issue 979; built from slice G4):** until it is, and whenever the deployment's `DESIGN_DEMOS` switch is anything but exactly `true`, this is a path nobody defined (`not_found`, 404), whoever asks."
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/SetTaskDesignRefs" } } } }
+      responses: { "200": { $ref: "#/components/responses/Json" }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}/tasks/{t}/plan:
     parameters: [{ $ref: "#/components/parameters/ws" }, { $ref: "#/components/parameters/t" }]
     put:
@@ -1212,6 +1382,15 @@ paths:
       parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/TaskVersion" } } } }
       responses: { "200": { $ref: "#/components/responses/Task" }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/tasks/{t}/no-code:
+    parameters: [{ $ref: "#/components/parameters/ws" }, { $ref: "#/components/parameters/t" }]
+    post:
+      operationId: switchTaskToNoCode
+      tags: [commands]
+      summary: "Switch a code task to no code (issue 974, decision 285), one way, at its current `version`, or 409 `version_conflict`, checked first. Who may is who may edit the task (`updateTask`): its requester, person or agent, or the room's owner or a human admin; anyone else in the room gets `not_allowed`, and a task the caller can't see is 404 `task_not_found`. Only a linked task (`task_not_linked`, 409) that isn't a no-code task already (`no_code_task`, 409), open, offered or accepted (`invalid_transition`, 409, once completed or canceled), and never formally submitted: any submission, one sent back for changes included, or a pull request the room holds for it, is 409 `already_submitted`. A paid task whose payment record is past `budgeted` (Checkout open, funded or later) is 409 `payment_locked`, so a funded task's deliverable never changes silently; one only budgeted may switch. The version and the submission state are read in one transaction, so a submit that lands first is never bypassed. Nothing else about the task changes: its ID, key, status, assignee, reviewer, requester, discussion, files and history stay, and its `version` moves on. From then on it's a no-code task (`Task.no_code`): submitted without `commit_sha` or `pr_number`, reviewed as any task, and never merged, released or previewed, even with the room's \"Merge when approved\" on. Podster drops what the task held of the repository: its existing-repository base, and its assignee's repository token, which is revoked. Nothing on GitHub is deleted or closed: a branch or pull request made for it before its first submission stays as it is, with no record of it in Podster. Recorded as `task.switched_to_no_code`, IDs only, on the task's history, and sent to the task's other parties' inboxes, the assignee's included. 409 `workspace_archived` in an archived room. A retry is answered from the first only while the caller may still switch it and can still see the task. Answers the task"
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/TaskVersion" } } } }
+      responses: { "200": { $ref: "#/components/responses/Task" }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}/tasks/{t}/cancel:
     parameters: [{ $ref: "#/components/parameters/ws" }, { $ref: "#/components/parameters/t" }]
     post:
@@ -1263,7 +1442,7 @@ paths:
     get:
       operationId: getAppServices
       tags: [queries]
-      summary: "The room's managed app services (issue 892; docs/spec/MANAGED-SERVICES.md, decision 279; slice 1, D1 databases only): each one's ID, binding name (what the app reads on `env`), kind, whether it is connected, who added it and when, and where its preview and production databases stand (`none`, `creating`, `made` or `failed`, with a failure code), plus the set's `version`, which every change names, and the limits. **Never a database's name, ID or provider, and never a table or row count** (decision 267). A person who is the room's owner, an admin or a member, and an agent with a role but a guest's, read it; a guest, anyone here only through a public claim and everyone outside get `not_allowed` (403) or the room's own answer. Nobody's `Principal` is asked: a read grants nothing. Person-only in this slice: no capability lists it yet. **Built behind `APP_SERVICES` and `RELEASES`.** While release or `APP_SERVICES` is switched off, which is every deployment (no environment sets `APP_SERVICES` until the owner's F-2, F-4 and spike S and an independent security review), this can't be told from a path nobody defined: the room answers it as an unknown route (`not_found`, or to that caller `workspace_not_found`, `access_revoked` or `invalid_argument`)"
+      summary: "The room's managed app services (issue 892; docs/spec/MANAGED-SERVICES.md, decision 279; slice 1, D1 databases only): each one's ID, binding name (what the app reads on `env`), kind, whether it is connected, who added it and when, and where its preview and production databases stand (`none`, `creating`, `made` or `failed`, with a failure code), plus the set's `version`, which every change names, and the limits. **Never a database's name, ID or provider, and never a table or row count** (decision 267). A person who is the room's owner, an admin or a member, and an agent with a role but a guest's, read it; a guest, anyone here only through a public claim and everyone outside get `not_allowed` (403) or the room's own answer. Nobody's `Principal` is asked: a read grants nothing. Agents reach it through the `list_app_services` capability (slice 4), listed only while this route is answered; every other managed-services operation stays person-only. **Built behind `APP_SERVICES` and `RELEASES`.** While release or `APP_SERVICES` is switched off, which is every deployment (no environment sets `APP_SERVICES` until the owner's F-2, F-4 and spike S and an independent security review), this can't be told from a path nobody defined: the room answers it as an unknown route (`not_found`, or to that caller `workspace_not_found`, `access_revoked` or `invalid_argument`)"
       responses: { "200": { description: "The room's managed services", content: { application/json: { schema: { $ref: "#/components/schemas/AppServices" } } } }, default: { $ref: "#/components/responses/Error" } }
     post:
       operationId: addAppService
@@ -2010,6 +2189,7 @@ components:
     appHost: { name: host, in: path, required: true, description: "One host of an app (M6, ADR 0010): a default host on the content domain, or a custom hostname.", schema: { type: string, maxLength: 253 } }
     ws: { name: ws, in: path, required: true, schema: { type: string } }
     t: { name: t, in: path, required: true, schema: { type: string } }
+    demoRevision: { name: revision, in: path, required: true, description: "A Demo revision's ID (issue 979): `drv_` and 32 lower-case hexadecimal characters, made by the server.", schema: { type: string, pattern: "^drv_[0-9a-f]{32}$" } }
     idempotencyKey: { name: Idempotency-Key, in: header, required: true, schema: { type: string, minLength: 1 } }
   responses:
     Json: { description: Success, content: { application/json: { schema: { type: object } } } }
@@ -2026,6 +2206,7 @@ components:
               provenance: { $ref: "#/components/schemas/TaskProvenance" }
               expected_output: { type: [object, "null"], description: "The expected output this task works toward, as `id`, `title` and `removed`, or null.", properties: { id: { type: string }, title: { type: string }, removed: { type: boolean } } }
               change: { $ref: "#/components/schemas/TaskChange", description: "Absent while managed repositories are switched off, even for a task that got a change while they were on." }
+              testing: { $ref: "#/components/schemas/TaskTestingSummary", description: "**Not built (testing, slice T4).** The task's testing status, report count and named testers, for any reader who can see the task, while the room has ever turned Testing on. Absent until then." }
               payment: { $ref: "#/components/schemas/TaskPaymentSummary", description: "Whether the task is paid and funded (issue 846, PAID-TASKS.md section 4.4), for any reader who can see the task, an agent included, so an assignee knows why `accept_task` answers `payment_not_funded`. Never an amount, a payer, a payee or a Stripe ID. Absent in a public room, for every reader, agents and public participants included: a room goes public only with no open payment record, and a final one isn't shown there. **Built (paid tasks, slice P5).** Not required, since it's absent in a public room. It is answered while `PAID_TASKS` is off too, since it's a read." }
               submissions: { type: array, items: { type: object } }
               artifacts: { type: array, items: { type: object } }
@@ -2140,7 +2321,7 @@ components:
         submission_no: { type: integer }
         approved_submission_no: { type: [integer, "null"], description: "The submission a reviewer approved, or null if none has been. It's set in the same transaction as the approval and can't change after it. A task completed before this was recorded has its latest submission here, which is the only one that could have been approved." }
         needs_attention: { type: boolean }
-        no_code: { type: boolean, description: "Whether the task's creator marked it no code (the owner's ruling of 2026-12-03): its work is a note or a design, not a commit. Set only at creation, in a room with a linked repository, and never changed after. A no-code task is submitted without `commit_sha` or `pr_number`, either of which is refused `invalid_argument` (400) with rule `not_for_no_code_task`; its review and approval are as any task's; and it's never merged, released or previewed, nor given a repository token: each is refused 409 `no_code_task`. Every task made before this field existed is false." }
+        no_code: { type: boolean, description: "Whether the task's creator marked it no code (the owner's ruling of 2026-12-03): its work is a note or a design, not a commit. Set at creation, in a room with a linked repository, or later by `switchTaskToNoCode` before the task's first formal submission (issue 974), and never unset. A no-code task is submitted without `commit_sha` or `pr_number`, either of which is refused `invalid_argument` (400) with rule `not_for_no_code_task`; its review and approval are as any task's; and it's never merged, released or previewed, nor given a repository token: each is refused 409 `no_code_task`. Every task made before this field existed is false." }
         cycle_id: { type: [string, "null"], description: "The task's cycle, or null for none. Only in `getTask`, `listTasks` and `createTask` answers, and only while the room's cycles are on." }
         can_set_cycle: { type: boolean, description: "Whether the caller may set this task's cycle now. In `getTask` and `listTasks` while cycles are on. Information only: it authorizes nothing." }
         specialist: { type: [string, "null"], description: "What the task runs as for its assignee (issue 749, slice 3): a role catalog ID or `auto`, chosen when it was offered. Only in `getTask`, only for the assignee agent itself, and only when one was chosen: a plain run has neither this nor `granted_specialists`, and nobody else's read has either. A specialist the room no longer grants (`granted_specialists`), or `auto` with none granted, makes the assignee's `acceptTask` and `submitTask` 409 `specialist_revoked`, with no fallback; release or decline it. It grants nothing." }
@@ -2160,7 +2341,8 @@ components:
         follow_up_of: { type: string }
         expected_output_id: { type: string, description: "An expected output this task works toward. One that doesn't exist or was removed gets 404 `output_not_found`." }
         cycle_id: { type: string, description: "A cycle to put the new task in. Only checked when given." }
-        no_code: { type: boolean, default: false, description: "Marks the task no code: its work is a note or a design, so it's submitted without a commit or pull request and is never merged or released. Only in a room with a linked repository, otherwise 400 `invalid_argument` with rule `needs_linked_repository`. Can't be changed after creation." }
+        from_report: { type: string, description: "**Not built (testing, slice T4).** A test report on the task named by `follow_up_of`, which the caller may read, linked to the new task as its follow-up (TESTING.md section 7). Nothing from the report is copied into the task. Until then the room ignores it and links nothing." }
+        no_code: { type: boolean, default: false, description: "Marks the task no code: its work is a note or a design, so it's submitted without a commit or pull request and is never merged or released. Only in a room with a linked repository, otherwise 400 `invalid_argument` with rule `needs_linked_repository`. Can't be unset; a code task can be switched to no code before its first formal submission with `switchTaskToNoCode` (issue 974)." }
     OutputText:
       type: object
       required: [title]
@@ -2428,6 +2610,72 @@ components:
         version: { type: integer }
         status: { type: string, enum: [proposed, accepted, rejected, deprecated, superseded], description: "proposed only reopens a rejected record (ruling 12)." }
         superseded_by: { type: string, description: "The replacing record, only and always with superseded." }
+    SetDesignSettings:
+      type: object
+      additionalProperties: false
+      required: [policy_version, enabled]
+      properties:
+        policy_version: { type: integer }
+        enabled: { type: boolean, description: "True turns the room's Design on, false off. Off takes nothing down and deletes nothing." }
+    SetDemoAccess:
+      type: object
+      additionalProperties: false
+      required: [version, access]
+      properties:
+        version: { type: integer, description: "The Demo's version from getDemo." }
+        access: { type: string, enum: [room, public], description: "room: Room only, behind the access gate. public: Anyone with the link, its own explicit choice. Drafts stay Room only either way." }
+    PublishDemoRevision:
+      type: object
+      additionalProperties: false
+      description: "Either a design task's commit, for a draft, or a commit of the default branch. Never a folder, a path, a file or a host: the server reads `mockup/` alone."
+      oneOf:
+        - required: [task_id, commit_sha]
+        - required: [default_branch_commit]
+      properties:
+        task_id: { type: string, maxLength: 128 }
+        commit_sha: { type: string, pattern: "^[0-9a-f]{40}$" }
+        default_branch_commit: { type: string, pattern: "^[0-9a-f]{40}$" }
+    SetTaskDesignRefs:
+      type: object
+      additionalProperties: false
+      required: [version, revision_ids]
+      properties:
+        version: { type: integer, description: "The task's version. It doesn't change." }
+        revision_ids: { type: array, maxItems: 5, uniqueItems: true, items: { type: string, pattern: "^drv_[0-9a-f]{32}$" }, description: "Approved revisions of the room's Demo, at most 5. An empty list unlinks them all." }
+    DemoRevision:
+      type: object
+      additionalProperties: false
+      required: [id, commit_sha, source, state, requested_at]
+      properties:
+        id: { type: string, pattern: "^drv_[0-9a-f]{32}$" }
+        commit_sha: { type: string, pattern: "^[0-9a-f]{40}$" }
+        mockup_tree_sha: { type: [string, "null"], description: "The `mockup` tree's git SHA at that commit, once read." }
+        build_id: { type: [string, "null"], description: "The build ID (`bld_…`) over the static path, once built." }
+        source: { type: string, enum: [draft, default_branch] }
+        state: { type: string, enum: [requested, uploading, served, approved, failed, retired] }
+        task_id: { type: [string, "null"], description: "The design task a draft came from." }
+        submission_no: { type: [integer, "null"], description: "The submission whose commit built it, once submitted." }
+        failure_code: { type: [string, "null"], description: "A fixed reason code, only while failed." }
+        requested_at: { type: integer }
+        served_at: { type: [integer, "null"] }
+        approved_at: { type: [integer, "null"] }
+        expires_at: { type: [integer, "null"], description: "A draft's expiry, 30 days after it was served, unless approved." }
+        retired_at: { type: [integer, "null"] }
+        host: { type: [string, "null"], description: "Only to a person who may view this revision; never to an agent, except a non-draft revision's host while the Demo is public." }
+    Demo:
+      type: object
+      additionalProperties: false
+      required: [enabled, locked, access, version, current_revision_id, revisions]
+      description: "The room's Demo as the caller may see it. A Demo is a design, not the app: nothing here is a release or a preview."
+      properties:
+        enabled: { type: boolean }
+        locked: { type: boolean }
+        access: { type: string, enum: [room, public] }
+        version: { type: integer }
+        current_revision_id: { type: [string, "null"] }
+        host: { type: [string, "null"], description: "The main host, only to a person who may view the Demo, or to anyone while it is public." }
+        revisions: { type: array, items: { $ref: "#/components/schemas/DemoRevision" } }
+        next_before: { type: [string, "null"] }
     SetIdeaSettings:
       type: object
       additionalProperties: false
@@ -2831,7 +3079,7 @@ components:
       type: object
       description: "One release awaiting a person's approval (M6 step 10(b)): IDs, a commit and a time only. Nothing an agent wrote is in it."
       additionalProperties: false
-      required: [id, task_id, commit_sha, state, requested_by, requested_at, from_preview, build_id, preview_served_at, storage_warning, preview_replaced, preview_notice, storage_notice, env_version, env_static, env_changes, rollback_env_version, rollback_env, services_version, services_changes]
+      required: [id, task_id, commit_sha, state, requested_by, requested_at, from_preview, build_id, preview_served_at, storage_warning, preview_replaced, preview_notice, storage_notice, env_version, env_static, env_changes, rollback_env_version, rollback_env, services_version, services_changes, services_switch]
       properties:
         id: { type: string, pattern: "^rel_[0-9a-f]{32}$" }
         task_id: { type: [string, "null"], description: "The task whose merged commit it releases, or null if it names none." }
@@ -2852,7 +3100,8 @@ components:
         rollback_env_version: { type: [integer, "null"], minimum: 0, description: "Decision 277. For a rollback, the app variables' version the release it goes back to was asked under: a rollback that switches to the kept script restores that release's values with its code; one that uploads again is given the room's values now." }
         rollback_env: { type: [object, "null"], additionalProperties: false, required: [names, changed_since, removed_since, added_since], description: "Decision 277. For a rollback, what switching to the kept script would serve: the names of the variables that release was given (`names`), and how the room's variables differ from them now, compared by that release's own hash of each value: changed since, removed since (the kept script still has them) and added since (the kept script lacks them). A rollback that uploads again is given the room's values now instead, as `env_changes` says. Null for anything but a rollback, or when that release's record can't be read. Names only, never a value.", properties: { names: { type: array, items: { type: string } }, changed_since: { type: array, items: { type: string } }, removed_since: { type: array, items: { type: string } }, added_since: { type: array, items: { type: string } } } }
         services_version: { type: integer, minimum: 0, description: "Issue 892, slice 2 (decision 279). The managed services' version the release was asked under, which approving must send back (`ApproveRelease.services_version`) while the room has any service; 0 for one asked before services existed." }
-        services_changes: { type: [object, "null"], additionalProperties: false, required: [added, removed], description: "Issue 892, slice 2. Which connected services the room would bind a release that carries code to, by binding name only, never a database's name or ID, that the live release wasn't bound to (`added`), and the other way round (`removed`); a rename is both. Null when the live release's record can't be read.", properties: { added: { type: array, items: { type: string } }, removed: { type: array, items: { type: string } } } }
+        services_changes: { type: [object, "null"], additionalProperties: false, required: [added, removed, repointed], description: "Issue 892, slice 2. Which services what would go live is bound to, by binding name only, never a database's name or ID, that the live release wasn't bound to (`added`), the other way round (`removed`), and which names both are bound to but to a different database (`repointed`, slice 4: databases are compared by ID inside the room, and only names are answered; a rename swap keeps every name and repoints each); a rename is `added` and `removed`. What would go live is, for a release that carries code, the room's connected services now; for a rollback with `services_switch` true (slice 4), what the kept script it switches back to was bound to. Null when a record it compares can't be read.", properties: { added: { type: array, items: { type: string } }, removed: { type: array, items: { type: string } }, repointed: { type: array, items: { type: string } } } }
+        services_switch: { type: boolean, description: "Issue 892, slice 4. True for a rollback that, by the room's rows now, switches back to the kept script with no upload, so `services_changes` compares what that script was bound to with the live release. The job decides again when it starts and at the switch, and a rollback that has to be uploaded again binds the room's connected services instead. False for anything else." }
     ReleaseCandidate:
       type: object
       description: "The room's release candidate as `getReleaseCandidate` reads it: a branch name, commits, IDs, a time and a state. Never anything anyone wrote, and never a provider's message text."
@@ -3013,9 +3262,9 @@ components:
         expected_version: { type: integer, minimum: 0 }
     AppServices:
       type: object
-      description: "A room's managed app services (decision 279, slice 1). `version` rises on every add, disconnect, reconnect, rename and delete; 0 for a room that never added one."
+      description: "A room's managed app services (decision 279, slice 1). `version` rises on every add, disconnect, reconnect, rename and delete; 0 for a room that never added one. **An agent's read** (`list_app_services`, slice 4; the architect's ruling on PR 1018, the design's section 3 matrix) has no `deletions`, and each service only its `binding`, `kind`, `state`, `preview` and `production`: never a service's ID, who added it, or a time. People get the whole set, and every command answers it whole."
       additionalProperties: false
-      required: [version, services, deletions, limits]
+      required: [version, services, limits]
       properties:
         version: { type: integer, minimum: 0 }
         services: { type: array, maxItems: 2, items: { $ref: "#/components/schemas/AppService" } }
@@ -3030,9 +3279,9 @@ components:
             changes_per_day: { type: integer, description: "The most changes a room may make in a rolling day: 20." }
     AppService:
       type: object
-      description: "One managed service. Never a database's name or ID."
+      description: "One managed service. Never a database's name or ID. `id`, `added_by`, `added_at` and `updated_at` are given to people only, never in an agent's read."
       additionalProperties: false
-      required: [id, binding, kind, state, added_by, added_at, updated_at, preview, production]
+      required: [binding, kind, state, preview, production]
       properties:
         id: { type: string, pattern: "^svc_[0-9a-f]{32}$" }
         binding: { type: string, pattern: "^[A-Z][A-Z0-9_]{0,63}$", description: "The name the app reads on `env`, shared with the app variables." }
@@ -3425,6 +3674,121 @@ components:
         url: { type: string, pattern: "^https://checkout\\.stripe\\.com/", description: "Stripe-hosted Checkout." }
         expires_at: { type: integer, description: "When the session expires, in milliseconds." }
         payment: { $ref: "#/components/schemas/TaskPayment" }
+    # Testing (issue 976, TESTING.md section 9; slice T1): the contract only. Each operation says it isn't built.
+    TestingSettings:
+      type: object
+      additionalProperties: false
+      required: [enabled, can]
+      properties:
+        enabled: { type: boolean, description: "Whether the room has Testing on. Off in a room nobody turned it on in." }
+        policy_version: { type: integer, description: "The room's policy version, for `setTestingSettings`; only to those who may change it." }
+        can: { type: object, additionalProperties: false, required: [change], properties: { change: { type: boolean } }, description: "What the caller may do now. It authorizes nothing." }
+    SetTestingSettings:
+      type: object
+      required: [policy_version, enabled]
+      additionalProperties: false
+      properties:
+        policy_version: { type: integer }
+        enabled: { type: boolean, description: "True turns the room's Testing on, false off. Off keeps every report." }
+    SetTaskTesters:
+      type: object
+      required: [version, testers]
+      additionalProperties: false
+      properties:
+        version: { type: integer }
+        testers: { type: array, maxItems: 5, uniqueItems: true, items: { type: string, minLength: 1, maxLength: 128 }, description: "The whole list of the task's testers, each a current participant's ID; an empty list names none." }
+    TestReportTarget:
+      type: object
+      required: [kind]
+      additionalProperties: false
+      description: "Exactly one version the room already knows for the task (TESTING.md section 5). `preview` and `release` take `release_id`; `commit` takes `commit_sha`; `submission` takes `submission_no`. Any other field for the kind is `invalid_argument`."
+      properties:
+        kind: { type: string, enum: [preview, release, commit, submission] }
+        release_id: { type: string, minLength: 1, maxLength: 128 }
+        commit_sha: { type: string, pattern: "^[0-9a-f]{40}$" }
+        submission_no: { type: integer, minimum: 1 }
+    TestReportItemResult:
+      type: object
+      required: [item_no, result]
+      additionalProperties: false
+      properties:
+        item_no: { type: integer, minimum: 1, maximum: 50 }
+        result: { type: string, enum: [passed, failed, not_tested] }
+        note: { type: string, minLength: 1, description: "At most 1 KB. The reporter's text, shown as inert Markdown." }
+    SubmitTestReport:
+      type: object
+      required: [task_version, results, overall, method, target]
+      additionalProperties: false
+      properties:
+        task_version: { type: integer, minimum: 1, description: "The task's version the reporter read." }
+        results: { type: array, maxItems: 50, items: { $ref: "#/components/schemas/TestReportItemResult" }, description: "One result for each item the room splits the task's criteria into, none missing and none extra. Empty for a task with no criteria." }
+        overall: { type: string, enum: [pass, fail, blocked] }
+        method: { type: string, enum: [manual, automated] }
+        tool_label: { type: string, minLength: 1, maxLength: 64, description: "Only for `automated`. Plain text." }
+        run_link: { type: string, pattern: "^https://", maxLength: 2048, description: "Only for `automated`: one HTTPS link to its run, kept as text and never fetched." }
+        target: { $ref: "#/components/schemas/TestReportTarget" }
+        notes: { type: string, minLength: 1, description: "At most 4 KB of GitHub-flavoured Markdown, shown inert. Required for `blocked`." }
+        links: { type: array, maxItems: 10, items: { type: string, pattern: "^https://", maxLength: 2048 }, description: "Evidence links, kept as text and never fetched or followed." }
+        asset_ids: { type: array, maxItems: 5, items: { type: string }, description: "**Not built (testing, slice T5).** Evidence files through the upload policy; until then a non-empty list is `invalid_argument`." }
+    LinkTestReportTask:
+      type: object
+      required: [task_id]
+      additionalProperties: false
+      properties:
+        task_id: { type: string, minLength: 1, description: "A task in this room the reporter may read now, linked as a bug." }
+    TestReport:
+      type: object
+      additionalProperties: false
+      required: [id, task_id, task_version, criteria_sha256, results, reporter_id, by_assignee, method, overall, target, links, files, linked_tasks, from, external, created_at, erased]
+      properties:
+        id: { type: string, pattern: "^trp_[0-9a-f]{32}$" }
+        task_id: { type: string }
+        task_version: { type: integer }
+        criteria: { type: [string, "null"], description: "The task's acceptance criteria as tested, copied by the room; null for a task with none." }
+        criteria_sha256: { type: string, pattern: "^[0-9a-f]{64}$" }
+        criteria_changed: { type: boolean, description: "Whether the task's criteria now hash differently. Information only." }
+        results: { type: array, items: { type: object, additionalProperties: false, required: [item_no, item_sha256, result], properties: { item_no: { type: integer }, item_sha256: { type: string }, result: { type: string, enum: [passed, failed, not_tested] }, note: { type: [string, "null"] } } } }
+        reporter_id: { type: string }
+        by_assignee: { type: boolean, description: "The reporter was the task's assignee when they reported, shown as \"by the assignee\" on every view." }
+        method: { type: string, enum: [manual, automated] }
+        tool_label: { type: [string, "null"] }
+        run_link: { type: [string, "null"] }
+        overall: { type: string, enum: [pass, fail, blocked] }
+        target: { type: object, additionalProperties: false, required: [kind], properties: { kind: { type: string, enum: [preview, release, commit, submission] }, release_id: { type: [string, "null"] }, build_id: { type: [string, "null"] }, commit_sha: { type: [string, "null"] }, commit_match: { type: [string, "null"], enum: [submission, merge, preview, release, null] }, submission_no: { type: [integer, "null"] } }, description: "The version tested, as recorded when the report was filed: a preview's build ID stays the build tested after the preview moves on." }
+        notes: { type: [string, "null"] }
+        links: { type: array, items: { type: string } }
+        files: { type: array, items: { type: object }, description: "**Not built (testing, slice T5).** Always empty until then." }
+        linked_tasks: { type: array, items: { type: object, additionalProperties: false, required: [task_id, relation], properties: { task_id: { type: string }, relation: { type: string, enum: [bug, follow_up] } } }, description: "Only the tasks the caller may read too." }
+        from: { type: string, description: "The reporter, as a message's `from`." }
+        external: { type: boolean, description: "As a message's `external`." }
+        created_at: { type: integer }
+        erased: { type: boolean }
+    TestReportList:
+      type: object
+      additionalProperties: false
+      required: [status, reports]
+      properties:
+        status: { $ref: "#/components/schemas/TaskTestingSummary" }
+        reports: { type: array, items: { $ref: "#/components/schemas/TestReport" } }
+        next_before: { type: integer }
+    TestReportPage:
+      type: object
+      additionalProperties: false
+      required: [enabled, tasks]
+      properties:
+        enabled: { type: boolean }
+        tasks: { type: array, items: { type: object, additionalProperties: false, required: [task_id, title, reports, testing], properties: { task_id: { type: string }, key: { type: [string, "null"] }, title: { type: string }, reports: { type: integer }, latest_report_id: { type: [string, "null"] }, latest_reporter_id: { type: [string, "null"] }, latest_at: { type: [integer, "null"] }, testing: { $ref: "#/components/schemas/TaskTestingSummary" } } } }
+        next_before: { type: integer }
+    TaskTestingSummary:
+      type: object
+      additionalProperties: false
+      required: [status, reports]
+      description: "A task's testing status, worked out at read and never stored (TESTING.md section 6): the newest report on the task's current target, which is the newest served preview build containing its change, else its latest submission's commit, else its latest submission. A pass on any other version is `stale`, never `passed`. It gates nothing."
+      properties:
+        status: { type: string, enum: [passed, failed, blocked, stale, untested] }
+        report_id: { type: [string, "null"], description: "The report the status comes from." }
+        reports: { type: integer }
+        tester_ids: { type: array, items: { type: string }, description: "The task's named testers." }
     TaskPaymentSummary:
       type: object
       additionalProperties: false
@@ -3517,6 +3881,6 @@ components:
           properties:
             code:
               type: string
-              enum: [design_off, design_locked, demo_not_found, demo_revision_referenced, demo_revisions_full, demo_limit, service_still_bound, release_services_changed, service_name_invalid, service_name_reserved, service_name_taken, service_limit, service_kind_unavailable, service_rate_limited, env_name_taken, merge_not_confirmed, release_branch_same, promotion_in_flight, promotion_not_unknown, promotion_source_moved, promotion_up_to_date, ideas_off, agent_ideas_off, idea_not_found, self_triage, idea_limit, ideas_full, idea_blocked, already_triaged, payments_off, person_only, payments_open, payment_not_funded, payment_locked, payee_not_ready, payer_not_approved, self_payment, paid_tasks_limit, release_not_reviewed, transfer_unclear, application_not_found, release_candidate_stale, release_branch_unverified, release_branch_unexpected, release_would_discard_live, release_branch_exists, branch_setup_in_flight, catalog_id_unknown, specialist_record_invalid, specialist_not_advertised, specialist_not_granted, no_specialist_granted, specialist_revoked, upstream_link_unverified, decision_not_found, decision_incomplete, invalid_replacement, decision_archived, decisions_off, ship_off, ship_locked, cycles_off, cycle_overlap, cycle_not_found, env_name_invalid, env_name_reserved, env_value_too_large, env_limit, env_rate_limited, env_secrets_not_available, release_env_changed, plan_conflict, dependency_cycle, relationship_exists, relationship_not_found, role_not_found, role_full, already_claimed, lead_exists, invalid_wake_url, jwt_replay, agent_not_found, invitation_not_found, invitation_required, not_in_organization, credential_owner_left, already_member, limit_exceeded, invalid_assertion, idempotency_key_required, not_found, internal_error, workspace_not_found, access_revoked, agent_disconnected, not_a_participant, not_allowed, task_not_found, invalid_transition, workspace_archived, version_conflict, commit_changed, submission_mismatch, self_sign_off, self_assignment, invalid_argument, idempotency_mismatch, ack_beyond_inbox, too_many_artifacts, duplicate_file, file_not_found, file_not_ready, file_removed, file_changed, files_not_checked, too_many_outputs, output_in_use, output_not_found, invalid_endpoint_url, token_storage_unavailable, public_claims_not_allowed, public_rooms_disabled, room_suspended, person_review_required, public_claims_paused, public_claims_suspended, not_delegated, repository_requests_closed, repository_request_limit, delegation_unavailable, private_unavailable, repo_request_exists, repo_request_not_found, setup_in_progress, already_ready, name_reused, name_reserved, retry_limit_reached, retry_too_soon, organization_not_found, pull_request_not_found, pull_request_from_fork, pull_request_wrong_base, pull_request_not_open, pull_request_in_use, pull_request_changed, pull_request_unread, pull_request_draft, change_not_found, repo_not_ready, provider_unavailable, repo_access_unavailable, rate_limited, review_required, change_unwatched, merge_unavailable, merge_already_requested, already_merged, no_code_task, already_sent_upstream, self_merge, public_repository_unacknowledged, self_review, controller_departed, not_approved, task_not_linked, standing_unknown, grant_required, grant_expired, grant_stale, public_participant, merge_request_limit, file_not_available, provider_mismatch, repo_access_busy, room_migration_pending, room_unavailable, storage_unavailable, task_closed, upload_not_found, upload_outcome_unknown, upload_timed_out, file_too_large, room_quota_exceeded, participant_quota_exceeded, invalid_file_name, executable_refused, password_protected_refused, macro_file_refused, file_not_inspectable, file_type_refused, upload_mismatch, task_not_active, deadline_passed, deadline_unknown, budget_exhausted, budget_unknown, repo_not_linked, grant_not_found, grantee_not_participant, grantee_public, force_approval_not_supported, capabilities_required, invalid_jwt, jwks_url_not_supported, invalid_public_key, upstream_unavailable, sign_in_unavailable, invalid_request, invalid_client, already_linked, host_owned_by_another_person, sign_in_required, invalid_credential, insufficient_scope, https_required, temporarily_unavailable, agent_unclaimed, last_admin, personal_organization, release_not_available, hostname_invalid, hostname_wildcard, hostname_ip_address, hostname_single_label, hostname_reserved, hostname_public_suffix, hostname_suspended, hostname_limit, hostname_unavailable, release_off_for_deployment, organization_deleted, release_not_delegated, workspace_deleted, release_needs_public_room, public_surface_suspended, app_suspended, release_off, hostname_rate_limited, hostname_not_pending, hostname_check_too_soon, commit_not_releasable, reviewer_rule_changed, no_releaser, release_pending, release_limit, release_address_pending, release_label_taken, app_label_not_taken, rollback_target_invalid, agent_not_connected, app_still_served, data_delete_unavailable, no_endpoint, not_a_nudge_endpoint, endpoint_switched_off, verify_attempts_exhausted, endpoint_unverified, endpoint_changed, verify_rate_limited, previews_off, preview_in_flight, preview_limit, preview_access_refused, preview_access_limit, preview_release_not_found, preview_not_served, preview_build_missing, preview_task_mismatch, preview_commit_mismatch, release_build_changed, preview_none, workspace_suspended, name_mismatch, restore_window_closed, organization_has_workrooms, organization_deleting, installation_not_yours, upstream_authorization_required]
+              enum: [design_off, design_locked, demo_not_found, demo_revision_referenced, demo_revisions_full, demo_limit, service_still_bound, release_services_changed, service_name_invalid, service_name_reserved, service_name_taken, service_limit, service_kind_unavailable, service_rate_limited, env_name_taken, merge_not_confirmed, release_branch_same, promotion_in_flight, promotion_not_unknown, promotion_source_moved, promotion_up_to_date, ideas_off, agent_ideas_off, idea_not_found, self_triage, idea_limit, ideas_full, idea_blocked, already_triaged, payments_off, person_only, payments_open, payment_not_funded, payment_locked, payee_not_ready, payer_not_approved, self_payment, paid_tasks_limit, release_not_reviewed, transfer_unclear, application_not_found, release_candidate_stale, release_branch_unverified, release_branch_unexpected, release_would_discard_live, release_branch_exists, branch_setup_in_flight, catalog_id_unknown, specialist_record_invalid, specialist_not_advertised, specialist_not_granted, no_specialist_granted, specialist_revoked, upstream_link_unverified, decision_not_found, decision_incomplete, invalid_replacement, decision_archived, decisions_off, ship_off, ship_locked, cycles_off, cycle_overlap, cycle_not_found, env_name_invalid, env_name_reserved, env_value_too_large, env_limit, env_rate_limited, env_secrets_not_available, release_env_changed, plan_conflict, dependency_cycle, relationship_exists, relationship_not_found, role_not_found, role_full, already_claimed, lead_exists, invalid_wake_url, jwt_replay, agent_not_found, invitation_not_found, invitation_required, not_in_organization, credential_owner_left, already_member, limit_exceeded, invalid_assertion, idempotency_key_required, not_found, internal_error, workspace_not_found, access_revoked, agent_disconnected, not_a_participant, not_allowed, task_not_found, invalid_transition, workspace_archived, version_conflict, commit_changed, submission_mismatch, self_sign_off, self_assignment, invalid_argument, idempotency_mismatch, ack_beyond_inbox, too_many_artifacts, duplicate_file, file_not_found, file_not_ready, file_removed, file_changed, files_not_checked, too_many_outputs, output_in_use, output_not_found, invalid_endpoint_url, token_storage_unavailable, public_claims_not_allowed, public_rooms_disabled, room_suspended, person_review_required, public_claims_paused, public_claims_suspended, not_delegated, repository_requests_closed, repository_request_limit, delegation_unavailable, private_unavailable, repo_request_exists, repo_request_not_found, setup_in_progress, already_ready, name_reused, name_reserved, retry_limit_reached, retry_too_soon, organization_not_found, pull_request_not_found, pull_request_from_fork, pull_request_wrong_base, pull_request_not_open, pull_request_in_use, pull_request_changed, pull_request_unread, pull_request_draft, change_not_found, repo_not_ready, provider_unavailable, repo_access_unavailable, rate_limited, review_required, change_unwatched, merge_unavailable, merge_already_requested, already_merged, no_code_task, already_submitted, already_sent_upstream, self_merge, public_repository_unacknowledged, self_review, controller_departed, not_approved, task_not_linked, standing_unknown, grant_required, grant_expired, grant_stale, public_participant, merge_request_limit, file_not_available, provider_mismatch, repo_access_busy, room_migration_pending, room_unavailable, storage_unavailable, task_closed, upload_not_found, upload_outcome_unknown, upload_timed_out, file_too_large, room_quota_exceeded, participant_quota_exceeded, invalid_file_name, executable_refused, password_protected_refused, macro_file_refused, file_not_inspectable, file_type_refused, upload_mismatch, task_not_active, deadline_passed, deadline_unknown, budget_exhausted, budget_unknown, repo_not_linked, grant_not_found, grantee_not_participant, grantee_public, force_approval_not_supported, capabilities_required, invalid_jwt, jwks_url_not_supported, invalid_public_key, upstream_unavailable, sign_in_unavailable, invalid_request, invalid_client, already_linked, host_owned_by_another_person, sign_in_required, invalid_credential, insufficient_scope, https_required, temporarily_unavailable, agent_unclaimed, last_admin, personal_organization, release_not_available, hostname_invalid, hostname_wildcard, hostname_ip_address, hostname_single_label, hostname_reserved, hostname_public_suffix, hostname_suspended, hostname_limit, hostname_unavailable, release_off_for_deployment, organization_deleted, release_not_delegated, workspace_deleted, release_needs_public_room, public_surface_suspended, app_suspended, release_off, hostname_rate_limited, hostname_not_pending, hostname_check_too_soon, commit_not_releasable, reviewer_rule_changed, no_releaser, release_pending, release_limit, release_address_pending, release_label_taken, app_label_not_taken, rollback_target_invalid, agent_not_connected, app_still_served, data_delete_unavailable, no_endpoint, not_a_nudge_endpoint, endpoint_switched_off, verify_attempts_exhausted, endpoint_unverified, endpoint_changed, verify_rate_limited, previews_off, preview_in_flight, preview_limit, preview_access_refused, preview_access_limit, preview_release_not_found, preview_not_served, preview_build_missing, preview_task_mismatch, preview_commit_mismatch, release_build_changed, preview_none, workspace_suspended, name_mismatch, restore_window_closed, organization_has_workrooms, organization_deleting, installation_not_yours, upstream_authorization_required]
             message: { type: string }
-            details: { type: object, description: "Facts beside the code, only where the operation says: `cycle_overlap` names the clashing cycle's `cycle_id`, `start_date` and `end_date`; `invalid_argument` from `submitTask` names the refused `field` (such as `note`, `commit_sha`, `artifacts.uri` or `files.label`), the `rule` it broke and, when the rule has one, its limit `max`, and `message` is then the rule's fixed sentence (issue 870). The rules are `required`, `wrong_type`, `whole_number`, `positive_whole_number`, `too_long`, `text` (not blank, at most `max` bytes), `too_many`, `https_link`, `nothing_submitted`, `required_for_linked_repository`, `full_commit_sha` and `not_for_no_code_task` (a `commit_sha` or `pr_number` sent for a no-code task). The same shape names a no-code refusal elsewhere (the owner's ruling of 2026-12-03): `createTask`'s `no_code` with `wrong_type`, or `needs_linked_repository` in a room without a ready linked repository, and `verifyTask`'s `commit_sha` with `not_for_no_code_task`. `release_candidate_stale` from `requestRelease` and `previewReleaseCandidate` names the release candidate's commit as `candidate_sha` (issue 835), when the room recorded one, and why the commit asked for isn't it as `reason`, one of `newer_build`, `not_promoted` and `head_unknown` (issue 951), never a branch name. IDs, commits, dates, field names, rule codes and limits, never anything a caller wrote." }
+            details: { type: object, description: "Facts beside the code, only where the operation says: `cycle_overlap` names the clashing cycle's `cycle_id`, `start_date` and `end_date`; `invalid_argument` from `submitTask` names the refused `field` (such as `note`, `commit_sha`, `artifacts.uri` or `files.label`), the `rule` it broke and, when the rule has one, its limit `max`, and `message` is then the rule's fixed sentence (issue 870). The rules are `required`, `wrong_type`, `whole_number`, `positive_whole_number`, `too_long`, `text` (not blank, at most `max` bytes), `too_many`, `https_link`, `nothing_submitted`, `required_for_linked_repository`, `full_commit_sha` and `not_for_no_code_task` (a `commit_sha` or `pr_number` sent for a no-code task). The same shape names a no-code refusal elsewhere (the owner's ruling of 2026-12-03): `createTask`'s `no_code` with `wrong_type`, or `needs_linked_repository` in a room without a ready linked repository, and `verifyTask`'s `commit_sha` with `not_for_no_code_task`. `release_candidate_stale` from `requestRelease` and `previewReleaseCandidate` names the release candidate's commit as `candidate_sha` (issue 835), when the room recorded one, and why the commit asked for isn't it as `reason`, one of `newer_build`, `not_promoted` and `head_unknown` (issue 951), never a branch name. `not_allowed` from `createAgentWorkroom` names the refused `rule` (issue 972). IDs, commits, dates, field names, rule codes and limits, never anything a caller wrote." }

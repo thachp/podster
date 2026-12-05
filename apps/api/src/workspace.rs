@@ -10,7 +10,7 @@ use crate::store::{
 };
 use crate::{
     Caller as Verified, AGENT_ID_PREFIX, CALLER_HEADER, INTERNAL_ACCEPT_PATH,
-    INTERNAL_DECLINE_PATH, INTERNAL_INIT_PATH, INTERNAL_PREVIEW_PATH,
+    INTERNAL_AGENT_INIT_PATH, INTERNAL_DECLINE_PATH, INTERNAL_INIT_PATH, INTERNAL_PREVIEW_PATH,
 };
 use podster_assertion::TargetMember;
 use podster_core::hostnames::HostnameRole;
@@ -72,6 +72,7 @@ type Identity = Verified;
 
 mod a2a_out;
 mod a2a_read;
+mod agent_created;
 mod agent_invitations;
 mod app_env;
 mod app_services;
@@ -92,6 +93,7 @@ mod label_retire;
 mod merge_when_approved;
 mod merges;
 mod moderation;
+mod no_code_switch;
 mod notices;
 mod objects;
 mod outputs;
@@ -544,6 +546,16 @@ fn flag_field(body: &Value, name: &'static str) -> R<bool> {
             podster_core::field_rules::FieldRule::WrongType,
         )),
     }
+}
+
+pub(crate) use agent_created::{INTERNAL_AGENT_ABANDON, INTERNAL_ROOM_LIVE};
+
+/// A new room's name and goal, the same rules wherever a room is made: a person's creation and an agent's (issue 972).
+pub(crate) fn check_new_room(name: &str, goal: Option<&str>) -> R<()> {
+    if name.trim().is_empty() || name.len() > MAX_NAME_BYTES {
+        return Err(ApiError::invalid_argument());
+    }
+    validate_brief(goal, None).map_err(|e| ApiError::from_core(&e))
 }
 
 fn required(body: &Value, name: &str) -> R<String> {
@@ -4601,9 +4613,7 @@ impl Workspace {
         if store::is_initialized(&sql)? {
             return Err(ApiError::not_allowed());
         }
-        if name.trim().is_empty() || name.len() > MAX_NAME_BYTES {
-            return Err(ApiError::invalid_argument());
-        }
+        check_new_room(&name, goal.as_deref())?;
         validate_brief(goal.as_deref(), context.as_deref()).map_err(|e| ApiError::from_core(&e))?;
         let id = identity.clone();
         transaction_sync(&self.state, move || {
@@ -5058,6 +5068,13 @@ impl Workspace {
             let body: Value = req.json().await?;
             return self.org_departure(&body);
         }
+        // Issue 972: an organization's object asks before giving a slot back, and the Worker gives up an agent's creation.
+        if req.path() == agent_created::INTERNAL_ROOM_LIVE {
+            return self.room_live();
+        }
+        if req.path() == agent_created::INTERNAL_AGENT_ABANDON {
+            return self.abandon_agent_init();
+        }
         if req.path() == "/internal/revoke" {
             let body: Value = req.json().await?;
             return self.fence(
@@ -5107,7 +5124,7 @@ impl Workspace {
                 .map_err(|_| ApiError::invalid_argument())?;
             return self.decline_invitation(&identity, &body).await;
         }
-        if path == INTERNAL_INIT_PATH {
+        if path == INTERNAL_INIT_PATH || path == INTERNAL_AGENT_INIT_PATH {
             // Marked before the first await: a notice of a set made after the switch read below would otherwise find
             // no room, be acknowledged and dropped, and the room would start from the switch before that set. The
             // mark goes when this ends, however it ends, a request dropped partway included.
@@ -5121,7 +5138,11 @@ impl Workspace {
                 let switch = podster_core::release::ReleaseSwitch::start_for_room(
                     crate::principal::org_release_switch(&self.env, &identity.org).await,
                 );
-                self.init(&identity, &body, switch)
+                if path == INTERNAL_AGENT_INIT_PATH {
+                    self.init_by_agent(&identity, &body, switch)
+                } else {
+                    self.init(&identity, &body, switch)
+                }
             }
             .await;
             return made;
@@ -5696,6 +5717,27 @@ impl Workspace {
                         task_archive::handle(sql, &who.caller, &task, wanted, &body, now)
                     },
                 )
+            }
+            // Switching a code task to no code (issue 974): who and what are checked again before a stored answer is replayed.
+            (Method::Post, ["tasks", task, "no-code"]) => {
+                let task = (*task).to_string();
+                let (rechecked, revoked) = (task.clone(), task.clone());
+                let answer = self.command_checked(
+                    &identity,
+                    key,
+                    hash,
+                    stops_when_archived,
+                    test_fail,
+                    move |sql, who| no_code_switch::recheck(sql, &who.caller, &rechecked),
+                    move |sql, who, now| {
+                        no_code_switch::handle(sql, &who.caller, &task, &body, now)
+                    },
+                )?;
+                // The assignee's token for the task, marked in the transaction, is revoked now; the alarm stays the backstop.
+                if let Err(error) = self.revoke_task_tokens_now(&revoked).await {
+                    console_error!("no-code token revocation failed: {:?}", error.code());
+                }
+                Ok(answer)
             }
             // A task's budget and its funding through Checkout (issue 846, slice P5).
             (Method::Put, ["tasks", task, "payment"]) => {

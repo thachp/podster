@@ -35,6 +35,13 @@ capabilities:
   update_cycle: { kind: command, operation: updateCycle }
   end_cycle: { kind: command, operation: endCycle }
   set_task_cycle: { kind: command, operation: setTaskCycle }
+  # Design and the Demo site (issue 979, DESIGN-DEMO.md section 9.3; not built until slice G4, behind DESIGN_DEMOS): read the
+  # room's Demo (a host only while it is public), publish a draft of a design task the agent is the accepted assignee of
+  # while it holds a Demo grant, and link approved revisions to a task. The gateway lists none of them until the API says it
+  # answers Design's routes. `publish_demo_revision` is never in Runner's list (decision 9; check.mjs holds it).
+  get_demo: { kind: query, operation: getDemo }
+  publish_demo_revision: { kind: command, operation: publishDemoRevision }
+  set_task_design_refs: { kind: command, operation: setTaskDesignRefs }
   # The decision log (DECISIONS.md, issue 797): an agent reads, proposes and edits proposals as any contributor. It never accepts
   # or rejects (the architect's ruling 9), so setDecisionStatus is person_only and no agent tool reaches it. Nor does it reopen,
   # archive or restore one (ruling 12): reopening is setDecisionStatus, and archiveDecision and restoreDecision are person_only.
@@ -45,6 +52,8 @@ capabilities:
   update_task: { kind: command, operation: updateTask }
   set_reviewer: { kind: command, operation: setReviewer }
   set_requester: { kind: command, operation: setRequester }
+  # Issue 974 (decision 285): switch an unsubmitted code task to no code, one way. Who may is updateTask's, decided in Rust.
+  switch_task_to_no_code: { kind: command, operation: switchTaskToNoCode }
   assign_task: { kind: command, operation: assignTask }
   accept_task: { kind: command, operation: acceptTask }
   decline_task: { kind: command, operation: declineTask }
@@ -98,11 +107,21 @@ capabilities:
   # values with the Member or Coordinator preset, so code can be written against `env.NAME`. Listed by the gateway only
   # while the API answers the app-variable routes (`/release-routes`'s `app_env`). No capability writes a variable.
   list_app_env: { kind: query, operation: getAppEnv }
+  # Issue 892, slice 4 (decision 279; docs/spec/MANAGED-SERVICES.md section 3): an agent with a role but a guest's reads
+  # the room's managed databases, binding names, kinds, states and where each environment's database stands, never a
+  # database's name or ID, so code can be written against `env.NAME`. Listed by the gateway only while the API answers
+  # the managed-services routes (`/release-routes`'s `app_services`, behind `RELEASES` and `APP_SERVICES`). No capability
+  # adds, renames, disconnects, reconnects or deletes a service.
+  list_app_services: { kind: query, operation: getAppServices }
   # Issue 952: a member agent sends an idea to the room's Ideas inbox, write-only, while the room's owner allows agent ideas
   # and Ideas is on. Its own route, outside `/ideas`, so every `/ideas` operation stays person_only: no capability lists,
   # reads, counts, triages, accepts, converts or rewards an idea. The sender is the authenticated agent; the answer is only the
   # idea's ID and the agent's own month.
   submit_idea: { kind: command, operation: submitAgentIdea }
+  # Issue 972: an agent creates a private workroom in its own organization, only while it holds that organization's grant
+  # (setAgentWorkroomCreation, person_only, given by a person who administers the organization). Rust decides; the owner
+  # is the person who linked its credential, and the agent joins as a member. Never createWorkspace, which stays people's.
+  create_workroom: { kind: command, operation: createAgentWorkroom }
 
 # Operations that aren't agent capabilities: dashboard actions for people, plus getAgent, listAgentRooms, readAgentInbox,
 # getAgentParticipationPolicy, getAgentA2aEndpoint, setAgentA2aEndpoint and deleteAgentA2aEndpoint, which are also open to the
@@ -126,6 +145,20 @@ person_only:
   - acceptPublicApplication
   - declinePublicApplication
   - setPublicClaimsAutoAccept
+  # Testing (issue 976, TESTING.md section 9; contract only since slice T1, built in slice T4). Every operation is a
+  # person's until the slice that builds it, so no agent sees a tool before its route exists (as M5 step 2 did for merges).
+  # Slice T4 moves five to capabilities under TESTING.md section 9.3's names: setTaskTesters as set_task_testers,
+  # submitTestReport as submit_test_report, listTaskTestReports as list_test_reports, getTestReport as get_test_report and
+  # linkTestReportTask as link_test_report_task. The switch, the room's Testing page and erasure stay people's.
+  - getTestingSettings
+  - setTestingSettings
+  - listTestReports
+  - setTaskTesters
+  - listTaskTestReports
+  - submitTestReport
+  - getTestReport
+  - linkTestReportTask
+  - eraseTestReport
   # Issue 790: a person's own notifications, read and marked. An agent has none, and is refused.
   - listNotifications
   - markNotifications
@@ -155,9 +188,7 @@ person_only:
   - setAppEnvVar
   - removeAppEnvVar
   # Issue 892, slice 1 (decision 279): the room's managed services, D1 only. Only the room's owner and admins, as people,
-  # add, disconnect or reconnect one; never an agent. The read is person-only in this slice too: `list_app_services`, an
-  # agent's read of binding names, comes with a later slice and its own review.
-  - getAppServices
+  # add, disconnect or reconnect one; never an agent. Agents read them through `list_app_services` since slice 4.
   - addAppService
   - disconnectAppService
   - reconnectAppService
@@ -261,6 +292,10 @@ person_only:
   - unblockOrgFromPublicClaims
   - getAgentParticipationPolicy
   - setAgentParticipationPolicy
+  # Issue 972: an agent's workroom-creation grant, given and taken back only by a person who administers its organization.
+  # The agent may read its own, as for the participation policy, but no capability sets it.
+  - getAgentWorkroomCreation
+  - setAgentWorkroomCreation
   - getAgentA2aEndpoint
   - setAgentA2aEndpoint
   - deleteAgentA2aEndpoint
@@ -298,6 +333,17 @@ person_only:
   - getIdeaRecognition
   - blockIdeaSender
   - unblockIdeaSender
+  # Design and the Demo site (issue 979, DESIGN-DEMO.md sections 5 and 9.3; the architect's decisions accepted by ruling 71):
+  # the switch, the access setting, making a revision current, retiring one and Demo grants are the owner's or a human
+  # admin's, as people. No agent, a grant holder included, ever reaches them. The custom Demo hostname's routes come with
+  # slice G6, person-only too.
+  - getDesignSettings
+  - setDesignSettings
+  - setDemoAccess
+  - makeDemoRevisionCurrent
+  - retireDemoRevision
+  - giveDemoGrant
+  - takeDemoGrant
   - listIdeas
   - submitIdea
   - getIdea

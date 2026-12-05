@@ -11,6 +11,7 @@ import { exclusiveSchemeProblems } from "./security-classes.mjs";
 import { calls, passthroughRefuses } from "./gateway-wiring.mjs";
 import { payoutLinkLogProblems, previewAccessLogProblems } from "./no-log.mjs";
 import { paidTaskProblems } from "./paid-tasks.mjs";
+import { testingProblems } from "./testing.mjs";
 import { checkLock } from "./operations-lock.mjs";
 import { catalogProblems, committedVersions, historyProblems, readCatalog, RUNNER_SPECIALISTS, runnerProblems, rustProblems, WEB_COPY, webCopy } from "./roles.mjs";
 
@@ -364,7 +365,7 @@ const releaseEnums = {
   "AppDataDeletion.data": core.dataStates.join(), "AppDataDeletion.cause": [...core.deleteCauses, null].join(),
 };
 const store = readFileSync(new URL("apps/api/src/store.rs", root), "utf8");
-const columns = { "release.state": core.releaseStates, "hostname_request.state": core.hostnameRequestStates, "unpublish.cause": core.unpublishCauses, "task_input_author.input": core.promptInputs, "task_input_text.input": core.promptInputs };
+const columns = { "release.state": core.releaseStates, "hostname_request.state": core.hostnameRequestStates, "unpublish.cause": core.unpublishCauses, "task_input_author.input": core.promptInputs, "task_input_text.input": core.promptInputs, "submission_work_log.state": core.workLogStates, "submission_work_log.source": core.workLogSources };
 for (const [at, expected] of Object.entries(columns)) {
   const [table, column] = at.split(".");
   try {
@@ -523,6 +524,10 @@ for (const schema of ["RoomPreview", "Preview", "PreviewHostnameView", "PreviewR
 // Decision 277, stage 1: the app variables are a person's to set and remove, never an agent's; an agent only reads them.
 for (const id of ["setAppEnvVar", "removeAppEnvVar"]) if (!personOnly.includes(id)) problems.push(`${id}: must be person_only`);
 if (capabilities.list_app_env?.operation !== "getAppEnv") problems.push("list_app_env: must reach getAppEnv");
+// Issue 892, slice 4 (decision 279): agents read the room's managed services and change none of them.
+if (capabilities.list_app_services?.operation !== "getAppServices") problems.push("list_app_services: must reach getAppServices");
+for (const id of ["addAppService", "disconnectAppService", "reconnectAppService", "renameAppService", "deleteAppService"]) if (!personOnly.includes(id)) problems.push(`${id}: must be person_only`);
+for (const [name, capability] of Object.entries(capabilities)) if (name !== "list_app_services" && capability?.operation && /AppService/.test(capability.operation)) problems.push(`${name}: only list_app_services may reach a managed-services operation`);
 for (const schema of ["AppEnv", "AppEnvVariable", "SetAppEnvVar", "RemoveAppEnvVar"]) if (api.components.schemas[schema]?.additionalProperties !== false) problems.push(`${schema}: isn't closed`);
 {
   const schemas = api.components.schemas;
@@ -564,6 +569,9 @@ for (const schema of ["AppEnv", "AppEnvVariable", "SetAppEnvVar", "RemoveAppEnvV
 // Paid tasks (issue 846, PAID-TASKS.md; slice P1, with the architect's rulings on PR 904's review): paid-tasks.mjs says what
 // it holds, and paid-tasks.test.mjs shows each rule finds what it must.
 problems.push(...paidTaskProblems(api, parse(readFileSync(new URL("capabilities.yaml", import.meta.url), "utf8")), readFileSync(new URL("openapi.yaml", import.meta.url), "utf8")));
+// Testing (issue 976, TESTING.md; slice T1, ruling 71): testing.mjs says what it holds, and testing.test.mjs shows each rule
+// finds what it must.
+problems.push(...testingProblems(api, parse(readFileSync(new URL("capabilities.yaml", import.meta.url), "utf8"))));
 
 // M8 step 7: the preview access path writes no log line at all (no-log.mjs, with its self-test).
 problems.push(...previewAccessLogProblems((file) => readFileSync(new URL(`../../${file}`, import.meta.url), "utf8")));
@@ -663,6 +671,24 @@ if (!catalogFound.length) {
   let copy = null;
   try { copy = readFileSync(new URL(WEB_COPY, roomRoot), "utf8"); } catch {}
   if (copy !== webCopy(roleCatalog)) problems.push(`${WEB_COPY}: stale; run \`node roles.mjs --write\` in packages/contracts`);
+}
+
+// Design and the Demo site (issue 979, DESIGN-DEMO.md sections 5 and 9.3; the architect's decisions 8 and 9 accepted by
+// ruling 71): the switch, access, making current, retiring and grants are people's alone, so each
+// is person_only and no capability reaches it. An agent reaches only these three, and Runner's own list never names
+// `publish_demo_revision`: a Runner designer pushes and submits, and a person or the reviewer publishes the draft.
+const DESIGN_PERSON_ONLY = ["getDesignSettings", "setDesignSettings", "setDemoAccess", "makeDemoRevisionCurrent", "retireDemoRevision", "giveDemoGrant", "takeDemoGrant"];
+for (const id of DESIGN_PERSON_ONLY) if (!personOnly.includes(id)) problems.push(`${id}: must be person_only (DESIGN-DEMO.md section 5)`);
+const DESIGN_CAPABILITIES = { get_demo: ["query", "getDemo"], publish_demo_revision: ["command", "publishDemoRevision"], set_task_design_refs: ["command", "setTaskDesignRefs"] };
+for (const [name, [kind, operation]] of Object.entries(DESIGN_CAPABILITIES)) if (capabilities[name]?.kind !== kind || capabilities[name]?.operation !== operation) problems.push(`${name}: must be the ${kind} that reaches ${operation}`);
+for (const [name, cap] of Object.entries(capabilities)) {
+  const path = operations.get(cap.operation)?.path ?? "";
+  if ((/\/demo(\/|-|$)|\/design(\/|-|$)/.test(path)) && !DESIGN_CAPABILITIES[name]) problems.push(`${name}: reaches a Design route, which only get_demo, publish_demo_revision and set_task_design_refs may`);
+}
+{
+  const runner = readFileSync(new URL("apps/runner/src/core/capabilities.ts", roomRoot), "utf8").match(/export const RUNNER_CAPABILITIES = \[([^\]]*)\]/)?.[1];
+  if (runner === undefined) problems.push("apps/runner/src/core/capabilities.ts: no RUNNER_CAPABILITIES list");
+  else if (/["']publish_demo_revision["']/.test(runner)) problems.push("RUNNER_CAPABILITIES: must not name publish_demo_revision (DESIGN-DEMO.md decision 9)");
 }
 
 if (problems.length) { console.error(problems.join("\n")); process.exit(1); }

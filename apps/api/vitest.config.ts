@@ -240,7 +240,7 @@ const pool = (partition: ContentPartition, github: GithubFake = "shared", stripe
           // A made-up restricted test key (issue 846, slice P3), or in the live-key project a made-up live one. Stripe's
           // stand-in (test/fake-stripe.ts) answers every call, so neither ever reaches Stripe.
           STRIPE_API_KEY: stripeKey,
-          // The kill switch (issue 846, slice P4): `"false"` as wrangler.jsonc has it, but in the one project whose files
+          // The kill switch (issue 846, slice P4): `"false"` as wrangler.jsonc's top level has it, but in the one project whose files
           // test what it lets through (`PAID_TASKS_ON` below). No environment is switched on by this.
           PAID_TASKS: paidTasks ? "true" : "false",
           PREVIEW_TICKET_KEY: `test-run:${previewSeed}`,
@@ -339,7 +339,7 @@ const pool = (partition: ContentPartition, github: GithubFake = "shared", stripe
             withoutList: stagingRequestersProblem(readFileSync(new URL("./wrangler.jsonc", import.meta.url), "utf8").replace(/^\s*"REPOSITORY_REQUESTERS":.*\n/m, "")),
             valid: Object.fromEntries(["operators,test-people", "test-people", "per_owner1", "", "operators,", "everyone"].map((value) => [value, validRequesters(value)])),
           }),
-          TEST_D1_SCHEMA: ["0001_membership_index.sql", "0002_room_status.sql", "0003_membership_by_org.sql", "0004_ownerless_rooms.sql", "0005_public_workroom_index.sql", "0006_public_explore_order.sql", "0007_repo_room_index.sql", "0008_app_label_index.sql", "0009_app_label_approved.sql", "0010_app_label_kind.sql", "0011_upstream_repo_routing.sql", "0012_public_index_tags.sql", "0013_stripe_object_index.sql"].map((name) => readFileSync(new URL(`./migrations/${name}`, import.meta.url), "utf8")).join("\n").replace(/--.*$/gm, ""),
+          TEST_D1_SCHEMA: ["0001_membership_index.sql", "0002_room_status.sql", "0003_membership_by_org.sql", "0004_ownerless_rooms.sql", "0005_public_workroom_index.sql", "0006_public_explore_order.sql", "0007_repo_room_index.sql", "0008_app_label_index.sql", "0009_app_label_approved.sql", "0010_app_label_kind.sql", "0011_upstream_repo_routing.sql", "0012_public_index_tags.sql", "0013_stripe_object_index.sql", "0014_app_label_kind_demo.sql"].map((name) => readFileSync(new URL(`./migrations/${name}`, import.meta.url), "utf8")).join("\n").replace(/--.*$/gm, ""),
           TEST_SIGNING_JWK: JSON.stringify(privateKey.export({ format: "jwk" })),
           // Every route the contract lists, for the route-list test (M4 step 7), and the public view's schema.
           TEST_API_ROUTES: JSON.stringify(contractRoutes()),

@@ -1046,7 +1046,8 @@ describe("step 10: the repository path in the lifecycle", () => {
     t.offer(detail("tsk_repo"));
     expect(await t.pass()).toBe("idle");
     const order = t.timeline.filter((x) => /^(call:(accept_task|get_task)|repo:|adapter:)/.test(x));
-    expect(order).toEqual(["call:get_task", "call:accept_task", "call:get_task", "repo:prepare", "adapter:start", "adapter:stop", "repo:publish"]);
+    // The read before the publication is issue 974's: a task switched to no code meanwhile publishes nothing.
+    expect(order).toEqual(["call:get_task", "call:accept_task", "call:get_task", "repo:prepare", "adapter:start", "adapter:stop", "call:get_task", "repo:publish"]);
     const issued = (t.policyCalls.find((c) => c.fn === "issue")?.returned as { record: RunDecisionRecord }).record;
     expect([issued.repository_id, issued.base_commit]).toEqual(["9001", null]);
     const consumed = (t.policyCalls.find((c) => c.fn === "consume")?.returned as { record: RunDecisionRecord }).record;
@@ -1210,6 +1211,57 @@ describe("step 10: the repository path in the lifecycle", () => {
     expect(t.entry("tsk_scope").outcome).toBe("repository_not_in_policy");
     expect(budgetOf(t.lifecycle.record.ledger, t.clock.now()).reserved_micro_usd).toBe(0);
     expect(explain("repository_not_in_policy").todo).toContain("rooms[].repository");
+  });
+
+  it("issue 974: a task switched to no code mid-run stops at its next check-in, before anything is pushed, and stays with the agent", async () => {
+    const t = await repoSetup();
+    t.adapter.finishWith = null;
+    const d = detail("tsk_switch");
+    t.offer(d);
+    // The person switches the task while the run goes on: the next check-in reads it.
+    t.clock.onIdle = () => void (t.gateway.details.tsk_switch.task = { ...t.gateway.details.tsk_switch.task, no_code: true });
+    await t.pass();
+    t.clock.onIdle = null;
+    expect(t.adapter.stops).toBe(1);
+    expect(t.entry("tsk_switch")).toMatchObject({ phase: "done", outcome: "no_code_switched", marker: "" });
+    expect(t.repo.published).toHaveLength(0);
+    expect(t.commands("release_task")).toHaveLength(0);
+    expect(t.commands("submit_task")).toHaveLength(0);
+    expect(explain("no_code_switched").what).toMatch(/switched to no code while it ran/);
+  });
+
+  it("issue 974: a run that ended before the switch publishes nothing, and the task runs again without the repository and submits as text", async () => {
+    const t = await repoSetup();
+    t.prompter.reviewAnswers = ["approve"];
+    t.offer(detail("tsk_late"));
+    // Switched after the checkout, so the run started with the repository and ended before any check-in.
+    t.repo.onPrepare = () => void (t.gateway.details.tsk_late.task = { ...t.gateway.details.tsk_late.task, no_code: true });
+    await t.pass();
+    expect(t.adapter.starts).toHaveLength(1);
+    expect(t.repo.published).toHaveLength(0);
+    expect(t.entry("tsk_late")).toMatchObject({ phase: "waiting", outcome: "no_code_task", unlinked: true, no_code: true, decision: null, reservation: null });
+    expect(t.commands("release_task")).toHaveLength(0);
+    const lines = t.logged.map((l) => JSON.parse(l));
+    expect(lines.find((l) => l.outcome === "no_code_switched")).toEqual({ at: "lifecycle.publish", outcome: "no_code_switched", agent: AGENT, workspace: ROOM, task: "tsk_late", code: "no_code_task" });
+    // Podster's own answer at the next checkout, as the broker's access check gives it for a no-code task.
+    t.repo.onPrepare = null;
+    t.repo.prepareError = new RepoPathError("no_code_task", false, { stage: "access" });
+    for (let i = 0; i < 3; i++) await t.pass();
+    expect(t.repo.published).toHaveLength(0);
+    const sent = t.commands("submit_task");
+    expect(sent).toHaveLength(1);
+    expect(Object.keys(sent[0].arguments).sort()).toEqual(["idempotency_key", "note", "task_id", "version", "workspace_id"]);
+    expect(String(sent[0].arguments.note)).toContain("marked no code");
+    expect(t.entry("tsk_late")).toMatchObject({ phase: "finished", outcome: "submitted" });
+  });
+
+  it("issue 974: the broker's own no_code_task at publication publishes nothing and releases nothing", async () => {
+    const t = await repoSetup();
+    t.repo.publishError = new RepoPathError("no_code_task", false, { stage: "access" });
+    t.offer(detail("tsk_broker"));
+    await t.pass();
+    expect(t.entry("tsk_broker")).toMatchObject({ phase: "waiting", outcome: "no_code_task", unlinked: true, no_code: true });
+    expect(t.commands("release_task")).toHaveLength(0);
   });
 
   it("2026-12-03: a no-code task in a room whose policy names no repository, where Podster names one, runs and submits as text", async () => {

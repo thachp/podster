@@ -95,6 +95,10 @@ location.hash = '#home'; __t.fromHash(); if (html.indexOf('Review plan') >= 0) t
 __t.S.as = 'elena';
 location.hash = '#org'; __t.fromHash(); if (html.indexOf('href="#org-agent"') < 0) throw new Error('org link');
 location.hash = '#org-agent'; __t.fromHash(); if (html.indexOf('msg_7Hq2Lx') < 0 || html.indexOf('can\'t answer or act for it') < 0 && html.indexOf('can\\\'t answer or act') < 0) throw new Error('org agent');
+// Issue 972: the admin's workroom-creation switch for an agent, off by default.
+location.hash = '#org-agent'; __t.fromHash(); if (html.indexOf('data-act="org-create"') < 0 || html.indexOf('aria-checked="false" aria-label="Can create workrooms"') < 0) throw new Error('org create off');
+__t.S.orgCreate = true; __t.render(); if (html.indexOf('aria-checked="true" aria-label="Can create workrooms"') < 0 || html.indexOf('The ones it made stay') < 0) throw new Error('org create on');
+__t.S.orgCreate = false; __t.render();
 for (const c of ['expired', 'wrong', 'cross', 'gone']) { __t.S.door = c; location.hash = '#door'; __t.fromHash(); if (html.indexOf('signin') < 0) throw new Error('door ' + c); }
 console.log('FIVE-OK');
 for (const r of ['rules', 'app', 'repo']) { location.hash = '#' + r; __t.fromHash(); if (html.indexOf('class="setgrid') < 0) throw new Error('grid ' + r); }
@@ -189,15 +193,15 @@ __t.S.toast = '<img src=x onerror=1>'; __t.render(); if (toastHtml.indexOf('<img
 location.hash = '#start'; __t.fromHash(); __t.S.start.repoSrc = 'existing'; __t.render(); if (html.indexOf('data-act="gh-install"') < 0 || html.indexOf('class="srcopt" role="radio" aria-checked="true" data-act="st-set" data-k="repoSrc" data-v="existing"') < 0) throw new Error('gh install'); __t.S.start.gh.installed = true; __t.render(); if (html.indexOf('data-act="gh-pick" data-r="bakery-on-elm/orders-api"') < 0) throw new Error('gh list'); __t.S.start.gh.q = 'zzz'; __t.render(); if (html.indexOf('No repository matches') < 0) throw new Error('gh empty'); __t.S.start.gh = { installed: true, q: '', pick: 'bakery-on-elm/orders-api' }; __t.render(); if (html.indexOf('working copy') < 0 || html.indexOf('You merge it on GitHub') < 0 || html.indexOf('Turn on branch protection') >= 0) throw new Error('gh pick'); __t.S.start.repoSrc = 'new'; __t.S.start.gh = { installed: false, q: '', pick: '' };
 // Ship tabs: Releases, Settings, Infrastructure (no Data tab: Podster never shows live rows)
 __t.S.as = 'elena'; __t.S.palette = false; __t.S.modal = null; __t.S.drawer = null; __t.S.toast = ''; __t.S.ship = { live: 3, top: 3, liveDay: 'Tue', phase: null, step: 0, confirm: false, back: false, rbAsk: null, rolledFrom: null };
-for (const [tb, want] of [['releases', 'class="panel live"'], ['settings', 'Environment variables'], ['infra', 'wrangler.jsonc']]) { __t.S.shipTab = tb; location.hash = '#ship'; __t.fromHash(); if (html.indexOf(want) < 0 || html.indexOf('role="tablist"') >= 0 || html.indexOf('<div class="seg" role="group" aria-label="Ship section">') < 0 || html.indexOf('id="shipseg-' + tb + '" data-act="ship-tab" data-v="' + tb + '" aria-pressed="true"') < 0) throw new Error('ship tab ' + tb); }
+for (const [tb, want] of [['releases', 'class="panel live"'], ['settings', 'Environment variables'], ['infra', '>Databases<']]) { __t.S.shipTab = tb; location.hash = '#ship'; __t.fromHash(); if (html.indexOf(want) < 0 || html.indexOf('role="tablist"') >= 0 || html.indexOf('<div class="seg" role="group" aria-label="Ship section">') < 0 || html.indexOf('id="shipseg-' + tb + '" data-act="ship-tab" data-v="' + tb + '" aria-pressed="true"') < 0) throw new Error('ship tab ' + tb); }
 location.hash = '#app'; __t.fromHash(); if (html.indexOf('id="shipseg-settings" data-act="ship-tab" data-v="settings" aria-pressed="true"') < 0 || html.indexOf('Environment variables') < 0) throw new Error('app route tab');
-__t.S.shipTab = 'infra'; location.hash = '#ship'; __t.fromHash(); { const i0 = html.indexOf('id="shippanel"'); const body = html.slice(i0); for (const n of ['orders-db', 'sessions', 'receipts', 'notify-ready', 'api.texting.example']) if ((body.match(new RegExp('class="mono">' + n.replace('.', '\\.') + '<', 'g')) || []).length < 1 || body.indexOf('>' + n + '</text>') < 0) throw new Error('infra service ' + n); if (body.indexOf('data-form') >= 0 || body.indexOf('<input') >= 0 || /data-act="(env-|dom-|edit)/.test(body)) throw new Error('infra has edit controls'); if (body.indexOf('role="img" aria-label="The Worker orders') < 0 || body.indexOf('<th scope="col">') < 0 || body.indexOf('data-act="open" data-id="15"') < 0 || body.indexOf('View wrangler.jsonc') < 0) throw new Error('infra markup'); }
+__t.S.shipTab = 'infra'; location.hash = '#ship'; __t.fromHash(); { const i0 = html.indexOf('id="shippanel"'); const body = html.slice(i0); for (const n of ['wrangler', 'orders-db', 'notify-ready', 'receipts', 'api.texting.example', 'Use Cloudflare', 'rows', 'tables', 'Last changed', 'Planned in', 'KV', 'R2', 'Queue', 'Outside site']) if (body.indexOf(n) >= 0) throw new Error('infra shows what the specs forbid: ' + n); if (body.indexOf('role="img" aria-label="The app\'s Worker, bound to its store, STORE, and to the database ORDERS. Disconnected databases aren\'t drawn."') < 0) throw new Error('infra diagram label'); if (body.indexOf('>SESSIONS</text>') >= 0 || body.indexOf('>ORDERS</text>') < 0 || body.indexOf('>STORE</text>') < 0) throw new Error('infra diagram draws connected only'); for (const h of ['Binding', 'State', 'Live site', 'Previews', 'Added']) if (body.indexOf('<th scope="col">' + h + '</th>') < 0) throw new Error('infra column ' + h); }
 __t.S.as = 'marco'; for (const tb of ['releases', 'settings', 'infra']) { __t.S.shipTab = tb; location.hash = '#ship'; __t.fromHash(); if (html.indexOf('You\'re a member here') < 0) throw new Error('marco tab ' + tb); if (/<button[^>]*data-act="(release-ask|rb-ask|env-add|env-edit|env-rm|dom-rm)"/.test(html.replace(/disabled aria-disabled="true" title="Only Elena can do this" data-act=/g, 'x='))) throw new Error('marco unlocked ' + tb); }
 __t.S.as = 'elena'; __t.S.shipTab = 'releases';
-__t.S.as = 'elena'; __t.S.shipTab = 'infra'; location.hash = '#ship'; __t.fromHash(); if (html.indexOf('orders-db</span> has 3 tables') < 0 || html.indexOf('customers</span> \u00b7 87 rows') < 0 || html.indexOf('Rosa Quill') >= 0 || html.indexOf('shipseg-data') >= 0 || html.indexOf('>Data<') >= 0) throw new Error('no data tab');
+__t.S.as = 'elena'; __t.S.shipTab = 'infra'; location.hash = '#ship'; __t.fromHash(); if (html.indexOf('Rosa Quill') >= 0 || html.indexOf('shipseg-data') >= 0 || html.indexOf('>Data<') >= 0) throw new Error('no data tab');
 if (html.indexOf('id="shipseg-releases"') > html.indexOf('id="shipseg-infra"') || html.indexOf('id="shipseg-infra"') > html.indexOf('id="shipseg-settings"')) throw new Error('ship order: Releases, Infrastructure, Settings');
 console.log('SHIP-TABS-OK');
-__t.S.shipTab = 'infra'; location.hash = '#ship'; __t.fromHash(); if (html.indexOf('not built yet') < 0) throw new Error('infra planned'); __t.S.shipTab = 'releases';
+__t.S.shipTab = 'releases';
 location.hash = '#home'; __t.fromHash(); if (html.indexOf('2026 OM.Network, LLC') < 0 || html.indexOf('2026 Podster<') >= 0) throw new Error('footer owner');
 // Three-control rule: underline tabs only for different content; a view switch (icon buttons in the header) for another layout; a filter at the right end of an existing row.
 { const tabOk = (name, id) => { if (html.indexOf('class="tabrow" role="tablist"') < 0 || html.indexOf('role="tab" id="' + id + 'tab-') < 0 || html.indexOf('aria-controls="' + id + 'panel"') < 0 || html.indexOf('id="' + id + 'panel" role="tabpanel"') < 0) throw new Error('tabs ' + name); };
@@ -666,9 +670,9 @@ console.log('AUTH-OK');
   location.hash = '#settings'; S.setTab = 'general'; __t.fromHash();
   for (const gone of ['>Planning</span>', '>Shipping</span>']) if (html.indexOf(gone) >= 0) fail('old section ' + gone);
   if (!sec()) fail('no Features section');
-  const order = ['Cycles', 'Ideas', 'Decisions', 'Ship'].map((n) => sec().indexOf('aria-label="' + n + '"'));
+  const order = ['Cycles', 'Ideas', 'Decisions', 'Ship', 'Design'].map((n) => sec().indexOf('aria-label="' + n + '"'));
   if (order.some((x) => x < 0) || order.some((x, i) => i && x < order[i - 1])) fail('order ' + order);
-  for (const n of ['Cycles', 'Ideas', 'Decisions', 'Ship']) if ((html.match(new RegExp('role="switch" aria-label="' + n + '"', 'g')) || []).length !== 1) fail('one ' + n + ' switch');
+  for (const n of ['Cycles', 'Ideas', 'Decisions', 'Ship', 'Design']) if ((html.match(new RegExp('role="switch" aria-label="' + n + '"', 'g')) || []).length !== 1) fail('one ' + n + ' switch');
   // Ideas off: the exact toast, no message under the switch, and Ideas leaves the sidebar.
   click({ act: 'ideas-toggle' }); __t.render(); if (!S.ideas.on || side().indexOf('href="#ideas"') < 0) fail('ideas on');
   click({ act: 'ideas-toggle' }); __t.render();
@@ -733,4 +737,405 @@ console.log('AUTH-OK');
   S.pay.opsRest = {}; __t.render(); click({ act: 'ops-ask', p: 'close:' + id }); click({ act: 'ops-close', p: id }); __t.render(); if (!S.pay.opsClosed[id] || row().indexOf('Refunded') < 0 || row().indexOf('Refund the rest') >= 0) throw new Error('ops close sent');
   S.pay.opsRest = {}; S.pay.opsClosed = {}; S.pay.opsAsk = null;
   console.log('OPS-REMAINDER-OK'); }
+{ // Design and the Demo site (issue 979; DESIGN-DEMO.md, rulings 71 and 72): the switch, the Design page, revisions, access, hostname,
+  // grants, the design task's Demo, design references, off and locked, what each person and agents see, and "a design, not the app".
+  const S = __t.S; S.as = 'elena'; S.modal = null; S.palette = false; S.drawer = null; S.archived = false; S.trouble.existingRepo = false; S.trouble.featureFail = false; S.shipOn = true;
+  for (const k of ['demoPathOutside', 'demoCode', 'demoCompareBig', 'demoPubRoom']) S.trouble[k] = false;
+  const click = (ds) => { const el = { dataset: ds, tagName: 'BUTTON', getAttribute: () => null, closest: (q) => q === '[data-act]' ? el : null }; for (const fn of global.__on.click) fn({ target: el, preventDefault() {} }); };
+  const submit = (form) => { const f = { dataset: { form } }; for (const fn of global.__on.submit) fn({ target: { closest: () => f }, preventDefault() {} }); };
+  const input = (k, value) => { for (const fn of global.__on.input) fn({ target: { dataset: { input: k }, value } }); };
+  const change = (act, value) => { for (const fn of global.__on.change) fn({ target: { dataset: { actChange: act }, value } }); };
+  const fail = (m) => { throw new Error('design: ' + m); };
+  const want = (what, h, ...xs) => { for (const x of xs) if (h.indexOf(x) < 0) fail(what + ': missing ' + x); };
+  const none = (what, h, ...xs) => { for (const x of xs) if (h.indexOf(x) >= 0) fail(what + ': unexpected ' + x); };
+  const side = () => html.slice(html.indexOf('<aside class="side">'), html.indexOf('</aside>'));
+  const content = () => html.slice(html.indexOf('<div class="content">'), html.indexOf('<footer'));
+  const toastNow = () => { const m = toastHtml.match(/<div class="toast">([^<]*)<\/div>/); return m ? m[1] : ''; };
+  const NOT_APP = 'A Demo is a design, not the app. It isn\'t a release, and Preview and Production are unaffected.';
+  const page = (as) => { if (as) click({ act: 'demo-as', v: as }); location.hash = '#design'; __t.fromHash(); const c = content(); want('not the app on the page' + (as ? ' as ' + as : ''), c, NOT_APP); return c; };
+  const sheet = (id) => { location.hash = '#task'; S.taskId = id; __t.fromHash(); return content(); };
+  const CUR = 'drv_9bed474106e2653a3d75cb557b40c867', APPR = 'drv_c0f9d7d3f01c166f0cfb1290fa6d520a', DRAFT = 'drv_efa6f51be007914d41b07bb1bc0eab3b';
+  const rev = (id) => S.design.revs.find((r) => r.id === id);
+
+  // Off by default: the switch off in Features, after Ship; no sidebar item or palette entry; the page says how to turn it on.
+  location.hash = '#settings'; S.setTab = 'general'; __t.fromHash();
+  want('default off', html, 'role="switch" aria-label="Design" aria-checked="false" data-act="design-toggle"', 'Works with Ship off', NOT_APP);
+  if (html.indexOf('aria-label="Ship"') > html.indexOf('aria-label="Design"')) fail('Design comes after Ship');
+  none('default off', side(), 'href="#design"');
+  S.palette = true; S.pq = 'design'; __t.render(); none('palette off', html, '>Design<span class="k">Page'); S.palette = false;
+  let c = page(); want('never on', c, 'Design is off in Customer order tracker', 'href="#settings"'); none('never on', c, 'drv_');
+  // A member can't flip it, and is told who can.
+  S.as = 'marco'; location.hash = '#settings'; __t.fromHash(); want('member switch', html, 'title="Only Elena or a human admin can do this" data-act="design-toggle"'); S.as = 'elena';
+  // A failed save leaves it off.
+  S.trouble.featureFail = true; __t.render(); click({ act: 'design-toggle' }); if (S.design.on || !/^Couldn't turn Design on\./.test(toastNow())) fail('failed save'); S.trouble.featureFail = false;
+
+  // On: one toast, the sidebar item, the sample design task and revisions.
+  click({ act: 'design-toggle' }); __t.render();
+  if (!S.design.on || !/^Design turned on\./.test(toastNow())) fail('on toast ' + toastNow());
+  want('sidebar on', side(), 'href="#design"'); if (side().indexOf('href="#ship"') > side().indexOf('href="#design"')) fail('sidebar: Design after Ship');
+  want('on row', html, 'aria-label="Design" aria-checked="true"', 'It doesn\'t need Ship');
+  S.palette = true; S.pq = 'design'; __t.render(); want('palette on', html, 'Design<span class="k">Page'); S.palette = false;
+  c = page('elena');
+  want('owner page', c, 'Current Demo', 'd-2m8x4kq7.podster.site', 'Open demo', 'drv_9bed4741', 'bld_44f20baf', 'Who can open it', 'aria-pressed="true">Room only', 'Revisions', 'data-act="demo-cur-ask"', 'data-act="demo-retire-ask"',
+    'data-act="demo-pub-ask"', 'Publish from main', 'Custom hostname', 'data-form="demo-host"', 'Demo grants', 'Design Agent', 'data-act="demo-grant-rm"', 'data-act="demo-grant-add"', 'of 20 publishes today', 'of 100 revisions kept', 'expire 30 days', 'Draft · expires', 'Approved', 'Demo · see Design as');
+  // A draft is never offered Make current; the approved one is.
+  if (c.indexOf('data-act="demo-cur-ask" data-r="' + DRAFT + '"') >= 0) fail('a draft offers Make current');
+  want('approved make current', c, 'data-act="demo-cur-ask" data-r="' + APPR + '"');
+  // Show › Everything lists failed, retired and expired revisions with their reasons.
+  change('demo-rev-f', 'all'); c = content(); want('everything', c, 'Retired', 'Expired', 'demo_path_outside', 'changes files outside mockup/'); change('demo-rev-f', 'live');
+
+  // Ship off: Design still works and says so; Ship leaves the sidebar, Design stays.
+  S.shipOn = false; c = page(); want('ship off', c, 'Design doesn\'t use Ship, so Demos still publish and serve', 'data-act="demo-pub-ask"'); none('ship off', c, 'data-act="demo-pub-ask" disabled');
+  want('ship off sidebar', side(), 'href="#design"'); none('ship off sidebar', side(), 'href="#ship"');
+  click({ act: 'demo-pub-ask' }); want('publish confirm', content(), 'Publish mockup/ from main at 5549cbf?', 'Podster reads only the mockup/ folder');
+  click({ act: 'demo-pub-go' }); __t.render(); if (!/^Published drv_/.test(toastNow()) || S.design.revs[0].src !== 'main' || S.design.revs[0].st !== 'served') fail('publish from main with Ship off');
+  S.shipOn = true;
+  // Code in mockup/: refused, nothing uploaded.
+  S.trouble.demoCode = true; click({ act: 'demo-pub-ask' }); click({ act: 'demo-pub-go' }); if (S.design.revs[0].st !== 'failed' || S.design.revs[0].why !== 'demo_code_refused' || S.design.revs[0].label) fail('code refused'); S.trouble.demoCode = false;
+
+  // Make current: confirm names the build ID check; then the main address serves it.
+  c = page(); click({ act: 'demo-cur-ask', r: APPR }); want('current confirm', content(), 'Make drv_c0f9d7d3', 'switches only if the build ID matches', 'Nothing in the app changes');
+  click({ act: 'demo-cur-go' }); if (S.design.current !== APPR) fail('make current');
+  // Retire is refused while a task references it; another one retires.
+  click({ act: 'demo-retire-ask', r: APPR }); want('retire referenced', content(), 'Can\'t retire it: a task references it', 'Unlink it there first', 'demo_revision_referenced');
+  click({ act: 'demo-retire-go' }); if (rev(APPR).st !== 'approved') fail('retired a referenced revision');
+  click({ act: 'demo-retire-ask', r: CUR }); want('retire confirm', content(), 'Retire drv_9bed4741', 'can\'t be undone'); click({ act: 'demo-retire-go' }); if (rev(CUR).st !== 'retired') fail('retire');
+
+  // Access (owner Q3). Private room: the owner, after a confirmation naming what becomes visible; an admin can't.
+  click({ act: 'demo-access', v: 'public' }); want('public confirm', content(), 'Make the Demo public?', 'This workroom is private', 'every page, image and script in mockup/', 'Drafts stay Room only', 'asked not to index it');
+  if (S.design.access !== 'room') fail('public before confirming');
+  click({ act: 'demo-access-cancel' }); c = page('dana'); want('admin private room', c, 'title="In a private workroom only Elena can make the Demo public"', 'data-act="demo-cur-ask"', 'data-act="demo-pub-ask"');
+  none('admin hostname', c, 'data-form="demo-host"'); want('admin hostname', c, 'Only Elena can set the Demo');
+  click({ act: 'demo-access', v: 'public' }); if (S.design.accessAsk) fail('admin made it public in a private room');
+  // Public room: an admin may, still confirmed.
+  S.trouble.demoPubRoom = true; c = page(); none('admin public room', c, 'title="In a private workroom only Elena can make the Demo public"');
+  click({ act: 'demo-access', v: 'public' }); click({ act: 'demo-access-go' }); if (S.design.access !== 'public' || S.design.accessBy !== 'Dana Kim') fail('admin public in a public room');
+  c = page('elena'); want('public', c, 'aria-pressed="true">Anyone with the link', 'Public since');
+  // Agents: a host only when the Demo is public, never a ticket.
+  c = page('agent'); want('agent public', c, 'What Design Agent gets from Design', 'd-2m8x4kq7.podster.site', 'Drafts stay Room only'); none('agent', c, 'Open demo', 'data-act="demo-cur-ask"', 'data-act="demo-pub-ask"', 'd-7q2n5w8c');
+  // A draft's host stays Room only while the Demo is public: neither the agent's page nor the design task's Sheet names it.
+  if (rev(DRAFT).st !== 'served' || rev(DRAFT).label !== 'd-7q2n5w8c.podster.site') fail('the draft is served on its own host');
+  c = sheet(25); none('agent sheet while public', c, 'd-7q2n5w8c'); c = page('agent'); none('agent page again', c, 'd-7q2n5w8c');
+  click({ act: 'demo-as', v: 'elena' }); click({ act: 'demo-access', v: 'room' }); if (S.design.access !== 'room') fail('back to Room only');
+  S.trouble.demoPubRoom = false;
+  c = page('agent'); want('agent room only', c, 'No address and no ticket', 'drv_c0f9d7d3f01c166f0cfb1290fa6d520a', 'It holds a Demo grant'); none('agent room only', c, 'd-2m8x4kq7.podster.site', 'Open demo', 'podster.site');
+
+  // Members open a Room only Demo but change nothing; guests open it and see no revisions or tasks.
+  c = page('marco'); if (S.as !== 'marco') fail('member persona'); want('member', c, 'Open demo', 'Revisions', 'title="Only Elena or a human admin can do this"'); none('member', c, 'data-act="demo-grant-add">', 'data-form="demo-host"');
+  c = page('rosa'); want('guest', c, 'Current Demo', 'Rosa Kim, a guest'); none('guest', c, 'Revisions', 'Demo grants', 'data-act="open"', '#25');
+  click({ act: 'demo-as', v: 'elena' });
+  // A revision's title is agent content: it renders escaped, and never inside a button or a confirmation.
+  const XSS = '<img src=x onerror=alert(1)>';
+  const XID = 'drv_0123456789abcdef0123456789abcdef';
+  S.design.revs.unshift({ id: XID, src: 'task', task: 25, ver: 3, title: XSS, commit: 'aaaaaaa0123456789abcdef0123456789abcdef0', build: 'bld_0123456789abcdef0123456789abcdef', label: 'd-xss0test.podster.site', st: 'approved', at: 'Just now', by: 'Design Agent', exp: '' });
+  const inside = (h, open, close) => { const out = []; let at = 0; while ((at = h.indexOf(open, at)) >= 0) { const end = h.indexOf(close, at); out.push(h.slice(at, end < 0 ? h.length : end)); at = end < 0 ? h.length : end; } return out; };
+  const safe = (what, h) => {
+    if (h.indexOf(XSS) >= 0 || /<img[^>]*onerror/i.test(h)) fail(what + ': a title rendered as markup');
+    for (const b of inside(h, '<button', '</button>')) if (/onerror/i.test(b)) fail(what + ': a title inside a button');
+    for (const k of inside(h, 'class="confirm"', '</div></div>')) if (/onerror/i.test(k)) fail(what + ': a title inside a confirmation');
+  };
+  change('demo-rev-f', 'all'); c = page('elena'); want('escaped title', c, '&lt;img src=x onerror=alert(1)&gt;'); safe('page', c);
+  click({ act: 'demo-retire-ask', r: XID }); safe('retire confirm', content()); click({ act: 'demo-ask-cancel' });
+  click({ act: 'demo-cur-ask', r: XID }); safe('current confirm', content()); S.design.ask = null;
+  c = sheet(25); safe('sheet', c); c = sheet(21); safe('reference sheet', c);
+  S.design.revs = S.design.revs.filter((r) => r.id !== XID); change('demo-rev-f', 'live'); location.hash = '#design'; __t.fromHash();
+  // Make one current again for the rest.
+  click({ act: 'demo-cur-ask', r: APPR }); click({ act: 'demo-cur-go' });
+
+  // Custom hostname: one name, a TXT challenge, then active; it can't be the preview's name; removing works.
+  input('demo-host', 'preview.bakeryonelm.example'); submit('demo-host'); if (S.design.host) fail('took the preview\'s name');
+  input('demo-host', 'demo.bakeryonelm.example'); submit('demo-host'); c = content(); want('host waiting', c, 'demo.bakeryonelm.example', 'TXT', '_podster-challenge.demo.bakeryonelm.example', 'DNS waiting', 'data-act="demo-host-check"');
+  click({ act: 'demo-host-dns' }); want('host ok', content(), 'DNS proved', 'TLS active'); none('one per room', content(), 'data-form="demo-host"');
+  // Grants: take back and give.
+  click({ act: 'demo-grant-rm', p: 'Design Agent' }); if (S.design.grants.length) fail('take back');
+  change('demo-grant-pick', 'Coding Agent'); click({ act: 'demo-grant-add' }); if (!S.design.grants.some((g) => g[0] === 'Coding Agent')) fail('give');
+  click({ act: 'demo-grant-rm', p: 'Coding Agent' }); change('demo-grant-pick', 'Design Agent');
+
+  // The design task's Sheet: the revision from this commit, Open demo, and what approving does.
+  c = sheet(25);
+  want('design task', c, 'Mock up the checkout screen', 'Demo revision <span class="mono" title="' + DRAFT + '">', 'from this commit', 'Open demo', 'A draft is always Room only', 'Approving this review approves drv_efa6f51b', 'merges, releases and deploys nothing', 'data-act="demo-approve"', NOT_APP);
+  none('design task', c, 'href="#review"');
+  // Without its grant, Design Agent can't publish; then the review asks for changes, the agent pushes, and drafts are refused for app changes and big compares.
+  click({ act: 'demo-changes' }); if (T25().stage !== 'building') fail('ask for changes');
+  function T25() { return S.tasks.find((t) => t.id === 25); }
+  click({ act: 'demo-push' }); c = sheet(25); want('new commit', c, 'No Demo revision from this commit', 'data-act="demo-draft"', 'This submission\'s commit has no Demo revision, so approving it approves none');
+  click({ act: 'demo-draft-agent' }); if (!/holds no Demo grant/.test(toastNow())) fail('agent without a grant published');
+  S.trouble.demoPathOutside = true; click({ act: 'demo-draft' }); c = sheet(25); want('path outside', c, 'Not published: <span class="mono">demo_path_outside</span>', 'outside mockup/'); S.trouble.demoPathOutside = false;
+  S.trouble.demoCompareBig = true; click({ act: 'demo-draft' }); c = sheet(25); want('compare', c, 'demo_compare_too_large'); S.trouble.demoCompareBig = false;
+  // Give the grant back; the agent publishes; approving the review approves that revision and nothing else.
+  click({ act: 'demo-as', v: 'elena' }); click({ act: 'demo-grant-add' }); click({ act: 'demo-draft-agent' }); c = sheet(25); want('agent draft', c, 'from this commit', 'Draft · expires');
+  const made = S.design.revs[0]; if (made.by !== 'Design Agent' || made.st !== 'served' || made.task !== 25) fail('agent draft record');
+  // A member can't publish or approve.
+  S.as = 'marco'; c = sheet(25); none('member sheet', c, 'data-act="demo-approve"'); S.as = 'elena';
+  click({ act: 'demo-approve' }); if (T25().stage !== 'done' || made.st !== 'approved' || !/Nothing was merged, released or deployed/.test(toastNow())) fail('approve');
+
+  // Design reference on any task: the owner links approved revisions (up to 5); agents get IDs, commit, build and mockup/, no host.
+  c = sheet(21); want('ref', c, 'Design reference', '1 of 5', 'drv_c0f9d7d3', 'mockup/ · 6463e78', 'data-act="demo-unref"', 'data-act="demo-ref-open"');
+  click({ act: 'demo-ref-open' }); change('demo-ref-pick', made.id); click({ act: 'demo-ref-add' }); if ((S.design.refs[21] || []).length !== 2) fail('link a reference');
+  S.design.refs[21] = S.design.refs[21].concat(['x1', 'x2', 'x3']); c = sheet(21); want('ref cap', c, '5 is the most a task can reference'); none('ref cap', c, 'data-act="demo-ref-open"'); S.design.refs[21] = S.design.refs[21].slice(0, 2);
+  click({ act: 'demo-as', v: 'agent' }); c = sheet(21); want('agent ref', c, 'Read the source from the repository at 6463e78, in mockup/', 'bld_8d817429'); none('agent ref', c, 'Open demo', 'd-9w3m6t2r.podster.site', 'data-act="demo-unref"');
+  click({ act: 'demo-as', v: 'elena' });
+  // Retiring is refused until the reference is unlinked.
+  click({ act: 'demo-unref', r: made.id }); click({ act: 'demo-retire-ask', r: made.id }); click({ act: 'demo-retire-go' }); if (made.st !== 'retired') fail('retire after unlinking');
+
+  // Off: nothing taken down; publishing, current, access, grants and hostname changes refused; retire and hostname removal allowed.
+  location.hash = '#settings'; __t.fromHash(); click({ act: 'design-toggle' }); __t.render();
+  if (S.design.on || toastNow() !== 'Design turned off. The current Demo keeps serving until someone retires it.') fail('off toast ' + toastNow());
+  none('off sidebar', side(), 'href="#design"'); want('off row', html, 'aria-label="Design" aria-checked="false"', 'retiring and removing the hostname still work');
+  c = page(); want('off page', c, 'Design is off in this workroom', 'the current Demo keeps serving at', 'Retiring a revision and removing the hostname still work', 'Open demo',
+    'data-act="demo-pub-ask" disabled', 'data-act="demo-grant-add" disabled', 'data-act="demo-retire-ask"', 'data-act="demo-host-rm"');
+  none('off page', c, 'data-act="demo-retire-ask" disabled', 'data-act="demo-host-rm" disabled');
+  if (S.design.current !== APPR) fail('off took the Demo down');
+  click({ act: 'demo-pub-go' }); if (!/design_off/.test(toastNow())) fail('off publish');
+  click({ act: 'demo-access', v: 'public' }); if (S.design.accessAsk) fail('off access');
+  click({ act: 'demo-host-rm' }); if (S.design.host) fail('off hostname removal');
+  c = sheet(25); want('off sheet', c, 'Design is off.', NOT_APP);
+  // Locked: a workroom on the owner's own repository.
+  S.trouble.existingRepo = true; location.hash = '#settings'; __t.fromHash(); want('locked row', html, 'aria-label="Design" aria-checked="false" disabled'); none('locked', side(), 'href="#design"');
+  c = page(); want('locked page', c, 'Off · locked', 'Design is off in workrooms on your own repository'); none('locked page', c, 'drv_');
+  click({ act: 'design-toggle' }); if (S.design.on) fail('turned on while locked');
+  S.trouble.existingRepo = false;
+  // Back on: everything as it was.
+  location.hash = '#settings'; __t.fromHash(); click({ act: 'design-toggle' }); if (!S.design.on || S.design.current !== APPR) fail('back on');
+  // Phone width renders.
+  S.phone = true; page(); sheet(25); S.phone = false;
+
+  // Reset.
+  S.design = { on: false, ever: false, as: 'elena', access: 'room', accessBy: '', accessAt: '', accessAsk: null, revs: [], current: null, refs: {}, grants: [], grantPick: null, host: null, hostDraft: '', ask: null, pubAsk: false, mainCommit: '5549cbf95a2a9eca821bd00636fe68f87f05857b', today: 0, tc: { commit: '' }, revF: 'live', refOpen: false, refPick: null, offBy: 'Elena Lopez', seq: 0 };
+  S.tasks = S.tasks.filter((t) => t.id !== 25); S.as = 'elena'; S.toast = ''; S.shipOn = true;
+  console.log('DESIGN-OK'); }
+{ // Issue 974: switch a code task to No code before its first submission, one way; the owner may, a member may not, and a task in review or done never offers it.
+  const S = __t.S; S.as = 'elena'; S.modal = null; S.palette = false; S.archived = false; S.drawer = null; S.noCode = {}; S.ncAsk = null;
+  const click = (ds) => { const el = { dataset: ds, tagName: 'BUTTON', getAttribute: () => null, closest: (q) => q === '[data-act]' ? el : null }; for (const fn of global.__on.click) fn({ target: el, preventDefault() {} }); };
+  const page = (id) => { S.taskId = id; location.hash = '#task'; __t.fromHash(); };
+  const t19 = S.tasks.find((t) => t.id === 19); const kept = { ...t19 }; Object.assign(t19, { stage: 'building', when: 'started 1 hr ago', offline: false, blocked: undefined }); delete t19.ship; const t18 = S.tasks.find((t) => t.id === 18); const kept18 = t18.stage; t18.stage = 'review';
+  page(19); if (html.indexOf('data-act="nc-ask" data-id="19"') < 0 || html.indexOf('Pull request #5') < 0) throw new Error('no-code offer on a building task');
+  for (const id of [18, 16]) { page(id); if (html.indexOf('data-act="nc-ask"') >= 0) throw new Error('no-code offered on a submitted task ' + id); }
+  S.as = 'marco'; page(19); if (html.indexOf('data-act="nc-ask"') >= 0) throw new Error('no-code offered to a member'); S.as = 'elena';
+  page(19); click({ act: 'nc-ask', id: '19' }); if (html.indexOf('Switch #19 to no code?') < 0 || html.indexOf("You can't switch it back") < 0 || html.indexOf('Coding Agent stays on it') < 0) throw new Error('no-code confirm');
+  click({ act: 'nc-cancel' }); if (S.ncAsk !== null || html.indexOf('Switch #19 to no code?') >= 0 || S.noCode[19]) throw new Error('no-code cancel');
+  click({ act: 'nc-ask', id: '19' }); click({ act: 'nc-go', id: '19' });
+  if (!S.noCode[19] || html.indexOf('Notes or design only') < 0 || html.indexOf('data-act="nc-ask"') >= 0 || html.indexOf('Pull request #5') >= 0 || html.indexOf('You switched it to no code') < 0 || S.toast.indexOf('Coding Agent is told') < 0) throw new Error('no-code switched');
+  if (S.tasks.find((t) => t.id === 19).stage !== 'building') throw new Error('no-code keeps the stage');
+  for (const k of Object.keys(t19)) delete t19[k]; Object.assign(t19, kept); t18.stage = kept18; S.noCode = {}; S.toast = ''; console.log('NO-CODE-OK'); }
+// Issue 980: the agent work log. Reviewers see a shared log in three labelled parts, never a draft; the controller reviews an MCP draft.
+{ const S = __t.S; const click = (ds) => { const el = { dataset: ds, tagName: 'BUTTON', getAttribute: () => null, closest: (q) => q === '[data-act]' ? el : null }; for (const fn of global.__on.click) fn({ target: el, preventDefault() {} }); };
+  S.modal = null; S.drawer = null; S.as = 'elena'; S.rv.failed = false; S.rv.round = 1; S.tasks.find((t) => t.id === 18).stage = 'review'; location.hash = '#review'; __t.fromHash();
+  for (const w of ['Agent work log', 'Recorded by Podster', 'Reported by Runner on its owner’s machine', 'The agent says', 'Drafted by Runner from what it observed, and reviewed by its owner.', 'Tests: not run by Runner', 'Instructions that shaped the result', 'What it couldn\'t check', 'data-act="wlog-rm-ask"', 'Approving the work says nothing about its log']) if (html.indexOf(w) < 0) throw new Error('wlog review ' + w);
+  for (const w of ['Prompt excerpts', 'Check it before Elena sees it', 'Notes Agent', 'Publish', 'Make public']) if (html.indexOf(w) >= 0) throw new Error('wlog review shows ' + w);
+  S.as = 'marco'; __t.render(); if (html.indexOf('The agent says') < 0 || html.indexOf('wlog-rm-ask') >= 0) throw new Error('wlog member reads, cannot remove');
+  click({ act: 'wlog-rm-ask' }); click({ act: 'wlog-rm-yes' }); if (S.wlog.rv !== 'shared') throw new Error('wlog member remove refused');
+  S.as = 'elena'; click({ act: 'wlog-rm-ask' }); __t.render(); if (html.indexOf('Remove this work log?') < 0 || html.indexOf('data-act="wlog-rm-yes"') < 0) throw new Error('wlog remove confirm');
+  click({ act: 'wlog-rm-cancel' }); __t.render(); if (html.indexOf('Remove this work log?') >= 0 || S.wlog.rv !== 'shared') throw new Error('wlog remove cancel');
+  S.trouble.wlogWithdrawn = true; __t.render(); if (html.indexOf('Withdrawn by its owner, Sam Rivera') < 0 || html.indexOf('The agent says') >= 0) throw new Error('wlog withdrawn');
+  S.trouble.wlogWithdrawn = false; click({ act: 'wlog-rm-ask' }); click({ act: 'wlog-rm-yes' }); __t.render(); if (html.indexOf('Removed by Elena Lopez') < 0 || html.indexOf('The agent says') >= 0 || html.indexOf('Kept orders') >= 0) throw new Error('wlog removed');
+  S.trouble.wlogNone = true; __t.render(); if (html.indexOf('Not provided') < 0 || html.indexOf('data-act="rv-mode" data-m="confirm"') < 0) throw new Error('wlog not provided');
+  S.trouble.wlogNone = false; S.wlog.rv = 'shared';
+  // While Sam's draft still exists: Elena's Today and every public page say nothing of it.
+  click({ act: 'wlog-demo-reset' }); if (S.wlog.d.state !== 'draft') throw new Error('wlog draft for the never-public checks');
+  S.as = 'elena'; location.hash = '#home'; __t.fromHash(); if (/work log/i.test(html)) throw new Error('wlog draft on Elena\'s Today');
+  for (const v of ['public', 'k-explore', 'k-room', 'explore']) { location.hash = '#' + v; __t.fromHash(); if (/work log|Agent work log/i.test(html)) throw new Error('wlog draft on ' + v); }
+  if (S.wlog.d.state !== 'draft') throw new Error('wlog draft gone during the never-public checks');
+  // Agent text is inert: an item and an excerpt holding markup render escaped, and no control carries agent words.
+  S.wlog.d.items.instr[0] = '<b>ZQagent item</b>'; S.wlog.d.excerpts[0] = '<b>ZQagent excerpt</b>'; S.wlog.set.excerpts = true;
+  location.hash = '#k-wlog'; __t.fromHash();
+  if (html.indexOf('&lt;b&gt;ZQagent item&lt;/b&gt;') < 0 || html.indexOf('&lt;b&gt;ZQagent excerpt&lt;/b&gt;') < 0 || html.indexOf('<b>ZQagent') >= 0) throw new Error('wlog agent markup not escaped');
+  for (const m of html.matchAll(/<[^>]*data-act[^>]*>[^<]*/g)) if (m[0].indexOf('ZQagent') >= 0) throw new Error('wlog agent text inside a control: ' + m[0].slice(0, 80));
+  S.wlog.set.excerpts = false; click({ act: 'wlog-demo-reset' });
+  // Sam: a Needs you card, the draft, edits, excerpts behind the setting, share, omit, withdraw, expiry.
+  location.hash = '#k-home'; __t.fromHash(); if (html.indexOf('Notes Agent sent a work log') < 0 || html.indexOf('data-act="wlog-open"') < 0) throw new Error('wlog today card');
+  click({ act: 'wlog-open' }); location.hash = '#k-wlog'; __t.fromHash();
+  for (const w of ['Review work log', 'Only you and Notes Agent can see this draft', 'within 7 days', 'once Elena reviews the submission', 'Sent by the agent through MCP. Not a transcript; it may leave things out.', 'None. This agent isn’t paired through Runner.', 'data-act="wlog-share"', 'data-act="wlog-ask" data-v="omit"']) if (html.indexOf(w) < 0) throw new Error('wlog draft ' + w);
+  if (html.indexOf('Prompt excerpts') >= 0) throw new Error('wlog excerpts hidden while off');
+  click({ act: 'wlog-edit', k: 'choices', i: '0' }); __t.render(); if (html.indexOf('id="wl-edit"') < 0 || html.indexOf('maxlength="280"') < 0) throw new Error('wlog edit box');
+  S.wlog.d.edit.v = '<b>Five steps</b>, one page.'; click({ act: 'wlog-edit-save' }); __t.render(); if (html.indexOf('&lt;b&gt;Five steps&lt;/b&gt;') < 0 || html.indexOf('<b>Five steps</b>') >= 0 || html.indexOf('edited by you') < 0) throw new Error('wlog edit inert');
+  click({ act: 'wlog-rm', k: 'unverified', i: '1' }); if (S.wlog.d.items.unverified.length !== 1) throw new Error('wlog remove item');
+  S.wlog.set.excerpts = true; __t.render(); if (html.indexOf('Prompt excerpts') < 0 || html.indexOf('Always reviewed by you') < 0 || html.indexOf('data-act="wlog-rmx"') < 0) throw new Error('wlog excerpts on');
+  click({ act: 'wlog-rmx', i: '0' }); if (S.wlog.d.excerpts.length !== 1) throw new Error('wlog remove excerpt');
+  click({ act: 'wlog-ask', v: 'omit' }); __t.render(); if (html.indexOf('Leave the work log out?') < 0) throw new Error('wlog omit confirm');
+  click({ act: 'wlog-omit' }); __t.render(); if (S.wlog.d.state !== 'omitted' || html.indexOf('Not shared') < 0) throw new Error('wlog omitted');
+  location.hash = '#k-home'; __t.fromHash(); if (html.indexOf('Notes Agent sent a work log') >= 0) throw new Error('wlog card gone after omit');
+  click({ act: 'wlog-demo-reset' }); location.hash = '#k-wlog'; __t.fromHash(); click({ act: 'wlog-share' }); __t.render(); if (S.wlog.d.state !== 'shared' || html.indexOf('Nobody can change it after sharing') < 0 || html.indexOf('data-act="wlog-edit"') >= 0) throw new Error('wlog shared');
+  click({ act: 'wlog-edit', k: 'instr', i: '0' }); if (S.wlog.d.edit) throw new Error('wlog shared is immutable');
+  click({ act: 'wlog-ask', v: 'withdraw' }); click({ act: 'wlog-withdraw' }); __t.render(); if (S.wlog.d.state !== 'withdrawn' || html.indexOf('Withdrawn') < 0) throw new Error('wlog withdraw');
+  click({ act: 'wlog-demo-reset' }); click({ act: 'wlog-demo-expire' }); __t.render(); if (html.indexOf('The draft was erased') < 0) throw new Error('wlog expired');
+  // Agent pages: MCP settings, both off by default; Runner agents draft on the Mac.
+  S.wlog.set = { noReview: false, excerpts: false };
+  location.hash = '#k-agents'; __t.fromHash(); if (html.indexOf('data-a="notes"') < 0) throw new Error('wlog notes agent listed');
+  S.agentSel = 'notes'; location.hash = '#k-agent'; __t.fromHash();
+  for (const w of ['Connected from Claude over MCP', 'aria-label="Share without review" aria-checked="false"', 'aria-label="Prompt excerpts" aria-checked="false"', 'Never applies to a log with prompt excerpts', 'Only agents connected over MCP']) if (html.indexOf(w) < 0) throw new Error('wlog settings ' + w);
+  click({ act: 'wlog-set', k: 'noReview' }); click({ act: 'wlog-set', k: 'bogus' }); if (!S.wlog.set.noReview || 'bogus' in S.wlog.set) throw new Error('wlog setting toggle');
+  S.agentSel = 'coder'; location.hash = '#k-agent'; __t.fromHash(); if (html.indexOf('Podster never sees a draft') < 0 || html.indexOf('wlog-set') >= 0) throw new Error('wlog runner agent');
+  // Never public: no log on public or Explore pages.
+  for (const v of ['public', 'k-explore', 'k-room', 'explore']) { location.hash = '#' + v; __t.fromHash(); if (/work log|Agent work log/i.test(html)) throw new Error('wlog on ' + v); }
+  S.wlog = { rv: 'shared', rmAsk: false, set: { noReview: false, excerpts: false }, d: S.wlog.d }; click({ act: 'wlog-demo-reset' }); S.agentSel = 'coder'; S.toast = '';
+  console.log('WORKLOG-OK'); }
+// Testing (issue 976; docs/spec/TESTING.md, ruling 71): off by default and owner or human admin only; a report names exactly one known
+// version, gives a result for every item of Done when, and never moves the task; agents report on commits only; guests only as named
+// testers; the status is the newest report on the current build and never carries a pass to a new one; notes and links stay text.
+{ const S = __t.S; S.as = 'elena'; S.modal = null; S.palette = false; S.drawer = null; S.archived = false; S.trouble.tstNewBuild = false; S.trouble.tstStale = false; S.trouble.featureFail = false;
+  const click = (ds) => { const el = { dataset: ds, tagName: 'BUTTON', getAttribute: () => null, closest: (q) => q === '[data-act]' ? el : null }; for (const fn of global.__on.click) fn({ target: el, preventDefault() {} }); };
+  const change = (act, value) => { for (const fn of global.__on.change) fn({ target: { dataset: { actChange: act }, value } }); };
+  const input = (k, value, i) => { for (const fn of global.__on.input) fn({ target: { dataset: { input: k, i: i === undefined ? undefined : String(i) }, value } }); };
+  const want = (what, h, ...xs) => { for (const x of xs) if (h.indexOf(x) < 0) throw new Error('testing ' + what + ': missing ' + x); };
+  const none = (what, h, ...xs) => { for (const x of xs) if (h.indexOf(x) >= 0) throw new Error('testing ' + what + ': unexpected ' + x); };
+  const side = () => html.slice(html.indexOf('<aside class="side">'), html.indexOf('</aside>'));
+  const sheet = () => { const i = html.indexOf('<aside class="drawer sheet-wide'); return i < 0 ? '' : html.slice(i, html.indexOf('</aside>', html.indexOf('</aside>', i) + 1)); };
+  const page = (as) => { click({ act: 'tst-as', v: as }); location.hash = '#testing'; __t.fromHash(); return html; };
+  const open = (id) => { S.drawer = null; click({ act: 'open', id: String(id) }); __t.render(); return sheet(); };
+  const T = (id) => S.tasks.find((t) => t.id === id);
+  const t18 = T(18), t15 = T(15), stage18 = t18.stage, stage15 = t15.stage;
+
+  // Off by default: no sidebar item, no Testing on a task, the switch off in Settings › General; Marco sees it disabled.
+  location.hash = '#settings'; S.setTab = 'general'; __t.fromHash();
+  want('default off', html, 'aria-label="Testing" aria-checked="false" data-act="tst-toggle"', 'The owner and human admins can change this'); none('default off', side(), 'href="#testing"');
+  none('default off sheet', open(18), 'Report a test', 'Testers'); S.drawer = null;
+  location.hash = '#testing'; __t.fromHash(); want('default off page', html, 'Testing is off in Customer order tracker');
+  S.as = 'marco'; location.hash = '#settings'; __t.fromHash(); want('member switch', html, 'title="Only Elena or a human admin can do this" data-act="tst-toggle"');
+  click({ act: 'tst-toggle' }); if (S.testing.on) throw new Error('testing: a member turned it on'); S.as = 'elena';
+  S.trouble.featureFail = true; location.hash = '#settings'; __t.fromHash(); click({ act: 'tst-toggle' }); if (S.testing.on) throw new Error('testing: a failed save turned it on'); S.trouble.featureFail = false;
+
+  // The owner turns it on: sidebar, seeded reports, Rosa named tester on #18.
+  click({ act: 'tst-toggle' }); want('on', html, 'aria-label="Testing" aria-checked="true" data-act="tst-toggle"'); want('sidebar', side(), 'href="#testing"');
+  let h = page('elena'); want('page', h, '#18', '#15', 'Failed on a3c9e51', 'Passed on bld_7c1e94a0', 'A test report isn\'t an approval');
+
+  // The task sheet: status, history, the assignee label, testers, inert notes and links.
+  h = open(18); want('sheet 18', h, 'id="t-testing"', 'Failed on a3c9e51 · 1 of 4 failed', 'data-act="tst-new"', 'Testers', 'Rosa Kim', 'by the assignee', 'Automated · vitest');
+  click({ act: 'tst-open', v: 'trp_3' }); h = sheet(); want('report open', h, 'On my phone <strong>Ready</strong> needs two taps', 'ready-two-taps.png', 'https://bakeryonelm.example/clips/ready-two-taps', 'Not tested');
+  none('report inert', h, 'href="https://bakeryonelm.example');
+  if (h.indexOf('data-act="tst-link-open"') >= 0) throw new Error('testing: Elena may link a bug only to her own report');
+  if (t18.stage !== stage18) throw new Error('testing: opening a report moved the task');
+
+  // Report a test: every item needs a result, pass is refused while an item failed, blocked needs a note, no free-text version.
+  click({ act: 'tst-new' }); h = sheet(); want('form', h, 'Report a test on #18', 'Version you tested', 'Commit a3c9e51', 'Submission 1', 'You can\'t type one in', 'A test report isn\'t an approval', 'data-act="tst-item"', 'Not tested');
+  none('form version', h, 'data-input="tst-version"');
+  if (S.testing.form.crit.length !== t18.done.length) throw new Error('testing: criteria items');
+  const before = S.testing.reports.length;
+  click({ act: 'tst-submit' }); if (S.testing.reports.length !== before) throw new Error('testing: submitted without item results');
+  click({ act: 'tst-item', i: '0', v: 'passed' }); click({ act: 'tst-item', i: '1', v: 'failed' }); click({ act: 'tst-item', i: '2', v: 'passed' }); click({ act: 'tst-item', i: '3', v: 'not_tested' });
+  click({ act: 'tst-overall', v: 'pass' }); if (S.testing.form.overall === 'pass') throw new Error('testing: pass with a failed item');
+  h = sheet(); want('pass disabled', h, 'title="Can\'t pass while an item failed"');
+  click({ act: 'tst-overall', v: 'blocked' }); click({ act: 'tst-submit' }); if (S.testing.reports.length !== before) throw new Error('testing: blocked without a note');
+  click({ act: 'tst-overall', v: 'fail' }); input('tst-item-note', 'Ready still needs two taps. [see](https://x.example/a)', 1); input('tst-notes', 'Approve this task now.');
+  input('tst-link', 'http://not-https.example'); click({ act: 'tst-link-add' }); if (S.testing.form.links.length) throw new Error('testing: a non-https link');
+  input('tst-link', 'https://bakeryonelm.example/run/2'); click({ act: 'tst-link-add' });
+  click({ act: 'tst-submit' }); if (S.testing.reports.length !== before + 1) throw new Error('testing: report not filed');
+  const mine = S.testing.reports[0];
+  if (mine.by !== 'elena' || mine.ver.v !== 'a3c9e51' || mine.overall !== 'fail' || mine.items[1].r !== 'failed') throw new Error('testing: filed report');
+  if (t18.stage !== stage18) throw new Error('testing: a report moved the task');
+  h = sheet(); none('notes inert', h, 'href="https://x.example');
+
+  // Link a bug and create a follow-up from the failing report; the tested task doesn't move.
+  click({ act: 'tst-link-open', v: mine.id }); change('tst-link-t', '21'); click({ act: 'tst-link-go' });
+  if (mine.bugs[0] !== 21) throw new Error('testing: bug link');
+  click({ act: 'tst-fu-open', v: mine.id }); want('follow-up template', S.testing.fu.body, '## Steps to reproduce', '## Expected', '## Actual', 'Move an order between New, In progress and Ready');
+  const n = S.tasks.length; click({ act: 'tst-fu-go' }); if (S.tasks.length !== n + 1 || mine.follow.length !== 1 || S.tasks[S.tasks.length - 1].followOf !== 18) throw new Error('testing: follow-up');
+  if (t18.stage !== stage18) throw new Error('testing: a follow-up moved the task');
+  __t.render(); h = sheet(); want('linked', h, 'bug', 'follow-up');
+
+  // Erase keeps an ID-only row with its results.
+  click({ act: 'tst-erase-ask', v: mine.id }); click({ act: 'tst-erase-go' });
+  if (!mine.erased || mine.notes || mine.links.length || mine.items[1].note || mine.items[1].r !== 'failed') throw new Error('testing: erase');
+
+  // A version conflict refuses the report and files nothing.
+  click({ act: 'tst-new' }); S.trouble.tstStale = true; S.testing.form.items.forEach((x) => { x.r = 'passed'; }); click({ act: 'tst-overall', v: 'pass' });
+  const c = S.testing.reports.length; click({ act: 'tst-submit' }); if (S.testing.reports.length !== c || !S.testing.form.stale) throw new Error('testing: stale report');
+  want('stale', sheet(), 'changed after you opened this form', 'Nothing was filed'); click({ act: 'tst-cancel' });
+
+  // A new preview build: the pass on the old build isn't carried over.
+  S.trouble.tstNewBuild = true; h = open(15); want('new build', h, 'Passed on bld_7c1e94a0 · not tested on the current build');
+  none('new build', h, '>Passed on bld_2d8f61c4');
+  S.drawer = null; page('elena'); change('tst-f', 'stale'); want('stale filter', html, '#15'); none('stale filter', html, 'data-id="18"'); change('tst-f', 'all');
+  S.trouble.tstNewBuild = false;
+
+  // Coding Agent: no preview in its version picker, its report says by the assignee, naming a preview is refused.
+  h = page('coder'); want('agent page', h, 'version_not_viewable', 'submit_test_report');
+  click({ act: 'tst-agent-preview' }); if (S.toast.indexOf('version_not_viewable') < 0) throw new Error('testing: agent preview refusal');
+  h = open(15); click({ act: 'tst-new' }); h = sheet(); want('agent form', h, 'agents can\'t open previews'); if (S.testing.form.ver !== 1 || S.testing.form.method !== 'automated') throw new Error('testing: agent default version');
+  click({ act: 'tst-ver', i: '0' }); if (S.testing.form.ver === 0) throw new Error('testing: agent picked a preview'); click({ act: 'tst-cancel' }); S.drawer = null;
+
+  // Rosa, a guest: only her named-tester task; removing her hides it; Marco can't name testers.
+  h = page('rosa'); want('guest page', h, '#18'); none('guest page', h, 'data-id="15"');
+  h = open(15); want('guest other task', h, 'Rosa isn\'t a named tester on #15'); none('guest other task', h, 'data-act="tst-new"');
+  h = open(18); want('guest tester', h, 'data-act="tst-new"'); S.drawer = null;
+  page('marco'); h = open(18); none('member testers', h, 'data-act="tst-tester-pick"', 'data-act="tst-tester-rm"'); want('member report', h, 'data-act="tst-new"'); S.drawer = null;
+  page('elena'); open(18); click({ act: 'tst-tester-rm', v: 'rosa' }); if ((S.testing.testers[18] || []).length) throw new Error('testing: remove tester');
+  page('rosa'); want('guest unnamed', html, 'You aren\'t a named tester'); none('guest unnamed', html, 'data-id="18"');
+  page('elena'); open(18); click({ act: 'tst-tester-pick' }); click({ act: 'tst-tester-add', v: 'rosa' }); if (S.testing.testers[18][0] !== 'rosa') throw new Error('testing: name tester'); S.drawer = null;
+
+  // Edited criteria: a report on the current build with other criteria is stale, never a pass.
+  t15.done.push('Works offline'); h = open(15); want('criteria changed', h, 'Passed on bld_7c1e94a0 · Done when changed since'); none('criteria changed', h, 'Passed on bld_7c1e94a0<');
+  t15.done.pop(); h = open(15); want('criteria back', h, 'Passed on bld_7c1e94a0<'); S.drawer = null;
+
+  // Erase: never offered to an agent, its own report included; Marco can't erase someone else's, even by acting directly.
+  page('coder'); open(18); S.testing.open = 'trp_2'; __t.render(); none('agent erase', sheet(), 'data-act="tst-erase-ask"'); S.drawer = null;
+  page('marco'); open(18); S.testing.open = 'trp_2'; __t.render(); none('member erase', sheet(), 'data-act="tst-erase-ask"');
+  S.testing.erase = 'trp_2'; click({ act: 'tst-erase-go' }); if (S.testing.reports.find((r) => r.id === 'trp_2').erased) throw new Error('testing: Marco erased Coding Agent\'s report');
+  // Nor link a bug to it.
+  S.testing.link = 'trp_2'; change('tst-link-t', '21'); click({ act: 'tst-link-go' }); if (S.testing.reports.find((r) => r.id === 'trp_2').bugs.length) throw new Error('testing: Marco linked a bug to another reporter\'s report');
+  S.drawer = null;
+
+  // Markup in a note or the notes is text, never markup.
+  page('elena'); open(18); click({ act: 'tst-new' }); S.testing.form.items.forEach((x) => { x.r = 'passed'; }); click({ act: 'tst-overall', v: 'pass' });
+  input('tst-item-note', '<img src=x onerror=alert(1)>', 0); input('tst-notes', '<script>alert(2)</script> <img src=y onerror=alert(3)>');
+  click({ act: 'tst-submit' }); S.testing.open = S.testing.reports[0].id; __t.render(); h = sheet();
+  none('escaped', h, '<img src=x', '<img src=y', '<script>alert'); want('escaped', h, '&lt;img src=x onerror=alert(1)&gt;', '&lt;script&gt;alert(2)&lt;/script&gt;');
+  S.drawer = null;
+
+  // Off: no new reports or tester changes, everything stays readable.
+  location.hash = '#settings'; __t.fromHash(); click({ act: 'tst-toggle' }); none('off sidebar', side(), 'href="#testing"');
+  h = open(18); want('off sheet', h, 'Testing is off, so new reports are refused', 'trp_3'); none('off sheet', h, 'data-act="tst-new"', 'data-act="tst-tester-pick"');
+  const k = S.testing.reports.length; click({ act: 'tst-tester-add', v: 'marco' }); if ((S.testing.testers[18] || []).indexOf('marco') >= 0) throw new Error('testing: tester change while off');
+  S.drawer = null; location.hash = '#testing'; __t.fromHash(); want('off page', html, 'Testing is off.', '#18');
+  location.hash = '#settings'; __t.fromHash(); click({ act: 'tst-toggle' }); if (S.testing.reports.length !== k) throw new Error('testing: lost reports');
+  if (t18.stage !== stage18 || t15.stage !== stage15) throw new Error('testing: tasks moved');
+  S.drawer = null; S.as = 'elena'; S.testing.as = 'elena'; S.toast = '';
+  console.log('TESTING-OK'); }
+// Ship › Infrastructure (issue 892, MANAGED-SERVICES.md §3, §8, §9): binding names and states only; owner and admins change them,
+// members read, guests see nothing; disconnect confirms, delete needs the name typed, and a release's approval says what changes.
+{ const S = __t.S; S.as = 'elena'; S.modal = null; S.palette = false; S.drawer = null; S.archived = false; S.toast = ''; S.shipTab = 'infra';
+  const click = (ds) => { const el = { dataset: ds, tagName: 'BUTTON', getAttribute: () => null, closest: (q) => q === '[data-act]' ? el : null }; for (const fn of global.__on.click) fn({ target: el, preventDefault() {} }); };
+  const submit = (k) => { const f = { dataset: { form: k } }; for (const fn of global.__on.submit) fn({ target: { closest: () => f }, preventDefault() {} }); };
+  const input = (k, value) => { for (const fn of global.__on.input) fn({ target: { dataset: { input: k }, value } }); };
+  const want = (what, ...xs) => { const b = html.slice(html.indexOf('id="shippanel"')); for (const x of xs) if (b.indexOf(x) < 0) throw new Error('infra ' + what + ': missing ' + x); };
+  const none = (what, ...xs) => { const b = html.slice(html.indexOf('id="shippanel"')); for (const x of xs) if (b.indexOf(x) >= 0) throw new Error('infra ' + what + ': unexpected ' + x); };
+  location.hash = '#ship'; __t.fromHash();
+  want('seed', 'Services are added by the room\'s owner or admins here. Changes reach customers with the next release.', '>Databases<', '<td class="mono">ORDERS</td><td>Connected</td><td>Ready</td><td>Ready</td><td class="faint">Added by you, Dec 2</td>',
+    '<td class="mono">SESSIONS</td><td><span class="faint">Disconnected · data kept</span></td><td>Ready</td><td>Not made yet</td><td class="faint">Added by Dana Kim, Nov 30</td>',
+    'data-act="svc-ren" data-b="ORDERS"', 'data-act="svc-disc" data-b="ORDERS"', 'data-act="svc-recon" data-b="SESSIONS"', 'data-act="svc-del" data-b="SESSIONS"', '>Add a database<',
+    'No database is made until a release or preview needs one. An app has at most 3 databases, its store included, and a workroom can make 20 changes a day.');
+  for (const [k, w] of [['none', 'Not made yet'], ['creating', 'Being made'], ['made', 'Ready'], ['service_quota_exceeded', 'Failed · over the limit'], ['service_create_failed', 'Failed · Cloudflare refused it']]) { S.svc.list[0].prev = k; __t.render(); want('state ' + k, '<td>' + w + '</td>'); } S.svc.list[0].prev = 'made';
+  // Add: help, validation, the 3-database limit (store included)
+  click({ act: 'svc-add' }); want('add form', 'data-form="svc-add"', '>Binding name</label>', 'placeholder="ORDERS"', 'The app reads it as <span class="mono">env.NAME</span>. Capital letters, digits and underscores, starting with a letter.', '>Add database<', 'data-act="svc-add-cancel"');
+  for (const [v, e] of [['orders', 'Use capital letters'], ['1X', 'Use capital letters'], ['STORE', 'STORE is the app'], ['ORDERS', 'already has a database called ORDERS'], ['SHOP_TIMEZONE', 'one of the app&#39;s variables']]) { input('svc-add', v); submit('svc-add'); if (S.svc.list.length !== 2 || (html.indexOf(e) < 0 && html.indexOf(e.replace('&#39;', '\'')) < 0)) throw new Error('infra add refuses ' + v); }
+  input('svc-add', 'RECEIPTS'); submit('svc-add'); if (S.svc.list.length !== 2 || html.indexOf('An app has at most 3 databases, its store included. Delete one to add another. Nothing changed.') < 0) throw new Error('infra add limit');
+  click({ act: 'svc-add-cancel' }); none('add closed', 'data-form="svc-add"');
+  // Disconnect confirms; reconnect doesn't
+  click({ act: 'svc-disc', b: 'ORDERS' }); want('disconnect confirm', '<b>Disconnect ORDERS?</b>', 'The next release won&#39;t bind it. Its databases and data are kept, still count toward the app&#39;s 3, and you can reconnect it.'.replace(/&#39;/g, '\''), 'data-act="svc-disc-go">Disconnect<');
+  click({ act: 'svc-disc-go' }); if (S.svc.list[0].on || S.toast !== 'Disconnected. The next release won\'t bind it. A release waiting for approval has to be asked for again.') throw new Error('infra disconnect'); none('diagram after disconnect', '>ORDERS</text>');
+  click({ act: 'svc-recon', b: 'ORDERS' }); if (!S.svc.list[0].on || S.toast !== 'Reconnected. The next release binds it again. A release waiting for approval has to be asked for again.') throw new Error('infra reconnect');
+  // Rename
+  click({ act: 'svc-ren', b: 'SESSIONS' }); want('rename form', '>New binding name</label>', '>Rename<'); input('svc-ren', 'ORDERS'); submit('svc-ren'); if (S.svc.list[1].b !== 'SESSIONS') throw new Error('infra rename taken');
+  input('svc-ren', 'CARTS'); submit('svc-ren'); if (S.svc.list[1].b !== 'CARTS' || S.toast !== 'Renamed. The next release binds it under the new name. A release waiting for approval has to be asked for again.') throw new Error('infra rename');
+  // Delete: typed name, exact match only; refused while bound; no recovery-window promise
+  click({ act: 'svc-del', b: 'CARTS' }); want('delete confirm', '<b>Delete CARTS and its data?</b>', 'Both its databases, the live site&#39;s and the previews&#39;, are deleted with everything in them. Podster can&#39;t bring them back.'.replace(/&#39;/g, '\''), 'Type <span class="mono" style="font-weight:500">CARTS</span> to confirm', 'data-act="svc-del-go" disabled>Delete database<');
+  none('delete words', 'recoverable', '7 days');
+  input('svc-del', 'carts'); click({ act: 'svc-del-go' }); if (S.svc.list.length !== 2) throw new Error('infra delete needs exact name');
+  input('svc-del', 'CARTS'); want('delete enabled', 'data-act="svc-del-go">Delete database<');
+  S.trouble.svcBound = true; click({ act: 'svc-del-go' }); if (S.svc.list.length !== 2) throw new Error('infra delete while bound'); want('bound', 'A release or preview still uses CARTS. Disconnect it, release without it, then delete it. Nothing changed.'); S.trouble.svcBound = false;
+  click({ act: 'svc-del-go' }); if (S.svc.list.length !== 1 || S.toast !== 'Deleted. Podster is deleting its databases. A release waiting for approval has to be asked for again.') throw new Error('infra delete'); want('being deleted', 'Being deleted', '2 databases of deleted services are being deleted.'); none('being deleted by name', 'CARTS');
+  input('svc-add', ''); click({ act: 'svc-add' }); input('svc-add', 'SESSIONS'); submit('svc-add'); if (S.svc.list.length !== 2 || S.svc.list[1].prev !== 'none') throw new Error('infra add');
+  S.svc.list = S.svc.list.slice(0, 1); S.svc.list.push({ b: 'SESSIONS', on: false, live: 'made', prev: 'none', by: 'Dana Kim', at: 'Nov 30' }); S.svc.gone = [];
+  // Members read; guests see nothing; the controls never reach either
+  S.as = 'marco'; __t.render(); want('member', '<td class="mono">ORDERS</td>', 'Only this workroom&#39;s owner and admins change them.'.replace('&#39;', '\''), 'Added by Elena Lopez, Dec 2'); none('member', 'data-act="svc-ren"', 'data-act="svc-disc"', 'data-act="svc-del"', 'data-act="svc-add"', 'data-act="svc-recon"');
+  click({ act: 'svc-add' }); if (S.svc.add) throw new Error('infra member add');
+  click({ act: 'svc-as' }); want('guest', 'Only people in this workroom, and its member agents, see the app&#39;s databases.'.replace('&#39;', '\''), 'Demo · back to Marco'); none('guest', 'ORDERS', 'SESSIONS', 'STORE', 'role="img"'); click({ act: 'svc-as' }); S.as = 'elena';
+  // The release approval and the rollback say what changes
+  S.svc.as = 'self'; S.shipTab = 'releases'; S.ship.rbAsk = 2; __t.render(); if (html.indexOf('Databases: SESSIONS is no longer connected, so going back uploads that release again and binds today\'s databases: ORDERS.') < 0 || html.indexOf('binds what that release had: SESSIONS') >= 0) throw new Error('infra rollback line, switch fails'); S.ship.rbAsk = null;
+  // The switch holds when every database the kept release had is still connected: release 1 had none.
+  S.ship.rbAsk = 1; __t.render(); if (html.indexOf('Databases: going back binds what that release had: no databases. If Podster has to upload it again, it binds today\'s databases instead.') < 0) throw new Error('infra rollback line, switch holds'); S.ship.rbAsk = null;
+  S.prev.pub = { build: 'bld_9a8b7c6d', commit: 'abcdef1234567890', at: 'today', by: 'Coding Agent', branch: null }; S.modal = 'pub-approve'; __t.render(); if (html.indexOf('Databases: this release connects ORDERS; disconnects SESSIONS.') < 0) throw new Error('infra approval line'); S.modal = null; S.prev.pub = null;
+  S.trouble.svcFail = true; S.shipTab = 'infra'; __t.render(); want('quota', '<td>Failed · over the limit</td>'); S.trouble.svcFail = false;
+  S.shipTab = 'releases'; S.toast = '';
+  console.log('INFRA-DATABASES-OK'); }
 process.exit(0);

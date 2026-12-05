@@ -292,6 +292,10 @@ impl Principal {
         let Some(client) = Stripe::from_env(&self.env) else {
             return Ok(());
         };
+        let client = match text(&account_person(&sql)?) {
+            Some(person) => client.for_person(&person),
+            None => client,
+        };
         let started = now_ms();
         let read = client.read(ReadKind::Account, &account).await;
         let now = now_ms();

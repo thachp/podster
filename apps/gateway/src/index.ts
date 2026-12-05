@@ -293,15 +293,17 @@ class AgentRefused extends Error {}
 /** Resolves a verified credential to one agent, and refuses unclaimed or disconnected ones before minting anything. */
 export async function resolveAgent(env: Env, provider: "agent_auth" | "mcp_oauth", externalId: string): Promise<Identity> {
   const row = await env.DB.prepare(
-    `SELECT a.id, a.org_id, a.generation, a.revoked_at, l.person_id AS linker_id, l.created_at AS linked_at, EXISTS (SELECT 1 FROM org_member m WHERE m.org_id = a.org_id AND m.person_id = l.person_id AND m.created_at <= l.created_at) AS linker_present FROM identity_link l JOIN podster_agent a ON a.id = l.agent_id WHERE l.provider = ? AND l.external_id = ?`,
-  ).bind(provider, externalId).first<{ id: string; org_id: string; generation: number; revoked_at: number | null; linker_id: string; linked_at: number; linker_present: number }>();
+    `SELECT a.id, a.org_id, a.generation, a.revoked_at, l.person_id AS linker_id, l.created_at AS linked_at, EXISTS (SELECT 1 FROM org_member m WHERE m.org_id = a.org_id AND m.person_id = l.person_id AND m.created_at <= l.created_at) AS linker_present, EXISTS (SELECT 1 FROM org_member m WHERE m.org_id = a.org_id AND m.person_id = l.person_id AND m.created_at <= l.created_at AND m.role = 'admin') AS linker_admin FROM identity_link l JOIN podster_agent a ON a.id = l.agent_id WHERE l.provider = ? AND l.external_id = ?`,
+  ).bind(provider, externalId).first<{ id: string; org_id: string; generation: number; revoked_at: number | null; linker_id: string; linked_at: number; linker_present: number; linker_admin: number }>();
   if (!row) throw new AgentRefused("agent_unclaimed");
   if (row.revoked_at) throw new AgentRefused("agent_disconnected");
   // A credential ends when whoever connected it leaves the organization, and rejoining doesn't bring it back, so it must
   // be newer than their current membership. An admin can connect a new one to this agent.
   if (!row.linker_present) throw new AgentRefused("credential_owner_left");
   // Who linked this credential, and when, so the API can stop A2A sends to an endpoint they set once they leave (step 12).
-  return { kind: "agent", id: row.id, org: row.org_id, generation: row.generation, linker: { person: row.linker_id, since: row.linked_at } };
+  // Whether they administer the organization now (issue 972) is a directory fact too: it grants nothing here, and only
+  // an agent's workroom creation reads it, in Rust, to refuse a room whose owner couldn't have created it.
+  return { kind: "agent", id: row.id, org: row.org_id, generation: row.generation, linker: { person: row.linker_id, since: row.linked_at, admin: Boolean(row.linker_admin) } };
 }
 
 export async function callApi(env: Pick<Env, "API" | "ASSERTION_SIGNING_JWK">, identity: Identity, call: ApiCall, timeoutMs = API_TIMEOUT_MS): Promise<Response> {
@@ -325,7 +327,18 @@ async function runCapability(env: Env, identity: Identity, capability: Capabilit
     if (body === undefined) return { status: 502, body: { error: { code: "upstream_unavailable", message: "upstream_unavailable" } } as any };
     return { status: 200, body: filterPublicRead(read, body) as any };
   }
-  return { status: response.status, body: (await response.json()) as any };
+  const body = (await response.json()) as any;
+  // A created workroom's address in the app (issue 972), for the agent to hand back. Display data from this Worker's own
+  // configuration and the ID the API answered; it grants nothing.
+  if (response.status === 200 && capability.name === "create_workroom" && typeof body?.workspace_id === "string") {
+    return { status: 200, body: { ...body, link: workroomLink(env, body.workspace_id) } };
+  }
+  return { status: response.status, body };
+}
+
+/** A workroom's address in the app: the application host when there is one, otherwise this Worker's own. */
+export function workroomLink(env: Pick<Env, "BASE_URL" | "APP_URL">, workspaceId: string) {
+  return new URL(`/w/${encodeURIComponent(workspaceId)}`, env.APP_URL ?? env.BASE_URL).toString();
 }
 
 /**
@@ -383,10 +396,11 @@ export async function spendHostToken(env: Pick<Env, "API" | "ASSERTION_SIGNING_J
 /**
  * `testPeople` is only for the test sign-up, once it has checked everything. Requests never get this instance.
  * `releases` is whether the API said it answers the release routes now, read for the agent's own routes only: it lists
- * `deploy_release` (M6 step 6, 6g), and `appEnv` whether it answers the app-variable routes too: it lists `list_app_env`
+ * `deploy_release` (M6 step 6, 6g), `appServices` whether it answers the managed-services routes too: it lists
+ * `list_app_services` (decision 279, slice 4), and `appEnv` whether it answers the app-variable routes too: it lists `list_app_env`
  * (decision 277). Every other instance lists no release capability.
  */
-export function createAuth(env: Env, { testPeople = false, releases = false, appEnv = false } = {}) {
+export function createAuth(env: Env, { testPeople = false, releases = false, appEnv = false, appServices = false } = {}) {
   // Better Auth falls back to a public default outside production, and Workers don't set NODE_ENV.
   if (!env.AUTH_SECRET) throw new Error("AUTH_SECRET is not set");
   const social: Record<string, { clientId: string; clientSecret: string }> = {};
@@ -450,9 +464,9 @@ export function createAuth(env: Env, { testPeople = false, releases = false, app
         absoluteLifetime: 0,
         // Claiming is an explicit action on a signed-in session, so an older session is fine.
         freshSessionWindow: 0,
-        capabilities: capabilitiesFor(env, { releases, appEnv }).map((c) => ({ name: c.name, description: c.description, input: jsonSchema(c) as any, approvalStrength: "session" as const })),
+        capabilities: capabilitiesFor(env, { releases, appEnv, appServices }).map((c) => ({ name: c.name, description: c.description, input: jsonSchema(c) as any, approvalStrength: "session" as const })),
         onExecute: async ({ ctx, capability, arguments: args, agentSession }) => {
-          const definition = capabilitiesFor(env, { releases, appEnv }).find((c) => c.name === capability);
+          const definition = capabilitiesFor(env, { releases, appEnv, appServices }).find((c) => c.name === capability);
           if (!definition) throw new APIError("BAD_REQUEST", { message: "unknown_capability" });
           // A download reaches here only once the plugin has checked the agent's get_asset_link grant, as for any call of it.
           const download = ctx.request ? DOWNLOADS.get(ctx.request) : undefined;
@@ -1538,6 +1552,14 @@ const appHandler = {
       const body = request.method === "PUT" ? await request.text() : undefined;
       if (body !== undefined && body.length > 1024) return denied("invalid_argument", 400);
       const response = await callApi(env, identity, { method: request.method, path: `/v1/agents/${participation[1]}/participation-policy`, body });
+      return json(await response.json(), response.status);
+    }
+    // An agent's workroom-creation grant (issue 972), for its organization's admins. The API decides who may give it.
+    const creation = url.pathname.match(/^\/api\/agents\/([\w-]+)\/workroom-creation$/);
+    if (creation && ["GET", "PUT"].includes(request.method)) {
+      const body = request.method === "PUT" ? await request.text() : undefined;
+      if (body !== undefined && body.length > 1024) return denied("invalid_argument", 400);
+      const response = await callApi(env, identity, { method: request.method, path: `/v1/agents/${creation[1]}/workroom-creation`, body });
       return json(await response.json(), response.status);
     }
     const agent = url.pathname.match(/^\/api\/agents\/([\w-]+)$/);

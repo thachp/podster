@@ -1137,17 +1137,23 @@ impl Workspace {
             store::prune_ended_grants(sql, now)
         })?;
         let due = rows(&sql, "SELECT id, agent_id, task_id, grant_id, provider_repo_id, sealed, revoke_attempts, expires_at FROM repo_token WHERE state = 'revoke' AND revoke_next_at <= ? ORDER BY revoke_next_at LIMIT ?", vec![now.into(), REVOKES_PER_ALARM.into()])?;
+        self.revoke_rows(&sql, &due, now).await
+    }
+
+    /// Revokes the given rows' tokens with GitHub now, each `repo_token` row marked `revoke`: one that's gone is deleted,
+    /// one that fails keeps its backoff for the alarm, which stays the backstop. Logs counts and IDs only.
+    async fn revoke_rows(&self, sql: &SqlStorage, due: &[Value], now: i64) -> R<()> {
         if due.is_empty() {
             return Ok(());
         }
-        let room = rows(&sql, "SELECT id FROM workspace", vec![])?
+        let room = rows(sql, "SELECT id FROM workspace", vec![])?
             .first()
             .and_then(|r| text(&r["id"]))
             .unwrap_or_default();
-        let issuer = agent_config(&self.env, &sql).map(AgentTokens::new);
-        let keys = keys(&self.env, &sql);
+        let issuer = agent_config(&self.env, sql).map(AgentTokens::new);
+        let keys = keys(&self.env, sql);
         let (mut revoked, mut failed, mut unrevocable) = (0, 0, 0);
-        for row in &due {
+        for row in due {
             let id = text(&row["id"]).unwrap_or_default();
             let token = match keys.open(
                 &row_label(&room, row),
@@ -1179,7 +1185,7 @@ impl Workspace {
             if outcome == Revoked::Gone {
                 revoked += 1;
                 exec(
-                    &sql,
+                    sql,
                     "DELETE FROM repo_token WHERE id = ?",
                     vec![id.as_str().into()],
                 )?;
@@ -1188,7 +1194,7 @@ impl Workspace {
                 let attempts = int(&row["revoke_attempts"]) + 1;
                 let wait = (REVOKE_FIRST_WAIT_MS << attempts.min(4)).min(REVOKE_LONGEST_WAIT_MS);
                 exec(
-                    &sql,
+                    sql,
                     "UPDATE repo_token SET revoke_attempts = ?, revoke_next_at = ? WHERE id = ?",
                     vec![
                         attempts.into(),
@@ -1203,6 +1209,14 @@ impl Workspace {
             json!({ "event": "repo_token.revocations", "ws": room, "revoked": revoked, "failed": failed, "unrevocable": unrevocable, "key_invalid": keys.previous_invalid })
         );
         Ok(())
+    }
+    /// A task's tokens marked for revocation, revoked now rather than at the room's next alarm (issue 974: a task switched
+    /// to no code). Run after the command's transaction has committed; a revocation that fails waits for the alarm.
+    pub(super) async fn revoke_task_tokens_now(&self, task_id: &str) -> R<()> {
+        let sql = self.state.storage().sql();
+        let now = now_ms();
+        let due = rows(&sql, "SELECT id, agent_id, task_id, grant_id, provider_repo_id, sealed, revoke_attempts, expires_at FROM repo_token WHERE state = 'revoke' AND task_id = ? ORDER BY revoke_next_at LIMIT ?", vec![task_id.into(), REVOKES_PER_ALARM.into()])?;
+        self.revoke_rows(&sql, &due, now).await
     }
 }
 
